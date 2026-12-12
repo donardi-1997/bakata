@@ -1,0 +1,146 @@
+{
+  "php": {
+    "candidate": {
+      "config": {
+        "digest": "sha256:5fdf46f1d0ee1055c1768f22f872a18d69b04a325dc51f1afdf2427dfd376de0",
+        "size": 8262
+      },
+      "destination": "765761474007.dkr.ecr.us-east-1.amazonaws.com/bakata/ci-mirror/php@sha256:562eb996cb2966ca7f2cce2ada9ec49dec9fe85d2fb3e2c8b378cf5f6da9f6a3",
+      "immutable_tag": "765761474007.dkr.ecr.us-east-1.amazonaws.com/bakata/ci-mirror/php:sha256-562eb996cb2966ca7f2cce2ada9ec49dec9fe85d2fb3e2c8b378cf5f6da9f6a3",
+      "layers": [
+        {
+          "digest": "sha256:916b0eb93fdee80c2fba4dbe91e5d1bec47c7d8424a3a15ad7f7526b3032a30b",
+          "size": 3870084
+        },
+        {
+          "digest": "sha256:6a51bae1bb9b8b595a447dfae3c93fbb8d4f5f293e834f61b34ab020deb2f351",
+          "size": 3469765
+        },
+        {
+          "digest": "sha256:8afbd3ed22cbb5a34ba3f55c6d6a0949f788f0388bab0fdeea85ef99d3e920a9",
+          "size": 946
+        },
+        {
+          "digest": "sha256:c8053cf5369a04385760557f027439b08b6efe26222987bcf053fdf2a6c170d8",
+          "size": 215
+        },
+        {
+          "digest": "sha256:385832482ed2dc277217dfb4db41b6b81f3372e2f6db2c8f6302139048d2b2fb",
+          "size": 12705005
+        },
+        {
+          "digest": "sha256:ae9ae66ca665a74f8feb2cbf2f6fd0df7eea545be1e1e3b44e0e21039c2499d5",
+          "size": 489
+        },
+        {
+          "digest": "sha256:ba2b62a3f73cd3469409af3baf950a839195e979f865b189d21692026f6a8e36",
+          "size": 17703315
+        },
+        {
+          "digest": "sha256:4c8831243d26bf2d4a1f0d9a3a9e839823c7caad1f26d60f2ac5342b2c9fbc41",
+          "size": 2448
+        },
+        {
+          "digest": "sha256:bdbc90d512fd4416db127ff2d9e67342eb8deecdf1f04634ce87149b79ebd109",
+          "size": 22365
+        },
+        {
+          "digest": "sha256:78bf6f74dc4194a6e3eb676b0b044da11eb78a7a773c1f096119f592c7b87d7b",
+          "size": 22372
+        }
+      ],
+      "name": "php",
+      "platform": "linux/amd64",
+      "platform_manifest": "sha256:562eb996cb2966ca7f2cce2ada9ec49dec9fe85d2fb3e2c8b378cf5f6da9f6a3",
+      "source": "docker.io/library/php@sha256:c3d0127b2eca76fbbab1ea15f4832b4981a22826f5cccfe0cdc350a4fea02118",
+      "source_manifest": "sha256:c3d0127b2eca76fbbab1ea15f4832b4981a22826f5cccfe0cdc350a4fea02118"
+    },
+    "candidate_versions": {
+      "PHP_VERSION": "8.3.37"
+    },
+    "compatibility_verified": false,
+    "counts": {
+      "critical": 0,
+      "fix_available": 0,
+      "high": 0,
+      "no_fix_reported": 0
+    },
+    "deployment_authorized": false,
+    "discovery_tag": "library/php:8.3-cli-alpine",
+    "name": "php",
+    "old_versions": {
+      "PHP_VERSION": "8.3.37"
+    },
+    "original_manifest": "sha256:ce7b2962a75f547bf9fbfb4df30646a4ccf6fdd8f0635d8ce04e464fc904d8c8",
+    "publication_authorized": false,
+    "report_sha256": "56b4c8de4f9a0bb9700165f64afd674a539f35418d7eaf0051cee4a7513523fe",
+    "sbom_sha256": "5748f0d3dd80135f71f9f881b79b6ba6d83af08614b1757a882f3b1bff4cce4a",
+    "schema": "ci-mirror-replacement-diagnostic-v1",
+    "source_commit": "60d90862ae8075ecacf5861ac94d477ba2288f01",
+    "status": "scan-pass-compatibility-pending",
+    "variant": "alpine",
+    "source_run": 48880661359,
+    "source_job": 150321039652,
+    "source_attempt": 1
+  },
+  "python": {
+    "candidate": {
+      "config": {
+        "digest": "sha256:12ac3d9505bf9f341417bbd1483585202bc0b3d8bb83376b71c6e8362b8fcfe8",
+        "size": 5429
+      },
+      "destination": "765761474007.dkr.ecr.us-east-1.amazonaws.com/bakata/ci-mirror/python@sha256:fbf2c61c22a913e496b04e7cba07834d2b927f92970b5d2b68fdb1f648773474",
+      "immutable_tag": "765761474007.dkr.ecr.us-east-1.amazonaws.com/bakata/ci-mirror/python:sha256-fbf2c61c22a913e496b04e7cba07834d2b927f92970b5d2b68fdb1f648773474",
+      "layers": [
+        {
+          "digest": "sha256:916b0eb93fdee80c2fba4dbe91e5d1bec47c7d8424a3a15ad7f7526b3032a30b",
+          "size": 3870084
+        },
+        {
+          "digest": "sha256:523f0a6ad4f4bbf929603cf606f8a57fdc936f2f5849f160be47f4ff30663503",
+          "size": 412015
+        },
+        {
+          "digest": "sha256:bdcb1ad7561a21125e6ea1133cf191cceff6142132040ae9590829b5f3a08ec6",
+          "size": 13799592
+        },
+        {
+          "digest": "sha256:07dc6d8c223296d4c51a7d17f41a90e0ce0533e810173ea077b0b06ca4787716",
+          "size": 249
+        }
+      ],
+      "name": "python",
+      "platform": "linux/amd64",
+      "platform_manifest": "sha256:fbf2c61c22a913e496b04e7cba07834d2b927f92970b5d2b68fdb1f648773474",
+      "source": "docker.io/library/python@sha256:bc21b0346f531d55bcf3759f1f03df668fa0f0ba6bb1f5fa50f395f9dd680ea7",
+      "source_manifest": "sha256:bc21b0346f531d55bcf3759f1f03df668fa0f0ba6bb1f5fa50f395f9dd680ea7"
+    },
+    "candidate_versions": {
+      "PYTHON_VERSION": "3.12.16"
+    },
+    "compatibility_verified": false,
+    "counts": {
+      "critical": 0,
+      "fix_available": 0,
+      "high": 0,
+      "no_fix_reported": 0
+    },
+    "deployment_authorized": false,
+    "discovery_tag": "library/python:3.12-alpine",
+    "name": "python",
+    "old_versions": {
+      "PYTHON_VERSION": "3.12.16"
+    },
+    "original_manifest": "sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217",
+    "publication_authorized": false,
+    "report_sha256": "256c43de4eb71140b5f5c9f114ad7ec742422c3e1460b3a6cb78291eb4056da0",
+    "sbom_sha256": "d7af378811029452c10ed14b3460dc9f4f9fda2f4f1d613fb08e05bd70017f96",
+    "schema": "ci-mirror-replacement-diagnostic-v1",
+    "source_commit": "60d90862ae8075ecacf5861ac94d477ba2288f01",
+    "status": "scan-pass-compatibility-pending",
+    "variant": "alpine",
+    "source_run": 48880661359,
+    "source_job": 150321039046,
+    "source_attempt": 1
+  }
+}

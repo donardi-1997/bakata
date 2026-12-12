@@ -6,6 +6,10 @@ on:
       - 'scripts/ecr_release_preflight.py'
       - 'scripts/ecr_candidate_publish.py'
       - 'scripts/test_ecr_candidate_publish.py'
+      - 'scripts/ecr_ci_mirror_plan.py'
+      - 'scripts/ecr_ci_mirror_publish.py'
+      - 'scripts/test_bci_ecr_ci_mirror_publish.py'
+      - 'scripts/test_bci_ecr_ci_mirror_plan.py'
       - '.github/workflows/ecr-candidate-publish.yml'
   workflow_dispatch:
     inputs:
@@ -37,6 +41,8 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest discover -s scripts -p test_ecr_candidate_publish.py -v
       - run: python3 -m unittest discover -s scripts -p test_ecr_release_preflight.py -v
+      - run: python3 -m unittest discover -s scripts -p test_bci_ecr_ci_mirror_plan.py -v
+      - run: python3 -m unittest discover -s scripts -p test_bci_ecr_ci_mirror_publish.py -v
   publish:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_unsigned_candidates && github.ref == 'refs/heads/release/ecr-bootstrap' && github.ref_protected }}
     needs: unit

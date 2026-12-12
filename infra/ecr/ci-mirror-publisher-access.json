@@ -1,0 +1,159 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Dedicated local operator CI public dependency mirror publisher; no runtime, deployment, deletion or OIDC access.",
+  "Parameters": {
+    "TrustedOperatorRoleArn": {
+      "Type": "String",
+      "AllowedPattern": "arn:aws:iam::765761474007:role/aws-reserved/sso\\.amazonaws\\.com/(?:[a-z0-9-]+/)?AWSReservedSSO_[A-Za-z0-9_]+_[a-f0-9]{16}",
+      "Description": "Exact reviewed same-account human federation IAM role ARN (not STS session ARN, user, root, service role or wildcard). No default."
+    },
+    "TrustedOperatorUserId": {
+      "Type": "String",
+      "AllowedPattern": "AROA[A-Z0-9]+:[A-Za-z0-9+=,.@_-]{2,64}",
+      "Description": "Exact observed STS UserId from the separately reviewed Identity Center role session; no wildcard or default."
+    }
+  },
+  "Resources": {
+    "CiMirrorPublisher": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "BakataEcrCiMirrorPublisher",
+        "Description": "Temporary local publication to five exact CI mirror repositories only.",
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Ref": "TrustedOperatorRoleArn"
+                }
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringLike": {
+                  "sts:RoleSessionName": "bakata-ecr-*"
+                },
+                "StringEquals": {
+                  "aws:userid": {
+                    "Ref": "TrustedOperatorUserId"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "CiMirrorRepositoriesOnly",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "RegistryLogin",
+                  "Effect": "Allow",
+                  "Action": "ecr:GetAuthorizationToken",
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:RequestedRegion": "us-east-1"
+                    }
+                  }
+                },
+                {
+                  "Sid": "CiMirrorRepositories",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ecr:BatchCheckLayerAvailability",
+                    "ecr:BatchGetImage",
+                    "ecr:GetDownloadUrlForLayer",
+                    "ecr:DescribeImages",
+                    "ecr:DescribeRepositories",
+                    "ecr:InitiateLayerUpload",
+                    "ecr:UploadLayerPart",
+                    "ecr:CompleteLayerUpload",
+                    "ecr:PutImage"
+                  ],
+                  "Resource": [
+                    "arn:aws:ecr:us-east-1:765761474007:repository/bakata/ci-mirror/buildkit",
+                    "arn:aws:ecr:us-east-1:765761474007:repository/bakata/ci-mirror/mariadb",
+                    "arn:aws:ecr:us-east-1:765761474007:repository/bakata/ci-mirror/php",
+                    "arn:aws:ecr:us-east-1:765761474007:repository/bakata/ci-mirror/python",
+                    "arn:aws:ecr:us-east-1:765761474007:repository/bakata/ci-mirror/wordpress"
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:RequestedRegion": "us-east-1"
+                    }
+                  }
+                },
+                {
+                  "Sid": "DenyUnrelatedActions",
+                  "Effect": "Deny",
+                  "NotAction": [
+                    "ecr:GetAuthorizationToken",
+                    "ecr:BatchCheckLayerAvailability",
+                    "ecr:BatchGetImage",
+                    "ecr:GetDownloadUrlForLayer",
+                    "ecr:DescribeImages",
+                    "ecr:DescribeRepositories",
+                    "ecr:InitiateLayerUpload",
+                    "ecr:UploadLayerPart",
+                    "ecr:CompleteLayerUpload",
+                    "ecr:PutImage",
+                    "sts:GetCallerIdentity"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "DenyOtherRepositories",
+                  "Effect": "Deny",
+                  "Action": [
+                    "ecr:BatchCheckLayerAvailability",
+                    "ecr:BatchGetImage",
+                    "ecr:GetDownloadUrlForLayer",
+                    "ecr:DescribeImages",
+                    "ecr:DescribeRepositories",
+                    "ecr:InitiateLayerUpload",
+                    "ecr:UploadLayerPart",
+                    "ecr:CompleteLayerUpload",
+                    "ecr:PutImage"
+                  ],
+                  "NotResource": [
+                    "arn:aws:ecr:us-east-1:765761474007:repository/bakata/ci-mirror/buildkit",
+                    "arn:aws:ecr:us-east-1:765761474007:repository/bakata/ci-mirror/mariadb",
+                    "arn:aws:ecr:us-east-1:765761474007:repository/bakata/ci-mirror/php",
+                    "arn:aws:ecr:us-east-1:765761474007:repository/bakata/ci-mirror/python",
+                    "arn:aws:ecr:us-east-1:765761474007:repository/bakata/ci-mirror/wordpress"
+                  ]
+                },
+                {
+                  "Sid": "DenyOtherEcrRegions",
+                  "Effect": "Deny",
+                  "Action": "ecr:*",
+                  "Resource": "*",
+                  "Condition": {
+                    "StringNotEquals": {
+                      "aws:RequestedRegion": "us-east-1"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "PublisherRoleArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "CiMirrorPublisher",
+          "Arn"
+        ]
+      }
+    }
+  }
+}

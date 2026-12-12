@@ -1,0 +1,383 @@
+{
+  "deployment_authorized": false,
+  "images": [
+    {
+      "config": {
+        "digest": "sha256:8f17a666aa5457a275573a11207bd7501790b4d73360029c16a7ea499976236e",
+        "size": 2663
+      },
+      "destination": "765761474007.dkr.ecr.us-east-1.amazonaws.com/bakata/ci-mirror/buildkit@sha256:8733a13224e377fe2559853a728b8fe73f07aa810a159bfd8120b0e83750c483",
+      "immutable_tag": "765761474007.dkr.ecr.us-east-1.amazonaws.com/bakata/ci-mirror/buildkit:sha256-8733a13224e377fe2559853a728b8fe73f07aa810a159bfd8120b0e83750c483",
+      "layers": [
+        {
+          "digest": "sha256:881fc932939efef04ca120ad44bbd2c0917851eb247aa4995428afb1e80ede17",
+          "size": 3853673
+        },
+        {
+          "digest": "sha256:7c0e5f1c34f8416cc13110131151da196faeaa680cef2360c9489739959773a4",
+          "size": 14036689
+        },
+        {
+          "digest": "sha256:82f2ee086c903dbe7df891cc98d66beee45d0ded33d5dd077c488b3332956df0",
+          "size": 941
+        },
+        {
+          "digest": "sha256:a3f5474d1bb737159b4a0a86b397a81e274a2d6f087e19f93819964621001c75",
+          "size": 104670
+        },
+        {
+          "digest": "sha256:b54a0436d46f39553e40f0ae0011437ee6fc61cb512eedb0adbe6931ef465bfe",
+          "size": 95911992
+        },
+        {
+          "digest": "sha256:76e8d5d386d8b3bb2c70c6dfcfbee06e51714109a1d7e37d1ab8d8ed69b39c2f",
+          "size": 611
+        },
+        {
+          "digest": "sha256:f543bfdc1d1b639b364cd9be4d366b3eb1ff69138894aa99de22fd2abdfe34e1",
+          "size": 267
+        }
+      ],
+      "name": "buildkit",
+      "platform": "linux/amd64",
+      "platform_manifest": "sha256:8733a13224e377fe2559853a728b8fe73f07aa810a159bfd8120b0e83750c483",
+      "source": "docker.io/moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c",
+      "source_manifest": "sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c"
+    },
+    {
+      "config": {
+        "digest": "sha256:220034e0337412b731ee8f9835931f360f39375670a001f2b801d4a9e140624d",
+        "size": 8739
+      },
+      "destination": "765761474007.dkr.ecr.us-east-1.amazonaws.com/bakata/ci-mirror/mariadb@sha256:1e6006c6d5ba9e11d067d6ec31b745cee59032bad44f151353aed0a98830e85a",
+      "immutable_tag": "765761474007.dkr.ecr.us-east-1.amazonaws.com/bakata/ci-mirror/mariadb:sha256-1e6006c6d5ba9e11d067d6ec31b745cee59032bad44f151353aed0a98830e85a",
+      "layers": [
+        {
+          "digest": "sha256:8e8df94085bf9af8de500d2042195f1819a4c381b7f3be2a6b920cab65039050",
+          "size": 29793297
+        },
+        {
+          "digest": "sha256:de50038913c9b12e685251d9c69c22d81658030316e665c54debc6d47b1f4577",
+          "size": 1345
+        },
+        {
+          "digest": "sha256:bc8969bcdd480f0a5fd4d19b001a1d8c8eb5bd63ed41e6028dffe6f517af1f7f",
+          "size": 5245333
+        },
+        {
+          "digest": "sha256:b0a4d8bea394269de16e032506ccb8c35ed6cd003b53c14547a1bf0ab9ee2c0c",
+          "size": 116
+        },
+        {
+          "digest": "sha256:bd1572c7ea3babc83a71e514d3060f68ea7d08dd8a3c45551fb2e3dc05a162f0",
+          "size": 333
+        },
+        {
+          "digest": "sha256:465af40ef54518a996773799713b30f7a757251617925f56cb89ad0fda3672ed",
+          "size": 68370706
+        },
+        {
+          "digest": "sha256:097a8f85c97b9667b4c2f21c97b5ed3dab3ef90b30845e26211519e7b6ac4c80",
+          "size": 4219
+        },
+        {
+          "digest": "sha256:814c95407cc4198c81228e143bc74b8ea826bafdb81c6965af7fbce2c4ac39c3",
+          "size": 8495
+        }
+      ],
+      "name": "mariadb",
+      "platform": "linux/amd64",
+      "platform_manifest": "sha256:1e6006c6d5ba9e11d067d6ec31b745cee59032bad44f151353aed0a98830e85a",
+      "source": "docker.io/library/mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5",
+      "source_manifest": "sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5"
+    },
+    {
+      "config": {
+        "digest": "sha256:a54da95758dc90af204a2599253b2822d690ec133e7e00aacb7fad6519a04d24",
+        "size": 8979
+      },
+      "destination": "765761474007.dkr.ecr.us-east-1.amazonaws.com/bakata/ci-mirror/php@sha256:ce7b2962a75f547bf9fbfb4df30646a4ccf6fdd8f0635d8ce04e464fc904d8c8",
+      "immutable_tag": "765761474007.dkr.ecr.us-east-1.amazonaws.com/bakata/ci-mirror/php:sha256-ce7b2962a75f547bf9fbfb4df30646a4ccf6fdd8f0635d8ce04e464fc904d8c8",
+      "layers": [
+        {
+          "digest": "sha256:40748add9f4f6f944f334cbfc286590d6e93f60fb06f6ee7ffa1b894080ad861",
+          "size": 29842182
+        },
+        {
+          "digest": "sha256:af2a9f65930e5a5a8cfec3751e087544d2659b2d4325c1b210395a3ee8a0acfd",
+          "size": 223
+        },
+        {
+          "digest": "sha256:fe7c6595419d872f84911283f6ba70cdfa22b29615b8aa8e6be468e6bce87bc1",
+          "size": 117839143
+        },
+        {
+          "digest": "sha256:64b01ff325c46ea6d6ba28f990affecb52a531f8444f89336a8abd778247a493",
+          "size": 223
+        },
+        {
+          "digest": "sha256:fdfe78b64af81d4e29ec0dd44263c0ad5ae006c22e915eb461bfbf2b781c2e12",
+          "size": 12830247
+        },
+        {
+          "digest": "sha256:db7fa57f8540fe24b45ffb649f73d6719f9ccda907fc102451986d69280f26ab",
+          "size": 487
+        },
+        {
+          "digest": "sha256:44e5e72cf06fac5e1d840d0690630084935f73a3c35a36171b38ecc085d55d94",
+          "size": 20324203
+        },
+        {
+          "digest": "sha256:e2492954b0280c63c273f9cb85b5fdf69a35db91ba734e314af5f0fdb24d7fd5",
+          "size": 2449
+        },
+        {
+          "digest": "sha256:114325ca759c8ecb471555ab57e5ff100e0d2eec18fbdeb339b284d94815e45d",
+          "size": 246
+        },
+        {
+          "digest": "sha256:7ec1805b2e6c887cfc050581c2b41b0309f41fad4397deb01bdfcedee913dfd8",
+          "size": 241
+        }
+      ],
+      "name": "php",
+      "platform": "linux/amd64",
+      "platform_manifest": "sha256:ce7b2962a75f547bf9fbfb4df30646a4ccf6fdd8f0635d8ce04e464fc904d8c8",
+      "source": "docker.io/library/php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a",
+      "source_manifest": "sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a"
+    },
+    {
+      "config": {
+        "digest": "sha256:d497f3e5689c500c07dd6c13dee73cd21ed4da604e09ecd99059843c09ab8cd6",
+        "size": 5664
+      },
+      "destination": "765761474007.dkr.ecr.us-east-1.amazonaws.com/bakata/ci-mirror/python@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217",
+      "immutable_tag": "765761474007.dkr.ecr.us-east-1.amazonaws.com/bakata/ci-mirror/python:sha256-4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217",
+      "layers": [
+        {
+          "digest": "sha256:40748add9f4f6f944f334cbfc286590d6e93f60fb06f6ee7ffa1b894080ad861",
+          "size": 29842182
+        },
+        {
+          "digest": "sha256:30cf67d7101c07c55eef20970bc403fbde5f8600c2c4c38b4881a2da4fffb0b6",
+          "size": 1290225
+        },
+        {
+          "digest": "sha256:e3e428093f5e80791498526d73a46eabf0e69575dc10897cf47aa99120e41712",
+          "size": 12122319
+        },
+        {
+          "digest": "sha256:286d8c291daa64125703b22c3d009462bcae0b630eaa16ad5b934502c4917233",
+          "size": 248
+        }
+      ],
+      "name": "python",
+      "platform": "linux/amd64",
+      "platform_manifest": "sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217",
+      "source": "docker.io/library/python@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b",
+      "source_manifest": "sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b"
+    },
+    {
+      "config": {
+        "digest": "sha256:809a9cca29f80b40ef6325e603d4c39adef89138fa13da93411ca6d5438919cd",
+        "size": 18279
+      },
+      "destination": "765761474007.dkr.ecr.us-east-1.amazonaws.com/bakata/ci-mirror/wordpress@sha256:c0e9307f299de9b16f1054f7b7b85a5e7d11aacde727252d2a0eb41f7210a3c3",
+      "immutable_tag": "765761474007.dkr.ecr.us-east-1.amazonaws.com/bakata/ci-mirror/wordpress:sha256-c0e9307f299de9b16f1054f7b7b85a5e7d11aacde727252d2a0eb41f7210a3c3",
+      "layers": [
+        {
+          "digest": "sha256:40748add9f4f6f944f334cbfc286590d6e93f60fb06f6ee7ffa1b894080ad861",
+          "size": 29842182
+        },
+        {
+          "digest": "sha256:747e743ad987668cabdfda91d537ead35e0e1d14dc80bb097ddae0a1e060e746",
+          "size": 223
+        },
+        {
+          "digest": "sha256:7984e164f95866aa4da96ed0196af15fdd3ade278b33b49dbeac655a47d3f6f1",
+          "size": 117839038
+        },
+        {
+          "digest": "sha256:c9a1d87fc009ec1041805502b778672fe9918858c3a3f481e6450c4fae4ce76b",
+          "size": 222
+        },
+        {
+          "digest": "sha256:22344644b4f444ab0388d69de082672046fb6345f70426367a0c0bf08755082d",
+          "size": 4243953
+        },
+        {
+          "digest": "sha256:3264d1260c98aa180d8fb333ad1bf6ba2fc972734d52b45b558b9c5999890c0f",
+          "size": 430
+        },
+        {
+          "digest": "sha256:fe5927cf3c0eb1a6564517d1c4420c3c5118d43f637e103b73d16697080d8abe",
+          "size": 482
+        },
+        {
+          "digest": "sha256:9859618750bcdf5797631ce37c1010aa79adf1cdec9883f4edb0800ac74036b5",
+          "size": 12849465
+        },
+        {
+          "digest": "sha256:35411c83048021b648f3acb189e7e30f7cfa65d97aafb5caed5d44295cfb45b6",
+          "size": 484
+        },
+        {
+          "digest": "sha256:ad359aaffe12d06a4ef1a83db4a3f5771d790d00f1166f89b2b0bfbdd435ac45",
+          "size": 11765370
+        },
+        {
+          "digest": "sha256:64ec0a597d17b901a77162d5e926f2e165f5203dc3bd2d4e11407d155267b592",
+          "size": 2460
+        },
+        {
+          "digest": "sha256:528ad6dc63cfd9d89d594b2aea98be45fc94a17a574848c6fa46c4148be91b4f",
+          "size": 247
+        },
+        {
+          "digest": "sha256:13b6aefba1d783a47298821ef81307fd895cc374482ed0af5b2338f9ecf3a46b",
+          "size": 242
+        },
+        {
+          "digest": "sha256:d2a360d2831d659ce732572fc0e94748b7722071c87faa1e375f1706eec47a81",
+          "size": 889
+        },
+        {
+          "digest": "sha256:4f4fb700ef54461cfa02571ae0db9a0dc1e0cdb5577484a6d75e68dc38e8acc1",
+          "size": 32
+        },
+        {
+          "digest": "sha256:aac312a336e03945ba0f52d30dae1d7e7670b409b9c76bd0a99112791e53cdc7",
+          "size": 33428328
+        },
+        {
+          "digest": "sha256:31b613235ccf1eb0172c5515685bea4b4a05bc321c6810ab4ab1403da8230bcd",
+          "size": 29953940
+        },
+        {
+          "digest": "sha256:9b5b0c4f6bc4ba9c587c39a4159756ef1b6b6d26ce290b308471a52dca5098be",
+          "size": 309
+        },
+        {
+          "digest": "sha256:738e125c8a94f4c6d423f006a1db53a873a362674ddaf86e5a88fa50f4b65485",
+          "size": 390
+        },
+        {
+          "digest": "sha256:c9db1b18403cf2766cd0e35ed7b15c80e0505929a161f5fd5f5a7e507467a36f",
+          "size": 18794
+        },
+        {
+          "digest": "sha256:823683bb7edee2fcf81333ffb667847e615e812fccb686290af94f23dbc4a9ba",
+          "size": 35418076
+        },
+        {
+          "digest": "sha256:3ea2867b4cb5617562a0a6efe42039035c0b93f36cea7de80f253384c3220682",
+          "size": 2441
+        },
+        {
+          "digest": "sha256:de2d6a08fdd603334e359babc750334fb1a83a835b47193fd2486df0683fc586",
+          "size": 1762
+        },
+        {
+          "digest": "sha256:8c311f8efb6b193aab32729dc4f81d85bb4e57cbf701091130c693e6c707e3fc",
+          "size": 195
+        }
+      ],
+      "name": "wordpress-apache",
+      "platform": "linux/amd64",
+      "platform_manifest": "sha256:c0e9307f299de9b16f1054f7b7b85a5e7d11aacde727252d2a0eb41f7210a3c3",
+      "source": "docker.io/library/wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5",
+      "source_manifest": "sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5"
+    },
+    {
+      "config": {
+        "digest": "sha256:59524652ed733454a07422dff4e5310ea012db7abcf2cc43f612012fa7520f6c",
+        "size": 13655
+      },
+      "destination": "765761474007.dkr.ecr.us-east-1.amazonaws.com/bakata/ci-mirror/wordpress@sha256:e20af0d0064e7af5bc203ed67050a15ffa1806b1e69dd17ae9e8b06aa91a497b",
+      "immutable_tag": "765761474007.dkr.ecr.us-east-1.amazonaws.com/bakata/ci-mirror/wordpress:sha256-e20af0d0064e7af5bc203ed67050a15ffa1806b1e69dd17ae9e8b06aa91a497b",
+      "layers": [
+        {
+          "digest": "sha256:881fc932939efef04ca120ad44bbd2c0917851eb247aa4995428afb1e80ede17",
+          "size": 3853673
+        },
+        {
+          "digest": "sha256:19e17f8daa28c566c2f73a12af79f826f50bd95e3171bd905a282537940bc5a4",
+          "size": 5974086
+        },
+        {
+          "digest": "sha256:c76202b8ef84543f517027b7e5a2a4205882de5986c57a7b521681e7dc88374e",
+          "size": 930
+        },
+        {
+          "digest": "sha256:5e5f98fa3840385240b8222d907f4e7f68da972ccf2241a86d2cdc926504702b",
+          "size": 220
+        },
+        {
+          "digest": "sha256:cce93e435d2d069426f7bed7689c27a8a74fb555a973494f0401a89108cc365c",
+          "size": 12705037
+        },
+        {
+          "digest": "sha256:88eb025547d34004edbe63790e1149f18f0ee94181eaf6df00a7c7337bcd4c6c",
+          "size": 484
+        },
+        {
+          "digest": "sha256:3e0c01b691ed58f44583fd4f4857616564d36fcc7b2432b2badba429d76de9e1",
+          "size": 17733068
+        },
+        {
+          "digest": "sha256:39f39f3a233ab0823bd4da8c5ece2cfedef1b26bfc7a61c549dcf236ba6d6802",
+          "size": 2449
+        },
+        {
+          "digest": "sha256:0a5ccc66ab3ee4676e74540761633ba2a4bc95df18c13d7810d3379bab9855fc",
+          "size": 22388
+        },
+        {
+          "digest": "sha256:d2244c0d33106533dd5b9924e747cb9a909be521d7ccb112df2016e8b9fa0caf",
+          "size": 22398
+        },
+        {
+          "digest": "sha256:1e5e96e44f87f594505e0df0dee631f5f91be68c32a1674ce997f97cae014da9",
+          "size": 11734126
+        },
+        {
+          "digest": "sha256:4f4fb700ef54461cfa02571ae0db9a0dc1e0cdb5577484a6d75e68dc38e8acc1",
+          "size": 32
+        },
+        {
+          "digest": "sha256:4f4fb700ef54461cfa02571ae0db9a0dc1e0cdb5577484a6d75e68dc38e8acc1",
+          "size": 32
+        },
+        {
+          "digest": "sha256:b75fbd23739db967ff5360a8177c2a86e4f0522c3e2607800ad9e91cb08e57d2",
+          "size": 18200948
+        },
+        {
+          "digest": "sha256:6ebcea776cfb6043af51dd2f7722e24e6a82f59c5dbf3255bade6b8b8a45b439",
+          "size": 383
+        },
+        {
+          "digest": "sha256:94e276aa68b3a6e9749b2c607db7947215b21ccf91757923fc0d3be8aa79ca41",
+          "size": 1534661
+        },
+        {
+          "digest": "sha256:c3f776eef73f2bd900ae7709699c6a2561dbbd2968232b0d6ba86c94a8e9ef2d",
+          "size": 404
+        }
+      ],
+      "name": "wordpress-cli",
+      "platform": "linux/amd64",
+      "platform_manifest": "sha256:e20af0d0064e7af5bc203ed67050a15ffa1806b1e69dd17ae9e8b06aa91a497b",
+      "source": "docker.io/library/wordpress@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029",
+      "source_manifest": "sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029"
+    }
+  ],
+  "observed_buildkit_digest": "sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c",
+  "publication_authorized": false,
+  "schema": "bakata-ci-mirror-observation-v1",
+  "source_commit": "672d0732a95f9cf5da101f4c155aacaf11f9f923",
+  "status": "observed-not-approved",
+  "observation_run_id": 48873625163,
+  "observation_run_attempt": 1,
+  "observation_artifact_id": 16569111455
+}

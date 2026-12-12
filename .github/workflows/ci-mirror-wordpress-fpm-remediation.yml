@@ -1,0 +1,82 @@
+name: CI mirror WordPress FPM remediation
+on:
+  pull_request:
+    paths:
+      - 'infra/ecr/ci-mirror-wordpress-fpm-candidate.json'
+      - 'scripts/ecr_ci_mirror_derived_scan.py'
+      - '.github/workflows/ci-mirror-wordpress-fpm-remediation.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ci-mirror-wordpress-fpm-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  fpm:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.repository == 'donardi-1997/bakata' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/ci-mirror-trivy
+      - name: Verify exact FPM source and patch only dbus-libs
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d "$RUNNER_TEMP/fpm-derived.XXXXXXXX")"
+          PYTHONPATH=scripts python3 - "$root/source.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          import ecr_ci_mirror_plan as plan
+          import ecr_ci_mirror_publish as publisher
+          prior = json.loads(Path("infra/ecr/ci-mirror-wordpress-fpm-candidate.json").read_text())
+          assert prior["source_run"] == 48884173854 and prior["topology_change_required"] is True
+          assert prior["publication_authorized"] is False and prior["deployment_authorized"] is False
+          tag = "7.1.5-php8.3-fpm-alpine"
+          raw = plan.inspect("docker.io/library/wordpress:" + tag)
+          row = plan.resolve_metadata("wordpress-apache", "library/wordpress", plan.digest(raw))
+          assert row["platform_manifest"] != prior["candidate"]["platform_manifest"]
+          publisher.write(Path(sys.argv[1]), {"source_tag": tag, "candidate": row,
+                          "topology_change_required": True, "publication_authorized": False,
+                          "deployment_authorized": False})
+          PY
+          leaf="$(jq -er '.candidate.platform_manifest' "$root/source.json")"
+          [[ "$leaf" =~ ^sha256:[0-9a-f]{64}$ ]]
+          base="wordpress@$leaf"
+          cp "$root/source.json" "$RUNNER_TEMP/fpm-version-source.json"
+          echo "CI_MIRROR_FPM_VERSION_SOURCE $(jq -c . "$root/source.json")"
+          python3 scripts/bci_image_pull.py "$base"
+          docker run --rm --network none --entrypoint apk "$base" info -v dbus-libs
+          docker run --rm --network none --entrypoint php "$base" -r 'require "/usr/src/wordpress/wp-includes/version.php"; if ($wp_version !== "7.1.5" || PHP_VERSION !== "8.3.37") exit(1);'
+          printf 'FROM %s\nRUN apk upgrade --no-cache dbus-libs\n' "$base" > "$root/Dockerfile"
+          tag="bakata-ci-diagnostic-wordpress-fpm:$GITHUB_RUN_ID"
+          docker build --platform linux/amd64 --tag "$tag" "$root"
+          docker run --rm --network none --entrypoint apk "$tag" info -v dbus-libs
+          python3 scripts/ecr_ci_mirror_derived_scan.py --image "$tag" --out "$RUNNER_TEMP/fpm-derived-scan" --trivy "$(command -v trivy)"
+      - name: Check FPM configuration and WordPress prerequisites without network
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="bakata-ci-diagnostic-wordpress-fpm:$GITHUB_RUN_ID"
+          docker run --rm --network none --entrypoint php-fpm "$tag" -t
+          docker run --rm --network none --entrypoint php "$tag" -r '
+            if (PHP_VERSION !== "8.3.37") exit(1);
+            foreach (["mysqli", "curl", "dom", "fileinfo", "json", "mbstring", "openssl", "zip"] as $extension) {
+              if (!extension_loaded($extension)) { fwrite(STDERR, "Missing extension: $extension\n"); exit(1); }
+            }
+            require "/usr/src/wordpress/wp-includes/version.php";
+            if ($wp_version !== "7.1.5") { fwrite(STDERR, "Unexpected WordPress version: $wp_version\n"); exit(1); }
+            echo "FPM WordPress prerequisites PASS\n";
+          '
+          echo CI_MIRROR_FPM_PREREQUISITES_PASS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ci-mirror-fpm-derived-scan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/fpm-derived-scan/
+            ${{ runner.temp }}/fpm-version-source.json
+          if-no-files-found: warn
+          retention-days: 7

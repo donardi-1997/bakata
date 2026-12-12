@@ -1,0 +1,38 @@
+name: CI mirror public source observation
+on:
+  pull_request:
+    paths:
+      - 'scripts/ecr_ci_mirror_plan.py'
+      - 'scripts/ecr_ci_mirror_observe.py'
+      - 'scripts/test_bci_ecr_ci_mirror_plan.py'
+      - '.github/workflows/ci-mirror-observation.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ci-mirror-observation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  observe:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Inspect public source metadata without AWS access
+        env:
+          MIRROR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          skopeo --version
+          python3 -m unittest discover -s scripts -p test_bci_ecr_ci_mirror_plan.py -v
+          python3 scripts/ecr_ci_mirror_observe.py "$RUNNER_TEMP/ci-mirror-observation.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ci-mirror-observation-${{ github.event.pull_request.head.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-mirror-observation.json
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,137 @@
+{
+  "blocking_targets": [
+    {
+      "critical": 0,
+      "high": 1,
+      "packages": [
+        "dbus-libs"
+      ],
+      "target": "docker.io/library/wordpress@sha256:684f14459d73f95d3d89db6a65fb1226450a034b4cc8c2a03eddb07bcc3f7044 (alpine 3.25.0)",
+      "type": "alpine"
+    }
+  ],
+  "candidate": {
+    "config": {
+      "digest": "sha256:de679f7634f9eabada79226efb3dddd1d86c5a0b4c6c2365053b1b2bfbe949ad",
+      "size": 15831
+    },
+    "destination": "765761474007.dkr.ecr.us-east-1.amazonaws.com/bakata/ci-mirror/wordpress@sha256:684f14459d73f95d3d89db6a65fb1226450a034b4cc8c2a03eddb07bcc3f7044",
+    "immutable_tag": "765761474007.dkr.ecr.us-east-1.amazonaws.com/bakata/ci-mirror/wordpress:sha256-684f14459d73f95d3d89db6a65fb1226450a034b4cc8c2a03eddb07bcc3f7044",
+    "layers": [
+      {
+        "digest": "sha256:916b0eb93fdee80c2fba4dbe91e5d1bec47c7d8424a3a15ad7f7526b3032a30b",
+        "size": 3870084
+      },
+      {
+        "digest": "sha256:a3730728b29e03c081b9bdfcf54199f6801dbd8af1a6e48814738006f0d21144",
+        "size": 3469759
+      },
+      {
+        "digest": "sha256:9e0daa40aba2c201acec96947b46be33d35ba49203a16e5c4f6abdbc66659e6b",
+        "size": 947
+      },
+      {
+        "digest": "sha256:c47a93c7d4c0be522e0a1590868ca28f859c40b0e71232d447884685b55c5b3d",
+        "size": 215
+      },
+      {
+        "digest": "sha256:34b666a873d778f972037441b7729b264fe6e49d35d7b8e6ce7234995c1fff50",
+        "size": 12705006
+      },
+      {
+        "digest": "sha256:ea4658596a07ed1b9f07e626a16a34469b887a493cdfcfb48249d4b63d5aaf1d",
+        "size": 490
+      },
+      {
+        "digest": "sha256:82dc183aa807a64e093412844c62e3274b1bdf87940b7efb3d4382027a02231a",
+        "size": 13481720
+      },
+      {
+        "digest": "sha256:b86ac0c62aef881e23508c59604ccbf2dc16a36c245407b1ad91ac0dbaf8761f",
+        "size": 2449
+      },
+      {
+        "digest": "sha256:3b36164fd1a59c2d5fd992d27f1c30a50a595639c8c35b9b4b0c3d075be191eb",
+        "size": 22363
+      },
+      {
+        "digest": "sha256:7be117b55ea981acd5866e58208e65a0cba1c00d4481a19e4e6732dfd991bab2",
+        "size": 22379
+      },
+      {
+        "digest": "sha256:4f4fb700ef54461cfa02571ae0db9a0dc1e0cdb5577484a6d75e68dc38e8acc1",
+        "size": 32
+      },
+      {
+        "digest": "sha256:472f2b0847087d9df0f927ca838a6c1eb289e0daee0642f3414706d7f78bb9ba",
+        "size": 9248
+      },
+      {
+        "digest": "sha256:4a23eedd1cdd7944c47aab6e18fb29e3e92319e6f50b037753d50cc9fd0e8a5c",
+        "size": 34752220
+      },
+      {
+        "digest": "sha256:7c692df408f79b7004c58cfb4827cd5e3103fae47161f741b9b35c746354c75d",
+        "size": 8957212
+      },
+      {
+        "digest": "sha256:0e1922abd3db0cd0bdd084ccfc7f4cef56a2ee64cd4dbc32a44afbf9aa07754c",
+        "size": 309
+      },
+      {
+        "digest": "sha256:6c71b76ad68552cd36f2b8ac85ce9d676abe0bd85f9ccd8d000c5b70d42e202c",
+        "size": 388
+      },
+      {
+        "digest": "sha256:8e0c061ba2c20cca0b6321b7946871d2853a527426102c4ee7171eac1ea5cc78",
+        "size": 42125690
+      },
+      {
+        "digest": "sha256:d01b7c6b3f62cbb131e014355645ff96e6f953e37cce63dcb2f315e6d4ddb5e1",
+        "size": 2436
+      },
+      {
+        "digest": "sha256:76f9649a80d20f228dced9ecbb6125242c944f4642469707e0770297dfac297d",
+        "size": 1763
+      },
+      {
+        "digest": "sha256:2afada3805c64fa316cf07c7a0a25b74fe89331a169ad685b6764fd5746c5c59",
+        "size": 192
+      }
+    ],
+    "name": "wordpress-apache",
+    "platform": "linux/amd64",
+    "platform_manifest": "sha256:684f14459d73f95d3d89db6a65fb1226450a034b4cc8c2a03eddb07bcc3f7044",
+    "source": "docker.io/library/wordpress@sha256:e326e2ccdaeee2f7fd859ba21cc3b5466dbaaf83606408b9c66530b07c657c0b",
+    "source_manifest": "sha256:e326e2ccdaeee2f7fd859ba21cc3b5466dbaaf83606408b9c66530b07c657c0b"
+  },
+  "candidate_versions": {
+    "PHP_VERSION": "8.3.37"
+  },
+  "compatibility_verified": false,
+  "counts": {
+    "critical": 0,
+    "fix_available": 1,
+    "high": 1,
+    "no_fix_reported": 0
+  },
+  "deployment_authorized": false,
+  "discovery_tag": "library/wordpress:php8.3-fpm-alpine",
+  "name": "wordpress-apache",
+  "old_versions": {
+    "PHP_VERSION": "8.3.37"
+  },
+  "original_manifest": "sha256:c0e9307f299de9b16f1054f7b7b85a5e7d11aacde727252d2a0eb41f7210a3c3",
+  "publication_authorized": false,
+  "reason": "HIGH/CRITICAL findings",
+  "report_sha256": "efbc751f0636cc55dce98447635b290679dabfe141bb549a267b9aa301295d26",
+  "sbom_sha256": "7419637f29147ebe8f33b1a2ffe347ceaad0b2569b7a6467d8c69b3dab3aa603",
+  "schema": "ci-mirror-replacement-diagnostic-v1",
+  "source_commit": "6c45b83e720b261dc39f5c144609dc90c815f416",
+  "status": "blocked",
+  "topology_change_required": true,
+  "variant": "remaining",
+  "source_run": 48884173854,
+  "source_job": 150333386884,
+  "source_attempt": 1
+}

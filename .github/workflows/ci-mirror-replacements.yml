@@ -1,0 +1,48 @@
+name: CI mirror replacement candidate diagnostic
+on:
+  pull_request:
+    paths:
+      - 'scripts/ecr_ci_mirror_replacements.py'
+      - 'scripts/test_bci_ecr_ci_mirror_replacements.py'
+      - '.github/workflows/ci-mirror-replacements.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ci-mirror-replacements-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  candidate:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        # Third wave: preserve earlier PHP/Python/CLI evidence; examine blocked remainder.
+        image: [buildkit, mariadb, wordpress-apache]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/ci-mirror-trivy
+      - name: Discover and verify replacement without changing source lock
+        env:
+          MIRROR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MIRROR_IMAGE: ${{ matrix.image }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts -p test_bci_ecr_ci_mirror_replacements.py -v
+          python3 scripts/ecr_ci_mirror_replacements.py --image "$MIRROR_IMAGE" --variant remaining --work "$RUNNER_TEMP/ci-mirror-candidate" --trivy "$(command -v trivy)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ci-mirror-candidate-${{ matrix.image }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ci-mirror-candidate/candidate.json
+            ${{ runner.temp }}/ci-mirror-candidate/vulnerabilities.json
+            ${{ runner.temp }}/ci-mirror-candidate/sbom.cdx.json
+          if-no-files-found: warn
+          retention-days: 7
