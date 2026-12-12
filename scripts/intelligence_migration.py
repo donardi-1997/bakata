@@ -662,12 +662,10 @@ def target_mode(relpath, source_mode, *, posix=None):
     abandoned = _abandoned_ledger(relpath)
     if not posix:
         return 0o640 if abandoned else 0o600
-    if perm & 0o111:
-        raise ValueError(f"Executable durable record refused: {relpath}")
     if abandoned:
-        if perm & 0o027:
+        if perm not in (0o600, 0o640):
             raise ValueError(f"Unsafe historical ledger mode: {relpath}")
-    elif perm & 0o077:
+    elif perm != 0o600:
         raise ValueError(f"Private durable record required: {relpath}")
     return perm
 
