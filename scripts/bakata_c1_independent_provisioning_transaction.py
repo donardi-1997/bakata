@@ -7,6 +7,7 @@ a separate migration. Directories and locks are retained even on rollback.
 import contextlib
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import stat
@@ -29,7 +30,9 @@ class Provisioning:
         _, payload = provision.plan(repository, source)
         self.files = {p: (raw, int(mode, 8)) for p, (raw, mode) in payload.items()}
         self.dirs = {p: int(mode, 8) for p, mode in receipt["directories"].items()}
-        self.locks = tuple(sorted(receipt["locks"]))
+        self.locks = (provision.STATE + "/dispatch.lock", provision.OPERATIONS,
+                      provision.STATE + "/lock")
+        require(set(self.locks) == set(receipt["locks"]), "provisioning-lock-inventory")
         self.binding = {"schema": provision.SCHEMA, "source": source, "archive_sha256": digest}
         self.state = self.root / STATE
 
@@ -91,6 +94,18 @@ class Provisioning:
         finally:
             os.close(fd)
 
+    def existing_locks(self):
+        result = {}
+        for name in self.locks:
+            path = self.target(name)
+            if fs.exists(path):
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                try:
+                    result[name] = self.lock_identity(path, fd)
+                finally:
+                    os.close(fd)
+        return result
+
     def inspect(self):
         # All existing targets must be safe and already exact. A missing
         # parent is permitted only when the manifest explicitly creates it.
@@ -140,18 +155,25 @@ class Provisioning:
                 prior = self.inspect()
                 for name in self.files:
                     require(not fs.exists(fs.stage(self.target(name))), "provisioning-unbound-stage")
-                expected = (fs.encoded({"binding": self.binding, "prior": prior}), 0o600)
+                expected = (fs.encoded({"binding": self.binding, "prior": prior,
+                                        "prior_locks": self.existing_locks()}), 0o600)
                 fs.clear_stage(intent, (expected,), LIMIT)
                 fs.publish(intent, None, expected, fault, LIMIT)
                 actual = fs.snapshot(intent, LIMIT)
-            import json
             row = json.loads(actual[0])
             require(actual[1] == 0o600 and not fs.exists(fs.stage(intent))
-                    and type(row) is dict and set(row) == {"binding", "prior"}
+                    and type(row) is dict and set(row) == {"binding", "prior", "prior_locks"}
                     and row["binding"] == self.binding and set(row["prior"]) == set(self.files)
                     and all(type(v) is bool for v in row["prior"].values()),
                     "provisioning-intent-drift")
             prior = row["prior"]
+            prior_locks = row["prior_locks"]
+            require(type(prior_locks) is dict and set(prior_locks) <= set(self.locks)
+                    and all(type(v) is list and len(v) == 2 and all(type(n) is int for n in v)
+                            for v in prior_locks.values()), "provisioning-prior-locks")
+            observed_locks = self.existing_locks()
+            require(all(observed_locks.get(k) == v for k, v in prior_locks.items()),
+                    "provisioning-prior-lock-drift")
             rolling = self.state / "rolling-back.json"
             terminal = self.state / ("installed.json" if action == "install" else "rolled-back.json")
             marker = lambda name: (fs.encoded({"binding": self.binding, "state": name}), 0o600)
@@ -170,6 +192,10 @@ class Provisioning:
                 require(current in (None, desired) and (not prior[name] or current == desired),
                         "provisioning-prior-drift:" + name)
                 fs.inspect_stage(path, (desired,), LIMIT)
+            existing_record = fs.snapshot(self.state / "locks.json", LIMIT)
+            if existing_record is not None:
+                require(existing_record == (fs.encoded({"binding": self.binding,
+                        "locks": observed_locks}), 0o600), "provisioning-lock-record-drift")
             self.require_clear()
             for name, mode in sorted(self.dirs.items(), key=lambda item: (item[0].count("/"), item[0])):
                 path = self.target(name)
@@ -180,8 +206,17 @@ class Provisioning:
             with contextlib.ExitStack() as stack:
                 held = {name: stack.enter_context(self.hold(self.target(name), create=True))
                         for name in self.locks}
+                locked_record = self.state / "locks.json"
+                expected_locks = (fs.encoded({"binding": self.binding,
+                                  "locks": {name: identity for name, (_, identity) in held.items()}}), 0o600)
+                previous_locks = fs.snapshot(locked_record, LIMIT)
+                require(previous_locks in (None, expected_locks), "provisioning-lock-record-drift")
+                fs.clear_stage(locked_record, (expected_locks,), LIMIT)
+                fs.publish(locked_record, previous_locks, expected_locks, fault, LIMIT)
                 def verify():
                     self.require_clear()
+                    require(fs.snapshot(locked_record, LIMIT) == expected_locks,
+                            "provisioning-lock-record-drift")
                     require(fs.snapshot(intent, LIMIT) == actual, "provisioning-intent-drift")
                     for name, (fd, identity) in held.items():
                         require(self.lock_identity(self.target(name), fd) == identity,
