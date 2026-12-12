@@ -12,6 +12,7 @@ import bakata_ops_direct_release as direct
 import bakata_ops_release_identity as identity
 import bakata_prod_upstream as upstream
 import bakata_prod_boot as boot
+import bakata_prod_release_executor as outer
 from unittest.mock import patch
 
 RELEASE = PurePosixPath("/srv/bakata/releases/" + "a" * 40 + "-" + "b" * 64)
@@ -270,12 +271,15 @@ class OrderedBootTests(unittest.TestCase):
         def ready(check):
             if check == boot.wordpress_ready:
                 raise RuntimeError("injected")
-        with patch.object(boot.upstream, "resolve_release", return_value=RELEASE), \
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(outer, "require_package_clear") as guard, \
+             patch.object(boot.upstream, "resolve_release", return_value=RELEASE), \
              patch.object(boot, "inventory", return_value=(False, False)), \
              patch.object(boot, "command", side_effect=record), \
              patch.object(boot, "retry", side_effect=ready):
             with self.assertRaises(RuntimeError):
-                boot.start()
+                boot.start(lock_factory=lambda: outer.operations_lock(Path(tmp) / "ops.lock"))
+            guard.assert_called_once()
         self.assertEqual(calls, [(boot.DOCKER, "start", boot.upstream.DB),
                                  (boot.DOCKER, "start", boot.upstream.WP),
                                  (boot.DOCKER, "stop", "--time", "20", boot.upstream.WP),
