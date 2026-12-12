@@ -1,3 +1,4 @@
+import os
 import tempfile
 from pathlib import Path
 import unittest
@@ -8,6 +9,7 @@ from bakata_c1_swap_journal import Journal
 from test_bci_c1_swap_journal import ident
 
 
+@unittest.skipUnless(os.name == "posix", "POSIX durable access fence custody")
 class FenceTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

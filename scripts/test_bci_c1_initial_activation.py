@@ -1,3 +1,4 @@
+import os
 import tempfile
 from pathlib import Path
 import unittest
@@ -74,6 +75,7 @@ class InitialActivationTests(unittest.TestCase):
                 policy=data.pop("policy",None)
                 self.assertEqual(plan(self.r,self.slots,policy,**data)["actions"],[])
 
+    @unittest.skipUnless(os.name == "posix", "POSIX durable journal custody")
     def test_journal_durable_cas_and_boot_refusal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

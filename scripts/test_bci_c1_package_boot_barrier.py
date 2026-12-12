@@ -24,7 +24,7 @@ class GuardLayoutTests(unittest.TestCase):
     def test_guard_dropins_outside_mutable_package(self):
         directory = ROOT / "infra/c1-package-guard/systemd"
         paths = sorted(directory.rglob("*.conf"))
-        self.assertEqual({str(p.relative_to(directory)) for p in paths},
+        self.assertEqual({p.relative_to(directory).as_posix() for p in paths},
                          {u + ".d/90-c1-package-barrier.conf" for u in UNITS})
         expected = ("[Unit]\n"
                     "AssertPathIsDirectory=/var/lib/bakata-c1-package-barrier\n"
@@ -32,7 +32,7 @@ class GuardLayoutTests(unittest.TestCase):
         destinations = {dest for dest, _ in package.sources().values()}
         for path in paths:
             self.assertEqual(path.read_text(), expected)
-            self.assertNotIn("/etc/systemd/system/" + str(path.relative_to(directory)),
+            self.assertNotIn("/etc/systemd/system/" + path.relative_to(directory).as_posix(),
                              destinations)
 
 

@@ -12,6 +12,7 @@ BRIDGE = ROOT / "infra/ops-control/c1-first-release-bridge.php"
 
 
 class FirstReleaseBridgeTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "Native bridge requires exact POSIX PHP reflection paths")
     def test_bridge_modes(self):
         php = shutil.which("php")
         if not php and os.environ.get("GITHUB_ACTIONS") == "true":

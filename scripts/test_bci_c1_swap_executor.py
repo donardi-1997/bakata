@@ -1,5 +1,6 @@
 """Executable transaction model. Real Docker backend proof is a separate gate."""
 import copy
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -76,6 +77,7 @@ class Backend:
         self.events.append("retire-previous")
 
 
+@unittest.skipUnless(os.name == "posix", "POSIX durable swap journal")
 class SwapTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

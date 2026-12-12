@@ -1,6 +1,7 @@
 """Exercise real durable journal with synthetic backend, never live Docker."""
 import contextlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -102,6 +103,7 @@ class Backend:
         self.events.append("retire")
 
 
+@unittest.skipUnless(os.name == "posix", "POSIX durable initial activation journal")
 class InitialExecutorTests(unittest.TestCase):
     def fixture(self,phase=None,verify_live=None):
         temp=tempfile.TemporaryDirectory()
