@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -173,12 +172,10 @@ class DispatchAdmissionTests(unittest.TestCase):
         def collect(*args):
             self.assertEqual(events, ["lease", "operations"])
             return {}
-        info = SimpleNamespace(st_mode=0o100600, st_uid=0, st_gid=0, st_nlink=1)
         with contextlib.ExitStack() as stack:
             for obj, name, kwargs in (
                 (d, "exclusive_lease", {"side_effect": lease}),
-                (d.outer, "operations_lock", {"side_effect": operations}),
-                (d.outer, "LOCK", {"new": SimpleNamespace(lstat=lambda: info)}),
+                (d, "operations_lease", {"side_effect": operations}),
                 (d.admission, "require_identity", {"return_value": "c"*64}),
                 (d.admission.package, "verify_archive", {}),
                 (d, "pinned_independent", {"return_value": {}}),
