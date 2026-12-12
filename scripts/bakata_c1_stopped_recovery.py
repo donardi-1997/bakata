@@ -26,6 +26,8 @@ def recover_pending(*, ledger, outer_path, marker, current, lock_factory,
     """
     marker, current, outer_path = Path(marker), Path(current), Path(outer_path)
     with lock_factory():
+        from bakata_prod_release_executor import require_package_clear_for
+        require_package_clear_for(current=current, journal=outer_path, marker=marker)
         ledger.custody()
         receipt = read_outer(outer_path)
         j.require(receipt is not None and j.is_id(receipt.get("c1_transaction")),

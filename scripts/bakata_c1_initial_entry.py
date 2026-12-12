@@ -81,6 +81,7 @@ def run(*, operation, transaction, verify_writers):
               "wrong-host")
     j.require(outer.LOCK.is_file() and not outer.LOCK.is_symlink(),"c1-initial-lock-unavailable")
     with outer.operations_lock():
+        outer.require_package_clear()
         activating = operation == "activate"
         now = dt.datetime.now(dt.timezone.utc)
         raw = host.read_private(AUTH, private=True)

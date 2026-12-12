@@ -44,6 +44,7 @@ def fenced_install(*, prepared, ledger, backend, backup, marker, activation,
     j.require(migration_policy in ("no-data-change", "backward-compatible"),
               "migration-compatibility-unverified")
     with lock_factory():
+        outer.require_package_clear_for(current=current, journal=journal, marker=marker)
         j.require(outer.activation_state(activation) == "active",
                   "c1-requires-existing-release-activation")
         require_boot_clear(ledger=ledger, outer_path=journal, marker=marker)
@@ -138,6 +139,7 @@ def fenced_recover(*, ledger, backend, marker, activation, lock_factory,
     j.require(not defer_reopen or cold, "c1-fenced-defer-requires-cold")
     j.require(verify_live is None or callable(verify_live), "c1-live-verifier-invalid")
     with lock_factory():
+        outer.require_package_clear_for(current=current, journal=journal, marker=marker)
         ledger.custody()
         j.require(outer.activation_state(activation) == "active",
                   "c1-requires-existing-release-activation")

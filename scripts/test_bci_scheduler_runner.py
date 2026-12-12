@@ -128,6 +128,8 @@ class ReleaseFenceTests(unittest.TestCase):
             info = real_fstat(fd)
             return Mock(st_mode=info.st_mode,st_uid=0)
         stack.enter_context(patch.object(runner.os,"fstat",side_effect=fixture_fstat))
+        import bakata_prod_release_executor as outer
+        self.package_guard = stack.enter_context(patch.object(outer, "require_package_clear"))
         self.outcome = stack.enter_context(patch.object(runner, "outcome_unreconciled", return_value=False))
         self.stop = stack.enter_context(patch.object(runner, "stop_requested", return_value=False))
         self.inventory = stack.enter_context(patch.object(runner,"inventory"))
@@ -140,6 +142,11 @@ class ReleaseFenceTests(unittest.TestCase):
         self.inventory.assert_not_called()
         self.docker.assert_not_called()
         self.assertEqual(self.publish.call_args.args[0]["decision"],"policy-hold")
+
+    def test_package_guard_blocks_before_inventory(self):
+        import bakata_prod_release_executor as outer
+        self.package_guard.side_effect = outer.PackageGuardError("pending")
+        self.assert_held()
 
     def test_each_durable_marker_blocks_before_inventory(self):
         for path in (self.fence,self.marker,self.inner,self.initial):

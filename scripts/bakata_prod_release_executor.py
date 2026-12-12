@@ -21,10 +21,12 @@ import json
 import os
 import re
 import stat
+import subprocess
 import tarfile
 from pathlib import Path
 
 LOCK = Path("/run/lock/bakata-candidate-ops.lock")
+PACKAGE_GUARD = Path("/usr/local/lib/bakata-c1-package-guard/check.py")
 BACKUP_ROOT = Path("/var/backups/bakata-prod-candidate")
 MARKER = Path("/var/lib/bakata/production/installation-in-progress")
 JOURNAL = Path("/var/lib/bakata/production/release-journal.json")
@@ -103,6 +105,50 @@ def operations_lock(path=LOCK):
         except OSError:
             raise ValueError("operations-lock-busy")
         yield
+
+
+class PackageGuardError(ValueError):
+    pass
+
+
+def require_package_clear():
+    """Fail closed on missing, unsafe or refusing independent guard.
+
+    Execute the exact bytes read from a root-owned file, not a path resolved
+    a second time. Provisioning and byte-pinning are separate native gates.
+    """
+    try:
+        if os.geteuid() != 0 or os.getegid() != 0:
+            raise ValueError("package-guard-root-required")
+        for parent in reversed(PACKAGE_GUARD.parents):
+            info = parent.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
+                    or info.st_mode & 0o022 or os.listxattr(parent, follow_symlinks=False)):
+                raise ValueError("package-guard-custody")
+        fd = os.open(PACKAGE_GUARD, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
+                    or stat.S_IMODE(info.st_mode) != 0o644 or info.st_nlink != 1
+                    or not 0 < info.st_size <= 8192 or os.listxattr(stream.fileno())):
+                raise ValueError("package-guard-custody")
+            raw = stream.read(8193)
+            if len(raw) != info.st_size:
+                raise ValueError("package-guard-drift")
+        result = subprocess.run(("/usr/bin/python3", "-I", "-B", "-"), input=raw,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                timeout=10, env={"PATH": "/usr/bin:/bin", "LANG": "C"})
+        if result.returncode != 0:
+            raise ValueError("package-guard-refused")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise PackageGuardError("c1-package-guard-blocked") from exc
+
+
+def require_package_clear_for(*, current=None, journal=None, marker=None):
+    """Native-path transactions cannot skip the guard; fixtures are separate."""
+    if any(value is not None and Path(value) == expected for value, expected in
+           ((current, CURRENT), (journal, JOURNAL), (marker, MARKER))):
+        require_package_clear()
 
 
 def _stamp(name):
@@ -276,6 +322,7 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
                "migration_policy": migration_policy,
                "verification_scope": "runtime-callback" if runtime_apply else "pointer-only"}
     with lock_factory():
+        require_package_clear_for(current=current, journal=journal, marker=marker)
         if c1_transaction is not None and (
                 not isinstance(c1_transaction, str) or not CID_TEXT.fullmatch(c1_transaction)
                 or runtime_apply is None or runtime_preflight is None or not callable(c1_finalize)):
@@ -426,6 +473,7 @@ def recover(*, current=CURRENT, journal=JOURNAL, smoke=None, runtime_apply=None,
     if runtime_apply is not None and (lock_factory is None or smoke is None or marker is None):
         raise ValueError("runtime-recovery-lock-smoke-marker-required")
     with (lock_factory or contextlib.nullcontext)():
+        require_package_clear_for(current=current, journal=journal, marker=marker)
         row = read_journal(journal)
         transaction = row.get("c1_transaction") if row else None
         if transaction is not None:
@@ -631,6 +679,8 @@ def cli_install(*, sha, correlation_id, base=None, smoke=None, now=None, runtime
                          migration_policy=policy,
                          activation=activation if runtime_apply is not None else None,
                          runtime_apply=runtime_apply, runtime_preflight=runtime_preflight)
+    except PackageGuardError:
+        raise
     except ValueError as exc:
         _append_ledger(ledger, dict(receipt, state="failed", reason=str(exc)[:60]))
         raise

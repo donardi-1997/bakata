@@ -269,8 +269,15 @@ def publish_unless_locked(document):
 
 
 def release_fenced():
-    return any(os.path.lexists(path) for path in
-               (FENCE, INSTALL_MARKER, INNER_JOURNAL, INITIAL_JOURNAL))
+    if any(os.path.lexists(path) for path in
+           (FENCE, INSTALL_MARKER, INNER_JOURNAL, INITIAL_JOURNAL)):
+        return True
+    from bakata_prod_release_executor import PackageGuardError, require_package_clear
+    try:
+        require_package_clear()
+    except PackageGuardError:
+        return True
+    return False
 
 
 def main():

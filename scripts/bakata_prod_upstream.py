@@ -330,6 +330,8 @@ def inspect():
 def main():
     require(os.geteuid() == 0 and Path("/proc/sys/kernel/hostname").read_text().strip() == HOST,
             "wrong-host")
+    from bakata_prod_release_executor import require_package_clear
+    require_package_clear()
     state = STATE.lstat()
     require(stat.S_ISDIR(state.st_mode) and state.st_uid == 0
             and not state.st_mode & 0o022, "unsafe-runtime-directory")
@@ -341,6 +343,7 @@ def main():
             stream.flush()
             os.fchmod(stream.fileno(), 0o644)
             os.fsync(stream.fileno())
+        require_package_clear()
         os.replace(temporary, STATE / "endpoint.env")
         directory = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
         try:

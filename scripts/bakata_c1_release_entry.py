@@ -116,6 +116,7 @@ def execute_release(*, sha, correlation_id, migration_policy, verify_application
               "wrong-host")
     now=now or dt.datetime.now(dt.timezone.utc)
     with lock_factory():
+        outer.require_package_clear()
         ledger=ledger_factory()
         backend=backend_factory()
         j.require(up.read_commerce_policy() is not None,"c1-initial-activation-required")

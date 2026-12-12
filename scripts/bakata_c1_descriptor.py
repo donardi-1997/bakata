@@ -85,6 +85,8 @@ def require_boot_clear(*, ledger=None, outer_path=OUTER, marker=MARKER,
     reviewed recovery path; this check never reconciles them.
     """
     ledger = ledger or j.Journal()
+    from bakata_prod_release_executor import require_package_clear_for
+    require_package_clear_for(journal=outer_path, marker=marker)
     outer_path, marker = Path(outer_path), Path(marker)
     active = j.up.commerce_policy_present() if policy_present is None else policy_present
     state_exists = ledger.path.parent.exists() or ledger.path.parent.is_symlink()
@@ -131,6 +133,8 @@ def select_boot_route(*, ledger=None, outer_path=OUTER, marker=MARKER,
     from bakata_prod_release_executor import read_installation_marker, c1_marker_bytes
 
     ledger = ledger or j.Journal()
+    from bakata_prod_release_executor import require_package_clear_for
+    require_package_clear_for(journal=outer_path, marker=marker)
     marker = Path(marker)
     active = j.up.commerce_policy_present() if policy_present is None else policy_present
     exists = os.path.lexists(ledger.path.parent)
