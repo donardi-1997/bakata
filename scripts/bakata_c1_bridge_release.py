@@ -78,6 +78,176 @@ def _host_lock():
     return outer.operations_lock()
 
 
+def prepare_enrolled(*, prepared, review_sha256, migration_policy):
+    """Fixed warm maintenance callbacks under one operations lock.
+
+    This callable does not deploy, change the release pointer, activate the
+    runtime unit, or reopen access. The reviewed operator must independently
+    exclude external privileged writers and admit the exact original host.
+    """
+    j.validate(prepared)
+    j.require(prepared["phase"] == "prepared" and j.is_id(review_sha256)
+              and callable(migration_policy), "c1-bridge-prepare-invalid-input")
+    with _host_lock():
+        outer.require_package_clear()
+        ledger = j.Journal()
+        backend = NativeBackend()
+        fence = AccessFence(ledger)
+        return _prepare_locked(prepared, review_sha256, migration_policy, ledger, backend, fence)
+
+
+def _prepare_locked(prepared, review_sha256, migration_policy, ledger, backend, fence):
+    """Internal coordinator; caller owns the existing operations lock."""
+    tx = prepared["transaction"]
+    identity = prepared["old_policy"]["wordpress_id"]
+    release = up.RELEASES / prepared["new_release"]
+    journal = maintenance.MaintenanceJournal(ledger)
+    archive = TerminalArchive(ledger, prepared)
+    prior = read_outer(backend.outer_path)
+    admitted = evidence.read_review(prepared)
+    j.require(admitted[2] == review_sha256, "c1-bridge-prepare-review-drift")
+    policy, probe, _ = admitted
+    migration = migration_policy(release)
+    j.require(migration in ("no-data-change", "backward-compatible"),
+              "migration-policy-unverified")
+    active = journal.read()
+    if active is None:
+        require_boot_clear(ledger=ledger, outer_path=backend.outer_path, marker=outer.MARKER,
+                           policy_present=True, current=backend.current.resolve(strict=True))
+        j.require(not os.path.lexists(fence.path), "c1-bridge-prepare-fence-present")
+    else:
+        j.require(active["prepared"] == prepared and active["review_sha256"] == review_sha256
+                  and active["prior_outer_sha256"] == digest(prior)
+                  and active["migration_policy"] == migration,
+                  "c1-bridge-prepare-journal-drift")
+    j.require(prior is None or (prior.get("state") in ("succeeded", "rolled-back")
+                                and prior.get("c1_transaction") != tx),
+              "c1-bridge-prepare-prior-receipt")
+    b = policy["backup"]
+    backup.verify(b["name"], b["manifest_sha256"], b["receipt_sha256"],
+                  now=dt.datetime.now(dt.timezone.utc), fresh=True)
+    loader = evidence.host.read_private(evidence.bridge.STAGE / "loader.php", private=True)
+    guard = evidence.host.read_private(evidence.bridge.STAGE / "guard.php", private=True)
+    j.require(evidence.bridge.sha(loader) == policy["loader_sha256"]
+              and evidence.bridge.sha(guard) == evidence.bridge.GUARD_SHA,
+              "c1-bridge-prepare-stage-drift")
+
+    def verify():
+        outer.require_package_clear()
+        j.require(outer.activation_state(outer.ACTIVATION) == "active"
+                  and not os.path.lexists(outer.MARKER)
+                  and not os.path.lexists(backend.outer_path.with_name(backend.outer_path.name + ".tmp"))
+                  and ledger.read() is None
+                  and not os.path.lexists(ledger.path.parent / "initial-activation.json")
+                  and archive.read() is None and read_outer(backend.outer_path) == prior,
+                  "c1-bridge-prepare-concurrent-transaction")
+        require_runtime_unit_ready(fence)
+        j.require(evidence.read_review(prepared) == admitted
+                  and migration_policy(release) == migration,
+                  "c1-bridge-prepare-review-drift")
+        current = journal.read()
+        if current is not None:
+            j.require(current["prepared"] == prepared and current["review_sha256"] == review_sha256
+                      and current["prior_outer_sha256"] == digest(prior)
+                      and current["migration_policy"] == migration,
+                      "c1-bridge-prepare-journal-drift")
+            if current["phase"] != "prepared":
+                fence.verify_closed(tx)
+            elif os.path.lexists(fence.path):
+                j.require(fence.bound(tx), "c1-bridge-prepare-fence-drift")
+        else:
+            j.require(not os.path.lexists(fence.path), "c1-bridge-prepare-fence-present")
+        evidence.verify_release_pair(prepared)
+        evidence.host.verify_host()
+        data = backend.inventory(prepared)
+        j.require(data["slots"] == {"canonical": identity, "previous": None, "next": None}
+                  and data["pointer_release"] == prepared["old_release"]
+                  and data["policy"] == prepared["old_policy"]
+                  and data["database_id"] == prepared["database_id"],
+                  "c1-bridge-prepare-original-drift")
+        evidence.volume_binding(backend, prepared, data)
+        evidence.writers.verify(prepared, backend)
+        db = backend.one("container", prepared["database_id"])
+        j.require(db["Id"] == prepared["database_id"] and db["State"]["Running"] is True
+                  and db["State"]["Restarting"] is False, "c1-bridge-prepare-database-not-ready")
+        # Before the first stop the original tree must be untouched.
+        # Only the stopped enrollment phase may accept a partial prefix.
+        phase = current["phase"] if current else "prepared"
+        tree = evidence.bridge.inspect_layout(evidence.bridge.ROOT, policy,
+                                              installed=phase in ("enrolled", "ready"))
+        if phase in ("prepared", "fenced"):
+            j.require(tree == policy["existing_mu"], "c1-bridge-prepare-unexpected-enrollment")
+        j.require(evidence.read_review(prepared) == admitted, "c1-bridge-prepare-review-drift")
+
+    def running():
+        verify()
+        info = backend.identity.checked(identity, prepared, "original")
+        state = info["State"]
+        j.require(info["Id"] == identity and info["Name"] == "/" + up.WP
+                  and type(state["Running"]) is bool and state["Restarting"] is False
+                  and state.get("Paused") is False and state.get("Dead") is False
+                  and state.get("Status") in (("running",) if state["Running"] else ("exited", "created")),
+                  "c1-bridge-prepare-runtime-state")
+        return state["Running"]
+
+    def no_active_actions():
+        j.require(evidence.live.active_actions(prepared["database_id"], probe) == 0,
+                  "c1-bridge-prepare-active-actions")
+
+    def stop():
+        fence.verify_closed(tx)
+        j.require(running() is True, "c1-bridge-prepare-stop-not-running")
+        no_active_actions()
+        backend.identity.stop(identity, prepared, "original")
+
+    def enroll():
+        fence.verify_closed(tx)
+        j.require(running() is False, "c1-bridge-prepare-enroll-running")
+        evidence.bridge.stopped_scope(backend, prepared)
+        no_active_actions()
+        j.require(evidence.host.read_private(evidence.bridge.STAGE / "loader.php", private=True) == loader
+                  and evidence.host.read_private(evidence.bridge.STAGE / "guard.php", private=True) == guard,
+                  "c1-bridge-prepare-stage-drift")
+        evidence.bridge.enroll_files(evidence.bridge.ROOT, policy, loader, guard)
+        evidence.bridge.stopped_scope(backend, prepared)
+
+    def verify_enrolled():
+        verify()
+        j.require(evidence.verify_static(prepared, backend) == admitted,
+                  "c1-bridge-prepare-installed-drift")
+
+    def start():
+        fence.verify_closed(tx)
+        verify_enrolled()
+        j.require(running() is False, "c1-bridge-prepare-start-running")
+        no_active_actions()
+        backend.start(identity, prepared)
+
+    def verify_live():
+        verify_enrolled()
+        j.require(running() is True, "c1-bridge-prepare-not-running")
+        # Docker start is asynchronous with respect to Apache readiness.
+        # The existing native readiness retry is bounded and verifies the
+        # same original container, network and release on each attempt.
+        up_boot = backend.runtime(prepared)
+        from bakata_prod_boot import retry
+        retry(lambda: up_boot.verify_runtime(identity, up.RELEASES / prepared["old_release"]) == identity)
+        result = evidence.collect(prepared, backend)
+        j.require(result["wordpress_id"] == identity and result["transaction"] == tx
+                  and result["runtime_running"] is True and result["in_progress"] == 0,
+                  "c1-bridge-prepare-live-drift")
+
+    row = maintenance.prepare(prepared=prepared, ledger=ledger, fence=fence,
+                              review_sha256=review_sha256, prior_outer=prior,
+                              migration_policy=migration, verify=verify, running=running,
+                              stop=stop, enroll=enroll, verify_enrolled=verify_enrolled,
+                              start=start, verify_live=verify_live)
+    return {"state": "bridge-maintenance-ready", "transaction": tx,
+            "intent_sha256": digest(row), "access": "closed",
+            "release_performed": False, "activation_authorized": False,
+            "deployment_authorized": False}
+
+
 def _session(transaction):
     j.require(j.is_id(transaction),"invalid-correlation")
     outer.require_package_clear()
