@@ -3,6 +3,8 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
+import shutil
+import sys
 import tempfile
 import unittest
 
@@ -32,6 +34,47 @@ class GuardLayoutTests(unittest.TestCase):
             self.assertEqual(path.read_text(), expected)
             self.assertNotIn("/etc/systemd/system/" + str(path.relative_to(directory)),
                              destinations)
+
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("systemd-analyze"),
+                         "Linux systemd assertion evaluator required")
+    def test_systemd_assertions_evaluate_actual_filesystem(self):
+        # Evaluate exact template directives, substituting only the state
+        # directory. Never load, start, stop or reload a systemd unit.
+        template = (ROOT / "infra/c1-package-guard/systemd" /
+                    (UNITS[0] + ".d") / "90-c1-package-barrier.conf").read_text()
+        with tempfile.TemporaryDirectory(prefix="c1-systemd-assert-") as tmp:
+            state = Path(tmp) / "guard"
+            args = [line.replace("/var/lib/bakata-c1-package-barrier", str(state))
+                    for line in template.splitlines() if line.startswith("Assert")]
+            self.assertEqual(len(args), 2)
+            def expect(clear):
+                result = subprocess.run([shutil.which("systemd-analyze"), "condition", *args],
+                                        capture_output=True, text=True, timeout=15,
+                                        env={**os.environ, "LC_ALL": "C"})
+                evidence = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 0 if clear else 1, evidence)
+                self.assertIn("Asserts succeeded." if clear else "Asserts failed.", evidence)
+
+            expect(False)
+            state.mkdir(mode=0o700)
+            expect(True)
+            unrelated = state / "lock"
+            unrelated.touch()
+            expect(True)
+            for name in ("pending.json", "pending.json.bakata-c1-stage", "pending.json.foreign"):
+                path = state / name
+                with self.subTest(name=name):
+                    path.touch()
+                    expect(False)
+                    path.unlink()
+                    path.symlink_to(state / "nonexistent")
+                    expect(False)
+                    path.unlink()
+                    path.mkdir()
+                    expect(False)
+                    path.rmdir()
+                    expect(True)
 
 
 class Interrupted(Exception):
