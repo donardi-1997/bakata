@@ -32,6 +32,11 @@ UNITS = (
 )
 GUARDED_UNITS = UNITS[:6]
 GUARD_DROPIN = "90-c1-package-barrier.conf"
+GUARD_STATE = Path("/var/lib/bakata-c1-package-barrier")
+GUARD_CONTENT = ("[Unit]\n"
+                 "AssertPathIsDirectory=/var/lib/bakata-c1-package-barrier\n"
+                 "AssertPathExists=!/var/lib/bakata-c1-package-barrier/pending.json\n"
+                 "AssertPathExists=!/var/lib/bakata-c1-package-barrier/pending.json.bakata-c1-stage\n").encode()
 PROPS = ("LoadState", "ActiveState", "SubState", "Job", "UnitFileState",
          "FragmentPath", "DropInPaths", "NeedDaemonReload")
 CONTAINER_FORMAT = ('{"id":{{json .Id}},"running":{{json .State.Running}},'
@@ -170,6 +175,26 @@ def installed_file(path):
             "uid": 0, "gid": 0}
 
 
+def verify_guard_files():
+    """Native read-only fresh admission; never provision or remove guards."""
+    for parent in reversed(GUARD_STATE.parents):
+        private_directory(parent)
+    private_directory(GUARD_STATE)
+    require(stat.S_IMODE(GUARD_STATE.lstat().st_mode) == 0o700,
+            "host-install-guard-state-mode")
+    for name in ("pending.json", "pending.json.bakata-c1-stage"):
+        try:
+            (GUARD_STATE / name).lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError("host-install-guard-pending")
+    expected = {"sha256": sha(GUARD_CONTENT), "bytes": len(GUARD_CONTENT),
+                "mode": "0644", "uid": 0, "gid": 0}
+    for unit in GUARDED_UNITS:
+        path = Path("/etc/systemd/system") / (unit + ".d") / GUARD_DROPIN
+        require(installed_file(path) == expected, "host-install-guard-file-drift:" + unit)
+
+
 def collect_files():
     result = {}
     for name, _ in sorted(package.sources().values()):
@@ -195,7 +220,7 @@ def require_identity():
     return sha(machine)
 
 
-def observe(*, repository, source, archive, digest):
+def observe(*, repository, source, archive, digest, guarded=False):
     """Collect only after a separately reviewed admission exists.
 
     The stopped state must be established independently before obtaining
@@ -215,7 +240,11 @@ def observe(*, repository, source, archive, digest):
         validate_authorization(row, source=source, digest=digest, machine=machine,
                                now=dt.datetime.now(dt.timezone.utc))
         def collect():
-            return {"units": collect_units(host.command),
+            if guarded:
+                verify_guard_files()
+            units = (collect_units(host.command, guarded=True) if guarded
+                     else collect_units(host.command))
+            return {"units": units,
                     "containers": collect_containers(host.command),
                     "files": collect_files()}
         actual = collect()
@@ -230,5 +259,6 @@ def observe(*, repository, source, archive, digest):
                 "admission_sha256": sha(raw), "inventory_sha256": sha(
                     json.dumps(actual, sort_keys=True, separators=(",", ":")).encode()),
                 "state": "reviewed-stopped-inventory-observed",
+                "guarded": guarded,
                 "installation_authorized": False, "installation_performed": False,
                 "deployment_authorized": False, "activation_authorized": False}
