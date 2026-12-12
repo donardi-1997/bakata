@@ -1,7 +1,7 @@
 """First guarded release handoff from a separately enrolled, fenced runtime.
 
-Candidate callable only. This does not install the MU bridge, stop/start
-WordPress for maintenance, issue policies, or expose a production CLI.
+Candidate callables only. Maintenance uses the fixed original runtime and
+reviewed MU enrollment; no policy issuance or production CLI.
 The maintenance caller must persist the prepared descriptor BEFORE closing
 the access fence, enroll the reviewed bridge with WP stopped, then restart
 only the verified original. The durable ready intent binds the pre-receipt
@@ -226,12 +226,12 @@ def _prepare_locked(prepared, review_sha256, migration_policy, ledger, backend, 
     def verify_live():
         verify_enrolled()
         j.require(running() is True, "c1-bridge-prepare-not-running")
-        # Docker start is asynchronous with respect to Apache readiness.
-        # The existing native readiness retry is bounded and verifies the
-        # same original container, network and release on each attempt.
-        up_boot = backend.runtime(prepared)
-        from bakata_prod_boot import retry
-        retry(lambda: up_boot.verify_runtime(identity, up.RELEASES / prepared["old_release"]) == identity)
+        # Reuse native readiness, including bounded PHP/HTTP/DB probes and
+        # exact upstream identity. Do not retain captured container config.
+        try:
+            backend.verify_original(prepared)
+        finally:
+            backend.captured = None
         result = evidence.collect(prepared, backend)
         j.require(result["wordpress_id"] == identity and result["transaction"] == tx
                   and result["runtime_running"] is True and result["in_progress"] == 0,
