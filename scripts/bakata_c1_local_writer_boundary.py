@@ -4,7 +4,6 @@ No masks, service stops, login changes or IAM calls. This is a conservative
 precondition for separately authorized local maintenance, not a sandbox
 against root. A running process is not trusted just because it is reviewed.
 """
-import contextlib
 import os
 from pathlib import Path
 import re
@@ -32,8 +31,7 @@ def ingress_row(row):
     # is not enough: it could be activated again during recovery.
     require(row["ActiveState"] == "inactive" and row["SubState"] == "dead"
             and row["Job"] in ("", "0")
-            and ((row["LoadState"] == "masked" and row["UnitFileState"] in
-                  ("masked", "masked-runtime"))
+            and ((row["LoadState"] == "masked" and row["UnitFileState"] == "masked")
                  or (row["LoadState"] == "not-found" and row["UnitFileState"] == "")),
             "writer-boundary-ingress-not-blocked")
     return row
