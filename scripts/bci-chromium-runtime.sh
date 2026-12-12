@@ -66,6 +66,13 @@ Acquire::http::Timeout "20";
 Acquire::https::Timeout "20";
 Acquire::Retries "2";
 APT
+    # Browser dependencies use Ubuntu packages. Scope only this ephemeral
+    # runner invocation to its recognized signed Ubuntu source file.
+    if [[ -f "$scratch/original.sources" ]] &&
+        python3 scripts/bci_apt_mirror.py --check-ubuntu-only "$sources"; then
+      printf 'Dir::Etc::sourcelist "%s";\nDir::Etc::sourceparts "-";\n' "$sources" >> "$scratch/network.conf"
+      source_mode="${source_mode}+ubuntu-only"
+    fi
     if [[ "${BCI_APT_CACHE_ELIGIBLE:-}" == true ]]; then
       cache="$RUNNER_TEMP/bci-apt-downloads"
       # The archive used by APT is newly created and root-owned. No cache

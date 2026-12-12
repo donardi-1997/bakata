@@ -1,6 +1,6 @@
 import unittest
 
-from bci_apt_mirror import rewrite
+from bci_apt_mirror import rewrite, ubuntu_only
 
 SOURCE = ("Types: deb\n"
           "URIs: http://us-east-1.ec2.archive.ubuntu.com/ubuntu/\n"
@@ -34,6 +34,28 @@ class AptMirrorTests(unittest.TestCase):
         for source in variants:
             with self.subTest(source=source):
                 self.assertEqual(rewrite(source), source)
+
+    def test_ubuntu_only_requires_complete_signed_noble_sources(self):
+        complete = SOURCE + "\n" + SOURCE.replace(
+            "noble noble-updates noble-backports", "noble-security")
+        self.assertTrue(ubuntu_only(complete))
+        self.assertTrue(ubuntu_only(rewrite(complete)))
+        self.assertTrue(ubuntu_only(complete.replace(
+            "http://us-east-1.ec2.archive.ubuntu.com/ubuntu/",
+            "mirror+file:/etc/apt/apt-mirrors.txt")))
+        for source in (
+            SOURCE, "", complete.replace("noble-security", "jammy"),
+            complete.replace("ubuntu-archive-keyring.gpg", "other.gpg"),
+            complete.replace("Types: deb", "Types: deb deb-src"),
+            complete + "Trusted: yes\n",
+            complete + "URIs: https://example.invalid/ubuntu\n",
+            complete.replace("http://us-east-1.ec2.archive.ubuntu.com/ubuntu/",
+                             "https://packages.microsoft.com/ubuntu/24.04/prod"),
+            complete.replace("Suites:", "Enabled: no\nSuites:"),
+            complete.replace("Components: main", "Components: other"),
+        ):
+            with self.subTest(source=source):
+                self.assertFalse(ubuntu_only(source))
 
 
 if __name__ == "__main__":

@@ -142,3 +142,7 @@ Próximo punto de decisión: validar SHA exacto, integrar para permitir
 publicación desde main protegido y medir recuperación persistente.
 No es razonable seguir atribuyendo los cambios de latencia al cache
 mientras todas las ejecuciones sigan siendo misses.
+
+## Incidencia recurrente — fuente ajena a Chromium
+
+Foundation 48929359867, job browser_product_account 150487542999: HTTP 403 del repositorio Microsoft Ubuntu 24.04 durante apt-get update, aun con los índices Ubuntu accesibles. La instalación de dependencias Playwright es obligatoria. Solo en el runner efímero Noble x64 y con un archivo ubuntu.sources reconocido, root-owned y firmado con el keyring Ubuntu, la configuración temporal de APT limita esa operación a las fuentes Ubuntu. No se elimina el repositorio Microsoft, no se toleran errores de firma ni se omiten dependencias. Layout desconocido conserva la ruta previa; si la instalación falla, el job falla. Se conserva la limpieza EXIT y la validación de caché. El nuevo helper exige cobertura noble, noble-updates y noble-security y rechaza campos desconocidos. Pendiente prueba real del runner y Full CI exacto.
