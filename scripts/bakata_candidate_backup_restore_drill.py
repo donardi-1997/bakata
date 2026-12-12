@@ -19,6 +19,7 @@ import tarfile
 import tempfile
 import time
 
+import bakata_candidate_identity as identity
 import bakata_candidate_wp_drill as candidate
 from bakata_candidate_backup import ROOT, LOCK, FILES
 
@@ -159,9 +160,13 @@ def restore_database(dump):
 
 
 def drill(name):
-    if (os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-0-229"
-            or re.fullmatch(r"backup-[0-9]{8}T[0-9]{6}Z", name) is None):
+    if os.geteuid() or re.fullmatch(r"backup-[0-9]{8}T[0-9]{6}Z", name) is None:
         raise ValueError("wrong-candidate-or-backup-name")
+    # Exactly the reviewed origin or destination host, never a wildcard.
+    try:
+        running = identity.host(Path("/proc/sys/kernel/hostname").read_text().strip())
+    except ValueError:
+        raise ValueError("wrong-candidate-or-backup-name") from None
     os.umask(0o077)
     fd = os.open(LOCK, os.O_RDWR | os.O_NOFOLLOW)
     with os.fdopen(fd, "a+b") as lock:
@@ -176,11 +181,13 @@ def drill(name):
             raise ValueError("unsafe-backup-receipt")
         receipt = json.loads(receipt_file.read_text())
         if (receipt.get("schema") != "bakata-candidate-backup-v1"
-                or receipt.get("candidate") != "bakata-prod-2gb"
                 or receipt.get("isolated") is not True
                 or receipt.get("production_activated") is not False
                 or set(receipt.get("files", {})) != set(FILES)):
             raise ValueError("backup-receipt-mismatch")
+        # The backup names the host that produced it; this process runs on a
+        # separately pinned host. Origin->destination is the migration path.
+        source, running = identity.restore_pair(running.hostname, receipt.get("candidate"))
         for filename in FILES:
             path = base / filename
             if path.is_symlink() or sha(path) != receipt["files"][filename]:
@@ -191,8 +198,11 @@ def drill(name):
         with tempfile.TemporaryDirectory(prefix=".restore-", dir=ROOT) as temporary:
             file_count = restore_files(base / FILES[1], Path(temporary))
             table_count = restore_database(base / FILES[0])
-        result = {"schema": "bakata-candidate-backup-restore-v1",
-                  "status": "verified-disposable-restore", "candidate": "bakata-prod-2gb",
+        result = {"schema": "bakata-candidate-backup-restore-v2",
+                  "status": "verified-disposable-restore",
+                  "source_candidate": source.candidate,
+                  "restore_candidate": running.candidate,
+                  "restore_hostname": running.hostname,
                   "backup_receipt_sha256": sha(receipt_file),
                   "restored_file_count": file_count, "restored_table_count": table_count,
                   "network": "none", "production_activated": False,

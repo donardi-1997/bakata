@@ -12,7 +12,13 @@ import re
 
 REMOTE_SCHEMA = "bakata-remote-backup-v1"
 DRILL_SCHEMA = "bakata-candidate-backup-restore-v1"
+DRILL_SCHEMA_V2 = "bakata-candidate-backup-restore-v2"
+# Two reviewed hosts only. Kept local because this directory is not a package;
+# scripts/test_bakata_ops_backup_receipts.py cross-checks the shared registry.
 CANDIDATE = "bakata-prod-2gb"
+DESTINATION = "bakata-prod-4gb"
+CANDIDATES = frozenset((CANDIDATE, DESTINATION))
+HOSTS = {CANDIDATE: "ip-172-26-0-229", DESTINATION: "ip-172-26-7-217"}
 SHA = re.compile(r"[a-f0-9]{40}")
 SHA256 = re.compile(r"[a-f0-9]{64}")
 REQUIRED_OBJECTS = ("database.sql.gz", "wordpress.tar.gz", "receipt.json", "restore-drill-receipt.json")
@@ -36,7 +42,8 @@ def remote_receipt(value, now=None):
     """Availability, reported integrity and freshness of the remote copy."""
     unknown = {"available": "unknown", "integrity": "unknown", "freshness": "unknown",
                "captured": None, "source_commit": None, "restore_verified": False}
-    if type(value) is not dict or value.get("schema") != REMOTE_SCHEMA or value.get("candidate") != CANDIDATE:
+    if (type(value) is not dict or value.get("schema") != REMOTE_SCHEMA
+            or value.get("candidate") not in CANDIDATES):
         return unknown
     objects = value.get("objects")
     if type(objects) is not dict:
@@ -71,9 +78,22 @@ def remote_receipt(value, now=None):
 def restore_receipt(value):
     """Outcome of the disposable drill only; never a production restore claim."""
     unknown = {"state": "unknown", "tables": None, "files": None, "network": None}
-    if type(value) is not dict or value.get("schema") != DRILL_SCHEMA:
+    if type(value) is not dict:
         return unknown
-    if (value.get("candidate") != CANDIDATE or value.get("deployment_authorized") is not False
+    schema = value.get("schema")
+    if schema == DRILL_SCHEMA:
+        # v1 has no restore-host binding and was only produced on the origin.
+        if value.get("candidate") != CANDIDATE:
+            return unknown
+    elif schema == DRILL_SCHEMA_V2:
+        source, running = value.get("source_candidate"), value.get("restore_candidate")
+        if (source not in CANDIDATES or running not in CANDIDATES
+                or value.get("restore_hostname") != HOSTS.get(running)
+                or (source == DESTINATION and running == CANDIDATE)):
+            return unknown
+    else:
+        return unknown
+    if (value.get("deployment_authorized") is not False
             or value.get("production_activated") is not False or value.get("network") != "none"):
         return unknown
     tables, files = value.get("restored_table_count"), value.get("restored_file_count")

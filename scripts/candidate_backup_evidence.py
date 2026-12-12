@@ -5,6 +5,8 @@ import json
 import re
 from pathlib import Path
 
+import bakata_candidate_identity as identity
+
 FILES = ("database.sql.gz", "wordpress.tar.gz")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 NAME = re.compile(r"backup-[0-9]{8}T[0-9]{6}Z\Z")
@@ -43,7 +45,7 @@ def verify(directory):
     if not isinstance(receipt, dict) or set(receipt) != expected:
         raise ValueError("invalid backup receipt")
     if (receipt["schema"] != "bakata-candidate-backup-v1"
-            or receipt["candidate"] != "bakata-prod-2gb"
+            or receipt["candidate"] not in identity.BY_CANDIDATE
             or receipt["isolated"] is not True
             or receipt["production_activated"] is not False
             or not isinstance(receipt["source_commit"], str)
@@ -61,14 +63,28 @@ def verify(directory):
             raise ValueError("backup bytes mismatch")
     restore_path = directory / "restore-drill-receipt.json"
     restore = read_receipt(restore_path)
-    keys = {"schema", "status", "candidate", "backup_receipt_sha256",
-            "restored_file_count", "restored_table_count", "network",
-            "production_activated", "deployment_authorized"}
-    if not isinstance(restore, dict) or set(restore) != keys:
+    legacy_keys = {"schema", "status", "candidate", "backup_receipt_sha256",
+                   "restored_file_count", "restored_table_count", "network",
+                   "production_activated", "deployment_authorized"}
+    explicit_keys = {"schema", "status", "source_candidate", "restore_candidate",
+                     "restore_hostname", "backup_receipt_sha256",
+                     "restored_file_count", "restored_table_count", "network",
+                     "production_activated", "deployment_authorized"}
+    if not isinstance(restore, dict):
         raise ValueError("invalid restore receipt")
-    if (restore["schema"] != "bakata-candidate-backup-restore-v1"
-            or restore["status"] != "verified-disposable-restore"
-            or restore["candidate"] != "bakata-prod-2gb"
+    if restore.get("schema") == "bakata-candidate-backup-restore-v1":
+        if set(restore) != legacy_keys:
+            raise ValueError("invalid restore receipt")
+        # v1 has no restore-host binding and was only produced on the origin.
+        identity.legacy_restore(restore["candidate"])
+    elif restore.get("schema") == "bakata-candidate-backup-restore-v2":
+        if set(restore) != explicit_keys:
+            raise ValueError("invalid restore receipt")
+        identity.receipt_pair(restore["source_candidate"], restore["restore_candidate"],
+                              restore["restore_hostname"])
+    else:
+        raise ValueError("invalid restore receipt")
+    if (restore["status"] != "verified-disposable-restore"
             or restore["backup_receipt_sha256"] != digest(receipt_path)
             or type(restore["restored_file_count"]) is not int
             or restore["restored_file_count"] < 100

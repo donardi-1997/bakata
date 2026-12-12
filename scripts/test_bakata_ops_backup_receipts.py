@@ -5,7 +5,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "infra/ops-control"))
+sys.path.insert(0, str(ROOT / "scripts"))
 import backup_receipts as receipts  # noqa: E402
+import bakata_candidate_identity as identity  # noqa: E402
 
 NOW = dt.datetime(2026, 12, 9, 20, 0, tzinfo=dt.timezone.utc)
 
@@ -23,6 +25,15 @@ def drill():
             "deployment_authorized": False, "network": "none", "production_activated": False,
             "restored_file_count": 10100, "restored_table_count": 72,
             "schema": "bakata-candidate-backup-restore-v1", "status": "verified-disposable-restore"}
+
+
+def drill_v2():
+    return {"backup_receipt_sha256": "d" * 64, "deployment_authorized": False,
+            "network": "none", "production_activated": False,
+            "restore_candidate": "bakata-prod-4gb", "restore_hostname": "ip-172-26-7-217",
+            "restored_file_count": 10100, "restored_table_count": 72,
+            "schema": "bakata-candidate-backup-restore-v2",
+            "source_candidate": "bakata-prod-2gb", "status": "verified-disposable-restore"}
 
 
 class BackupReceiptTests(unittest.TestCase):
@@ -55,6 +66,28 @@ class BackupReceiptTests(unittest.TestCase):
                        dict(drill(), deployment_authorized=True), dict(drill(), restored_table_count=0),
                        dict(drill(), status="restored-in-production")):
             self.assertEqual(receipts.restore_receipt(broken)["state"], "unknown")
+
+    def test_explicit_restore_receipt_binds_both_pinned_identities(self):
+        d = receipts.restore_receipt(drill_v2())
+        self.assertEqual((d["state"], d["tables"], d["files"]), ("verified-disposable", 72, 10100))
+        for broken in (dict(drill_v2(), restore_hostname="ip-172-26-0-229"),
+                       dict(drill_v2(), restore_candidate="bakata-prod-2gb"),
+                       dict(drill_v2(), source_candidate="bakata-prod-4gb",
+                            restore_candidate="bakata-prod-2gb",
+                            restore_hostname="ip-172-26-0-229"),
+                       dict(drill_v2(), source_candidate="other"),
+                       dict(drill_v2(), restore_hostname="ip-172-26-9-9")):
+            self.assertEqual(receipts.restore_receipt(broken)["state"], "unknown")
+
+    def test_legacy_restore_receipt_is_origin_only(self):
+        self.assertEqual(receipts.restore_receipt(drill())["state"], "verified-disposable")
+        self.assertEqual(
+            receipts.restore_receipt(dict(drill(), candidate="bakata-prod-4gb"))["state"], "unknown")
+
+    def test_pinned_hosts_match_shared_identity(self):
+        self.assertEqual(receipts.CANDIDATES, frozenset(identity.BY_CANDIDATE))
+        for name, row in identity.BY_CANDIDATE.items():
+            self.assertEqual(receipts.HOSTS[name], row.hostname)
 
     def test_no_payload_is_accepted_or_returned(self):
         value = dict(remote(), objects=dict(remote()["objects"], **{"database.sql.gz": {

@@ -66,6 +66,34 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify(self.base)
 
+    def test_explicit_restore_receipt_accepts_origin_on_destination(self):
+        self.restore = {"schema": "bakata-candidate-backup-restore-v2",
+                        "status": "verified-disposable-restore",
+                        "source_candidate": "bakata-prod-2gb",
+                        "restore_candidate": "bakata-prod-4gb",
+                        "restore_hostname": "ip-172-26-7-217",
+                        "backup_receipt_sha256": self.receipt_hash(),
+                        "restored_file_count": 100, "restored_table_count": 72,
+                        "network": "none", "production_activated": False,
+                        "deployment_authorized": False}
+        self.write_restore()
+        self.assertEqual(verify(self.base)["status"], "local-evidence-consistent")
+        for broken in (dict(self.restore, restore_hostname="ip-172-26-0-229"),
+                       dict(self.restore, restore_candidate="bakata-prod-2gb"),
+                       dict(self.restore, source_candidate="bakata-prod-4gb",
+                            restore_candidate="bakata-prod-2gb",
+                            restore_hostname="ip-172-26-0-229")):
+            (self.base / "restore-drill-receipt.json").write_text(
+                json.dumps(broken), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                verify(self.base)
+
+    def test_legacy_restore_receipt_is_origin_only(self):
+        self.restore["candidate"] = "bakata-prod-4gb"
+        self.write_restore()
+        with self.assertRaises(ValueError):
+            verify(self.base)
+
     def test_extra_and_duplicate_keys_fail(self):
         self.restore["deployment_authorized"] = True
         self.write_restore()

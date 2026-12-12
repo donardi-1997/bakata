@@ -14,6 +14,8 @@ import stat
 import tempfile
 from pathlib import Path
 
+import bakata_candidate_identity as candidate_identity
+
 BUCKET = "bakata-prod-candidate-backups-765761474007-us-east-1"
 ACCOUNT = "765761474007"
 PREFIX = "rehearsals/backup-20261209T130701Z/attempt-01/"
@@ -199,7 +201,8 @@ def validate_local(files):
     backup = parse_json(files["receipt.json"])
     restore = parse_json(files["restore-drill-receipt.json"])
     if (not isinstance(backup, dict) or backup.get("schema") != "bakata-candidate-backup-v1"
-            or backup.get("candidate") != "bakata-prod-2gb" or backup.get("isolated") is not True
+            or backup.get("candidate") not in candidate_identity.BY_CANDIDATE
+            or backup.get("isolated") is not True
             or backup.get("production_activated") is not False
             or backup.get("files") != {n: sha(files[n]) for n in FILES[:2]}
             or not isinstance(backup.get("source_commit"), str)
@@ -207,9 +210,29 @@ def validate_local(files):
             or not isinstance(backup.get("runtime_digest"), str)
             or not HASH.fullmatch(backup["runtime_digest"])):
         raise ValueError("backup receipt mismatch")
-    if (not isinstance(restore, dict) or restore.get("schema") != "bakata-candidate-backup-restore-v1"
-            or restore.get("status") != "verified-disposable-restore"
-            or restore.get("candidate") != "bakata-prod-2gb" or restore.get("network") != "none"
+    legacy_keys = {"schema", "status", "candidate", "backup_receipt_sha256",
+                   "restored_file_count", "restored_table_count", "network",
+                   "production_activated", "deployment_authorized"}
+    explicit_keys = {"schema", "status", "source_candidate", "restore_candidate",
+                     "restore_hostname", "backup_receipt_sha256",
+                     "restored_file_count", "restored_table_count", "network",
+                     "production_activated", "deployment_authorized"}
+    if not isinstance(restore, dict):
+        raise ValueError("local restore receipt mismatch")
+    if restore.get("schema") == "bakata-candidate-backup-restore-v1":
+        if set(restore) != legacy_keys:
+            raise ValueError("local restore receipt mismatch")
+        # v1 has no restore-host binding and was only produced on the origin.
+        candidate_identity.legacy_restore(restore["candidate"])
+    elif restore.get("schema") == "bakata-candidate-backup-restore-v2":
+        if set(restore) != explicit_keys:
+            raise ValueError("local restore receipt mismatch")
+        candidate_identity.receipt_pair(restore["source_candidate"], restore["restore_candidate"],
+                                        restore["restore_hostname"])
+    else:
+        raise ValueError("local restore receipt mismatch")
+    if (restore.get("status") != "verified-disposable-restore"
+            or restore.get("network") != "none"
             or restore.get("production_activated") is not False
             or restore.get("deployment_authorized") is not False
             or restore.get("backup_receipt_sha256") != sha(files["receipt.json"])
