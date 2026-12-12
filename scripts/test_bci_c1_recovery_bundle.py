@@ -56,10 +56,46 @@ class RecoveryBundleTests(unittest.TestCase):
         self.assertEqual(builder.build(ROOT, self.source)[0], self.raw)
         receipt = builder.verify(ROOT, self.source, self.raw)
         self.assertEqual(receipt["modules"], 18)
+        self.assertEqual(receipt["frozen_sources"], 59)
         self.assertEqual(receipt["bundle_sha256"], self.digest)
         self.assertFalse(receipt["installation_authorized"])
         self.assertEqual(set(self.validate()), set(contract.SOURCES))
         self.assertNotIn(contract.BOOTSTRAP_SOURCE, package.sources())
+
+    def test_frozen_source_reconstructs_exact_archive_without_git(self):
+        from unittest.mock import patch
+        _, blobs = self.validate(with_sources=True)
+        expected = package.archive_bytes(ROOT, self.source)
+        with patch.object(package.subprocess, "check_output", side_effect=AssertionError("Git unavailable")):
+            repository = package.FrozenSource(self.source, blobs)
+            self.assertEqual(package.archive_bytes(repository, self.source), expected)
+            package.verify_archive(repository, self.source, expected)
+            with self.assertRaisesRegex(ValueError, "commit-drift"):
+                package.archive_bytes(repository, "a"*40)
+            incomplete = dict(blobs)
+            incomplete.pop(next(iter(package.sources())))
+            with self.assertRaisesRegex(ValueError, "frozen-source-binding"):
+                package.archive_bytes(package.FrozenSource(self.source, incomplete), self.source)
+
+    def test_altered_frozen_source_refused(self):
+        member = "source/" + next(iter(package.sources()))
+        def mutate(name, raw):
+            return raw + b"\n# changed" if name == member else raw
+        with self.assertRaisesRegex(ValueError, "source-drift"):
+            self.validate(self.repack(mutate=mutate))
+
+    def test_cold_request_never_accepts_action_or_path_override(self):
+        payload, blobs = self.validate(with_sources=True)
+        request = dict(schema="bakata-c1-cold-observation-request-v1",
+                       source_commit=self.source, bundle_sha256=self.digest,
+                       archive_sha256="a"*64, review_sha256="b"*64,
+                       boundary_sha256="c"*64, original_boot_id="11111111-1111-1111-1111-111111111111",
+                       cold_review_sha256="d"*64)
+        for changes in (dict(action="rollback"), dict(repository="/tmp"),
+                        dict(bundle_sha256="e"*64), dict(source_commit="f"*40)):
+            with self.assertRaisesRegex(ValueError, "cold-request-binding"):
+                contract.observe_cold(payload, blobs, source=self.source,
+                                      bundle_digest=self.digest, request=dict(request, **changes))
 
     def test_wrong_source_digest_and_bootstrap_refused(self):
         for changes in (dict(source="a"*40), dict(digest="b"*64),
@@ -102,9 +138,13 @@ from pathlib import Path
 spec = importlib.util.spec_from_file_location('recovery', sys.argv[1])
 r = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
-payload = r.validate_bundle(Path(sys.argv[2]).read_bytes(), source=sys.argv[3],
-                            digest=sys.argv[4], bootstrap_digest=sys.argv[5])
-print(json.dumps(r.probe(payload)))
+payload, blobs = r.validate_bundle(Path(sys.argv[2]).read_bytes(), source=sys.argv[3],
+                                    digest=sys.argv[4], bootstrap_digest=sys.argv[5], with_sources=True)
+import subprocess
+def forbidden(*args, **kwargs):
+    raise AssertionError("Git unavailable")
+subprocess.check_output = forbidden
+print(json.dumps(r.probe(payload, source=sys.argv[3], blobs=blobs)))
 """
             result = subprocess.run(
                 [sys.executable, "-I", "-S", "-B", "-c", program,
@@ -116,6 +156,9 @@ print(json.dumps(r.probe(payload)))
             receipt = json.loads(result.stdout)
             self.assertEqual(receipt["state"], "recovery-modules-verified")
             self.assertEqual(receipt["modules"], 18)
+            self.assertEqual(receipt["frozen_sources"], 59)
+            self.assertEqual(receipt["host_archive_sha256"],
+                             contract.sha(package.archive_bytes(ROOT, self.source)))
             self.assertFalse(receipt["native_execution_performed"])
             self.assertFalse(receipt["activation_authorized"])
 
