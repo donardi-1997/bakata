@@ -65,6 +65,9 @@ locales privadas.
   Una ruta desconocida falla cerrada antes de leer bytes.
 - Import usa staging privado con lock por destino, limpia solo staging obsoleto propio y
   publica con `rename` atómico bajo un directorio padre privado; nunca deja final parcial.
+  El lock rechaza ancestros escribibles por otros: root-owned `0777`/`0775` sin sticky se
+  rechazan, `1777` sticky se permite (excepción de protocolo tipo `/tmp`), y `0755`/`0700`
+  se aceptan. Un ancestro del usuario con escritura para otros se rechaza sin excepción.
 - Recibos con SHA-256 e identidad (`dev`, `ino`, tamaño, mtime, modo, uid, gid, nlink) de
   origen y destino; metadatos JSON antes/después. En plataformas sin semántica POSIX el
   recibo declara `platform.mode_exact=false`; no se afirma preservación exacta.

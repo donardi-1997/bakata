@@ -841,6 +841,58 @@ class MigrationTests(unittest.TestCase):
             with migration._operation_lock(fifo):
                 pass
 
+    @unittest.skipUnless(os.name == "posix", "POSIX ancestor semantics required")
+    def test_operation_lock_rejects_writable_ancestor_before_open(self):
+        unsafe = self.base / "unsafe-ancestor"
+        unsafe.mkdir()
+        os.chmod(unsafe, 0o777)
+        with self.assertRaisesRegex(ValueError, "Writable-by-others"):
+            migration._trusted_parent(unsafe)
+        with self.assertRaisesRegex(ValueError, "Writable-by-others"):
+            with migration._operation_lock(unsafe / "x.lock"):
+                pass
+        self.assertFalse((unsafe / "x.lock").exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX ancestor semantics required")
+    def test_root_sticky_ancestor_allowed_but_nonroot_sticky_rejected(self):
+        sticky = self.base / "sticky-ancestor"
+        sticky.mkdir()
+        os.chmod(sticky, 0o1777)
+        if os.getuid() == 0:
+            self.assertEqual(migration._trusted_parent(sticky), sticky)
+            with migration._operation_lock(sticky / "x.lock"):
+                pass
+        else:
+            with self.assertRaisesRegex(ValueError, "Writable-by-others"):
+                migration._trusted_parent(sticky)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX ancestor semantics required")
+    def test_root_owned_non_sticky_ancestor_modes(self):
+        for mode in (0o775, 0o777):
+            unsafe = self.base / f"unsafe-{mode:04o}"
+            unsafe.mkdir()
+            os.chmod(unsafe, mode)
+            with self.assertRaisesRegex(ValueError, "Writable-by-others"):
+                migration._trusted_parent(unsafe)
+        for mode in (0o755, 0o700):
+            safe = self.base / f"safe-{mode:04o}"
+            safe.mkdir()
+            os.chmod(safe, mode)
+            self.assertEqual(migration._trusted_parent(safe), safe)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX ancestor semantics required")
+    def test_unsafe_ancestor_blocks_before_output_staging(self):
+        unsafe = self.base / "unsafe-output"
+        unsafe.mkdir()
+        os.chmod(unsafe, 0o777)
+        target = unsafe / "package"
+        with self.assertRaisesRegex(ValueError, "Writable-by-others"):
+            migration.export_package(
+                self.fixture.root, self.fixture.archive, target,
+                now=self.now, expect=self.fixture.expectation)
+        self.assertFalse(target.exists())
+        self.assertEqual(list(unsafe.glob(".package.staging-*")), [])
+
     def test_operation_lock_rejects_symlink_ancestor(self):
         real = self.base / "real-parent"
         real.mkdir()

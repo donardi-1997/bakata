@@ -235,9 +235,14 @@ def _trusted_parent(directory):
         if os.name == "posix":
             mode = stat.S_IMODE(info.st_mode)
             if info.st_uid == 0:
-                pass  # root-owned system ancestor is trusted
+                # Root ownership alone is not immutability: a world-writable
+                # ancestor without the sticky bit can rename a private leaf.
+                # Root-owned sticky directories (/tmp 1777) are the explicit
+                # protocol exception; 0755/0700 are accepted.
+                if mode & 0o022 and not mode & stat.S_ISVTX:
+                    raise ValueError(f"Writable-by-others ancestor refused: {current}")
             elif info.st_uid == os.getuid():
-                if mode & 0o022:
+                if mode & 0o022:  # no sticky exception for a non-root owner
                     raise ValueError(f"Writable-by-others ancestor refused: {current}")
             else:
                 raise ValueError(f"Untrusted directory ancestor: {current}")
@@ -1098,15 +1103,12 @@ def export_package(root, archive, output, *, now, expect=None):
         raise ValueError("Output must be disjoint from the source")
     inventory_before = _tree_inventory(root, archive)
     source = inspect_source(root, archive, expect=expect)
-    staging = _staging_directory(output)
     lock = _operation_lock(output.parent / f".{output.name}.lock")
+    lock.__enter__()
+    staging = None
     try:
-        lock.__enter__()
-    except BaseException:
-        _discard_staging(staging)
-        raise
-    try:
-        _cleanup_stale_staging(output, keep=staging)
+        _cleanup_stale_staging(output)
+        staging = _staging_directory(output)
         package_root = staging / "root"
         package_archive = staging / "archive"
         package_root.mkdir(mode=0o700)
@@ -1472,15 +1474,12 @@ def import_package(package, destination, *, now, expect_export_sha256):
     if os.path.lexists(destination):
         raise ValueError("Fresh final destination required")
     package_inventory = _package_inventory(package)
-    staging = _staging_directory(destination)
     lock = _operation_lock(destination.parent / f".{destination.name}.lock")
+    lock.__enter__()
+    staging = None
     try:
-        lock.__enter__()
-    except BaseException:
-        _discard_staging(staging)
-        raise
-    try:
-        _cleanup_stale_staging(destination, keep=staging)
+        _cleanup_stale_staging(destination)
+        staging = _staging_directory(destination)
         staging_root = staging / "root"
         staging_archive = staging / "archive"
         staging_root.mkdir(mode=0o700)
