@@ -109,15 +109,21 @@ class WriterBoundaryTests(unittest.TestCase):
     def test_review_is_observation_not_authorization(self):
         digest, machine = "a"*64, "b"*64
         expected = {"ingress": {"fixture": self.masked}, "processes": {"123": {"fixture": True}}}
-        policy = dict(schema=boundary.SCHEMA, machine_sha256=machine,
+        boot = "11111111-1111-1111-1111-111111111111"
+        policy = dict(schema=boundary.SCHEMA, machine_sha256=machine, boot_id=boot,
                       maintenance_review_sha256=digest, review="independent fixture",
                       expected=expected)
         raw = json.dumps(policy).encode()
-        with patch.object(boundary.admission, "require_identity", return_value=machine), \
+        with patch.object(boundary, "boot_id", return_value=boot), \
+                patch.object(boundary.admission, "require_identity", return_value=machine), \
                 patch.object(boundary, "read_policy", return_value=raw), \
                 patch.object(boundary, "collect_ingress", return_value=expected["ingress"]) as ingress, \
                 patch.object(boundary, "collect_processes", return_value=expected["processes"]) as processes:
             receipt = boundary.observe(review_sha256=digest, machine=machine)
+            self.assertEqual(receipt["boot_id"], boot)
+            with patch.object(boundary, "boot_id", return_value="22222222-2222-2222-2222-222222222222"):
+                with self.assertRaisesRegex(ValueError, "boot-drift"):
+                    boundary.observe(review_sha256=digest, machine=machine)
             self.assertFalse(receipt["writer_exclusion_proven"])
             self.assertFalse(receipt["installation_authorized"])
             self.assertEqual(ingress.call_count, 2)

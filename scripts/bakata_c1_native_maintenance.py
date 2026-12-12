@@ -130,7 +130,7 @@ def prior_inventory(tx, barrier, review, *, recovering):
 
 
 def execute(*, action, repository, source, archive, digest, review_sha256,
-            writer_fence, boundary_sha256):
+            writer_fence, boundary_sha256, original_boot_id):
     """Hold independent writer exclusion, package lease and operations lease.
 
     writer_fence is a mandatory trusted context manager supplied by a future
@@ -141,6 +141,8 @@ def execute(*, action, repository, source, archive, digest, review_sha256,
     require(action in ACTIONS and callable(writer_fence), "native-writer-fence-required")
     require(admission.valid_digest(review_sha256), "native-review-digest")
     require(admission.valid_digest(boundary_sha256), "native-writer-boundary-digest")
+    require(boundary.valid_boot_id(original_boot_id) and boundary.boot_id() == original_boot_id,
+            "native-boot-changed-cold-review-required")
     recovering = action in ("rollback", "release-rolled-back")
     machine = admission.require_identity()
     raw = read_review()
@@ -155,6 +157,7 @@ def execute(*, action, repository, source, archive, digest, review_sha256,
     tx = NativeTransaction(repository, source, archive, digest,
                            review_sha256=review_sha256, machine=machine)
     tx.binding["writer_boundary_sha256"] = boundary_sha256
+    tx.binding["original_boot_id"] = original_boot_id
     pins = dispatch.pinned_independent(repository, source)
     barrier = NativeBarrier(tx)
     expected = review["expected"]
@@ -172,7 +175,8 @@ def execute(*, action, repository, source, archive, digest, review_sha256,
                 verify_writers()
                 validate()
                 evidence = boundary.observe(review_sha256=review_sha256, machine=machine)
-                require(evidence["policy_sha256"] == boundary_sha256,
+                require(evidence["policy_sha256"] == boundary_sha256
+                        and evidence["boot_id"] == original_boot_id,
                         "native-writer-boundary-drift")
                 if arming:
                     require(action == "install" and pending
@@ -196,8 +200,11 @@ def execute(*, action, repository, source, archive, digest, review_sha256,
                         "native-runtime-inventory-drift")
                 verify_writers()
                 validate()
-                require(boundary.observe(review_sha256=review_sha256, machine=machine)
-                        ["policy_sha256"] == boundary_sha256, "native-writer-boundary-drift")
+                evidence = boundary.observe(review_sha256=review_sha256, machine=machine)
+                require(evidence["policy_sha256"] == boundary_sha256
+                        and evidence["boot_id"] == original_boot_id
+                        and boundary.boot_id() == original_boot_id,
+                        "native-writer-boundary-drift")
 
             names = guard.pending_names(barrier.state)
             pending = bool(names)

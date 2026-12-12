@@ -14,7 +14,8 @@ import bakata_c1_host_install_admission as admission
 import bakata_c1_host_containment as host
 
 POLICY = Path("/etc/bakata-commerce/native-writer-boundary.json")
-SCHEMA = "bakata-c1-local-writer-boundary-v1"
+SCHEMA = "bakata-c1-local-writer-boundary-v2"
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 INGRESS = (
     "amazon-ssm-agent.service", "snap.amazon-ssm-agent.amazon-ssm-agent.service",
     "ssh.service", "ssh.socket", "sshd.service", "sshd.socket",
@@ -23,6 +24,17 @@ PROPS = ("LoadState", "ActiveState", "SubState", "UnitFileState", "Job")
 PROC = Path("/proc")
 MAX_PROCESSES = 4096
 require = admission.require
+
+
+def valid_boot_id(value):
+    return isinstance(value, str) and re.fullmatch(
+        "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", value) is not None
+
+
+def boot_id():
+    value = BOOT_ID.read_text(encoding="ascii").strip()
+    require(valid_boot_id(value), "writer-boundary-invalid-boot-id")
+    return value
 
 
 def ingress_row(row):
@@ -124,24 +136,27 @@ def observe(*, review_sha256, machine):
     require(admission.valid_digest(review_sha256) and admission.valid_digest(machine),
             "writer-boundary-binding")
     require(admission.require_identity() == machine, "writer-boundary-host-drift")
+    boot = boot_id()
     raw = read_policy()
     policy = admission.parse(raw)
     require(type(policy) is dict and set(policy) == {
-        "schema", "machine_sha256", "maintenance_review_sha256", "review", "expected"
+        "schema", "machine_sha256", "maintenance_review_sha256", "boot_id", "review", "expected"
     } and policy["schema"] == SCHEMA and policy["machine_sha256"] == machine
         and policy["maintenance_review_sha256"] == review_sha256
         and isinstance(policy["review"], str) and bool(policy["review"].strip())
         and type(policy["expected"]) is dict
         and set(policy["expected"]) == {"ingress", "processes"},
         "writer-boundary-policy")
+    require(policy["boot_id"] == boot, "writer-boundary-boot-drift")
     def collect():
         return {"ingress": collect_ingress(host.command), "processes": collect_processes()}
     actual = collect()
     require(actual == policy["expected"] and collect() == actual
-            and read_policy() == raw and admission.require_identity() == machine,
+            and read_policy() == raw and admission.require_identity() == machine
+            and boot_id() == boot,
             "writer-boundary-inventory-drift")
     return {"state": "reviewed-local-boundary-observed",
-            "policy_sha256": admission.sha(raw), "machine_sha256": machine,
+            "policy_sha256": admission.sha(raw), "machine_sha256": machine, "boot_id": boot,
             "maintenance_review_sha256": review_sha256,
             "writer_exclusion_proven": False, "installation_authorized": False,
             "deployment_authorized": False, "activation_authorized": False}

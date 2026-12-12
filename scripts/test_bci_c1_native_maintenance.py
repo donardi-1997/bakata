@@ -63,6 +63,7 @@ class NativeMaintenanceTests(unittest.TestCase):
             self.before[name] = engine.snapshot(path)
         self.changed = next(name for name in self.plan if self.before[name] != self.plan[name])
         self.machine = "c" * 64
+        self.boot = "11111111-1111-1111-1111-111111111111"
         self.now = dt.datetime(2026, 12, 12, tzinfo=dt.timezone.utc)
         self.runtime = {key: {} for key in native.dispatch.KEYS - {"files"}}
         self.review = dict(schema=native.SCHEMA, host=native.admission.upstream.HOST,
@@ -93,7 +94,8 @@ class NativeMaintenanceTests(unittest.TestCase):
                 datetime=SimpleNamespace(now=lambda tz: self.now), timezone=dt.timezone)}),
             (native.admission, "require_identity", {"return_value": self.machine}),
             (native, "read_review", {"side_effect": lambda: engine.encoded(self.review)}),
-            (native.boundary, "observe", {"return_value": {"policy_sha256": "d"*64}}),
+            (native.boundary, "boot_id", {"return_value": self.boot}),
+            (native.boundary, "observe", {"return_value": {"policy_sha256": "d"*64, "boot_id": self.boot}}),
             (d, "LEASE", {"new": self.lease}),
             (d.outer, "LOCK", {"new": self.ops}),
             (d, "lock_identity", {"side_effect": identity}),
@@ -133,7 +135,7 @@ class NativeMaintenanceTests(unittest.TestCase):
         args = dict(action=action, repository=ROOT, source=self.source,
                     archive=self.archive, digest=self.digest,
                     review_sha256=hashlib.sha256(engine.encoded(self.review)).hexdigest(),
-                    writer_fence=self.fence, boundary_sha256="d"*64)
+                    writer_fence=self.fence, boundary_sha256="d"*64, original_boot_id=self.boot)
         args.update(overrides)
         return native.execute(**args)
 
@@ -233,17 +235,25 @@ class NativeMaintenanceTests(unittest.TestCase):
 
     def test_changed_writer_boundary_cannot_adopt_pending_transaction(self):
         self.execute("install")
-        native.boundary.observe.return_value = {"policy_sha256": "e"*64}
+        native.boundary.observe.return_value = {"policy_sha256": "e"*64, "boot_id": self.boot}
         with self.assertRaisesRegex(ValueError, "barrier-binding"):
             self.execute("rollback", boundary_sha256="e"*64)
         self.blocked()
 
     def test_writer_boundary_digest_drift_blocks_before_arming(self):
-        native.boundary.observe.return_value = {"policy_sha256": "e"*64}
+        native.boundary.observe.return_value = {"policy_sha256": "e"*64, "boot_id": self.boot}
         with self.assertRaisesRegex(ValueError, "writer-boundary-drift"):
             self.execute("install")
         guard.require_clear(self.state)
         self.assert_prior()
+
+    def test_reboot_blocks_warm_rollback_and_release(self):
+        self.execute("install")
+        native.boundary.boot_id.return_value = "22222222-2222-2222-2222-222222222222"
+        for action in native.ACTIONS:
+            with self.assertRaisesRegex(ValueError, "cold-review-required"):
+                self.execute(action)
+        self.blocked()
 
     def test_read_only_review_is_not_write_authority(self):
         self.review["schema"] = native.dispatch.SCHEMA
