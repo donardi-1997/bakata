@@ -33,10 +33,16 @@ jobs:
       - name: BCI contracts — locks, impact, promotion, security and required CI coverage
         run: |
           set -euo pipefail
+          command -v systemd-analyze
           python3 -m unittest discover -s scripts -p 'test_bci_*.py' -v
           python3 scripts/bci_dependencies.py
           python3 scripts/bci_security.py
           python3 scripts/bci_parallel.py --check
+      - name: C1 native root metadata fixture (ephemeral Linux runner)
+        run: |
+          set -euo pipefail
+          sudo -n -u root -g root -- /usr/bin/python3 -B -c 'import os; assert os.geteuid() == os.getegid() == 0'
+          sudo -n -u root -g root -- /usr/bin/python3 -B scripts/test_bci_c1_host_install_admission.py HostInstallAdmissionTests.test_installed_file_metadata_and_links -v
       - name: Restore pinned actionlint binary
         id: actionlint_bin
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -90,7 +96,7 @@ jobs:
           cp /tmp/bakata-bba-synthetic-input.json qa/reports/bba-synthetic-input.json
           python3 -m json.tool /tmp/bakata-bba-synthetic-input.json > /dev/null
       - name: BBA QA dashboard contract and approval boundary
-        run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-bba-dashboard.php
+        run: python3 scripts/bci_image_pull.py php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a && docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-bba-dashboard.php
       - name: BBA QA deployment wrapper syntax
         run: |
           bash -n scripts/bba-qa-deploy.sh
@@ -330,7 +336,7 @@ jobs:
       - name: Backup consistency and isolated restore drill
         env:
           BAKATA_BACKUP_RESTORE_DRILL: '1'
-        run: bash scripts/test-backup-restore.sh
+        run: python3 scripts/bci_image_pull.py --store && bash scripts/test-backup-restore.sh
   intelligence_runtime:
     # Independent Intelligence runtime; no commercial store.
     runs-on: ubuntu-24.04
@@ -399,6 +405,7 @@ jobs:
       - name: Intelligence preview — Python to PHP snapshot contract
         run: |
           docker compose -f services/intelligence/compose.yaml run --rm -T fixture python -m intelligence.admin_export > /tmp/bakata-intelligence-preview.json
+          python3 scripts/bci_image_pull.py php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a
           docker run --rm -i -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-intelligence-preview.php < /tmp/bakata-intelligence-preview.json
       - name: Upload browser QA evidence
         if: always()
@@ -983,10 +990,16 @@ jobs:
       - name: BCI contracts — locks, impact, promotion, security and required CI coverage
         run: |
           set -euo pipefail
+          command -v systemd-analyze
           python3 -m unittest discover -s scripts -p 'test_bci_*.py' -v
           python3 scripts/bci_dependencies.py
           python3 scripts/bci_security.py
           python3 scripts/bci_parallel.py --check
+      - name: C1 native root metadata fixture (ephemeral Linux runner)
+        run: |
+          set -euo pipefail
+          sudo -n -u root -g root -- /usr/bin/python3 -B -c 'import os; assert os.geteuid() == os.getegid() == 0'
+          sudo -n -u root -g root -- /usr/bin/python3 -B scripts/test_bci_c1_host_install_admission.py HostInstallAdmissionTests.test_installed_file_metadata_and_links -v
       - name: Restore pinned actionlint binary
         id: actionlint_bin
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1040,7 +1053,7 @@ jobs:
           cp /tmp/bakata-bba-synthetic-input.json qa/reports/bba-synthetic-input.json
           python3 -m json.tool /tmp/bakata-bba-synthetic-input.json > /dev/null
       - name: BBA QA dashboard contract and approval boundary
-        run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-bba-dashboard.php
+        run: python3 scripts/bci_image_pull.py php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a && docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-bba-dashboard.php
       - name: BBA QA deployment wrapper syntax
         run: |
           bash -n scripts/bba-qa-deploy.sh
@@ -1282,7 +1295,7 @@ jobs:
       - name: Backup consistency and isolated restore drill
         env:
           BAKATA_BACKUP_RESTORE_DRILL: '1'
-        run: bash scripts/test-backup-restore.sh
+        run: python3 scripts/bci_image_pull.py --store && bash scripts/test-backup-restore.sh
   serial_intelligence_runtime:
     # Independent Intelligence runtime; no commercial store.
     if: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.bci_request_id, 'serial-control-') }}
@@ -1353,6 +1366,7 @@ jobs:
       - name: Intelligence preview — Python to PHP snapshot contract
         run: |
           docker compose -f services/intelligence/compose.yaml run --rm -T fixture python -m intelligence.admin_export > /tmp/bakata-intelligence-preview.json
+          python3 scripts/bci_image_pull.py php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a
           docker run --rm -i -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-intelligence-preview.php < /tmp/bakata-intelligence-preview.json
       - name: Upload browser QA evidence
         if: always()

@@ -1,0 +1,136 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "CI-only immutable private mirrors; no access grants or runtime deployment.",
+  "Resources": {
+    "MirrorWordpress": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "bakata/ci-mirror/wordpress",
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true
+        },
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256"
+        },
+        "EmptyOnDelete": false,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "CiPublicDependencyMirror"
+          }
+        ]
+      }
+    },
+    "MirrorMariadb": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "bakata/ci-mirror/mariadb",
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true
+        },
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256"
+        },
+        "EmptyOnDelete": false,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "CiPublicDependencyMirror"
+          }
+        ]
+      }
+    },
+    "MirrorPhp": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "bakata/ci-mirror/php",
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true
+        },
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256"
+        },
+        "EmptyOnDelete": false,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "CiPublicDependencyMirror"
+          }
+        ]
+      }
+    },
+    "MirrorPython": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "bakata/ci-mirror/python",
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true
+        },
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256"
+        },
+        "EmptyOnDelete": false,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "CiPublicDependencyMirror"
+          }
+        ]
+      }
+    },
+    "MirrorBuildkit": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "bakata/ci-mirror/buildkit",
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true
+        },
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256"
+        },
+        "EmptyOnDelete": false,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "CiPublicDependencyMirror"
+          }
+        ]
+      }
+    }
+  }
+}

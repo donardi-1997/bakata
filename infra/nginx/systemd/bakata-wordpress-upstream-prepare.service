@@ -1,4 +1,7 @@
 [Unit]
+# C1 keeps public loopback access closed across service/host restarts.
+ConditionPathExists=!/var/lib/bakata-c1-swap/access-fence
+ConditionPathExists=!/var/lib/bakata-c1-swap/initial-activation.json
 Description=Resolve reviewed Bakatá WordPress upstream
 BindsTo=docker.service bakata-prod-runtime.service
 After=docker.service bakata-prod-runtime.service
@@ -8,7 +11,7 @@ Type=oneshot
 RemainAfterExit=yes
 RuntimeDirectory=bakata-wordpress-upstream
 RuntimeDirectoryMode=0755
-ExecStart=/usr/bin/python3 /usr/local/lib/bakata/bakata_prod_upstream.py
+ExecStart=/usr/bin/python3 /usr/local/lib/bakata/scripts/bakata_prod_upstream.py
 TimeoutStartSec=45
 UMask=0077
 NoNewPrivileges=yes

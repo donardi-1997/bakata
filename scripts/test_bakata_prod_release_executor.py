@@ -424,11 +424,14 @@ class CliTests(unittest.TestCase):
     def test_main_passes_runtime_hook_and_policy(self):
         callback = lambda release: None
         policy = lambda release: "backward-compatible"
+        preflight = lambda: None
         with patch.object(ex, "cli_install", return_value={"state": "succeeded"}) as call:
             ex.main(["--sha", SHA, "--correlation-id", "c" * 64],
-                    runtime_apply=callback, migration_policy=policy)
+                    runtime_apply=callback, migration_policy=policy,
+                    runtime_preflight=preflight)
         call.assert_called_once_with(sha=SHA, correlation_id="c" * 64, base=None,
-                                     runtime_apply=callback, migration_policy=policy, smoke=None)
+                                     runtime_apply=callback, migration_policy=policy, smoke=None,
+                                     runtime_preflight=preflight)
 
 
 if __name__ == "__main__":

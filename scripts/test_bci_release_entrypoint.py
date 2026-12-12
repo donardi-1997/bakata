@@ -85,10 +85,65 @@ class EntrypointTests(unittest.TestCase):
 
     def test_entrypoint_wires_adapter_and_has_no_runpy_bypass(self):
         source = ENTRYPOINT.read_text(encoding="utf-8")
-        self.assertIn("RuntimeAdapter().apply", source)
-        self.assertIn("migration_policy=migration_policy or release_policy", source)
         self.assertNotIn("runpy", source)
+        argv = ["--sha", "a" * 40, "--correlation-id", "c" * 64]
+        with patch.object(self.entrypoint, "RuntimeAdapter") as factory, \
+             patch.object(self.entrypoint, "main", return_value=2) as main:
+            instance = factory.return_value
+            self.assertEqual(self.entrypoint.entrypoint(argv), 2)
+            factory.assert_called_once_with()
+            preflight = main.call_args.kwargs["runtime_preflight"]
+            main.assert_called_once_with(
+                argv, runtime_apply=instance.apply,
+                runtime_preflight=preflight,
+                migration_policy=self.entrypoint.release_policy, smoke=None)
+            import bakata_c1_descriptor as descriptor
+            order = []
+            with patch.object(descriptor, "require_boot_clear",
+                              side_effect=lambda: order.append("boot")) as boot, \
+                 patch.object(self.entrypoint.os.path, "lexists",
+                              side_effect=lambda p: order.append("fence") or False) as fence:
+                instance.release_preflight.side_effect = lambda: order.append("legacy")
+                preflight()
+                self.assertEqual(order, ["boot", "fence", "legacy"])
+                fence.assert_called_once_with("/var/lib/bakata-c1-swap/access-fence")
+                instance.release_preflight.assert_called_once_with()
 
+                # A boot hold prevents even the fence check or legacy adapter.
+                boot.side_effect = ValueError("c1-boot-blocked")
+                fence.reset_mock()
+                instance.release_preflight.reset_mock()
+                with self.assertRaisesRegex(ValueError, "c1-boot-blocked"):
+                    preflight()
+                fence.assert_not_called()
+                instance.release_preflight.assert_not_called()
+
+                # A present or dangling-symlink fence is rejected via lexists.
+                boot.side_effect = None
+                fence.side_effect = None
+                fence.return_value = True
+                with self.assertRaisesRegex(ValueError, "c1-access-fence-present"):
+                    preflight()
+                instance.release_preflight.assert_not_called()
+
+                # Never swallow the legacy adapter's commercial topology guard.
+                fence.return_value = False
+                instance.release_preflight.side_effect = ValueError("commerce-runtime-swap-not-supported")
+                with self.assertRaisesRegex(ValueError, "commerce-runtime-swap-not-supported"):
+                    preflight()
+
+    def test_injected_runtime_does_not_construct_production_adapter(self):
+        callback = lambda release: None
+        policy = lambda release: "backward-compatible"
+        with patch.object(self.entrypoint, "RuntimeAdapter") as factory, \
+             patch.object(self.entrypoint, "main", return_value=0) as main:
+            self.assertEqual(self.entrypoint.entrypoint([], runtime_apply=callback,
+                                                       migration_policy=policy), 0)
+            factory.assert_not_called()
+            main.assert_called_once_with([], runtime_apply=callback,
+                                         migration_policy=policy, smoke=None)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX durable release pointer and directory fsync")
     def test_real_entrypoint_executor_success(self):
         target = release_fixture(self.root / "releases", "a" * 40 + "-digest")
         fresh_backup(self.root / "backups")
@@ -102,6 +157,7 @@ class EntrypointTests(unittest.TestCase):
         self.assertEqual(calls, [target])
         self.assertTrue((self.root / "runtime-consumes-current").is_file())
 
+    @unittest.skipUnless(os.name == "posix", "POSIX durable release pointer and directory fsync")
     def test_real_entrypoint_executor_rolls_back_runtime(self):
         releases = self.root / "releases"
         previous = release_fixture(releases, "b" * 40 + "-digest")
