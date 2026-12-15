@@ -203,7 +203,7 @@ def match_production_receipt(receipt, expected, *, started_at, now):
            for k in PROD_BINDING):
         raise ValueError("receipt-binding-mismatch")
     if (receipt["target"] != "production" or receipt["managed_node"] != PROD_NODE
-            or receipt["document"] != PROD_DOCUMENT or receipt["document_version"] != "1"
+            or receipt["document"] != PROD_DOCUMENT or receipt["document_version"] not in ("1", "2")
             or not _hex(receipt["sha"], SHA)
             or not _hex(receipt["correlation_id"], CID)
             or not _hex(receipt["command_id"], COMMAND_ID)
