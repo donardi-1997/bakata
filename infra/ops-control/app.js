@@ -510,7 +510,7 @@ function renderReleases(data){
   panel.append(summary);
   renderRequestIntake(panel,data,pickPins(chosen,selected,pinned));
   const destinations=element("div",null,"grid");
-  for(const [id,name,observed,policy] of [["production","Producción",host,"Destino independiente · ejecución aún no habilitada."],["qa","QA",null,"Destino independiente · QA sigue en pausa."]]){
+  for(const [id,name,observed,policy] of [["production","Producción",host,"Destino independiente · ejecución aún no habilitada."],["qa","TEST",null,"No aprovisionado: sin instancia Lightsail ni nodo SSM. No se habilita despliegue."]]){
     const card=element("article",null,"card");card.dataset.target=id;
     card.append(element("h3",name),element("p",policy,"note"));
     const dl=element("dl");const dd=element("dd");
@@ -521,7 +521,7 @@ function renderReleases(data){
     dl.append(element("dt","Comparación"),element("dd",chosen&&observed?(chosen===observed?"SHA coincidente":"SHA distinto; no certifica instalación"):"Sin evidencia suficiente"));
     dl.append(element("dt","Autorización"),element("dd","NO-GO · adaptador y gates pendientes"));
     card.append(dl);
-    if(pinned){
+    if(pinned && id==="production"){
       const commandLabel=element("label","Preparar plan para "+name+" (manual)");commandLabel.htmlFor="prepare-"+id;
       const command=element("textarea");command.id="prepare-"+id;command.readOnly=true;command.rows=4;
       command.value="gh workflow run ops-release-plan.yml --repo donardi-1997/bakata --ref main -f source="+chosen+
@@ -529,13 +529,16 @@ function renderReleases(data){
         " -f expected_artifact_id="+pinned.artifact_id+" -f expected_github_digest="+pinned.github_digest;
       card.append(commandLabel,command,element("p","Solo prepara y revalida el paquete en GitHub Actions. No despliega. El comando requiere sesión GitHub autorizada.","note"));
     }
-    const actions=element("div",null,"actions");
-    for(const label of ["Desplegar a "+name,"Rollback "+name]){
-      const button=element("button",label,"secondary");button.type="button";button.disabled=true;actions.append(button);
+    if(id==="production"){
+      const actions=element("div",null,"actions");
+      for(const label of ["Desplegar a "+name,"Rollback "+name]){
+        const button=element("button",label,"secondary");button.type="button";button.disabled=true;actions.append(button);
+      }
+      card.append(actions);
     }
-    card.append(actions);destinations.append(card);
+    destinations.append(card);
   }
-  panel.append(destinations,element("p","Dev: destino futuro, no habilitado. No se reutiliza la ruta Dev histórica.","note"),element("p","Preparación pendiente: procedencia del artefacto, destino, backup/restore, lock, aprobación y smoke/rollback.","note"));
+  panel.append(destinations,element("p","No existe un tercer destino Dev seleccionable; no se reutiliza la ruta Dev histórica.","note"),element("p","Preparación pendiente: procedencia del artefacto, destino, backup/restore, lock, aprobación y smoke/rollback.","note"));
 }
 
 function renderP1(data){

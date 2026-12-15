@@ -21,7 +21,7 @@ try{
     captured:"2026-12-06T20:00:00Z",instance_count:1,scope:"aws-inventory-only",deploy_enabled:false,
     environments:[
       {environment:"production",label:"Producción",desired:"bakata-prod-4gb",actual:"bakata-prod-4gb",tag:"production",state:"running",availability:"available",network:"verified",snapshots:1,observed_at:"2026-12-06T20:00:00Z",url:"https://bakata.store",reason:null},
-      {environment:"qa",label:"Pruebas",desired:"bakata-qa",actual:null,tag:null,state:"not-provisioned",availability:"not-provisioned",network:"not-provisioned",snapshots:null,observed_at:"2026-12-06T20:00:00Z",url:null,reason:"no-lightsail-instance; static-ip-released; ssm-node-retired"}
+      {environment:"qa",label:"Pruebas",desired:"bakata-qa",actual:null,tag:null,state:"not-provisioned",availability:"not-provisioned",network:"not-provisioned",snapshots:null,observed_at:"2026-12-06T20:00:00Z",url:null,reason:"<script>fixture</script>"}
     ],
     github:{state:"available",auth:"public",captured:"2026-12-09T12:00:00Z",page:1,per_page:30,next_page_estimate:null,
       commits:[{sha:"c".repeat(40),short:"c".repeat(12),message:"feat: fixture commit",author:"donardi-1997",
@@ -103,7 +103,7 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
       if(mode==="unavailable")return json(route,{error:"inventory_unavailable"},503);
       if(mode==="duplicate")return json(route,{...data,environments:[data.environments[0],data.environments[0]]});
       if(mode==="stale")return json(route,{...data,p0:{state:"stale",captured:"2020-01-01T00:00:00Z"},p1:{state:"stale",captured:"2020-01-01T00:00:00Z"},p2:{state:"stale",captured:"2020-01-01T00:00:00Z"}});
-      return json(route,{...data,...(requestCapability?{release_requests:{state:"enabled",execution_enabled:false},github:{...data.github,auth:"app"}}:{}),p0:{state:"fresh",captured:new Date().toISOString(),production:{wordpress:"healthy",database:"healthy",storefront:mode==="critical-alert"?"unhealthy":"healthy",woo_store_api:"unknown",commit:"a".repeat(40),commit_basis:"mounted-checkout",catalog:mode==="missing-catalog"?null:{source:"wp-visible-catalog",scope:"production",mode:"observed-visible",captured:mode==="stale-catalog"?"2020-01-01T00:00:00Z":new Date().toISOString(),products:mode==="empty-catalog"?0:12,observations:mode==="empty-catalog"?0:24,latest_observation:mode==="empty-catalog"?null:new Date(Date.now()-(mode==="old-catalog"?90000000:3600000)).toISOString()},resources:{captured:mode==="stale-resources"?"2020-01-01T00:00:00Z":new Date().toISOString(),cpu_pct:0,memory_pct:52,root_disk_pct:79,uptime_seconds:90000}},workflows:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",event:mode==="pr-ci"?"pull_request":"push",run_attempt:1,history:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",run_started_at:new Date(Date.now()-120000).toISOString(),updated_at:new Date().toISOString(),run_attempt:1},{workflow:"foundation",run_id:41,head_sha:"c".repeat(40),status:"completed",conclusion:"failure",event:"push",run_attempt:1}]}]},p1:{state:"fresh",captured:new Date().toISOString(),release:{decision:"blocked"},repository:{captured:mode==="stale-repository"?"2020-01-01T00:00:00Z":new Date().toISOString(),main:{sha:"b".repeat(40)},store_artifacts:[{scope:"inventory-only",sha:"b".repeat(40),builder_sha:"d".repeat(40),run_id:55,attempt:2,publisher_state:"success",artifact_state:"listed",artifact_id:56,github_digest:"sha256:"+"e".repeat(64),expires_at:new Date(Date.now()+(mode==="expired-store"?-1000:86400000)).toISOString()}],census_artifact:{scope:"inventory-only",sha:"b".repeat(40),artifact_state:"listed",run_id:42,attempt:1,ci_state:"success"},pulls:[{number:254,draft:true,base:"main",updated_at:new Date().toISOString()}],release:{id:42,tag:"v3.0.0",published_at:new Date().toISOString()}},backup:{state:"inventory-complete",count:17,latest:"2026-12-07T08:01:44Z",files:6,bytes:55998100},costs:{scope:"account",metric:"UnblendedCost",start:"2026-12-01",end_exclusive:"2026-12-07",estimated:true,usd_micros:2000000,services:[{service:"lightsail",usd_micros:2000000}],billing_captured:mode==="stale-billing"?"2020-01-01T00:00:00Z":new Date().toISOString(),daily:Array.from({length:6},(_,i)=>({date:"2026-12-0"+(i+1),usd_micros:i===0?2000000:0,estimated:true}))}},p2:{state:"fresh",captured:new Date().toISOString(),agents:{scope:"qa",schedule:"DISABLED",executions:{sample_count:10,counts:{RUNNING:0,SUCCEEDED:10,FAILED:0,TIMED_OUT:0,ABORTED:0,PENDING_REDRIVE:0},latest_start:"2026-12-05T22:44:44Z"},alarms:{"runtime-errors":"ALARM"}}}});
+      return json(route,{...data,...(requestCapability?{release_requests:{state:"enabled",execution_enabled:false},github:{...data.github,auth:"app"}}:{}),p0:{state:"fresh",captured:new Date().toISOString(),production:{wordpress:"healthy",database:"healthy",storefront:mode==="critical-alert"?"unhealthy":"healthy",woo_store_api:"unknown",commit:"a".repeat(40),commit_basis:"mounted-checkout",catalog:mode==="missing-catalog"?null:{source:"wp-visible-catalog",scope:"production",mode:"observed-visible",captured:mode==="stale-catalog"?"2020-01-01T00:00:00Z":new Date().toISOString(),products:mode==="empty-catalog"?0:12,observations:mode==="empty-catalog"?0:24,latest_observation:mode==="empty-catalog"?null:new Date(Date.now()-(mode==="old-catalog"?90000000:3600000)).toISOString()},resources:{captured:mode==="stale-resources"?"2020-01-01T00:00:00Z":new Date().toISOString(),cpu_pct:0,memory_pct:52,root_disk_pct:79,uptime_seconds:90000}},workflows:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",event:mode==="pr-ci"?"pull_request":"push",run_attempt:1,history:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",run_started_at:new Date(Date.now()-120000).toISOString(),updated_at:new Date().toISOString(),run_attempt:1},{workflow:"foundation",run_id:41,head_sha:"c".repeat(40),status:"completed",conclusion:"failure",event:"push",run_attempt:1}]}]},p1:{state:"fresh",captured:new Date().toISOString(),release:{decision:"blocked"},repository:{captured:mode==="stale-repository"?"2020-01-01T00:00:00Z":new Date().toISOString(),main:{sha:"b".repeat(40)},store_artifacts:[{scope:"inventory-only",sha:"b".repeat(40),builder_sha:"d".repeat(40),run_id:55,attempt:2,publisher_state:"success",artifact_state:"listed",artifact_id:56,github_digest:"sha256:"+"e".repeat(64),expires_at:new Date(Date.now()+(mode==="expired-store"?-1000:86400000)).toISOString()}],census_artifact:{scope:"inventory-only",sha:"b".repeat(40),artifact_state:"listed",run_id:42,attempt:1,ci_state:"success"},pulls:[{number:254,draft:true,base:"main",updated_at:new Date().toISOString()}],release:{id:42,tag:"v3.0.0",published_at:new Date().toISOString()}},backup:{state:"inventory-complete",count:17,latest:"2026-12-07T08:01:44Z",files:6,bytes:55998100},costs:{scope:"account",metric:"UnblendedCost",start:"2026-12-01",end_exclusive:"2026-12-07",estimated:true,usd_micros:2000000,services:[{service:"lightsail",usd_micros:2000000}],billing_captured:mode==="stale-billing"?"2020-01-01T00:00:00Z":new Date().toISOString(),daily:Array.from({length:6},(_,i)=>({date:"2026-12-0"+(i+1),usd_micros:i===0?2000000:0,estimated:true}))}},p2:{state:"fresh",captured:new Date().toISOString(),agents:{scope:"qa",schedule:"DISABLED",executions:{sample_count:10,counts:{RUNNING:0,SUCCEEDED:10,FAILED:0,TIMED_OUT:0,ABORTED:0,PENDING_REDRIVE:0},latest_start:"2026-12-05T22:44:44Z"},alarms:{"runtime-errors":"ALARM"},provisioned:false,availability:"not-provisioned"}}});
     }
     if(u.origin===auth&&u.pathname==="/logout"&&req.method()==="GET"){
       logoutCount++;assert.equal(u.searchParams.get("logout_uri"),origin+"/");
@@ -157,7 +157,7 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   assert.match(await config.innerText(),/Configuración del portal/);
   assert.match(await config.innerText(),/Solo lectura · despliegues deshabilitados/);
   assert.match(await config.innerText(),/Activación: bloqueada/);
-  assert.match(await config.innerText(),/Activación: pausada/);
+  assert.match(await config.innerText(),/Activación: no aprovisionado/);
   assert.match(await config.innerText(),/Público \(sin credencial\)/);
   assert.match(await page.locator("#freshness").innerText(),/P0 fresca · P1 fresca · P2 fresca · GitHub pública/);
   const bcs=page.locator("#bcs");
@@ -188,13 +188,13 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   assert.match(await releases.innerText(),/CI exitoso/);
   assert.match(await releases.innerText(),/Desplegado en: PROD/);
   assert.match(await releases.locator('#release-environments [data-release-target="production"]').innerText(),/Activación: bloqueada/);
-  assert.match(await releases.locator('#release-environments [data-release-target="qa"]').innerText(),/Activación: pausada/);
+  assert.match(await releases.locator('#release-environments [data-release-target="qa"]').innerText(),/Activación: no aprovisionado/);
   assert.equal(await releases.locator("#release-commits .commit").count(),1);
   assert.match(await releases.innerText(),/CI exacto observado: success/);
-  assert.match(await releases.innerText(),/destino futuro/i);
-  assert.match(await releases.locator('[data-target="qa"]').innerText(),/QA sigue en pausa/);
+  assert.match(await releases.innerText(),/tercer destino Dev/i);
+  assert.match(await releases.locator('[data-target="qa"]').innerText(),/No aprovisionado/);
   assert.match(await releases.locator('[data-target="production"]').innerText(),/SHA distinto/);
-  assert.equal(await releases.getByRole("button").count(),4);
+  assert.equal(await releases.getByRole("button").count(),2);
   assert.match(await releases.locator("#release-request-intake").innerText(),/API de solicitudes aún no habilitada/);
   assert.equal(requestPosts+prepareCalls+requestReads,0);
   for(const button of await releases.getByRole("button").all()) assert.equal(await button.isDisabled(),true);
@@ -204,9 +204,9 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   assert.match(await releases.innerText(),/Artefacto tienda \(BPR\): Listado/);
   assert.match(await releases.innerText(),/SHA-256 contenedor GitHub/);
   const prodCommand=releases.getByLabel("Preparar plan para Producción (manual)");
-  const qaCommand=releases.getByLabel("Preparar plan para QA (manual)");
+  const qaCommand=releases.getByLabel("Preparar plan para TEST (manual)");
   assert.match(await prodCommand.inputValue(),/target=production/);
-  assert.match(await qaCommand.inputValue(),/target=qa/);
+  assert.equal(await qaCommand.count(),0);
   assert.match(await prodCommand.inputValue(),/publisher_run=55 -f publisher_attempt=2 -f expected_artifact_id=56/);
   assert.match(await prodCommand.inputValue(),/expected_github_digest=sha256:e{64}/);
   assert.equal(await prodCommand.getAttribute("readonly"),"");
@@ -269,9 +269,9 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   assert.match(await page.locator("#finops").innerText(),/Proyección supera la referencia/);
   await page.locator("#planning-budget").fill("");
 
-  assert.match(await page.locator("#p2").innerText(),/Agentes BBA · QA/);
+  assert.match(await page.locator("#p2").innerText(),/Agentes BBA · TEST/);
   assert.match(await page.locator("#p2").innerText(),/Deshabilitada/);
-  assert.match(await page.locator("#p2").innerText(),/Sintética/);
+  assert.match(await page.locator("#p2").innerText(),/Sin host TEST/);
   const catalogMetrics=page.locator("#catalog-metrics");
   assert.match(await catalogMetrics.innerText(),/Identidades observadas/i);
   const catalogValues=catalogMetrics.locator(".metric strong");
@@ -331,7 +331,7 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
     mode=state;
     await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
     assert.deepEqual(await catalogValues.allTextContents(),state==="empty-catalog"?["0","0","Catálogo vacío"]:["Sin evidencia","Sin evidencia","Sin evidencia"]);
-    assert.match(await page.locator("#p2").innerText(),/Agentes BBA · QA/);
+    assert.match(await page.locator("#p2").innerText(),/Agentes BBA · TEST/);
   }
   mode="stale-resources";
   await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
