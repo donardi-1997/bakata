@@ -88,9 +88,10 @@ final class ObservedCostReviewPanel
     {
         foreach ($fields as $key=>$value) echo '<input type="hidden" name="'.esc_attr($key).'" value="'.esc_attr((string)$value).'">';
     }
-    private static function reference(string $key,string $label,string $value='',bool $required=false): void
+    private static function reference(string $key,string $label,string $value='',bool $required=false,string $idSuffix=''): void
     {
-        echo '<label>'.esc_html($label).' <input type="text" name="'.esc_attr($key).'" maxlength="128" pattern="[A-Za-z0-9._\-]+" value="'.esc_attr($value).'"'.($required?' required':'').'></label>';
+        $inputId='bk-cost-'.$key.$idSuffix;
+        echo '<label for="'.esc_attr($inputId).'">'.esc_html($label).' <input id="'.esc_attr($inputId).'" type="text" name="'.esc_attr($key).'" maxlength="128" pattern="[A-Za-z0-9._\-]+" value="'.esc_attr($value).'"'.($required?' required':'').'></label>';
     }
     public static function render(array $row,array $candidate,int $now): void
     {
@@ -179,7 +180,8 @@ final class ObservedCostReviewPanel
                 echo '</p><p>';self::reference('variant_evidence_ref','Referencia de revisión de variante',$review['variant_evidence_ref']??'',true);echo '</p>';
                 foreach (self::LABELS as $key=>$label) {
                     $item=$review['inputs'][$key]??['value'=>null,'evidence_ref'=>null];
-                    echo '<p><label>'.esc_html($label).' <input type="text" inputmode="decimal" maxlength="14" name="'.esc_attr($key).'" value="'.esc_attr(self::display($item['value'])).'"></label><br>';
+                    $inputId='bk-cost-'.$key;
+                    echo '<p><label for="'.esc_attr($inputId).'">'.esc_html($label).' <input id="'.esc_attr($inputId).'" type="text" inputmode="decimal" maxlength="14" name="'.esc_attr($key).'" value="'.esc_attr(self::display($item['value'])).'"></label><br>';
                     self::reference($key.'_ref','Referencia de evidencia',$item['evidence_ref']??'');echo '</p>';
                 }
                 submit_button('Guardar revisión económica','primary','submit',false);
@@ -203,7 +205,7 @@ final class ObservedCostReviewPanel
                     echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'">';
                     self::hidden(['action'=>self::REVOKE,'identity'=>$id,'revision_id'=>$h['revision_id']]);
                     wp_nonce_field(self::REVOKE.':'.$id.':'.$h['revision_id']);
-                    self::reference('reason','Referencia del motivo de revocación','',true);
+                    self::reference('reason','Referencia del motivo de revocación','',true,'-'.$h['revision_id']);
                     submit_button('Revocar revisión','secondary','submit',false);echo '</form>';
                 }
                 echo '</details>';

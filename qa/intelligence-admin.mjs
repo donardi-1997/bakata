@@ -537,6 +537,10 @@ try {
   const costSection=page.locator('#bk-cost-review');
   await costSection.getByText('Sin revisión registrada',{exact:true}).waitFor();
   const costForm=costSection.locator('#bk-cost-record');
+  for(const field of ['variant_ref','variant_evidence_ref','sale_price_minor','sale_price_minor_ref']){
+    assert.equal(await costForm.locator(`[name="${field}"]`).getAttribute('id'),'bk-cost-'+field);
+    assert.equal(await costForm.locator(`label[for="bk-cost-${field}"]`).count(),1);
+  }
   await costForm.locator('[name="variant_ref"]').fill('fixture-variant');
   await costForm.locator('[name="variant_evidence_ref"]').fill('fixture-variant-review');
   await costForm.locator('[name="sale_price_minor"]').fill('129900.01');
@@ -554,6 +558,9 @@ try {
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_cost_result')==='saved',{waitUntil:'domcontentloaded'}),costForm.getByRole('button',{name:'Guardar revisión económica'}).click()]);
   await costSection.locator('.bk-cost-history').nth(1).waitFor();
   assert.equal(await costSection.locator('.bk-cost-history').count(),2);
+  const reasonIds=await costSection.locator('[name="reason"]').evaluateAll(inputs=>inputs.map(input=>input.id));
+  assert.equal(new Set(reasonIds).size,reasonIds.length);
+  for(const reasonId of reasonIds) assert.match(reasonId,/^bk-cost-reason-[a-f0-9]{64}$/);
   const currentCostHistory=costSection.locator('.bk-cost-history').first();
   await currentCostHistory.locator('summary').click();
   await currentCostHistory.locator('[name="reason"]').fill('fixture-correction');
