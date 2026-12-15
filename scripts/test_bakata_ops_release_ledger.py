@@ -488,6 +488,45 @@ class DispatchLatchTests(unittest.TestCase):
         with self.assertRaisesRegex(self.latch.Blocked,"request-already-seen"):
             self.reserve(OTHER,103)
 
+    def test_dispatch_once_sends_exactly_once_and_records(self):
+        import release_dispatch as dispatch
+        claim=self.reserve()
+        command="12345678-1234-1234-1234-123456789abc"
+        sent=[]
+        result=dispatch.dispatch_once(self.store,claim,
+            send=lambda row:(sent.append(row["correlation_id"]) or command),now=self.now)
+        self.assertEqual(sent,[claim["row"]["correlation_id"]])
+        self.assertEqual(result["state"],"dispatched")
+        self.assertTrue(result["dispatched"])
+        self.assertFalse(result["deployment_verified"])
+        self.assertEqual(result["command_id"],command)
+        self.assertEqual(self.store.inspect()["row"]["phase"],"command-recorded")
+
+    def test_dispatch_ambiguous_send_is_never_retried(self):
+        import release_dispatch as dispatch
+        claim=self.reserve()
+        calls=[]
+        def failing(row):
+            calls.append(row["correlation_id"])
+            raise TimeoutError("lost response")
+        result=dispatch.dispatch_once(self.store,claim,send=failing,now=self.now)
+        self.assertEqual(len(calls),1)
+        self.assertEqual(result["state"],"reconciliation-required")
+        self.assertFalse(result["dispatched"])
+        self.assertFalse(result["deployment_verified"])
+        self.assertEqual(self.store.inspect()["row"]["phase"],"reconciliation-required")
+        with self.assertRaisesRegex(self.latch.Blocked,"claim-not-reserved"):
+            dispatch.dispatch_once(self.store,self.store.inspect(),send=failing,now=self.now)
+        self.assertEqual(len(calls),1)
+
+    def test_dispatch_invalid_command_id_latches(self):
+        import release_dispatch as dispatch
+        claim=self.reserve()
+        result=dispatch.dispatch_once(self.store,claim,send=lambda row:"not-a-command",now=self.now)
+        self.assertEqual(result["state"],"reconciliation-required")
+        self.assertEqual(result["reason"],"command-id-invalid")
+        self.assertEqual(self.store.inspect()["row"]["phase"],"reconciliation-required")
+
 
 if __name__ == "__main__":
     unittest.main()
