@@ -66,7 +66,7 @@ class ReleaseTargetTests(unittest.TestCase):
         self.assertEqual(binding["hostname"], hostname)
         self.assertEqual(binding["lightsail_arn"], prod.lightsail_arn)
         retired = {row["id"] for row in binding["cloud_inventory"]["retired_ssm_nodes"]}
-        self.assertIn("mi-071156ed6317fad48", retired)
+        self.assertEqual(retired, set())  # deregistered 2026-12-15
         collectors = (root / "infra/ops-control/collectors-template.json").read_text()
         self.assertIn(f":{node}\"", collectors)
         self.assertNotIn("mi-071156ed6317fad48", collectors)
