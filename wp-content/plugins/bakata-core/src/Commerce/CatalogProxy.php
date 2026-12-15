@@ -274,7 +274,10 @@ final class CatalogProxy
                     . chr(0x80 | ($code & 0x3F));
             }
             $fold = array_combine(str_split($wide, 3), str_split($ascii))
-                + ["\u{3002}" => '.', "\u{FF61}" => '.'];
+                + [
+                    "\u{3002}" => '.', "\u{FF61}" => '.',
+                    "\u{2024}" => '.', "\u{FE52}" => '.',
+                ];
         }
         // Fold first, then lowercase: fullwidth capitals are not ASCII-lowerable.
         $folded = strtolower(strtr($host, $fold));
@@ -309,10 +312,11 @@ final class CatalogProxy
                 CURLOPT_PROXYAUTH => CURLAUTH_BASIC,
                 CURLOPT_PROXYUSERPWD => $config['credential'],
                 CURLOPT_NOPROXY => '',
-                // Proxy leg: verified against the C1 CA only.
+                // Proxy leg: verified against the C1 CA, never below TLS 1.2.
                 CURLOPT_PROXY_SSL_VERIFYPEER => true,
                 CURLOPT_PROXY_SSL_VERIFYHOST => 2,
                 CURLOPT_PROXY_CAINFO => $config['proxy_ca'],
+                CURLOPT_PROXY_SSLVERSION => CURL_SSLVERSION_TLSv1_2,
                 // Origin leg: verified against the provider trust store.
                 CURLOPT_SSL_VERIFYPEER => true,
                 CURLOPT_SSL_VERIFYHOST => 2,

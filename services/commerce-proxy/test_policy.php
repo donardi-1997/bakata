@@ -48,6 +48,8 @@ $cases = [
         "https://api.dropi.co/integrations/categories/\r\nX: y",
         'https://api．dropi.co/integrations/categories/',
         'https://ＡＰＩ．ＤＲＯＰＩ．ＣＯ/integrations/categories/',
+        "https://api\u{2024}dropi\u{2024}co/integrations/categories/",
+        "https://api\u{FE52}dropi\u{FE52}co/integrations/categories/",
         'https://api%2edropi.co/integrations/categories/',
         'https://api%09.dropi.co/integrations/categories/',
         'https:\\api.dropi.co/integrations/categories/',

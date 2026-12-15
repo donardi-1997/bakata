@@ -51,7 +51,7 @@ function curl_close(object $h): void { ++$GLOBALS['closes']; }
 namespace {
 require dirname(__DIR__, 2) . '/wp-content/plugins/bakata-core/src/Commerce/CatalogProxy.php';
 use Bakata\Core\Commerce\CatalogProxy;
-foreach (explode(' ', 'CURLPROXY_HTTPS CURLAUTH_BASIC CURLPROTO_HTTPS CURLINFO_RESPONSE_CODE CURLOPT_PROXY CURLOPT_PROXYTYPE CURLOPT_PROXYAUTH CURLOPT_PROXYUSERPWD CURLOPT_NOPROXY CURLOPT_PROXY_SSL_VERIFYPEER CURLOPT_PROXY_SSL_VERIFYHOST CURLOPT_PROXY_CAINFO CURLOPT_SSL_VERIFYPEER CURLOPT_SSL_VERIFYHOST CURLOPT_CAINFO CURLOPT_PROTOCOLS CURLOPT_REDIR_PROTOCOLS CURLOPT_FOLLOWLOCATION CURLOPT_MAXREDIRS CURLOPT_CONNECTTIMEOUT CURLOPT_TIMEOUT CURLOPT_CUSTOMREQUEST CURLOPT_HTTPHEADER CURLOPT_SUPPRESS_CONNECT_HEADERS CURLOPT_WRITEFUNCTION CURLOPT_HEADERFUNCTION CURLOPT_POSTFIELDS CURLOPT_USERAGENT CURLOPT_HTTP_VERSION CURL_HTTP_VERSION_1_1 CURLOPT_ENCODING CURLOPT_SSLVERSION CURL_SSLVERSION_TLSv1_2') as $i => $name) {
+foreach (explode(' ', 'CURLPROXY_HTTPS CURLAUTH_BASIC CURLPROTO_HTTPS CURLINFO_RESPONSE_CODE CURLOPT_PROXY CURLOPT_PROXYTYPE CURLOPT_PROXYAUTH CURLOPT_PROXYUSERPWD CURLOPT_NOPROXY CURLOPT_PROXY_SSL_VERIFYPEER CURLOPT_PROXY_SSL_VERIFYHOST CURLOPT_PROXY_CAINFO CURLOPT_SSL_VERIFYPEER CURLOPT_SSL_VERIFYHOST CURLOPT_CAINFO CURLOPT_PROTOCOLS CURLOPT_REDIR_PROTOCOLS CURLOPT_FOLLOWLOCATION CURLOPT_MAXREDIRS CURLOPT_CONNECTTIMEOUT CURLOPT_TIMEOUT CURLOPT_CUSTOMREQUEST CURLOPT_HTTPHEADER CURLOPT_SUPPRESS_CONNECT_HEADERS CURLOPT_WRITEFUNCTION CURLOPT_HEADERFUNCTION CURLOPT_POSTFIELDS CURLOPT_USERAGENT CURLOPT_HTTP_VERSION CURL_HTTP_VERSION_1_1 CURLOPT_ENCODING CURLOPT_SSLVERSION CURLOPT_PROXY_SSLVERSION CURL_SSLVERSION_TLSv1_2') as $i => $name) {
     if (!defined($name)) {
         define($name, $i + 1);
     }
@@ -129,6 +129,7 @@ try {
         ck($options[CURLOPT_PROXY_SSL_VERIFYPEER] === true && $options[CURLOPT_PROXY_SSL_VERIFYHOST] === 2, $mode . ': proxy TLS weakened');
         ck($options[CURLOPT_CAINFO] === $ca && $options[CURLOPT_PROXY_CAINFO] === $ca, $mode . ': trust store swapped');
         ck($options[CURLOPT_SSLVERSION] === CURL_SSLVERSION_TLSv1_2, $mode . ': TLS minimum missing');
+        ck($options[CURLOPT_PROXY_SSLVERSION] === CURL_SSLVERSION_TLSv1_2, $mode . ': proxy TLS minimum missing');
         ck($options[CURLOPT_FOLLOWLOCATION] === false && $options[CURLOPT_MAXREDIRS] === 0 && $options[CURLOPT_NOPROXY] === '', $mode . ': redirect/bypass');
         ck($options[CURLOPT_PROXY] === 'https://bakata-commerce-proxy:8443' && $options[CURLOPT_PROXYTYPE] === CURLPROXY_HTTPS, $mode . ': proxy changed');
         ck($options[CURLOPT_CUSTOMREQUEST] === 'POST', $mode . ': method lost');
@@ -243,6 +244,8 @@ try {
         'https:/api.dropi.co/integrations/categories/',
         'https://api.dropi.co:99999/integrations/categories/',
         'https://api．dropi.co/integrations/categories/',
+        "https://api\u{2024}dropi\u{2024}co/integrations/categories/",
+        "https://api\u{FE52}dropi\u{FE52}co/integrations/categories/",
         'https://ＡＰＩ．ＤＲＯＰＩ．ＣＯ/integrations/categories/',
         'https://api%2edropi.co/integrations/categories/',
         'https://api%09.dropi.co/integrations/categories/',
@@ -284,6 +287,7 @@ try {
     ck($GLOBALS['options'][CURLOPT_SSL_VERIFYPEER] === true && $GLOBALS['options'][CURLOPT_PROXY_SSL_VERIFYPEER] === true,
         'mp TLS verification');
     ck($GLOBALS['options'][CURLOPT_SSLVERSION] === CURL_SSLVERSION_TLSv1_2, 'mp TLS minimum');
+    ck($GLOBALS['options'][CURLOPT_PROXY_SSLVERSION] === CURL_SSLVERSION_TLSv1_2, 'mp proxy TLS minimum');
     ck($GLOBALS['options'][CURLOPT_CUSTOMREQUEST] === 'GET', 'mp method lost');
     ck(!isset($GLOBALS['options'][CURLOPT_POSTFIELDS]), 'mp GET body attached');
     ck($GLOBALS['options'][CURLOPT_HTTPHEADER] === ['Authorization: Bearer synthetic', 'Accept: application/json'],
