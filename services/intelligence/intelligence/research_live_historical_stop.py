@@ -2,9 +2,10 @@
 
 Only the two reviewed audit intents are admitted. The primary guarded stop
 remains independent. Fail closed if immutable evidence or rules drift.
-D2b exception: when neither intent has been placed yet, validation passes
-as not-provisioned and touches no firewall state; exactly one present
-intent fails closed.
+D2b exception, restore-only: when neither intent has been placed yet, the
+restore path alone passes as not-provisioned and touches nothing; every
+verify-only caller requires both verified intents. Exactly one present
+intent fails closed in both modes.
 """
 import hashlib
 import json
@@ -23,15 +24,27 @@ ENTRIES=(
 )
 
 
-def validated(entries):
-    # D2b, mirroring research_live_guarded_boot_stop.restore_guard: before
-    # the historical intents are placed (window B6), the absence of every
-    # pinned intent is a clean not-provisioned state and touches nothing.
-    # A partial pair is ambiguous evidence and fails closed, as does any
-    # present-but-invalid intent below.
-    present=[os.path.lexists(state) for state,_,_,_ in entries]
+def validated(entries,allow_absent=False):
+    # D2b, restore-only exception, mirroring the presence detection in
+    # research_live_guarded_boot_stop.restore_guard: before the historical
+    # intents are placed (window B6), the restore path alone may treat the
+    # absence of every pinned intent as a clean not-provisioned state and
+    # touch nothing. Verify-only callers (allow_absent=False, the default)
+    # require both intents. A partial pair is ambiguous evidence and fails
+    # closed in both modes, as does any present-but-invalid intent below.
+    # Presence is detected with lstat() catching only FileNotFoundError;
+    # PermissionError, NotADirectoryError and other OSError propagate.
+    present=[]
+    for state,_,_,_ in entries:
+        try:
+            state.lstat()
+        except FileNotFoundError:
+            present.append(False)
+        else:
+            present.append(True)
     if not any(present):
-        return []
+        if allow_absent:return []
+        raise ValueError("Historical stop intents absent")
     if not all(present):
         raise ValueError("Partial historical stop intents")
     result=[]
@@ -57,7 +70,8 @@ def validated(entries):
 
 def reconcile(entries,*,restore=False):
     # Validate every pinned intent before any firewall mutation.
-    stops=validated(entries)
+    # Only the restore path tolerates a wholly absent pair.
+    stops=validated(entries,allow_absent=restore)
     for stop in stops:
         if restore:stop.close()
         else:stop.verify()

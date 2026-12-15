@@ -1,3 +1,4 @@
+import contextlib
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -51,6 +52,53 @@ class PairTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Missing published binding"):
             p.check_pair(self.plan,"a"*64,None,11)
         self.command.assert_not_called()
+
+
+class InspectProductionHistoricalTests(unittest.TestCase):
+    @contextlib.contextmanager
+    def patched_inspect(self,mode,**historical):
+        # research_state is called once to choose the mode and, in the
+        # first-install branch, again to re-check that nothing changed.
+        states=["first-install","first-install"] if mode=="first-install" else [mode]
+        with contextlib.ExitStack() as stack:
+            enter=stack.enter_context
+            enter(patch.object(os,"geteuid",return_value=0))
+            enter(patch.object(p,"verify_production_host"))
+            enter(patch("intelligence.reader_admission.verify"))
+            enter(patch.object(p,"_directory"))
+            enter(patch.object(p,"absent",return_value=True))
+            enter(patch.object(p,"boot_units",return_value={}))
+            enter(patch.object(p,"prior_recovery",return_value={"state":"absent-clean-host"}))
+            enter(patch.object(p,"command",return_value="inactive"))
+            enter(patch.object(p,"daemon",return_value={"MainPID":"1"}))
+            enter(patch.object(p,"commerce",return_value={"mode":"composite"}))
+            enter(patch.object(p,"no_pilot"))
+            enter(patch.object(p,"existing_lock",side_effect=lambda state:contextlib.nullcontext()))
+            guarded=enter(patch.object(p,"guarded",return_value={"run":"guarded"}))
+            staged=enter(patch.object(p,"staged",return_value={"run":"staged"}))
+            historical_stop=enter(patch.object(p,"historical_stop",**historical))
+            enter(patch.object(p,"historical_tables",return_value=["docker0"]))
+            enter(patch.object(p,"research_state",side_effect=states))
+            yield SimpleNamespace(guarded=guarded,staged=staged,historical_stop=historical_stop)
+
+    def test_reconcile_rejects_absent_historical_pair(self):
+        # D2b consumer regression: a reconcile preflight must report the
+        # verify-only historical rejection instead of passing with no
+        # historical tables verified.
+        unavailable=ValueError("Historical stop intents absent")
+        with self.patched_inspect("reconcile",side_effect=unavailable) as mocks:
+            with self.assertRaisesRegex(ValueError,"Historical stop intents absent"):
+                p.inspect_production()
+            mocks.historical_stop.assert_called_once_with()
+
+    def test_first_install_clean_host_still_passes(self):
+        with self.patched_inspect("first-install",return_value=[]) as mocks:
+            result=p.inspect_production()
+            self.assertEqual(result["mode"],"first-install")
+            self.assertEqual(result["historical_tables"],["docker0"])
+            mocks.historical_stop.assert_not_called()
+            mocks.guarded.assert_not_called()
+            mocks.staged.assert_not_called()
 
 
 if __name__=="__main__":unittest.main()

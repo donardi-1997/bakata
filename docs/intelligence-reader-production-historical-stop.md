@@ -13,8 +13,13 @@ the primary guarded service only restores the current run. Retain
 both historical intents and tables. The two pinned entries are
 specific to this production host; no generic discovery or removal.
 Other audit intents with no current kernel table are not activated.
-The new module verifies both in preflight and provides a restore-only
-entry point; it is included in the deterministic release. A real
+The new module verifies both in every verify-only path (migration
+preflight `reconcile` and census `production_admission()`); an absent
+or partial pair fails closed there. Only the restore entry point used
+at boot (`production(restore=True)`) tolerates both intents being
+absent before window B6 places them, returning the explicit
+`historical-stop-not-provisioned` state and touching no firewall
+state. It is included in the deterministic release. A real
 nftables CI rehearsal checks digest refusal before any mutation,
 restoration from absence, verification and idempotence.
 

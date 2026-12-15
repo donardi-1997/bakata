@@ -119,6 +119,34 @@ class HostRuntimeTests(unittest.TestCase):
             boot.assert_not_called()
             recurring.assert_not_called()
 
+    def test_production_admission_rejects_absent_historical_pair(self):
+        # D2b consumer regression: with every other guard passing, the real
+        # verify-only historical reconciliation must fail when both pinned
+        # intents are absent; production_admission() must not return True
+        # (the restore-only tolerance never reaches admission).
+        from intelligence.research_live_historical_stop import reconcile as historical_reconcile
+        absent = [
+            (self.root / "missing-0", "0" * 64, "pilot-" + "1" * 16, "bk-e" + "1" * 8),
+            (self.root / "missing-1", "0" * 64, "pilot-" + "2" * 16, "bk-e" + "2" * 8),
+        ]
+        receipt = {"docker": "docker", "commerce": "commerce"}
+        with patch.object(runtime, "verify_boot_receipt", return_value=receipt), \
+             patch.object(runtime, "docker_identity", return_value="docker"), \
+             patch.object(runtime, "commerce_identity"), \
+             patch.object(runtime, "no_pilot"), \
+             patch.object(runtime, "load_intent"), patch.object(runtime, "EmergencyStop"), \
+             patch.object(runtime, "historical_stops",
+                          side_effect=lambda: historical_reconcile(absent)) as historical, \
+             patch.object(runtime, "verify_stock_stop") as stock, \
+             patch.object(runtime, "verify_boot_stop") as boot, \
+             patch.object(runtime, "recurring_stops") as recurring:
+            with self.assertRaisesRegex(ValueError, "Historical stop intents absent"):
+                runtime.production_admission()
+            historical.assert_called_once_with()
+            stock.assert_not_called()
+            boot.assert_not_called()
+            recurring.assert_not_called()
+
     def test_production_admission_rejects_docker_identity_drift(self):
         receipt = {"docker": {"MainPID": "1"}, "commerce": {}}
         with patch.object(runtime, "verify_boot_receipt", return_value=receipt), \
