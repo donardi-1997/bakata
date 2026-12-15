@@ -275,7 +275,7 @@ final class AdminPanel
         submit_button('Cargar vista previa', 'primary', 'bk_upload', false);
         echo '</form><p class="bk-muted">La vista previa es individual y caduca a los 15 minutos. No certifica la evidencia.</p></section>';
         if ($snapshot === null) {
-            echo '<section class="bk-card"><h2>Sin evaluaciones cargadas</h2><p>Esta vista previa es opcional y utiliza datos simulados. Para consultar candidatos reales, abre el <a href="' . esc_url(admin_url('admin.php?page=bakata-funnel')) . '">embudo de inteligencia</a>.</p></section></details></div>';
+            echo '<section class="bk-card">'.AdminCharts::emptyState('Sin evaluaciones cargadas','Esta vista previa es opcional y utiliza datos simulados.').'<p>Para consultar candidatos reales, abre el <a href="' . esc_url(admin_url('admin.php?page=bakata-funnel')) . '">embudo de inteligencia</a>.</p></section></details></div>';
             return;
         }
         $rows = $snapshot['rows'];

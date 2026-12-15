@@ -806,7 +806,7 @@ final class VisibleCatalogPanel
         echo '<section class="bk-card" id="bk-capture-telemetry"><h2 id="bk-capture-telemetry-heading">Telemetría del coordinador</h2>';
         $status=self::captureStatus($now);
         if ($status===null) {
-            echo '<p role="status">Sin telemetría publicada por el coordinador.</p><p>No se muestran valores simulados. Una solicitud de lectura no confirma que un trabajador esté activo.</p></section>';
+            echo AdminCharts::emptyState('Sin telemetría publicada por el coordinador','No se muestran valores simulados. Una solicitud de lectura no confirma que un trabajador esté activo.').'</section>';
             return;
         }
         $c=$status['capture'];

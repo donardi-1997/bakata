@@ -336,11 +336,11 @@ final class FunnelPanel
         if (isset($_GET['bk_research'])) { ObservedMarketEvidence::render(); echo '</div>'; return; }
         self::renderObserved();
         echo '<h2>Publicación sintética (independiente)</h2>';
-        if (!FunnelPublishedView::enabled()) { echo '<p>Publicación privada no configurada.</p></div>'; return; }
+        if (!FunnelPublishedView::enabled()) { echo AdminCharts::emptyState('Publicación sintética no configurada','La publicación privada no está habilitada en esta instalación.').'</div>'; return; }
         $view=FunnelPublishedView::read();
         if ($view['data']===null) {
             $labels=['missing'=>'Sin publicación disponible','stale'=>'Publicación vencida','invalid'=>'Publicación inválida'];
-            echo '<p>'.esc_html($labels[$view['status']]).'</p></div>'; return;
+            echo AdminCharts::emptyState($labels[$view['status']] ?? 'Sin publicación disponible','No hay una publicación sintética disponible para mostrar.').'</div>'; return;
         }
         $d=$view['data'];
         echo '<p>Observación UTC: '.esc_html(gmdate('Y-m-d H:i:s',$d['as_of'])).' · Publicación UTC: '.esc_html(gmdate('Y-m-d H:i:s',$d['published_at'])).'</p>';
