@@ -30,19 +30,49 @@ def inventory():
 
 class ReleaseTargetTests(unittest.TestCase):
     def test_single_registry_matches_replacement_identity(self):
-        self.assertEqual(plan.TARGETS["production"],"bakata-prod-2gb")
-        self.assertEqual(plan.TARGET_BINDINGS["production"]["lightsail_name"],"bakata-prod-2gb")
-        self.assertEqual(plan.TARGET_BINDINGS["qa"]["activation"],"paused")
-        for target,node in (("production","mi-071156ed6317fad48"),("qa","mi-0a10430256ad6f22d")):
-            self.assertEqual(direct.target_digest(target),direct.digest({
-                "account":"765761474007","region":"us-east-1",
-                "environment":target,"managed_instance":node}))
-            self.assertEqual(identity.expected_role(target)["managed_instance"],node)
-            r=targets.validate_inventory(target,**inventory())
-            self.assertEqual(r["inventory_correlation"],"matched")
-            self.assertFalse(r["host_identity_verified"])
-            self.assertFalse(r["deployment_authorized"])
-            self.assertFalse(r["execution_enabled"])
+        self.assertEqual(plan.TARGETS["production"],"bakata-prod-4gb")
+        self.assertEqual(plan.TARGET_BINDINGS["production"]["lightsail_name"],"bakata-prod-4gb")
+        self.assertEqual(plan.TARGETS["qa"],"bakata-qa")
+        with self.assertRaisesRegex(ValueError,"target-not-provisioned"):
+            targets.destination("qa")
+        node="mi-00a0a0f9c8820db5c"
+        self.assertEqual(direct.target_digest("production"),direct.digest({
+            "account":"765761474007","region":"us-east-1",
+            "environment":"production","managed_instance":node}))
+        self.assertEqual(identity.expected_role("production")["managed_instance"],node)
+        r=targets.validate_inventory("production",**inventory())
+        self.assertEqual(r["inventory_correlation"],"matched")
+        self.assertFalse(r["host_identity_verified"])
+        self.assertFalse(r["deployment_authorized"])
+        self.assertFalse(r["execution_enabled"])
+
+    def test_control_live_literals_follow_single_registry(self):
+        root = Path(__file__).resolve().parents[1]
+        prod = targets.PRODUCTION
+        node, name, hostname, ip = (prod.managed_instance, prod.logical_instance,
+                                   prod.hostname, prod.private_ip)
+        for relative, literal in (
+                ("infra/ops-control/collect_bcs.py", f'NODE = "{node}"'),
+                ("infra/ops-control/release_ledger.py", f'PROD_NODE = "{node}"'),
+                ("infra/ops-control/backup_receipts.py", f'CANDIDATE = "{name}"'),
+                ("scripts/bakata_prod_upstream.py", f'HOST = "{hostname}"'),
+                ("scripts/bakata_scheduler_runner.py", f'HOST = "{hostname}"'),
+                ("scripts/commercial_go_readonly.py", f'HOST = "{hostname}"')):
+            self.assertIn(literal, (root / relative).read_text(encoding="utf-8"), relative)
+        composite = json.loads((root / "infra/ops-control/bakata-composite-runtime-v1.json").read_text())
+        self.assertEqual(composite["managed_node"], node)
+        binding = json.loads((root / "infra/ops-control/prod-deploy-adapter-binding.json").read_text())
+        self.assertEqual(binding["managed_node"], node)
+        self.assertEqual(binding["hostname"], hostname)
+        self.assertEqual(binding["lightsail_arn"], prod.lightsail_arn)
+        retired = {row["id"] for row in binding["cloud_inventory"]["retired_ssm_nodes"]}
+        self.assertIn("mi-071156ed6317fad48", retired)
+        collectors = (root / "infra/ops-control/collectors-template.json").read_text()
+        self.assertIn(f":{node}\"", collectors)
+        self.assertNotIn("mi-071156ed6317fad48", collectors)
+        for relative in ("infra/nginx/bakata-prod-prelaunch.conf", "infra/nginx/bakata-prod-mvp-admin.conf"):
+            self.assertNotIn("172.26.0.229", (root / relative).read_text(encoding="utf-8"), relative)
+            self.assertIn(f"listen {ip}:", (root / relative).read_text(encoding="utf-8"), relative)
 
     def test_retired_production_binding_cannot_be_reused(self):
         old_node = "mi-03c850e1e5e8f0cc5"
@@ -316,12 +346,12 @@ class PrelaunchBoundaryTests(unittest.TestCase):
         self.assertIn("/.well-known/acme-challenge/", public)
         self.assertEqual(private.count("proxy_pass "), 1)
         self.assertIn("proxy_pass http://127.0.0.1:8080;", private)
-        self.assertNotIn("172.26.0.229:", private)
+        self.assertNotIn(f"{targets.PRODUCTION.private_ip}:", private)
         self.assertNotIn("real_ip_header", source)
         self.assertNotIn("set_real_ip_from", source)
 
     def assert_destination_listeners(self, public, private):
-        for block, address in ((public, "172.26.0.229"), (private, "127.0.0.1")):
+        for block, address in ((public, targets.PRODUCTION.private_ip), (private, "127.0.0.1")):
             listeners = []
             for line in block.splitlines():
                 directive = line.split("#", 1)[0].strip()
@@ -335,15 +365,16 @@ class PrelaunchBoundaryTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1] / "infra/nginx"
         source = (root / "bakata-prod-prelaunch.conf").read_text()
         public, private = source.split("# Private preview:")
-        for old, new in (("172.26.0.229:80", "0.0.0.0:80"),
-                         ("172.26.0.229:443", "127.0.0.1:443")):
+        ip = targets.PRODUCTION.private_ip
+        for old, new in ((ip + ":80", "0.0.0.0:80"),
+                         (ip + ":443", "127.0.0.1:443")):
             with self.assertRaises(AssertionError):
                 self.assert_destination_listeners(public.replace(old, new, 1), private)
         with self.assertRaises(AssertionError):
             self.assert_destination_listeners(public, private.replace("127.0.0.1:443",
-                                                                     "172.26.0.229:443", 1))
+                                                                     ip + ":443", 1))
         with self.assertRaises(AssertionError):
-            self.assert_destination_listeners(public.replace("listen 172.26.0.229:80;", "", 1),
+            self.assert_destination_listeners(public.replace(f"listen {ip}:80;", "", 1),
                                               private)
 
     def test_static_page_does_not_collect_or_execute(self):

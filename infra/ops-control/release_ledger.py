@@ -153,7 +153,8 @@ def summary(rows):
 # BCO production evidence admission. This is a pure contract, not an
 # authenticated evidence transport or authority to append a success.
 PROD_RECEIPT_SCHEMA = "bakata-control-prod-receipt-v1"
-PROD_NODE = "mi-071156ed6317fad48"
+# Must match scripts/bakata_ops_targets.py ("production"); a test enforces it.
+PROD_NODE = "mi-00a0a0f9c8820db5c"
 PROD_DOCUMENT = "Bakata-Prod-Deploy"
 PROD_CHECKS = frozenset(("runtime_inventory", "wordpress", "woocommerce",
                          "mariadb", "bakata_core", "proxy", "security"))

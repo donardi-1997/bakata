@@ -42,22 +42,22 @@ class ReleaseTests(unittest.TestCase):
     def test_independent_direct_route_metadata(self):
         prod,_=assess()
         qa,_=assess("qa")
-        for target,result in (("production",prod),("qa",qa)):
-            contract=result["direct_store_contract"]
-            self.assertEqual(contract["target"],target)
-            self.assertEqual(contract["source_ref"],"refs/heads/main")
-            self.assertFalse(contract["qa_promotion_required"])
-            self.assertFalse(contract["execution_enabled"])
-            self.assertIn("isolated_candidate_acceptance",contract["required_gates"])
-            self.assertEqual(result["decision"],"NO-GO")
-        self.assertNotEqual(prod["direct_store_contract"]["target_ref_sha256"],
-                            qa["direct_store_contract"]["target_ref_sha256"])
+        contract=prod["direct_store_contract"]
+        self.assertEqual(contract["target"],"production")
+        self.assertEqual(contract["source_ref"],"refs/heads/main")
+        self.assertFalse(contract["qa_promotion_required"])
+        self.assertFalse(contract["execution_enabled"])
+        self.assertIn("isolated_candidate_acceptance",contract["required_gates"])
+        self.assertEqual(prod["decision"],"NO-GO")
+        self.assertIsNone(qa["direct_store_contract"])
+        self.assertEqual(qa["candidate_target_binding"]["state"],"not-provisioned")
+        self.assertEqual(qa["decision"],"NO-GO")
 
     def test_production_binding_is_explicit_but_not_attested(self):
         result,_=assess()
         binding=result["candidate_target_binding"]
-        self.assertEqual(binding["managed_instance"],"mi-071156ed6317fad48")
-        self.assertEqual(binding["hostname"],"ip-172-26-0-229")
+        self.assertEqual(binding["managed_instance"],"mi-00a0a0f9c8820db5c")
+        self.assertEqual(binding["hostname"],"ip-172-26-7-217")
         self.assertEqual(binding["environment"],"production")
         self.assertFalse(result["target_binding_verified"])
         self.assertFalse(result["candidate_identity"]["execution_authority"])
@@ -66,11 +66,13 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(result["legacy_route"]["document"],"Bakata-DeployDev")
         self.assertTrue(any(c["name"]=="legacy-deployment-route-reconciled" and c["state"]=="pending" for c in result["checks"]))
         self.assertFalse(result["deployment_authorized"])
-    def test_qa_binding_is_distinct_and_still_paused(self):
-        prod,_=assess()
+    def test_qa_is_not_provisioned_and_not_synthesized(self):
+        _prod,_=assess()
         qa,_=assess("qa")
-        self.assertNotEqual(prod["candidate_target_binding"]["managed_instance"],qa["candidate_target_binding"]["managed_instance"])
-        self.assertEqual(qa["candidate_target_binding"]["activation"],"paused")
+        self.assertEqual(qa["logical_instance"],"bakata-qa")
+        self.assertEqual(qa["candidate_target_binding"],{"environment":"qa","provisioned":False,
+            "state":"not-provisioned","reason":"no-lightsail-instance; static-ip-released; ssm-node-retired"})
+        self.assertEqual(qa["candidate_identity"]["activation"],"not-provisioned")
         self.assertFalse(qa["target_binding_verified"])
         self.assertFalse(qa["deployment_authorized"])
     def test_verified_artifact_does_not_authorize_deploy(self):
@@ -152,31 +154,30 @@ class ReleaseTests(unittest.TestCase):
                 if fault in ("id","digest","bytes"): verify.assert_not_called()
 
     def test_binding_is_target_specific_and_non_authorizing(self):
-        bindings=[]
-        for target in ("production","qa"):
-            api=Mock()
-            api.json.side_effect=lambda endpoint: fixture_source(endpoint, SHA)
-            api.pages.side_effect=[[run()],jobs()]
-            receipt={"source_commit":SHA,"deployment_authorized":False}
-            with patch.object(release,"is_main_ancestor",return_value=True), \
-                 patch.object(release,"receive_bpr",return_value=receipt) as receive:
-                result=release.plan(Path("."),SHA,target,api,publisher_run=99,publisher_attempt=1,
-                                    expected_artifact_id=17,expected_github_digest="sha256:"+"a"*64)
-            self.assertEqual(receive.call_args.kwargs["pin"],result["selected_artifact_pin"])
-            binding=result["preparation_binding"]
-            self.assertEqual(binding["receipt_sha256"],release.digest(receipt))
-            self.assertEqual(binding["github_artifact_sha256"], "a"*64)
-            import bakata_ops_deploy as deploy
-            request = deploy.build(result, deploy.AUTHORIZATION[target])
-            self.assertEqual(request["artifact_sha256"], "a"*64)
-            self.assertFalse(request["deployment_authorized"])
-            self.assertEqual(binding["binding_sha256"],release.digest({k:v for k,v in binding.items() if k!="binding_sha256"}))
-            self.assertEqual(binding["target"],target)
-            self.assertFalse(binding["deployment_authorized"])
-            self.assertFalse(result["deployment_authorized"])
-            self.assertEqual(result["decision"],"NO-GO")
-            bindings.append(binding["binding_sha256"])
-        self.assertNotEqual(*bindings)
+        api=Mock()
+        api.json.side_effect=lambda endpoint: fixture_source(endpoint, SHA)
+        api.pages.side_effect=[[run()],jobs()]
+        receipt={"source_commit":SHA,"deployment_authorized":False}
+        with patch.object(release,"is_main_ancestor",return_value=True), \
+             patch.object(release,"receive_bpr",return_value=receipt) as receive:
+            result=release.plan(Path("."),SHA,"production",api,publisher_run=99,publisher_attempt=1,
+                                expected_artifact_id=17,expected_github_digest="sha256:"+"a"*64)
+        self.assertEqual(receive.call_args.kwargs["pin"],result["selected_artifact_pin"])
+        binding=result["preparation_binding"]
+        self.assertEqual(binding["receipt_sha256"],release.digest(receipt))
+        self.assertEqual(binding["github_artifact_sha256"], "a"*64)
+        import bakata_ops_deploy as deploy
+        request = deploy.build(result, deploy.AUTHORIZATION["production"])
+        self.assertEqual(request["artifact_sha256"], "a"*64)
+        self.assertFalse(request["deployment_authorized"])
+        self.assertEqual(binding["binding_sha256"],release.digest({k:v for k,v in binding.items() if k!="binding_sha256"}))
+        self.assertEqual(binding["target"],"production")
+        self.assertFalse(binding["deployment_authorized"])
+        self.assertFalse(result["deployment_authorized"])
+        self.assertEqual(result["decision"],"NO-GO")
+        qa,_=assess("qa")
+        self.assertIsNone(qa["preparation_binding"])
+        self.assertTrue(any(c["name"]=="target-provisioning" and c["state"]=="blocked" for c in qa["checks"]))
 
     def test_partial_or_invalid_pin_never_queries_api(self):
         for kwargs in (
@@ -208,10 +209,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(result["decision"],"NO-GO")
         self.assertFalse(result["deployment_authorized"])
 
-    def test_qa_paused(self):
+    def test_qa_not_provisioned(self):
         result,_=assess("qa")
-        self.assertEqual(result["logical_instance"],"bakata-qa-2gb")
-        self.assertTrue(any(c["name"]=="qa-activation-policy" and c["state"]=="blocked" for c in result["checks"]))
+        self.assertEqual(result["logical_instance"],"bakata-qa")
+        self.assertTrue(any(c["name"]=="target-provisioning" and c["state"]=="blocked" for c in result["checks"]))
     def test_newer_failed_run_blocks(self):
         result,_=assess(runs=[run(),run(id=32,run_number=32,conclusion="failure")])
         self.assertIsNone(result["ci"])

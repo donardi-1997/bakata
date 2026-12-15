@@ -5,6 +5,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import socket
 import time
 from pathlib import Path
 import re
@@ -17,9 +18,12 @@ REGION="us-east-1"
 BUCKET="bakata-control-storage-packagebucket-e2v3ayi3y7c3"
 KEY="observability/host/current.json"
 ROLE="arn:aws:iam::765761474007:role/bakata-control-host-evidence"
-# Must match scripts/bakata_ops_targets.py ("production"); a test enforces it.
-SOURCE="arn:aws:sts::765761474007:assumed-role/BakataProdSSMRole/mi-071156ed6317fad48"
-HOSTNAME="ip-172-26-0-229"
+# The caller is the SSM-managed production host itself. Its role and managed
+# instance id are discovered from STS; the evidence-role trust is the binding
+# that restricts assumption to this host. No host identity is hardcoded here.
+SOURCE_ROLE="BakataProdSSMRole"
+MANAGED_NODE=re.compile(r"mi-[0-9a-f]{17}")
+HOST_NAME=re.compile(r"ip-[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}")
 CONFIG=Config(connect_timeout=3,read_timeout=5,retries={"total_max_attempts":1})
 HOST_COMMAND=r'''set -eu
 test "$(hostname -s)" = @HOST@
@@ -72,7 +76,7 @@ case "$wp_http" in
 esac
 if docker exec "$db" sh -ec 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb-admin --protocol=socket --user=root ping' 2>/dev/null | grep -q "mysqld is alive"; then echo db=healthy; else echo db=unknown; fi
 if docker inspect --format '{{range .Mounts}}{{if not .RW}}{{.Source}}{{"\n"}}{{end}}{{end}}' "$wp" | grep -q '^/srv/bakata/releases/'; then echo mounts=verified; else echo mounts=unknown; fi
-'''.replace("@HOST@", HOSTNAME)
+'''
 
 # Fixed aggregate only; no WordPress bootstrap, product payloads or credential output.
 # Recognize the default configured table prefix; unsupported configurations fail closed.
@@ -105,7 +109,7 @@ printf '%s\n' "$password" | docker exec -i -e MYSQL_USER="$user" -e MYSQL_DATABA
     export MYSQL_PWD="$p"
     exec mariadb --protocol=socket --connect-timeout=2 --user="$MYSQL_USER" --database="$MYSQL_DATABASE" --batch --raw --skip-column-names --execute="START TRANSACTION READ ONLY; SET STATEMENT max_statement_time=1 FOR SELECT COUNT(DISTINCT identity), COUNT(*), MAX(observed_at) FROM wp_bakata_visible_catalog; ROLLBACK;"
 '
-'''.replace("@HOST@", HOSTNAME)
+'''
 
 def parse_catalog(raw,now):
     parts=raw.rstrip("\n").split("\t")
@@ -125,17 +129,34 @@ def parse_catalog(raw,now):
             "captured":now.isoformat(),"products":products,"observations":observations,
             "latest_observation":latest.isoformat() if latest else None}
 
-def catalog_metrics(host):
+def catalog_metrics(host, command):
     # No mounted checkout exists, so "tracked" stays unknown; immutable release
     # mounts plus the shared operations lock cover that guarantee instead.
     if not (host.get("mounts")=="verified" and host.get("release_marker")=="clear"
             and host.get("wordpress")=="healthy" and host.get("database")=="healthy"):
         return None
     try:
-        row=subprocess.run(["/bin/bash","-c",CATALOG_COMMAND],check=True,capture_output=True,timeout=5,text=True)
+        row=subprocess.run(["/bin/bash","-c",command],check=True,capture_output=True,timeout=5,text=True)
         return parse_catalog(row.stdout,dt.datetime.now(dt.timezone.utc))
     except (OSError,ValueError,OverflowError,subprocess.SubprocessError):
         return None
+
+def caller_identity(sts):
+    """Discover the SSM host identity; never trust an environment-supplied one."""
+    arn=sts.get_caller_identity().get("Arn")
+    prefix=f"arn:aws:sts::{ACCOUNT}:assumed-role/"
+    if not isinstance(arn,str) or not arn.startswith(prefix):
+        raise ValueError("unexpected-source-identity")
+    role,sep,node=arn[len(prefix):].partition("/")
+    if role!=SOURCE_ROLE or not sep or not MANAGED_NODE.fullmatch(node):
+        raise ValueError("unexpected-source-identity")
+    return arn,node
+
+def local_hostname():
+    name=socket.gethostname().split(".",1)[0]
+    if not HOST_NAME.fullmatch(name):
+        raise ValueError("unexpected-hostname")
+    return name
 
 def parse_host(raw):
     keys={"commit","tracked","wp","db","mounts","release_marker"}
@@ -208,15 +229,16 @@ def resource_metrics():
 def main():
     try:
         now=dt.datetime.now(dt.timezone.utc)
-        row=subprocess.run(["/bin/bash","-c",HOST_COMMAND],check=True,capture_output=True,timeout=20,text=True)
+        hostname=local_hostname()
+        row=subprocess.run(["/bin/bash","-c",HOST_COMMAND.replace("@HOST@",hostname)],
+                           check=True,capture_output=True,timeout=20,text=True)
         host=parse_host(row.stdout)
         host["resources"]=dict(resource_metrics(),captured=now.isoformat())
-        catalog=catalog_metrics(host)
+        catalog=catalog_metrics(host,CATALOG_COMMAND.replace("@HOST@",hostname))
         if catalog is not None: host["catalog"]=catalog
         session=boto3.Session()
         sts=session.client("sts",region_name=REGION,config=CONFIG)
-        if sts.get_caller_identity()["Arn"]!=SOURCE:
-            raise ValueError("unexpected-source-identity")
+        caller_identity(sts)
         c=sts.assume_role(RoleArn=ROLE,RoleSessionName="control-host-evidence",DurationSeconds=900)["Credentials"]
         s3=boto3.client("s3",region_name=REGION,config=CONFIG,aws_access_key_id=c["AccessKeyId"],
                         aws_secret_access_key=c["SecretAccessKey"],aws_session_token=c["SessionToken"])

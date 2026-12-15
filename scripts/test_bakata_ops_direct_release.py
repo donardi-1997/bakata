@@ -34,18 +34,18 @@ def fixture(target="production"):
 
 
 class DirectReleaseTests(unittest.TestCase):
-    def test_independent_destinations_without_qa_promotion(self):
-        for target in ("production", "qa"):
-            m, ci, receipt = fixture(target)
-            result = validate(m, ci=ci, receipt=receipt, now=NOW)
-            self.assertTrue(result["structural_evidence_valid"])
-            self.assertEqual(result["decision"], "NO-GO")
-            self.assertFalse(result["execution_enabled"])
-            self.assertFalse(result["deployment_authorized"])
-            self.assertFalse(result["deployment_performed"])
-            self.assertNotIn("qa_acceptance", m["gates"])
-            self.assertEqual("qa-paused-until-owner-alignment" in result["blockers"], target == "qa")
-        self.assertNotEqual(target_digest("production"), target_digest("qa"))
+    def test_only_provisioned_destination_has_a_binding(self):
+        m, ci, receipt = fixture()
+        result = validate(m, ci=ci, receipt=receipt, now=NOW)
+        self.assertTrue(result["structural_evidence_valid"])
+        self.assertEqual(result["decision"], "NO-GO")
+        self.assertFalse(result["execution_enabled"])
+        self.assertFalse(result["deployment_authorized"])
+        self.assertFalse(result["deployment_performed"])
+        self.assertNotIn("qa_acceptance", m["gates"])
+        self.assertNotIn("qa-paused-until-owner-alignment", result["blockers"])
+        with self.assertRaisesRegex(ValueError, "target-not-provisioned"):
+            target_digest("qa")
 
     def test_legacy_contract_unchanged_and_cannot_consume_direct_packet(self):
         self.assertEqual(old_validate(good_manifest(), now=NOW)["decision"],
@@ -84,7 +84,7 @@ class DirectReleaseTests(unittest.TestCase):
             ("backup", "restore_tested_at", "2020-01-01T00:00:00Z"),
             ("smoke", "mutating", True),
             ("candidate_acceptance", "mode", "qa-live"),
-            ("candidate_acceptance", "target_ref_sha256", target_digest("qa")),
+            ("candidate_acceptance", "target_ref_sha256", "1"*64),
             ("candidate_acceptance", "artifact_set_sha256", "0"*64),
         ):
             m, ci, r = fixture()

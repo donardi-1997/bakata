@@ -4,7 +4,7 @@
   "status": "proposed",
   "account": "765761474007",
   "region": "us-east-1",
-  "managed_node": "mi-071156ed6317fad48",
+  "managed_node": "mi-00a0a0f9c8820db5c",
   "release": {
     "root": "/srv/bakata/releases",
     "current": "/srv/bakata/current",

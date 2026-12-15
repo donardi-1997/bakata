@@ -18,19 +18,22 @@ try{
   const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:"block"});
   let challenge=null,mode="ok",ttl=900,exchangeCount=0,overviewCount=0,logoutCount=0,unexpected=[],requestCapability=false,requestPosts=0,requestReads=0,prepareCalls=0,prepareFault=false,requestFault=false,storedRequest=null;
   const data={
-    captured:"2026-12-06T20:00:00Z",instance_count:2,scope:"aws-inventory-only",deploy_enabled:false,
+    captured:"2026-12-06T20:00:00Z",instance_count:1,scope:"aws-inventory-only",deploy_enabled:false,
     environments:[
-      {environment:"production",label:"Producción",desired:"bakata-prod-2gb",actual:"bakata-prod-2gb",tag:"production",state:"running",network:"verified",snapshots:1},
-      {environment:"qa",label:"Pruebas",desired:"bakata-qa-2gb",actual:"<script>fixture</script>",tag:"qa",state:"running",network:"verified",snapshots:0}
+      {environment:"production",label:"Producción",desired:"bakata-prod-4gb",actual:"bakata-prod-4gb",tag:"production",state:"running",availability:"available",network:"verified",snapshots:1,observed_at:"2026-12-06T20:00:00Z",url:"https://bakata.store",reason:null},
+      {environment:"qa",label:"Pruebas",desired:"bakata-qa",actual:null,tag:null,state:"not-provisioned",availability:"not-provisioned",network:"not-provisioned",snapshots:null,observed_at:"2026-12-06T20:00:00Z",url:null,reason:"no-lightsail-instance; static-ip-released; ssm-node-retired"}
     ],
     github:{state:"available",auth:"public",captured:"2026-12-09T12:00:00Z",page:1,per_page:30,next_page_estimate:null,
       commits:[{sha:"c".repeat(40),short:"c".repeat(12),message:"feat: fixture commit",author:"donardi-1997",
         date:"2026-12-09T11:00:00Z",ci:{state:"success",run_id:70,attempt:1},artifact:"listed",
-        deployed_to:["production"],full_ci_verified:false}],
+        deployed_to:["production"],installed_to:["production"],full_ci_verified:false}],
       deployed:{production:{target:"production",deployment_id:4,sha:"c".repeat(40),state:"success",created_at:"2026-12-09T10:00:00Z"},
         qa:{target:"qa",deployment_id:null,sha:null,state:"none",created_at:null}},
+      installed:{production:{target:"production",sha:"c".repeat(40),state:"observed",source:"host-evidence",observed_at:"2026-12-09T11:00:00Z"},
+        qa:{target:"qa",sha:null,state:"not-provisioned",source:null,observed_at:"2026-12-06T20:00:00Z"}},
+      release_delta:{production:{relation:"same",ahead_by:0,behind_by:0},qa:{relation:"unknown",reason:"installed-sha-unverified"}},
       targets:{production:{label:"Producción",activation:"blocked",workflow:"ops-deploy.yml"},
-        qa:{label:"Pruebas",activation:"paused",workflow:"qa-deploy.yml"}},
+        qa:{label:"Pruebas",activation:"not-provisioned",workflow:null}},
       scope:"read-only-inventory",deploy_enabled:false}
   };
   data.bcs={state:"fresh",generated_at:1765000000,document:{schema:"bakata-bcs-control-v1",generated_at:1765000000,health:{ok:true},

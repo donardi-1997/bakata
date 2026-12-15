@@ -12,13 +12,13 @@ class IdentityTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         self.assertEqual(identity.validate(root), identity.expected_contract())
 
-    def test_roles_are_distinct_and_neither_can_execute(self):
-        prod, qa = [identity.candidate(t) for t in ("production", "qa")]
-        self.assertNotEqual(prod["role_arn"], qa["role_arn"])
-        self.assertEqual(qa["activation"], "paused")
-        for row in (prod, qa):
-            self.assertFalse(row["execution_authority"])
-            self.assertFalse(row["environment_protection_verified"])
+    def test_only_provisioned_target_has_a_candidate_identity(self):
+        prod = identity.candidate("production")
+        self.assertEqual(prod["environment"], "production")
+        self.assertFalse(prod["execution_authority"])
+        self.assertFalse(prod["environment_protection_verified"])
+        with self.assertRaisesRegex(ValueError, "target-not-provisioned"):
+            identity.candidate("qa")
 
     def test_single_owner_policy_does_not_authorize_execution(self):
         prod = identity.candidate("production")
@@ -32,7 +32,8 @@ class IdentityTests(unittest.TestCase):
         self.assertFalse(approval["administrator_bypass"])
         self.assertFalse(approval["live_protection_verified"])
         self.assertFalse(prod["execution_authority"])
-        self.assertIsNone(identity.candidate("qa")["approval_policy"])
+        with self.assertRaisesRegex(ValueError, "target-not-provisioned"):
+            identity.candidate("qa")
 
     def test_reject_approval_policy_drift(self):
         for key, value in (("manual_approval_required", True),
@@ -60,7 +61,7 @@ class IdentityTests(unittest.TestCase):
             elif mutation == "wildcard":
                 prod["trust_policy"]["Statement"][0]["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"] = "*"
             elif mutation == "qa-cross":
-                prod["managed_instance"] = proposal["roles"]["qa"]["managed_instance"]
+                prod["managed_instance"] = "mi-0a10430256ad6f22d"
             elif mutation == "active":
                 proposal["activation"] = True
             elif mutation == "ref-missing":
@@ -93,15 +94,15 @@ class IdentityTests(unittest.TestCase):
         self.assertNotIn("*", "".join(statement["Resource"]))
 
     def test_execution_proposal_rejects_scope_drift(self):
-        for mutation in ("wildcard", "qa", "shell", "read-output", "trust",
+        for mutation in ("wildcard", "wrong-node", "shell", "read-output", "trust",
                          "actor", "active", "document-version", "receipt"):
             row = identity.expected_execution_contract()
             st = row["inline_policy"]["Statement"][0]
             if mutation == "wildcard":
                 st["Resource"].append("*")
-            elif mutation == "qa":
+            elif mutation == "wrong-node":
                 st["Resource"][1] = st["Resource"][1].replace(
-                    "mi-071156ed6317fad48", "mi-0a10430256ad6f22d")
+                    "mi-00a0a0f9c8820db5c", "mi-071156ed6317fad48")
             elif mutation == "shell":
                 st["Resource"][0] = st["Resource"][0].replace(
                     "Bakata-Prod-Deploy", "AWS-RunShellScript")

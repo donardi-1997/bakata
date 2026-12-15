@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / "infra/ops-control"))
 import action_scheduler  # noqa: E402
 import collect_bcs  # noqa: E402
 
-NODE = "mi-071156ed6317fad48"
+NODE = "mi-00a0a0f9c8820db5c"
 GOLDEN = {
     "schema": "bakata-action-scheduler-v1",
     "generated_at": 1700000000,

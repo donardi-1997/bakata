@@ -21,7 +21,8 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 ACCOUNT = re.compile(r"^[0-9]{12}$")
 STATUSES = {"success": "Correcto", "failure": "Fallido", "error": "Error", "in_progress": "En ejecución",
             "queued": "En cola", "pending": "Pendiente", "cancelled": "Cancelado", "inactive": "Inactivo",
-            "skipped": "Omitido", "running": "Encendida", "stopped": "Detenida", "unknown": "Sin verificar"}
+            "skipped": "Omitido", "running": "Encendida", "stopped": "Detenida",
+            "not-provisioned": "No aprovisionado", "unknown": "Sin verificar"}
 ENV_NAMES = {"production": "production", "prod": "production", "qa": "qa", "staging": "qa"}
 
 def esc(value):
@@ -47,6 +48,10 @@ def stamp():
 def select_instances(rows):
     result = {}
     for key, label, desired, aliases, url in ENVIRONMENTS:
+        if not aliases:
+            result[key] = {"state": "not-provisioned", "actual": None, "tag": None,
+                           "static": None, "note": "No aprovisionado"}
+            continue
         matches = [r for r in rows if r.get("name") in aliases]
         if len(matches) != 1:
             result[key] = {"state": "unknown", "actual": None, "tag": None, "static": None,
@@ -152,9 +157,11 @@ def collect(profile, account):
 # The observation command is fixed per environment. It is invoked only by
 # the explicit local CLI option, never by an HTTP request. No deploy authority
 # is granted by this dashboard; the local operator must already have SSM access.
+# Host-owned runtime layout for the opt-in observation. The SSM target and
+# hostname come from the live inventory; these paths/containers must be
+# reconciled with A3 before using --observe-hosts. TEST has no host entry.
 HOST_SETTINGS = {
-    "production": ("/home/ubuntu/bakata", "bakata-wordpress-1", "bakata-db-1", "runuser -u ubuntu -- git"),
-    "qa": ("/opt/bakata-qa/candidate", "bakata-lightsail-qa-wordpress-1", "bakata-lightsail-qa-db-1", "git"),
+    "production": ("/srv/bakata/current", "bakata-recovery-wp-v3-20261208", "bakata-recovery-db-v3-20261208", "git"),
 }
 OBSERVATION_TTL = 900
 
@@ -183,10 +190,14 @@ def host_targets(rows, managed):
     return result
 
 def probe_command(key, hostname):
+    if key not in HOST_SETTINGS:
+        raise ValueError("target-not-provisioned")
     path, wp, db, git = HOST_SETTINGS[key]
     if not re.fullmatch(r"ip-[0-9]{1,3}(?:-[0-9]{1,3}){3}", hostname):
         raise ValueError("Host inválido")
     url = next(e[4] for e in ENVIRONMENTS if e[0] == key)
+    if not url:
+        raise ValueError("target-not-provisioned")
     base = f"""set -eu
 test "$(hostname -s)" = {hostname}
 cd {path}
@@ -218,7 +229,7 @@ def parse_observation(result, hostname, actual):
     optional = {"RELEASE_JOURNAL","LAST_SUCCESS"}
     if set(fields) not in (required,required|optional):
         return None
-    journal = parse_fields(fields, actual == "bakata-prod-2gb")
+    journal = parse_fields(fields, actual == "bakata-prod-4gb")
     if journal is None:
         return None
     if fields["HOST"] != hostname or not SHA.fullmatch(fields["HEAD"]):

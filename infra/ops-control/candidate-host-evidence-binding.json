@@ -1,5 +1,8 @@
 {
   "schema": "bakata-candidate-host-evidence-binding-v1",
+  "status": "retired",
+  "retired_on": "2026-12-14",
+  "note": "Historical candidate evidence from the retired 2 GB host. The SSM association still exists and must be deleted by A3; this file is not a current target.",
   "account": "765761474007",
   "region": "us-east-1",
   "candidate": "bakata-prod-2gb",

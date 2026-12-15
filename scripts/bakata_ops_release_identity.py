@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from bakata_ops_targets import ACCOUNT, REGION, DESTINATIONS
+from bakata_ops_targets import ACCOUNT, REGION, DESTINATIONS, UNPROVISIONED
 REPOSITORY = "donardi-1997/bakata"
 PREFIX = "repo:donardi-1997@306037785/bakata@1472601840:environment:"
 PROVIDER = f"arn:aws:iam::{ACCOUNT}:oidc-provider/token.actions.githubusercontent.com"
@@ -19,6 +19,8 @@ PRODUCTION_APPROVAL = {
 
 
 def expected_role(target):
+    if isinstance(target, str) and target in UNPROVISIONED:
+        raise ValueError("target-not-provisioned")
     name, instance = TARGETS[target]
     return {
         "role_arn": f"arn:aws:iam::{ACCOUNT}:role/{name}",

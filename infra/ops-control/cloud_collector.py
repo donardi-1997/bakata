@@ -231,18 +231,22 @@ def agents():
     return a
 
 def backup():
+    # Historical Dev prefix. The source is reported so the portal can show its
+    # age instead of presenting it as a current production backup. A new
+    # production source requires A3 reconciliation; no fact is inferred here.
+    source={"bucket":BACKUP,"prefix":"dev/"}
     s=client("s3")
     args={"Bucket":BACKUP,"ExpectedBucketOwner":ACCOUNT}
     r=s.list_objects_v2(**args,Prefix="dev/",Delimiter="/",MaxKeys=500)
     if r.get("IsTruncated"): raise ValueError("pagination")
     groups=[x["Prefix"] for x in r.get("CommonPrefixes",[]) if re.fullmatch(r"dev/backup-[0-9]{8}T[0-9]{6}Z/",x["Prefix"])]
-    if not groups: return {"state":"unknown","count":0}
+    if not groups: return {"state":"unknown","count":0,"source":source}
     latest=max(groups)
     r=s.list_objects_v2(**args,Prefix=latest,MaxKeys=100)
     if r.get("IsTruncated"): raise ValueError("pagination")
     sizes={x["Key"][len(latest):]:x["Size"] for x in r.get("Contents",[])}
     complete=set(sizes)==FILES and all(v>0 for v in sizes.values())
-    return {"state":"inventory-complete" if complete else "incomplete","count":len(groups),"latest":dt.datetime.strptime(latest,"dev/backup-%Y%m%dT%H%M%SZ/").replace(tzinfo=dt.timezone.utc).isoformat(),"files":len(FILES.intersection(sizes)),"bytes":sum(sizes.values()),"integrity":"not-verified","restore":"not-verified"}
+    return {"state":"inventory-complete" if complete else "incomplete","count":len(groups),"latest":dt.datetime.strptime(latest,"dev/backup-%Y%m%dT%H%M%SZ/").replace(tzinfo=dt.timezone.utc).isoformat(),"files":len(FILES.intersection(sizes)),"bytes":sum(sizes.values()),"integrity":"not-verified","restore":"not-verified","source":source}
 
 def costs(today):
     start=today.replace(day=1)

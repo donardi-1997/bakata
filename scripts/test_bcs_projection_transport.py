@@ -12,7 +12,7 @@ import collect_bcs  # noqa: E402
 from test_bcs_control_ingest import projection as fixture  # noqa: E402
 
 SCHEMA = bcs_projection.load_schema(ROOT / "services/contracts/bcs/control-projection-v1.schema.json")
-NODE = "mi-071156ed6317fad48"
+NODE = "mi-00a0a0f9c8820db5c"
 
 
 class TransportTests(unittest.TestCase):
