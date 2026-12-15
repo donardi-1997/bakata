@@ -267,8 +267,53 @@ foreach($rows as $name=>$meta)hash_update($ctx,$name."\0".$meta."\n");
 echo hash_final($ctx);
 """
 
-    def php(self, name, code, *, timeout=60):
-        return self.run("exec", name, "php", "-r", code, timeout=timeout).decode("ascii")
+    WEB_USER = "www-data"
+    COMMERCE_PROXY = "https://bakata-commerce-proxy:8443"
+    # Runs inside the consumer as the web user. It mirrors CatalogProxy's client
+    # contract and emits only ok/invalid: never a credential, path or file body.
+    COMMERCE_CLIENT = r"""
+$root=%s;$proxy=%s;
+function bakata_pem($path){
+ if(!is_string($path)||$path===''||!is_file($path)||!is_readable($path))return false;
+ $raw=@file_get_contents($path);
+ if(!is_string($raw)||$raw===''||strlen($raw)>1048576)return false;
+ $count=preg_match_all('/-----BEGIN CERTIFICATE-----\s*(.*?)\s*-----END CERTIFICATE-----/s',
+  $raw,$m);
+ if(!is_int($count)||$count<1)return false;
+ foreach($m[1] as $encoded){
+  $decoded=base64_decode((string)preg_replace('/\s+/','',$encoded),true);
+  if($decoded===false||$decoded==='')return false;}
+ return true;}
+$raw=@file_get_contents($root.'/config.json');
+if(!is_string($raw)||strlen($raw)>65536){echo 'invalid';exit;}
+$config=json_decode($raw);
+if(!($config instanceof stdClass)){echo 'invalid';exit;}
+if(($config->proxy??null)!==$proxy){echo 'invalid';exit;}
+$credential=$config->credential??null;
+if(!is_string($credential)||substr($credential,0,10)!=='wordpress:'
+ ||strlen($credential)===10||preg_match('/[\x00-\x1f\x7f]/',$credential)===1){
+ echo 'invalid';exit;}
+if(!bakata_pem($root.'/proxy-ca.pem')||!bakata_pem($config->proxy_ca??null)
+ ||!bakata_pem($config->provider_ca??null)){echo 'invalid';exit;}
+echo 'ok';
+"""
+
+    def php(self, name, code, *, timeout=60, user=None):
+        args = ["exec"]
+        if user is not None:
+            args += ["--user", user]
+        args += [name, "php", "-r", code]
+        return self.run(*args, timeout=timeout).decode("ascii")
+
+    def _commerce_client(self, name):
+        """Validate the mounted client material as the web user, without echoing it."""
+        code = self.COMMERCE_CLIENT % (
+            json.dumps(self.commerce.mount_target), json.dumps(self.COMMERCE_PROXY))
+        try:
+            value = self.php(name, code, user=self.WEB_USER)
+        except RuntimeAdapterError as exc:
+            raise RuntimeAdapterError("commerce-client-invalid") from exc
+        _require(value.strip() == "ok", "commerce-client-invalid")
 
     def _commerce_network(self):
         rows = json.loads(self.run("network", "inspect", self.commerce.network))
@@ -287,6 +332,8 @@ echo hash_final($ctx);
         self._validate(info, release, without_commerce_mount=without_commerce_mount)
         if self._attached(info):
             self._commerce_network()
+            if not without_commerce_mount:
+                self._commerce_client(name)
         _, manifest = self.manifest(release)
         roots = [MOUNT_ROOT + "/" + relative for relative in CODE_MOUNTS
                  if (release / relative).is_dir()]

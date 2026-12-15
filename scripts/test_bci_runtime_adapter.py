@@ -1,9 +1,12 @@
+import base64
 import json
 import os
 from pathlib import Path, PurePosixPath
+import shutil
+import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import bakata_prod_runtime_adapter as adapter
 import bakata_prod_upstream as upstream
@@ -324,6 +327,117 @@ class AdapterCreateTests(unittest.TestCase):
                                         "unexpected-commerce-network"):
                 adapter_.create("next", container(commerce=True), release)
             self.assertFalse(any(call[0] == "create" for call in calls))
+
+
+class CommerceClientAdapterTests(unittest.TestCase):
+    def test_content_check_runs_as_web_user_and_stays_generic(self):
+        runtime = adapter.RuntimeAdapter()
+        runtime.php = Mock(return_value="ok")
+        self.assertIsNone(runtime._commerce_client("wp"))
+        call = runtime.php.call_args
+        self.assertEqual(call.kwargs["user"], adapter.RuntimeAdapter.WEB_USER)
+        self.assertIn(json.dumps(runtime.commerce.mount_target), call.args[1])
+        self.assertIn(json.dumps(runtime.COMMERCE_PROXY), call.args[1])
+        for result in ("invalid", "wordpress:leaked-value"):
+            with self.subTest(result=result):
+                runtime.php = Mock(return_value=result)
+                with self.assertRaisesRegex(adapter.RuntimeAdapterError,
+                                            "^commerce-client-invalid$") as caught:
+                    runtime._commerce_client("wp")
+                self.assertNotIn("leaked-value", str(caught.exception))
+        runtime.php = Mock(side_effect=adapter.RuntimeAdapterError("docker-operation-failed"))
+        with self.assertRaisesRegex(adapter.RuntimeAdapterError, "^commerce-client-invalid$"):
+            runtime._commerce_client("wp")
+
+    def test_verify_requires_content_only_when_commerce_is_attached(self):
+        manifest = {"files": [{"path": "wp-content/themes/bakata/style.css",
+                               "sha256": "2" * 64, "bytes": 2}]}
+        runtime = adapter.RuntimeAdapter()
+        runtime._validate = Mock()
+        runtime._commerce_network = Mock()
+        runtime._commerce_client = Mock()
+        runtime.manifest = Mock(return_value=(b"", manifest))
+        runtime.php = Mock(return_value=runtime.expected_tree(manifest))
+        runtime._retry_php = Mock()
+        runtime.inspect = Mock(return_value={**container(),
+                                             "State": {"Running": True}})
+        runtime.verify("wp", RELEASE)
+        runtime._commerce_client.assert_not_called()
+        runtime.inspect = Mock(return_value={**container(commerce=True),
+                                             "State": {"Running": True}})
+        runtime.verify("wp", RELEASE)
+        runtime._commerce_client.assert_called_once_with("wp")
+
+
+@unittest.skipUnless(shutil.which("php"), "PHP CLI unavailable")
+class CommerceClientPhpTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.pem = self.root / "ca.pem"
+        self.pem.write_text("-----BEGIN CERTIFICATE-----\n"
+                            + base64.b64encode(b"fixture").decode()
+                            + "\n-----END CERTIFICATE-----\n")
+        (self.root / "proxy-ca.pem").write_text(self.pem.read_text())
+        self.config = {"proxy": adapter.RuntimeAdapter.COMMERCE_PROXY,
+                       "credential": "wordpress:synthetic-only",
+                       "proxy_ca": str(self.root / "proxy-ca.pem"),
+                       "provider_ca": str(self.pem)}
+        self.write()
+
+    def write(self, **changes):
+        (self.root / "config.json").write_text(
+            json.dumps({**self.config, **changes}))
+
+    def result(self):
+        code = adapter.RuntimeAdapter.COMMERCE_CLIENT % (
+            json.dumps(str(self.root)),
+            json.dumps(adapter.RuntimeAdapter.COMMERCE_PROXY))
+        process = subprocess.run([shutil.which("php"), "-n", "-r", code],
+                                 capture_output=True, text=True, timeout=30)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        return process.stdout
+
+    def test_valid_client_material(self):
+        self.assertEqual(self.result(), "ok")
+
+    def test_config_must_be_a_json_object(self):
+        for raw in ("{", "[]", '"text"', "null"):
+            with self.subTest(raw=raw):
+                (self.root / "config.json").write_text(raw)
+                self.assertEqual(self.result(), "invalid")
+
+    def test_proxy_must_be_the_reviewed_exact_value(self):
+        for value in ("https://bakata-commerce-proxy:8444", "http://bakata-commerce-proxy:8443",
+                      "https://evil.invalid:8443", None):
+            with self.subTest(proxy=value):
+                self.write(proxy=value)
+                self.assertEqual(self.result(), "invalid")
+
+    def test_credential_prefix_and_nonempty_value(self):
+        for value in ("", "wordpress:", "admin:synthetic", "wordpress:bad\nvalue", 7):
+            with self.subTest(credential=value):
+                self.write(credential=value)
+                self.assertEqual(self.result(), "invalid")
+
+    def test_ca_paths_must_be_readable_valid_pem(self):
+        for key in ("proxy_ca", "provider_ca"):
+            with self.subTest(path=key):
+                self.write(**{key: str(self.root / "missing.pem")})
+                self.assertEqual(self.result(), "invalid")
+                bad = self.root / ("bad-" + key + ".pem")
+                bad.write_text("not a certificate")
+                self.write(**{key: str(bad)})
+                self.assertEqual(self.result(), "invalid")
+                bad.write_text("-----BEGIN CERTIFICATE-----\n!!!!\n"
+                               "-----END CERTIFICATE-----\n")
+                self.write(**{key: str(bad)})
+                self.assertEqual(self.result(), "invalid")
+                self.write(**{key: str(self.root)})
+                self.assertEqual(self.result(), "invalid")
+        (self.root / "proxy-ca.pem").unlink()
+        self.assertEqual(self.result(), "invalid")
 
 
 class AdoptModel(adapter.RuntimeAdapter):

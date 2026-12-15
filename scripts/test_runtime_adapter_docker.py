@@ -158,6 +158,17 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
                 "network", "inspect", commerce_network))[0]["IPAM"]["Config"][0]["Subnet"])
             commerce_source = root / "commerce-pki"
             commerce_source.mkdir()
+            # Minimal structurally valid client material: content validation
+            # runs as www-data on every connected verify.
+            pem = ("-----BEGIN CERTIFICATE-----\nZml4dHVyZQ==\n"
+                   "-----END CERTIFICATE-----\n")
+            (commerce_source / "proxy-ca.pem").write_text(pem)
+            (commerce_source / "provider-ca.pem").write_text(pem)
+            (commerce_source / "config.json").write_text(json.dumps({
+                "proxy": "https://bakata-commerce-proxy:8443",
+                "credential": "wordpress:synthetic-only",
+                "proxy_ca": "/run/bakata-commerce-client/proxy-ca.pem",
+                "provider_ca": "/run/bakata-commerce-client/provider-ca.pem"}))
             commerce_ip = str(commerce_subnet[3])
             self.commerce = commerce = upstream.Commerce(
                 commerce_network, commerce_ip, commerce_subnet,
