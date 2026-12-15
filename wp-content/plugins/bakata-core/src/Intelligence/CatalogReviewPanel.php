@@ -100,7 +100,7 @@ final class CatalogReviewPanel
             wp_nonce_field('bakata_catalog_review_load','bk_catalog_nonce',false);
             echo '<label for="bk-catalog-file">Exportación archivada JSON (máximo 256 KiB)</label> <input id="bk-catalog-file" name="snapshot" type="file" accept=".json,application/json" required> ';
             submit_button('Cargar catálogo','primary','bk_catalog_load',false);
-            echo '</form><p>Vista individual durante 15 minutos. El archivo no se publica ni se incorpora a la biblioteca multimedia.</p>';
+            echo '</form><p>Vista individual durante 15 minutos. El archivo no se publica ni se incorpora a la biblioteca multimedia.</p><p class="bk-muted">Flujo offline: genera la exportación archivada fuera de WordPress y cárgala aquí; la vista es temporal e individual, de 15 minutos.</p>';
         } else {
             $messages=['fresh'=>'Proyección local actualizada.','missing'=>'Sin proyección local disponible.','stale'=>'Proyección local vencida.','invalid'=>'Proyección local inválida.'];
             echo '<p><strong>'.esc_html($messages[$published['status']]).'</strong>';
