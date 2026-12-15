@@ -108,6 +108,17 @@ def reservation(plan, owner_sub, now):
     return row, raw, hashlib.sha256(raw).hexdigest()
 
 
+def _error_tag(exc):
+    """Sanitized error code/type for diagnostics; never the error message."""
+    response = getattr(exc, "response", None)
+    code = None
+    if type(response) is dict and type(response.get("Error")) is dict:
+        code = response["Error"].get("Code")
+    tag = str(code or type(exc).__name__)
+    cleaned = "".join(ch for ch in tag if ch.isalnum() or ch in "-_")[:40]
+    return cleaned or "unknown"
+
+
 def publish_intake(client, row, raw):
     """Conditional create only. An existing object requires reconciliation."""
     checksum = requests._checksum(raw)
@@ -117,8 +128,8 @@ def publish_intake(client, row, raw):
             ExpectedBucketOwner=ACCOUNT, ContentType="application/json",
             ServerSideEncryption="AES256", ChecksumAlgorithm="SHA256",
             ChecksumSHA256=checksum, IfNoneMatch="*")
-    except Exception:
-        raise Blocked("intake-write-reconciliation-required") from None
+    except Exception as exc:
+        raise Blocked("intake-write-reconciliation-required:" + _error_tag(exc)) from None
     version = result.get("VersionId") if type(result) is dict else None
     if (not isinstance(version, str) or not version or version == "null"
             or result.get("ChecksumSHA256") != checksum

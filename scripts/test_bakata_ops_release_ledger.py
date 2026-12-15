@@ -740,6 +740,13 @@ class DispatchScriptTests(unittest.TestCase):
         broken.put_object.side_effect=RuntimeError("PreconditionFailed")
         with self.assertRaisesRegex(self.dispatch.Blocked,"reconciliation-required"):
             self.dispatch.publish_intake(broken,row,raw)
+        class Denied(Exception):
+            response={"Error":{"Code":"AccessDenied"}}
+        denied=self.Mock()
+        denied.put_object.side_effect=Denied("secret-detail-must-not-leak")
+        with self.assertRaisesRegex(self.dispatch.Blocked,
+                r"intake-write-reconciliation-required:AccessDenied$"):
+            self.dispatch.publish_intake(denied,row,raw)
         unverified=self.Mock()
         unverified.put_object.return_value={"ChecksumSHA256":"wrong","ServerSideEncryption":"AES256"}
         with self.assertRaisesRegex(self.dispatch.Blocked,"unverified"):

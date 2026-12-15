@@ -168,6 +168,10 @@ jobs:
         with:
           name: ops-deploy-request-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/bco-request
+      - name: Install boto3 with S3 conditional-write support
+        run: |
+          python3 -m venv "$RUNNER_TEMP/bco-venv"
+          "$RUNNER_TEMP/bco-venv/bin/pip" install "boto3>=1.36,<2"
       - name: Dispatch exactly once through the reviewed latch and SSM document
         env:
           AUTHORIZATION: ${{ inputs.authorization }}
@@ -175,7 +179,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$OWNER_SUB" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
-          python3 scripts/bakata_ops_dispatch.py \
+          "$RUNNER_TEMP/bco-venv/bin/python3" scripts/bakata_ops_dispatch.py \
             --plan "$RUNNER_TEMP/bco-request/ops-release-plan.json" \
             --authorization "$AUTHORIZATION" --owner-sub "$OWNER_SUB" \
             --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
