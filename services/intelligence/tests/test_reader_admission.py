@@ -39,9 +39,9 @@ def owned(overrides=None):
 
 
 def host_record(**changes):
-    data = {"schema": production_host.SCHEMA, "hostname": "ip-172-26-0-229",
-            "private_ipv4": "172.26.0.229", "instance_id": "i-0a10430256ad6f22d",
-            "managed_node": "mi-071156ed6317fad48", "account": "765761474007",
+    data = {"schema": production_host.SCHEMA, "hostname": "ip-172-26-7-217",
+            "private_ipv4": "172.26.7.217", "instance_id": "i-0a10430256ad6f22d",
+            "managed_node": "mi-00a0a0f9c8820db5c", "account": "765761474007",
             "region": "us-east-1", "approval_ref": "census-host-2026-12-09-a2",
             "approved_at": NOW-3600}
     data.update(changes)

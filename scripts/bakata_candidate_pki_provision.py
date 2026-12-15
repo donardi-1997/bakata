@@ -27,10 +27,10 @@ def execute(argv, timeout=60):
 
 
 def main():
-    result = {"candidate": "bakata-prod-2gb", "aws_trust_changed": False,
+    result = {"candidate": "bakata-prod-4gb", "aws_trust_changed": False,
               "socket_started": False, "commercial_activated": False}
     try:
-        if os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-0-229":
+        if os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-7-217":
             raise ValueError("wrong-candidate")
         if any(p.exists() or p.is_symlink() for p in
                (ROOT, PKI, PKI / "client.key", PKI / "client.csr",

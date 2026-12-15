@@ -1,0 +1,10 @@
+[Unit]
+Description=Bakata PROD health evidence (local, read-only)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/sbin/bakata-prod-health
+Nice=10

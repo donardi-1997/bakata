@@ -19,12 +19,12 @@ class EvidenceTests(unittest.TestCase):
             data = ("fixture-" + name).encode()
             (self.base / name).write_bytes(data)
             files[name] = hashlib.sha256(data).hexdigest()
-        self.receipt = {"schema": "bakata-candidate-backup-v1", "candidate": "bakata-prod-2gb",
+        self.receipt = {"schema": "bakata-candidate-backup-v1", "candidate": "bakata-prod-4gb",
                         "isolated": True, "production_activated": False,
                         "source_commit": "a" * 40, "runtime_digest": "b" * 64, "files": files}
         self.write_backup()
         self.restore = {"schema": "bakata-candidate-backup-restore-v1",
-                        "status": "verified-disposable-restore", "candidate": "bakata-prod-2gb",
+                        "status": "verified-disposable-restore", "candidate": "bakata-prod-4gb",
                         "backup_receipt_sha256": self.receipt_hash(), "restored_file_count": 100,
                         "restored_table_count": 72, "network": "none",
                         "production_activated": False, "deployment_authorized": False}

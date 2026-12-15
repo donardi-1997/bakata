@@ -38,7 +38,7 @@ def inspect(name):
 
 def journal(status, **detail):
     record = {"schema": "bakata-isolated-rollback-v1", "status": status,
-              "candidate": "bakata-prod-2gb", "wp_container": wp.WP,
+              "candidate": "bakata-prod-4gb", "wp_container": wp.WP,
               "original_runtime": wp.RUNTIME, "trial_artifact": wp.ARTIFACT,
               **detail}
     temp = JOURNAL.with_name(JOURNAL.name + ".incoming")
@@ -92,13 +92,13 @@ def wait_home():
 
 
 def main():
-    result = {"schema": "bakata-isolated-rollback-v1", "candidate": "bakata-prod-2gb",
+    result = {"schema": "bakata-isolated-rollback-v1", "candidate": "bakata-prod-4gb",
               "production_activated": False, "public_ports": False}
     stopped = False
     old_id = None
     try:
         if (os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip()
-                != "ip-172-26-0-229"):
+                != "ip-172-26-7-217"):
             raise ValueError("wrong-candidate")
         if any(p.exists() or p.is_symlink() for p in (JOURNAL, RECEIPT)):
             raise ValueError("existing-journal-or-receipt")

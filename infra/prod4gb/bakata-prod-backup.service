@@ -1,0 +1,13 @@
+[Unit]
+Description=Bakata PROD 4GB verified local backup
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+ExecStart=/usr/local/sbin/bakata-prod-backup
+TimeoutStartSec=900
+Nice=10
+IOSchedulingClass=best-effort

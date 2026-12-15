@@ -1,0 +1,17 @@
+[Unit]
+Description=Bakata WordPress local reverse proxy (127.0.0.1:8080 -> WP container:80)
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Restart=on-failure
+RestartSec=5
+# Wait until Docker has restored the WordPress container, then persist its IP
+# for ExecStart. Container re-creation requires a proxy restart.
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 90); do ip=$(/usr/bin/docker inspect -f "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}" bakata-cutover-wp 2>/dev/null); if [ -n "$ip" ]; then echo "$ip" > /run/bakata-wp-ip; exit 0; fi; sleep 2; done; exit 1'
+ExecStart=/bin/sh -c 'exec /usr/bin/systemd-socket-activate -l 127.0.0.1:8080 /lib/systemd/systemd-socket-proxyd "$(cat /run/bakata-wp-ip):80"'
+
+[Install]
+WantedBy=multi-user.target

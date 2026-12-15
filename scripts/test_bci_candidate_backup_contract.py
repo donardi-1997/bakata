@@ -94,7 +94,7 @@ class CandidateBackupContractTests(unittest.TestCase):
         root = SCRIPT.resolve().parents[1]
         binding = json.loads((root / "infra/ops-control/candidate-backup-storage.json").read_text(encoding="utf-8"))
         self.assertEqual(binding["schema"], "bakata-candidate-backup-storage-v1")
-        self.assertEqual(binding["candidate"], "bakata-prod-2gb")
+        self.assertEqual(binding["candidate"], "bakata-prod-4gb")
         self.assertEqual(binding["bucket"], "bakata-prod-candidate-backups-765761474007-us-east-1")
         self.assertEqual(binding["account"], "765761474007")
         self.assertEqual(binding["region"], "us-east-1")
@@ -115,7 +115,7 @@ class CandidateBackupContractTests(unittest.TestCase):
         self.assertTrue(binding["enforce_conditional_write"])
         self.assertTrue(binding["enforce_explicit_aes256"])
         self.assertFalse(binding["multipart_supported"])
-        self.assertEqual(binding["source_managed_node"], "mi-071156ed6317fad48")
+        self.assertEqual(binding["source_managed_node"], "mi-00a0a0f9c8820db5c")
         backup = binding["application_backup"]
         self.assertEqual(backup["prefix"], "rehearsals/backup-20261209T130701Z/attempt-01/")
         self.assertTrue(backup["restore_verified"])

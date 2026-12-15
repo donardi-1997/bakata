@@ -57,7 +57,7 @@ def evaluate(checks):
                 "tls_chain_present", "nginx_active", "broker_socket_active",
                 "backup_timer_active", "control_host_timer_active")
     return {"schema": "bakata-candidate-readiness-v1",
-            "candidate": "bakata-prod-2gb",
+            "candidate": "bakata-prod-4gb",
             "checks": {key: checks.get(key) is True for key in required},
             "status": "blocked",
             "deployment_authorized": False,
@@ -67,7 +67,7 @@ def evaluate(checks):
 
 def main():
     if (os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip()
-            != "ip-172-26-0-229"):
+            != "ip-172-26-7-217"):
         print(json.dumps({"schema": "bakata-candidate-readiness-v1",
                           "status": "blocked", "reason": "wrong-candidate"}))
         return 2

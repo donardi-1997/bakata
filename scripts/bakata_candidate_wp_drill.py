@@ -88,7 +88,7 @@ def db_input(raw):
 
 
 def verify_source():
-    if os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-0-229":
+    if os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-7-217":
         raise ValueError("wrong-candidate")
     if any(p.is_symlink() for p in (BACKUP, SOURCE, STATE, BASE_RELEASE, RELEASE, ASSETS)):
         raise ValueError("unsafe-source-path")
@@ -200,7 +200,7 @@ def cli(envfile, *arguments, skip=True):
 
 
 def main():
-    result = {"schema": "bakata-candidate-wp-functional-v1", "candidate": "bakata-prod-2gb",
+    result = {"schema": "bakata-candidate-wp-functional-v1", "candidate": "bakata-prod-4gb",
               "production_activated": False, "public_ports": False,
               "source_commit": COMMIT, "artifact_sha256": ARTIFACT, "auxiliary_sha256": AUX}
     try:

@@ -42,11 +42,11 @@ def require_absent(path):
 
 
 def main():
-    result = {"candidate": "bakata-prod-2gb", "socket_started": False,
+    result = {"candidate": "bakata-prod-4gb", "socket_started": False,
               "service_started": False, "aws_config_installed": False,
               "commercial_activated": False}
     try:
-        if os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-0-229":
+        if os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-7-217":
             raise ValueError("wrong-host")
         # Post-run verification must also establish this; never invent it.
         # A previous partial install has an explicit reconciliation receipt.

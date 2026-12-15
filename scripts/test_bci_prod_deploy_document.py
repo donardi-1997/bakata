@@ -72,18 +72,17 @@ class ProdDeployDocumentTests(unittest.TestCase):
         self.assertEqual(inventory["managed_node"]["id"], self.binding["managed_node"])
         self.assertEqual(inventory["managed_node"]["role"], "BakataProdSSMRole")
         self.assertEqual(inventory["managed_node"]["ping"], "Online")
-        self.assertEqual({row["name"] for row in inventory["retired_ssm_nodes"]},
-                         {"bakata-prod-2gb", "bakata-qa-2gb"})
+        self.assertEqual(inventory["retired_ssm_nodes"], [])
         role = inventory["dispatch_role"]
         self.assertTrue(role["exists"])
         self.assertFalse(role["assumption_verified"])
         self.assertFalse(role["effective_permissions_verified"])
-        self.assertEqual(role["inline_policy_targets"]["state"],
-                         "stale-requires-authorized-iam-update")
+        self.assertEqual(role["inline_policy_targets"]["state"], "applied-2026-12-15")
+        self.assertIsNone(role["inline_policy_targets"]["ec2_instance"])
         self.assertFalse(inventory["host_wrapper_verified"])
         audit = inventory["host_package_audit"]
-        self.assertEqual(audit["state"], "not-observed")
-        self.assertIsNone(audit["observed_on"])
+        self.assertEqual(audit["state"], "not-installed")
+        self.assertEqual(audit["observed_on"], "2026-12-15")
         for flag in ("package_integrity_verified", "provenance_verified",
                      "effective_imports_verified", "runtime_mounts_verified",
                      "dispatch_authorized"):

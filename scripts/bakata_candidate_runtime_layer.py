@@ -190,7 +190,7 @@ def main():
     incoming = None
     try:
         if (os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip()
-                != "ip-172-26-0-229" or not ROOT.is_dir() or ROOT.is_symlink()):
+                != "ip-172-26-7-217" or not ROOT.is_dir() or ROOT.is_symlink()):
             raise ValueError("candidate-or-root-mismatch")
         sys.path.insert(0, str(STAGING / "historical-tools-42716889"))
         from bpr_qa_artifact import canonical, read_verified

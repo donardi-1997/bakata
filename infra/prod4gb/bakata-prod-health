@@ -1,0 +1,98 @@
+#!/bin/bash
+# Bakata PROD 4GB health evidence producer (read-only).
+# Writes the existing Control contract document plus a richer local document.
+set -u
+umask 027
+STATUS=/var/lib/bakata/status
+LOCK=/run/lock/bakata-candidate-ops.lock
+mkdir -p "$STATUS"
+if [ ! -f "$LOCK" ] || [ -L "$LOCK" ] || [ "$(stat -c %u "$LOCK")" != 0 ]; then
+  echo "ops lock missing or unsafe" >&2
+  exit 2
+fi
+exec 9<"$LOCK"
+flock -s -n 9 || { echo "ops lock busy" >&2; exit 3; }
+
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+host=$(hostname -s)
+ip=$(hostname -I | awk '{print $1}')
+
+# CPU (1s sample)
+read -r t1 i1 < <(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $5+$6}' /proc/stat)
+sleep 1
+read -r t2 i2 < <(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $5+$6}' /proc/stat)
+dt=$((t2-t1)); di=$((i2-i1))
+if [ "$dt" -gt 0 ]; then cpu=$(( (100*(dt-di)+dt/2)/dt )); else cpu=null; fi
+
+# Memory
+read -r mem_total mem_avail swap_total < <(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} /^SwapTotal:/{s=$2} END{print t, a, s}' /proc/meminfo)
+mem_pct=$(( (100*(mem_total-mem_avail)+mem_total/2)/mem_total ))
+
+# Disk
+disk_pct=$(df -P / | awk 'NR==2{gsub("%","",$5); print $5}')
+disk_avail_gb=$(df -Pm / | awk 'NR==2{printf "%d", $4/1024}')
+load=$(cut -d' ' -f1-3 /proc/loadavg)
+uptime=$(cut -d. -f1 /proc/uptime)
+
+# WordPress + MariaDB
+wp_code=null; wp_ms=null
+read -r wp_code wp_secs < <(curl --resolve bakata.store:443:127.0.0.1 -s -o /dev/null --max-time 5 -w '%{http_code} %{time_total}' https://bakata.store/ 2>/dev/null || echo "null null")
+wp_ms=null
+case "$wp_secs" in
+  [0-9]*.[0-9]*) wp_ms=$(awk -v s="$wp_secs" 'BEGIN{printf "%d", s*1000}') ;;
+esac
+case "$wp_code" in 2*|3*|4*) wp_state=healthy ;; 5*) wp_state=unhealthy ;; *) wp_state=unknown ;; esac
+if docker exec bakata-cutover-db healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then db_ok=true; db_state=healthy; else db_ok=false; db_state=unknown; fi
+
+# Containers and services
+containers=$(docker ps --format '{{.Names}}' | paste -sd, -)
+wp_restarts=$(docker inspect -f '{{.RestartCount}}' bakata-cutover-wp 2>/dev/null || echo null)
+db_restarts=$(docker inspect -f '{{.RestartCount}}' bakata-cutover-db 2>/dev/null || echo null)
+svc() { systemctl is-active "$1" 2>/dev/null || true; }
+s_nginx=$(svc nginx); s_docker=$(svc docker); s_containerd=$(svc containerd); s_ssm=$(svc snap.amazon-ssm-agent.amazon-ssm-agent.service)
+s_proxy=$(svc cutover-wp-proxy); s_proxy2=$(svc bakata-wp-proxy)
+proxy_enabled=$(systemctl is-enabled bakata-wp-proxy 2>/dev/null || true)
+
+# Backup freshness (scheduled backups only)
+latest=$(find /var/lib/bakata/cutover-backup/scheduled -maxdepth 1 -mindepth 1 -type d -name 'backup-*' -printf '%T@ %f\n' 2>/dev/null | sort -n | tail -1)
+if [ -n "$latest" ]; then
+  bk_ts=$(echo "$latest" | cut -d' ' -f2); bk_epoch=$(echo "$latest" | cut -d' ' -f1 | cut -d. -f1)
+  bk_latest="\"$bk_ts\""; bk_age=$(( ($(date +%s) - bk_epoch) / 3600 ))
+else
+  bk_latest=null; bk_age=null
+fi
+
+# TLS certificate
+cert_days=null
+cert=/etc/letsencrypt/live/bakata.store/cert.pem
+if [ -f "$cert" ]; then
+  end=$(openssl x509 -in "$cert" -noout -enddate 2>/dev/null | cut -d= -f2)
+  if [ -n "$end" ]; then cert_days=$(( ($(date -d "$end" +%s) - $(date +%s)) / 86400 )); fi
+fi
+
+# OOM / kernel events this boot
+oom=$(journalctl -k -b --no-pager 2>/dev/null | grep -ciE 'oom-kill|out of memory' || true)
+
+# Release identity
+commit=null
+if [ -L /srv/bakata/current ]; then
+  c=$(basename "$(readlink -f /srv/bakata/current)" | cut -d- -f1)
+  printf '%s' "$c" | grep -Eqx '[0-9a-f]{40}' && commit="\"$c\""
+fi
+if docker inspect -f '{{range .Mounts}}{{if not .RW}}{{.Source}}{{"\n"}}{{end}}{{end}}' bakata-cutover-wp 2>/dev/null | grep -q '^/srv/bakata/releases/'; then mounts=verified; else mounts=unknown; fi
+if [ -e /var/lib/bakata/production/installation-in-progress ] || [ -L /var/lib/bakata/production/installation-in-progress ]; then marker=present; else marker=clear; fi
+
+tmp="$STATUS/.health.$$"
+cat > "$tmp" <<EOF
+{"schema":"bakata-prod-health-v1","captured":"$now","host":{"hostname":"$host","private_ip":"$ip","instance":"bakata-prod-4gb"},"cpu_pct":$cpu,"memory":{"total_mb":$((mem_total/1024)),"available_mb":$((mem_avail/1024)),"used_pct":$mem_pct},"swap_mb":$((swap_total/1024)),"root_disk":{"used_pct":$disk_pct,"avail_gb":$disk_avail_gb},"load":"$load","uptime_seconds":$uptime,"containers":{"running":"$containers","wp_restarts":$wp_restarts,"db_restarts":$db_restarts},"services":{"nginx":"$s_nginx","docker":"$s_docker","containerd":"$s_containerd","ssm_agent":"$s_ssm","wp_proxy":"$s_proxy","wp_proxy_permanent":"$s_proxy2"},"wordpress":{"http_code":$wp_code,"latency_ms":$wp_ms,"state":"$wp_state"},"mariadb":{"healthy":$db_ok},"gateway":{"permanent_proxy_unit":"$proxy_enabled"},"backup":{"latest":$bk_latest,"age_hours":$bk_age},"certificate":{"domain":"bakata.store","days_left":$cert_days},"oom_events_boot":$oom}
+EOF
+mv "$tmp" "$STATUS/current.json"
+
+# Existing Control host contract (bakata-control-host-v1), max 2048 bytes.
+ev="$STATUS/.host-evidence.$$"
+cat > "$ev" <<EOF
+{"schema":"bakata-control-host-v1","captured":"$now","production":{"commit":$commit,"tracked":"unknown","mounts":"$mounts","release_marker":"$marker","wordpress":"$wp_state","database":"$db_state","resources":{"cpu_pct":$cpu,"memory_pct":$mem_pct,"root_disk_pct":$disk_pct,"uptime_seconds":$uptime,"captured":"$now"}}}
+EOF
+if [ "$(wc -c < "$ev")" -le 2048 ]; then mv "$ev" "$STATUS/host-evidence.json"; else rm -f "$ev"; echo "host evidence oversized" >&2; fi
+
+echo "health-ok wp=$wp_state db=$db_state cpu=$cpu mem_pct=$mem_pct disk_pct=$disk_pct backup_age_h=$bk_age"

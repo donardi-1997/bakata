@@ -159,7 +159,7 @@ def restore_database(dump):
 
 
 def drill(name):
-    if (os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-0-229"
+    if (os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-7-217"
             or re.fullmatch(r"backup-[0-9]{8}T[0-9]{6}Z", name) is None):
         raise ValueError("wrong-candidate-or-backup-name")
     os.umask(0o077)
@@ -176,7 +176,7 @@ def drill(name):
             raise ValueError("unsafe-backup-receipt")
         receipt = json.loads(receipt_file.read_text())
         if (receipt.get("schema") != "bakata-candidate-backup-v1"
-                or receipt.get("candidate") != "bakata-prod-2gb"
+                or receipt.get("candidate") != "bakata-prod-4gb"
                 or receipt.get("isolated") is not True
                 or receipt.get("production_activated") is not False
                 or set(receipt.get("files", {})) != set(FILES)):
@@ -192,7 +192,7 @@ def drill(name):
             file_count = restore_files(base / FILES[1], Path(temporary))
             table_count = restore_database(base / FILES[0])
         result = {"schema": "bakata-candidate-backup-restore-v1",
-                  "status": "verified-disposable-restore", "candidate": "bakata-prod-2gb",
+                  "status": "verified-disposable-restore", "candidate": "bakata-prod-4gb",
                   "backup_receipt_sha256": sha(receipt_file),
                   "restored_file_count": file_count, "restored_table_count": table_count,
                   "network": "none", "production_activated": False,

@@ -43,7 +43,7 @@ def verify(directory):
     if not isinstance(receipt, dict) or set(receipt) != expected:
         raise ValueError("invalid backup receipt")
     if (receipt["schema"] != "bakata-candidate-backup-v1"
-            or receipt["candidate"] != "bakata-prod-2gb"
+            or receipt["candidate"] != "bakata-prod-4gb"
             or receipt["isolated"] is not True
             or receipt["production_activated"] is not False
             or not isinstance(receipt["source_commit"], str)
@@ -68,7 +68,7 @@ def verify(directory):
         raise ValueError("invalid restore receipt")
     if (restore["schema"] != "bakata-candidate-backup-restore-v1"
             or restore["status"] != "verified-disposable-restore"
-            or restore["candidate"] != "bakata-prod-2gb"
+            or restore["candidate"] != "bakata-prod-4gb"
             or restore["backup_receipt_sha256"] != digest(receipt_path)
             or type(restore["restored_file_count"]) is not int
             or restore["restored_file_count"] < 100

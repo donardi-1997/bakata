@@ -5,7 +5,7 @@
   "note": "Historical migration-candidate storage evidence. It is not the current production backup source; A3 owns the reconciled backup contract.",
   "account": "765761474007",
   "region": "us-east-1",
-  "candidate": "bakata-prod-2gb",
+  "candidate": "bakata-prod-4gb",
   "bucket": "bakata-prod-candidate-backups-765761474007-us-east-1",
   "versioning": "Enabled",
   "encryption": "AES256",
@@ -66,7 +66,7 @@
     "expires_utc": "2026-12-09T03:33:03Z",
     "application_scope_enabled": false
   },
-  "source_managed_node": "mi-071156ed6317fad48",
+  "source_managed_node": "mi-00a0a0f9c8820db5c",
   "role_identity_test_verified": false,
   "candidate_sdk_conditional_put_supported": false
 }

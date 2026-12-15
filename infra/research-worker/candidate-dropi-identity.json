@@ -2,7 +2,7 @@
   "schema": "bakata-candidate-dropi-identity-v1",
   "account": "765761474007",
   "region": "us-east-1",
-  "candidate": "bakata-prod-2gb",
+  "candidate": "bakata-prod-4gb",
   "writer_role": "BakataCandidateDropiCredentialWriter",
   "trust_anchor_id": "76815eb8-033f-4bdc-9fe3-552797737012",
   "profile_id": "0f0408cd-2908-4988-8640-9a0e34379230",

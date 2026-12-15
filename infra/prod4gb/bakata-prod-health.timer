@@ -1,0 +1,10 @@
+[Unit]
+Description=Collect Bakata PROD health evidence every 5 minutes
+
+[Timer]
+OnCalendar=*:0/5
+AccuracySec=30s
+Unit=bakata-prod-health.service
+
+[Install]
+WantedBy=timers.target
