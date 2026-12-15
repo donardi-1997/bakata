@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -20,6 +21,10 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 FAILURE = re.compile(r"^(?:FAIL|ERROR): (\S+) \(([^)]+)\)", re.M)
+PHP_CONTRACTS = (
+    "services/commerce-proxy/test_policy.php",
+    "services/commerce-proxy/test_transport_failure.php",
+)
 
 ENVIRONMENT_SKIPS = (
     ("no module named 'fcntl'", "fcntl is POSIX-only"),
@@ -108,16 +113,53 @@ def run_batch(modules, timeout=300):
     return records, batch_seconds
 
 
+def run_php_contracts(root=ROOT, timeout=60):
+    """Run the standalone commerce client PHP contracts with php -n."""
+    php = shutil.which("php")
+    if not php:
+        print("SKIP  PHP contracts (php CLI unavailable)")
+        return 0
+    failed = 0
+    for relative in PHP_CONTRACTS:
+        path = root / relative
+        if not path.is_file():
+            print(f"FAIL  {relative}: missing")
+            failed += 1
+            continue
+        try:
+            result = subprocess.run(
+                [php, "-n", str(path)], cwd=root, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                errors="replace", timeout=timeout,
+            )
+            output = (result.stdout or "").strip()
+            status = "PASS" if result.returncode == 0 else "FAIL"
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            output = str(exc)
+            status = "FAIL"
+        print(f"{status}  {relative}: {output}")
+        if status == "FAIL":
+            failed += 1
+    return 1 if failed else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pattern", default="test_bci_*.py")
+    parser.add_argument("--pattern", default=None)
     parser.add_argument("--timeout", type=float, default=300)
     parser.add_argument("--batch", action="store_true",
                         help="run all modules in one process and isolate only failures")
+    parser.add_argument("--php-contracts", action="store_true",
+                        help="also run the commerce C1 PHP contracts with php -n")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
-    modules = discover(args.pattern)
+    if args.php_contracts:
+        code = run_php_contracts(timeout=min(args.timeout, 60))
+        if code or args.pattern is None:
+            return code
+
+    modules = discover(args.pattern or "test_bci_*.py")
     if not modules:
         print(f"no tests matched {args.pattern}", file=sys.stderr)
         return 1

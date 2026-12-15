@@ -2,6 +2,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import pwd
 import subprocess
 import time
 
@@ -12,24 +13,67 @@ assert Path("/sys/class/net").joinpath("lo").exists()
 assert len(list(Path("/sys/class/net").iterdir())) == 1, "network none required"
 gateway.install_guard()
 gateway.install_guard()  # restart/reconcile must replace, not append rules
-gateway.replace_addresses(["1.1.1.1"], 1)
-def addresses():
+
+squid_uid = pwd.getpwnam("proxy").pw_uid
+
+
+def chain(name):
+    return subprocess.check_output(
+        ["nft", "-n", "list", "chain", "inet", "commerce", name], text=True)
+
+
+output = chain("output")
+for name in gateway.PROVIDERS.values():
+    assert (f"meta skuid {squid_uid} ip daddr @{name} "
+            "tcp dport 443 accept") in output, name
+squid_accepts = [line.strip() for line in output.splitlines()
+                 if f"skuid {squid_uid}" in line and line.strip().endswith("accept")]
+assert sorted(squid_accepts) == sorted(
+    f"meta skuid {squid_uid} ip daddr @{name} tcp dport 443 accept"
+    for name in gateway.PROVIDERS.values()), squid_accepts
+input_rules = chain("input")
+assert "policy drop" in input_rules
+input_accepts = [line.strip() for line in input_rules.splitlines()
+                 if line.strip().endswith("accept")]
+assert input_accepts == ['iifname "lo" accept',
+                        "ct state established,related accept",
+                        "ip saddr 172.30.246.3 tcp dport 8443 accept"], input_accepts
+
+
+def addresses(host):
     table = json.loads(subprocess.check_output(
-        ["nft", "-j", "list", "set", "inet", "commerce", "provider"]))
+        ["nft", "-j", "list", "set", "inet", "commerce", gateway.PROVIDERS[host]]))
     return [item["set"].get("elem", []) for item in table["nftables"] if "set" in item][0]
-assert addresses()
+
+
+dropi, mercado = gateway.HOSTS
+gateway.replace_addresses(dropi, ["1.1.1.1"], 1)
+gateway.replace_addresses(mercado, ["8.8.8.8"], 30)
+assert addresses(dropi)
+assert addresses(mercado)
 time.sleep(1.2)
-assert not addresses(), "expired DNS must remove kernel permission without controller"
-gateway.replace_addresses(["1.0.0.1"], 10)
+assert not addresses(dropi), "expired provider must lose kernel permission"
+assert addresses(mercado), "one provider expiry must not affect the other"
+gateway.replace_addresses(dropi, ["1.0.0.1"], 10)
 try:
-    gateway.replace_addresses(["127.0.0.1"], 10)
+    gateway.replace_addresses(mercado, ["127.0.0.1"], 10)
 except ValueError:
     pass
 else:
     raise AssertionError("private address accepted")
-gateway.nft("flush set inet commerce provider\n")
-assert not addresses()
+assert addresses(mercado), "rejected replacement must not flush the other set"
+try:
+    gateway.replace_addresses("third-party.invalid.", ["1.1.1.1"], 10)
+except ValueError:
+    pass
+else:
+    raise AssertionError("unknown provider accepted")
+for host in gateway.HOSTS:
+    gateway.clear_addresses(host)
+assert not addresses(dropi)
+assert not addresses(mercado)
 print(json.dumps({"status": "PASS", "network": "none",
-                  "real_nft_guard": True, "kernel_timeout": True,
+                  "real_nft_guard": True, "chain_contract": True,
+                  "kernel_timeout": True, "provider_isolation": True,
                   "atomic_replacement": True, "private_denied": True,
-                  "fail_closed_empty_set": True}))
+                  "third_party_denied": True, "fail_closed_empty_set": True}))

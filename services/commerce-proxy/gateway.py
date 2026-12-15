@@ -10,10 +10,18 @@ import sys
 import threading
 import time
 
-HOST = "api.dropi.co."
+# Exact provider destinations, each backed by its own expiring kernel set.
+PROVIDERS = {
+    "api.dropi.co.": "dropi",
+    "api.mercadopago.com.": "mercadopago",
+}
+HOSTS = tuple(PROVIDERS)
 STATE = Path("/run/commerce-health.json")
 LOCK = threading.Lock()
-SNAPSHOT = ((), 0.0)
+SNAPSHOTS = {host: ((), 0.0) for host in HOSTS}
+MAX_ADDRESSES = 32
+MAX_TTL = 300
+RETRY_SECONDS = 2
 
 
 def public_ipv4(address):
@@ -22,34 +30,49 @@ def public_ipv4(address):
             and not ip.is_reserved and not ip.is_unspecified)
 
 
+def provider_set(host):
+    if host not in PROVIDERS:
+        raise ValueError("unknown provider")
+    return PROVIDERS[host]
+
+
 def nft(script):
     subprocess.run(["nft", "-f", "-"], input=script.encode(), check=True,
                    capture_output=True, timeout=5)
 
 
-def replace_addresses(addresses, ttl):
-    if not addresses or len(addresses) > 32 or not all(public_ipv4(a) for a in addresses):
+def replace_addresses(host, addresses, ttl):
+    name = provider_set(host)
+    if (not addresses or len(addresses) > MAX_ADDRESSES
+            or type(ttl) is not int or not 1 <= ttl <= MAX_TTL
+            or not all(public_ipv4(a) for a in addresses)):
         raise ValueError("invalid provider addresses")
     elements = ", ".join(f"{a} timeout {ttl}s" for a in sorted(set(addresses)))
-    nft("flush set inet commerce provider\n"
-        f"add element inet commerce provider {{ {elements} }}\n")
+    nft(f"flush set inet commerce {name}\n"
+        f"add element inet commerce {name} {{ {elements} }}\n")
 
 
-def install_guard():
-    import pwd
-    squid_uid = pwd.getpwnam("proxy").pw_uid
-    dns_uid = pwd.getpwnam("unbound").pw_uid
+def clear_addresses(host):
+    nft(f"flush set inet commerce {provider_set(host)}\n")
+
+
+def guard_script(squid_uid, dns_uid):
+    sets = "\n".join(f"set {name} {{ type ipv4_addr; flags timeout; }}"
+                     for name in PROVIDERS.values())
+    provider_rules = "\n".join(
+        f"meta skuid {squid_uid} ip daddr @{name} tcp dport 443 accept"
+        for name in PROVIDERS.values())
     # Dedicated network namespace only. Guard installed before either daemon.
-    nft(f"""destroy table inet commerce
+    return f"""destroy table inet commerce
 table inet commerce {{
-set provider {{ type ipv4_addr; flags timeout; }}
+{sets}
 chain output {{ type filter hook output priority -150; policy drop;
 oifname "lo" accept
 ip daddr 172.30.246.0/28 ct state established,related accept
 meta skuid {dns_uid} ip daddr {{ 1.1.1.1, 1.0.0.1 }} udp dport 53 accept
 meta skuid {dns_uid} ip daddr {{ 1.1.1.1, 1.0.0.1 }} tcp dport 53 accept
 # Provider traffic is re-authorized per packet: element expiry cuts live tunnels.
-meta skuid {squid_uid} ip daddr @provider tcp dport 443 accept
+{provider_rules}
 counter drop
 }}
 chain input {{ type filter hook input priority -150; policy drop;
@@ -59,7 +82,14 @@ ip saddr 172.30.246.3 tcp dport 8443 accept
 counter drop
 }}
 chain forward {{ type filter hook forward priority -150; policy drop; }}
-}}""")
+}}"""
+
+
+def install_guard():
+    import pwd
+    squid_uid = pwd.getpwnam("proxy").pw_uid
+    dns_uid = pwd.getpwnam("unbound").pw_uid
+    nft(guard_script(squid_uid, dns_uid))
 
 
 def health(ok, ttl=0):
@@ -68,11 +98,23 @@ def health(ok, ttl=0):
     temporary.replace(STATE)
 
 
-def resolve_once():
+def publish_health():
+    """Health is true only while every provider snapshot is fresh."""
+    now = time.monotonic()
+    with LOCK:
+        entries = list(SNAPSHOTS.values())
+    if all(addresses and expiry > now for addresses, expiry in entries):
+        health(True, min(expiry for _, expiry in entries) - now)
+        return True
+    health(False)
+    return False
+
+
+def resolve_once(host):
     import dns.message
     import dns.query
     # Stateless single UDP exchange: no Resolver/nameserver state or EDNS.
-    query = dns.message.make_query(HOST, "A", use_edns=False)
+    query = dns.message.make_query(host, "A", use_edns=False)
     # Truncated answers must fail closed, never be used as a partial address list.
     response = dns.query.udp(query, "127.0.0.1", port=5353, timeout=2,
                              raise_on_truncation=True)
@@ -81,38 +123,56 @@ def resolve_once():
     return response
 
 
-def refresh():
+def a_records(answer):
     import dns.rdatatype
-    global SNAPSHOT
-    while True:
-        delay = 2
+    return tuple(str(row) for rrset in answer.answer
+                 if rrset.rdtype == dns.rdatatype.A for row in rrset)
+
+
+def answer_ttl(answer):
+    # DNS chain TTL, not just final RRset; never extend a CNAME TTL.
+    ttl = min(MAX_TTL, *(rr.ttl for rr in answer.answer))
+    if ttl < 1:
+        raise ValueError("expired DNS response")
+    return ttl
+
+
+def refresh_host(host):
+    """Refresh one provider; a failure never touches another provider."""
+    try:
+        answer = resolve_once(host)
+        addresses = a_records(answer)
+        ttl = answer_ttl(answer)
+        replace_addresses(host, addresses, ttl)
+        with LOCK:
+            SNAPSHOTS[host] = (addresses, time.monotonic() + ttl)
+        print(json.dumps({"event": "dns_updated", "provider": PROVIDERS[host],
+                          "count": len(addresses), "ttl": ttl}), flush=True)
+        return max(.5, ttl / 2)
+    except Exception as exc:
+        with LOCK:
+            SNAPSHOTS[host] = ((), 0.0)
         try:
-            answer = resolve_once()
-            addresses = tuple(str(row) for rrset in answer.answer
-                              if rrset.rdtype == dns.rdatatype.A for row in rrset)
-            # DNS chain TTL, not just final RRset; never extend a CNAME TTL.
-            ttl = min(300, *(rr.ttl for rr in answer.answer))
-            if ttl < 1:
-                raise ValueError("expired DNS response")
-            replace_addresses(addresses, ttl)
-            with LOCK:
-                SNAPSHOT = (addresses, time.monotonic() + ttl)
-            health(True, ttl)
-            print(json.dumps({"event": "dns_updated", "count": len(addresses), "ttl": ttl}), flush=True)
-            delay = max(.5, ttl / 2)
-        except Exception as exc:
-            with LOCK:
-                SNAPSHOT = ((), 0.0)
-            try:
-                nft("flush set inet commerce provider\n")
-            except Exception:
-                # Cannot prove kernel policy: terminate PID1 and namespace.
-                os._exit(1)
-            health(False)
-            # Class only: never log DNS answers, upstreams or exception text.
-            print(json.dumps({"event": "dns_unavailable", "egress": "denied",
-                              "reason": type(exc).__name__}), flush=True)
-        time.sleep(delay)
+            clear_addresses(host)
+        except Exception:
+            # Cannot prove kernel policy: terminate PID1 and namespace.
+            os._exit(1)
+        # Class only: never log DNS answers, upstreams or exception text.
+        print(json.dumps({"event": "dns_unavailable",
+                          "provider": PROVIDERS[host], "egress": "denied",
+                          "reason": type(exc).__name__}), flush=True)
+        return RETRY_SECONDS
+
+
+def refresh():
+    deadlines = {host: 0.0 for host in HOSTS}
+    while True:
+        now = time.monotonic()
+        for host in HOSTS:
+            if deadlines[host] <= now:
+                deadlines[host] = time.monotonic() + refresh_host(host)
+        publish_health()
+        time.sleep(max(.25, min(deadlines.values()) - time.monotonic()))
 
 
 def bind_dns():
@@ -125,6 +185,11 @@ def bind_dns():
     return sock
 
 
+def provider_for(name):
+    name = str(name).lower()
+    return name if name in PROVIDERS else None
+
+
 def serve_dns(sock):
     import dns.message
     import dns.rcode
@@ -135,15 +200,17 @@ def serve_dns(sock):
         try:
             query = dns.message.from_wire(data)
             reply = dns.message.make_response(query)
+            host = (provider_for(query.question[0].name)
+                    if len(query.question) == 1 else None)
             with LOCK:
-                addresses, expiry = SNAPSHOT
-            if len(query.question) != 1 or str(query.question[0].name).lower() != HOST:
+                addresses, expiry = SNAPSHOTS[host] if host else ((), 0.0)
+            if host is None:
                 reply.set_rcode(dns.rcode.REFUSED)
             elif not addresses or expiry <= time.monotonic():
                 reply.set_rcode(dns.rcode.SERVFAIL)
             elif query.question[0].rdtype == dns.rdatatype.A:
                 reply.answer.append(dns.rrset.from_text(
-                    HOST, max(0, int(expiry-time.monotonic())), "IN", "A", *addresses))
+                    host, max(0, int(expiry-time.monotonic())), "IN", "A", *addresses))
             elif query.question[0].rdtype != dns.rdatatype.AAAA:
                 reply.set_rcode(dns.rcode.REFUSED)
             sock.sendto(reply.to_wire(), peer)
@@ -152,14 +219,19 @@ def serve_dns(sock):
             continue
 
 
+def deny_all():
+    for host in HOSTS:
+        clear_addresses(host)
+
+
 def supervised_dns(sock):
     try:
         serve_dns(sock)
     finally:
         # A dead DNS listener must never leave a healthy-looking DNS worker.
-        # Empty the namespace permission before terminating; PID1 also cleans up.
+        # Empty every provider permission before terminating; PID1 also cleans up.
         try:
-            nft("flush set inet commerce provider\n")
+            deny_all()
             health(False)
         finally:
             os._exit(1)
@@ -194,7 +266,7 @@ def main():
             health(False)
         finally:
             try:
-                nft("flush set inet commerce provider\n")
+                deny_all()
             except Exception:
                 pass
             for child in children:

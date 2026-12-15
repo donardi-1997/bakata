@@ -4,6 +4,7 @@ Only exclusive bakata-sbx-<id>-prod resources; no provider, published port or
 PROD/TEST access. It is not a commercial activation or payment test.
 """
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -79,6 +80,17 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
         self.assertEqual(info["HostConfig"]["PortBindings"], {})
         self.assertEqual(info["HostConfig"]["NetworkMode"], self.network)
         self.assertEqual(info["Config"]["Labels"]["bakata.release"], release.name)
+        commerce = getattr(self, "commerce", None)
+        if commerce is not None:
+            self.assertEqual(info["NetworkSettings"]["Networks"][commerce.network]["IPAddress"],
+                             commerce.address)
+            mount = next(row for row in info["Mounts"]
+                         if row["Destination"] == commerce.mount_target)
+            self.assertEqual((mount["Type"], mount["RW"]), ("bind", False))
+            # Docker Desktop rewrites WSL bind sources to an opaque daemon path.
+            self.assertTrue(mount["Source"] == str(commerce.mount_source)
+                            or mount["Source"].startswith(
+                                "/run/desktop/mnt/host/wsl/docker-desktop-bind-mounts/"))
         for relative in ("wp-content/themes/bakata", "wp-content/plugins/bakata-core",
                          "wp-content/plugins/woocommerce-mercadopago"):
             mount = next(m for m in info["Mounts"]
@@ -137,6 +149,19 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
             _point(self.current, first)
             self.docker("network", "create", "--internal", self.network)
             owned.append(("network", self.network))
+            # Reviewed opt-in commerce profile with sandbox-local names/paths;
+            # production keeps the fixed constants from bakata_prod_upstream.
+            commerce_network = prefix + "-commerce"
+            self.docker("network", "create", "--internal", commerce_network)
+            owned.append(("network", commerce_network))
+            commerce_subnet = ipaddress.ip_network(json.loads(self.docker(
+                "network", "inspect", commerce_network))[0]["IPAM"]["Config"][0]["Subnet"])
+            commerce_source = root / "commerce-pki"
+            commerce_source.mkdir()
+            commerce_ip = str(commerce_subnet[3])
+            self.commerce = commerce = upstream.Commerce(
+                commerce_network, commerce_ip, commerce_subnet,
+                str(commerce_source), "/run/bakata-commerce-client")
             for volume in (self.wp_volume, db_volume):
                 self.docker("volume", "create", volume)
                 owned.append(("volume", volume))
@@ -162,6 +187,8 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
                              "wp-content/plugins/woocommerce-mercadopago"):
                 mounts += ["--mount", f"type=bind,source={release / relative},"
                            f"target=/var/www/html/{relative},readonly"]
+            mounts += ["--mount", f"type=bind,source={commerce_source},"
+                       f"target={commerce.mount_target},readonly"]
             self.docker("run", "-d", "--pull=never", "--name", self.wp, "--network", self.network,
                         "--label", "bakata.purpose=" + (upstream.PURPOSE or ""),
                         "--label", "bakata.release=" + first.name, "--restart", "no",
@@ -169,6 +196,8 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
                         "-e", "WORDPRESS_DB_NAME=proof", "-e", "WORDPRESS_DB_USER=proof",
                         "-e", "WORDPRESS_DB_PASSWORD=" + self.password, WP)
             self.wp_created = True
+            self.docker("network", "connect", "--ip", commerce.address,
+                        commerce.network, self.wp)
             for _ in range(45):
                 try:
                     self.docker("exec", self.wp, "php", "-r",
@@ -197,7 +226,8 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
             adapter = RuntimeAdapter(container=self.wp, volume=self.wp_volume,
                                      network=self.network, image=WP, releases=root,
                                      current=self.current, state=state,
-                                     desktop_bind_translation=True)
+                                     desktop_bind_translation=True,
+                                     commerce=commerce)
             initial = adapter.apply(first)
             self.assert_live_identity(first, initial)
             self.assertEqual(adapter.apply(first), initial)
@@ -223,7 +253,12 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
             _point(self.current, second)
             parameters = dict(container=self.wp, volume=self.wp_volume, network=self.network,
                               image=WP, releases=str(root), current=str(self.current),
-                              state=str(state), desktop_bind_translation=True)
+                              state=str(state), desktop_bind_translation=True,
+                              commerce={"network": commerce.network,
+                                        "address": commerce.address,
+                                        "subnet": str(commerce.subnet),
+                                        "mount_source": commerce.mount_source,
+                                        "mount_target": commerce.mount_target})
             child = subprocess.Popen(
                 [sys.executable, "-c",
                  "import json,sys; from bakata_prod_runtime_adapter import RuntimeAdapter;"

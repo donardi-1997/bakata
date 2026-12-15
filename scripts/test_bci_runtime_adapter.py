@@ -12,7 +12,7 @@ RELEASE = PurePosixPath("/srv/bakata/releases/" + "a" * 40 + "-" + "b" * 64)
 SECRET = "TOP-SECRET-ENV-VALUE"
 
 
-def container(name=upstream.WP, release=RELEASE, mp=True, **changes):
+def container(name=upstream.WP, release=RELEASE, mp=True, commerce=False, **changes):
     mounts = [{"Destination": "/var/www/html", "Type": "volume",
                "Name": upstream.WP_VOLUME, "RW": True}]
     relatives = ["wp-content/themes/bakata", "wp-content/plugins/bakata-core"]
@@ -21,6 +21,12 @@ def container(name=upstream.WP, release=RELEASE, mp=True, **changes):
     for relative in relatives:
         mounts.append({"Destination": "/var/www/html/" + relative, "Type": "bind",
                        "Source": str(release / relative), "RW": False})
+    networks = {upstream.NETWORK: {"Aliases": [name, "f" * 12, "db"]}}
+    if commerce:
+        networks[upstream.COMMERCE.network] = {
+            "IPAddress": upstream.COMMERCE.address, "Aliases": [name]}
+        mounts.append({"Destination": upstream.COMMERCE.mount_target, "Type": "bind",
+                       "Source": upstream.COMMERCE.mount_source, "RW": False})
     value = {
         "Id": "f" * 64, "Name": "/" + name,
         "Config": {"Image": upstream.WP_IMAGE,
@@ -34,8 +40,7 @@ def container(name=upstream.WP, release=RELEASE, mp=True, **changes):
                        "AutoRemove": False, "RestartPolicy": {"Name": "no"},
                        "ReadonlyRootfs": False, "Memory": 671088640, "NanoCpus": 1000000000},
         "Mounts": mounts,
-        "NetworkSettings": {"Networks": {upstream.NETWORK: {
-            "Aliases": [name, "f" * 12, "db"]}}},
+        "NetworkSettings": {"Networks": networks},
     }
     for key, target in changes.items():
         section, field = key.split("__", 1)
@@ -64,6 +69,60 @@ class AdapterValidationTests(unittest.TestCase):
         row["HostConfig"]["PortBindings"] = upstream.WP_PORTS
         self.adapter._validate(row, RELEASE)
         self.assertNotIn('"--publish"', Path(adapter.__file__).read_text())
+
+    def test_reviewed_commerce_profile_is_opt_in_and_exact(self):
+        self.adapter._validate(container(), RELEASE)
+        self.adapter._validate(container(commerce=True), RELEASE)
+        mutations = {
+            "third-network": lambda row: row["NetworkSettings"]["Networks"].update(
+                {"other": {}}),
+            "wrong-address": lambda row: row["NetworkSettings"]["Networks"][
+                upstream.COMMERCE.network].update(IPAddress="172.30.246.4"),
+            "mount-source": lambda row: row["Mounts"][-1].update(Source="/etc/other"),
+            "mount-rw": lambda row: row["Mounts"][-1].update(RW=True),
+            "mount-type": lambda row: row["Mounts"][-1].update(Type="volume"),
+            "mount-missing": lambda row: row["Mounts"].pop(),
+            "mount-target": lambda row: row["Mounts"][-1].update(
+                Destination="/run/other"),
+        }
+        for label, mutation in mutations.items():
+            with self.subTest(profile=label):
+                row = container(commerce=True)
+                mutation(row)
+                with self.assertRaises(adapter.RuntimeAdapterError):
+                    self.adapter._validate(row, RELEASE)
+        row = container()
+        row["Mounts"].append({"Destination": upstream.COMMERCE.mount_target,
+                              "Type": "bind", "Source": upstream.COMMERCE.mount_source,
+                              "RW": False})
+        with self.assertRaises(adapter.RuntimeAdapterError):
+            self.adapter._validate(row, RELEASE)
+
+    def test_disconnected_swap_state_is_only_relaxed_during_recovery(self):
+        row = container(commerce=True)
+        del row["NetworkSettings"]["Networks"][upstream.NETWORK]
+        with self.assertRaises(adapter.RuntimeAdapterError):
+            self.adapter._validate(row, RELEASE)
+        self.adapter._validate(row, RELEASE, connected=False)
+        row = container(commerce=True)
+        del row["NetworkSettings"]["Networks"][upstream.COMMERCE.network]
+        with self.assertRaises(adapter.RuntimeAdapterError):
+            self.adapter._validate(row, RELEASE)
+        self.adapter._validate(row, RELEASE, connected=False)
+        row = container(commerce=True)
+        row["NetworkSettings"]["Networks"]["other"] = {}
+        with self.assertRaises(adapter.RuntimeAdapterError):
+            self.adapter._validate(row, RELEASE, connected=False)
+        # A stopped container keeps the saved endpoint but loses its address.
+        row = container(commerce=True)
+        row["NetworkSettings"]["Networks"][upstream.COMMERCE.network]["IPAddress"] = ""
+        self.adapter._validate(row, RELEASE, connected=False)
+        with self.assertRaises(adapter.RuntimeAdapterError):
+            self.adapter._validate(row, RELEASE)
+        row["NetworkSettings"]["Networks"][upstream.COMMERCE.network]["IPAddress"] = \
+            "172.30.246.4"
+        with self.assertRaises(adapter.RuntimeAdapterError):
+            self.adapter._validate(row, RELEASE, connected=False)
 
     def test_rejects_identity_mount_and_privilege_drift(self):
         mutations = {
@@ -207,6 +266,64 @@ class AdapterCreateTests(unittest.TestCase):
             self.assertEqual(len(mounts), 4)
             self.assertTrue(all("target=/var/www/html" in item for item in mounts))
             self.assertEqual(sum(",readonly" in item for item in mounts), 3)
+
+    def test_commerce_endpoints_and_mount_are_reproduced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release = root / "releases" / ("a" * 40 + "-" + "b" * 64)
+            for relative in adapter.CODE_MOUNTS:
+                (release / relative).mkdir(parents=True)
+            state = root / "state"
+            state.mkdir(mode=0o700)
+            adapter_ = adapter.RuntimeAdapter(releases=root / "releases", state=state)
+            network = {"Name": adapter.COMMERCE.network, "Internal": True,
+                       "Driver": "bridge",
+                       "IPAM": {"Config": [{"Subnet": str(adapter.COMMERCE.subnet)}]}}
+            calls = []
+            def run(*args, input=None, timeout=120):
+                calls.append(args)
+                if args[:2] == ("network", "inspect"):
+                    return json.dumps([network]).encode()
+                return b""
+            adapter_.run = run
+            adapter_.create("next", container(commerce=True), release,
+                            address="172.19.0.3")
+            create = next(call for call in calls if call[0] == "create")
+            self.assertEqual(create[create.index("--network") + 1], upstream.NETWORK)
+            self.assertEqual(create[create.index("--ip") + 1], "172.19.0.3")
+            mounts = [call[index + 1] for call in calls
+                      for index, value in enumerate(call[:-1]) if value == "--mount"]
+            self.assertIn("type=bind,source=" + adapter.COMMERCE.mount_source
+                          + ",target=" + adapter.COMMERCE.mount_target + ",readonly",
+                          mounts)
+            self.assertEqual([call for call in calls if call[:2] == ("network", "connect")],
+                             [("network", "connect", "--ip", adapter.COMMERCE.address,
+                               adapter.COMMERCE.network, "next")])
+            self.assertFalse(any("--publish" in call for call in calls))
+
+    def test_unreviewed_commerce_network_is_rejected_before_create(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release = root / "releases" / ("a" * 40 + "-" + "b" * 64)
+            for relative in adapter.CODE_MOUNTS:
+                (release / relative).mkdir(parents=True)
+            state = root / "state"
+            state.mkdir(mode=0o700)
+            adapter_ = adapter.RuntimeAdapter(releases=root / "releases", state=state)
+            network = {"Name": adapter.COMMERCE.network, "Internal": False,
+                       "Driver": "bridge",
+                       "IPAM": {"Config": [{"Subnet": str(adapter.COMMERCE.subnet)}]}}
+            calls = []
+            def run(*args, input=None, timeout=120):
+                calls.append(args)
+                if args[:2] == ("network", "inspect"):
+                    return json.dumps([network]).encode()
+                return b""
+            adapter_.run = run
+            with self.assertRaisesRegex(adapter.RuntimeAdapterError,
+                                        "unexpected-commerce-network"):
+                adapter_.create("next", container(commerce=True), release)
+            self.assertFalse(any(call[0] == "create" for call in calls))
 
 
 if __name__ == "__main__":

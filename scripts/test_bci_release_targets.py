@@ -93,6 +93,17 @@ class ReleaseTargetTests(unittest.TestCase):
         self.assertEqual(identity["network"]["name"], upstream.NETWORK)
         self.assertEqual(identity["volumes"]["wordpress"], upstream.WP_VOLUME)
         self.assertEqual(identity["volumes"]["database"], upstream.DB_VOLUME)
+        profile = wp["commerce_profile"]
+        self.assertIs(profile["reviewed"], True)
+        self.assertIs(profile["opt_in"], True)
+        self.assertEqual(profile["network"]["name"], upstream.COMMERCE.network)
+        self.assertIs(profile["network"]["internal"], True)
+        self.assertEqual(profile["network"]["subnet"], str(upstream.COMMERCE.subnet))
+        self.assertEqual(profile["network"]["wordpress_address"], upstream.COMMERCE.address)
+        self.assertEqual(profile["mount"], {"type": "bind",
+                                            "source": upstream.COMMERCE.mount_source,
+                                            "target": upstream.COMMERCE.mount_target,
+                                            "read_only": True})
 
     def test_retired_production_binding_cannot_be_reused(self):
         old_node = "mi-03c850e1e5e8f0cc5"
@@ -175,6 +186,21 @@ def upstream_fixture():
                      "networks": {upstream.NETWORK: {"IPAddress": addr, "NetworkID": net["Id"]}},
                      "mounts": mounts})
     return net, *rows
+
+
+def commerce_fixture():
+    net, wp, db = upstream_fixture()
+    commerce = {"Name": upstream.COMMERCE.network, "Internal": True, "Driver": "bridge",
+                "Id": "commerce-id",
+                "IPAM": {"Config": [{"Subnet": str(upstream.COMMERCE.subnet)}]},
+                "Containers": {wp["id"]: {"Name": upstream.WP,
+                                          "IPv4Address": upstream.COMMERCE.address + "/28"}}}
+    wp["networks"][upstream.COMMERCE.network] = {
+        "IPAddress": upstream.COMMERCE.address, "NetworkID": commerce["Id"]}
+    wp["mounts"].append({"Destination": upstream.COMMERCE.mount_target,
+                         "Type": "bind", "Source": upstream.COMMERCE.mount_source,
+                         "RW": False})
+    return net, wp, db, commerce
 
 
 @unittest.skipUnless(os.name == "posix", "release pointer custody requires POSIX")
@@ -270,6 +296,57 @@ class PrivateUpstreamTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 upstream.resolve(net, wp, db, RELEASE)
 
+    def test_commerce_profile_is_opt_in_and_exact(self):
+        self.assertEqual(upstream.resolve(*upstream_fixture(), RELEASE), "172.19.0.3:80")
+        net, wp, db, commerce = commerce_fixture()
+        self.assertEqual(upstream.resolve(net, wp, db, RELEASE, commerce), "172.19.0.3:80")
+        mutations = {
+            "third-network": lambda n, w, d, c: w["networks"].update({"other": {}}),
+            "wrong-commerce-address": lambda n, w, d, c: w["networks"][
+                upstream.COMMERCE.network].update(IPAddress="172.30.246.4"),
+            "commerce-not-internal": lambda n, w, d, c: c.update(Internal=False),
+            "wrong-commerce-driver": lambda n, w, d, c: c.update(Driver="host"),
+            "wrong-commerce-name": lambda n, w, d, c: c.update(Name="other"),
+            "wrong-commerce-subnet": lambda n, w, d, c: c["IPAM"]["Config"][0].update(
+                Subnet="172.30.247.0/28"),
+            "commerce-mount-source": lambda n, w, d, c: next(
+                m for m in w["mounts"] if m["Destination"] == upstream.COMMERCE.mount_target
+            ).update(Source="/etc/other"),
+            "commerce-mount-rw": lambda n, w, d, c: next(
+                m for m in w["mounts"] if m["Destination"] == upstream.COMMERCE.mount_target
+            ).update(RW=True),
+            "commerce-mount-type": lambda n, w, d, c: next(
+                m for m in w["mounts"] if m["Destination"] == upstream.COMMERCE.mount_target
+            ).update(Type="volume"),
+            "commerce-mount-target": lambda n, w, d, c: next(
+                m for m in w["mounts"] if m["Destination"] == upstream.COMMERCE.mount_target
+            ).update(Destination="/run/other"),
+            "commerce-mount-missing": lambda n, w, d, c: w["mounts"].pop(),
+            "commerce-endpoint-missing": lambda n, w, d, c: c["Containers"].pop(w["id"]),
+            "commerce-endpoint-address": lambda n, w, d, c: c["Containers"][
+                w["id"]].update(IPv4Address="172.30.246.9/28"),
+            "commerce-binding-network": lambda n, w, d, c: w["networks"][
+                upstream.COMMERCE.network].update(NetworkID="other"),
+            "database-attached": lambda n, w, d, c: d["networks"].update(
+                {upstream.COMMERCE.network: {"IPAddress": "172.30.246.4"}}),
+        }
+        for label, mutation in mutations.items():
+            with self.subTest(profile=label):
+                net, wp, db, commerce = commerce_fixture()
+                mutation(net, wp, db, commerce)
+                with self.assertRaises(ValueError):
+                    upstream.resolve(net, wp, db, RELEASE, commerce)
+        net, wp, db, commerce = commerce_fixture()
+        wp["mounts"].pop()
+        with self.assertRaises(ValueError):
+            upstream.resolve(net, wp, db, RELEASE, commerce)
+        net, wp, db, commerce = commerce_fixture()
+        with self.assertRaises(ValueError):
+            upstream.resolve(net, wp, db, RELEASE)  # profile requires its network object
+        net, wp, db = upstream_fixture()
+        with self.assertRaises(ValueError):
+            upstream.resolve(net, wp, db, RELEASE, commerce_fixture()[3])
+
     def test_socket_and_proxy_are_local_and_separated(self):
         root = Path(__file__).resolve().parents[1] / "infra/nginx/systemd"
         sock = (root / "bakata-wordpress-upstream.socket").read_text()
@@ -294,13 +371,72 @@ class OrderedBootTests(unittest.TestCase):
         net["Containers"] = {}
         for row in (wp, db):
             row.update(running=False, restart="no")
+            # Real stopped inspect: saved endpoint, no live address.
+            row["networks"][upstream.NETWORK]["IPAddress"] = ""
         return net, wp, db
+
+    def commerce_fixture(self):
+        net, wp, db, commerce = commerce_fixture()
+        net["Containers"] = {}
+        wp["networks"][upstream.NETWORK]["IPAddress"] = ""
+        wp["networks"][upstream.COMMERCE.network]["IPAddress"] = ""
+        commerce["Containers"][wp["id"]]["IPv4Address"] = ""
+        for row in (wp, db):
+            row.update(running=False, restart="no")
+        return net, wp, db, commerce
 
     def test_stopped_pinned_containers_can_boot(self):
         self.assertEqual(boot.validate_pinned(*self.fixture(), RELEASE), (False, False))
         net, wp, db = self.fixture()
         wp["restart"] = "unless-stopped"
         self.assertEqual(boot.validate_pinned(net, wp, db, RELEASE), (False, False))
+
+    def test_stopped_commerce_profile_keeps_saved_config_without_live_ip(self):
+        net, wp, db, commerce = self.commerce_fixture()
+        # Docker clears the live address while stopped; the saved profile passes.
+        self.assertEqual(boot.validate_pinned(net, wp, db, RELEASE, commerce),
+                         (False, False))
+        # An omitted live endpoint is also a real stopped shape; the saved
+        # read-only mount is still validated.
+        net, wp, db, _ = self.commerce_fixture()
+        wp["networks"].pop(upstream.COMMERCE.network)
+        self.assertEqual(boot.validate_pinned(net, wp, db, RELEASE), (False, False))
+
+    def test_stopped_commerce_profile_drift_is_rejected(self):
+        mutations = {
+            "network-omitted-with-commerce": lambda n, w, d, c: (
+                w["networks"].pop(upstream.COMMERCE.network), w["mounts"].pop()),
+            "not-internal": lambda n, w, d, c: c.update(Internal=False),
+            "wrong-subnet": lambda n, w, d, c: c["IPAM"]["Config"][0].update(
+                Subnet="172.30.247.0/28"),
+            "wrong-address": lambda n, w, d, c: w["networks"][
+                upstream.COMMERCE.network].update(IPAddress="172.30.246.4"),
+            "wrong-endpoint-address": lambda n, w, d, c: c["Containers"][
+                w["id"]].update(IPv4Address="172.30.246.9/28"),
+            "third-network": lambda n, w, d, c: w["networks"].update({"other": {}}),
+            "mount-missing": lambda n, w, d, c: w["mounts"].pop(),
+            "mount-source": lambda n, w, d, c: w["mounts"][-1].update(
+                Source="/etc/other"),
+            "mount-rw": lambda n, w, d, c: w["mounts"][-1].update(RW=True),
+            "database-attached": lambda n, w, d, c: d["networks"].update(
+                {upstream.COMMERCE.network: {"IPAddress": "172.30.246.4"}}),
+        }
+        for label, mutation in mutations.items():
+            with self.subTest(profile=label):
+                net, wp, db, commerce = self.commerce_fixture()
+                mutation(net, wp, db, commerce)
+                with self.assertRaises(ValueError):
+                    boot.validate_pinned(net, wp, db, RELEASE, commerce)
+
+    def test_running_commerce_still_requires_the_exact_live_address(self):
+        net, wp, db, commerce = commerce_fixture()
+        for row in (wp, db):
+            row.update(running=True, restart="no")
+        self.assertEqual(boot.validate_pinned(net, wp, db, RELEASE, commerce),
+                         (True, True))
+        wp["networks"][upstream.COMMERCE.network]["IPAddress"] = ""
+        with self.assertRaises(ValueError):
+            boot.validate_pinned(net, wp, db, RELEASE, commerce)
 
     def test_database_ready_uses_registered_container(self):
         with patch.object(boot, "command") as command:

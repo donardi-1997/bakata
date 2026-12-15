@@ -9,6 +9,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path, PurePosixPath
+from collections import namedtuple
 import stat
 import subprocess
 import re
@@ -29,6 +30,18 @@ DB_IMAGE = "mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8e
 # recreated by the adapter.
 WP_PORTS = {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}]}
 DB_PORTS = {}
+# Reviewed, opt-in C1 commerce-client profile. WordPress keeps the primary
+# network for the entry proxy and may additionally join this internal network
+# with this exact address and this one read-only PKI mount. It is never
+# enabled implicitly: the default single-network runtime remains valid.
+Commerce = namedtuple("Commerce", "network address subnet mount_source mount_target")
+COMMERCE_NETWORK = "bakata-commerce-app"
+COMMERCE_ADDRESS = "172.30.246.3"
+COMMERCE_SUBNET = ipaddress.ip_network("172.30.246.0/28")
+COMMERCE_MOUNT_SOURCE = "/etc/bakata-commerce/pki/client"
+COMMERCE_MOUNT_TARGET = "/run/bakata-commerce-client"
+COMMERCE = Commerce(COMMERCE_NETWORK, COMMERCE_ADDRESS, COMMERCE_SUBNET,
+                    COMMERCE_MOUNT_SOURCE, COMMERCE_MOUNT_TARGET)
 RELEASES = Path("/srv/bakata/releases")
 CURRENT = Path("/srv/bakata/current")
 MANIFEST = "runtime-manifest.json"
@@ -52,6 +65,60 @@ FORMAT = ('{"id":{{json .Id}},"name":{{json .Name}},'
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
+
+
+def require_network_profile(networks, profile=COMMERCE, primary=NETWORK,
+                            connected=True, live=True):
+    """Validate one container's endpoint set; return whether commerce is attached.
+
+    The default profile is exactly the primary network. The reviewed opt-in
+    profile is exactly primary plus the internal commerce network at its fixed
+    address. Anything else, including a third network, fails closed.
+
+    ``live`` is False only for a stopped container: Docker keeps the saved
+    endpoint configuration but clears its live address. An empty address is
+    then accepted; the exact address is enforced again after start.
+    """
+    require(isinstance(networks, dict), "unexpected-network-profile")
+    require(set(networks) <= {primary, profile.network}, "unexpected-network-profile")
+    if connected:
+        require(primary in networks, "unexpected-network-profile")
+    if profile.network in networks:
+        address = networks[profile.network].get("IPAddress")
+        if live:
+            require(address == profile.address, "unexpected-commerce-address")
+        else:
+            require(address in ("", None, profile.address),
+                    "unexpected-commerce-address")
+        return True
+    return False
+
+
+def require_commerce_network(net, profile=COMMERCE):
+    require(net.get("Name") == profile.network and net.get("Internal") is True
+            and net.get("Driver") == "bridge", "unexpected-commerce-network")
+    config = (net.get("IPAM") or {}).get("Config") or []
+    require(len(config) == 1 and config[0].get("Subnet") == str(profile.subnet),
+            "unexpected-commerce-subnet")
+
+
+def require_commerce_endpoint(net, container_id, binding, profile=COMMERCE,
+                              live=True):
+    endpoint = (net.get("Containers") or {}).get(container_id)
+    require(binding.get("NetworkID") == net.get("Id"),
+            "unexpected-commerce-endpoint")
+    if endpoint is not None and endpoint.get("IPv4Address"):
+        require(ipaddress.ip_interface(endpoint["IPv4Address"]).ip
+                == ipaddress.ip_address(profile.address),
+                "unexpected-commerce-endpoint")
+    elif live:
+        require(False, "unexpected-commerce-endpoint")
+
+
+def require_commerce_mount(row, profile=COMMERCE):
+    require(row.get("Type") == "bind" and row.get("RW") is False
+            and row.get("Source") == profile.mount_source,
+            "unexpected-commerce-mount")
 
 
 def resolve_release(current=CURRENT, releases=RELEASES, owner=0):
@@ -90,7 +157,7 @@ def resolve_release(current=CURRENT, releases=RELEASES, owner=0):
     return target
 
 
-def resolve(net, wp, db, release):
+def resolve(net, wp, db, release, commerce=None):
     """Pure validator: inventory is not an authorization or live attestation."""
     release = PurePosixPath(str(release))
     require(release.is_absolute() and RELEASE_NAME.fullmatch(release.name),
@@ -111,8 +178,17 @@ def resolve(net, wp, db, release):
         # the host proxy owns 8080; the adapter recreates it without publishing.
         require(row["name"] == "/" + name and row["image"] == image
                 and row["purpose"] == PURPOSE and row["running"] is True
-                and row["network"] == NETWORK and row["ports"] in (ports, {}, None)
-                and set(row["networks"]) == {NETWORK}, "unexpected-container")
+                and row["network"] == NETWORK and row["ports"] in (ports, {}, None),
+                "unexpected-container")
+        attached = require_network_profile(row["networks"])
+        if name == WP:
+            require((commerce is not None) == attached,
+                    "missing-commerce-network" if attached else "unexpected-commerce-network")
+            if attached:
+                require_commerce_network(commerce)
+                require_commerce_endpoint(commerce, row["id"], row["networks"][COMMERCE.network])
+        else:
+            require(not attached, "unexpected-container")
         binding = row["networks"][NETWORK]
         ip = ipaddress.ip_address(binding["IPAddress"])
         require(ip.version == 4 and ip in SUBNET
@@ -139,6 +215,11 @@ def resolve(net, wp, db, release):
                     m = mounts[path]
                     require(m["Type"] == "bind" and m["Source"] == str(release / relative)
                             and m["RW"] is False, "immutable-mount-drift")
+            require((COMMERCE.mount_target in mounts) == attached,
+                    "unexpected-commerce-mount")
+            if attached:
+                expected.add(COMMERCE.mount_target)
+                require_commerce_mount(mounts[COMMERCE.mount_target])
         require(set(mounts) == expected and mounts[dest]["Type"] == "volume"
                 and mounts[dest]["Name"] == volume, "volume-drift")
     require(addresses[0] != addresses[1], "duplicate-ip")
@@ -156,7 +237,14 @@ def inspect():
         rows.append(json.loads(subprocess.check_output(
             ["/usr/bin/docker", "inspect", "--type=container", "--format", FORMAT, name],
             timeout=10)))
-    return resolve(nets[0], *rows, release)
+    commerce = None
+    if COMMERCE.network in (rows[0].get("networks") or {}):
+        raw = subprocess.check_output(
+            ["/usr/bin/docker", "network", "inspect", COMMERCE.network], timeout=10)
+        attached = json.loads(raw)
+        require(len(attached) == 1, "ambiguous-commerce-network")
+        commerce = attached[0]
+    return resolve(nets[0], *rows, release, commerce)
 
 
 def main():

@@ -91,7 +91,14 @@ def php_domain(all_files=False, root=common.ROOT):
     if not paths:
         print("no PHP files to lint")
         return 0
-    commands = [["php", "-l", path] for path in paths]
+    # This standalone harness declares cURL stubs and is contracted to run
+    # without extensions, so a normal lint would collide with real cURL.
+    no_extension_lint = {"services/commerce-proxy/test_transport_failure.php"}
+    commands = [
+        ["php", "-n", "-l", path] if path in no_extension_lint else ["php", "-l", path]
+        for path in paths
+    ]
+    commands.append([sys.executable, "scripts/bci_local_tests.py", "--php-contracts"])
     return _run_many(commands)
 
 

@@ -17,7 +17,7 @@ def command(*args, timeout=30):
     return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=timeout)
 
 
-def validate_pinned(net, wp, db, release):
+def validate_pinned(net, wp, db, release, commerce=None):
     release = PurePosixPath(str(release))
     upstream.require(net["Name"] == upstream.NETWORK and net["Internal"] is True
                      and net["Driver"] == "bridge"
@@ -36,8 +36,20 @@ def validate_pinned(net, wp, db, release):
                          and row["network"] == upstream.NETWORK
                          and row["ports"] in ((upstream.WP_PORTS if name == upstream.WP else upstream.DB_PORTS), {}, None)
                          and row["restart"] in ("no", "unless-stopped")
-                         and set(row["networks"]) == {upstream.NETWORK}
                          and type(row["running"]) is bool, "boot-container-drift")
+        attached = upstream.require_network_profile(row["networks"],
+                                                    live=row["running"])
+        if name == upstream.WP:
+            upstream.require((commerce is not None) == attached,
+                             "boot-commerce-network-missing" if attached
+                             else "boot-commerce-network-drift")
+            if attached:
+                upstream.require_commerce_network(commerce)
+                upstream.require_commerce_endpoint(
+                    commerce, row["id"], row["networks"][upstream.COMMERCE.network],
+                    live=row["running"])
+        else:
+            upstream.require(not attached, "boot-container-drift")
         mounts = {m["Destination"]: m for m in row["mounts"]}
         expected = {dest}
         upstream.require(len(mounts) == len(row["mounts"]), "boot-mount-duplicate")
@@ -57,6 +69,17 @@ def validate_pinned(net, wp, db, release):
                     upstream.require(m["Type"] == "bind"
                                      and m["Source"] == str(release / relative)
                                      and m["RW"] is False, "boot-bind-drift")
+            commerce_mount = upstream.COMMERCE.mount_target in mounts
+            if row["running"]:
+                upstream.require(commerce_mount == attached, "boot-commerce-mount-drift")
+            else:
+                # A stopped endpoint may be gone from the live inspect while
+                # the saved mount remains; it is still validated exactly.
+                upstream.require(not attached or commerce_mount,
+                                 "boot-commerce-mount-drift")
+            if commerce_mount:
+                expected.add(upstream.COMMERCE.mount_target)
+                upstream.require_commerce_mount(mounts[upstream.COMMERCE.mount_target])
         upstream.require(set(mounts) == expected and mounts[dest]["Type"] == "volume"
                          and mounts[dest]["Name"] == vol and mounts[dest]["RW"] is True,
                          "boot-volume-drift")
@@ -71,7 +94,13 @@ def inventory(release=None):
     upstream.require(len(nets) == 1, "boot-network-ambiguous")
     rows = [json.loads(command(DOCKER, "inspect", "--type=container",
                                 "--format", FORMAT, name)) for name in (upstream.WP, upstream.DB)]
-    return validate_pinned(nets[0], *rows, resolved)
+    commerce = None
+    if upstream.COMMERCE.network in (rows[0].get("networks") or {}):
+        attached = json.loads(command(DOCKER, "network", "inspect",
+                                      upstream.COMMERCE.network))
+        upstream.require(len(attached) == 1, "boot-commerce-network-ambiguous")
+        commerce = attached[0]
+    return validate_pinned(nets[0], *rows, resolved, commerce)
 
 
 def retry(check, seconds=60):
