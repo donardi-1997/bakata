@@ -33,8 +33,8 @@ STATES = ("requested", "blocked", "queued", "running", "verifying", "succeeded",
 ADAPTERS = {
     "production": {"workflow": "ops-deploy.yml", "document": "Bakata-Prod-Deploy",
                    "activation": "blocked", "reason": "operator-approval-required"},
-    "qa": {"workflow": "qa-deploy.yml", "document": "BQI-QA-Deploy",
-           "activation": "paused", "reason": "qa-paused-until-owner-alignment"},
+    "qa": {"workflow": None, "document": None,
+           "activation": "not-provisioned", "reason": "target-not-provisioned"},
 }
 
 

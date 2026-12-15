@@ -30,6 +30,13 @@ def inventory():
 
 class ReleaseTargetTests(unittest.TestCase):
     def test_single_registry_matches_replacement_identity(self):
+        # Independent anchors: these values come from live AWS, not from the registry.
+        self.assertEqual(targets.PRODUCTION.lightsail_name,"bakata-prod-4gb")
+        self.assertEqual(targets.PRODUCTION.lightsail_arn,
+                         "arn:aws:lightsail:us-east-1:765761474007:Instance/fa908313-c55c-4283-9b07-30ef3c125155")
+        self.assertEqual(targets.PRODUCTION.private_ip,"172.26.7.217")
+        self.assertEqual(targets.PRODUCTION.managed_instance,"mi-00a0a0f9c8820db5c")
+        self.assertEqual(targets.PRODUCTION.hostname,"ip-172-26-7-217")
         self.assertEqual(plan.TARGETS["production"],"bakata-prod-4gb")
         self.assertEqual(plan.TARGET_BINDINGS["production"]["lightsail_name"],"bakata-prod-4gb")
         self.assertEqual(plan.TARGETS["qa"],"bakata-qa")
@@ -104,6 +111,7 @@ class ReleaseTargetTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 targets.validate_inventory("production",**obs)
         for field,value in (("IPAddress","172.26.4.126"),("InstanceId","mi-0a10430256ad6f22d"),
+                            ("InstanceId","mi-071156ed6317fad48"),
                             ("PingStatus","ConnectionLost"),("PlatformType","Windows")):
             obs=inventory();obs["ssm"][0][field]=value
             with self.assertRaises(ValueError):

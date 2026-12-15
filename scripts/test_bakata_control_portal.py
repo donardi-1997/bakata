@@ -229,6 +229,24 @@ class PortalTests(unittest.TestCase):
         self.assertNotIn("evil",json.dumps(result))
         self.assertEqual(portal.p0_evidence(evidence,now+dt.timedelta(minutes=6))["state"],"stale")
         self.assertEqual(portal.p0_evidence(evidence,now-dt.timedelta(minutes=1))["state"],"unknown")
+        pointer=dict(evidence, production=dict(evidence["production"], tracked="unknown", pointer="verified"))
+        pointed=portal.p0_evidence(pointer,now)
+        self.assertEqual(pointed["production"]["commit"],"a"*40)
+        self.assertEqual(pointed["production"]["commit_basis"],"mounted-pointer")
+        for change in ({"mounts":"unknown"},{"release_marker":"present"},{"pointer":"unknown"}):
+            self.assertIsNone(portal.p0_evidence(
+                dict(pointer, production=dict(pointer["production"], **change)), now)["production"]["commit"])
+        environments=[{"environment":"production","provisioned":True,"observed_at":now.isoformat()},
+                      {"environment":"qa","provisioned":False,"observed_at":now.isoformat()}]
+        installed=portal.installed_release(pointed,environments)
+        self.assertEqual(installed["production"]["sha"],"a"*40)
+        self.assertEqual(installed["production"]["state"],"observed")
+        self.assertEqual(installed["qa"]["state"],"not-provisioned")
+        stale=portal.installed_release(portal.p0_evidence(evidence,now+dt.timedelta(minutes=6)),environments)
+        self.assertEqual(stale["production"]["state"],"stale")
+        unknown=portal.installed_release(portal.p0_evidence(
+            dict(evidence, production=dict(evidence["production"], commit=None)),now),environments)
+        self.assertEqual(unknown["production"]["state"],"unknown")
         evidence["production"]["tracked"]="dirty"
         self.assertIsNone(portal.p0_evidence(evidence,now)["production"]["commit"])
         evidence["workflows"][0]["workflow"]="arbitrary"
@@ -313,6 +331,29 @@ class PortalTests(unittest.TestCase):
             run.side_effect=module.subprocess.TimeoutExpired("catalog",5)
             self.assertIsNone(module.catalog_metrics(host,"true"))
             self.assertEqual(run.call_args.kwargs["timeout"],5)
+        raw_host=("commit="+"a"*40+"\npointer=verified\ntracked=dirty_or_unknown\n"
+                  "wp=healthy\ndb=healthy\nmounts=verified\nrelease_marker=clear\n")
+        parsed=module.parse_host(raw_host)
+        self.assertEqual((parsed["commit"],parsed["pointer"]),("a"*40,"verified"))
+        for broken in (raw_host.replace("pointer=verified\n",""),
+                       raw_host+"pointer=verified\n",
+                       raw_host.replace("pointer=verified","pointer=other")):
+            with self.assertRaises(ValueError):
+                module.parse_host(broken)
+        sts=Mock()
+        sts.get_caller_identity.return_value={"Arn":"arn:aws:sts::765761474007:assumed-role/BakataProdSSMRole/mi-00a0a0f9c8820db5c"}
+        self.assertEqual(module.caller_identity(sts)[1],"mi-00a0a0f9c8820db5c")
+        for arn in ("arn:aws:iam::765761474007:role/BakataProdSSMRole",
+                    "arn:aws:sts::765761474007:assumed-role/Other/mi-00a0a0f9c8820db5c",
+                    "arn:aws:sts::765761474007:assumed-role/BakataProdSSMRole/ip-172-26-7-217"):
+            sts.get_caller_identity.return_value={"Arn":arn}
+            with self.assertRaises(ValueError):
+                module.caller_identity(sts)
+        with patch.object(module.socket,"gethostname",return_value="ip-172-26-7-217.ec2.internal"):
+            self.assertEqual(module.local_hostname(),"ip-172-26-7-217")
+        with patch.object(module.socket,"gethostname",return_value="not-a-host"):
+            with self.assertRaises(ValueError):
+                module.local_hostname()
         sample["secret"]="never-show"
         result=portal.catalog_evidence(sample,now,now)
         self.assertEqual(result["products"],12)
@@ -366,6 +407,16 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(aged["state"],"fresh")  # evidence age, not backup age
         self.assertEqual(aged["backup"]["freshness"],"stale")
         self.assertEqual(aged["backup"]["source"]["bucket"],"example-bucket")
+        boundary=dict(raw, backup=dict(raw["backup"], latest=(now-dt.timedelta(days=1)).isoformat()))
+        self.assertEqual(portal.p1_evidence(boundary,now)["backup"]["freshness"],"fresh")
+        boundary["backup"]["latest"]=(now-dt.timedelta(days=1,seconds=1)).isoformat()
+        self.assertEqual(portal.p1_evidence(boundary,now)["backup"]["freshness"],"stale")
+        for broken in ({"expected":0},{"expected":7},{"expected":"4"},{"expected":True},
+                       {"files":5},{"bytes":0},{"latest":(now+dt.timedelta(minutes=1)).isoformat()}):
+            self.assertIsNone(portal.p1_evidence(dict(raw, backup=dict(raw["backup"], **broken)),now)["backup"])
+        missing=dict(raw, backup=dict(raw["backup"]))
+        missing["backup"].pop("expected")
+        self.assertIsNone(portal.p1_evidence(missing,now)["backup"])
         self.assertEqual(result["costs"]["usd_micros"],2000000)
         raw["costs"]["billing_captured"]=now.isoformat()
         raw["costs"]["daily"]=[{"date":"2026-12-%02d"%i,"usd_micros":2000000 if i==1 else 0,"estimated":True} for i in range(1,7)]
@@ -505,6 +556,9 @@ class PortalTests(unittest.TestCase):
         self.assertIn("/var/lib/bakata/production/installation-in-progress", observer)
         self.assertIn("grep -qw /var/www/html", observer)
         self.assertIn("*mariadb*|*mysql*", observer)
+        self.assertIn('test -z "$wp" || exit 3', observer)
+        self.assertIn('test -z "$db" || exit 3', observer)
+        self.assertIn("pointer=verified", observer)
         self.assertNotIn("bakata.purpose=isolated-wp-recovery", observer)
         self.assertIn("/srv/bakata/releases/", observer)
         self.assertIn("mariadb-admin", observer)
