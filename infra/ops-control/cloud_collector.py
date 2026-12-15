@@ -255,9 +255,39 @@ def agents():
     if r: a["alarms"]={ALARMS[x["AlarmName"]]:x["StateValue"] for x in r["MetricAlarms"] if x["AlarmName"] in ALARMS and x["StateValue"] in ("OK","ALARM","INSUFFICIENT_DATA")}
     return a
 
-def backup():
+def backup_verification(s,prefix,now):
+    # Bounded receipt reads only (never backup payloads); the canonical
+    # backup_receipts parser is used when importable, otherwise an identical
+    # fail-closed fallback (the packaged Lambda inlines no extra module).
+    # Every failure (permission, checksum, size, shape) degrades to unknown.
+    def read(name):
+        try:return decode_object(s.get_object(Bucket=BACKUP,Key=prefix+name,ExpectedBucketOwner=ACCOUNT,ChecksumMode="ENABLED"))
+        except Exception:return None
+    r,d=read("receipt.json"),read("restore-drill-receipt.json")
+    try:
+        import backup_receipts as br
+        return br.combine(br.remote_receipt(r,now),br.restore_receipt(d))
+    except Exception:pass
+    if type(r) is not dict or r.get("schema")!="bakata-remote-backup-v1" or r.get("candidate")!="bakata-prod-4gb" or type(r.get("objects")) is not dict:r={}
+    o=r.get("objects") or {}
+    ok=bool(r) and all(type(o.get(n)) is dict and type(o[n].get("bytes")) is int and 0<o[n]["bytes"]<=10**12 and isinstance(o[n].get("sha256"),str) and re.fullmatch("[a-f0-9]{64}",o[n]["sha256"]) and isinstance(o[n].get("version"),str) and o[n]["version"] for n in FILES|{"restore-drill-receipt.json"})
+    m=re.fullmatch(r"backup-([0-9]{8}T[0-9]{6}Z)",str(r.get("backup") or ""))
+    c=None
+    if m:
+        try:c=dt.datetime.strptime(m.group(1),"%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
+        except ValueError:c=None
+    aware=isinstance(now,dt.datetime) and now.tzinfo is not None
+    f="fresh" if c and aware and dt.timedelta(0)<=now-c<=dt.timedelta(hours=24) else "stale" if c and aware else "unknown"
+    v=d if type(d) is dict and d.get("schema")=="bakata-candidate-backup-restore-v1" and d.get("candidate")=="bakata-prod-4gb" and d.get("deployment_authorized") is False and d.get("production_activated") is False and d.get("network")=="none" and type(d.get("restored_table_count")) is int and 0<d["restored_table_count"]<=10000 and type(d.get("restored_file_count")) is int and 0<d["restored_file_count"]<=10**7 else {}
+    return {"availability":"listed" if r else "unknown","integrity":"verified" if ok else "unknown","freshness":f,"restore":"verified-disposable" if v and v.get("status")=="verified-disposable-restore" else "unknown","captured":c.isoformat() if c else None,"source_commit":r["source_commit"] if isinstance(r.get("source_commit"),str) and re.fullmatch("[a-f0-9]{40}",r["source_commit"]) else None,"restore_tables":v.get("restored_table_count"),"restore_files":v.get("restored_file_count")}
+
+def backup(now=None):
     # Off-host copies of the 4GB production backup. The source is reported so
     # the portal can show its age; object presence never proves a restore.
+    # Verification reads only the bounded receipts of the latest complete
+    # group (and of the latest attempt when it differs); a missing or
+    # malformed receipt degrades verification to unknown, never inventory.
+    now=now or dt.datetime.now(dt.timezone.utc)
     source={"bucket":BACKUP,"prefix":BACKUP_PREFIX}
     s=client("s3")
     args={"Bucket":BACKUP,"ExpectedBucketOwner":ACCOUNT}
@@ -266,7 +296,7 @@ def backup():
     groups=[x["Prefix"] for x in r.get("CommonPrefixes",[]) if re.fullmatch(re.escape(BACKUP_PREFIX)+r"backup-[0-9]{8}T[0-9]{6}Z/",x["Prefix"])]
     expected=len(FILES)+1
     if not groups:
-        return {"state":"missing","count":0,"latest":None,"latest_attempt":None,"latest_complete":None,"files":0,"expected":expected,"bytes":0,"integrity":"not-verified","restore":"not-verified","source":source}
+        return {"state":"missing","count":0,"latest":None,"latest_attempt":None,"latest_complete":None,"files":0,"expected":expected,"bytes":0,"integrity":"not-verified","restore":"not-verified","verification":None,"latest_attempt_verification":None,"source":source}
     def group_info(prefix):
         listed=s.list_objects_v2(**args,Prefix=prefix,MaxKeys=100)
         if listed.get("IsTruncated"): raise ValueError("pagination")
@@ -276,12 +306,14 @@ def backup():
         return {"complete":complete,"stamp":dt.datetime.strptime(prefix,BACKUP_PREFIX+"backup-%Y%m%dT%H%M%SZ/").replace(tzinfo=dt.timezone.utc),"files":len(FILES.intersection(sizes))+(1 if checksum else 0),"bytes":sum(sizes.values())}
     latest_prefix=max(groups)
     latest=group_info(latest_prefix)
-    latest_complete=None
+    latest_complete=None;complete_prefix=None
     for prefix in sorted(groups,reverse=True):
         info=latest if prefix==latest_prefix else group_info(prefix)
         if info["complete"]:
-            latest_complete=info["stamp"]; break
-    return {"state":"inventory-complete" if latest["complete"] else "incomplete","count":len(groups),"latest":latest["stamp"].isoformat(),"latest_attempt":latest["stamp"].isoformat(),"latest_complete":latest_complete.isoformat() if latest_complete else None,"files":latest["files"],"expected":expected,"bytes":latest["bytes"],"integrity":"not-verified","restore":"not-verified","source":source}
+            latest_complete=info["stamp"];complete_prefix=prefix; break
+    verification=optional(lambda:backup_verification(s,complete_prefix,now)) if complete_prefix else None
+    attempt_verification=optional(lambda:backup_verification(s,latest_prefix,now)) if complete_prefix!=latest_prefix else None
+    return {"state":"inventory-complete" if latest["complete"] else "incomplete","count":len(groups),"latest":latest["stamp"].isoformat(),"latest_attempt":latest["stamp"].isoformat(),"latest_complete":latest_complete.isoformat() if latest_complete else None,"files":latest["files"],"expected":expected,"bytes":latest["bytes"],"integrity":verification["integrity"] if verification else "not-verified","restore":verification["restore"] if verification else "not-verified","verification":verification,"latest_attempt_verification":attempt_verification,"source":source}
 
 def costs(today):
     start=today.replace(day=1)

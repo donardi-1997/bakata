@@ -483,6 +483,57 @@ def repository_evidence(value,captured,now):
         else: result["pulls"]=clean
     return result
 
+_BACKUP_AVAILABILITY = ("listed", "unknown")
+_BACKUP_INTEGRITY = ("verified", "unknown")
+_BACKUP_FRESHNESS = ("fresh", "stale", "unknown")
+_BACKUP_RESTORE = ("verified-disposable", "unknown")
+_BACKUP_VERIFICATION_KEYS = frozenset(("availability", "integrity", "freshness", "restore",
+                                       "captured", "source_commit", "restore_tables", "restore_files"))
+
+def _backup_verification(value, expected):
+    """Collector parser output for one group; strict coherence or absent.
+
+    Only sanitized combine() enums ever replace the not-verified defaults.
+    A verification whose captured stamp does not match the inventory stamp
+    it claims to describe, or with incoherent fields, is rejected whole
+    (fail-closed); free-form producer integrity/restore strings are ignored.
+    """
+    if type(value) is not dict or set(value) - _BACKUP_VERIFICATION_KEYS or expected is None:
+        return None
+    if (value.get("availability") not in _BACKUP_AVAILABILITY
+            or value.get("integrity") not in _BACKUP_INTEGRITY
+            or value.get("freshness") not in _BACKUP_FRESHNESS
+            or value.get("restore") not in _BACKUP_RESTORE):
+        return None
+    captured, commit = value.get("captured"), value.get("source_commit")
+    tables, files = value.get("restore_tables"), value.get("restore_files")
+    if value["availability"] == "unknown":
+        if (value["integrity"] != "unknown" or value["freshness"] != "unknown"
+                or captured is not None or commit is not None):
+            return None
+    else:
+        if value["freshness"] == "unknown" or captured is None:
+            return None
+        try:
+            stamp = dt.datetime.fromisoformat(str(captured).replace("Z", "+00:00"))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if stamp.tzinfo is None or stamp != expected:
+            return None
+        captured = stamp.isoformat()
+    if commit is not None and not (isinstance(commit, str) and re.fullmatch(r"[a-f0-9]{40}", commit)):
+        return None
+    if tables is None and files is None:
+        if value["restore"] == "verified-disposable":
+            return None
+    elif not (type(tables) is int and 0 < tables <= 10000
+              and type(files) is int and 0 < files <= 10 ** 7):
+        return None
+    return {"availability": value["availability"], "integrity": value["integrity"],
+            "freshness": value["freshness"], "restore": value["restore"],
+            "captured": captured, "source_commit": commit,
+            "restore_tables": tables, "restore_files": files}
+
 def p1_evidence(value, now):
     """Sanitized planning data only. A manifest pass never authorizes a deploy."""
     import re
@@ -524,6 +575,8 @@ def p1_evidence(value, now):
                                            "latest_attempt":None,"latest_complete":None,
                                            "files":0,"bytes":0,"expected":expected,
                                            "integrity":"not-verified","restore":"not-verified",
+                                           "availability":"not-verified","source_commit":None,
+                                           "verification":None,"latest_attempt_verification":None,
                                            "freshness":"missing"})
             else:
                 stamp=dt.datetime.fromisoformat(b.get("latest_attempt") or b["latest"])
@@ -546,14 +599,26 @@ def p1_evidence(value, now):
                     and type(expected) is int and 1<=expected<=6 and b["files"]<=expected
                     and b["count"]>0
                     and (b["state"]!="inventory-complete" or (b["files"]==expected and b["bytes"]>0))):
+                    # Parser output replaces the not-verified defaults only
+                    # when it coherently describes the complete copy (and,
+                    # separately, the latest attempt when it differs).
+                    verification=_backup_verification(b.get("verification"),complete_stamp) if complete_stamp is not None else None
+                    attempt_verification=_backup_verification(b.get("latest_attempt_verification"),stamp) if stamp!=complete_stamp else None
                     backup={"state":b["state"],"count":b["count"],"latest":stamp.isoformat(),
                             "latest_attempt":stamp.isoformat(),
                             "latest_complete":complete_stamp.isoformat() if complete_stamp else None,
                             "files":b["files"],"bytes":b["bytes"],"expected":expected,
-                            "integrity":"not-verified","restore":"not-verified"}
+                            "integrity":verification["integrity"] if verification else "not-verified",
+                            "restore":verification["restore"] if verification else "not-verified",
+                            "availability":verification["availability"] if verification else "not-verified",
+                            "source_commit":verification["source_commit"] if verification else None,
+                            "verification":verification,
+                            "latest_attempt_verification":attempt_verification}
                     # Freshness follows the latest *complete* copy, not a
                     # merely recent incomplete attempt.
-                    if complete_stamp is not None:
+                    if verification is not None:
+                        backup["freshness"]=verification["freshness"]
+                    elif complete_stamp is not None:
                         backup_age=(now-complete_stamp).total_seconds()
                         backup["freshness"]="fresh" if 0<=backup_age<=86400 else "stale"
                     else:

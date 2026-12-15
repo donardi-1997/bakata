@@ -271,7 +271,10 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   assert.match(await page.locator("#p1").innerText(),/4 \/ 4/);
   assert.match(await page.locator("#p1").innerText(),/prod4gb\//);
   assert.match(await page.locator("#p1").innerText(),/Vencido/);
-  assert.match(await page.locator("#p1").innerText(),/Integridad y restauración/);
+  assert.match(await page.locator("#p1").innerText(),/Integridad \(recibo remoto\)/);
+  assert.match(await page.locator("#p1").innerText(),/Restauración \(ensayo desechable\)/);
+  assert.match(await page.locator("#p1").innerText(),/Commit fuente del respaldo/);
+  assert.match(await releases.locator("#release-operations").innerText(),/misma fórmula que el CID de la solicitud/);
   assert.match(await page.locator("#finops").innerText(),/Lightsail/);
   const forecastCard=page.locator("#finops .metric").filter({has:page.locator(".label").filter({hasText:/^Proyección de cierre$/i})});
   assert.equal(await forecastCard.count(),1);
@@ -426,6 +429,11 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   await intake.getByRole("button",{name:"Consultar solicitud"}).click();
   await intake.getByText("Solicitud consultada · ejecución bloqueada.",{exact:true}).waitFor();
   assert.equal(requestReads,1);assert.equal(requestPosts,1);
+  const execCommand=intake.getByLabel("Ejecución manual en GitHub (copiar comando)");
+  assert.match(await execCommand.inputValue(),/gh workflow run ops-deploy\.yml --repo donardi-1997\/bakata --ref main -f source=b{40} -f target=production -f publisher_run=55 -f publisher_attempt=2 -f expected_artifact_id=56 -f expected_github_digest=sha256:e{64}/);
+  assert.doesNotMatch(await execCommand.inputValue(),/authorization=|owner_sub=|-f dispatch=/);
+  assert.match(await intake.innerText(),/doble opt-in \(dispatch=true y BCO_DISPATCH_ENABLED=true\)/);
+  assert.match(await intake.innerText(),/se recalculan desde idénticas referencias fijadas \(misma fórmula\)/);
   assert.equal(await releases.getByRole("button",{name:"Desplegar a Producción"}).isDisabled(),true);
   await page.getByRole("button",{name:"Cerrar sesión"}).click();await waitStatus("Acceso requerido.");
   assert.equal(await releases.locator("*").count(),0);

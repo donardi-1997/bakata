@@ -337,6 +337,46 @@ class PortalTests(unittest.TestCase):
         self.assertIn('freshEvidence(data.p0,300000)&&data.p0?.production?.commit_basis==="mounted-pointer"', app)
         self.assertNotIn("mounted-checkout", app)
 
+    def test_phase3_app_deep_link_backup_labels_and_linkage_copy(self):
+        app = (ROOT / "infra/ops-control/app.js").read_text(encoding="utf-8")
+        # P8: copyable ops-deploy deep-link prefilled only from pinned refs.
+        self.assertIn("gh workflow run ops-deploy.yml --repo donardi-1997/bakata --ref main -f source=", app)
+        self.assertIn('id="execute-production"', app)
+        self.assertIn("Ejecución manual en GitHub (copiar comando)", app)
+        self.assertIn("aprobación del entorno production", app)
+        self.assertIn("doble opt-in (dispatch=true y BCO_DISPATCH_ENABLED=true)", app)
+        self.assertIn("Control no ejecuta nada", app)
+        self.assertIn("omite deliberadamente la frase de autorización y owner_sub", app)
+        self.assertNotIn("-f authorization=", app)
+        self.assertNotIn("-f owner_sub=", app)
+        self.assertNotIn("-f dispatch=", app)
+        self.assertNotIn("/api/releases/execute", app)
+        self.assertNotIn("/api/releases/approve", app)
+        self.assertNotIn("/api/releases/reconcile", app)
+        # P7: backup verification labels from portal fields only.
+        self.assertIn("backupIntegrityLabel", app)
+        self.assertIn("backupRestoreLabel", app)
+        self.assertIn("backupAvailabilityLabel", app)
+        self.assertIn("Verificada (recibo remoto)", app)
+        self.assertIn("Verificada en ensayo desechable", app)
+        self.assertIn("Commit fuente del respaldo", app)
+        self.assertIn("validSha(b.source_commit)", app)
+        self.assertIn("Disponibilidad del recibo", app)
+        # P9: CID/correlation recomputed from identical pins; latch anchor.
+        self.assertIn("se recalculan desde idénticas referencias fijadas (misma fórmula)", app)
+        self.assertIn("run_id del latch de despacho es el ancla de la ejecución", app)
+        self.assertIn("misma fórmula que el CID de la solicitud", app)
+        self.assertIn("run_id del latch enlazado es el ancla de la ejecución", app)
+        # No new execution routes and no SSM execution from the collector.
+        template = json.loads((ROOT / "infra/ops-control/template.json").read_text())
+        routes = [v["Properties"]["RouteKey"] for v in template["Resources"].values()
+                  if v["Type"] == "AWS::ApiGatewayV2::Route"]
+        for banned in ("execute", "approve", "reconcile"):
+            self.assertFalse(any(banned in route for route in routes), routes)
+        collector = (ROOT / "infra/ops-control/cloud_collector.py").read_text(encoding="utf-8")
+        self.assertNotIn('client("ssm")', collector)
+        self.assertNotIn("send_command", collector.lower())
+
     def test_read_envelopes_missing_vs_unknown_and_agents_sessions(self):
         now = dt.datetime(2026, 12, 15, 12, 0, tzinfo=dt.timezone.utc)
         with patch.dict(os.environ, {"AWS_ACCOUNT_ID": "765761474007"}):
@@ -510,6 +550,121 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(missing["state"], "missing")
         self.assertEqual(missing["count"], 0)
         self.assertIsNone(missing["latest_complete"])
+        self.assertIsNone(missing["verification"])
+        self.assertEqual(missing["integrity"], "not-verified")
+
+    def test_cloud_backup_verification_bounded_receipts_only(self):
+        import backup_receipts as receipts
+        import base64
+        import hashlib
+        import importlib.util
+        import io
+        import types
+        boto = types.ModuleType("boto3")
+        boto.client = Mock(side_effect=AssertionError("unexpected AWS request"))
+        config = types.ModuleType("botocore.config")
+        config.Config = Mock()
+        with patch.dict(sys.modules, {"boto3": boto, "botocore.config": config}):
+            spec = importlib.util.spec_from_file_location(
+                "cloud_fixture3", ROOT / "infra/ops-control/cloud_collector.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        now = dt.datetime(2026, 12, 5, 12, 0, tzinfo=dt.timezone.utc)
+        complete = "prod4gb/backup-20261205T000000Z/"
+        attempt = "prod4gb/backup-20261207T000000Z/"
+        remote = {"backup": "backup-20261205T000000Z", "candidate": "bakata-prod-4gb",
+                  "objects": {name: {"bytes": 100, "sha256": "a" * 64, "version": "v1"}
+                              for name in receipts.REQUIRED_OBJECTS},
+                  "restore_verified": True, "runtime_digest": "b" * 64,
+                  "schema": "bakata-remote-backup-v1", "source_commit": "c" * 40}
+        drill = {"candidate": "bakata-prod-4gb", "deployment_authorized": False,
+                 "network": "none", "production_activated": False,
+                 "restored_file_count": 10100, "restored_table_count": 72,
+                 "schema": "bakata-candidate-backup-restore-v1",
+                 "status": "verified-disposable-restore"}
+        def response(doc):
+            raw = json.dumps(doc).encode()
+            return {"Body": io.BytesIO(raw), "ContentLength": len(raw),
+                    "ChecksumSHA256": base64.b64encode(hashlib.sha256(raw).digest()).decode()}
+        docs = {complete + "receipt.json": remote,
+                complete + "restore-drill-receipt.json": drill}
+        requested = []
+        s3 = Mock()
+        def list_objects(**kwargs):
+            prefix = kwargs["Prefix"]
+            if prefix == module.BACKUP_PREFIX:
+                return {"CommonPrefixes": [{"Prefix": complete}, {"Prefix": attempt}]}
+            if prefix == complete:
+                return {"Contents": [{"Key": complete + name, "Size": 10} for name in
+                                      ("database.sql.gz", "wordpress.tar.gz", "receipt.json", "SHA256SUMS")]}
+            return {"Contents": [{"Key": prefix + "database.sql.gz", "Size": 10}]}
+        def get_object(**kwargs):
+            requested.append(kwargs["Key"])
+            if kwargs["Key"] not in docs:
+                raise RuntimeError("denied-or-absent")
+            return response(docs[kwargs["Key"]])
+        s3.list_objects_v2.side_effect = list_objects
+        s3.get_object.side_effect = get_object
+        with patch.object(module, "client", return_value=s3):
+            result = module.backup(now)
+        # Inventory is unchanged; verification adds sanitized parser enums only.
+        self.assertEqual(result["state"], "incomplete")
+        self.assertEqual(result["latest_complete"], "2026-12-05T00:00:00+00:00")
+        self.assertEqual(result["verification"]["availability"], "listed")
+        self.assertEqual(result["verification"]["integrity"], "verified")
+        self.assertEqual(result["verification"]["freshness"], "fresh")
+        self.assertEqual(result["verification"]["restore"], "verified-disposable")
+        self.assertEqual(result["verification"]["source_commit"], "c" * 40)
+        self.assertEqual(result["integrity"], "verified")
+        self.assertEqual(result["restore"], "verified-disposable")
+        # Latest attempt differs and its receipts are denied: unknown, fail-closed.
+        self.assertEqual(result["latest_attempt_verification"]["availability"], "unknown")
+        self.assertEqual(result["latest_attempt_verification"]["integrity"], "unknown")
+        self.assertEqual(result["latest_attempt_verification"]["restore"], "unknown")
+        # Only the two bounded receipts per distinct group were read.
+        self.assertEqual(set(requested), {complete + "receipt.json",
+                                          complete + "restore-drill-receipt.json",
+                                          attempt + "receipt.json",
+                                          attempt + "restore-drill-receipt.json"})
+        self.assertFalse(any("database.sql.gz" in key or "wordpress.tar.gz" in key for key in requested))
+        # Digests/content from receipts never leave the collector.
+        dumped = json.dumps(result)
+        self.assertNotIn("a" * 64, dumped)
+        self.assertNotIn("b" * 64, dumped)
+        self.assertNotIn("objects", dumped)
+        # Fallback (packaged Lambda: canonical module unavailable) is identical.
+        with patch.dict(sys.modules, {"backup_receipts": None}):
+            with patch.object(module, "client", return_value=s3):
+                fallback = module.backup_verification(s3, complete, now)
+        self.assertEqual(fallback, result["verification"])
+        self.assertEqual(fallback, receipts.combine(receipts.remote_receipt(remote, now),
+                                                    receipts.restore_receipt(drill)))
+        # Oversize and checksum-mismatch objects degrade to unknown, inventory intact.
+        big = Mock()
+        big.get_object.return_value = {"Body": io.BytesIO(b"x" * 10), "ContentLength": 20000,
+                                        "ChecksumSHA256": "bogus"}
+        self.assertEqual(module.backup_verification(big, complete, now)["availability"], "unknown")
+        tampered = Mock()
+        raw = json.dumps(remote).encode()
+        tampered.get_object.return_value = {"Body": io.BytesIO(raw), "ContentLength": len(raw),
+                                            "ChecksumSHA256": base64.b64encode(b"0" * 32).decode()}
+        self.assertEqual(module.backup_verification(tampered, complete, now)["integrity"], "unknown")
+        # The slow collector may list the backup bucket and read only the
+        # bounded prod4gb receipt objects (never backup payloads); the
+        # portal DataRole receipt grant covers only the rehearsals bucket/prefix.
+        collectors = json.loads((ROOT / "infra/ops-control/collectors-template.json").read_text())
+        slow = collectors["Resources"]["SlowRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+        receipts = [st for st in slow if st.get("Sid") == "BackupReceiptsProd4gbReadOnly"]
+        self.assertEqual(receipts, [{"Sid": "BackupReceiptsProd4gbReadOnly", "Effect": "Allow",
+                                     "Action": ["s3:GetObject"],
+                                     "Resource": ["arn:aws:s3:::bakata-dev-backups-765761474007-us-east-1/prod4gb/backup-*/receipt.json",
+                                                  "arn:aws:s3:::bakata-dev-backups-765761474007-us-east-1/prod4gb/backup-*/restore-drill-receipt.json"],
+                                     "Condition": {"StringEquals": {"s3:ResourceAccount": "765761474007"}}}])
+        self.assertFalse(any("s3:GetObject" in ([st["Action"]] if isinstance(st["Action"], str) else st["Action"])
+                             and "bakata-dev-backups" in str(st["Resource"])
+                             and "receipt.json" not in str(st["Resource"]) for st in slow))
+        self.assertTrue(any("s3:ListBucket" in ([st["Action"]] if isinstance(st["Action"], str) else st["Action"])
+                            and "bakata-dev-backups" in str(st["Resource"]) for st in slow))
 
     def test_publish_bab_monotonic_guard(self):
         sys.path.insert(0, str(ROOT / "scripts"))
@@ -961,6 +1116,75 @@ class PortalTests(unittest.TestCase):
         self.assertIsNone(portal.p1_evidence(raw,now)["costs"])
         self.assertEqual(portal.p1_evidence(raw,now+dt.timedelta(hours=2))["state"],"stale")
         self.assertEqual(collect_p1.gate(None)["decision"],"blocked")
+
+    def test_p1_backup_verification_passthrough_and_not_verified_fallback(self):
+        now=dt.datetime(2026,12,7,14,40,tzinfo=dt.timezone.utc)
+        complete=(now-dt.timedelta(hours=2)).isoformat()
+        attempt=(now-dt.timedelta(hours=1)).isoformat()
+        verification={"availability":"listed","integrity":"verified","freshness":"fresh",
+                      "restore":"verified-disposable","captured":complete,
+                      "source_commit":"c"*40,"restore_tables":72,"restore_files":10100}
+        attempt_verification={"availability":"listed","integrity":"unknown","freshness":"fresh",
+                               "restore":"unknown","captured":attempt,
+                               "source_commit":"d"*40,"restore_tables":None,"restore_files":None}
+        def raw_with(backup_overrides):
+            backup={"state":"incomplete","count":3,"latest":attempt,"latest_attempt":attempt,
+                    "latest_complete":complete,"files":2,"bytes":100,"expected":4,
+                    "source":{"bucket":"example-bucket","prefix":"prod4gb/"}}
+            backup.update(backup_overrides)
+            return {"schema":"bakata-control-p1-v1","captured":now.isoformat(),
+                    "backup":backup,"costs":None,"release":{"decision":"blocked"},"repository":None}
+        # Parser output for the complete copy replaces not-verified defaults;
+        # a differing latest attempt is surfaced separately, never merged.
+        result=portal.p1_evidence(raw_with({"verification":verification,
+                                             "latest_attempt_verification":attempt_verification}),now)
+        backup=result["backup"]
+        self.assertEqual((backup["integrity"],backup["restore"],backup["availability"]),
+                         ("verified","verified-disposable","listed"))
+        self.assertEqual(backup["source_commit"],"c"*40)
+        self.assertEqual(backup["freshness"],"fresh")
+        self.assertEqual(backup["verification"],verification)
+        self.assertEqual(backup["latest_attempt_verification"],attempt_verification)
+        self.assertNotIn("a"*64,json.dumps(backup))
+        # Absent parser output stays not-verified; top-level spoofed strings
+        # (integrity/restore) are never trusted without the nested object.
+        spoofed=portal.p1_evidence(raw_with({"integrity":"verified","restore":"verified"}),now)["backup"]
+        self.assertEqual((spoofed["integrity"],spoofed["restore"],spoofed["availability"]),
+                         ("not-verified","not-verified","not-verified"))
+        self.assertIsNone(spoofed["source_commit"])
+        self.assertIsNone(spoofed["verification"])
+        self.assertEqual(spoofed["freshness"],"fresh")  # inventory-derived, complete copy
+        # Parser-unknown output surfaces as unknown, not as verified.
+        unknown={"availability":"unknown","integrity":"unknown","freshness":"unknown",
+                 "restore":"unknown","captured":None,"source_commit":None,
+                 "restore_tables":None,"restore_files":None}
+        parsed=portal.p1_evidence(raw_with({"verification":unknown}),now)["backup"]
+        self.assertEqual((parsed["availability"],parsed["integrity"],parsed["restore"],parsed["freshness"]),
+                         ("unknown","unknown","unknown","unknown"))
+        # Incoherent or spoofed verification is rejected whole (fail-closed).
+        for broken in (dict(verification,captured=attempt),
+                       dict(verification,integrity="verified",availability="unknown",captured=None,source_commit=None),
+                       dict(verification,freshness="unknown"),
+                       dict(verification,restore_tables=None,restore_files=None),
+                       dict(verification,source_commit="not-a-sha"),
+                       dict(verification,availability="verified"),
+                       dict(verification,secret="never-show")):
+            rejected=portal.p1_evidence(raw_with({"verification":broken}),now)["backup"]
+            self.assertEqual((rejected["integrity"],rejected["restore"],rejected["availability"]),
+                             ("not-verified","not-verified","not-verified"),broken)
+            self.assertIsNone(rejected["verification"])
+            self.assertNotIn("never-show",json.dumps(rejected))
+        # Attempt verification is ignored when the attempt IS the complete copy.
+        same=portal.p1_evidence(raw_with({"verification":verification,"latest":complete,
+                                           "latest_attempt":complete,
+                                           "latest_attempt_verification":attempt_verification}),now)["backup"]
+        self.assertIsNone(same["latest_attempt_verification"])
+        # Missing-inventory shape carries the not-verified defaults too.
+        missing=portal.p1_evidence(raw_with({"state":"missing","count":0,"latest":None,
+                                              "latest_attempt":None,"latest_complete":None,
+                                              "files":0,"bytes":0}),now)["backup"]
+        self.assertEqual((missing["availability"],missing["freshness"]),("not-verified","missing"))
+        self.assertIsNone(missing["source_commit"])
 
     def test_p2_evidence_qa_scope_and_bounded_execution_counts(self):
         now=dt.datetime(2026,12,7,14,40,tzinfo=dt.timezone.utc)

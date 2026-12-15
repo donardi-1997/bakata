@@ -24,7 +24,7 @@ function renderSummary(data){
   const money=new Intl.NumberFormat("es-CO",{style:"currency",currency:"USD",currencyDisplay:"code",maximumFractionDigits:4});
   panel.append(metric("Salud de producción",p0?healthy+" / 4":"Sin verificar",p0?failed+" con incidencia · "+(4-known)+" sin verificar":"P0 sin evidencia reciente"),
     metric("Evidencias P0–P2",[p0,p1,p2].filter(Boolean).length+" / 3","Capturas recientes, no certificación integral"),
-    metric("Respaldos",b?.state==="missing"?"Sin copias encontradas":b?.freshness==="stale"||(b?.state==="missing"!==true&&b&&!p1&&b.freshness!=="missing")?"Vencido":b?.state==="inventory-complete"?"Inventario completo":b?"Incompleto":"Sin verificar",b?(b.source?"Fuente "+b.source.bucket+(b.source.prefix?"/"+b.source.prefix:""):"Fuente sin declarar")+" · restauración sin verificar"+(b.latest_complete?" · última completa "+localDate(b.latest_complete):b.state==="missing"?" · sin copias en el inventario":""):"Sin inventario reciente"),
+    metric("Respaldos",b?.state==="missing"?"Sin copias encontradas":b?.freshness==="stale"||(b?.state==="missing"!==true&&b&&!p1&&b.freshness!=="missing")?"Vencido":b?.state==="inventory-complete"?"Inventario completo":b?"Incompleto":"Sin verificar",b?(b.source?"Fuente "+b.source.bucket+(b.source.prefix?"/"+b.source.prefix:""):"Fuente sin declarar")+(b.restore==="verified-disposable"?" · restauración verificada en ensayo desechable":" · restauración sin verificar")+(b.latest_complete?" · última completa "+localDate(b.latest_complete):b.state==="missing"?" · sin copias en el inventario":""):"Sin inventario reciente"),
     metric("Costos AWS",Number.isSafeInteger(cost?.usd_micros)?money.format(cost.usd_micros/1000000):"Sin verificar",cost?cost.start+" a "+cost.end_exclusive+" (fin exclusivo)"+(cost.estimated?" · estimado":""):"Cuenta completa"),
     metric("Agentes BBA · TEST",a?.provisioned===false?"No aprovisionado":a?.schedule==="ENABLED"?"Habilitada":a?.schedule==="DISABLED"?"Deshabilitada":"Sin verificar",a?.provisioned===false?"Sin host TEST; solo datos históricos":"Programación diaria, no resultados comerciales"));
   const github=data.github,githubState=github?.state==="available"
@@ -205,6 +205,9 @@ function renderRepository(container,data){
   container.append(element("p","Metadatos únicamente: no certifican la integridad, autorización o instalación del paquete.","note"));
   if(recent)container.append(element("p","Captura del repositorio: "+localDate(repo.captured),"note"));
 }
+function backupIntegrityLabel(b){return b?.integrity==="verified"?"Verificada (recibo remoto)":"Sin verificar";}
+function backupRestoreLabel(b){return b?.restore==="verified-disposable"?"Verificada en ensayo desechable":"Sin verificar";}
+function backupAvailabilityLabel(b){return b?.availability==="listed"?"Listado (recibo remoto)":"Sin verificar";}
 function backupAgeLabel(value){
   const age=Date.now()-Date.parse(value||"");
   if(!Number.isFinite(age)||age<0)return "Sin verificar";
@@ -264,6 +267,7 @@ function renderReleaseCenter(panel,data){
       opsBox.append(entryLine);
     }
   }else opsBox.append(element("p","Ledger de releases: sin verificar todavía (no disponible aún); este estado no prueba ausencia de despachos.","note"));
+  opsBox.append(element("p","La correlación del despacho se recalcula desde idénticas referencias fijadas (misma fórmula que el CID de la solicitud); el run_id del latch enlazado es el ancla de la ejecución.","note"));
   panel.append(opsBox);
   if(!gh||gh.state!=="available"){
     panel.append(element("p","Inventario GitHub no disponible en este momento; se reintenta en la próxima actualización. No se infiere el estado de los commits ni de los ambientes.","note"));
@@ -564,6 +568,14 @@ function renderRequestIntake(panel,data,selection){
     const check=element("button","Consultar solicitud","secondary");check.type="button";check.disabled=state.busy;
     check.addEventListener("click",()=>void releaseRequestAction("read",null));box.append(check);
     if(state.row)box.append(element("p","SHA registrado: "+state.row.sha+" · estado: bloqueada · "+localDate(state.row.created),"note"));
+    box.append(element("p","El CID de la solicitud y la correlación del workflow se recalculan desde idénticas referencias fijadas (misma fórmula); el run_id del latch de despacho es el ancla de la ejecución.","note"));
+  }
+  const reservedPins=state.row&&validReservation(state.row,state.cid,state.pins)?state.row:(samePins(selection,state.pins)?state.pins:null);
+  if(reservedPins){
+    const execLabel=element("label","Ejecución manual en GitHub (copiar comando)");execLabel.htmlFor="execute-production";
+    const execCommand=element("textarea");execCommand.id="execute-production";execCommand.readOnly=true;execCommand.rows=4;
+    execCommand.value="gh workflow run ops-deploy.yml --repo donardi-1997/bakata --ref main -f source="+reservedPins.sha+" -f target="+reservedPins.target+" -f publisher_run="+reservedPins.publisher_run+" -f publisher_attempt="+reservedPins.publisher_attempt+" -f expected_artifact_id="+reservedPins.artifact_id+" -f expected_github_digest="+reservedPins.github_digest;
+    box.append(execLabel,execCommand,element("p","Requiere aprobación del entorno production y doble opt-in (dispatch=true y BCO_DISPATCH_ENABLED=true). Control no ejecuta nada; el comando omite deliberadamente la frase de autorización y owner_sub, que el operador aporta directamente en GitHub.","note"));
   }
   const message=element("p",state.message||"El registro no ejecuta un despliegue.","note");
   message.id="release-request-message";message.setAttribute("aria-live","polite");box.append(message);
@@ -716,13 +728,13 @@ function renderBackup(container,b,envelopeStale){
   if(!b){container.append(element("p","Sin inventario de respaldos verificado.","note"));return;}
   if(b.state==="missing"){
     const dl=element("dl");
-    for(const [label,value] of [["Conjuntos encontrados",0],["Estado","Sin copias encontradas"],["Última copia completa","Sin copias encontradas"],["Fuente",b.source?b.source.bucket+(b.source.prefix?"/"+b.source.prefix:""):"Sin declarar"],["Integridad y restauración","Sin verificar"]])dl.append(element("dt",label),element("dd",value));
+    for(const [label,value] of [["Conjuntos encontrados",0],["Estado","Sin copias encontradas"],["Última copia completa","Sin copias encontradas"],["Fuente",b.source?b.source.bucket+(b.source.prefix?"/"+b.source.prefix:""):"Sin declarar"],["Disponibilidad del recibo",backupAvailabilityLabel(b)],["Integridad (recibo remoto)",backupIntegrityLabel(b)],["Restauración (ensayo desechable)",backupRestoreLabel(b)],["Commit fuente del respaldo","Sin verificar"]])dl.append(element("dt",label),element("dd",value));
     container.append(dl,element("p","Sin copias encontradas en el inventario: es un resultado distinto de «sin verificar» y de «incompleto».","note"));
     return;
   }
   const attempt=b.latest_attempt||b.latest;
   const dl=element("dl");
-  for(const [label,value] of [["Conjuntos encontrados",b.count],["Última captura",localDate(b.latest)],["Antigüedad",backupAgeLabel(b.latest)],["Último intento",attempt?localDate(attempt)+" · "+backupAgeLabel(attempt):"Sin verificar"],["Última copia completa",b.latest_complete?localDate(b.latest_complete)+" · "+backupAgeLabel(b.latest_complete):"Sin copia completa en el inventario"],["Frescura",b.freshness==="fresh"?"Reciente":b.freshness==="stale"||envelopeStale?"Vencido":"Sin verificar"],["Fuente",b.source?b.source.bucket+(b.source.prefix?"/"+b.source.prefix:""):"Sin declarar"],["Archivos esperados",b.files+" / "+(Number.isSafeInteger(b.expected)?b.expected:6)],["Tamaño",Number.isSafeInteger(b.bytes)?(b.bytes/1000000).toFixed(2)+" MB":"Sin verificar"],["Inventario",b.state==="inventory-complete"?"Completo":"Incompleto"],["Integridad y restauración","Sin verificar"]])dl.append(element("dt",label),element("dd",value));
+  for(const [label,value] of [["Conjuntos encontrados",b.count],["Última captura",localDate(b.latest)],["Antigüedad",backupAgeLabel(b.latest)],["Último intento",attempt?localDate(attempt)+" · "+backupAgeLabel(attempt):"Sin verificar"],["Última copia completa",b.latest_complete?localDate(b.latest_complete)+" · "+backupAgeLabel(b.latest_complete):"Sin copia completa en el inventario"],["Frescura",b.freshness==="fresh"?"Reciente":b.freshness==="stale"||envelopeStale?"Vencido":"Sin verificar"],["Fuente",b.source?b.source.bucket+(b.source.prefix?"/"+b.source.prefix:""):"Sin declarar"],["Archivos esperados",b.files+" / "+(Number.isSafeInteger(b.expected)?b.expected:6)],["Tamaño",Number.isSafeInteger(b.bytes)?(b.bytes/1000000).toFixed(2)+" MB":"Sin verificar"],["Inventario",b.state==="inventory-complete"?"Completo":"Incompleto"],["Disponibilidad del recibo",backupAvailabilityLabel(b)],["Integridad (recibo remoto)",backupIntegrityLabel(b)],["Restauración (ensayo desechable)",backupRestoreLabel(b)],["Commit fuente del respaldo",validSha(b.source_commit)?b.source_commit:"Sin verificar"]])dl.append(element("dt",label),element("dd",value));
   container.append(dl);
   if(b.freshness==="stale")container.append(element("p","La última copia remota observada está vencida; no se presenta como respaldo actual. La reconciliación con A3 está pendiente.","note"));
   if(envelopeStale)container.append(element("p","Respaldos: valores de la última captura P1 obsoleta (vencidos); no se presentan como actuales.","note"));

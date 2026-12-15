@@ -6,9 +6,30 @@ from pathlib import Path
 
 ROOT=Path(__file__).resolve().parent
 MODES={"Fast":{"fresh_host","NoRedirect","get","probe","ci","agents"},
-       "Slow":{"backup","cached_cost","repository_activity","NoRedirect","get"},
+       "Slow":{"backup","backup_verification","cached_cost","repository_activity","NoRedirect","get"},
        "Billing":{"costs"}}
 COMMON={"client","key","decode_object","read","write","optional","handler"}
+
+def _compact(body):
+    # Drop the single-line module docstring, comment-only/blank lines and any
+    # header assignment the selected body never references. This keeps each
+    # mode's inline code within the direct template size limit without
+    # changing semantics; compile() below revalidates the result.
+    if body.count('"""')>2:
+        raise ValueError("collector multi-line string unsupported")
+    lines=body.splitlines()
+    lines=[line for line in lines if line.strip() and not line.strip().startswith("#")]
+    if lines and lines[0].strip().startswith('"""') and lines[0].strip().endswith('"""') and len(lines[0].strip())>=6:
+        lines=lines[1:]
+    at=next((i for i,l in enumerate(lines) if l.startswith(("def ","class "))),len(lines))
+    rest="\n".join(lines[at:])
+    kept=[]
+    for line in lines[:at]:
+        match=re.match(r"([A-Za-z_]\w*)=",line)
+        if match and not re.search(r"\b"+re.escape(match.group(1))+r"\b",rest):
+            continue
+        kept.append(line)
+    return "\n".join(kept+lines[at:])+"\n"
 
 def inline(source,mode):
     parts=re.split(r"(?=^(?:def|class) [A-Za-z_]\w*[(:])",source,flags=re.M)
@@ -19,6 +40,7 @@ def inline(source,mode):
         raise ValueError("collector packaging assignments")
     selected=COMMON|MODES[mode]
     body=parts[0]+"".join(p for p,n in zip(parts[1:],names) if n in selected)
+    body=_compact(body)
     marker='    mode=os.environ["MODE"]\n'
     if body.count(marker)!=1:
         raise ValueError("collector mode marker")
