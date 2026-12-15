@@ -896,13 +896,25 @@ class HostReceiptPublisherTests(unittest.TestCase):
             plugins={"woocommerce/woocommerce.php", "bakata-core/bakata-core.php"},
             proxy_status=200, wordpress_status=200, security_verified=True)
         self.assertEqual(set(checks.values()), {"pass"})
-        # wp-login.php legitimately redirects; the adapter accepts 3xx too.
-        for status in (301, 302, 307):
+        # wp-login.php legitimately redirects; same {200,301,302} subset as
+        # the runtime adapter's in-container probe.
+        for status in (301, 302):
             self.assertEqual(self.publisher.evaluate(
                 runtime_verified=True, wordpress_running=True, mariadb_ready=True,
                 plugins={"woocommerce/woocommerce.php", "bakata-core/bakata-core.php"},
                 proxy_status=200, wordpress_status=status,
                 security_verified=True)["wordpress"], "pass")
+        for status in (303, 307, 308, 404, None):
+            self.assertEqual(self.publisher.evaluate(
+                runtime_verified=True, wordpress_running=True, mariadb_ready=True,
+                plugins={"woocommerce/woocommerce.php", "bakata-core/bakata-core.php"},
+                proxy_status=200, wordpress_status=status,
+                security_verified=True)["wordpress"], "blocked")
+        self.assertEqual(self.publisher.evaluate(
+            runtime_verified=True, wordpress_running=False, mariadb_ready=True,
+            plugins={"woocommerce/woocommerce.php", "bakata-core/bakata-core.php"},
+            proxy_status=200, wordpress_status=302,
+            security_verified=True)["wordpress"], "blocked")
         for change, name in (({"proxy_status": 502}, "proxy"),
                              ({"wordpress_status": 502}, "wordpress"),
                              ({"mariadb_ready": False}, "mariadb"),
