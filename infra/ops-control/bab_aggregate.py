@@ -13,6 +13,7 @@ AGENT_ID = re.compile(r"A[1-9][0-9]?")
 MAX_AGENTS = 20
 MAX_COUNT = 10 ** 6
 MAX_AGE_SECONDS = 900
+MAX_EXPIRY_SECONDS = 86400
 FUTURE_TOLERANCE_SECONDS = 300
 DIGEST = re.compile(r"[a-f0-9]{64}")
 TEXT = re.compile(r"[^\x00-\x1f\x7f]{1,200}")
@@ -133,6 +134,13 @@ def aggregate(value, now=None):
     age = stamp - generated
     if age < -FUTURE_TOLERANCE_SECONDS:
         return dict(UNKNOWN)
+    if age > MAX_EXPIRY_SECONDS:
+        # Past the documented 24 h claim horizon the aggregate proves
+        # nothing: fail closed to the unknown shape, never stale counts.
+        return {"state": "unknown", "captured": generated, "agents": [],
+                "counts": {"registered": None, "active": None,
+                           "blockers": None, "pending_messages": None},
+                "sessions": {"active": None, "unknown": None}}
     state = "fresh" if age <= MAX_AGE_SECONDS else "stale"
     return {"state": state, "captured": generated, "agents": clean,
             "counts": {key: counts[key] for key in sorted(COUNT_FIELDS)},
@@ -143,11 +151,16 @@ def aggregate(value, now=None):
 def indicators(view):
     """Registered is not active: a row alone never proves a live session."""
     if type(view) is not dict or view.get("state") == "unknown" or view.get("agents") is None:
-        return {"registered": "Sin verificar", "active": "Sin verificar", "active_unknown": "Sin verificar",
+        return {"registered": "Sin verificar", "active": "Sin verificar", "unknown": "Sin verificar",
+                "active_unknown": "Sin verificar",
                 "blockers": "Sin verificar", "pending": "Sin verificar", "freshness": "No disponible"}
     counts = view["counts"]
+    sessions = view.get("sessions") if type(view.get("sessions")) is dict else {}
+    unknown_sessions = sessions.get("unknown")
+    if type(unknown_sessions) is not int:
+        unknown_sessions = sum(1 for r in view["agents"] if r["active_session"] == "unknown")
     return {"registered": counts["registered"], "active": counts["active"],
-            "unknown": view["sessions"]["unknown"],
+            "unknown": unknown_sessions,
             "active_unknown": sum(1 for r in view["agents"] if r["active_session"] == "unknown"),
             "blockers": counts["blockers"], "pending": counts["pending_messages"],
             "freshness": "Reciente" if view["state"] == "fresh" else "Vencido"}

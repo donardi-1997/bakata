@@ -426,6 +426,7 @@ def release_overview(github, *, page=1, per_page=DEFAULT_PAGE_SIZE, deployed=Non
                              "reason": "compare-unavailable"}
     stamp = (now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
     return {"captured": stamp.isoformat(), "page": listing["page"], "per_page": listing["per_page"],
+            "main_sha": main_sha,
             "next_page_estimate": listing["next_page_estimate"], "commits": rows,
             "deployed": {target: deployed[target] for target in TARGETS
                          if type(deployed.get(target)) is dict},
@@ -570,10 +571,14 @@ def track(github, run_id):
 
 
 def rollback_target(history, target, current_sha):
-    """Most recent previously succeeded release for the same target, if any."""
+    """Most recent previously succeeded release for the same target, if any.
+
+    Newest-first, matching release_ledger.rollback_target semantics: the
+    ledger is append-only chronological, so the last matching row wins.
+    """
     if target not in TARGETS:
         raise ValueError("unsupported-release-target")
-    for row in history or []:
+    for row in reversed(list(history or [])):
         if (type(row) is dict and row.get("target") == target and row.get("state") == "succeeded"
                 and row.get("verified") is True and isinstance(row.get("sha"), str)
                 and SHA.fullmatch(row["sha"]) and row["sha"] != current_sha):
