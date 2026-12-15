@@ -14,6 +14,7 @@ import release_request_api as requests
 KEY = "observability/releases/production/dispatch-latch.json"
 HISTORY_PREFIX = "observability/releases/production/dispatch-history/"
 HISTORY_SCHEMA = "bakata-control-dispatch-admission-v1"
+CLOSEOUT_SCHEMA = "bakata-control-dispatch-closeout-v1"
 SCHEMA = "bakata-control-prod-dispatch-latch-v1"
 COMMAND = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 ETAG = re.compile(r'"[0-9a-f]{32}"')
@@ -24,6 +25,9 @@ NEXT = {"reserved": {"send-intent", "cancelled-before-send"},
         "send-intent": {"command-recorded", "reconciliation-required"},
         "command-recorded": {"reconciliation-required"},
         "reconciliation-required": set(), "cancelled-before-send": set()}
+CLOSEOUT_FIELDS = frozenset(("schema", "correlation_id", "generation", "command_id",
+                             "receipt_version", "receipt_sha256", "admission_sha256",
+                             "outcome", "closed_at", "execution_authorized"))
 
 
 class Blocked(RuntimeError):
@@ -60,6 +64,27 @@ def _validate(row):
             raise ValueError("noncanonical")
     except (TypeError, ValueError, OverflowError):
         raise Blocked("latch-invalid") from None
+    return row
+
+
+def _validate_closeout(row):
+    if (type(row) is not dict or set(row) != CLOSEOUT_FIELDS
+            or row.get("schema") != CLOSEOUT_SCHEMA
+            or row.get("outcome") != "succeeded-verified"
+            or row.get("execution_authorized") is not False
+            or not _hex(row.get("correlation_id"))
+            or not _hex(row.get("receipt_sha256"))
+            or not _hex(row.get("admission_sha256"))
+            or not requests._positive(row.get("generation"))
+            or not requests._matches(row.get("command_id"), COMMAND)):
+        raise Blocked("closeout-invalid")
+    _version(row.get("receipt_version"))
+    try:
+        stamp = dt.datetime.fromisoformat(row["closed_at"])
+        if _stamp(stamp) != row["closed_at"]:
+            raise ValueError("noncanonical")
+    except (TypeError, ValueError, OverflowError):
+        raise Blocked("closeout-invalid") from None
     return row
 
 
@@ -207,6 +232,82 @@ class DispatchLatch:
                 raise Blocked("request-already-seen") from None
             raise Blocked("admission-reconciliation-required") from None
 
+    def _closeout_key(self, correlation_id):
+        return HISTORY_PREFIX + correlation_id + "-closeout.json"
+
+    def read_closeout(self, correlation_id):
+        """Read the evidence-backed closeout for one consumed generation."""
+        if not _hex(correlation_id):
+            raise Blocked("closeout-invalid")
+        body = None
+        try:
+            obj = self.client.get_object(Bucket=requests.BUCKET,
+                        Key=self._closeout_key(correlation_id),
+                        ExpectedBucketOwner=requests.ACCOUNT, ChecksumMode="ENABLED")
+            body = obj["Body"]
+            size = obj.get("ContentLength")
+            if (obj.get("DeleteMarker") is True
+                    or obj.get("ContentType") != "application/json"
+                    or obj.get("ServerSideEncryption") != "AES256"
+                    or type(size) is not int or not 0 < size <= requests.MAX_BYTES):
+                raise Blocked("closeout-invalid")
+            raw = body.read(requests.MAX_BYTES + 1)
+            if (type(raw) is not bytes or len(raw) != size
+                    or obj.get("ChecksumSHA256") != requests._checksum(raw)):
+                raise Blocked("closeout-invalid")
+            row = _validate_closeout(requests._json(raw))
+            if requests._canonical(row) != raw:
+                raise Blocked("closeout-invalid")
+            return row
+        except Exception as exc:
+            if body is None and requests._error_code(exc) == "NoSuchKey":
+                return None
+            raise Blocked("closeout-unverified") from None
+        finally:
+            if body is not None:
+                body.close()
+
+    def closeout(self, claim, *, receipt_version, receipt_sha256,
+                 admission_sha256, now):
+        """Close a consumed generation only with an admitted receipt binding.
+
+        The caller must have read the exact receipt version and matched it with
+        release_ledger.match_production_receipt. This method records those pins;
+        it does not grant a deployment by itself.
+        """
+        if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
+            raise Blocked("invalid-claim")
+        row = _validate(claim["row"])
+        current = self.inspect()
+        if current != claim:
+            raise Blocked("stale-claim")
+        if (row["phase"] not in ("command-recorded", "reconciliation-required")
+                or not requests._matches(row["command_id"], COMMAND)):
+            raise Blocked("invalid-closeout-phase")
+        result = {"schema": CLOSEOUT_SCHEMA, "correlation_id": row["correlation_id"],
+                  "generation": row["generation"], "command_id": row["command_id"],
+                  "receipt_version": _version(receipt_version),
+                  "receipt_sha256": receipt_sha256,
+                  "admission_sha256": admission_sha256,
+                  "outcome": "succeeded-verified", "closed_at": _stamp(now),
+                  "execution_authorized": False}
+        _validate_closeout(result)
+        raw = requests._canonical(result)
+        checksum = requests._checksum(raw)
+        try:
+            written = self.client.put_object(
+                Bucket=requests.BUCKET, Key=self._closeout_key(row["correlation_id"]),
+                Body=raw, ExpectedBucketOwner=requests.ACCOUNT,
+                ContentType="application/json", ServerSideEncryption="AES256",
+                ChecksumAlgorithm="SHA256", ChecksumSHA256=checksum, IfNoneMatch="*")
+            version = _version(written.get("VersionId"))
+            if (written.get("ChecksumSHA256") != checksum
+                    or written.get("ServerSideEncryption") != "AES256"):
+                raise ValueError("invalid-closeout")
+        except Exception:
+            raise Blocked("closeout-reconciliation-required") from None
+        return dict(result, version_id=version)
+
     def reserve(self, correlation_id, *, version_id, request_sha256,
                 run_id, run_attempt, now):
         # No caller-supplied reservation bytes or latest-version substitution.
@@ -218,7 +319,10 @@ class DispatchLatch:
         if previous is not None:
             old = previous["row"]
             if old["phase"] != "cancelled-before-send":
-                raise Blocked("target-held")
+                closed = self.read_closeout(old["correlation_id"])
+                if (closed is None or closed["generation"] != old["generation"]
+                        or closed["command_id"] != old["command_id"]):
+                    raise Blocked("target-held")
             if (old["correlation_id"] == reservation["correlation_id"]
                     or old["run_id"] == run_id):
                 raise Blocked("request-already-seen")
