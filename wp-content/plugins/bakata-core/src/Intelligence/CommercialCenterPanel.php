@@ -64,7 +64,7 @@ final class CommercialCenterPanel
         wp_nonce_field(self::LOAD,'bk_center_nonce',false);
         echo '<label for="bk-center-file">Exportación JSON (máximo 256 KiB)</label> <input id="bk-center-file" name="snapshot" type="file" accept=".json,application/json" required> ';
         submit_button('Cargar vista','primary','bk_center_load',false);
-        echo '</form><p>Vista temporal individual de 15 minutos. No cargar datos personales ni secretos.</p>';
+        echo '</form><p>Vista temporal individual de 15 minutos. No cargar datos personales ni secretos.</p><p class="bk-muted">Flujo offline: genera la exportación comercial fuera de WordPress y cárgala aquí; la vista es temporal e individual, de 15 minutos.</p>';
         if ($d===null) { echo '</details>'.AdminCharts::emptyState('Sin vista comercial cargada').'</div>'; return; }
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::CLEAR).'">';
         wp_nonce_field(self::CLEAR,'bk_center_nonce',false);

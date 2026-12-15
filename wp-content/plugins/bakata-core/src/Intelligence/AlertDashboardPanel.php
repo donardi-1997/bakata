@@ -88,7 +88,7 @@ final class AlertDashboardPanel
             wp_nonce_field(self::LOAD,'bk_alert_nonce',false);
             echo '<label for="bk-alert-file">Exportación JSON (máximo 256 KiB)</label> <input id="bk-alert-file" name="snapshot" type="file" accept=".json,application/json" required> ';
             submit_button('Cargar alertas','primary','bk_alert_load',false);
-            echo '</form><p>Vista individual temporal de 15 minutos. No se autentica el origen del archivo.</p>';
+            echo '</form><p>Vista individual temporal de 15 minutos. No se autentica el origen del archivo.</p><p class="bk-muted">Flujo offline: genera la exportación de alertas fuera de WordPress y cárgala aquí; la vista es temporal e individual, de 15 minutos.</p>';
             if ($data===null) { echo AdminCharts::emptyState('Sin alertas cargadas').'</div>'; return; }
             echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::CLEAR).'">';
             wp_nonce_field(self::CLEAR,'bk_alert_nonce',false);

@@ -91,6 +91,7 @@ try {
   await page.screenshot({path:new URL('intelligence-dropi-connection.png',reports).pathname,fullPage:true});
   await page.goto(operationalUrl);
   await page.getByRole('heading',{name:'Sin vista operativa cargada'}).waitFor();
+  await page.getByText('Flujo offline: genera la exportación ICO fuera de WordPress y cárgala aquí; la vista es temporal e individual, de 15 minutos.',{exact:true}).waitFor();
   assert.equal((await admin.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_operational_center_clear'}})).status(),403);
   await page.locator('#bk-operational-file').setInputFiles('/tmp/bakata-operational-center.json');
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_operational_notice')==='loaded'),page.locator('#bk_operational_load').click()]);
@@ -117,7 +118,14 @@ try {
   await page.getByRole('heading',{name:'Sin vista operativa cargada'}).waitFor();
   await page.goto(url);
   await page.getByRole('heading',{name:'Resumen ejecutivo'}).waitFor();
-  assert.equal(await page.getByRole('region',{name:'Resumen ejecutivo'}).locator('.bk-kpi').count(),3);
+  assert.equal(await page.getByRole('region',{name:'Resumen ejecutivo'}).locator('.bk-kpi').count(),4);
+  const executiveRegion=page.getByRole('region',{name:'Resumen ejecutivo'});
+  assert((await executiveRegion.innerText()).includes('Avance vs referencia'));
+  assert((await executiveRegion.innerText()).includes('Referencia operativa; no total certificado.'));
+  const executiveMarketLink=executiveRegion.getByRole('link',{name:'Competencia y precios',exact:true});
+  assert.equal(await executiveMarketLink.count(),1);
+  assert.equal(new URL(await executiveMarketLink.getAttribute('href')).searchParams.get('page'),'bakata-market');
+  assert.equal(await executiveRegion.getByRole('link',{name:'Radar de mercado',exact:true}).count(),0);
   const modules=[
     ['Resumen',['bakata-intelligence']],
     ['Catálogo',['bakata-visible-catalog','bakata-catalog-capture','bakata-catalog-review']],
@@ -220,6 +228,7 @@ try {
   await page.getByRole('heading',{name:'Sin evaluaciones cargadas'}).waitFor();
   await page.goto(catalogUrl);
   await page.getByRole('heading',{name:'Sin catálogo cargado'}).waitFor();
+  await page.getByText('Flujo offline: genera la exportación archivada fuera de WordPress y cárgala aquí; la vista es temporal e individual, de 15 minutos.',{exact:true}).waitFor();
   const badCatalogNonce=await admin.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_catalog_review_clear'}});
   assert.equal(badCatalogNonce.status(),403);
   await page.locator('#bk-catalog-file').setInputFiles('/tmp/bakata-catalog-review.json');
@@ -253,6 +262,7 @@ try {
   await page.getByText('Sin evaluación vinculada').waitFor();
   await page.goto(alertUrl);
   await page.getByRole('heading',{name:'Sin alertas cargadas'}).waitFor();
+  await page.getByText('Flujo offline: genera la exportación de alertas fuera de WordPress y cárgala aquí; la vista es temporal e individual, de 15 minutos.',{exact:true}).waitFor();
   assert.equal((await admin.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_alert_dashboard_clear'}})).status(),403);
   await page.locator('#bk-alert-file').setInputFiles('/tmp/bakata-alert-dashboard.json');
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_alert_notice')==='loaded'),page.locator('#bk_alert_load').click()]);
@@ -287,6 +297,7 @@ try {
   await page.getByRole('heading',{name:'Sin alertas cargadas'}).waitFor();
   await page.goto(centerUrl);
   await page.getByRole('heading',{name:'Sin vista comercial cargada'}).waitFor();
+  await page.getByText('Flujo offline: genera la exportación comercial fuera de WordPress y cárgala aquí; la vista es temporal e individual, de 15 minutos.',{exact:true}).waitFor();
   assert.equal((await admin.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_commercial_center_clear'}})).status(),403);
   await page.locator('#bk-center-file').setInputFiles('/tmp/bakata-commercial-center.json');
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_center_notice')==='loaded'),page.locator('#bk_center_load').click()]);

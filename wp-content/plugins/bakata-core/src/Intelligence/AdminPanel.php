@@ -127,15 +127,19 @@ final class AdminPanel
         try { $summary=VisibleCatalogPanel::summary(); } catch (\Throwable) { /* Distinguish unavailable from zero. */ }
         $fmt=static fn($n):string=>$n===null?'No disponible':number_format($n,0,',','.');
         $latest=$summary['latest']??null;
+        $products=$summary['products']??null;
+        $reference=$summary['reference']??null;
+        $advance=$products===null||$reference===null||(int)$reference<=0?'No disponible':number_format(min(100,(int)$products*100/(int)$reference),2,',','.').'%';
         echo '<section class="bk-executive" aria-label="Resumen ejecutivo"><h2>Resumen ejecutivo</h2><p class="bk-muted">Catálogo local observado · No es una medición de ventas ni de rentabilidad.</p>';
         echo AdminCharts::kpis([
             ['label'=>'Productos observados','value'=>$fmt($summary['products']??null),'hint'=>'Identidades distintas en el catálogo local'],
             ['label'=>'Observaciones guardadas','value'=>$fmt($summary['observations']??null),'hint'=>'Capturas históricas acumuladas'],
             ['label'=>'Última captura','value'=>$latest===null?($summary===null?'No disponible':'Sin capturas'):(new \DateTimeImmutable($latest))->setTimezone(new \DateTimeZone('America/Bogota'))->format('d/m/Y H:i'),'hint'=>'Hora de Colombia','tone'=>'muted'],
+            ['label'=>'Avance vs referencia','value'=>$advance,'hint'=>'Referencia operativa; no total certificado.'],
         ]);
         echo '<section class="bk-card bk-next-step"><div><h3>Próximo paso</h3><p>';
         echo $summary===null?'Consulta el estado del catálogo local.':($summary['products']===0?'Guarda observaciones del catálogo para iniciar el embudo.':'Consulta los candidatos y completa la evidencia de mercado, costos y logística antes de decidir.');
-        echo '</p></div><div class="bk-product__actions"><a class="button button-primary" href="'.esc_url(admin_url('admin.php?page='.($summary!==null&&$summary['products']>0?'bakata-funnel':'bakata-visible-catalog'))).'">'.($summary!==null&&$summary['products']>0?'Abrir embudo':'Abrir catálogo').'</a><a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-market')).'">Radar de mercado</a></div></section></section>';
+        echo '</p></div><div class="bk-product__actions"><a class="button button-primary" href="'.esc_url(admin_url('admin.php?page='.($summary!==null&&$summary['products']>0?'bakata-funnel':'bakata-visible-catalog'))).'">'.($summary!==null&&$summary['products']>0?'Abrir embudo':'Abrir catálogo').'</a><a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-market')).'">Competencia y precios</a></div></section></section>';
     }
 
     /** Actionable owner-side aggregate. Do not infer a task count from stale or synthetic snapshots. */

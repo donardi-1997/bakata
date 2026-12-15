@@ -377,11 +377,11 @@ final class VisibleCatalogPanel
             $table=self::table();
             if (!self::exists($table)) {
                 if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
-                return ['products'=>0,'observations'=>0,'latest'=>null];
+                return ['products'=>0,'observations'=>0,'latest'=>null,'reference'=>self::CATALOG_REFERENCE];
             }
             $row=$wpdb->get_row("SELECT COUNT(*) observations,COUNT(DISTINCT identity) products,MAX(observed_at) latest FROM `$table`",ARRAY_A);
             if (!is_array($row) || $wpdb->last_error!=='') throw new \RuntimeException('Read');
-            return ['products'=>(int)$row['products'],'observations'=>(int)$row['observations'],'latest'=>$row['latest']];
+            return ['products'=>(int)$row['products'],'observations'=>(int)$row['observations'],'latest'=>$row['latest'],'reference'=>self::CATALOG_REFERENCE];
         } finally { $wpdb->suppress_errors($prior); }
     }
     private static function filters(): array

@@ -58,7 +58,7 @@ final class OperationalCenterPanel
         wp_nonce_field(self::LOAD,'bk_operational_nonce',false);
         echo '<label for="bk-operational-file">Exportación ICO JSON (máximo 256 KiB)</label> <input id="bk-operational-file" name="snapshot" type="file" accept=".json,application/json" required> ';
         submit_button('Cargar vista','primary','bk_operational_load',false);
-        echo '</form><p>Vista individual de 15 minutos. No cargar datos personales ni secretos.</p>';
+        echo '</form><p>Vista individual de 15 minutos. No cargar datos personales ni secretos.</p><p class="bk-muted">Flujo offline: genera la exportación ICO fuera de WordPress y cárgala aquí; la vista es temporal e individual, de 15 minutos.</p>';
         } else {
             $messages=['fresh'=>'Vista automática actualizada.','missing'=>'Sin publicación automática disponible.','stale'=>'Publicación automática vencida.','invalid'=>'Publicación automática inválida.'];
             echo '<p><strong>'.esc_html($messages[$published['status']]).'</strong> ';
