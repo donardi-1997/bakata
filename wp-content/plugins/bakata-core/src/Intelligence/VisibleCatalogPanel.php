@@ -124,6 +124,43 @@ final class VisibleCatalogPanel
             $wpdb->suppress_errors($prior);
         }
     }
+    /**
+     * Latest archived row for one exact pilot identity, revalidated fail-closed.
+     * Returns the nine pilot fields as strings, or null when nothing is archived.
+     * A digest mismatch or corrupted payload throws instead of returning a row.
+     */
+    public static function archivedCandidateRow(string $externalId): ?array
+    {
+        global $wpdb;
+        if (!preg_match('/\A[1-9][0-9]{0,11}\z/D',$externalId)) throw new \InvalidArgumentException('Identity');
+        $table=self::table();
+        $identity=hash('sha256',json_encode(['bakata.store',$externalId],JSON_THROW_ON_ERROR));
+        $found=$wpdb->get_row($wpdb->prepare("SELECT payload,digest FROM `$table` WHERE identity=%s ORDER BY observed_at DESC LIMIT 1",$identity),ARRAY_A);
+        if ($found===null) return null;
+        $payload=$found['payload']??null;$digest=$found['digest']??null;
+        if (!is_string($payload)||!is_string($digest)||!hash_equals(hash('sha256',$payload),$digest)) throw new \RuntimeException('Archive digest');
+        try {$data=json_decode($payload,true,12,JSON_THROW_ON_ERROR);}catch (\JsonException) {throw new \RuntimeException('Archive payload');}
+        if (!is_array($data)||(string)($data['external_id']??'')!==$externalId) throw new \RuntimeException('Archive identity');
+        $amounts=['display_price'=>true,'suggested_price'=>true,'display_stock'=>true];
+        $out=[];
+        foreach (self::FIELDS as $field) {
+            if (!array_key_exists($field,$data)) throw new \RuntimeException('Archive fields');
+            $value=$data[$field];
+            if ($field==='external_id') {$out[$field]=$externalId;continue;}
+            if (isset($amounts[$field])) {
+                if ($value===null) {$out[$field]='';continue;}
+                if (is_int($value)) {$out[$field]=(string)$value;continue;}
+                if (is_string($value)&&($value===''||preg_match('/\A[0-9]{1,12}\z/D',$value))) {$out[$field]=$value;continue;}
+                throw new \RuntimeException('Archive amount');
+            }
+            if (!is_string($value)||strlen($value)>2048) throw new \RuntimeException('Archive field');
+            $out[$field]=$value;
+        }
+        if ($out['store']!=='bakata.store') throw new \RuntimeException('Archive store');
+        $check=hash('sha256',json_encode([$out['store'],$out['external_id']],JSON_THROW_ON_ERROR));
+        if (!hash_equals($check,$identity)) throw new \RuntimeException('Archive identity');
+        return $out;
+    }
     public static function save(): void
     {
         if (!current_user_can(AdminPanel::CAPABILITY)) wp_send_json_error([],403);

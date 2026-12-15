@@ -28,6 +28,45 @@ $ck(json_decode($last,true)['display_price']===8000);
 $ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
 echo "Visible catalog persistence, replay, conflict rollback and WooCommerce invariants PASS\n";
 
+/* Real archive reader used by deferred reconciliation: valid, digest, identity,
+   amount and absence cases against the durable table (not a stub). The dedicated
+   bakata.store row is deleted afterwards so later counts are unaffected. */
+$candidateRow=['external_id'=>'98167','sku'=>'S-98167','title'=>'Candidato archivo','display_price'=>'7000','suggested_price'=>'17000','display_stock'=>'0','category'=>'Otro','warehouse'=>'Bodega','store'=>'bakata.store'];
+$candidateData=['schema'=>'bakata-dropify-visible-v1','captured_at'=>gmdate('Y-m-d\TH:i:s',$now+2).'.000Z','rows'=>[$candidateRow]];
+$candidateIdentity=hash('sha256',json_encode(['bakata.store','98167'],JSON_THROW_ON_ERROR));
+$ck($panel::persist($decode($candidateData),1)===['inserted'=>1,'replayed'=>0]);
+$candidateExpected=['external_id'=>'98167','sku'=>'S-98167','title'=>'Candidato archivo','display_price'=>'7000','suggested_price'=>'17000','display_stock'=>'0','category'=>'Otro','warehouse'=>'Bodega','store'=>'bakata.store'];
+$ck($panel::archivedCandidateRow('98167')===$candidateExpected);
+$stored=$wpdb->get_row($wpdb->prepare("SELECT payload,digest FROM $table WHERE identity=%s ORDER BY observed_at DESC LIMIT 1",$candidateIdentity),ARRAY_A);
+$ck(is_array($stored)&&is_string($stored['payload']??null)&&is_string($stored['digest']??null));
+$restoreCandidate=static function() use ($wpdb,$table,$candidateIdentity,$stored,$ck):void {
+    $ck($wpdb->query($wpdb->prepare("UPDATE $table SET payload=%s,digest=%s WHERE identity=%s",$stored['payload'],$stored['digest'],$candidateIdentity))===1);
+};
+$tamperCandidate=static function(callable $mutate) use ($wpdb,$table,$candidateIdentity,$stored,$ck):void {
+    $data=json_decode($stored['payload'],true,12,JSON_THROW_ON_ERROR);
+    $mutate($data);
+    $payload=json_encode($data,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);
+    $ck($wpdb->query($wpdb->prepare("UPDATE $table SET payload=%s,digest=%s WHERE identity=%s",$payload,hash('sha256',$payload),$candidateIdentity))===1);
+};
+$rejectCandidate=static function(string $externalId) use ($panel):void {
+    try {$panel::archivedCandidateRow($externalId);throw new LogicException('Archived candidate accepted');} catch(RuntimeException) {}
+};
+$ck($wpdb->query($wpdb->prepare("UPDATE $table SET digest=%s WHERE identity=%s",str_repeat('0',64),$candidateIdentity))===1);
+$rejectCandidate('98167');
+$restoreCandidate();
+$ck($panel::archivedCandidateRow('98167')===$candidateExpected);
+$tamperCandidate(static function(array &$data):void {$data['external_id']='98208';});
+$rejectCandidate('98167');
+$restoreCandidate();
+$tamperCandidate(static function(array &$data):void {$data['display_price']='abc';});
+$rejectCandidate('98167');
+$restoreCandidate();
+$ck($panel::archivedCandidateRow('98167')===$candidateExpected);
+$ck($panel::archivedCandidateRow('98208')===null);
+$ck($wpdb->query($wpdb->prepare("DELETE FROM $table WHERE identity=%s",$candidateIdentity))===1);
+$ck((int)$wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM $table WHERE identity=%s",$candidateIdentity))===0);
+echo "Archived candidate reader valid, digest, identity, amount and absence PASS\n";
+
 $second=$changed;$second['rows'][0]['external_id']='98';$second['rows'][0]['sku']='00098';$second['rows'][0]['title']='Candidato nuevo';$second['rows'][0]['category']='Hogar';$second['rows'][0]['warehouse']='Norte';$second['rows'][0]['display_price']='2.000';$second['rows'][0]['suggested_price']='20.000';$second['rows'][0]['display_stock']='15';
 $ck($panel::persist($decode($second),1)['inserted']===1);
 $rows=$panel::browse(['bk_sort'=>'price_low']);$ck(count($rows)===2 && (int)$rows[0]['price']===2000 && (int)$rows[1]['price']===8000);

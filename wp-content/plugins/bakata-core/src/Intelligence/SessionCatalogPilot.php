@@ -19,6 +19,9 @@ final class BakataReleaseSessionCatalogPilot {
     // Last durable stage, not proof of the remote outcome. No exception text or provider payload.
     private const ATTEMPT_PHASES=['provider-unconfirmed','projection-unconfirmed','archive-unconfirmed','checkpoint-unconfirmed'];
     private const HALF=5;
+    // Canonical 607 reconciliation identities: preserved staged half plus the five
+    // smallest evidenced IDs in the (98105, 98276) gap. Exactly one list is admitted.
+    private const RECONCILIATION_IDS=['98016','98017','98018','98101','98105','98167','98208','98225','98253','98259'];
 
     public static function allowed(): bool {
         return is_user_logged_in() && current_user_can('manage_options') && current_user_can('manage_woocommerce');
@@ -469,6 +472,122 @@ final class BakataReleaseSessionCatalogPilot {
         self::validateFlexible($s);self::saveState($s);
         return $s;
     }
+    // Pure predicate for the bounded 607 reconciliation: exact grant plus the exact
+    // canonical candidate list, disjoint from the deduplicated union. No I/O here:
+    // status stays readable without a grant and never mutates the checkpoint.
+    private static function canCompleteDeferredReconciliation(array $s): bool {
+        try {
+            if (!self::flexible($s)||$s['state']==='reserved'||time()<$s['at']+self::COOLDOWN
+                ||!self::fullAuthorized()||!isset($s['deferred_split'])
+                ||!defined('BAKATA_DROPI_CATALOG_DEFERRED_RECONCILIATION')) return false;
+            $page=$s['deferred_split']['page'];
+            if ($page!==607||in_array($page,$s['covered'],true)) return false;
+            $failure=$s['blocked'][$page]??null;
+            if (!is_array($failure)||$failure['phase']!=='provider-unconfirmed'||($failure['code']??null)!=='transport') return false;
+            $stop=['http-401','http-403','http-429','integration'];
+            foreach ($s['blocked'] as $blocked) if (in_array($blocked['code']??null,$stop,true)) return false;
+            if (defined('BAKATA_DROPI_CATALOG_SPLIT_RECOVERY')) {
+                $old=BAKATA_DROPI_CATALOG_SPLIT_RECOVERY;
+                if (is_array($old)&&($old['page']??null)===$page&&is_int($old['expires_at']??null)&&$old['expires_at']>time()
+                    &&hash_equals(hash('sha256',serialize($old)),$s['deferred_split']['stage']['grant'])) return false;
+            }
+            $g=BAKATA_DROPI_CATALOG_DEFERRED_RECONCILIATION;
+            $keys=['page','expires_at','checkpoint_sha256','transport_verified','candidate_ids'];
+            if (!is_array($g)||count($g)!==count($keys)||array_diff($keys,array_keys($g))!==[]
+                ||!is_int($g['page']??null)||$g['page']!==$page||($g['transport_verified']??null)!==true
+                ||!is_int($g['expires_at']??null)||$g['expires_at']<=time()||$g['expires_at']>time()+86400
+                ||!is_string($g['checkpoint_sha256']??null)||preg_match('/\A[a-f0-9]{64}\z/D',$g['checkpoint_sha256'])!==1) return false;
+            $candidates=$g['candidate_ids']??null;
+            if (!is_array($candidates)||!array_is_list($candidates)||count($candidates)!==self::PAGE_SIZE) return false;
+            $prior=0;
+            foreach ($candidates as $id) {
+                if (!is_string($id)||preg_match('/\A[1-9][0-9]{0,11}\z/D',$id)!==1||(int)$id<=$prior) return false;
+                $prior=(int)$id;
+            }
+            if ($candidates!==self::RECONCILIATION_IDS) return false;
+            if (array_slice($candidates,0,self::HALF)!==$s['deferred_split']['stage']['ids']) return false;
+            foreach ($candidates as $id) if (in_array($id,$s['ids'],true)) return false;
+            $grantHash=hash('sha256',serialize($g));
+            $a=$s['deferred_attempt']??null;
+            if ($a===null) return hash_equals(hash('sha256',serialize($s)),$g['checkpoint_sha256']);
+            if (in_array($a['code']??null,$stop,true)) return false;
+            if ($a['phase']==='provider-unconfirmed') {
+                // Same grant never retries an uncertain assembly; a new grant restarts
+                // from the exact checkpoint. This branch never reads the provider.
+                if (hash_equals($grantHash,$a['grant'])) return false;
+                return hash_equals(hash('sha256',serialize($s)),$g['checkpoint_sha256']);
+            }
+            // From projection onward only the same grant may resume the durable half.
+            return hash_equals($grantHash,$a['grant'])
+                &&hash_equals(hash('sha256',serialize($s['deferred_split'])),$a['deferred_sha256'])
+                &&($a['second']['ids']??null)===array_slice(self::RECONCILIATION_IDS,self::HALF);
+        } catch (Throwable $e) { return false; }
+    }
+    // Bounded reconciliation: the second half is assembled fail-closed from verified
+    // archived rows (never a provider read), made durable, then the same atomic close
+    // as completeDeferred applies: one batch, stored capture times, exact ten.
+    private static function completeDeferredReconciliation(array $s,string $lock): array {
+        global $wpdb;
+        if (!self::canCompleteDeferredReconciliation($s)) throw new RuntimeException('Deferred reconciliation not eligible');
+        $page=$s['deferred_split']['page'];
+        if (self::rangePage($_POST['expected_page']??null)!==$page
+            ||($_POST['confirm']??null)!=='deferred-'.$page) throw new RuntimeException('Deferred confirmation');
+        if (!class_exists('Bakata\Core\Intelligence\VisibleCatalogPanel')) throw new RuntimeException('Unavailable');
+        $g=BAKATA_DROPI_CATALOG_DEFERRED_RECONCILIATION;
+        $grantHash=hash('sha256',serialize($g));
+        $attempt=$s['deferred_attempt']??null;
+        if ($attempt===null||($attempt['phase']==='provider-unconfirmed'&&!hash_equals($grantHash,$attempt['grant']))) {
+            // Consume the grant before assembly. A missing or corrupt archived row
+            // leaves phase provider-unconfirmed/second=null and only a new grant restarts.
+            $s['deferred_attempt']=['grant'=>$grantHash,'deferred_sha256'=>hash('sha256',serialize($s['deferred_split'])),
+                'phase'=>'provider-unconfirmed','started_at'=>time(),'code'=>null,'second'=>null];
+            $s['at']=time();
+            self::validateFlexible($s);self::saveState($s);
+            $secondIds=array_slice(self::RECONCILIATION_IDS,self::HALF);
+            $rows=[];
+            foreach ($secondIds as $id) {
+                $row=\Bakata\Core\Intelligence\VisibleCatalogPanel::archivedCandidateRow($id);
+                if ($row===null||($row['external_id']??null)!==$id) throw new RuntimeException('Reconciliation archive');
+                $rows[]=$row;
+            }
+            $captured=time();
+            self::decodeRows($rows,$captured);
+            if ((string)$wpdb->get_var($wpdb->prepare('SELECT IS_USED_LOCK(%s)=CONNECTION_ID()',$lock))!=='1'||self::state()!==$s) throw new RuntimeException('Lost checkpoint');
+            $s['deferred_attempt']['second']=['grant'=>$grantHash,'captured_at'=>$captured,'ids'=>$secondIds,'rows'=>$rows];
+            $s['deferred_attempt']['phase']='projection-unconfirmed';$s['at']=time();
+            self::validateFlexible($s);self::saveState($s);
+        }
+        if ($s['deferred_attempt']['phase']==='projection-unconfirmed') $s=self::advanceDeferred($s,'archive-unconfirmed',$lock);
+        // Exactly one batch: both halves, their own stored capture times, exact count and uniqueness.
+        $stage=$s['deferred_split']['stage'];$second=$s['deferred_attempt']['second'];
+        $ids=array_merge($stage['ids'],$second['ids']);
+        if ($ids!==self::RECONCILIATION_IDS) throw new RuntimeException('Deferred reconciliation identities');
+        if (count($ids)!==self::PAGE_SIZE||count(array_unique($ids))!==self::PAGE_SIZE) throw new RuntimeException('Deferred identities');
+        $prior=0;
+        foreach ($ids as $id) {if ((int)$id<=$prior) throw new RuntimeException('Deferred order');$prior=(int)$id;}
+        $identities=[];
+        foreach (array_merge($stage['rows'],$second['rows']) as $row) {
+            $key=hash('sha256',json_encode([$row['store'],(string)$row['external_id']],JSON_THROW_ON_ERROR));
+            if (isset($identities[$key])) throw new RuntimeException('Deferred identity duplicate');
+            $identities[$key]=true;
+        }
+        $rows=array_merge(self::decodeRows($stage['rows'],$stage['captured_at']),self::decodeRows($second['rows'],$second['captured_at']));
+        if (count($rows)!==self::PAGE_SIZE) throw new RuntimeException('Deferred archive');
+        $saved=\Bakata\Core\Intelligence\VisibleCatalogPanel::persist($rows,get_current_user_id());
+        if (($saved['inserted']??0)+($saved['replayed']??0)!==self::PAGE_SIZE) throw new RuntimeException('Persistence');
+        if ($s['deferred_attempt']['phase']==='archive-unconfirmed') $s=self::advanceDeferred($s,'checkpoint-unconfirmed',$lock);
+        // Single atomic close: coverage, IDs, derived pages and removal of block/deferral/attempt.
+        if (in_array($page,$s['covered'],true)) throw new RuntimeException('Already covered');
+        $covered=array_values(array_unique(array_merge($s['covered'],[$page])));sort($covered,SORT_NUMERIC);
+        if (count($covered)!==$s['pages']+1) throw new RuntimeException('Coverage');
+        $merged=array_values(array_unique(array_merge($s['ids'],$ids),SORT_STRING));sort($merged,SORT_NUMERIC);
+        if (count($merged)>10000) throw new RuntimeException('Unique limit');
+        $s['covered']=$covered;$s['ids']=$merged;$s['pages']=count($covered);$s['last_page']=max($s['last_page'],$page);
+        unset($s['blocked'][$page],$s['deferred_split'],$s['deferred_attempt']);
+        $s['at']=time();
+        self::validateFlexible($s);self::saveState($s);
+        return $s;
+    }
     private static function retryCandidate(array $s): ?int {
         if (isset($s['blocked_attempt'])) return is_int($s['blocked_attempt']['page']??null)?$s['blocked_attempt']['page']:null;
         if (!defined('BAKATA_DROPI_CATALOG_BLOCKED_RETRY')) return null;
@@ -625,7 +744,7 @@ final class BakataReleaseSessionCatalogPilot {
             'wait'=>max(0,self::COOLDOWN-(time()-$s['at'])),'range_start'=>$s['range_start'],'range_end'=>$s['range_end'],'paused'=>$s['paused'],
             'attempt_phase'=>$failure['phase']??null,'next_page'=>$s['cursor'],'max_end'=>self::FULL_PAGES,'can_start'=>self::flexibleStart($s),
             'can_resume'=>$active,'can_step'=>$active&&!$s['paused'],'can_recover'=>false,'recovery_part'=>0,'provider_failure'=>$failure['code']??null,'staged_count'=>isset($s['deferred_split'])?self::HALF:0,
-            'can_complete'=>self::canCompleteDeferred($s),'complete_page'=>isset($s['deferred_split'])?$s['deferred_split']['page']:null,
+            'can_complete'=>self::canCompleteDeferred($s)||self::canCompleteDeferredReconciliation($s),'complete_page'=>isset($s['deferred_split'])?$s['deferred_split']['page']:null,
             'complete_phase'=>$s['deferred_attempt']['phase']??null,
             'can_retry_blocked'=>self::canRetryBlocked($s),'retry_blocked_page'=>self::retryCandidate($s),'retry_page'=>self::retryCandidate($s),
             'retry_phase'=>$s['blocked_attempt']['phase']??null,
@@ -714,7 +833,9 @@ final class BakataReleaseSessionCatalogPilot {
                 } elseif ($op==='retry-blocked') {
                     $s=self::retryBlocked($s,$lock);$out=self::publicState($s);
                 } elseif ($op==='recover') {
-                    $s=self::completeDeferred($s,$lock);$out=self::publicState($s);
+                    // Defining the reconciliation grant routes recover exclusively to the
+                    // no-provider-read branch; remove it to use positional completion.
+                    $s=defined('BAKATA_DROPI_CATALOG_DEFERRED_RECONCILIATION')?self::completeDeferredReconciliation($s,$lock):self::completeDeferred($s,$lock);$out=self::publicState($s);
                 } else throw new RuntimeException('Operation not eligible');
             }
             elseif ($op==='start') {
@@ -925,7 +1046,7 @@ final class BakataReleaseSessionCatalogPilot {
   };
   const explain=()=>{
     if(s.can_complete){
-      msg('Página '+fmt(s.complete_page)+' con captura parcial preparada. Completar lee una sola vez la segunda mitad y cierra la página de forma atómica.',s.complete_phase==='provider-unconfirmed'?'warning':'info');
+      msg('Página '+fmt(s.complete_page)+' con captura parcial preparada. Completar incorpora la segunda mitad verificada (lectura única o archivo archivado, según la autorización del servidor) y cierra la página de forma atómica.',s.complete_phase==='provider-unconfirmed'?'warning':'info');
     }
     else if(s.can_retry_blocked){
       msg('Página '+fmt(s.retry_blocked_page)+' bloqueada pendiente de reintento. Reintentar lee una sola vez la página completa y cierra la página de forma atómica.',s.retry_phase==='provider-unconfirmed'?'warning':'info');
@@ -974,7 +1095,7 @@ final class BakataReleaseSessionCatalogPilot {
   };
   el('complete').onclick=async()=>{
     if(busy||uncertain||!s?.can_complete)return;
-    if(!window.confirm('Completar la página '+fmt(s.complete_page)+': se conservan las cinco filas preparadas y se leen cinco nuevas una sola vez. ¿Continuar?'))return;
+    if(!window.confirm('Completar la página '+fmt(s.complete_page)+': se conservan las cinco filas preparadas y se incorpora la segunda mitad verificada una sola vez, sin releer las preparadas. ¿Continuar?'))return;
     busy=true;controls();
     try{render(await call('recover',{expected_page:String(s.complete_page),confirm:'deferred-'+s.complete_page}));explain();}
     catch(_){failure();}finally{busy=false;controls();}
