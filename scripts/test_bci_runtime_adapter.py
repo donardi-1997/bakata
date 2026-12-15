@@ -59,6 +59,11 @@ class AdapterValidationTests(unittest.TestCase):
             row["Config"]["Labels"] = labels
             self.adapter._validate(row, RELEASE)
 
+    def test_only_reviewed_loopback_proxy_binding_is_accepted(self):
+        row = container()
+        row["HostConfig"]["PortBindings"] = upstream.WP_PORTS
+        self.adapter._validate(row, RELEASE)
+
     def test_rejects_identity_mount_and_privilege_drift(self):
         mutations = {
             "Config__Image": "wordpress:latest",

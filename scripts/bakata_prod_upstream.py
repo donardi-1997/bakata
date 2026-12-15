@@ -24,6 +24,9 @@ NETWORK = "bakata-cutover-net-v1"
 SUBNET = ipaddress.ip_network("172.19.0.0/16")
 WP_IMAGE = "wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5"
 DB_IMAGE = "mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5"
+# The only reviewed public binding: the loopback proxy in front of WordPress.
+WP_PORTS = {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}]}
+DB_PORTS = {}
 RELEASES = Path("/srv/bakata/releases")
 CURRENT = Path("/srv/bakata/current")
 MANIFEST = "runtime-manifest.json"
@@ -99,12 +102,12 @@ def resolve(net, wp, db, release):
     require(wp["id"] != db["id"] and set(endpoints) == {wp["id"], db["id"]},
             "unexpected-network-members")
     addresses = []
-    for row, name, image, volume, dest in (
-            (wp, WP, WP_IMAGE, WP_VOLUME, "/var/www/html"),
-            (db, DB, DB_IMAGE, DB_VOLUME, "/var/lib/mysql")):
+    for row, name, image, volume, dest, ports in (
+            (wp, WP, WP_IMAGE, WP_VOLUME, "/var/www/html", WP_PORTS),
+            (db, DB, DB_IMAGE, DB_VOLUME, "/var/lib/mysql", DB_PORTS)):
         require(row["name"] == "/" + name and row["image"] == image
                 and row["purpose"] == PURPOSE and row["running"] is True
-                and row["network"] == NETWORK and row["ports"] == {}
+                and row["network"] == NETWORK and row["ports"] == ports
                 and set(row["networks"]) == {NETWORK}, "unexpected-container")
         binding = row["networks"][NETWORK]
         ip = ipaddress.ip_address(binding["IPAddress"])

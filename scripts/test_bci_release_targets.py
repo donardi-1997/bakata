@@ -158,11 +158,11 @@ def upstream_fixture():
            "Id": "network-id", "IPAM": {"Config": [{"Subnet": str(upstream.SUBNET)}]},
            "Containers": {}}
     rows = []
-    for name, image, ident, addr, volume, dest in (
+    for name, image, ident, addr, volume, dest, ports in (
             (upstream.WP, upstream.WP_IMAGE, "wp-id", "172.19.0.3",
-             upstream.WP_VOLUME, "/var/www/html"),
+             upstream.WP_VOLUME, "/var/www/html", upstream.WP_PORTS),
             (upstream.DB, upstream.DB_IMAGE, "db-id", "172.19.0.2",
-             upstream.DB_VOLUME, "/var/lib/mysql")):
+             upstream.DB_VOLUME, "/var/lib/mysql", upstream.DB_PORTS)):
         net["Containers"][ident] = {"Name": name, "IPv4Address": addr + "/16"}
         mounts = [{"Destination": dest, "Type": "volume", "Name": volume, "RW": True}]
         if name == upstream.WP:
@@ -171,7 +171,7 @@ def upstream_fixture():
                                "Source": str(RELEASE / relative), "RW": False})
         rows.append({"id": ident, "name": "/" + name, "image": image,
                      "purpose": upstream.PURPOSE, "running": True,
-                     "network": upstream.NETWORK, "ports": {},
+                     "network": upstream.NETWORK, "ports": ports,
                      "networks": {upstream.NETWORK: {"IPAddress": addr, "NetworkID": net["Id"]}},
                      "mounts": mounts})
     return net, *rows
