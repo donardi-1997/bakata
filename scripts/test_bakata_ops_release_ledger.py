@@ -851,6 +851,13 @@ class DispatchLatchTests(unittest.TestCase):
                              ("receipt-v9","a"*64,"c"*64))
             self.assertEqual(closer.receipt_pins(version="receipt-v9",ssm_output=path),
                              ("receipt-v9","a"*64,"c"*64))
+            # Split SSM JSON: executor receipt on stdout, publisher summary on stderr.
+            ssm_json={"StandardOutputContent":json.dumps(
+                          {"schema":"bakata-prod-release-cli-v1","state":"succeeded"})+"\n",
+                      "StandardErrorContent":line+"\n"}
+            path.write_text(json.dumps(ssm_json),encoding="utf-8")
+            self.assertEqual(closer.receipt_pins(ssm_output=path),
+                             ("receipt-v9","a"*64,"c"*64))
             with self.assertRaisesRegex(closer.Blocked,"receipt-pin-mismatch"):
                 closer.receipt_pins(version="other",ssm_output=path)
         with self.assertRaisesRegex(closer.Blocked,"receipt-pins-required"):

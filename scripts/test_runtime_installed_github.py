@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -50,6 +51,26 @@ add_action('rest_api_init', function () {
 def require(value, reason):
     if not value:
         raise RuntimeError(reason)
+
+
+def _serving_release(proof):
+    # Release whose code currently serves the fixed proxy IP, derived from the
+    # running container's bakata-core bind mount (canonical or -a3-next).
+    for name in (proof.wp, proof.wp + "-a3-next"):
+        try:
+            info = json.loads(proof.docker("inspect", name))[0]
+        except Exception:
+            continue
+        if not info.get("State", {}).get("Running"):
+            continue
+        networks = info.get("NetworkSettings", {}).get("Networks", {})
+        if networks.get(proof.network, {}).get("IPAddress") != proof.proxy_address:
+            continue
+        mounts = {m["Destination"]: m["Source"] for m in info.get("Mounts", [])}
+        source = mounts.get("/var/www/html/wp-content/plugins/bakata-core")
+        if source:
+            return Path(source).parent.parent.parent
+    return None
 
 
 def native_host_guard():
@@ -144,7 +165,11 @@ class InstalledRuntimeProof(AdapterDockerProof):
             class Proxy(BaseHTTPRequestHandler):
                 def do_GET(self):
                     try:
-                        if proof.fail_candidate and upstream.CURRENT.resolve() == proof.second:
+                        if proof.fail_candidate:
+                            print("fixture-proxy serving=%s current=%s second=%s" % (
+                                _serving_release(proof), upstream.CURRENT.resolve(),
+                                proof.second), file=sys.stderr, flush=True)
+                        if proof.fail_candidate and _serving_release(proof) == proof.second:
                             self.send_response(500)
                             self.end_headers()
                             return
@@ -254,8 +279,23 @@ class InstalledRuntimeProof(AdapterDockerProof):
                     "invalid-policy-mutated-runtime")
             policy.write_bytes(valid)
             # Candidate's real smoke gets HTTP 500; rollback's proxy sees first and 200.
+            # The terminal smoke probes the public name first and only falls back
+            # to this fixture proxy on gaierror, so suppress DNS for this invoke
+            # only, scoped to the executor subprocess via sitecustomize on
+            # PYTHONPATH (host resolver files are regenerated under us).
             self.fail_candidate = True
-            self.invoke(self.second, 2, "smoke-failed-rolled-back")
+            suppress_dir = cache / "dns-suppress"
+            suppress_dir.mkdir(parents=True, exist_ok=True)
+            (suppress_dir / "sitecustomize.py").write_text(
+                "import socket\n"
+                "_orig_getaddrinfo = socket.getaddrinfo\n"
+                "def _guarded(host, port, *args, **kwargs):\n"
+                "    if host == 'bakata.store':\n"
+                "        raise socket.gaierror('fixture-dns-suppressed')\n"
+                "    return _orig_getaddrinfo(host, port, *args, **kwargs)\n"
+                "socket.getaddrinfo = _guarded\n")
+            self.invoke(self.second, 2, "smoke-failed-rolled-back",
+                        env_extra={"PYTHONPATH": str(suppress_dir)})
             rollback, _ = self.identity(first)
             require(rollback != initial and not ACTIVATION.exists(),
                     "rollback-or-marker-contract-failed")
@@ -345,10 +385,12 @@ class InstalledRuntimeProof(AdapterDockerProof):
                                    "policy": "no-data-change", "evidence": "synthetic GitHub VM fixture"}))
         path.chmod(0o600)
 
-    def invoke(self, release, expected, reason=None):
+    def invoke(self, release, expected, reason=None, env_extra=None):
+        env = {"PATH": "/usr/bin:/bin", "HOME": "/root", "LC_ALL": "C.UTF-8"}
+        if env_extra:
+            env.update(env_extra)
         result = subprocess.run([str(WRAPPER), release.name.split("-")[0], uuid.uuid4().hex * 2],
-                                capture_output=True, text=True, timeout=180,
-                                env={"PATH": "/usr/bin:/bin", "HOME": "/root", "LC_ALL": "C.UTF-8"})
+                                capture_output=True, text=True, timeout=180, env=env)
         require(result.returncode == expected, "installed-wrapper-unexpected-exit:" + result.stdout[:500])
         receipt = json.loads(result.stdout)
         if reason:
