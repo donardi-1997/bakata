@@ -40,10 +40,18 @@ class JPIODFW_TokenModel
 class JPIODFW_ProductsModel
 {
     public static string $mode = 'ok';
+    public static bool $echoInstance = false;
+    public static bool $throwInstance = false;
     private static ?self $instance = null;
 
     public static function GetInstance(): self
     {
+        if (self::$echoInstance) {
+            echo 'INSTANCE-NOISE-THAT-MUST-NOT-LEAK';
+        }
+        if (self::$throwInstance) {
+            throw new RuntimeException('instance failure');
+        }
         return self::$instance ??= new self();
     }
 
@@ -55,6 +63,11 @@ class JPIODFW_ProductsModel
         return match (self::$mode) {
             'ok' => ['objects' => [(object) ['id' => 1248, 'name' => 'Ropa Deportiva']]],
             'throw' => throw new RuntimeException('vendor failure'),
+            // Simulates a vendor signature requiring arguments: the
+            // no-arg probe call raises ArgumentCountError.
+            'needs-arg' => throw new ArgumentCountError(
+                'JPIODFW_ProductsModel::getCategories() expects at least 1 argument, 0 given'
+            ),
             default => 'Consulta no disponible.',
         };
     }
@@ -99,5 +112,43 @@ $GLOBALS['transients'] = [];
 JPIODFW_ProductsModel::$mode = 'throw';
 ck(F::filter(['category' => ['1248']]) === ['category' => ['1248']], 'probe exception fail-visible');
 ck($GLOBALS['remote_calls'] === 2, 'remote fallback attempted after probe exception');
+
+// GetInstance output is discarded and the probe still proceeds.
+$GLOBALS['transients'] = [];
+JPIODFW_ProductsModel::$mode = 'ok';
+JPIODFW_ProductsModel::$echoInstance = true;
+$callsBefore = $GLOBALS['remote_calls'];
+ob_start();
+$out = F::filter(['category' => ['1248'], 'pageSize' => 10]);
+$leaked = ob_get_clean();
+ck($out === ['category' => ['Ropa Deportiva'], 'pageSize' => 10] && $leaked === '', 'GetInstance echo discarded, probe proceeds');
+ck($GLOBALS['remote_calls'] === $callsBefore, 'echoing GetInstance needs no remote fallback');
+JPIODFW_ProductsModel::$echoInstance = false;
+
+// GetInstance throwing (after echoing) discards output, yields no
+// mapping, and falls through to the remote read.
+$GLOBALS['transients'] = [];
+JPIODFW_ProductsModel::$echoInstance = true;
+JPIODFW_ProductsModel::$throwInstance = true;
+$callsBefore = $GLOBALS['remote_calls'];
+ob_start();
+$out = F::filter(['category' => ['1248']]);
+$leaked = ob_get_clean();
+ck($out === ['category' => ['1248']] && $leaked === '', 'GetInstance throw fail-visible, no leak');
+ck($GLOBALS['remote_calls'] === $callsBefore + 1, 'remote fallback attempted after GetInstance throw');
+JPIODFW_ProductsModel::$echoInstance = false;
+JPIODFW_ProductsModel::$throwInstance = false;
+
+// getCategories requiring arguments (ArgumentCountError on the no-arg
+// probe call) falls through to the remote read without a fatal.
+$GLOBALS['transients'] = [];
+JPIODFW_ProductsModel::$mode = 'needs-arg';
+$callsBefore = $GLOBALS['remote_calls'];
+ob_start();
+$out = F::filter(['category' => ['1248']]);
+$leaked = ob_get_clean();
+ck($out === ['category' => ['1248']] && $leaked === '', 'ArgumentCountError probe fail-visible, no leak');
+ck($GLOBALS['remote_calls'] === $callsBefore + 1, 'remote fallback attempted after ArgumentCountError');
+JPIODFW_ProductsModel::$mode = 'ok';
 
 echo json_encode(['status' => 'PASS', 'cases' => $cases]) . PHP_EOL;
