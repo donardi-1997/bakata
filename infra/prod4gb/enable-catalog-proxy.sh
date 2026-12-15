@@ -446,7 +446,9 @@ fi
 docker exec "$WP" test -d "$CLIENT" || { echo "client mount absent in WP" >&2; exit 3; }
 docker exec -u www-data "$WP" test -r "$CLIENT/config.json" || { echo "client config not readable by www-data" >&2; exit 3; }
 docker exec -u www-data "$WP" test -r "$CLIENT/proxy-ca.pem" || { echo "proxy CA not readable by www-data" >&2; exit 3; }
-docker exec -u www-data "$WP" test -r "$CLIENT/provider-ca.pem" || { echo "provider CA not readable by www-data" >&2; exit 3; }
+PROVIDER_CA=$(docker exec -u www-data "$WP" php -r '$c=json_decode((string)file_get_contents("/run/bakata-commerce-client/config.json"),true); echo is_array($c)&&isset($c["provider_ca"])&&is_string($c["provider_ca"])?$c["provider_ca"]:"";' 2>/dev/null) || PROVIDER_CA=""
+[ -n "$PROVIDER_CA" ] || { echo "provider CA path unreadable in client config" >&2; exit 3; }
+docker exec -u www-data "$WP" test -r "$PROVIDER_CA" || { echo "provider CA not readable by www-data: $PROVIDER_CA" >&2; exit 3; }
 
 state=$(python3 - "$CONF" "$CONST" "$VALUE" <<'PY'
 import re
