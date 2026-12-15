@@ -463,6 +463,10 @@ try {
   assert.equal(await overview.evaluate(el=>el.open),false);
   await page.locator('#bk-observed-overview summary').click();
   assert.equal(await overview.evaluate(el=>el.open),true);
+  const prequalDetails=page.locator('#bk-prequal details');
+  await page.getByRole('heading',{name:'Precalificación comercial'}).waitFor();
+  if (!(await prequalDetails.evaluate(el=>el.open))) await page.locator('#bk-prequal summary').click();
+  assert((await page.locator('#bk-prequal').innerText()).includes('Sin resultados de precalificación'));
   assert.equal(await reasonQueues.getByRole('link').count(),5);
   const zeroQueue=reasonQueues.getByRole('link',{name:/Stock reportado en cero/});
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_reason')==='stock_zero',{waitUntil:'domcontentloaded'}),zeroQueue.click()]);
