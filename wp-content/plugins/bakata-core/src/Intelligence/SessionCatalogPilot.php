@@ -535,6 +535,7 @@ final class BakataReleaseSessionCatalogPilot {
             'attempt_phase'=>($s['state']??null)==='reserved'?($s['attempt_phase']??'legacy-unknown'):null,
             'next_page'=>($s['pages']??0)+1,'max_end'=>$nextTarget??$target,'can_start'=>$nextTarget!==null||$edit,
             'can_resume'=>$resume,'can_step'=>$resume&&!($s['paused']??false),'can_recover'=>self::canRecover($s)||$part!==0,'recovery_part'=>$part,'provider_failure'=>$s['provider_failure']??null,'staged_count'=>isset($s['split_stage'])?self::HALF:0,
+            'can_complete'=>false,'complete_page'=>null,'complete_phase'=>null,
             'free_range'=>false,'editable_range'=>$edit,'suggested_from'=>min($target,($s['pages']??0)+($edit&&($s['state']??null)==='reserved'?2:1)),
             'blocked_pages'=>$s===null?[]:self::blockedPages($s),'range_done'=>max(0,($s['pages']??0)-($s['range_start']??1)+1),'last_page'=>$s['pages']??0];
     }

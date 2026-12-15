@@ -16,7 +16,8 @@ try {
     return {state,pages,unique:pages*10,target_pages:1000,can_extend:false,next_target:null,last_ids:[],
       authorization_required:false,wait:0,attempt_phase:state==='reserved'?phase:null,range_start:rangeStart,range_end:rangeEnd,paused,next_page:flex?cursor:pages+1,max_end:1000,
       can_start:flexEditable||state==='ready'&&!active,can_resume:active,can_step:active&&!paused,can_recover:recoverAllowed&&state==='reserved'&&(phase==='legacy-unknown'||splitPart>0),recovery_part:splitPart,provider_failure:providerFailure,staged_count:stagedCount,
-      can_complete:completeAllowed,complete_page:completePage,complete_phase:completePhase,
+      // v1 never advertises completion; only the flexible state can (mirrors publicState()).
+      can_complete:flex?completeAllowed:false,complete_page:flex?completePage:null,complete_phase:flex?completePhase:null,
       free_range:flex,editable_range:flexEditable,suggested_from:flexEditable?cursor:pages+1,blocked_pages:flexEditable||flex?blocked:state==='reserved'?[pages+1]:[],range_done:flex?cursor-rangeStart:Math.max(0,pages-(rangeStart??1)+1),last_page:flex?cursor-1:pages};
   };
   let release,arrived;

@@ -31,15 +31,18 @@ namespace Bakata\Core\Intelligence {
         }
         public static function persist(array $rows,int $owner): array {
             if (self::$fail) throw new \RuntimeException('Synthetic archive failure');
-            $inserted=0;$replayed=0;
-            foreach ($rows as $r) {
-                $key=$r['identity'].'|'.$r['observed_at'];
-                if (isset(self::$rows[$key])) {
-                    if (!hash_equals(self::$rows[$key],$r['digest'])) throw new \InvalidArgumentException('Conflict');
-                    ++$replayed;continue;
+            $prior=self::$rows;
+            try {
+                $inserted=0;$replayed=0;
+                foreach ($rows as $r) {
+                    $key=$r['identity'].'|'.$r['observed_at'];
+                    if (isset(self::$rows[$key])) {
+                        if (!hash_equals(self::$rows[$key],$r['digest'])) throw new \InvalidArgumentException('Conflict');
+                        ++$replayed;continue;
+                    }
+                    self::$rows[$key]=$r['digest'];++$inserted;
                 }
-                self::$rows[$key]=$r['digest'];++$inserted;
-            }
+            } catch (\Throwable $e) { self::$rows=$prior; throw $e; }
             if (self::$forceCount>=0) return ['inserted'=>self::$forceCount,'replayed'=>0];
             self::$writes[]=array_map(static fn($r)=>json_decode($r['payload'],true)['external_id'],$rows);
             foreach ($rows as $r) self::$observed[]=$r['observed_at'];
@@ -363,9 +366,30 @@ namespace {
         completionRecover(false);
         ck(($GLOBALS['checkpoint']['deferred_attempt']['phase']??null)==='archive-unconfirmed','Conflict stays in archive phase');
         ck($GLOBALS['checkpoint']['pages']===606,'Conflict does not advance');
+        ck(array_keys(\Bakata\Core\Intelligence\VisibleCatalogPanel::$rows)===[$identity.'|'.$at],'No inserted prefix after half-one conflict');
         $GLOBALS['checkpoint']['at']=0;
         completionRecover(false);
         ck($GLOBALS['checkpoint']['pages']===606,'Repeated conflict does not close');
+    }
+    function completionPersistConflictSecond(): void {
+        // Conflict on the durable second half: the fake must roll back like the real transaction.
+        $base=completionBase();resetCompletionGlobals($base);defineCompletionGrant($base);
+        $GLOBALS['fail_save_at']=3;
+        completionRecover(false);
+        $second=$GLOBALS['checkpoint']['deferred_attempt']['second']??null;
+        ck(($GLOBALS['checkpoint']['deferred_attempt']['phase']??null)==='projection-unconfirmed'&&$second!==null,'Second half durable before archive');
+        $identity=hash('sha256',json_encode(['bakata.store','6066'],JSON_THROW_ON_ERROR));
+        $at=gmdate('Y-m-d\TH:i:s',$second['captured_at']).'.000Z';
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$rows[$identity.'|'.$at]=str_repeat('f',64);
+        $GLOBALS['checkpoint']['at']=0;
+        completionRecover(false);
+        ck(($GLOBALS['checkpoint']['deferred_attempt']['phase']??null)==='archive-unconfirmed','Second-half conflict stays in archive');
+        ck($GLOBALS['checkpoint']['pages']===606,'Second-half conflict does not advance');
+        ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes===[],'Second-half conflict records no write');
+        ck(array_keys(\Bakata\Core\Intelligence\VisibleCatalogPanel::$rows)===[$identity.'|'.$at],'No inserted prefix after half-two conflict');
+        $GLOBALS['checkpoint']['at']=0;
+        completionRecover(false);
+        ck($GLOBALS['checkpoint']['pages']===606,'Repeated second-half conflict does not close');
     }
     function completionNoAdvanceWithoutTen(): void {
         $base=completionBase();resetCompletionGlobals($base);defineCompletionGrant($base);
@@ -513,6 +537,7 @@ namespace {
             case 'stop-blocked': completionStopCodes();return;
             case 'stop-attempt': completionStopAttempt();return;
             case 'persist-conflict': completionPersistConflict();return;
+            case 'persist-conflict-second': completionPersistConflictSecond();return;
             case 'no-advance': completionNoAdvanceWithoutTen();return;
             case 'semantic-tamper': completionSemanticTamper();return;
             case 'union-overlap': completionUnionOverlap();return;
@@ -542,6 +567,7 @@ namespace {
     $GLOBALS['checkpoint']=checkpoint(606,1000,'reserved');
     $before=$GLOBALS['checkpoint'];
     $s=request('status');ck($s['pages']===606&&$s['unique']===6060&&$s['state']==='reserved'&&$s['attempt_phase']==='legacy-unknown'&&!$s['can_start']&&!$s['can_resume'],'Legacy reserved checkpoint');
+    ck($s['can_complete']===false&&$s['complete_page']===null&&$s['complete_phase']===null,'Legacy status carries the deferred completion contract');
     request('start',['from_page'=>'607','to_page'=>'610'],false);request('resume',[],false);request('step',[],false);
     request('recover',['expected_page'=>'607','confirm'=>'repeat-once'],false);
     ck(!$s['can_recover']&&$before===$GLOBALS['checkpoint']&&JPIODFW_ProductsModel::$offsets===[],'Reserved checkpoint unchanged; zero calls');
@@ -750,7 +776,7 @@ namespace {
     foreach(['projection','archive','checkpoint'] as $variant)$scenarios[]='resume-'.$variant;
     foreach(['short','six','zero','equal-last'] as $variant)$scenarios[]='bad-half-'.$variant;
     foreach(['stop-blocked','stop-attempt','same-grant-provider-null','restart-after-failure','happy','provider-failure',
-        'persist-conflict','no-advance','semantic-tamper','union-overlap','later-range','manual-reconciliation',
+        'persist-conflict','persist-conflict-second','no-advance','semantic-tamper','union-overlap','later-range','manual-reconciliation',
         'interleaving','confirmations','expiry-mid-attempt','locks','validation-matrix'] as $name)$scenarios[]=$name;
     foreach($scenarios as $name)runCompletionScenario($name);
     echo "Session catalog pilot deferred completion scenarios PASS (".count($scenarios)." scenarios)\n";
