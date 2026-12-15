@@ -96,14 +96,14 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
         requestReads++;return json(route,storedRequest);
       }
     }
-    if(u.href===origin+"/api/overview"&&req.method()==="GET"){
+    if(u.origin===origin&&u.pathname==="/api/overview"&&req.method()==="GET"){
       overviewCount++;
       assert.equal(req.headers().authorization,"Bearer "+fakeToken);
       if(mode==="forbidden")return json(route,{error:"forbidden"},403);
       if(mode==="unavailable")return json(route,{error:"inventory_unavailable"},503);
       if(mode==="duplicate")return json(route,{...data,environments:[data.environments[0],data.environments[0]]});
       if(mode==="stale")return json(route,{...data,p0:{state:"stale",captured:"2020-01-01T00:00:00Z"},p1:{state:"stale",captured:"2020-01-01T00:00:00Z"},p2:{state:"stale",captured:"2020-01-01T00:00:00Z"}});
-      return json(route,{...data,...(requestCapability?{release_requests:{state:"enabled",execution_enabled:false},github:{...data.github,auth:"app"}}:{}),p0:{state:"fresh",captured:new Date().toISOString(),production:{wordpress:"healthy",database:"healthy",storefront:mode==="critical-alert"?"unhealthy":"healthy",woo_store_api:"unknown",commit:"a".repeat(40),commit_basis:"mounted-pointer",hostname:"ip-172-26-7-217",node_id:"mi-00a0a0f9c8820db5c",observed_at:new Date().toISOString(),containers:{wordpress:{name:"bakata-cutover-wp",status:"running"},mariadb:{name:"bakata-cutover-db",status:"running"},proxy:{name:"bakata-proxy",status:"running"}},catalog:mode==="missing-catalog"?null:{source:"wp-visible-catalog",scope:"production",mode:"observed-visible",captured:mode==="stale-catalog"?"2020-01-01T00:00:00Z":new Date().toISOString(),products:mode==="empty-catalog"?0:12,observations:mode==="empty-catalog"?0:24,latest_observation:mode==="empty-catalog"?null:new Date(Date.now()-(mode==="old-catalog"?90000000:3600000)).toISOString()},resources:{captured:mode==="stale-resources"?"2020-01-01T00:00:00Z":new Date().toISOString(),cpu_pct:0,memory_pct:52,root_disk_pct:79,uptime_seconds:90000}},workflows:mode==="no-workflows"?[]:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",event:mode==="pr-ci"?"pull_request":"push",run_attempt:1,history:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",run_started_at:new Date(Date.now()-120000).toISOString(),updated_at:new Date().toISOString(),run_attempt:1},{workflow:"foundation",run_id:41,head_sha:"c".repeat(40),status:"completed",conclusion:"failure",event:"push",run_attempt:1}]}]},p1:{state:"fresh",captured:new Date().toISOString(),release:{decision:"blocked"},repository:{captured:mode==="stale-repository"?"2020-01-01T00:00:00Z":new Date().toISOString(),main:{sha:"b".repeat(40)},store_artifacts:[{scope:"inventory-only",sha:"b".repeat(40),builder_sha:"d".repeat(40),run_id:55,attempt:2,publisher_state:"success",artifact_state:"listed",artifact_id:56,github_digest:"sha256:"+"e".repeat(64),expires_at:new Date(Date.now()+(mode==="expired-store"?-1000:86400000)).toISOString()}],census_artifact:{scope:"inventory-only",sha:"b".repeat(40),artifact_state:"listed",run_id:42,attempt:1,ci_state:"success"},pulls:[{number:254,draft:true,base:"main",updated_at:new Date().toISOString()}],release:{id:42,tag:"v3.0.0",published_at:new Date().toISOString()}},backup:mode==="missing-backup"?{state:"missing",count:0,latest:null,latest_attempt:null,latest_complete:null,files:0,expected:4,bytes:0,freshness:"missing",source:{bucket:"bakata-dev-backups-765761474007-us-east-1",prefix:"prod4gb/"}}:{state:"inventory-complete",count:2,latest:"2026-12-07T08:01:44Z",latest_attempt:"2026-12-07T08:01:44Z",latest_complete:"2026-12-07T08:01:44Z",files:4,expected:4,bytes:55998100,freshness:"stale",source:{bucket:"bakata-dev-backups-765761474007-us-east-1",prefix:"prod4gb/"}},costs:{scope:"account",metric:"UnblendedCost",start:"2026-12-01",end_exclusive:"2026-12-07",estimated:true,usd_micros:2000000,services:[{service:"lightsail",usd_micros:2000000}],billing_captured:mode==="stale-billing"?"2020-01-01T00:00:00Z":new Date().toISOString(),daily:Array.from({length:6},(_,i)=>({date:"2026-12-0"+(i+1),usd_micros:i===0?2000000:0,estimated:true}))}},p2:{state:"fresh",captured:new Date().toISOString(),agents:{scope:"qa",schedule:"DISABLED",executions:{sample_count:10,counts:{RUNNING:0,SUCCEEDED:10,FAILED:0,TIMED_OUT:0,ABORTED:0,PENDING_REDRIVE:0},latest_start:"2026-12-05T22:44:44Z"},alarms:{"runtime-errors":"ALARM"},provisioned:false,availability:"not-provisioned"}}});
+      return json(route,{...data,...(requestCapability?{release_requests:{state:"enabled",execution_enabled:false},github:{...data.github,auth:"app"}}:{}),p0:{state:"fresh",captured:new Date().toISOString(),production:{wordpress:"healthy",database:"healthy",storefront:mode==="critical-alert"?"unhealthy":"healthy",woo_store_api:"unknown",commit:"a".repeat(40),commit_basis:"mounted-pointer",hostname:"ip-172-26-7-217",node_id:"mi-00a0a0f9c8820db5c",observed_at:new Date().toISOString(),containers:{wordpress:{name:"bakata-cutover-wp",status:"running"},mariadb:{name:"bakata-cutover-db",status:"running"},proxy:{name:"bakata-proxy",status:"running"}},catalog:mode==="missing-catalog"?null:{source:"wp-visible-catalog",scope:"production",mode:"observed-visible",captured:mode==="stale-catalog"?"2020-01-01T00:00:00Z":new Date().toISOString(),products:mode==="empty-catalog"?0:12,observations:mode==="empty-catalog"?0:24,latest_observation:mode==="empty-catalog"?null:new Date(Date.now()-(mode==="old-catalog"?90000000:3600000)).toISOString()},resources:{captured:mode==="stale-resources"?"2020-01-01T00:00:00Z":new Date().toISOString(),cpu_pct:0,memory_pct:52,root_disk_pct:79,uptime_seconds:90000}},workflows:mode==="no-workflows"?[]:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",event:mode==="pr-ci"?"pull_request":"push",run_attempt:1,history:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",run_started_at:new Date(Date.now()-120000).toISOString(),updated_at:new Date().toISOString(),run_attempt:1},{workflow:"foundation",run_id:41,head_sha:"c".repeat(40),status:"completed",conclusion:"failure",event:"push",run_attempt:1}]}]},p1:{state:"fresh",captured:new Date().toISOString(),release:{decision:"blocked"},repository:{captured:mode==="stale-repository"?"2020-01-01T00:00:00Z":new Date().toISOString(),main:{sha:"b".repeat(40)},store_artifacts:[{scope:"inventory-only",sha:"b".repeat(40),builder_sha:"d".repeat(40),run_id:55,attempt:2,publisher_state:"success",artifact_state:"listed",artifact_id:56,github_digest:"sha256:"+"e".repeat(64),expires_at:new Date(Date.now()+(mode==="expired-store"?-1000:86400000)).toISOString()}],census_artifact:{scope:"inventory-only",sha:"b".repeat(40),artifact_state:"listed",run_id:42,attempt:1,ci_state:"success"},pulls:[{number:254,draft:true,base:"main",updated_at:new Date().toISOString()}],release:{id:42,tag:"v3.0.0",published_at:new Date().toISOString()}},backup:mode==="missing-backup"?{state:"missing",count:0,latest:null,latest_attempt:null,latest_complete:null,files:0,expected:4,bytes:0,freshness:"missing",source:{bucket:"bakata-dev-backups-765761474007-us-east-1",prefix:"prod4gb/"}}:{state:"inventory-complete",count:2,latest:"2026-12-07T08:01:44Z",latest_attempt:"2026-12-07T08:01:44Z",latest_complete:"2026-12-07T08:01:44Z",files:4,expected:4,bytes:55998100,freshness:"stale",source:{bucket:"bakata-dev-backups-765761474007-us-east-1",prefix:"prod4gb/"}},costs:{scope:"account",metric:"UnblendedCost",start:"2026-12-01",end_exclusive:"2026-12-07",estimated:true,usd_micros:2000000,services:[{service:"lightsail",usd_micros:2000000}],billing_captured:mode==="stale-billing"?"2020-01-01T00:00:00Z":new Date().toISOString(),daily:Array.from({length:6},(_,i)=>({date:"2026-12-0"+(i+1),usd_micros:i===0?2000000:0,estimated:true}))}},p2:{state:"fresh",captured:new Date().toISOString(),agents:{scope:"qa",schedule:"DISABLED",executions:{sample_count:10,counts:{RUNNING:0,SUCCEEDED:10,FAILED:0,TIMED_OUT:0,ABORTED:0,PENDING_REDRIVE:0},latest_start:"2026-12-05T22:44:44Z"},alarms:{"runtime-errors":"ALARM"},provisioned:false,availability:"not-provisioned"}},...(mode==="paginated"&&u.searchParams.get("page")!=="2"?{github:{...data.github,main_sha:"b".repeat(40),next_page_estimate:2}}:{}),...(u.searchParams.get("page")==="2"?{github:{...data.github,page:2,per_page:30,main_sha:"b".repeat(40),next_page_estimate:null,commits:[{sha:"d".repeat(40),short:"d".repeat(12),message:"feat: older fixture commit",author:"donardi-1997",date:"2026-12-08T11:00:00Z",ci:{state:"none",run_id:null,attempt:null},artifact:"unknown",deployed_to:[],installed_to:[],full_ci_verified:false}]}}:{})});
     }
     if(u.origin===auth&&u.pathname==="/logout"&&req.method()==="GET"){
       logoutCount++;assert.equal(u.searchParams.get("logout_uri"),origin+"/");
@@ -213,6 +213,20 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   assert.match(await prodCommand.inputValue(),/publisher_run=55 -f publisher_attempt=2 -f expected_artifact_id=56/);
   assert.match(await prodCommand.inputValue(),/expected_github_digest=sha256:e{64}/);
   assert.equal(await prodCommand.getAttribute("readonly"),"");
+  // Pagination: "Main según GitHub" is the backend main_sha (b...), never
+  // the first commit of the older page (d...).
+  mode="paginated";
+  await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
+  assert.match(await releases.innerText(),/Main según GitHub: b{12}\./);
+  await releases.getByRole("button",{name:"Ver commits anteriores"}).click();
+  await waitStatus("Inventario actualizado.");
+  assert.match(await releases.innerText(),/feat: older fixture commit/);
+  assert.match(await releases.innerText(),/Main según GitHub: b{12}\./);
+  assert.doesNotMatch(await releases.innerText(),/Main según GitHub: d{12}/);
+  mode="ok";
+  await releases.getByRole("button",{name:"Volver a los más recientes"}).click();
+  await waitStatus("Inventario actualizado.");
+  assert.match(await releases.innerText(),/feat: fixture commit/);
   mode="expired-store";
   await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
   assert.match(await releases.innerText(),/Artefacto tienda \(BPR\): Caducado/);
@@ -239,9 +253,16 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   await page.getByRole("button",{name:"Modo oscuro"}).click();
   assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");
   assert.equal(await page.getByRole("button",{name:"Modo claro"}).getAttribute("aria-pressed"),"true");
+  assert.equal(await page.evaluate(()=>localStorage.getItem("bakata-control-theme")),"dark");
   await page.screenshot({path:fileURLToPath(new URL("inventory-dark.png",reports)),fullPage:true});
+  // Persisted theme is applied on load after a full reload.
+  await page.reload();await waitStatus("Acceso requerido.");
+  assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");
+  assert.equal(await page.getByRole("button",{name:"Modo claro"}).getAttribute("aria-pressed"),"true");
+  await signIn();
   await page.getByRole("button",{name:"Modo claro"}).click();
   assert.equal(await page.locator("html").getAttribute("data-theme"),"light");
+  assert.equal(await page.evaluate(()=>localStorage.getItem("bakata-control-theme")),"light");
   assert.match(await page.locator("#p0").innerText(),/Checkout montado de producción/);
   assert.match(await page.locator("#p0").innerText(),/Contenedor proxy/);
   assert.match(await page.locator("#p0").innerText(),/bakata-proxy · running/);
@@ -326,7 +347,7 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
 
   assert.equal(await page.locator("#environments script").count(),0);
   assert.match(await cards.nth(1).innerText(),/<script>fixture<\/script>/);
-  assert.deepEqual(await storage(),{session:[],local:[],url:""});
+  assert.deepEqual(await storage(),{session:[],local:["bakata-control-theme"],url:""});
   assert.equal(await cards.nth(0).getByRole("link",{name:"Administración"}).getAttribute("href"),"https://bakata.store/wp-admin/");
   await page.screenshot({path:fileURLToPath(new URL("inventory-desktop.png",reports)),fullPage:true});
   await page.setViewportSize({width:390,height:844});
@@ -406,10 +427,31 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   await waitStatus("Acceso requerido.");
   assert.equal(logoutCount,1);assert.equal(await cards.count(),0);assert.equal(await metrics.count(),0);
   assert.equal(await releases.locator("*").count(),0);
-  assert.deepEqual(await storage(),{session:[],local:[],url:""});
+  // Theme preference is not session data: logout keeps it.
+  assert.equal(await page.evaluate(()=>localStorage.getItem("bakata-control-theme")),"light");
+  assert.deepEqual(await storage(),{session:[],local:["bakata-control-theme"],url:""});
   requestCapability=true;requestFault=true;
   await page.reload();await waitStatus("Acceso requerido.");await signIn();
   const intake=releases.locator("#release-request-intake");
+  // CID feedback: shown only for a non-empty invalid value, cleared when
+  // valid or empty; Consultar stays disabled until the value is valid.
+  const cidInput=intake.locator("#release-cid-query");
+  const cidError=intake.locator("#release-cid-error");
+  const cidMessage="El identificador debe tener 64 caracteres hexadecimales en minúsculas.";
+  assert.equal(await cidError.getAttribute("aria-live"),"polite");
+  assert.equal(await cidError.textContent(),"");
+  await cidInput.fill("xyz");
+  assert.equal(await cidError.textContent(),cidMessage);
+  assert.equal(await intake.getByRole("button",{name:"Consultar",exact:true}).isDisabled(),true);
+  await cidInput.fill("a".repeat(64));
+  assert.equal(await cidError.textContent(),"");
+  assert.equal(await intake.getByRole("button",{name:"Consultar",exact:true}).isDisabled(),false);
+  await cidInput.fill("XYZ");
+  assert.equal(await cidError.textContent(),cidMessage);
+  assert.equal(await intake.getByRole("button",{name:"Consultar",exact:true}).isDisabled(),true);
+  await cidInput.fill("");
+  assert.equal(await cidError.textContent(),"");
+  assert.equal(await intake.getByRole("button",{name:"Consultar",exact:true}).isDisabled(),true);
   prepareFault=true;
   await intake.getByRole("button",{name:"Revalidar solicitud"}).click();
   await intake.getByText("No se pudo verificar el Full CI exacto. (HTTP 409).",{exact:true}).waitFor();
@@ -437,7 +479,7 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   assert.equal(await releases.getByRole("button",{name:"Desplegar a Producción"}).isDisabled(),true);
   await page.getByRole("button",{name:"Cerrar sesión"}).click();await waitStatus("Acceso requerido.");
   assert.equal(await releases.locator("*").count(),0);
-  assert.deepEqual(await storage(),{session:[],local:[],url:""});
+  assert.deepEqual(await storage(),{session:[],local:["bakata-control-theme"],url:""});
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(errors,[]);
   console.log("BCO portal browser acceptance: simulated PKCE/state, authorized overview, responsive, failure recovery, denial, expiry and logout PASS");

@@ -315,6 +315,35 @@ class PortalTests(unittest.TestCase):
         # P6: coverage honesty copy retained.
         self.assertIn("no implica ausencia", app)
 
+    def test_cid_invalid_feedback_theme_persistence_and_main_sha_strings(self):
+        app = (ROOT / "infra/ops-control/app.js").read_text(encoding="utf-8")
+        # CID: inline feedback only for a non-empty invalid value, cleared
+        # when valid/empty; the Consultar gate itself is unchanged.
+        self.assertIn('cidError.id="release-cid-error"', app)
+        self.assertIn('cidError.setAttribute("aria-live","polite")', app)
+        self.assertIn("El identificador debe tener 64 caracteres hexadecimales en minúsculas.", app)
+        self.assertIn("cidInput.value.length>0&&!cidValid(cidInput.value)", app)
+        self.assertIn('cidError.textContent=invalid?"El identificador debe tener', app)
+        self.assertIn('cidError.textContent=invalid?"El identificador debe tener 64 caracteres hexadecimales en minúsculas.":"";', app)
+        self.assertIn("cidError.hidden=!invalid;", app)
+        self.assertIn("syncCidFeedback();", app)
+        self.assertIn("cidLabel,cidInput,cidError,cidButton", app)
+        # Main head always comes from the backend field, never this page.
+        self.assertIn('"Main según GitHub: "+gh.main_sha.slice(0,12)', app)
+        self.assertIn("validSha(data.github.main_sha)?data.github.main_sha:null", app)
+        self.assertNotIn("commits[0]", app)
+        # Theme: persisted in localStorage, applied on load, never cleared
+        # by the session-clear/logout path (sessionStorage STORE only).
+        self.assertIn('const THEME_KEY="bakata-control-theme";', app)
+        self.assertIn("localStorage.getItem(THEME_KEY)", app)
+        self.assertIn("localStorage.setItem(THEME_KEY,value)", app)
+        self.assertIn("value===\"dark\"||value===\"light\"", app)
+        self.assertIn("applyStoredTheme();", app)
+        self.assertLess(app.index("applyStoredTheme();"),
+                        app.index('addEventListener("click",toggleTheme)'))
+        self.assertNotIn("localStorage.removeItem", app)
+        self.assertIn('sessionStorage.removeItem(STORE)', app)
+
     def test_phase4_app_contract_strings(self):
         app = (ROOT / "infra/ops-control/app.js").read_text(encoding="utf-8")
         self.assertIn("Sesión sin verificar", app)
@@ -694,7 +723,8 @@ class PortalTests(unittest.TestCase):
                 if sub == "list-objects-v2":
                     return {"Contents": [{"Key": pub.KEY, "ETag": "etag1"}]} if existing_raw is not None else {"Contents": []}
                 if sub == "get-object":
-                    Path(cmd[cmd.index("--outfile") + 1]).write_bytes(existing_raw)
+                    self.assertNotIn("--outfile", cmd)
+                    Path(cmd[-1]).write_bytes(existing_raw)
                     return {}
                 if sub == "put-object": return {"VersionId": "v-new"}
                 if sub == "head-object": return {"VersionId": "v-new", "ChecksumSHA256": checksum}
@@ -768,6 +798,46 @@ class PortalTests(unittest.TestCase):
                 cache_path=cache, installed=installed("c" * 40))
             self.assertEqual(refreshed["installed"]["production"]["sha"], "c" * 40)
             self.assertGreater(len(calls), count)
+
+    def test_release_center_cache_reuses_page1_head_for_later_pages(self):
+        calls = []
+        def fetch(path, method="GET", body=None):
+            calls.append(path)
+            if path == "commits?sha=main&per_page=30&page=1":
+                return [{"sha": "a" * 40, "commit": {"message": "feat: head", "author": {"name": "Owner", "date": "2026-12-09T00:00:00Z"}}, "author": {"login": "donardi-1997"}}]
+            if path == "commits?sha=main&per_page=30&page=2":
+                return [{"sha": "b" * 40, "commit": {"message": "feat: older", "author": {"name": "Owner", "date": "2026-12-08T00:00:00Z"}}, "author": {"login": "donardi-1997"}}]
+            if path == "commits?sha=main&per_page=1&page=1":
+                return [{"sha": "a" * 40, "commit": {"message": "feat: head", "author": {"name": "Owner", "date": "2026-12-09T00:00:00Z"}}, "author": {"login": "donardi-1997"}}]
+            if path.startswith("actions/workflows/ci.yml/runs?branch=main"):
+                return {"workflow_runs": []}
+            if path.startswith("deployments?"):
+                return []
+            raise AssertionError(path)
+        now = dt.datetime(2026, 12, 15, 12, 0, tzinfo=dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder) / "release-center.json"
+            first = portal.release_center_evidence(
+                fetch=fetch, now=now, page=1, cache_path=cache)
+            self.assertEqual(first["main_sha"], "a" * 40)
+            calls.clear()
+            second = portal.release_center_evidence(
+                fetch=fetch, now=now + dt.timedelta(minutes=5), page=2,
+                cache_path=cache)
+            self.assertEqual(second["commits"][0]["sha"], "b" * 40)
+            # main_sha is the cached page-1 head, not this page's first row,
+            # and reusing it costs no extra head lookup on GitHub.
+            self.assertEqual(second["main_sha"], "a" * 40)
+            self.assertNotIn("commits?sha=main&per_page=1&page=1", calls)
+            self.assertIn("commits?sha=main&per_page=30&page=2", calls)
+        # Without the cache, page 2 still resolves the head with one
+        # bounded page-1 lookup instead of mislabeling its first row.
+        calls.clear()
+        uncached = portal.release_center_evidence(
+            fetch=fetch, now=now, page=2, cache=False)
+        self.assertEqual(uncached["main_sha"], "a" * 40)
+        self.assertEqual(uncached["commits"][0]["sha"], "b" * 40)
+        self.assertIn("commits?sha=main&per_page=1&page=1", calls)
 
     def test_release_center_evidence_cached_and_bounded(self):
         calls=[]

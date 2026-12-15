@@ -35,11 +35,20 @@ function renderSummary(data){
   freshness.id="freshness";
   panel.append(freshness);
 }
+const THEME_KEY="bakata-control-theme";
+function syncThemeButton(dark){const button=$("theme");if(!button)return;button.setAttribute("aria-pressed",String(dark));button.textContent=dark?"Modo claro":"Modo oscuro";}
+function storedTheme(){try{const value=localStorage.getItem(THEME_KEY);return value==="dark"||value==="light"?value:null;}catch{return null;}}
+function applyStoredTheme(){const value=storedTheme();if(!value)return;document.documentElement.dataset.theme=value;syncThemeButton(value==="dark");}
+// Deferred script: applying here is the earliest point in app.js; the
+// stored choice survives reload/logout (clearSession only drops session
+// state, never localStorage) and defaults to the light HTML above.
+applyStoredTheme();
 function toggleTheme(){
   const dark=document.documentElement.dataset.theme!=="dark";
-  document.documentElement.dataset.theme=dark?"dark":"light";
-  $("theme").setAttribute("aria-pressed",String(dark));
-  $("theme").textContent=dark?"Modo claro":"Modo oscuro";
+  const value=dark?"dark":"light";
+  document.documentElement.dataset.theme=value;
+  try{localStorage.setItem(THEME_KEY,value);}catch{}
+  syncThemeButton(dark);
 }
 function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
@@ -554,15 +563,22 @@ function renderRequestIntake(panel,data,selection){
   const cidInput=element("input");cidInput.id="release-cid-query";cidInput.type="text";cidInput.autocomplete="off";cidInput.maxLength=64;cidInput.spellcheck=false;
   cidInput.value=typeof state.cidQuery==="string"&&state.cidQuery?state.cidQuery:(state.cid||"");
   const cidButton=element("button","Consultar","secondary");cidButton.type="button";
+  const cidError=element("p","","note");cidError.id="release-cid-error";cidError.setAttribute("aria-live","polite");cidError.hidden=true;
   const cidValid=value=>/^[a-f0-9]{64}$/.test(value||"");
-  cidButton.disabled=state.busy||!cidValid(cidInput.value);
-  cidInput.addEventListener("input",()=>{state.cidQuery=cidInput.value;cidButton.disabled=state.busy||!cidValid(cidInput.value);});
+  const syncCidFeedback=()=>{
+    const invalid=cidInput.value.length>0&&!cidValid(cidInput.value);
+    cidError.textContent=invalid?"El identificador debe tener 64 caracteres hexadecimales en minúsculas.":"";
+    cidError.hidden=!invalid;
+    cidButton.disabled=state.busy||!cidValid(cidInput.value);
+  };
+  syncCidFeedback();
+  cidInput.addEventListener("input",()=>{state.cidQuery=cidInput.value;syncCidFeedback();});
   cidButton.addEventListener("click",()=>{
     if(!cidValid(state.cidQuery||cidInput.value))return;
     state.cid=state.cidQuery||cidInput.value;
     void releaseRequestAction("read",null);
   });
-  box.append(element("p","Consulta una solicitud existente tras recargar la página (64 caracteres hexadecimales en minúsculas); no crea una solicitud nueva.","note"),cidLabel,cidInput,cidButton);
+  box.append(element("p","Consulta una solicitud existente tras recargar la página (64 caracteres hexadecimales en minúsculas); no crea una solicitud nueva.","note"),cidLabel,cidInput,cidError,cidButton);
   if(state.cid){
     box.append(element("p","Identificador de solicitud: "+state.cid,"note"));
     const check=element("button","Consultar solicitud","secondary");check.type="button";check.disabled=state.busy;

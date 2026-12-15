@@ -46,10 +46,12 @@ class PublishTests(unittest.TestCase):
             if cmd[1] == "list-objects-v2":
                 return {"Contents": [{"Key": pub.KEY, "ETag": "etag"}]}
             if cmd[1] == "get-object":
+                # AWS CLI v2 takes the outfile as a positional last argument;
+                # --outfile is an unknown option (rc252) in the real CLI.
                 # Existing object is older than the new aggregate, so the
                 # monotonic guard in publish() allows the conditional put.
                 existing = json.dumps(dict(aggregate(), generated_at=NOW - 3600)).encode()
-                Path(cmd[cmd.index("--outfile") + 1]).write_bytes(existing)
+                Path(cmd[-1]).write_bytes(existing)
                 return {}
             if cmd[1] == "put-object":
                 return {"VersionId": "v1"}
@@ -58,6 +60,9 @@ class PublishTests(unittest.TestCase):
             raise AssertionError(cmd)
 
         self.assertEqual(pub.publish(read, raw), "v1")
+        get_object = [c for c in calls if c[1] == "get-object"][0]
+        self.assertNotIn("--outfile", get_object)
+        self.assertTrue(get_object[-1].endswith("existing.json"))
         put = [c for c in calls if c[1] == "put-object"][0]
         self.assertIn("--if-match", put)
         self.assertNotIn("--if-none-match", put)

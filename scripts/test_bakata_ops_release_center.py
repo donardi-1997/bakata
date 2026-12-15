@@ -323,6 +323,57 @@ class ReleaseCenterTests(unittest.TestCase):
         self.assertEqual(result["targets"]["qa"]["activation"], "not-provisioned")
         self.assertEqual(result["next_page_estimate"], 2)  # per_page rows: more may exist
 
+    def test_release_overview_main_sha_is_head_on_later_pages(self):
+        head, older, oldest = "a" * 40, "b" * 40, "c" * 40
+        calls = []
+
+        def fetch(path):
+            calls.append(path)
+            if path == "commits?sha=main&per_page=2&page=1":
+                return [commit(head), commit(older)]
+            if path == "commits?sha=main&per_page=2&page=2":
+                return [commit(older), commit(oldest)]
+            if path == "commits?sha=main&per_page=1&page=1":
+                return [commit(head)]
+            if path.startswith("actions/workflows/ci.yml/runs?branch=main"):
+                return {"workflow_runs": []}
+            raise AssertionError(path)
+
+        github = Mock(side_effect=fetch)
+        first = rc.release_overview(github, page=1, per_page=2)
+        self.assertEqual(first["main_sha"], head)
+        self.assertEqual(first["commits"][0]["sha"], head)
+        # Page 1 needs no extra head lookup: its first row is the head.
+        self.assertNotIn("commits?sha=main&per_page=1&page=1", calls)
+
+        calls.clear()
+        second = rc.release_overview(github, page=2, per_page=2)
+        self.assertEqual(second["commits"][0]["sha"], older)
+        # Regression: page 2 must not relabel its first row as main.
+        self.assertEqual(second["main_sha"], head)
+        self.assertIn("commits?sha=main&per_page=1&page=1", calls)
+
+        # A supplied (cached) head is reused without another GitHub call.
+        calls.clear()
+        supplied = rc.release_overview(github, page=2, per_page=2, head_sha=head)
+        self.assertEqual(supplied["main_sha"], head)
+        self.assertNotIn("commits?sha=main&per_page=1&page=1", calls)
+
+        # Head unavailable: report unknown, never the page's first commit.
+        def failing_head(path):
+            if path == "commits?sha=main&per_page=1&page=1":
+                raise ValueError("head unavailable")
+            if path == "commits?sha=main&per_page=2&page=2":
+                return [commit(older), commit(oldest)]
+            if path.startswith("actions/workflows/ci.yml/runs?branch=main"):
+                return {"workflow_runs": []}
+            raise AssertionError(path)
+
+        unknown = rc.release_overview(Mock(side_effect=failing_head),
+                                      page=2, per_page=2)
+        self.assertIsNone(unknown["main_sha"])
+        self.assertEqual(unknown["commits"][0]["sha"], older)
+
     def test_installed_release_is_separate_from_github_records(self):
         github = Mock(side_effect=[
             [commit()],
