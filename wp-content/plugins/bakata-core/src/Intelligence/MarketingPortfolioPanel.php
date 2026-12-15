@@ -21,7 +21,8 @@ final class MarketingPortfolioPanel
         if(!current_user_can(AdminPanel::CAPABILITY))wp_die('Acceso no autorizado.','',['response'=>403]);
         echo '<div class="wrap bk-intel">'.AdminCharts::header('Portafolio de marketing','Solo lectura. Evaluaciones históricas seleccionadas; no autorizan gasto ni ejecución.');
         if(!MarketingPortfolioView::enabled()){
-            echo '<p>Publicación del portafolio no habilitada.</p></div>';return;
+            echo AdminCharts::emptyState('Publicación del portafolio no habilitada','La publicación del portafolio de marketing no está habilitada en esta instalación. No se muestran experimentos simulados.');
+            echo '<p>Para consultar candidatos reales, abre el <a href="'.esc_url(admin_url('admin.php?page=bakata-funnel')).'">embudo de inteligencia</a>.</p></div>';return;
         }
         $p=MarketingPortfolioView::read();
         $labels=['fresh'=>'Publicación disponible','missing'=>'Sin publicación','stale'=>'Publicación vencida','invalid'=>'Publicación inválida'];

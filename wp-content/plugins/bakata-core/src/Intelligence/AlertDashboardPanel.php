@@ -79,7 +79,7 @@ final class AlertDashboardPanel
             echo '<p role="status"><strong>'.esc_html($messages[$published['status']]).'</strong>';
             if ($published['published_at']!==null) { echo ' · Publicado UTC: '.esc_html(gmdate('Y-m-d H:i:s',$published['published_at'])); }
             echo ' · Refresca para consultar la última publicación.</p>';
-            if ($data===null) { echo AdminCharts::emptyState('Sin alertas publicadas').'</div>'; return; }
+            if ($data===null) { echo AdminCharts::emptyState('Sin alertas publicadas','La fuente automática no tiene una proyección válida para mostrar.').'</div>'; return; }
         } else {
             $notices=['loaded'=>'Vista de alertas cargada.','invalid'=>'Archivo inválido o caché no disponible.','cleared'=>'Vista de alertas eliminada.'];
             $noticeTones=['loaded'=>'success','invalid'=>'error','cleared'=>'info'];
@@ -90,7 +90,7 @@ final class AlertDashboardPanel
             echo '<label for="bk-alert-file">Exportación JSON (máximo 256 KiB)</label> <input id="bk-alert-file" name="snapshot" type="file" accept=".json,application/json" required> ';
             submit_button('Cargar alertas','primary','bk_alert_load',false);
             echo '</form><p>Vista individual temporal de 15 minutos. No se autentica el origen del archivo.</p><p class="bk-muted">Flujo offline: genera la exportación de alertas fuera de WordPress y cárgala aquí; la vista es temporal e individual, de 15 minutos.</p>';
-            if ($data===null) { echo AdminCharts::emptyState('Sin alertas cargadas').'</div>'; return; }
+            if ($data===null) { echo AdminCharts::emptyState('Sin alertas cargadas','Genera la exportación de alertas fuera de WordPress y cárgala en el formulario anterior; la vista es temporal e individual (15 minutos).').'</div>'; return; }
             echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::CLEAR).'">';
             wp_nonce_field(self::CLEAR,'bk_alert_nonce',false);
             submit_button('Eliminar vista','secondary','bk_alert_clear',false);
