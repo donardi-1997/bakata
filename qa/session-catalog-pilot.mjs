@@ -10,12 +10,14 @@ try {
   const page=await browser.newPage();
   const errors=[],calls=[];
   page.on('pageerror',err=>errors.push(String(err)));
-  let pages=606,state='reserved',rangeStart=null,rangeEnd=null,paused=false,phase='legacy-unknown',recoverAllowed=false,splitPart=0,stagedCount=0,providerFailure=null,flex=false,flexEditable=false,cursor=608,blocked=[];
+  let pages=606,state='reserved',rangeStart=null,rangeEnd=null,paused=false,phase='legacy-unknown',recoverAllowed=false,splitPart=0,stagedCount=0,providerFailure=null,flex=false,flexEditable=false,cursor=608,blocked=[],completeAllowed=false,completePage=null,completePhase=null;
   const snapshot=()=>{
     const active=state==='ready'&&rangeEnd!==null&&(flex?cursor<=rangeEnd:pages<rangeEnd);
     return {state,pages,unique:pages*10,target_pages:1000,can_extend:false,next_target:null,last_ids:[],
       authorization_required:false,wait:0,attempt_phase:state==='reserved'?phase:null,range_start:rangeStart,range_end:rangeEnd,paused,next_page:flex?cursor:pages+1,max_end:1000,
-      can_start:flexEditable||state==='ready'&&!active,can_resume:active,can_step:active&&!paused,can_recover:recoverAllowed&&state==='reserved'&&(phase==='legacy-unknown'||splitPart>0),recovery_part:splitPart,provider_failure:providerFailure,staged_count:stagedCount,free_range:flex,editable_range:flexEditable,suggested_from:flexEditable?cursor:pages+1,blocked_pages:flexEditable||flex?blocked:state==='reserved'?[pages+1]:[],range_done:flex?cursor-rangeStart:Math.max(0,pages-(rangeStart??1)+1),last_page:flex?cursor-1:pages};
+      can_start:flexEditable||state==='ready'&&!active,can_resume:active,can_step:active&&!paused,can_recover:recoverAllowed&&state==='reserved'&&(phase==='legacy-unknown'||splitPart>0),recovery_part:splitPart,provider_failure:providerFailure,staged_count:stagedCount,
+      can_complete:completeAllowed,complete_page:completePage,complete_phase:completePhase,
+      free_range:flex,editable_range:flexEditable,suggested_from:flexEditable?cursor:pages+1,blocked_pages:flexEditable||flex?blocked:state==='reserved'?[pages+1]:[],range_done:flex?cursor-rangeStart:Math.max(0,pages-(rangeStart??1)+1),last_page:flex?cursor-1:pages};
   };
   let release,arrived;
   const firstStep=new Promise(resolve=>{arrived=resolve;});
@@ -36,10 +38,16 @@ try {
     }else if(op==='pause'||op==='resume'){
       assert.equal(Number(p.get('from_page')),rangeStart);assert.equal(Number(p.get('to_page')),rangeEnd);paused=op==='pause';
     }else if(op==='recover'){
-      assert(recoverAllowed);assert.equal(state,'reserved');assert.equal(p.get('expected_page'),String(pages+1));
-      assert.equal(p.get('confirm'),splitPart?'split-'+splitPart:'repeat-once');
-      if(splitPart===1){phase='split-first-confirmed';stagedCount=5;splitPart=0;recoverAllowed=false;}
-      else {recoverAllowed=false;splitPart=0;stagedCount=0;pages++;state='ready';}
+      if(completeAllowed){
+        assert.equal(state,'ready');assert.equal(Number(p.get('expected_page')),completePage);
+        assert.equal(p.get('confirm'),'deferred-'+completePage);
+        completeAllowed=false;completePage=null;completePhase=null;stagedCount=0;blocked=[];pages++;
+      }else{
+        assert(recoverAllowed);assert.equal(state,'reserved');assert.equal(p.get('expected_page'),String(pages+1));
+        assert.equal(p.get('confirm'),splitPart?'split-'+splitPart:'repeat-once');
+        if(splitPart===1){phase='split-first-confirmed';stagedCount=5;splitPart=0;recoverAllowed=false;}
+        else {recoverAllowed=false;splitPart=0;stagedCount=0;pages++;state='ready';}
+      }
     }else assert.equal(op,'status');
     return route.fulfill({contentType:'application/json',body:JSON.stringify({success:true,data:snapshot()})});
   });
@@ -115,6 +123,20 @@ try {
   assert.deepEqual(calls.slice(splitBefore).map(x=>x[0]),['recover','status','recover']);
   assert.match(await panel.locator('[data-bk="staged"]').innerText(),/Captura parcial: 0 productos/);
   assert(await start.isEnabled());
+  // Deferred completion runs in ready state and is independent of next_page.
+  pages=606;state='ready';rangeStart=608;rangeEnd=1000;paused=false;phase='legacy-unknown';recoverAllowed=false;splitPart=0;stagedCount=5;flex=true;flexEditable=false;cursor=608;blocked=[607];completeAllowed=true;completePage=607;completePhase='projection-unconfirmed';
+  await refresh.click();
+  const complete=panel.getByRole('button',{name:'Completar página 607'});
+  await complete.waitFor({state:'visible'});
+  page.once('dialog',dialog=>dialog.accept());
+  const completeBefore=calls.length;
+  await complete.click();
+  await page.waitForFunction(()=>document.querySelector('[data-bk="staged"]')?.textContent.includes('0 productos'));
+  assert.deepEqual(calls.slice(completeBefore).map(x=>[x[0],x[3]]),[['recover','607']]);
+  completeAllowed=false;completePage=607;completePhase='bogus';
+  await refresh.click();
+  await page.waitForFunction(()=>document.querySelector('#bk-session-catalog-pilot')?.dataset.state==='error');
+  completePage=null;completePhase=null;
   pages=606;state='reserved';rangeStart=null;rangeEnd=null;phase='provider-unconfirmed';flexEditable=true;cursor=608;blocked=[607];
   await refresh.click();
   const from=panel.getByLabel('Desde página');
