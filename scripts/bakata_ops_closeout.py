@@ -6,13 +6,19 @@ fresh, builds the expected binding from the authenticated preparation plan
 and the latch row, and admits the pinned host receipt through
 ``DispatchLatch.closeout``. The runtime digest is an explicit operator
 attestation from an independent host observation; it is never derived from
-the receipt. No retries, no SSM, no ledger append: a closeout alone is not
-deployment proof.
+the receipt. Only after that admission succeeds does this script project
+the closeout evidence as one succeeded-verified row into the durable
+release ledger (``release_ledger.STORAGE_KEY``); it is the ledger's single
+producer. No retries, no SSM: a closeout alone is not deployment proof
+beyond the receipt match the latch admission already verified.
 """
 import argparse
+import base64
 import datetime as dt
+import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,10 +29,17 @@ import bakata_ops_deploy as deploy  # noqa: E402
 import bakata_ops_dispatch as dispatch  # noqa: E402
 import release_dispatch_latch as latch  # noqa: E402
 import release_ledger as ledger  # noqa: E402
+import release_receipt_transport as transport  # noqa: E402
 
 CLOSEOUT_ROLE = f"arn:aws:iam::{dispatch.ACCOUNT}:role/BakataControlProductionCloseout"
 SCHEMA = "bakata-control-dispatch-closeout-receipt-v1"
 PUBLICATION_SCHEMA = "bakata-control-receipt-publication-v1"
+LEDGER_KEY = ledger.STORAGE_KEY
+LEDGER_CONTENT_TYPE = "application/json"
+# The ledger reader already caps rows/lines (MAX_ENTRIES/MAX_LINE); this cap
+# only bounds the read-modify-write before parsing. Exceeding it blocks.
+LEDGER_MAX_BYTES = 8 * 1024 * 1024
+_ETAG = re.compile(r'"[0-9a-f]{32}"')
 
 
 class Blocked(RuntimeError):
@@ -96,9 +109,127 @@ def receipt_pins(*, version=None, sha256=None, ssm_output=None):
     return resolved_version, resolved_sha, correlation
 
 
+def _error_code(exc):
+    response = getattr(exc, "response", None)
+    if type(response) is not dict:
+        return None
+    error = response.get("Error")
+    return error.get("Code") if type(error) is dict else None
+
+
+def _ledger_checksum(raw):
+    return base64.b64encode(hashlib.sha256(raw).digest()).decode("ascii")
+
+
+def _ledger_version(value):
+    # S3 version IDs are opaque; mirror the latch/receipt version rule.
+    if (not isinstance(value, str) or not 0 < len(value) <= 1024
+            or value == "null" or any(not 33 <= ord(c) <= 126 for c in value)):
+        raise Blocked("ledger-unverified")
+    return value
+
+
+def _read_ledger(client):
+    """Return (text, etag/version pin), or (None, None) when not yet created.
+
+    A NoSuchKey/AccessDenied on the get proves nothing by itself; the
+    create path is still safe because it uses IfNoneMatch="*", so an
+    existing object makes the put fail instead of being overwritten.
+    """
+    body = None
+    try:
+        obj = client.get_object(Bucket=transport.BUCKET, Key=LEDGER_KEY,
+                                ExpectedBucketOwner=transport.ACCOUNT,
+                                ChecksumMode="ENABLED")
+        body = obj["Body"]
+        size = obj.get("ContentLength")
+        etag = obj.get("ETag")
+        version = _ledger_version(obj.get("VersionId"))
+        if (type(size) is not int or not 0 <= size <= LEDGER_MAX_BYTES
+                or not isinstance(etag, str) or not _ETAG.fullmatch(etag)
+                or obj.get("ContentType") != LEDGER_CONTENT_TYPE
+                or obj.get("ServerSideEncryption") != "AES256"
+                or obj.get("DeleteMarker") is True):
+            raise Blocked("ledger-unverified")
+        raw = body.read(LEDGER_MAX_BYTES + 1)
+        if (type(raw) is not bytes or len(raw) != size
+                or obj.get("ChecksumSHA256") != _ledger_checksum(raw)):
+            raise Blocked("ledger-unverified")
+        return raw.decode("utf-8"), {"etag": etag, "version_id": version}
+    except Blocked:
+        raise
+    except Exception as exc:
+        if body is None and _error_code(exc) in ("NoSuchKey", "AccessDenied"):
+            return None, None
+        raise Blocked("ledger-unverified") from None
+    finally:
+        if body is not None:
+            body.close()
+
+
+def append_ledger(client, entry):
+    """Append one verified closeout row to the ledger object, exactly once.
+
+    Single conditional write per invocation, following the latch pattern:
+    IfMatch on the verified ETag for an existing object, IfNoneMatch="*"
+    for creation. Any conflict, lost response or unverified write response
+    blocks without retry; an operator rerun re-reads the object and the
+    (correlation_id, admission_sha256) dedupe makes that rerun safe.
+    """
+    try:
+        entry = ledger.validate(entry)
+    except ValueError:
+        raise Blocked("ledger-invalid-entry") from None
+    if set(ledger.CLOSEOUT_EVIDENCE) - set(entry):
+        raise Blocked("ledger-evidence-required")
+    text, previous = _read_ledger(client)
+    try:
+        new_text = ledger.append_closeout(text or "", entry)
+    except ValueError as exc:
+        reason = str(exc)
+        if reason.startswith("conflicting"):
+            raise Blocked("ledger-conflict") from None
+        raise Blocked("ledger-unverified") from None
+    if new_text == (text or ""):
+        return {"state": "deduplicated", "version_id": previous["version_id"],
+                "etag": previous["etag"]}
+    raw = new_text.encode("utf-8")
+    if len(raw) > LEDGER_MAX_BYTES:
+        raise Blocked("ledger-unverified")
+    checksum = _ledger_checksum(raw)
+    condition = {"IfNoneMatch": "*"} if previous is None else {"IfMatch": previous["etag"]}
+    try:
+        written = client.put_object(
+            Bucket=transport.BUCKET, Key=LEDGER_KEY, Body=raw,
+            ExpectedBucketOwner=transport.ACCOUNT,
+            ContentType=LEDGER_CONTENT_TYPE, ServerSideEncryption="AES256",
+            ChecksumAlgorithm="SHA256", ChecksumSHA256=checksum, **condition)
+    except Exception:
+        raise Blocked("ledger-reconciliation-required") from None
+    if type(written) is not dict:
+        raise Blocked("ledger-reconciliation-required")
+    try:
+        version = _ledger_version(written.get("VersionId"))
+    except Blocked:
+        raise Blocked("ledger-reconciliation-required") from None
+    etag = written.get("ETag")
+    if (written.get("ChecksumSHA256") != checksum
+            or written.get("ServerSideEncryption") != "AES256"
+            or not isinstance(etag, str) or not _ETAG.fullmatch(etag)
+            or (previous is not None and (etag == previous["etag"]
+                                          or version == previous["version_id"]))):
+        raise Blocked("ledger-reconciliation-required")
+    return {"state": "appended", "version_id": version, "etag": etag}
+
+
 def execute(*, store, pins, dispatch_receipt, receipt_version, receipt_sha256,
-            runtime_digest, started_at, now):
-    """Close the live latch generation only for this exact dispatch."""
+            runtime_digest, started_at, now, ledger_client=None):
+    """Close the live latch generation only for this exact dispatch.
+
+    After latch admission succeeds, append the verified closeout evidence
+    to the release ledger through ``ledger_client`` (default: the latch
+    store's own closeout-role client).
+    """
     if (type(dispatch_receipt) is not dict
             or dispatch_receipt.get("schema") != dispatch.SCHEMA
             or dispatch_receipt.get("state") != "dispatched"
@@ -125,6 +256,24 @@ def execute(*, store, pins, dispatch_receipt, receipt_version, receipt_sha256,
                             receipt_sha256=receipt_sha256,
                             started_at=started_at or dispatch_receipt.get("created"),
                             now=now)
+    # Sole ledger producer: project only an admitted closeout. A blocked
+    # admission above raises before this point, so no row is ever written
+    # from unverified state. Rerunning after a ledger block re-admits the
+    # same closeout (the latch returns the stored row) and dedupes here.
+    try:
+        projection = ledger.closeout_entry(
+            sha=pins["sha"], correlation_id=result["correlation_id"],
+            generation=result["generation"], command_id=result["command_id"],
+            receipt_version=result["receipt_version"],
+            receipt_sha256=result["receipt_sha256"],
+            admission_sha256=result["admission_sha256"],
+            closed_at=result["closed_at"], outcome=result.get("outcome"))
+    except (KeyError, TypeError, ValueError):
+        raise Blocked("ledger-invalid-entry") from None
+    client = ledger_client if ledger_client is not None else getattr(store, "client", None)
+    if client is None:
+        raise Blocked("ledger-client-required")
+    projected = append_ledger(client, projection)
     return {"schema": SCHEMA, "state": "closed",
             "deployment_verified": False, "execution_authorized": False,
             "correlation_id": result["correlation_id"],
@@ -132,7 +281,9 @@ def execute(*, store, pins, dispatch_receipt, receipt_version, receipt_sha256,
             "receipt_version": result["receipt_version"],
             "receipt_sha256": result["receipt_sha256"],
             "admission_sha256": result["admission_sha256"],
-            "closed_at": result["closed_at"], "version_id": result.get("version_id")}
+            "closed_at": result["closed_at"], "version_id": result.get("version_id"),
+            "ledger_state": projected["state"],
+            "ledger_version_id": projected["version_id"]}
 
 
 def _assume(sts, role, session):
@@ -185,7 +336,8 @@ def main(argv=None):
             json.dump(summary, stream, sort_keys=True, indent=2)
             stream.write("\n")
         print(json.dumps({key: summary[key] for key in
-                          ("state", "correlation_id", "generation", "command_id")},
+                          ("state", "correlation_id", "generation", "command_id",
+                           "ledger_state")},
                          sort_keys=True))
         return 0
     except (Blocked, latch.Blocked, ValueError, KeyError, TypeError, OSError) as exc:

@@ -690,6 +690,19 @@ def installed_release(p0, environments):
     return {"production": production, "qa": qa}
 
 
+def _installed_fingerprint(installed):
+    # Identity of the cached installed rows that matter for the delta: a new
+    # installation (different SHA/state) must not wait out the GitHub TTL.
+    if type(installed) is not dict:
+        return None
+    rows = []
+    for target in sorted(installed):
+        row = installed.get(target)
+        if type(row) is dict:
+            rows.append((target, row.get("sha"), row.get("state")))
+    return tuple(rows)
+
+
 def release_center_evidence(fetch=None, now=None, page=1, artifacts=None,
                             installed=None, cache_path=GITHUB_CACHE, cache=True):
     """Sanitized GitHub inventory for the Despliegues view; cached for ten minutes.
@@ -702,7 +715,13 @@ def release_center_evidence(fetch=None, now=None, page=1, artifacts=None,
         raise ValueError("invalid-page")
     pages = _cache_read(cache_path, stamp) if cache else None
     if pages and str(page) in pages:
-        return pages[str(page)]
+        cached = pages[str(page)]
+        # The cache key is only the page; installed rows are baked into the
+        # cached overview (including release_delta), so refresh on change.
+        if (_installed_fingerprint(installed) is None or type(cached) is not dict
+                or _installed_fingerprint(cached.get("installed"))
+                == _installed_fingerprint(installed)):
+            return cached
     if fetch is None:
         authorization, auth = github_auth(now_dt)
         if auth == "failed":
@@ -730,6 +749,298 @@ def release_center_evidence(fetch=None, now=None, page=1, artifacts=None,
         pages[str(page)] = overview
         _cache_write(cache_path, stamp, pages)
     return overview
+
+
+# Release operations evidence (dispatch latch/history, request, receipt,
+# closeout and ledger). Exact keys only: the correlation_id in the latch
+# selects the immutable history/request/receipt/closeout objects, so no
+# ListBucket permission is needed. Every read is fail-closed per element:
+# a missing, unreadable or invalid object yields unknown for that element,
+# never breaks the overview and never proves absence (a 404/403 on the
+# latch alone is not proof that no dispatch exists).
+RELEASE_LEDGER_KEY = "observability/releases/ledger.jsonl"
+RELEASE_LATCH_KEY = "observability/releases/production/dispatch-latch.json"
+RELEASE_HISTORY_PREFIX = "observability/releases/production/dispatch-history/"
+RELEASE_CLOSEOUT_PREFIX = "observability/releases/production/dispatch-closeout/"
+RELEASE_RECEIPT_PREFIX = "observability/releases/production/receipts/"
+RELEASE_REQUEST_PREFIX = "observability/releases/production/requests/"
+RELEASE_OPS_MAX_BYTES = 8192
+RELEASE_LEDGER_MAX_BYTES = 1048576
+_RELEASE_CID = re.compile(r"[a-f0-9]{64}")
+_RELEASE_SHA = re.compile(r"[a-f0-9]{40}")
+_RELEASE_COMMAND = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_RELEASE_PHASES = ("reserved", "send-intent", "command-recorded",
+                   "reconciliation-required", "cancelled-before-send")
+_RELEASE_LEDGER_STATES = ("requested", "validated", "blocked", "dispatched",
+                          "running", "verifying", "succeeded", "failed", "rolled-back")
+_RELEASE_RECEIPT_CHECKS = frozenset(("runtime_inventory", "wordpress", "woocommerce",
+                                     "mariadb", "bakata_core", "proxy", "security"))
+
+
+def _release_ops_stamp(value, now):
+    try:
+        stamp = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if stamp.tzinfo is None or stamp > now + dt.timedelta(seconds=300):
+        return None
+    return stamp.astimezone(dt.timezone.utc).isoformat()
+
+
+def _release_ops_positive(value):
+    return type(value) is int and 0 < value < 10**16
+
+
+def _release_ops_version_suffix(value):
+    if (isinstance(value, str) and 0 < len(value) <= 1024 and value != "null"
+            and all(33 <= ord(char) <= 126 for char in value)):
+        return value[-8:]
+    return None
+
+
+def _release_ops_read(client, bucket, key, max_bytes):
+    obj = client.get_object(Bucket=bucket, Key=key,
+                            ExpectedBucketOwner=os.environ["AWS_ACCOUNT_ID"])
+    stream = obj["Body"]
+    try:
+        size = obj.get("ContentLength")
+        if type(size) is not int or not 0 < size <= max_bytes:
+            raise ValueError("invalid-release-object")
+        raw = stream.read(max_bytes + 1)
+        if type(raw) is not bytes or len(raw) != size:
+            raise ValueError("invalid-release-object")
+        return raw, _release_ops_version_suffix(obj.get("VersionId"))
+    finally:
+        stream.close()
+
+
+def _release_ops_json(client, bucket, key):
+    raw, version = _release_ops_read(client, bucket, key, RELEASE_OPS_MAX_BYTES)
+    return json.loads(raw.decode("utf-8")), version
+
+
+def _release_ops_latch(value, now):
+    if (type(value) is not dict
+            or set(value) != {"schema", "target", "correlation_id", "request_sha256",
+                              "generation", "nonce", "run_id", "run_attempt", "phase",
+                              "command_id", "updated_at", "execution_authorized"}
+            or value.get("schema") != "bakata-control-prod-dispatch-latch-v1"
+            or value.get("target") != "production"
+            or value.get("execution_authorized") is not False
+            or not isinstance(value.get("correlation_id"), str)
+            or not _RELEASE_CID.fullmatch(value["correlation_id"])
+            or not isinstance(value.get("request_sha256"), str)
+            or not _RELEASE_CID.fullmatch(value["request_sha256"])
+            or not isinstance(value.get("nonce"), str)
+            or not _RELEASE_CID.fullmatch(value["nonce"])
+            or not _release_ops_positive(value.get("generation"))
+            or not _release_ops_positive(value.get("run_id"))
+            or not _release_ops_positive(value.get("run_attempt"))
+            or value.get("phase") not in _RELEASE_PHASES
+            or not (value.get("command_id") is None
+                    or (isinstance(value.get("command_id"), str)
+                        and _RELEASE_COMMAND.fullmatch(value["command_id"])))):
+        return None
+    stamp = _release_ops_stamp(value.get("updated_at"), now)
+    if stamp is None:
+        return None
+    if value["phase"] == "command-recorded" and value["command_id"] is None:
+        return None
+    if (value["phase"] in ("reserved", "send-intent", "cancelled-before-send")
+            and value["command_id"] is not None):
+        return None
+    # The nonce and request digest are validated above and never returned.
+    return {"generation": value["generation"], "phase": value["phase"],
+            "run_id": value["run_id"], "run_attempt": value["run_attempt"],
+            "correlation_id": value["correlation_id"],
+            "command_id": value["command_id"], "updated_at": stamp}
+
+
+def _release_ops_history(value, dispatch, now):
+    if type(value) is not dict or value.get("schema") != "bakata-control-dispatch-admission-v1":
+        return None
+    claim = _release_ops_latch(value.get("claim"), now)
+    if (claim is None or claim["correlation_id"] != dispatch["correlation_id"]
+            or claim["generation"] != dispatch["generation"]
+            or claim["run_id"] != dispatch["run_id"]
+            or claim["run_attempt"] != dispatch["run_attempt"]):
+        return None
+    suffix = _release_ops_version_suffix(value.get("request_version"))
+    if suffix is None:
+        return None
+    return {"state": "admitted", "generation": claim["generation"],
+            "run_id": claim["run_id"], "run_attempt": claim["run_attempt"],
+            "request_version_suffix": suffix}
+
+
+def _release_ops_request(value, cid, now):
+    if (type(value) is not dict
+            or value.get("schema") != "bakata-control-request-reservation-v1"
+            or value.get("correlation_id") != cid or value.get("target") != "production"
+            or value.get("deployment_authorized") is not False
+            or value.get("deployment_performed") is not False):
+        return None
+    sha = value.get("sha")
+    pins = ("ci_run", "ci_attempt", "publisher_run", "publisher_attempt", "artifact_id")
+    if (not isinstance(sha, str) or not _RELEASE_SHA.fullmatch(sha)
+            or not all(_release_ops_positive(value.get(key)) for key in pins)):
+        return None
+    try:
+        expected = release_center.correlation_id(
+            sha, "production", value["ci_run"], value["ci_attempt"], value["artifact_id"])
+    except Exception:
+        return None
+    if expected != cid:
+        return None
+    stamp = _release_ops_stamp(value.get("created"), now)
+    if stamp is None:
+        return None
+    # The operator subject and pin digests stay in S3; only the SHA is shown.
+    return {"sha": sha, "created": stamp,
+            "state": value.get("state") if value.get("state") in _RELEASE_LEDGER_STATES else "unknown"}
+
+
+def _release_ops_receipt(value, dispatch, now):
+    if (type(value) is not dict
+            or value.get("schema") != "bakata-control-prod-receipt-v1"
+            or value.get("correlation_id") != dispatch["correlation_id"]
+            or value.get("target") != "production"
+            or not isinstance(value.get("sha"), str)
+            or not _RELEASE_SHA.fullmatch(value["sha"])
+            or value.get("state") not in _RELEASE_LEDGER_STATES
+            or value.get("run_id") != dispatch["run_id"]
+            or value.get("run_attempt") != dispatch["run_attempt"]
+            or not isinstance(value.get("command_id"), str)
+            or not _RELEASE_COMMAND.fullmatch(value["command_id"])
+            or (dispatch["command_id"] is not None
+                and value["command_id"] != dispatch["command_id"])
+            or type(value.get("checks")) is not dict or not value["checks"]
+            or not set(value["checks"]) <= _RELEASE_RECEIPT_CHECKS
+            or any(check not in ("pass", "fail") for check in value["checks"].values())):
+        return None
+    stamp = _release_ops_stamp(value.get("observed_at"), now)
+    if stamp is None:
+        return None
+    # Runtime/backup/restore digests stay in S3; only counts are reported.
+    return {"sha": value["sha"], "state": value["state"],
+            "command_id": value["command_id"], "observed_at": stamp,
+            "checks_passed": sum(check == "pass" for check in value["checks"].values()),
+            "checks_total": len(value["checks"])}
+
+
+def _release_ops_closeout(value, dispatch, now):
+    if (type(value) is not dict
+            or value.get("schema") != "bakata-control-dispatch-closeout-v1"
+            or value.get("correlation_id") != dispatch["correlation_id"]
+            or value.get("generation") != dispatch["generation"]
+            or value.get("outcome") != "succeeded-verified"
+            or value.get("execution_authorized") is not False
+            or not isinstance(value.get("command_id"), str)
+            or not _RELEASE_COMMAND.fullmatch(value["command_id"])
+            or (dispatch["command_id"] is not None
+                and value["command_id"] != dispatch["command_id"])
+            or not isinstance(value.get("receipt_sha256"), str)
+            or not _RELEASE_CID.fullmatch(value["receipt_sha256"])
+            or not isinstance(value.get("admission_sha256"), str)
+            or not _RELEASE_CID.fullmatch(value["admission_sha256"])):
+        return None
+    suffix = _release_ops_version_suffix(value.get("receipt_version"))
+    stamp = _release_ops_stamp(value.get("closed_at"), now)
+    if suffix is None or stamp is None:
+        return None
+    return {"outcome": value["outcome"], "generation": value["generation"],
+            "command_id": value["command_id"], "closed_at": stamp,
+            "receipt_version_suffix": suffix}
+
+
+def _release_ops_ledger(text, now):
+    unavailable = {"state": "unavailable", "entries": 0, "latest": []}
+    rows = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if len(line) > 4096:
+            return unavailable
+        try:
+            value = json.loads(line)
+        except Exception:
+            return unavailable
+        if (type(value) is not dict
+                or value.get("schema") != "bakata-control-release-ledger-entry-v1"
+                or not isinstance(value.get("correlation_id"), str)
+                or not _RELEASE_CID.fullmatch(value["correlation_id"])
+                or not isinstance(value.get("sha"), str)
+                or not _RELEASE_SHA.fullmatch(value["sha"])
+                or value.get("target") not in ("production", "qa")
+                or value.get("state") not in _RELEASE_LEDGER_STATES
+                or type(value.get("verified")) is not bool
+                or (value["verified"] and value["state"] != "succeeded")):
+            return unavailable
+        stamp = _release_ops_stamp(value.get("created"), now)
+        if stamp is None:
+            return unavailable
+        clean = {"correlation_id": value["correlation_id"], "sha": value["sha"],
+                 "target": value["target"], "state": value["state"],
+                 "verified": value["verified"], "created": stamp}
+        for key in ("run_id", "run_attempt", "artifact_id"):
+            if key in value:
+                if not _release_ops_positive(value[key]):
+                    return unavailable
+                clean[key] = value[key]
+        if "rollback_of" in value:
+            if not isinstance(value["rollback_of"], str) or not _RELEASE_SHA.fullmatch(value["rollback_of"]):
+                return unavailable
+            clean["rollback_of"] = value["rollback_of"]
+        if "note" in value:
+            if not isinstance(value["note"], str) or not re.fullmatch(r"[a-z0-9-]{0,40}", value["note"]):
+                return unavailable
+            clean["note"] = value["note"]
+        rows.append(clean)
+        if len(rows) > 10000:
+            return unavailable
+    return {"state": "observed", "entries": len(rows),
+            "latest": list(reversed(rows[-5:]))}
+
+
+def release_operations_evidence(client, bucket, now):
+    # Sanitized dispatch/receipt/closeout/ledger view; never raises.
+    result = {"state": "unknown", "dispatch": None, "history": None,
+              "request": None, "receipt": None, "closeout": None,
+              "ledger": {"state": "unavailable", "entries": 0, "latest": []}}
+    if client is None or not bucket:
+        return result
+    # The ledger has a fixed key and is read independently: its current
+    # absence (404) or a denied read degrades only this element.
+    try:
+        raw, _version = _release_ops_read(client, bucket, RELEASE_LEDGER_KEY,
+                                          RELEASE_LEDGER_MAX_BYTES)
+        result["ledger"] = _release_ops_ledger(raw.decode("utf-8"), now)
+    except Exception:
+        pass
+    try:
+        value, version = _release_ops_json(client, bucket, RELEASE_LATCH_KEY)
+        dispatch = _release_ops_latch(value, now)
+    except Exception:
+        return result
+    if dispatch is None:
+        return result
+    dispatch = dict(dispatch, version_suffix=version)
+    result["dispatch"] = dispatch
+    result["state"] = "observed"
+    cid = dispatch["correlation_id"]
+    for prefix, sanitizer, field in (
+            (RELEASE_HISTORY_PREFIX, lambda v: _release_ops_history(v, dispatch, now), "history"),
+            (RELEASE_REQUEST_PREFIX, lambda v: _release_ops_request(v, cid, now), "request"),
+            (RELEASE_RECEIPT_PREFIX, lambda v: _release_ops_receipt(v, dispatch, now), "receipt"),
+            (RELEASE_CLOSEOUT_PREFIX, lambda v: _release_ops_closeout(v, dispatch, now), "closeout")):
+        try:
+            value, version = _release_ops_json(client, bucket, prefix + cid + ".json")
+            sanitized = sanitizer(value)
+        except Exception:
+            continue
+        if sanitized is not None:
+            result[field] = dict(sanitized, version_suffix=version)
+    return result
 
 
 def read_agents(client,bucket,now):
@@ -841,6 +1152,10 @@ def overview(event, context):
         except Exception as exc:
             # Never leak exception text, tokens or raw responses.
             data["github"] = {"state": "unavailable", "reason": failure_reason(exc)}
+        try:
+            data["release_operations"]=release_operations_evidence(boto3.client("s3",region_name=REGION),os.environ.get("P0_BUCKET"),dt.datetime.now(dt.timezone.utc))
+        except Exception:
+            data["release_operations"]=release_operations_evidence(None,None,dt.datetime.now(dt.timezone.utc))
         try:
             data["agents"]=read_agents(boto3.client("s3",region_name=REGION),os.environ.get("P0_BUCKET"),dt.datetime.now(dt.timezone.utc))
         except Exception:

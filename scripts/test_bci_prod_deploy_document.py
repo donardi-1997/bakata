@@ -57,10 +57,13 @@ class ProdDeployDocumentTests(unittest.TestCase):
         self.assertEqual(self.binding["document"]["name"], "Bakata-Prod-Deploy")
         self.assertTrue(self.binding["document"]["installed"])
         self.assertEqual(self.binding["document"]["version"], "2")
+        self.assertEqual(self.binding["document"]["hash_type"], "Sha256")
+        self.assertEqual(self.binding["document"]["hash"],
+                         "3b12b7af8c458c1fa5401626ef91df171439c8a40db4fae3934d78e804821cc9")
         self.assertTrue(self.binding["document"]["matches_source"])
-        self.assertFalse(self.binding["dispatch_identity"]["configured"])
+        self.assertTrue(self.binding["dispatch_identity"]["configured"])
         self.assertTrue(self.binding["dispatch_identity"]["oidc_role"].startswith("arn:aws:iam::"))
-        self.assertEqual(self.binding["activation"], "blocked")
+        self.assertEqual(self.binding["activation"], "active")
         coordination = self.binding["coordination"]
         self.assertEqual(coordination["shared_lock"], executor.LOCK.as_posix())
         self.assertEqual(coordination["installation_marker"], executor.MARKER.as_posix())
@@ -79,24 +82,48 @@ class ProdDeployDocumentTests(unittest.TestCase):
         self.assertEqual(inventory["managed_node"]["role"], "BakataProdSSMRole")
         self.assertEqual(inventory["managed_node"]["ping"], "Online")
         self.assertEqual(inventory["retired_ssm_nodes"], [])
+        self.assertEqual(inventory["source_commit"],
+                         "ed1de967ad1feb3edcf2519f9aefde922ae8462a")
+        installed = inventory["installed_release"]
+        self.assertEqual(installed["id"],
+                         "ed1de967ad1feb3edcf2519f9aefde922ae8462a-"
+                         "33f05c095a41b0c26b6880aef99971cbbf3dc838a2cbedb9cc2c98944d7bf810")
+        self.assertEqual(installed["source_commit"], inventory["source_commit"])
+        self.assertEqual(installed["state"], "succeeded")
+        self.assertEqual(installed["journal"], "succeeded")
+        self.assertEqual(installed["previous_source_commit"],
+                         "6208fdd545bdccf118fac6d8af4f26dd0c843a66")
+        roles = inventory["roles"]
+        self.assertEqual(set(roles), {
+            "BakataReleaseProductionDeploy", "BakataReleaseProductionExecution",
+            "BakataControlProductionDispatcher", "BakataControlProductionCloseout",
+            "bakata-control-receipt-publisher", "BakataProdSSMRole"})
+        for name, row in roles.items():
+            self.assertEqual(row["arn"], f"arn:aws:iam::765761474007:role/{name}")
+            self.assertTrue(row["exists"])
+        gen1 = inventory["dispatch_generation_1"]
+        self.assertEqual(gen1["state"], "closed")
+        self.assertEqual(gen1["correlation_id_prefix"], "83ee0868")
+        self.assertEqual(gen1["command_id_prefix"], "4db9d2b9")
         role = inventory["dispatch_role"]
         self.assertTrue(role["exists"])
-        self.assertFalse(role["assumption_verified"])
-        self.assertFalse(role["effective_permissions_verified"])
+        self.assertTrue(role["assumption_verified"])
+        self.assertTrue(role["effective_permissions_verified"])
         self.assertEqual(role["inline_policy_targets"]["state"], "applied-2026-12-15")
         self.assertIsNone(role["inline_policy_targets"]["ec2_instance"])
-        self.assertFalse(inventory["host_wrapper_verified"])
+        self.assertTrue(inventory["host_wrapper_verified"])
         audit = inventory["host_package_audit"]
-        self.assertEqual(audit["state"], "not-installed")
+        self.assertEqual(audit["state"], "installed")
         self.assertEqual(audit["observed_on"], "2026-12-15")
-        for flag in ("package_integrity_verified", "provenance_verified",
-                     "effective_imports_verified", "runtime_mounts_verified",
-                     "dispatch_authorized"):
-            self.assertFalse(audit[flag])
-        self.assertFalse(inventory["workflow_connected"])
-        self.assertFalse(inventory["activation_authorized"])
-        self.assertFalse(self.binding["dispatch_identity"]["configured"])
-        self.assertEqual(self.binding["activation"], "blocked")
+        self.assertTrue(audit["package_integrity_verified"])
+        self.assertFalse(audit["provenance_verified"])
+        self.assertTrue(audit["effective_imports_verified"])
+        self.assertTrue(audit["runtime_mounts_verified"])
+        self.assertTrue(audit["dispatch_authorized"])
+        self.assertTrue(inventory["workflow_connected"])
+        self.assertTrue(inventory["activation_authorized"])
+        self.assertTrue(self.binding["dispatch_identity"]["configured"])
+        self.assertEqual(self.binding["activation"], "active")
         self.assertFalse(self.binding["commercial_activation_authorized"])
 
 if __name__ == "__main__":

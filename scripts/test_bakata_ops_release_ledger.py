@@ -21,6 +21,20 @@ def entry(state="requested", **overrides):
     return row
 
 
+COMMAND = "12345678-1234-1234-1234-123456789abc"
+
+
+def closeout_row(**overrides):
+    row = entry("succeeded", verified=True,
+                created="2026-12-11T16:00:00+00:00", generation=1,
+                command_id=COMMAND, receipt_version="receipt-v1",
+                receipt_sha256="e" * 64, admission_sha256="f" * 64,
+                closed_at="2026-12-11T16:00:00+00:00",
+                outcome="succeeded-verified")
+    row.update(overrides)
+    return row
+
+
 class LedgerTests(unittest.TestCase):
     def test_append_roundtrip_and_idempotency(self):
         text = ledger.append("", entry())
@@ -83,6 +97,81 @@ class LedgerTests(unittest.TestCase):
         self.assertIsNone(result["targets"]["qa"])
         self.assertEqual(result["counts"]["succeeded"], 1)
 
+
+
+class CloseoutLedgerTests(unittest.TestCase):
+    def test_closeout_entry_builder_and_append_roundtrip(self):
+        built = ledger.closeout_entry(
+            sha=SHA, correlation_id=CID, generation=2, command_id=COMMAND,
+            receipt_version="receipt-v9", receipt_sha256="e" * 64,
+            admission_sha256="f" * 64, closed_at="2026-12-11T16:00:00+00:00")
+        self.assertEqual(built, closeout_row(generation=2, receipt_version="receipt-v9"))
+        text = ledger.append_closeout("", built)
+        rows = ledger.parse(text)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["state"], "succeeded")
+        self.assertTrue(rows[0]["verified"])
+        self.assertEqual(rows[0]["outcome"], "succeeded-verified")
+        self.assertEqual(ledger.state(rows, CID), "succeeded")
+        self.assertEqual(ledger.rollback_target(rows, "production", OTHER), SHA)
+        # An identical rerun is a no-op, never a second row.
+        self.assertEqual(ledger.append_closeout(text, built), text)
+
+    def test_closeout_evidence_is_all_or_nothing_and_verified_only(self):
+        for key in ledger.CLOSEOUT_EVIDENCE:
+            with self.subTest(missing=key):
+                row = closeout_row()
+                del row[key]
+                with self.assertRaises(ValueError):
+                    ledger.validate(row)
+                with self.assertRaises(ValueError):
+                    ledger.append_closeout("", row)
+        # A legacy row with no evidence at all reaches the explicit check.
+        with self.assertRaisesRegex(ValueError, "closeout-evidence-required"):
+            ledger.append_closeout("", entry("succeeded", verified=True))
+        for changes in ({"verified": False}, {"state": "verifying"},
+                        {"state": "failed", "verified": False}):
+            with self.subTest(changes=changes):
+                with self.assertRaises(ValueError):
+                    ledger.validate(closeout_row(**changes))
+
+    def test_closeout_evidence_values_are_closed(self):
+        for changes in ({"generation": 0}, {"generation": True},
+                        {"command_id": "not-a-command"},
+                        {"receipt_version": "null"}, {"receipt_version": ""},
+                        {"receipt_version": "has space"},
+                        {"receipt_sha256": "E" * 64},
+                        {"admission_sha256": "short"},
+                        {"outcome": "dispatched"},
+                        {"closed_at": "2026-12-11T16:00:00Z"},
+                        {"closed_at": "2026-12-11 16:00:00+00:00"},
+                        {"raw_receipt": "must-not-be-stored"}):
+            with self.subTest(changes=changes):
+                with self.assertRaises(ValueError):
+                    ledger.validate(closeout_row(**changes))
+
+    def test_closeout_append_conflicts_fail_closed(self):
+        text = ledger.append_closeout("", closeout_row())
+        # Same dedupe key, different evidence: conflict, not a duplicate.
+        with self.assertRaisesRegex(ValueError, "conflicting-closeout"):
+            ledger.append_closeout(text, closeout_row(
+                closed_at="2026-12-11T16:05:00+00:00",
+                created="2026-12-11T16:05:00+00:00"))
+        # Same correlation, different admission: conflict.
+        with self.assertRaisesRegex(ValueError, "conflicting-closeout"):
+            ledger.append_closeout(text, closeout_row(admission_sha256="9" * 64))
+        # Same correlation, different release identity: conflict.
+        with self.assertRaisesRegex(ValueError, "conflicting-request"):
+            ledger.append_closeout(text, closeout_row(sha=OTHER))
+        # Same admission under a different correlation: conflict.
+        with self.assertRaisesRegex(ValueError, "conflicting-closeout"):
+            ledger.append_closeout(text, closeout_row(correlation_id="d" * 64))
+
+    def test_legacy_rows_without_evidence_still_parse(self):
+        rows = ledger.parse(ledger.serialize(entry()))
+        self.assertNotIn("admission_sha256", rows[0])
+        text = ledger.append_closeout(ledger.serialize(entry()) + "\n", closeout_row())
+        self.assertEqual(len(ledger.parse(text)), 2)
 
 
 class ProductionReceiptTests(unittest.TestCase):
@@ -290,6 +379,7 @@ class DispatchLatchTests(unittest.TestCase):
         self.version=0
         self.lose=False
         self.lose_history=False
+        self.fail_ledger_put=False
         class Missing(Exception):
             response={"Error":{"Code":"NoSuchKey"}}
         class Conflict(Exception):
@@ -301,6 +391,8 @@ class DispatchLatchTests(unittest.TestCase):
             return dict(obj,Body=io.BytesIO(obj["raw"]))
         def put(**kw):
             key=kw["Key"]
+            if key==ledger.STORAGE_KEY and self.fail_ledger_put:
+                raise TimeoutError("lost ledger response")
             old=self.obj if key==latch.KEY else self.objects.get(key)
             if old is None:
                 if kw.get("IfNoneMatch")!="*":
@@ -439,7 +531,7 @@ class DispatchLatchTests(unittest.TestCase):
         self.assertFalse(proposed["execution_authority"])
         statements=proposed["inline_policy"]["Statement"]
         self.assertEqual([s["Sid"] for s in statements],
-                         ["ReadCurrentLatch","ReadDispatchCloseout","ReadPinnedReceipt","ProveCloseoutAbsence","CreateCloseout"])
+                         ["ReadCurrentLatch","ReadDispatchCloseout","ReadPinnedReceipt","ProveCloseoutAbsence","CreateCloseout","ReadLedger","WriteLedger"])
         self.assertEqual(statements[2]["Action"],"s3:GetObjectVersion")
         self.assertIn("/receipts/*.json",statements[2]["Resource"])
         self.assertEqual(statements[3]["Sid"],"ProveCloseoutAbsence")
@@ -454,6 +546,20 @@ class DispatchLatchTests(unittest.TestCase):
         self.assertEqual(statements[4]["Action"],"s3:PutObject")
         self.assertIn("dispatch-closeout/*.json",statements[4]["Resource"])
         self.assertEqual(statements[4]["Condition"]["StringEquals"]["s3:if-none-match"],"*")
+        ledger="arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/ledger.jsonl"
+        self.assertEqual(statements[5]["Sid"],"ReadLedger")
+        self.assertEqual(statements[5]["Effect"],"Allow")
+        self.assertEqual(statements[5]["Action"],"s3:GetObject")
+        self.assertEqual(statements[5]["Resource"],ledger)
+        self.assertEqual(statements[5]["Condition"],
+                         {"StringEquals":{"s3:ResourceAccount":"765761474007"}})
+        self.assertEqual(statements[6]["Sid"],"WriteLedger")
+        self.assertEqual(statements[6]["Effect"],"Allow")
+        self.assertEqual(statements[6]["Action"],"s3:PutObject")
+        self.assertEqual(statements[6]["Resource"],ledger)
+        self.assertEqual(statements[6]["Condition"],
+                         {"StringEquals":{"s3:ResourceAccount":"765761474007",
+                                          "s3:x-amz-server-side-encryption":"AES256"}})
 
     def test_read_closeout_proves_absence_on_access_denied(self):
         class Denied(Exception):
@@ -649,6 +755,88 @@ class DispatchLatchTests(unittest.TestCase):
         self.assertFalse(summary["execution_authorized"])
         self.assertEqual(self.reserve(OTHER,103)["row"]["generation"],2)
 
+    def _closeout_setup(self):
+        import bakata_ops_dispatch as dispatch_cli
+        first=self.reserve()
+        claim=self.store.advance(first,"send-intent",now=self.now)
+        command="12345678-1234-1234-1234-123456789abc"
+        claim=self.store.advance(claim,"command-recorded",now=self.now,command_id=command)
+        expected,version,raw_sha=self.receipt_for(first["row"]["correlation_id"],command)
+        pins={"sha":SHA,"target":"production","ci_run":5,"ci_attempt":1,
+              "publisher_run":7,"publisher_attempt":1,"artifact_id":9,
+              "github_digest":"sha256:"+"b"*64}
+        receipt={"schema":dispatch_cli.SCHEMA,"state":"dispatched",
+                 "deployment_verified":False,"sha":SHA,
+                 "correlation_id":first["row"]["correlation_id"],
+                 "command_id":command,"document_version":"1",
+                 "created":self.now.isoformat()}
+        return first,pins,receipt,expected,version,raw_sha
+
+    def test_admitted_closeout_appends_verified_ledger_entry_once(self):
+        import bakata_ops_closeout as closer
+        first,pins,receipt,expected,version,raw_sha=self._closeout_setup()
+        summary=closer.execute(store=self.store,pins=pins,dispatch_receipt=receipt,
+                               receipt_version=version,receipt_sha256=raw_sha,
+                               runtime_digest=expected["runtime_digest"],
+                               started_at=None,now=self.now)
+        self.assertEqual(summary["ledger_state"],"appended")
+        stored=self.objects[ledger.STORAGE_KEY]
+        self.assertEqual(stored["ContentType"],"application/json")
+        rows=ledger.parse(stored["raw"].decode())
+        self.assertEqual(len(rows),1)
+        row=rows[0]
+        self.assertEqual(row["correlation_id"],first["row"]["correlation_id"])
+        self.assertEqual(row["sha"],SHA)
+        self.assertEqual(row["generation"],1)
+        self.assertEqual(row["command_id"],"12345678-1234-1234-1234-123456789abc")
+        self.assertEqual(row["receipt_version"],version)
+        self.assertEqual(row["receipt_sha256"],raw_sha)
+        self.assertEqual(row["admission_sha256"],summary["admission_sha256"])
+        self.assertEqual(row["closed_at"],summary["closed_at"])
+        self.assertEqual(row["outcome"],"succeeded-verified")
+        self.assertEqual(row["state"],"succeeded")
+        self.assertTrue(row["verified"])
+        # No receipt body or check detail leaks into the ledger row.
+        encoded=stored["raw"].decode()
+        for leaked in ("wordpress","Bakata-Prod-Deploy","checks","pass"):
+            self.assertNotIn(leaked,encoded)
+        # Rerunning the operator closeout dedupes instead of duplicating.
+        again=closer.execute(store=self.store,pins=pins,dispatch_receipt=receipt,
+                             receipt_version=version,receipt_sha256=raw_sha,
+                             runtime_digest=expected["runtime_digest"],
+                             started_at=None,now=self.now)
+        self.assertEqual(again["ledger_state"],"deduplicated")
+        self.assertEqual(len(ledger.parse(self.objects[ledger.STORAGE_KEY]["raw"].decode())),1)
+
+    def test_blocked_closeout_never_writes_ledger(self):
+        import bakata_ops_closeout as closer
+        first,pins,receipt,expected,version,raw_sha=self._closeout_setup()
+        with self.assertRaises(self.latch.Blocked):
+            closer.execute(store=self.store,pins=pins,dispatch_receipt=receipt,
+                           receipt_version=version,receipt_sha256=raw_sha,
+                           runtime_digest="d"*64,started_at=None,now=self.now)
+        self.assertNotIn(ledger.STORAGE_KEY,self.objects)
+
+    def test_ambiguous_ledger_write_blocks_without_partial_entry(self):
+        import bakata_ops_closeout as closer
+        first,pins,receipt,expected,version,raw_sha=self._closeout_setup()
+        self.fail_ledger_put=True
+        with self.assertRaisesRegex(closer.Blocked,"ledger-reconciliation-required"):
+            closer.execute(store=self.store,pins=pins,dispatch_receipt=receipt,
+                           receipt_version=version,receipt_sha256=raw_sha,
+                           runtime_digest=expected["runtime_digest"],
+                           started_at=None,now=self.now)
+        # No partial ledger entry; the latch closeout itself was admitted.
+        self.assertNotIn(ledger.STORAGE_KEY,self.objects)
+        self.assertIsNotNone(self.store.read_closeout(first["row"]["correlation_id"]))
+        self.fail_ledger_put=False
+        summary=closer.execute(store=self.store,pins=pins,dispatch_receipt=receipt,
+                               receipt_version=version,receipt_sha256=raw_sha,
+                               runtime_digest=expected["runtime_digest"],
+                               started_at=None,now=self.now)
+        self.assertEqual(summary["ledger_state"],"appended")
+        self.assertEqual(len(ledger.parse(self.objects[ledger.STORAGE_KEY]["raw"].decode())),1)
+
     def test_closeout_cli_receipt_pins_from_ssm_output(self):
         import tempfile
         import bakata_ops_closeout as closer
@@ -721,6 +909,150 @@ class DispatchLatchTests(unittest.TestCase):
         self.assertEqual(result["state"],"reconciliation-required")
         self.assertEqual(result["reason"],"command-id-invalid")
         self.assertEqual(self.store.inspect()["row"]["phase"],"reconciliation-required")
+
+
+class LedgerWriterTests(unittest.TestCase):
+    """Fake-S3 tests for the single conditional ledger writer in closeout."""
+
+    def setUp(self):
+        import base64
+        import hashlib
+        import io
+        from unittest.mock import Mock
+        import bakata_ops_closeout as closer
+        self.closer = closer
+        self.Mock = Mock
+        self.io = io
+        self.hashlib = hashlib
+        self.base64 = base64
+        self.entry = closeout_row()
+        self.other = closeout_row(correlation_id="d" * 64, sha=OTHER,
+                                  admission_sha256="9" * 64, receipt_sha256="8" * 64)
+
+    def _etag(self, raw):
+        return '"' + self.hashlib.md5(raw).hexdigest() + '"'
+
+    def _checksum(self, raw):
+        return self.base64.b64encode(self.hashlib.sha256(raw).digest()).decode()
+
+    def _missing(self):
+        class Missing(Exception):
+            response = {"Error": {"Code": "NoSuchKey"}}
+        return Missing()
+
+    def _existing_client(self, text):
+        raw = text.encode()
+        client = self.Mock()
+        client.get_object.return_value = {
+            "Body": self.io.BytesIO(raw), "ContentLength": len(raw),
+            "ContentType": "application/json", "ServerSideEncryption": "AES256",
+            "ChecksumSHA256": self._checksum(raw), "ETag": self._etag(raw),
+            "VersionId": "ledger-v1"}
+        def put(**kw):
+            return {"VersionId": "ledger-v2", "ETag": self._etag(kw["Body"]),
+                    "ChecksumSHA256": self._checksum(kw["Body"]),
+                    "ServerSideEncryption": "AES256"}
+        client.put_object.side_effect = put
+        return client
+
+    def test_create_when_absent_is_conditional_and_parses(self):
+        client = self.Mock()
+        client.get_object.side_effect = self._missing()
+        def put(**kw):
+            return {"VersionId": "ledger-v1", "ETag": self._etag(kw["Body"]),
+                    "ChecksumSHA256": kw["ChecksumSHA256"],
+                    "ServerSideEncryption": "AES256"}
+        client.put_object.side_effect = put
+        result = self.closer.append_ledger(client, self.entry)
+        self.assertEqual(result["state"], "appended")
+        self.assertEqual(result["version_id"], "ledger-v1")
+        args = client.put_object.call_args.kwargs
+        self.assertEqual(args["Key"], ledger.STORAGE_KEY)
+        self.assertEqual(args["IfNoneMatch"], "*")
+        self.assertNotIn("IfMatch", args)
+        self.assertEqual(args["ChecksumSHA256"], self._checksum(args["Body"]))
+        rows = ledger.parse(args["Body"].decode())
+        self.assertEqual(rows, [ledger.validate(self.entry)])
+
+    def test_dedupe_rerun_never_puts(self):
+        text = ledger.append_closeout("", self.entry)
+        client = self._existing_client(text)
+        result = self.closer.append_ledger(client, self.entry)
+        self.assertEqual(result["state"], "deduplicated")
+        self.assertEqual(result["version_id"], "ledger-v1")
+        client.put_object.assert_not_called()
+
+    def test_existing_object_appends_with_etag_cas(self):
+        text = ledger.append_closeout("", self.other)
+        client = self._existing_client(text)
+        result = self.closer.append_ledger(client, self.entry)
+        self.assertEqual(result["state"], "appended")
+        args = client.put_object.call_args.kwargs
+        self.assertEqual(args["IfMatch"], self._etag(text.encode()))
+        self.assertNotIn("IfNoneMatch", args)
+        rows = ledger.parse(args["Body"].decode())
+        self.assertEqual([row["correlation_id"] for row in rows],
+                         ["d" * 64, CID])
+
+    def test_cas_conflict_and_ambiguous_put_block_without_retry(self):
+        text = ledger.append_closeout("", self.other)
+        for failure in (TimeoutError("lost response"),):
+            client = self._existing_client(text)
+            client.put_object.side_effect = failure
+            with self.assertRaisesRegex(self.closer.Blocked,
+                                        "ledger-reconciliation-required"):
+                self.closer.append_ledger(client, self.entry)
+            client.put_object.assert_called_once()
+        class Conflict(Exception):
+            response = {"Error": {"Code": "PreconditionFailed"}}
+        client = self._existing_client(text)
+        client.put_object.side_effect = Conflict()
+        with self.assertRaisesRegex(self.closer.Blocked,
+                                    "ledger-reconciliation-required"):
+            self.closer.append_ledger(client, self.entry)
+        client.put_object.assert_called_once()
+
+    def test_unverified_existing_object_blocks_without_write(self):
+        text = ledger.append_closeout("", self.other)
+        for mutate in (
+                lambda c: c.get_object.return_value.update(ChecksumSHA256="wrong"),
+                lambda c: c.get_object.return_value.update(ContentType="text/plain"),
+                lambda c: c.get_object.return_value.update(ETag="unquoted"),
+                lambda c: c.get_object.return_value.update(VersionId="null")):
+            client = self._existing_client(text)
+            mutate(client)
+            with self.assertRaisesRegex(self.closer.Blocked, "ledger-unverified"):
+                self.closer.append_ledger(client, self.entry)
+            client.put_object.assert_not_called()
+        # Tampered ledger text (valid checksum, invalid rows) also blocks.
+        client = self._existing_client("{not json}\n")
+        with self.assertRaisesRegex(self.closer.Blocked, "ledger-unverified"):
+            self.closer.append_ledger(client, self.entry)
+        client.put_object.assert_not_called()
+        # A generic read failure is not absence.
+        client = self.Mock()
+        client.get_object.side_effect = RuntimeError("boom")
+        with self.assertRaisesRegex(self.closer.Blocked, "ledger-unverified"):
+            self.closer.append_ledger(client, self.entry)
+        client.put_object.assert_not_called()
+
+    def test_conflicting_existing_ledger_blocks_without_write(self):
+        text = ledger.append_closeout("", self.entry)
+        client = self._existing_client(text)
+        with self.assertRaisesRegex(self.closer.Blocked, "ledger-conflict"):
+            self.closer.append_ledger(
+                client, closeout_row(closed_at="2026-12-11T16:05:00+00:00",
+                                     created="2026-12-11T16:05:00+00:00"))
+        client.put_object.assert_not_called()
+
+    def test_unverified_entry_never_touches_s3(self):
+        client = self.Mock()
+        with self.assertRaisesRegex(self.closer.Blocked, "ledger-invalid-entry"):
+            self.closer.append_ledger(client, closeout_row(verified=False))
+        with self.assertRaisesRegex(self.closer.Blocked, "ledger-evidence-required"):
+            self.closer.append_ledger(client, entry("validated"))
+        client.get_object.assert_not_called()
+        client.put_object.assert_not_called()
 
 
 class DispatchScriptTests(unittest.TestCase):
