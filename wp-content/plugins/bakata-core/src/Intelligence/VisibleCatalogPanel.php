@@ -992,7 +992,7 @@ final class VisibleCatalogPanel
                     WHERE t.identity=%s ORDER BY t.observed_at DESC LIMIT 51 OFFSET %d",$id,$offset);
                 $rows=$wpdb->get_results($sql,ARRAY_A);
                 echo '<p><a class="button" href="'.esc_url(add_query_arg(array_merge($context,['page'=>self::SLUG,'bk_page'=>max(1,min(2000,(int)(self::param('bk_return_page')?:$page)))]),admin_url('admin.php'))).'">Volver al catálogo</a>';
-                if (is_array($rows) && $rows) echo ' <a class="button" href="'.esc_url(add_query_arg(self::sharedFilters($f),ObservedMarketEvidence::url($id))).'">Abrir expediente actual</a>';
+                if (is_array($rows) && $rows) echo ' <a class="button" href="'.esc_url(add_query_arg(self::sharedFilters($f),ObservedMarketEvidence::url($id))).'">Abrir expediente actual</a> <a class="button" href="'.esc_url(add_query_arg(array_merge($context,['page'=>self::SLUG,'bk_simulation'=>$id]),admin_url('admin.php'))).'">Simular rentabilidad</a>';
                 echo '</p>';
             } else {
                 self::filterForm($f);
@@ -1020,6 +1020,22 @@ final class VisibleCatalogPanel
             }
             echo '</div>';
             if ($catalogStatus!=='') echo '<p class="bk-muted">'.esc_html($catalogStatus).'</p>';
+            if ($history && $rows) {
+                $historyLatest=$rows[0];
+                $v=json_decode($historyLatest['payload'],true,12,JSON_THROW_ON_ERROR);
+                $spread=$v['display_price']===null||$v['suggested_price']===null?null:$v['suggested_price']-$v['display_price'];
+                echo '<section class="bk-card bk-history-product-summary"><h3>'.esc_html($v['title']).'</h3>';
+                echo '<p class="bk-muted">'.esc_html('ID '.$v['external_id'].' · SKU '.$v['sku'].' · '.$v['store']).'</p>';
+                echo '<p>Categoría: '.esc_html(($v['category']??'')===''?'Sin categoría registrada':$v['category']).' · Bodega: '.esc_html($v['warehouse']).'</p>';
+                echo AdminCharts::kpis([
+                    ['label'=>'Precio mostrado','value'=>self::number($v['display_price'])],
+                    ['label'=>'Precio sugerido','value'=>self::number($v['suggested_price'])],
+                    ['label'=>'Diferencia sugerido − mostrado','value'=>$spread===null?'Sin dato':self::number($spread)],
+                    ['label'=>'Stock mostrado','value'=>self::number($v['display_stock'])],
+                    ['label'=>'Última captura','value'=>self::localTime($historyLatest['observed_at'])],
+                ]);
+                echo '</section>';
+            }
             if (!$history && $f['bk_view']==='cards') {
                 self::renderCards($rows,array_merge($context,['bk_return_page'=>$page,'bk_page'=>1]));
             } else {
