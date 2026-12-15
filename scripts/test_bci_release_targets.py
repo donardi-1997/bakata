@@ -81,6 +81,19 @@ class ReleaseTargetTests(unittest.TestCase):
             self.assertNotIn("172.26.0.229", (root / relative).read_text(encoding="utf-8"), relative)
             self.assertIn(f"listen {ip}:", (root / relative).read_text(encoding="utf-8"), relative)
 
+    def test_composite_contract_matches_upstream_identity(self):
+        root = Path(__file__).resolve().parents[1]
+        identity = json.loads((root / "infra/ops-control/bakata-composite-runtime-v1.json").read_text())["identity"]
+        wp, db = identity["containers"]["wordpress"], identity["containers"]["database"]
+        self.assertEqual(wp["name"], upstream.WP)
+        self.assertEqual(wp["purpose_label"], upstream.PURPOSE)
+        self.assertEqual("wordpress@" + wp["image"], upstream.WP_IMAGE)
+        self.assertEqual(db["name"], upstream.DB)
+        self.assertEqual("mariadb@" + db["image"], upstream.DB_IMAGE)
+        self.assertEqual(identity["network"]["name"], upstream.NETWORK)
+        self.assertEqual(identity["volumes"]["wordpress"], upstream.WP_VOLUME)
+        self.assertEqual(identity["volumes"]["database"], upstream.DB_VOLUME)
+
     def test_retired_production_binding_cannot_be_reused(self):
         old_node = "mi-03c850e1e5e8f0cc5"
         old_digest = direct.digest({"account": targets.ACCOUNT, "region": targets.REGION,
@@ -266,6 +279,7 @@ class PrivateUpstreamTests(unittest.TestCase):
         self.assertEqual(sock.count("ListenStream="), 1)
         self.assertIn("DynamicUser=yes", proxy)
         self.assertIn("IPAddressDeny=any", proxy)
+        self.assertIn("IPAddressAllow=127.0.0.0/8 " + str(upstream.SUBNET), proxy)
         self.assertIn("EnvironmentFile=/run/bakata-wordpress-upstream/endpoint.env", proxy)
         self.assertNotIn("docker.sock", proxy)
         self.assertIn("RemainAfterExit=yes", prep)

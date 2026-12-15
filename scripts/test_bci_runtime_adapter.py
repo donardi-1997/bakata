@@ -53,6 +53,12 @@ class AdapterValidationTests(unittest.TestCase):
         self.assertEqual(self.adapter.release_of(container()), RELEASE)
         self.assertEqual(len(config["Env"]), 4)
 
+    def test_absent_purpose_label_matches_reviewed_empty_value(self):
+        for labels in ({}, None):
+            row = container()
+            row["Config"]["Labels"] = labels
+            self.adapter._validate(row, RELEASE)
+
     def test_rejects_identity_mount_and_privilege_drift(self):
         mutations = {
             "Config__Image": "wordpress:latest",

@@ -14,6 +14,7 @@ import unittest
 import uuid
 
 from bakata_candidate_runtime_layer import stage_mp_layer, verify_runtime_release
+import bakata_prod_upstream as upstream
 from bakata_prod_release_executor import _point
 from bakata_prod_runtime_adapter import RuntimeAdapter
 from test_bci_runtime_manifest import build_release, unseal
@@ -162,7 +163,7 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
                 mounts += ["--mount", f"type=bind,source={release / relative},"
                            f"target=/var/www/html/{relative},readonly"]
             self.docker("run", "-d", "--pull=never", "--name", self.wp, "--network", self.network,
-                        "--label", "bakata.purpose=isolated-wp-recovery",
+                        "--label", "bakata.purpose=" + upstream.PURPOSE,
                         "--label", "bakata.release=" + first.name, "--restart", "no",
                         *mounts, "-e", "WORDPRESS_DB_HOST=" + self.db,
                         "-e", "WORDPRESS_DB_NAME=proof", "-e", "WORDPRESS_DB_USER=proof",

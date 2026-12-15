@@ -131,7 +131,7 @@ class RuntimeAdapter:
         _require(host.get("Privileged") is False and not host.get("CapAdd")
                 and not host.get("Devices") and host.get("AutoRemove") is False,
                 "unexpected-container-privileges")
-        _require((config.get("Labels") or {}).get("bakata.purpose") == upstream.PURPOSE,
+        _require(((config.get("Labels") or {}).get("bakata.purpose") or "") == upstream.PURPOSE,
                  "unexpected-container-purpose")
         if self.desktop_bind_translation:
             _require((config.get("Labels") or {}).get("bakata.release") == release.name,
