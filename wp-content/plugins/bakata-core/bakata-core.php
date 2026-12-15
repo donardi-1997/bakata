@@ -18,6 +18,10 @@ defined('ABSPATH') || exit;
 require_once __DIR__ . '/src/Commerce/CatalogProxy.php';
 add_action('plugins_loaded', [\Bakata\Core\Commerce\CatalogProxy::class, 'register'], 30);
 
+require_once __DIR__ . '/src/Commerce/CategoryNameMapper.php';
+require_once __DIR__ . '/src/Commerce/DropifyCategoryNameFilter.php';
+add_action('plugins_loaded', [\Bakata\Core\Commerce\DropifyCategoryNameFilter::class, 'register'], 30);
+
 require_once __DIR__ . '/src/WhatsApp/Contracts.php';
 require_once __DIR__ . '/src/WhatsApp/DryRun.php';
 require_once __DIR__ . '/src/WhatsApp/Config.php';
