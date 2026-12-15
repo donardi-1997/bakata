@@ -1045,8 +1045,12 @@ class ReleaseRequestIntegrationTests(unittest.TestCase):
         prefix="arn:aws:s3:::"+api.BUCKET+"/observability/releases/production/"
         history=prefix+"dispatch-history/*"
         latch=prefix+"dispatch-latch.json"
+        closeout=prefix+"dispatch-closeout/*"
+        receipts=prefix+"receipts/*"
         both=[history,latch]
         role="arn:aws:iam::"+api.ACCOUNT+":role/BakataControlProductionDispatcher"
+        closeout_role="arn:aws:iam::"+api.ACCOUNT+":role/BakataControlProductionCloseout"
+        publisher_role="arn:aws:iam::"+api.ACCOUNT+":role/bakata-control-receipt-publisher"
         expected=[
             ("DenyForeignDispatchWriter","s3:PutObject",both,{"ArnNotEquals":{"aws:PrincipalArn":role}}),
             ("DenyNonConditionalDispatchHistoryWrite","s3:PutObject",history,{"StringNotEqualsIfExists":{"s3:if-none-match":"*"}}),
@@ -1056,6 +1060,14 @@ class ReleaseRequestIntegrationTests(unittest.TestCase):
             ("DenyDualDispatchLatchConditions","s3:PutObject",latch,{"Null":{"s3:if-match":"false","s3:if-none-match":"false"}}),
             ("DenyUnencryptedDispatchWrite","s3:PutObject",both,{"StringNotEqualsIfExists":{"s3:x-amz-server-side-encryption":"AES256"}}),
             ("DenyDispatchDeletion",["s3:DeleteObject","s3:DeleteObjectVersion"],both,None),
+            ("DenyForeignCloseoutWriter","s3:PutObject",closeout,{"ArnNotEquals":{"aws:PrincipalArn":closeout_role}}),
+            ("DenyNonConditionalCloseoutWrite","s3:PutObject",closeout,{"StringNotEqualsIfExists":{"s3:if-none-match":"*"}}),
+            ("DenyUnencryptedCloseoutWrite","s3:PutObject",closeout,{"StringNotEqualsIfExists":{"s3:x-amz-server-side-encryption":"AES256"}}),
+            ("DenyCloseoutDeletion",["s3:DeleteObject","s3:DeleteObjectVersion"],closeout,None),
+            ("DenyForeignReceiptWriter","s3:PutObject",receipts,{"ArnNotEquals":{"aws:PrincipalArn":publisher_role}}),
+            ("DenyNonConditionalReceiptWrite","s3:PutObject",receipts,{"StringNotEqualsIfExists":{"s3:if-none-match":"*"}}),
+            ("DenyUnencryptedReceiptWrite","s3:PutObject",receipts,{"StringNotEqualsIfExists":{"s3:x-amz-server-side-encryption":"AES256"}}),
+            ("DenyReceiptDeletion",["s3:DeleteObject","s3:DeleteObjectVersion"],receipts,None),
         ]
         guards=[]
         for sid,action,resource,condition in expected:
@@ -1072,7 +1084,9 @@ class ReleaseRequestIntegrationTests(unittest.TestCase):
         for rule in rules:
             self.assertFalse(any(key.startswith(rule["Prefix"]) for key in
                      ("observability/releases/production/dispatch-latch.json",
-                      "observability/releases/production/dispatch-history/"+("a"*64)+".json")))
+                      "observability/releases/production/dispatch-history/"+("a"*64)+".json",
+                      "observability/releases/production/dispatch-closeout/"+("a"*64)+".json",
+                      "observability/releases/production/receipts/"+("a"*64)+".json")))
         self.assertEqual(set(storage["Resources"]),{"PackageBucket","PackagePolicy"})
 
     def test_dual_membership_owner_and_disabled_handler(self):

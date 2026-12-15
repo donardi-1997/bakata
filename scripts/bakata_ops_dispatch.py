@@ -92,10 +92,13 @@ def pins(plan):
             "github_digest": "sha256:" + binding["github_artifact_sha256"]}
 
 
-def prepare_request(plan, authorization):
+def prepare_request(plan, authorization, run_id, run_attempt):
     """Reuse the reviewed deploy contract for the exact SSM payload."""
+    if not all(requests._positive(value) for value in (run_id, run_attempt)):
+        raise Blocked("invalid-run")
     request = deploy.build(plan, authorization)
-    rehearsal = deploy.rehearsal(plan, request, root=ROOT)
+    rehearsal = deploy.rehearsal(plan, request, root=ROOT,
+                                 run_id=run_id, run_attempt=run_attempt)
     return request, rehearsal["ssm_payload"]
 
 
@@ -126,7 +129,7 @@ def publish_intake(client, row, raw):
 
 def execute(plan, *, authorization, owner_sub, run_id, run_attempt,
             intake, durable, send, now):
-    request, payload = prepare_request(plan, authorization)
+    request, payload = prepare_request(plan, authorization, run_id, run_attempt)
     row, raw, request_sha256 = reservation(plan, owner_sub, now)
     if row["correlation_id"] != request.get("correlation_id"):
         raise Blocked("correlation-mismatch")

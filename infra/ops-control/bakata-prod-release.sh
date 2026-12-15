@@ -5,4 +5,8 @@ sha=$1
 cid=$2
 printf '%s' "$sha" | grep -Eqx '[0-9a-f]{40}'
 printf '%s' "$cid" | grep -Eqx '[0-9a-f]{64}'
-exec /usr/bin/python3 /usr/local/lib/bakata/release_executor.py --sha "$sha" --correlation-id "$cid"
+status=0
+/usr/bin/python3 /usr/local/lib/bakata/release_executor.py --sha "$sha" --correlation-id "$cid" || status=$?
+# Publish evidence after the transaction; never change its exit status.
+/usr/bin/python3 /usr/local/lib/bakata/scripts/publish_release_receipt.py || echo "receipt-unavailable" >&2
+exit "$status"

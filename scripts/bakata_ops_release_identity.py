@@ -110,8 +110,8 @@ def expected_execution_contract():
         },
         "dispatcher_actor_id": None, "dispatcher_identity_verified": False,
         "document": {
-            "name": "Bakata-Prod-Deploy", "version": "1", "hash_type": "Sha256",
-            "hash": "5fe93a634504e74681e19afef99518e5ce3c2f78c46d130a152e5ac580922949",
+            "name": "Bakata-Prod-Deploy", "version": "2", "hash_type": "Sha256",
+            "hash": "3b12b7af8c458c1fa5401626ef91df171439c8a40db4fae3934d78e804821cc9",
         },
         "inline_policy": {"Version": "2012-10-17", "Statement": [{
             "Sid": "SendOnlyReviewedProductionDocumentToRegisteredNode",

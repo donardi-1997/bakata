@@ -12,7 +12,7 @@
     "source": "infra/ssm/Bakata-Prod-Deploy.json",
     "executable": "/usr/local/sbin/bakata-prod-release",
     "installed": true,
-    "version": "1",
+    "version": "2",
     "status": "Active",
     "matches_source": true
   },

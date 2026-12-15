@@ -412,6 +412,7 @@ class DispatchLatchTests(unittest.TestCase):
         arn="arn:aws:s3:::"+self.requests.BUCKET
         latch=arn+"/"+self.latch.KEY
         history=arn+"/"+self.latch.HISTORY_PREFIX+"*.json"
+        closeout=arn+"/"+self.latch.CLOSEOUT_PREFIX+"*.json"
         requests=arn+"/"+self.requests.PREFIX+"*.json"
         owner={"s3:ResourceAccount":self.requests.ACCOUNT}
         def allow(sid, action, resource, condition):
@@ -424,11 +425,26 @@ class DispatchLatchTests(unittest.TestCase):
                   {"StringEquals":dict(owner,**{"s3:prefix":self.latch.KEY}),"NumericLessThanEquals":{"s3:max-keys":"1"}}),
             allow("CreateDispatchHistory","s3:PutObject",history,
                   {"StringEquals":dict(owner,**{"s3:if-none-match":"*","s3:x-amz-server-side-encryption":"AES256"})}),
+            allow("ReadDispatchCloseout","s3:GetObject",closeout,{"StringEquals":owner}),
             allow("CreateLatch","s3:PutObject",latch,
                   {"StringEquals":dict(owner,**{"s3:if-none-match":"*","s3:x-amz-server-side-encryption":"AES256"}),"Null":{"s3:if-match":"true"}}),
             allow("CompareAndSwapLatch","s3:PutObject",latch,
                   {"StringEquals":dict(owner,**{"s3:x-amz-server-side-encryption":"AES256"}),"Null":{"s3:if-match":"false","s3:if-none-match":"true"},"StringNotEquals":{"s3:if-match":"*"}}),
         ])
+
+    def test_closeout_proposed_policy_isolated(self):
+        proposed=json.loads((ROOT/"infra/iam/bakata-prod-closeout.proposed.json").read_text())
+        self.assertIsNone(proposed["trust_policy"])
+        self.assertFalse(proposed["activation"])
+        self.assertFalse(proposed["execution_authority"])
+        statements=proposed["inline_policy"]["Statement"]
+        self.assertEqual([s["Sid"] for s in statements],
+                         ["ReadCurrentLatch","ReadDispatchCloseout","ReadPinnedReceipt","CreateCloseout"])
+        self.assertEqual(statements[2]["Action"],"s3:GetObjectVersion")
+        self.assertIn("/receipts/*.json",statements[2]["Resource"])
+        self.assertEqual(statements[3]["Action"],"s3:PutObject")
+        self.assertIn("dispatch-closeout/*.json",statements[3]["Resource"])
+        self.assertEqual(statements[3]["Condition"]["StringEquals"]["s3:if-none-match"],"*")
 
     def test_target_exclusive_and_no_expiry(self):
         import datetime as dt
