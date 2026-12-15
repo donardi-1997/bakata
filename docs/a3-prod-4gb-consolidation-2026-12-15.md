@@ -133,8 +133,11 @@ No se consultó Cost Explorer para evitar cargos de API adicionales.
   `scripts/bakata_ops_targets.py`, `infra/ops-control/*` (observadores,
   bindings, colectores) y sus tests. La reconciliación de código debe ser un
   bloque propio con Full CI; no se reescribieron esos valores aquí.
-- No hay alarmas Lightsail ni notificación externa; Control depende del
-  colector y de su rebinding IAM (D).
+- No hay alarmas Lightsail. Existen los temas SNS `bakata-budget-alerts` (con
+  suscripción email del operador) y `bakata-dev-backup-alerts` (sin
+  suscriptores); las alarmas CloudWatch existentes no tienen acciones. Falta
+  cablear una alarma de backup/servidor a un destino con suscriptor (cambio de
+  AWS pendiente de autorización) y el rebinding IAM del colector (D).
 
 ## 8. Validación local
 
