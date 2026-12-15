@@ -489,6 +489,34 @@ class DispatchLatchTests(unittest.TestCase):
         with self.assertRaisesRegex(self.latch.Blocked,"request-already-seen"):
             self.reserve(OTHER,103)
 
+    def test_verified_closeout_unlocks_the_next_generation(self):
+        first=self.reserve()
+        with self.assertRaisesRegex(self.latch.Blocked,"invalid-closeout-phase"):
+            self.store.closeout(first,receipt_version="receipt-v1",
+                                receipt_sha256="a"*64,admission_sha256="b"*64,now=self.now)
+        claim=self.store.advance(first,"send-intent",now=self.now)
+        command="12345678-1234-1234-1234-123456789abc"
+        claim=self.store.advance(claim,"command-recorded",now=self.now,command_id=command)
+        with self.assertRaisesRegex(self.latch.Blocked,"target-held"):
+            self.reserve(OTHER,102)
+        closed=self.store.closeout(claim,receipt_version="receipt-v1",
+                                   receipt_sha256="a"*64,admission_sha256="b"*64,now=self.now)
+        self.assertEqual((closed["command_id"],closed["generation"]),(command,1))
+        second=self.reserve(OTHER,103)
+        self.assertEqual(second["row"]["generation"],2)
+
+    def test_tampered_closeout_does_not_unlock(self):
+        first=self.reserve()
+        claim=self.store.advance(first,"send-intent",now=self.now)
+        command="12345678-1234-1234-1234-123456789abc"
+        claim=self.store.advance(claim,"command-recorded",now=self.now,command_id=command)
+        self.store.closeout(claim,receipt_version="receipt-v1",
+                            receipt_sha256="a"*64,admission_sha256="b"*64,now=self.now)
+        key=self.latch.HISTORY_PREFIX+first["row"]["correlation_id"]+"-closeout.json"
+        self.objects[key]["raw"]=b"{}"
+        with self.assertRaises(self.latch.Blocked):
+            self.reserve(OTHER,103)
+
     def test_dispatch_once_sends_exactly_once_and_records(self):
         import release_dispatch as dispatch
         claim=self.reserve()
