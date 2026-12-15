@@ -46,8 +46,8 @@ class _Row:
 
 
 class _RRSet:
-    def __init__(self, rdtype, *rows):
-        self.rdtype, self._rows = rdtype, rows
+    def __init__(self, rdtype, *rows, name="api.dropi.co."):
+        self.rdtype, self._rows, self.name = rdtype, rows, name
         self.ttl = min(row.ttl for row in rows)
 
     def __iter__(self):
@@ -188,15 +188,22 @@ class CommerceProxyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gateway.answer_ttl(_Answer(_RRSet("A", _Row("1.1.1.1", 0))))
 
-    def test_a_records_only_returns_a_rows(self):
+    def test_a_records_only_returns_owned_a_rows(self):
+        host = gateway.REQUIRED_PROVIDER
         with patch.dict(sys.modules, fake_dns([], [])):
-            answer = _Answer(_RRSet("CNAME", _Row("alias")),
-                             _RRSet("A", _Row("1.1.1.1"), _Row("8.8.8.8")),
-                             _RRSet("A", _Row("9.9.9.9")))
-            self.assertEqual(gateway.a_records(answer),
+            answer = _Answer(_RRSet("CNAME", _Row("alias"), name=host),
+                             _RRSet("A", _Row("1.1.1.1"), _Row("8.8.8.8"),
+                                    name=host),
+                             _RRSet("A", _Row("9.9.9.9"),
+                                    name=host.upper().rstrip(".")))
+            self.assertEqual(gateway.a_records(answer, host),
                              ("1.1.1.1", "8.8.8.8", "9.9.9.9"))
             self.assertEqual(gateway.a_records(
-                _Answer(_RRSet("AAAA", _Row("::1")))), ())
+                _Answer(_RRSet("AAAA", _Row("::1"), name=host)), host), ())
+            for owner in ["cdn.example.", "api.dropi.co.evil."]:
+                with self.subTest(owner=owner), self.assertRaises(ValueError):
+                    gateway.a_records(
+                        _Answer(_RRSet("A", _Row("1.1.1.1"), name=owner)), host)
 
     def test_atomic_set_update_per_provider(self):
         for host in gateway.HOSTS:
@@ -379,15 +386,17 @@ class CommerceProxyTests(unittest.TestCase):
     def test_dns_provider_down_or_expired_does_not_affect_other(self):
         dropi, mercado = gateway.HOSTS
         future = time.monotonic() + 60
-        for failed in [((), 0.0), (("1.1.1.1",), 0.0)]:
-            with self.subTest(failed=failed):
-                snapshots = {dropi: failed, mercado: (("8.8.8.8",), future)}
-                reply = self.serve(_Question(dropi, "A"), snapshots)
-                self.assertEqual(reply.rcode, "SERVFAIL")
-                reply = self.serve(_Question(mercado, "A"), snapshots)
-                self.assertIsNone(reply.rcode)
-                self.assertEqual(reply.answer[0][0], mercado)
-                self.assertEqual(reply.answer[0][-1], "8.8.8.8")
+        for failed_host, healthy_host in [(dropi, mercado), (mercado, dropi)]:
+            for failed in [((), 0.0), (("1.1.1.1",), 0.0)]:
+                with self.subTest(host=failed_host, failed=failed):
+                    snapshots = {failed_host: failed,
+                                 healthy_host: (("8.8.8.8",), future)}
+                    reply = self.serve(_Question(failed_host, "A"), snapshots)
+                    self.assertEqual(reply.rcode, "SERVFAIL")
+                    reply = self.serve(_Question(healthy_host, "A"), snapshots)
+                    self.assertIsNone(reply.rcode)
+                    self.assertEqual(reply.answer[0][0], healthy_host)
+                    self.assertEqual(reply.answer[0][-1], "8.8.8.8")
 
     def test_one_provider_failure_keeps_other_fresh(self):
         dropi, mercado = gateway.HOSTS
@@ -412,20 +421,51 @@ class CommerceProxyTests(unittest.TestCase):
             replace.assert_called_once_with(mercado, ("8.8.8.8",), 30)
             self.assertGreater(gateway.SNAPSHOTS[mercado][1], time.monotonic())
 
-    def test_refresh_host_rejects_mixed_answer_without_touching_other(self):
+    def test_refresh_host_rejects_bad_answer_without_touching_other(self):
         dropi, mercado = gateway.HOSTS
-        answer = _Answer(_RRSet("A", _Row("1.1.1.1", 60), _Row("127.0.0.1", 60)))
         other = (("8.8.8.8",), time.monotonic() + 60)
-        snapshots = {dropi: ((), 0.0), mercado: other}
-        with patch.dict(sys.modules, fake_dns([], [])), \
-             patch.dict(gateway.SNAPSHOTS, snapshots, clear=True), \
-             patch.object(gateway, "resolve_once", return_value=answer), \
-             patch.object(gateway, "nft") as nft, patch.object(gateway, "print"):
-            gateway.refresh_host(dropi)
-            self.assertEqual(gateway.SNAPSHOTS[dropi], ((), 0.0))
-            self.assertEqual(gateway.SNAPSHOTS[mercado], other)
-        nft.assert_called_once_with(
-            f"flush set inet commerce {gateway.PROVIDERS[dropi]}\n")
+        answers = [
+            _Answer(_RRSet("A", _Row("1.1.1.1", 60), _Row("127.0.0.1", 60),
+                           name=dropi)),
+            _Answer(_RRSet("A", _Row("1.1.1.1", 60), name=mercado)),
+            _Answer(_RRSet("AAAA", _Row("::1", 60), name=dropi)),
+        ]
+        for answer in answers:
+            with self.subTest(answer=answer), \
+                 patch.dict(sys.modules, fake_dns([], [])), \
+                 patch.dict(gateway.SNAPSHOTS, {dropi: ((), 0.0), mercado: other},
+                            clear=True), \
+                 patch.object(gateway, "resolve_once", return_value=answer), \
+                 patch.object(gateway, "nft") as nft, \
+                 patch.object(gateway, "print"):
+                gateway.refresh_host(dropi)
+                self.assertEqual(gateway.SNAPSHOTS[dropi], ((), 0.0))
+                self.assertEqual(gateway.SNAPSHOTS[mercado], other)
+                nft.assert_called_once_with(
+                    f"flush set inet commerce {gateway.PROVIDERS[dropi]}\n")
+
+    def test_mercado_failure_clears_its_set_but_dropi_stays_healthy(self):
+        dropi, mercado = gateway.HOSTS
+        def resolve(host):
+            if host == mercado:
+                raise OSError("fixture")
+            return object()
+        snapshots = {dropi: (("1.1.1.1",), time.monotonic() + 60),
+                     mercado: (("8.8.8.8",), time.monotonic() + 60)}
+        with patch.dict(gateway.SNAPSHOTS, snapshots, clear=True), \
+             patch.object(gateway, "resolve_once", side_effect=resolve), \
+             patch.object(gateway, "a_records", return_value=("1.1.1.1",)), \
+             patch.object(gateway, "answer_ttl", return_value=30), \
+             patch.object(gateway, "replace_addresses"), \
+             patch.object(gateway, "clear_addresses") as clear, \
+             patch.object(gateway, "health") as health, \
+             patch.object(gateway, "print"):
+            gateway.refresh_host(mercado)
+            self.assertEqual(gateway.SNAPSHOTS[mercado], ((), 0.0))
+            self.assertTrue(gateway.SNAPSHOTS[dropi][0])
+            self.assertTrue(gateway.publish_health())
+            clear.assert_called_once_with(mercado)
+            self.assertEqual(health.call_args.args[0], True)
 
     def test_refresh_loop_schedules_each_provider_independently(self):
         dropi, mercado = gateway.HOSTS
@@ -444,34 +484,44 @@ class CommerceProxyTests(unittest.TestCase):
         self.assertEqual(calls.count(mercado), 2)
         self.assertEqual(clock.sleeps, [2, 2, 2, 2, 2, 2])
 
-    def test_health_requires_every_provider_fresh(self):
+    def test_health_aggregates_from_required_provider(self):
         dropi, mercado = gateway.HOSTS
         future = time.monotonic() + 60
-        for snapshots, expected in [
+        cases = [
             ({dropi: (("1.1.1.1",), future), mercado: (("8.8.8.8",), future)}, True),
-            ({dropi: (("1.1.1.1",), future), mercado: ((), 0.0)}, False),
+            ({dropi: (("1.1.1.1",), future), mercado: ((), 0.0)}, True),
+            ({dropi: (("1.1.1.1",), future), mercado: (("8.8.8.8",), 0.0)}, True),
             ({dropi: ((), 0.0), mercado: (("8.8.8.8",), future)}, False),
             ({dropi: (("1.1.1.1",), 0.0), mercado: (("8.8.8.8",), future)}, False),
-        ]:
+            ({dropi: ((), 0.0), mercado: ((), 0.0)}, False),
+        ]
+        for snapshots, expected in cases:
             with self.subTest(expected=expected), \
                  patch.dict(gateway.SNAPSHOTS, snapshots, clear=True), \
                  patch.object(gateway, "health") as health:
                 self.assertEqual(gateway.publish_health(), expected)
+                self.assertEqual(health.call_args.args[0], expected)
                 if expected:
-                    self.assertTrue(health.call_args.args[0])
                     self.assertGreater(health.call_args.args[1], 0)
-                else:
-                    health.assert_called_once_with(False)
+                providers = health.call_args.kwargs["providers"]
+                for host in gateway.HOSTS:
+                    addresses, expiry = snapshots[host]
+                    self.assertEqual(providers[gateway.PROVIDERS[host]]["ok"],
+                                     bool(addresses) and expiry > time.monotonic())
 
-    def test_publish_health_ttl_is_minimum_remaining(self):
+    def test_publish_health_ttl_follows_required_provider(self):
         dropi, mercado = gateway.HOSTS
-        with patch.object(gateway.time, "monotonic", return_value=100.0), \
-             patch.dict(gateway.SNAPSHOTS, {dropi: (("1.1.1.1",), 110.0),
-                                           mercado: (("8.8.8.8",), 140.0)},
-                        clear=True), \
-             patch.object(gateway, "health") as health:
-            self.assertTrue(gateway.publish_health())
-        health.assert_called_once_with(True, 10.0)
+        for dropi_expiry, mercado_expiry, expected_ttl in [
+                (110.0, 140.0, 10.0), (140.0, 110.0, 40.0)]:
+            with self.subTest(expected_ttl=expected_ttl), \
+                 patch.object(gateway.time, "monotonic", return_value=100.0), \
+                 patch.dict(gateway.SNAPSHOTS,
+                            {dropi: (("1.1.1.1",), dropi_expiry),
+                             mercado: (("8.8.8.8",), mercado_expiry)},
+                            clear=True), \
+                 patch.object(gateway, "health") as health:
+                self.assertTrue(gateway.publish_health())
+            self.assertEqual(health.call_args.args, (True, expected_ttl))
 
     def health_cli(self, content):
         with tempfile.TemporaryDirectory() as directory:
@@ -485,11 +535,24 @@ class CommerceProxyTests(unittest.TestCase):
                 return gateway.main()
 
     def test_health_cli_fails_closed(self):
-        self.assertEqual(self.health_cli(
-            json.dumps({"ok": True, "until": time.time() + 60})), 0)
-        for content in [json.dumps({"ok": True, "until": time.time() - 1}),
-                        json.dumps({"ok": False, "until": time.time() + 60}),
-                        None, "{not json"]:
+        provider = gateway.PROVIDERS[gateway.REQUIRED_PROVIDER]
+        future = time.time() + 60
+        for content in [
+                json.dumps({"ok": True, "until": future}),
+                json.dumps({"ok": True, "until": future, "providers": {
+                    provider: {"ok": True, "until": future}}})]:
+            with self.subTest(content=content):
+                self.assertEqual(self.health_cli(content), 0)
+        for content in [
+                json.dumps({"ok": True, "until": time.time() - 1}),
+                json.dumps({"ok": False, "until": future}),
+                None, "{not json", "[]",
+                json.dumps({"ok": True, "until": future, "providers": {
+                    provider: {"ok": False, "until": future}}}),
+                json.dumps({"ok": True, "until": future, "providers": {
+                    provider: {"ok": True, "until": time.time() - 1}}}),
+                json.dumps({"ok": True, "until": future, "providers": {
+                    "mercadopago": {"ok": True, "until": future}}})]:
             with self.subTest(content=content):
                 self.assertEqual(self.health_cli(content), 1)
 
