@@ -17,23 +17,23 @@
   "identity": {
     "containers": {
       "wordpress": {
-        "name": "bakata-recovery-wp-v3-20261208",
+        "name": "bakata-cutover-wp",
         "image": "sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5",
-        "purpose_label": "isolated-wp-recovery"
+        "purpose_label": ""
       },
       "database": {
-        "name": "bakata-recovery-db-v3-20261208",
+        "name": "bakata-cutover-db",
         "image": "sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5"
       }
     },
     "network": {
-      "name": "bakata-recovery-internal-v3-20261208",
+      "name": "bakata-cutover-net-v1",
       "internal": true,
       "driver": "bridge"
     },
     "volumes": {
-      "wordpress": "bakata-recovery-wp-data-v3-20261208",
-      "database": "bakata-recovery-db-data-v3-20261208"
+      "wordpress": "bakata-cutover-wp-data-v1",
+      "database": "bakata-cutover-db-data-v1"
     }
   },
   "startup": {

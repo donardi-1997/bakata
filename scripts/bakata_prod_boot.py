@@ -28,10 +28,8 @@ def validate_pinned(net, wp, db, release):
                      and set(net.get("Containers") or {}) <= {wp["id"], db["id"]},
                      "boot-network-members-drift")
     for row, name, image, dest, vol in (
-        (wp, upstream.WP, upstream.WP_IMAGE, "/var/www/html",
-         "bakata-recovery-wp-data-v3-20261208"),
-        (db, upstream.DB, upstream.DB_IMAGE, "/var/lib/mysql",
-         "bakata-recovery-db-data-v3-20261208"),
+        (wp, upstream.WP, upstream.WP_IMAGE, "/var/www/html", upstream.WP_VOLUME),
+        (db, upstream.DB, upstream.DB_IMAGE, "/var/lib/mysql", upstream.DB_VOLUME),
     ):
         upstream.require(row["name"] == "/" + name
                          and row["image"] == image and row["purpose"] == upstream.PURPOSE

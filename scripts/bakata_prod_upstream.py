@@ -15,10 +15,13 @@ import re
 import tempfile
 
 HOST = "ip-172-26-7-217"
-WP = "bakata-recovery-wp-v3-20261208"
-DB = "bakata-recovery-db-v3-20261208"
-NETWORK = "bakata-recovery-internal-v3-20261208"
-SUBNET = ipaddress.ip_network("172.20.0.0/16")
+# Observed runtime identity on the 4GB production host (2026-12-15).
+WP = "bakata-cutover-wp"
+DB = "bakata-cutover-db"
+WP_VOLUME = "bakata-cutover-wp-data-v1"
+DB_VOLUME = "bakata-cutover-db-data-v1"
+NETWORK = "bakata-cutover-net-v1"
+SUBNET = ipaddress.ip_network("172.19.0.0/16")
 WP_IMAGE = "wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5"
 DB_IMAGE = "mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5"
 RELEASES = Path("/srv/bakata/releases")
@@ -29,7 +32,8 @@ RELEASE_NAME = re.compile(r"[0-9a-f]{40}-[0-9a-f]{64}")
 CODE_MOUNTS = ("wp-content/themes/bakata", "wp-content/plugins/bakata-core")
 OPTIONAL_MOUNTS = ("wp-content/plugins/woocommerce-mercadopago",)
 STATE = Path("/run/bakata-wordpress-upstream")
-PURPOSE = "isolated-wp-recovery"
+# The cutover runtime has no purpose label; the empty value is the observed one.
+PURPOSE = ""
 FORMAT = ('{"id":{{json .Id}},"name":{{json .Name}},'
           '"image":{{json .Config.Image}},'
           '"purpose":{{json (index .Config.Labels "bakata.purpose")}},'
@@ -96,8 +100,8 @@ def resolve(net, wp, db, release):
             "unexpected-network-members")
     addresses = []
     for row, name, image, volume, dest in (
-            (wp, WP, WP_IMAGE, "bakata-recovery-wp-data-v3-20261208", "/var/www/html"),
-            (db, DB, DB_IMAGE, "bakata-recovery-db-data-v3-20261208", "/var/lib/mysql")):
+            (wp, WP, WP_IMAGE, WP_VOLUME, "/var/www/html"),
+            (db, DB, DB_IMAGE, DB_VOLUME, "/var/lib/mysql")):
         require(row["name"] == "/" + name and row["image"] == image
                 and row["purpose"] == PURPOSE and row["running"] is True
                 and row["network"] == NETWORK and row["ports"] == {}

@@ -12,9 +12,9 @@ RELEASE = PurePosixPath("/srv/bakata/releases/" + "a" * 40 + "-" + "b" * 64)
 SECRET = "TOP-SECRET-ENV-VALUE"
 
 
-def container(name="bakata-recovery-wp-v3-20261208", release=RELEASE, mp=True, **changes):
+def container(name=upstream.WP, release=RELEASE, mp=True, **changes):
     mounts = [{"Destination": "/var/www/html", "Type": "volume",
-               "Name": "bakata-recovery-wp-data-v3-20261208", "RW": True}]
+               "Name": upstream.WP_VOLUME, "RW": True}]
     relatives = ["wp-content/themes/bakata", "wp-content/plugins/bakata-core"]
     if mp:
         relatives.append("wp-content/plugins/woocommerce-mercadopago")
