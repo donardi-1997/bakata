@@ -51,10 +51,10 @@ def fingerprint(path):
 
 
 def main():
-    result = {"candidate": "bakata-prod-2gb", "aws_trust_changed": False,
+    result = {"candidate": "bakata-prod-4gb", "aws_trust_changed": False,
               "service_started": False, "private_key_replaced": False}
     try:
-        if os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-0-229":
+        if os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-7-217":
             raise ValueError("wrong-host")
         cert, key = AUTHORITY / "ca.crt", AUTHORITY / "ca.key"
         paths = (AUTHORITY, cert, key, LEAF, INITIAL)

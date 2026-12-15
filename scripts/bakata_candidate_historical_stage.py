@@ -33,7 +33,7 @@ def main():
               "artifact_sha256": ARTIFACT_SHA, "activated": False}
     try:
         if (os.geteuid() != 0
-                or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-0-229"
+                or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-7-217"
                 or not BASE.is_dir() or BASE.is_symlink()
                 or not RELEASES.is_dir() or RELEASES.is_symlink()):
             raise ValueError("candidate-or-staging-preflight")

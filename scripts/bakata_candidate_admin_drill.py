@@ -95,12 +95,12 @@ def probe():
 
 
 def main():
-    result = {"schema": "bakata-candidate-admin-probe-v1", "candidate": "bakata-prod-2gb",
+    result = {"schema": "bakata-candidate-admin-probe-v1", "candidate": "bakata-prod-4gb",
               "production_activated": False, "public_ports": False}
     created = False
     try:
         if (os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip()
-                != "ip-172-26-0-229"):
+                != "ip-172-26-7-217"):
             raise ValueError("wrong-candidate")
         if any(p.exists() or p.is_symlink() for p in (SECRET, RECEIPT)):
             raise ValueError("probe-file-already-exists")

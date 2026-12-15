@@ -12,12 +12,12 @@ CREDENTIALS = object()
 def fixture():
     files = {"database.sql.gz": b"synthetic database", "wordpress.tar.gz": b"synthetic wordpress"}
     files["receipt.json"] = remote.canonical({
-        "schema": "bakata-candidate-backup-v1", "candidate": "bakata-prod-2gb",
+        "schema": "bakata-candidate-backup-v1", "candidate": "bakata-prod-4gb",
         "isolated": True, "production_activated": False, "source_commit": "a" * 40,
         "runtime_digest": "b" * 64, "files": {x: remote.sha(files[x]) for x in remote.FILES[:2]},
     })
     files["restore-drill-receipt.json"] = remote.canonical({
-        "schema": "bakata-candidate-backup-restore-v1", "candidate": "bakata-prod-2gb",
+        "schema": "bakata-candidate-backup-restore-v1", "candidate": "bakata-prod-4gb",
         "status": "verified-disposable-restore", "network": "none",
         "production_activated": False, "deployment_authorized": False,
         "backup_receipt_sha256": remote.sha(files["receipt.json"]),

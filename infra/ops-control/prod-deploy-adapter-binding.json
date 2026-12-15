@@ -58,29 +58,16 @@
       "platform": "Ubuntu 24.04",
       "registered_on": "2026-12-12"
     },
-    "retired_ssm_nodes": [
-      {
-        "id": "mi-071156ed6317fad48",
-        "name": "bakata-prod-2gb",
-        "ping": "ConnectionLost",
-        "physical_instance": "deleted-2026-12-14"
-      },
-      {
-        "id": "mi-0a10430256ad6f22d",
-        "name": "bakata-qa-2gb",
-        "ping": "ConnectionLost",
-        "physical_instance": "deleted-2026-12-14"
-      }
-    ],
+    "retired_ssm_nodes": [],
     "dispatch_role": {
       "arn": "arn:aws:iam::765761474007:role/BakataReleaseProductionDeploy",
       "exists": true,
       "assumption_verified": false,
       "effective_permissions_verified": false,
       "inline_policy_targets": {
-        "managed_instance": "mi-071156ed6317fad48",
-        "ec2_instance": "i-04f32e2a1ed50a915",
-        "state": "stale-requires-authorized-iam-update"
+        "managed_instance": "mi-00a0a0f9c8820db5c",
+        "ec2_instance": null,
+        "state": "applied-2026-12-15"
       }
     },
     "host_wrapper_verified": false,
@@ -88,9 +75,9 @@
     "activation_authorized": false,
     "legacy_readiness_flags": "document.installed is an observed AWS fact; dispatch_identity.configured and every host package flag remain fail-closed until host and execution custody are verified. Inventory is not readiness.",
     "host_package_audit": {
-      "state": "not-observed",
-      "observed_on": null,
-      "reason": "authorized SSM observation of the new host is pending; the old-host audit remains in dated documents and Git history",
+      "state": "not-installed",
+      "observed_on": "2026-12-15",
+      "reason": "release package absent on bakata-prod-4gb (no /usr/local/lib/bakata, no /usr/local/sbin/bakata-prod-release); installation is a separate authorized step",
       "package_integrity_verified": false,
       "provenance_verified": false,
       "effective_imports_verified": false,

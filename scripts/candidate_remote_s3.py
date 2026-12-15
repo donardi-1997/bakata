@@ -140,7 +140,7 @@ def check_pin(pin):
 
 
 def require_candidate_host():
-    if os.geteuid() != 0 or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-0-229":
+    if os.geteuid() != 0 or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-7-217":
         raise ValueError("wrong host")
 
 
@@ -199,7 +199,7 @@ def validate_local(files):
     backup = parse_json(files["receipt.json"])
     restore = parse_json(files["restore-drill-receipt.json"])
     if (not isinstance(backup, dict) or backup.get("schema") != "bakata-candidate-backup-v1"
-            or backup.get("candidate") != "bakata-prod-2gb" or backup.get("isolated") is not True
+            or backup.get("candidate") != "bakata-prod-4gb" or backup.get("isolated") is not True
             or backup.get("production_activated") is not False
             or backup.get("files") != {n: sha(files[n]) for n in FILES[:2]}
             or not isinstance(backup.get("source_commit"), str)
@@ -209,7 +209,7 @@ def validate_local(files):
         raise ValueError("backup receipt mismatch")
     if (not isinstance(restore, dict) or restore.get("schema") != "bakata-candidate-backup-restore-v1"
             or restore.get("status") != "verified-disposable-restore"
-            or restore.get("candidate") != "bakata-prod-2gb" or restore.get("network") != "none"
+            or restore.get("candidate") != "bakata-prod-4gb" or restore.get("network") != "none"
             or restore.get("production_activated") is not False
             or restore.get("deployment_authorized") is not False
             or restore.get("backup_receipt_sha256") != sha(files["receipt.json"])
@@ -248,7 +248,7 @@ def publish(client, sts, files, journal, prefix=PREFIX):
         journal("inflight", {"name": name, "sha256": sha(files[name])})
         objects[name] = put(client, name, files[name], prefix)
         journal("stored", {"name": name, **objects[name]})
-    receipt = canonical({"schema": "bakata-remote-backup-v1", "candidate": "bakata-prod-2gb",
+    receipt = canonical({"schema": "bakata-remote-backup-v1", "candidate": "bakata-prod-4gb",
                          "backup": backup_name(prefix), "objects": objects,
                          "source_commit": commit, "runtime_digest": runtime,
                          "restore_verified": False})
@@ -367,7 +367,7 @@ def fetch_verified(client, sts, pin, prefix=PREFIX):
     receipt = parse_json(download(client, FINAL, pin, prefix))
     if (not isinstance(receipt, dict) or set(receipt) !=
             {"schema", "candidate", "backup", "objects", "source_commit", "runtime_digest", "restore_verified"}
-            or receipt["schema"] != "bakata-remote-backup-v1" or receipt["candidate"] != "bakata-prod-2gb"
+            or receipt["schema"] != "bakata-remote-backup-v1" or receipt["candidate"] != "bakata-prod-4gb"
             or receipt["backup"] != backup_name(prefix) or receipt["restore_verified"] is not False
             or not isinstance(receipt["objects"], dict) or set(receipt["objects"]) != set(FILES)):
         raise ValueError("remote receipt mismatch")

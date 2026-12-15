@@ -119,7 +119,7 @@ def dump_database(target):
 
 
 def backup():
-    if os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-0-229":
+    if os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-7-217":
         raise ValueError("wrong-candidate")
     os.umask(0o077)
     if ROOT.is_symlink() or (ROOT.exists() and not ROOT.is_dir()):
@@ -172,7 +172,7 @@ def backup():
                         digest.update(block)
                 checksums[name] = digest.hexdigest()
             receipt = {"schema": "bakata-candidate-backup-v1",
-                       "candidate": "bakata-prod-2gb", "isolated": True,
+                       "candidate": "bakata-prod-4gb", "isolated": True,
                        "production_activated": False,
                        "source_commit": identity[0],
                        "runtime_digest": identity[1],

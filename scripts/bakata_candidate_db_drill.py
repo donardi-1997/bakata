@@ -23,7 +23,7 @@ STATE = Path("/var/lib/bakata/restore-staging/rehearsal-20261208")
 IMAGE = "mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5"
 CONTAINER = "bakata-restore-drill-v2-20261208"
 VOLUME = "bakata-restore-drill-data-v2-20261208"
-EXPECTED_HOST = "ip-172-26-0-229"
+EXPECTED_HOST = "ip-172-26-7-217"
 FILES = {"database.sql.gz", "wordpress.tar.gz", "host-config.tar.gz", "git-commit", "image-ids"}
 
 
@@ -104,7 +104,7 @@ def verify_backup():
 
 def main():
     report = {"schema": "bakata-candidate-db-restore-drill-v1",
-              "candidate": "bakata-prod-2gb", "commercial_traffic": False}
+              "candidate": "bakata-prod-4gb", "commercial_traffic": False}
     try:
         report["database_archive_sha256"] = verify_backup()
         if run("docker", "ps", "-a", "--filter", f"name=^/{CONTAINER}$",

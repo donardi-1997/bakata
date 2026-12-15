@@ -38,7 +38,7 @@ class BootPreflightTests(unittest.TestCase):
             (self.base/name/"current.json").write_text("{}")
 
     def evaluate(self, **changes):
-        options = dict(hostname="ip-172-26-0-229", admission=ADMISSION, engine=ENGINE,
+        options = dict(hostname="ip-172-26-7-217", admission=ADMISSION, engine=ENGINE,
                        mounts=inventory(), units=units(), base=self.base,
                        boot_root=self.boot, policy={"approved": False})
         options.update(changes)

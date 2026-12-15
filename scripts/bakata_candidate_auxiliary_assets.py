@@ -33,7 +33,7 @@ def main():
     result = {"schema": MANIFEST["schema"], "commit": COMMIT, "manifest_sha256": DIGEST,
               "activated": False}
     try:
-        if os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-0-229":
+        if os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-7-217":
             raise ValueError("wrong-candidate")
         if ROOT.exists() or ROOT.is_symlink() or SOURCE.is_symlink() or not SOURCE.is_dir():
             raise ValueError("unsafe-auxiliary-root")

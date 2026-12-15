@@ -28,9 +28,9 @@ def root_owned(*paths):
 
 
 def record(**changes):
-    data = {"schema": host.SCHEMA, "hostname": "ip-172-26-0-229",
-            "private_ipv4": "172.26.0.229", "instance_id": "i-0a10430256ad6f22d",
-            "managed_node": "mi-071156ed6317fad48", "account": "765761474007",
+    data = {"schema": host.SCHEMA, "hostname": "ip-172-26-7-217",
+            "private_ipv4": "172.26.7.217", "instance_id": "i-0a10430256ad6f22d",
+            "managed_node": "mi-00a0a0f9c8820db5c", "account": "765761474007",
             "region": "us-east-1", "approval_ref": "census-host-2026-12-09-a2",
             "approved_at": 1796830000}
     data.update(changes)
@@ -39,9 +39,9 @@ def record(**changes):
 
 def approval(**changes):
     data = {"schema": host.ADMISSION_SCHEMA, "state": host.APPROVED,
-            "hostname": "ip-172-26-0-229", "private_ipv4": "172.26.0.229",
+            "hostname": "ip-172-26-7-217", "private_ipv4": "172.26.7.217",
             "instance_id": "i-0a10430256ad6f22d",
-            "managed_node": "mi-071156ed6317fad48", "account": "765761474007",
+            "managed_node": "mi-00a0a0f9c8820db5c", "account": "765761474007",
             "region": "us-east-1", "approval_ref": "census-host-2026-12-09-a2",
             "source_sha": "a"*40, "full_ci": 48340111014,
             "valid_until": 1796833600}
@@ -64,7 +64,7 @@ class HostRecordTests(unittest.TestCase):
         self.write(record())
         with root_owned(self.path, self.parent):
             self.assertEqual(host.verify(self.path,
-                hostname="ip-172-26-0-229")["managed_node"], "mi-071156ed6317fad48")
+                hostname="ip-172-26-7-217")["managed_node"], "mi-00a0a0f9c8820db5c")
             with self.assertRaisesRegex(ValueError, "identity mismatch"):
                 host.verify(self.path, hostname="ip-172-26-1-7")
 
@@ -105,19 +105,19 @@ class HostRecordTests(unittest.TestCase):
     def test_admission_is_exact_and_time_bounded(self):
         now = 1796830000
         self.assertEqual(host.approve(approval(), now=now,
-            observed_hostname="ip-172-26-0-229",
-            observed_addresses=("172.26.0.229", "10.0.0.5"))["hostname"],
-            "ip-172-26-0-229")
+            observed_hostname="ip-172-26-7-217",
+            observed_addresses=("172.26.7.217", "10.0.0.5"))["hostname"],
+            "ip-172-26-7-217")
         for bad in (approval(hostname="other"), approval(private_ipv4="8.8.8.8"),
                     approval(full_ci=0), approval(valid_until=now),
                     approval(valid_until=now+86401), approval(source_sha="x"),
                     approval(state="OTHER"), approval(extra=1)):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                host.approve(bad, now=now, observed_hostname="ip-172-26-0-229")
+                host.approve(bad, now=now, observed_hostname="ip-172-26-7-217")
         with self.assertRaisesRegex(ValueError, "observed host"):
             host.approve(approval(), now=now, observed_hostname="ip-172-26-9-9")
         with self.assertRaisesRegex(ValueError, "observed address"):
-            host.approve(approval(), now=now, observed_hostname="ip-172-26-0-229",
+            host.approve(approval(), now=now, observed_hostname="ip-172-26-7-217",
                          observed_addresses=("10.0.0.1",))
 
     def test_install_is_idempotent_and_migration_archives_once(self):
@@ -125,9 +125,9 @@ class HostRecordTests(unittest.TestCase):
         archive = self.path.with_name(host.ARCHIVE)
         with root_owned(self.path, self.parent, archive):
             self.assertEqual(host.install(approval(), now=now, path=self.path,
-                observed_hostname="ip-172-26-0-229")["state"], "installed")
+                observed_hostname="ip-172-26-7-217")["state"], "installed")
             self.assertEqual(host.install(approval(), now=now, path=self.path,
-                observed_hostname="ip-172-26-0-229")["state"], "unchanged")
+                observed_hostname="ip-172-26-7-217")["state"], "unchanged")
             migrated = approval(hostname="ip-172-26-9-9", private_ipv4="172.26.9.9")
             with self.assertRaisesRegex(ValueError, "explicit migration"):
                 host.install(migrated, now=now, path=self.path,
@@ -136,7 +136,7 @@ class HostRecordTests(unittest.TestCase):
                 observed_hostname="ip-172-26-9-9")["state"], "installed")
             self.assertEqual(host.read(self.path)["hostname"], "ip-172-26-9-9")
             self.assertEqual(host.read(self.path.with_name(host.ARCHIVE))["hostname"],
-                             "ip-172-26-0-229")
+                             "ip-172-26-7-217")
             with self.assertRaisesRegex(ValueError, "already archived"):
                 host.install(approval(hostname="ip-172-26-8-8",
                     private_ipv4="172.26.8.8"), now=now, path=self.path, replace=True,

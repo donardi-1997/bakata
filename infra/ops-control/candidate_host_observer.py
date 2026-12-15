@@ -16,8 +16,8 @@ REGION = "us-east-1"
 BUCKET = "bakata-control-storage-packagebucket-e2v3ayi3y7c3"
 KEY = "observability/host/candidate.json"
 ROLE = "arn:aws:iam::765761474007:role/bakata-candidate-control-host-evidence"
-SOURCE = "arn:aws:sts::765761474007:assumed-role/BakataProdSSMRole/mi-071156ed6317fad48"
-HOSTNAME = "ip-172-26-0-229"
+SOURCE = "arn:aws:sts::765761474007:assumed-role/BakataProdSSMRole/mi-00a0a0f9c8820db5c"
+HOSTNAME = "ip-172-26-7-217"
 WP = "bakata-recovery-wp-v3-20261208"
 DB = "bakata-recovery-db-v3-20261208"
 NETWORK = "bakata-recovery-internal-v3-20261208"
@@ -30,7 +30,7 @@ def host_metrics():
         raise ValueError("wrong-candidate")
     rows = json.loads(subprocess.run(["docker", "inspect", WP, DB],
                                      capture_output=True, check=True, timeout=8).stdout)
-    result = {"candidate": "bakata-prod-2gb", "containers": {}}
+    result = {"candidate": "bakata-prod-4gb", "containers": {}}
     for row in rows:
         name = row["Name"].lstrip("/")
         if name not in (WP, DB):

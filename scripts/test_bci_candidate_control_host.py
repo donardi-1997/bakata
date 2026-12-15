@@ -17,7 +17,7 @@ class CandidateControlHostTests(unittest.TestCase):
                   and isinstance(node.targets[0], ast.Name)
                   and node.targets[0].id in ("ROLE", "SOURCE", "KEY")}
         self.assertEqual(values["ROLE"], "arn:aws:iam::765761474007:role/bakata-candidate-control-host-evidence")
-        self.assertIn("BakataProdSSMRole/mi-071156ed6317fad48", values["SOURCE"])
+        self.assertIn("BakataProdSSMRole/mi-00a0a0f9c8820db5c", values["SOURCE"])
         self.assertEqual(values["KEY"], "observability/host/candidate.json")
         unit = UNIT.read_text(encoding="utf-8")
         self.assertIn("ProtectHome=true", unit)
@@ -39,8 +39,8 @@ class CandidateControlHostTests(unittest.TestCase):
     def test_recurrent_binding_is_exact_candidate_only(self):
         binding = json.loads((ROOT / "infra/ops-control/candidate-host-evidence-binding.json").read_text(encoding="utf-8"))
         self.assertEqual(binding["schema"], "bakata-candidate-host-evidence-binding-v1")
-        self.assertEqual(binding["candidate"], "bakata-prod-2gb")
-        self.assertEqual(binding["managed_node"], "mi-071156ed6317fad48")
+        self.assertEqual(binding["candidate"], "bakata-prod-4gb")
+        self.assertEqual(binding["managed_node"], "mi-00a0a0f9c8820db5c")
         self.assertEqual(binding["account"], "765761474007")
         self.assertEqual(binding["region"], "us-east-1")
         self.assertEqual(binding["association"]["targets"],
