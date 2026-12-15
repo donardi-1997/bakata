@@ -18,8 +18,8 @@ bundle `medium_3_0`: 2 vCPU, 4 GB RAM, 80 GB).
 - TEST no existe: la instancia `bakata-qa-2gb` fue eliminada el 2026-12-14, su
   IP estática fue liberada y su nodo SSM aparece `ConnectionLost`. No se
   recrea sin autorización.
-- Los nodos SSM `mi-071156ed6317fad48` (PROD 2 GB) y `mi-0a10430256ad6f22d`
-  (QA 2 GB) son entradas obsoletas pendientes de baja autorizada.
+- Los nodos SSM obsoletos de PROD 2 GB, QA 2 GB y Dev fueron dados de baja el
+  2026-12-15 (A3); solo queda `mi-00a0a0f9c8820db5c` Online.
 - El ARN de la instancia vigente está fijado en `scripts/bakata_ops_targets.py`.
   No existe un destino Dev seleccionable. El nombre histórico no otorga
   permisos de la ruta Dev.
@@ -29,7 +29,7 @@ bundle `medium_3_0`: 2 vCPU, 4 GB RAM, 80 GB).
 | Fecha | Identidad | Estado |
 | --- | --- | --- |
 | 2026-12-08 | `bakata-prod-2gb` / `mi-071156ed6317fad48` / `172.26.0.229` | Retirada 2026-12-14 |
-| 2026-12-02 | `bakata-qa-2gb` / `mi-0a10430256ad6f22d` / `172.26.4.126` | Retirada 2026-12-14; snapshot `bakata-qa-pre-retirement-20261212` disponible |
+| 2026-12-02 | `bakata-qa-2gb` / `mi-0a10430256ad6f22d` / `172.26.4.126` | Retirada 2026-12-14; snapshots QA eliminados 2026-12-15 |
 | 2026-12-05 | `bakata-dev-2gb` / `mi-03c850e1e5e8f0cc5` / `172.26.1.7` | Eliminada por el propietario |
 
 Centraliza los datos en `scripts/bakata_ops_targets.py` y deriva de allí

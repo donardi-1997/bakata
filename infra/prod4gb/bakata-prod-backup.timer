@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Bakata PROD 4GB verified backup
+
+[Timer]
+OnCalendar=*-*-* 08:30:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+Unit=bakata-prod-backup.service
+
+[Install]
+WantedBy=timers.target

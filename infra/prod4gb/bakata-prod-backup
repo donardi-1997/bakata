@@ -1,0 +1,60 @@
+#!/bin/bash
+# Bakata PROD 4GB scheduled local backup, verified, matching the existing
+# candidate backup file contract (database.sql.gz, wordpress.tar.gz,
+# SHA256SUMS, receipt.json). Off-host upload stays a separate authorized step.
+set -euo pipefail
+umask 077
+LOCK=/run/lock/bakata-candidate-ops.lock
+BASE=/var/lib/bakata/cutover-backup/scheduled
+mkdir -p "$BASE"
+if [ ! -f "$LOCK" ] || [ -L "$LOCK" ] || [ "$(stat -c %u "$LOCK")" != 0 ]; then echo "ops lock missing or unsafe" >&2; exit 2; fi
+exec 9<"$LOCK"
+flock -w 300 9
+
+avail_kb=$(df -Pk /var/lib | awk 'NR==2{print $4}')
+if [ "$avail_kb" -lt 2097152 ]; then echo "less than 2 GiB free" >&2; exit 4; fi
+
+TS=$(date -u +%Y%m%dT%H%M%SZ)
+ST="$BASE/.partial.$TS"
+OUT="$BASE/backup-$TS"
+mkdir -p "$ST"
+cleanup() { rm -rf "$ST"; }
+trap cleanup EXIT
+
+docker exec bakata-cutover-db sh -c 'if command -v mariadb-dump >/dev/null; then mariadb-dump -uroot -p"$MARIADB_ROOT_PASSWORD" --single-transaction --quick --routines --triggers --events --default-character-set=utf8mb4 bakata; else mysqldump -uroot -p"$MARIADB_ROOT_PASSWORD" --single-transaction --quick --routines --triggers --events --default-character-set=utf8mb4 bakata; fi' 2>/dev/null | gzip -9 > "$ST/database.sql.gz"
+docker exec bakata-cutover-wp tar czf - -C /var/www/html . > "$ST/wordpress.tar.gz"
+( cd "$ST" && sha256sum database.sql.gz wordpress.tar.gz > SHA256SUMS )
+
+gzip -t "$ST/database.sql.gz"
+tar -tzf "$ST/wordpress.tar.gz" > /dev/null
+tables=$(zcat "$ST/database.sql.gz" | grep -c '^CREATE TABLE' || true)
+files=$(tar -tzf "$ST/wordpress.tar.gz" | wc -l)
+[ "$tables" -ge 70 ]
+[ "$files" -ge 10000 ]
+
+commit=unknown
+if [ -L /srv/bakata/current ]; then
+  c=$(basename "$(readlink -f /srv/bakata/current)" | cut -d- -f1)
+  printf '%s' "$c" | grep -Eqx '[0-9a-f]{40}' && commit=$c
+fi
+wpver=$(docker exec bakata-cutover-wp sh -c 'grep -oE "wp_version = .[0-9.]+" /var/www/html/wp-includes/version.php | head -1 | tr -d "\047"' 2>/dev/null || echo unknown)
+dbver=$(docker exec bakata-cutover-db mariadb --version 2>/dev/null | head -1 || echo unknown)
+images=$(docker ps --format '{{.Names}}={{.Image}}' | paste -sd' ' -)
+printf '{"schema":"bakata-prod4gb-backup-v1","created":"%s","host":"%s","source_commit":"%s","wp":"%s","db_client":"%s","db_tables_in_dump":%s,"wp_files_in_tar":%s,"containers":"%s","offhost":"not-uploaded"}\n' \
+  "$TS" "$(hostname -s)" "$commit" "$wpver" "$dbver" "$tables" "$files" "$images" > "$ST/receipt.json"
+
+mv "$ST" "$OUT"
+trap - EXIT
+chmod 700 "$OUT"
+
+# Retention: only this managed directory. Keep the 7 newest, delete only
+# entries older than 14 days when more than 7 remain.
+mapfile -t managed < <(find "$BASE" -maxdepth 1 -mindepth 1 -type d -name 'backup-*' -printf '%T@ %p\n' | sort -n | cut -d' ' -f2-)
+count=${#managed[@]}
+if [ "$count" -gt 7 ]; then
+  cutoff=$(date -d '14 days ago' +%s)
+  for d in "${managed[@]:0:$((count-7))}"; do
+    [ "$(stat -c %Y "$d")" -lt "$cutoff" ] && rm -rf "$d"
+  done
+fi
+echo "backup-ok $(basename "$OUT") tables=$tables files=$files"
