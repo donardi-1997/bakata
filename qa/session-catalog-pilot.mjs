@@ -10,12 +10,12 @@ try {
   const page=await browser.newPage();
   const errors=[],calls=[];
   page.on('pageerror',err=>errors.push(String(err)));
-  let pages=606,state='reserved',rangeStart=null,rangeEnd=null,paused=false,phase='legacy-unknown',recoverAllowed=false,splitPart=0,stagedCount=0,flex=false,flexEditable=false,cursor=608,blocked=[];
+  let pages=606,state='reserved',rangeStart=null,rangeEnd=null,paused=false,phase='legacy-unknown',recoverAllowed=false,splitPart=0,stagedCount=0,providerFailure=null,flex=false,flexEditable=false,cursor=608,blocked=[];
   const snapshot=()=>{
     const active=state==='ready'&&rangeEnd!==null&&(flex?cursor<=rangeEnd:pages<rangeEnd);
     return {state,pages,unique:pages*10,target_pages:1000,can_extend:false,next_target:null,last_ids:[],
       authorization_required:false,wait:0,attempt_phase:state==='reserved'?phase:null,range_start:rangeStart,range_end:rangeEnd,paused,next_page:flex?cursor:pages+1,max_end:1000,
-      can_start:flexEditable||state==='ready'&&!active,can_resume:active,can_step:active&&!paused,can_recover:recoverAllowed&&state==='reserved'&&(phase==='legacy-unknown'||splitPart>0),recovery_part:splitPart,provider_failure:null,staged_count:stagedCount,free_range:flex,editable_range:flexEditable,suggested_from:flexEditable?cursor:pages+1,blocked_pages:flexEditable||flex?blocked:state==='reserved'?[pages+1]:[],range_done:flex?cursor-rangeStart:Math.max(0,pages-(rangeStart??1)+1),last_page:flex?cursor-1:pages};
+      can_start:flexEditable||state==='ready'&&!active,can_resume:active,can_step:active&&!paused,can_recover:recoverAllowed&&state==='reserved'&&(phase==='legacy-unknown'||splitPart>0),recovery_part:splitPart,provider_failure:providerFailure,staged_count:stagedCount,free_range:flex,editable_range:flexEditable,suggested_from:flexEditable?cursor:pages+1,blocked_pages:flexEditable||flex?blocked:state==='reserved'?[pages+1]:[],range_done:flex?cursor-rangeStart:Math.max(0,pages-(rangeStart??1)+1),last_page:flex?cursor-1:pages};
   };
   let release,arrived;
   const firstStep=new Promise(resolve=>{arrived=resolve;});
@@ -136,6 +136,33 @@ try {
   assert.equal(await panel.locator('[data-bk="staged"]').innerText(),'Captura parcial: sin confirmar.');
   assert(await start.isDisabled());
   assert.deepEqual(calls.slice(beforeInvalid).map(x=>x[0]),['status']);
+  // Provider diagnostics carry an explicit severity; success and pending gaps do not share it.
+  const message=panel.locator('.bk-message');
+  const severity=()=>message.getAttribute('data-severity');
+  const messageColor=()=>message.evaluate(el=>getComputedStyle(el).color);
+  const refreshStatus=async()=>{await page.waitForFunction(()=>!document.querySelector('[data-bk="refresh"]').disabled);await refresh.click();};
+  stagedCount=0;
+  for(const [code,expected,expectedColor] of [['transport','error','rgb(179, 83, 36)'],['integration','error','rgb(179, 83, 36)'],['invalid-response','error','rgb(179, 83, 36)'],['http-401','warning','rgb(166, 111, 17)'],['http-429','warning','rgb(166, 111, 17)'],['http-503','error','rgb(179, 83, 36)']]){
+    state='reserved';phase='provider-unconfirmed';providerFailure=code;flex=true;flexEditable=false;cursor=901;
+    await refreshStatus();
+    await page.waitForFunction(value=>document.querySelector('[data-bk="message"]')?.textContent.includes('Código: '+value),code);
+    assert.equal(await severity(),expected);
+    assert.equal(await messageColor(),expectedColor);
+    assert.equal(await message.getAttribute('role'),expected==='error'?'alert':'status');
+  }
+  state='done';phase='legacy-unknown';providerFailure=null;blocked=[];flex=true;flexEditable=true;cursor=902;rangeStart=900;rangeEnd=901;
+  await refreshStatus();
+  await page.waitForFunction(()=>document.querySelector('.bk-message')?.dataset.severity==='success');
+  assert.equal(await severity(),'success');
+  assert.equal(await messageColor(),'rgb(32, 131, 84)');
+  assert.equal(await message.getAttribute('role'),'status');
+  assert.equal(await panel.getAttribute('data-state'),'done');
+  // A completed range with a pending failed page keeps the warning message, not the success one.
+  blocked=[607];state='done';providerFailure=null;
+  await refreshStatus();
+  await page.waitForFunction(()=>document.querySelector('.bk-message')?.dataset.severity==='warning');
+  assert.equal(await severity(),'warning');
+  assert.equal(await messageColor(),'rgb(166, 111, 17)');
   assert.deepEqual(errors,[]);
   console.log('Session catalog pilot browser fixture PASS');
 } finally {await browser.close();}

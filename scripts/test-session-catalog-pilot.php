@@ -275,5 +275,16 @@ namespace {
     $GLOBALS['checkpoint']=$saved;unset($GLOBALS['checkpoint']['blocked'][607]);
     request('status',[],false);
     $GLOBALS['checkpoint']=$saved;
+    // Each sanitized provider message keeps its exact finite diagnostic code.
+    foreach (['No se pudo consultar el catálogo.'=>'transport',
+        'Integración de catálogo no disponible.'=>'integration',
+        'Respuesta de catálogo no válida.'=>'invalid-response',
+        'Consulta de catálogo rechazada (HTTP 503).'=>'http-503'] as $providerMessage=>$expectedCode) {
+        $GLOBALS['checkpoint']=$failed;JPIODFW_ProductsModel::$failure=$providerMessage;
+        request('recover',['expected_page'=>'3','confirm'=>'split-1'],false);
+        ck(request('status')['provider_failure']===$expectedCode,'Provider diagnostic '.$expectedCode);
+        ck($GLOBALS['checkpoint']['provider_failure']===$expectedCode,'Durable provider diagnostic '.$expectedCode);
+    }
+    $GLOBALS['checkpoint']=$saved;
     echo "Session catalog pilot range, diagnostic, manual, split and deferred recovery tests PASS\n";
 }

@@ -542,6 +542,9 @@ final class BakataReleaseSessionCatalogPilot {
 #bk-session-catalog-pilot .bk-number{display:block;font-size:24px;font-weight:700;line-height:1.3;font-variant-numeric:tabular-nums;color:#30261f}
 #bk-session-catalog-pilot .bk-percent{font-size:24px;font-weight:700;color:#805333;font-variant-numeric:tabular-nums}
 #bk-session-catalog-pilot .bk-message{margin:0;min-height:20px;color:#62564c}
+#bk-session-catalog-pilot .bk-message[data-severity="warning"]{color:#a66f11}
+#bk-session-catalog-pilot .bk-message[data-severity="error"]{color:#b35324;font-weight:600}
+#bk-session-catalog-pilot .bk-message[data-severity="success"]{color:#208354}
 #bk-session-catalog-pilot .bk-spinner{width:14px;height:14px;border:2px solid var(--bk-line);border-top-color:var(--bk-accent);border-radius:50%;display:none;vertical-align:middle;margin-right:7px}
 #bk-session-catalog-pilot[data-state="running"] .bk-spinner{display:inline-block;animation:bk-catalog-spin .8s linear infinite}
 #bk-session-catalog-pilot .bk-note{font-size:12px;color:var(--bk-muted);margin:7px 0 0}
@@ -570,7 +573,8 @@ final class BakataReleaseSessionCatalogPilot {
   const header=root.querySelector('h1');if(header)header.after(div);else root.prepend(div);
   const el=k=>div.querySelector('[data-bk="'+k+'"]'), from=div.querySelector('#bk-catalog-from'), to=div.querySelector('#bk-catalog-to');
   const fmt=n=>n.toLocaleString('es-CO');let s=null,busy=false,running=false,stop=false,uncertain=false,wake=null;
-  const msg=t=>{el('message').textContent=t;};
+  const msg=(t,severity='info')=>{el('message').textContent=t;const box=el('message').closest('.bk-message');box.dataset.severity=severity;box.setAttribute('role',severity==='error'?'alert':'status');box.setAttribute('aria-live',severity==='error'?'assertive':'polite');};
+  const providerSeverity=code=>/^http-4[0-9]{2}$/.test(code)?'warning':'error';
   const call=async(op,extra={})=>{
     const response=await fetch(url.href,{method:'POST',credentials:'same-origin',redirect:'error',body:new URLSearchParams({action:cfg.action,nonce:cfg.nonce,op,...extra})});
     const result=await response.json();if(!response.ok||result.success!==true)throw Error('Operación no confirmada.');
@@ -627,15 +631,15 @@ final class BakataReleaseSessionCatalogPilot {
       const detail=({'legacy-unknown':'Etapa del intento anterior no registrada.','provider-unconfirmed':'Respuesta del proveedor no confirmada.','projection-unconfirmed':'Validación de los productos no confirmada.','archive-unconfirmed':'Persistencia de la página no confirmada.','checkpoint-unconfirmed':'Archivo procesado; avance del checkpoint no confirmado.','split-first-confirmed':'Primera mitad validada y preparada, sin avanzar el checkpoint.'})[s.attempt_phase]||'Etapa del intento no disponible.';
       const diagnostic=s.provider_failure?' Código: '+s.provider_failure+'.':'';
       const next=s.attempt_phase==='split-first-confirmed'&&!s.can_recover?' Espera el intervalo y pulsa Actualizar estado.':s.can_recover?' Recuperación manual autorizada para una consulta.':' No se puede reintentar automáticamente.';
-      msg('Página '+fmt(s.next_page)+' pendiente de conciliación. '+detail+diagnostic+next+(s.editable_range?' Puedes seleccionar otro rango que excluya esta página.':''));
+      msg('Página '+fmt(s.next_page)+' pendiente de conciliación. '+detail+diagnostic+next+(s.editable_range?' Puedes seleccionar otro rango que excluya esta página.':''),s.provider_failure?providerSeverity(s.provider_failure):'warning');
     }
     else if(s.authorization_required)msg('Ampliación o continuación pendiente de autorización.');
     else if(s.paused)msg('Lectura pausada. Checkpoint conservado.');
-    else if(s.state==='done')msg(s.free_range?'Rango finalizado. Puedes seleccionar otro rango; revisa la cobertura acumulada.':'Lectura finalizada dentro del alcance autorizado.');
-    else if(!s.free_range&&s.range_end!==null&&s.pages===s.range_end)msg('Rango completado. Selecciona el siguiente bloque consecutivo.');
+    else if(s.state==='done')msg(s.free_range?'Rango finalizado. Puedes seleccionar otro rango; revisa la cobertura acumulada.':'Lectura finalizada dentro del alcance autorizado.',s.blocked_pages.length?'warning':'success');
+    else if(!s.free_range&&s.range_end!==null&&s.pages===s.range_end)msg('Rango completado. Selecciona el siguiente bloque consecutivo.',s.blocked_pages.length?'warning':'success');
     else msg('Checkpoint local consultado. Siguiente página: '+fmt(s.next_page)+'.');
   };
-  const failure=()=>{uncertain=true;el('staged').textContent='Captura parcial: sin confirmar.';div.dataset.state='error';el('state').textContent='Estado sin confirmar';msg('Operación no confirmada. Actualiza el estado; no se reintenta automáticamente.');controls();};
+  const failure=()=>{uncertain=true;el('staged').textContent='Captura parcial: sin confirmar.';div.dataset.state='error';el('state').textContent='Estado sin confirmar';msg('Operación no confirmada. Actualiza el estado; no se reintenta automáticamente.','error');controls();};
   const refresh=async()=>{if(busy)return;busy=true;controls();try{const d=await call('status');uncertain=false;render(d);explain();}catch(_){failure();}finally{busy=false;controls();}};
   const sleep=ms=>new Promise(resolve=>{const timer=setTimeout(()=>{wake=null;resolve();},ms);wake=()=>{clearTimeout(timer);wake=null;resolve();};});
   const binding=()=>({from_page:String(s.range_start),to_page:String(s.range_end)});
