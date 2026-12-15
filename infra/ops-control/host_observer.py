@@ -188,8 +188,10 @@ def parse_host(raw):
     commit=rows["commit"]
     if commit!="unknown" and not re.fullmatch(r"[a-f0-9]{40}",commit):
         raise ValueError("invalid-host-evidence")
+    if rows["pointer"] not in ("verified","unknown"):
+        raise ValueError("invalid-host-evidence")
     return {"commit":commit if commit!="unknown" else None,
-            "pointer":"verified" if rows["pointer"]=="verified" else "unknown",
+            "pointer":rows["pointer"],
             "tracked":"clean" if rows["tracked"]=="clean" else "unknown",
             "mounts":"verified" if rows["mounts"]=="verified" else "unknown",
             "release_marker":"clear" if rows["release_marker"]=="clear" else "unknown",

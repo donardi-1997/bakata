@@ -35,11 +35,12 @@ class DeployRequestTests(unittest.TestCase):
         self.assertEqual(request["correlation_id"],
                          deploy.correlation_id(SHA, "production", 5, 2, 11))
 
-    def test_qa_request_is_blocked_while_paused(self):
+    def test_qa_request_is_blocked_as_not_provisioned(self):
         request = deploy.build(plan(target="qa"), deploy.AUTHORIZATION["qa"])
         self.assertEqual(request["state"], "blocked")
-        self.assertEqual(request["reason"], "qa-paused-until-owner-alignment")
-        self.assertEqual(request["adapter"]["workflow"], "qa-deploy.yml")
+        self.assertEqual(request["reason"], "target-not-provisioned")
+        self.assertIsNone(request["adapter"]["workflow"])
+        self.assertIsNone(request["adapter"]["document"])
 
     def test_authorization_must_match_target(self):
         with self.assertRaises(ValueError):

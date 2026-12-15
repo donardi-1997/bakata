@@ -155,7 +155,7 @@ function renderRepository(container,data){
   const e=data.p1,repo=e.repository,age=Date.now()-Date.parse(repo?.captured||"");
   const recent=Number.isFinite(age)&&age>=-30000&&age<=3600000;
   const main=recent&&validSha(repo.main?.sha)?repo.main.sha:null;
-  const host=freshEvidence(data.p0,300000)&&data.p0.production?.commit_basis==="mounted-checkout"&&validSha(data.p0.production.commit)?data.p0.production.commit:null;
+  const host=freshEvidence(data.p0,300000)&&["mounted-checkout","mounted-pointer"].includes(data.p0.production?.commit_basis)&&validSha(data.p0.production.commit)?data.p0.production.commit:null;
   const candidate=e.release?.decision==="review-required"&&validSha(e.release.commit)?e.release.commit:null;
   const dl=element("dl");
   for(const [label,sha] of [["Último main observado",main],["Checkout montado en producción",host],["Candidato de promoción",candidate]]){
