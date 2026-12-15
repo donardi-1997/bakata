@@ -113,6 +113,16 @@ class AdapterValidationTests(unittest.TestCase):
         row["NetworkSettings"]["Networks"]["other"] = {}
         with self.assertRaises(adapter.RuntimeAdapterError):
             self.adapter._validate(row, RELEASE, connected=False)
+        # A stopped container keeps the saved endpoint but loses its address.
+        row = container(commerce=True)
+        row["NetworkSettings"]["Networks"][upstream.COMMERCE.network]["IPAddress"] = ""
+        self.adapter._validate(row, RELEASE, connected=False)
+        with self.assertRaises(adapter.RuntimeAdapterError):
+            self.adapter._validate(row, RELEASE)
+        row["NetworkSettings"]["Networks"][upstream.COMMERCE.network]["IPAddress"] = \
+            "172.30.246.4"
+        with self.assertRaises(adapter.RuntimeAdapterError):
+            self.adapter._validate(row, RELEASE, connected=False)
 
     def test_rejects_identity_mount_and_privilege_drift(self):
         mutations = {

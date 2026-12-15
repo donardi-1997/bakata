@@ -68,20 +68,28 @@ def require(ok, reason):
 
 
 def require_network_profile(networks, profile=COMMERCE, primary=NETWORK,
-                            connected=True):
+                            connected=True, live=True):
     """Validate one container's endpoint set; return whether commerce is attached.
 
     The default profile is exactly the primary network. The reviewed opt-in
     profile is exactly primary plus the internal commerce network at its fixed
     address. Anything else, including a third network, fails closed.
+
+    ``live`` is False only for a stopped container: Docker keeps the saved
+    endpoint configuration but clears its live address. An empty address is
+    then accepted; the exact address is enforced again after start.
     """
     require(isinstance(networks, dict), "unexpected-network-profile")
     require(set(networks) <= {primary, profile.network}, "unexpected-network-profile")
     if connected:
         require(primary in networks, "unexpected-network-profile")
     if profile.network in networks:
-        require(networks[profile.network].get("IPAddress") == profile.address,
-                "unexpected-commerce-address")
+        address = networks[profile.network].get("IPAddress")
+        if live:
+            require(address == profile.address, "unexpected-commerce-address")
+        else:
+            require(address in ("", None, profile.address),
+                    "unexpected-commerce-address")
         return True
     return False
 
@@ -94,13 +102,17 @@ def require_commerce_network(net, profile=COMMERCE):
             "unexpected-commerce-subnet")
 
 
-def require_commerce_endpoint(net, container_id, binding, profile=COMMERCE):
+def require_commerce_endpoint(net, container_id, binding, profile=COMMERCE,
+                              live=True):
     endpoint = (net.get("Containers") or {}).get(container_id)
-    require(endpoint is not None and endpoint.get("IPv4Address")
-            and ipaddress.ip_interface(endpoint["IPv4Address"]).ip
-            == ipaddress.ip_address(profile.address)
-            and binding.get("NetworkID") == net.get("Id"),
+    require(binding.get("NetworkID") == net.get("Id"),
             "unexpected-commerce-endpoint")
+    if endpoint is not None and endpoint.get("IPv4Address"):
+        require(ipaddress.ip_interface(endpoint["IPv4Address"]).ip
+                == ipaddress.ip_address(profile.address),
+                "unexpected-commerce-endpoint")
+    elif live:
+        require(False, "unexpected-commerce-endpoint")
 
 
 def require_commerce_mount(row, profile=COMMERCE):

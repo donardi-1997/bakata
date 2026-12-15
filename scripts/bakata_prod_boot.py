@@ -37,18 +37,17 @@ def validate_pinned(net, wp, db, release, commerce=None):
                          and row["ports"] in ((upstream.WP_PORTS if name == upstream.WP else upstream.DB_PORTS), {}, None)
                          and row["restart"] in ("no", "unless-stopped")
                          and type(row["running"]) is bool, "boot-container-drift")
-        attached = upstream.require_network_profile(row["networks"])
+        attached = upstream.require_network_profile(row["networks"],
+                                                    live=row["running"])
         if name == upstream.WP:
             upstream.require((commerce is not None) == attached,
                              "boot-commerce-network-missing" if attached
                              else "boot-commerce-network-drift")
             if attached:
                 upstream.require_commerce_network(commerce)
-                # A stopped container may have no live endpoint entry; its
-                # saved network configuration is restored on start.
-                if row["running"] or (commerce.get("Containers") or {}).get(row["id"]):
-                    upstream.require_commerce_endpoint(
-                        commerce, row["id"], row["networks"][upstream.COMMERCE.network])
+                upstream.require_commerce_endpoint(
+                    commerce, row["id"], row["networks"][upstream.COMMERCE.network],
+                    live=row["running"])
         else:
             upstream.require(not attached, "boot-container-drift")
         mounts = {m["Destination"]: m for m in row["mounts"]}
@@ -70,9 +69,15 @@ def validate_pinned(net, wp, db, release, commerce=None):
                     upstream.require(m["Type"] == "bind"
                                      and m["Source"] == str(release / relative)
                                      and m["RW"] is False, "boot-bind-drift")
-            upstream.require((upstream.COMMERCE.mount_target in mounts) == attached,
-                             "boot-commerce-mount-drift")
-            if attached:
+            commerce_mount = upstream.COMMERCE.mount_target in mounts
+            if row["running"]:
+                upstream.require(commerce_mount == attached, "boot-commerce-mount-drift")
+            else:
+                # A stopped endpoint may be gone from the live inspect while
+                # the saved mount remains; it is still validated exactly.
+                upstream.require(not attached or commerce_mount,
+                                 "boot-commerce-mount-drift")
+            if commerce_mount:
                 expected.add(upstream.COMMERCE.mount_target)
                 upstream.require_commerce_mount(mounts[upstream.COMMERCE.mount_target])
         upstream.require(set(mounts) == expected and mounts[dest]["Type"] == "volume"

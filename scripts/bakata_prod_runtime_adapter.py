@@ -166,8 +166,12 @@ class RuntimeAdapter:
                  "unexpected-container-network")
         attached = self.commerce.network in networks
         if attached:
-            _require(networks[self.commerce.network].get("IPAddress")
-                     == self.commerce.address, "unexpected-commerce-address")
+            address = networks[self.commerce.network].get("IPAddress")
+            # A stopped container keeps its saved endpoint but loses the live
+            # address; recovery validates it and verify() rechecks it hot.
+            _require(address == self.commerce.address if connected
+                     else address in ("", None, self.commerce.address),
+                     "unexpected-commerce-address")
         _require(host.get("PortBindings") in ({}, None, upstream.WP_PORTS),
                  "unexpected-published-port")
         _require(host.get("Privileged") is False and not host.get("CapAdd")
@@ -559,9 +563,11 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
             if endpoint is None:
                 self.run("network", "connect", "--ip", commerce,
                          self.commerce.network, name)
-            else:
-                _require(endpoint.get("IPAddress") == commerce,
+            elif endpoint.get("IPAddress"):
+                _require(endpoint["IPAddress"] == commerce,
                          "restored-commerce-address-mismatch")
+            # A saved endpoint with no live address is restored by `start`;
+            # verify() enforces the exact address afterwards.
         else:
             _require(endpoint is None, "unexpected-commerce-endpoint")
 

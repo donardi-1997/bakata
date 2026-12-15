@@ -371,11 +371,16 @@ class OrderedBootTests(unittest.TestCase):
         net["Containers"] = {}
         for row in (wp, db):
             row.update(running=False, restart="no")
+            # Real stopped inspect: saved endpoint, no live address.
+            row["networks"][upstream.NETWORK]["IPAddress"] = ""
         return net, wp, db
 
     def commerce_fixture(self):
         net, wp, db, commerce = commerce_fixture()
         net["Containers"] = {}
+        wp["networks"][upstream.NETWORK]["IPAddress"] = ""
+        wp["networks"][upstream.COMMERCE.network]["IPAddress"] = ""
+        commerce["Containers"][wp["id"]]["IPv4Address"] = ""
         for row in (wp, db):
             row.update(running=False, restart="no")
         return net, wp, db, commerce
@@ -386,20 +391,32 @@ class OrderedBootTests(unittest.TestCase):
         wp["restart"] = "unless-stopped"
         self.assertEqual(boot.validate_pinned(net, wp, db, RELEASE), (False, False))
 
-    def test_stopped_commerce_profile_can_boot_but_stays_exact(self):
+    def test_stopped_commerce_profile_keeps_saved_config_without_live_ip(self):
         net, wp, db, commerce = self.commerce_fixture()
+        # Docker clears the live address while stopped; the saved profile passes.
         self.assertEqual(boot.validate_pinned(net, wp, db, RELEASE, commerce),
                          (False, False))
+        # An omitted live endpoint is also a real stopped shape; the saved
+        # read-only mount is still validated.
+        net, wp, db, _ = self.commerce_fixture()
+        wp["networks"].pop(upstream.COMMERCE.network)
+        self.assertEqual(boot.validate_pinned(net, wp, db, RELEASE), (False, False))
+
+    def test_stopped_commerce_profile_drift_is_rejected(self):
         mutations = {
-            "network-omitted": lambda n, w, d, c: (
+            "network-omitted-with-commerce": lambda n, w, d, c: (
                 w["networks"].pop(upstream.COMMERCE.network), w["mounts"].pop()),
             "not-internal": lambda n, w, d, c: c.update(Internal=False),
             "wrong-subnet": lambda n, w, d, c: c["IPAM"]["Config"][0].update(
                 Subnet="172.30.247.0/28"),
             "wrong-address": lambda n, w, d, c: w["networks"][
                 upstream.COMMERCE.network].update(IPAddress="172.30.246.4"),
+            "wrong-endpoint-address": lambda n, w, d, c: c["Containers"][
+                w["id"]].update(IPv4Address="172.30.246.9/28"),
             "third-network": lambda n, w, d, c: w["networks"].update({"other": {}}),
             "mount-missing": lambda n, w, d, c: w["mounts"].pop(),
+            "mount-source": lambda n, w, d, c: w["mounts"][-1].update(
+                Source="/etc/other"),
             "mount-rw": lambda n, w, d, c: w["mounts"][-1].update(RW=True),
             "database-attached": lambda n, w, d, c: d["networks"].update(
                 {upstream.COMMERCE.network: {"IPAddress": "172.30.246.4"}}),
@@ -410,6 +427,16 @@ class OrderedBootTests(unittest.TestCase):
                 mutation(net, wp, db, commerce)
                 with self.assertRaises(ValueError):
                     boot.validate_pinned(net, wp, db, RELEASE, commerce)
+
+    def test_running_commerce_still_requires_the_exact_live_address(self):
+        net, wp, db, commerce = commerce_fixture()
+        for row in (wp, db):
+            row.update(running=True, restart="no")
+        self.assertEqual(boot.validate_pinned(net, wp, db, RELEASE, commerce),
+                         (True, True))
+        wp["networks"][upstream.COMMERCE.network]["IPAddress"] = ""
+        with self.assertRaises(ValueError):
+            boot.validate_pinned(net, wp, db, RELEASE, commerce)
 
     def test_database_ready_uses_registered_container(self):
         with patch.object(boot, "command") as command:

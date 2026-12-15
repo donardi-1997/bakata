@@ -138,6 +138,21 @@ class RecoveryAddressTests(unittest.TestCase):
                       {row["Destination"]
                        for row in runtime.nodes[runtime.container]["Mounts"]})
 
+    def test_saved_endpoint_without_live_address_is_not_reconnected(self):
+        runtime = ReservedAddressModel()
+        commerce = runtime.commerce.address
+        runtime.nodes[runtime.container] = consumer(
+            runtime, runtime.container, runtime.old, IP, commerce)
+        endpoint = runtime.nodes[runtime.container]["NetworkSettings"] \
+            ["Networks"][runtime.commerce.network]
+        endpoint["IPAddress"] = ""
+        runtime._ensure_endpoints(runtime.container, IP, commerce)
+        self.assertFalse([event for event in runtime.events if event[0] == "connect"])
+        endpoint["IPAddress"] = "172.30.246.9"
+        with self.assertRaisesRegex(adapter.RuntimeAdapterError,
+                                    "restored-commerce-address-mismatch"):
+            runtime._ensure_endpoints(runtime.container, IP, commerce)
+
     def test_reconcile_reconnects_journaled_commerce_endpoint(self):
         runtime = ReservedAddressModel()
         commerce = runtime.commerce.address
