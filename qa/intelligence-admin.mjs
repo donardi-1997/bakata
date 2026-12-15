@@ -148,7 +148,8 @@ try {
   assert.equal(new URL(await priorities.getByRole('link').nth(0).getAttribute('href')).searchParams.get('bk_status'),'review');
   assert.equal(new URL(await priorities.getByRole('link').nth(1).getAttribute('href')).searchParams.get('bk_status'),'blocked');
   const workspaces=page.locator('#bk-commercial-workspaces');
-  assert.deepEqual(await workspaces.locator('h3').allTextContents(),['Catálogo','Análisis','Mercado','Datos y calidad','Conversaciones']);
+  assert.deepEqual(await workspaces.locator('h3').allTextContents(),['Catálogo','Análisis y oportunidades','Mercado y proveedores','Datos y calidad','Conversaciones']);
+  assert(!(await page.content()).includes('%1$d'),'broken past-due notice literal absent on Intelligence landing');
   assert.deepEqual(await destinations(workspaces.getByRole('link')),allRoutes.filter(slug=>!['bakata-intelligence','bakata-dropi-connection'].includes(slug)));
   assert.equal(await page.locator('link#bakata-intelligence-admin-css').count(),1);
   const sidebar=page.locator('#toplevel_page_bakata-intelligence .wp-submenu a');

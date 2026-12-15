@@ -68,7 +68,7 @@ check($registry::groups()['Datos y calidad']===['bakata-analytics'=>'Analítica 
 check($registry::groups()['Configuración']===['bakata-dropi-connection'=>'Conexión Dropi'],'configuration label');
 $homePages=[];
 $workspaces=$registry::workspaces();
-check(array_keys($workspaces)===['Catálogo','Análisis','Mercado','Datos y calidad','Conversaciones'],'five home workspaces');
+check(array_keys($workspaces)===['Catálogo','Análisis y oportunidades','Mercado y proveedores','Datos y calidad','Conversaciones'],'five home workspaces');
 foreach ($workspaces as $routes) foreach ($routes as $slug=>$route) {
     check(!isset($homePages[$slug]) && $registry::contains($slug),'unique home destination in registry');
     check($route['title']!=='' && $route['description']!=='' && is_bool($route['direct']),'home metadata complete');
