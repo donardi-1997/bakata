@@ -568,6 +568,74 @@ class DispatchLatchTests(unittest.TestCase):
                                         receipt_version=version_arg,receipt_sha256=sha_arg,
                                         started_at=self.now-dt.timedelta(minutes=1),now=self.now)
 
+    def test_receipt_publisher_proposed_policy_isolated(self):
+        proposed=json.loads((ROOT/"infra/iam/bakata-control-receipt-publisher.proposed.json").read_text())
+        self.assertIsNone(proposed["trust_policy"])
+        self.assertFalse(proposed["activation"])
+        self.assertFalse(proposed["execution_authority"])
+        self.assertEqual(proposed["required_trust"]["principal_role"],
+                         "arn:aws:iam::765761474007:role/BakataProdSSMRole")
+        self.assertEqual(proposed["required_trust"]["condition"]["StringEquals"]["aws:userid"],
+                         "AROA3ESXQZXLTSJCD7ULG:mi-00a0a0f9c8820db5c")
+        statement=proposed["required_host_assume_policy"]["Statement"][0]
+        self.assertEqual(statement["Action"],"sts:AssumeRole")
+        self.assertEqual(statement["Resource"],proposed["role_arn"])
+        statements=proposed["inline_policy"]["Statement"]
+        self.assertEqual([s["Sid"] for s in statements],["PublishReceipt"])
+        self.assertEqual(statements[0]["Action"],"s3:PutObject")
+        self.assertIn("/receipts/*.json",statements[0]["Resource"])
+        self.assertEqual(statements[0]["Condition"]["StringEquals"]["s3:if-none-match"],"*")
+        self.assertEqual(statements[0]["Condition"]["StringEquals"]["s3:x-amz-server-side-encryption"],"AES256")
+
+    def test_closeout_cli_admits_and_unlocks(self):
+        import bakata_ops_closeout as closer
+        import bakata_ops_dispatch as dispatch_cli
+        first=self.reserve()
+        claim=self.store.advance(first,"send-intent",now=self.now)
+        command="12345678-1234-1234-1234-123456789abc"
+        claim=self.store.advance(claim,"command-recorded",now=self.now,command_id=command)
+        expected,version,raw_sha=self.receipt_for(first["row"]["correlation_id"],command)
+        pins={"sha":SHA,"target":"production","ci_run":5,"ci_attempt":1,
+              "publisher_run":7,"publisher_attempt":1,"artifact_id":9,
+              "github_digest":"sha256:"+"b"*64}
+        receipt={"schema":dispatch_cli.SCHEMA,"state":"dispatched",
+                 "deployment_verified":False,"sha":SHA,
+                 "correlation_id":first["row"]["correlation_id"],
+                 "command_id":command,"document_version":"1",
+                 "created":self.now.isoformat()}
+        with self.assertRaises(self.latch.Blocked):
+            closer.execute(store=self.store,pins=pins,dispatch_receipt=receipt,
+                           receipt_version=version,receipt_sha256=raw_sha,
+                           runtime_digest="d"*64,started_at=None,now=self.now)
+        summary=closer.execute(store=self.store,pins=pins,dispatch_receipt=receipt,
+                               receipt_version=version,receipt_sha256=raw_sha,
+                               runtime_digest=expected["runtime_digest"],
+                               started_at=None,now=self.now)
+        self.assertEqual(summary["state"],"closed")
+        self.assertEqual(summary["generation"],1)
+        self.assertFalse(summary["deployment_verified"])
+        self.assertFalse(summary["execution_authorized"])
+        self.assertEqual(self.reserve(OTHER,103)["row"]["generation"],2)
+
+    def test_closeout_cli_receipt_pins_from_ssm_output(self):
+        import tempfile
+        import bakata_ops_closeout as closer
+        line=json.dumps({"schema":"bakata-control-receipt-publication-v1",
+                         "state":"verifying","deployment_verified":False,
+                         "version_id":"receipt-v9","receipt_sha256":"a"*64,
+                         "correlation_id":"c"*64})
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"invocation.json"
+            path.write_text("noise line\n"+line+"\n",encoding="utf-8")
+            self.assertEqual(closer.receipt_pins(ssm_output=path),
+                             ("receipt-v9","a"*64,"c"*64))
+            self.assertEqual(closer.receipt_pins(version="receipt-v9",ssm_output=path),
+                             ("receipt-v9","a"*64,"c"*64))
+            with self.assertRaisesRegex(closer.Blocked,"receipt-pin-mismatch"):
+                closer.receipt_pins(version="other",ssm_output=path)
+        with self.assertRaisesRegex(closer.Blocked,"receipt-pins-required"):
+            closer.receipt_pins()
+
     def test_tampered_closeout_does_not_unlock(self):
         import datetime as dt
         first=self.reserve()
