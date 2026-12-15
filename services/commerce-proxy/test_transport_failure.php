@@ -19,9 +19,38 @@ function curl_setopt(object $h, int $option, mixed $value): bool {
     $GLOBALS['option'] = [$option, $value];
     return $GLOBALS['mode'] !== 'post-false';
 }
+function curl_errno(object $h): int {
+    return (int) ($GLOBALS['errno'] ?? 0);
+}
+function error_log(string $message): bool {
+    $GLOBALS['logs'][] = $message;
+    return true;
+}
 function curl_exec(object $h): bool {
     ++$GLOBALS['execs'];
     $options = $GLOBALS['options'];
+    if ($GLOBALS['mode'] === 'stream') {
+        $write = $options[CURLOPT_WRITEFUNCTION];
+        $chunk = (string) ($GLOBALS['chunk'] ?? '');
+        $count = (int) ($GLOBALS['chunk_count'] ?? 0);
+        $GLOBALS['stream_calls'] = 0;
+        $GLOBALS['downloaded'] = 0;
+        for ($i = 0; $i < $count; ++$i) {
+            ++$GLOBALS['stream_calls'];
+            $written = $write($h, $chunk);
+            if ($written === 0) {
+                $GLOBALS['overflow'] = 0;
+                $GLOBALS['errno'] = 23;
+                return false;
+            }
+            if ($written !== strlen($chunk)) {
+                return false;
+            }
+            $GLOBALS['downloaded'] += strlen($chunk);
+        }
+        $GLOBALS['size_download'] = $GLOBALS['downloaded'];
+        return true;
+    }
     if ($GLOBALS['mode'] === 'success') {
         $options[CURLOPT_HEADERFUNCTION]($h, "HTTP/1.1 200 OK\r\n");
         $options[CURLOPT_HEADERFUNCTION]($h, "Content-Type: application/json\r\n");
@@ -44,14 +73,32 @@ function curl_exec(object $h): bool {
     }
     return false; // No socket is ever opened in this harness.
 }
-function curl_getinfo(object $h, int $option): int { return $GLOBALS['status'] ?? 200; }
+function curl_getinfo(object $h, ?int $option = null): mixed {
+    if ($option === null) {
+        return [
+            'http_code' => $GLOBALS['status'] ?? 200,
+            'size_download' => $GLOBALS['size_download'] ?? ($GLOBALS['downloaded'] ?? 0),
+            'time_total' => (float) ($GLOBALS['time_total'] ?? 0.25),
+        ];
+    }
+    if ($option === CURLINFO_RESPONSE_CODE) {
+        return $GLOBALS['status'] ?? 200;
+    }
+    if ($option === CURLINFO_SIZE_DOWNLOAD) {
+        return $GLOBALS['size_download'] ?? ($GLOBALS['downloaded'] ?? 0);
+    }
+    if ($option === CURLINFO_TOTAL_TIME) {
+        return (float) ($GLOBALS['time_total'] ?? 0.25);
+    }
+    return $GLOBALS['status'] ?? 200;
+}
 function curl_close(object $h): void { ++$GLOBALS['closes']; }
 }
 
 namespace {
 require dirname(__DIR__, 2) . '/wp-content/plugins/bakata-core/src/Commerce/CatalogProxy.php';
 use Bakata\Core\Commerce\CatalogProxy;
-foreach (explode(' ', 'CURLPROXY_HTTPS CURLAUTH_BASIC CURLPROTO_HTTPS CURLINFO_RESPONSE_CODE CURLOPT_PROXY CURLOPT_PROXYTYPE CURLOPT_PROXYAUTH CURLOPT_PROXYUSERPWD CURLOPT_NOPROXY CURLOPT_PROXY_SSL_VERIFYPEER CURLOPT_PROXY_SSL_VERIFYHOST CURLOPT_PROXY_CAINFO CURLOPT_SSL_VERIFYPEER CURLOPT_SSL_VERIFYHOST CURLOPT_CAINFO CURLOPT_PROTOCOLS CURLOPT_REDIR_PROTOCOLS CURLOPT_FOLLOWLOCATION CURLOPT_MAXREDIRS CURLOPT_CONNECTTIMEOUT CURLOPT_TIMEOUT CURLOPT_CUSTOMREQUEST CURLOPT_HTTPHEADER CURLOPT_SUPPRESS_CONNECT_HEADERS CURLOPT_WRITEFUNCTION CURLOPT_HEADERFUNCTION CURLOPT_POSTFIELDS CURLOPT_USERAGENT CURLOPT_HTTP_VERSION CURL_HTTP_VERSION_1_1 CURLOPT_ENCODING CURLOPT_SSLVERSION CURLOPT_PROXY_SSLVERSION CURL_SSLVERSION_TLSv1_2') as $i => $name) {
+foreach (explode(' ', 'CURLPROXY_HTTPS CURLAUTH_BASIC CURLPROTO_HTTPS CURLINFO_RESPONSE_CODE CURLOPT_PROXY CURLOPT_PROXYTYPE CURLOPT_PROXYAUTH CURLOPT_PROXYUSERPWD CURLOPT_NOPROXY CURLOPT_PROXY_SSL_VERIFYPEER CURLOPT_PROXY_SSL_VERIFYHOST CURLOPT_PROXY_CAINFO CURLOPT_SSL_VERIFYPEER CURLOPT_SSL_VERIFYHOST CURLOPT_CAINFO CURLOPT_PROTOCOLS CURLOPT_REDIR_PROTOCOLS CURLOPT_FOLLOWLOCATION CURLOPT_MAXREDIRS CURLOPT_CONNECTTIMEOUT CURLOPT_TIMEOUT CURLOPT_CUSTOMREQUEST CURLOPT_HTTPHEADER CURLOPT_SUPPRESS_CONNECT_HEADERS CURLOPT_WRITEFUNCTION CURLOPT_HEADERFUNCTION CURLOPT_POSTFIELDS CURLOPT_USERAGENT CURLOPT_HTTP_VERSION CURL_HTTP_VERSION_1_1 CURLOPT_ENCODING CURLOPT_SSLVERSION CURLOPT_PROXY_SSLVERSION CURL_SSLVERSION_TLSv1_2 CURLINFO_SIZE_DOWNLOAD CURLINFO_TOTAL_TIME') as $i => $name) {
     if (!defined($name)) {
         define($name, $i + 1);
     }
@@ -77,6 +124,14 @@ function reset_run(string $mode): void {
     $GLOBALS['last_url'] = null;
     $GLOBALS['status'] = 200;
     $GLOBALS['overflow'] = null;
+    $GLOBALS['logs'] = [];
+    $GLOBALS['errno'] = 0;
+    $GLOBALS['size_download'] = null;
+    $GLOBALS['time_total'] = null;
+    $GLOBALS['chunk'] = null;
+    $GLOBALS['chunk_count'] = 0;
+    $GLOBALS['stream_calls'] = 0;
+    $GLOBALS['downloaded'] = 0;
 }
 $config = tempnam(sys_get_temp_dir(), 'c1-offline-');
 $ca = tempnam(sys_get_temp_dir(), 'c1-ca-');
@@ -325,6 +380,102 @@ try {
     $zero = CatalogProxy::request(false, ['method' => 'GET'], 'https://api.dropi.co/integrations/categories/');
     ck($zero instanceof WP_Error && $zero->code === 'commerce_proxy_transport', 'status < 100 accepted');
 
+    // Per-endpoint response caps, exercised offline through the write
+    // callback. Chunks are fed one at a time and feeding stops as soon as
+    // the callback returns 0, mirroring libcurl aborting the transfer.
+    $capReport = [];
+    $runCapCase = static function (string $label, array $args, string $url, string $chunk, int $chunkCount) use (&$capReport): array {
+        reset_run('stream');
+        $GLOBALS['chunk'] = $chunk;
+        $GLOBALS['chunk_count'] = $chunkCount;
+        $usageBefore = memory_get_usage();
+        if (function_exists('memory_reset_peak_usage')) {
+            memory_reset_peak_usage();
+        }
+        $result = CatalogProxy::request(false, $args, $url);
+        $peak = memory_get_peak_usage();
+        $log = $GLOBALS['logs'][count($GLOBALS['logs']) - 1] ?? '';
+        $report = [
+            'case' => $label,
+            'stream_calls' => $GLOBALS['stream_calls'] ?? 0,
+            'returned_body_bytes' => is_array($result) ? strlen($result['body']) : 0,
+            'memory_peak_bytes' => $peak,
+            'memory_peak_delta_bytes' => max(0, $peak - $usageBefore),
+            'log' => $log,
+        ];
+        $capReport[] = $report;
+        unset($GLOBALS['chunk']);
+        return [$result, $report];
+    };
+
+    // Normal response below 512 KiB on another endpoint: passes at the
+    // default cap, timeouts unchanged, metrics logged without the body.
+    [$normal, $normalReport] = $runCapCase('categories_under_512k',
+        ['method' => 'GET'], 'https://api.dropi.co/integrations/categories/',
+        str_repeat('n', 102400), 1);
+    ck(is_array($normal) && strlen($normal['body']) === 102400, 'normal response body');
+    ck($normalReport['stream_calls'] === 1 && $normalReport['returned_body_bytes'] === 102400, 'normal response stream');
+    ck($GLOBALS['options'][CURLOPT_CONNECTTIMEOUT] === 5 && $GLOBALS['options'][CURLOPT_TIMEOUT] === 20, 'timeouts changed');
+    ck(str_contains($normalReport['log'], 'path=/integrations/categories/'), 'normal log path');
+    ck(str_contains($normalReport['log'], 'body_bytes=102400'), 'normal log body_bytes');
+    ck(str_contains($normalReport['log'], 'limit=524288'), 'normal log limit');
+    ck(str_contains($normalReport['log'], 'overflow=0'), 'normal log overflow');
+    ck(!str_contains($normalReport['log'], str_repeat('n', 100)), 'normal log leaked body');
+    ck($normalReport['memory_peak_delta_bytes'] < 16 * 1048576, 'normal response peak memory');
+    unset($normal);
+
+    // Large products/index response (~18 MiB decompressed): passes only
+    // under the raised per-endpoint cap, with completion metrics logged.
+    [$large, $largeReport] = $runCapCase('products_index_18mib',
+        ['method' => 'POST', 'body' => '{}'], 'https://api.dropi.co/integrations/products/index',
+        str_repeat('x', 1048576), 18);
+    ck(is_array($large) && strlen($large['body']) === 18874368, '18MiB products/index body');
+    ck($largeReport['stream_calls'] === 18 && $largeReport['returned_body_bytes'] === 18874368, '18MiB stream');
+    ck(str_contains($largeReport['log'], 'path=/integrations/products/index'), 'large log path');
+    ck(str_contains($largeReport['log'], 'http_code=200'), 'large log http_code');
+    ck(str_contains($largeReport['log'], 'errno=0'), 'large log errno');
+    ck(str_contains($largeReport['log'], 'body_bytes=18874368'), 'large log body_bytes');
+    ck(str_contains($largeReport['log'], 'size_download=18874368.'), 'large log size_download');
+    ck(str_contains($largeReport['log'], 'time_total=0.250000'), 'large log time_total');
+    ck(str_contains($largeReport['log'], 'overflow=0'), 'large log overflow');
+    ck(str_contains($largeReport['log'], 'limit=33554432'), 'large log limit');
+    ck(!str_contains($largeReport['log'], str_repeat('x', 100)), 'large log leaked body');
+    ck($largeReport['memory_peak_delta_bytes'] < 96 * 1048576, '18MiB peak memory');
+    unset($large);
+
+    // Response above 32 MiB on products/index: the callback aborts at the
+    // cap (32 accepted 1 MiB chunks + 1 rejected chunk), no body is
+    // returned and overflow metrics are logged instead of growing further.
+    [$over32, $over32Report] = $runCapCase('products_index_over_32mib',
+        ['method' => 'POST', 'body' => '{}'], 'https://api.dropi.co/integrations/products/index',
+        str_repeat('x', 1048576), 34);
+    ck($over32 instanceof WP_Error && $over32->code === 'commerce_proxy_transport', 'over-32MiB result');
+    ck($GLOBALS['overflow'] === 0, 'over-32MiB callback did not stop');
+    ck($over32Report['stream_calls'] === 33, 'over-32MiB feeding did not stop at cap');
+    ck($over32Report['returned_body_bytes'] === 0, 'over-32MiB body returned');
+    ck(str_contains($over32Report['log'], 'path=/integrations/products/index'), 'over-32MiB log path');
+    ck(str_contains($over32Report['log'], 'errno=23'), 'over-32MiB log errno');
+    ck(str_contains($over32Report['log'], 'body_bytes=33554432'), 'over-32MiB log body_bytes');
+    ck(str_contains($over32Report['log'], 'overflow=1'), 'over-32MiB log overflow');
+    ck(str_contains($over32Report['log'], 'limit=33554432'), 'over-32MiB log limit');
+    ck($over32Report['memory_peak_delta_bytes'] < 128 * 1048576, 'over-32MiB peak memory');
+    unset($over32);
+
+    // Response above 512 KiB on another endpoint: still aborts at the
+    // default cap on the first oversized chunk.
+    [$overOther, $overOtherReport] = $runCapCase('categories_over_512k',
+        ['method' => 'GET'], 'https://api.dropi.co/integrations/categories/',
+        str_repeat('x', 614400), 1);
+    ck($overOther instanceof WP_Error && $overOther->code === 'commerce_proxy_transport', 'other-endpoint overflow result');
+    ck($GLOBALS['overflow'] === 0, 'other-endpoint callback did not stop');
+    ck($overOtherReport['stream_calls'] === 1 && $overOtherReport['returned_body_bytes'] === 0, 'other-endpoint stream');
+    ck(str_contains($overOtherReport['log'], 'path=/integrations/categories/'), 'other-endpoint log path');
+    ck(str_contains($overOtherReport['log'], 'body_bytes=0'), 'other-endpoint log body_bytes');
+    ck(str_contains($overOtherReport['log'], 'overflow=1'), 'other-endpoint log overflow');
+    ck(str_contains($overOtherReport['log'], 'limit=524288'), 'other-endpoint log limit');
+    ck($overOtherReport['memory_peak_delta_bytes'] < 16 * 1048576, 'other-endpoint peak memory');
+    unset($overOther);
+
     // Successful transport returns a bounded WordPress-compatible response.
     reset_run('success');
     $ok = CatalogProxy::request(false, ['method' => 'GET'], 'https://api.dropi.co/integrations/categories/');
@@ -383,7 +534,7 @@ try {
     }
     $write($valid);
 
-    echo json_encode(['status' => 'PASS', 'fault_cases' => $cases, 'network' => false]) . "\n";
+    echo json_encode(['status' => 'PASS', 'fault_cases' => $cases, 'network' => false, 'response_cap_cases' => $capReport]) . "\n";
 } finally {
     unlink($config);
     unlink($ca);
