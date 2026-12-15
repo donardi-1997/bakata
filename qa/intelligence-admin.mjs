@@ -153,6 +153,7 @@ try {
   assert(!(await page.content()).includes('%1$d'),'broken past-due notice literal absent on Intelligence landing');
   assert.deepEqual(await destinations(workspaces.getByRole('link')),allRoutes.filter(slug=>!['bakata-intelligence','bakata-dropi-connection'].includes(slug)));
   assert.equal(await page.locator('link#bakata-intelligence-admin-css').count(),1);
+  assert.equal(await page.locator('script[src*="block-editor.min.js"]').count(),0,'block editor bundle dequeued on Intelligence screens');
   const sidebar=page.locator('#toplevel_page_bakata-intelligence .wp-submenu a');
   const checkSidebar=async expected=>{
     const known=(await destinations(sidebar)).filter(slug=>allRoutes.includes(slug));
