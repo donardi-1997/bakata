@@ -35,8 +35,8 @@ RELEASE_NAME = re.compile(r"[0-9a-f]{40}-[0-9a-f]{64}")
 CODE_MOUNTS = ("wp-content/themes/bakata", "wp-content/plugins/bakata-core")
 OPTIONAL_MOUNTS = ("wp-content/plugins/woocommerce-mercadopago",)
 STATE = Path("/run/bakata-wordpress-upstream")
-# The cutover runtime has no purpose label; the empty value is the observed one.
-PURPOSE = ""
+# The cutover runtime has no purpose label; Docker renders it as JSON null.
+PURPOSE = None
 FORMAT = ('{"id":{{json .Id}},"name":{{json .Name}},'
           '"image":{{json .Config.Image}},'
           '"purpose":{{json (index .Config.Labels "bakata.purpose")}},'
