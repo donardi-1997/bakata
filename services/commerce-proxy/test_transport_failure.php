@@ -29,26 +29,93 @@ function error_log(string $message): bool {
 function curl_exec(object $h): bool {
     ++$GLOBALS['execs'];
     $options = $GLOBALS['options'];
-    if ($GLOBALS['mode'] === 'stream') {
+    if ($GLOBALS['mode'] === 'feed_total') {
+        // Feed a total in 64 KiB chunks (the last one may be partial),
+        // generated inside the loop, stopping at the first short write
+        // exactly like libcurl aborting on a 0 return.
         $write = $options[CURLOPT_WRITEFUNCTION];
-        $chunk = (string) ($GLOBALS['chunk'] ?? '');
-        $count = (int) ($GLOBALS['chunk_count'] ?? 0);
-        $GLOBALS['stream_calls'] = 0;
-        $GLOBALS['downloaded'] = 0;
-        for ($i = 0; $i < $count; ++$i) {
-            ++$GLOBALS['stream_calls'];
-            $written = $write($h, $chunk);
-            if ($written === 0) {
+        $total = (int) ($GLOBALS['feed_total'] ?? 0);
+        $chunkSize = (int) ($GLOBALS['feed_chunk_size'] ?? 65536);
+        $GLOBALS['cap_calls'] = 0;
+        $GLOBALS['cap_offered'] = 0;
+        $GLOBALS['cap_accepted'] = 0;
+        $GLOBALS['cap_network'] = null;
+        $done = 0;
+        while ($done < $total) {
+            $len = min($chunkSize, $total - $done);
+            ++$GLOBALS['cap_calls'];
+            $GLOBALS['cap_offered'] += $len;
+            $written = $write($h, str_repeat('x', $len));
+            if ($written !== $len) {
                 $GLOBALS['overflow'] = 0;
                 $GLOBALS['errno'] = 23;
+                $GLOBALS['size_download'] = $GLOBALS['cap_accepted'];
                 return false;
             }
-            if ($written !== strlen($chunk)) {
-                return false;
-            }
-            $GLOBALS['downloaded'] += strlen($chunk);
+            $GLOBALS['cap_accepted'] += $len;
+            $done += $len;
         }
-        $GLOBALS['size_download'] = $GLOBALS['downloaded'];
+        $GLOBALS['size_download'] = $GLOBALS['cap_accepted'];
+        return true;
+    }
+    if ($GLOBALS['mode'] === 'feed_gzip') {
+        // Simulate libcurl: only a captured CURLOPT_ENCODING of '' or
+        // 'gzip' transparently decompresses. Without it the compressed
+        // bytes would reach the callback and the case must fail.
+        $write = $options[CURLOPT_WRITEFUNCTION];
+        $fixture = (string) ($GLOBALS['gzip_fixture'] ?? '');
+        $GLOBALS['cap_calls'] = 0;
+        $GLOBALS['cap_offered'] = 0;
+        $GLOBALS['cap_accepted'] = 0;
+        $GLOBALS['cap_network'] = 0;
+        $encoding = $options[CURLOPT_ENCODING] ?? null;
+        if ($encoding !== '' && $encoding !== 'gzip') {
+            $raw = (string) file_get_contents($fixture);
+            $GLOBALS['cap_network'] = strlen($raw);
+            $GLOBALS['cap_offered'] = strlen($raw);
+            $written = $write($h, $raw);
+            if ($written !== strlen($raw)) {
+                $GLOBALS['overflow'] = 0;
+                $GLOBALS['errno'] = 23;
+                $GLOBALS['size_download'] = $GLOBALS['cap_network'];
+                return false;
+            }
+            $GLOBALS['cap_accepted'] = strlen($raw);
+            $GLOBALS['size_download'] = $GLOBALS['cap_network'];
+            return true;
+        }
+        $fh = fopen($fixture, 'rb');
+        if ($fh === false) {
+            return false;
+        }
+        $ctx = inflate_init(ZLIB_ENCODING_GZIP);
+        if ($ctx === false) {
+            fclose($fh);
+            return false;
+        }
+        while (($raw = fread($fh, 256)) !== false && $raw !== '') {
+            $GLOBALS['cap_network'] += strlen($raw);
+            $inflated = inflate_add($ctx, $raw);
+            if ($inflated === false) {
+                fclose($fh);
+                return false;
+            }
+            foreach (str_split($inflated, 65536) as $slice) {
+                ++$GLOBALS['cap_calls'];
+                $GLOBALS['cap_offered'] += strlen($slice);
+                $written = $write($h, $slice);
+                if ($written !== strlen($slice)) {
+                    $GLOBALS['overflow'] = 0;
+                    $GLOBALS['errno'] = 23;
+                    $GLOBALS['size_download'] = $GLOBALS['cap_network'];
+                    fclose($fh);
+                    return false;
+                }
+                $GLOBALS['cap_accepted'] += strlen($slice);
+            }
+        }
+        fclose($fh);
+        $GLOBALS['size_download'] = $GLOBALS['cap_network'];
         return true;
     }
     if ($GLOBALS['mode'] === 'success') {
@@ -132,6 +199,258 @@ function reset_run(string $mode): void {
     $GLOBALS['chunk_count'] = 0;
     $GLOBALS['stream_calls'] = 0;
     $GLOBALS['downloaded'] = 0;
+    $GLOBALS['feed_total'] = 0;
+    $GLOBALS['feed_chunk_size'] = 65536;
+    $GLOBALS['gzip_fixture'] = null;
+    $GLOBALS['cap_calls'] = 0;
+    $GLOBALS['cap_offered'] = 0;
+    $GLOBALS['cap_accepted'] = 0;
+    $GLOBALS['cap_network'] = null;
+}
+function parse_memory_limit_bytes(string $value): int {
+    $value = trim($value);
+    if ($value === '-1' || $value === '') {
+        return -1;
+    }
+    $unit = strtolower(substr($value, -1));
+    $number = (int) $value;
+    return match ($unit) {
+        'g' => $number * 1073741824,
+        'm' => $number * 1048576,
+        'k' => $number * 1024,
+        default => $number,
+    };
+}
+function make_gzip_fixture(): string {
+    ck(function_exists('deflate_init') && function_exists('inflate_init'), 'zlib unavailable for gzip cap case');
+    $path = tempnam(sys_get_temp_dir(), 'bakata-cap-gzip-');
+    ck($path !== false, 'cannot create gzip fixture');
+    $fh = fopen($path, 'wb');
+    ck($fh !== false, 'cannot write gzip fixture');
+    try {
+        $ctx = deflate_init(ZLIB_ENCODING_GZIP);
+        ck($ctx !== false, 'deflate_init failed');
+        $zeros = str_repeat("\0", 1048576);
+        for ($i = 0; $i < 40; ++$i) {
+            $chunk = deflate_add($ctx, $zeros);
+            ck($chunk !== false, 'deflate_add failed');
+            fwrite($fh, $chunk);
+        }
+        $tail = deflate_add($ctx, '', ZLIB_FINISH);
+        ck($tail !== false, 'deflate finish failed');
+        fwrite($fh, $tail);
+    } finally {
+        fclose($fh);
+    }
+    return $path;
+}
+/** Ordered cap-case specifications; one child process runs each case. */
+function cap_case_specs(): array {
+    return [
+        'categories_under_512k' => ['kind' => 'total', 'args' => ['method' => 'GET'], 'url' => 'https://api.dropi.co/integrations/categories/', 'total' => 262144, 'expected' => 'array', 'limit' => 524288, 'calls' => 4, 'accepted' => 262144, 'offered' => 262144, 'returned' => 262144, 'profile' => 'small'],
+        'categories_exact_512k' => ['kind' => 'total', 'args' => ['method' => 'GET'], 'url' => 'https://api.dropi.co/integrations/categories/', 'total' => 524288, 'expected' => 'array', 'limit' => 524288, 'calls' => 8, 'accepted' => 524288, 'offered' => 524288, 'returned' => 524288, 'profile' => 'small'],
+        'categories_512k_plus1' => ['kind' => 'total', 'args' => ['method' => 'GET'], 'url' => 'https://api.dropi.co/integrations/categories/', 'total' => 524289, 'expected' => 'transport', 'limit' => 524288, 'calls' => 9, 'accepted' => 524288, 'offered' => 524289, 'returned' => 0, 'profile' => 'small'],
+        'categories_over_512k' => ['kind' => 'total', 'args' => ['method' => 'GET'], 'url' => 'https://api.dropi.co/integrations/categories/', 'total' => 1048576, 'expected' => 'transport', 'limit' => 524288, 'calls' => 9, 'accepted' => 524288, 'offered' => 589824, 'returned' => 0, 'profile' => 'small'],
+        'categories_limit_arg_injected' => ['kind' => 'total', 'args' => ['method' => 'GET', 'limit_response_size' => 33554432], 'url' => 'https://api.dropi.co/integrations/categories/', 'total' => 1048576, 'expected' => 'transport', 'limit' => 524288, 'calls' => 9, 'accepted' => 524288, 'offered' => 589824, 'returned' => 0, 'profile' => 'small'],
+        'products_v2_over_512k' => ['kind' => 'total', 'args' => ['method' => 'GET'], 'url' => 'https://api.dropi.co/integrations/products/v2/99', 'total' => 1048576, 'expected' => 'transport', 'limit' => 524288, 'calls' => 9, 'accepted' => 524288, 'offered' => 589824, 'returned' => 0, 'profile' => 'small'],
+        'products_index_18mib' => ['kind' => 'total', 'args' => ['method' => 'POST', 'body' => '{}'], 'url' => 'https://api.dropi.co/integrations/products/index', 'total' => 18874368, 'expected' => 'array', 'limit' => 33554432, 'calls' => 288, 'accepted' => 18874368, 'offered' => 18874368, 'returned' => 18874368, 'profile' => 'medium'],
+        'products_index_exact_32mib' => ['kind' => 'total', 'args' => ['method' => 'POST', 'body' => '{}'], 'url' => 'https://api.dropi.co/integrations/products/index', 'total' => 33554432, 'expected' => 'array', 'limit' => 33554432, 'calls' => 512, 'accepted' => 33554432, 'offered' => 33554432, 'returned' => 33554432, 'profile' => 'large'],
+        'products_index_over_32mib' => ['kind' => 'total', 'args' => ['method' => 'POST', 'body' => '{}'], 'url' => 'https://api.dropi.co/integrations/products/index', 'total' => 33554433, 'expected' => 'transport', 'limit' => 33554432, 'calls' => 513, 'accepted' => 33554432, 'offered' => 33554433, 'returned' => 0, 'profile' => 'large'],
+        'products_index_gzip_40mib' => ['kind' => 'gzip', 'args' => ['method' => 'POST', 'body' => '{}'], 'url' => 'https://api.dropi.co/integrations/products/index', 'expected' => 'transport', 'limit' => 33554432, 'returned' => 0, 'profile' => 'gzip'],
+        'denied_get_products_index' => ['kind' => 'denied', 'args' => ['method' => 'GET'], 'url' => 'https://api.dropi.co/integrations/products/index', 'expected' => 'denied', 'returned' => 0, 'profile' => 'none'],
+        'denied_post_index_query' => ['kind' => 'denied', 'args' => ['method' => 'POST', 'body' => '{}'], 'url' => 'https://api.dropi.co/integrations/products/index?x=1', 'expected' => 'denied', 'returned' => 0, 'profile' => 'none'],
+        'header_overflow_products_index' => ['kind' => 'header_overflow', 'args' => ['method' => 'POST', 'body' => '{}'], 'url' => 'https://api.dropi.co/integrations/products/index', 'expected' => 'transport', 'returned' => 0, 'profile' => 'none'],
+    ];
+}
+function run_cap_case(string $id, ?string $gzipFixture): array {
+    $specs = cap_case_specs();
+    ck(isset($specs[$id]), 'unknown cap case ' . $id);
+    $spec = $specs[$id];
+    $generatedFixture = null;
+    $fixtureBytes = null;
+    if ($spec['kind'] === 'gzip') {
+        $generatedFixture = $gzipFixture === null ? make_gzip_fixture() : null;
+        $fixture = $gzipFixture ?? $generatedFixture;
+        $fixtureBytes = filesize($fixture);
+        ck($fixtureBytes !== false && $fixtureBytes > 0, 'gzip fixture size');
+        reset_run('feed_gzip');
+        $GLOBALS['gzip_fixture'] = $fixture;
+    } elseif ($spec['kind'] === 'header_overflow') {
+        reset_run('header-overflow');
+    } else {
+        reset_run('feed_total');
+        $GLOBALS['feed_total'] = $spec['total'] ?? 0;
+        $GLOBALS['feed_chunk_size'] = 65536;
+    }
+    $memoryLimitIni = (string) ini_get('memory_limit');
+    $memoryLimitBytes = parse_memory_limit_bytes($memoryLimitIni);
+    ck($memoryLimitBytes === -1 || $memoryLimitBytes >= 134217728, 'STOP effective memory_limit below 128MiB: ' . $memoryLimitIni);
+    $usageBeforeFalse = memory_get_usage(false);
+    $usageBeforeTrue = memory_get_usage(true);
+    if (function_exists('memory_reset_peak_usage')) {
+        memory_reset_peak_usage();
+    }
+    $peakBeforeFalse = memory_get_peak_usage(false);
+    $peakBeforeTrue = memory_get_peak_usage(true);
+    $GLOBALS['can'] = true;
+    try {
+        $result = CatalogProxy::request(false, $spec['args'], $spec['url']);
+        $peakAfterFalse = memory_get_peak_usage(false);
+        $peakAfterTrue = memory_get_peak_usage(true);
+        $usageAfterFalse = memory_get_usage(false);
+        $usageAfterTrue = memory_get_usage(true);
+        $returnedBytes = is_array($result) ? strlen($result['body']) : 0;
+        $resultType = is_array($result) ? 'array' : $result->code;
+        $log = $GLOBALS['logs'][count($GLOBALS['logs']) - 1] ?? '';
+        if ($spec['expected'] === 'array') {
+            ck(is_array($result) && $result['response']['code'] === 200, $id . ': expected 200 array');
+        } elseif ($spec['expected'] === 'transport') {
+            ck($result instanceof WP_Error && $result->code === 'commerce_proxy_transport', $id . ': expected transport error');
+        } else {
+            ck($result instanceof WP_Error && $result->code === 'commerce_proxy_denied', $id . ': expected denied');
+        }
+        ck($returnedBytes === $spec['returned'], $id . ': returned body bytes');
+        $calls = (int) ($GLOBALS['cap_calls'] ?? 0);
+        $offered = (int) ($GLOBALS['cap_offered'] ?? 0);
+        $accepted = (int) ($GLOBALS['cap_accepted'] ?? 0);
+        $network = $GLOBALS['cap_network'] === null ? null : (int) $GLOBALS['cap_network'];
+        $options = $GLOBALS['options'] ?? [];
+        if ($spec['kind'] === 'denied') {
+            ck($calls === 0 && $offered === 0 && $accepted === 0, $id . ': denied fed bytes');
+            ck($GLOBALS['inits'] === 0 && $GLOBALS['execs'] === 0, $id . ': denied touched transport');
+            ck($GLOBALS['logs'] === [], $id . ': denied logged');
+        } elseif ($spec['kind'] === 'header_overflow') {
+            ck($GLOBALS['overflow'] === 0, $id . ': header callback did not stop');
+            ck($GLOBALS['inits'] === 1 && $GLOBALS['execs'] === 1 && $GLOBALS['closes'] === 1, $id . ': header transport counts');
+            ck($GLOBALS['logs'] === [], $id . ': header overflow logged as body overflow');
+        } else {
+            ck($GLOBALS['closes'] === 1, $id . ': handle not closed once');
+            // M11: pinned transport options must survive every cap case.
+            ck(($options[CURLOPT_CONNECTTIMEOUT] ?? null) === 5, $id . ': connect timeout');
+            ck(($options[CURLOPT_TIMEOUT] ?? null) === 20, $id . ': total timeout');
+            ck(($options[CURLOPT_ENCODING] ?? null) === '', $id . ': encoding option');
+            ck(($options[CURLOPT_FOLLOWLOCATION] ?? null) === false, $id . ': follow location');
+            ck(($options[CURLOPT_MAXREDIRS] ?? null) === 0, $id . ': max redirs');
+            ck(($options[CURLOPT_SSL_VERIFYPEER] ?? null) === true && ($options[CURLOPT_SSL_VERIFYHOST] ?? null) === 2, $id . ': origin TLS');
+            ck(($options[CURLOPT_PROXY_SSL_VERIFYPEER] ?? null) === true && ($options[CURLOPT_PROXY_SSL_VERIFYHOST] ?? null) === 2, $id . ': proxy TLS');
+            ck(($options[CURLOPT_SSLVERSION] ?? null) === CURL_SSLVERSION_TLSv1_2, $id . ': origin TLS version');
+            ck(($options[CURLOPT_PROXY_SSLVERSION] ?? null) === CURL_SSLVERSION_TLSv1_2, $id . ': proxy TLS version');
+            $path = (string) parse_url($spec['url'], PHP_URL_PATH);
+            $overflow = $spec['expected'] === 'transport' ? 1 : 0;
+            $expectedErrno = $overflow === 1 ? 23 : 0;
+            $expectedSize = $spec['kind'] === 'gzip' ? $network : $accepted;
+            ck(str_contains($log, 'path=' . $path . ' '), $id . ': log path');
+            ck(str_contains($log, 'http_code=200'), $id . ': log http_code');
+            ck(str_contains($log, 'errno=' . $expectedErrno . ' '), $id . ': log errno');
+            ck(str_contains($log, 'body_bytes=' . $accepted . ' '), $id . ': log body_bytes');
+            ck(str_contains($log, 'size_download=' . $expectedSize . '.'), $id . ': log size_download');
+            ck(str_contains($log, 'time_total=0.250000'), $id . ': log time_total');
+            ck(str_contains($log, 'overflow=' . $overflow . ' '), $id . ': log overflow');
+            ck(str_contains($log, 'limit=' . $spec['limit']), $id . ': log limit');
+            ck(!str_contains($log, str_repeat('x', 100)), $id . ': log leaked body');
+            if ($spec['kind'] === 'gzip') {
+                ck($network !== null && $network > 0 && $network < 1048576, $id . ': gzip network bytes');
+                ck($network < $fixtureBytes, $id . ': gzip feeding did not stop on abort');
+                ck($accepted <= 33554432 && 33554432 < $offered, $id . ': gzip accepted/offered bounds');
+                ck($offered - $accepted <= 65536, $id . ': gzip crossing slice');
+                ck($expectedSize !== $accepted, $id . ': size_download must differ from body_bytes');
+            } else {
+                ck($calls === $spec['calls'], $id . ': stream calls');
+                ck($accepted === $spec['accepted'], $id . ': accepted bytes');
+                ck($offered === $spec['offered'], $id . ': offered bytes');
+            }
+        }
+        $deltaFalse = max(0, $peakAfterFalse - $peakBeforeFalse);
+        $deltaTrue = max(0, $peakAfterTrue - $peakBeforeTrue);
+        if ($spec['profile'] === 'small') {
+            ck($deltaFalse <= $accepted + 1048576, $id . ': delta peak false');
+            ck($deltaTrue <= 2097152, $id . ': delta peak true');
+        } elseif ($spec['profile'] === 'medium') {
+            ck($deltaFalse >= $accepted - 65536 && $deltaFalse <= $accepted + 4194304, $id . ': delta peak false');
+            ck($deltaTrue <= 50331648, $id . ': delta peak true');
+        } elseif ($spec['profile'] === 'large') {
+            ck($deltaFalse >= 33554432 - 65536 && $deltaFalse <= 33554432 + 4194304, $id . ': delta peak false');
+            ck($deltaTrue <= 83886080, $id . ': delta peak true');
+        } elseif ($spec['profile'] === 'gzip') {
+            ck($deltaFalse <= 33554432 + 4194304, $id . ': delta peak false');
+            ck($deltaTrue <= 83886080, $id . ': delta peak true');
+        }
+        if ($memoryLimitBytes > 0) {
+            ck($peakAfterFalse <= (int) (0.75 * $memoryLimitBytes), $id . ': peak false over 75% memory_limit');
+            ck($peakAfterTrue <= (int) (0.90 * $memoryLimitBytes), $id . ': peak true over 90% memory_limit');
+        }
+        $report = [
+            'case' => $id,
+            'kind' => $spec['kind'],
+            'result' => $resultType,
+            'calls' => $calls,
+            'offered' => $offered,
+            'accepted' => $accepted,
+            'network' => $network,
+            'fixture_bytes' => $fixtureBytes,
+            'returned_body_bytes' => $returnedBytes,
+            'inits' => $GLOBALS['inits'],
+            'execs' => $GLOBALS['execs'],
+            'closes' => $GLOBALS['closes'],
+            'log' => $log,
+            'memory' => [
+                'usage_before_false' => $usageBeforeFalse,
+                'usage_before_true' => $usageBeforeTrue,
+                'peak_before_false' => $peakBeforeFalse,
+                'peak_before_true' => $peakBeforeTrue,
+                'peak_after_false' => $peakAfterFalse,
+                'peak_after_true' => $peakAfterTrue,
+                'delta_peak_false' => $deltaFalse,
+                'delta_peak_true' => $deltaTrue,
+                'usage_after_false' => $usageAfterFalse,
+                'usage_after_true' => $usageAfterTrue,
+            ],
+            'memory_limit_ini' => $memoryLimitIni,
+            'memory_limit_bytes' => $memoryLimitBytes,
+            'max_execution_time_ini' => (string) ini_get('max_execution_time'),
+            'php_sapi' => PHP_SAPI,
+        ];
+        unset($result);
+        $report['memory']['usage_after_unset_false'] = memory_get_usage(false);
+        $report['memory']['usage_after_unset_true'] = memory_get_usage(true);
+        return $report;
+    } finally {
+        if ($generatedFixture !== null) {
+            unlink($generatedFixture);
+        }
+    }
+}
+$capCaseId = null;
+$capCaseGzipFixture = null;
+foreach (($argv ?? []) as $arg) {
+    if (is_string($arg) && str_starts_with($arg, '--cap-case=')) {
+        $capCaseId = substr($arg, strlen('--cap-case='));
+    }
+    if (is_string($arg) && str_starts_with($arg, '--gzip-fixture=')) {
+        $capCaseGzipFixture = substr($arg, strlen('--gzip-fixture='));
+    }
+}
+if ($capCaseId !== null) {
+    // Child process for one cap case: fresh constants and memory peaks.
+    $childConfig = tempnam(sys_get_temp_dir(), 'c1-cap-');
+    $childCa = tempnam(sys_get_temp_dir(), 'c1-cap-ca-');
+    ck($childConfig !== false && $childCa !== false, 'cannot create cap-case fixture');
+    try {
+        $pem = "-----BEGIN CERTIFICATE-----\n" . chunk_split(base64_encode('proxy-and-provider-ca'), 64, "\n") . "-----END CERTIFICATE-----\n";
+        file_put_contents($childCa, $pem);
+        file_put_contents($childConfig, json_encode([
+            'proxy' => 'https://bakata-commerce-proxy:8443',
+            'credential' => 'wordpress:synthetic-only',
+            'proxy_ca' => $childCa,
+            'provider_ca' => $childCa,
+        ], JSON_THROW_ON_ERROR));
+        define('BAKATA_COMMERCE_PROXY_CONFIG', $childConfig);
+        echo json_encode(run_cap_case($capCaseId, $capCaseGzipFixture)) . "\n";
+    } finally {
+        unlink($childConfig);
+        unlink($childCa);
+    }
+    return;
 }
 $config = tempnam(sys_get_temp_dir(), 'c1-offline-');
 $ca = tempnam(sys_get_temp_dir(), 'c1-ca-');
@@ -380,101 +699,56 @@ try {
     $zero = CatalogProxy::request(false, ['method' => 'GET'], 'https://api.dropi.co/integrations/categories/');
     ck($zero instanceof WP_Error && $zero->code === 'commerce_proxy_transport', 'status < 100 accepted');
 
-    // Per-endpoint response caps, exercised offline through the write
-    // callback. Chunks are fed one at a time and feeding stops as soon as
-    // the callback returns 0, mirroring libcurl aborting the transfer.
+    // Per-endpoint response caps: one fresh child process per case so
+    // memory peaks are isolated. Children feed 64 KiB chunks (or the
+    // gzip fixture) through the captured write callback and stop at
+    // the first short write, mirroring libcurl aborting the transfer.
     $capReport = [];
-    $runCapCase = static function (string $label, array $args, string $url, string $chunk, int $chunkCount) use (&$capReport): array {
-        reset_run('stream');
-        $GLOBALS['chunk'] = $chunk;
-        $GLOBALS['chunk_count'] = $chunkCount;
-        $usageBefore = memory_get_usage();
-        if (function_exists('memory_reset_peak_usage')) {
-            memory_reset_peak_usage();
+    $gzipFixture = make_gzip_fixture();
+    try {
+        foreach (array_keys(cap_case_specs()) as $capCaseId) {
+            $command = [PHP_BINARY, '-n', __FILE__, '--cap-case=' . $capCaseId];
+            if ($capCaseId === 'products_index_gzip_40mib') {
+                $command[] = '--gzip-fixture=' . $gzipFixture;
+            }
+            $pipes = [];
+            $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+            ck($process !== false, 'cap case process ' . $capCaseId);
+            fclose($pipes[0]);
+            $childOut = stream_get_contents($pipes[1]);
+            fclose($pipes[1]);
+            $childErr = stream_get_contents($pipes[2]);
+            fclose($pipes[2]);
+            $childCode = proc_close($process);
+            ck($childCode === 0, 'cap case ' . $capCaseId . ' failed: ' . trim((string) $childErr) . ' ' . trim((string) $childOut));
+            $decoded = json_decode(trim((string) $childOut), true);
+            ck(is_array($decoded) && ($decoded['case'] ?? null) === $capCaseId, 'cap case report ' . $capCaseId);
+            $capReport[] = $decoded;
         }
-        $result = CatalogProxy::request(false, $args, $url);
-        $peak = memory_get_peak_usage();
-        $log = $GLOBALS['logs'][count($GLOBALS['logs']) - 1] ?? '';
-        $report = [
-            'case' => $label,
-            'stream_calls' => $GLOBALS['stream_calls'] ?? 0,
-            'returned_body_bytes' => is_array($result) ? strlen($result['body']) : 0,
-            'memory_peak_bytes' => $peak,
-            'memory_peak_delta_bytes' => max(0, $peak - $usageBefore),
-            'log' => $log,
-        ];
-        $capReport[] = $report;
-        unset($GLOBALS['chunk']);
-        return [$result, $report];
-    };
+    } finally {
+        unlink($gzipFixture);
+    }
+    ck(count($capReport) === count(cap_case_specs()), 'cap case count');
 
-    // Normal response below 512 KiB on another endpoint: passes at the
-    // default cap, timeouts unchanged, metrics logged without the body.
-    [$normal, $normalReport] = $runCapCase('categories_under_512k',
-        ['method' => 'GET'], 'https://api.dropi.co/integrations/categories/',
-        str_repeat('n', 102400), 1);
-    ck(is_array($normal) && strlen($normal['body']) === 102400, 'normal response body');
-    ck($normalReport['stream_calls'] === 1 && $normalReport['returned_body_bytes'] === 102400, 'normal response stream');
-    ck($GLOBALS['options'][CURLOPT_CONNECTTIMEOUT] === 5 && $GLOBALS['options'][CURLOPT_TIMEOUT] === 20, 'timeouts changed');
-    ck(str_contains($normalReport['log'], 'path=/integrations/categories/'), 'normal log path');
-    ck(str_contains($normalReport['log'], 'body_bytes=102400'), 'normal log body_bytes');
-    ck(str_contains($normalReport['log'], 'limit=524288'), 'normal log limit');
-    ck(str_contains($normalReport['log'], 'overflow=0'), 'normal log overflow');
-    ck(!str_contains($normalReport['log'], str_repeat('n', 100)), 'normal log leaked body');
-    ck($normalReport['memory_peak_delta_bytes'] < 16 * 1048576, 'normal response peak memory');
-    unset($normal);
-
-    // Large products/index response (~18 MiB decompressed): passes only
-    // under the raised per-endpoint cap, with completion metrics logged.
-    [$large, $largeReport] = $runCapCase('products_index_18mib',
-        ['method' => 'POST', 'body' => '{}'], 'https://api.dropi.co/integrations/products/index',
-        str_repeat('x', 1048576), 18);
-    ck(is_array($large) && strlen($large['body']) === 18874368, '18MiB products/index body');
-    ck($largeReport['stream_calls'] === 18 && $largeReport['returned_body_bytes'] === 18874368, '18MiB stream');
-    ck(str_contains($largeReport['log'], 'path=/integrations/products/index'), 'large log path');
-    ck(str_contains($largeReport['log'], 'http_code=200'), 'large log http_code');
-    ck(str_contains($largeReport['log'], 'errno=0'), 'large log errno');
-    ck(str_contains($largeReport['log'], 'body_bytes=18874368'), 'large log body_bytes');
-    ck(str_contains($largeReport['log'], 'size_download=18874368.'), 'large log size_download');
-    ck(str_contains($largeReport['log'], 'time_total=0.250000'), 'large log time_total');
-    ck(str_contains($largeReport['log'], 'overflow=0'), 'large log overflow');
-    ck(str_contains($largeReport['log'], 'limit=33554432'), 'large log limit');
-    ck(!str_contains($largeReport['log'], str_repeat('x', 100)), 'large log leaked body');
-    ck($largeReport['memory_peak_delta_bytes'] < 96 * 1048576, '18MiB peak memory');
-    unset($large);
-
-    // Response above 32 MiB on products/index: the callback aborts at the
-    // cap (32 accepted 1 MiB chunks + 1 rejected chunk), no body is
-    // returned and overflow metrics are logged instead of growing further.
-    [$over32, $over32Report] = $runCapCase('products_index_over_32mib',
-        ['method' => 'POST', 'body' => '{}'], 'https://api.dropi.co/integrations/products/index',
-        str_repeat('x', 1048576), 34);
-    ck($over32 instanceof WP_Error && $over32->code === 'commerce_proxy_transport', 'over-32MiB result');
-    ck($GLOBALS['overflow'] === 0, 'over-32MiB callback did not stop');
-    ck($over32Report['stream_calls'] === 33, 'over-32MiB feeding did not stop at cap');
-    ck($over32Report['returned_body_bytes'] === 0, 'over-32MiB body returned');
-    ck(str_contains($over32Report['log'], 'path=/integrations/products/index'), 'over-32MiB log path');
-    ck(str_contains($over32Report['log'], 'errno=23'), 'over-32MiB log errno');
-    ck(str_contains($over32Report['log'], 'body_bytes=33554432'), 'over-32MiB log body_bytes');
-    ck(str_contains($over32Report['log'], 'overflow=1'), 'over-32MiB log overflow');
-    ck(str_contains($over32Report['log'], 'limit=33554432'), 'over-32MiB log limit');
-    ck($over32Report['memory_peak_delta_bytes'] < 128 * 1048576, 'over-32MiB peak memory');
-    unset($over32);
-
-    // Response above 512 KiB on another endpoint: still aborts at the
-    // default cap on the first oversized chunk.
-    [$overOther, $overOtherReport] = $runCapCase('categories_over_512k',
-        ['method' => 'GET'], 'https://api.dropi.co/integrations/categories/',
-        str_repeat('x', 614400), 1);
-    ck($overOther instanceof WP_Error && $overOther->code === 'commerce_proxy_transport', 'other-endpoint overflow result');
-    ck($GLOBALS['overflow'] === 0, 'other-endpoint callback did not stop');
-    ck($overOtherReport['stream_calls'] === 1 && $overOtherReport['returned_body_bytes'] === 0, 'other-endpoint stream');
-    ck(str_contains($overOtherReport['log'], 'path=/integrations/categories/'), 'other-endpoint log path');
-    ck(str_contains($overOtherReport['log'], 'body_bytes=0'), 'other-endpoint log body_bytes');
-    ck(str_contains($overOtherReport['log'], 'overflow=1'), 'other-endpoint log overflow');
-    ck(str_contains($overOtherReport['log'], 'limit=524288'), 'other-endpoint log limit');
-    ck($overOtherReport['memory_peak_delta_bytes'] < 16 * 1048576, 'other-endpoint peak memory');
-    unset($overOther);
+    // M7: endpoint discrimination is exact (method + host + path), never
+    // substring based. Via request() lookalikes are denied before
+    // transport, so the private discriminator is exercised directly.
+    $limitMethod = new ReflectionMethod(CatalogProxy::class, 'responseBodyLimit');
+    $limitMethod->setAccessible(true);
+    foreach ([
+        ['POST', 'https://api.dropi.co/integrations/products/index', 33554432],
+        ['post', 'https://api.dropi.co/integrations/products/index', 33554432],
+        ['GET', 'https://api.dropi.co/integrations/products/index', 524288],
+        ['POST', 'https://api.dropi.co/integrations/products/index/', 524288],
+        ['POST', 'https://api.dropi.co/integrations/products/index-evil', 524288],
+        ['POST', 'https://api.dropi.co:8443/integrations/products/index', 524288],
+        ['POST', 'https://API.DROPI.CO/integrations/products/index', 524288],
+        ['GET', 'https://api.dropi.co/integrations/categories/', 524288],
+        ['GET', 'https://api.dropi.co/integrations/products/v2/99', 524288],
+    ] as [$discMethod, $discUrl, $discExpected]) {
+        ck($limitMethod->invoke(null, $discUrl, $discMethod) === $discExpected,
+            'responseBodyLimit discrimination ' . $discMethod . ' ' . $discUrl);
+    }
 
     // Successful transport returns a bounded WordPress-compatible response.
     reset_run('success');

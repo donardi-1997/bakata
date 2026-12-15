@@ -301,8 +301,14 @@ final class CatalogProxy
             return self::MAX_RESPONSE_BODY;
         }
         $parts = parse_url($url);
+        // Exact endpoint only: defense in depth behind allowed(), which
+        // already denies scheme/port/query/userinfo/fragment variants.
         if (!is_array($parts)
+            || ($parts['scheme'] ?? '') !== 'https'
             || ($parts['host'] ?? '') !== 'api.dropi.co'
+            || isset($parts['user']) || isset($parts['pass'])
+            || isset($parts['query']) || isset($parts['fragment'])
+            || (isset($parts['port']) && $parts['port'] !== 443)
             || ($parts['path'] ?? '') !== self::PRODUCTS_INDEX_PATH) {
             return self::MAX_RESPONSE_BODY;
         }
