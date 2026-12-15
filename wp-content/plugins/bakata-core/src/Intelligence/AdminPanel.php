@@ -260,7 +260,7 @@ final class AdminPanel
         }
         echo '</select> ';
         submit_button('Filtrar', 'secondary', 'bk_filter', false);
-        echo '</form><h2>Candidatos</h2><div style="overflow-x:auto"><table class="widefat striped"><caption class="screen-reader-text">Evaluaciones sintéticas</caption>';
+        echo '</form><h2>Candidatos</h2><div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">Evaluaciones sintéticas</caption>';
         echo '<thead><tr><th scope="col">Producto / fuente</th><th scope="col">Precio observado</th><th scope="col">Estado</th><th scope="col">Puntos / 100</th><th scope="col">Evidencia</th></tr></thead><tbody>';
         $filtered = PreviewSnapshot::filter($rows, $query, $status);
         foreach ($filtered as $row) {

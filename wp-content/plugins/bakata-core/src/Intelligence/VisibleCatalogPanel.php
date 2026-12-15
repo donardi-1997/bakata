@@ -702,7 +702,7 @@ final class VisibleCatalogPanel
     /** Real host-published telemetry only; absence is shown as unknown. */
     private static function renderCaptureStatus(int $now): void
     {
-        echo '<section class="bk-card" id="bk-capture-telemetry"><h2>Telemetría del coordinador</h2>';
+        echo '<section class="bk-card" id="bk-capture-telemetry"><h2 id="bk-capture-telemetry-heading">Telemetría del coordinador</h2>';
         $status=self::captureStatus($now);
         if ($status===null) {
             echo '<p role="status">Sin telemetría publicada por el coordinador.</p><p>No se muestran valores simulados. Una solicitud de lectura no confirma que un trabajador esté activo.</p></section>';
@@ -726,7 +726,7 @@ final class VisibleCatalogPanel
         $reference=$c['reference_total'];
         $discovered=$c['discovered']??0;
         $pct=number_format(min(100,$discovered*100/$reference),2,',','.');
-        echo '<p><label for="bk-capture-run-progress">Descubiertos respecto a la referencia: '.esc_html($pct).'%</label> <progress id="bk-capture-run-progress" value="'.esc_attr((string)min($discovered,$reference)).'" max="'.esc_attr((string)$reference).'">'.esc_html($pct).'%</progress></p>';
+        echo '<p>Descubiertos respecto a la referencia: '.esc_html($pct).'% <progress aria-labelledby="bk-capture-telemetry-heading" id="bk-capture-run-progress" value="'.esc_attr((string)min($discovered,$reference)).'" max="'.esc_attr((string)$reference).'">'.esc_html($pct).'%</progress></p>';
         echo '<p>Último checkpoint (UTC): '.esc_html($c['last_checkpoint_at']??'Desconocido').' · Próxima página: '.esc_html($c['next_page']===null?'Sin continuación':(string)$c['next_page']).' · Ventanas inciertas: '.esc_html((string)$c['uncertain_windows']).'</p>';
         echo '<p class="bk-muted">Productos descubiertos, observaciones capturadas y actualizaciones son registros distintos. La referencia 9.999 es del operador, no un total certificado; la cobertura y el total del proveedor siguen sin verificarse.</p>';
         echo '<h3>Componentes del lector</h3><ul>';
@@ -738,7 +738,7 @@ final class VisibleCatalogPanel
         if (!$status['history']) {
             echo '<p>Sin ventanas adoptadas en el historial.</p>';
         } else {
-            echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Ventana</th><th>Tipo</th><th>Páginas</th><th>Productos</th><th>Capturada (UTC)</th><th>Lector</th><th>Servicios AWS</th></tr></thead><tbody>';
+            echo '<div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">Historial de ejecuciones</caption><thead><tr><th scope="col">Ventana</th><th scope="col">Tipo</th><th scope="col">Páginas</th><th scope="col">Productos</th><th scope="col">Capturada (UTC)</th><th scope="col">Lector</th><th scope="col">Servicios AWS</th></tr></thead><tbody>';
             foreach ($status['history'] as $entry) {
                 echo '<tr><td>'.esc_html((string)$entry['window']).'</td><td>'.esc_html($entry['kind']??'Desconocido').'</td>'
                     .'<td>'.esc_html(self::number($entry['pages'])).'</td><td>'.esc_html(self::number($entry['products'])).'</td>'
@@ -758,7 +758,7 @@ final class VisibleCatalogPanel
         if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
         echo '<div class="wrap bk-intel">'.AdminCharts::header('Captura de productos','Control de lectura por lotes del catálogo Dropi. Los productos registrados no son productos publicados en la tienda.');
         echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page='.self::CAPTURE_SLUG)).'">Actualizar estado</a> <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Ver catálogo</a></p>';
-        echo '<section class="bk-card" id="bk-capture-progress"><h2>Catálogo registrado</h2>';
+        echo '<section class="bk-card" id="bk-capture-progress"><h2 id="bk-capture-registered-heading">Catálogo registrado</h2>';
         try {
             $summary=self::summary();
             $products=$summary['products'];
@@ -769,7 +769,7 @@ final class VisibleCatalogPanel
                 ['label'=>'Observaciones conservadas','value'=>number_format($summary['observations'],0,',','.'),'hint'=>'Incluye revisiones históricas.','tone'=>'primary'],
                 ['label'=>'Referencia del catálogo','value'=>number_format($reference,0,',','.'),'hint'=>'Referencia informada por el operador; no total certificado.','tone'=>'muted'],
             ]);
-            echo '<p><label for="bk-capture-reference-progress">Avance respecto a la referencia: '.esc_html($pct).'%</label> <progress id="bk-capture-reference-progress" value="'.esc_attr((string)min($products,$reference)).'" max="'.esc_attr((string)$reference).'">'.esc_html($pct).'%</progress></p>';
+            echo '<p>Avance respecto a la referencia: '.esc_html($pct).'% <progress aria-labelledby="bk-capture-registered-heading" id="bk-capture-reference-progress" value="'.esc_attr((string)min($products,$reference)).'" max="'.esc_attr((string)$reference).'">'.esc_html($pct).'%</progress></p>';
             echo '<p>Última observación (UTC): '.esc_html($summary['latest']??'Sin observaciones').'</p>';
             echo '<p class="bk-muted">Esta proporción no certifica cobertura, disponibilidad actual ni el avance de una corrida. El final del proveedor debe verificarse independientemente.</p>';
         } catch (\Throwable) {
@@ -804,7 +804,7 @@ final class VisibleCatalogPanel
         foreach (['categories'=>'Categorías informadas (combinación exacta)','warehouses'=>'Bodegas informadas'] as $key=>$title) {
             $g=$d[$key];
             echo '<h3>'.esc_html($title).'</h3><p>'.esc_html((string)$g['distinct']).' etiquetas distintas no vacías. Top 10 por cantidad de candidatos; «Otras» y «Sin dato» completan la población. No acredita identidad o fiabilidad del proveedor.</p>';
-            echo '<table class="widefat striped"><thead><tr><th>Grupo</th><th>Productos</th><th>Candidatos</th><th>Requieren evidencia</th><th>Fuera de filtros</th><th>Stock desconocido</th><th>% candidatos</th></tr></thead><tbody>';
+            echo '<table class="widefat striped"><caption class="screen-reader-text">'.esc_html($title).'</caption><thead><tr><th scope="col">Grupo</th><th scope="col">Productos</th><th scope="col">Candidatos</th><th scope="col">Requieren evidencia</th><th scope="col">Fuera de filtros</th><th scope="col">Stock desconocido</th><th scope="col">% candidatos</th></tr></thead><tbody>';
             $render=static function(string $label,array $v): void {
                 echo '<tr><th scope="row">'.esc_html($label).'</th>';
                 foreach (['products','eligible','needs_evidence','below_filter','stock_unknown'] as $field) echo '<td>'.esc_html(self::number($v[$field])).'</td>';
@@ -887,7 +887,7 @@ final class VisibleCatalogPanel
         ]);
         self::opportunityDashboard($r);
         $labels=['sku_missing'=>'Sin SKU','category_missing'=>'Sin categoría','warehouse_missing'=>'Sin bodega','price_missing'=>'Precio mostrado desconocido','price_zero'=>'Precio mostrado cero','suggested_missing'=>'Sugerido desconocido','suggested_zero'=>'Sugerido cero','stock_unknown'=>'Stock desconocido','stock_zero'=>'Stock cero','stock_positive'=>'Stock positivo','suggested_below_price'=>'Sugerido inferior al mostrado','stale'=>'Observación caduca','future'=>'Fecha futura','duplicate_sku_products'=>'Productos con SKU repetido en la misma tienda'];
-        echo '<p>Las señales de calidad pueden solaparse; SKU repetido no implica producto duplicado.</p><table class="widefat striped"><thead><tr><th>Señal</th><th>Productos</th></tr></thead><tbody>';
+        echo '<p>Las señales de calidad pueden solaparse; SKU repetido no implica producto duplicado.</p><table class="widefat striped"><caption class="screen-reader-text">Señales de calidad</caption><thead><tr><th scope="col">Señal</th><th scope="col">Productos</th></tr></thead><tbody>';
         foreach ($r['quality'] as $k=>$v) echo '<tr><td>'.esc_html($labels[$k]).'</td><td>'.esc_html(self::number($v)).'</td></tr>';
         echo '</tbody></table><h3>Hasta 50 candidatos para investigar</h3><p>Orden por diferencia de precios y stock, no por demanda ni margen neto.</p>';
         require_once __DIR__.'/VisibleCatalogResearch.php';
@@ -902,7 +902,7 @@ final class VisibleCatalogPanel
         echo AdminCharts::bars('Trend Radar · señales internacionales',$bars,'Solo finalistas actuales con evidencia local revisada; no ventas, margen ni saturación verificados.');
 
 
-        echo '<table class="widefat striped"><thead><tr><th>Producto</th><th>Mostrado</th><th>Sugerido</th><th>Diferencia</th><th>Stock</th><th>Investigación</th><th>Trend Radar</th><th>Expediente</th></tr></thead><tbody>';
+        echo '<table class="widefat striped"><caption class="screen-reader-text">Hasta 50 candidatos para investigar</caption><thead><tr><th scope="col">Producto</th><th scope="col">Mostrado</th><th scope="col">Sugerido</th><th scope="col">Diferencia</th><th scope="col">Stock</th><th scope="col">Investigación</th><th scope="col">Trend Radar</th><th scope="col">Expediente</th></tr></thead><tbody>';
         foreach ($r['shortlist'] as $v) {
             echo '<tr><td>'.esc_html($v['external_id'].' · '.$v['title']).'</td>';
             foreach (['price','suggested','spread','stock'] as $k) echo '<td>'.esc_html(self::number($v[$k])).'</td>';
@@ -982,7 +982,7 @@ final class VisibleCatalogPanel
             if (!$history && $f['bk_view']==='cards') {
                 self::renderCards($rows,array_merge($context,['bk_return_page'=>$page,'bk_page'=>1]));
             } else {
-            echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto / ID / SKU</th><th>Tienda / categoría / bodega</th><th>Precio mostrado</th><th>Precio sugerido</th><th>Stock mostrado</th><th>Diferencia sugerido − mostrado</th><th>Variación precio / stock</th><th>Captura Colombia (UTC−5)</th><th>Historial</th></tr></thead><tbody>';
+            echo '<div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">'.esc_html($history?'Historial del producto':'Últimas observaciones por producto').'</caption><thead><tr><th scope="col">Producto / ID / SKU</th><th scope="col">Tienda / categoría / bodega</th><th scope="col">Precio mostrado</th><th scope="col">Precio sugerido</th><th scope="col">Stock mostrado</th><th scope="col">Diferencia sugerido − mostrado</th><th scope="col">Variación precio / stock</th><th scope="col">Captura Colombia (UTC−5)</th><th scope="col">Historial</th></tr></thead><tbody>';
             foreach ($rows as $r) {
                 $v=json_decode($r['payload'],true,12,JSON_THROW_ON_ERROR);
                 echo '<tr><td><strong>'.esc_html($v['title']).'</strong><br>'.esc_html($v['external_id'].' / '.$v['sku']).'</td><td>'.esc_html($v['store'].' / '.$v['category'].' / '.$v['warehouse']).'</td>';

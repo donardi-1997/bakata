@@ -129,7 +129,7 @@ final class MarketPanel
         if ($p['published_at']!==null) { echo ' · Publicado UTC: '.esc_html(gmdate('Y-m-d H:i',$p['published_at'])); }
         echo '</p>';
         $d=$p['data'];
-        if ($d===null) { echo '</div>'; return; }
+        if ($d===null) { echo AdminCharts::emptyState('Sin datos de mercado publicados','No hay una publicación de mercado disponible para mostrar.').'</div>'; return; }
         echo '<p class="bk-muted">Indicadores de toda la ejecución publicada; los filtros solo modifican la lista de candidatos.</p>';
         self::charts($d);
         $f=self::filters(wp_unslash($_GET));

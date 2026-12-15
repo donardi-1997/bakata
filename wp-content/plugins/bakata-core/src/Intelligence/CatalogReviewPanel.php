@@ -107,7 +107,7 @@ final class CatalogReviewPanel
             if ($published['published_at']!==null) { echo ' · Publicado UTC: '.esc_html(gmdate('Y-m-d H:i:s',$published['published_at'])); }
             echo ' · Refresca para consultar la última publicación.</p>';
         }
-        if ($data===null) { echo '<h2>Sin catálogo cargado</h2><p>'.esc_html($auto?'La fuente automática no tiene una proyección válida.':'Usa la exportación offline del archivo BridgeArchive.').'</p></div>'; return; }
+        if ($data===null) { echo AdminCharts::emptyState('Sin catálogo cargado',$auto?'La fuente automática no tiene una proyección válida.':'Usa la exportación offline del archivo BridgeArchive.').'</div>'; return; }
         $s=$data['snapshot'];
         $dossier=ProfitabilityPanel::current($data);
         ProfitabilityPanel::form($dossier);

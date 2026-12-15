@@ -177,6 +177,22 @@ final class AdminCharts
         return '<span class="bk-badge bk-tone-'.self::tone($tone).'">'.self::e($text).'</span>';
     }
 
+    /** Empty state card shared by Intelligence panels. */
+    public static function emptyState(string $title,string $text=''): string
+    {
+        $h='<div class="bk-empty-state" role="status"><h3>'.self::e($title).'</h3>';
+        if ($text!=='') { $h.='<p>'.self::e($text).'</p>'; }
+        return $h.'</div>';
+    }
+
+    /** WordPress notice. Tones: success|warning|error|info; unknown falls back to info. */
+    public static function notice(string $tone,string $text): string
+    {
+        $tone=in_array($tone,['success','warning','error','info'],true)?$tone:'info';
+        $role=$tone==='error'?'alert':'status';
+        return '<div class="notice notice-'.$tone.'" role="'.$role.'"><p>'.self::e($text).'</p></div>';
+    }
+
     /** Compact module switcher followed by tabs for the active module only. */
     public static function navigation(string $current, callable $url, ?callable $can=null): string
     {

@@ -26,7 +26,7 @@ final class MarketingPortfolioPanel
         $p=MarketingPortfolioView::read();
         $labels=['fresh'=>'Publicación disponible','missing'=>'Sin publicación','stale'=>'Publicación vencida','invalid'=>'Publicación inválida'];
         echo '<p role="status">'.esc_html($labels[$p['status']]).'</p>';
-        if($p['data']===null){echo '</div>';return;}
+        if($p['data']===null){echo AdminCharts::emptyState('Sin publicación del portafolio','No hay datos del portafolio de marketing publicados para mostrar.').'</div>';return;}
         self::table($p['data']);
         echo '</div>';
     }
