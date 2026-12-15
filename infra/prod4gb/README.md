@@ -17,9 +17,15 @@ private `172.26.7.217`, SSM `mi-00a0a0f9c8820db5c`) on 2026-12-15.
 sudo install -m 755 -o root -g root bakata-prod-health /usr/local/sbin/bakata-prod-health
 sudo install -m 755 -o root -g root bakata-prod-backup /usr/local/sbin/bakata-prod-backup
 for u in *.service *.timer; do sudo install -m 644 -o root -g root "$u" /etc/systemd/system/"$u"; done
+sudo install -m 644 -o root -g root ../systemd/bakata-prod-ops.tmpfiles.conf /etc/tmpfiles.d/bakata-prod-ops.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/bakata-prod-ops.conf
 sudo systemctl daemon-reload
 sudo systemctl enable --now bakata-prod-health.timer bakata-prod-backup.timer bakata-wp-proxy.service
 ```
+
+The shared operations lock `/run/lock/bakata-candidate-ops.lock` lives on
+tmpfs and must be recreated at boot by the tmpfiles rule; without it the
+health and backup units fail closed.
 
 `bakata-wp-proxy.service` must not be started while the transient
 `cutover-wp-proxy.service` still owns `127.0.0.1:8080`; it is enabled now and

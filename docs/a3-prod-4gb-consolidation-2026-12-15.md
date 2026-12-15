@@ -103,8 +103,8 @@ Evidencia SSM principal: `4408ef1a` (storage), `520e9f14` (host), `0344dbad`
 
 | # | Acción | Motivo / riesgo |
 | --- | --- | --- |
-| A | Ventana para actualizar Docker/containerd y configurar log rotation | Requiere reinicio de Docker; sin `live-restore` implica corte breve (~1–2 min) del sitio |
-| B | Reboot coordinado | Carga systemd actualizado y valida recuperación real (containers `unless-stopped` + proxy permanente). No hay otro cambio de kernel pendiente |
+| ~~A~~ | ~~Ventana Docker/containerd + log rotation~~ | **Ejecutado 2026-12-15** (ver §9) |
+| ~~B~~ | ~~Reboot coordinado~~ | **Ejecutado y validado dos veces** (ver §9) |
 | C | Firewall del host (UFW) | UFW está inactivo; hoy la única capa es el firewall Lightsail (80/443 mundo, 22 solo IP del operador + lightsail-connect) |
 | D | Rebinding IAM de Control (`HostWriter`/`HostAssume`) al nodo `mi-00a0a0f9c8820db5c` | Sin esto, la evidencia local no puede publicarse a S3 |
 | E | Escritura S3 desde el host para backups automáticos | Hoy la subida off-host se hace desde la workstation (`infra/prod4gb/push-backup-offhost.ps1`) |
@@ -127,8 +127,6 @@ No se consultó Cost Explorer para evitar cargos de API adicionales.
 
 - Los backups programados son locales hasta que se autorice (E); existe la
   copia off-host verificada del 2026-12-15.
-- El reinicio Docker/reboot (A/B) no se ejecutó; la capacidad de recuperación
-  tras reboot está configurada pero no probada todavía.
 - El repositorio aún fija la identidad del host anterior en
   `scripts/bakata_ops_targets.py`, `infra/ops-control/*` (observadores,
   bindings, colectores) y sus tests. La reconciliación de código debe ser un
@@ -146,4 +144,29 @@ No se consultó Cost Explorer para evitar cargos de API adicionales.
 por `faulthandler.register` (POSIX-only) en Windows; es una limitación de
 plataforma preexistente, no causada por este bloque (solo añade documentos y
 archivos en `infra/prod4gb/`).
+
+## 9. Ventana de mantenimiento ejecutada (2026-12-15, 03:12–03:21 UTC)
+
+Autorizada por el operador de 03:12 a 2026-12-16 12:00. Antes de empezar se
+tomó `backup-20261215T031255Z` y se subió off-host con round-trip verificado
+(`s3://…/prod4gb/backup-20261215T031255Z`). Aviso enviado a A1 y A2 por BAB.
+
+Ejecutado:
+- `docker-ce`/`docker-ce-cli` 29.10.2 y `containerd.io` 2.4.3; contenedores
+  recuperados automáticamente por `unless-stopped`.
+- Dos reboots validados de extremo a extremo (arranque en frío): contenedores
+  Up, `bakata-wp-proxy.service` activo hacia `172.19.0.3:80`, 8080 → 301,
+  `wp-login.php` 200, `wp-admin` 302, lock creado por tmpfiles, timers
+  programados, health OK, sin unidades fallidas ni OOM, swap presente.
+
+Correcciones descubiertas y aplicadas durante la ventana:
+- El lock `/run/lock/bakata-candidate-ops.lock` no sobrevivía al reboot; se
+  instaló el `infra/systemd/bakata-prod-ops.tmpfiles.conf` existente.
+- El proxy permanente arrancaba antes que el contenedor; `ExecStartPre` ahora
+  espera la IP y la persiste en `/run/bakata-wp-ip`. También se corrigió la
+  expansión de `%s` de systemd que corrompía el valor.
+- Se verificó que la portada pública es la página estática de preapertura; las
+  rutas de WordPress (`/wp-admin/`, `/wp-login.php`) dependen del proxy y
+  devolvían 502 mientras este apuntaba mal.
+
 

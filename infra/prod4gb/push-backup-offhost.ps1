@@ -11,7 +11,7 @@ $ErrorActionPreference = "Stop"
 $work = Join-Path $env:TEMP ("bakata-offhost-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
-  $name = ssh -o BatchMode=yes $SshHost 'd=$(find /var/lib/bakata/cutover-backup/scheduled -maxdepth 1 -mindepth 1 -type d -name "backup-*" | sort | tail -1); [ -n "$d" ] && basename "$d"'
+  $name = ssh -o BatchMode=yes $SshHost 'd=$(sudo find /var/lib/bakata/cutover-backup/scheduled -maxdepth 1 -mindepth 1 -type d -name "backup-*" | sort | tail -1); [ -n "$d" ] && basename "$d"'
   if (-not $name) { throw "no scheduled backup found on host" }
   $stage = "/var/tmp/offhost-$name"
   ssh -o BatchMode=yes $SshHost "sudo rm -rf $stage; sudo cp -a /var/lib/bakata/cutover-backup/scheduled/$name $stage && sudo chown -R ubuntu:ubuntu $stage && sudo chmod -R u=rwX,go= $stage"
