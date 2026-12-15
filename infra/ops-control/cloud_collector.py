@@ -20,7 +20,9 @@ MACHINE="arn:aws:states:us-east-1:765761474007:stateMachine:bakata-bba-qa"
 WORKFLOWS={431132324:"foundation",443480569:"portal",443563102:"preflight"}
 ALARMS={"bakata-bba-qa-"+x:y for x,y in (("blocked-agents","blocked-agents"),("runtime-errors","runtime-errors"),("schedule-dropped-invocations","dropped-invocations"),("schedule-target-errors","schedule-target-errors"))}
 STATES=("RUNNING","SUCCEEDED","FAILED","TIMED_OUT","ABORTED","PENDING_REDRIVE")
-FILES={"SHA256SUMS","database.sql.gz","wordpress.tar.gz","host-config.tar.gz","git-commit","image-ids"}
+BACKUP_PREFIX="prod4gb/"
+FILES={"database.sql.gz","wordpress.tar.gz","receipt.json"}
+CHECKSUMS=("SHA256SUMS","MANIFEST.sha256")
 SERVICES={"Amazon Lightsail":"lightsail","Amazon Route 53":"route53","AWS Systems Manager":"ssm","Amazon Bedrock":"bedrock","AWS Secrets Manager":"secrets","AWS Cost Explorer":"cost_explorer","Amazon Simple Storage Service":"s3","AWS Lambda":"lambda"}
 CONFIG=Config(connect_timeout=3,read_timeout=5,retries={"total_max_attempts":1})
 
@@ -82,8 +84,12 @@ def fresh_host(now):
     if x["schema"]!="bakata-control-host-v1" or not -15<=age<=180: raise ValueError("stale")
     h=x["production"]
     out={k:h[k] for k in ("wordpress","database") if h.get(k) in ("healthy","unhealthy","unknown")}
-    if re.fullmatch("[a-f0-9]{40}",h.get("commit","")) and h.get("tracked")=="clean" and h.get("mounts")=="verified" and h.get("release_marker")=="clear":
-        out.update(commit=h["commit"],tracked="clean",mounts="verified",release_marker="clear")
+    if (re.fullmatch("[a-f0-9]{40}",h.get("commit","")) and h.get("mounts")=="verified"
+            and h.get("release_marker")=="clear"
+            and (h.get("tracked")=="clean" or h.get("pointer")=="verified")):
+        out.update(commit=h["commit"],tracked="clean" if h.get("tracked")=="clean" else "unknown",
+                   pointer="verified" if h.get("pointer")=="verified" else "unknown",
+                   mounts="verified",release_marker="clear")
     out["release_marker"]=h.get("release_marker") if h.get("release_marker") in ("clear","present") else "unknown"
     if type(h.get("resources")) is dict: out["resources"]=h["resources"]
     if out.get("commit") and type(h.get("catalog")) is dict: out["catalog"]=h["catalog"]
@@ -231,22 +237,26 @@ def agents():
     return a
 
 def backup():
-    # Historical Dev prefix. The source is reported so the portal can show its
-    # age instead of presenting it as a current production backup. A new
-    # production source requires A3 reconciliation; no fact is inferred here.
-    source={"bucket":BACKUP,"prefix":"dev/"}
+    # Off-host copies of the 4GB production backup. The source is reported so
+    # the portal can show its age; object presence never proves a restore.
+    source={"bucket":BACKUP,"prefix":BACKUP_PREFIX}
     s=client("s3")
     args={"Bucket":BACKUP,"ExpectedBucketOwner":ACCOUNT}
-    r=s.list_objects_v2(**args,Prefix="dev/",Delimiter="/",MaxKeys=500)
+    r=s.list_objects_v2(**args,Prefix=BACKUP_PREFIX,Delimiter="/",MaxKeys=500)
     if r.get("IsTruncated"): raise ValueError("pagination")
-    groups=[x["Prefix"] for x in r.get("CommonPrefixes",[]) if re.fullmatch(r"dev/backup-[0-9]{8}T[0-9]{6}Z/",x["Prefix"])]
+    groups=[x["Prefix"] for x in r.get("CommonPrefixes",[]) if re.fullmatch(re.escape(BACKUP_PREFIX)+r"backup-[0-9]{8}T[0-9]{6}Z/",x["Prefix"])]
     if not groups: return {"state":"unknown","count":0,"source":source}
     latest=max(groups)
     r=s.list_objects_v2(**args,Prefix=latest,MaxKeys=100)
     if r.get("IsTruncated"): raise ValueError("pagination")
     sizes={x["Key"][len(latest):]:x["Size"] for x in r.get("Contents",[])}
-    complete=set(sizes)==FILES and all(v>0 for v in sizes.values())
-    return {"state":"inventory-complete" if complete else "incomplete","count":len(groups),"latest":dt.datetime.strptime(latest,"dev/backup-%Y%m%dT%H%M%SZ/").replace(tzinfo=dt.timezone.utc).isoformat(),"files":len(FILES.intersection(sizes)),"bytes":sum(sizes.values()),"integrity":"not-verified","restore":"not-verified","source":source}
+    checksum=next((name for name in CHECKSUMS if sizes.get(name,0)>0),None)
+    complete=set(FILES).issubset(sizes) and checksum is not None and all(sizes[name]>0 for name in FILES)
+    expected=len(FILES)+1
+    return {"state":"inventory-complete" if complete else "incomplete","count":len(groups),
+            "latest":dt.datetime.strptime(latest,BACKUP_PREFIX+"backup-%Y%m%dT%H%M%SZ/").replace(tzinfo=dt.timezone.utc).isoformat(),
+            "files":len(FILES.intersection(sizes))+(1 if checksum else 0),"expected":expected,
+            "bytes":sum(sizes.values()),"integrity":"not-verified","restore":"not-verified","source":source}
 
 def costs(today):
     start=today.replace(day=1)

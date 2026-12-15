@@ -349,7 +349,7 @@ class PortalTests(unittest.TestCase):
     def test_p1_evidence_never_authorizes_deploy_or_restore(self):
         now=dt.datetime(2026,12,7,14,40,tzinfo=dt.timezone.utc)
         raw={"schema":"bakata-control-p1-v1","captured":now.isoformat(),
-             "backup":{"state":"inventory-complete","count":17,"latest":now.isoformat(),"files":6,"bytes":100,
+             "backup":{"state":"inventory-complete","count":2,"latest":now.isoformat(),"files":4,"expected":4,"bytes":100,
                        "integrity":"verified","restore":"verified","secret":"never-show"},
              "costs":{"scope":"account","metric":"UnblendedCost","start":"2026-12-01","end_exclusive":"2026-12-07",
                       "estimated":True,"usd_micros":2000000,"services":[{"service":"lightsail","usd_micros":2000000}]},
@@ -361,7 +361,7 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(result["backup"]["integrity"],"not-verified")
         self.assertNotIn("never-show",json.dumps(result))
         old=dict(raw, backup=dict(raw["backup"], latest=(now-dt.timedelta(days=3)).isoformat(),
-                                  source={"bucket":"example-bucket","prefix":"dev/"}))
+                                  source={"bucket":"example-bucket","prefix":"prod4gb/"}))
         aged=portal.p1_evidence(old,now)
         self.assertEqual(aged["state"],"fresh")  # evidence age, not backup age
         self.assertEqual(aged["backup"]["freshness"],"stale")
@@ -503,7 +503,9 @@ class PortalTests(unittest.TestCase):
         observer = (root / "host_observer.py").read_text()
         self.assertIn("/run/lock/bakata-candidate-ops.lock", observer)
         self.assertIn("/var/lib/bakata/production/installation-in-progress", observer)
-        self.assertIn("bakata.purpose=isolated-wp-recovery", observer)
+        self.assertIn("grep -qw /var/www/html", observer)
+        self.assertIn("*mariadb*|*mysql*", observer)
+        self.assertNotIn("bakata.purpose=isolated-wp-recovery", observer)
         self.assertIn("/srv/bakata/releases/", observer)
         self.assertIn("mariadb-admin", observer)
         self.assertNotIn("/var/lib/bakata-production-release", observer)

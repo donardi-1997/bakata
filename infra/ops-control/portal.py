@@ -265,13 +265,15 @@ def p0_evidence(value, now):
             return unknown
         commit = host.get("commit")
         verified = (isinstance(commit,str) and re.fullmatch(r"[a-f0-9]{40}",commit)
-                    and host.get("tracked") == "clean" and host.get("mounts") == "verified"
-                    and host.get("release_marker") == "clear")
+                    and host.get("mounts") == "verified"
+                    and host.get("release_marker") == "clear"
+                    and (host.get("tracked") == "clean" or host.get("pointer") == "verified"))
         health = {k:host.get(k) if host.get(k) in P0_STATES else "unknown"
                   for k in ("wordpress","database","storefront","woo_store_api")}
         health["release_marker"] = host.get("release_marker") if host.get("release_marker") in ("clear","present") else "unknown"
         health["commit"] = commit if verified else None
-        health["commit_basis"] = "mounted-checkout" if verified else "unknown"
+        health["commit_basis"] = ("mounted-checkout" if verified and host.get("tracked") == "clean"
+                                  else "mounted-pointer" if verified else "unknown")
         health["observed_at"] = captured.isoformat()
         health["resources"]=resource_evidence(host.get("resources"),captured,now)
         health["catalog"]=catalog_evidence(host.get("catalog"),captured,now) if verified else None
@@ -423,12 +425,14 @@ def p1_evidence(value, now):
         b=value.get("backup")
         if type(b) is dict and b.get("state") in ("inventory-complete","incomplete"):
             stamp=dt.datetime.fromisoformat(b["latest"])
+            expected=b.get("expected",6)
             if (stamp.tzinfo is not None and stamp<=captured
                 and all(type(b.get(k)) is int and 0<=b[k]<=10**14 for k in ("count","files","bytes"))
-                and b["count"]>0 and b["files"]<=6
-                and (b["state"]!="inventory-complete" or (b["files"]==6 and b["bytes"]>0))):
+                and type(expected) is int and 1<=expected<=6 and b["files"]<=expected
+                and b["count"]>0
+                and (b["state"]!="inventory-complete" or (b["files"]==expected and b["bytes"]>0))):
                 backup={k:b[k] for k in ("state","count","latest","files","bytes")}
-                backup.update(integrity="not-verified",restore="not-verified")
+                backup.update(expected=expected,integrity="not-verified",restore="not-verified")
                 latest=dt.datetime.fromisoformat(backup["latest"])
                 backup_age=(now-latest).total_seconds()
                 backup["freshness"]="fresh" if 0<=backup_age<=86400 else "stale"
@@ -668,7 +672,7 @@ def installed_release(p0, environments):
     host = p0.get("production") if type(p0.get("production")) is dict else {}
     production = {"target": "production", "sha": None, "state": "unknown",
                   "source": "host-evidence", "observed_at": None}
-    if (p0.get("state") == "fresh" and host.get("commit_basis") == "mounted-checkout"
+    if (p0.get("state") == "fresh" and host.get("commit_basis") in ("mounted-checkout", "mounted-pointer")
             and isinstance(host.get("commit"), str) and re.fullmatch(r"[a-f0-9]{40}", host["commit"])):
         production.update(sha=host["commit"], state="observed",
                           observed_at=host.get("observed_at") or p0.get("captured"))

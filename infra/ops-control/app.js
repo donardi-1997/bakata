@@ -108,7 +108,7 @@ function renderP0(data){
   const states={healthy:"Saludable",unhealthy:"Con incidencia",unknown:"Sin verificar"};
   const host=evidence.production||{};
   const dl=element("dl");
-  for(const [name,value] of [["WordPress",states[host.wordpress]],["MariaDB",states[host.database]],["Tienda HTTPS",states[host.storefront]],["WooCommerce Store API",states[host.woo_store_api]],["Checkout montado de producción",host.commit_basis==="mounted-checkout"&&/^[a-f0-9]{40}$/.test(host.commit||"")?host.commit:"Sin verificar"]]){
+  for(const [name,value] of [["WordPress",states[host.wordpress]],["MariaDB",states[host.database]],["Tienda HTTPS",states[host.storefront]],["WooCommerce Store API",states[host.woo_store_api]],["Checkout montado de producción",["mounted-checkout","mounted-pointer"].includes(host.commit_basis)&&/^[a-f0-9]{40}$/.test(host.commit||"")?host.commit:"Sin verificar"]]){
     dl.append(element("dt",name),element("dd",value||"Sin verificar"));
   }
   container.append(dl,element("p","El checkout observado no certifica cada componente instalado; QA no se observa en esta fase.","note"));
@@ -415,7 +415,7 @@ function renderReleases(data){
   const main=Number.isFinite(repoAge)&&repoAge>=-30000&&repoAge<=3600000&&validSha(repo?.main?.sha)?repo.main.sha:null;
   const p0=freshEvidence(data.p0,300000)?data.p0:null;
   const prod=p0?.production;
-  const host=prod?.commit_basis==="mounted-checkout"&&validSha(prod.commit)?prod.commit:null;
+  const host=prod&&["mounted-checkout","mounted-pointer"].includes(prod.commit_basis)&&validSha(prod.commit)?prod.commit:null;
   const ci=Array.isArray(p0?.workflows)?p0.workflows.find(r=>r.workflow==="foundation"):null;
   // Bounded observed history, not a complete main ancestry or eligibility check.
   const observedRuns=Array.isArray(ci?.history)?[ci,...ci.history]:ci?[ci]:[];
@@ -562,7 +562,7 @@ function renderP1(data){
   const b=e.backup;
   if(b){
     const dl=element("dl");
-    for(const [label,value] of [["Conjuntos encontrados",b.count],["Última captura",localDate(b.latest)],["Antigüedad",backupAgeLabel(b.latest)],["Frescura",b.freshness==="fresh"?"Reciente":b.freshness==="stale"?"Vencido":"Sin verificar"],["Fuente",b.source?b.source.bucket+(b.source.prefix?"/"+b.source.prefix:""):"Sin declarar"],["Archivos esperados",b.files+" / 6"],["Tamaño",Number.isSafeInteger(b.bytes)?(b.bytes/1000000).toFixed(2)+" MB":"Sin verificar"],["Inventario",b.state==="inventory-complete"?"Completo":"Incompleto"],["Integridad y restauración","Sin verificar"]])dl.append(element("dt",label),element("dd",value));
+    for(const [label,value] of [["Conjuntos encontrados",b.count],["Última captura",localDate(b.latest)],["Antigüedad",backupAgeLabel(b.latest)],["Frescura",b.freshness==="fresh"?"Reciente":b.freshness==="stale"?"Vencido":"Sin verificar"],["Fuente",b.source?b.source.bucket+(b.source.prefix?"/"+b.source.prefix:""):"Sin declarar"],["Archivos esperados",b.files+" / "+(Number.isSafeInteger(b.expected)?b.expected:6)],["Tamaño",Number.isSafeInteger(b.bytes)?(b.bytes/1000000).toFixed(2)+" MB":"Sin verificar"],["Inventario",b.state==="inventory-complete"?"Completo":"Incompleto"],["Integridad y restauración","Sin verificar"]])dl.append(element("dt",label),element("dd",value));
     container.append(dl);
     if(b.freshness==="stale")container.append(element("p","La última copia remota observada está vencida; no se presenta como respaldo actual. La reconciliación con A3 está pendiente.","note"));
   }else container.append(element("p","Sin inventario de respaldos verificado.","note"));
