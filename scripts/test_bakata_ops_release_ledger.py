@@ -710,5 +710,76 @@ class ReceiptBuilderTests(unittest.TestCase):
                     self.receipt.build(**self.fields(**change))
 
 
+class HostReceiptPublisherTests(unittest.TestCase):
+    def setUp(self):
+        import datetime as dt
+        import publish_release_receipt as publisher
+        self.publisher = publisher
+        self.now = dt.datetime(2026, 12, 15, 12, 0, tzinfo=dt.timezone.utc)
+
+    def env(self, **changes):
+        values = {"SSM_Sha": SHA, "SSM_CorrelationId": "c" * 64, "SSM_CiRun": "5",
+                  "SSM_CiAttempt": "1", "SSM_ArtifactId": "9",
+                  "SSM_GithubDigest": "sha256:" + "b" * 64, "SSM_RunId": "101",
+                  "SSM_RunAttempt": "1",
+                  "SSM_COMMAND_ID": "12345678-1234-1234-1234-123456789abc"}
+        values.update(changes)
+        return values
+
+    def facts(self, **changes):
+        values = {"runtime_verified": True, "wordpress_running": True,
+                  "mariadb_ready": True,
+                  "plugins": {"woocommerce/woocommerce.php", "bakata-core/bakata-core.php"},
+                  "proxy_status": 200, "wordpress_status": 200,
+                  "security_verified": True,
+                  "runtime_digest": "c" * 64, "previous_runtime_digest": "d" * 64,
+                  "observed_runtime_digest": "c" * 64,
+                  "observed_at": self.now.isoformat(),
+                  "backup_receipt_sha256": "e" * 64,
+                  "restore_receipt_sha256": "f" * 64}
+        values.update(changes)
+        return values
+
+    def test_context_requires_every_document_value(self):
+        values = self.publisher.context(self.env())
+        self.assertEqual((values["sha"], values["ci_run"], values["document_version"]),
+                         (SHA, 5, "2"))
+        for key in self.publisher.CONTEXT:
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    self.publisher.context(self.env(**{key: ""}))
+
+    def test_every_check_is_explicit(self):
+        checks = self.publisher.evaluate(
+            runtime_verified=True, wordpress_running=True, mariadb_ready=True,
+            plugins={"woocommerce/woocommerce.php", "bakata-core/bakata-core.php"},
+            proxy_status=200, wordpress_status=200, security_verified=True)
+        self.assertEqual(set(checks.values()), {"pass"})
+        for change, name in (({"proxy_status": 502}, "proxy"),
+                             ({"wordpress_status": 502}, "wordpress"),
+                             ({"mariadb_ready": False}, "mariadb"),
+                             ({"runtime_verified": False}, "runtime_inventory"),
+                             ({"security_verified": False}, "security"),
+                             ({"plugins": set()}, "woocommerce"),
+                             ({"plugins": set()}, "bakata_core")):
+            self.assertEqual(self.publisher.evaluate(
+                **dict({"runtime_verified": True, "wordpress_running": True,
+                        "mariadb_ready": True,
+                        "plugins": {"woocommerce/woocommerce.php", "bakata-core/bakata-core.php"},
+                        "proxy_status": 200, "wordpress_status": 200,
+                        "security_verified": True}, **change))[name],
+                "blocked")
+
+    def test_build_refuses_any_blocked_check(self):
+        context = self.publisher.context(self.env())
+        receipt = self.publisher.build(context, self.facts())
+        self.assertEqual(receipt["document_version"], "2")
+        self.assertEqual(receipt["state"], "succeeded")
+        with self.assertRaisesRegex(ValueError, "checks-not-passed"):
+            self.publisher.build(context, self.facts(proxy_status=502))
+        with self.assertRaises(ValueError):
+            self.publisher.build(context, self.facts(restore_receipt_sha256="0" * 64))
+
+
 if __name__ == "__main__":
     unittest.main()
