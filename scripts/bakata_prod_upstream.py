@@ -107,9 +107,11 @@ def resolve(net, wp, db, release):
     for row, name, image, volume, dest, ports in (
             (wp, WP, WP_IMAGE, WP_VOLUME, "/var/www/html", WP_PORTS),
             (db, DB, DB_IMAGE, DB_VOLUME, "/var/lib/mysql", DB_PORTS)):
+        # The live container may still carry legacy PortBindings metadata while
+        # the host proxy owns 8080; the adapter recreates it without publishing.
         require(row["name"] == "/" + name and row["image"] == image
                 and row["purpose"] == PURPOSE and row["running"] is True
-                and row["network"] == NETWORK and row["ports"] == ports
+                and row["network"] == NETWORK and row["ports"] in (ports, {}, None)
                 and set(row["networks"]) == {NETWORK}, "unexpected-container")
         binding = row["networks"][NETWORK]
         ip = ipaddress.ip_address(binding["IPAddress"])
