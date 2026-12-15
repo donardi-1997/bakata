@@ -18,8 +18,8 @@ import sys
 import tempfile
 
 HOST = "ip-172-26-7-217"
-WP = "bakata-recovery-wp-v3-20261208"
-DB = "bakata-recovery-db-v3-20261208"
+WP = "bakata-cutover-wp"
+DB = "bakata-cutover-db"
 LOCK = Path("/run/lock/bakata-candidate-ops.lock")
 STATUS = Path("/var/lib/bakata/production/scheduler-status.json")
 DOCKER = "/usr/bin/docker"

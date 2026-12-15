@@ -161,7 +161,7 @@ def collect(profile, account):
 # hostname come from the live inventory; these paths/containers must be
 # reconciled with A3 before using --observe-hosts. TEST has no host entry.
 HOST_SETTINGS = {
-    "production": ("/srv/bakata/current", "bakata-recovery-wp-v3-20261208", "bakata-recovery-db-v3-20261208", "git"),
+    "production": ("/srv/bakata/current", "bakata-cutover-wp", "bakata-cutover-db", "git"),
 }
 OBSERVATION_TTL = 900
 

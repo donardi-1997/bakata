@@ -146,10 +146,10 @@ def upstream_fixture():
            "Containers": {}}
     rows = []
     for name, image, ident, addr, volume, dest in (
-            (upstream.WP, upstream.WP_IMAGE, "wp-id", "172.20.0.3",
-             "bakata-recovery-wp-data-v3-20261208", "/var/www/html"),
-            (upstream.DB, upstream.DB_IMAGE, "db-id", "172.20.0.2",
-             "bakata-recovery-db-data-v3-20261208", "/var/lib/mysql")):
+            (upstream.WP, upstream.WP_IMAGE, "wp-id", "172.19.0.3",
+             upstream.WP_VOLUME, "/var/www/html"),
+            (upstream.DB, upstream.DB_IMAGE, "db-id", "172.19.0.2",
+             upstream.DB_VOLUME, "/var/lib/mysql")):
         net["Containers"][ident] = {"Name": name, "IPv4Address": addr + "/16"}
         mounts = [{"Destination": dest, "Type": "volume", "Name": volume, "RW": True}]
         if name == upstream.WP:
@@ -227,7 +227,7 @@ class ReleasePointerTests(unittest.TestCase):
 
 class PrivateUpstreamTests(unittest.TestCase):
     def test_resolves_wordpress_not_database(self):
-        self.assertEqual(upstream.resolve(*upstream_fixture(), RELEASE), "172.20.0.3:80")
+        self.assertEqual(upstream.resolve(*upstream_fixture(), RELEASE), "172.19.0.3:80")
 
     def test_rejects_drift(self):
         for field, value in (("name", "/unknown"), ("image", "wordpress:latest"),

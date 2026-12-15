@@ -14,8 +14,8 @@ import subprocess
 import sys
 
 HOST = "ip-172-26-7-217"
-WP = "bakata-recovery-wp-v3-20261208"
-DB = "bakata-recovery-db-v3-20261208"
+WP = "bakata-cutover-wp"
+DB = "bakata-cutover-db"
 SQL = """
 SET SESSION TRANSACTION READ ONLY;
 START TRANSACTION;
