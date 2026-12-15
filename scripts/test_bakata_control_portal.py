@@ -417,6 +417,9 @@ class PortalTests(unittest.TestCase):
         missing=dict(raw, backup=dict(raw["backup"]))
         missing["backup"].pop("expected")
         self.assertIsNone(portal.p1_evidence(missing,now)["backup"])
+        wrong_contract=dict(raw, backup=dict(raw["backup"], expected=5, files=5,
+                                             source={"bucket":"example-bucket","prefix":"prod4gb/"}))
+        self.assertIsNone(portal.p1_evidence(wrong_contract,now)["backup"])
         self.assertEqual(result["costs"]["usd_micros"],2000000)
         raw["costs"]["billing_captured"]=now.isoformat()
         raw["costs"]["daily"]=[{"date":"2026-12-%02d"%i,"usd_micros":2000000 if i==1 else 0,"estimated":True} for i in range(1,7)]
@@ -558,7 +561,9 @@ class PortalTests(unittest.TestCase):
         self.assertIn("*mariadb*|*mysql*", observer)
         self.assertIn('test -z "$wp" || exit 3', observer)
         self.assertIn('test -z "$db" || exit 3', observer)
-        self.assertIn("pointer=verified", observer)
+        self.assertIn("related=verified", observer)
+        self.assertEqual(observer.count("echo pointer=verified"), 1)
+        self.assertIn('if [ "$count" = 1 ] && printf', observer)
         self.assertNotIn("bakata.purpose=isolated-wp-recovery", observer)
         self.assertIn("/srv/bakata/releases/", observer)
         self.assertIn("mariadb-admin", observer)

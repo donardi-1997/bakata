@@ -327,9 +327,23 @@ class ReleaseCenterTests(unittest.TestCase):
         result = rc.release_overview(github, page=1, per_page=1, installed=installed)
         self.assertEqual(result["installed"]["production"]["sha"], OTHER)
         self.assertEqual(result["release_delta"]["production"],
-                         {"relation": "different", "ahead_by": 3, "behind_by": 0, "status": "ahead"})
+                         {"installed_sha": OTHER, "main_sha": SHA, "relation": "different",
+                          "ahead_by": 3, "behind_by": 0, "status": "ahead"})
         self.assertEqual(result["release_delta"]["qa"]["relation"], "unknown")
         self.assertEqual(result["commits"][0]["installed_to"], [])
+
+    def test_compare_failure_still_reports_a_different_installed_release(self):
+        github = Mock(side_effect=[
+            [commit()],
+            {"workflow_runs": [ci_run(2, sha=SHA)]},
+            ValueError("compare unavailable"),
+        ])
+        installed = {"production": {"target": "production", "sha": OTHER,
+                                    "state": "observed", "source": "host-evidence"}}
+        result = rc.release_overview(github, page=1, per_page=1, installed=installed)
+        self.assertEqual(result["release_delta"]["production"],
+                         {"relation": "different", "installed_sha": OTHER, "main_sha": SHA,
+                          "ahead_by": None, "behind_by": None, "reason": "compare-unavailable"})
 
     def test_deployed_state_is_sanitized(self):
         github = Mock(side_effect=[[{"environment": "production", "id": 4, "sha": SHA, "created_at": "2026-12-09T00:00:00Z"}],

@@ -1,7 +1,13 @@
 # Control Bakatá postmigración a PROD 4 GB (2026-12-15)
 
-Estado: identidad de Control reconciliada en código; cambios AWS pendientes de
-autorización. Rama `chatgpt/a2-control-postmigration-4gb`, base `6208fdd5`.
+Estado: identidad de Control reconciliada y desplegada; los despliegues reales
+siguen bloqueados por controles no implementados. Rama
+`chatgpt/a2-control-postmigration-4gb`, base inicial `6208fdd5`, consolidada en
+main `f6f2a647` (PR #673, #675 y #676).
+
+> Snapshot: las secciones 1–7 conservan el primer inventario del 2026-12-15.
+> La sección 8 registra la actualización operativa posterior y prevalece
+> cuando ambas difieren.
 
 Este documento registra lo observado en solo lectura. No es una autorización de
 despliegue, de IAM ni de retirada de recursos.
@@ -17,8 +23,8 @@ Cuenta `765761474007`, región `us-east-1`, identidad de operador
 | PROD red | IP privada `172.26.7.217`; IP estática histórica `bakata-dev-ip` = `98.86.5.107` asociada a `bakata-prod-4gb` |
 | PROD SSM | `mi-00a0a0f9c8820db5c` Online, rol `BakataProdSSMRole`, Ubuntu 24.04, registrado 2026-12-12 |
 | TEST | **NO APROVISIONADO**: no existe instancia Lightsail; la IP estática `bakata-qa-ip` fue liberada y el nodo SSM `mi-0a10430256ad6f22d` quedó `ConnectionLost` |
-| Nodos SSM retirados | `mi-071156ed6317fad48` (`bakata-prod-2gb`) y `mi-0a10430256ad6f22d` (`bakata-qa-2gb`) siguen listados como ManagedInstance obsoletos |
-| Asociación SSM | `Bakata-CandidateHostEvidence` (`rate(30 minutes)`) apunta al nodo retirado y falla por `DeliveryTimedOut`; el nuevo PROD no tiene asociaciones |
+| Nodos SSM retirados | `mi-071156ed6317fad48` (`bakata-prod-2gb`) y `mi-0a10430256ad6f22d` (`bakata-qa-2gb`): observados obsoletos al inicio; retirados el 2026-12-15 (ver §8) |
+| Asociación SSM | `Bakata-CandidateHostEvidence` apuntaba al nodo retirado y fallaba por `DeliveryTimedOut`; fue retirada el 2026-12-15 (ver §8). El nuevo PROD no tiene asociaciones |
 | Snapshots | `bakata-qa-pre-retirement-20261212` (60 GB), `bakata-prod-pre-c1-20261212` (60 GB), `bakata-qa-recovery-20261203-1445z` (60 GB), todos `available` |
 
 Operaciones Lightsail que explican el estado:
@@ -41,15 +47,15 @@ pruebas negativas y evidencia fechada.
 - El 2026-12-15 la portada respondió HTTP 200 (página de preapertura) y
   `https://bakata.store/wp-json/wc/store/v1/products?per_page=1` respondió
   HTTP 502. Control muestra PROD como degradado, no disponible.
-- El portal publicado (`f5cad0eb`) está 21 commits por detrás de main
-  (`6208fdd5`); no incluye los cambios de esta rama.
+- En el snapshot inicial el portal publicado era `f5cad0eb` (21 commits por
+  detrás de main `6208fdd5`). El portal vigente es `f6f2a647` (§8).
 
 ## 2. Control publicado
 
 | Elemento | Estado |
 | --- | --- |
-| Stack `bakata-control-portal` | `UPDATE_COMPLETE` 2026-12-11 |
-| Paquete publicado | `releases/f5cad0eb58f122a0eab17f396ead58f7143b6625/cfaa5e8ef918f39d94937180f2dcbae0425a67eedabb7774130d12e7414eaef2/portal.zip` |
+| Stack `bakata-control-portal` | `UPDATE_COMPLETE`; snapshot inicial en `f5cad0eb`, vigente `f6f2a647` (ver §8) |
+| Paquete publicado | `releases/f6f2a647aa2b5b869729b4d4eaf51c5cc5755ad7/06a00ad583faaa240c9d857ed2a347364445f99715ac0dd091d21de0c0ff8701/portal.zip` (61 811 bytes) |
 | URL | `https://control.bakata.store` |
 | Autenticación | Cognito `bakata-control-portal-users`, grupos `bakata-control-readers` y `bakata-control-operators` |
 | GitHub App | clave `bakata/github-control/app-private-key` con versión `AWSCURRENT` en Secrets Manager |
@@ -68,8 +74,8 @@ empaquetar, publicar el objeto exacto y actualizar el stack con autorización.
 | Artefacto BPR de tienda | id `16594825326`, run `48923430624` attempt 1, digest `sha256:6175d8610fba1ac616e73d99cb1cdd2d3452d0753ac4effaafcfec16b9ed11b4` | GitHub Actions |
 | Registro GitHub de despliegue PROD | deployment `8489012973`, SHA `6208fdd5`, 2026-12-12 | GitHub (no prueba runtime) |
 | Registro GitHub de despliegue TEST | ninguno | GitHub |
-| Último release observado por Control | `3899853` a las 2026-12-15T01:50Z | Evidencia de host del PROD retirado; **vencida**, no prueba el release actual |
-| Release actual en PROD | sin verificar | Requiere observación autorizada del nuevo host |
+| Release observado por Control | `3899853` | Evidencia de host del PROD 4 GB, base `mounted-pointer`, tras reinstalar el observador (ver §8) |
+| Release actual en PROD | `3899853` | Confirmado por el puntero montado; no certifica cada componente instalado |
 | Solicitudes de release | una, SHA `94d93773`, estado `blocked`, motivo `execution-not-enabled` | S3 `observability/releases/production/requests/` |
 
 Diferencias: el código fusionado en main (`6208fdd5`), el artefacto validado de
@@ -113,7 +119,7 @@ Bloqueos reales del adaptador:
 | `bakata-dev-backups-.../dev/` | Última copia observada 2026-12-08; host retirado, no es respaldo actual |
 | `bakata-prod-candidate-backups-.../rehearsals/` | Ensayo de migración 2026-12-09/10; sin automatización recurrente |
 | `bakata-prod-candidate-backups-.../runtime-inputs/` | Insumos de runtime, no copias de la tienda |
-| Respaldo recurrente del nuevo PROD | **Sin reconciliar con A3** |
+| Respaldo recurrente del nuevo PROD | **Reconciliado con A3**: timer diario en host y copias off-host `prod4gb/` (ver §8). RPO/RTO propuestos 24 h/2 h, pendientes de Ardi |
 
 El portal muestra la fuente y la antigüedad; una copia vencida no se presenta
 como respaldo actual. Integridad y restauración permanecen independientes y

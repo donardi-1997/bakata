@@ -156,7 +156,8 @@ def decorate_environments(environments, p0):
         # Only claim a host observation when host evidence actually contributed
         # data; a fresh P0 envelope can still carry stale/absent host facts.
         if host.get("commit") or host.get("resources"):
-            item["host_observed_at"]=host.get("observed_at")
+            item["host_observed_at"]=((host.get("resources") or {}).get("captured")
+                                      or host.get("observed_at"))
     return environments
 
 
@@ -441,6 +442,10 @@ def p1_evidence(value, now):
                         and re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]",source["bucket"])):
                     backup["source"]={"bucket":source["bucket"],
                                       "prefix": source.get("prefix") if isinstance(source.get("prefix"),str) and re.fullmatch(r"[A-Za-z0-9/_-]{0,80}",source["prefix"]) else None}
+                # The 4 GB off-host contract has exactly four known objects;
+                # a producer-supplied lower count cannot redefine it.
+                if (backup.get("source") or {}).get("prefix")=="prod4gb/" and backup["expected"]!=4:
+                    backup=None
         costs=None
         c=value.get("costs")
         if type(c) is dict and c.get("scope")=="account" and c.get("metric")=="UnblendedCost":
