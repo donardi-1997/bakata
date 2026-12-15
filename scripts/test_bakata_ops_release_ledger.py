@@ -896,6 +896,13 @@ class HostReceiptPublisherTests(unittest.TestCase):
             plugins={"woocommerce/woocommerce.php", "bakata-core/bakata-core.php"},
             proxy_status=200, wordpress_status=200, security_verified=True)
         self.assertEqual(set(checks.values()), {"pass"})
+        # wp-login.php legitimately redirects; the adapter accepts 3xx too.
+        for status in (301, 302, 307):
+            self.assertEqual(self.publisher.evaluate(
+                runtime_verified=True, wordpress_running=True, mariadb_ready=True,
+                plugins={"woocommerce/woocommerce.php", "bakata-core/bakata-core.php"},
+                proxy_status=200, wordpress_status=status,
+                security_verified=True)["wordpress"], "pass")
         for change, name in (({"proxy_status": 502}, "proxy"),
                              ({"wordpress_status": 502}, "wordpress"),
                              ({"mariadb_ready": False}, "mariadb"),
