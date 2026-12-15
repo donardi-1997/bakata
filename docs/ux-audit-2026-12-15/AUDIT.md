@@ -136,3 +136,25 @@ campo, selector de experimento en Campañas, y deduplicar el CSS `.bk-intel`.
 > Bloque 1 (navegación) en implementación delegada; siguientes bloques:
 > sistema CSS/helpers, tablas/filtros del catálogo, ficha de producto,
 > experiencia de captura (con A1) y consolidación de módulos vacíos/offline.
+
+## Acreditación post-despliegue Gen3 (2026-12-15, A3)
+
+Release vivo: `ddb7315a…-8a4793b1…` (journal `succeeded` 18:18:34Z; candidato
+erróneo `af851a74` cancelado en prepare antes del swap — latch intacto).
+Bloques UX desplegados: 1–9 (#709, #710, #711, #712, #715, #717, #719, #721, #723).
+El Bloque 10 (#725) quedó mergeado tras el despliegue y viaja en el siguiente compuesto.
+
+- **Infra (una pasada):** `/tmp/post-swap-verify.sh` PASS — `verify()` OK,
+  fingerprint `CatalogProxy.php` `c3a53a96…` en host, mounts RO/PKI, redes
+  `172.19.0.3`+`172.30.246.3`, servicios activos, gateway dual healthy, sondas
+  Dropi 401 / Mercado Pago 403 `errno=0`, credencial errónea con fallo esperado.
+- **Visual (Browser, sesión `bakata_admin`, solo lectura):** Resumen con la
+  navegación nueva y 4.º KPI «Avance vs referencia 99,60 %»; Catálogo con
+  «Mostrando 1–50 de 9.959 productos · Página 1 de 200»; ficha de historial con
+  KPIs reales de la observación más reciente; Captura con badge «Solicitud de
+  censo: Activa». Consola sin errores nuevos (solo Woo `mixins.scss`/favicon
+  preexistentes). Capturas `after-01..04.jpg` locales junto a este informe
+  (no versionar: datos comerciales reales).
+- **Resto visible en el después** (corregido en el Bloque 10, pendiente de
+  desplegar): estiramiento de tarjetas de workspace y aviso literal `%1$d` de
+  Action Scheduler en cada pantalla (supresión acotada a Intelligence).
