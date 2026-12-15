@@ -60,7 +60,7 @@ function basePayload(array $over = []): array
         'sku' => 'SKU-1',
         'title' => 'Producto ejemplo',
         'display_price' => 7000,
-        'suggested_price' => 100000,
+        'suggested_price' => 80000,
         'display_stock' => 50,
         'category' => 'Hogar, Camping',
         'warehouse' => 'Bodega central',
@@ -289,7 +289,7 @@ ck($results->rows[$idD]['status'] === 'en_observacion' && codesOf($results->rows
 ck($results->rows[$idA]['category'] === 'Hogar, Camping');
 ck($results->rows[$idA]['category_key'] === hash('sha256', 'hogar,camping'), 'category_key is sha256 of lower trimmed joined categories');
 ck($results->rows[$idA]['provider_key'] === '1', 'provider_key prefers supplier_store_id');
-ck($results->rows[$idA]['observed_at'] === $obs && $results->rows[$idA]['rules_version'] === 'prequal-1.0.0');
+ck($results->rows[$idA]['observed_at'] === $obs && $results->rows[$idA]['rules_version'] === 'prequal-1.1.0');
 ck($results->rows[$idA]['config_sha256'] === Prequal::configSha256(Prequal::defaultConfig()));
 $recordA = recordOf($results->rows[$idA]);
 ck($recordA['commercial_authorized'] === false && $recordA['evaluated_at'] === PREQUAL_T0 && $recordA['status'] === 'apto');
@@ -429,7 +429,7 @@ $catalog->add(catalogRow(basePayload(['external_id' => '304', 'sku' => 'AGG-4', 
 ck($aggStore->runAll()['changed'] === 4);
 
 ck($aggStore->countsByStatus() === ['apto' => 2, 'en_observacion' => 1, 'descartado_temporal' => 1]);
-ck($aggStore->countsByStatus('prequal-1.0.0') === ['apto' => 2, 'en_observacion' => 1, 'descartado_temporal' => 1]);
+ck($aggStore->countsByStatus('prequal-1.1.0') === ['apto' => 2, 'en_observacion' => 1, 'descartado_temporal' => 1]);
 ck($aggStore->countsByStatus('prequal-9.9.9') === ['apto' => 0, 'en_observacion' => 0, 'descartado_temporal' => 0], 'unknown rules version counts zero');
 ck($aggStore->countsByPrimaryReason('en_observacion') === ['stock_bajo' => 1]);
 ck($aggStore->countsByPrimaryReason() === ['' => 2, 'stock_bajo' => 1, 'stock_cero' => 1], 'apto rows group under the empty primary reason');
@@ -480,7 +480,7 @@ ck($sim['valid'] === true);
 ck($sim['counts_by_status'] === ['apto' => 0, 'en_observacion' => 3, 'descartado_temporal' => 1]);
 ck($sim['counts_by_reason']['stock_bajo'] === 3 && $sim['counts_by_reason']['stock_cero'] === 1);
 ck($sim['apto_identities'] === []);
-ck($sim['config_sha256'] === Prequal::configSha256($strictCfg) && $sim['rules_version'] === 'prequal-1.0.0');
+ck($sim['config_sha256'] === Prequal::configSha256($strictCfg) && $sim['rules_version'] === 'prequal-1.1.0');
 ck($results->rows === $snapshot && $results->checkpoint === $checkpointSnapshot, 'simulateCandidate writes no rows and no checkpoint');
 ck($results->upsertCalls === $upsertsBefore && $results->checkpointSaves === $savesBefore);
 

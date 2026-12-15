@@ -35,7 +35,7 @@ function basePayload(array $over = []): array
         'sku' => 'SKU-1',
         'title' => 'Producto ejemplo',
         'display_price' => 7000,
-        'suggested_price' => 100000,
+        'suggested_price' => 80000,
         'display_stock' => 50,
         'category' => 'Hogar, Camping',
         'warehouse' => 'Bodega central',
@@ -92,7 +92,7 @@ $def = Prequal::defaultConfig();
 // --- normalize(): shape mapping, categories, strict types -------------------
 $n = norm();
 ck($n['categories'] === ['Hogar', 'Camping']);
-ck($n['display_price'] === 7000 && $n['suggested_price'] === 100000 && $n['display_stock'] === 50);
+ck($n['display_price'] === 7000 && $n['suggested_price'] === 80000 && $n['display_stock'] === 50);
 ck($n['observed_ts'] === ASOF - 3600);
 ck($n['supplier_store_id'] === '1');
 ck(norm(['category' => ' Hogar ,Hogar, Camping ,'])['categories'] === ['Hogar', 'Camping']);
@@ -121,7 +121,7 @@ ck(array_keys($apt['data_ref']) === ['source', 'identity', 'observed_at', 'paylo
 ck($apt['data_ref']['source'] === 'visible_catalog' && $apt['data_ref']['supersedes_observed_at'] === null);
 ck($apt['data_ref']['observed_at'] === obsAt(ASOF - 3600));
 ck($apt['reconsider_when'] === ['new_observation']);
-ck($apt['evaluated_at'] === ASOF && $apt['rules_version'] === 'prequal-1.0.0');
+ck($apt['evaluated_at'] === ASOF && $apt['rules_version'] === 'prequal-1.1.0');
 ck($apt['commercial_authorized'] === false && $apt['coverage_verified'] === false);
 ck(!hasCode($apt, 'categoria_ausente'));
 echo "apto baseline and record shape PASS\n";
@@ -155,23 +155,24 @@ ck(hasCode($sugNull, 'precio_sugerido_ausente') && !hasCode($sugNull, 'precio_su
 $sugZero = ev(['suggested_price' => 0]);
 ck(hasCode($sugZero, 'precio_sugerido_cero') && !hasCode($sugZero, 'sugerido_fuera_de_rango') && !hasCode($sugZero, 'sin_margen_sugerido'));
 
-$eq = ev(['display_price' => 100000, 'suggested_price' => 100000]);
+$eq = ev(['display_price' => 80000, 'suggested_price' => 80000]);
 ck(hasCode($eq, 'sin_margen_sugerido') && reasonOf($eq, 'sin_margen_sugerido')['detail']['relation'] === 'eq' && reasonOf($eq, 'sin_margen_sugerido')['failure_class'] === 'confirmed_restriction');
 ck($eq['status'] === 'descartado_temporal' && in_array('price_updated', $eq['reconsider_when'], true));
-$lt = ev(['display_price' => 120000, 'suggested_price' => 100000]);
+$lt = ev(['display_price' => 120000, 'suggested_price' => 80000]);
 ck(hasCode($lt, 'sin_margen_sugerido') && reasonOf($lt, 'sin_margen_sugerido')['detail']['relation'] === 'lt' && $lt['status'] === 'descartado_temporal' && !hasCode($lt, 'diferencia_insuficiente'));
 $diff = ev(['display_price' => 70000, 'suggested_price' => 80000]);
 ck(hasCode($diff, 'diferencia_insuficiente') && !hasCode($diff, 'sin_margen_sugerido'));
-ck(reasonOf($diff, 'diferencia_insuficiente')['observed_value'] === 10000 && reasonOf($diff, 'diferencia_insuficiente')['threshold'] === 30000 && reasonOf($diff, 'diferencia_insuficiente')['failure_class'] === 'unverified_risk');
+ck(reasonOf($diff, 'diferencia_insuficiente')['observed_value'] === 10000 && reasonOf($diff, 'diferencia_insuficiente')['threshold'] === 23000 && reasonOf($diff, 'diferencia_insuficiente')['failure_class'] === 'unverified_risk');
 ck($diff['status'] === 'en_observacion' && $diff['status_detail']['primary_class'] === 'unverified_risk');
-ck(!hasCode(ev(['display_price' => 70000, 'suggested_price' => 100000]), 'diferencia_insuficiente'));
+ck(!hasCode(ev(['display_price' => 50000, 'suggested_price' => 73000]), 'diferencia_insuficiente'));
+ck(hasCode(ev(['display_price' => 50001, 'suggested_price' => 73000]), 'diferencia_insuficiente'));
 
-$below = ev(['display_price' => 10000, 'suggested_price' => 50000]);
+$below = ev(['display_price' => 5000, 'suggested_price' => 30000]);
 ck(hasCode($below, 'sugerido_fuera_de_rango') && reasonOf($below, 'sugerido_fuera_de_rango')['detail']['side'] === 'below');
 $above = ev(['display_price' => 100000, 'suggested_price' => 200000]);
 ck(hasCode($above, 'sugerido_fuera_de_rango') && reasonOf($above, 'sugerido_fuera_de_rango')['detail']['side'] === 'above');
-ck(ev(['display_price' => 20000, 'suggested_price' => 60000])['status'] === 'apto');
-ck(ev(['display_price' => 100000, 'suggested_price' => 150000])['status'] === 'apto');
+ck(ev(['display_price' => 5000, 'suggested_price' => 32700])['status'] === 'apto');
+ck(ev(['display_price' => 60000, 'suggested_price' => 90000])['status'] === 'apto');
 
 $stockNull = ev(['display_stock' => null]);
 ck(hasCode($stockNull, 'stock_desconocido') && !hasCode($stockNull, 'stock_cero') && !hasCode($stockNull, 'stock_bajo'));
@@ -180,9 +181,9 @@ ck(hasCode(ev(['display_stock' => -5]), 'stock_desconocido'));
 $stockZero = ev(['display_stock' => 0]);
 ck(hasCode($stockZero, 'stock_cero') && !hasCode($stockZero, 'stock_bajo') && reasonOf($stockZero, 'stock_cero')['failure_class'] === 'confirmed_restriction');
 ck($stockZero['status'] === 'descartado_temporal' && in_array('stock_positive', $stockZero['reconsider_when'], true));
-ck(hasCode(ev(['display_stock' => 1]), 'stock_bajo') && hasCode(ev(['display_stock' => 19]), 'stock_bajo'));
-ck(ev(['display_stock' => 20])['status'] === 'apto');
-ck(reasonOf(ev(['display_stock' => 19]), 'stock_bajo')['severity'] === 'observation');
+ck(hasCode(ev(['display_stock' => 1]), 'stock_bajo') && hasCode(ev(['display_stock' => 28]), 'stock_bajo'));
+ck(ev(['display_stock' => 29])['status'] === 'apto');
+ck(reasonOf(ev(['display_stock' => 28]), 'stock_bajo')['severity'] === 'observation');
 
 ck(hasCode(ev(['category' => '']), 'categoria_ausente') && reasonOf(ev(['category' => '']), 'categoria_ausente')['failure_class'] === 'missing_data');
 ck(hasCode(ev(['category' => []]), 'categoria_ausente') && hasCode(ev(['category' => ' , ,']), 'categoria_ausente'));
@@ -213,7 +214,7 @@ ck(in_array('stock_cero', $staleZero['status_detail']['confirmed_restriction'], 
 ck($staleZero['status_detail']['primary_class'] === 'missing_data');
 $futureZero = ev(['display_stock' => 0], ASOF + 3600);
 ck($futureZero['status'] === 'en_observacion' && reasonOf($futureZero, 'stock_cero')['detail']['downgraded_by_freshness'] === true);
-$staleMargin = ev(['display_price' => 100000, 'suggested_price' => 100000], ASOF - 90000);
+$staleMargin = ev(['display_price' => 80000, 'suggested_price' => 80000], ASOF - 90000);
 ck($staleMargin['status'] === 'en_observacion' && reasonOf($staleMargin, 'sin_margen_sugerido')['detail'] === ['relation' => 'eq', 'downgraded_by_freshness' => true]);
 ck(!isset(reasonOf($stockZero, 'stock_cero')['detail']['downgraded_by_freshness']));
 $invalidZero = ev(['display_stock' => 0], null, null, [], 'not-a-date');
@@ -230,8 +231,8 @@ $shuffled = [
     'outliers' => ['enabled' => false],
     'duplicates' => ['min_sku_count' => 2],
     'freshness' => ['future_skew_seconds' => 300, 'very_old_seconds' => 604800, 'max_age_seconds' => 86400],
-    'thresholds' => ['min_spread_cop' => 30000, 'max_suggested_cop' => 150000, 'min_suggested_cop' => 60000, 'min_stock' => 20],
-    'rules_version' => 'prequal-1.0.0',
+    'thresholds' => ['min_spread_cop' => 23000, 'max_suggested_cop' => 90000, 'min_suggested_cop' => 32700, 'min_stock' => 29],
+    'rules_version' => 'prequal-1.1.0',
     'schema' => 'bakata-prequal-rules-v1',
 ];
 ck(Prequal::validateConfig($shuffled) === $def);
@@ -251,9 +252,9 @@ $b = $def; $b['extra'] = 1; $invalids[] = $b;
 $b = $def; unset($b['outliers']); $invalids[] = $b;
 $b = $def; $b['thresholds']['extra'] = 1; $invalids[] = $b;
 $b = $def; unset($b['provisional']['min_stock']); $invalids[] = $b;
-$b = $def; $b['thresholds']['min_suggested_cop'] = 150001; $invalids[] = $b;
-$b = $def; $b['thresholds']['min_stock'] = 20.0; $invalids[] = $b;
-$b = $def; $b['thresholds']['min_stock'] = '20'; $invalids[] = $b;
+$b = $def; $b['thresholds']['min_suggested_cop'] = 90001; $invalids[] = $b;
+$b = $def; $b['thresholds']['min_stock'] = 29.0; $invalids[] = $b;
+$b = $def; $b['thresholds']['min_stock'] = '29'; $invalids[] = $b;
 $b = $def; $b['thresholds']['min_stock'] = true; $invalids[] = $b;
 $b = $def; $b['thresholds']['min_stock'] = -1; $invalids[] = $b;
 $b = $def; $b['thresholds']['max_suggested_cop'] = 10000000001; $invalids[] = $b;
@@ -312,7 +313,7 @@ ck($sim['counts_by_reason']['stock_cero'] === 2 && $sim['counts_by_reason']['obs
 ck($sim['counts_by_reason']['diferencia_insuficiente'] === 1 && $sim['counts_by_reason']['sku_duplicado_sospechoso'] === 1 && $sim['counts_by_reason']['stock_desconocido'] === 1);
 ck(array_sum($sim['counts_by_reason']) === 6);
 ck($sim['apto_identities'] === [$rows[0]['identity']]);
-ck($sim['config_sha256'] === Prequal::configSha256($def) && $sim['rules_version'] === 'prequal-1.0.0');
+ck($sim['config_sha256'] === Prequal::configSha256($def) && $sim['rules_version'] === 'prequal-1.1.0');
 
 $twoApto = [norm(['external_id' => '201']), norm(['external_id' => '202'])];
 ck(count(Prequal::simulate($twoApto, $def, ASOF)['apto_identities']) === 2);
