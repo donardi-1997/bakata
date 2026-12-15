@@ -7,7 +7,7 @@ private `172.26.7.217`, SSM `mi-00a0a0f9c8820db5c`) on 2026-12-15.
 |---|---|---|
 | `bakata-prod-health` | `/usr/local/sbin/bakata-prod-health` | Read-only evidence producer. Writes `/var/lib/bakata/status/current.json` (`bakata-prod-health-v1`) and `/var/lib/bakata/status/host-evidence.json` (existing `bakata-control-host-v1` contract, ≤2048 bytes). |
 | `bakata-prod-health.service` / `.timer` | `/etc/systemd/system/` | Runs the health producer every 2 minutes and keeps the local evidence documents. Control's S3 publication is owned by A2's `bakata-control-host.timer`. |
-| `bakata-prod-backup` | `/usr/local/sbin/bakata-prod-backup` | Verified local backup matching the existing candidate contract: `database.sql.gz`, `wordpress.tar.gz`, `SHA256SUMS`, `receipt.json`, plus `restore-drill.json` when a drill is recorded. |
+| `bakata-prod-backup` | `/usr/local/sbin/bakata-prod-backup` | Verified local backup matching the existing candidate contract: `database.sql.gz`, `wordpress.tar.gz`, `SHA256SUMS`, `receipt.json`, plus `restore-drill-receipt.json` when a drill is recorded in the same run (a drill is a separate manual step; never fabricated). `receipt.json` keeps the legacy prod4gb fields (`producer_schema`, `created`, `host`, `source_commit`, `wp`, `db_client`, `db_tables_in_dump`, `wp_files_in_tar`, `containers`, `offhost`) and also carries the collector contract: `schema` `bakata-remote-backup-v1`, `candidate` `bakata-prod-4gb`, `backup` `backup-<UTCts>`, and per-object `{bytes, sha256, version}` (payload hashes from the actual bytes; `version` is the pre-upload marker `"null"` on-host because the producer runs before any upload). |
 | `bakata-prod-backup.service` / `.timer` | `/etc/systemd/system/` | Daily backup at 08:30 UTC with a randomized delay. |
 | `bakata-wp-proxy.service` | `/etc/systemd/system/` | Permanent replacement for the transient `cutover-wp-proxy.service`. Resolves the WordPress container IP at start, so it survives container re-creation and reboot. |
 | `enable-catalog-proxy.sh` | operator-run on the host | Idempotent, backed-up and linted enablement of `BAKATA_COMMERCE_PROXY_CONFIG` in `wp-config.php`, with `--check`, `--apply` and `--rollback [--allow-unpinned]`. `--apply` verifies the login smoke (HTTP 200) plus the C1 transport+wiring smoke, and automatically restores the previous backup if the post-replace lint, the graceful reload or either smoke fails; `--rollback` verifies the backup's persisted `.sha256` pin (or an explicit `--allow-unpinned` when no pinned candidate exists) and rechecks final lint, graceful and login after restoring. Temporary candidate/rollback files are removed on every exit of the mutating routes. Run only after the client mount exists. |
@@ -122,7 +122,16 @@ takes over on the next boot or coordinated proxy restart.
 
 - Off-host upload from the host needs a scoped S3 writer identity (IAM change,
   not authorized yet). Until then use `push-backup-offhost.ps1` from the
-  operator workstation.
+  operator workstation. That script is the upload-time receipt builder
+  (following `scripts/candidate_remote_s3.py`): it uploads payloads with a
+  stored SHA256 checksum (`--checksum-algorithm SHA256`), captures each S3
+  VersionId, and replaces the pre-upload `"null"` versions in `receipt.json`
+  with those VersionIds (the `receipt.json` object entry names the local
+  predecessor receipt bytes and their VersionId, since a file cannot embed
+  its own hash/version). `restore-drill-receipt.json` is included only when a
+  drill file is present in the pulled backup; otherwise the entry is omitted
+  and collector integrity stays honestly `unknown` until a real disposable
+  restore drill produces that object.
 - Publication of host evidence to Control is owned by A2's
   `bakata-control-host.timer` (`/opt/bakata-control/host_observer.py`). This
   package only keeps local evidence; it must not be a second writer of
