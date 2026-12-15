@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Publish the local bakata-control-host-v1 evidence to its S3 key.
+
+Fail-soft: exits 2 when the host session cannot assume the evidence writer,
+so the local producer keeps working without credentials.
+"""
+import base64
+import hashlib
+import json
+import sys
+
+ACCOUNT = "765761474007"
+REGION = "us-east-1"
+BUCKET = "bakata-control-storage-packagebucket-e2v3ayi3y7c3"
+KEY = "observability/host/current.json"
+WRITER = "arn:aws:iam::765761474007:role/bakata-control-host-evidence"
+SOURCE = "arn:aws:sts::765761474007:assumed-role/BakataProdSSMRole/mi-00a0a0f9c8820db5c"
+
+try:
+    import boto3
+    from botocore.config import Config
+except Exception:
+    print("publish-unavailable: boto3")
+    raise SystemExit(2)
+
+try:
+    raw = open("/var/lib/bakata/status/host-evidence.json", "rb").read()
+    doc = json.loads(raw)
+    if doc.get("schema") != "bakata-control-host-v1" or len(raw) > 2048:
+        raise ValueError("invalid evidence")
+    session = boto3.Session()
+    sts = session.client("sts", region_name=REGION,
+                        config=Config(connect_timeout=3, read_timeout=5, retries={"total_max_attempts": 1}))
+    if sts.get_caller_identity()["Arn"] != SOURCE:
+        print("publish-unavailable: source identity")
+        raise SystemExit(2)
+    creds = sts.assume_role(RoleArn=WRITER, RoleSessionName="control-host-evidence",
+                           DurationSeconds=900)["Credentials"]
+    s3 = boto3.client("s3", region_name=REGION, aws_access_key_id=creds["AccessKeyId"],
+                     aws_secret_access_key=creds["SecretAccessKey"],
+                     aws_session_token=creds["SessionToken"])
+    digest = base64.b64encode(hashlib.sha256(raw).digest()).decode()
+    r = s3.put_object(Bucket=BUCKET, Key=KEY, Body=raw, ExpectedBucketOwner=ACCOUNT,
+                      ServerSideEncryption="AES256", ContentType="application/json",
+                      ChecksumSHA256=digest, ChecksumAlgorithm="SHA256")
+    if not r.get("VersionId") or r["VersionId"] == "null" or r.get("ChecksumSHA256") != digest:
+        raise ValueError("publication unverified")
+    print("published version=" + r["VersionId"])
+except SystemExit:
+    raise
+except Exception as exc:
+    print("publish-failed: " + type(exc).__name__)
+    raise SystemExit(2)
