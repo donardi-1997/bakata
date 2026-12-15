@@ -106,7 +106,7 @@ final class CatalogProxy
         $method = strtoupper((string) ($args['method'] ?? 'GET'));
         if (!self::allowed($url, $method)
             || !current_user_can('manage_woocommerce')
-            || !function_exists('curl_init')
+            || (!function_exists('curl_init') && !function_exists(__NAMESPACE__ . '\\curl_init'))
             || !defined('CURLPROXY_HTTPS')) {
             return $denied();
         }

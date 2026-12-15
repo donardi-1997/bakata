@@ -1,31 +1,17 @@
 <?php
 // Standalone fault injection. Run with php -n; no actual network or WordPress.
 declare(strict_types=1);
-if (extension_loaded('curl')) {
-    throw new RuntimeException('Run with php -n (without real cURL)');
-}
-require dirname(__DIR__, 2) . '/wp-content/plugins/bakata-core/src/Commerce/CatalogProxy.php';
-use Bakata\Core\Commerce\CatalogProxy;
-foreach (explode(' ', 'CURLPROXY_HTTPS CURLAUTH_BASIC CURLPROTO_HTTPS CURLINFO_RESPONSE_CODE CURLOPT_PROXY CURLOPT_PROXYTYPE CURLOPT_PROXYAUTH CURLOPT_PROXYUSERPWD CURLOPT_NOPROXY CURLOPT_PROXY_SSL_VERIFYPEER CURLOPT_PROXY_SSL_VERIFYHOST CURLOPT_PROXY_CAINFO CURLOPT_SSL_VERIFYPEER CURLOPT_SSL_VERIFYHOST CURLOPT_CAINFO CURLOPT_PROTOCOLS CURLOPT_REDIR_PROTOCOLS CURLOPT_FOLLOWLOCATION CURLOPT_MAXREDIRS CURLOPT_CONNECTTIMEOUT CURLOPT_TIMEOUT CURLOPT_CUSTOMREQUEST CURLOPT_HTTPHEADER CURLOPT_SUPPRESS_CONNECT_HEADERS CURLOPT_WRITEFUNCTION CURLOPT_HEADERFUNCTION CURLOPT_POSTFIELDS CURLOPT_USERAGENT CURLOPT_HTTP_VERSION CURL_HTTP_VERSION_1_1 CURLOPT_ENCODING CURLOPT_SSLVERSION CURL_SSLVERSION_TLSv1_2') as $i => $name) {
-    define($name, $i + 1);
-}
-class WP_Error {
-    public function __construct(public string $code, public string $message = '') {}
-}
-function current_user_can(string $cap): bool {
-    return $cap === 'manage_woocommerce' && ($GLOBALS['can'] ?? true);
-}
-function get_status_header_desc(int $status): string { return $status === 200 ? 'OK' : 'Unknown'; }
-function get_bloginfo(string $key): string { return 'fixture'; }
+
+namespace Bakata\Core\Commerce {
 function curl_init(string $url): object {
     ++$GLOBALS['inits'];
     $GLOBALS['last_url'] = $url;
-    return new stdClass();
+    return new \stdClass();
 }
 function curl_setopt_array(object $h, array $options): bool {
     $GLOBALS['options'] = $options;
     if ($GLOBALS['mode'] === 'throw') {
-        throw new RuntimeException('synthetic-sensitive-error');
+        throw new \RuntimeException('synthetic-sensitive-error');
     }
     return $GLOBALS['mode'] !== 'array-false';
 }
@@ -60,6 +46,24 @@ function curl_exec(object $h): bool {
 }
 function curl_getinfo(object $h, int $option): int { return $GLOBALS['status'] ?? 200; }
 function curl_close(object $h): void { ++$GLOBALS['closes']; }
+}
+
+namespace {
+require dirname(__DIR__, 2) . '/wp-content/plugins/bakata-core/src/Commerce/CatalogProxy.php';
+use Bakata\Core\Commerce\CatalogProxy;
+foreach (explode(' ', 'CURLPROXY_HTTPS CURLAUTH_BASIC CURLPROTO_HTTPS CURLINFO_RESPONSE_CODE CURLOPT_PROXY CURLOPT_PROXYTYPE CURLOPT_PROXYAUTH CURLOPT_PROXYUSERPWD CURLOPT_NOPROXY CURLOPT_PROXY_SSL_VERIFYPEER CURLOPT_PROXY_SSL_VERIFYHOST CURLOPT_PROXY_CAINFO CURLOPT_SSL_VERIFYPEER CURLOPT_SSL_VERIFYHOST CURLOPT_CAINFO CURLOPT_PROTOCOLS CURLOPT_REDIR_PROTOCOLS CURLOPT_FOLLOWLOCATION CURLOPT_MAXREDIRS CURLOPT_CONNECTTIMEOUT CURLOPT_TIMEOUT CURLOPT_CUSTOMREQUEST CURLOPT_HTTPHEADER CURLOPT_SUPPRESS_CONNECT_HEADERS CURLOPT_WRITEFUNCTION CURLOPT_HEADERFUNCTION CURLOPT_POSTFIELDS CURLOPT_USERAGENT CURLOPT_HTTP_VERSION CURL_HTTP_VERSION_1_1 CURLOPT_ENCODING CURLOPT_SSLVERSION CURL_SSLVERSION_TLSv1_2') as $i => $name) {
+    if (!defined($name)) {
+        define($name, $i + 1);
+    }
+}
+class WP_Error {
+    public function __construct(public string $code, public string $message = '') {}
+}
+function current_user_can(string $cap): bool {
+    return $cap === 'manage_woocommerce' && ($GLOBALS['can'] ?? true);
+}
+function get_status_header_desc(int $status): string { return $status === 200 ? 'OK' : 'Unknown'; }
+function get_bloginfo(string $key): string { return 'fixture'; }
 function ck(bool $condition, string $label): void {
     if (!$condition) { throw new RuntimeException($label); }
 }
@@ -380,4 +384,5 @@ try {
     unlink($config);
     unlink($ca);
     unlink($spare);
+}
 }
