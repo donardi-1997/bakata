@@ -8,6 +8,11 @@ signs offline -> verify_candidate -> publish_generation (atomic whole-tree
 swap with installer journal + rollback) -> reconcile/retire/check_expiry.
 A lost staging is reconciled, never silently regenerated: the consumed
 serial/op_id must be reconciled or revoked by the issuer before reissuing.
+Destructive cleanup only ever removes exact operation trees
+(``.candidate-<op_id>`` / ``.previous-<op_id>`` / ``.retired-<op_id>`` beside
+the destination, or the destination of the publish in flight) after shape
+validation through safe_temp_guard; the caller-supplied staging directory
+itself is never deleted here.
 """
 import argparse
 import hashlib
@@ -27,6 +32,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 import research_reader_pki as issuer
+import safe_temp_guard
 
 try:
     import fcntl
@@ -201,6 +207,7 @@ def publish_generation(dest, issued_dir, staging, op_id, approval_ref=None,
                    "ca_sha256": info["ca_sha256"], "activation": False}
     issuer.ensure_private_dir(dest.parent)
     cand = prev = None
+    published = False
     with install_lock(dest):
         issuer.write_atomic(
             jpath, json.dumps(journal_doc, sort_keys=True).encode() + b"\n", 0o600)
@@ -216,6 +223,7 @@ def publish_generation(dest, issued_dir, staging, op_id, approval_ref=None,
                 fault("previous-set-aside")
             os.rename(cand, dest)
             cand = None
+            published = True
             issuer.syncdir(dest.parent)
             fault("dest-published")
             # Verify published tree byte-for-byte before declaring success.
@@ -228,12 +236,12 @@ def publish_generation(dest, issued_dir, staging, op_id, approval_ref=None,
             # and restore prev; if prev was set aside and dest missing, restore.
             try:
                 if prev is not None and os.path.lexists(prev):
-                    if os.path.lexists(dest):
-                        _remove_tree(dest)
+                    if published and os.path.lexists(dest):
+                        _remove_dest_tree(dest)
                     os.rename(prev, dest)
                     prev = None
-                elif os.path.lexists(dest):
-                    _remove_tree(dest)
+                elif published and os.path.lexists(dest):
+                    _remove_dest_tree(dest)
                 if cand is not None and os.path.lexists(cand):
                     _remove_tree(cand)
                 issuer.syncdir(dest.parent)
@@ -255,16 +263,54 @@ def publish_generation(dest, issued_dir, staging, op_id, approval_ref=None,
     return out
 
 
+_INSTALL_TREE_RE = re.compile(
+    r"^\.(candidate|previous|retired)-([A-Za-z0-9._-]{1,64})$")
+
+
+def _validated_install_tree(parent, kind, op_id):
+    """Exact operation-tree shape beside dest: .<kind>-<op_id>, nothing else."""
+    require(kind in ("candidate", "previous", "retired"), "Install tree kind")
+    require(OP_RE.match(op_id or ""), "op_id")
+    parent = Path(parent)
+    expected_name = "." + kind + "-" + op_id
+    candidate = parent / expected_name
+    require(candidate.name == expected_name, "Install tree shape")
+    resolved = candidate.resolve(strict=False)
+    require(resolved.parent == parent.resolve(strict=False)
+            and resolved.name == expected_name, "Install tree shape")
+    safe_temp_guard.assert_not_repo_or_system_root(resolved)
+    if os.path.lexists(resolved):
+        mode = os.lstat(resolved).st_mode
+        require(stat.S_ISDIR(mode) and not stat.S_ISLNK(mode),
+                "Install tree is not a real directory")
+    return resolved
+
+
 def _remove_tree(path):
+    """Remove only an exact install operation tree; reject any other path."""
+    if path is None or not str(path).strip():
+        raise ValueError("Refusing removal of an empty path")
     path = Path(path)
-    if not os.path.lexists(path):
-        return
-    for root, dirs, files in os.walk(path, topdown=False):
-        for f in files:
-            os.unlink(Path(root) / f)
-        for d in dirs:
-            os.rmdir(Path(root) / d)
-    os.rmdir(path)
+    match = _INSTALL_TREE_RE.match(path.name)
+    require(match is not None, "Refusing removal of a non-install tree")
+    validated = _validated_install_tree(path.parent, match.group(1),
+                                        match.group(2))
+    if os.path.lexists(validated):
+        safe_temp_guard.remove_tree_no_follow(validated)
+
+
+def _remove_dest_tree(dest):
+    """Rollback-only removal of exactly the dest handed to this publish."""
+    if dest is None or not str(dest).strip():
+        raise ValueError("Refusing removal of an empty dest path")
+    resolved = Path(dest).resolve(strict=False)
+    require(resolved.name not in ("", ".", ".."), "dest")
+    safe_temp_guard.assert_not_repo_or_system_root(resolved)
+    if os.path.lexists(resolved):
+        mode = os.lstat(resolved).st_mode
+        require(stat.S_ISDIR(mode) and not stat.S_ISLNK(mode),
+                "Dest tree is not a real directory")
+        safe_temp_guard.remove_tree_no_follow(resolved)
 
 
 def read_journal(dest, journal=None):
@@ -284,6 +330,7 @@ def reconcile(dest, staging=None, journal=None, expected_ca_pin=None, now=None):
     if doc and doc["phase"] == "published" and dest_ok:
         state = "READER_RECONCILED_PUBLISHED"
     elif doc and doc["phase"] == "prepared":
+        require(OP_RE.match(doc.get("op_id") or ""), "Journal op_id")
         cand = dest.parent / (".candidate-" + doc["op_id"])
         if os.path.lexists(cand):
             _remove_tree(cand)
@@ -326,8 +373,12 @@ def retire(dest, op_id, journal=None, now=None):
         require(not os.path.lexists(retired), "Retired tree exists")
         os.rename(dest, retired)
         issuer.syncdir(dest.parent)
-        keyp = retired / "client/client.key"
+        validated = _validated_install_tree(dest.parent, "retired", op_id)
+        keyp = validated / "client/client.key"
         if os.path.lexists(keyp):
+            safe_temp_guard.assert_safe_regular_file(
+                keyp, expected_parent=validated / "client",
+                expected_name="client.key")
             if os.name == "posix":
                 os.chmod(keyp, 0o600)
             with open(keyp, "r+b") as s:
@@ -335,7 +386,9 @@ def retire(dest, op_id, journal=None, now=None):
                 s.write(os.urandom(os.path.getsize(keyp)))
                 s.flush()
                 os.fsync(s.fileno())
-            os.unlink(keyp)
+            safe_temp_guard.safe_unlink_regular_file(
+                keyp, expected_parent=validated / "client",
+                expected_name="client.key")
             issuer.syncdir(keyp.parent)
         _remove_tree(retired)
         issuer.syncdir(dest.parent)

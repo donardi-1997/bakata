@@ -34,6 +34,9 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.x509 import ReasonFlags
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import safe_temp_guard
+
 try:
     import fcntl
 except ImportError:  # Windows test host
@@ -200,8 +203,10 @@ def write_atomic(path, raw, mode=0o600):
         syncdir(path.parent)
     finally:
         try:
-            os.unlink(tmp)
-        except OSError:
+            safe_temp_guard.safe_unlink_regular_file(
+                tmp, expected_parent=path.parent,
+                name_prefix=path.name + ".tmp-")
+        except (safe_temp_guard.UnsafeCleanupPath, OSError):
             pass
 
 

@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
 import research_reader_pki as issuer_pki
 import research_reader_pki_install as host
+import safe_temp_guard as temp_guard
 
 SCRIPTS = Path(__file__).resolve().parent
 NOW = issuer_pki.utcnow()
@@ -67,7 +68,7 @@ class ReaderPkiTests(unittest.TestCase):
 
     # 1. init-ca -> plan/verify, restore second copy, tamper rejection ----
     def test_init_plan_verify_restore_and_tamper(self):
-        with tempfile.TemporaryDirectory(prefix="bk-reader-pki-") as td:
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-") as td:
             root = Path(td)
             vault, _pub, priv, copy2, receipt = self._vault(root)
             self.assertEqual(receipt["state"], "READER_CA_INITIALIZED")
@@ -96,7 +97,7 @@ class ReaderPkiTests(unittest.TestCase):
             self.assertFalse(os.path.lexists(root / "does-not-exist"))
 
     def test_cli_no_secrets_and_tamper_rejected(self):
-        with tempfile.TemporaryDirectory(prefix="bk-reader-pki-cli-") as td:
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-cli-") as td:
             root = Path(td)
             pub = root / "r.pub"; priv = root / "r.key"
             pub.write_bytes(cls_pub(self.recipient))
@@ -129,7 +130,7 @@ class ReaderPkiTests(unittest.TestCase):
 
     # 2. csr -> issue -> verify_candidate -> install -----------------------
     def test_full_flow_and_serial_in_inventory(self):
-        with tempfile.TemporaryDirectory(prefix="bk-reader-pki-flow-") as td:
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-flow-") as td:
             root = Path(td)
             vault, _pub, priv, _c2, init_receipt = self._vault(root)
             staging, issued, _csr_r, receipt = self._issued(root, vault, priv)
@@ -165,7 +166,7 @@ class ReaderPkiTests(unittest.TestCase):
             self.assertNotEqual(receipt2["leaf_serial"], receipt["leaf_serial"])
 
     def test_install_rollback_restores_previous_generation(self):
-        with tempfile.TemporaryDirectory(prefix="bk-reader-pki-rb-") as td:
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-rb-") as td:
             root = Path(td)
             vault, _p, priv, _c, _r = self._vault(root)
             s1, i1, _c1, r1 = self._issued(root, vault, priv, op_id="op-g1", now=NOW)
@@ -187,7 +188,7 @@ class ReaderPkiTests(unittest.TestCase):
 
     # 3. Rejections ---------------------------------------------------------
     def test_rejections(self):
-        with tempfile.TemporaryDirectory(prefix="bk-reader-pki-rej-") as td:
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-rej-") as td:
             root = Path(td)
             vault, _p, priv, _c, init_receipt = self._vault(root)
             staging, issued, _cr, receipt = self._issued(root, vault, priv)
@@ -252,7 +253,7 @@ class ReaderPkiTests(unittest.TestCase):
 
     # 4. Revoke + CRL -------------------------------------------------------
     def test_revoke_crl_rejects_revoked_accepts_current(self):
-        with tempfile.TemporaryDirectory(prefix="bk-reader-pki-crl-") as td:
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-crl-") as td:
             root = Path(td)
             vault, _p, priv, _c, _r = self._vault(root)
             _s1, i1, _c1, r1 = self._issued(root, vault, priv, op_id="op-old", now=NOW)
@@ -274,7 +275,7 @@ class ReaderPkiTests(unittest.TestCase):
     # 5. Permissions / symlink / no secrets --------------------------------
     @unittest.skipUnless(os.name == "posix", "POSIX modes")
     def test_permissions_and_symlink_rejection(self):
-        with tempfile.TemporaryDirectory(prefix="bk-reader-pki-perm-") as td:
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-perm-") as td:
             root = Path(td)
             vault, _p, priv, _c, _r = self._vault(root)
             self.assertEqual(mode_of(vault), 0o700)
@@ -305,7 +306,7 @@ class ReaderPkiTests(unittest.TestCase):
                 issuer_pki.load_ca(vault2)
 
     def test_no_secret_material_in_receipts(self):
-        with tempfile.TemporaryDirectory(prefix="bk-reader-pki-sec-") as td:
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-sec-") as td:
             root = Path(td)
             vault, _p, priv, _c, receipt = self._vault(root)
             blob = json.dumps(receipt)
@@ -326,7 +327,7 @@ class ReaderPkiTests(unittest.TestCase):
             self.assertFalse(os.path.lexists(dest))
 
     def test_lost_staging_reconciles_without_regeneration(self):
-        with tempfile.TemporaryDirectory(prefix="bk-reader-pki-lost-") as td:
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-lost-") as td:
             root = Path(td)
             vault, _p, priv, _c, _r = self._vault(root)
             staging, issued, _cr, _receipt = self._issued(root, vault, priv)
@@ -334,7 +335,9 @@ class ReaderPkiTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 host.generate_csr(staging, "op-issue-1", now=NOW)
             # Lost candidate key: verify fails closed; reconcile reports it.
-            (staging / "client.key").unlink()
+            temp_guard.safe_unlink_regular_file(
+                staging / "client.key", expected_parent=staging,
+                expected_name="client.key")
             with self.assertRaises(ValueError):
                 host.verify_candidate(issued, staging, now=NOW)
             rec = host.reconcile(root / "reader-identity", staging=staging,
@@ -342,6 +345,129 @@ class ReaderPkiTests(unittest.TestCase):
             self.assertIn(rec["state"], ("READER_STAGING_LOST_OR_PENDING",
                                          "READER_NO_INSTALL"))
             self.assertEqual(rec["aws_calls"], 0)
+
+    # 6. Safe-cleanup guard regression (worktree-wipe incident) ------------
+    def test_safe_cleanup_guard_rejects_dangerous_paths(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-guard-") as td:
+            root = Path(td)
+            witness = root / "WORKING.txt"
+            witness.write_text("keep-me")
+
+            def intact():
+                self.assertEqual(witness.read_text(), "keep-me")
+                self.assertTrue(
+                    (SCRIPTS / "test_bci_reader_pki.py").exists())
+
+            # (a) Empty / None / degenerate variable values.
+            for bad in (None, "", "   ", ".", "..", "../escape"):
+                with self.assertRaises(temp_guard.UnsafeCleanupPath):
+                    temp_guard.safe_rmtree(bad)
+                intact()
+            # (b) Simulated worktree root inside the temp prefix: a .git
+            # marker makes its own root undeletable by the guard.
+            simrepo = root / "sim-worktree"
+            (simrepo / ".git").mkdir(parents=True)
+            repo_witness = simrepo / "WORKING.txt"
+            repo_witness.write_text("simrepo-keep")
+            with self.assertRaises(temp_guard.UnsafeCleanupPath):
+                temp_guard.safe_rmtree(simrepo)
+            self.assertEqual(repo_witness.read_text(), "simrepo-keep")
+            # (c) A worktree root and every ancestor of it.
+            branch = root / "lca"
+            wt = branch / "mid" / "wt"
+            (wt / ".git").mkdir(parents=True)
+            wt_witness = wt / "WORKING.txt"
+            wt_witness.write_text("wt-keep")
+            for target in (wt, branch / "mid", branch):
+                with self.assertRaises(temp_guard.UnsafeCleanupPath):
+                    temp_guard.safe_rmtree(target)
+                self.assertEqual(wt_witness.read_text(), "wt-keep")
+            intact()
+            # Real repository root and its parent (incident class).
+            real_root = SCRIPTS.parent
+            for target in (real_root, real_root.parent):
+                with self.assertRaises(temp_guard.UnsafeCleanupPath):
+                    temp_guard.safe_rmtree(target)
+                intact()
+            # (d) Missing sentinel, stolen sentinel, name-edited sentinel.
+            manual = root / "manual-no-sentinel"
+            manual.mkdir()
+            manual_witness = manual / "WORKING.txt"
+            manual_witness.write_text("manual-keep")
+            with self.assertRaises(temp_guard.UnsafeCleanupPath):
+                temp_guard.safe_rmtree(manual)
+            self.assertEqual(manual_witness.read_text(), "manual-keep")
+            legit = temp_guard.make_exclusive_temp_dir(
+                prefix="bk-reader-pki-stolen-src-")
+            (legit / "WORKING.txt").write_text("legit-keep")
+            victim = root / "victim-stolen"
+            victim.mkdir()
+            victim_witness = victim / "WORKING.txt"
+            victim_witness.write_text("victim-keep")
+            stolen_text = (legit / temp_guard.SENTINEL_NAME).read_text()
+            (victim / temp_guard.SENTINEL_NAME).write_text(stolen_text)
+            with self.assertRaises(temp_guard.UnsafeCleanupPath):
+                temp_guard.safe_rmtree(victim)
+            self.assertEqual(victim_witness.read_text(), "victim-keep")
+            (victim / temp_guard.SENTINEL_NAME).write_text(
+                stolen_text.replace(legit.name, victim.name))
+            with self.assertRaises(temp_guard.UnsafeCleanupPath):
+                temp_guard.safe_rmtree(victim)
+            self.assertEqual(victim_witness.read_text(), "victim-keep")
+            temp_guard.safe_rmtree(legit)
+            self.assertFalse(os.path.lexists(legit))
+            intact()
+            # (f) `..` escapes and the system temp root itself.
+            temp_root = Path(tempfile.gettempdir()).resolve()
+            for target in (root / "sub" / ".." / ".." / "..",
+                           temp_root / "bk-anything" / "..",
+                           temp_root):
+                with self.assertRaises(temp_guard.UnsafeCleanupPath):
+                    temp_guard.safe_rmtree(target)
+                intact()
+                self.assertTrue(temp_root.is_dir())
+            with self.assertRaises(temp_guard.UnsafeCleanupPath):
+                temp_guard.assert_safe_cleanup_path(real_root)
+            intact()
+
+    @unittest.skipUnless(os.name == "posix", "POSIX symlinks")
+    def test_safe_cleanup_guard_symlink_escape_and_happy_path(self):
+        with temp_guard.exclusive_temp_dir(
+                prefix="bk-reader-pki-guard-sym-") as td:
+            root = Path(td)
+            outside = root / "outside-victim"
+            outside.mkdir()
+            outside_witness = outside / "WORKING.txt"
+            outside_witness.write_text("outside-keep")
+            link = root / "escape-link"
+            try:
+                os.symlink(outside, link, target_is_directory=True)
+            except OSError:
+                self.skipTest("symlink creation not permitted")
+            # (e) Symlink root itself and a path through the symlink.
+            for target in (link, link / "WORKING.txt"):
+                with self.assertRaises(temp_guard.UnsafeCleanupPath):
+                    temp_guard.safe_rmtree(target)
+                self.assertEqual(outside_witness.read_text(), "outside-keep")
+            # (g) Happy path: the owned tree goes whole, symlink targets
+            # and sibling owned trees stay intact.
+            owned = temp_guard.make_exclusive_temp_dir(
+                prefix="bk-reader-pki-guard-happy-")
+            (owned / "nested").mkdir()
+            (owned / "nested" / "f.txt").write_text("gone")
+            os.symlink(outside_witness, owned / "ext-file-link")
+            os.symlink(outside, owned / "ext-dir-link",
+                       target_is_directory=True)
+            sibling = temp_guard.make_exclusive_temp_dir(
+                prefix="bk-reader-pki-guard-sib-")
+            (sibling / "keep.txt").write_text("sibling-keep")
+            temp_guard.safe_rmtree(owned)
+            self.assertFalse(os.path.lexists(owned))
+            self.assertEqual(outside_witness.read_text(), "outside-keep")
+            self.assertEqual((sibling / "keep.txt").read_text(),
+                             "sibling-keep")
+            temp_guard.safe_rmtree(sibling)
+            self.assertFalse(os.path.lexists(sibling))
 
 
 def cls_pub(key):
