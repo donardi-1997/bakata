@@ -1,6 +1,7 @@
 <?php
 /**
- * Opt-in catalog-only commercial transport. No Intelligence or scheduler hooks.
+ * Opt-in commercial transport for reviewed provider reads. No Intelligence or
+ * scheduler hooks.
  */
 declare(strict_types=1);
 
@@ -8,6 +9,15 @@ namespace Bakata\Core\Commerce;
 
 final class CatalogProxy
 {
+    private const PROXY = 'https://bakata-commerce-proxy:8443';
+    private const PROXY_CREDENTIAL_PREFIX = 'wordpress:';
+    private const MAX_REQUEST_BODY = 65536;
+    private const MAX_RESPONSE_BODY = 524288;
+    private const MAX_RESPONSE_HEADERS = 65536;
+    private const MAX_HEADER_VALUE = 8192;
+    private const DROPI_HEADERS = ['accept', 'content-type', 'dropi-integration-key'];
+    private const MERCADO_PAGO_HEADERS = ['accept', 'authorization'];
+
     public static function register(): void
     {
         if (!defined('BAKATA_COMMERCE_PROXY_CONFIG')) {
@@ -16,29 +26,69 @@ final class CatalogProxy
         add_filter('pre_http_request', [self::class, 'request'], PHP_INT_MAX, 3);
     }
 
+    /**
+     * Exact provider read policy. Host, scheme, port, authority and query are
+     * part of the decision; provider mutations are never allowlisted here.
+     */
     public static function allowed(string $url, string $method): bool
     {
         $parts = parse_url($url);
-        if (!is_array($parts) || ($parts['scheme'] ?? '') !== 'https'
-            || ($parts['host'] ?? '') !== 'api.dropi.co'
+        if (!is_array($parts)
+            || ($parts['scheme'] ?? '') !== 'https'
+            || !is_string($parts['host'] ?? null)
             || isset($parts['user']) || isset($parts['pass'])
-            || isset($parts['query']) || isset($parts['fragment'])
+            || isset($parts['fragment'])
             || (isset($parts['port']) && $parts['port'] !== 443)) {
             return false;
         }
-        if ($method === 'GET' && preg_match('~\A/integrations/products/v2/[1-9][0-9]{0,11}\z~D', $parts['path'] ?? '')) {
-            return true;
+        $method = strtoupper($method);
+        $host = $parts['host'];
+        $path = $parts['path'] ?? '';
+        $query = $parts['query'] ?? null;
+        if ($host === 'api.dropi.co') {
+            // Catalog reads only. Import, order and product mutations, plus
+            // unreviewed reads, stay denied until their semantics and callers
+            // are confirmed.
+            if ($query !== null) {
+                return false;
+            }
+            if ($method === 'GET'
+                && preg_match('~\A/integrations/products/v2/[1-9][0-9]{0,11}\z~D', $path) === 1) {
+                return true;
+            }
+            return in_array($method . ' ' . $path, [
+                'GET /integrations/categories/',
+                'POST /integrations/products/index',
+            ], true);
         }
-        return in_array($method . ' ' . ($parts['path'] ?? ''), [
-            'POST /integrations/products/index',
-            'GET /integrations/categories/',
-        ], true);
+        if ($host === 'api.mercadopago.com') {
+            // Read-only probe. The credentials wrapper is an admin read with a
+            // single validated parameter; payments are not enabled here.
+            if ($method === 'GET' && $query === null && $path === '/users/me') {
+                return true;
+            }
+            return $method === 'GET'
+                && $path === '/plugins-credentials-wrapper/credentials'
+                && is_string($query)
+                && preg_match('/\Apublic_key=(?:APP_USR|TEST)-[A-Za-z0-9_-]{8,256}\z/D', $query) === 1;
+        }
+        return false;
     }
 
     public static function request($preempt, array $args, string $url)
     {
         $host = parse_url($url, PHP_URL_HOST);
-        if (!is_string($host) || strtolower($host) !== 'api.dropi.co') {
+        if (!is_string($host)) {
+            return $preempt;
+        }
+        // Trailing-dot aliases resolve to the same provider, so they must be
+        // intercepted and then denied by the exact-host policy, never bypass it.
+        $provider = match (rtrim(strtolower($host), '.')) {
+            'api.dropi.co' => 'dropi',
+            'api.mercadopago.com' => 'mercadopago',
+            default => null,
+        };
+        if ($provider === null) {
             return $preempt;
         }
         // Preserve denials from earlier guards; never replace them with live I/O.
@@ -51,51 +101,103 @@ final class CatalogProxy
             return $denied();
         }
         $method = strtoupper((string) ($args['method'] ?? 'GET'));
-        if (!self::allowed($url, $method) || !current_user_can('manage_woocommerce')
-            || !function_exists('curl_init') || !defined('CURLPROXY_HTTPS')) {
+        if (!self::allowed($url, $method)
+            || !current_user_can('manage_woocommerce')
+            || !function_exists('curl_init')
+            || !defined('CURLPROXY_HTTPS')) {
             return $denied();
         }
-        $file = constant('BAKATA_COMMERCE_PROXY_CONFIG');
-        if (!is_string($file) || !is_readable($file)) {
+        $config = self::config();
+        if ($config === null) {
             return $denied();
+        }
+        $headers = self::requestHeaders($args['headers'] ?? [], $provider);
+        if ($headers === null) {
+            return $denied();
+        }
+        $body = $args['body'] ?? '';
+        if (!is_string($body) || strlen($body) > self::MAX_REQUEST_BODY
+            || ($method === 'GET' && $body !== '')) {
+            return $denied();
+        }
+        // Preserve WordPress HTTP API's actual caller identity and Requests
+        // transport. Never fabricate a browser identity or forward cookies.
+        $userAgent = $args['user-agent']
+            ?? ('WordPress/' . get_bloginfo('version') . '; ' . get_bloginfo('url'));
+        if (!is_string($userAgent) || $userAgent === '' || strlen($userAgent) > 512
+            || preg_match('/[\x00-\x1f\x7f]/', $userAgent) === 1) {
+            return $denied();
+        }
+        // Deliberately ignore $args['sslverify'] and $args['redirection']: the
+        // vendor's HTTP arguments cannot weaken TLS or enable redirects here.
+        return self::transport($config, $url, $method, $headers, $body, $userAgent);
+    }
+
+    private static function config(): ?array
+    {
+        if (!defined('BAKATA_COMMERCE_PROXY_CONFIG')) {
+            return null;
+        }
+        $file = constant('BAKATA_COMMERCE_PROXY_CONFIG');
+        if (!is_string($file) || !is_file($file) || !is_readable($file)) {
+            return null;
         }
         $config = json_decode((string) file_get_contents($file), true);
         if (!is_array($config)
-            || ($config['proxy'] ?? '') !== 'https://bakata-commerce-proxy:8443'
+            || ($config['proxy'] ?? '') !== self::PROXY
             || !is_string($config['credential'] ?? null)
-            || !str_starts_with($config['credential'], 'wordpress:')
-            || !is_string($config['proxy_ca'] ?? null)
-            || !is_readable($config['proxy_ca'])
-            || !is_string($config['provider_ca'] ?? null)
-            || !is_readable($config['provider_ca'])) {
-            return $denied();
+            || !str_starts_with($config['credential'], self::PROXY_CREDENTIAL_PREFIX)
+            || strlen($config['credential']) === strlen(self::PROXY_CREDENTIAL_PREFIX)
+            || preg_match('/[\x00-\x1f\x7f]/', $config['credential']) === 1
+            || !self::readableFile($config['proxy_ca'] ?? null)
+            || !self::readableFile($config['provider_ca'] ?? null)) {
+            return null;
+        }
+        return $config;
+    }
+
+    private static function readableFile(mixed $path): bool
+    {
+        return is_string($path) && $path !== '' && is_file($path) && is_readable($path);
+    }
+
+    /** @return list<string>|null */
+    private static function requestHeaders(mixed $input, string $provider): ?array
+    {
+        $allowed = $provider === 'dropi' ? self::DROPI_HEADERS : self::MERCADO_PAGO_HEADERS;
+        if (!is_iterable($input)) {
+            return null;
         }
         $headers = [];
-        foreach (($args['headers'] ?? []) as $name => $value) {
-            if (!is_string($name) || !is_scalar($value)
-                || !in_array(strtolower($name), ['content-type', 'accept', 'dropi-integration-key'], true)
-                || strpbrk($name . (string) $value, "\r\n") !== false) {
-                return $denied();
+        foreach ($input as $name => $value) {
+            if (!is_string($name) || !is_scalar($value)) {
+                return null;
             }
-            $headers[] = $name . ': ' . (string) $value;
+            $value = (string) $value;
+            if (!in_array(strtolower($name), $allowed, true)
+                || strlen($value) > self::MAX_HEADER_VALUE
+                || preg_match('/[\x00-\x1f\x7f]/', $name . $value) === 1) {
+                return null;
+            }
+            $headers[] = $name . ': ' . $value;
         }
-        $body = $args['body'] ?? '';
-        if (!is_string($body) || strlen($body) > 65536) {
-            return $denied();
-        }
-        // Preserve WordPress HTTP API's actual caller identity and Requests transport.
-        // Never fabricate a browser identity or forward cookies.
-        $userAgent = $args['user-agent'] ?? ('WordPress/' . get_bloginfo('version') . '; ' . get_bloginfo('url'));
-        if (!is_string($userAgent) || $userAgent === '' || strlen($userAgent) > 512
-            || preg_match('/[\x00-\x1f\x7f]/', $userAgent)) {
-            return $denied();
-        }
+        return $headers;
+    }
+
+    private static function transport(
+        array $config,
+        string $url,
+        string $method,
+        array $headers,
+        string $body,
+        string $userAgent
+    ) {
         $responseBody = '';
         $responseHeaders = [];
         $headerBytes = 0;
         $handle = curl_init($url);
         if ($handle === false) {
-            return $denied();
+            return new \WP_Error('commerce_proxy_transport', 'Commercial TLS transport failed.');
         }
         try {
             if (!curl_setopt_array($handle, [
@@ -104,9 +206,11 @@ final class CatalogProxy
                 CURLOPT_PROXYAUTH => CURLAUTH_BASIC,
                 CURLOPT_PROXYUSERPWD => $config['credential'],
                 CURLOPT_NOPROXY => '',
+                // Proxy leg: verified against the C1 CA only.
                 CURLOPT_PROXY_SSL_VERIFYPEER => true,
                 CURLOPT_PROXY_SSL_VERIFYHOST => 2,
                 CURLOPT_PROXY_CAINFO => $config['proxy_ca'],
+                // Origin leg: verified against the provider trust store.
                 CURLOPT_SSL_VERIFYPEER => true,
                 CURLOPT_SSL_VERIFYHOST => 2,
                 CURLOPT_CAINFO => $config['provider_ca'],
@@ -123,7 +227,7 @@ final class CatalogProxy
                 CURLOPT_ENCODING => '',
                 CURLOPT_SUPPRESS_CONNECT_HEADERS => true,
                 CURLOPT_WRITEFUNCTION => static function ($curl, string $data) use (&$responseBody): int {
-                    if (strlen($responseBody) + strlen($data) > 524288) {
+                    if (strlen($responseBody) + strlen($data) > self::MAX_RESPONSE_BODY) {
                         return 0;
                     }
                     $responseBody .= $data;
@@ -131,7 +235,7 @@ final class CatalogProxy
                 },
                 CURLOPT_HEADERFUNCTION => static function ($curl, string $line) use (&$responseHeaders, &$headerBytes): int {
                     $headerBytes += strlen($line);
-                    if ($headerBytes > 65536) {
+                    if ($headerBytes > self::MAX_RESPONSE_HEADERS) {
                         return 0;
                     }
                     if (str_contains($line, ':')) {
@@ -143,13 +247,17 @@ final class CatalogProxy
             ])) {
                 return new \WP_Error('commerce_proxy_transport', 'Commercial TLS transport configuration failed.');
             }
-            if ($method === 'POST' && !curl_setopt($handle, CURLOPT_POSTFIELDS, $body)) {
+            if (in_array($method, ['POST', 'PUT'], true)
+                && !curl_setopt($handle, CURLOPT_POSTFIELDS, $body)) {
                 return new \WP_Error('commerce_proxy_transport', 'Commercial TLS transport configuration failed.');
             }
             if (curl_exec($handle) === false) {
                 return new \WP_Error('commerce_proxy_transport', 'Commercial TLS transport failed.');
             }
             $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
+            if ($status < 100) {
+                return new \WP_Error('commerce_proxy_transport', 'Commercial TLS transport failed.');
+            }
             return [
                 'headers' => $responseHeaders,
                 'body' => $responseBody,

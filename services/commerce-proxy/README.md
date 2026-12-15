@@ -2,7 +2,8 @@
 
 This independent namespace contains Squid, Unbound and nftables. It does not
 import Intelligence code, credentials, networks or rules. Only
-`CONNECT api.dropi.co:443` with the `wordpress` proxy identity is allowed.
+`CONNECT api.dropi.co:443` and `CONNECT api.mercadopago.com:443` with the
+`wordpress` proxy identity are allowed, each backed by its own expiring nft set.
 No public port is published. WordPress joins only the **internal** app network
 at `172.30.246.3`; the gateway is `.2`. Overlap checks are mandatory.
 
@@ -32,8 +33,9 @@ Secrets are externally provisioned, never committed:
   readable only by its PHP identity and operator. No provider key in proxy.
 
 Proxy TLS authenticates the proxy; Basic authentication runs **inside** TLS.
-No interception/SSL-bump. TLS peer and hostname verification of Dropi must be
-enforced by the WP adapter even when the vendor passes `sslverify=false`.
+No interception/SSL-bump. TLS peer and hostname verification of both providers
+must be enforced by the WP adapter even when the vendor passes
+`sslverify=false`.
 The initial Requests test exposed that `curl.before_send` alone is insufficient:
 Requests subsequently reapplies `verify=false`. Do not enable WP integration
 until option normalization and final transport are tested together.
@@ -41,11 +43,12 @@ until option normalization and final transport are tested together.
 Unbound is loopback-only, forwards to exactly `1.1.1.1`/`1.0.0.1` (these
 upstreams require explicit review for the installation environment). It does not
 claim DNSSEC validation in this candidate. The DNS controller publishes only
-Dropi A answers after public-IP validation AND atomic nft set replacement.
-AAAA returns no address. Invalid/mixed private answers fail closed. Minimum
-chain TTL bounds kernel element expiry; DNS failures immediately empty the set.
-Even a crashed controller cannot extend kernel TTL. Expired connections already
-established may last up to Squid's five-minute client lifetime.
+reviewed provider A answers after public-IP validation AND atomic nft set
+replacement, one set per provider. AAAA returns no address. Invalid/mixed
+private answers fail closed. Minimum chain TTL bounds kernel element expiry; DNS
+failures immediately empty the affected set. Even a crashed controller cannot
+extend kernel TTL. Expired connections already established may last up to
+Squid's five-minute client lifetime.
 
 ## Lifecycle / rollback
 
@@ -76,4 +79,6 @@ claim full observability from the current healthcheck.
 * Automated secret issuance/permissions, systemd installation and complete receipt.
 * Full CI success of exact SHA and independent A1 review.
 * Operator explicitly authorized PROD, but this does not waive technical gates.
-  Coming soon, TEST, MP, Intelligence and Action Scheduler remain unchanged.
+  Coming soon, TEST and Intelligence remain unchanged. Mercado Pago is an exact
+  CONNECT destination for reviewed reads only; its payment gateway stays
+  inactive, as does Action Scheduler.
