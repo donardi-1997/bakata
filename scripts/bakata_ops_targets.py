@@ -1,9 +1,20 @@
-"""BCO-11b: reviewed target inventory, not execution authority."""
+"""Single reviewed environment registry; not execution authority.
+
+Every Python consumer derives account, region, target identity and
+provisioning state from here. Host-side scripts that cannot import this
+module (installed outside the repository) are verified against it by tests.
+
+Only ``production`` is provisioned today (bakata-prod-4gb). ``qa`` has no
+Lightsail instance, its static IP was released and its SSM node was retired;
+it is reported as NOT PROVISIONED and is never synthesized. Historical
+identities stay in Git history and in the dated operations documents.
+"""
 from dataclasses import dataclass, asdict
 from types import MappingProxyType
 
 ACCOUNT = "765761474007"
 REGION = "us-east-1"
+CONTROL_BUCKET = "bakata-control-storage-packagebucket-e2v3ayi3y7c3"
 
 
 @dataclass(frozen=True)
@@ -16,32 +27,55 @@ class Destination:
     hostname: str
     preflight_role: str
     activation: str
+    public_url: str | None
+    static_ip_names: tuple[str, ...]
+    expected_tag: str | None
 
 
-DESTINATIONS = MappingProxyType({
-    "production": Destination(
-        "bakata-prod-2gb", "bakata-prod-2gb",
-        "arn:aws:lightsail:us-east-1:765761474007:Instance/217479b8-64a9-4899-bc8e-15972f14a381",
-        "172.26.0.229", "mi-071156ed6317fad48", "ip-172-26-0-229",
-        "BakataReleaseProductionPreflight", "not-configured"),
-    "qa": Destination(
-        "bakata-qa-2gb", "bakata-qa-2gb",
-        "arn:aws:lightsail:us-east-1:765761474007:Instance/4c881f7d-098e-4b71-898d-0c2c817d3c82",
-        "172.26.4.126", "mi-0a10430256ad6f22d", "ip-172-26-4-126",
-        "BakataReleaseQaPreflight", "paused"),
+# Observed read-only on 2026-12-15 with STS, Lightsail GetInstances and SSM
+# DescribeInstanceInformation. The static IP keeps its historical resource
+# name ``bakata-dev-ip``; the name does not identify the host.
+PRODUCTION = Destination(
+    logical_instance="bakata-prod-4gb",
+    lightsail_name="bakata-prod-4gb",
+    lightsail_arn="arn:aws:lightsail:us-east-1:765761474007:Instance/fa908313-c55c-4283-9b07-30ef3c125155",
+    private_ip="172.26.7.217",
+    managed_instance="mi-00a0a0f9c8820db5c",
+    hostname="ip-172-26-7-217",
+    preflight_role="BakataReleaseProductionPreflight",
+    activation="not-configured",
+    public_url="https://bakata.store",
+    static_ip_names=("bakata-prod-ip", "bakata-dev-ip"),
+    expected_tag="production",
+)
+
+DESTINATIONS = MappingProxyType({"production": PRODUCTION})
+ENVIRONMENT_ORDER = ("production", "qa")
+# A missing host is an explicit state, never an empty identity or a match.
+UNPROVISIONED = MappingProxyType({
+    "qa": "no-lightsail-instance; static-ip-released; ssm-node-retired",
 })
 
 
 def destination(target):
-    if not isinstance(target, str) or target not in DESTINATIONS:
+    if not isinstance(target, str) or target in UNPROVISIONED:
+        raise ValueError("target-not-provisioned")
+    if target not in DESTINATIONS:
         raise ValueError("unsupported-release-target")
     return DESTINATIONS[target]
+
+
+def provisioned(target):
+    return isinstance(target, str) and target in DESTINATIONS
 
 
 def candidate_binding(target):
     d = asdict(destination(target))
     d.pop("preflight_role")
     d.pop("logical_instance")
+    d.pop("static_ip_names")
+    d.pop("expected_tag")
+    d.pop("public_url")
     return dict(d, account=ACCOUNT, region=REGION, environment=target)
 
 

@@ -1,10 +1,18 @@
 # Bakatá Control — ambientes y releases
 
+## Estado vigente (2026-12-15)
+
+Producción es `bakata-prod-4gb` (SSM `mi-00a0a0f9c8820db5c`, IP privada
+`172.26.7.217`). TEST **no está aprovisionado**: no hay instancia Lightsail ni
+nodo SSM. Las secciones siguientes describen el MVP histórico de 2 GB y se
+conservan como registro. Inventario y pendientes:
+`docs/bakata-control-postmigration-4gb-2026-12-15.md`.
+
 ## MVP local, solo lectura
 
-Dos ambientes lógicos: producción (`bakata-prod-2gb`, recurso histórico
-`bakata-dev-2gb`) y pruebas (`bakata-qa-2gb`). Sin tercera instancia ni
-rama permanente por ambiente. No cambia tags, IAM, DNS ni estado del host.
+Dos ambientes lógicos: producción (`bakata-prod-4gb`) y pruebas
+(`bakata-qa`, no aprovisionado). Sin tercera instancia ni rama permanente por
+ambiente. No cambia tags, IAM, DNS ni estado del host.
 
 Desde el checkout actualizado, con AWS CLI y GitHub CLI ya autenticados:
 

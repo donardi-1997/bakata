@@ -8,7 +8,7 @@ from bpr_release_gate import (
     COMMIT, SHA256, _opaque, _validate_release_evidence, artifact_set_sha256,
 )
 from bpr_provenance import CI_WORKFLOW, RECEIPT_SCHEMA, REPOSITORY
-from bakata_ops_targets import ACCOUNT, REGION, DESTINATIONS
+from bakata_ops_targets import ACCOUNT, REGION, DESTINATIONS, UNPROVISIONED
 
 SCHEMA = "bakata-bco-direct-release-v1"
 TARGETS = {target: d.managed_instance for target, d in DESTINATIONS.items()}
@@ -26,6 +26,8 @@ def digest(value):
 
 
 def target_digest(target):
+    if isinstance(target, str) and target in UNPROVISIONED:
+        raise ValueError("target-not-provisioned")
     if not isinstance(target, str) or target not in TARGETS:
         raise ValueError("unsupported-direct-target")
     return digest({"account": ACCOUNT, "region": REGION,

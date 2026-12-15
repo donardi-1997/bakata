@@ -9,7 +9,7 @@ import bab_aggregate
 import github_app
 import release_center
 import release_request_api
-from bakata_ops_inventory import ENVIRONMENTS, REGION, network_summary
+from bakata_ops_inventory import ENVIRONMENTS, REGION, environment_state, network_summary
 
 ROOT = Path(__file__).resolve().parent
 GROUP = "bakata-control-readers"
@@ -96,23 +96,31 @@ def pages(client, method, field):
         token=nxt
     raise ValueError("inventory incomplete")
 
+KNOWN_TAGS = ("production", "production-candidate", "development", "qa")
+
 def collect(client):
     # Fixed region, bounded inventory. No raw AWS payload or IP/ARN leaves Lambda.
     rows=pages(client,"get_instances","instances")
     ips=pages(client,"get_static_ips","staticIps")
     snaps=pages(client,"get_instance_snapshots","instanceSnapshots")
+    captured=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     selected={}
     for key,label,desired,aliases,url in ENVIRONMENTS:
-        matches=[x for x in rows if x.get("name") in aliases]
+        matches=[x for x in rows if x.get("name") in aliases] if aliases else []
         item={"environment":key,"label":label,"desired":desired,"url":url,
-              "actual":None,"tag":None,"state":"unknown","static":None,"snapshots":None}
+              "provisioned":bool(aliases),"observed_at":captured,
+              "reason":environment_state(key)["reason"],
+              "actual":None,"tag":None,
+              "state":"not-provisioned" if not aliases else "unknown",
+              "availability":"not-provisioned" if not aliases else "unknown",
+              "static":None,"snapshots":None}
         if len(matches)==1:
             row=matches[0]
             tags={x.get("key"):x.get("value") for x in row.get("tags",[])}
-            if tags.get("Project")=="bakata" and row.get("location",{}).get("regionName")==REGION:
+            if str(tags.get("Project","")).lower()=="bakata" and row.get("location",{}).get("regionName")==REGION:
                 state=row.get("state",{}).get("name")
                 tag=tags.get("Environment")
-                item.update(actual=row["name"],tag=tag if tag in ("production","development","qa") else "unknown",
+                item.update(actual=row["name"],tag=tag if tag in KNOWN_TAGS else "unknown",
                             state=state if state in ("running","stopped","pending","stopping") else "unknown",
                             static=row.get("isStaticIp") is True,
                             snapshots=sum(x.get("fromInstanceName")==row["name"] and x.get("state")=="available" for x in snaps))
@@ -120,9 +128,36 @@ def collect(client):
     network=network_summary(selected,ips)
     for key,item in selected.items():
         item["network"]=network[key]["state"]
-    return {"captured":dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-            "instance_count":len(rows),"environments":list(selected.values()),
+    return {"captured":captured,"instance_count":len(rows),
+            "environments":list(selected.values()),
             "scope":"aws-inventory-only","deploy_enabled":False}
+
+
+def decorate_environments(environments, p0):
+    """Derive availability from fresh host evidence; never from a name alone."""
+    host = (p0 or {}).get("production") if (p0 or {}).get("state") == "fresh" else None
+    for item in environments or []:
+        if not item.get("provisioned"):
+            item["availability"]="not-provisioned"
+            continue
+        if item.get("state") in ("stopped", "stopping"):
+            item["availability"]="stopped"
+            continue
+        if item.get("state") != "running" or host is None:
+            item["availability"]="unknown"
+            continue
+        values=[host.get(key) for key in ("wordpress","database","storefront","woo_store_api")]
+        if any(value == "unhealthy" for value in values):
+            item["availability"]="degraded"
+        elif all(value == "healthy" for value in values):
+            item["availability"]="available"
+        else:
+            item["availability"]="unknown"
+        # Only claim a host observation when host evidence actually contributed
+        # data; a fresh P0 envelope can still carry stale/absent host facts.
+        if host.get("commit") or host.get("resources"):
+            item["host_observed_at"]=host.get("observed_at")
+    return environments
 
 
 # One fixed, private, versioned evidence object; no host execution or GitHub secrets.
@@ -237,6 +272,7 @@ def p0_evidence(value, now):
         health["release_marker"] = host.get("release_marker") if host.get("release_marker") in ("clear","present") else "unknown"
         health["commit"] = commit if verified else None
         health["commit_basis"] = "mounted-checkout" if verified else "unknown"
+        health["observed_at"] = captured.isoformat()
         health["resources"]=resource_evidence(host.get("resources"),captured,now)
         health["catalog"]=catalog_evidence(host.get("catalog"),captured,now) if verified else None
         workflows = []
@@ -393,6 +429,14 @@ def p1_evidence(value, now):
                 and (b["state"]!="inventory-complete" or (b["files"]==6 and b["bytes"]>0))):
                 backup={k:b[k] for k in ("state","count","latest","files","bytes")}
                 backup.update(integrity="not-verified",restore="not-verified")
+                latest=dt.datetime.fromisoformat(backup["latest"])
+                backup_age=(now-latest).total_seconds()
+                backup["freshness"]="fresh" if 0<=backup_age<=86400 else "stale"
+                source=b.get("source")
+                if (type(source) is dict and isinstance(source.get("bucket"),str)
+                        and re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]",source["bucket"])):
+                    backup["source"]={"bucket":source["bucket"],
+                                      "prefix": source.get("prefix") if isinstance(source.get("prefix"),str) and re.fullmatch(r"[A-Za-z0-9/_-]{0,80}",source["prefix"]) else None}
         costs=None
         c=value.get("costs")
         if type(c) is dict and c.get("scope")=="account" and c.get("metric")=="UnblendedCost":
@@ -618,8 +662,27 @@ def _cache_write(cache_path, now, pages):
         pass
 
 
+def installed_release(p0, environments):
+    """Release actually mounted on each host, kept apart from GitHub records."""
+    p0 = p0 if type(p0) is dict else {}
+    host = p0.get("production") if type(p0.get("production")) is dict else {}
+    production = {"target": "production", "sha": None, "state": "unknown",
+                  "source": "host-evidence", "observed_at": None}
+    if (p0.get("state") == "fresh" and host.get("commit_basis") == "mounted-checkout"
+            and isinstance(host.get("commit"), str) and re.fullmatch(r"[a-f0-9]{40}", host["commit"])):
+        production.update(sha=host["commit"], state="observed",
+                          observed_at=host.get("observed_at") or p0.get("captured"))
+    elif p0.get("state") != "fresh" and p0.get("captured"):
+        production.update(state="stale", observed_at=p0.get("captured"))
+    qa_row = next((row for row in environments or [] if row.get("environment") == "qa"), {})
+    qa = {"target": "qa", "sha": None,
+          "state": "not-provisioned" if not qa_row.get("provisioned") else "unknown",
+          "source": None, "observed_at": qa_row.get("observed_at")}
+    return {"production": production, "qa": qa}
+
+
 def release_center_evidence(fetch=None, now=None, page=1, artifacts=None,
-                            cache_path=GITHUB_CACHE, cache=True):
+                            installed=None, cache_path=GITHUB_CACHE, cache=True):
     """Sanitized GitHub inventory for the Despliegues view; cached for ten minutes.
 
     Read-only: no dispatch, no artifact download, no token in the payload.
@@ -647,7 +710,8 @@ def release_center_evidence(fetch=None, now=None, page=1, artifacts=None,
             deployed[target] = {"target": target, "deployment_id": None, "sha": None,
                                 "state": "unknown", "created_at": None}
     overview = release_center.release_overview(fetch, page=page, deployed=deployed,
-                                               artifacts=artifacts, now=now_dt)
+                                               artifacts=artifacts, now=now_dt,
+                                               installed=installed)
     overview["state"] = "available"
     overview["auth"] = auth
     if auth == "app":
@@ -746,6 +810,7 @@ def overview(event, context):
             data["p0"]=read_p0(boto3.client("s3",region_name=REGION),os.environ.get("P0_BUCKET"),dt.datetime.now(dt.timezone.utc))
         except Exception:
             data["p0"]=p0_evidence(None,dt.datetime.now(dt.timezone.utc))
+        decorate_environments(data["environments"], data["p0"])
         try:
             data["p1"]=read_p1(boto3.client("s3",region_name=REGION),os.environ.get("P0_BUCKET"),dt.datetime.now(dt.timezone.utc))
         except Exception:
@@ -754,9 +819,16 @@ def overview(event, context):
             data["p2"]=read_p2(boto3.client("s3",region_name=REGION),os.environ.get("P0_BUCKET"),dt.datetime.now(dt.timezone.utc))
         except Exception:
             data["p2"]=p2_evidence(None,dt.datetime.now(dt.timezone.utc))
+        if data["p2"].get("agents") is not None:
+            qa=next((row for row in data["environments"] if row["environment"]=="qa"),{})
+            data["p2"]["agents"]["provisioned"]=bool(qa.get("provisioned"))
+            data["p2"]["agents"]["availability"]=("available" if qa.get("provisioned")
+                                                 else "not-provisioned")
         try:
             artifacts=(data["p1"].get("repository") or {}).get("store_artifacts")
-            data["github"] = release_center_evidence(page=page, artifacts=artifacts)
+            data["github"] = release_center_evidence(
+                page=page, artifacts=artifacts,
+                installed=installed_release(data["p0"], data["environments"]))
         except Exception as exc:
             # Never leak exception text, tokens or raw responses.
             data["github"] = {"state": "unavailable", "reason": failure_reason(exc)}

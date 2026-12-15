@@ -48,7 +48,7 @@ OPTIONAL_CI_JOBS = frozenset(
 ADAPTERS = {
     "production": {"workflow": "ops-deploy.yml", "document": "Bakata-Prod-Deploy",
                    "activation": "blocked"},
-    "qa": {"workflow": "qa-deploy.yml", "activation": "paused"},
+    "qa": {"workflow": None, "activation": "not-provisioned"},
 }
 
 SCHEMA = "bakata-control-release-request-v1"
@@ -334,7 +334,9 @@ def eligibility(sha, target, *, on_main, ci, artifact, deployed_sha):
     if not (type(artifact) is dict and artifact.get("state") == "listed"):
         reasons.append("artifact-" + str((artifact or {}).get("state", "unknown") if type(artifact) is dict else "unknown"))
     adapter = ADAPTERS[target]
-    if adapter["activation"] == "paused":
+    if adapter["activation"] == "not-provisioned":
+        reasons.append("target-not-provisioned")
+    elif adapter["activation"] == "paused":
         reasons.append("environment-paused")
     elif adapter["activation"] == "blocked":
         reasons.append("operator-approval-required")
@@ -345,8 +347,29 @@ def eligibility(sha, target, *, on_main, ci, artifact, deployed_sha):
     return {"eligible": not reasons, "reasons": reasons}
 
 
+def release_delta(github, installed_sha, main_sha):
+    """Bounded difference between the installed release and main HEAD.
+
+    ``compare/installed...main``: ahead_by counts commits main has that the
+    installed release lacks; behind_by counts local commits not on main.
+    """
+    installed_sha = _sha(installed_sha)
+    main_sha = _sha(main_sha)
+    if installed_sha == main_sha:
+        return {"relation": "same", "ahead_by": 0, "behind_by": 0}
+    payload = github(f"compare/{installed_sha}...{MAIN}")
+    if type(payload) is not dict:
+        raise ValueError("invalid-compare")
+    ahead, behind = payload.get("ahead_by"), payload.get("behind_by")
+    if not all(type(value) is int and 0 <= value <= 10**6 for value in (ahead, behind)):
+        raise ValueError("invalid-compare")
+    return {"relation": "different", "ahead_by": ahead, "behind_by": behind,
+            "status": payload.get("status") if payload.get("status") in
+            ("ahead", "behind", "diverged", "identical") else "unknown"}
+
+
 def release_overview(github, *, page=1, per_page=DEFAULT_PAGE_SIZE, deployed=None,
-                     artifacts=None, now=None):
+                     artifacts=None, now=None, installed=None):
     """Display payload: bounded commits, CI per SHA, observed deployments.
 
     full_ci_verified is always False here: the list only knows the run
@@ -357,6 +380,15 @@ def release_overview(github, *, page=1, per_page=DEFAULT_PAGE_SIZE, deployed=Non
     runs = main_ci(github)
     artifact_rows = artifacts if type(artifacts) is list else []
     deployed = deployed if type(deployed) is dict else {}
+    installed_rows = {}
+    for target in TARGETS:
+        row = installed.get(target) if type(installed) is dict else None
+        if (type(row) is dict and row.get("target") == target
+                and row.get("state") in ("observed", "stale", "unknown", "not-provisioned")
+                and (row.get("sha") is None or (isinstance(row.get("sha"), str)
+                                               and SHA.fullmatch(row["sha"])))):
+            installed_rows[target] = {key: row.get(key) for key in
+                                      ("target", "sha", "state", "source", "observed_at")}
     rows = []
     for item in listing["commits"]:
         run = runs.get(item["sha"])
@@ -372,12 +404,28 @@ def release_overview(github, *, page=1, per_page=DEFAULT_PAGE_SIZE, deployed=Non
                          artifact=artifact,
                          deployed_to=[target for target in TARGETS
                                       if (deployed.get(target) or {}).get("sha") == item["sha"]],
+                         installed_to=[target for target in TARGETS
+                                       if (installed_rows.get(target) or {}).get("sha") == item["sha"]],
                          full_ci_verified=False))
+    main_sha = listing["commits"][0]["sha"] if listing["commits"] else None
+    delta = {}
+    for target, row in installed_rows.items():
+        if not row.get("sha"):
+            delta[target] = {"relation": "unknown", "reason": "installed-sha-unverified"}
+            continue
+        if main_sha is None:
+            delta[target] = {"relation": "unknown", "reason": "main-head-unavailable"}
+            continue
+        try:
+            delta[target] = release_delta(github, row["sha"], main_sha)
+        except (ValueError, OSError, RuntimeError):
+            delta[target] = {"relation": "unknown", "reason": "compare-unavailable"}
     stamp = (now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
     return {"captured": stamp.isoformat(), "page": listing["page"], "per_page": listing["per_page"],
             "next_page_estimate": listing["next_page_estimate"], "commits": rows,
             "deployed": {target: deployed[target] for target in TARGETS
                          if type(deployed.get(target)) is dict},
+            "installed": installed_rows, "release_delta": delta,
             "targets": {target: {"label": TARGET_LABELS[target],
                                  "activation": ADAPTERS[target]["activation"],
                                  "workflow": ADAPTERS[target]["workflow"]} for target in TARGETS},
@@ -473,6 +521,8 @@ def dispatch(github, request, *, authorization=None):
     if target not in TARGETS:
         return {"dispatched": False, "reason": "unsupported-target"}
     adapter = ADAPTERS[target]
+    if adapter["activation"] == "not-provisioned":
+        return {"dispatched": False, "reason": "target-not-provisioned"}
     if not adapter.get("workflow"):
         return {"dispatched": False, "reason": "deploy-adapter-not-configured"}
     if adapter["activation"] == "blocked":

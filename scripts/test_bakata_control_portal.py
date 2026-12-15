@@ -102,11 +102,11 @@ class PortalTests(unittest.TestCase):
 
     def test_inventory_redacts_raw_and_unknown(self):
         client=Mock()
-        row={"name":"bakata-prod-2gb","tags":[{"key":"Project","value":"bakata"},{"key":"Environment","value":"production"}],
+        row={"name":"bakata-prod-4gb","tags":[{"key":"Project","value":"Bakata"},{"key":"Environment","value":"production"}],
              "location":{"regionName":"us-east-1"},"state":{"name":"running"},"isStaticIp":True,"publicIpAddress":"203.0.113.1","arn":"private-arn"}
         client.get_instances.return_value={"instances":[row]}
-        client.get_static_ips.return_value={"staticIps":[{"name":"bakata-dev-ip","isAttached":True,"attachedTo":"bakata-prod-2gb","ipAddress":"203.0.113.1"}]}
-        client.get_instance_snapshots.return_value={"instanceSnapshots":[{"fromInstanceName":"bakata-prod-2gb","state":"available","name":"private-snapshot"}]}
+        client.get_static_ips.return_value={"staticIps":[{"name":"bakata-dev-ip","isAttached":True,"attachedTo":"bakata-prod-4gb","ipAddress":"203.0.113.1"}]}
+        client.get_instance_snapshots.return_value={"instanceSnapshots":[{"fromInstanceName":"bakata-prod-4gb","state":"available","name":"private-snapshot"}]}
         result=portal.collect(client)
         self.assertEqual(result["environments"][0]["network"],"verified")
         self.assertEqual(result["environments"][0]["snapshots"],1)
@@ -308,10 +308,10 @@ class PortalTests(unittest.TestCase):
         host={"tracked":"clean","mounts":"verified","release_marker":"clear","wordpress":"healthy","database":"healthy"}
         with patch.object(module.subprocess,"run") as run:
             for blocked in ({"mounts":"unknown"},{"wordpress":"unknown"},{"database":"unknown"},{"release_marker":"present"}):
-                self.assertIsNone(module.catalog_metrics(dict(host,**blocked)))
+                self.assertIsNone(module.catalog_metrics(dict(host,**blocked),"true"))
             run.assert_not_called()
             run.side_effect=module.subprocess.TimeoutExpired("catalog",5)
-            self.assertIsNone(module.catalog_metrics(host))
+            self.assertIsNone(module.catalog_metrics(host,"true"))
             self.assertEqual(run.call_args.kwargs["timeout"],5)
         sample["secret"]="never-show"
         result=portal.catalog_evidence(sample,now,now)
@@ -360,6 +360,12 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(result["backup"]["restore"],"not-verified")
         self.assertEqual(result["backup"]["integrity"],"not-verified")
         self.assertNotIn("never-show",json.dumps(result))
+        old=dict(raw, backup=dict(raw["backup"], latest=(now-dt.timedelta(days=3)).isoformat(),
+                                  source={"bucket":"example-bucket","prefix":"dev/"}))
+        aged=portal.p1_evidence(old,now)
+        self.assertEqual(aged["state"],"fresh")  # evidence age, not backup age
+        self.assertEqual(aged["backup"]["freshness"],"stale")
+        self.assertEqual(aged["backup"]["source"]["bucket"],"example-bucket")
         self.assertEqual(result["costs"]["usd_micros"],2000000)
         raw["costs"]["billing_captured"]=now.isoformat()
         raw["costs"]["daily"]=[{"date":"2026-12-%02d"%i,"usd_micros":2000000 if i==1 else 0,"estimated":True} for i in range(1,7)]
@@ -467,7 +473,7 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(r["BillingSchedule"]["Properties"]["ScheduleExpression"],"cron(5 3 * * ? *)")
         host=r["HostWriter"]["Properties"]
         self.assertEqual(host["Policies"][0]["PolicyDocument"]["Statement"][0]["Action"],"s3:PutObject")
-        self.assertEqual(host["AssumeRolePolicyDocument"]["Statement"][0]["Condition"]["StringEquals"]["aws:userid"],"AROA3ESXQZXLTSJCD7ULG:mi-071156ed6317fad48")
+        self.assertEqual(host["AssumeRolePolicyDocument"]["Statement"][0]["Condition"]["StringEquals"]["aws:userid"],"AROA3ESXQZXLTSJCD7ULG:mi-00a0a0f9c8820db5c")
         self.assertIn("ProtectSystem=strict",(root/"bakata-control-host.service").read_text())
         self.assertIn("Persistent=false",(root/"bakata-control-host.timer").read_text())
 
@@ -479,12 +485,18 @@ class PortalTests(unittest.TestCase):
         self.assertIn(f'hostname -s)" = {prod.hostname}', collect_p0.HOST_COMMAND)
         root = ROOT/"infra/ops-control"
         observer = (root/"host_observer.py").read_text()
-        self.assertIn(f'assumed-role/BakataProdSSMRole/{prod.managed_instance}"', observer)
-        self.assertIn(f'HOSTNAME="{prod.hostname}"', observer)
+        self.assertIn('SOURCE_ROLE="BakataProdSSMRole"', observer)
+        self.assertIn("def caller_identity(sts):", observer)
+        self.assertIn("sts.get_caller_identity()", observer)
+        self.assertIn("def local_hostname():", observer)
+        self.assertIn("socket.gethostname()", observer)
+        self.assertNotIn(prod.managed_instance, observer)
+        self.assertNotIn(prod.hostname, observer)
         for name in ("collect_p0.py", "host_observer.py"):
             text = (root/name).read_text()
-            self.assertNotIn("mi-03c850e1e5e8f0cc5", text)
-            self.assertNotIn("ip-172-26-1-7", text)
+            for retired in ("mi-03c850e1e5e8f0cc5", "mi-071156ed6317fad48",
+                            "ip-172-26-1-7", "ip-172-26-0-229"):
+                self.assertNotIn(retired, text)
 
     def test_host_observer_matches_recovery_runtime(self):
         root = ROOT / "infra/ops-control"

@@ -12,7 +12,8 @@ import re
 
 REMOTE_SCHEMA = "bakata-remote-backup-v1"
 DRILL_SCHEMA = "bakata-candidate-backup-restore-v1"
-CANDIDATE = "bakata-prod-2gb"
+# Must match the production host in scripts/bakata_ops_targets.py; a test enforces it.
+CANDIDATE = "bakata-prod-4gb"
 SHA = re.compile(r"[a-f0-9]{40}")
 SHA256 = re.compile(r"[a-f0-9]{64}")
 REQUIRED_OBJECTS = ("database.sql.gz", "wordpress.tar.gz", "receipt.json", "restore-drill-receipt.json")

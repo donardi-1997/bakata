@@ -11,7 +11,7 @@ NOW = dt.datetime(2026, 12, 9, 20, 0, tzinfo=dt.timezone.utc)
 
 
 def remote():
-    return {"backup": "backup-20261209T130701Z", "candidate": "bakata-prod-2gb",
+    return {"backup": "backup-20261209T130701Z", "candidate": "bakata-prod-4gb",
             "objects": {name: {"bytes": 100, "sha256": "a" * 64, "version": "v1"}
                         for name in receipts.REQUIRED_OBJECTS},
             "restore_verified": True, "runtime_digest": "b" * 64,
@@ -19,7 +19,7 @@ def remote():
 
 
 def drill():
-    return {"backup_receipt_sha256": "d" * 64, "candidate": "bakata-prod-2gb",
+    return {"backup_receipt_sha256": "d" * 64, "candidate": "bakata-prod-4gb",
             "deployment_authorized": False, "network": "none", "production_activated": False,
             "restored_file_count": 10100, "restored_table_count": 72,
             "schema": "bakata-candidate-backup-restore-v1", "status": "verified-disposable-restore"}

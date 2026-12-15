@@ -1,5 +1,8 @@
 {
   "schema": "bakata-candidate-backup-storage-v1",
+  "status": "superseded",
+  "superseded_on": "2026-12-14",
+  "note": "Historical migration-candidate storage evidence. It is not the current production backup source; A3 owns the reconciled backup contract.",
   "account": "765761474007",
   "region": "us-east-1",
   "candidate": "bakata-prod-2gb",

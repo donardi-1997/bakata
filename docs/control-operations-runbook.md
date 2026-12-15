@@ -37,10 +37,14 @@ autorizaciones descritas en la sección «Gates».
 | --- | --- | --- |
 | `deploy_enabled` | `false` | Aprobación específica del operador |
 | Activación del runtime (`/etc/bakata/runtime-consumes-current`) | ausente | Contrato validado A1/A3 + ventana |
-| Ejecución de despliegues | bloqueada | Environment `production` en GitHub + rol OIDC `BakataReleaseProductionDeploy` |
+| Ejecución de despliegues | bloqueada | Environment `production` en GitHub + rol OIDC `BakataReleaseProductionDeploy` + job AWS/SSM inexistente |
+| Trust del colector de host | apunta al nodo retirado | Actualización IAM autorizada del stack `bakata-control-collectors` |
 | IAM de respaldos (#461) | en main, sin aplicar | Autorización del operador |
 | Intelligence (`activation`) | `false` | A2 |
-| TEST | intacto | Operación expresa |
+| TEST | **no aprovisionado** (sin instancia ni nodo SSM) | Recreación solo con autorización expresa |
+
+PROD vigente: `bakata-prod-4gb`, SSM `mi-00a0a0f9c8820db5c`, IP privada
+`172.26.7.217`. Ver `docs/bakata-control-postmigration-4gb-2026-12-15.md`.
 
 ## 4. Árbol de decisión
 

@@ -22,9 +22,9 @@ function renderSummary(data){
   const money=new Intl.NumberFormat("es-CO",{style:"currency",currency:"USD",currencyDisplay:"code",maximumFractionDigits:4});
   panel.append(metric("Salud de producción",p0?healthy+" / 4":"Sin verificar",p0?failed+" con incidencia · "+(4-known)+" sin verificar":"P0 sin evidencia reciente"),
     metric("Evidencias P0–P2",[p0,p1,p2].filter(Boolean).length+" / 3","Capturas recientes, no certificación integral"),
-    metric("Respaldos",b?.state==="inventory-complete"?"Completo":b?"Incompleto":"Sin verificar",b?"Inventario · restauración sin verificar":"Sin inventario reciente"),
+    metric("Respaldos",b?.freshness==="stale"?"Vencido":b?.state==="inventory-complete"?"Inventario completo":b?"Incompleto":"Sin verificar",b?(b.source?"Fuente "+b.source.bucket+(b.source.prefix?"/"+b.source.prefix:""):"Fuente sin declarar")+" · restauración sin verificar":"Sin inventario reciente"),
     metric("Costos AWS",Number.isSafeInteger(cost?.usd_micros)?money.format(cost.usd_micros/1000000):"Sin verificar",cost?cost.start+" a "+cost.end_exclusive+" (fin exclusivo)"+(cost.estimated?" · estimado":""):"Cuenta completa"),
-    metric("Agentes BBA · QA",a?.schedule==="ENABLED"?"Habilitada":a?.schedule==="DISABLED"?"Deshabilitada":"Sin verificar","Programación diaria, no resultados comerciales"));
+    metric("Agentes BBA · TEST",a?.provisioned===false?"No aprovisionado":a?.schedule==="ENABLED"?"Habilitada":a?.schedule==="DISABLED"?"Deshabilitada":"Sin verificar",a?.provisioned===false?"Sin host TEST; solo datos históricos":"Programación diaria, no resultados comerciales"));
   const github=data.github,githubState=github?.state==="available"
     ? ({app:"App autenticada",public:"pública",injected:"verificada"}[github.auth]||"sin verificar")
     : github?.auth==="failed"?"fallo de autenticación":"no disponible";
@@ -206,18 +206,21 @@ function renderReleaseCenter(panel,data){
   }
   const ciStates={success:"CI exitoso",failed:"CI fallido",running:"CI en ejecución",queued:"CI en cola",none:"Sin CI",unknown:"CI sin verificar"};
   const artifactStates={listed:"Artefacto listado",missing:"Artefacto ausente",expired:"Artefacto caducado",unknown:"Artefacto sin verificar"};
-  const deployed=gh.deployed||{}, targets=gh.targets||{};
+  const deployed=gh.deployed||{}, targets=gh.targets||{}, installed=gh.installed||{}, delta=gh.release_delta||{};
   const grid=element("div",null,"grid");grid.id="release-environments";
   for(const id of ["production","qa"]){
-    const target=targets[id]||{}, row=deployed[id]||{};
+    const target=targets[id]||{}, row=deployed[id]||{}, live=installed[id]||{}, diff=delta[id]||{};
     const card=element("article",null,"card");card.dataset.releaseTarget=id;
-    const activation={active:"activa",paused:"pausada","blocked":"bloqueada","not-configured":"no configurada"}[target.activation]||"sin verificar";
+    const activation={active:"activa",paused:"pausada","blocked":"bloqueada","not-configured":"no configurada","not-provisioned":"no aprovisionado"}[target.activation]||"sin verificar";
     card.append(element("h3",id==="production"?"Producción (PROD)":"Pruebas (TEST)"),
       element("p","Activación: "+activation+(target.workflow?" · workflow "+target.workflow:" · sin workflow de despliegue"),"note"));
     const dl=element("dl");
-    dl.append(element("dt","Versión observada"),element("dd",validSha(row.sha)?row.sha.slice(0,12):"Sin verificar"));
-    dl.append(element("dt","Estado"),element("dd",row.state||"sin verificar"));
+    dl.append(element("dt","Registro GitHub observado"),element("dd",validSha(row.sha)?row.sha.slice(0,12):"Sin verificar"));
+    dl.append(element("dt","Estado del registro"),element("dd",row.state||"sin verificar"));
     dl.append(element("dt","Registrada"),element("dd",row.created_at?localDate(row.created_at):"Sin verificar"));
+    dl.append(element("dt","Release instalado en host"),element("dd",validSha(live.sha)?live.sha.slice(0,12)+" ("+live.state+")":live.state==="not-provisioned"?"No aprovisionado":live.state==="stale"?"Evidencia vencida":"Sin verificar"));
+    if(validSha(live.sha))dl.append(element("dt","Observado en host"),element("dd",live.observed_at?localDate(live.observed_at):"Sin verificar"));
+    dl.append(element("dt","Diferencia con main"),element("dd",diff.relation==="same"?"Igual a main":diff.relation==="different"?("Difiere: "+diff.ahead_by+" commits de main pendientes, "+diff.behind_by+" no en main"):"Sin verificar"));
     card.append(dl);grid.append(card);
   }
   panel.append(grid);
@@ -230,6 +233,7 @@ function renderReleaseCenter(panel,data){
     row.append(top,element("p",c.message||"Sin mensaje"));
     const meta=[c.author||"Autor sin verificar",c.date?localDate(c.date):"Fecha sin verificar"];
     meta.push(Array.isArray(c.deployed_to)&&c.deployed_to.length?"Desplegado en: "+c.deployed_to.map(t=>t==="production"?"PROD":"TEST").join(", "):"Sin despliegue observado");
+    meta.push(Array.isArray(c.installed_to)&&c.installed_to.length?"Instalado en host: "+c.installed_to.map(t=>t==="production"?"PROD":"TEST").join(", "):"Sin release instalado observado");
     meta.push(artifactStates[c.artifact]||"Artefacto sin verificar");
     meta.push(c.full_ci_verified===true?"Full CI verificado":"Full CI no verificado en esta vista");
     row.append(element("p",meta.join(" · "),"note"));
@@ -506,7 +510,7 @@ function renderReleases(data){
   panel.append(summary);
   renderRequestIntake(panel,data,pickPins(chosen,selected,pinned));
   const destinations=element("div",null,"grid");
-  for(const [id,name,observed,policy] of [["production","Producción",host,"Destino independiente · ejecución aún no habilitada."],["qa","QA",null,"Destino independiente · QA sigue en pausa."]]){
+  for(const [id,name,observed,policy] of [["production","Producción",host,"Destino independiente · ejecución aún no habilitada."],["qa","TEST",null,"No aprovisionado: sin instancia Lightsail ni nodo SSM. No se habilita despliegue."]]){
     const card=element("article",null,"card");card.dataset.target=id;
     card.append(element("h3",name),element("p",policy,"note"));
     const dl=element("dl");const dd=element("dd");
@@ -517,7 +521,7 @@ function renderReleases(data){
     dl.append(element("dt","Comparación"),element("dd",chosen&&observed?(chosen===observed?"SHA coincidente":"SHA distinto; no certifica instalación"):"Sin evidencia suficiente"));
     dl.append(element("dt","Autorización"),element("dd","NO-GO · adaptador y gates pendientes"));
     card.append(dl);
-    if(pinned){
+    if(pinned && id==="production"){
       const commandLabel=element("label","Preparar plan para "+name+" (manual)");commandLabel.htmlFor="prepare-"+id;
       const command=element("textarea");command.id="prepare-"+id;command.readOnly=true;command.rows=4;
       command.value="gh workflow run ops-release-plan.yml --repo donardi-1997/bakata --ref main -f source="+chosen+
@@ -525,13 +529,16 @@ function renderReleases(data){
         " -f expected_artifact_id="+pinned.artifact_id+" -f expected_github_digest="+pinned.github_digest;
       card.append(commandLabel,command,element("p","Solo prepara y revalida el paquete en GitHub Actions. No despliega. El comando requiere sesión GitHub autorizada.","note"));
     }
-    const actions=element("div",null,"actions");
-    for(const label of ["Desplegar a "+name,"Rollback "+name]){
-      const button=element("button",label,"secondary");button.type="button";button.disabled=true;actions.append(button);
+    if(id==="production"){
+      const actions=element("div",null,"actions");
+      for(const label of ["Desplegar a "+name,"Rollback "+name]){
+        const button=element("button",label,"secondary");button.type="button";button.disabled=true;actions.append(button);
+      }
+      card.append(actions);
     }
-    card.append(actions);destinations.append(card);
+    destinations.append(card);
   }
-  panel.append(destinations,element("p","Dev: destino futuro, no habilitado. No se reutiliza la ruta Dev histórica.","note"),element("p","Preparación pendiente: procedencia del artefacto, destino, backup/restore, lock, aprobación y smoke/rollback.","note"));
+  panel.append(destinations,element("p","No existe un tercer destino Dev seleccionable; no se reutiliza la ruta Dev histórica.","note"),element("p","Preparación pendiente: procedencia del artefacto, destino, backup/restore, lock, aprobación y smoke/rollback.","note"));
 }
 
 function renderP1(data){
@@ -555,8 +562,9 @@ function renderP1(data){
   const b=e.backup;
   if(b){
     const dl=element("dl");
-    for(const [label,value] of [["Conjuntos encontrados",b.count],["Última captura",localDate(b.latest)],["Antigüedad",backupAgeLabel(b.latest)],["Archivos esperados",b.files+" / 6"],["Tamaño",Number.isSafeInteger(b.bytes)?(b.bytes/1000000).toFixed(2)+" MB":"Sin verificar"],["Inventario",b.state==="inventory-complete"?"Completo":"Incompleto"],["Integridad y restauración","Sin verificar"]])dl.append(element("dt",label),element("dd",value));
+    for(const [label,value] of [["Conjuntos encontrados",b.count],["Última captura",localDate(b.latest)],["Antigüedad",backupAgeLabel(b.latest)],["Frescura",b.freshness==="fresh"?"Reciente":b.freshness==="stale"?"Vencido":"Sin verificar"],["Fuente",b.source?b.source.bucket+(b.source.prefix?"/"+b.source.prefix:""):"Sin declarar"],["Archivos esperados",b.files+" / 6"],["Tamaño",Number.isSafeInteger(b.bytes)?(b.bytes/1000000).toFixed(2)+" MB":"Sin verificar"],["Inventario",b.state==="inventory-complete"?"Completo":"Incompleto"],["Integridad y restauración","Sin verificar"]])dl.append(element("dt",label),element("dd",value));
     container.append(dl);
+    if(b.freshness==="stale")container.append(element("p","La última copia remota observada está vencida; no se presenta como respaldo actual. La reconciliación con A3 está pendiente.","note"));
   }else container.append(element("p","Sin inventario de respaldos verificado.","note"));
 
 }
@@ -768,11 +776,12 @@ function renderP2(data){
   const fresh=(e,limit)=>e?.state==="fresh"&&Number.isFinite(Date.parse(e.captured))&&Date.now()-Date.parse(e.captured)>=-30000&&Date.now()-Date.parse(e.captured)<=limit;
   container.append(element("h2","Inteligencia comercial y alertas"));
   const e=data.p2, ok=fresh(e,300000), a=ok?e.agents:null;
-  container.append(element("h3","Agentes BBA · QA"));
+  container.append(element("h3","Agentes BBA · TEST"));
   container.append(element("p",ok?"Captura: "+localDate(e.captured):"Sin evidencia reciente de agentes.","note"));
+  if(a?.availability==="not-provisioned")container.append(element("p","TEST NO APROVISIONADO: no existe instancia Lightsail ni nodo SSM. Los valores siguientes son históricos y no representan un ambiente activo.","note"));
   const dl=element("dl");
   const schedule={ENABLED:"Habilitada",DISABLED:"Deshabilitada",unknown:"Sin verificar"};
-  dl.append(element("dt","Programación diaria"),element("dd",schedule[a?.schedule]||"Sin verificar"));
+  dl.append(element("dt",a?.availability==="not-provisioned"?"Programación histórica":"Programación diaria"),element("dd",schedule[a?.schedule]||"Sin verificar"));
   if(a?.executions){
     const x=a.executions;
     dl.append(element("dt","Ejecuciones observadas (máximo 10)"),element("dd",x.sample_count),
@@ -780,7 +789,7 @@ function renderP2(data){
       element("dt","Fallidas, abortadas o vencidas"),element("dd",(x.counts?.FAILED||0)+(x.counts?.ABORTED||0)+(x.counts?.TIMED_OUT||0)),
       element("dt","Último inicio"),element("dd",x.latest_start?localDate(x.latest_start):"Sin ejecuciones observadas"));
   }else dl.append(element("dt","Ejecuciones"),element("dd","Sin verificar"));
-  container.append(dl,element("p","Sintética: la observación de BBA en QA corresponde a validaciones de prueba, no a resultados comerciales de producción. Un flujo exitoso no certifica la ejecución de todos los agentes.","note"));
+  container.append(dl,element("p",a?.availability==="not-provisioned"?"Sin host TEST: no hay observación viva de agentes. Los registros históricos no se presentan como estado actual.":"Sintética: la observación de BBA en TEST corresponde a validaciones de prueba, no a resultados comerciales de producción. Un flujo exitoso no certifica la ejecución de todos los agentes.","note"));
   container.append(element("h3","Inventario local e Intelligence"));
   const catalog=currentCatalog(data),valid=Boolean(catalog);
   const stats=element("div",null,"metrics");stats.id="catalog-metrics";
@@ -810,7 +819,7 @@ function renderConfig(data){
   if(gh?.state==="available"&&gh.targets){
     for(const id of ["production","qa"]){
       const t=gh.targets[id]||{};
-      const activation={active:"activa",paused:"pausada","blocked":"bloqueada","not-configured":"no configurada"}[t.activation]||"sin verificar";
+      const activation={active:"activa",paused:"pausada","blocked":"bloqueada","not-configured":"no configurada","not-provisioned":"no aprovisionado"}[t.activation]||"sin verificar";
       targets.append(element("dt",t.label||id),element("dd","Activación: "+activation+(t.workflow?" · "+t.workflow:" · sin workflow")));
     }
     targets.append(element("dt","Autenticación GitHub"),element("dd",{app:"App (token temporal)",public:"Público (sin credencial)",failed:"Fallo de autenticación"}[gh.auth]||"Sin verificar"));
@@ -902,16 +911,22 @@ function renderAgents(data){
 function render(data){
   const environments=$("environments");environments.replaceChildren();
   $("capture").textContent="Captura: "+localDate(data.captured)+" · Instancias en la región: "+data.instance_count;
-  const states={running:"Encendida",stopped:"Detenida",pending:"Pendiente",stopping:"Deteniéndose",unknown:"Sin verificar"};
-  const urls={production:"https://bakata.store",qa:"https://qa.bakata.store"};
+  const states={running:"Encendida",stopped:"Detenida",pending:"Pendiente",stopping:"Deteniéndose",unknown:"Sin verificar","not-provisioned":"No aprovisionado"};
+  const availability={available:"Disponible",degraded:"Degradado",stopped:"Detenido",unknown:"Desconocido","not-provisioned":"No aprovisionado"};
   for(const item of data.environments){
-    if(!Object.hasOwn(urls,item.environment))continue;
-    const url=urls[item.environment];
-    const card=element("article",null,"card");card.append(element("div",item.label,"label"),element("h2",item.desired),element("p",states[item.state]||"Sin verificar"));
+    const url=typeof item.url==="string"&&/^https:\/\/[a-z0-9.-]+$/.test(item.url)?item.url:null;
+    const card=element("article",null,"card");card.dataset.environment=item.environment;
+    card.append(element("div",item.label,"label"),element("h2",item.desired),
+      element("p","Disponibilidad: "+(availability[item.availability]||"Desconocido")+" · Host: "+(states[item.state]||"Sin verificar")));
     const dl=element("dl");
-    for(const [label,value] of [["Nombre físico",item.actual],["Etiqueta",item.tag],["IP estática",item.network==="verified"?"Asociación verificada":"Sin verificar"],["Snapshots disponibles",item.snapshots],["Commit observado",item.environment==="production"?"Ver observabilidad":"Sin observación de host"]]){dl.append(element("dt",label),element("dd",value??"Sin verificar"));}
-    const actions=element("div",null,"actions");actions.append(link("Abrir tienda",url+"/"),link("Administración",url+"/wp-admin/"));
-    card.append(dl,actions);environments.append(card);
+    for(const [label,value] of [["Nombre físico",item.actual],["Etiqueta",item.tag],
+      ["IP estática",item.network==="verified"?"Asociación verificada":item.network==="not-provisioned"?"No aplica (sin host)":"Sin verificar"],
+      ["Snapshots disponibles",item.snapshots],["Observado",item.observed_at?localDate(item.observed_at):"Sin verificar"],
+      ["Commit observado",item.environment==="production"?"Ver observabilidad":"Sin observación de host"],
+      ["Motivo",item.reason]]){dl.append(element("dt",label),element("dd",value??"Sin verificar"));}
+    card.append(dl);
+    if(url){const actions=element("div",null,"actions");actions.append(link("Abrir tienda",url+"/"),link("Administración",url+"/wp-admin/"));card.append(actions);}
+    environments.append(card);
   }
   renderSummary(data);renderP0(data);renderReleases(data);renderP1(data);renderP2(data);renderFinopsPanel(data);renderAlertsPanel(data);renderConfig(data);renderBcs(data);renderActionScheduler(data);renderAgents(data);$("overview").hidden=false;status("Inventario actualizado.");
 }

@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-HOST = "ip-172-26-0-229"
+HOST = "ip-172-26-7-217"
 WP = "bakata-recovery-wp-v3-20261208"
 DB = "bakata-recovery-db-v3-20261208"
 SQL = """

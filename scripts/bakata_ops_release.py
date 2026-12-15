@@ -18,12 +18,13 @@ from bpr_provenance import (
 from bakata_ops_census_artifact import receive_census
 from bakata_ops_direct_release import route_requirements, digest
 from bakata_ops_release_identity import candidate as identity_candidate, validate as validate_identity_proposal
-from bakata_ops_targets import DESTINATIONS, candidate_binding
+from bakata_ops_targets import DESTINATIONS, UNPROVISIONED, candidate_binding
 
 SCHEMA = "bakata-control-release-plan-v1"
 # Logical names are not physical resource identities. These are reviewed
 # candidate bindings, not live attestations or permission grants.
 TARGETS = {target: d.logical_instance for target, d in DESTINATIONS.items()}
+TARGETS.update({target: "bakata-" + target for target in UNPROVISIONED})
 TARGET_BINDINGS = {target: candidate_binding(target) for target in DESTINATIONS}
 LEGACY_ROLE = "BakataGitHubDeployDevRole"
 LEGACY_DOCUMENT = "Bakata-DeployDev"
@@ -115,13 +116,19 @@ def plan(root, source, target, api, *, now=None, publisher_run=None, publisher_a
     if pin is not None and (component != "store" or not _positive_int(publisher_run)
                             or not _positive_int(publisher_attempt)):
         raise ValueError("artifact-pin-requires-store-publisher")
+    provisioned = target in DESTINATIONS
     result = {
         "schema": SCHEMA, "repository": REPOSITORY, "candidate_sha": source,
         "target": target, "component": component, "logical_instance": TARGETS[target],
-        "direct_store_contract": route_requirements(target) if component == "store" else None,
-        "candidate_target_binding": dict(TARGET_BINDINGS[target]),
+        "direct_store_contract": route_requirements(target) if component == "store" and provisioned else None,
+        "candidate_target_binding": (dict(TARGET_BINDINGS[target]) if provisioned else
+                                     {"environment": target, "provisioned": False,
+                                      "state": "not-provisioned",
+                                      "reason": UNPROVISIONED[target]}),
         "target_binding_verified": False,
-        "candidate_identity": identity_candidate(target),
+        "candidate_identity": (identity_candidate(target) if provisioned else
+                               {"environment": target, "provisioned": False,
+                                "activation": "not-provisioned", "execution_authority": False}),
         "legacy_route": {"role": LEGACY_ROLE, "document": LEGACY_DOCUMENT,
                          "eligible": False, "reason": "retired-dev-route-not-production-adapter"},
         "created_at": (now or datetime.now(timezone.utc)).isoformat(timespec="seconds"),
@@ -175,8 +182,10 @@ def plan(root, source, target, api, *, now=None, publisher_run=None, publisher_a
     checks.extend({"name":name,"state":"pending"} for name in REQUIRED
                   if name != artifact_check["name"])
     # Independent destination selection does not activate QA or authorize
-    # execution. The optional existing QA promotion contract is unchanged.
-    if target == "qa":
+    # execution. A missing host is reported as such, never as a paused one.
+    if target in UNPROVISIONED:
+        checks.append({"name":"target-provisioning","state":"blocked","reason":"target-not-provisioned"})
+    elif target == "qa":
         checks.append({"name":"qa-activation-policy","state":"blocked","reason":"qa-paused-until-owner-alignment"})
     else:
         checks.append({"name":"production-release-policy","state":"pending","reason":"requires-reviewed-release-route"})
@@ -210,8 +219,8 @@ def main(argv=None):
             stream.write("\n")
         print(json.dumps(result,sort_keys=True))
         return 0 if result["ci"] and (args.publisher_run is None or result["artifact_receipt"]) else 2
-    except (ValueError, OSError, TypeError):
-        print("Release preparation rejected", file=sys.stderr)
+    except (ValueError, OSError, TypeError) as exc:
+        print(f"Release preparation rejected: {exc}", file=sys.stderr)
         return 2
 
 if __name__ == "__main__":

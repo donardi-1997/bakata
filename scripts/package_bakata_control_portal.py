@@ -8,6 +8,7 @@ import zipfile
 ROOT=Path(__file__).resolve().parents[1]
 FILES={"portal.py":"infra/ops-control/portal.py","index.html":"infra/ops-control/index.html",
        "app.js":"infra/ops-control/app.js","bakata_ops_inventory.py":"scripts/bakata_ops_inventory.py",
+       "bakata_ops_targets.py":"scripts/bakata_ops_targets.py",
        "release_center.py":"infra/ops-control/release_center.py",
        "release_request_api.py":"infra/ops-control/release_request_api.py",
        "github_app.py":"infra/ops-control/github_app.py",

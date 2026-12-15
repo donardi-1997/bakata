@@ -14,7 +14,8 @@ import time
 import action_scheduler
 import bcs_projection
 
-NODE = "mi-071156ed6317fad48"
+# Must match scripts/bakata_ops_targets.py ("production"); a test enforces it.
+NODE = "mi-00a0a0f9c8820db5c"
 REGION = "us-east-1"
 MAX_OUTPUT = 65536
 SCHEDULER_STATUS_PATH = "/var/lib/bakata/production/scheduler-status.json"

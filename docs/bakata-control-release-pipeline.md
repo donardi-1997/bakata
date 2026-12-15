@@ -1,5 +1,10 @@
 # BCO-04 — release preparation
 
+> Estado 2026-12-15: PROD es `bakata-prod-4gb` (SSM `mi-00a0a0f9c8820db5c`) y
+> TEST no está aprovisionado. Las referencias a `bakata-prod-2gb` y
+> `bakata-qa-2gb` en este documento son históricas. Inventario vigente:
+> `docs/bakata-control-postmigration-4gb-2026-12-15.md`.
+
 First stage of Bakatá Control's pipeline. It is deliberately **plan-only**:
 no AWS credentials, OIDC, SSM commands, host changes or deployment authority.
 Reuses BPR's run-bound provenance validator rather than weakening or copying

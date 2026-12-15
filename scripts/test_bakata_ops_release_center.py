@@ -184,7 +184,7 @@ class ReleaseCenterTests(unittest.TestCase):
         base = dict(on_main=True, ci=ci, artifact=artifact, deployed_sha=OTHER)
         self.assertEqual(rc.eligibility(SHA, "production", **base)["reasons"],
                          ["operator-approval-required"])
-        self.assertEqual(rc.eligibility(SHA, "qa", **base)["reasons"], ["environment-paused"])
+        self.assertEqual(rc.eligibility(SHA, "qa", **base)["reasons"], ["target-not-provisioned"])
         self.assertIn("already-deployed", rc.eligibility(SHA, "qa", **dict(base, deployed_sha=SHA))["reasons"])
         self.assertIn("not-on-main", rc.eligibility(SHA, "qa", **dict(base, on_main=False))["reasons"])
         self.assertIn("full-ci-failed", rc.eligibility(SHA, "qa", **dict(base, ci={"verified": False, "state": "failed"}))["reasons"])
@@ -260,7 +260,7 @@ class ReleaseCenterTests(unittest.TestCase):
         request = {"schema": rc.SCHEMA, "state": "queued", "target": "production", "sha": SHA}
         self.assertEqual(rc.dispatch(github, request)["reason"], "operator-approval-required")
         request["target"] = "qa"
-        self.assertEqual(rc.dispatch(github, request)["reason"], "environment-paused")
+        self.assertEqual(rc.dispatch(github, request)["reason"], "target-not-provisioned")
         self.assertEqual(rc.dispatch(github, dict(request, target="dev"))["reason"], "unsupported-target")
         github.assert_not_called()
 
@@ -310,8 +310,26 @@ class ReleaseCenterTests(unittest.TestCase):
         self.assertEqual(second["deployed_to"], ["production"])
         self.assertEqual(second["artifact"], "unknown")
         self.assertEqual(result["targets"]["production"]["activation"], "blocked")
-        self.assertEqual(result["targets"]["qa"]["activation"], "paused")
+        self.assertEqual(result["targets"]["qa"]["activation"], "not-provisioned")
         self.assertEqual(result["next_page_estimate"], 2)  # per_page rows: more may exist
+
+    def test_installed_release_is_separate_from_github_records(self):
+        github = Mock(side_effect=[
+            [commit()],
+            {"workflow_runs": [ci_run(2, sha=SHA)]},
+            {"status": "ahead", "ahead_by": 3, "behind_by": 0},
+        ])
+        installed = {"production": {"target": "production", "sha": OTHER,
+                                    "state": "observed", "source": "host-evidence",
+                                    "observed_at": "2026-12-15T00:00:00+00:00"},
+                     "qa": {"target": "qa", "sha": None, "state": "not-provisioned",
+                            "source": None, "observed_at": "2026-12-15T00:00:00+00:00"}}
+        result = rc.release_overview(github, page=1, per_page=1, installed=installed)
+        self.assertEqual(result["installed"]["production"]["sha"], OTHER)
+        self.assertEqual(result["release_delta"]["production"],
+                         {"relation": "different", "ahead_by": 3, "behind_by": 0, "status": "ahead"})
+        self.assertEqual(result["release_delta"]["qa"]["relation"], "unknown")
+        self.assertEqual(result["commits"][0]["installed_to"], [])
 
     def test_deployed_state_is_sanitized(self):
         github = Mock(side_effect=[[{"environment": "production", "id": 4, "sha": SHA, "created_at": "2026-12-09T00:00:00Z"}],
