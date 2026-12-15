@@ -59,7 +59,7 @@ for network in $wp_networks; do
   if printf '%s\n' "$db_networks" | grep -Fqx "$network"; then related=verified; fi
 done
 test "$related" = verified
-mounted_targets=$(docker inspect --format '{{range .Mounts}}{{if not .RW}}{{.Source}}{{"\n"}}{{end}}{{end}}' "$wp" | grep -E '^/srv/bakata/releases/[0-9a-f]{40}-' | sort -u || true)
+mounted_targets=$(docker inspect --format '{{range .Mounts}}{{if not .RW}}{{.Source}}{{"\n"}}{{end}}{{end}}' "$wp" | grep -E '^/srv/bakata/releases/[0-9a-f]{40}-' | sed -E 's#^(/srv/bakata/releases/[0-9a-f]{40}-[0-9a-f]+).*#\1#' | sort -u || true)
 count=$(printf '%s\n' "$mounted_targets" | grep -c . || true)
 mounted=$(printf '%s\n' "$mounted_targets" | sed -E 's#^/srv/bakata/releases/([0-9a-f]{40})-.*#\1#' | sort -u || true)
 if [ -L /srv/bakata/current ]; then
