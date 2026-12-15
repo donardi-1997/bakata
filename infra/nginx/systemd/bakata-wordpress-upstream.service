@@ -17,6 +17,6 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_INET AF_UNIX
 IPAddressDeny=any
-IPAddressAllow=127.0.0.0/8 172.20.0.0/16
+IPAddressAllow=127.0.0.0/8 172.19.0.0/16
 CapabilityBoundingSet=
 RestrictSUIDSGID=yes

@@ -81,6 +81,19 @@ class ReleaseTargetTests(unittest.TestCase):
             self.assertNotIn("172.26.0.229", (root / relative).read_text(encoding="utf-8"), relative)
             self.assertIn(f"listen {ip}:", (root / relative).read_text(encoding="utf-8"), relative)
 
+    def test_composite_contract_matches_upstream_identity(self):
+        root = Path(__file__).resolve().parents[1]
+        identity = json.loads((root / "infra/ops-control/bakata-composite-runtime-v1.json").read_text())["identity"]
+        wp, db = identity["containers"]["wordpress"], identity["containers"]["database"]
+        self.assertEqual(wp["name"], upstream.WP)
+        self.assertEqual(wp["purpose_label"], upstream.PURPOSE)
+        self.assertEqual("wordpress@" + wp["image"], upstream.WP_IMAGE)
+        self.assertEqual(db["name"], upstream.DB)
+        self.assertEqual("mariadb@" + db["image"], upstream.DB_IMAGE)
+        self.assertEqual(identity["network"]["name"], upstream.NETWORK)
+        self.assertEqual(identity["volumes"]["wordpress"], upstream.WP_VOLUME)
+        self.assertEqual(identity["volumes"]["database"], upstream.DB_VOLUME)
+
     def test_retired_production_binding_cannot_be_reused(self):
         old_node = "mi-03c850e1e5e8f0cc5"
         old_digest = direct.digest({"account": targets.ACCOUNT, "region": targets.REGION,
@@ -145,11 +158,11 @@ def upstream_fixture():
            "Id": "network-id", "IPAM": {"Config": [{"Subnet": str(upstream.SUBNET)}]},
            "Containers": {}}
     rows = []
-    for name, image, ident, addr, volume, dest in (
+    for name, image, ident, addr, volume, dest, ports in (
             (upstream.WP, upstream.WP_IMAGE, "wp-id", "172.19.0.3",
-             upstream.WP_VOLUME, "/var/www/html"),
+             upstream.WP_VOLUME, "/var/www/html", upstream.WP_PORTS),
             (upstream.DB, upstream.DB_IMAGE, "db-id", "172.19.0.2",
-             upstream.DB_VOLUME, "/var/lib/mysql")):
+             upstream.DB_VOLUME, "/var/lib/mysql", upstream.DB_PORTS)):
         net["Containers"][ident] = {"Name": name, "IPv4Address": addr + "/16"}
         mounts = [{"Destination": dest, "Type": "volume", "Name": volume, "RW": True}]
         if name == upstream.WP:
@@ -158,7 +171,7 @@ def upstream_fixture():
                                "Source": str(RELEASE / relative), "RW": False})
         rows.append({"id": ident, "name": "/" + name, "image": image,
                      "purpose": upstream.PURPOSE, "running": True,
-                     "network": upstream.NETWORK, "ports": {},
+                     "network": upstream.NETWORK, "ports": ports,
                      "networks": {upstream.NETWORK: {"IPAddress": addr, "NetworkID": net["Id"]}},
                      "mounts": mounts})
     return net, *rows
@@ -266,6 +279,7 @@ class PrivateUpstreamTests(unittest.TestCase):
         self.assertEqual(sock.count("ListenStream="), 1)
         self.assertIn("DynamicUser=yes", proxy)
         self.assertIn("IPAddressDeny=any", proxy)
+        self.assertIn("IPAddressAllow=127.0.0.0/8 " + str(upstream.SUBNET), proxy)
         self.assertIn("EnvironmentFile=/run/bakata-wordpress-upstream/endpoint.env", proxy)
         self.assertNotIn("docker.sock", proxy)
         self.assertIn("RemainAfterExit=yes", prep)
@@ -284,6 +298,16 @@ class OrderedBootTests(unittest.TestCase):
 
     def test_stopped_pinned_containers_can_boot(self):
         self.assertEqual(boot.validate_pinned(*self.fixture(), RELEASE), (False, False))
+        net, wp, db = self.fixture()
+        wp["restart"] = "unless-stopped"
+        self.assertEqual(boot.validate_pinned(net, wp, db, RELEASE), (False, False))
+
+    def test_database_ready_uses_registered_container(self):
+        with patch.object(boot, "command") as command:
+            self.assertTrue(boot.database_ready())
+        command.assert_called_once_with(boot.DOCKER, "exec", upstream.DB,
+                                        "healthcheck.sh", "--connect", "--innodb_initialized",
+                                        timeout=8)
 
     def test_boot_rejects_identity_or_public_container(self):
         for key, value in (("name", "/replacement"), ("image", "wordpress:latest"),

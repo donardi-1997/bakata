@@ -33,8 +33,9 @@ def validate_pinned(net, wp, db, release):
     ):
         upstream.require(row["name"] == "/" + name
                          and row["image"] == image and row["purpose"] == upstream.PURPOSE
-                         and row["network"] == upstream.NETWORK and row["ports"] == {}
-                         and row["restart"] == "no"
+                         and row["network"] == upstream.NETWORK
+                         and row["ports"] == (upstream.WP_PORTS if name == upstream.WP else upstream.DB_PORTS)
+                         and row["restart"] in ("no", "unless-stopped")
                          and set(row["networks"]) == {upstream.NETWORK}
                          and type(row["running"]) is bool, "boot-container-drift")
         mounts = {m["Destination"]: m for m in row["mounts"]}
@@ -87,7 +88,7 @@ def retry(check, seconds=60):
 
 
 def database_ready():
-    command(DOCKER, "exec", DB_ID, "healthcheck.sh", "--connect", "--innodb_initialized",
+    command(DOCKER, "exec", upstream.DB, "healthcheck.sh", "--connect", "--innodb_initialized",
             timeout=8)
     return True
 

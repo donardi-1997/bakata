@@ -127,11 +127,12 @@ class RuntimeAdapter:
         config, host = info.get("Config") or {}, info.get("HostConfig") or {}
         _require(config.get("Image") == self.image, "unexpected-container-image")
         _require(host.get("NetworkMode") == self.network, "unexpected-container-network")
-        _require(host.get("PortBindings") in ({}, None), "unexpected-published-port")
+        _require(host.get("PortBindings") in ({}, None, upstream.WP_PORTS),
+                 "unexpected-published-port")
         _require(host.get("Privileged") is False and not host.get("CapAdd")
                 and not host.get("Devices") and host.get("AutoRemove") is False,
                 "unexpected-container-privileges")
-        _require((config.get("Labels") or {}).get("bakata.purpose") == upstream.PURPOSE,
+        _require(((config.get("Labels") or {}).get("bakata.purpose") or "") == upstream.PURPOSE,
                  "unexpected-container-purpose")
         if self.desktop_bind_translation:
             _require((config.get("Labels") or {}).get("bakata.release") == release.name,
@@ -292,6 +293,16 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
                 _require(isinstance(alias, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,63}", alias),
                          "unsafe-network-alias")
                 args += ["--network-alias", alias]
+            bindings = host.get("PortBindings") or {}
+            if bindings:
+                _require(bindings == upstream.WP_PORTS, "unexpected-published-port")
+                for container_port, rows in sorted(bindings.items()):
+                    _require(container_port.endswith("/tcp"), "unsupported-published-port")
+                    for row in rows:
+                        _require(isinstance(row.get("HostIp"), str) and row.get("HostPort"),
+                                 "invalid-published-port")
+                        args += ["--publish", row["HostIp"] + ":" + row["HostPort"]
+                                 + ":" + container_port.split("/")[0]]
             args += ["--env-file", str(envfile)]
             if config.get("User"):
                 args += ["--user", config["User"]]
