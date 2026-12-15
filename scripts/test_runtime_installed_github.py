@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -50,6 +51,26 @@ add_action('rest_api_init', function () {
 def require(value, reason):
     if not value:
         raise RuntimeError(reason)
+
+
+def _serving_release(proof):
+    # Release whose code currently serves the fixed proxy IP, derived from the
+    # running container's bakata-core bind mount (canonical or -a3-next).
+    for name in (proof.wp, proof.wp + "-a3-next"):
+        try:
+            info = json.loads(proof.docker("inspect", name))[0]
+        except Exception:
+            continue
+        if not info.get("State", {}).get("Running"):
+            continue
+        networks = info.get("NetworkSettings", {}).get("Networks", {})
+        if networks.get(proof.network, {}).get("IPAddress") != proof.proxy_address:
+            continue
+        mounts = {m["Destination"]: m["Source"] for m in info.get("Mounts", [])}
+        source = mounts.get("/var/www/html/wp-content/plugins/bakata-core")
+        if source:
+            return Path(source).parent.parent.parent
+    return None
 
 
 def native_host_guard():
@@ -144,7 +165,7 @@ class InstalledRuntimeProof(AdapterDockerProof):
             class Proxy(BaseHTTPRequestHandler):
                 def do_GET(self):
                     try:
-                        if proof.fail_candidate and upstream.CURRENT.resolve() == proof.second:
+                        if proof.fail_candidate and _serving_release(proof) == proof.second:
                             self.send_response(500)
                             self.end_headers()
                             return
@@ -254,8 +275,23 @@ class InstalledRuntimeProof(AdapterDockerProof):
                     "invalid-policy-mutated-runtime")
             policy.write_bytes(valid)
             # Candidate's real smoke gets HTTP 500; rollback's proxy sees first and 200.
+            # The terminal smoke probes the public name first and only falls back
+            # to this fixture proxy on gaierror, so suppress DNS for this invoke
+            # only (restored in finally; all downloads/pulls already happened).
             self.fail_candidate = True
-            self.invoke(self.second, 2, "smoke-failed-rolled-back")
+            resolv = Path("/etc/resolv.conf")
+            saved_resolv = resolv.read_bytes()
+            try:
+                resolv.write_bytes(b"nameserver 127.0.0.1\noptions timeout:1 attempts:1\n")
+                try:
+                    socket.getaddrinfo("bakata.store", 443)
+                except socket.gaierror:
+                    pass
+                else:
+                    raise RuntimeError("dns-suppression-failed")
+                self.invoke(self.second, 2, "smoke-failed-rolled-back")
+            finally:
+                resolv.write_bytes(saved_resolv)
             rollback, _ = self.identity(first)
             require(rollback != initial and not ACTIVATION.exists(),
                     "rollback-or-marker-contract-failed")
