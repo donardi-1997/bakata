@@ -132,6 +132,25 @@ class DispatchLatch:
             raise Blocked("latch-absence-unverified") from None
         return None
 
+    def _prove_closeout_absence(self, correlation_id):
+        # Mirror _prove_absence for the exact closeout key. The closeout
+        # role has no broad ListBucket permission and S3 may answer GetObject
+        # on a missing key with 403, so absence requires this scoped listing.
+        key = self._closeout_key(correlation_id)
+        try:
+            result = self.client.list_object_versions(
+                Bucket=requests.BUCKET, Prefix=key, MaxKeys=1,
+                ExpectedBucketOwner=requests.ACCOUNT)
+            if (type(result) is not dict or result.get("IsTruncated") is not False
+                    or result.get("Prefix") != key
+                    or any(type(result.get(k, [])) is not list or result.get(k)
+                           for k in ("Versions", "DeleteMarkers", "CommonPrefixes"))
+                    or result.get("NextKeyMarker") or result.get("NextVersionIdMarker")):
+                raise ValueError("closeout-absence-unverified")
+        except Exception:
+            raise Blocked("closeout-unverified") from None
+        return None
+
     def inspect(self):
         body = None
         try:
@@ -275,8 +294,8 @@ class DispatchLatch:
                 raise Blocked("closeout-invalid")
             return dict(row, version_id=_version(obj.get("VersionId")))
         except Exception as exc:
-            if body is None and requests._error_code(exc) == "NoSuchKey":
-                return None
+            if body is None:
+                return self._prove_closeout_absence(correlation_id)
             raise Blocked("closeout-unverified") from None
         finally:
             if body is not None:

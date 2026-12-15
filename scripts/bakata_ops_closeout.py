@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "infra/ops-control"))
 
 import bakata_ops_deploy as deploy  # noqa: E402
 import bakata_ops_dispatch as dispatch  # noqa: E402
+import release_dispatch_latch as latch  # noqa: E402
 import release_ledger as ledger  # noqa: E402
 
 CLOSEOUT_ROLE = f"arn:aws:iam::{dispatch.ACCOUNT}:role/BakataControlProductionCloseout"
@@ -174,7 +175,6 @@ def main(argv=None):
             aws_access_key_id=credentials["AccessKeyId"],
             aws_secret_access_key=credentials["SecretAccessKey"],
             aws_session_token=credentials["SessionToken"]).client("s3")
-        import release_dispatch_latch as latch
         summary = execute(store=latch.DispatchLatch(client), pins=pins,
                           dispatch_receipt=dispatch_receipt,
                           receipt_version=version, receipt_sha256=sha256,
@@ -188,7 +188,7 @@ def main(argv=None):
                           ("state", "correlation_id", "generation", "command_id")},
                          sort_keys=True))
         return 0
-    except (Blocked, ValueError, KeyError, TypeError, OSError) as exc:
+    except (Blocked, latch.Blocked, ValueError, KeyError, TypeError, OSError) as exc:
         print(json.dumps({"state": "blocked", "reason": str(exc)[:80]}, sort_keys=True))
         return 2
 

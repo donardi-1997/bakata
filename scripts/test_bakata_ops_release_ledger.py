@@ -324,7 +324,7 @@ class DispatchLatchTests(unittest.TestCase):
         self.client.put_object.side_effect=put
         self.client.list_object_versions.side_effect=lambda **kw: {
             "Prefix":kw["Prefix"],"IsTruncated":False,
-            "Versions":[] if self.obj is None else [{"Key":latch.KEY,"VersionId":self.obj["VersionId"]}]}
+            "Versions":[] if kw["Prefix"]!=latch.KEY or self.obj is None else [{"Key":latch.KEY,"VersionId":self.obj["VersionId"]}]}
 
     def reservation(self, sha=SHA):
         return self.requests.reservation(
@@ -439,12 +439,44 @@ class DispatchLatchTests(unittest.TestCase):
         self.assertFalse(proposed["execution_authority"])
         statements=proposed["inline_policy"]["Statement"]
         self.assertEqual([s["Sid"] for s in statements],
-                         ["ReadCurrentLatch","ReadDispatchCloseout","ReadPinnedReceipt","CreateCloseout"])
+                         ["ReadCurrentLatch","ReadDispatchCloseout","ReadPinnedReceipt","ProveCloseoutAbsence","CreateCloseout"])
         self.assertEqual(statements[2]["Action"],"s3:GetObjectVersion")
         self.assertIn("/receipts/*.json",statements[2]["Resource"])
-        self.assertEqual(statements[3]["Action"],"s3:PutObject")
-        self.assertIn("dispatch-closeout/*.json",statements[3]["Resource"])
-        self.assertEqual(statements[3]["Condition"]["StringEquals"]["s3:if-none-match"],"*")
+        self.assertEqual(statements[3]["Sid"],"ProveCloseoutAbsence")
+        self.assertEqual(statements[3]["Effect"],"Allow")
+        self.assertEqual(statements[3]["Action"],"s3:ListBucketVersions")
+        self.assertTrue(statements[3]["Resource"].endswith("bakata-control-storage-packagebucket-e2v3ayi3y7c3"))
+        self.assertNotIn("/*",statements[3]["Resource"])
+        self.assertEqual(statements[3]["Condition"]["StringEquals"]["s3:ResourceAccount"],"765761474007")
+        self.assertEqual(statements[3]["Condition"]["StringLike"]["s3:prefix"],
+                         "observability/releases/production/dispatch-closeout/*")
+        self.assertEqual(statements[3]["Condition"]["NumericLessThanEquals"]["s3:max-keys"],"1")
+        self.assertEqual(statements[4]["Action"],"s3:PutObject")
+        self.assertIn("dispatch-closeout/*.json",statements[4]["Resource"])
+        self.assertEqual(statements[4]["Condition"]["StringEquals"]["s3:if-none-match"],"*")
+
+    def test_read_closeout_proves_absence_on_access_denied(self):
+        class Denied(Exception):
+            response={"Error":{"Code":"AccessDenied"}}
+        self.client.get_object.side_effect=Denied()
+        self.client.list_object_versions.side_effect=lambda **kw: {
+            "Prefix":kw["Prefix"],"IsTruncated":False,"Versions":[],
+            "DeleteMarkers":[],"CommonPrefixes":[]}
+        self.assertIsNone(self.store.read_closeout(CID))
+        self.client.list_object_versions.assert_called_once_with(
+            Bucket=self.requests.BUCKET,
+            Prefix=self.latch.CLOSEOUT_PREFIX+CID+".json",MaxKeys=1,
+            ExpectedBucketOwner=self.requests.ACCOUNT)
+        key=self.latch.CLOSEOUT_PREFIX+CID+".json"
+        self.client.list_object_versions.side_effect=lambda **kw: {
+            "Prefix":kw["Prefix"],"IsTruncated":False,
+            "Versions":[{"Key":key,"VersionId":"v1"}],
+            "DeleteMarkers":[],"CommonPrefixes":[]}
+        with self.assertRaisesRegex(self.latch.Blocked,"closeout-unverified"):
+            self.store.read_closeout(CID)
+        self.client.list_object_versions.side_effect=Denied()
+        with self.assertRaisesRegex(self.latch.Blocked,"closeout-unverified"):
+            self.store.read_closeout(CID)
 
     def test_target_exclusive_and_no_expiry(self):
         import datetime as dt
