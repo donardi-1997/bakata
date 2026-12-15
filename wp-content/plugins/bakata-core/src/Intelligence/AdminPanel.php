@@ -17,6 +17,9 @@ final class AdminPanel
         add_filter('submenu_file', [self::class, 'activeSubmenu'], 10, 2);
         add_action('admin_post_bakata_intelligence_preview', [self::class, 'upload']);
         add_action('admin_post_bakata_intelligence_clear', [self::class, 'clear']);
+        // Priority 0 runs before default-priority (10) notices, so a matching
+        // broken past-due notice can be removed before it renders.
+        add_action('admin_notices', [self::class, 'suppressPastDueNotice'], 0);
     }
 
     public static function menu(): void
@@ -43,6 +46,48 @@ final class AdminPanel
             if (isset($entry[2]) && is_string($entry[2]) && AdminNavigation::group($entry[2])===$group) return $entry[2];
         }
         return $selected;
+    }
+
+    /**
+     * Hide only the vendor broken past-due notice on Intelligence screens.
+     * Matches a callback when its function/method name contains past_due or
+     * past-due (case-insensitive), or its class contains ActionScheduler.
+     * No other admin notice is removed; unexpected hook structure is a no-op.
+     */
+    public static function suppressPastDueNotice(): void
+    {
+        $page=$_GET['page']??'';
+        if (!is_string($page) || !AdminNavigation::contains($page)) return;
+        $hook=$GLOBALS['wp_filter']['admin_notices']??null;
+        if (!is_object($hook) || !isset($hook->callbacks) || !is_array($hook->callbacks)) return;
+        $remove=[];
+        foreach ($hook->callbacks as $priority=>$callbacks) {
+            if (!is_array($callbacks)) continue;
+            foreach ($callbacks as $id=>$callback) {
+                $function=is_array($callback)?($callback['function']??null):null;
+                if ($function===null || $function===[self::class,__FUNCTION__]) continue;
+                $names=[];$classes=[];
+                if (is_string($function)) {
+                    if (str_contains($function,'::')) [$classes[],$names[]]=explode('::',$function,2);
+                    else $names[]=$function;
+                } elseif (is_array($function)) {
+                    $target=$function[0]??null;$method=$function[1]??null;
+                    if (is_string($method)) $names[]=$method;
+                    if (is_string($target)) $classes[]=$target;
+                    elseif (is_object($target)) $classes[]=$target::class;
+                } elseif (is_object($function)) {
+                    $classes[]=$function::class;
+                }
+                $matches=false;
+                foreach ($names as $name) if (stripos($name,'past_due')!==false||stripos($name,'past-due')!==false) $matches=true;
+                foreach ($classes as $class) if (stripos($class,'ActionScheduler')!==false) $matches=true;
+                if ($matches) $remove[]=[$priority,$id];
+            }
+        }
+        foreach ($remove as [$priority,$id]) {
+            unset($hook->callbacks[$priority][$id]);
+            if (isset($hook->callbacks[$priority]) && is_array($hook->callbacks[$priority]) && $hook->callbacks[$priority]===[]) unset($hook->callbacks[$priority]);
+        }
     }
 
     private static function guard(): void
