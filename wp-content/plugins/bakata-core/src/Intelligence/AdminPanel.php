@@ -215,16 +215,20 @@ final class AdminPanel
             foreach ($views as $slug=>$route) {
                 $title=$route['title'];$description=$route['description'];$view=$route['reader'];
                 $badge=AdminCharts::badge($route['direct']?'Consultar módulo':'Carga manual o revisión','muted');
+                $publishedLine='';
                 if ($view!==null) {
                     try {
                         if (class_exists($view) && $view::enabled()) {
                             $read=$view::read();
                             [$status,$tone]=$badges[$read['status']]??['Estado desconocido','muted'];
                             $badge=AdminCharts::badge($status,$tone);
+                            if (is_int($read['published_at']??null) && $read['published_at']>0) {
+                                $publishedLine='<br><span class="bk-muted">Publicado UTC: '.esc_html(gmdate('Y-m-d H:i',$read['published_at'])).'</span>';
+                            }
                         } elseif (class_exists($view)) $badge=AdminCharts::badge('Automático no habilitado','muted');
                     } catch (\Throwable) { $badge=AdminCharts::badge('Estado no disponible','muted'); }
                 }
-                echo '<li><a href="'.esc_url(admin_url('admin.php?page='.$slug)).'"><strong>'.esc_html($title).'</strong></a><br><span class="bk-muted">'.esc_html($description).'</span><br>'.$badge.'</li>';
+                echo '<li><a href="'.esc_url(admin_url('admin.php?page='.$slug)).'"><strong>'.esc_html($title).'</strong></a><br><span class="bk-muted">'.esc_html($description).'</span><br>'.$badge.$publishedLine.'</li>';
             }
             echo '</ul></section>';
         }
@@ -248,11 +252,12 @@ final class AdminPanel
         }
         $notices = ['loaded'=>'Vista previa cargada.','invalid'=>'Archivo no válido o vista previa no disponible.',
             'cleared'=>'Vista previa eliminada.'];
+        $noticeTones = ['loaded'=>'success','invalid'=>'error','cleared'=>'info'];
         $notice = self::parameter('bk_notice');
         echo '<div class="wrap bk-intel">';
         echo AdminCharts::header('Bakatá Intelligence', 'Centro de inteligencia comercial: mercado, catálogo, rentabilidad, alertas y marketing. Solo lectura y revisión; no publica productos ni activa campañas.');
         if (isset($notices[$notice])) {
-            echo '<div role="status" class="notice notice-info"><p>' . esc_html($notices[$notice]) . '</p></div>';
+            echo AdminCharts::notice($noticeTones[$notice]??'info', $notices[$notice]);
         }
         self::executive();
         self::priorities();

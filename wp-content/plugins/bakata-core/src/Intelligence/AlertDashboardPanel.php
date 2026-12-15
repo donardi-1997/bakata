@@ -82,8 +82,9 @@ final class AlertDashboardPanel
             if ($data===null) { echo AdminCharts::emptyState('Sin alertas publicadas').'</div>'; return; }
         } else {
             $notices=['loaded'=>'Vista de alertas cargada.','invalid'=>'Archivo inválido o caché no disponible.','cleared'=>'Vista de alertas eliminada.'];
+            $noticeTones=['loaded'=>'success','invalid'=>'error','cleared'=>'info'];
             $notice=self::param('bk_alert_notice');
-            if (isset($notices[$notice])) { echo '<div class="notice notice-info" role="status"><p>'.esc_html($notices[$notice]).'</p></div>'; }
+            if (isset($notices[$notice])) { echo AdminCharts::notice($noticeTones[$notice]??'info',$notices[$notice]); }
             echo '<form method="post" enctype="multipart/form-data" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::LOAD).'">';
             wp_nonce_field(self::LOAD,'bk_alert_nonce',false);
             echo '<label for="bk-alert-file">Exportación JSON (máximo 256 KiB)</label> <input id="bk-alert-file" name="snapshot" type="file" accept=".json,application/json" required> ';

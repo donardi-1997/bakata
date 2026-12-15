@@ -91,9 +91,10 @@ final class CatalogReviewPanel
         $data=$auto?$published['data']:self::current();
         $labels=['positive'=>'Stock reportado positivo','zero'=>'Cero reportado','unknown'=>'Desconocido'];
         $notices=['loaded'=>'Vista de catálogo cargada.','invalid'=>'Archivo inválido o caché no disponible.','cleared'=>'Vista de catálogo eliminada.'];
+        $noticeTones=['loaded'=>'success','invalid'=>'error','cleared'=>'info'];
         echo '<div class="wrap bk-intel">'.AdminCharts::header('Revisión de catálogo','Evaluación de una página archivada. Independiente del catálogo observado y su expediente; sin consulta al proveedor ni autorización comercial.');
         $notice=self::param('bk_catalog_notice');
-        if (isset($notices[$notice])) { echo '<div class="notice notice-info" role="status"><p>'.esc_html($notices[$notice]).'</p></div>'; }
+        if (isset($notices[$notice])) { echo AdminCharts::notice($noticeTones[$notice]??'info',$notices[$notice]); }
         if (!$auto) {
             echo '<form method="post" enctype="multipart/form-data" action="'.esc_url(admin_url('admin-post.php')).'">';
             echo '<input type="hidden" name="action" value="bakata_catalog_review_load">';

@@ -211,6 +211,7 @@ try {
   await page.locator('#bk-snapshot').setInputFiles('/tmp/bakata-intelligence-preview.json');
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_notice')==='loaded'),page.locator('#bk_upload').click()]);
   await page.getByRole('heading',{name:'Resumen de datos simulados'}).waitFor();
+  assert.equal(await page.locator('.notice-success',{hasText:'Vista previa cargada.'}).count(),1,'loaded notice uses notice-success');
   assert.equal(await page.locator('#bk-intel-lab').evaluate(el=>el.open),true);
   assert.equal(await page.locator('table.widefat tbody tr').count(),2);
   assert((await page.locator('table.widefat').innerText()).includes('77,77'));
