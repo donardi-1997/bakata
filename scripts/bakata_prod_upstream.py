@@ -19,6 +19,8 @@ HOST = "ip-172-26-7-217"
 # Observed runtime identity on the 4GB production host (2026-12-15).
 WP = "bakata-cutover-wp"
 DB = "bakata-cutover-db"
+# Fixed primary-network address kept for the entry proxy across recreations.
+WP_ADDRESS = "172.19.0.3"
 WP_VOLUME = "bakata-cutover-wp-data-v1"
 DB_VOLUME = "bakata-cutover-db-data-v1"
 NETWORK = "bakata-cutover-net-v1"

@@ -93,8 +93,9 @@ class ReservedAddressModel(adapter.RuntimeAdapter):
         self.nodes[name]["NetworkSettings"]["Networks"][network] = {"IPAddress": address}
         return b""
 
-    def verify(self, name, release):
-        self._validate(self.nodes[name], release)
+    def verify(self, name, release, without_commerce_mount=False):
+        self._validate(self.nodes[name], release,
+                       without_commerce_mount=without_commerce_mount)
         assert self.nodes[name]["State"]["Running"]
         self.events.append(("verify", name, str(release)))
         return self.nodes[name]["Id"]

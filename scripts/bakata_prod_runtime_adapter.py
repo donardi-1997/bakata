@@ -59,10 +59,20 @@ class RuntimeAdapter:
     def __init__(self, *, container=CONTAINER, volume=VOLUME, network=NETWORK,
                  image=WP_IMAGE, releases=RELEASES, current=CURRENT, state=STATE,
                  docker=DOCKER, fault=None, desktop_bind_translation=False,
-                 commerce=COMMERCE):
+                 commerce=COMMERCE, primary_address=upstream.WP_ADDRESS,
+                 database=upstream.DB):
         self.container, self.volume, self.network = container, volume, network
         self.image, self.releases, self.current = image, Path(releases), Path(current)
         self.state, self.docker, self.fault = Path(state), docker, fault
+        try:
+            primary = ipaddress.ip_address(primary_address)
+        except (ipaddress.AddressValueError, ValueError):
+            raise RuntimeAdapterError("invalid-primary-address")
+        _require(primary.version == 4 and primary.is_private, "invalid-primary-address")
+        _require(isinstance(database, str)
+                 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", database),
+                 "invalid-database-name")
+        self.primary_address, self.database = str(primary), database
         if isinstance(commerce, dict):
             commerce = upstream.Commerce(**commerce)
         elif isinstance(commerce, (list, tuple)) and not isinstance(commerce, str):
@@ -148,11 +158,14 @@ class RuntimeAdapter:
         return self.commerce.network in ((info.get("NetworkSettings") or {})
                                          .get("Networks") or {})
 
-    def _validate(self, info, release, connected=True):
+    def _validate(self, info, release, connected=True, without_commerce_mount=False):
         """Reject anything outside the reviewed production profiles.
 
         ``connected`` is relaxed only by recovery paths that validate a
         container between an intentional disconnect and its reconnect.
+        ``without_commerce_mount`` is only for the one-time adoption of a
+        container that already joined commerce before the reviewed mount
+        existed; every other mount and identity remains exact.
         """
         _require(info.get("Name") in ("/" + self.container, "/" + self.next,
                                      "/" + self.previous), "unexpected-container-name")
@@ -202,7 +215,9 @@ class RuntimeAdapter:
                      and self._source_matches(row, PurePosixPath(str(release / relative))),
                      "unexpected-code-mount")
         commerce = by_target.get(self.commerce.mount_target)
-        if attached or (not connected and commerce is not None):
+        if without_commerce_mount:
+            _require(commerce is None, "unexpected-commerce-mount")
+        elif attached or (not connected and commerce is not None):
             _require(commerce is not None and commerce["Type"] == "bind"
                      and commerce["RW"] is False
                      and self._source_matches(commerce,
@@ -262,13 +277,14 @@ echo hash_final($ctx);
             upstream.require_commerce_network(rows[0], self.commerce)
         except ValueError as exc:
             raise RuntimeAdapterError(str(exc)) from exc
+        return rows[0]
 
-    def verify(self, name, release):
+    def verify(self, name, release, without_commerce_mount=False):
         release = Path(release)
         info = self.inspect(name)
         _require(info is not None and info.get("State", {}).get("Running") is True,
                  "runtime-not-running")
-        self._validate(info, release)
+        self._validate(info, release, without_commerce_mount=without_commerce_mount)
         if self._attached(info):
             self._commerce_network()
         _, manifest = self.manifest(release)
@@ -325,9 +341,12 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
         raise RuntimeAdapterError(f"{reason}-deadline:attempts={attempts}:last={last}")
 
     # -- preserve identity/config without printing or retaining secrets --
-    def create(self, name, template, release, address=None):
-        config, host = self._validate(template, self.release_of(template))
+    def create(self, name, template, release, address=None, adopt=False):
+        config, host = self._validate(template, self.release_of(template),
+                                     without_commerce_mount=adopt)
         attached = self._attached(template)
+        if adopt:
+            _require(attached, "adopt-commerce-network-missing")
         if attached:
             self._commerce_network()
         self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -629,14 +648,16 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
             self._clean_next(release)
         _require(self.inspect(self.container) is not None, "missing-canonical-container")
 
-    def _restore(self, previous_release, address=None, commerce=None):
+    def _restore(self, previous_release, address=None, commerce=None,
+                 restored_without_commerce_mount=False):
         if address is None or commerce is None:
             state = self._read_state() or {}
             address = state.get("ip") if address is None else address
             commerce = state.get("commerce") if commerce is None else commerce
         previous = self.inspect(self.previous)
         if previous is not None:
-            self._validate(previous, Path(previous_release), connected=False)
+            self._validate(previous, Path(previous_release), connected=False,
+                           without_commerce_mount=restored_without_commerce_mount)
             canonical = self.inspect(self.container)
             if canonical is not None:
                 self._validate(canonical, Path(str(self.release_of(canonical))),
@@ -650,12 +671,103 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
             self._free_staging_address()
         canonical = self.inspect(self.container)
         _require(canonical is not None, "previous-container-lost")
-        self._validate(canonical, Path(previous_release), connected=False)
+        self._validate(canonical, Path(previous_release), connected=False,
+                       without_commerce_mount=restored_without_commerce_mount)
         self._free_staging_address()
         self._ensure_endpoints(self.container, address, commerce)
         self.start(self.container)
-        self.verify(self.container, previous_release)
+        self.verify(self.container, previous_release,
+                    without_commerce_mount=restored_without_commerce_mount)
         self._free_staging_address()
+
+    def _require_primary_address(self, info):
+        networks = (info.get("NetworkSettings") or {}).get("Networks") or {}
+        _require(networks.get(self.network, {}).get("IPAddress") == self.primary_address,
+                 "adopt-primary-address-mismatch")
+
+    def adopt_commerce(self):
+        """One-time reviewed adoption of the commerce client profile.
+
+        The canonical container must be running with exactly the primary
+        network at ``primary_address`` and the internal commerce network at
+        the reviewed address. The only permitted deviation is the absent
+        commerce PKI mount; image, volume, read-only release binds, env,
+        labels, restart policy and the absence of published ports stay exact.
+        No pending swap journal, ``-a3-next`` or ``-a3-previous`` may exist.
+        When the mount is already present this is an idempotent no-op.
+
+        Invocation (root on the production host, holding the same ops lock as
+        the release executor; the adapter has no separate CLI)::
+
+            python3 -c 'from bakata_prod_runtime_adapter import RuntimeAdapter; \\
+                print(RuntimeAdapter().adopt_commerce())'
+
+        Success keeps the old container as ``-a3-previous`` (stopped and
+        disconnected) for rollback; the next successful swap/reconcile retires
+        it. The journal is cleared only after the new runtime is verified.
+        """
+        release = self.release()
+        canonical = self.inspect(self.container)
+        _require(canonical is not None, "missing-canonical-container")
+        _require(canonical.get("State", {}).get("Running") is True, "runtime-not-running")
+        _require(self._read_state() is None, "adopt-blocked-by-journal")
+        attached = self._attached(canonical)
+        if attached:
+            try:
+                self._validate(canonical, release)
+            except RuntimeAdapterError:
+                pass
+            else:
+                self._require_primary_address(canonical)
+                return canonical["Id"]
+        self._validate(canonical, release, without_commerce_mount=True)
+        _require(attached, "adopt-commerce-network-missing")
+        self._require_primary_address(canonical)
+        _require(self.inspect(self.next) is None and self.inspect(self.previous) is None,
+                 "adopt-staging-present")
+        commerce_network = self._commerce_network()
+        _require(not any(member.get("Name") == self.database
+                         for member in (commerce_network.get("Containers") or {}).values()),
+                 "adopt-database-on-commerce")
+        previous_release = self.release_of(canonical)
+        _require(previous_release.parent == PurePosixPath(str(self.releases))
+                 and upstream.RELEASE_NAME.fullmatch(previous_release.name) is not None,
+                 "unexpected-previous-release")
+        networks = (canonical.get("NetworkSettings") or {}).get("Networks") or {}
+        address = networks[self.network]["IPAddress"]
+        commerce = networks[self.commerce.network]["IPAddress"]
+        self._write_state({"schema": STATE_SCHEMA, "container": self.container,
+                           "release": previous_release.name, "ip": address,
+                           "commerce": commerce})
+        try:
+            self.stop(self.container)
+            self.run("network", "disconnect", self.network, self.container)
+            self.run("network", "disconnect", self.commerce.network, self.container)
+            self.create(self.next, canonical, release, address=address, adopt=True)
+            if self.fault:
+                self.fault("after-disconnect")
+            self.start(self.next)
+            self.verify(self.next, release)
+            self.stop(self.next)
+            self.rename(self.container, self.previous)
+            self.rename(self.next, self.container)
+            self.start(self.container)
+            identity = self.verify(self.container, release)
+            self._clear_state()
+            return identity
+        except BaseException as exc:
+            if not isinstance(exc, Exception):
+                # A killed process leaves the durable journal for `recover`.
+                raise
+            try:
+                self._restore(previous_release, address, commerce,
+                              restored_without_commerce_mount=True)
+            except BaseException as recovery:
+                raise RuntimeAdapterError("runtime-adopt-rollback-unverified") from recovery
+            self._clear_state()
+            if isinstance(exc, RuntimeAdapterError):
+                raise RuntimeAdapterError("runtime-adopt-failed-rolled-back") from exc
+            raise
 
     def apply(self, release):
         """Idempotent, lock-held callback: exact release or explicit failure."""
