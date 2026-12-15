@@ -132,7 +132,7 @@ class RuntimeAdapter:
         _require(host.get("Privileged") is False and not host.get("CapAdd")
                 and not host.get("Devices") and host.get("AutoRemove") is False,
                 "unexpected-container-privileges")
-        _require(((config.get("Labels") or {}).get("bakata.purpose") or "") == upstream.PURPOSE,
+        _require(((config.get("Labels") or {}).get("bakata.purpose") or "") == (upstream.PURPOSE or ""),
                  "unexpected-container-purpose")
         if self.desktop_bind_translation:
             _require((config.get("Labels") or {}).get("bakata.release") == release.name,
@@ -293,24 +293,18 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
                 _require(isinstance(alias, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,63}", alias),
                          "unsafe-network-alias")
                 args += ["--network-alias", alias]
-            bindings = host.get("PortBindings") or {}
-            if bindings:
-                _require(bindings == upstream.WP_PORTS, "unexpected-published-port")
-                for container_port, rows in sorted(bindings.items()):
-                    _require(container_port.endswith("/tcp"), "unsupported-published-port")
-                    for row in rows:
-                        _require(isinstance(row.get("HostIp"), str) and row.get("HostPort"),
-                                 "invalid-published-port")
-                        args += ["--publish", row["HostIp"] + ":" + row["HostPort"]
-                                 + ":" + container_port.split("/")[0]]
+            # PortBindings on the live container is legacy metadata: the host
+            # proxy owns 127.0.0.1:8080 and `docker port` is empty. Never
+            # recreate a publish binding.
             args += ["--env-file", str(envfile)]
             if config.get("User"):
                 args += ["--user", config["User"]]
             if config.get("WorkingDir"):
                 args += ["--workdir", config["WorkingDir"]]
             for key, value in sorted((config.get("Labels") or {}).items()):
-                if key != "bakata.release":
-                    args += ["--label", key + "=" + value]
+                if key == "bakata.release" or value is None:
+                    continue
+                args += ["--label", key + "=" + value]
             if self.desktop_bind_translation:
                 args += ["--label", "bakata.release=" + release.name]
             args += ["--restart", (host.get("RestartPolicy") or {}).get("Name") or "no"]

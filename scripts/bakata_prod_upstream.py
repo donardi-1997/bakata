@@ -24,7 +24,9 @@ NETWORK = "bakata-cutover-net-v1"
 SUBNET = ipaddress.ip_network("172.19.0.0/16")
 WP_IMAGE = "wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5"
 DB_IMAGE = "mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5"
-# The only reviewed public binding: the loopback proxy in front of WordPress.
+# Observed container metadata. The effective 127.0.0.1:8080 listener belongs
+# to bakata-wp-proxy.service (docker port is empty), so this binding is never
+# recreated by the adapter.
 WP_PORTS = {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}]}
 DB_PORTS = {}
 RELEASES = Path("/srv/bakata/releases")
@@ -35,8 +37,8 @@ RELEASE_NAME = re.compile(r"[0-9a-f]{40}-[0-9a-f]{64}")
 CODE_MOUNTS = ("wp-content/themes/bakata", "wp-content/plugins/bakata-core")
 OPTIONAL_MOUNTS = ("wp-content/plugins/woocommerce-mercadopago",)
 STATE = Path("/run/bakata-wordpress-upstream")
-# The cutover runtime has no purpose label; the empty value is the observed one.
-PURPOSE = ""
+# The cutover runtime has no purpose label; Docker renders it as JSON null.
+PURPOSE = None
 FORMAT = ('{"id":{{json .Id}},"name":{{json .Name}},'
           '"image":{{json .Config.Image}},'
           '"purpose":{{json (index .Config.Labels "bakata.purpose")}},'

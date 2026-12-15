@@ -19,7 +19,7 @@
       "wordpress": {
         "name": "bakata-cutover-wp",
         "image": "sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5",
-        "purpose_label": ""
+        "purpose_label": null
       },
       "database": {
         "name": "bakata-cutover-db",

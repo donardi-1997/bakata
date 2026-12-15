@@ -23,7 +23,7 @@ Precondiciones verificadas en el host:
 | --- | --- |
 | `verify_backup(/var/backups/bakata-prod-candidate/backup-20261215T083054Z)` | OK: SHA256SUMS, dump con `CREATE TABLE`, archivo WP con `wp-config.php` |
 | `verify_release(/srv/bakata/current)` | OK: 934 archivos, manifest `ba9677ab...`, source `3899853` |
-| `release_policy(...)` | `no-data-change`; `/etc/bakata/migration-policy.json` 0400 root, digest ligado al manifest |
+| `release_policy(...)` | `backward-compatible`; `/etc/bakata/migration-policy.json` 0400 root, digest ligado al manifest staged `0ed22daf…` de 6208fdd5 |
 
 El backup se copió desde la copia programada de A3
 (`/var/lib/bakata/cutover-backup/scheduled/backup-20261215T083054Z`) al

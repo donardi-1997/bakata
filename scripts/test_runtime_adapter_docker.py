@@ -163,7 +163,7 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
                 mounts += ["--mount", f"type=bind,source={release / relative},"
                            f"target=/var/www/html/{relative},readonly"]
             self.docker("run", "-d", "--pull=never", "--name", self.wp, "--network", self.network,
-                        "--label", "bakata.purpose=" + upstream.PURPOSE,
+                        "--label", "bakata.purpose=" + (upstream.PURPOSE or ""),
                         "--label", "bakata.release=" + first.name, "--restart", "no",
                         *mounts, "-e", "WORDPRESS_DB_HOST=" + self.db,
                         "-e", "WORDPRESS_DB_NAME=proof", "-e", "WORDPRESS_DB_USER=proof",
