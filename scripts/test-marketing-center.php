@@ -39,6 +39,9 @@ function current_user_can(string $cap):bool {return $GLOBALS['allowed']&&$cap===
 function wp_die(string $message,string $title,array $args):never {throw new LogicException((string)$args['response']);}
 function add_action(string $hook,array $callback,int $priority=10):void {$GLOBALS['hooks'][]=$hook;}
 function add_submenu_page(...$args):void {$GLOBALS['menu']=$args;}
+function esc_html(string $v):string {return htmlspecialchars($v,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');}
+function esc_url(string $v):string {return str_starts_with($v,'https://')?htmlspecialchars($v,ENT_QUOTES,'UTF-8'):'';}
+function admin_url(string $p=''):string {return 'https://example.test/wp-admin/'.$p;}
 $GLOBALS['allowed']=false;$GLOBALS['hooks']=[];
 use Bakata\Core\Intelligence\MarketingCenterPanel as P;
 P::register();ck($GLOBALS['hooks']===['admin_menu']);
@@ -47,7 +50,7 @@ try{P::render();throw new RuntimeException('subscriber allowed');}
 catch(LogicException $e){ck($e->getMessage()==='403');}
 $GLOBALS['allowed']=true;putenv('BAKATA_MARKETING_AUTO=0');
 ob_start();P::render();$html=ob_get_clean();
-ck(str_contains($html,'Publicación privada no habilitada.'));
+ck(str_contains($html,'Publicación privada no habilitada')&&str_contains($html,'No se muestran evaluaciones simuladas')&&str_contains($html,'page=bakata-funnel'));
 ck(!str_contains($html,'Resultado del experimento'));
 
 $paid=P::paidSummary($d['variants']);

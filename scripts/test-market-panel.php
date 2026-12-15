@@ -16,6 +16,7 @@ function current_user_can(string $c): bool { return $GLOBALS['bk_can']??true; }
 function wp_die(string $m='',string $t='',array $a=[]): never { throw new RuntimeException('die:'.($a['response']??0)); }
 function esc_html(string $v): string { return htmlspecialchars($v,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8'); }
 function esc_url(string $v): string { return str_starts_with($v,'https://')?htmlspecialchars($v,ENT_QUOTES,'UTF-8'):''; }
+function admin_url(string $p=''): string { return 'https://example.test/wp-admin/'.$p; }
 function check(bool $ok,string $label): void { if (!$ok) { throw new RuntimeException('Market panel assertion failed: '.$label); } }
 function reject(array $d,string $label): void {
     try { Snapshot::decode(json_encode($d,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)); }
@@ -101,7 +102,8 @@ try {
 
 putenv('BAKATA_MARKET_AUTO');
 ob_start(); Panel::render(); $html=ob_get_clean();
-check(str_contains($html,'Publicación privada no habilitada.') && !str_contains($html,'type="file"'),'disabled by default');
+check(str_contains($html,'Publicación privada no habilitada') && str_contains($html,'No se muestran comparables simulados')
+    && str_contains($html,'page=bakata-funnel') && !str_contains($html,'type="file"'),'disabled by default');
 putenv('BAKATA_MARKET_AUTO=1');
 ob_start(); Panel::render(); $html=ob_get_clean();
 check(str_contains($html,'Sin publicación') && !str_contains($html,'<form'),'missing projection, no form');

@@ -92,6 +92,7 @@ try {
   await page.goto(operationalUrl);
   await page.getByRole('heading',{name:'Sin vista operativa cargada'}).waitFor();
   await page.getByText('Flujo offline: genera la exportación ICO fuera de WordPress y cárgala aquí; la vista es temporal e individual, de 15 minutos.',{exact:true}).waitFor();
+  await page.getByText('Genera la exportación ICO fuera de WordPress y cárgala en el formulario anterior; la vista es temporal e individual (15 minutos).',{exact:true}).waitFor();
   assert.equal((await admin.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_operational_center_clear'}})).status(),403);
   await page.locator('#bk-operational-file').setInputFiles('/tmp/bakata-operational-center.json');
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_operational_notice')==='loaded'),page.locator('#bk_operational_load').click()]);
@@ -265,6 +266,7 @@ try {
   await page.goto(alertUrl);
   await page.getByRole('heading',{name:'Sin alertas cargadas'}).waitFor();
   await page.getByText('Flujo offline: genera la exportación de alertas fuera de WordPress y cárgala aquí; la vista es temporal e individual, de 15 minutos.',{exact:true}).waitFor();
+  await page.getByText('Genera la exportación de alertas fuera de WordPress y cárgala en el formulario anterior; la vista es temporal e individual (15 minutos).',{exact:true}).waitFor();
   assert.equal((await admin.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_alert_dashboard_clear'}})).status(),403);
   await page.locator('#bk-alert-file').setInputFiles('/tmp/bakata-alert-dashboard.json');
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_alert_notice')==='loaded'),page.locator('#bk_alert_load').click()]);
@@ -300,6 +302,7 @@ try {
   await page.goto(centerUrl);
   await page.getByRole('heading',{name:'Sin vista comercial cargada'}).waitFor();
   await page.getByText('Flujo offline: genera la exportación comercial fuera de WordPress y cárgala aquí; la vista es temporal e individual, de 15 minutos.',{exact:true}).waitFor();
+  await page.getByText('Genera la exportación comercial fuera de WordPress y cárgala en el formulario anterior; la vista es temporal e individual (15 minutos).',{exact:true}).waitFor();
   assert.equal((await admin.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_commercial_center_clear'}})).status(),403);
   await page.locator('#bk-center-file').setInputFiles('/tmp/bakata-commercial-center.json');
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_center_notice')==='loaded'),page.locator('#bk_center_load').click()]);

@@ -137,7 +137,7 @@ final class FunnelPanel
         $status=$read['status']??'invalid';
         echo '<section class="bk-card" id="bk-commercial-funnel"><details class="bk-dossier-disclosure"'.((!$enabled||$status!=='fresh')?' open':'').'><summary><h3>Embudo comercial observado</h3></summary>';
         if (!$enabled) {
-            echo '<p class="bk-muted">Publicación automática no habilitada.</p></details></section>';
+            echo AdminCharts::emptyState('Publicación automática no habilitada','Esta publicación automática no está habilitada en esta instalación. El catálogo observado de esta página sigue disponible.').'</details></section>';
             return;
         }
         if ($status!=='fresh') {
@@ -174,7 +174,7 @@ final class FunnelPanel
         $status=$read['status']??'invalid';
         echo '<section class="bk-card" id="bk-recommendation-policy"><details class="bk-dossier-disclosure"'.((!$enabled||$status!=='fresh')?' open':'').'><summary><h3>Política de recomendación comercial</h3></summary>';
         if (!$enabled) {
-            echo '<p class="bk-muted">Publicación automática no habilitada.</p></details></section>';
+            echo AdminCharts::emptyState('Publicación automática no habilitada','Esta publicación automática no está habilitada en esta instalación. El catálogo observado de esta página sigue disponible.').'</details></section>';
             return;
         }
         if ($status!=='fresh') {
@@ -209,7 +209,7 @@ final class FunnelPanel
         $status=$read['status']??'invalid';
         echo '<section class="bk-card" id="bk-observed-ranking"><details class="bk-dossier-disclosure"'.((!$enabled||$status!=='fresh')?' open':'').'><summary><h3>Ranking observado</h3></summary>';
         if (!$enabled) {
-            echo '<p class="bk-muted">Publicación automática no habilitada.</p></details></section>';
+            echo AdminCharts::emptyState('Publicación automática no habilitada','Esta publicación automática no está habilitada en esta instalación. El catálogo observado de esta página sigue disponible.').'</details></section>';
             return;
         }
         if ($status!=='fresh') {

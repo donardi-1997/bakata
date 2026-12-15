@@ -43,12 +43,15 @@ function current_user_can(string $cap):bool {return $GLOBALS['allowed']&&$cap===
 function wp_die(string $message,string $title,array $args):never {throw new LogicException((string)$args['response']);}
 function add_action(string $hook,array $callback,int $priority=10):void {$GLOBALS['hooks'][]=$hook;}
 function add_submenu_page(...$args):void {$GLOBALS['menu']=$args;}
+function esc_html(string $v):string {return htmlspecialchars($v,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');}
+function esc_url(string $v):string {return str_starts_with($v,'https://')?htmlspecialchars($v,ENT_QUOTES,'UTF-8'):'';}
+function admin_url(string $p=''):string {return 'https://example.test/wp-admin/'.$p;}
 $GLOBALS['allowed']=false;$GLOBALS['hooks']=[];
 P::register();ck($GLOBALS['hooks']===['admin_menu']);P::menu();ck($GLOBALS['menu'][3]==='manage_options');
 try{P::render();throw new RuntimeException('Subscriber allowed');}catch(LogicException $e){ck($e->getMessage()==='403');}
 $GLOBALS['allowed']=true;putenv('BAKATA_MARKETING_PORTFOLIO_AUTO=0');
 ob_start();P::render();$html=ob_get_clean();
-ck(str_contains($html,'Publicación del portafolio no habilitada.'));
+ck(str_contains($html,'Publicación del portafolio no habilitada')&&str_contains($html,'No se muestran experimentos simulados')&&str_contains($html,'page=bakata-funnel'));
 ck(P::filterExperiments($d['experiments'],'','')===$d['experiments']);
 ck(P::filterExperiments($d['experiments'],'missing','')===[]);
 ck(P::filterExperiments($d['experiments'],'','',$d['experiments'][0]['experiment_ref'])===$d['experiments']);
