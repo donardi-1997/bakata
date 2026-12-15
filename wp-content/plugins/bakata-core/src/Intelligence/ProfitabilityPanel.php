@@ -93,7 +93,8 @@ final class ProfitabilityPanel
             return;
         }
         echo '<h2>Expediente de rentabilidad</h2><p>Adjunta un expediente de Intelligence para un candidato de esta captura. La vista verifica coherencia, no autentica el origen ni aprueba una venta.</p>';
-        if (isset($notices[$notice])) { echo '<div role="status" class="notice notice-info"><p>'.esc_html($notices[$notice]).'</p></div>'; }
+        $noticeTones=['loaded'=>'success','invalid'=>'error','cleared'=>'info'];
+        if (isset($notices[$notice])) { echo AdminCharts::notice($noticeTones[$notice]??'info',$notices[$notice]); }
         echo '<form method="post" enctype="multipart/form-data" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::ACTION).'">';
         wp_nonce_field(self::ACTION,'bk_profitability_nonce',false);
         echo '<label for="bk-profitability-file">Expediente JSON (máximo 32 KiB)</label> <input id="bk-profitability-file" name="dossier" type="file" accept=".json,application/json" required> ';

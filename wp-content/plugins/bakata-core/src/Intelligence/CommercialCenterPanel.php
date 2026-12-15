@@ -57,8 +57,9 @@ final class CommercialCenterPanel
         if (!$persistent && is_string($raw)) { try { $d=CommercialCenterSnapshot::decode($raw); } catch (\Throwable $e) { $d=null; } }
         echo '<div class="wrap bk-intel">'.AdminCharts::header('Decisiones comerciales','Decisiones y portafolio de experimentos · revisión offline. No autoriza inversión, ejecución ni publicación. La evidencia no está autenticada; verificar antes de decidir.');
         $notices=['loaded'=>'Vista comercial cargada.','invalid'=>'Archivo inválido o caché no disponible.','cleared'=>'Vista comercial eliminada.'];
+        $noticeTones=['loaded'=>'success','invalid'=>'error','cleared'=>'info'];
         $notice=self::param('bk_center_notice');
-        if (isset($notices[$notice])) { echo '<div class="notice notice-info" role="status"><p>'.esc_html($notices[$notice]).'</p></div>'; }
+        if (isset($notices[$notice])) { echo AdminCharts::notice($noticeTones[$notice]??'info',$notices[$notice]); }
         echo '<details class="bk-card bk-collapsible" id="bk-commercial-source"'.($d===null||isset($notices[$notice])?' open':'').'><summary>Gestionar vista comercial</summary>';
         echo '<form method="post" enctype="multipart/form-data" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::LOAD).'">';
         wp_nonce_field(self::LOAD,'bk_center_nonce',false);
@@ -75,6 +76,7 @@ final class CommercialCenterPanel
             : '<p><strong>Fuente:</strong> carga manual temporal; no está conectada a una fuente persistente.</p>';
         echo '<h2>Resumen comercial</h2><p>Fecha de revisión UTC: '.esc_html($d['as_of']).' · Referencia: '.esc_html($d['review_ref']).'</p>';
         echo '<p>Instantánea histórica; no confirma condiciones vigentes. Los recuentos cubren solo los productos cargados.</p>';
+        if (($d['as_of']??null) !== gmdate('Y-m-d')) echo '<p><strong>Instantánea de otra fecha UTC. Verificar vigencia antes de decidir.</strong></p>';
         $actionTones=['suspend'=>'error','discard'=>'error','optimize'=>'warning','hold'=>'primary','scale'=>'success'];
         $link=static fn(array $filters):string=>add_query_arg(array_merge(['page'=>self::SLUG],$filters),admin_url('admin.php'));
         $conflicts=count(array_filter($d['rows'],static fn($r)=>$r['selection_conflict']));

@@ -50,8 +50,9 @@ final class OperationalCenterPanel
         else { $raw=get_transient(self::key()); if (is_string($raw)) try { $d=OperationalCenterSnapshot::decode($raw); } catch (\Throwable $e) { $d=null; } }
         echo '<div class="wrap bk-intel">'.AdminCharts::header('Operaciones comerciales','Solo revisión offline. No autoriza inversión, ejecución ni publicación. No es una conexión en vivo al ledger.');
         $notices=['loaded'=>'Vista operativa cargada.','invalid'=>'Archivo inválido o caché no disponible.','cleared'=>'Vista operativa eliminada.'];
+        $noticeTones=['loaded'=>'success','invalid'=>'error','cleared'=>'info'];
         $notice=self::param('bk_operational_notice');
-        if (isset($notices[$notice])) echo '<div class="notice notice-info" role="status"><p>'.esc_html($notices[$notice]).'</p></div>';
+        if (isset($notices[$notice])) echo AdminCharts::notice($noticeTones[$notice]??'info',$notices[$notice]);
         if (!$auto) {
         echo '<details class="bk-card bk-collapsible" id="bk-operational-source"'.($d===null||isset($notices[$notice])?' open':'').'><summary>Gestionar vista operativa</summary>';
         echo '<form method="post" enctype="multipart/form-data" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::LOAD).'">';
