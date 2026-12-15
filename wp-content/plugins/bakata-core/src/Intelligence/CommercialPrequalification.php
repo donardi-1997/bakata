@@ -57,16 +57,27 @@ final class CommercialPrequalification
         'sku_duplicado_sospechoso',
     ];
 
+    /**
+     * Provisional thresholds calibrated by percentile from the
+     * bk_catalog_stats host pass (n=9988 latest rows): min_stock is p25 of
+     * positive stock (29; median 99, p75 223), the suggested bounds are
+     * p25/p75 of positive suggested prices (32700/90000), and
+     * min_spread_cop is the p50 spread where both prices are positive
+     * (23000; p25 11000, p75 39900). Still provisional: the joint APTO
+     * rate on the real catalog is not yet measured and awaits operator
+     * review of the first evaluation run. MINOR bump to 1.1.0: threshold
+     * values changed, semantics unchanged.
+     */
     public static function defaultConfig(): array
     {
         return [
             'schema' => self::SCHEMA,
-            'rules_version' => 'prequal-1.0.0',
+            'rules_version' => 'prequal-1.1.0',
             'thresholds' => [
-                'min_stock' => 20,
-                'min_suggested_cop' => 60000,
-                'max_suggested_cop' => 150000,
-                'min_spread_cop' => 30000,
+                'min_stock' => 29,
+                'min_suggested_cop' => 32700,
+                'max_suggested_cop' => 90000,
+                'min_spread_cop' => 23000,
             ],
             'freshness' => [
                 'max_age_seconds' => 86400,
@@ -75,7 +86,7 @@ final class CommercialPrequalification
             ],
             'duplicates' => ['min_sku_count' => 2],
             'outliers' => ['enabled' => false],
-            // Percentile calibration pending host aggregates; thresholds are provisional.
+            // Percentile-calibrated from bk_catalog_stats (see above); still provisional pending joint APTO-rate measurement.
             'provisional' => [
                 'min_stock' => true,
                 'min_suggested_cop' => true,
