@@ -4,8 +4,8 @@
   "base_runtime_sha256": "3b6e667e321bb162e7f0bcb7487ee8b25c696b088ac766ed6b75bdfd0bfba6af",
   "bpr_artifact_sha256": "d2894c31cbeaedc3d3bf5ce32ca70ccc3cc6cbf99d358540719fe5126fac911e",
   "composite_manifest_schema": "bakata-composite-runtime-v1",
-  "control_package_manifest_sha256": "7b89fd5ca0dce8ccfe990ab32a666d16d7ae10be9b602005019800317e467c3d",
-  "control_package_source_commit": "961d7011ea03443fbd1a1493a18725b0dcaab19a",
+  "control_package_manifest_sha256": "7641221eb10f6cff64169eded127f549370d1e8ef5b6c073f48964bb50f3f25f",
+  "control_package_source_commit": "7bfdab0bfa4f9418791e2e27c77029128d74c0d3",
   "font_file_sha256": {
     "inter-italic.woff2": "e564f652916db6c139570fefb9524a77c4d48f30c92928de9db19b6b5c7a262a",
     "inter.woff2": "693b77d4f32ee9b8bfc995589b5fad5e99adf2832738661f5402f9978429a8e3",

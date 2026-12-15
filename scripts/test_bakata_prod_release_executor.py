@@ -1,13 +1,16 @@
 import contextlib
 import datetime as dt
 import gzip
+import inspect
 import io
 import json
 import os
+import socket
 import tarfile
 import tempfile
 import unittest
 import threading
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -36,29 +39,119 @@ class SmokeEndpointTests(unittest.TestCase):
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            url = f"http://127.0.0.1:{server.server_port}/"
+            url = f"http://127.0.0.1:{server.server_port}/wp-login.php"
             # Exact PROD redirect: drops the port. Following it reaches a
             # different service; the probe must make only one request.
             with self.assertRaisesRegex(ValueError, "smoke-redirect"):
-                ex.default_smoke(url)
-            self.assertEqual(requests, ["/"])
+                ex.default_smoke(url, fallback_url=None)
+            self.assertEqual(requests, ["/wp-login.php"])
             Handler.location = url
             with self.assertRaisesRegex(ValueError, "smoke-redirect"):
-                ex.default_smoke(url)
+                ex.default_smoke(url, fallback_url=None)
             for location in ("http://example.invalid/", "http://127.0.0.1:9/",
                              "http://user@127.0.0.1/", "/unexpected", ""):
                 Handler.location = location
                 with self.assertRaisesRegex(ValueError, "smoke-redirect"):
-                    ex.default_smoke(url)
+                    ex.default_smoke(url, fallback_url=None)
             Handler.status = 500
             with self.assertRaisesRegex(ValueError, "smoke-http"):
-                ex.default_smoke(url)
+                ex.default_smoke(url, fallback_url=None)
+            Handler.status = 204
+            with self.assertRaisesRegex(ValueError, "smoke-http"):
+                ex.default_smoke(url, fallback_url=None)
             Handler.status = 200
-            ex.default_smoke(url)
+            ex.default_smoke(url, fallback_url=None)
+            self.assertTrue(requests)
+            self.assertEqual(set(requests), {"/wp-login.php"})
         finally:
             server.shutdown()
             server.server_close()
             worker.join()
+
+    def test_default_targets_are_https_login_then_loopback_login(self):
+        parameters = inspect.signature(ex.default_smoke).parameters
+        self.assertEqual(parameters["url"].default,
+                         "https://bakata.store/wp-login.php")
+        self.assertEqual(parameters["fallback_url"].default,
+                         "http://127.0.0.1:8080/wp-login.php")
+
+    def test_network_exception_still_fails(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        with self.assertRaises(urllib.error.URLError):
+            ex.default_smoke(f"http://127.0.0.1:{port}/wp-login.php",
+                             fallback_url=None)
+
+    def test_fallback_only_on_name_resolution_and_direct_200(self):
+        class FakeResponse:
+            code = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        def dns_error():
+            return urllib.error.URLError(socket.gaierror(-2, "name-resolution-failed"))
+
+        def http_error(code):
+            return urllib.error.HTTPError("https://bakata.store/wp-login.php", code,
+                                          "status", {}, io.BytesIO(b""))
+
+        def attempt(outcomes, **kwargs):
+            calls = []
+            class FakeOpener:
+                def open(self, req, timeout=None):
+                    calls.append((req, timeout))
+                    outcome = outcomes.pop(0)
+                    if isinstance(outcome, BaseException):
+                        raise outcome
+                    return outcome
+            caught = None
+            with patch("urllib.request.build_opener", return_value=FakeOpener()):
+                try:
+                    ex.default_smoke(**kwargs)
+                except Exception as exc:
+                    caught = exc
+            return calls, caught
+
+        # Unresolvable public name: loopback login answers a direct 200.
+        calls, caught = attempt([dns_error(), FakeResponse()])
+        self.assertIsNone(caught)
+        self.assertEqual([req.full_url for req, _ in calls],
+                         ["https://bakata.store/wp-login.php",
+                          "http://127.0.0.1:8080/wp-login.php"])
+        self.assertEqual([timeout for _, timeout in calls], [5, 5])
+        self.assertEqual([req.get_method() for req, _ in calls], ["GET", "GET"])
+        self.assertEqual([req.data for req, _ in calls], [None, None])
+        self.assertNotIn("Host", calls[0][0].headers)
+        self.assertEqual(calls[1][0].headers["Host"], "bakata.store")
+        # The fallback itself must also be a direct 200: redirect/5xx/unreachable fail.
+        for outcome, reason in ((http_error(301), "smoke-redirect"),
+                                (http_error(500), "smoke-http")):
+            calls, caught = attempt([dns_error(), outcome])
+            self.assertEqual(len(calls), 2)
+            self.assertIsInstance(caught, ValueError)
+            self.assertEqual(str(caught), reason)
+        calls, caught = attempt([dns_error(), dns_error()])
+        self.assertEqual(len(calls), 2)
+        self.assertIsInstance(caught, urllib.error.URLError)
+        # Without a fallback, even a DNS failure fails.
+        calls, caught = attempt([dns_error()], fallback_url=None)
+        self.assertEqual(len(calls), 1)
+        self.assertIsInstance(caught, urllib.error.URLError)
+        # Redirect/non-200 answers and non-DNS transport errors from the
+        # primary are authoritative: the fallback is never attempted.
+        for outcome, reason in ((http_error(301), "smoke-redirect"),
+                                (http_error(500), "smoke-http")):
+            calls, caught = attempt([outcome])
+            self.assertEqual(len(calls), 1)
+            self.assertIsInstance(caught, ValueError)
+            self.assertEqual(str(caught), reason)
+        calls, caught = attempt([urllib.error.URLError(
+            ConnectionRefusedError(111, "connection-refused"))])
+        self.assertEqual(len(calls), 1)
+        self.assertIsInstance(caught, urllib.error.URLError)
 
 
 def backup_fixture(root, stamp="20261209T120000Z"):
