@@ -10,10 +10,24 @@ if os.name == "posix":
     import sys
     sys.path.insert(0, str(ROOT / "services/intelligence"))
     import research_boot_production_preflight as p
+    import bakata_prod_upstream as upstream
 
 WP_NAME = "bakata-recovery-wp-v3-20261208"
 DB_NAME = "bakata-recovery-db-v3-20261208"
 RELEASE = Path("/srv/bakata/releases") / ("a" * 40 + "-" + "b" * 64)
+PRIMARY_ID = "primary-network-id"
+COMMERCE_ID = "commerce-network-id"
+
+
+def primary_networks():
+    return {upstream.NETWORK: {"NetworkID": PRIMARY_ID, "IPAddress": "172.19.0.3"}}
+
+
+def commerce_networks():
+    networks = primary_networks()
+    networks[upstream.COMMERCE.network] = {
+        "NetworkID": COMMERCE_ID, "IPAddress": upstream.COMMERCE.address}
+    return networks
 
 
 def unit(name, load="not-found", **extra):
@@ -38,7 +52,7 @@ def wp_row(**changes):
             {"Destination": "/var/www/html/wp-content/themes/bakata", "Type": "bind",
              "Source": str(RELEASE / "wp-content/themes/bakata"), "RW": False},
         ],
-        "NetworkSettings": {"Networks": {"net": {}}},
+        "NetworkSettings": {"Networks": primary_networks()},
     }
     row.update(changes)
     return row
@@ -53,7 +67,7 @@ def db_row(**changes):
         "HostConfig": {"PortBindings": {}},
         "Mounts": [{"Destination": "/var/lib/mysql", "Type": "volume",
                     "Name": "dbvol", "RW": True}],
-        "NetworkSettings": {"Networks": {"net": {}}},
+        "NetworkSettings": {"Networks": primary_networks()},
     }
     row.update(changes)
     return row
@@ -173,6 +187,78 @@ class CommerceDiscoveryTests(unittest.TestCase):
             p.select_commerce([wp_row(), wp_row(Id="e" * 64), db_row()])
         with self.assertRaisesRegex(ValueError, "network"):
             p.select_commerce([wp_row(), db_row(NetworkSettings={"Networks": {"other": {}}})])
+
+    def test_composite_profile_with_and_without_commerce_network(self):
+        # Real Control 4 GB profile (Gen3): DB only on the shared primary,
+        # WP on the primary alone or there plus the exact C1 endpoint.
+        without = p.select_commerce([wp_row(), db_row()])
+        self.assertEqual(without["mode"], "composite")
+        with_c1 = p.select_commerce([
+            wp_row(NetworkSettings={"Networks": commerce_networks()}),
+            db_row(),
+        ])
+        self.assertEqual(with_c1["mode"], "composite")
+        with_c1_no_label = p.select_commerce([
+            wp_row(Config={"Labels": {}}, NetworkSettings={"Networks": commerce_networks()}),
+            db_row(Config={"Labels": {}}),
+        ])
+        self.assertEqual(with_c1_no_label["mode"], "composite")
+
+    def test_same_container_cannot_fill_both_roles(self):
+        combined = wp_row(Mounts=wp_row()["Mounts"] + [
+            {"Destination": "/var/lib/mysql", "Type": "volume",
+             "Name": "dbvol", "RW": True}])
+        with self.assertRaisesRegex(ValueError, "same container"):
+            p.select_commerce([combined])
+
+    def test_release_root_bind_is_rejected_without_index_error(self):
+        root_bind = wp_row(Mounts=[
+            {"Destination": "/var/www/html", "Type": "volume", "Name": "vol", "RW": True},
+            {"Destination": "/var/www/html/x", "Type": "bind",
+             "Source": str(p.RELEASES), "RW": False}])
+        with self.assertRaisesRegex(ValueError, "outside custody"):
+            p.select_commerce([root_bind, db_row()])
+
+    def test_network_profile_rejections(self):
+        cases = (
+            # DB on an additional network (here the C1 one) is not DB-only-primary.
+            ("db extra network", wp_row(), db_row(NetworkSettings={"Networks": commerce_networks()})),
+            # Equal network-name keys but different NetworkIDs are not shared.
+            ("primary NetworkID mismatch", wp_row(), db_row(NetworkSettings={"Networks": {
+                upstream.NETWORK: {"NetworkID": "other-id", "IPAddress": "172.19.0.4"}}})),
+            # WP on an arbitrary third network is not primary-or-primary+C1.
+            ("wp arbitrary network", wp_row(NetworkSettings={"Networks": {
+                **primary_networks(), "other": {"NetworkID": "other-id"}}}), db_row()),
+            # C1 endpoint with anything but the exact commerce address.
+            ("wp commerce wrong address", wp_row(NetworkSettings={"Networks": {
+                **primary_networks(),
+                upstream.COMMERCE.network: {"NetworkID": COMMERCE_ID, "IPAddress": "172.19.0.9"}}}), db_row()),
+            # No shared primary at all.
+            ("wp without primary", wp_row(NetworkSettings={"Networks": {
+                upstream.COMMERCE.network: {"NetworkID": COMMERCE_ID,
+                                            "IPAddress": upstream.COMMERCE.address}}}), db_row()),
+        )
+        for name, wp, db in cases:
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, "network"):
+                    p.select_commerce([wp, db])
+
+
+@unittest.skipUnless(os.name == "posix", "boot preflight imports POSIX-only modules")
+class HistoricalTablesTests(unittest.TestCase):
+    def test_stop_tables_block_first_install_inventory(self):
+        # EmergencyStop creates bk_stop_* tables; the bk- prefix alone does
+        # not exclude that orphan residue from a first-install inventory.
+        for listing in ("table inet bk_stop_abc123\n", "table inet bk-legacy\n"):
+            with self.subTest(listing=listing.strip()):
+                with patch.object(p, "command", return_value=listing):
+                    with self.assertRaisesRegex(ValueError, "Historical stop tables remain"):
+                        p.historical_tables()
+
+    def test_clean_inventory_returns_other_tables(self):
+        listing = "table inet docker0\ntable ip filter\n"
+        with patch.object(p, "command", return_value=listing):
+            self.assertEqual(p.historical_tables(), ["docker0"])
 
 
 @unittest.skipUnless(os.name == "posix", "boot preflight imports POSIX-only modules")
