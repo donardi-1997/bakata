@@ -13,6 +13,11 @@ final class CatalogProxy
     private const PROXY_CREDENTIAL_PREFIX = 'wordpress:';
     private const MAX_REQUEST_BODY = 65536;
     private const MAX_RESPONSE_BODY = 524288;
+    // Only the Dropi catalog index read may return a multi-megabyte page.
+    // A measured page at offset 6070 was 17803879 decompressed bytes; every
+    // other reviewed endpoint keeps the 512 KiB cap above.
+    private const MAX_PRODUCTS_INDEX_RESPONSE_BODY = 33554432;
+    private const PRODUCTS_INDEX_PATH = '/integrations/products/index';
     private const MAX_RESPONSE_HEADERS = 65536;
     private const MAX_HEADER_VALUE = 8192;
     private const MAX_CA_BYTES = 1048576;
@@ -290,6 +295,87 @@ final class CatalogProxy
         return $skeleton === 'api.dropi.co' || $skeleton === 'api.mercadopago.com';
     }
 
+    private static function responseBodyLimit(string $url, string $method): int
+    {
+        if (strtoupper($method) !== 'POST') {
+            return self::MAX_RESPONSE_BODY;
+        }
+        $parts = parse_url($url);
+        // Exact endpoint only: defense in depth behind allowed(), which
+        // already denies scheme/port/query/userinfo/fragment variants.
+        if (!is_array($parts)
+            || ($parts['scheme'] ?? '') !== 'https'
+            || ($parts['host'] ?? '') !== 'api.dropi.co'
+            || isset($parts['user']) || isset($parts['pass'])
+            || isset($parts['query']) || isset($parts['fragment'])
+            || (isset($parts['port']) && $parts['port'] !== 443)
+            || ($parts['path'] ?? '') !== self::PRODUCTS_INDEX_PATH) {
+            return self::MAX_RESPONSE_BODY;
+        }
+        return self::MAX_PRODUCTS_INDEX_RESPONSE_BODY;
+    }
+
+    /** Path only: never log a query, userinfo, credential or body. */
+    private static function endpointLabel(string $url): string
+    {
+        $path = parse_url($url, PHP_URL_PATH);
+        if (!is_string($path) || $path === '') {
+            return 'unknown';
+        }
+        $path = (string) preg_replace('/[\x00-\x1f\x7f\s]/', '', $path);
+        $path = substr($path, 0, 128);
+        return $path === '' ? 'unknown' : $path;
+    }
+
+    /**
+     * Metrics-only completion/overflow line. Body bytes are the decompressed
+     * bytes accepted by the write callback (never the body itself).
+     */
+    private static function logTransportMetrics(
+        string $url,
+        mixed $handle,
+        int $bodyBytes,
+        int $limit,
+        bool $overflow
+    ): void {
+        $httpCode = 0;
+        $errno = 0;
+        $sizeDownload = 0.0;
+        $timeTotal = 0.0;
+        try {
+            if (function_exists('curl_errno') || function_exists(__NAMESPACE__ . '\\curl_errno')) {
+                $errno = (int) curl_errno($handle);
+            }
+            if (defined('CURLINFO_RESPONSE_CODE')) {
+                $httpCode = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
+            }
+            if (defined('CURLINFO_SIZE_DOWNLOAD')) {
+                $sizeDownload = (float) curl_getinfo($handle, CURLINFO_SIZE_DOWNLOAD);
+            }
+            if (defined('CURLINFO_TOTAL_TIME')) {
+                $timeTotal = (float) curl_getinfo($handle, CURLINFO_TOTAL_TIME);
+            }
+        } catch (\Throwable $ignored) {
+            // Fall through with the metrics gathered so far.
+        }
+        $line = sprintf(
+            'bakata_catalog_proxy_response path=%s http_code=%d errno=%d body_bytes=%d size_download=%.6F time_total=%.6F overflow=%d limit=%d',
+            self::endpointLabel($url),
+            $httpCode,
+            $errno,
+            $bodyBytes,
+            $sizeDownload,
+            $timeTotal,
+            $overflow ? 1 : 0,
+            $limit
+        );
+        try {
+            error_log($line);
+        } catch (\Throwable $ignored) {
+            // Logging must never change the transport result.
+        }
+    }
+
     private static function transport(
         array $config,
         string $url,
@@ -301,6 +387,8 @@ final class CatalogProxy
         $responseBody = '';
         $responseHeaders = [];
         $headerBytes = 0;
+        $maxResponseBody = self::responseBodyLimit($url, $method);
+        $responseOverflow = false;
         $handle = curl_init($url);
         if ($handle === false) {
             return new \WP_Error('commerce_proxy_transport', 'Commercial TLS transport failed.');
@@ -335,8 +423,11 @@ final class CatalogProxy
                 CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
                 CURLOPT_ENCODING => '',
                 CURLOPT_SUPPRESS_CONNECT_HEADERS => true,
-                CURLOPT_WRITEFUNCTION => static function ($curl, string $data) use (&$responseBody): int {
-                    if (strlen($responseBody) + strlen($data) > self::MAX_RESPONSE_BODY) {
+                CURLOPT_WRITEFUNCTION => static function ($curl, string $data) use (&$responseBody, &$responseOverflow, $maxResponseBody): int {
+                    // Abort during reception/decompression: returning 0 stops
+                    // libcurl instead of accumulating past the endpoint cap.
+                    if (strlen($responseBody) + strlen($data) > $maxResponseBody) {
+                        $responseOverflow = true;
                         return 0;
                     }
                     $responseBody .= $data;
@@ -361,12 +452,17 @@ final class CatalogProxy
                 return new \WP_Error('commerce_proxy_transport', 'Commercial TLS transport configuration failed.');
             }
             if (curl_exec($handle) === false) {
+                if ($responseOverflow) {
+                    self::logTransportMetrics($url, $handle, strlen($responseBody), $maxResponseBody, true);
+                }
                 return new \WP_Error('commerce_proxy_transport', 'Commercial TLS transport failed.');
             }
             $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
             if ($status < 100) {
+                self::logTransportMetrics($url, $handle, strlen($responseBody), $maxResponseBody, $responseOverflow);
                 return new \WP_Error('commerce_proxy_transport', 'Commercial TLS transport failed.');
             }
+            self::logTransportMetrics($url, $handle, strlen($responseBody), $maxResponseBody, $responseOverflow);
             return [
                 'headers' => $responseHeaders,
                 'body' => $responseBody,
@@ -375,6 +471,9 @@ final class CatalogProxy
                 'filename' => null,
             ];
         } catch (\Throwable $error) {
+            if ($responseOverflow) {
+                self::logTransportMetrics($url, $handle, strlen($responseBody), $maxResponseBody, true);
+            }
             // Never expose credentials or raw transport errors in WordPress.
             return new \WP_Error('commerce_proxy_transport', 'Commercial TLS transport failed.');
         } finally {
