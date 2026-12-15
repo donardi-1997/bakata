@@ -332,17 +332,23 @@ try {
   assert.equal((await admin.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_catalog_census_request',bk_census_action:'start'}})).status(),403);
   const controls=page.locator('#bk-capture-controls');
   await controls.getByRole('button',{name:'Iniciar captura completa',exact:true}).waitFor();
+  await controls.getByText('Solicitud de censo: Sin solicitud activa',{exact:true}).waitFor();
   await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Iniciar captura completa',exact:true}).click()]);
   assert.equal(new URL(page.url()).searchParams.get('page'),'bakata-catalog-capture');
   await controls.getByRole('button',{name:'Pausar',exact:true}).waitFor();
+  await controls.getByText('Solicitud de censo: Activa',{exact:true}).waitFor();
   await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Pausar',exact:true}).click()]);
   await controls.getByRole('button',{name:'Reanudar',exact:true}).waitFor();
+  await controls.getByText('Solicitud de censo: En pausa',{exact:true}).waitFor();
   await controls.getByRole('button',{name:'Cancelar de forma segura',exact:true}).waitFor();
   await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Reanudar',exact:true}).click()]);
   await controls.getByRole('button',{name:'Pausar',exact:true}).waitFor();
+  await controls.getByText('Solicitud de censo: Activa',{exact:true}).waitFor();
   await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Pausar',exact:true}).click()]);
+  await controls.getByText('Solicitud de censo: En pausa',{exact:true}).waitFor();
   await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Cancelar de forma segura',exact:true}).click()]);
   await page.getByText(/Cancelación registrada/).waitFor();
+  await controls.getByText('Solicitud de censo: Cancelada',{exact:true}).waitFor();
   assert.equal(await controls.getByRole('button').count(),0);
   // Actual local observed catalog, distinct from synthetic exports.
   await page.goto(visibleUrl+'&bk_q=UX-CI-961');
