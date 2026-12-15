@@ -920,9 +920,21 @@ def release_center_evidence(fetch=None, now=None, page=1, artifacts=None,
         except (RuntimeError, ValueError, OSError, KeyError, TypeError):
             deployed[target] = {"target": target, "deployment_id": None, "sha": None,
                                 "state": "unknown", "created_at": None}
+    # Reuse the cached page-1 head for later pages so main_sha stays the
+    # actual main head without an extra GitHub call; release_overview
+    # falls back to one bounded page-1 lookup when no cached head applies.
+    cached_head = None
+    if page > 1 and pages and type(pages.get("1")) is dict:
+        first_page = pages["1"]
+        if (_installed_fingerprint(installed) is None
+                or _installed_fingerprint(first_page.get("installed"))
+                == _installed_fingerprint(installed)):
+            head = first_page.get("main_sha")
+            if isinstance(head, str) and re.fullmatch(r"[a-f0-9]{40}", head):
+                cached_head = head
     overview = release_center.release_overview(fetch, page=page, deployed=deployed,
                                                artifacts=artifacts, now=now_dt,
-                                               installed=installed)
+                                               installed=installed, head_sha=cached_head)
     overview["state"] = "available"
     overview["auth"] = auth
     if auth == "app":

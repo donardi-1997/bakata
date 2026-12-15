@@ -110,7 +110,7 @@ def publish(read, raw, bucket=BUCKET, key=KEY):
             with tempfile.TemporaryDirectory(prefix="bakata-bab-existing-") as folder:
                 existing_path = Path(folder) / "existing.json"
                 read("s3api", "get-object", *args, "--key", key,
-                     "--if-match", etag, "--outfile", str(existing_path))
+                     "--if-match", etag, str(existing_path))
                 existing_raw = existing_path.read_bytes()
         except ValueError:
             raise

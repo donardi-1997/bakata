@@ -370,12 +370,19 @@ def release_delta(github, installed_sha, main_sha):
 
 
 def release_overview(github, *, page=1, per_page=DEFAULT_PAGE_SIZE, deployed=None,
-                     artifacts=None, now=None, installed=None):
+                     artifacts=None, now=None, installed=None, head_sha=None):
     """Display payload: bounded commits, CI per SHA, observed deployments.
 
     full_ci_verified is always False here: the list only knows the run
     conclusion, not the source-specific required jobs. A deploy request must verify
     Full CI and ancestry again for the exact SHA.
+
+    main_sha is always the actual main head (first item of page 1), never
+    the first item of the requested page. A valid ``head_sha`` (e.g. the
+    cached page-1 head from portal.release_center_evidence) is reused
+    without an extra GitHub call; otherwise page > 1 makes at most one
+    bounded ``commits(page=1, per_page=1)`` lookup, and failure there
+    yields ``None`` rather than mislabeling this page's first commit.
     """
     listing = commits(github, page, per_page)
     runs = main_ci(github)
@@ -408,7 +415,15 @@ def release_overview(github, *, page=1, per_page=DEFAULT_PAGE_SIZE, deployed=Non
                          installed_to=[target for target in TARGETS
                                        if (installed_rows.get(target) or {}).get("sha") == item["sha"]],
                          full_ci_verified=False))
-    main_sha = listing["commits"][0]["sha"] if listing["commits"] else None
+    main_sha = head_sha if isinstance(head_sha, str) and SHA.fullmatch(head_sha) else None
+    if main_sha is None and page == 1:
+        main_sha = listing["commits"][0]["sha"] if listing["commits"] else None
+    elif main_sha is None:
+        try:
+            head = commits(github, page=1, per_page=1)
+            main_sha = head["commits"][0]["sha"] if head["commits"] else None
+        except (ValueError, OSError, RuntimeError):
+            main_sha = None
     delta = {}
     for target, row in installed_rows.items():
         if not row.get("sha"):
