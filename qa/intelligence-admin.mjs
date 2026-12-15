@@ -120,12 +120,12 @@ try {
   assert.equal(await page.getByRole('region',{name:'Resumen ejecutivo'}).locator('.bk-kpi').count(),3);
   const modules=[
     ['Resumen',['bakata-intelligence']],
-    ['Productos',['bakata-visible-catalog','bakata-catalog-capture','bakata-catalog-review','bakata-funnel']],
-    ['Mercado',['bakata-market','bakata-alert-dashboard']],
-    ['Marketing',['bakata-marketing-center','bakata-marketing-portfolio']],
-    ['Comercio',['bakata-commercial-center','bakata-operational-center','bakata-bcc-inbox']],
-    ['Analítica',['bakata-analytics']],
-    ['Configuración',['bakata-dropi-connection']]
+    ['Catálogo',['bakata-visible-catalog','bakata-catalog-capture','bakata-catalog-review']],
+    ['Análisis y oportunidades',['bakata-funnel','bakata-commercial-center','bakata-operational-center','bakata-marketing-portfolio','bakata-marketing-center']],
+    ['Mercado y proveedores',['bakata-market','bakata-alert-dashboard']],
+    ['Datos y calidad',['bakata-analytics']],
+    ['Configuración',['bakata-dropi-connection']],
+    ['Conversaciones',['bakata-bcc-inbox']]
   ];
   const workspace=page.getByRole('navigation',{name:'Módulos de Intelligence'});
   const destinations=async locator=>locator.evaluateAll(links=>links.map(a=>new URL(a.href).searchParams.get('page')));
@@ -140,7 +140,7 @@ try {
   assert.equal(new URL(await priorities.getByRole('link').nth(0).getAttribute('href')).searchParams.get('bk_status'),'review');
   assert.equal(new URL(await priorities.getByRole('link').nth(1).getAttribute('href')).searchParams.get('bk_status'),'blocked');
   const workspaces=page.locator('#bk-commercial-workspaces');
-  assert.deepEqual(await workspaces.locator('h3').allTextContents(),['Productos','Mercado','Marketing','Comercio','Analítica']);
+  assert.deepEqual(await workspaces.locator('h3').allTextContents(),['Catálogo','Análisis','Mercado','Datos y calidad','Conversaciones']);
   assert.deepEqual(await destinations(workspaces.getByRole('link')),allRoutes.filter(slug=>!['bakata-intelligence','bakata-dropi-connection'].includes(slug)));
   assert.equal(await page.locator('link#bakata-intelligence-admin-css').count(),1);
   const sidebar=page.locator('#toplevel_page_bakata-intelligence .wp-submenu a');
@@ -181,8 +181,8 @@ try {
     }
   }
   // Exercise real module and section links, not just direct URLs.
-  await workspace.getByRole('link',{name:'Productos',exact:true}).click();
-  await page.getByRole('navigation',{name:'Secciones de Productos'}).getByRole('link',{name:'Captura',exact:true}).click();
+  await workspace.getByRole('link',{name:'Catálogo',exact:true}).click();
+  await page.getByRole('navigation',{name:'Secciones de Catálogo'}).getByRole('link',{name:'Captura de productos',exact:true}).click();
   await page.getByRole('heading',{name:'Captura de productos',exact:true}).waitFor();
   assert.equal(new URL(page.url()).searchParams.get('page'),'bakata-catalog-capture');
   await workspace.getByRole('link',{name:'Resumen',exact:true}).click();
