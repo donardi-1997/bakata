@@ -2,6 +2,15 @@
 const $=id=>document.getElementById(id);
 let config=null, access=null, expires=0, generation=0, expiryTimer=null, pollTimer=null, evidence=null;
 const STORE="bco-pkce-v1";
+// Silent SSO restore marker (not a credential): set only after a successful
+// token exchange, cleared by clearSession/logout/expiry. On reload the
+// bootstrap re-runs the existing authorize redirect once; a valid Cognito
+// SSO session returns a code with no click, while no/invalid SSO lands on
+// the login gate. The access token itself is never persisted (memory only)
+// and no me-probe endpoint exists in any route, so unauthenticated load makes
+// no authenticated request at all.
+const SESSION_RESTORE="bco-sso-restore-v1";
+function sessionRestoreMarked(){try{return sessionStorage.getItem(SESSION_RESTORE)==="1";}catch{return false;}}
 let planningBudget="", selectedRelease=null, selectedArtifact=null, releasePage=1;
 let requestState={busy:false, pins:null, eligibility:null, cid:null, cidQuery:"", row:null, message:"", confirmation:"", uncertain:false};
 function status(value){$("status").textContent=value;}
@@ -43,6 +52,7 @@ function applyStoredTheme(){const value=storedTheme();if(!value)return;document.
 // stored choice survives reload/logout (clearSession only drops session
 // state, never localStorage) and defaults to the light HTML above.
 applyStoredTheme();
+if(sessionRestoreMarked()){$("access").hidden=true;status("Restableciendo sesión…");}
 function toggleTheme(){
   const dark=document.documentElement.dataset.theme!=="dark";
   const value=dark?"dark":"light";
@@ -53,7 +63,7 @@ function toggleTheme(){
 function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
 function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
-function clearSession(){requestState={busy:false,pins:null,eligibility:null,cid:null,cidQuery:"",row:null,message:"",confirmation:"",uncertain:false};planningBudget="";selectedRelease=null;selectedArtifact=null;releasePage=1;alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("action-scheduler").replaceChildren();$("agents").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
+function clearSession(){requestState={busy:false,pins:null,eligibility:null,cid:null,cidQuery:"",row:null,message:"",confirmation:"",uncertain:false};planningBudget="";selectedRelease=null;selectedArtifact=null;releasePage=1;alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;try{sessionStorage.removeItem(SESSION_RESTORE);}catch{}access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("action-scheduler").replaceChildren();$("agents").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
 function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId)&&(c.loginLanguage===undefined||c.loginLanguage==="es")&&(c.releaseRequests===undefined||typeof c.releaseRequests==="boolean");}
 async function login(){
   if(!config)return;
@@ -66,7 +76,7 @@ async function login(){
     url.search=new URLSearchParams({client_id:config.clientId,response_type:"code",scope:"openid bakata-control/read"+(config.releaseRequests===true?" bakata-control/release-request":""),redirect_uri:config.origin+"/",state,code_challenge:challenge,code_challenge_method:"S256"});
     if(config.loginLanguage==="es")url.searchParams.set("lang","es");
     location.assign(url.href);
-  }catch{status("No fue posible iniciar el acceso.");$("login").disabled=false;}
+  }catch{status("No fue posible iniciar el acceso.");$("login").disabled=false;$("access").hidden=false;}
 }
 async function callback(){
   const params=new URLSearchParams(location.search);
@@ -84,6 +94,7 @@ async function callback(){
   access=token.access_token;expires=Date.now()+token.expires_in*1000;
   clearTimeout(expiryTimer);expiryTimer=setTimeout(expireIfNeeded,token.expires_in*1000+50);
   $("access").hidden=true;$("logout").hidden=false;
+  try{sessionStorage.setItem(SESSION_RESTORE,"1");}catch{}
   await refresh();
   schedulePoll();
   return true;
@@ -178,7 +189,10 @@ function renderRepository(container,data){
   container.append(element("h3","Repositorio y trazabilidad"));
   const e=data.p1,repo=e.repository,age=Date.now()-Date.parse(repo?.captured||"");
   const recent=Number.isFinite(age)&&age>=-30000&&age<=3600000;
-  const main=recent&&validSha(repo.main?.sha)?repo.main.sha:null;
+  const repoMain=recent&&validSha(repo?.main?.sha)?repo.main.sha:null;
+  const githubMain=data.github?.state==="available"&&validSha(data.github.main_sha)?data.github.main_sha:null;
+  const main=githubMain||repoMain;
+  const mainSource=githubMain?"GitHub":repoMain?"inventario P1":"sin verificar";
   const host=freshEvidence(data.p0,300000)&&data.p0.production?.commit_basis==="mounted-pointer"&&validSha(data.p0.production.commit)?data.p0.production.commit:null;
   const candidate=e.release?.decision==="review-required"&&validSha(e.release.commit)?e.release.commit:null;
   const dl=element("dl");
@@ -186,7 +200,7 @@ function renderRepository(container,data){
     const dd=element("dd");dd.append(sha?commitLink(sha):element("span","Sin verificar"));
     dl.append(element("dt",label),dd);
   }
-  container.append(dl,element("p",main&&host?(main===host?"main coincide con el checkout observado.":"main difiere del checkout observado; no implica que producción esté atrasada."):"No es posible comparar main y producción con evidencia vigente.","note"));
+  container.append(dl,element("p",main&&host?(main===host?"main coincide con el checkout observado.":"main difiere del checkout observado; no implica que producción esté atrasada."):"No es posible comparar main y producción con evidencia vigente.","note"),element("p","Fuente de main: "+mainSource+".","note"));
   container.append(element("p","La comparación de SHA no certifica una instalación ni autoriza un despliegue.","note"));
   const pulls=recent&&Array.isArray(repo.pulls)?repo.pulls:null;
   container.append(element("h3","Pull requests abiertos · muestra"));
@@ -214,9 +228,10 @@ function renderRepository(container,data){
   container.append(element("p","Metadatos únicamente: no certifican la integridad, autorización o instalación del paquete.","note"));
   if(recent)container.append(element("p","Captura del repositorio: "+localDate(repo.captured),"note"));
 }
-function backupIntegrityLabel(b){return b?.integrity==="verified"?"Verificada (recibo remoto)":"Sin verificar";}
-function backupRestoreLabel(b){return b?.restore==="verified-disposable"?"Verificada en ensayo desechable":"Sin verificar";}
-function backupAvailabilityLabel(b){return b?.availability==="listed"?"Listado (recibo remoto)":"Sin verificar";}
+function backupIntegrityLabel(b){if(b?.integrity==="verified")return "Verificada (recibo remoto)";if(b?.integrity==="unknown")return "Sin verificar: el recibo del respaldo no acredita integridad";return "Sin verificar: sin salida del colector";}
+function backupRestoreLabel(b){if(b?.restore==="verified-disposable")return "Verificada en ensayo desechable";if(b?.restore==="unknown")return "Sin verificar: sin ensayo de restauración acreditado";return "Sin verificar: sin salida del colector";}
+function backupAvailabilityLabel(b){if(b?.availability==="listed")return "Listado (recibo remoto)";if(b?.availability==="unknown")return "Sin recibo válido en el respaldo";return "Sin verificar: sin salida del colector";}
+function backupSourceCommitLabel(b){if(validSha(b?.source_commit))return b.source_commit;if(b?.verification)return "Sin commit fuente en el recibo";return "Sin verificar: sin salida del colector";}
 function backupAgeLabel(value){
   const age=Date.now()-Date.parse(value||"");
   if(!Number.isFinite(age)||age<0)return "Sin verificar";
@@ -368,12 +383,12 @@ function renderReleaseCenter(panel,data){
   const actions=element("div",null,"actions");
   if(Number.isSafeInteger(gh.page)&&gh.page>1){
     const back=element("button","Volver a los más recientes","secondary");back.type="button";
-    back.addEventListener("click",()=>{if(!access||Date.now()>=expires){expireIfNeeded();return;}releasePage=1;refresh();});
+    back.addEventListener("click",()=>{if(!access||Date.now()>=expires){expireIfNeeded();return;}releasePage=1;back.disabled=true;back.textContent="Consultando inventario…";refresh();});
     actions.append(back);
   }
   if(Number.isSafeInteger(gh.next_page_estimate)&&gh.next_page_estimate>1){
     const more=element("button","Ver commits anteriores","secondary");more.type="button";
-    more.addEventListener("click",()=>{if(!access||Date.now()>=expires){expireIfNeeded();return;}releasePage=gh.next_page_estimate;refresh();});
+    more.addEventListener("click",()=>{if(!access||Date.now()>=expires){expireIfNeeded();return;}releasePage=gh.next_page_estimate;more.disabled=true;more.textContent="Consultando inventario…";refresh();});
     actions.append(more);
   }
   if(actions.childElementCount)panel.append(actions);
@@ -569,6 +584,8 @@ function renderRequestIntake(panel,data,selection){
     const invalid=cidInput.value.length>0&&!cidValid(cidInput.value);
     cidError.textContent=invalid?"El identificador debe tener 64 caracteres hexadecimales en minúsculas.":"";
     cidError.hidden=!invalid;
+    cidInput.setAttribute("aria-describedby","release-cid-error");
+    cidInput.setAttribute("aria-invalid",String(invalid));
     cidButton.disabled=state.busy||!cidValid(cidInput.value);
   };
   syncCidFeedback();
@@ -750,8 +767,10 @@ function renderBackup(container,b,envelopeStale){
   }
   const attempt=b.latest_attempt||b.latest;
   const dl=element("dl");
-  for(const [label,value] of [["Conjuntos encontrados",b.count],["Última captura",localDate(b.latest)],["Antigüedad",backupAgeLabel(b.latest)],["Último intento",attempt?localDate(attempt)+" · "+backupAgeLabel(attempt):"Sin verificar"],["Última copia completa",b.latest_complete?localDate(b.latest_complete)+" · "+backupAgeLabel(b.latest_complete):"Sin copia completa en el inventario"],["Frescura",b.freshness==="fresh"?"Reciente":b.freshness==="stale"||envelopeStale?"Vencido":"Sin verificar"],["Fuente",b.source?b.source.bucket+(b.source.prefix?"/"+b.source.prefix:""):"Sin declarar"],["Archivos esperados",b.files+" / "+(Number.isSafeInteger(b.expected)?b.expected:6)],["Tamaño",Number.isSafeInteger(b.bytes)?(b.bytes/1000000).toFixed(2)+" MB":"Sin verificar"],["Inventario",b.state==="inventory-complete"?"Completo":"Incompleto"],["Disponibilidad del recibo",backupAvailabilityLabel(b)],["Integridad (recibo remoto)",backupIntegrityLabel(b)],["Restauración (ensayo desechable)",backupRestoreLabel(b)],["Commit fuente del respaldo",validSha(b.source_commit)?b.source_commit:"Sin verificar"]])dl.append(element("dt",label),element("dd",value));
+  for(const [label,value] of [["Conjuntos encontrados",b.count],["Última captura",localDate(b.latest)],["Antigüedad",backupAgeLabel(b.latest)],["Último intento",attempt?localDate(attempt)+" · "+backupAgeLabel(attempt):"Sin verificar"],["Última copia completa",b.latest_complete?localDate(b.latest_complete)+" · "+backupAgeLabel(b.latest_complete):"Sin copia completa en el inventario"],["Frescura",b.freshness==="fresh"?"Reciente":b.freshness==="stale"||envelopeStale?"Vencido":"Sin verificar: sin salida del colector"],["Fuente",b.source?b.source.bucket+(b.source.prefix?"/"+b.source.prefix:""):"Sin declarar"],["Archivos esperados",b.files+" / "+(Number.isSafeInteger(b.expected)?b.expected:6)],["Tamaño",Number.isSafeInteger(b.bytes)?(b.bytes/1000000).toFixed(2)+" MB":"Sin verificar"],["Inventario",b.state==="inventory-complete"?"Completo":"Incompleto"],["Disponibilidad del recibo",backupAvailabilityLabel(b)],["Integridad (recibo remoto)",backupIntegrityLabel(b)],["Restauración (ensayo desechable)",backupRestoreLabel(b)],["Commit fuente del respaldo",backupSourceCommitLabel(b)]])dl.append(element("dt",label),element("dd",value));
   container.append(dl);
+  if(b.state!=="missing"&&!b.verification)container.append(element("p","Sin salida de verificación del colector en esta captura: el inventario no acredita integridad ni restauración.","note"));
+  if(attempt&&b.latest_complete&&attempt===b.latest_complete)container.append(element("p","El último intento y la última copia completa son el mismo grupo: el intento más reciente está completo.","note"));
   if(b.freshness==="stale")container.append(element("p","La última copia remota observada está vencida; no se presenta como respaldo actual. La reconciliación con A3 está pendiente.","note"));
   if(envelopeStale)container.append(element("p","Respaldos: valores de la última captura P1 obsoleta (vencidos); no se presentan como actuales.","note"));
 }
@@ -1111,6 +1130,10 @@ function renderActionScheduler(data){
 }
 
 // BAB: Agents module. Registered is not active; absent aggregate is unavailable.
+// Freshness label derives solely from the consumer state field
+// (bab_aggregate.aggregate: fresh iff age <= MAX_AGE_SECONDS = 900 s, portal
+// passes that state through unchanged); JS never recomputes its own threshold.
+function babFreshnessLabel(state){return state==="fresh"?"Reciente":state==="stale"?"Vencido":"Sin verificar";}
 function renderAgents(data){
   const container=$("agents");container.replaceChildren();
   container.append(element("h2","Agents (BAB)"));
@@ -1130,15 +1153,18 @@ function renderAgents(data){
   else activeValue=String(count(confirmedActive));
   const suffixed=v=>Number.isSafeInteger(v)?v+(stale?" vencido":""):count(v);
   if(stale)activeValue+=" vencido";
+  const totalRows=Array.isArray(a.agents)?a.agents.filter(r=>r&&typeof r.id==="string"&&/^A[1-9][0-9]?$/.test(r.id)).length:null;
+  const registeredShown=Number.isSafeInteger(counts.registered)?counts.registered:null;
   const grid=element("div",null,"metrics");
   if(stale)grid.className+=" note";
-  grid.append(metric("Agentes registrados",suffixed(counts.registered),"Presencia declarada"+(stale?" · vencido":"")),
-    metric("Sesiones activas",activeValue,"Distinto de registrado"+(stale?" · vencido":"")),
+  grid.append(metric("Agentes registrados",suffixed(counts.registered),(registeredShown!==null&&totalRows!==null?"Presencia declarada · "+registeredShown+" de "+totalRows+" filas":"Presencia declarada")+(stale?" · vencido":"")),
+    metric("Sesiones activas",activeValue,(totalRows!==null?"Distinto de registrado · sobre "+totalRows+" filas":"Distinto de registrado")+(stale?" · vencido":"")),
     metric("Bloqueos",suffixed(counts.blockers),"Abiertos reportados"+(stale?" · vencido":"")),
     metric("Mensajes pendientes",suffixed(counts.pending_messages),"Sin cuerpos ni PII"+(stale?" · vencido":"")),
-    metric("Frescura",a.state==="fresh"?"Reciente":"Vencido",capturedIso?localDate(capturedIso)+" · capturada hace "+durationAgo(capturedIso):"Sin verificar"));
+    metric("Frescura",babFreshnessLabel(a.state),capturedIso?localDate(capturedIso)+" · capturada hace "+durationAgo(capturedIso)+" · ventana de frescura del consumidor: 15 min (900 s)":"Sin verificar"));
   container.append(grid);
   if(stale)container.append(element("p","Captura BAB vencida hace "+durationAgo(capturedIso)+": los conteos son de la última captura y pueden estar vencidos.","note"));
+  if(registeredShown!==null&&totalRows!==null)container.append(element("p","Registrados: "+registeredShown+" de "+totalRows+" filas; las sesiones se cuentan sobre las "+totalRows+" filas. «Sin verificar» no significa inactivo.","note"));
   const list=element("dl");
   for(const row of Array.isArray(a.agents)?a.agents:[]){
     if(!row||typeof row.id!=="string"||!/^A[1-9][0-9]?$/.test(row.id))continue;
@@ -1162,11 +1188,20 @@ function render(data){
     const dl=element("dl");
     const isProd=item.environment==="production";
     const observedValue=isProd?(item.host_observed_at||null):(item.state==="not-provisioned"||item.availability==="not-provisioned"?null:item.observed_at);
+    const p0ProdCommit=isProd&&data.p0?.production?.commit_basis==="mounted-pointer"&&validSha(data.p0.production.commit)?data.p0.production.commit:null;
+    const installedSha=p0ProdCommit&&freshEvidence(data.p0,300000)?p0ProdCommit:null;
+    const commitLabel=isProd?(installedSha?"":p0ProdCommit?"Evidencia vencida":"Sin verificar"):"Sin observación de host";
     for(const [label,value] of [["Nombre físico",item.actual],["Etiqueta",item.tag],
       ["IP estática",item.network==="verified"?"Asociación verificada":item.network==="not-provisioned"?"No aplica (sin host)":"Sin verificar"],
       ["Snapshots disponibles",item.snapshots],["Observado",observedValue?localDate(observedValue):"Sin verificar"],
-      ["Commit observado",isProd?"Ver observabilidad":"Sin observación de host"],
-      ["Motivo",item.reason]]){dl.append(element("dt",label),element("dd",value??"Sin verificar"));}
+      ["Commit observado",commitLabel],
+      ["Motivo",item.reason]]){
+      const dd=element("dd");
+      if(label==="Commit observado"&&installedSha)dd.append(link(installedSha.slice(0,12),"#p0"));
+      else if(label==="Commit observado")dd.append(element("span",value??"Sin verificar"));
+      else dd.textContent=value??"Sin verificar";
+      dl.append(element("dt",label),dd);
+    }
     if(isProd){
       dl.append(element("dt","Hostname del host"),element("dd",typeof item.hostname==="string"&&/^ip-[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}$/.test(item.hostname)?item.hostname:"Sin verificar"));
       dl.append(element("dt","Nodo administrado"),element("dd",typeof item.node_id==="string"&&/^mi-[0-9a-f]{17}$/.test(item.node_id)?item.node_id:"Sin verificar"));
@@ -1196,6 +1231,10 @@ async function refresh(){
   }catch{if(g===generation){evidence=null;selectedRelease="";selectedArtifact=null;releasePage=1;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("action-scheduler").replaceChildren();$("agents").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
   finally{$("refresh").disabled=false;}
 }
+// Poll cadence is the client consultation cadence only: refresh() re-fetches
+// /api/overview with cache:"no-store" every 60 s while visible, but evidence
+// advances on collector cadences (fast/P0+host every 2 min, slow/P1 every
+// 30 min in collectors-template.json), so a capture may not change each poll.
 function schedulePoll(){
   clearTimeout(pollTimer);pollTimer=null;
   if(!access)return;
@@ -1220,4 +1259,4 @@ document.addEventListener("visibilitychange",onVisible);
 window.addEventListener("pageshow",expireIfNeeded);
 function logout(){clearSession();sessionStorage.removeItem(STORE);const url=new URL("/logout",config.authOrigin);url.search=new URLSearchParams({client_id:config.clientId,logout_uri:config.origin+"/"});location.assign(url.href);}
 $("theme").addEventListener("click",toggleTheme);$("login").addEventListener("click",login);$("refresh").addEventListener("click",refresh);$("logout").addEventListener("click",logout);
-(async()=>{try{const r=await fetch("/config.json",{cache:"no-store",credentials:"omit",redirect:"error"});if(!r.ok)throw Error("config");const c=await r.json();if(!validConfig(c))throw Error("config");config=c;$("login").disabled=false;if(!await callback())status("Acceso requerido.");}catch{clearSession();status("No fue posible completar el acceso.");}})();
+(async()=>{try{const r=await fetch("/config.json",{cache:"no-store",credentials:"omit",redirect:"error"});if(!r.ok)throw Error("config");const c=await r.json();if(!validConfig(c))throw Error("config");config=c;$("login").disabled=false;if(!await callback()){if(sessionRestoreMarked()){$("access").hidden=true;status("Restableciendo sesión…");await login();}else status("Acceso requerido.");}}catch{clearSession();status("No fue posible completar el acceso.");}})();
