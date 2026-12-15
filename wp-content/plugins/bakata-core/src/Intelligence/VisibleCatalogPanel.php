@@ -688,6 +688,16 @@ final class VisibleCatalogPanel
         echo '<section class="bk-card" id="bk-capture-controls"><h2>Control de captura completa</h2>';
         echo '<p>Recorrido por lotes del catálogo Dropi. No publica productos ni envía pedidos. Los botones registran señales locales; la ejecución depende de la política admitida y del lector operativo.</p>';
         if ($state['cancelled']) {
+            $censusBadge=['Solicitud de censo: Cancelada','error'];
+        } elseif ($request!==null && $state['paused']) {
+            $censusBadge=['Solicitud de censo: En pausa','warning'];
+        } elseif ($request!==null) {
+            $censusBadge=['Solicitud de censo: Activa','success'];
+        } else {
+            $censusBadge=['Solicitud de censo: Sin solicitud activa','muted'];
+        }
+        echo '<p>'.AdminCharts::badge($censusBadge[0],$censusBadge[1]).'</p>';
+        if ($state['cancelled']) {
             echo '<p role="status"><strong>Cancelación registrada.</strong> No se reservarán nuevas ventanas; una ventana ya reservada no se interrumpe. Requiere conciliación del operador antes de otra ronda.</p>';
         } elseif ($request!==null && $state['paused']) {
             echo '<p role="status"><strong>Captura pausada.</strong> No se reservarán nuevas ventanas. Referencia: <code>'.esc_html($request['request_id']).'</code></p>';
