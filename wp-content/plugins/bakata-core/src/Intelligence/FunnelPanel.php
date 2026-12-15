@@ -148,7 +148,7 @@ final class FunnelPanel
             ['label'=>'Bloqueados','value'=>number_format($data['policy']['counts']['states']['blocked'],0,',','.'),'hint'=>'Requisito excluyente','tone'=>'error'],
             ['label'=>'Prioritarios','value'=>number_format($data['policy']['counts']['bands']['priority-candidate'],0,',','.'),'hint'=>'Banda 85-100','tone'=>'success'],
         ]);
-        echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto</th><th>Estado</th><th>Banda</th><th>Total</th><th>Margen bps</th><th>CPA máx</th><th>Equilibrio</th><th>Bloqueos</th></tr></thead><tbody>';
+        echo '<div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">Embudo comercial observado</caption><thead><tr><th scope="col">Producto</th><th scope="col">Estado</th><th scope="col">Banda</th><th scope="col">Total</th><th scope="col">Margen bps</th><th scope="col">CPA máx</th><th scope="col">Equilibrio</th><th scope="col">Bloqueos</th></tr></thead><tbody>';
         foreach ($data['candidates'] as $candidate) {
             echo '<tr><td>'.esc_html($candidate['title']).'<br><span class="bk-muted">'.esc_html($candidate['product_ref']).'</span></td>'
                 .'<td>'.esc_html($candidate['policy_state']).'</td>'
@@ -185,7 +185,7 @@ final class FunnelPanel
             ['label'=>'Para validación','value'=>number_format($bands['validation-candidate'],0,',','.'),'hint'=>'Banda 70-84'],
             ['label'=>'Bloqueados','value'=>number_format($states['blocked'],0,',','.'),'hint'=>'Requisito excluyente','tone'=>'error'],
         ]);
-        echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto</th><th>Estado</th><th>Banda</th><th>Total</th><th>Bloqueos</th></tr></thead><tbody>';
+        echo '<div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">Política de recomendación comercial</caption><thead><tr><th scope="col">Producto</th><th scope="col">Estado</th><th scope="col">Banda</th><th scope="col">Total</th><th scope="col">Bloqueos</th></tr></thead><tbody>';
         foreach ($data['candidates'] as $candidate) {
             echo '<tr><td>'.esc_html($candidate['product_ref']).'</td><td>'.esc_html($candidate['state']).'</td>'
                 .'<td>'.esc_html($candidate['band']??'Sin clasificar').'</td>'
@@ -216,7 +216,7 @@ final class FunnelPanel
             ['label'=>'En revisión','value'=>number_format($data['counts']['review'],0,',','.'),'hint'=>'Requieren datos o decisión','tone'=>'warning'],
             ['label'=>'Bloqueados','value'=>number_format($data['counts']['blocked'],0,',','.'),'hint'=>'Evidencia inválida o vencida','tone'=>'error'],
         ]);
-        echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>#</th><th>Producto</th><th>Estado</th><th>Stock reportado</th><th>Razones</th></tr></thead><tbody>';
+        echo '<div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">Ranking observado</caption><thead><tr><th scope="col">#</th><th scope="col">Producto</th><th scope="col">Estado</th><th scope="col">Stock reportado</th><th scope="col">Razones</th></tr></thead><tbody>';
         foreach ($data['ranking'] as $row) {
             echo '<tr><td>'.esc_html((string)$row['position']).'</td><td>'.esc_html($row['candidate_id']).'</td>'
                 .'<td>'.esc_html($row['state']).'</td><td>'.esc_html($row['stock_reported']===null?'Desconocido':(string)$row['stock_reported']).'</td>'
@@ -294,7 +294,7 @@ final class FunnelPanel
                 echo '<p>Selecciona hasta 20 observaciones elegibles de esta página sin solicitud registrada. El lote solo registra intenciones locales; no ejecuta búsquedas.</p>';
             }
             $labels=self::observedFlagLabels();
-            echo '<div class="bk-scroll"><table class="widefat striped"><thead><tr>'.($batchOpen?'<th scope="col">Seleccionar</th>':'').'<th>Producto / SKU</th><th>Precio mostrado / sugerido</th><th>Stock</th><th>Estado</th><th>Evidencia pendiente</th><th>Investigación</th></tr></thead><tbody>';
+            echo '<div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">Fase 1 · Candidatos reales observados</caption><thead><tr>'.($batchOpen?'<th scope="col">Seleccionar</th>':'').'<th scope="col">Producto / SKU</th><th scope="col">Precio mostrado / sugerido</th><th scope="col">Stock</th><th scope="col">Estado</th><th scope="col">Evidencia pendiente</th><th scope="col">Investigación</th></tr></thead><tbody>';
             foreach ($rows as $r) {
                 $number=static fn($n)=>$n===null?'Desconocido':number_format($n,0,',','.');
                 echo '<tr>';
@@ -339,7 +339,7 @@ final class FunnelPanel
         $labels=['blocked'=>'Bloqueados','review'=>'Revisión','excluded'=>'Excluidos','watch'=>'En seguimiento','shortlisted'=>'Preseleccionados'];
         $bars=[]; foreach ($labels as $key=>$label) $bars[]=['label'=>$label,'value'=>$d['counts'][$key],'tone'=>'primary'];
         echo '<section class="bk-card">'.AdminCharts::bars('Estados de filtrado',$bars).'</section>';
-        echo '<h2>Candidatos en revisión de evidencia</h2><p>La prioridad de investigación no es un ranking comercial; toda evidencia sigue siendo sintética y no habilita pruebas.</p><div style="overflow-x:auto"><table class="widefat striped" id="bk-funnel-products"><thead><tr><th>Producto</th><th>Evidencia y prioridad</th><th>Mercado</th><th>Escenario mediano (sintético)</th><th>Motivos y bloqueos</th></tr></thead><tbody>';
+        echo '<h2>Candidatos en revisión de evidencia</h2><p>La prioridad de investigación no es un ranking comercial; toda evidencia sigue siendo sintética y no habilita pruebas.</p><div class="bk-scroll"><table class="widefat striped" id="bk-funnel-products"><caption class="screen-reader-text">Candidatos en revisión de evidencia</caption><thead><tr><th scope="col">Producto</th><th scope="col">Evidencia y prioridad</th><th scope="col">Mercado</th><th scope="col">Escenario mediano (sintético)</th><th scope="col">Motivos y bloqueos</th></tr></thead><tbody>';
         foreach ($d['rows'] as $r) {
             $screening=$r['screening']??null;
             echo '<tr><td><strong>'.esc_html($r['title']).'</strong><br>'.esc_html($r['product_ref']).'</td><td>';

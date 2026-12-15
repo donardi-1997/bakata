@@ -50,7 +50,7 @@ final class MarketingCenterPanel
         return isset($_GET[$key])&&is_string($_GET[$key])?sanitize_text_field(wp_unslash($_GET[$key])):'';
     }
     private static function table(array $rows,bool $variants,array $selection=[]):void {
-        echo '<div style="overflow-x:auto"><table class="widefat striped"><caption class="screen-reader-text">'
+        echo '<div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">'
             .($variants?'Creatividades':'Campañas').'</caption><thead><tr>';
         foreach(['Identificador','Impresiones / clics','CTR','CPC / CPM','Inversión','Pedidos / retenidos','CPA colocado / retenido',
                  'ROAS retenido','Contribución antes de fijos','Revisión'] as $h)
@@ -91,7 +91,7 @@ final class MarketingCenterPanel
         $labels=['fresh'=>'Publicación disponible','missing'=>'Sin publicación','stale'=>'Publicación vencida','invalid'=>'Publicación inválida'];
         echo '<p role="status">'.esc_html($labels[$p['status']]).'</p>';
         $d=$p['data'];
-        if($d===null){echo '</div>';return;}
+        if($d===null){echo AdminCharts::emptyState('Sin datos de marketing publicados','No hay una publicación de marketing disponible para mostrar.').'</div>';return;}
         $selection=self::selection($d);
         $requested=array_intersect_key($_GET,$selection);
         if ($requested!==[] && !self::matchesSelection($d,wp_unslash($requested))) {

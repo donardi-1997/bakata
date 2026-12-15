@@ -90,9 +90,9 @@ final class VisibleTrendRadar
             'evidence'=>['product_ref'=>$row['identity'],'as_of'=>$today,'markets'=>$markets,'local_sellers'=>$local],
             'commercial_authorized'=>false,'dispatch_authorized'=>false];
     }
-    private static function statusSelect(string $name,string $value): void
+    private static function statusSelect(string $name,string $value,string $ariaLabel): void
     {
-        echo '<select name="'.esc_attr($name).'">';
+        echo '<select name="'.esc_attr($name).'" aria-label="'.esc_attr($ariaLabel).'">';
         foreach (['omit'=>'Sin investigar','reviewed'=>'Muestra revisada','partial'=>'Parcial','unavailable'=>'No disponible'] as $k=>$label)
             echo '<option value="'.esc_attr($k).'"'.selected($value,$k,false).'>'.esc_html($label).'</option>';
         echo '</select>';
@@ -128,7 +128,7 @@ final class VisibleTrendRadar
         foreach (self::MARKETS as $country=>$label) {
             $m=$input['markets'][$country];$prefix='bk_trend[markets]['.$country.']';
             echo '<details'.($m['status']!=='omit'?' open':'').'><summary>'.esc_html($label).'</summary><p>';
-            self::statusSelect($prefix.'[status]',$m['status']);
+            self::statusSelect($prefix.'[status]',$m['status'],$label);
             self::field($prefix.'[date]','Fecha UTC',$m['date'],10,'date');
             self::field($prefix.'[queries]','Referencias de consultas (coma)',$m['queries'],1290);
             self::field($prefix.'[evidence]','Referencia de muestra',$m['evidence'],128);
@@ -136,7 +136,7 @@ final class VisibleTrendRadar
         }
         $m=$input['local_sellers'];$prefix='bk_trend[local_sellers]';
         echo '<h3>Competencia comercial en Colombia</h3><p>';
-        self::statusSelect($prefix.'[status]',$m['status']);
+        self::statusSelect($prefix.'[status]',$m['status'],'Competencia comercial en Colombia');
         self::field($prefix.'[date]','Fecha UTC',$m['date'],10,'date');
         self::field($prefix.'[sources]','Referencias de fuentes (coma)',$m['sources'],1290);
         self::field($prefix.'[evidence]','Referencia de muestra',$m['evidence'],128);

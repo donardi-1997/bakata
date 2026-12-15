@@ -65,7 +65,7 @@ final class CommercialCenterPanel
         echo '<label for="bk-center-file">Exportación JSON (máximo 256 KiB)</label> <input id="bk-center-file" name="snapshot" type="file" accept=".json,application/json" required> ';
         submit_button('Cargar vista','primary','bk_center_load',false);
         echo '</form><p>Vista temporal individual de 15 minutos. No cargar datos personales ni secretos.</p>';
-        if ($d===null) { echo '</details><h2>Sin vista comercial cargada</h2></div>'; return; }
+        if ($d===null) { echo '</details>'.AdminCharts::emptyState('Sin vista comercial cargada').'</div>'; return; }
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::CLEAR).'">';
         wp_nonce_field(self::CLEAR,'bk_center_nonce',false);
         submit_button('Eliminar vista','secondary','bk_center_clear',false);

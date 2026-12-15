@@ -65,7 +65,7 @@ final class OperationalCenterPanel
             if ($published['published_at']!==null) echo 'Última actualización UTC: '.esc_html(gmdate('Y-m-d H:i:s',$published['published_at']));
             echo ' · Refresca esta página para consultar la última publicación.</p>';
         }
-        if ($d===null) { echo ($auto?'':'</details>').'<h2>Sin vista operativa cargada</h2></div>'; return; }
+        if ($d===null) { echo ($auto?'':'</details>').AdminCharts::emptyState('Sin vista operativa cargada').'</div>'; return; }
         if (!$auto) {
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::CLEAR).'">';
         wp_nonce_field(self::CLEAR,'bk_operational_nonce',false);
@@ -82,7 +82,7 @@ final class OperationalCenterPanel
             ['label'=>'Capacidad de pérdida restante','value'=>CommercialCenterSnapshot::money($b['available_loss_minor']),'hint'=>'Límite modelado, no saldo bancario'],
             ['label'=>'Incidentes de presupuesto','value'=>(string)$b['breach_count'],'hint'=>'Registrados en la instantánea','tone'=>$b['breach_count']>0?'error':'muted'],
         ]);
-        echo '<details class="bk-card bk-collapsible" id="bk-operational-budget-detail"'.($b['status']==='frozen-for-review'||$b['breach_count']>0?' open':'').'><summary>Desglose del presupuesto</summary><div class="bk-scroll"><table class="widefat striped"><thead><tr><th>Concepto</th><th>Gasto directo</th><th>Capacidad de pérdida</th></tr></thead><tbody>';
+        echo '<details class="bk-card bk-collapsible" id="bk-operational-budget-detail"'.($b['status']==='frozen-for-review'||$b['breach_count']>0?' open':'').'><summary>Desglose del presupuesto</summary><div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">Desglose del presupuesto</caption><thead><tr><th scope="col">Concepto</th><th scope="col">Gasto directo</th><th scope="col">Capacidad de pérdida</th></tr></thead><tbody>';
         foreach (['Límite'=>['direct_cap_minor','loss_cap_minor'],'Reservado'=>['reserved_spend_minor','reserved_loss_minor'],'Consumido'=>['consumed_spend_minor','consumed_loss_minor'],'Disponible'=>['available_spend_minor','available_loss_minor'],'Déficit'=>['spend_deficit_minor','loss_deficit_minor']] as $label=>$keys) {
             echo '<tr><th scope="row">'.esc_html($label).'</th><td>'.self::money($b[$keys[0]]).'</td><td>'.self::money($b[$keys[1]]).'</td></tr>';
         }
@@ -101,7 +101,7 @@ final class OperationalCenterPanel
         echo '<form class="bk-card bk-commerce-filters" method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><div class="bk-filters"><label for="bk-operational-query">Referencia de producto<input id="bk-operational-query" name="bk_q" maxlength="128" value="'.esc_attr($q).'"></label><label for="bk-operational-state">Estado<select id="bk-operational-state" name="bk_state"><option value="">Todos</option>';
         foreach (OperationalCenterSnapshot::STATES as $k=>$label) echo '<option value="'.esc_attr($k).'"'.selected($state,$k,false).'>'.esc_html($label).'</option>';
         echo '</select></label><div class="bk-product__actions">'; submit_button('Filtrar','secondary','bk_operational_filter',false);
-        echo ' <a class="button" href="'.esc_url($link(['page'=>self::SLUG])).'">Limpiar filtros</a> <a class="button" href="'.esc_url($link(['page'=>'bakata-commercial-center','bk_q'=>$q])).'">Buscar en Decisiones</a> <a class="button" href="'.esc_url($link(['page'=>'bakata-marketing-center'])).'">Resultados de marketing</a></div></div></form><div class="bk-scroll"><table id="bk-operational-products" class="widefat striped"><thead><tr><th>Producto / estado</th><th>Resultados</th><th>Próximo plan</th><th>Revisión y experimentos</th></tr></thead><tbody>';
+        echo ' <a class="button" href="'.esc_url($link(['page'=>self::SLUG])).'">Limpiar filtros</a> <a class="button" href="'.esc_url($link(['page'=>'bakata-commercial-center','bk_q'=>$q])).'">Buscar en Decisiones</a> <a class="button" href="'.esc_url($link(['page'=>'bakata-marketing-center'])).'">Resultados de marketing</a></div></div></form><div class="bk-scroll"><table id="bk-operational-products" class="widefat striped"><caption class="screen-reader-text">Seguimiento comercial</caption><thead><tr><th scope="col">Producto / estado</th><th scope="col">Resultados</th><th scope="col">Próximo plan</th><th scope="col">Revisión y experimentos</th></tr></thead><tbody>';
         $rows=OperationalCenterSnapshot::filter($d['rows'],$state,$q);
         foreach ($rows as $r) {
             echo '<tr><td><strong>'.esc_html($r['product_ref']).'</strong><br>'.esc_html(OperationalCenterSnapshot::STATES[$r['state']]).'<br>Recomendación: '.esc_html(CommercialCenterSnapshot::ACTIONS[$r['recommendation']]).'<br>'.esc_html(CommercialCenterSnapshot::DEMAND[$r['demand']??'']??'Sin demanda revisada').'<p class="bk-commerce-search"><a href="'.esc_url($link(['page'=>'bakata-commercial-center','bk_q'=>$r['product_ref']])).'">Buscar decisión</a></p></td>';
