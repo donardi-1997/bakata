@@ -10,14 +10,93 @@ private `172.26.7.217`, SSM `mi-00a0a0f9c8820db5c`) on 2026-12-15.
 | `bakata-prod-backup` | `/usr/local/sbin/bakata-prod-backup` | Verified local backup matching the existing candidate contract: `database.sql.gz`, `wordpress.tar.gz`, `SHA256SUMS`, `receipt.json`, plus `restore-drill.json` when a drill is recorded. |
 | `bakata-prod-backup.service` / `.timer` | `/etc/systemd/system/` | Daily backup at 08:30 UTC with a randomized delay. |
 | `bakata-wp-proxy.service` | `/etc/systemd/system/` | Permanent replacement for the transient `cutover-wp-proxy.service`. Resolves the WordPress container IP at start, so it survives container re-creation and reboot. |
-| `enable-catalog-proxy.sh` | operator-run on the host | Idempotent, backed-up and linted enablement of `BAKATA_COMMERCE_PROXY_CONFIG` in `wp-config.php`, with `--check`, `--apply` and `--rollback`. `--apply` verifies the login smoke (HTTP 200) and automatically restores the previous backup if the post-replace lint, the graceful reload or the smoke fails; temporary candidate/rollback files are removed on every exit. Run only after the client mount exists. |
+| `enable-catalog-proxy.sh` | operator-run on the host | Idempotent, backed-up and linted enablement of `BAKATA_COMMERCE_PROXY_CONFIG` in `wp-config.php`, with `--check`, `--apply` and `--rollback [--allow-unpinned]`. `--apply` verifies the login smoke (HTTP 200) plus the C1 transport+wiring smoke, and automatically restores the previous backup if the post-replace lint, the graceful reload or either smoke fails; `--rollback` verifies the backup's persisted `.sha256` pin (or an explicit `--allow-unpinned` when no pinned candidate exists) and rechecks final lint, graceful and login after restoring. Temporary candidate/rollback files are removed on every exit of the mutating routes. Run only after the client mount exists. |
 
 `enable-catalog-proxy.sh` stages its candidate and rollback copies in the
-parent of the `_data` webroot (same filesystem, outside the webroot), keeps
-them `0600` until lint passes, then applies the exact `wp-config.php` mode and
-aborts if that mode exceeds `0644`. `--apply` and `--rollback` take
-`/run/lock/bakata-candidate-ops.lock` non-blocking and abort when it is held;
-`--check` is read-only and deliberately takes no lock.
+parent of the `_data` webroot (same filesystem — a device guard rejects a
+staging directory on another filesystem — and outside the webroot), keeps
+them `0600` until lint passes, then applies the exact `wp-config.php` mode,
+verifies it after `chmod`, and aborts if that mode exceeds `0644`. The same
+post-`chmod` mode verification runs on the rollback and automatic-restore
+paths. `--apply` and `--rollback` take
+`/run/lock/bakata-candidate-ops.lock` non-blocking and abort with exit `6`
+when it is held; the cleanup trap is installed on those mutating routes.
+`--check` is read-only, writes nothing and deliberately takes no lock.
+Extra arguments beyond the second are rejected with the usage text and
+exit `2`.
+
+When the constant is already defined, the script only exits `0` after
+linting the config and running the same C1 smoke; it never writes in that
+path. In `--apply` mode the shared flock is taken **before** the smoke
+(exit `6`, without writes, when the lock is busy). In `--check` mode there
+is no lock, but an already-defined `--check` still **executes the real
+external C1 transport probe** (a read-only GET through the proxy with no
+integration token); it is not a purely local check.
+
+### C1 smoke (transport + wiring, no guard bypass)
+
+The smoke deliberately avoids the WordPress HTTP helper for the provider:
+that helper is reserved to the reviewed connector caller by a priority
+guard, and the smoke must not try to satisfy, evade or falsify that guard
+(no scripts inside the connector directory, no forged backtraces). It is
+split in two pieces, both run as `www-data` from a PHP snippet on stdin:
+
+1. **Piece A — wiring, no network.** Load WordPress and scan administrators
+   by ID until one with `manage_woocommerce` is found (the first
+   administrator is not assumed capable). Verify the constant is defined
+   with the exact expected value, `CatalogProxy` is registered on
+   `pre_http_request`, `config.json` is readable and valid JSON with proxy
+   exactly `https://bakata-commerce-proxy:8443`, the credential is
+   non-empty with the `wordpress:` prefix, and `proxy_ca`/`provider_ca`
+   are readable files holding a structurally valid PEM certificate.
+   Credential values are never printed.
+2. **Piece B — real transport.** A direct libcurl request (no WordPress
+   HTTP helper) through the proxy, using the mounted config's proxy,
+   credential and both CA files, to
+   `https://api.dropi.co/integrations/categories/` with no integration
+   token. Redirects are off, peer/host verification is on for both legs
+   (`VERIFYHOST=2`) and TLS is never below 1.2 where applicable. An origin
+   HTTP response with curl errno `0` (for example `401`) is success; a
+   proxy `407`, any transport/TLS error, a timeout or no response is
+   failure.
+
+The snippet prints exactly `c1-smoke-ok http=<code>` only on success, and
+the shell requires both exit `0` **and** that marker line (`grep`); any
+early termination without the marker is a failure. Deadlines: outer
+`timeout -k 5 45`, an internal 40s deadline starting before `wp-load`
+(`set_time_limit(40)` when available), and HTTP connect/total timeouts
+bounded by the remaining time (at most 5s/20s). Killing the `docker exec`
+client does not guarantee the PHP process inside the container is killed;
+the probe is a read-only GET, so a lingering probe cannot mutate data.
+
+### Rollback details
+
+Explicit `--rollback` restores the newest **pinned** backup. The pin is
+verified before staging, and the staged copy's `sha256` is re-verified
+against the same pin immediately before the atomic `mv`, closing the
+backup→staging TOCTOU window. If the selected pinned backup is not the
+most recent backup overall, a warning is printed to stdout before the
+`mv`. After the `mv`, the final lint runs before the graceful reload,
+then the login smoke. `--allow-unpinned` applies only when **no** pinned
+candidate exists at all; with a pinned candidate present the pinned path
+is always used. The automatic restore (`restore_previous`) likewise
+verifies the pin of the backup it just created and re-verifies the staged
+copy before `mv`; pin, `chown`, `chmod`, lint, graceful or login failures
+there are hard failures (exit `1`, nothing warn-only) and the backup is
+left preserved for manual intervention.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success (`check-ok`, already-defined smoke passed, applied, or rolled back). |
+| `1` | Operational failure, including automatic-restore and explicit-rollback failures and their lint/graceful/login steps. |
+| `2` | Usage (including more than two arguments), wrong host, not root, missing wp-config/volume/staging-device mismatch, mode more permissive than `0644`, no backup, backup pin mismatch, or unpinned rollback refused. |
+| `3` | Client mount absent in the WP container, or client config/CA files not readable by `www-data`. |
+| `4` | Constant state invalid: unexpected value, multiple/commented/repeated mentions, or unrecognized state. |
+| `5` | Lint failure, or candidate mode-verification failure. |
+| `6` | Shared lock `/run/lock/bakata-candidate-ops.lock` busy or cannot be opened. |
+| `7` | Already-defined C1 smoke failed. |
 
 ## Install
 
