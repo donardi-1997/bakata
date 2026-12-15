@@ -69,7 +69,8 @@ class BprQaArtifactTests(unittest.TestCase):
             bootstrap = archive.read("wp-content/plugins/bakata-core/bakata-core.php")
             self.assertIn(b"SessionCatalogRelease::register()", bootstrap)
             self.assertFalse(any("catalog-authorization" in name or "catalog-split-recovery" in name
-                                 or "catalog-legacy-recovery" in name for name in archive.namelist()))
+                                 or "catalog-legacy-recovery" in name or "catalog-deferred-completion" in name
+                                 for name in archive.namelist()))
         scratch = self.root / "bakata-stage-actual"
         scratch.mkdir(mode=0o700)
         staged = stage_consolidated(scratch, target, report["artifact_sha256"], commit, root)

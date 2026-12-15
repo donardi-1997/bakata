@@ -1,14 +1,52 @@
 <?php
 declare(strict_types=1);
 namespace Bakata\Core\Intelligence {
+    // Faithful enough to VisibleCatalogPanel: second-precision observed_at, identity, digest,
+    // PK replay/conflict and all-or-nothing failure.
     final class VisibleCatalogPanel {
-        public static function decode(string $json,int $now): array { return json_decode($json,true,12,JSON_THROW_ON_ERROR)['rows']; }
-        public static bool $fail=false;
+        public static array $rows=[];
         public static array $writes=[];
+        public static array $observed=[];
+        public static array $results=[];
+        public static bool $fail=false;
+        public static int $forceCount=-1;
+        public static function decode(string $json,int $now): array {
+            $data=json_decode($json,true,12,JSON_THROW_ON_ERROR);
+            $at=$data['captured_at']??null;
+            if (!is_string($at)||preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z\z/D',$at)!==1) throw new \InvalidArgumentException('Time');
+            $dt=\DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:s.v\Z',$at,new \DateTimeZone('UTC'));
+            if (!$dt||$dt->format('Y-m-d\TH:i:s.v\Z')!==$at||$dt->getTimestamp()>$now+300) throw new \InvalidArgumentException('Time');
+            $out=[];
+            foreach ($data['rows'] as $row) {
+                if (!is_array($row)||!isset($row['external_id'],$row['store'])) throw new \InvalidArgumentException('Fields');
+                $identity=hash('sha256',json_encode([$row['store'],(string)$row['external_id']],JSON_THROW_ON_ERROR));
+                foreach (['display_price','suggested_price','display_stock'] as $f) {
+                    $v=$row[$f]??'';
+                    if ($v!==''&&(!is_string($v)||preg_match('/\A[0-9]{1,12}\z/D',$v)!==1)) throw new \InvalidArgumentException('Number');
+                }
+                $payload=json_encode($row,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);
+                $out[]=['identity'=>$identity,'observed_at'=>$at,'payload'=>$payload,'digest'=>hash('sha256',$payload)];
+            }
+            return $out;
+        }
         public static function persist(array $rows,int $owner): array {
             if (self::$fail) throw new \RuntimeException('Synthetic archive failure');
-            self::$writes[]=array_column($rows,'external_id');
-            return ['inserted'=>count($rows),'replayed'=>0];
+            $prior=self::$rows;
+            try {
+                $inserted=0;$replayed=0;
+                foreach ($rows as $r) {
+                    $key=$r['identity'].'|'.$r['observed_at'];
+                    if (isset(self::$rows[$key])) {
+                        if (!hash_equals(self::$rows[$key],$r['digest'])) throw new \InvalidArgumentException('Conflict');
+                        ++$replayed;continue;
+                    }
+                    self::$rows[$key]=$r['digest'];++$inserted;
+                }
+            } catch (\Throwable $e) { self::$rows=$prior; throw $e; }
+            if (self::$forceCount>=0) return ['inserted'=>self::$forceCount,'replayed'=>0];
+            self::$writes[]=array_map(static fn($r)=>json_decode($r['payload'],true)['external_id'],$rows);
+            foreach ($rows as $r) self::$observed[]=$r['observed_at'];
+            return self::$results[]=['inserted'=>$inserted,'replayed'=>$replayed];
         }
     }
 }
@@ -30,6 +68,10 @@ namespace {
     function check_ajax_referer(...$args): bool {return $GLOBALS['nonce_ok'];}
     function get_option($key,$default=null) {return $GLOBALS['checkpoint']??$default;}
     function update_option($key,$value,$autoload): bool {
+        if (isset($GLOBALS['fail_save_at'])) {
+            if ($GLOBALS['fail_save_at']<=1) { unset($GLOBALS['fail_save_at']); return false; }
+            --$GLOBALS['fail_save_at'];
+        }
         if (($GLOBALS['fail_commit']??false)&&$value['state']!=='reserved'&&($GLOBALS['checkpoint']['attempt_phase']??null)==='checkpoint-unconfirmed') return false;
         $GLOBALS['checkpoint']=$value;return true;
     }
@@ -42,8 +84,20 @@ namespace {
     function wp_send_json_error($data,$code=400): never {throw new Response(false,$data,$code);}
     final class Database {
         public string $prefix='wp_';
+        public static bool $lockAvailable=true;
+        public static ?int $loseLockAt=null;
+        private static int $used=0;
+        public static function reset(): void {self::$lockAvailable=true;self::$loseLockAt=null;self::$used=0;}
         public function prepare($query,...$args): string {return $query;}
-        public function get_var($query): string {return '1';}
+        public function get_var($query): ?string {
+            if (str_contains($query,'GET_LOCK')) return self::$lockAvailable?'1':'0';
+            if (str_contains($query,'IS_USED_LOCK')) {
+                ++self::$used;
+                if (self::$loseLockAt!==null&&self::$used>=self::$loseLockAt) return '0';
+                return '1';
+            }
+            return '1';
+        }
     }
     final class JPIODFW_ProductsModel {
         public static array $offsets=[];
@@ -51,14 +105,22 @@ namespace {
         public static ?string $failure=null;
         public static bool $fail=false;
         public static bool $bad_projection=false;
+        public static ?int $modeCount=null;
+        public static ?int $modeStart=null;
+        public static ?array $modeIds=null;
+        public static bool $modeEmptySuccess=false;
+        public static function resetModes(): void {self::$modeCount=null;self::$modeStart=null;self::$modeIds=null;self::$modeEmptySuccess=false;}
         public static function GetInstance(): self {return new self();}
         public function getProducts(...$args): array|string {
             self::$offsets[]=$args[1];self::$sizes[]=$args[0];
             if(self::$failure!==null)return self::$failure;
             if(self::$fail)return ['isSuccess'=>false];
             if(self::$bad_projection)return ['isSuccess'=>true,'objects'=>[(object)['id'=>'1']]];
+            if(self::$modeEmptySuccess)return ['isSuccess'=>true,'objects'=>[]];
+            $ids=self::$modeIds;
+            if($ids===null){$count=self::$modeCount??$args[0];$start=self::$modeStart??$args[1]+1;$ids=[];for($i=0;$i<$count;$i++)$ids[]=(string)($start+$i);}
             $rows=[];
-            for($i=1;$i<=$args[0];$i++)$rows[]=(object)['id'=>(string)($args[1]+$i),'name'=>'Synthetic','store'=>(object)['id'=>2,'store'=>'bakata.store']];
+            foreach($ids as $id)$rows[]=(object)['id'=>$id,'name'=>'Synthetic','store'=>(object)['id'=>2,'store'=>'bakata.store']];
             return ['isSuccess'=>true,'objects'=>$rows];
         }
     }
@@ -86,9 +148,426 @@ namespace {
     function checkpoint(int $pages,int $target,string $state): array {
         return ['version'=>1,'owner'=>1,'pages'=>$pages,'ids'=>$pages?array_map('strval',range(1,$pages*10)):[],'at'=>0,'state'=>$state,'target_pages'=>$target];
     }
+    // ---- Deferred completion harness: each grant variant runs in its own process (constants are immutable).
+    function completionRow(string $id): array {
+        return ['external_id'=>$id,'sku'=>'','title'=>'Synthetic','display_price'=>'','suggested_price'=>'','display_stock'=>'','category'=>'','warehouse'=>'','store'=>'bakata.store'];
+    }
+    function completionHalf(array $ids,?int $at=null): array {
+        $rows=[];foreach($ids as $id)$rows[]=completionRow((string)$id);
+        return ['grant'=>str_repeat('a',64),'captured_at'=>$at??time()-600,'ids'=>array_map('strval',$ids),'rows'=>$rows];
+    }
+    function completionBase(): array {
+        return ['version'=>2,'owner'=>1,'target_pages'=>1000,'pages'=>606,
+            'ids'=>array_map('strval',range(1,6060)),'at'=>0,'covered'=>range(1,606),
+            'blocked'=>[607=>['phase'=>'provider-unconfirmed','code'=>'transport','at'=>1]],
+            'last_page'=>606,'state'=>'ready','range_start'=>608,'range_end'=>1000,'cursor'=>608,'paused'=>false,
+            'deferred_split'=>['page'=>607,'prior_id'=>6060,'stage'=>completionHalf(range(6061,6065))]];
+    }
+    function resetCompletionGlobals(?array $checkpoint): void {
+        $GLOBALS['checkpoint']=$checkpoint;
+        JPIODFW_ProductsModel::$offsets=[];JPIODFW_ProductsModel::$sizes=[];
+        JPIODFW_ProductsModel::$failure=null;JPIODFW_ProductsModel::$fail=false;JPIODFW_ProductsModel::$bad_projection=false;
+        JPIODFW_ProductsModel::resetModes();
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$rows=[];
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$writes=[];
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$observed=[];
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$results=[];
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$fail=false;
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$forceCount=-1;
+        Database::reset();
+        unset($GLOBALS['fail_save_at'],$GLOBALS['fail_commit']);
+    }
+    function defineCompletionGrant(array $s,array $overrides=[],array $unset=[]): array {
+        $g=array_merge(['page'=>607,'expires_at'=>time()+600,'checkpoint_sha256'=>hash('sha256',serialize($s)),'transport_verified'=>true],$overrides);
+        foreach($unset as $key)unset($g[$key]);
+        define('BAKATA_DROPI_CATALOG_DEFERRED_COMPLETION',$g);
+        return $g;
+    }
+    function completionRecover(bool $ok=true,array $extra=[]): array {
+        return request('recover',array_merge(['expected_page'=>'607','confirm'=>'deferred-607'],$extra),$ok);
+    }
+    function completionAttemptSetup(string $phase,?string $code=null,bool $second=true): array {
+        $base=completionBase();
+        $g=defineCompletionGrant($base);
+        $attempt=['grant'=>hash('sha256',serialize($g)),'deferred_sha256'=>hash('sha256',serialize($base['deferred_split'])),
+            'phase'=>$phase,'started_at'=>time()-60,'code'=>$code,'second'=>null];
+        if($second){$half=completionHalf(range(6066,6070));$half['grant']=$attempt['grant'];$attempt['second']=$half;}
+        $s=$base;$s['deferred_attempt']=$attempt;
+        resetCompletionGlobals($s);
+        return $s;
+    }
+    function completionGrantScenario(string $variant): void {
+        $base=completionBase();resetCompletionGlobals($base);
+        $g=['page'=>607,'expires_at'=>time()+600,'checkpoint_sha256'=>hash('sha256',serialize($base)),'transport_verified'=>true];
+        $expect=false;$recover=false;
+        switch($variant){
+            case 'no_grant': break;
+            case 'transport_false': $g['transport_verified']=false;break;
+            case 'transport_int': $g['transport_verified']=1;break;
+            case 'transport_string': $g['transport_verified']='true';break;
+            case 'transport_null': $g['transport_verified']=null;break;
+            case 'transport_missing': unset($g['transport_verified']);break;
+            case 'not_array': $g='grant';break;
+            case 'extra_key': $g['extra']=1;break;
+            case 'page_string': $g['page']='607';break;
+            case 'page_wrong': $g['page']=608;break;
+            case 'expires_string': $g['expires_at']=(string)(time()+600);break;
+            case 'expires_float': $g['expires_at']=(float)(time()+600);break;
+            case 'expires_now': $g['expires_at']=time();break;
+            case 'expires_max': $g['expires_at']=time()+86400;$expect=true;$recover=true;break;
+            case 'expires_over': $g['expires_at']=time()+86401;break;
+            case 'hash_upper': $g['checkpoint_sha256']=strtoupper(hash('sha256',serialize($base)));break;
+            case 'expired': $g['expires_at']=time()-1;break;
+            default: throw new \RuntimeException('Unknown grant variant '.$variant);
+        }
+        if($variant!=='no_grant')define('BAKATA_DROPI_CATALOG_DEFERRED_COMPLETION',$g);
+        $status=request('status');
+        ck($status['can_complete']===$expect,'can_complete '.$variant);
+        ck($status['complete_page']===607,'complete_page '.$variant);
+        $calls=count(JPIODFW_ProductsModel::$offsets);$writes=count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes);
+        completionRecover($recover);
+        if($recover){
+            ck(count(JPIODFW_ProductsModel::$offsets)===$calls+1,'One read '.$variant);
+            ck($GLOBALS['checkpoint']['pages']===607&&!isset($GLOBALS['checkpoint']['deferred_split'],$GLOBALS['checkpoint']['deferred_attempt']),'Closed '.$variant);
+        }else{
+            ck(count(JPIODFW_ProductsModel::$offsets)===$calls&&count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes)===$writes,'No I/O '.$variant);
+            ck($GLOBALS['checkpoint']===$base,'Unchanged '.$variant);
+        }
+    }
+    function completionSplitScenario(string $variant): void {
+        $base=completionBase();
+        $split=['page'=>607,'expires_at'=>time()+600,'checkpoint_sha256'=>str_repeat('b',64)];
+        $base['deferred_split']['stage']['grant']=$variant==='mismatch'?str_repeat('c',64):hash('sha256',serialize($split));
+        if($variant==='expired')$split['expires_at']=time()-1;
+        resetCompletionGlobals($base);
+        define('BAKATA_DROPI_CATALOG_SPLIT_RECOVERY',$split);
+        defineCompletionGrant($base);
+        $expect=$variant!=='live';
+        ck(request('status')['can_complete']===$expect,'split '.$variant);
+        if(!$expect){$calls=count(JPIODFW_ProductsModel::$offsets);completionRecover(false);ck(count(JPIODFW_ProductsModel::$offsets)===$calls,'split no read');}
+    }
+    function completionRejectNewGrant(string $phase): void {
+        $base=completionBase();
+        $attempt=['grant'=>str_repeat('e',64),'deferred_sha256'=>hash('sha256',serialize($base['deferred_split'])),
+            'phase'=>$phase,'started_at'=>time()-60,'code'=>null,'second'=>null];
+        $half=completionHalf(range(6066,6070));$half['grant']=$attempt['grant'];$attempt['second']=$half;
+        $s=$base;$s['deferred_attempt']=$attempt;
+        resetCompletionGlobals($s);
+        defineCompletionGrant($s);
+        ck(!request('status')['can_complete'],'new grant rejected '.$phase);
+        completionRecover(false);
+        ck(JPIODFW_ProductsModel::$offsets===[]&&$GLOBALS['checkpoint']['deferred_attempt']['second']===$half,'no read, half untouched '.$phase);
+    }
+    function completionHappy(): void {
+        $base=completionBase();resetCompletionGlobals($base);defineCompletionGrant($base);
+        $res=completionRecover(true);
+        ck(JPIODFW_ProductsModel::$offsets===[6065]&&JPIODFW_ProductsModel::$sizes===[5],'Exact second-half read');
+        ck(count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes)===1&&count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes[0])===10,'Single ten-row batch');
+        ck($res['pages']===607&&$res['unique']===6070&&!$res['can_complete']&&$res['staged_count']===0,'Closed status');
+        $c=$GLOBALS['checkpoint'];
+        ck($c['pages']===607&&$c['covered']===range(1,607)&&!isset($c['blocked'][607],$c['deferred_split'],$c['deferred_attempt']),'Atomic close');
+        ck($c['cursor']===608&&$c['range_start']===608&&$c['range_end']===1000&&$c['paused']===false,'Range untouched');
+        $calls=count(JPIODFW_ProductsModel::$offsets);
+        completionRecover(false);
+        ck(count(JPIODFW_ProductsModel::$offsets)===$calls,'Grant inert after close');
+    }
+    function completionProviderFailure(): void {
+        $base=completionBase();resetCompletionGlobals($base);defineCompletionGrant($base);
+        JPIODFW_ProductsModel::$failure='No se pudo consultar el catálogo.';
+        completionRecover(false);
+        $a=$GLOBALS['checkpoint']['deferred_attempt'];
+        ck($a['phase']==='provider-unconfirmed'&&$a['code']==='transport'&&$a['second']===null,'Durable provider code');
+        ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes===[]&&$GLOBALS['checkpoint']['pages']===606,'No archive or progress');
+        $calls=count(JPIODFW_ProductsModel::$offsets);
+        completionRecover(false);
+        ck(count(JPIODFW_ProductsModel::$offsets)===$calls,'Same grant never retries');
+    }
+    function completionRestartAfterFailure(): void {
+        $s=completionBase();
+        $s['deferred_attempt']=['grant'=>str_repeat('d',64),'deferred_sha256'=>hash('sha256',serialize($s['deferred_split'])),
+            'phase'=>'provider-unconfirmed','started_at'=>time()-60,'code'=>'transport','second'=>null];
+        resetCompletionGlobals($s);
+        $g=defineCompletionGrant($s);
+        $GLOBALS['fail_save_at']=2;
+        completionRecover(false);
+        $a=$GLOBALS['checkpoint']['deferred_attempt'];
+        ck($a['grant']===hash('sha256',serialize($g))&&$a['code']===null&&$a['phase']==='provider-unconfirmed','Attempt fully replaced');
+        ck(count(JPIODFW_ProductsModel::$offsets)===1,'Exactly one new read');
+    }
+    function completionSameGrantProviderNull(): void {
+        $s=completionAttemptSetup('provider-unconfirmed',null,false);
+        ck(!request('status')['can_complete'],'Same grant not eligible');
+        $calls=count(JPIODFW_ProductsModel::$offsets);
+        completionRecover(false);
+        ck(count(JPIODFW_ProductsModel::$offsets)===$calls&&$GLOBALS['checkpoint']===$s,'No read, unchanged');
+    }
+    function completionStopCodes(): void {
+        $base=completionBase();
+        $base['covered']=range(1,606);$base['pages']=606;$base['cursor']=609;
+        $base['blocked'][608]=['phase'=>'provider-unconfirmed','code'=>'http-429','at'=>1];
+        resetCompletionGlobals($base);defineCompletionGrant($base);
+        ck(!request('status')['can_complete'],'Blocked stop code denies');
+        $calls=count(JPIODFW_ProductsModel::$offsets);
+        completionRecover(false);
+        ck(count(JPIODFW_ProductsModel::$offsets)===$calls,'No read on stop code');
+    }
+    function completionStopAttempt(): void {
+        $s=completionBase();
+        $s['deferred_attempt']=['grant'=>str_repeat('d',64),'deferred_sha256'=>hash('sha256',serialize($s['deferred_split'])),
+            'phase'=>'provider-unconfirmed','started_at'=>time()-60,'code'=>'http-429','second'=>null];
+        resetCompletionGlobals($s);defineCompletionGrant($s);
+        ck(!request('status')['can_complete'],'Prior stop code denies restart');
+        completionRecover(false);
+        ck(JPIODFW_ProductsModel::$offsets===[],'No read after prior stop');
+    }
+    function completionCrashScenario(string $variant): void {
+        $base=completionBase();resetCompletionGlobals($base);defineCompletionGrant($base);
+        if($variant==='persist') \Bakata\Core\Intelligence\VisibleCatalogPanel::$fail=true;
+        else $GLOBALS['fail_save_at']=['first-save'=>1,'second-save'=>2,'advance-archive'=>3,'advance-checkpoint'=>4,'close'=>5][$variant];
+        completionRecover(false);
+        $a=$GLOBALS['checkpoint']['deferred_attempt']??null;
+        $writes=count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes);
+        if($variant!=='first-save')ck(isset($GLOBALS['checkpoint']['blocked'][607]),'Page stays blocked during attempt');
+        if($variant==='first-save')ck($a===null&&JPIODFW_ProductsModel::$offsets===[]&&$writes===0,'First save not applied');
+        elseif($variant==='second-save')ck($a['phase']==='provider-unconfirmed'&&$a['code']===null&&$a['second']===null&&count(JPIODFW_ProductsModel::$offsets)===1&&$writes===0,'Second half not durable');
+        elseif($variant==='advance-archive')ck($a['phase']==='projection-unconfirmed'&&$a['second']!==null&&$writes===0,'Projection durable');
+        elseif($variant==='persist')ck($a['phase']==='archive-unconfirmed'&&$writes===0,'Persist failed in archive phase');
+        elseif($variant==='advance-checkpoint')ck($a['phase']==='archive-unconfirmed'&&$writes===1,'Archive written, advance failed');
+        elseif($variant==='close')ck($a['phase']==='checkpoint-unconfirmed'&&$writes===1,'Close not applied');
+    }
+    function completionResumeScenario(string $variant): void {
+        $base=completionBase();resetCompletionGlobals($base);defineCompletionGrant($base);
+        $GLOBALS['fail_save_at']=['projection'=>3,'archive'=>4,'checkpoint'=>5][$variant];
+        completionRecover(false);
+        $phase=['projection'=>'projection-unconfirmed','archive'=>'archive-unconfirmed','checkpoint'=>'checkpoint-unconfirmed'][$variant];
+        ck($GLOBALS['checkpoint']['deferred_attempt']['phase']===$phase,'Crash phase '.$variant);
+        $expected=[];
+        foreach([$GLOBALS['checkpoint']['deferred_split']['stage']['captured_at'],$GLOBALS['checkpoint']['deferred_attempt']['second']['captured_at']] as $at)$expected[]=gmdate('Y-m-d\TH:i:s',$at).'.000Z';
+        $GLOBALS['checkpoint']['at']=0;
+        $calls=count(JPIODFW_ProductsModel::$offsets);$rows=count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$rows);
+        $observed=count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$observed);
+        $res=completionRecover(true);
+        ck(count(JPIODFW_ProductsModel::$offsets)===$calls,'Resume without read '.$variant);
+        ck($res['pages']===607,'Closed on resume '.$variant);
+        foreach(array_slice(\Bakata\Core\Intelligence\VisibleCatalogPanel::$observed,$observed) as $at)ck(in_array($at,$expected,true),'Stored capture time only');
+        $result=end(\Bakata\Core\Intelligence\VisibleCatalogPanel::$results);
+        if($variant==='projection')ck($result===['inserted'=>10,'replayed'=>0],'First archive on resume');
+        else {
+            ck($result===['inserted'=>0,'replayed'=>10],'Pure replay '.$variant);
+            ck(count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$rows)===$rows,'No extra observations '.$variant);
+        }
+    }
+    function completionPersistConflict(): void {
+        $base=completionBase();resetCompletionGlobals($base);defineCompletionGrant($base);
+        $row=$base['deferred_split']['stage']['rows'][0];
+        $identity=hash('sha256',json_encode([$row['store'],(string)$row['external_id']],JSON_THROW_ON_ERROR));
+        $at=gmdate('Y-m-d\TH:i:s',$base['deferred_split']['stage']['captured_at']).'.000Z';
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$rows[$identity.'|'.$at]=str_repeat('f',64);
+        completionRecover(false);
+        ck(($GLOBALS['checkpoint']['deferred_attempt']['phase']??null)==='archive-unconfirmed','Conflict stays in archive phase');
+        ck($GLOBALS['checkpoint']['pages']===606,'Conflict does not advance');
+        ck(array_keys(\Bakata\Core\Intelligence\VisibleCatalogPanel::$rows)===[$identity.'|'.$at],'No inserted prefix after half-one conflict');
+        $GLOBALS['checkpoint']['at']=0;
+        completionRecover(false);
+        ck($GLOBALS['checkpoint']['pages']===606,'Repeated conflict does not close');
+    }
+    function completionPersistConflictSecond(): void {
+        // Conflict on the durable second half: the fake must roll back like the real transaction.
+        $base=completionBase();resetCompletionGlobals($base);defineCompletionGrant($base);
+        $GLOBALS['fail_save_at']=3;
+        completionRecover(false);
+        $second=$GLOBALS['checkpoint']['deferred_attempt']['second']??null;
+        ck(($GLOBALS['checkpoint']['deferred_attempt']['phase']??null)==='projection-unconfirmed'&&$second!==null,'Second half durable before archive');
+        $identity=hash('sha256',json_encode(['bakata.store','6066'],JSON_THROW_ON_ERROR));
+        $at=gmdate('Y-m-d\TH:i:s',$second['captured_at']).'.000Z';
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$rows[$identity.'|'.$at]=str_repeat('f',64);
+        $GLOBALS['checkpoint']['at']=0;
+        completionRecover(false);
+        ck(($GLOBALS['checkpoint']['deferred_attempt']['phase']??null)==='archive-unconfirmed','Second-half conflict stays in archive');
+        ck($GLOBALS['checkpoint']['pages']===606,'Second-half conflict does not advance');
+        ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes===[],'Second-half conflict records no write');
+        ck(array_keys(\Bakata\Core\Intelligence\VisibleCatalogPanel::$rows)===[$identity.'|'.$at],'No inserted prefix after half-two conflict');
+        $GLOBALS['checkpoint']['at']=0;
+        completionRecover(false);
+        ck($GLOBALS['checkpoint']['pages']===606,'Repeated second-half conflict does not close');
+    }
+    function completionNoAdvanceWithoutTen(): void {
+        $base=completionBase();resetCompletionGlobals($base);defineCompletionGrant($base);
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$forceCount=9;
+        completionRecover(false);
+        ck($GLOBALS['checkpoint']['pages']===606&&($GLOBALS['checkpoint']['deferred_attempt']['phase']??null)==='archive-unconfirmed','Exact count gate');
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$forceCount=-1;$GLOBALS['checkpoint']['at']=0;
+        ck(completionRecover(true)['pages']===607,'Closes when count is exact');
+    }
+    function completionBadSecondHalf(string $variant): void {
+        $base=completionBase();resetCompletionGlobals($base);defineCompletionGrant($base);
+        if($variant==='short')JPIODFW_ProductsModel::$modeCount=4;
+        elseif($variant==='six')JPIODFW_ProductsModel::$modeCount=6;
+        elseif($variant==='zero')JPIODFW_ProductsModel::$modeEmptySuccess=true;
+        elseif($variant==='equal-last')JPIODFW_ProductsModel::$modeIds=['6065','6066','6067','6068','6069'];
+        completionRecover(false);
+        $a=$GLOBALS['checkpoint']['deferred_attempt'];
+        ck($a['phase']==='provider-unconfirmed'&&$a['code']===null&&$a['second']===null,'No durable second half '.$variant);
+        ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes===[]&&$GLOBALS['checkpoint']['pages']===606&&isset($GLOBALS['checkpoint']['deferred_split']),'No archive or progress '.$variant);
+    }
+    function completionSemanticTamper(): void {
+        $base=completionBase();$base['deferred_split']['stage']['rows'][0]['display_price']='abc';
+        resetCompletionGlobals($base);defineCompletionGrant($base);
+        ck(request('status')['can_complete'],'Shape validation admits tampered row');
+        completionRecover(false);
+        ck(($GLOBALS['checkpoint']['deferred_attempt']['phase']??null)==='archive-unconfirmed','Archive decode rejects');
+        ck($GLOBALS['checkpoint']['pages']===606,'No close after semantic tamper');
+    }
+    function completionUnionOverlap(): void {
+        $s=completionBase();
+        $s['ids']=array_map('strval',array_merge(range(1,6060),range(6066,6070)));sort($s['ids'],SORT_NUMERIC);
+        $before=count($s['ids']);
+        resetCompletionGlobals($s);defineCompletionGrant($s);
+        $res=completionRecover(true);
+        ck($res['pages']===607&&count($GLOBALS['checkpoint']['ids'])===$before+5,'Accepted smaller union gain');
+    }
+    function completionLaterRange(): void {
+        $s=completionBase();
+        $s['covered']=array_merge(range(1,606),[608]);sort($s['covered'],SORT_NUMERIC);
+        $s['pages']=607;$s['cursor']=609;$s['last_page']=608;
+        resetCompletionGlobals($s);defineCompletionGrant($s);
+        $res=completionRecover(true);
+        ck($res['pages']===608&&$GLOBALS['checkpoint']['cursor']===609,'Pages derive from coverage; cursor untouched');
+    }
+    function completionManualReconciliation(): void {
+        $s=completionBase();resetCompletionGlobals($s);
+        $manualAt='2026-12-11T23:18:43.896Z';
+        $manualIds=['6061','98253','98259','98260','98269','98273','98274','98276','98279','98286'];
+        foreach($manualIds as $i=>$id){
+            $identity=hash('sha256',json_encode(['bakata.store',(string)$id],JSON_THROW_ON_ERROR));
+            \Bakata\Core\Intelligence\VisibleCatalogPanel::$rows[$identity.'|'.$manualAt]=hash('sha256','manual'.$i);
+        }
+        defineCompletionGrant($s);
+        completionRecover(true);
+        ck(count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$rows)===20,'Ten manual plus ten batch');
+        $byIdentity=[];
+        foreach(array_keys(\Bakata\Core\Intelligence\VisibleCatalogPanel::$rows) as $key){[$identity,$at]=explode('|',$key,2);$byIdentity[$identity][$at]=true;}
+        $overlap=hash('sha256',json_encode(['bakata.store','6061'],JSON_THROW_ON_ERROR));
+        ck(count($byIdentity[$overlap])===2,'Overlap is a new observation, manual kept');
+        foreach($manualIds as $i=>$id){
+            $identity=hash('sha256',json_encode(['bakata.store',(string)$id],JSON_THROW_ON_ERROR));
+            ck((\Bakata\Core\Intelligence\VisibleCatalogPanel::$rows[$identity.'|'.$manualAt]??null)===hash('sha256','manual'.$i),'Manual row intact');
+        }
+    }
+    function completionInterleaving(): void {
+        $base=completionBase();resetCompletionGlobals($base);defineCompletionGrant($base);
+        $GLOBALS['fail_save_at']=3;
+        completionRecover(false);
+        ck(($GLOBALS['checkpoint']['deferred_attempt']['phase']??null)==='projection-unconfirmed','Projection durable');
+        $deferred=serialize($GLOBALS['checkpoint']['deferred_split']);
+        $second=$GLOBALS['checkpoint']['deferred_attempt']['second'];
+        $GLOBALS['checkpoint']['at']=0;
+        request('step',['from_page'=>'608','to_page'=>'1000','expected_page'=>'608']);
+        ck($GLOBALS['checkpoint']['cursor']===609,'Interleaved range advanced');
+        ck(serialize($GLOBALS['checkpoint']['deferred_split'])===$deferred&&$GLOBALS['checkpoint']['deferred_attempt']['second']===$second,'Attempt survives step');
+        $GLOBALS['checkpoint']['at']=0;
+        $res=completionRecover(true);
+        ck($res['pages']===608&&$GLOBALS['checkpoint']['cursor']===609,'Close after interleaving');
+    }
+    function completionConfirmations(): void {
+        $base=completionBase();resetCompletionGlobals($base);defineCompletionGrant($base);
+        foreach([['expected_page'=>'608','confirm'=>'deferred-607'],['expected_page'=>'607','confirm'=>'wrong']] as $extra){
+            completionRecover(false,$extra);
+            ck($GLOBALS['checkpoint']===$base&&JPIODFW_ProductsModel::$offsets===[],'Confirmation rejects before I/O');
+        }
+        request('recover',['confirm'=>'deferred-607'],false);
+        ck($GLOBALS['checkpoint']===$base&&JPIODFW_ProductsModel::$offsets===[],'Missing page rejects before I/O');
+    }
+    function completionExpiredMidAttempt(): void {
+        $base=completionBase();
+        $attempt=['grant'=>str_repeat('e',64),'deferred_sha256'=>hash('sha256',serialize($base['deferred_split'])),
+            'phase'=>'archive-unconfirmed','started_at'=>time()-60,'code'=>null,'second'=>completionHalf(range(6066,6070))];
+        $attempt['second']['grant']=$attempt['grant'];
+        $s=$base;$s['deferred_attempt']=$attempt;
+        resetCompletionGlobals($s);
+        defineCompletionGrant($s,['expires_at'=>time()-1]);
+        ck(!request('status')['can_complete'],'Expired mid-attempt is terminal');
+        completionRecover(false);
+        ck($GLOBALS['checkpoint']['deferred_attempt']['second']===$attempt['second'],'Second half preserved');
+        ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes===[],'No archive on expired resume');
+    }
+    function completionLocks(): void {
+        $base=completionBase();resetCompletionGlobals($base);defineCompletionGrant($base);
+        Database::$lockAvailable=false;
+        completionRecover(false);
+        ck($GLOBALS['checkpoint']===$base&&JPIODFW_ProductsModel::$offsets===[],'Busy lock creates nothing');
+        Database::$lockAvailable=true;
+        $s=completionAttemptSetup('projection-unconfirmed');
+        Database::$loseLockAt=1;
+        $GLOBALS['checkpoint']['at']=0;
+        completionRecover(false);
+        ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes===[]&&$GLOBALS['checkpoint']['deferred_attempt']['phase']==='projection-unconfirmed','Lost lock stops before archive');
+    }
+    function completionValidationMatrix(): void {
+        $base=completionBase();
+        $attempt=['grant'=>str_repeat('e',64),'deferred_sha256'=>hash('sha256',serialize($base['deferred_split'])),
+            'phase'=>'projection-unconfirmed','started_at'=>time()-60,'code'=>null,'second'=>completionHalf(range(6066,6070))];
+        $attempt['second']['grant']=$attempt['grant'];
+        $valid=$base;$valid['deferred_attempt']=$attempt;
+        resetCompletionGlobals($valid);request('status');
+        $mutations=[
+            'projection_without_second'=>static function(array &$s): void {$s['deferred_attempt']['second']=null;},
+            'provider_with_second'=>static function(array &$s): void {$s['deferred_attempt']['phase']='provider-unconfirmed';},
+            'code_outside_provider'=>static function(array &$s): void {$s['deferred_attempt']['code']='transport';},
+            'second_grant_mismatch'=>static function(array &$s): void {$s['deferred_attempt']['second']['grant']=str_repeat('f',64);},
+            'started_future'=>static function(array &$s): void {$s['deferred_attempt']['started_at']=time()+1;},
+            'deferred_digest_mismatch'=>static function(array &$s): void {$s['deferred_attempt']['deferred_sha256']=str_repeat('f',64);},
+        ];
+        foreach($mutations as $name=>$mutate){$s=$valid;$mutate($s);resetCompletionGlobals($s);request('status',[],false);}
+    }
+    function completionScenario(string $name): void {
+        require_once __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/SessionCatalogPilot.php';
+        if(!defined('BAKATA_DROPI_CATALOG_10000_AUTHORIZED'))define('BAKATA_DROPI_CATALOG_10000_AUTHORIZED',true);
+        if(str_starts_with($name,'grant-')){completionGrantScenario(substr($name,6));return;}
+        if(str_starts_with($name,'split-')){completionSplitScenario(substr($name,6));return;}
+        if(str_starts_with($name,'reject-new-')){completionRejectNewGrant(substr($name,11).'-unconfirmed');return;}
+        if(str_starts_with($name,'crash-')){completionCrashScenario(substr($name,6));return;}
+        if(str_starts_with($name,'resume-')){completionResumeScenario(substr($name,7));return;}
+        if(str_starts_with($name,'bad-half-')){completionBadSecondHalf(substr($name,9));return;}
+        switch($name){
+            case 'happy': completionHappy();return;
+            case 'provider-failure': completionProviderFailure();return;
+            case 'restart-after-failure': completionRestartAfterFailure();return;
+            case 'same-grant-provider-null': completionSameGrantProviderNull();return;
+            case 'stop-blocked': completionStopCodes();return;
+            case 'stop-attempt': completionStopAttempt();return;
+            case 'persist-conflict': completionPersistConflict();return;
+            case 'persist-conflict-second': completionPersistConflictSecond();return;
+            case 'no-advance': completionNoAdvanceWithoutTen();return;
+            case 'semantic-tamper': completionSemanticTamper();return;
+            case 'union-overlap': completionUnionOverlap();return;
+            case 'later-range': completionLaterRange();return;
+            case 'manual-reconciliation': completionManualReconciliation();return;
+            case 'interleaving': completionInterleaving();return;
+            case 'confirmations': completionConfirmations();return;
+            case 'expiry-mid-attempt': completionExpiredMidAttempt();return;
+            case 'locks': completionLocks();return;
+            case 'validation-matrix': completionValidationMatrix();return;
+        }
+        throw new \RuntimeException('Unknown scenario '.$name);
+    }
+    function runCompletionScenario(string $name): void {
+        $process=proc_open([PHP_BINARY,__FILE__,'--completion-scenario='.$name],[1=>['pipe','w'],2=>['pipe','w']],$pipes);
+        if(!is_resource($process))throw new \RuntimeException('Cannot start '.$name);
+        $out=stream_get_contents($pipes[1]);$err=stream_get_contents($pipes[2]);
+        fclose($pipes[1]);fclose($pipes[2]);
+        $exit=proc_close($process);
+        ck($exit===0,'Scenario '.$name.' failed: '.trim($err.' '.$out));
+    }
+    $scenario=$argv[1]??null;
+    if(is_string($scenario)&&str_starts_with($scenario,'--completion-scenario=')){
+        try{completionScenario(substr($scenario,strlen('--completion-scenario=')));echo "PASS\n";exit(0);}
+        catch(\Throwable $e){fwrite(STDERR,$e->getMessage()."\n");exit(1);}
+    }
     $GLOBALS['checkpoint']=checkpoint(606,1000,'reserved');
     $before=$GLOBALS['checkpoint'];
     $s=request('status');ck($s['pages']===606&&$s['unique']===6060&&$s['state']==='reserved'&&$s['attempt_phase']==='legacy-unknown'&&!$s['can_start']&&!$s['can_resume'],'Legacy reserved checkpoint');
+    ck($s['can_complete']===false&&$s['complete_page']===null&&$s['complete_phase']===null,'Legacy status carries the deferred completion contract');
     request('start',['from_page'=>'607','to_page'=>'610'],false);request('resume',[],false);request('step',[],false);
     request('recover',['expected_page'=>'607','confirm'=>'repeat-once'],false);
     ck(!$s['can_recover']&&$before===$GLOBALS['checkpoint']&&JPIODFW_ProductsModel::$offsets===[],'Reserved checkpoint unchanged; zero calls');
@@ -275,5 +754,31 @@ namespace {
     $GLOBALS['checkpoint']=$saved;unset($GLOBALS['checkpoint']['blocked'][607]);
     request('status',[],false);
     $GLOBALS['checkpoint']=$saved;
+    // Each sanitized provider message keeps its exact finite diagnostic code.
+    foreach (['No se pudo consultar el catálogo.'=>'transport',
+        'Integración de catálogo no disponible.'=>'integration',
+        'Respuesta de catálogo no válida.'=>'invalid-response',
+        'Consulta de catálogo rechazada (HTTP 503).'=>'http-503'] as $providerMessage=>$expectedCode) {
+        $GLOBALS['checkpoint']=$failed;JPIODFW_ProductsModel::$failure=$providerMessage;
+        request('recover',['expected_page'=>'3','confirm'=>'split-1'],false);
+        ck(request('status')['provider_failure']===$expectedCode,'Provider diagnostic '.$expectedCode);
+        ck($GLOBALS['checkpoint']['provider_failure']===$expectedCode,'Durable provider diagnostic '.$expectedCode);
+    }
+    $GLOBALS['checkpoint']=$saved;
+    // Deferred completion (page 607): one subprocess per immutable-grant variant plus the state machine.
+    $scenarios=[];
+    foreach(['no_grant','transport_false','transport_int','transport_string','transport_null','transport_missing','not_array',
+        'extra_key','page_string','page_wrong','expires_string','expires_float','expires_now','expires_max','expires_over',
+        'hash_upper','expired'] as $variant)$scenarios[]='grant-'.$variant;
+    foreach(['live','expired','mismatch'] as $variant)$scenarios[]='split-'.$variant;
+    foreach(['projection','archive','checkpoint'] as $phase)$scenarios[]='reject-new-'.$phase;
+    foreach(['first-save','second-save','advance-archive','persist','advance-checkpoint','close'] as $variant)$scenarios[]='crash-'.$variant;
+    foreach(['projection','archive','checkpoint'] as $variant)$scenarios[]='resume-'.$variant;
+    foreach(['short','six','zero','equal-last'] as $variant)$scenarios[]='bad-half-'.$variant;
+    foreach(['stop-blocked','stop-attempt','same-grant-provider-null','restart-after-failure','happy','provider-failure',
+        'persist-conflict','persist-conflict-second','no-advance','semantic-tamper','union-overlap','later-range','manual-reconciliation',
+        'interleaving','confirmations','expiry-mid-attempt','locks','validation-matrix'] as $name)$scenarios[]=$name;
+    foreach($scenarios as $name)runCompletionScenario($name);
+    echo "Session catalog pilot deferred completion scenarios PASS (".count($scenarios)." scenarios)\n";
     echo "Session catalog pilot range, diagnostic, manual, split and deferred recovery tests PASS\n";
 }

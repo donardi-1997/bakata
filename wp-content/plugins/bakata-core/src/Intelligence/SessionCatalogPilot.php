@@ -276,6 +276,22 @@ final class BakataReleaseSessionCatalogPilot {
             if (!(($f['phase']==='provider-unconfirmed'&&($f['code']??null)==='transport')
                 ||($f['phase']==='split-first-confirmed'&&($f['code']??null)===null))) throw new RuntimeException('Deferred split phase');
         }
+        if (array_key_exists('deferred_attempt',$s)) {
+            if (!isset($s['deferred_split'])||array_key_exists('split_stage',$s)||array_key_exists('attempt_phase',$s)) throw new RuntimeException('Deferred attempt binding');
+            $a=$s['deferred_attempt'];$keys=['grant','deferred_sha256','phase','started_at','code','second'];
+            if (!is_array($a)||count($a)!==count($keys)||array_diff($keys,array_keys($a))!==[]
+                ||!is_string($a['grant'])||preg_match('/\A[a-f0-9]{64}\z/D',$a['grant'])!==1
+                ||!is_string($a['deferred_sha256'])||!hash_equals(hash('sha256',serialize($s['deferred_split'])),$a['deferred_sha256'])
+                ||!in_array($a['phase'],self::ATTEMPT_PHASES,true)
+                ||!is_int($a['started_at'])||$a['started_at']<1||$a['started_at']>time()
+                ||(!is_null($a['code'])&&(!is_string($a['code'])||preg_match('/\A(?:transport|integration|invalid-response|unclassified|http-[1-5][0-9]{2})\z/D',$a['code'])!==1))
+                ||($a['code']!==null&&$a['phase']!=='provider-unconfirmed')
+                ||($a['phase']==='provider-unconfirmed'?$a['second']!==null:$a['second']===null)) throw new RuntimeException('Deferred attempt');
+            if ($a['second']!==null) {
+                if (!is_array($a['second'])||($a['second']['grant']??null)!==$a['grant']) throw new RuntimeException('Deferred attempt half');
+                self::validateSplitStage($a['second'],(int)end($s['deferred_split']['stage']['ids']));
+            }
+        }
         foreach ($s['blocked'] as $page=>$failure) {
             if ($failure['phase']==='split-first-confirmed'&&$page!==$deferredPage) throw new RuntimeException('Missing deferred split');
         }
@@ -303,6 +319,121 @@ final class BakataReleaseSessionCatalogPilot {
         return is_array($g)&&($g['page']??null)===$s['pages']+1
             &&is_int($g['expires_at']??null)&&$g['expires_at']>time()&&$g['expires_at']<=time()+86400
             &&is_string($g['checkpoint_sha256']??null)&&hash_equals(hash('sha256',serialize($s)),$g['checkpoint_sha256']);
+    }
+    // Pure predicate: status must stay readable without a grant and never mutate the checkpoint.
+    // The exact grant plus the attempt binding is the only permission; blocked pages can only deny.
+    private static function canCompleteDeferred(array $s): bool {
+        try {
+            if (!self::flexible($s)||$s['state']==='reserved'||time()<$s['at']+self::COOLDOWN
+                ||!self::fullAuthorized()||!isset($s['deferred_split'])
+                ||!defined('BAKATA_DROPI_CATALOG_DEFERRED_COMPLETION')) return false;
+            $page=$s['deferred_split']['page'];
+            if (in_array($page,$s['covered'],true)) return false;
+            $failure=$s['blocked'][$page]??null;
+            if (!is_array($failure)||$failure['phase']!=='provider-unconfirmed'||($failure['code']??null)!=='transport') return false;
+            $stop=['http-401','http-403','http-429','integration'];
+            foreach ($s['blocked'] as $blocked) if (in_array($blocked['code']??null,$stop,true)) return false;
+            if (defined('BAKATA_DROPI_CATALOG_SPLIT_RECOVERY')) {
+                $old=BAKATA_DROPI_CATALOG_SPLIT_RECOVERY;
+                if (is_array($old)&&($old['page']??null)===$page&&is_int($old['expires_at']??null)&&$old['expires_at']>time()
+                    &&hash_equals(hash('sha256',serialize($old)),$s['deferred_split']['stage']['grant'])) return false;
+            }
+            $g=BAKATA_DROPI_CATALOG_DEFERRED_COMPLETION;
+            $keys=['page','expires_at','checkpoint_sha256','transport_verified'];
+            if (!is_array($g)||count($g)!==count($keys)||array_diff($keys,array_keys($g))!==[]
+                ||!is_int($g['page']??null)||$g['page']!==$page||($g['transport_verified']??null)!==true
+                ||!is_int($g['expires_at']??null)||$g['expires_at']<=time()||$g['expires_at']>time()+86400
+                ||!is_string($g['checkpoint_sha256']??null)||preg_match('/\A[a-f0-9]{64}\z/D',$g['checkpoint_sha256'])!==1) return false;
+            $grantHash=hash('sha256',serialize($g));
+            $a=$s['deferred_attempt']??null;
+            if ($a===null) return hash_equals(hash('sha256',serialize($s)),$g['checkpoint_sha256']);
+            if (in_array($a['code']??null,$stop,true)) return false;
+            if ($a['phase']==='provider-unconfirmed') {
+                // Same grant never retries an uncertain read; a new grant restarts from the exact checkpoint.
+                if (hash_equals($grantHash,$a['grant'])) return false;
+                return hash_equals(hash('sha256',serialize($s)),$g['checkpoint_sha256']);
+            }
+            // From projection onward only the same grant may resume: never re-read or replace the durable half.
+            return hash_equals($grantHash,$a['grant'])
+                &&hash_equals(hash('sha256',serialize($s['deferred_split'])),$a['deferred_sha256']);
+        } catch (Throwable $e) { return false; }
+    }
+    private static function advanceDeferred(array $s,string $phase,string $lock): array {
+        global $wpdb;
+        $i=array_search($s['deferred_attempt']['phase']??null,self::ATTEMPT_PHASES,true);
+        if ($i===false||(self::ATTEMPT_PHASES[$i+1]??null)!==$phase
+            ||(string)$wpdb->get_var($wpdb->prepare('SELECT IS_USED_LOCK(%s)=CONNECTION_ID()',$lock))!=='1'
+            ||self::state()!==$s) throw new RuntimeException('Lost checkpoint');
+        $s['deferred_attempt']['phase']=$phase;$s['at']=time();
+        self::validateFlexible($s);self::saveState($s);
+        return $s;
+    }
+    // One-shot completion of the durable deferred half. The stored capture times are used for
+    // every decode; time() is never a substitute, or a resume would silently write new observations.
+    private static function completeDeferred(array $s,string $lock): array {
+        global $wpdb;
+        if (!self::canCompleteDeferred($s)) throw new RuntimeException('Deferred completion not eligible');
+        $page=$s['deferred_split']['page'];
+        if (self::rangePage($_POST['expected_page']??null)!==$page
+            ||($_POST['confirm']??null)!=='deferred-'.$page) throw new RuntimeException('Deferred confirmation');
+        if (!class_exists('JPIODFW_ProductsModel')||!class_exists('Bakata\Core\Intelligence\VisibleCatalogPanel')) throw new RuntimeException('Unavailable');
+        $g=BAKATA_DROPI_CATALOG_DEFERRED_COMPLETION;
+        $grantHash=hash('sha256',serialize($g));
+        $attempt=$s['deferred_attempt']??null;
+        if ($attempt===null||($attempt['phase']==='provider-unconfirmed'&&!hash_equals($grantHash,$attempt['grant']))) {
+            // Consume the grant before the remote read. A failure leaves phase and code durable.
+            $s['deferred_attempt']=['grant'=>$grantHash,'deferred_sha256'=>hash('sha256',serialize($s['deferred_split'])),
+                'phase'=>'provider-unconfirmed','started_at'=>time(),'code'=>null,'second'=>null];
+            $s['at']=time();
+            self::validateFlexible($s);self::saveState($s);
+            $last=(string)end($s['deferred_split']['stage']['ids']);
+            $r=JPIODFW_ProductsModel::GetInstance()->getProducts(self::HALF,($page-1)*self::PAGE_SIZE+self::HALF,'','id','asc',null,null,null,null,null,self::STORE,[]);
+            if (!is_array($r)||($r['isSuccess']??null)!==true||!is_array($r['objects']??null)) {
+                if ((string)$wpdb->get_var($wpdb->prepare('SELECT IS_USED_LOCK(%s)=CONNECTION_ID()',$lock))==='1'&&self::state()===$s) {
+                    $s['deferred_attempt']['code']=self::providerFailure($r);$s['at']=time();self::saveState($s);
+                }
+                throw new RuntimeException('Provider');
+            }
+            $captured=time();
+            // A short, unordered or undecodable second half is not a new durable state:
+            // the attempt stays provider/code=null/second=null and only a new grant can restart it.
+            $half=self::project($r['objects'],$last);
+            if (count($half['ids'])!==self::HALF) throw new RuntimeException('Incomplete deferred');
+            self::decodeRows($half['rows'],$captured);
+            if ((string)$wpdb->get_var($wpdb->prepare('SELECT IS_USED_LOCK(%s)=CONNECTION_ID()',$lock))!=='1'||self::state()!==$s) throw new RuntimeException('Lost checkpoint');
+            $s['deferred_attempt']['second']=['grant'=>$grantHash,'captured_at'=>$captured,'ids'=>$half['ids'],'rows'=>$half['rows']];
+            $s['deferred_attempt']['phase']='projection-unconfirmed';$s['at']=time();
+            self::validateFlexible($s);self::saveState($s);
+        }
+        if ($s['deferred_attempt']['phase']==='projection-unconfirmed') $s=self::advanceDeferred($s,'archive-unconfirmed',$lock);
+        // Exactly one batch: both halves, their own stored capture times, exact count and uniqueness.
+        $stage=$s['deferred_split']['stage'];$second=$s['deferred_attempt']['second'];
+        $ids=array_merge($stage['ids'],$second['ids']);
+        if (count($ids)!==self::PAGE_SIZE||count(array_unique($ids))!==self::PAGE_SIZE) throw new RuntimeException('Deferred identities');
+        $prior=0;
+        foreach ($ids as $id) {if ((int)$id<=$prior) throw new RuntimeException('Deferred order');$prior=(int)$id;}
+        $identities=[];
+        foreach (array_merge($stage['rows'],$second['rows']) as $row) {
+            $key=hash('sha256',json_encode([$row['store'],(string)$row['external_id']],JSON_THROW_ON_ERROR));
+            if (isset($identities[$key])) throw new RuntimeException('Deferred identity duplicate');
+            $identities[$key]=true;
+        }
+        $rows=array_merge(self::decodeRows($stage['rows'],$stage['captured_at']),self::decodeRows($second['rows'],$second['captured_at']));
+        if (count($rows)!==self::PAGE_SIZE) throw new RuntimeException('Deferred archive');
+        $saved=\Bakata\Core\Intelligence\VisibleCatalogPanel::persist($rows,get_current_user_id());
+        if (($saved['inserted']??0)+($saved['replayed']??0)!==self::PAGE_SIZE) throw new RuntimeException('Persistence');
+        if ($s['deferred_attempt']['phase']==='archive-unconfirmed') $s=self::advanceDeferred($s,'checkpoint-unconfirmed',$lock);
+        // Single atomic close: coverage, IDs, derived pages and removal of block/deferral/attempt.
+        if (in_array($page,$s['covered'],true)) throw new RuntimeException('Already covered');
+        $covered=array_values(array_unique(array_merge($s['covered'],[$page])));sort($covered,SORT_NUMERIC);
+        if (count($covered)!==$s['pages']+1) throw new RuntimeException('Coverage');
+        $merged=array_values(array_unique(array_merge($s['ids'],$ids),SORT_STRING));sort($merged,SORT_NUMERIC);
+        if (count($merged)>10000) throw new RuntimeException('Unique limit');
+        $s['covered']=$covered;$s['ids']=$merged;$s['pages']=count($covered);$s['last_page']=max($s['last_page'],$page);
+        unset($s['blocked'][$page],$s['deferred_split'],$s['deferred_attempt']);
+        $s['at']=time();
+        self::validateFlexible($s);self::saveState($s);
+        return $s;
     }
     private static function flexibleStart(?array $s): bool {
         if ($s===null||($s['target_pages']??null)!==self::FULL_PAGES||!self::fullAuthorized()) return false;
@@ -345,6 +476,8 @@ final class BakataReleaseSessionCatalogPilot {
             'wait'=>max(0,self::COOLDOWN-(time()-$s['at'])),'range_start'=>$s['range_start'],'range_end'=>$s['range_end'],'paused'=>$s['paused'],
             'attempt_phase'=>$failure['phase']??null,'next_page'=>$s['cursor'],'max_end'=>self::FULL_PAGES,'can_start'=>self::flexibleStart($s),
             'can_resume'=>$active,'can_step'=>$active&&!$s['paused'],'can_recover'=>false,'recovery_part'=>0,'provider_failure'=>$failure['code']??null,'staged_count'=>isset($s['deferred_split'])?self::HALF:0,
+            'can_complete'=>self::canCompleteDeferred($s),'complete_page'=>isset($s['deferred_split'])?$s['deferred_split']['page']:null,
+            'complete_phase'=>$s['deferred_attempt']['phase']??null,
             'free_range'=>true,'editable_range'=>self::flexibleStart($s),'suggested_from'=>$suggested,'blocked_pages'=>self::blockedPages($s),
             'range_done'=>$s['cursor']-$s['range_start'],'last_page'=>$s['last_page']];
     }
@@ -402,6 +535,7 @@ final class BakataReleaseSessionCatalogPilot {
             'attempt_phase'=>($s['state']??null)==='reserved'?($s['attempt_phase']??'legacy-unknown'):null,
             'next_page'=>($s['pages']??0)+1,'max_end'=>$nextTarget??$target,'can_start'=>$nextTarget!==null||$edit,
             'can_resume'=>$resume,'can_step'=>$resume&&!($s['paused']??false),'can_recover'=>self::canRecover($s)||$part!==0,'recovery_part'=>$part,'provider_failure'=>$s['provider_failure']??null,'staged_count'=>isset($s['split_stage'])?self::HALF:0,
+            'can_complete'=>false,'complete_page'=>null,'complete_phase'=>null,
             'free_range'=>false,'editable_range'=>$edit,'suggested_from'=>min($target,($s['pages']??0)+($edit&&($s['state']??null)==='reserved'?2:1)),
             'blocked_pages'=>$s===null?[]:self::blockedPages($s),'range_done'=>max(0,($s['pages']??0)-($s['range_start']??1)+1),'last_page'=>$s['pages']??0];
     }
@@ -425,6 +559,8 @@ final class BakataReleaseSessionCatalogPilot {
                     self::assertRangeBinding($s);$s['paused']=$op==='pause';self::saveState($s);$out=self::publicState($s);
                 } elseif ($op==='step') {
                     $s=self::flexibleStep($s,$lock);$out=self::publicState($s);
+                } elseif ($op==='recover') {
+                    $s=self::completeDeferred($s,$lock);$out=self::publicState($s);
                 } else throw new RuntimeException('Operation not eligible');
             }
             elseif ($op==='start') {
@@ -542,6 +678,9 @@ final class BakataReleaseSessionCatalogPilot {
 #bk-session-catalog-pilot .bk-number{display:block;font-size:24px;font-weight:700;line-height:1.3;font-variant-numeric:tabular-nums;color:#30261f}
 #bk-session-catalog-pilot .bk-percent{font-size:24px;font-weight:700;color:#805333;font-variant-numeric:tabular-nums}
 #bk-session-catalog-pilot .bk-message{margin:0;min-height:20px;color:#62564c}
+#bk-session-catalog-pilot .bk-message[data-severity="warning"]{color:#a66f11}
+#bk-session-catalog-pilot .bk-message[data-severity="error"]{color:#b35324;font-weight:600}
+#bk-session-catalog-pilot .bk-message[data-severity="success"]{color:#208354}
 #bk-session-catalog-pilot .bk-spinner{width:14px;height:14px;border:2px solid var(--bk-line);border-top-color:var(--bk-accent);border-radius:50%;display:none;vertical-align:middle;margin-right:7px}
 #bk-session-catalog-pilot[data-state="running"] .bk-spinner{display:inline-block;animation:bk-catalog-spin .8s linear infinite}
 #bk-session-catalog-pilot .bk-note{font-size:12px;color:var(--bk-muted);margin:7px 0 0}
@@ -562,7 +701,7 @@ final class BakataReleaseSessionCatalogPilot {
   div.innerHTML='<div class="bk-head"><div><h2>Lectura del catálogo Dropi</h2><span class="bk-sub">BAKATÁ · Tienda 2</span></div><span class="bk-state"><span class="bk-dot" aria-hidden="true"></span><span data-bk="state">Consultando</span></span></div>'+
     '<div class="bk-fields"><div><label for="bk-catalog-from">Desde página</label><input id="bk-catalog-from" type="number" min="1" step="1" disabled></div><div><label for="bk-catalog-to">Hasta página</label><input id="bk-catalog-to" type="number" min="1" step="1" disabled></div></div>'+
     '<p class="bk-note">Selecciona el rango autorizado. Las páginas pendientes no se cuentan como procesadas.</p>'+
-    '<div class="bk-actions"><button type="button" class="button button-primary" data-bk="start" disabled>Iniciar lectura</button><button type="button" class="button" data-bk="pause" disabled>Pausar</button><button type="button" class="button" data-bk="resume" disabled>Continuar</button><button type="button" class="button" data-bk="recover" disabled hidden>Recuperar página</button><button type="button" class="button" data-bk="refresh" disabled>Actualizar estado</button></div>'+
+    '<div class="bk-actions"><button type="button" class="button button-primary" data-bk="start" disabled>Iniciar lectura</button><button type="button" class="button" data-bk="pause" disabled>Pausar</button><button type="button" class="button" data-bk="resume" disabled>Continuar</button><button type="button" class="button" data-bk="complete" disabled hidden>Completar página</button><button type="button" class="button" data-bk="recover" disabled hidden>Recuperar página</button><button type="button" class="button" data-bk="refresh" disabled>Actualizar estado</button></div>'+
     '<div class="bk-progress"><div class="bk-between"><div><strong>Progreso de lectura</strong><br><small data-bk="range">Sin datos</small></div><span class="bk-percent" data-bk="percent">—</span></div><div class="bk-track" data-bk="track" role="progressbar" aria-label="Progreso de lectura" aria-valuemin="0" aria-valuemax="100"><div class="bk-bar" data-bk="bar"></div></div><div class="bk-between"><span data-bk="pages">—</span><small data-bk="remaining">—</small></div></div>'+
     '<div class="bk-stats"><div class="bk-stat"><small>Productos únicos del lector</small><strong class="bk-number" data-bk="unique">—</strong></div><div class="bk-stat"><small>Última página procesada</small><strong class="bk-number" data-bk="last">—</strong></div></div>'+
     '<p class="bk-note" data-bk="staged" aria-live="polite">Captura parcial: sin confirmar.</p>'+
@@ -570,12 +709,13 @@ final class BakataReleaseSessionCatalogPilot {
   const header=root.querySelector('h1');if(header)header.after(div);else root.prepend(div);
   const el=k=>div.querySelector('[data-bk="'+k+'"]'), from=div.querySelector('#bk-catalog-from'), to=div.querySelector('#bk-catalog-to');
   const fmt=n=>n.toLocaleString('es-CO');let s=null,busy=false,running=false,stop=false,uncertain=false,wake=null;
-  const msg=t=>{el('message').textContent=t;};
+  const msg=(t,severity='info')=>{el('message').textContent=t;const box=el('message').closest('.bk-message');box.dataset.severity=severity;box.setAttribute('role',severity==='error'?'alert':'status');box.setAttribute('aria-live',severity==='error'?'assertive':'polite');};
+  const providerSeverity=code=>/^http-4[0-9]{2}$/.test(code)?'warning':'error';
   const call=async(op,extra={})=>{
     const response=await fetch(url.href,{method:'POST',credentials:'same-origin',redirect:'error',body:new URLSearchParams({action:cfg.action,nonce:cfg.nonce,op,...extra})});
     const result=await response.json();if(!response.ok||result.success!==true)throw Error('Operación no confirmada.');
     const d=result.data;
-    if(!d||!['new','ready','reserved','done'].includes(d.state)||!Number.isInteger(d.pages)||d.pages<0||!Number.isInteger(d.target_pages)||d.target_pages<1||!Number.isInteger(d.unique)||!Number.isInteger(d.next_page)||!Number.isInteger(d.max_end)||typeof d.can_start!=='boolean'||typeof d.can_resume!=='boolean'||typeof d.can_step!=='boolean'||typeof d.can_recover!=='boolean'||(d.can_recover&&(d.state!=='reserved'||d.range_end!==null))||![0,1,2].includes(d.recovery_part)||![0,5].includes(d.staged_count)||(d.provider_failure!==null&&(typeof d.provider_failure!=='string'||!/^(transport|integration|invalid-response|unclassified|http-[1-5][0-9]{2})$/.test(d.provider_failure))))throw Error('Estado incompatible.');
+    if(!d||!['new','ready','reserved','done'].includes(d.state)||!Number.isInteger(d.pages)||d.pages<0||!Number.isInteger(d.target_pages)||d.target_pages<1||!Number.isInteger(d.unique)||!Number.isInteger(d.next_page)||!Number.isInteger(d.max_end)||typeof d.can_start!=='boolean'||typeof d.can_resume!=='boolean'||typeof d.can_step!=='boolean'||typeof d.can_recover!=='boolean'||(d.can_recover&&(d.state!=='reserved'||d.range_end!==null))||typeof d.can_complete!=='boolean'||(d.complete_page!==null&&(!Number.isInteger(d.complete_page)||d.complete_page<1||d.complete_page>1000))||(d.complete_phase!==null&&!['provider-unconfirmed','projection-unconfirmed','archive-unconfirmed','checkpoint-unconfirmed'].includes(d.complete_phase))||(d.can_complete&&(d.state==='reserved'||d.complete_page===null))||![0,1,2].includes(d.recovery_part)||![0,5].includes(d.staged_count)||(d.provider_failure!==null&&(typeof d.provider_failure!=='string'||!/^(transport|integration|invalid-response|unclassified|http-[1-5][0-9]{2})$/.test(d.provider_failure))))throw Error('Estado incompatible.');
     const hasRange=d.range_start!==null||d.range_end!==null;
     if(d.state==='reserved'?!['legacy-unknown','provider-unconfirmed','projection-unconfirmed','archive-unconfirmed','checkpoint-unconfirmed','split-first-confirmed'].includes(d.attempt_phase):d.attempt_phase!==null)throw Error('Etapa de intento incompatible.');
     if(d.pages>d.target_pages||d.target_pages>1000||d.unique<0||d.unique>10000||(!d.free_range&&(d.unique>d.pages*10||d.next_page!==d.pages+1))
@@ -590,6 +730,8 @@ final class BakataReleaseSessionCatalogPilot {
     el('start').disabled=!(available&&s.can_start);
     el('resume').disabled=!(available&&s.can_resume);
     el('pause').disabled=stop||uncertain||!(running||(available&&s.can_resume&&!s.paused));
+    el('complete').hidden=!s?.can_complete;el('complete').disabled=!(available&&s.can_complete);
+    el('complete').textContent='Completar página '+(s?.complete_page??'');
     el('recover').hidden=!s?.can_recover;el('recover').disabled=!(available&&s.can_recover);
     el('recover').textContent=s?.recovery_part?'Recuperar parte '+s.recovery_part+' de 2':'Recuperar página';
     el('refresh').disabled=busy;
@@ -623,19 +765,22 @@ final class BakataReleaseSessionCatalogPilot {
     div.dataset.state=state;el('state').textContent=label;controls();
   };
   const explain=()=>{
-    if(s.state==='reserved'){
+    if(s.can_complete){
+      msg('Página '+fmt(s.complete_page)+' con captura parcial preparada. Completar lee una sola vez la segunda mitad y cierra la página de forma atómica.',s.complete_phase==='provider-unconfirmed'?'warning':'info');
+    }
+    else if(s.state==='reserved'){
       const detail=({'legacy-unknown':'Etapa del intento anterior no registrada.','provider-unconfirmed':'Respuesta del proveedor no confirmada.','projection-unconfirmed':'Validación de los productos no confirmada.','archive-unconfirmed':'Persistencia de la página no confirmada.','checkpoint-unconfirmed':'Archivo procesado; avance del checkpoint no confirmado.','split-first-confirmed':'Primera mitad validada y preparada, sin avanzar el checkpoint.'})[s.attempt_phase]||'Etapa del intento no disponible.';
       const diagnostic=s.provider_failure?' Código: '+s.provider_failure+'.':'';
       const next=s.attempt_phase==='split-first-confirmed'&&!s.can_recover?' Espera el intervalo y pulsa Actualizar estado.':s.can_recover?' Recuperación manual autorizada para una consulta.':' No se puede reintentar automáticamente.';
-      msg('Página '+fmt(s.next_page)+' pendiente de conciliación. '+detail+diagnostic+next+(s.editable_range?' Puedes seleccionar otro rango que excluya esta página.':''));
+      msg('Página '+fmt(s.next_page)+' pendiente de conciliación. '+detail+diagnostic+next+(s.editable_range?' Puedes seleccionar otro rango que excluya esta página.':''),s.provider_failure?providerSeverity(s.provider_failure):'warning');
     }
     else if(s.authorization_required)msg('Ampliación o continuación pendiente de autorización.');
     else if(s.paused)msg('Lectura pausada. Checkpoint conservado.');
-    else if(s.state==='done')msg(s.free_range?'Rango finalizado. Puedes seleccionar otro rango; revisa la cobertura acumulada.':'Lectura finalizada dentro del alcance autorizado.');
-    else if(!s.free_range&&s.range_end!==null&&s.pages===s.range_end)msg('Rango completado. Selecciona el siguiente bloque consecutivo.');
+    else if(s.state==='done')msg(s.free_range?'Rango finalizado. Puedes seleccionar otro rango; revisa la cobertura acumulada.':'Lectura finalizada dentro del alcance autorizado.',s.blocked_pages.length?'warning':'success');
+    else if(!s.free_range&&s.range_end!==null&&s.pages===s.range_end)msg('Rango completado. Selecciona el siguiente bloque consecutivo.',s.blocked_pages.length?'warning':'success');
     else msg('Checkpoint local consultado. Siguiente página: '+fmt(s.next_page)+'.');
   };
-  const failure=()=>{uncertain=true;el('staged').textContent='Captura parcial: sin confirmar.';div.dataset.state='error';el('state').textContent='Estado sin confirmar';msg('Operación no confirmada. Actualiza el estado; no se reintenta automáticamente.');controls();};
+  const failure=()=>{uncertain=true;el('staged').textContent='Captura parcial: sin confirmar.';div.dataset.state='error';el('state').textContent='Estado sin confirmar';msg('Operación no confirmada. Actualiza el estado; no se reintenta automáticamente.','error');controls();};
   const refresh=async()=>{if(busy)return;busy=true;controls();try{const d=await call('status');uncertain=false;render(d);explain();}catch(_){failure();}finally{busy=false;controls();}};
   const sleep=ms=>new Promise(resolve=>{const timer=setTimeout(()=>{wake=null;resolve();},ms);wake=()=>{clearTimeout(timer);wake=null;resolve();};});
   const binding=()=>({from_page:String(s.range_start),to_page:String(s.range_end)});
@@ -664,6 +809,13 @@ final class BakataReleaseSessionCatalogPilot {
     if(running){stop=true;controls();el('state').textContent='Pausando';msg('Pausa solicitada; se conserva la última página confirmada.');if(wake)wake();return;}
     if(busy||uncertain||!s?.can_resume)return;
     busy=true;controls();try{render(await call('pause',binding()));explain();}catch(_){failure();}finally{busy=false;controls();}
+  };
+  el('complete').onclick=async()=>{
+    if(busy||uncertain||!s?.can_complete)return;
+    if(!window.confirm('Completar la página '+fmt(s.complete_page)+': se conservan las cinco filas preparadas y se leen cinco nuevas una sola vez. ¿Continuar?'))return;
+    busy=true;controls();
+    try{render(await call('recover',{expected_page:String(s.complete_page),confirm:'deferred-'+s.complete_page}));explain();}
+    catch(_){failure();}finally{busy=false;controls();}
   };
   el('recover').onclick=async()=>{
     if(busy||uncertain||!s?.can_recover)return;
