@@ -43,6 +43,11 @@ $cases = [
         'https://api.dropi.co./integrations/categories/',
         'https://127.0.0.1/integrations/categories/',
         'https://api.dropi.co.evil.invalid/integrations/categories/',
+        'https:/api.dropi.co/integrations/categories/',
+        'https://api.dropi.co:99999/integrations/categories/',
+        "https://api.dropi.co/integrations/categories/\r\nX: y",
+        'https://api．dropi.co/integrations/categories/',
+        'https://api.dropi.co:443:443/integrations/categories/',
     ], 'GET', false],
     [[
         'https://api.dropi.co/integrations/products/index?x=1',
@@ -60,6 +65,9 @@ $cases = [
         'https://api.mercadopago.com/plugins-credentials-wrapper/credentials?x=1&public_key=APP_USR-abcdefgh',
         'https://api.mercadopago.com/plugins-credentials-wrapper/credentials?public_key=APP_USR-abc%2Fdef',
         'https://api.mercadopago.com/plugins-credentials-wrapper/credentials?public_key=',
+        'https://api.mercadopago.com/plugins-credentials-wrapper/credentials?public_key=APP_USR-abcdefgh#fragment',
+        'https://api.mercadopago.com/plugins-credentials-wrapper/credentials?public_key=app_usr-abcdefgh',
+        'https://api.mercadopago.com/plugins-credentials-wrapper/credentials?public_key=APP_USR-abcdefgh&public_key=APP_USR-abcdefgh',
     ], 'GET', false],
     [[
         'https://api.mercadopago.com/v1/payments',
@@ -88,6 +96,22 @@ foreach ($cases as [$urls, $method, $expected]) {
         if (CatalogProxy::allowed($url, $method) !== $expected) {
             throw new RuntimeException('Catalog policy mismatch: ' . $method . ' ' . $url);
         }
+    }
+}
+// Method spelling: lowercase is normalized, but trailing whitespace, CRLF and
+// verbs outside the reviewed reads are never accepted.
+foreach ([
+    ['https://api.dropi.co/integrations/categories/', 'get', true],
+    ['https://api.dropi.co/integrations/categories/', 'Get', true],
+    ['https://api.dropi.co/integrations/products/index', 'post', true],
+    ['https://api.dropi.co/integrations/categories/', 'GET ', false],
+    ["https://api.dropi.co/integrations/categories/", "GET\r\n", false],
+    ['https://api.dropi.co/integrations/categories/', 'HEAD', false],
+    ['https://api.dropi.co/integrations/categories/', 'DELETE', false],
+    ['https://api.dropi.co/integrations/categories/', 'PATCH', false],
+] as [$url, $method, $expected]) {
+    if (CatalogProxy::allowed($url, $method) !== $expected) {
+        throw new RuntimeException('Catalog method mismatch: ' . json_encode($method));
     }
 }
 // Standalone offline harness: any capability check here would mean the

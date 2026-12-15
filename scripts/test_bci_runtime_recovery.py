@@ -14,17 +14,22 @@ NEW = "c" * 40 + "-" + "d" * 64
 IP = "172.20.0.4"
 
 
-def swap(runtime, release=OLD, ip=IP):
+def swap(runtime, release=OLD, ip=IP, commerce=None):
     return {"schema": adapter.STATE_SCHEMA, "container": runtime.container,
-            "release": release, "ip": ip}
+            "release": release, "ip": ip, "commerce": commerce}
 
 
-def consumer(runtime, name, release, address=None):
+def consumer(runtime, name, release, address=None, commerce=None):
     mounts = [{"Destination": adapter.MOUNT_ROOT, "Type": "volume",
                "Name": runtime.volume, "RW": True}]
     mounts.extend({"Destination": adapter.MOUNT_ROOT + "/" + relative,
                    "Type": "bind", "Source": str(release / relative), "RW": False}
                   for relative in adapter.CODE_MOUNTS)
+    networks = {} if address is None else {runtime.network: {"IPAddress": address}}
+    if commerce is not None:
+        networks[runtime.commerce.network] = {"IPAddress": commerce}
+        mounts.append({"Destination": runtime.commerce.mount_target, "Type": "bind",
+                       "Source": runtime.commerce.mount_source, "RW": False})
     return {
         "Id": name + "-identity", "Name": "/" + name, "Mounts": mounts,
         "Config": {"Image": runtime.image,
@@ -35,8 +40,7 @@ def consumer(runtime, name, release, address=None):
                        "Privileged": False, "AutoRemove": False,
                        "ReadonlyRootfs": False, "RestartPolicy": {"Name": "no"}},
         "State": {"Running": False},
-        "NetworkSettings": {"Networks": {} if address is None else {
-            runtime.network: {"IPAddress": address}}},
+        "NetworkSettings": {"Networks": networks},
     }
 
 
@@ -117,6 +121,36 @@ class RecoveryAddressTests(unittest.TestCase):
         self.assert_restored(runtime)
         # The caller, not _restore, owns journal completion.
         self.assertIsNotNone(runtime.record)
+
+    def test_restore_reconnects_journaled_commerce_endpoint_and_mount(self):
+        runtime = ReservedAddressModel()
+        commerce = runtime.commerce.address
+        runtime.record = swap(runtime, commerce=commerce)
+        runtime.nodes[runtime.container] = consumer(runtime, runtime.container, runtime.old)
+        runtime.nodes[runtime.container]["Mounts"].append(
+            {"Destination": runtime.commerce.mount_target, "Type": "bind",
+             "Source": runtime.commerce.mount_source, "RW": False})
+        runtime._restore(runtime.old, IP, commerce)
+        connects = [event for event in runtime.events if event[0] == "connect"]
+        self.assertEqual(connects, [("connect", runtime.container, IP),
+                                    ("connect", runtime.container, commerce)])
+        self.assertIn(runtime.commerce.mount_target,
+                      {row["Destination"]
+                       for row in runtime.nodes[runtime.container]["Mounts"]})
+
+    def test_reconcile_reconnects_journaled_commerce_endpoint(self):
+        runtime = ReservedAddressModel()
+        commerce = runtime.commerce.address
+        runtime.record = swap(runtime, commerce=commerce)
+        runtime.nodes[runtime.container] = consumer(runtime, runtime.container, runtime.old)
+        runtime.nodes[runtime.container]["Mounts"].append(
+            {"Destination": runtime.commerce.mount_target, "Type": "bind",
+             "Source": runtime.commerce.mount_source, "RW": False})
+        runtime.reconcile(runtime.old)
+        connects = [event for event in runtime.events if event[0] == "connect"]
+        self.assertEqual(connects, [("connect", runtime.container, IP),
+                                    ("connect", runtime.container, commerce)])
+        self.assertIsNone(runtime.record)
 
     def test_reconcile_disconnected_old_canonical_with_reserved_staging(self):
         for renamed in (False, True):
@@ -301,6 +335,15 @@ class DurableStateTests(unittest.TestCase):
     def test_default_is_persistent_not_legacy_run(self):
         default = adapter.RuntimeAdapter.__init__.__kwdefaults__["state"]
         self.assertEqual(default, Path("/var/lib/bakata-prod-runtime-adapter"))
+
+    def test_v1_journal_reads_as_the_default_profile(self):
+        legacy = self.write_file(self.legacy, {
+            "schema": adapter.LEGACY_STATE_SCHEMA, "container": self.runtime.container,
+            "release": self.value["release"], "ip": self.value["ip"]})
+        self.assertEqual(self.runtime._read_state(), self.value)
+        self.assertFalse(legacy.exists())
+        self.assertEqual(json.loads((self.durable / "swap.json").read_text()),
+                         self.value)
 
     def test_legacy_migrates_and_survives_new_instance_without_legacy(self):
         legacy = self.write_file(self.legacy, self.value)

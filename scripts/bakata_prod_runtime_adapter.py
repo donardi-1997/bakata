@@ -38,8 +38,12 @@ LEGACY_STATE = Path("/run/bakata-prod-runtime-adapter")
 DOCKER = "/usr/bin/docker"
 MOUNT_ROOT = "/var/www/html"
 CODE_MOUNTS = (*upstream.CODE_MOUNTS, *upstream.OPTIONAL_MOUNTS)
+COMMERCE = upstream.COMMERCE
 MAX_ENV = 1024 * 1024
-STATE_SCHEMA = "bakata-runtime-swap-v1"
+STATE_SCHEMA = "bakata-runtime-swap-v2"
+LEGACY_STATE_SCHEMA = "bakata-runtime-swap-v1"
+STATE_KEYS = frozenset({"schema", "container", "release", "ip", "commerce"})
+LEGACY_STATE_KEYS = frozenset({"schema", "container", "release", "ip"})
 
 
 class RuntimeAdapterError(RuntimeError):
@@ -54,10 +58,30 @@ def _require(ok, reason):
 class RuntimeAdapter:
     def __init__(self, *, container=CONTAINER, volume=VOLUME, network=NETWORK,
                  image=WP_IMAGE, releases=RELEASES, current=CURRENT, state=STATE,
-                 docker=DOCKER, fault=None, desktop_bind_translation=False):
+                 docker=DOCKER, fault=None, desktop_bind_translation=False,
+                 commerce=COMMERCE):
         self.container, self.volume, self.network = container, volume, network
         self.image, self.releases, self.current = image, Path(releases), Path(current)
         self.state, self.docker, self.fault = Path(state), docker, fault
+        if isinstance(commerce, dict):
+            commerce = upstream.Commerce(**commerce)
+        elif isinstance(commerce, (list, tuple)) and not isinstance(commerce, str):
+            commerce = upstream.Commerce(*commerce)
+        _require(isinstance(commerce, upstream.Commerce)
+                 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", commerce.network)
+                 and PurePosixPath(commerce.mount_source).is_absolute()
+                 and PurePosixPath(commerce.mount_target).is_absolute(),
+                 "invalid-commerce-profile")
+        try:
+            subnet = ipaddress.ip_network(commerce.subnet)
+            address = ipaddress.ip_address(commerce.address)
+        except (ipaddress.AddressValueError, ipaddress.NetmaskValueError, ValueError):
+            raise RuntimeAdapterError("invalid-commerce-profile")
+        _require(subnet.version == 4 and address.version == 4 and address.is_private
+                 and address in subnet and address not in (subnet.network_address,
+                                                          subnet.broadcast_address),
+                 "invalid-commerce-profile")
+        self.commerce = commerce._replace(subnet=subnet, address=str(address))
         self.next, self.previous = container + "-a3-next", container + "-a3-previous"
         # Docker Desktop rewrites WSL bind sources to an opaque daemon path.
         # Only the disposable sandbox enables this; PROD requires direct sources
@@ -120,13 +144,30 @@ class RuntimeAdapter:
                  "invalid-release-label")
         return PurePosixPath(str(self.releases / labeled))
 
-    def _validate(self, info, release):
-        """Reject anything outside the one reviewed production profile."""
+    def _attached(self, info):
+        return self.commerce.network in ((info.get("NetworkSettings") or {})
+                                         .get("Networks") or {})
+
+    def _validate(self, info, release, connected=True):
+        """Reject anything outside the reviewed production profiles.
+
+        ``connected`` is relaxed only by recovery paths that validate a
+        container between an intentional disconnect and its reconnect.
+        """
         _require(info.get("Name") in ("/" + self.container, "/" + self.next,
                                      "/" + self.previous), "unexpected-container-name")
         config, host = info.get("Config") or {}, info.get("HostConfig") or {}
         _require(config.get("Image") == self.image, "unexpected-container-image")
         _require(host.get("NetworkMode") == self.network, "unexpected-container-network")
+        networks = (info.get("NetworkSettings") or {}).get("Networks") or {}
+        _require(isinstance(networks, dict)
+                 and set(networks) <= {self.network, self.commerce.network}
+                 and (not connected or self.network in networks),
+                 "unexpected-container-network")
+        attached = self.commerce.network in networks
+        if attached:
+            _require(networks[self.commerce.network].get("IPAddress")
+                     == self.commerce.address, "unexpected-commerce-address")
         _require(host.get("PortBindings") in ({}, None, upstream.WP_PORTS),
                  "unexpected-published-port")
         _require(host.get("Privileged") is False and not host.get("CapAdd")
@@ -156,6 +197,16 @@ class RuntimeAdapter:
             _require(row["Type"] == "bind" and row["RW"] is False
                      and self._source_matches(row, PurePosixPath(str(release / relative))),
                      "unexpected-code-mount")
+        commerce = by_target.get(self.commerce.mount_target)
+        if attached or (not connected and commerce is not None):
+            _require(commerce is not None and commerce["Type"] == "bind"
+                     and commerce["RW"] is False
+                     and self._source_matches(commerce,
+                                              PurePosixPath(self.commerce.mount_source)),
+                     "unexpected-commerce-mount")
+            expected.add(self.commerce.mount_target)
+        else:
+            _require(commerce is None, "unexpected-commerce-mount")
         _require(set(by_target) == expected, "unexpected-extra-mount")
         env = config.get("Env") or []
         _require(0 < len(env) <= 256 and sum(map(len, env)) <= MAX_ENV,
@@ -200,12 +251,22 @@ echo hash_final($ctx);
     def php(self, name, code, *, timeout=60):
         return self.run("exec", name, "php", "-r", code, timeout=timeout).decode("ascii")
 
+    def _commerce_network(self):
+        rows = json.loads(self.run("network", "inspect", self.commerce.network))
+        _require(type(rows) is list and len(rows) == 1, "ambiguous-commerce-network")
+        try:
+            upstream.require_commerce_network(rows[0], self.commerce)
+        except ValueError as exc:
+            raise RuntimeAdapterError(str(exc)) from exc
+
     def verify(self, name, release):
         release = Path(release)
         info = self.inspect(name)
         _require(info is not None and info.get("State", {}).get("Running") is True,
                  "runtime-not-running")
         self._validate(info, release)
+        if self._attached(info):
+            self._commerce_network()
         _, manifest = self.manifest(release)
         roots = [MOUNT_ROOT + "/" + relative for relative in CODE_MOUNTS
                  if (release / relative).is_dir()]
@@ -262,6 +323,9 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
     # -- preserve identity/config without printing or retaining secrets --
     def create(self, name, template, release, address=None):
         config, host = self._validate(template, self.release_of(template))
+        attached = self._attached(template)
+        if attached:
+            self._commerce_network()
         self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
         _require(not self.state.is_symlink()
                 and self.state.stat().st_uid == getattr(os, "geteuid", lambda: 0)()
@@ -322,6 +386,9 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
                 if (release / relative).is_dir():
                     args += ["--mount", "type=bind,source=" + str(release / relative)
                              + ",target=" + MOUNT_ROOT + "/" + relative + ",readonly"]
+            if attached:
+                args += ["--mount", "type=bind,source=" + self.commerce.mount_source
+                         + ",target=" + self.commerce.mount_target + ",readonly"]
             entrypoint = config.get("Entrypoint")
             if entrypoint:
                 _require(len(entrypoint) == 1, "unsupported-entrypoint")
@@ -329,6 +396,9 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
             args.append(self.image)
             args.extend(config.get("Cmd") or [])
             self.run(*args)
+            if attached:
+                self.run("network", "connect", "--ip", self.commerce.address,
+                         self.commerce.network, name)
         finally:
             shutil.rmtree(envdir, ignore_errors=True)
 
@@ -417,18 +487,32 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
                      == (info.st_ino, info.st_dev, info.st_size), "swap-state-changed")
             raw = stream.read(4097)
         data = json.loads(raw)
-        _require(type(data) is dict
-                 and set(data) == {"schema", "container", "release", "ip"}
-                 and data["schema"] == STATE_SCHEMA and data["container"] == self.container
-                 and isinstance(data["release"], str)
+        _require(type(data) is dict, "invalid-swap-state")
+        if data.get("schema") == LEGACY_STATE_SCHEMA:
+            # A v1 journal can only describe the default single-network
+            # profile: commerce support did not exist when it was written.
+            _require(set(data) == LEGACY_STATE_KEYS, "invalid-swap-state")
+            commerce = None
+        else:
+            _require(set(data) == STATE_KEYS and data.get("schema") == STATE_SCHEMA
+                     and (data.get("commerce") is None
+                          or isinstance(data.get("commerce"), str)),
+                     "invalid-swap-state")
+            commerce = data["commerce"]
+        _require(data.get("container") == self.container
+                 and isinstance(data.get("release"), str)
                  and upstream.RELEASE_NAME.fullmatch(data["release"]) is not None
-                 and isinstance(data["ip"], str), "invalid-swap-state")
+                 and isinstance(data.get("ip"), str), "invalid-swap-state")
         try:
             address = ipaddress.IPv4Address(data["ip"])
+            commerce = ipaddress.IPv4Address(commerce) if commerce is not None else None
         except (ipaddress.AddressValueError, ValueError):
             raise RuntimeAdapterError("invalid-swap-state")
-        _require(address.is_private, "invalid-swap-state")
-        return data
+        _require(address.is_private and (commerce is None or commerce.is_private),
+                 "invalid-swap-state")
+        return {"schema": STATE_SCHEMA, "container": self.container,
+                "release": data["release"], "ip": data["ip"],
+                "commerce": str(commerce) if commerce is not None else None}
 
     def _clear_state(self):
         path = self._state_path()
@@ -443,7 +527,8 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
 
     def _matches(self, info, release):
         try:
-            self._validate(info, release)
+            # An interrupted swap can leave a container intentionally detached.
+            self._validate(info, release, connected=False)
             return True
         except RuntimeAdapterError:
             return False
@@ -454,8 +539,31 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
             release = self.release_of(staging)
             _require(release.parent == PurePosixPath(str(self.releases)),
                      "foreign-staging-release")
-            self._validate(staging, Path(str(release)))
+            self._validate(staging, Path(str(release)), connected=False)
             self.remove(self.next)
+
+    def _ensure_endpoints(self, name, address, commerce):
+        """Reattach the journaled endpoints exactly once; never invent another."""
+        networks = (self.inspect(name).get("NetworkSettings") or {}).get("Networks") or {}
+        if self.network not in networks:
+            _require(address is not None, "missing-reconnect-address")
+            self.run("network", "connect", "--ip", address, self.network, name)
+            networks = {**networks, self.network: {"IPAddress": address}}
+        elif address is not None:
+            _require(networks[self.network].get("IPAddress") == address,
+                     "restored-address-mismatch")
+        endpoint = networks.get(self.commerce.network)
+        if commerce is not None:
+            _require(commerce == self.commerce.address,
+                     "restored-commerce-address-mismatch")
+            if endpoint is None:
+                self.run("network", "connect", "--ip", commerce,
+                         self.commerce.network, name)
+            else:
+                _require(endpoint.get("IPAddress") == commerce,
+                         "restored-commerce-address-mismatch")
+        else:
+            _require(endpoint is None, "unexpected-commerce-endpoint")
 
     def reconcile(self, release):
         """Recover only states produced by an interrupted adapter swap."""
@@ -472,22 +580,18 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
             if canonical is not None and not self._matches(canonical, recorded):
                 _require(previous is not None and self._matches(previous, recorded),
                          "ambiguous-interrupted-runtime")
-                self._validate(canonical, Path(str(self.release_of(canonical))))
+                self._validate(canonical, Path(str(self.release_of(canonical))),
+                               connected=False)
                 self.stop(self.container)
                 self._free_staging_address()
                 self.rename(self.container, self.next)
-                # Free the reused address before reconnecting the old consumer.
+                # Free the reused addresses before reconnecting the old consumer.
                 self._free_staging_address()
                 self.rename(self.previous, self.container)
                 canonical = self.inspect(self.container)
             _require(canonical is not None, "missing-interrupted-runtime")
             self._free_staging_address()
-            networks = (canonical.get("NetworkSettings") or {}).get("Networks") or {}
-            if self.network not in networks:
-                self.run("network", "connect", "--ip", state["ip"], self.network, self.container)
-            else:
-                _require(networks[self.network].get("IPAddress") == state["ip"],
-                         "restored-address-mismatch")
+            self._ensure_endpoints(self.container, state["ip"], state["commerce"])
             self.start(self.container)
             self.verify(self.container, recorded)
             self._free_staging_address()
@@ -495,14 +599,15 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
             self._clear_state()
         previous, canonical = self.inspect(self.previous), self.inspect(self.container)
         if previous is not None:
-            self._validate(previous, release)
+            self._validate(previous, release, connected=False)
             if canonical is None:
                 self.rename(self.previous, self.container)
             else:
                 try:
                     self._validate(canonical, release)
                 except RuntimeAdapterError:
-                    self._validate(canonical, Path(str(self.release_of(canonical))))
+                    self._validate(canonical, Path(str(self.release_of(canonical))),
+                                   connected=False)
                     self.stop(self.container)
                     self._clean_next(release)
                     self.rename(self.container, self.next)
@@ -518,33 +623,30 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
             self._clean_next(release)
         _require(self.inspect(self.container) is not None, "missing-canonical-container")
 
-    def _restore(self, previous_release, address=None):
-        state = None if address is not None else self._read_state()
-        address = address or (state or {}).get("ip")
+    def _restore(self, previous_release, address=None, commerce=None):
+        if address is None or commerce is None:
+            state = self._read_state() or {}
+            address = state.get("ip") if address is None else address
+            commerce = state.get("commerce") if commerce is None else commerce
         previous = self.inspect(self.previous)
         if previous is not None:
-            self._validate(previous, Path(previous_release))
+            self._validate(previous, Path(previous_release), connected=False)
             canonical = self.inspect(self.container)
             if canonical is not None:
-                self._validate(canonical, Path(str(self.release_of(canonical))))
+                self._validate(canonical, Path(str(self.release_of(canonical))),
+                               connected=False)
                 self.stop(self.container)
                 self._free_staging_address()
                 self.rename(self.container, self.next)
             self.rename(self.previous, self.container)
         else:
-            # A failed pre-rename swap may still hold the reused address.
+            # A failed pre-rename swap may still hold the reused addresses.
             self._free_staging_address()
         canonical = self.inspect(self.container)
         _require(canonical is not None, "previous-container-lost")
-        self._validate(canonical, Path(previous_release))
+        self._validate(canonical, Path(previous_release), connected=False)
         self._free_staging_address()
-        networks = (canonical.get("NetworkSettings") or {}).get("Networks") or {}
-        if self.network not in networks:
-            _require(address is not None, "missing-reconnect-address")
-            self.run("network", "connect", "--ip", address, self.network, self.container)
-        elif address is not None:
-            _require(networks[self.network].get("IPAddress") == address,
-                     "restored-address-mismatch")
+        self._ensure_endpoints(self.container, address, commerce)
         self.start(self.container)
         self.verify(self.container, previous_release)
         self._free_staging_address()
@@ -563,21 +665,31 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
             _require(previous_release.parent == PurePosixPath(str(self.releases))
                      and upstream.RELEASE_NAME.fullmatch(previous_release.name) is not None,
                      "unexpected-previous-release")
-            address = ((canonical.get("NetworkSettings") or {}).get("Networks", {})
-                       .get(self.network, {}).get("IPAddress"))
+            # Never mutate a runtime that is not itself the reviewed profile.
+            self._validate(canonical, Path(str(previous_release)))
+            networks = (canonical.get("NetworkSettings") or {}).get("Networks") or {}
+            address = networks.get(self.network, {}).get("IPAddress")
             _require(isinstance(address, str), "missing-previous-address")
             try:
                 parsed = ipaddress.IPv4Address(address)
             except (ipaddress.AddressValueError, ValueError):
                 raise RuntimeAdapterError("invalid-previous-address")
             _require(parsed.is_private, "invalid-previous-address")
+            commerce = networks.get(self.commerce.network, {}).get("IPAddress")
+            if commerce is not None:
+                _require(commerce == self.commerce.address,
+                         "unexpected-commerce-address")
             # The upstream proxy keeps this address; the replacement must reuse
             # it so B4 smoke validates the new runtime, not a lost endpoint.
             self._write_state({"schema": STATE_SCHEMA, "container": self.container,
-                               "release": previous_release.name, "ip": address})
+                               "release": previous_release.name, "ip": address,
+                               "commerce": commerce})
             try:
                 self.stop(self.container)
                 self.run("network", "disconnect", self.network, self.container)
+                if commerce is not None:
+                    self.run("network", "disconnect", self.commerce.network,
+                             self.container)
                 self.create(self.next, canonical, release, address=address)
                 if self.fault:
                     self.fault("after-disconnect")
@@ -597,7 +709,7 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
                     # state for `recover`; never claim a completed rollback.
                     raise
                 try:
-                    self._restore(previous_release, address)
+                    self._restore(previous_release, address, commerce)
                 except BaseException as recovery:
                     raise RuntimeAdapterError("runtime-rollback-unverified") from recovery
                 self._clear_state()

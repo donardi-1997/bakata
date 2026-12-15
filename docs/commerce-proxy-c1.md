@@ -2,13 +2,15 @@
 
 Status: candidate, not deployed. Operator explicitly approved PROD installation;
 technical gates (Full CI of exact SHA, A1 review and topology/persistence tests)
-remain mandatory. MP, Intelligence, scheduler and TEST stay excluded.
+remain mandatory. The MP payment gateway, Intelligence, scheduler and TEST stay
+excluded; Mercado Pago is only an exact CONNECT destination for reviewed reads.
 
 ## Implemented
 
 * `services/commerce-proxy`: pinned base/packages, Squid HTTPS CONNECT with
-  identity and exact Dropi:443 allowlist, dedicated loopback Unbound, DNS
-  controller and atomic expiring nft IPv4 set, default-deny namespace.
+  identity and exact dual-provider allowlist (`api.dropi.co`, `api.mercadopago.com`)
+  on 443, dedicated loopback Unbound, DNS controller and one atomic expiring nft
+  IPv4 set per provider, default-deny namespace.
 * Internal WP app network, exclusive gateway outbound network; no host ports.
 * Health/rotating sanitized logs; scoped idempotent lifecycle and unit template.
 * `Bakata\Core\Commerce\CatalogProxy`: opt-in through external config constant,
@@ -86,3 +88,19 @@ passed, but restart persistence is not yet stable enough to claim. Docker
 daemon/host cold boot, real secret issuance, complete install/uninstall
 receipt and A4 integration remain unproven. Operator authorized PROD, but
 the repository rule requires exact-SHA Full CI and these gates first.
+
+## Actualización 2026-12-15
+
+El gateway C1 se instaló en el PROD real de 4 GB (Lightsail `bakata-prod-4gb`,
+nodo SSM `mi-00a0a0f9c8820db5c`) mediante `install_gateway.py` (stage 1):
+imagen construida del SHA `78096f17` (`sha256:0e52b9ba708e…`), unidad
+`bakata-commerce-proxy.service` activa y sana, redes `bakata-commerce-app`
+(internal, 172.30.246.0/28) y `bakata-commerce-outbound`. WordPress **no** fue
+modificado.
+
+Decisión arquitectónica de GPT-6.2 Sol: opción D. Se mantiene el runtime
+`bakata-cutover-*`, se reconcilia el paquete de Control con ese perfil y se
+completa C1 con transporte HTTPS autenticado para Dropi y Mercado Pago (lecturas
+revisadas), con política por proveedor en `CatalogProxy`. La integración del
+cliente en WordPress (stage 2), la ventana de despliegue y la renovación PKI
+siguen pendientes.

@@ -1,7 +1,9 @@
 """Fast offline contracts for the independent commerce egress candidate."""
 import importlib.util
+import json
 from pathlib import Path
 import sys
+import tempfile
 import time
 import types
 import unittest
@@ -35,20 +37,72 @@ class _Question:
         self.rdtype = rdtype
 
 
-def fake_dns(question, replies):
-    """Minimal dns package so serve_dns runs without dnspython installed."""
+class _Row:
+    def __init__(self, value, ttl=60):
+        self.value, self.ttl = value, ttl
+
+    def __str__(self):
+        return self.value
+
+
+class _RRSet:
+    def __init__(self, rdtype, *rows):
+        self.rdtype, self._rows = rdtype, rows
+        self.ttl = min(row.ttl for row in rows)
+
+    def __iter__(self):
+        return iter(self._rows)
+
+
+class _Answer:
+    def __init__(self, *rrsets):
+        self.answer = list(rrsets)
+
+
+class _Response:
+    def __init__(self, rcode=0, answer=()):
+        self._rcode, self.answer = rcode, list(answer)
+
+    def rcode(self):
+        return self._rcode
+
+
+class _StopLoop(Exception):
+    pass
+
+
+class _Clock:
+    def __init__(self, stop_after):
+        self.now, self.sleeps, self.stop_after = 0.0, [], stop_after
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+        if len(self.sleeps) == self.stop_after:
+            raise _StopLoop()
+
+
+def fake_dns(questions, replies, from_wire=None):
+    """Minimal dns package so gateway DNS code runs without dnspython."""
+    if isinstance(questions, _Question):
+        questions = [questions]
     dns = types.ModuleType("dns")
     message = types.ModuleType("dns.message")
     def make_response(query):
         reply = _Reply()
         replies.append(reply)
         return reply
-    message.from_wire = lambda data: types.SimpleNamespace(question=[question])
+    message.from_wire = from_wire or (
+        lambda data: types.SimpleNamespace(question=list(questions)))
     message.make_response = make_response
     rcode = types.ModuleType("dns.rcode")
     rcode.REFUSED, rcode.SERVFAIL = "REFUSED", "SERVFAIL"
     rdatatype = types.ModuleType("dns.rdatatype")
     rdatatype.A, rdatatype.AAAA = "A", "AAAA"
+    rdatatype.CNAME, rdatatype.PTR = "CNAME", "PTR"
     rrset = types.ModuleType("dns.rrset")
     rrset.from_text = lambda *arguments: arguments
     dns.message, dns.rcode, dns.rdatatype, dns.rrset = message, rcode, rdatatype, rrset
@@ -121,6 +175,29 @@ class CommerceProxyTests(unittest.TestCase):
         self.assertTrue(gateway.public_ipv4("1.1.1.1"))
         self.assertTrue(gateway.public_ipv4("8.8.8.8"))
 
+    def test_answer_ttl_uses_chain_minimum_and_clamps(self):
+        cases = [
+            (_Answer(_RRSet("CNAME", _Row("alias", 10)),
+                     _RRSet("A", _Row("1.1.1.1", 300))), 10),
+            (_Answer(_RRSet("A", _Row("1.1.1.1", 600))), gateway.MAX_TTL),
+            (_Answer(_RRSet("A", _Row("1.1.1.1", 120))), 120),
+        ]
+        for answer, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertEqual(gateway.answer_ttl(answer), expected)
+        with self.assertRaises(ValueError):
+            gateway.answer_ttl(_Answer(_RRSet("A", _Row("1.1.1.1", 0))))
+
+    def test_a_records_only_returns_a_rows(self):
+        with patch.dict(sys.modules, fake_dns([], [])):
+            answer = _Answer(_RRSet("CNAME", _Row("alias")),
+                             _RRSet("A", _Row("1.1.1.1"), _Row("8.8.8.8")),
+                             _RRSet("A", _Row("9.9.9.9")))
+            self.assertEqual(gateway.a_records(answer),
+                             ("1.1.1.1", "8.8.8.8", "9.9.9.9"))
+            self.assertEqual(gateway.a_records(
+                _Answer(_RRSet("AAAA", _Row("::1")))), ())
+
     def test_atomic_set_update_per_provider(self):
         for host in gateway.HOSTS:
             with self.subTest(host=host), patch.object(gateway, "nft") as nft:
@@ -142,6 +219,34 @@ class CommerceProxyTests(unittest.TestCase):
             self.assertIn(gateway.PROVIDERS[mercado], second)
             self.assertNotIn(gateway.PROVIDERS[dropi], second)
 
+    def test_replace_addresses_boundaries(self):
+        host = gateway.HOSTS[0]
+        addresses = [f"11.0.0.{index}" for index in range(1, 33)]
+        with patch.object(gateway, "nft") as nft:
+            gateway.replace_addresses(host, ["1.1.1.1"], 1)
+            self.assertIn("timeout 1s", nft.call_args.args[0])
+            gateway.replace_addresses(host, ["1.1.1.1"], gateway.MAX_TTL)
+            self.assertIn("timeout 300s", nft.call_args.args[0])
+            nft.reset_mock()
+            gateway.replace_addresses(host, addresses, 10)
+            self.assertEqual(nft.call_args.args[0].count(" timeout 10s"), 32)
+            with self.assertRaises(ValueError):
+                gateway.replace_addresses(host, addresses + ["11.0.1.1"], 10)
+            nft.assert_called_once()
+            nft.reset_mock()
+            gateway.replace_addresses(host, ["1.1.1.1", "1.1.1.1"], 10)
+            self.assertEqual(nft.call_args.args[0].count("1.1.1.1"), 1)
+            for ttl in [True, 1.0]:
+                with self.subTest(ttl=ttl), self.assertRaises(ValueError):
+                    gateway.replace_addresses(host, ["1.1.1.1"], ttl)
+
+    def test_clear_addresses_only_touches_given_provider(self):
+        for host in gateway.HOSTS:
+            with self.subTest(host=host), patch.object(gateway, "nft") as nft:
+                gateway.clear_addresses(host)
+                nft.assert_called_once_with(
+                    f"flush set inet commerce {gateway.PROVIDERS[host]}\n")
+
     def test_private_mixed_answer_denied_without_update(self):
         for host in gateway.HOSTS:
             with self.subTest(host=host), patch.object(gateway, "nft") as nft:
@@ -149,6 +254,39 @@ class CommerceProxyTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         gateway.replace_addresses(host, addresses, 10)
                 nft.assert_not_called()
+
+    def resolver(self, udp):
+        dns = types.ModuleType("dns")
+        message = types.ModuleType("dns.message")
+        message.make_query = lambda host, rdtype, **options: (host, rdtype, options)
+        query = types.ModuleType("dns.query")
+        query.udp = udp
+        dns.message, dns.query = message, query
+        return patch.dict(sys.modules, {"dns": dns, "dns.message": message,
+                                        "dns.query": query})
+
+    def test_resolve_once_fails_closed(self):
+        host = gateway.HOSTS[0]
+        seen = {}
+        def udp(query, server, **options):
+            seen.update(options, server=server)
+            return _Response(0, [object()])
+        with self.resolver(udp):
+            self.assertIsInstance(gateway.resolve_once(host), _Response)
+        self.assertEqual(seen["server"], "127.0.0.1")
+        self.assertEqual(seen["port"], 5353)
+        self.assertTrue(seen["raise_on_truncation"])
+        def truncated(query, server, **options):
+            raise TimeoutError("truncated answer")
+        with self.resolver(truncated):
+            with self.assertRaises(TimeoutError):
+                gateway.resolve_once(host)
+        for response in [_Response(3, [object()]), _Response(2, [object()]),
+                         _Response(0, [])]:
+            with self.subTest(rcode=response.rcode(), answer=response.answer), \
+                 self.resolver(lambda *arguments, response=response, **options: response):
+                with self.assertRaises(ValueError):
+                    gateway.resolve_once(host)
 
     def test_invalid_ttl_and_unknown_provider_denied(self):
         with patch.object(gateway, "nft") as nft:
@@ -194,6 +332,49 @@ class CommerceProxyTests(unittest.TestCase):
         self.assertEqual(reply.answer, [])
         reply = self.serve(_Question(dropi, "TXT"), snapshots)
         self.assertEqual(reply.rcode, "REFUSED")
+        reply = self.serve(_Question(dropi, "PTR"), snapshots)
+        self.assertEqual(reply.rcode, "REFUSED")
+
+    def test_dns_refuses_multiple_questions(self):
+        dropi, mercado = gateway.HOSTS
+        future = time.monotonic() + 60
+        replies = []
+        sock = Mock()
+        sock.recvfrom.side_effect = [(b"query", ("peer", 1)), StopIteration]
+        questions = [_Question(dropi, "A"), _Question(mercado, "A")]
+        with patch.dict(sys.modules, fake_dns(questions, replies)), \
+             patch.dict(gateway.SNAPSHOTS,
+                        {dropi: (("1.1.1.1",), future),
+                         mercado: (("8.8.8.8",), future)}, clear=True):
+            with self.assertRaises(StopIteration):
+                gateway.serve_dns(sock)
+        self.assertEqual(replies[0].rcode, "REFUSED")
+        sock.sendto.assert_called_once_with(b"reply", ("peer", 1))
+
+    def test_dns_malformed_wire_sends_nothing_and_continues(self):
+        host = gateway.HOSTS[0]
+        replies = []
+        modules = fake_dns([_Question(host, "A")], replies)
+        good_from_wire = modules["dns.message"].from_wire
+        seen = []
+        def from_wire(data):
+            seen.append(data)
+            if data == b"malformed":
+                raise ValueError("malformed")
+            return good_from_wire(data)
+        modules["dns.message"].from_wire = from_wire
+        sock = Mock()
+        sock.recvfrom.side_effect = [(b"malformed", ("peer", 1)),
+                                     (b"query", ("peer", 1)), StopIteration]
+        with patch.dict(sys.modules, modules), \
+             patch.dict(gateway.SNAPSHOTS,
+                        {host: (("1.1.1.1",), time.monotonic() + 60)},
+                        clear=True):
+            with self.assertRaises(StopIteration):
+                gateway.serve_dns(sock)
+        self.assertEqual(seen, [b"malformed", b"query"])
+        self.assertEqual(len(replies), 1)
+        sock.sendto.assert_called_once_with(b"reply", ("peer", 1))
 
     def test_dns_provider_down_or_expired_does_not_affect_other(self):
         dropi, mercado = gateway.HOSTS
@@ -231,6 +412,38 @@ class CommerceProxyTests(unittest.TestCase):
             replace.assert_called_once_with(mercado, ("8.8.8.8",), 30)
             self.assertGreater(gateway.SNAPSHOTS[mercado][1], time.monotonic())
 
+    def test_refresh_host_rejects_mixed_answer_without_touching_other(self):
+        dropi, mercado = gateway.HOSTS
+        answer = _Answer(_RRSet("A", _Row("1.1.1.1", 60), _Row("127.0.0.1", 60)))
+        other = (("8.8.8.8",), time.monotonic() + 60)
+        snapshots = {dropi: ((), 0.0), mercado: other}
+        with patch.dict(sys.modules, fake_dns([], [])), \
+             patch.dict(gateway.SNAPSHOTS, snapshots, clear=True), \
+             patch.object(gateway, "resolve_once", return_value=answer), \
+             patch.object(gateway, "nft") as nft, patch.object(gateway, "print"):
+            gateway.refresh_host(dropi)
+            self.assertEqual(gateway.SNAPSHOTS[dropi], ((), 0.0))
+            self.assertEqual(gateway.SNAPSHOTS[mercado], other)
+        nft.assert_called_once_with(
+            f"flush set inet commerce {gateway.PROVIDERS[dropi]}\n")
+
+    def test_refresh_loop_schedules_each_provider_independently(self):
+        dropi, mercado = gateway.HOSTS
+        calls = []
+        def refresh_host(host):
+            calls.append(host)
+            return 2 if host == dropi else 10
+        clock = _Clock(stop_after=6)
+        with patch.object(gateway, "time", clock), \
+             patch.object(gateway, "refresh_host", side_effect=refresh_host), \
+             patch.object(gateway, "publish_health") as publish:
+            with self.assertRaises(_StopLoop):
+                gateway.refresh()
+        self.assertEqual(publish.call_count, 6)
+        self.assertEqual(calls.count(dropi), 6)
+        self.assertEqual(calls.count(mercado), 2)
+        self.assertEqual(clock.sleeps, [2, 2, 2, 2, 2, 2])
+
     def test_health_requires_every_provider_fresh(self):
         dropi, mercado = gateway.HOSTS
         future = time.monotonic() + 60
@@ -250,6 +463,36 @@ class CommerceProxyTests(unittest.TestCase):
                 else:
                     health.assert_called_once_with(False)
 
+    def test_publish_health_ttl_is_minimum_remaining(self):
+        dropi, mercado = gateway.HOSTS
+        with patch.object(gateway.time, "monotonic", return_value=100.0), \
+             patch.dict(gateway.SNAPSHOTS, {dropi: (("1.1.1.1",), 110.0),
+                                           mercado: (("8.8.8.8",), 140.0)},
+                        clear=True), \
+             patch.object(gateway, "health") as health:
+            self.assertTrue(gateway.publish_health())
+        health.assert_called_once_with(True, 10.0)
+
+    def health_cli(self, content):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "commerce-health.json"
+            if content is not None:
+                state.write_text(content)
+            with patch.object(gateway, "STATE", state), \
+                 patch.object(sys, "argv", ["gateway.py", "--health"]), \
+                 patch("faulthandler.register", create=True), \
+                 patch.object(gateway.signal, "SIGUSR1", 10, create=True):
+                return gateway.main()
+
+    def test_health_cli_fails_closed(self):
+        self.assertEqual(self.health_cli(
+            json.dumps({"ok": True, "until": time.time() + 60})), 0)
+        for content in [json.dumps({"ok": True, "until": time.time() - 1}),
+                        json.dumps({"ok": False, "until": time.time() + 60}),
+                        None, "{not json"]:
+            with self.subTest(content=content):
+                self.assertEqual(self.health_cli(content), 1)
+
     def test_only_exact_provider_authority(self):
         text = (SERVICE / "squid.conf").read_text()
         self.assertIn("acl exact_providers dstdomain api.dropi.co api.mercadopago.com\n", text)
@@ -260,9 +503,34 @@ class CommerceProxyTests(unittest.TestCase):
         self.assertNotIn("ssl_bump", text)
         self.assertIn("access_log none", text)
         self.assertIn("cache deny all", text)
+        self.assertIn("dns_nameservers 127.0.0.1\n", text)
         self.assertEqual(text.count("https_port "), 1)
+        self.assertIn(
+            "https_port 172.30.246.2:8443 "
+            "tls-cert=/run/commerce-secrets/proxy.pem "
+            "tls-key=/run/commerce-secrets/proxy.key\n", text)
+        self.assertNotIn("sslproxy_cert_error", text)
+        self.assertNotIn("tls_outgoing_options", text)
         self.assertNotIn("http_port", text)
         self.assertNotIn("0.0.0.0", text)
+
+    def test_unbound_loopback_and_exact_upstreams(self):
+        lines = [line.strip() for line in
+                 (SERVICE / "unbound.conf").read_text().splitlines()]
+        for expected in ["interface: 127.0.0.1", "port: 5353", "do-ip6: no",
+                         "serve-expired: no", "access-control: 127.0.0.0/8 allow",
+                         'name: "."']:
+            self.assertIn(expected, lines)
+        self.assertEqual(
+            [line.split(": ", 1)[1] for line in lines
+             if line.startswith("forward-addr:")], ["1.1.1.1", "1.0.0.1"])
+        self.assertEqual(
+            [line for line in lines if line.startswith("access-control:")],
+            ["access-control: 127.0.0.0/8 allow"])
+        self.assertEqual(sum(line.startswith("forward-zone:")
+                             for line in lines), 1)
+        for zone in ["local-zone:", "stub-zone:", "auth-zone:", "view:"]:
+            self.assertNotIn(zone, "\n".join(lines))
 
     def test_kernel_guard_separates_sets_and_denies_bypass(self):
         squid_uid, dns_uid = 1000, 1001

@@ -15,6 +15,7 @@ final class CatalogProxy
     private const MAX_RESPONSE_BODY = 524288;
     private const MAX_RESPONSE_HEADERS = 65536;
     private const MAX_HEADER_VALUE = 8192;
+    private const MAX_CA_BYTES = 1048576;
     private const DROPI_HEADERS = ['accept', 'content-type', 'dropi-integration-key'];
     private const MERCADO_PAGO_HEADERS = ['accept', 'authorization'];
 
@@ -64,6 +65,8 @@ final class CatalogProxy
         if ($host === 'api.mercadopago.com') {
             // Read-only probe. The credentials wrapper is an admin read with a
             // single validated parameter; payments are not enabled here.
+            // TEST- is the public-key prefix, not the TEST environment, and a
+            // public key is not a secret.
             if ($method === 'GET' && $query === null && $path === '/users/me') {
                 return true;
             }
@@ -77,26 +80,26 @@ final class CatalogProxy
 
     public static function request($preempt, array $args, string $url)
     {
+        $denied = static fn () => new \WP_Error('commerce_proxy_denied', 'Commercial request denied.');
         $host = parse_url($url, PHP_URL_HOST);
-        if (!is_string($host)) {
-            return $preempt;
-        }
         // Trailing-dot aliases resolve to the same provider, so they must be
         // intercepted and then denied by the exact-host policy, never bypass it.
-        $provider = match (rtrim(strtolower($host), '.')) {
+        $provider = is_string($host) ? match (rtrim(strtolower($host), '.')) {
             'api.dropi.co' => 'dropi',
             'api.mercadopago.com' => 'mercadopago',
             default => null,
-        };
+        } : null;
         if ($provider === null) {
-            return $preempt;
+            // libcurl normalizes forms such as https:/api.dropi.co/x, an
+            // over-long port or a fullwidth host. Never hand those to a
+            // direct transport: deny anything that still names a provider.
+            return self::authorityLooksLikeProvider($url) ? $denied() : $preempt;
         }
         // Preserve denials from earlier guards; never replace them with live I/O.
         if ($preempt instanceof \WP_Error) {
             return $preempt;
         }
         // A preempted success must not bypass this adapter's policy either.
-        $denied = static fn () => new \WP_Error('commerce_proxy_denied', 'Commercial request denied.');
         if ($preempt !== false) {
             return $denied();
         }
@@ -149,8 +152,8 @@ final class CatalogProxy
             || !str_starts_with($config['credential'], self::PROXY_CREDENTIAL_PREFIX)
             || strlen($config['credential']) === strlen(self::PROXY_CREDENTIAL_PREFIX)
             || preg_match('/[\x00-\x1f\x7f]/', $config['credential']) === 1
-            || !self::readableFile($config['proxy_ca'] ?? null)
-            || !self::readableFile($config['provider_ca'] ?? null)) {
+            || !self::readablePem($config['proxy_ca'] ?? null)
+            || !self::readablePem($config['provider_ca'] ?? null)) {
             return null;
         }
         return $config;
@@ -159,6 +162,33 @@ final class CatalogProxy
     private static function readableFile(mixed $path): bool
     {
         return is_string($path) && $path !== '' && is_file($path) && is_readable($path);
+    }
+
+    /** A readable, bounded file with at least one structurally valid PEM certificate. */
+    private static function readablePem(mixed $path): bool
+    {
+        if (!self::readableFile($path)) {
+            return false;
+        }
+        $contents = file_get_contents($path);
+        if (!is_string($contents) || $contents === '' || strlen($contents) > self::MAX_CA_BYTES) {
+            return false;
+        }
+        $count = preg_match_all(
+            '/-----BEGIN CERTIFICATE-----\s*(.*?)\s*-----END CERTIFICATE-----/s',
+            $contents,
+            $matches
+        );
+        if (!is_int($count) || $count < 1) {
+            return false;
+        }
+        foreach ($matches[1] as $encoded) {
+            $decoded = base64_decode((string) preg_replace('/\s+/', '', $encoded), true);
+            if ($decoded === false || $decoded === '') {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** @return list<string>|null */
@@ -182,6 +212,43 @@ final class CatalogProxy
             $headers[] = $name . ': ' . $value;
         }
         return $headers;
+    }
+
+    /**
+     * Detect a provider authority in URLs that parse_url cannot attribute.
+     * Normalization is conservative and only used to deny: userinfo is
+     * discarded (the connection target is after the last @), dot and
+     * fullwidth variants are folded, and only the host before the first
+     * colon is compared. It never makes an otherwise-denied URL allowed.
+     */
+    private static function authorityLooksLikeProvider(string $url): bool
+    {
+        if (preg_match('~\Ahttps?:/{0,3}([^/?#]*)~i', $url, $match) !== 1) {
+            return false;
+        }
+        $authority = $match[1];
+        $at = strrpos($authority, '@');
+        if ($at !== false) {
+            $authority = substr($authority, $at + 1);
+        }
+        $authority = strtolower(strtr($authority, [
+            "\u{3002}" => '.', "\u{FF0E}" => '.', "\u{FF61}" => '.',
+        ]));
+        static $fullwidth = null;
+        if ($fullwidth === null) {
+            $ascii = '!"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~';
+            $wide = '';
+            for ($index = 0; $index < strlen($ascii); ++$index) {
+                $code = ord($ascii[$index]) + 0xFEE0;
+                $wide .= chr(0xE0 | ($code >> 12))
+                    . chr(0x80 | (($code >> 6) & 0x3F))
+                    . chr(0x80 | ($code & 0x3F));
+            }
+            $fullwidth = array_combine(str_split($wide, 3), str_split($ascii));
+        }
+        $authority = strtr($authority, $fullwidth);
+        $host = rtrim(explode(':', $authority, 2)[0], '.');
+        return $host === 'api.dropi.co' || $host === 'api.mercadopago.com';
     }
 
     private static function transport(
@@ -216,6 +283,8 @@ final class CatalogProxy
                 CURLOPT_CAINFO => $config['provider_ca'],
                 CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
                 CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS,
+                // Never negotiate below TLS 1.2 with the origin.
+                CURLOPT_SSLVERSION => CURL_SSLVERSION_TLSv1_2,
                 CURLOPT_FOLLOWLOCATION => false,
                 CURLOPT_MAXREDIRS => 0,
                 CURLOPT_CONNECTTIMEOUT => 5,

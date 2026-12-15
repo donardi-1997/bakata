@@ -19,7 +19,25 @@
       "wordpress": {
         "name": "bakata-cutover-wp",
         "image": "sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5",
-        "purpose_label": null
+        "purpose_label": null,
+        "commerce_profile": {
+          "description": "Reviewed opt-in C1 commerce-client attachment; the default single-network runtime remains valid and nothing enables it implicitly.",
+          "reviewed": true,
+          "opt_in": true,
+          "network": {
+            "name": "bakata-commerce-app",
+            "internal": true,
+            "driver": "bridge",
+            "subnet": "172.30.246.0/28",
+            "wordpress_address": "172.30.246.3"
+          },
+          "mount": {
+            "type": "bind",
+            "source": "/etc/bakata-commerce/pki/client",
+            "target": "/run/bakata-commerce-client",
+            "read_only": true
+          }
+        }
       },
       "database": {
         "name": "bakata-cutover-db",
