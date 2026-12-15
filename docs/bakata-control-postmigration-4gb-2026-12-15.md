@@ -160,7 +160,32 @@ sin verificar.
 Hasta entonces Control debe mostrar el estado honesto y no habilitar botones
 de despliegue.
 
-## 8. Evidencia reproducible (solo lectura)
+## 8. Actualización operativa (2026-12-15, tras la ventana de A3)
+
+- **IAM aplicado por A3**: el trust de `bakata-control-host-evidence` y la
+  política `FixedProductionDeployDocumentOnly` apuntan al nodo
+  `mi-00a0a0f9c8820db5c`; se eliminó el ARN EC2 inexistente. La asociación SSM
+  obsoleta, tres nodos y tres activaciones expiradas fueron retirados.
+- **Observador de host instalado**: `/opt/bakata-control/host_observer.py`,
+  unidades systemd verificadas y `bakata-control-host.timer` activo. Evidencia
+  publicada: commit `3899853`, WordPress/MariaDB healthy, montajes verified,
+  marcador clear, memoria 24 %, disco raíz 12 %, uptime ~34 min tras reboot.
+- **Release realmente instalado en PROD**: `3899853`, mientras main es
+  `5caf5b4b`. Control los muestra como hechos distintos (host vs GitHub).
+- **Respaldo 4 GB**: timer diario `bakata-prod-backup.timer` 08:30 UTC en el
+  host; copias off-host en `bakata-dev-backups-.../prod4gb/`. Observadas dos,
+  última `2026-12-15T03:12:55Z`, 4/4 objetos, ~55.6 MB, frescura <24 h.
+  A3 verificó un drill de restauración aislada para `20261215T025749Z`
+  (72 tablas, 676 opciones, siteurl correcto, red `none`). RPO/RTO propuestos
+  24 h/2 h, pendientes de Ardi; Control no convierte el drill en restauración
+  de producción verificada.
+- **Portal publicado**: paquete de main `5caf5b4b`, SHA-256
+  `1af39fb3bda6d0ca3f971ad2a0f0e7471ff0a3c9f298989f10aca2675ebb3dc1`,
+  61 707 bytes, versión S3 `HvmFCLlHOi5NTkRxdxEwlCEgLCjeYxni`; verificación
+  independiente `VERIFIED`.
+- TEST sigue **NO APROVISIONADO**.
+
+## 9. Evidencia reproducible (solo lectura)
 
 ```powershell
 aws sts get-caller-identity

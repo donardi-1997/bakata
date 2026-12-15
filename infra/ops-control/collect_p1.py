@@ -14,36 +14,41 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"scripts"))
 from bpr_release_gate import validate
 
 KEY="observability/p1/current.json"
-# Historical Dev prefix from the retired host. Reported as a source so the
-# portal can show its age; the current production backup contract is owned by A3.
+# Off-host copies of the 4GB production backup. Reported as a source so the
+# portal can show their age; the host-local schedule is owned by A3.
 BACKUP="bakata-dev-backups-765761474007-us-east-1"
-SOURCE={"bucket":BACKUP,"prefix":"dev/"}
-FILES={"SHA256SUMS","database.sql.gz","wordpress.tar.gz","host-config.tar.gz","git-commit","image-ids"}
+PREFIX="prod4gb/"
+SOURCE={"bucket":BACKUP,"prefix":PREFIX}
+FILES={"database.sql.gz","wordpress.tar.gz","receipt.json"}
+CHECKSUMS=("SHA256SUMS","MANIFEST.sha256")
 SERVICES={"Amazon Lightsail":"lightsail","Amazon Route 53":"route53","AWS Systems Manager":"ssm",
           "Amazon Bedrock":"bedrock","AWS Secrets Manager":"secrets","AWS Cost Explorer":"cost_explorer",
           "Amazon Simple Storage Service":"s3","AWS Lambda":"lambda"}
 
 def backup(profile):
     args=("--bucket",BACKUP,"--expected-bucket-owner",ACCOUNT)
-    row=aws(profile,"s3api","list-objects-v2",*args,"--prefix","dev/","--delimiter","/","--max-items","500")
+    row=aws(profile,"s3api","list-objects-v2",*args,"--prefix",PREFIX,"--delimiter","/","--max-items","500")
     if row.get("IsTruncated") or row.get("NextToken"):
         raise ValueError("incomplete-backup-list")
     prefixes=[]
     for x in row.get("CommonPrefixes",[]):
         key=x["Prefix"]
-        if re.fullmatch(r"dev/backup-[0-9]{8}T[0-9]{6}Z/",key):
+        if re.fullmatch(re.escape(PREFIX)+r"backup-[0-9]{8}T[0-9]{6}Z/",key):
             prefixes.append(key)
     if not prefixes:
         return {"state":"unknown","count":0,"source":SOURCE}
     latest=max(prefixes)
-    stamp=dt.datetime.strptime(latest,"dev/backup-%Y%m%dT%H%M%SZ/").replace(tzinfo=dt.timezone.utc)
+    stamp=dt.datetime.strptime(latest,PREFIX+"backup-%Y%m%dT%H%M%SZ/").replace(tzinfo=dt.timezone.utc)
     objects=aws(profile,"s3api","list-objects-v2",*args,"--prefix",latest,"--max-items","100")
     if objects.get("IsTruncated") or objects.get("NextToken"):
         raise ValueError("incomplete-backup-objects")
     sizes={x["Key"][len(latest):]:x["Size"] for x in objects.get("Contents",[]) if x["Key"].startswith(latest)}
-    complete=set(sizes)==FILES and all(type(v) is int and v>0 for v in sizes.values())
+    checksum=next((name for name in CHECKSUMS if sizes.get(name,0)>0),None)
+    complete=set(FILES).issubset(sizes) and checksum is not None and all(sizes[name]>0 for name in FILES)
+    expected=len(FILES)+1
     return {"state":"inventory-complete" if complete else "incomplete","count":len(prefixes),
-            "latest":stamp.isoformat(),"files":len(FILES.intersection(sizes)),"bytes":sum(sizes.values()),
+            "latest":stamp.isoformat(),"files":len(FILES.intersection(sizes))+(1 if checksum else 0),
+            "expected":expected,"bytes":sum(sizes.values()),
             "integrity":"not-verified","restore":"not-verified","source":SOURCE}
 
 def costs(profile, today):

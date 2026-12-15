@@ -39,24 +39,33 @@ else
 fi
 wp=
 db=
-for container in $(docker ps -q --filter label=bakata.purpose=isolated-wp-recovery); do
-  if docker inspect --format '{{range .Mounts}}{{.Destination}} {{end}}' "$container" | grep -qw /var/www/html; then wp=$container; else db=$container; fi
+for container in $(docker ps -q); do
+  if docker inspect --format '{{range .Mounts}}{{.Destination}} {{end}}' "$container" | grep -qw /var/www/html; then
+    test -z "$wp" || exit 3
+    wp=$container
+  fi
 done
 test -n "$wp"
+for container in $(docker ps -q); do
+  case "$(docker inspect --format '{{.Config.Image}}' "$container")" in
+    *mariadb*|*mysql*) test -z "$db" || exit 3; db=$container ;;
+  esac
+done
 test -n "$db"
+mounted=$(docker inspect --format '{{range .Mounts}}{{if not .RW}}{{.Source}}{{"\n"}}{{end}}{{end}}' "$wp" | grep -E '^/srv/bakata/releases/[0-9a-f]{40}-' | sed -E 's#^/srv/bakata/releases/([0-9a-f]{40})-.*#\1#' | sort -u || true)
+count=$(printf '%s\n' "$mounted" | grep -c . || true)
 if [ -L /srv/bakata/current ]; then
   target=$(readlink -f /srv/bakata/current)
   case "$target" in
     /srv/bakata/releases/*)
       sha=$(basename "$target" | cut -d- -f1)
       if printf '%s' "$sha" | grep -Eqx '[0-9a-f]{40}'; then printf 'commit=%s\n' "$sha"; else echo commit=unknown; fi
+      if printf '%s\n' "$mounted" | grep -Fqx "$sha"; then echo pointer=verified; else echo pointer=unknown; fi
       ;;
-    *) echo commit=unknown ;;
+    *) echo commit=unknown; echo pointer=unknown ;;
   esac
 else
-  mounted=$(docker inspect --format '{{range .Mounts}}{{if not .RW}}{{.Source}}{{"\n"}}{{end}}{{end}}' "$wp" | grep -E '^/srv/bakata/releases/[0-9a-f]{40}-' | sed -E 's#^/srv/bakata/releases/([0-9a-f]{40})-.*#\1#' | sort -u || true)
-  count=$(printf '%s\n' "$mounted" | grep -c . || true)
-  if [ "$count" = 1 ]; then printf 'commit=%s\n' "$mounted"; else echo commit=unknown; fi
+  if [ "$count" = 1 ]; then printf 'commit=%s\n' "$mounted"; echo pointer=verified; else echo commit=unknown; echo pointer=unknown; fi
 fi
 echo tracked=dirty_or_unknown
 wp_http=$(python3 -c '
@@ -92,10 +101,18 @@ test ! -e /var/lib/bakata/production/installation-in-progress
 test ! -L /var/lib/bakata/production/installation-in-progress
 wp=
 db=
-for container in $(docker ps -q --filter label=bakata.purpose=isolated-wp-recovery); do
-  if docker inspect --format '{{range .Mounts}}{{.Destination}} {{end}}' "$container" | grep -qw /var/www/html; then wp=$container; else db=$container; fi
+for container in $(docker ps -q); do
+  if docker inspect --format '{{range .Mounts}}{{.Destination}} {{end}}' "$container" | grep -qw /var/www/html; then
+    test -z "$wp" || exit 3
+    wp=$container
+  fi
 done
 test -n "$wp"
+for container in $(docker ps -q); do
+  case "$(docker inspect --format '{{.Config.Image}}' "$container")" in
+    *mariadb*|*mysql*) test -z "$db" || exit 3; db=$container ;;
+  esac
+done
 test -n "$db"
 docker exec "$wp" sh -ec 'test "${WORDPRESS_TABLE_PREFIX:-wp_}" = wp_'
 user=$(docker exec "$wp" printenv WORDPRESS_DB_USER)
@@ -159,7 +176,7 @@ def local_hostname():
     return name
 
 def parse_host(raw):
-    keys={"commit","tracked","wp","db","mounts","release_marker"}
+    keys={"commit","pointer","tracked","wp","db","mounts","release_marker"}
     rows={}
     for line in raw.splitlines():
         k,sep,v=line.partition("=")
@@ -171,7 +188,9 @@ def parse_host(raw):
     commit=rows["commit"]
     if commit!="unknown" and not re.fullmatch(r"[a-f0-9]{40}",commit):
         raise ValueError("invalid-host-evidence")
-    return {"commit":commit if commit!="unknown" else None,"tracked":"clean" if rows["tracked"]=="clean" else "unknown",
+    return {"commit":commit if commit!="unknown" else None,
+            "pointer":"verified" if rows["pointer"]=="verified" else "unknown",
+            "tracked":"clean" if rows["tracked"]=="clean" else "unknown",
             "mounts":"verified" if rows["mounts"]=="verified" else "unknown",
             "release_marker":"clear" if rows["release_marker"]=="clear" else "unknown",
             "wordpress":rows["wp"] if rows["wp"] in ("healthy","unhealthy") else "unknown",
