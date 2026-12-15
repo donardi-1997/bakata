@@ -200,11 +200,54 @@ function backupAgeLabel(value){
 function renderReleaseCenter(panel,data){
   const gh=data.github;
   panel.append(heading("Versiones y commits de main","release-center"));
+  const ops=data.release_operations||{}, opsDispatch=ops.dispatch||null;
+  const opsBox=element("section",null,"card");opsBox.id="release-operations";
+  opsBox.append(element("h3","Despacho, recibo y cierre (PROD)"));
+  const phaseLabels={reserved:"Reservado","send-intent":"Intención de envío registrada","command-recorded":"Comando registrado","reconciliation-required":"Reconciliación requerida","cancelled-before-send":"Cancelado antes del envío"};
+  const ledgerLabels={requested:"Solicitado",validated:"Validado",blocked:"Bloqueado",dispatched:"Despachado",running:"En ejecución",verifying:"Verificando",succeeded:"Exitoso",failed:"Fallido","rolled-back":"Revertido"};
+  if(opsDispatch&&Number.isSafeInteger(opsDispatch.generation)&&opsDispatch.generation>0){
+    const dl=element("dl");
+    dl.append(element("dt","Despacho"),element("dd","Generación "+opsDispatch.generation+" · "+(phaseLabels[opsDispatch.phase]||"Fase sin verificar")));
+    const runDd=element("dd");
+    if(Number.isSafeInteger(opsDispatch.run_id)&&opsDispatch.run_id>0)runDd.append(link("#"+opsDispatch.run_id+(Number.isSafeInteger(opsDispatch.run_attempt)?" · intento "+opsDispatch.run_attempt:""),"https://github.com/donardi-1997/bakata/actions/runs/"+opsDispatch.run_id));
+    else runDd.textContent="Sin verificar";
+    dl.append(element("dt","Ejecución"),runDd);
+    dl.append(element("dt","Comando SSM"),element("dd",typeof opsDispatch.command_id==="string"&&opsDispatch.command_id?opsDispatch.command_id.slice(0,8)+"\u2026":"Sin comando registrado"));
+    dl.append(element("dt","Correlación"),element("dd",typeof opsDispatch.correlation_id==="string"&&opsDispatch.correlation_id?opsDispatch.correlation_id.slice(0,12)+"\u2026":"Sin verificar"));
+    if(validSha(ops.request?.sha)){const shaDd=element("dd");shaDd.append(commitLink(ops.request.sha));dl.append(element("dt","SHA solicitado"),shaDd);}
+    if(ops.history)dl.append(element("dt","Admisión"),element("dd","Historial registrado · versión \u2026"+(ops.history.version_suffix||"sin verificar")));
+    dl.append(element("dt","Actualizado"),element("dd",opsDispatch.updated_at?localDate(opsDispatch.updated_at):"Sin verificar"));
+    opsBox.append(dl);
+  }else opsBox.append(element("p","Despacho: sin verificar en este momento. No se afirma que no exista un despacho.","note"));
+  const opsReceipt=ops.receipt||null;
+  if(opsReceipt&&validSha(opsReceipt.sha)){
+    const receiptLine=element("div",null,"actions");
+    receiptLine.append(element("span","Recibo publicado · "+(ledgerLabels[opsReceipt.state]||"estado sin verificar")+" · observado "+(opsReceipt.observed_at?localDate(opsReceipt.observed_at):"sin verificar")+(opsReceipt.version_suffix?" · versión \u2026"+opsReceipt.version_suffix:"")),commitLink(opsReceipt.sha));
+    opsBox.append(receiptLine);
+    if(Number.isSafeInteger(opsReceipt.checks_passed)&&Number.isSafeInteger(opsReceipt.checks_total))opsBox.append(element("p","Comprobaciones del recibo: "+opsReceipt.checks_passed+" / "+opsReceipt.checks_total+" en verde. El recibo por sí solo no certifica el despliegue.","note"));
+  }else opsBox.append(element("p","Recibo: sin verificar en este momento.","note"));
+  const opsCloseout=ops.closeout||null;
+  if(opsCloseout&&opsCloseout.outcome==="succeeded-verified")opsBox.append(element("p","Cierre registrado · generación "+(Number.isSafeInteger(opsCloseout.generation)?opsCloseout.generation:"sin verificar")+" · "+(opsCloseout.closed_at?localDate(opsCloseout.closed_at):"fecha sin verificar")+(opsCloseout.version_suffix?" · versión \u2026"+opsCloseout.version_suffix:"")+".","note"));
+  else if(opsDispatch)opsBox.append(element("p","Cierre: sin verificar; el despacho permanece abierto hasta su cierre registrado.","note"));
+  else opsBox.append(element("p","Cierre: sin verificar en este momento.","note"));
+  const opsLedger=ops.ledger||null;
+  if(opsLedger?.state==="observed"&&Number.isSafeInteger(opsLedger.entries)){
+    opsBox.append(element("p","Ledger de releases: "+opsLedger.entries+" entradas registradas.","note"));
+    for(const entry of Array.isArray(opsLedger.latest)?opsLedger.latest:[]){
+      if(!validSha(entry?.sha))continue;
+      const entryLine=element("div",null,"actions");
+      entryLine.append(element("span",(entry.target==="production"?"PROD":"TEST")+" · "+(ledgerLabels[entry.state]||"estado sin verificar")),commitLink(entry.sha),element("span",entry.created?localDate(entry.created):"Sin verificar","note"));
+      opsBox.append(entryLine);
+    }
+  }else opsBox.append(element("p","Ledger de releases: sin verificar todavía (no disponible aún); este estado no prueba ausencia de despachos.","note"));
+  panel.append(opsBox);
   if(!gh||gh.state!=="available"){
     panel.append(element("p","Inventario GitHub no disponible en este momento; se reintenta en la próxima actualización. No se infiere el estado de los commits ni de los ambientes.","note"));
+    const hostCommit=data.p0?.state==="fresh"&&["mounted-checkout","mounted-pointer"].includes(data.p0?.production?.commit_basis)&&validSha(data.p0?.production?.commit)?data.p0.production.commit:null;
+    if(hostCommit){const hostLine=element("div",null,"actions");hostLine.append(element("span","Release instalado en host (según P0):"),commitLink(hostCommit));panel.append(hostLine);}
     return;
   }
-  const ciStates={success:"CI exitoso",failed:"CI fallido",running:"CI en ejecución",queued:"CI en cola",none:"Sin CI",unknown:"CI sin verificar"};
+  const ciStates={success:"CI exitoso",succeeded:"CI exitoso",failed:"CI fallido",running:"CI en ejecución",queued:"CI en cola",none:"Sin CI",unknown:"CI sin verificar"};
   const artifactStates={listed:"Artefacto listado",missing:"Artefacto ausente",expired:"Artefacto caducado",unknown:"Artefacto sin verificar"};
   const deployed=gh.deployed||{}, targets=gh.targets||{}, installed=gh.installed||{}, delta=gh.release_delta||{};
   const grid=element("div",null,"grid");grid.id="release-environments";
@@ -226,6 +269,10 @@ function renderReleaseCenter(panel,data){
   }
   panel.append(grid);
   const list=element("div",null,"commit-list");list.id="release-commits";
+  const prodInstalled=validSha(installed.production?.sha)?installed.production.sha:null;
+  const installedInPage=Array.isArray(gh.commits)&&gh.commits.some(x=>x&&x.sha===prodInstalled);
+  const prodDelta=delta.production||{};
+  let installedSeen=false;
   for(const c of Array.isArray(gh.commits)?gh.commits:[]){
     if(!c||!validSha(c.sha))continue;
     const row=element("article",null,"commit");
@@ -236,7 +283,14 @@ function renderReleaseCenter(panel,data){
     meta.push(Array.isArray(c.deployed_to)&&c.deployed_to.length?"Desplegado en: "+c.deployed_to.map(t=>t==="production"?"PROD":"TEST").join(", "):"Sin despliegue observado");
     meta.push(Array.isArray(c.installed_to)&&c.installed_to.length?"Instalado en host: "+c.installed_to.map(t=>t==="production"?"PROD":"TEST").join(", "):"Sin release instalado observado");
     meta.push(artifactStates[c.artifact]||"Artefacto sin verificar");
+    if(prodInstalled){
+      if(c.sha===prodInstalled)meta.push("Instalado en host");
+      else if(installedSeen)meta.push("Anterior a lo instalado");
+      else if(installedInPage||(prodDelta.relation==="different"&&prodDelta.behind_by===0))meta.push("Disponible \u00b7 posterior a lo instalado");
+      else meta.push("En main \u00b7 no instalado");
+    }
     meta.push(c.full_ci_verified===true?"Full CI verificado":"Full CI no verificado en esta vista");
+    if(c.sha===prodInstalled)installedSeen=true;
     row.append(element("p",meta.join(" · "),"note"));
     list.append(row);
   }

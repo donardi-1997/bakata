@@ -116,6 +116,171 @@ class PortalTests(unittest.TestCase):
             self.assertNotIn(sensitive,json.dumps(result))
         client.get_instances.return_value={"instances":[row,row]}
         self.assertIsNone(portal.collect(client)["environments"][0]["actual"])
+    def _release_ops_client(self, objects):
+        class Body:
+            def __init__(self, raw):
+                self.raw = raw
+            def read(self, size=-1):
+                return self.raw if size is None or size < 0 else self.raw[:size]
+            def close(self):
+                pass
+        def get_object(**kwargs):
+            key = kwargs["Key"]
+            if key not in objects:
+                raise RuntimeError("NoSuchKey")
+            raw, version = objects[key]
+            if isinstance(raw, (dict, list)):
+                raw = json.dumps(raw, sort_keys=True, separators=(",", ":")).encode()
+            elif isinstance(raw, str):
+                raw = raw.encode()
+            return {"Body": Body(raw), "ContentLength": len(raw), "VersionId": version}
+        client = Mock()
+        client.get_object.side_effect = get_object
+        return client
+
+    def test_release_operations_live_shaped_and_ledger_absent(self):
+        now = dt.datetime(2026, 12, 15, 12, 0, tzinfo=dt.timezone.utc)
+        sha = "a" * 40
+        cid = portal.release_center.correlation_id(sha, "production", 5, 2, 9)
+        command = "4db9d2b9-1234-4567-89ab-1234567890ab"
+        operator_sub = "12345678-1234-4567-89ab-1234567890ab"
+        latch = {"schema": "bakata-control-prod-dispatch-latch-v1",
+                 "target": "production", "correlation_id": cid,
+                 "request_sha256": "b" * 64, "generation": 1, "nonce": "d" * 64,
+                 "run_id": 49559556497, "run_attempt": 1, "phase": "command-recorded",
+                 "command_id": command, "updated_at": "2026-12-15T11:00:00+00:00",
+                 "execution_authorized": False}
+        claim = dict(latch, phase="reserved", command_id=None,
+                     updated_at="2026-12-15T10:00:00+00:00")
+        checks = {name: "pass" for name in ("runtime_inventory", "wordpress",
+                  "woocommerce", "mariadb", "bakata_core", "proxy", "security")}
+        receipt = {"schema": "bakata-control-prod-receipt-v1", "sha": sha,
+                   "correlation_id": cid, "target": "production", "ci_run": 5,
+                   "ci_attempt": 2, "artifact_id": 9,
+                   "github_digest": "sha256:" + "e" * 64,
+                   "runtime_digest": "9" * 64, "run_id": 49559556497,
+                   "run_attempt": 1, "command_id": command,
+                   "managed_node": "mi-00a0a0f9c8820db5c",
+                   "document": "Bakata-Prod-Deploy", "document_version": "2",
+                   "state": "succeeded", "observed_at": "2026-12-15T11:30:00+00:00",
+                   "backup_receipt_sha256": "9" * 64,
+                   "restore_receipt_sha256": "9" * 64,
+                   "previous_runtime_digest": "9" * 64,
+                   "observed_runtime_digest": "9" * 64, "checks": checks,
+                   "commercial_recovery_verified": False}
+        request = {"schema": "bakata-control-request-reservation-v1", "sha": sha,
+                   "target": "production", "ci_run": 5, "ci_attempt": 2,
+                   "publisher_run": 7, "publisher_attempt": 2, "artifact_id": 9,
+                   "github_digest": "sha256:" + "e" * 64, "correlation_id": cid,
+                   "operator_sub": operator_sub, "created": "2026-12-15T09:00:00+00:00",
+                   "state": "blocked", "reason": "execution-not-enabled",
+                   "deployment_authorized": False, "deployment_performed": False}
+        closeout = {"schema": "bakata-control-dispatch-closeout-v1",
+                    "correlation_id": cid, "generation": 1,
+                    "command_id": command,
+                    "receipt_version": "receiptVersionZZrnpwxYST",
+                    "receipt_sha256": "8" * 64, "admission_sha256": "7" * 64,
+                    "outcome": "succeeded-verified",
+                    "closed_at": "2026-12-15T11:45:00+00:00",
+                    "execution_authorized": False}
+        # ledger.jsonl intentionally absent: its 404 must degrade gracefully.
+        objects = {
+            portal.RELEASE_LATCH_KEY: (latch, "latchVersion0001"),
+            portal.RELEASE_HISTORY_PREFIX + cid + ".json": (
+                {"schema": "bakata-control-dispatch-admission-v1", "claim": claim,
+                 "request_version": "requestVersion77"}, "historyVersion77"),
+            portal.RELEASE_REQUEST_PREFIX + cid + ".json": (request, "requestVersion01"),
+            portal.RELEASE_RECEIPT_PREFIX + cid + ".json": (receipt, "receiptVersionZZrnpwxYST"),
+            portal.RELEASE_CLOSEOUT_PREFIX + cid + ".json": (closeout, "closeoutVersionZZyYZ2lnCa"),
+        }
+        with patch.dict(os.environ, {"AWS_ACCOUNT_ID": "765761474007"}):
+            ops = portal.release_operations_evidence(
+                self._release_ops_client(objects), "bucket", now)
+        self.assertEqual(ops["state"], "observed")
+        self.assertEqual(ops["dispatch"]["generation"], 1)
+        self.assertEqual(ops["dispatch"]["run_id"], 49559556497)
+        self.assertEqual(ops["dispatch"]["command_id"], command)
+        self.assertEqual(ops["history"]["state"], "admitted")
+        self.assertEqual(ops["request"]["sha"], sha)
+        self.assertEqual(ops["receipt"]["sha"], sha)
+        self.assertEqual(ops["receipt"]["version_suffix"], "rnpwxYST")
+        self.assertEqual(ops["receipt"]["checks_passed"], 7)
+        self.assertEqual(ops["closeout"]["outcome"], "succeeded-verified")
+        self.assertEqual(ops["closeout"]["version_suffix"], "yYZ2lnCa")
+        self.assertEqual(ops["closeout"]["receipt_version_suffix"], "rnpwxYST")
+        self.assertEqual(ops["ledger"],
+                         {"state": "unavailable", "entries": 0, "latest": []})
+        dumped = json.dumps(ops)
+        for private in ("d" * 64, "9" * 64, operator_sub):
+            self.assertNotIn(private, dumped)
+        app = (ROOT / "infra/ops-control/app.js").read_text(encoding="utf-8")
+        self.assertIn('succeeded:"CI exitoso"', app)
+        self.assertIn('opsBox.id="release-operations"', app)
+        self.assertIn("Disponible", app)
+
+    def test_release_operations_ledger_present_without_latch(self):
+        now = dt.datetime(2026, 12, 15, 12, 0, tzinfo=dt.timezone.utc)
+        def entry(state, created):
+            return {"schema": "bakata-control-release-ledger-entry-v1",
+                    "correlation_id": "c" * 64, "sha": "a" * 40,
+                    "target": "production", "state": state, "verified": False,
+                    "created": created, "run_id": 49559556497, "run_attempt": 1}
+        ledger_text = chr(10).join([
+            json.dumps(entry("requested", "2026-12-15T10:00:00+00:00")),
+            json.dumps(entry("dispatched", "2026-12-15T11:00:00+00:00")), ""])
+        objects = {portal.RELEASE_LEDGER_KEY: (ledger_text, "ledgerVersion1")}
+        with patch.dict(os.environ, {"AWS_ACCOUNT_ID": "765761474007"}):
+            ops = portal.release_operations_evidence(
+                self._release_ops_client(objects), "bucket", now)
+        self.assertEqual(ops["state"], "unknown")
+        self.assertIsNone(ops["dispatch"])
+        self.assertIsNone(ops["receipt"])
+        self.assertIsNone(ops["closeout"])
+        self.assertEqual(ops["ledger"]["state"], "observed")
+        self.assertEqual(ops["ledger"]["entries"], 2)
+        self.assertEqual([row["state"] for row in ops["ledger"]["latest"]],
+                         ["dispatched", "requested"])
+
+    def test_release_center_cache_refreshes_when_installed_changes(self):
+        calls = []
+        def fetch(path, method="GET", body=None):
+            calls.append(path)
+            if path.startswith("commits?"):
+                return [{"sha": "a" * 40,
+                         "commit": {"message": "feat: x",
+                                    "author": {"name": "Owner", "date": "2026-12-09T00:00:00Z"}},
+                         "author": {"login": "donardi-1997"}}]
+            if path.startswith("actions/workflows/ci.yml/runs?branch=main"):
+                return {"workflow_runs": []}
+            if path.startswith("deployments?"):
+                return []
+            if path.startswith("compare/"):
+                return {"status": "ahead", "ahead_by": 2, "behind_by": 0}
+            raise AssertionError(path)
+        def installed(sha):
+            return {"production": {"target": "production", "sha": sha,
+                                   "state": "observed", "source": "host-evidence",
+                                   "observed_at": "2026-12-15T00:00:00+00:00"},
+                    "qa": {"target": "qa", "sha": None, "state": "not-provisioned",
+                           "source": None, "observed_at": "2026-12-15T00:00:00+00:00"}}
+        now = dt.datetime(2026, 12, 15, 12, 0, tzinfo=dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder) / "release-center.json"
+            first = portal.release_center_evidence(
+                fetch=fetch, now=now, page=1, cache_path=cache, installed=installed("b" * 40))
+            self.assertEqual(first["installed"]["production"]["sha"], "b" * 40)
+            count = len(calls)
+            again = portal.release_center_evidence(
+                fetch=fetch, now=now + dt.timedelta(minutes=5), page=1,
+                cache_path=cache, installed=installed("b" * 40))
+            self.assertEqual(again, first)
+            self.assertEqual(len(calls), count)
+            refreshed = portal.release_center_evidence(
+                fetch=fetch, now=now + dt.timedelta(minutes=6), page=1,
+                cache_path=cache, installed=installed("c" * 40))
+            self.assertEqual(refreshed["installed"]["production"]["sha"], "c" * 40)
+            self.assertGreater(len(calls), count)
+
     def test_release_center_evidence_cached_and_bounded(self):
         calls=[]
         def fetch(path, method="GET", body=None):
@@ -832,6 +997,27 @@ class PortalTests(unittest.TestCase):
             self.assertEqual(build(a),build(b))
             with zipfile.ZipFile(a) as z:self.assertEqual(set(z.namelist()),set(FILES))
 
+    def test_data_role_portal_release_ops_read_policy(self):
+        r=json.loads((ROOT/"infra/ops-control/template.json").read_text())["Resources"]
+        policies=r["DataRole"]["Properties"]["Policies"]
+        self.assertEqual([p["PolicyName"] for p in policies],
+                         ["ReadOnlyPortalData","BakataControlPortalReleaseOpsRead"])
+        document=policies[1]["PolicyDocument"]
+        self.assertEqual(document["Version"],"2012-10-17")
+        prefix="arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/"
+        self.assertEqual(document["Statement"],[{
+            "Effect":"Allow",
+            "Action":["s3:GetObject"],
+            "Resource":[prefix+"ledger.jsonl",
+                        prefix+"production/dispatch-latch.json",
+                        prefix+"production/dispatch-history/*.json",
+                        prefix+"production/dispatch-closeout/*.json",
+                        prefix+"production/receipts/*.json",
+                        prefix+"production/requests/*.json"],
+            "Condition":{"StringEquals":{"s3:ResourceAccount":"765761474007"}}}])
+        actions={a for s in document["Statement"] for a in s["Action"]}
+        self.assertEqual(actions,{"s3:GetObject"})
+
 
 class ReleaseRequestApiTests(unittest.TestCase):
     def setUp(self):
@@ -1047,6 +1233,7 @@ class ReleaseRequestIntegrationTests(unittest.TestCase):
         latch=prefix+"dispatch-latch.json"
         closeout=prefix+"dispatch-closeout/*"
         receipts=prefix+"receipts/*"
+        ledger="arn:aws:s3:::"+api.BUCKET+"/observability/releases/ledger.jsonl"
         both=[history,latch]
         role="arn:aws:iam::"+api.ACCOUNT+":role/BakataControlProductionDispatcher"
         closeout_role="arn:aws:iam::"+api.ACCOUNT+":role/BakataControlProductionCloseout"
@@ -1068,6 +1255,9 @@ class ReleaseRequestIntegrationTests(unittest.TestCase):
             ("DenyNonConditionalReceiptWrite","s3:PutObject",receipts,{"StringNotEqualsIfExists":{"s3:if-none-match":"*"}}),
             ("DenyUnencryptedReceiptWrite","s3:PutObject",receipts,{"StringNotEqualsIfExists":{"s3:x-amz-server-side-encryption":"AES256"}}),
             ("DenyReceiptDeletion",["s3:DeleteObject","s3:DeleteObjectVersion"],receipts,None),
+            ("DenyForeignLedgerWriter","s3:PutObject",ledger,{"ArnNotEquals":{"aws:PrincipalArn":closeout_role}}),
+            ("DenyUnencryptedLedgerWrite","s3:PutObject",ledger,{"StringNotEqualsIfExists":{"s3:x-amz-server-side-encryption":"AES256"}}),
+            ("DenyLedgerDeletion",["s3:DeleteObject","s3:DeleteObjectVersion"],ledger,None),
         ]
         guards=[]
         for sid,action,resource,condition in expected:

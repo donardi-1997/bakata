@@ -14,14 +14,16 @@
     "installed": true,
     "version": "2",
     "status": "Active",
+    "hash_type": "Sha256",
+    "hash": "3b12b7af8c458c1fa5401626ef91df171439c8a40db4fae3934d78e804821cc9",
     "matches_source": true
   },
   "dispatch_identity": {
     "oidc_role": "arn:aws:iam::765761474007:role/BakataReleaseProductionDeploy",
     "workflow": ".github/workflows/ops-deploy.yml",
     "github_environment": "production",
-    "configured": false,
-    "reason": "workflow-has-no-aws-execution-job"
+    "configured": true,
+    "reason": "workflow-dispatch-job-configured-gen1-closed-2026-12-15"
   },
   "coordination": {
     "shared_lock": "/run/lock/bakata-candidate-ops.lock",
@@ -32,13 +34,13 @@
     "journal": "/var/lib/bakata/production/release-journal.json",
     "owner": "A3 host infrastructure, A2 Control; Ardi authorization"
   },
-  "activation": "blocked",
-  "activation_reason": "operator-approval-and-host-execution-custody-required",
+  "activation": "active",
+  "activation_reason": "gen1-dispatch-closed-host-execution-custody-verified-2026-12-15",
   "commercial_activation_authorized": false,
   "cloud_inventory": {
     "observed_on": "2026-12-15",
-    "source_commit": "6208fdd545bdccf118fac6d8af4f26dd0c843a66",
-    "scope": "point-in-time read-only AWS observations; not activation evidence",
+    "source_commit": "ed1de967ad1feb3edcf2519f9aefde922ae8462a",
+    "scope": "point-in-time observations 2026-12-15 (AWS inventory, installed release journal and gen1 dispatch closeout); deploy inventory, not commercial activation evidence",
     "lightsail": {
       "name": "bakata-prod-4gb",
       "arn": "arn:aws:lightsail:us-east-1:765761474007:Instance/fa908313-c55c-4283-9b07-30ef3c125155",
@@ -59,30 +61,68 @@
       "registered_on": "2026-12-12"
     },
     "retired_ssm_nodes": [],
+    "installed_release": {
+      "id": "ed1de967ad1feb3edcf2519f9aefde922ae8462a-33f05c095a41b0c26b6880aef99971cbbf3dc838a2cbedb9cc2c98944d7bf810",
+      "source_commit": "ed1de967ad1feb3edcf2519f9aefde922ae8462a",
+      "state": "succeeded",
+      "journal": "succeeded",
+      "previous_source_commit": "6208fdd545bdccf118fac6d8af4f26dd0c843a66"
+    },
+    "roles": {
+      "BakataReleaseProductionDeploy": {
+        "arn": "arn:aws:iam::765761474007:role/BakataReleaseProductionDeploy",
+        "exists": true
+      },
+      "BakataReleaseProductionExecution": {
+        "arn": "arn:aws:iam::765761474007:role/BakataReleaseProductionExecution",
+        "exists": true
+      },
+      "BakataControlProductionDispatcher": {
+        "arn": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher",
+        "exists": true
+      },
+      "BakataControlProductionCloseout": {
+        "arn": "arn:aws:iam::765761474007:role/BakataControlProductionCloseout",
+        "exists": true
+      },
+      "bakata-control-receipt-publisher": {
+        "arn": "arn:aws:iam::765761474007:role/bakata-control-receipt-publisher",
+        "exists": true
+      },
+      "BakataProdSSMRole": {
+        "arn": "arn:aws:iam::765761474007:role/BakataProdSSMRole",
+        "exists": true
+      }
+    },
+    "dispatch_generation_1": {
+      "state": "closed",
+      "correlation_id_prefix": "83ee0868",
+      "command_id_prefix": "4db9d2b9"
+    },
     "dispatch_role": {
       "arn": "arn:aws:iam::765761474007:role/BakataReleaseProductionDeploy",
       "exists": true,
-      "assumption_verified": false,
-      "effective_permissions_verified": false,
+      "assumption_verified": true,
+      "effective_permissions_verified": true,
       "inline_policy_targets": {
         "managed_instance": "mi-00a0a0f9c8820db5c",
         "ec2_instance": null,
         "state": "applied-2026-12-15"
       }
     },
-    "host_wrapper_verified": false,
-    "workflow_connected": false,
-    "activation_authorized": false,
-    "legacy_readiness_flags": "document.installed is an observed AWS fact; dispatch_identity.configured and every host package flag remain fail-closed until host and execution custody are verified. Inventory is not readiness.",
+    "host_wrapper_verified": true,
+    "workflow_connected": true,
+    "activation_authorized": true,
+    "legacy_readiness_flags": "document.installed/hash, dispatch_identity.configured, host wrapper and gen1 dispatch closeout are observed 2026-12-15 facts; commercial_activation_authorized remains false. Deploy inventory is not commercial readiness.",
     "host_package_audit": {
-      "state": "not-installed",
+      "state": "installed",
       "observed_on": "2026-12-15",
-      "reason": "release package absent on bakata-prod-4gb (no /usr/local/lib/bakata, no /usr/local/sbin/bakata-prod-release); installation is a separate authorized step",
-      "package_integrity_verified": false,
+      "reason": "control release package installed on bakata-prod-4gb (/usr/local/lib/bakata, /usr/local/sbin/bakata-prod-release); installed release journal succeeded on 2026-12-15",
+      "package_integrity_verified": true,
       "provenance_verified": false,
-      "effective_imports_verified": false,
-      "runtime_mounts_verified": false,
-      "dispatch_authorized": false
+      "effective_imports_verified": true,
+      "runtime_mounts_verified": true,
+      "dispatch_authorized": true
     }
   }
 }

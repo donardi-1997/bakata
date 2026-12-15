@@ -32,6 +32,12 @@ NOTE = re.compile(r"[a-z0-9-]{0,40}")
 MAX_ENTRIES = 10000
 MAX_LINE = 4096
 REQUIRED = ("schema", "correlation_id", "sha", "target", "state", "verified", "created")
+# Optional succeeded-verified closeout evidence. All-or-nothing: a row that
+# carries any of these fields must carry every one, and only a verified
+# success may carry them. Legacy rows without them remain valid.
+CLOSEOUT_EVIDENCE = ("generation", "command_id", "receipt_version",
+                     "receipt_sha256", "admission_sha256", "closed_at", "outcome")
+CLOSEOUT_OUTCOME = "succeeded-verified"
 
 
 def _positive(value):
@@ -52,7 +58,8 @@ def validate(entry):
     if not isinstance(entry.get("created"), str) or not entry["created"]:
         raise ValueError("invalid-entry")
     clean = {key: entry[key] for key in REQUIRED}
-    if set(entry) - set(REQUIRED) - {"run_id", "run_attempt", "artifact_id", "rollback_of", "note"}:
+    if (set(entry) - set(REQUIRED) - set(CLOSEOUT_EVIDENCE)
+            - {"run_id", "run_attempt", "artifact_id", "rollback_of", "note"}):
         raise ValueError("invalid-entry")
     for key in ("run_id", "run_attempt", "artifact_id"):
         if key in entry:
@@ -67,6 +74,28 @@ def validate(entry):
         if not isinstance(entry["note"], str) or not NOTE.fullmatch(entry["note"]):
             raise ValueError("invalid-entry")
         clean["note"] = entry["note"]
+    evidence = [key for key in CLOSEOUT_EVIDENCE if key in entry]
+    if evidence:
+        if set(evidence) != set(CLOSEOUT_EVIDENCE):
+            raise ValueError("invalid-entry")
+        if entry["state"] != "succeeded" or entry["verified"] is not True:
+            raise ValueError("invalid-entry")
+        version = entry["receipt_version"]
+        try:
+            canonical_created = _utc_stamp(entry["closed_at"]).isoformat()
+        except ValueError:
+            raise ValueError("invalid-entry") from None
+        if (not _positive(entry["generation"])
+                or not _hex(entry["command_id"], COMMAND_ID)
+                or not isinstance(version, str) or not 0 < len(version) <= 1024
+                or version == "null"
+                or any(not 33 <= ord(char) <= 126 for char in version)
+                or not _hex(entry["receipt_sha256"], CID)
+                or not _hex(entry["admission_sha256"], CID)
+                or entry["outcome"] != CLOSEOUT_OUTCOME
+                or canonical_created != entry["closed_at"]):
+            raise ValueError("invalid-entry")
+        clean.update({key: entry[key] for key in CLOSEOUT_EVIDENCE})
     return clean
 
 
@@ -109,6 +138,59 @@ def append(text, entry):
             raise ValueError("invalid-transition")
     elif entry["state"] != "requested":
         raise ValueError("request-must-start")
+    prefix = text if (not text or text.endswith("\n")) else text + "\n"
+    return prefix + serialize(entry) + "\n"
+
+
+def closeout_entry(*, sha, correlation_id, generation, command_id,
+                   receipt_version, receipt_sha256, admission_sha256,
+                   closed_at, outcome=CLOSEOUT_OUTCOME):
+    """Build the single verified-success ledger row for an admitted closeout.
+
+    The caller obtains every value from the latch closeout admission (which
+    itself verified the pinned receipt); this builder only closes the
+    schema, so partial or unverified evidence can never become a row.
+    """
+    if isinstance(closed_at, dt.datetime):
+        if closed_at.tzinfo is None:
+            raise ValueError("invalid-entry")
+        closed_at = closed_at.astimezone(dt.timezone.utc).isoformat()
+    return validate({
+        "schema": SCHEMA, "correlation_id": correlation_id, "sha": sha,
+        "target": "production", "state": "succeeded", "verified": True,
+        "created": closed_at, "generation": generation,
+        "command_id": command_id, "receipt_version": receipt_version,
+        "receipt_sha256": receipt_sha256,
+        "admission_sha256": admission_sha256, "closed_at": closed_at,
+        "outcome": outcome})
+
+
+def append_closeout(text, entry):
+    """Append one verified closeout projection; idempotent, fail closed.
+
+    Dedupe key is (correlation_id, admission_sha256): an identical row is a
+    no-op, the same admission under different evidence (or a different
+    admission for the same correlation) is a conflict, never a second row.
+    Unlike ``append`` this is not a state-machine transition: the latch
+    admission already required the command-recorded phase and the exact
+    pinned receipt, so the row may be the first stored for its correlation.
+    """
+    entry = validate(entry)
+    if set(CLOSEOUT_EVIDENCE) - set(entry):
+        raise ValueError("closeout-evidence-required")
+    rows = parse(text) if text else []
+    for row in rows:
+        if row["correlation_id"] == entry["correlation_id"]:
+            if row["sha"] != entry["sha"] or row["target"] != entry["target"]:
+                raise ValueError("conflicting-request")
+            if "admission_sha256" in row:
+                if row == entry:
+                    return text
+                raise ValueError("conflicting-closeout")
+        elif row.get("admission_sha256") == entry["admission_sha256"]:
+            raise ValueError("conflicting-closeout")
+    if len(rows) >= MAX_ENTRIES:
+        raise ValueError("too-many-entries")
     prefix = text if (not text or text.endswith("\n")) else text + "\n"
     return prefix + serialize(entry) + "\n"
 

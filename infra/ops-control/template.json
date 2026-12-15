@@ -554,6 +554,33 @@
                 }
               ]
             }
+          },
+          {
+            "PolicyName": "BakataControlPortalReleaseOpsRead",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetObject"
+                  ],
+                  "Resource": [
+                    "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/ledger.jsonl",
+                    "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+                    "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-history/*.json",
+                    "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/*.json",
+                    "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/receipts/*.json",
+                    "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/requests/*.json"
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "s3:ResourceAccount": "765761474007"
+                    }
+                  }
+                }
+              ]
+            }
           }
         ]
       }
