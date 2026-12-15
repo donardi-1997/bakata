@@ -95,4 +95,10 @@ cat > "$ev" <<EOF
 EOF
 if [ "$(wc -c < "$ev")" -le 2048 ]; then mv "$ev" "$STATUS/host-evidence.json"; else rm -f "$ev"; echo "host evidence oversized" >&2; fi
 
-echo "health-ok wp=$wp_state db=$db_state cpu=$cpu mem_pct=$mem_pct disk_pct=$disk_pct backup_age_h=$bk_age"
+# Optional publication bridge; fail-soft when no host session is available.
+publish=skipped
+if [ -x /usr/local/sbin/bakata-prod-publish-evidence ]; then
+  publish=$(/usr/local/sbin/bakata-prod-publish-evidence 2>&1 || true)
+fi
+
+echo "health-ok wp=$wp_state db=$db_state cpu=$cpu mem_pct=$mem_pct disk_pct=$disk_pct backup_age_h=$bk_age publish=$publish"
