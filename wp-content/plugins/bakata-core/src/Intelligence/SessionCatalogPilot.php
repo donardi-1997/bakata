@@ -142,6 +142,22 @@ final class BakataReleaseSessionCatalogPilot {
             $prior=(int)$id;
         }
     }
+    private static function validateRetryStage($h): void {
+        if (!is_array($h)||count($h)!==4
+            ||!is_string($h['grant']??null)||preg_match('/\A[a-f0-9]{64}\z/D',$h['grant'])!==1
+            ||!is_int($h['captured_at']??null)||$h['captured_at']<1||$h['captured_at']>time()
+            ||!is_array($h['ids']??null)||!array_is_list($h['ids'])||count($h['ids'])!==self::PAGE_SIZE
+            ||!is_array($h['rows']??null)||!array_is_list($h['rows'])||count($h['rows'])!==self::PAGE_SIZE) throw new RuntimeException('Retry checkpoint');
+        $prior=0;
+        foreach ($h['ids'] as $i=>$id) {
+            $row=$h['rows'][$i];
+            if (!is_string($id)||preg_match('/\A[1-9][0-9]{0,11}\z/D',$id)!==1||(int)$id<=$prior
+                ||!is_array($row)||($row['external_id']??null)!==$id||($row['store']??null)!=='bakata.store'
+                ||array_keys($row)!==['external_id','sku','title','display_price','suggested_price','display_stock','category','warehouse','store']) throw new RuntimeException('Retry identity');
+            foreach ($row as $v) if (!is_string($v)||strlen($v)>2048) throw new RuntimeException('Retry field');
+            $prior=(int)$id;
+        }
+    }
     // Server-side deployment configuration only; never supplied by browser.
     // Set only after provider authorizes this scope and cadence.
     private static function extendedAuthorized(): bool {
@@ -292,6 +308,24 @@ final class BakataReleaseSessionCatalogPilot {
                 self::validateSplitStage($a['second'],(int)end($s['deferred_split']['stage']['ids']));
             }
         }
+        if (array_key_exists('blocked_attempt',$s)) {
+            $a=$s['blocked_attempt'];$keys=['grant','page','blocked_sha256','phase','started_at','code','stage'];
+            if (!is_array($a)||count($a)!==count($keys)||array_diff($keys,array_keys($a))!==[]
+                ||!is_string($a['grant'])||preg_match('/\A[a-f0-9]{64}\z/D',$a['grant'])!==1
+                ||!is_string($a['blocked_sha256'])||preg_match('/\A[a-f0-9]{64}\z/D',$a['blocked_sha256'])!==1
+                ||!is_int($a['page'])||$a['page']<1||$a['page']>self::FULL_PAGES||!isset($s['blocked'][$a['page']])
+                ||in_array($a['page'],$s['covered'],true)||$a['page']===$deferredPage
+                ||!hash_equals(hash('sha256',serialize($s['blocked'][$a['page']])),$a['blocked_sha256'])
+                ||!in_array($a['phase'],self::ATTEMPT_PHASES,true)
+                ||!is_int($a['started_at'])||$a['started_at']<1||$a['started_at']>time()
+                ||(!is_null($a['code'])&&(!is_string($a['code'])||preg_match('/\A(?:transport|integration|invalid-response|unclassified|http-[1-5][0-9]{2})\z/D',$a['code'])!==1))
+                ||($a['code']!==null&&$a['phase']!=='provider-unconfirmed')
+                ||($a['phase']==='provider-unconfirmed'?$a['stage']!==null:$a['stage']===null)) throw new RuntimeException('Blocked attempt');
+            if ($a['stage']!==null) {
+                if (!is_array($a['stage'])||($a['stage']['grant']??null)!==$a['grant']) throw new RuntimeException('Blocked attempt stage');
+                self::validateRetryStage($a['stage']);
+            }
+        }
         foreach ($s['blocked'] as $page=>$failure) {
             if ($failure['phase']==='split-first-confirmed'&&$page!==$deferredPage) throw new RuntimeException('Missing deferred split');
         }
@@ -435,6 +469,121 @@ final class BakataReleaseSessionCatalogPilot {
         self::validateFlexible($s);self::saveState($s);
         return $s;
     }
+    private static function retryCandidate(array $s): ?int {
+        if (isset($s['blocked_attempt'])) return is_int($s['blocked_attempt']['page']??null)?$s['blocked_attempt']['page']:null;
+        if (!defined('BAKATA_DROPI_CATALOG_BLOCKED_RETRY')) return null;
+        $g=BAKATA_DROPI_CATALOG_BLOCKED_RETRY;
+        return is_array($g)&&is_int($g['page']??null)?$g['page']:null;
+    }
+    // Pure predicate for one generic blocked page, mirror of canCompleteDeferred without a stored half.
+    // The grant is bound to the exact checkpoint; a consumed grant never re-reads from provider-unconfirmed.
+    private static function canRetryBlocked(array $s): bool {
+        try {
+            if (!self::flexible($s)||$s['state']==='reserved'||time()<$s['at']+self::COOLDOWN
+                ||!self::fullAuthorized()||!defined('BAKATA_DROPI_CATALOG_BLOCKED_RETRY')) return false;
+            $page=self::retryCandidate($s);
+            if ($page===null||in_array($page,$s['covered'],true)) return false;
+            if (isset($s['deferred_split'])&&$page===$s['deferred_split']['page']) return false;
+            $failure=$s['blocked'][$page]??null;
+            if (!is_array($failure)||$failure['phase']!=='provider-unconfirmed'||($failure['code']??null)!=='transport') return false;
+            $stop=['http-401','http-403','http-429','integration'];
+            foreach ($s['blocked'] as $blocked) if (in_array($blocked['code']??null,$stop,true)) return false;
+            $g=BAKATA_DROPI_CATALOG_BLOCKED_RETRY;
+            $keys=['page','expires_at','checkpoint_sha256','transport_verified'];
+            if (!is_array($g)||count($g)!==count($keys)||array_diff($keys,array_keys($g))!==[]
+                ||!is_int($g['page']??null)||$g['page']!==$page||($g['transport_verified']??null)!==true
+                ||!is_int($g['expires_at']??null)||$g['expires_at']<=time()||$g['expires_at']>time()+86400
+                ||!is_string($g['checkpoint_sha256']??null)||preg_match('/\A[a-f0-9]{64}\z/D',$g['checkpoint_sha256'])!==1) return false;
+            $grantHash=hash('sha256',serialize($g));
+            $a=$s['blocked_attempt']??null;
+            if ($a===null) return hash_equals(hash('sha256',serialize($s)),$g['checkpoint_sha256']);
+            if (!is_string($a['grant']??null)||in_array($a['code']??null,$stop,true)) return false;
+            if ($a['phase']==='provider-unconfirmed') {
+                if (hash_equals($grantHash,$a['grant'])) return false;
+                return hash_equals(hash('sha256',serialize($s)),$g['checkpoint_sha256']);
+            }
+            return hash_equals($grantHash,$a['grant'])
+                &&is_string($a['blocked_sha256']??null)
+                &&hash_equals(hash('sha256',serialize($s['blocked'][$page])),$a['blocked_sha256']);
+        } catch (Throwable $e) { return false; }
+    }
+    private static function advanceBlockedAttempt(array $s,string $phase,string $lock): array {
+        global $wpdb;
+        $i=array_search($s['blocked_attempt']['phase']??null,self::ATTEMPT_PHASES,true);
+        if ($i===false||(self::ATTEMPT_PHASES[$i+1]??null)!==$phase
+            ||(string)$wpdb->get_var($wpdb->prepare('SELECT IS_USED_LOCK(%s)=CONNECTION_ID()',$lock))!=='1'
+            ||self::state()!==$s) throw new RuntimeException('Lost checkpoint');
+        $s['blocked_attempt']['phase']=$phase;$s['at']=time();
+        self::validateFlexible($s);self::saveState($s);
+        return $s;
+    }
+    // One-shot generic retry: consume the grant durably, then exactly one full-page read.
+    // blocked[page] is removed only in the same save that adds coverage, never before the archive.
+    private static function retryBlocked(array $s,string $lock): array {
+        global $wpdb;
+        if (!self::canRetryBlocked($s)) throw new RuntimeException('Blocked retry not eligible');
+        $page=self::retryCandidate($s);
+        if ($page===null) throw new RuntimeException('Blocked retry not eligible');
+        if (self::rangePage($_POST['expected_page']??null)!==$page
+            ||($_POST['confirm']??null)!=='retry-blocked-'.$page) throw new RuntimeException('Blocked retry confirmation');
+        if (!class_exists('JPIODFW_ProductsModel')||!class_exists('Bakata\Core\Intelligence\VisibleCatalogPanel')) throw new RuntimeException('Unavailable');
+        $g=BAKATA_DROPI_CATALOG_BLOCKED_RETRY;
+        $grantHash=hash('sha256',serialize($g));
+        $attempt=$s['blocked_attempt']??null;
+        if ($attempt===null||($attempt['phase']==='provider-unconfirmed'&&!hash_equals($grantHash,$attempt['grant']))) {
+            // Consume the grant before the remote read. A failure leaves phase and code durable.
+            $s['blocked_attempt']=['grant'=>$grantHash,'page'=>$page,'blocked_sha256'=>hash('sha256',serialize($s['blocked'][$page])),
+                'phase'=>'provider-unconfirmed','started_at'=>time(),'code'=>null,'stage'=>null];
+            $s['at']=time();
+            self::validateFlexible($s);self::saveState($s);
+            $r=JPIODFW_ProductsModel::GetInstance()->getProducts(self::PAGE_SIZE,($page-1)*self::PAGE_SIZE,'','id','asc',null,null,null,null,null,self::STORE,[]);
+            if (!is_array($r)||($r['isSuccess']??null)!==true||!is_array($r['objects']??null)) {
+                if ((string)$wpdb->get_var($wpdb->prepare('SELECT IS_USED_LOCK(%s)=CONNECTION_ID()',$lock))==='1'&&self::state()===$s) {
+                    $s['blocked_attempt']['code']=self::providerFailure($r);$s['at']=time();self::saveState($s);
+                }
+                throw new RuntimeException('Provider');
+            }
+            $captured=time();
+            // A short, unordered or undecodable full page is not a new durable state:
+            // the attempt stays provider/code=null/stage=null and only a new grant can restart it.
+            $full=self::project($r['objects'],null);
+            if (count($full['ids'])!==self::PAGE_SIZE) throw new RuntimeException('Incomplete blocked retry');
+            self::decodeRows($full['rows'],$captured);
+            if ((string)$wpdb->get_var($wpdb->prepare('SELECT IS_USED_LOCK(%s)=CONNECTION_ID()',$lock))!=='1'||self::state()!==$s) throw new RuntimeException('Lost checkpoint');
+            $s['blocked_attempt']['stage']=['grant'=>$grantHash,'captured_at'=>$captured,'ids'=>$full['ids'],'rows'=>$full['rows']];
+            $s['blocked_attempt']['phase']='projection-unconfirmed';$s['at']=time();
+            self::validateFlexible($s);self::saveState($s);
+        }
+        if ($s['blocked_attempt']['phase']==='projection-unconfirmed') $s=self::advanceBlockedAttempt($s,'archive-unconfirmed',$lock);
+        // Exactly one batch from the durable stage, with its stored capture time, exact count and uniqueness.
+        $stage=$s['blocked_attempt']['stage'];
+        $ids=$stage['ids'];
+        if (count($ids)!==self::PAGE_SIZE||count(array_unique($ids))!==self::PAGE_SIZE) throw new RuntimeException('Blocked retry identities');
+        $prior=0;
+        foreach ($ids as $id) {if ((int)$id<=$prior) throw new RuntimeException('Blocked retry order');$prior=(int)$id;}
+        $identities=[];
+        foreach ($stage['rows'] as $row) {
+            $key=hash('sha256',json_encode([$row['store'],(string)$row['external_id']],JSON_THROW_ON_ERROR));
+            if (isset($identities[$key])) throw new RuntimeException('Blocked retry identity duplicate');
+            $identities[$key]=true;
+        }
+        $rows=self::decodeRows($stage['rows'],$stage['captured_at']);
+        if (count($rows)!==self::PAGE_SIZE) throw new RuntimeException('Blocked retry archive');
+        $saved=\Bakata\Core\Intelligence\VisibleCatalogPanel::persist($rows,get_current_user_id());
+        if (($saved['inserted']??0)+($saved['replayed']??0)!==self::PAGE_SIZE) throw new RuntimeException('Persistence');
+        if ($s['blocked_attempt']['phase']==='archive-unconfirmed') $s=self::advanceBlockedAttempt($s,'checkpoint-unconfirmed',$lock);
+        // Single atomic close: coverage, IDs, derived pages and removal of block and attempt together.
+        if (in_array($page,$s['covered'],true)) throw new RuntimeException('Already covered');
+        $covered=array_values(array_unique(array_merge($s['covered'],[$page])));sort($covered,SORT_NUMERIC);
+        if (count($covered)!==$s['pages']+1) throw new RuntimeException('Coverage');
+        $merged=array_values(array_unique(array_merge($s['ids'],$ids),SORT_STRING));sort($merged,SORT_NUMERIC);
+        if (count($merged)>10000) throw new RuntimeException('Unique limit');
+        $s['covered']=$covered;$s['ids']=$merged;$s['pages']=count($covered);$s['last_page']=max($s['last_page'],$page);
+        unset($s['blocked'][$page],$s['blocked_attempt']);
+        $s['at']=time();
+        self::validateFlexible($s);self::saveState($s);
+        return $s;
+    }
     private static function flexibleStart(?array $s): bool {
         if ($s===null||($s['target_pages']??null)!==self::FULL_PAGES||!self::fullAuthorized()) return false;
         // Do not turn range selection into bypass of provider auth/quota rejection.
@@ -478,6 +627,8 @@ final class BakataReleaseSessionCatalogPilot {
             'can_resume'=>$active,'can_step'=>$active&&!$s['paused'],'can_recover'=>false,'recovery_part'=>0,'provider_failure'=>$failure['code']??null,'staged_count'=>isset($s['deferred_split'])?self::HALF:0,
             'can_complete'=>self::canCompleteDeferred($s),'complete_page'=>isset($s['deferred_split'])?$s['deferred_split']['page']:null,
             'complete_phase'=>$s['deferred_attempt']['phase']??null,
+            'can_retry_blocked'=>self::canRetryBlocked($s),'retry_blocked_page'=>self::retryCandidate($s),'retry_page'=>self::retryCandidate($s),
+            'retry_phase'=>$s['blocked_attempt']['phase']??null,
             'free_range'=>true,'editable_range'=>self::flexibleStart($s),'suggested_from'=>$suggested,'blocked_pages'=>self::blockedPages($s),
             'range_done'=>$s['cursor']-$s['range_start'],'last_page'=>$s['last_page']];
     }
@@ -536,13 +687,14 @@ final class BakataReleaseSessionCatalogPilot {
             'next_page'=>($s['pages']??0)+1,'max_end'=>$nextTarget??$target,'can_start'=>$nextTarget!==null||$edit,
             'can_resume'=>$resume,'can_step'=>$resume&&!($s['paused']??false),'can_recover'=>self::canRecover($s)||$part!==0,'recovery_part'=>$part,'provider_failure'=>$s['provider_failure']??null,'staged_count'=>isset($s['split_stage'])?self::HALF:0,
             'can_complete'=>false,'complete_page'=>null,'complete_phase'=>null,
+            'can_retry_blocked'=>false,'retry_blocked_page'=>null,'retry_page'=>null,'retry_phase'=>null,
             'free_range'=>false,'editable_range'=>$edit,'suggested_from'=>min($target,($s['pages']??0)+($edit&&($s['state']??null)==='reserved'?2:1)),
             'blocked_pages'=>$s===null?[]:self::blockedPages($s),'range_done'=>max(0,($s['pages']??0)-($s['range_start']??1)+1),'last_page'=>$s['pages']??0];
     }
     public static function ajax(): void {
         if (!self::allowed()||($_SERVER['REQUEST_METHOD']??'')!=='POST'||!check_ajax_referer(self::ACTION,'nonce',false)) wp_send_json_error(['message'=>'Acceso denegado.'],403);
         $op=$_POST['op']??null;
-        if (!in_array($op,['status','start','pause','resume','step','recover'],true)) wp_send_json_error(['message'=>'Operación inválida.'],400);
+        if (!in_array($op,['status','start','pause','resume','step','recover','retry-blocked'],true)) wp_send_json_error(['message'=>'Operación inválida.'],400);
         global $wpdb;
         $lock='bk_session_catalog_'.substr(hash('sha256',DB_NAME.':'.$wpdb->prefix),0,40);
         if ((string)$wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s,0)',$lock))!=='1') wp_send_json_error(['message'=>'Captura ocupada.'],409);
@@ -559,6 +711,8 @@ final class BakataReleaseSessionCatalogPilot {
                     self::assertRangeBinding($s);$s['paused']=$op==='pause';self::saveState($s);$out=self::publicState($s);
                 } elseif ($op==='step') {
                     $s=self::flexibleStep($s,$lock);$out=self::publicState($s);
+                } elseif ($op==='retry-blocked') {
+                    $s=self::retryBlocked($s,$lock);$out=self::publicState($s);
                 } elseif ($op==='recover') {
                     $s=self::completeDeferred($s,$lock);$out=self::publicState($s);
                 } else throw new RuntimeException('Operation not eligible');
@@ -583,6 +737,9 @@ final class BakataReleaseSessionCatalogPilot {
                 self::assertRangeBinding($s);
                 $s['paused']=$op==='pause';self::saveState($s);
                 $out=self::publicState($s);
+            }
+            elseif ($op==='retry-blocked') {
+                throw new RuntimeException('Operation not eligible');
             }
             else {
                 $part=0;
@@ -701,7 +858,7 @@ final class BakataReleaseSessionCatalogPilot {
   div.innerHTML='<div class="bk-head"><div><h2>Lectura del catálogo Dropi</h2><span class="bk-sub">BAKATÁ · Tienda 2</span></div><span class="bk-state"><span class="bk-dot" aria-hidden="true"></span><span data-bk="state">Consultando</span></span></div>'+
     '<div class="bk-fields"><div><label for="bk-catalog-from">Desde página</label><input id="bk-catalog-from" type="number" min="1" step="1" disabled></div><div><label for="bk-catalog-to">Hasta página</label><input id="bk-catalog-to" type="number" min="1" step="1" disabled></div></div>'+
     '<p class="bk-note">Selecciona el rango autorizado. Las páginas pendientes no se cuentan como procesadas.</p>'+
-    '<div class="bk-actions"><button type="button" class="button button-primary" data-bk="start" disabled>Iniciar lectura</button><button type="button" class="button" data-bk="pause" disabled>Pausar</button><button type="button" class="button" data-bk="resume" disabled>Continuar</button><button type="button" class="button" data-bk="complete" disabled hidden>Completar página</button><button type="button" class="button" data-bk="recover" disabled hidden>Recuperar página</button><button type="button" class="button" data-bk="refresh" disabled>Actualizar estado</button></div>'+
+    '<div class="bk-actions"><button type="button" class="button button-primary" data-bk="start" disabled>Iniciar lectura</button><button type="button" class="button" data-bk="pause" disabled>Pausar</button><button type="button" class="button" data-bk="resume" disabled>Continuar</button><button type="button" class="button" data-bk="complete" disabled hidden>Completar página</button><button type="button" class="button" data-bk="retry-blocked" disabled hidden>Reintentar página</button><button type="button" class="button" data-bk="recover" disabled hidden>Recuperar página</button><button type="button" class="button" data-bk="refresh" disabled>Actualizar estado</button></div>'+
     '<div class="bk-progress"><div class="bk-between"><div><strong>Progreso de lectura</strong><br><small data-bk="range">Sin datos</small></div><span class="bk-percent" data-bk="percent">—</span></div><div class="bk-track" data-bk="track" role="progressbar" aria-label="Progreso de lectura" aria-valuemin="0" aria-valuemax="100"><div class="bk-bar" data-bk="bar"></div></div><div class="bk-between"><span data-bk="pages">—</span><small data-bk="remaining">—</small></div></div>'+
     '<div class="bk-stats"><div class="bk-stat"><small>Productos únicos del lector</small><strong class="bk-number" data-bk="unique">—</strong></div><div class="bk-stat"><small>Última página procesada</small><strong class="bk-number" data-bk="last">—</strong></div></div>'+
     '<p class="bk-note" data-bk="staged" aria-live="polite">Captura parcial: sin confirmar.</p>'+
@@ -715,7 +872,7 @@ final class BakataReleaseSessionCatalogPilot {
     const response=await fetch(url.href,{method:'POST',credentials:'same-origin',redirect:'error',body:new URLSearchParams({action:cfg.action,nonce:cfg.nonce,op,...extra})});
     const result=await response.json();if(!response.ok||result.success!==true)throw Error('Operación no confirmada.');
     const d=result.data;
-    if(!d||!['new','ready','reserved','done'].includes(d.state)||!Number.isInteger(d.pages)||d.pages<0||!Number.isInteger(d.target_pages)||d.target_pages<1||!Number.isInteger(d.unique)||!Number.isInteger(d.next_page)||!Number.isInteger(d.max_end)||typeof d.can_start!=='boolean'||typeof d.can_resume!=='boolean'||typeof d.can_step!=='boolean'||typeof d.can_recover!=='boolean'||(d.can_recover&&(d.state!=='reserved'||d.range_end!==null))||typeof d.can_complete!=='boolean'||(d.complete_page!==null&&(!Number.isInteger(d.complete_page)||d.complete_page<1||d.complete_page>1000))||(d.complete_phase!==null&&!['provider-unconfirmed','projection-unconfirmed','archive-unconfirmed','checkpoint-unconfirmed'].includes(d.complete_phase))||(d.can_complete&&(d.state==='reserved'||d.complete_page===null))||![0,1,2].includes(d.recovery_part)||![0,5].includes(d.staged_count)||(d.provider_failure!==null&&(typeof d.provider_failure!=='string'||!/^(transport|integration|invalid-response|unclassified|http-[1-5][0-9]{2})$/.test(d.provider_failure))))throw Error('Estado incompatible.');
+    if(!d||!['new','ready','reserved','done'].includes(d.state)||!Number.isInteger(d.pages)||d.pages<0||!Number.isInteger(d.target_pages)||d.target_pages<1||!Number.isInteger(d.unique)||!Number.isInteger(d.next_page)||!Number.isInteger(d.max_end)||typeof d.can_start!=='boolean'||typeof d.can_resume!=='boolean'||typeof d.can_step!=='boolean'||typeof d.can_recover!=='boolean'||(d.can_recover&&(d.state!=='reserved'||d.range_end!==null))||typeof d.can_complete!=='boolean'||(d.complete_page!==null&&(!Number.isInteger(d.complete_page)||d.complete_page<1||d.complete_page>1000))||(d.complete_phase!==null&&!['provider-unconfirmed','projection-unconfirmed','archive-unconfirmed','checkpoint-unconfirmed'].includes(d.complete_phase))||(d.can_complete&&(d.state==='reserved'||d.complete_page===null))||typeof d.can_retry_blocked!=='boolean'||(d.retry_blocked_page!==null&&(!Number.isInteger(d.retry_blocked_page)||d.retry_blocked_page<1||d.retry_blocked_page>1000))||(d.retry_page!==null&&(!Number.isInteger(d.retry_page)||d.retry_page<1||d.retry_page>1000))||d.retry_page!==d.retry_blocked_page||(d.retry_phase!==null&&!['provider-unconfirmed','projection-unconfirmed','archive-unconfirmed','checkpoint-unconfirmed'].includes(d.retry_phase))||(d.can_retry_blocked&&(d.state==='reserved'||d.retry_blocked_page===null))||![0,1,2].includes(d.recovery_part)||![0,5].includes(d.staged_count)||(d.provider_failure!==null&&(typeof d.provider_failure!=='string'||!/^(transport|integration|invalid-response|unclassified|http-[1-5][0-9]{2})$/.test(d.provider_failure))))throw Error('Estado incompatible.');
     const hasRange=d.range_start!==null||d.range_end!==null;
     if(d.state==='reserved'?!['legacy-unknown','provider-unconfirmed','projection-unconfirmed','archive-unconfirmed','checkpoint-unconfirmed','split-first-confirmed'].includes(d.attempt_phase):d.attempt_phase!==null)throw Error('Etapa de intento incompatible.');
     if(d.pages>d.target_pages||d.target_pages>1000||d.unique<0||d.unique>10000||(!d.free_range&&(d.unique>d.pages*10||d.next_page!==d.pages+1))
@@ -732,6 +889,8 @@ final class BakataReleaseSessionCatalogPilot {
     el('pause').disabled=stop||uncertain||!(running||(available&&s.can_resume&&!s.paused));
     el('complete').hidden=!s?.can_complete;el('complete').disabled=!(available&&s.can_complete);
     el('complete').textContent='Completar página '+(s?.complete_page??'');
+    el('retry-blocked').hidden=!s?.can_retry_blocked;el('retry-blocked').disabled=!(available&&s.can_retry_blocked);
+    el('retry-blocked').textContent='Reintentar página '+(s?.retry_blocked_page??'');
     el('recover').hidden=!s?.can_recover;el('recover').disabled=!(available&&s.can_recover);
     el('recover').textContent=s?.recovery_part?'Recuperar parte '+s.recovery_part+' de 2':'Recuperar página';
     el('refresh').disabled=busy;
@@ -767,6 +926,9 @@ final class BakataReleaseSessionCatalogPilot {
   const explain=()=>{
     if(s.can_complete){
       msg('Página '+fmt(s.complete_page)+' con captura parcial preparada. Completar lee una sola vez la segunda mitad y cierra la página de forma atómica.',s.complete_phase==='provider-unconfirmed'?'warning':'info');
+    }
+    else if(s.can_retry_blocked){
+      msg('Página '+fmt(s.retry_blocked_page)+' bloqueada pendiente de reintento. Reintentar lee una sola vez la página completa y cierra la página de forma atómica.',s.retry_phase==='provider-unconfirmed'?'warning':'info');
     }
     else if(s.state==='reserved'){
       const detail=({'legacy-unknown':'Etapa del intento anterior no registrada.','provider-unconfirmed':'Respuesta del proveedor no confirmada.','projection-unconfirmed':'Validación de los productos no confirmada.','archive-unconfirmed':'Persistencia de la página no confirmada.','checkpoint-unconfirmed':'Archivo procesado; avance del checkpoint no confirmado.','split-first-confirmed':'Primera mitad validada y preparada, sin avanzar el checkpoint.'})[s.attempt_phase]||'Etapa del intento no disponible.';
@@ -815,6 +977,13 @@ final class BakataReleaseSessionCatalogPilot {
     if(!window.confirm('Completar la página '+fmt(s.complete_page)+': se conservan las cinco filas preparadas y se leen cinco nuevas una sola vez. ¿Continuar?'))return;
     busy=true;controls();
     try{render(await call('recover',{expected_page:String(s.complete_page),confirm:'deferred-'+s.complete_page}));explain();}
+    catch(_){failure();}finally{busy=false;controls();}
+  };
+  el('retry-blocked').onclick=async()=>{
+    if(busy||uncertain||!s?.can_retry_blocked)return;
+    if(!window.confirm('Reintentar la página '+fmt(s.retry_blocked_page)+': se lee la página completa una sola vez y se cierra de forma atómica si la respuesta es exactamente válida. ¿Continuar?'))return;
+    busy=true;controls();
+    try{render(await call('retry-blocked',{expected_page:String(s.retry_blocked_page),confirm:'retry-blocked-'+s.retry_blocked_page}));explain();}
     catch(_){failure();}finally{busy=false;controls();}
   };
   el('recover').onclick=async()=>{
