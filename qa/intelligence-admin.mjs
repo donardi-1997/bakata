@@ -425,6 +425,9 @@ try {
   await page.getByRole('link',{name:'Ver historial',exact:true}).click();
   assert.equal(new URL(page.url()).searchParams.get('bk_q'),'UX-CI-961');
   await page.getByRole('heading',{name:'Historial del producto'}).waitFor();
+  const historySummary=page.locator('.bk-history-product-summary');
+  await historySummary.getByRole('heading',{name:'UX fixture candidato',exact:true}).waitFor();
+  assert.equal(await historySummary.getByText('Precio mostrado',{exact:true}).count(),1);
   assert.equal(new URL(await page.getByRole('link',{name:'Abrir expediente actual'}).getAttribute('href')).searchParams.get('bk_research'),new URL(catalogDossier).searchParams.get('bk_research'));
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_view')==='cards',{waitUntil:'domcontentloaded'}),page.getByRole('link',{name:'Volver al catálogo',exact:true}).click()]);
   await page.locator('.bk-product-grid').waitFor({state:'visible'});
