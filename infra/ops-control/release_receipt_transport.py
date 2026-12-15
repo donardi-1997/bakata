@@ -103,6 +103,7 @@ def read(client, expected, *, version_id, receipt_sha256, started_at, now):
                 or obj.get("ChecksumSHA256") != _checksum(raw)
                 or hashlib.sha256(raw).hexdigest() != receipt_sha256):
             raise ValueError("receipt-object-integrity-mismatch")
+        raw_sha256 = hashlib.sha256(raw).hexdigest()
     except Exception:
         raise ValueError("receipt-read-unverified") from None
     finally:
@@ -116,7 +117,7 @@ def read(client, expected, *, version_id, receipt_sha256, started_at, now):
         receipt, expected, started_at=started_at, now=now)
     if _canonical(receipt) != raw or matched["receipt_sha256"] != receipt_sha256:
         raise ValueError("receipt-object-integrity-mismatch")
-    return dict(matched, version_id=version)
+    return dict(matched, version_id=version, raw_sha256=raw_sha256)
 
 
 def proposed_session_policies(correlation_id, version_id):

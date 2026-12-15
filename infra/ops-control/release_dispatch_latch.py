@@ -9,10 +9,13 @@ import hashlib
 import re
 import secrets
 
+import release_ledger as ledger
+import release_receipt_transport as transport
 import release_request_api as requests
 
 KEY = "observability/releases/production/dispatch-latch.json"
 HISTORY_PREFIX = "observability/releases/production/dispatch-history/"
+CLOSEOUT_PREFIX = "observability/releases/production/dispatch-closeout/"
 HISTORY_SCHEMA = "bakata-control-dispatch-admission-v1"
 CLOSEOUT_SCHEMA = "bakata-control-dispatch-closeout-v1"
 SCHEMA = "bakata-control-prod-dispatch-latch-v1"
@@ -42,6 +45,18 @@ def _stamp(now):
     if not isinstance(now, dt.datetime) or now.tzinfo is None:
         raise Blocked("latch-invalid-clock")
     return now.astimezone(dt.timezone.utc).isoformat()
+
+
+def _time_text(value):
+    if isinstance(value, dt.datetime):
+        return _stamp(value)
+    if not isinstance(value, str):
+        raise Blocked("latch-invalid-clock")
+    try:
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (TypeError, ValueError, OverflowError):
+        raise Blocked("latch-invalid-clock") from None
+    return _stamp(parsed)
 
 
 def _validate(row):
@@ -233,7 +248,7 @@ class DispatchLatch:
             raise Blocked("admission-reconciliation-required") from None
 
     def _closeout_key(self, correlation_id):
-        return HISTORY_PREFIX + correlation_id + "-closeout.json"
+        return CLOSEOUT_PREFIX + correlation_id + ".json"
 
     def read_closeout(self, correlation_id):
         """Read the evidence-backed closeout for one consumed generation."""
@@ -258,7 +273,7 @@ class DispatchLatch:
             row = _validate_closeout(requests._json(raw))
             if requests._canonical(row) != raw:
                 raise Blocked("closeout-invalid")
-            return row
+            return dict(row, version_id=_version(obj.get("VersionId")))
         except Exception as exc:
             if body is None and requests._error_code(exc) == "NoSuchKey":
                 return None
@@ -267,13 +282,13 @@ class DispatchLatch:
             if body is not None:
                 body.close()
 
-    def closeout(self, claim, *, receipt_version, receipt_sha256,
-                 admission_sha256, now):
-        """Close a consumed generation only with an admitted receipt binding.
+    def closeout(self, claim, *, expected, receipt_version, receipt_sha256,
+                 started_at, now):
+        """Admit the exact pinned receipt, then record its closeout.
 
-        The caller must have read the exact receipt version and matched it with
-        release_ledger.match_production_receipt. This method records those pins;
-        it does not grant a deployment by itself.
+        ``expected`` is the independently authenticated PROD_BINDING. The
+        receipt pins are verified against the stored object; both persisted
+        digests are derived here. No deployment is authorized by this method.
         """
         if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
             raise Blocked("invalid-claim")
@@ -284,14 +299,37 @@ class DispatchLatch:
         if (row["phase"] not in ("command-recorded", "reconciliation-required")
                 or not requests._matches(row["command_id"], COMMAND)):
             raise Blocked("invalid-closeout-phase")
+        if (type(expected) is not dict or set(expected) != ledger.PROD_BINDING
+                or expected.get("target") != "production"
+                or expected.get("correlation_id") != row["correlation_id"]
+                or expected.get("command_id") != row["command_id"]
+                or expected.get("run_id") != row["run_id"]
+                or expected.get("run_attempt") != row["run_attempt"]):
+            raise Blocked("expected-binding-mismatch")
+        now_text = _stamp(now)
+        started_text = _time_text(started_at)
+        try:
+            matched = transport.read(self.client, expected, version_id=receipt_version,
+                                     receipt_sha256=receipt_sha256,
+                                     started_at=started_text, now=now_text)
+        except Exception:
+            raise Blocked("receipt-unverified") from None
+        if (matched.get("contract_matched") is not True
+                or matched.get("deployment_verified") is not False):
+            raise Blocked("receipt-unverified")
         result = {"schema": CLOSEOUT_SCHEMA, "correlation_id": row["correlation_id"],
                   "generation": row["generation"], "command_id": row["command_id"],
-                  "receipt_version": _version(receipt_version),
-                  "receipt_sha256": receipt_sha256,
-                  "admission_sha256": admission_sha256,
-                  "outcome": "succeeded-verified", "closed_at": _stamp(now),
+                  "receipt_version": matched["version_id"],
+                  "receipt_sha256": matched["raw_sha256"],
+                  "admission_sha256": matched["receipt_sha256"],
+                  "outcome": "succeeded-verified", "closed_at": now_text,
                   "execution_authorized": False}
         _validate_closeout(result)
+        existing = self.read_closeout(row["correlation_id"])
+        if existing is not None:
+            if any(existing[key] != result[key] for key in CLOSEOUT_FIELDS - {"closed_at"}):
+                raise Blocked("closeout-conflict")
+            return existing
         raw = requests._canonical(result)
         checksum = requests._checksum(raw)
         try:
