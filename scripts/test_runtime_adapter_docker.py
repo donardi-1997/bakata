@@ -200,8 +200,10 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
                            f"target=/var/www/html/{relative},readonly"]
             mounts += ["--mount", f"type=bind,source={commerce_source},"
                        f"target={commerce.mount_target},readonly"]
+            purpose_label = (["--label", "bakata.purpose=" + upstream.PURPOSE]
+                             if upstream.PURPOSE is not None else [])
             self.docker("run", "-d", "--pull=never", "--name", self.wp, "--network", self.network,
-                        "--label", "bakata.purpose=" + (upstream.PURPOSE or ""),
+                        *purpose_label,
                         "--label", "bakata.release=" + first.name, "--restart", "no",
                         *mounts, "-e", "WORDPRESS_DB_HOST=" + self.db,
                         "-e", "WORDPRESS_DB_NAME=proof", "-e", "WORDPRESS_DB_USER=proof",
@@ -319,9 +321,11 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
                              "wp-content/plugins/woocommerce-mercadopago"):
                 adopt_mounts += ["--mount", f"type=bind,source={release / relative},"
                                  f"target=/var/www/html/{relative},readonly"]
+            purpose_label = (["--label", "bakata.purpose=" + upstream.PURPOSE]
+                             if upstream.PURPOSE is not None else [])
             self.docker("run", "-d", "--pull=never", "--name", self.wp,
                         "--network", self.network,
-                        "--label", "bakata.purpose=" + upstream.PURPOSE,
+                        *purpose_label,
                         "--label", "bakata.release=" + first.name, "--restart", "no",
                         *adopt_mounts, "-e", "WORDPRESS_DB_HOST=" + self.db,
                         "-e", "WORDPRESS_DB_NAME=proof", "-e", "WORDPRESS_DB_USER=proof",

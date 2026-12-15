@@ -215,8 +215,10 @@ class InstalledRuntimeProof(AdapterDockerProof):
                 mounts += ["--mount", f"type=bind,source={first / relative},"
                            f"target=/var/www/html/{relative},readonly"]
             owned.append(("container", self.wp))
+            purpose_label = (["--label", "bakata.purpose=" + upstream.PURPOSE]
+                             if upstream.PURPOSE is not None else [])
             self.docker("run", "-d", "--pull=never", "--name", self.wp,
-                        "--network", self.network, "--label", "bakata.purpose=" + upstream.PURPOSE,
+                        "--network", self.network, *purpose_label,
                         "--restart", "no", *mounts,
                         "-e", "WORDPRESS_DB_HOST=" + self.db, "-e", "WORDPRESS_DB_NAME=proof",
                         "-e", "WORDPRESS_DB_USER=proof", "-e",
