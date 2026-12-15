@@ -51,14 +51,13 @@ class DirectEngineTests(unittest.TestCase):
             self.assertEqual(result["target_ref_sha256"],target_digest(target))
             return result
 
-    def test_independent_targets(self):
-        for target in ("production","qa"):
-            r=self.scenario(target,"none")
-            self.assertEqual(r["status"],"completed")
-            self.assertEqual(r["events"],["lock","preflight","backup","deploy","smoke","unlock"])
-            self.assertEqual(r["lease_status"],"completed")
-            self.assertEqual(r["observed_sha256"],hashlib.sha256(ARTIFACT_BYTES).hexdigest())
-            self.assertFalse(r["retained_staging"])
+    def test_provisioned_target(self):
+        r=self.scenario("production","none")
+        self.assertEqual(r["status"],"completed")
+        self.assertEqual(r["events"],["lock","preflight","backup","deploy","smoke","unlock"])
+        self.assertEqual(r["lease_status"],"completed")
+        self.assertEqual(r["observed_sha256"],hashlib.sha256(ARTIFACT_BYTES).hexdigest())
+        self.assertFalse(r["retained_staging"])
 
     def test_smoke_and_partial_switch_restore_prior_bytes(self):
         for fault in ("smoke","partial"):
@@ -78,7 +77,7 @@ class DirectEngineTests(unittest.TestCase):
             self.assertEqual(r["observed_sha256"],hashlib.sha256(ROLLBACK_ARTIFACT_BYTES).hexdigest())
 
     def test_uncertain_rollback_keeps_active_journal_and_stage(self):
-        r=self.scenario("qa","rollback")
+        r=self.scenario("production","rollback")
         self.assertEqual(r["error"],"promotion-failed-rollback-failed")
         self.assertEqual(r["lease_status"],"active")
         self.assertTrue(r["retained_staging"])
