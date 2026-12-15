@@ -1,7 +1,13 @@
 #!/bin/bash
 # Bakata PROD 4GB scheduled local backup, verified, matching the existing
 # candidate backup file contract (database.sql.gz, wordpress.tar.gz,
-# SHA256SUMS, receipt.json). Off-host upload stays a separate authorized step.
+# SHA256SUMS, receipt.json, plus restore-drill-receipt.json when a drill is
+# recorded in the same run). receipt.json also carries the collector contract
+# (schema bakata-remote-backup-v1, candidate bakata-prod-4gb, backup, objects)
+# with version "null" as the pre-upload marker: this producer runs on-host
+# before any upload, so S3 VersionIds are unknowable here. The off-host
+# builder (push-backup-offhost.ps1) replaces them with the VersionIds
+# returned by its uploads. Off-host upload stays a separate authorized step.
 set -euo pipefail
 umask 077
 LOCK=/run/lock/bakata-candidate-ops.lock
@@ -40,8 +46,32 @@ fi
 wpver=$(docker exec bakata-cutover-wp sh -c 'grep -oE "wp_version = .[0-9.]+" /var/www/html/wp-includes/version.php | head -1 | tr -d "\047"' 2>/dev/null || echo unknown)
 dbver=$(docker exec bakata-cutover-db mariadb --version 2>/dev/null | head -1 || echo unknown)
 images=$(docker ps --format '{{.Names}}={{.Image}}' | paste -sd' ' -)
-printf '{"schema":"bakata-prod4gb-backup-v1","created":"%s","host":"%s","source_commit":"%s","wp":"%s","db_client":"%s","db_tables_in_dump":%s,"wp_files_in_tar":%s,"containers":"%s","offhost":"not-uploaded"}\n' \
-  "$TS" "$(hostname -s)" "$commit" "$wpver" "$dbver" "$tables" "$files" "$images" > "$ST/receipt.json"
+db_sha=$(awk '$2=="database.sql.gz"{print $1}' "$ST/SHA256SUMS")
+tar_sha=$(awk '$2=="wordpress.tar.gz"{print $1}' "$ST/SHA256SUMS")
+printf '%s' "$db_sha" | grep -Eqx '[0-9a-f]{64}'
+printf '%s' "$tar_sha" | grep -Eqx '[0-9a-f]{64}'
+db_bytes=$(stat -c %s "$ST/database.sql.gz")
+tar_bytes=$(stat -c %s "$ST/wordpress.tar.gz")
+objects="\"database.sql.gz\":{\"bytes\":$db_bytes,\"sha256\":\"$db_sha\",\"version\":\"null\"},\"wordpress.tar.gz\":{\"bytes\":$tar_bytes,\"sha256\":\"$tar_sha\",\"version\":\"null\"}"
+if [ -f "$ST/restore-drill-receipt.json" ]; then
+  drill_sha=$(sha256sum "$ST/restore-drill-receipt.json" | cut -d' ' -f1)
+  drill_bytes=$(stat -c %s "$ST/restore-drill-receipt.json")
+  objects="$objects,\"restore-drill-receipt.json\":{\"bytes\":$drill_bytes,\"sha256\":\"$drill_sha\",\"version\":\"null\"}"
+fi
+receipt_fmt='{"schema":"bakata-remote-backup-v1","candidate":"bakata-prod-4gb","backup":"backup-%s","producer_schema":"bakata-prod4gb-backup-v1","created":"%s","host":"%s","source_commit":"%s","wp":"%s","db_client":"%s","db_tables_in_dump":%s,"wp_files_in_tar":%s,"containers":"%s","offhost":"not-uploaded","objects":{%s}}\n'
+printf "$receipt_fmt" \
+  "$TS" "$TS" "$(hostname -s)" "$commit" "$wpver" "$dbver" "$tables" "$files" "$images" "$objects" > "$ST/receipt.json"
+# A receipt cannot embed its own hash/version, so this first pass covers only
+# the payload (and drill, when present) objects. Name the actual bytes of
+# this preliminary receipt; the final on-host receipt below carries that
+# entry with the pre-upload "null" version marker, and the off-host builder
+# replaces it with the VersionId returned by uploading these local bytes.
+receipt_sha=$(sha256sum "$ST/receipt.json" | cut -d' ' -f1)
+receipt_bytes=$(stat -c %s "$ST/receipt.json")
+printf '%s' "$receipt_sha" | grep -Eqx '[0-9a-f]{64}'
+objects="$objects,\"receipt.json\":{\"bytes\":$receipt_bytes,\"sha256\":\"$receipt_sha\",\"version\":\"null\"}"
+printf "$receipt_fmt" \
+  "$TS" "$TS" "$(hostname -s)" "$commit" "$wpver" "$dbver" "$tables" "$files" "$images" "$objects" > "$ST/receipt.json"
 
 mv "$ST" "$OUT"
 trap - EXIT

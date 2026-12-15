@@ -35,9 +35,9 @@ def key(name):
 def decode_object(r):
     stream=r["Body"]
     try:
-        if not 0<r["ContentLength"]<=16384: raise ValueError("size")
+        if not 0<r["ContentLength"]<=16384:raise ValueError("size")
         raw=stream.read(16385)
-        if len(raw)!=r["ContentLength"] or base64.b64encode(hashlib.sha256(raw).digest()).decode()!=r.get("ChecksumSHA256"): raise ValueError("checksum")
+        if len(raw)!=r["ContentLength"] or base64.b64encode(hashlib.sha256(raw).digest()).decode()!=r.get("ChecksumSHA256"):raise ValueError("checksum")
         return json.loads(raw)
     finally: stream.close()
 
@@ -46,32 +46,32 @@ def read(name):
 
 def write(name,data):
     raw=json.dumps(data,sort_keys=True,separators=(",",":")).encode()
-    if not 0<len(raw)<=16384: raise ValueError("size")
+    if not 0<len(raw)<=16384:raise ValueError("size")
     captured=dt.datetime.fromisoformat(data["captured"])
-    if captured.tzinfo is None: raise ValueError("timestamp")
+    if captured.tzinfo is None:raise ValueError("timestamp")
     s=client("s3")
     k=key(name)
     args={"Bucket":BUCKET,"ExpectedBucketOwner":ACCOUNT}
     listing=s.list_objects_v2(**args,Prefix=k,MaxKeys=2)
-    if listing.get("IsTruncated"): raise ValueError("prefix")
+    if listing.get("IsTruncated"):raise ValueError("prefix")
     current=[x for x in listing.get("Contents",[]) if x["Key"]==k]
-    if len(current)>1: raise ValueError("object")
+    if len(current)>1:raise ValueError("object")
     if current:
         etag=current[0]["ETag"]
         previous=s.get_object(**args,Key=k,IfMatch=etag,ChecksumMode="ENABLED")
         version=previous.get("VersionId")
         old=decode_object(previous)
         stamp=dt.datetime.fromisoformat(old["captured"])
-        if stamp.tzinfo is None or old.get("schema")!=data["schema"]: raise ValueError("existing")
+        if stamp.tzinfo is None or old.get("schema")!=data["schema"]:raise ValueError("existing")
         if stamp>=captured:
-            if not version or version=="null": raise ValueError("version")
+            if not version or version=="null":raise ValueError("version")
             return version
         conditional={"IfMatch":etag}
     else:
         conditional={"IfNoneMatch":"*"}
     checksum=base64.b64encode(hashlib.sha256(raw).digest()).decode()
     r=s.put_object(**args,Key=k,Body=raw,ContentType="application/json",ServerSideEncryption="AES256",ChecksumAlgorithm="SHA256",ChecksumSHA256=checksum,**conditional)
-    if not r.get("VersionId") or r["VersionId"]=="null" or r.get("ChecksumSHA256")!=checksum: raise ValueError("write")
+    if not r.get("VersionId") or r["VersionId"]=="null" or r.get("ChecksumSHA256")!=checksum:raise ValueError("write")
     return r["VersionId"]
 
 def optional(fn,default=None):
@@ -260,9 +260,11 @@ def backup_verification(s,prefix,now):
     # backup_receipts parser is used when importable, otherwise an identical
     # fail-closed fallback (the packaged Lambda inlines no extra module).
     # Every failure (permission, checksum, size, shape) degrades to unknown.
+    # Log the exception class only on failure: diagnosable, never the
+    # message/payload (which may carry object data). Still fail-closed.
     def read(name):
         try:return decode_object(s.get_object(Bucket=BACKUP,Key=prefix+name,ExpectedBucketOwner=ACCOUNT,ChecksumMode="ENABLED"))
-        except Exception:return None
+        except Exception as e:print(type(e).__name__);return None
     r,d=read("receipt.json"),read("restore-drill-receipt.json")
     try:
         import backup_receipts as br

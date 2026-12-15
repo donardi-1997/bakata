@@ -56,6 +56,52 @@ class BackupReceiptTests(unittest.TestCase):
                        dict(drill(), status="restored-in-production")):
             self.assertEqual(receipts.restore_receipt(broken)["state"], "unknown")
 
+    def test_prod4gb_shape_without_drill_is_listed_and_fresh_but_integrity_unknown(self):
+        # Fixture mirrors the augmented receipt built by the prod4gb producer
+        # (on-host, legacy fields kept) and push-backup-offhost.ps1 (upload-time
+        # builder): contract schema/candidate/backup/objects, no drill entry.
+        value = {
+            "backup": "backup-20261209T130701Z", "candidate": "bakata-prod-4gb",
+            "containers": "bakata-cutover-wp=abc bakata-cutover-db=def",
+            "created": "20261209T130701Z", "db_client": "mariadb 11.4",
+            "db_tables_in_dump": 72, "host": "ip-172-26-7-217",
+            "objects": {
+                "database.sql.gz": {"bytes": 976393, "sha256": "a" * 64, "version": "db-v1"},
+                "receipt.json": {"bytes": 436, "sha256": "b" * 64, "version": "rc-v1"},
+                "wordpress.tar.gz": {"bytes": 54648102, "sha256": "c" * 64, "version": "wp-v1"},
+            },
+            "offhost": "uploaded", "producer_schema": "bakata-prod4gb-backup-v1",
+            "schema": "bakata-remote-backup-v1", "source_commit": "d" * 40,
+            "wp": "wp_version = 7.1.5", "wp_files_in_tar": 11852,
+        }
+        r = receipts.remote_receipt(value, NOW)
+        self.assertEqual(r["available"], "listed")
+        self.assertEqual(r["freshness"], "fresh")  # from the backup field, not created
+        self.assertEqual(r["captured"], "2026-12-09T13:07:01+00:00")
+        self.assertEqual(r["source_commit"], "d" * 40)
+        # No restore-drill-receipt.json entry: integrity honestly unknown.
+        self.assertEqual(r["integrity"], "unknown")
+        self.assertFalse(r["restore_verified"])
+        # Adding a well-formed drill entry (real drill run) verifies integrity.
+        with_drill = dict(value, objects=dict(value["objects"], **{
+            "restore-drill-receipt.json": {"bytes": 355, "sha256": "e" * 64, "version": "dr-v1"}}))
+        self.assertEqual(receipts.remote_receipt(with_drill, NOW)["integrity"], "verified")
+
+    def test_prod4gb_producer_and_offhost_builder_carry_the_contract(self):
+        producer = (ROOT / "infra/prod4gb/bakata-prod-backup").read_text(encoding="utf-8")
+        offhost = (ROOT / "infra/prod4gb/push-backup-offhost.ps1").read_text(encoding="utf-8")
+        for text in (producer, offhost):
+            self.assertIn('"bakata-remote-backup-v1"', text)
+            self.assertIn('"bakata-prod-4gb"', text)
+            self.assertIn("restore-drill-receipt.json", text)
+            self.assertNotIn("restore-drill.json", text.replace("restore-drill-receipt.json", ""))
+            self.assertIn('"source_commit"', text)
+        self.assertIn('"backup":"backup-%s"', producer)
+        self.assertIn('"producer_schema":"bakata-prod4gb-backup-v1"', producer)
+        self.assertIn(r'\"version\":\"null\"', producer)  # pre-upload marker on-host
+        self.assertIn("--checksum-algorithm SHA256", offhost)
+        self.assertIn("--expected-bucket-owner", offhost)
+
     def test_no_payload_is_accepted_or_returned(self):
         value = dict(remote(), objects=dict(remote()["objects"], **{"database.sql.gz": {
             "bytes": 10, "sha256": "a" * 64, "version": "v", "body": "CREATE TABLE secret"}}))

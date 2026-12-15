@@ -753,6 +753,18 @@ class PortalTests(unittest.TestCase):
         tampered.get_object.return_value = {"Body": io.BytesIO(raw), "ContentLength": len(raw),
                                             "ChecksumSHA256": base64.b64encode(b"0" * 32).decode()}
         self.assertEqual(module.backup_verification(tampered, complete, now)["integrity"], "unknown")
+        # Collector DX: a failed bounded read logs the exception class only
+        # (diagnosable), never the exception message or any payload, and the
+        # result still fails closed to unknown.
+        import contextlib
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            denied = module.backup_verification(s3, attempt, now)
+        self.assertEqual(denied["availability"], "unknown")
+        self.assertEqual(denied["integrity"], "unknown")
+        logged = out.getvalue()
+        self.assertIn("RuntimeError", logged)
+        self.assertNotIn("denied-or-absent", logged)
         # The slow collector may list the backup bucket and read only the
         # bounded prod4gb receipt objects (never backup payloads); the
         # portal DataRole receipt grant covers only the rehearsals bucket/prefix.
