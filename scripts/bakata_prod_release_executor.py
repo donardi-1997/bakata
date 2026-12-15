@@ -434,26 +434,53 @@ def _create_activation(path=ACTIVATION):
         os.close(directory)
 
 
-def default_smoke(url="http://127.0.0.1:8080/"):
+def default_smoke(url="https://bakata.store/wp-login.php",
+                  fallback_url="http://127.0.0.1:8080/wp-login.php"):
+    """GET the real login ingress and require a direct 200; never follow redirects.
+
+    The primary probe is nginx/TLS on the public name: urllib verifies the
+    certificate for ``bakata.store`` and sends no custom ``Host``. In PROD the
+    loopback root 301s to the canonical https URL, so probing
+    ``http://127.0.0.1:8080/`` could never pass; ``/wp-login.php`` via nginx
+    is the valid smoke together with the adapter's mounts/DB verification.
+    Redirect and non-200 answers from the primary are authoritative failures
+    and are never masked. ``fallback_url`` is tried only when the public
+    name cannot be resolved from this host (``socket.gaierror``), e.g. no
+    hairpin DNS to itself, and must also answer a direct 200; it replays
+    nginx's ``proxy_set_header Host bakata.store`` to the loopback WordPress
+    proxy. Other transport/TLS errors fail closed without falling back.
+    Application/inventory/DB checks belong to the adapter.
+    """
+    import socket
     import urllib.error
     import urllib.request
+
     class EndpointOnly(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             return None
 
-    # Probe the pinned proxy, not a different server reached via WordPress's
-    # canonical redirect. Application/inventory/DB checks belong to the adapter.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), EndpointOnly())
+    def probe(target, headers=None):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), EndpointOnly())
+        try:
+            response = opener.open(urllib.request.Request(target, headers=headers or {}),
+                                   timeout=5)
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+            exc.close()
+            raise ValueError("smoke-redirect" if 300 <= status < 400 else "smoke-http") from None
+        with response:
+            # A redirect (or any non-200) is not evidence of a usable login page.
+            if response.code != 200:
+                raise ValueError("smoke-http")
+
     try:
-        response = opener.open(urllib.request.Request(url, headers={"Host": "localhost"}), timeout=5)
-    except urllib.error.HTTPError as exc:
-        status = exc.code
-        exc.close()
-        raise ValueError("smoke-redirect" if 300 <= status < 400 else "smoke-http") from None
-    with response:
-        # A self-redirect is not evidence of a usable application either.
-        if response.code != 200:
-            raise ValueError("smoke-http")
+        probe(url)
+    except urllib.error.URLError as exc:
+        # HTTPError (a URLError subclass) is already mapped to ValueError by
+        # probe(), so only transport failures reach this handler.
+        if fallback_url is None or not isinstance(exc.reason, socket.gaierror):
+            raise
+        probe(fallback_url, headers={"Host": "bakata.store"})
 
 
 def _append_ledger(path, row):
