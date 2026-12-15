@@ -344,6 +344,80 @@ class PortalTests(unittest.TestCase):
         self.assertNotIn("localStorage.removeItem", app)
         self.assertIn('sessionStorage.removeItem(STORE)', app)
 
+    def test_silent_restore_main_single_truth_and_honest_labels(self):
+        app = (ROOT / "infra/ops-control/app.js").read_text(encoding="utf-8")
+        html = (ROOT / "infra/ops-control/index.html").read_text(encoding="utf-8")
+        portal_src = (ROOT / "infra/ops-control/portal.py").read_text(encoding="utf-8")
+        import bab_aggregate
+        # 1: silent reload restore reuses the existing authorize flow. Only a
+        # non-credential marker is persisted (sessionStorage, tab-scoped),
+        # set after a successful exchange and cleared with the session; the
+        # access token itself stays memory-only and no /api/me probe exists
+        # (template.json has no such route, so unauthenticated load probes
+        # no authenticated endpoint at all).
+        self.assertIn('const SESSION_RESTORE="bco-sso-restore-v1";', app)
+        self.assertIn('sessionStorage.setItem(SESSION_RESTORE,"1")', app)
+        self.assertIn('sessionStorage.removeItem(SESSION_RESTORE)', app)
+        self.assertIn('sessionRestoreMarked()', app)
+        self.assertIn('if(sessionRestoreMarked()){$("access").hidden=true;status("Restableciendo sesión…");await login();}', app)
+        self.assertLess(app.index("access=token.access_token"),
+                        app.index('sessionStorage.setItem(SESSION_RESTORE,"1")'))
+        self.assertNotIn('setItem(SESSION_RESTORE,access', app)
+        self.assertNotIn("/api/me", app)
+        template = json.loads((ROOT / "infra/ops-control/template.json").read_text())
+        routes = [v["Properties"]["RouteKey"] for v in template["Resources"].values()
+                  if v["Type"] == "AWS::ApiGatewayV2::Route"]
+        self.assertFalse(any("/api/me" in route for route in routes), routes)
+        # 2: infra card shows the installed SHA (existing P0 field) as a short
+        # link to the observability anchor; stale/unknown stays honest.
+        self.assertIn('link(installedSha.slice(0,12),"#p0")', app)
+        self.assertIn("freshEvidence(data.p0,300000)?p0ProdCommit:null", app)
+        self.assertIn('"Evidencia vencida"', app)
+        self.assertNotIn('"Ver observabilidad"', app)
+        # 3: single main truth everywhere repository.main is shown: GitHub
+        # main_sha wins, P1 inventory is the labelled fallback.
+        github_main = 'data.github?.state==="available"&&validSha(data.github.main_sha)?data.github.main_sha:null'
+        self.assertGreaterEqual(app.count(github_main), 2)
+        self.assertGreaterEqual(app.count('"inventario P1"'), 2)
+        self.assertGreaterEqual(app.count("const main=githubMain||repoMain;"), 2)
+        self.assertIn('"Fuente de main: "+mainSource+"."', app)
+        # 4a: BAB freshness label derives from the consumer state field only;
+        # the documented window matches bab_aggregate.MAX_AGE_SECONDS.
+        self.assertIn("function babFreshnessLabel(state)", app)
+        self.assertIn('state==="fresh"?"Reciente":state==="stale"?"Vencido"', app)
+        self.assertIn("bab_aggregate.aggregate(json.loads(raw),now)", portal_src)
+        self.assertIn("ventana de frescura del consumidor: 15 min (900 s)", app)
+        self.assertIn("%d s" % bab_aggregate.MAX_AGE_SECONDS, app)
+        # 4b: registered count is labelled against total rows; sessions state
+        # their denominator; unknown is never presented as inactive.
+        self.assertIn('"Registrados: "+registeredShown+" de "+totalRows+" filas; las sesiones se cuentan sobre las "+totalRows+" filas. «Sin verificar» no significa inactivo."', app)
+        self.assertIn('"Distinto de registrado · sobre "+totalRows+" filas"', app)
+        self.assertIn('"Presencia declarada · "+registeredShown+" de "+totalRows+" filas"', app)
+        # 5: backup labels distinguish collector output absent from a receipt
+        # that does not accredit a fact; verified copy is unchanged and no
+        # label claims verification without the parser fields.
+        self.assertIn("Sin recibo válido en el respaldo", app)
+        self.assertIn("sin salida del colector", app)
+        self.assertIn("el recibo del respaldo no acredita integridad", app)
+        self.assertIn("Sin commit fuente en el recibo", app)
+        self.assertIn("function backupSourceCommitLabel(b)", app)
+        self.assertIn("El último intento y la última copia completa son el mismo grupo", app)
+        self.assertIn('"verification":verification', portal_src)
+        # 6: copy matches collector cadences (fast 2 min / slow 30 min), the
+        # 60 s poll only re-consults; no client-side caching of the overview.
+        self.assertIn("la evidencia de host se publica cada ~2 minutos", html)
+        self.assertIn("el inventario P1 cada ~30 minutos", html)
+        self.assertNotIn("Actualización automática cada minuto mientras", html)
+        self.assertIn('cache:"no-store"', app)
+        # 7: CID input is described by its inline error and flagged invalid.
+        self.assertIn('cidInput.setAttribute("aria-describedby","release-cid-error")', app)
+        self.assertIn('cidInput.setAttribute("aria-invalid",String(invalid))', app)
+        # 8: card/metric text wraps by word/hyphen instead of mid-word breaks.
+        self.assertIn(".metric strong,.card p,.card dd{overflow-wrap:break-word;hyphens:auto}", html)
+        # 9: pagination buttons show the in-flight consultation on the spot.
+        self.assertIn('more.textContent="Consultando inventario…"', app)
+        self.assertIn('back.textContent="Consultando inventario…"', app)
+
     def test_phase4_app_contract_strings(self):
         app = (ROOT / "infra/ops-control/app.js").read_text(encoding="utf-8")
         self.assertIn("Sesión sin verificar", app)
@@ -389,7 +463,8 @@ class PortalTests(unittest.TestCase):
         self.assertIn("Verificada (recibo remoto)", app)
         self.assertIn("Verificada en ensayo desechable", app)
         self.assertIn("Commit fuente del respaldo", app)
-        self.assertIn("validSha(b.source_commit)", app)
+        self.assertIn("validSha(b?.source_commit)", app)
+        self.assertIn("backupSourceCommitLabel(b)", app)
         self.assertIn("Disponibilidad del recibo", app)
         # P9: CID/correlation recomputed from identical pins; latch anchor.
         self.assertIn("se recalculan desde idénticas referencias fijadas (misma fórmula)", app)
