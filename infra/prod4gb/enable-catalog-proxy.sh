@@ -11,9 +11,11 @@ CLIENT=/run/bakata-commerce-client
 CONST=BAKATA_COMMERCE_PROXY_CONFIG
 VALUE="$CLIENT/config.json"
 STATE=/var/lib/bakata/status
+LOCK=/run/lock/bakata-candidate-ops.lock
 MODE=${1:---check}
-CAND=$VOL/.wp-config.candidate.php
-ROLLBACK_TMP=$VOL/.wp-config.rollback.php
+STAGE_DIR=$(dirname "$VOL")
+CAND=$STAGE_DIR/.wp-config.candidate.php
+ROLLBACK_TMP=$STAGE_DIR/.wp-config.rollback.php
 
 case "$MODE" in
   --check|--apply|--rollback) ;;
@@ -23,8 +25,23 @@ esac
 [ "$(hostname -s)" = "$HOST" ] || { echo "wrong host" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "root required" >&2; exit 2; }
 [ -f "$CONF" ] || { echo "wp-config missing" >&2; exit 2; }
+[ -d "$VOL" ] || { echo "wp volume missing" >&2; exit 2; }
+[ -d "$STAGE_DIR" ] || { echo "wp volume parent missing" >&2; exit 2; }
+[ "$(stat -L -c '%d' "$VOL")" = "$(stat -L -c '%d' "$STAGE_DIR")" ] || {
+  echo "staging directory is not on the same filesystem as $VOL" >&2; exit 2; }
+CONF_MODE=$(stat -L -c '%a' "$CONF")
+if (( (8#$CONF_MODE & ~8#644) != 0 )); then
+  echo "wp-config.php mode $CONF_MODE is more permissive than 0644" >&2
+  exit 2
+fi
 
 cleanup() { rm -f -- "$CAND" "$ROLLBACK_TMP"; }
+
+# Serialize mutating runs with the shared host operations lock; never wait.
+acquire_lock() {
+  exec 9>>"$LOCK" || { echo "cannot open lock $LOCK" >&2; exit 6; }
+  flock -n -x 9 || { echo "another operation holds $LOCK; aborting" >&2; exit 6; }
+}
 
 graceful() {
   docker exec "$WP" apache2ctl graceful 2>/dev/null || docker exec "$WP" apache2 -k graceful
@@ -34,31 +51,31 @@ restore_previous() {
   echo "apply failed ($1); restoring $BK" >&2
   install -m 600 -- "$BK" "$ROLLBACK_TMP" || { echo "cannot stage $BK" >&2; exit 1; }
   chown --reference="$CONF" "$ROLLBACK_TMP" || echo "warning: chown failed" >&2
-  chmod --reference="$CONF" "$ROLLBACK_TMP" || echo "warning: chmod failed" >&2
-  if ! docker exec "$WP" php -l /var/www/html/.wp-config.rollback.php; then
+  if ! docker exec -i "$WP" php -l < "$ROLLBACK_TMP"; then
     echo "restore candidate failed lint; backup kept at $BK" >&2
     exit 1
   fi
+  chmod "$CONF_MODE" "$ROLLBACK_TMP" || echo "warning: chmod failed" >&2
   mv -- "$ROLLBACK_TMP" "$CONF" || { echo "restore failed; backup kept at $BK" >&2; exit 1; }
   graceful || echo "wp-config restored from $BK but graceful failed" >&2
   exit 1
 }
 
 if [ "$MODE" = "--rollback" ]; then
+  acquire_lock
   trap cleanup EXIT
   BK=$(find "$STATE" -maxdepth 1 -name 'wp-config.pre-c1-*.php' | sort | tail -1)
   [ -n "$BK" ] || { echo "no backup" >&2; exit 2; }
   install -m 600 -- "$BK" "$ROLLBACK_TMP"
   chown --reference="$CONF" "$ROLLBACK_TMP"
-  chmod --reference="$CONF" "$ROLLBACK_TMP"
-  docker exec "$WP" php -l /var/www/html/.wp-config.rollback.php
+  docker exec -i "$WP" php -l < "$ROLLBACK_TMP"
+  chmod "$CONF_MODE" "$ROLLBACK_TMP"
   mv -- "$ROLLBACK_TMP" "$CONF"
   graceful || { echo "wp-config restored from $BK but graceful failed" >&2; exit 1; }
   echo "rolled back from $BK"
   exit 0
 fi
 
-[ -d "$VOL" ] || { echo "wp volume missing" >&2; exit 2; }
 docker exec "$WP" test -d "$CLIENT" || { echo "client mount absent in WP" >&2; exit 3; }
 docker exec -u www-data "$WP" test -r "$CLIENT/config.json" || { echo "client config not readable by www-data" >&2; exit 3; }
 docker exec -u www-data "$WP" test -r "$CLIENT/proxy-ca.pem" || { echo "proxy CA not readable by www-data" >&2; exit 3; }
@@ -119,6 +136,7 @@ esac
 
 if [ "$MODE" = "--check" ]; then echo "check-ok: preconditions satisfied, constant absent"; exit 0; fi
 
+acquire_lock
 install -d -m 700 "$STATE"
 TS=$(date -u +%Y%m%dT%H%M%SZ)
 BK="$STATE/wp-config.pre-c1-$TS.php"
@@ -143,12 +161,16 @@ else:
 open(path, "w", encoding="utf-8").write(text)
 PY
 chown --reference="$CONF" "$CAND"
-chmod --reference="$CONF" "$CAND"
 
-if ! docker exec "$WP" php -l /var/www/html/.wp-config.candidate.php; then
+if ! docker exec -i "$WP" php -l < "$CAND"; then
   echo "candidate failed lint" >&2
   exit 5
 fi
+
+# Keep the staged copy at 0600 until it is valid, then match wp-config.php
+# exactly (CONF_MODE was rejected above if it exceeds 0644).
+chmod "$CONF_MODE" "$CAND"
+[ "$(stat -c '%a' "$CAND")" = "$CONF_MODE" ] || { echo "candidate mode verification failed" >&2; exit 5; }
 
 mv -- "$CAND" "$CONF"
 

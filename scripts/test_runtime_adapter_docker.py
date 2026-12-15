@@ -158,6 +158,17 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
                 "network", "inspect", commerce_network))[0]["IPAM"]["Config"][0]["Subnet"])
             commerce_source = root / "commerce-pki"
             commerce_source.mkdir()
+            # Minimal structurally valid client material: content validation
+            # runs as www-data on every connected verify.
+            pem = ("-----BEGIN CERTIFICATE-----\nZml4dHVyZQ==\n"
+                   "-----END CERTIFICATE-----\n")
+            (commerce_source / "proxy-ca.pem").write_text(pem)
+            (commerce_source / "provider-ca.pem").write_text(pem)
+            (commerce_source / "config.json").write_text(json.dumps({
+                "proxy": "https://bakata-commerce-proxy:8443",
+                "credential": "wordpress:synthetic-only",
+                "proxy_ca": "/run/bakata-commerce-client/proxy-ca.pem",
+                "provider_ca": "/run/bakata-commerce-client/provider-ca.pem"}))
             commerce_ip = str(commerce_subnet[3])
             self.commerce = commerce = upstream.Commerce(
                 commerce_network, commerce_ip, commerce_subnet,
@@ -298,6 +309,51 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
             self.assertEqual(json.loads(self.docker("inspect", self.db))[0]["Id"], db_id)
             self.assertEqual(self.docker("inspect", self.wp, "--format", "{{.State.Running}}").decode().strip(),
                              "true")
+            # One-time adoption of the real pre-adopt shape: commerce attached
+            # without the reviewed PKI mount.
+            self.docker("rm", "-f", self.wp)
+            self.wp_created = False
+            adopt_mounts = [
+                "--mount", f"type=volume,source={self.wp_volume},target=/var/www/html"]
+            for relative in ("wp-content/themes/bakata", "wp-content/plugins/bakata-core",
+                             "wp-content/plugins/woocommerce-mercadopago"):
+                adopt_mounts += ["--mount", f"type=bind,source={release / relative},"
+                                 f"target=/var/www/html/{relative},readonly"]
+            self.docker("run", "-d", "--pull=never", "--name", self.wp,
+                        "--network", self.network,
+                        "--label", "bakata.purpose=" + upstream.PURPOSE,
+                        "--label", "bakata.release=" + first.name, "--restart", "no",
+                        *adopt_mounts, "-e", "WORDPRESS_DB_HOST=" + self.db,
+                        "-e", "WORDPRESS_DB_NAME=proof", "-e", "WORDPRESS_DB_USER=proof",
+                        "-e", "WORDPRESS_DB_PASSWORD=" + self.password, WP)
+            self.wp_created = True
+            self.docker("network", "connect", "--ip", commerce.address,
+                        commerce.network, self.wp)
+            for _ in range(45):
+                try:
+                    self.docker("exec", self.wp, "php", "-r",
+                                'if (!@fsockopen("127.0.0.1",80)) exit(1);')
+                    break
+                except RuntimeError:
+                    time.sleep(1)
+            else:
+                self.fail("isolated WP readiness timeout before adopt")
+            primary = json.loads(self.docker("inspect", self.wp))[0][
+                "NetworkSettings"]["Networks"][self.network]["IPAddress"]
+            adopting = RuntimeAdapter(
+                container=self.wp, volume=self.wp_volume, network=self.network,
+                image=WP, releases=root, current=self.current, state=state,
+                desktop_bind_translation=True, commerce=commerce,
+                primary_address=primary, database=self.db)
+            adopted_id = adopting.adopt_commerce()
+            self.assert_live_identity(first, adopted_id)
+            previous = json.loads(self.docker("inspect", self.wp + "-a3-previous"))[0]
+            self.assertFalse(previous["State"]["Running"])
+            self.assertEqual(previous["NetworkSettings"]["Networks"], {})
+            self.assertEqual(json.loads(self.docker("inspect", self.wp))[0]
+                             ["NetworkSettings"]["Networks"][commerce.network]["IPAddress"],
+                             commerce.address)
+            self.assertFalse((state / "swap.json").exists())
             print(json.dumps({"proof": "real-runtime-adapter-swap-recovery",
                               "canonical_ids": [initial, candidate_id, rollback_id, recovered_id],
                               "distinct": len({initial, candidate_id, rollback_id, recovered_id}),
@@ -310,6 +366,10 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
                                "installed_entrypoint_tested": False,
                               "production_activation": False}))
         finally:
+            for name in (self.wp + "-a3-next", self.wp + "-a3-previous"):
+                if subprocess.run(["docker", "inspect", name],
+                                  capture_output=True).returncode == 0:
+                    self.docker("rm", "-f", name)
             if self.wp_created:
                 self.docker("rm", "-f", self.wp)
             for kind, name in reversed(owned):

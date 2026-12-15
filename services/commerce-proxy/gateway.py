@@ -16,6 +16,8 @@ PROVIDERS = {
     "api.mercadopago.com.": "mercadopago",
 }
 HOSTS = tuple(PROVIDERS)
+# Recovery/attach requires Dropi; Mercado Pago is allowlisted but not gating.
+REQUIRED_PROVIDER = "api.dropi.co."
 STATE = Path("/run/commerce-health.json")
 LOCK = threading.Lock()
 SNAPSHOTS = {host: ((), 0.0) for host in HOSTS}
@@ -92,22 +94,53 @@ def install_guard():
     nft(guard_script(squid_uid, dns_uid))
 
 
-def health(ok, ttl=0):
+def health(ok, ttl=0, providers=None):
+    state = {"ok": ok, "until": time.time() + ttl}
+    if providers is not None:
+        state["providers"] = providers
     temporary = STATE.with_suffix(".tmp")
-    temporary.write_text(json.dumps({"ok": ok, "until": time.time() + ttl}))
+    temporary.write_text(json.dumps(state, sort_keys=True))
     temporary.replace(STATE)
 
 
 def publish_health():
-    """Health is true only while every provider snapshot is fresh."""
+    """Record every provider, but aggregate readiness from the required one.
+
+    Mercado Pago stays allowlisted and its set is still cleared when it fails;
+    that failure must not block Dropi recovery or the WordPress attach.
+    """
     now = time.monotonic()
+    wall = time.time()
     with LOCK:
-        entries = list(SNAPSHOTS.values())
-    if all(addresses and expiry > now for addresses, expiry in entries):
-        health(True, min(expiry for _, expiry in entries) - now)
+        snapshots = dict(SNAPSHOTS)
+    providers = {}
+    for host, (addresses, expiry) in snapshots.items():
+        fresh = bool(addresses) and expiry > now
+        providers[PROVIDERS[host]] = {
+            "ok": fresh,
+            "until": wall + (expiry - now) if fresh else 0,
+        }
+    addresses, expiry = snapshots.get(REQUIRED_PROVIDER, ((), 0.0))
+    if addresses and expiry > now:
+        health(True, expiry - now, providers=providers)
         return True
-    health(False)
+    health(False, providers=providers)
     return False
+
+
+def health_ok(state):
+    """CLI aggregate: required provider first, then the published top level."""
+    if not isinstance(state, dict):
+        return False
+    providers = state.get("providers")
+    if providers is not None:
+        required = (providers.get(PROVIDERS[REQUIRED_PROVIDER])
+                    if isinstance(providers, dict) else None)
+        if not isinstance(required, dict):
+            return False
+        if not required.get("ok") or required.get("until", 0) <= time.time():
+            return False
+    return bool(state.get("ok")) and state.get("until", 0) > time.time()
 
 
 def resolve_once(host):
@@ -123,10 +156,23 @@ def resolve_once(host):
     return response
 
 
-def a_records(answer):
+def canonical_host(name):
+    return str(name).lower().rstrip(".") + "."
+
+
+def a_records(answer, host):
+    """Return A rows only from RRsets owned by the queried provider."""
     import dns.rdatatype
-    return tuple(str(row) for rrset in answer.answer
-                 if rrset.rdtype == dns.rdatatype.A for row in rrset)
+    expected = canonical_host(host)
+    records = []
+    for rrset in answer.answer:
+        if rrset.rdtype != dns.rdatatype.A:
+            continue
+        if canonical_host(rrset.name) != expected:
+            # A chain landing on another owner is not this provider's answer.
+            raise ValueError("unexpected A record owner")
+        records.extend(str(row) for row in rrset)
+    return tuple(records)
 
 
 def answer_ttl(answer):
@@ -141,7 +187,7 @@ def refresh_host(host):
     """Refresh one provider; a failure never touches another provider."""
     try:
         answer = resolve_once(host)
-        addresses = a_records(answer)
+        addresses = a_records(answer, host)
         ttl = answer_ttl(answer)
         replace_addresses(host, addresses, ttl)
         with LOCK:
@@ -254,9 +300,8 @@ def main():
         return 0
     if "--health" in sys.argv:
         try:
-            state = json.loads(STATE.read_text())
-            return 0 if state["ok"] and state["until"] > time.time() else 1
-        except (OSError, ValueError, KeyError):
+            return 0 if health_ok(json.loads(STATE.read_text())) else 1
+        except (OSError, ValueError, KeyError, TypeError):
             return 1
     install_guard()
     health(False)

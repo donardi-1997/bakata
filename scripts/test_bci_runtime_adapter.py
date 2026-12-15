@@ -1,9 +1,12 @@
+import base64
 import json
 import os
 from pathlib import Path, PurePosixPath
+import shutil
+import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import bakata_prod_runtime_adapter as adapter
 import bakata_prod_upstream as upstream
@@ -324,6 +327,337 @@ class AdapterCreateTests(unittest.TestCase):
                                         "unexpected-commerce-network"):
                 adapter_.create("next", container(commerce=True), release)
             self.assertFalse(any(call[0] == "create" for call in calls))
+
+
+class CommerceClientAdapterTests(unittest.TestCase):
+    def test_content_check_runs_as_web_user_and_stays_generic(self):
+        runtime = adapter.RuntimeAdapter()
+        runtime.php = Mock(return_value="ok")
+        self.assertIsNone(runtime._commerce_client("wp"))
+        call = runtime.php.call_args
+        self.assertEqual(call.kwargs["user"], adapter.RuntimeAdapter.WEB_USER)
+        self.assertIn(json.dumps(runtime.commerce.mount_target), call.args[1])
+        self.assertIn(json.dumps(runtime.COMMERCE_PROXY), call.args[1])
+        for result in ("invalid", "wordpress:leaked-value"):
+            with self.subTest(result=result):
+                runtime.php = Mock(return_value=result)
+                with self.assertRaisesRegex(adapter.RuntimeAdapterError,
+                                            "^commerce-client-invalid$") as caught:
+                    runtime._commerce_client("wp")
+                self.assertNotIn("leaked-value", str(caught.exception))
+        runtime.php = Mock(side_effect=adapter.RuntimeAdapterError("docker-operation-failed"))
+        with self.assertRaisesRegex(adapter.RuntimeAdapterError, "^commerce-client-invalid$"):
+            runtime._commerce_client("wp")
+
+    def test_verify_requires_content_only_when_commerce_is_attached(self):
+        manifest = {"files": [{"path": "wp-content/themes/bakata/style.css",
+                               "sha256": "2" * 64, "bytes": 2}]}
+        runtime = adapter.RuntimeAdapter()
+        runtime._validate = Mock()
+        runtime._commerce_network = Mock()
+        runtime._commerce_client = Mock()
+        runtime.manifest = Mock(return_value=(b"", manifest))
+        runtime.php = Mock(return_value=runtime.expected_tree(manifest))
+        runtime._retry_php = Mock()
+        runtime.inspect = Mock(return_value={**container(),
+                                             "State": {"Running": True}})
+        runtime.verify("wp", RELEASE)
+        runtime._commerce_client.assert_not_called()
+        runtime.inspect = Mock(return_value={**container(commerce=True),
+                                             "State": {"Running": True}})
+        runtime.verify("wp", RELEASE)
+        runtime._commerce_client.assert_called_once_with("wp")
+
+
+@unittest.skipUnless(shutil.which("php"), "PHP CLI unavailable")
+class CommerceClientPhpTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.pem = self.root / "ca.pem"
+        self.pem.write_text("-----BEGIN CERTIFICATE-----\n"
+                            + base64.b64encode(b"fixture").decode()
+                            + "\n-----END CERTIFICATE-----\n")
+        (self.root / "proxy-ca.pem").write_text(self.pem.read_text())
+        self.config = {"proxy": adapter.RuntimeAdapter.COMMERCE_PROXY,
+                       "credential": "wordpress:synthetic-only",
+                       "proxy_ca": str(self.root / "proxy-ca.pem"),
+                       "provider_ca": str(self.pem)}
+        self.write()
+
+    def write(self, **changes):
+        (self.root / "config.json").write_text(
+            json.dumps({**self.config, **changes}))
+
+    def result(self):
+        code = adapter.RuntimeAdapter.COMMERCE_CLIENT % (
+            json.dumps(str(self.root)),
+            json.dumps(adapter.RuntimeAdapter.COMMERCE_PROXY))
+        process = subprocess.run([shutil.which("php"), "-n", "-r", code],
+                                 capture_output=True, text=True, timeout=30)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        return process.stdout
+
+    def test_valid_client_material(self):
+        self.assertEqual(self.result(), "ok")
+
+    def test_config_must_be_a_json_object(self):
+        for raw in ("{", "[]", '"text"', "null"):
+            with self.subTest(raw=raw):
+                (self.root / "config.json").write_text(raw)
+                self.assertEqual(self.result(), "invalid")
+
+    def test_proxy_must_be_the_reviewed_exact_value(self):
+        for value in ("https://bakata-commerce-proxy:8444", "http://bakata-commerce-proxy:8443",
+                      "https://evil.invalid:8443", None):
+            with self.subTest(proxy=value):
+                self.write(proxy=value)
+                self.assertEqual(self.result(), "invalid")
+
+    def test_credential_prefix_and_nonempty_value(self):
+        for value in ("", "wordpress:", "admin:synthetic", "wordpress:bad\nvalue", 7):
+            with self.subTest(credential=value):
+                self.write(credential=value)
+                self.assertEqual(self.result(), "invalid")
+
+    def test_ca_paths_must_be_readable_valid_pem(self):
+        for key in ("proxy_ca", "provider_ca"):
+            with self.subTest(path=key):
+                self.write(**{key: str(self.root / "missing.pem")})
+                self.assertEqual(self.result(), "invalid")
+                bad = self.root / ("bad-" + key + ".pem")
+                bad.write_text("not a certificate")
+                self.write(**{key: str(bad)})
+                self.assertEqual(self.result(), "invalid")
+                bad.write_text("-----BEGIN CERTIFICATE-----\n!!!!\n"
+                               "-----END CERTIFICATE-----\n")
+                self.write(**{key: str(bad)})
+                self.assertEqual(self.result(), "invalid")
+                self.write(**{key: str(self.root)})
+                self.assertEqual(self.result(), "invalid")
+        (self.root / "proxy-ca.pem").unlink()
+        self.assertEqual(self.result(), "invalid")
+
+
+class AdoptModel(adapter.RuntimeAdapter):
+    """In-memory Docker model for the one-time commerce adoption."""
+
+    def __init__(self, root, *, mounted=False, commerce_members=()):
+        self.release_path = Path(root) / "releases" / RELEASE.name
+        for relative in adapter.CODE_MOUNTS:
+            (self.release_path / relative).mkdir(parents=True, exist_ok=True)
+        (Path(root) / "state").mkdir(mode=0o700, exist_ok=True)
+        super().__init__(releases=Path(root) / "releases", current=Path(root) / "current",
+                         state=Path(root) / "state", database=upstream.DB)
+        self.nodes, self.events, self.record = {}, [], None
+        self.fail_verify = set()
+        self.commerce_network = {
+            "Name": self.commerce.network, "Internal": True, "Driver": "bridge",
+            "Id": "commerce-id",
+            "IPAM": {"Config": [{"Subnet": str(self.commerce.subnet)}]},
+            "Containers": {self.container + "-id": {
+                "Name": self.container,
+                "IPv4Address": self.commerce.address + "/28"}}}
+        for member in commerce_members:
+            self.commerce_network["Containers"][member + "-id"] = {
+                "Name": member, "IPv4Address": "172.30.246.4/28"}
+        row = container(release=self.release_path, commerce=True)
+        row["Id"] = self.container + "-id"
+        row["State"] = {"Running": True}
+        row["NetworkSettings"]["Networks"] = {
+            self.network: {"IPAddress": self.primary_address,
+                           "Aliases": [self.container]},
+            self.commerce.network: {"IPAddress": self.commerce.address,
+                                    "Aliases": [self.container]}}
+        if not mounted:
+            row["Mounts"] = [mount for mount in row["Mounts"]
+                             if mount["Destination"] != self.commerce.mount_target]
+        self.nodes[self.container] = row
+
+    def release(self):
+        return self.release_path
+
+    def inspect(self, name):
+        return self.nodes.get(name)
+
+    def _read_state(self):
+        return self.record
+
+    def _write_state(self, value):
+        self.events.append(("write-state", value["commerce"]))
+        self.record = value
+
+    def _clear_state(self):
+        self.events.append(("clear-state",))
+        self.record = None
+
+    def run(self, *args, input=None, timeout=120):
+        self.events.append(args)
+        if args[:2] == ("network", "inspect"):
+            return json.dumps([self.commerce_network]).encode()
+        if args[:2] == ("network", "disconnect"):
+            _, _, network, name = args
+            self.nodes[name]["NetworkSettings"]["Networks"].pop(network, None)
+            return b""
+        if args[:2] == ("network", "connect"):
+            _, _, flag, address, network, name = args
+            self.assert_flag(flag)
+            self.nodes[name]["NetworkSettings"]["Networks"][network] = {
+                "IPAddress": address}
+            return b""
+        raise AssertionError("unexpected docker call: " + " ".join(args[:2]))
+
+    @staticmethod
+    def assert_flag(value):
+        if value != "--ip":
+            raise AssertionError("unexpected network flag")
+
+    def stop(self, name, timeout=20):
+        self.events.append(("stop", name))
+        self.nodes[name]["State"]["Running"] = False
+
+    def start(self, name):
+        self.events.append(("start", name))
+        self.nodes[name]["State"]["Running"] = True
+
+    def rename(self, old, new):
+        self.events.append(("rename", old, new))
+        self.nodes[new] = self.nodes.pop(old)
+        self.nodes[new]["Name"] = "/" + new
+
+    def remove(self, name):
+        if name in self.nodes:
+            self.events.append(("remove", name))
+            self.nodes.pop(name)
+
+    def create(self, name, template, release, address=None, adopt=False):
+        self.events.append(("create", name, adopt, address))
+        row = json.loads(json.dumps(template))
+        row["Id"] = name + "-id"
+        row["Name"] = "/" + name
+        row["State"] = {"Running": False}
+        if adopt:
+            row["Mounts"].append({"Destination": self.commerce.mount_target,
+                                  "Type": "bind",
+                                  "Source": self.commerce.mount_source, "RW": False})
+        row["NetworkSettings"]["Networks"] = {
+            self.network: {"IPAddress": address, "Aliases": [name]},
+            self.commerce.network: {"IPAddress": self.commerce.address,
+                                    "Aliases": [name]}}
+        self.nodes[name] = row
+
+    def verify(self, name, release, without_commerce_mount=False):
+        self.events.append(("verify", name, without_commerce_mount))
+        row = self.nodes[name]
+        self._validate(row, Path(release),
+                       without_commerce_mount=without_commerce_mount)
+        if name in self.fail_verify:
+            raise adapter.RuntimeAdapterError("injected-verify-failure")
+        return row["Id"]
+
+
+@unittest.skipUnless(os.name == "posix", "production absolute mount paths require POSIX")
+class AdoptCommerceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def test_adopt_moves_mounted_container_and_keeps_previous(self):
+        model = AdoptModel(self.root)
+        old_id = model.nodes[model.container]["Id"]
+        identity = model.adopt_commerce()
+        live = model.nodes[model.container]
+        self.assertNotEqual(identity, old_id)
+        self.assertEqual(live["Id"], identity)
+        self.assertTrue(live["State"]["Running"])
+        self.assertEqual(live["NetworkSettings"]["Networks"][model.network]["IPAddress"],
+                         model.primary_address)
+        self.assertEqual(live["NetworkSettings"]["Networks"][
+            model.commerce.network]["IPAddress"], model.commerce.address)
+        self.assertIn(model.commerce.mount_target,
+                      {row["Destination"] for row in live["Mounts"]})
+        previous = model.nodes[model.previous]
+        self.assertEqual(previous["Id"], old_id)
+        self.assertEqual(previous["NetworkSettings"]["Networks"], {})
+        self.assertNotIn(("remove", model.previous), model.events)
+        self.assertIsNone(model.record)
+        self.assertLess(model.events.index(("write-state", model.commerce.address)),
+                        model.events.index(("stop", model.container)))
+        self.assertIn(("create", model.next, True, model.primary_address), model.events)
+        self.assertIn(("verify", model.next, False), model.events)
+        self.assertIn(("verify", model.container, False), model.events)
+
+    def test_adopt_is_idempotent_noop_when_mount_present(self):
+        model = AdoptModel(self.root, mounted=True)
+        identity = model.nodes[model.container]["Id"]
+        self.assertEqual(model.adopt_commerce(), identity)
+        self.assertEqual(model.events, [])
+        self.assertEqual(model.adopt_commerce(), identity)
+
+    def test_adopt_rejects_unreviewed_deviations_without_mutating(self):
+        def wrong_mount(model, change):
+            mounts = model.nodes[model.container]["Mounts"]
+            mount = next((row for row in mounts
+                          if row["Destination"] == model.commerce.mount_target), None)
+            if mount is None:
+                mount = {"Destination": model.commerce.mount_target, "Type": "bind",
+                         "Source": model.commerce.mount_source, "RW": False}
+                mounts.append(mount)
+            mount.update(change)
+        mutations = {
+            "extra-network": lambda m: m.nodes[m.container]["NetworkSettings"][
+                "Networks"].update({"other": {}}),
+            "wrong-primary-address": lambda m: m.nodes[m.container]["NetworkSettings"][
+                "Networks"][m.network].update(IPAddress="172.19.0.9"),
+            "wrong-commerce-address": lambda m: m.nodes[m.container]["NetworkSettings"][
+                "Networks"][m.commerce.network].update(IPAddress="172.30.246.4"),
+            "wrong-mount-source": lambda m: wrong_mount(m, {"Source": "/etc/other"}),
+            "wrong-mount-rw": lambda m: wrong_mount(m, {"RW": True}),
+            "commerce-not-internal": lambda m: m.commerce_network.update(Internal=False),
+            "journal-present": lambda m: setattr(m, "record", {
+                "schema": adapter.STATE_SCHEMA, "container": m.container,
+                "release": RELEASE.name, "ip": m.primary_address,
+                "commerce": m.commerce.address}),
+            "staging-present": lambda m: m.nodes.update(
+                {m.next: dict(m.nodes[m.container])}),
+        }
+        for label, mutation in mutations.items():
+            with self.subTest(deviation=label):
+                model = AdoptModel(self.root)
+                mutation(model)
+                with self.assertRaises(adapter.RuntimeAdapterError):
+                    model.adopt_commerce()
+                self.assertFalse([event for event in model.events
+                                  if event[0] in ("stop", "create", "rename", "remove")])
+                self.assertIn(model.container, model.nodes)
+                self.assertTrue(model.nodes[model.container]["State"]["Running"])
+
+    def test_adopt_rejects_database_on_commerce(self):
+        model = AdoptModel(self.root, commerce_members=[upstream.DB])
+        with self.assertRaisesRegex(adapter.RuntimeAdapterError,
+                                    "adopt-database-on-commerce"):
+            model.adopt_commerce()
+
+    def test_adopt_rolls_back_after_verify_failure(self):
+        model = AdoptModel(self.root)
+        old_id = model.nodes[model.container]["Id"]
+        model.fail_verify.add(model.next)
+        with self.assertRaisesRegex(adapter.RuntimeAdapterError,
+                                    "runtime-adopt-failed-rolled-back"):
+            model.adopt_commerce()
+        restored = model.nodes[model.container]
+        self.assertEqual(restored["Id"], old_id)
+        self.assertTrue(restored["State"]["Running"])
+        self.assertEqual(restored["NetworkSettings"]["Networks"][model.network][
+            "IPAddress"], model.primary_address)
+        self.assertEqual(restored["NetworkSettings"]["Networks"][
+            model.commerce.network]["IPAddress"], model.commerce.address)
+        self.assertNotIn(model.commerce.mount_target,
+                         {row["Destination"] for row in restored["Mounts"]})
+        self.assertNotIn(model.next, model.nodes)
+        self.assertIsNone(model.record)
 
 
 if __name__ == "__main__":
