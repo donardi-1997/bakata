@@ -59,7 +59,7 @@ def select_instances(rows):
             continue
         row = matches[0]
         tags = {t.get("key"): t.get("value") for t in row.get("tags", [])}
-        if tags.get("Project") != "bakata" or row.get("location", {}).get("regionName") != REGION:
+        if str(tags.get("Project", "")).lower() != "bakata" or row.get("location", {}).get("regionName") != REGION:
             result[key] = {"state": "unknown", "actual": None, "tag": None, "static": None,
                            "note": "Identidad del proyecto no verificada"}
             continue

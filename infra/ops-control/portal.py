@@ -117,7 +117,7 @@ def collect(client):
         if len(matches)==1:
             row=matches[0]
             tags={x.get("key"):x.get("value") for x in row.get("tags",[])}
-            if tags.get("Project")=="bakata" and row.get("location",{}).get("regionName")==REGION:
+            if str(tags.get("Project","")).lower()=="bakata" and row.get("location",{}).get("regionName")==REGION:
                 state=row.get("state",{}).get("name")
                 tag=tags.get("Environment")
                 item.update(actual=row["name"],tag=tag if tag in KNOWN_TAGS else "unknown",
@@ -153,7 +153,10 @@ def decorate_environments(environments, p0):
             item["availability"]="available"
         else:
             item["availability"]="unknown"
-        item["host_observed_at"]=host.get("observed_at") or p0.get("captured")
+        # Only claim a host observation when host evidence actually contributed
+        # data; a fresh P0 envelope can still carry stale/absent host facts.
+        if host.get("commit") or host.get("resources"):
+            item["host_observed_at"]=host.get("observed_at")
     return environments
 
 
@@ -427,8 +430,8 @@ def p1_evidence(value, now):
                 backup={k:b[k] for k in ("state","count","latest","files","bytes")}
                 backup.update(integrity="not-verified",restore="not-verified")
                 latest=dt.datetime.fromisoformat(backup["latest"])
-                age=(now-latest).total_seconds()
-                backup["freshness"]="fresh" if 0<=age<=86400 else "stale"
+                backup_age=(now-latest).total_seconds()
+                backup["freshness"]="fresh" if 0<=backup_age<=86400 else "stale"
                 source=b.get("source")
                 if (type(source) is dict and isinstance(source.get("bucket"),str)
                         and re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]",source["bucket"])):
@@ -669,7 +672,7 @@ def installed_release(p0, environments):
             and isinstance(host.get("commit"), str) and re.fullmatch(r"[a-f0-9]{40}", host["commit"])):
         production.update(sha=host["commit"], state="observed",
                           observed_at=host.get("observed_at") or p0.get("captured"))
-    elif p0.get("captured"):
+    elif p0.get("state") != "fresh" and p0.get("captured"):
         production.update(state="stale", observed_at=p0.get("captured"))
     qa_row = next((row for row in environments or [] if row.get("environment") == "qa"), {})
     qa = {"target": "qa", "sha": None,

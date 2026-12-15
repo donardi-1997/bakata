@@ -102,7 +102,7 @@ class PortalTests(unittest.TestCase):
 
     def test_inventory_redacts_raw_and_unknown(self):
         client=Mock()
-        row={"name":"bakata-prod-4gb","tags":[{"key":"Project","value":"bakata"},{"key":"Environment","value":"production"}],
+        row={"name":"bakata-prod-4gb","tags":[{"key":"Project","value":"Bakata"},{"key":"Environment","value":"production"}],
              "location":{"regionName":"us-east-1"},"state":{"name":"running"},"isStaticIp":True,"publicIpAddress":"203.0.113.1","arn":"private-arn"}
         client.get_instances.return_value={"instances":[row]}
         client.get_static_ips.return_value={"staticIps":[{"name":"bakata-dev-ip","isAttached":True,"attachedTo":"bakata-prod-4gb","ipAddress":"203.0.113.1"}]}
@@ -360,6 +360,12 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(result["backup"]["restore"],"not-verified")
         self.assertEqual(result["backup"]["integrity"],"not-verified")
         self.assertNotIn("never-show",json.dumps(result))
+        old=dict(raw, backup=dict(raw["backup"], latest=(now-dt.timedelta(days=3)).isoformat(),
+                                  source={"bucket":"example-bucket","prefix":"dev/"}))
+        aged=portal.p1_evidence(old,now)
+        self.assertEqual(aged["state"],"fresh")  # evidence age, not backup age
+        self.assertEqual(aged["backup"]["freshness"],"stale")
+        self.assertEqual(aged["backup"]["source"]["bucket"],"example-bucket")
         self.assertEqual(result["costs"]["usd_micros"],2000000)
         raw["costs"]["billing_captured"]=now.isoformat()
         raw["costs"]["daily"]=[{"date":"2026-12-%02d"%i,"usd_micros":2000000 if i==1 else 0,"estimated":True} for i in range(1,7)]

@@ -31,6 +31,19 @@ Operaciones Lightsail que explican el estado:
 No se recrea TEST. Los nombres retirados se conservan únicamente como historia,
 pruebas negativas y evidencia fechada.
 
+### Hallazgos operativos adicionales
+
+- La instancia vigente usa `Project=Bakata` (mayúscula inicial) y
+  `Environment=production-candidate`. El portal compara `Project` sin
+  distinguir mayúsculas; la etiqueta se muestra tal cual, sin renombrarla.
+- `qa.bakata.store` todavía resuelve a `34.197.184.42`, IP pública del host QA
+  eliminado. Requiere conciliación DNS autorizada por A3/Ardi.
+- El 2026-12-15 la portada respondió HTTP 200 (página de preapertura) y
+  `https://bakata.store/wp-json/wc/store/v1/products?per_page=1` respondió
+  HTTP 502. Control muestra PROD como degradado, no disponible.
+- El portal publicado (`f5cad0eb`) está 21 commits por detrás de main
+  (`6208fdd5`); no incluye los cambios de esta rama.
+
 ## 2. Control publicado
 
 | Elemento | Estado |
@@ -140,7 +153,8 @@ sin verificar.
 4. **Portal**: empaquetar, publicar y actualizar `bakata-control-portal`.
 5. **Limpieza AWS**: dar de baja los nodos SSM obsoletos y la asociación
    `Bakata-CandidateHostEvidence`; no se hizo sin autorización.
-6. **Despliegue real**: habilitar ejecución solo cuando existan dispatcher,
+6. **DNS**: retirar o repuntar `qa.bakata.store` (apunta a la IP QA retirada).
+7. **Despliegue real**: habilitar ejecución solo cuando existan dispatcher,
    recibo autenticado, custodia del host y aprobación protegida verificadas.
 
 Hasta entonces Control debe mostrar el estado honesto y no habilitar botones

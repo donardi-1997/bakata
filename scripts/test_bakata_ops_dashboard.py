@@ -4,7 +4,7 @@ from unittest.mock import patch
 import bakata_ops_dashboard as ops
 
 def instance(name, tag="development"):
-    return {"name": name, "tags": [{"key":"Project","value":"bakata"},{"key":"Environment","value":tag}],
+    return {"name": name, "tags": [{"key":"Project","value":"Bakata"},{"key":"Environment","value":tag}],
             "location":{"regionName":"us-east-1"}, "state":{"name":"running"}, "isStaticIp":True}
 
 class ControlTests(unittest.TestCase):
