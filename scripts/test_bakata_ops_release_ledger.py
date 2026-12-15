@@ -658,5 +658,57 @@ class DispatchScriptTests(unittest.TestCase):
         send.assert_called_once()
 
 
+class ReceiptBuilderTests(unittest.TestCase):
+    def setUp(self):
+        import datetime as dt
+        import release_center
+        import release_receipt as receipt
+        self.receipt = receipt
+        self.ledger = ledger
+        self.center = release_center
+        self.now = dt.datetime(2026, 12, 15, 12, 0, tzinfo=dt.timezone.utc)
+
+    def fields(self, **changes):
+        values = dict(
+            sha=SHA, correlation_id=self.center.correlation_id(SHA, "production", 5, 1, 9),
+            ci_run=5, ci_attempt=1, artifact_id=9,
+            github_digest="sha256:" + "b" * 64, runtime_digest="c" * 64,
+            previous_runtime_digest="d" * 64, run_id=101, run_attempt=1,
+            command_id="12345678-1234-1234-1234-123456789abc",
+            managed_node="mi-00a0a0f9c8820db5c", document="Bakata-Prod-Deploy",
+            document_version="1", observed_at=self.now, observed_runtime_digest="c" * 64,
+            backup_receipt_sha256="e" * 64, restore_receipt_sha256="f" * 64,
+            checks={key: "pass" for key in self.ledger.PROD_CHECKS})
+        values.update(changes)
+        return values
+
+    def test_valid_receipt_matches_but_never_verifies_deployment(self):
+        receipt = self.receipt.build(**self.fields())
+        self.assertEqual(set(receipt), self.ledger.PROD_FIELDS)
+        self.assertEqual(set(self.receipt.expected(receipt)), self.ledger.PROD_BINDING)
+        matched = self.ledger.match_production_receipt(
+            receipt, self.receipt.expected(receipt),
+            started_at=self.now.isoformat(), now=self.now.isoformat())
+        self.assertTrue(matched["contract_matched"])
+        self.assertFalse(matched["deployment_verified"])
+        self.assertEqual(matched["state"], "verifying")
+
+    def test_incomplete_or_optimistic_evidence_is_rejected(self):
+        missing = {key: "pass" for key in self.ledger.PROD_CHECKS}
+        missing.pop("mariadb")
+        failed = {key: "pass" for key in self.ledger.PROD_CHECKS}
+        failed["proxy"] = "unknown"
+        for change in ({"restore_receipt_sha256": "0" * 64},
+                       {"backup_receipt_sha256": "0" * 64},
+                       {"checks": failed}, {"checks": missing},
+                       {"observed_runtime_digest": "a" * 64},
+                       {"github_digest": "sha256:short"},
+                       {"document_version": "3"},
+                       {"command_id": "not-a-command"}):
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError):
+                    self.receipt.build(**self.fields(**change))
+
+
 if __name__ == "__main__":
     unittest.main()
