@@ -28,6 +28,48 @@ ck(Panel::sharedFilters(['bk_q'=>str_repeat('x',481),'bk_category'=>['bad'],'bk_
 ck(Panel::sharedFilters([])===[]);
 echo "Observed product shared filter contract PASS\n";
 
+// browsePage needs only exists/COUNT/LIMIT-OFFSET from $wpdb; a minimal fake suffices.
+if (!defined('ARRAY_A')) define('ARRAY_A','ARRAY_A');
+$fakeWpdb=new class {
+    public string $prefix='wp_';
+    public string $last_error='';
+    public bool $existsFlag=false;
+    public $total=0;
+    public function prepare($query,...$args) {
+        $i=0;
+        return preg_replace_callback('/%[sd]/',static function($m) use (&$i,$args) {
+            $a=$args[$i++]??'';
+            return $m[0]==='%d'?(string)(int)$a:"'".(string)$a."'";
+        },(string)$query);
+    }
+    public function esc_like($s) { return addcslashes((string)$s,'%_\\'); }
+    public function get_var($query=null) {
+        return $this->existsFlag && is_string($query) && str_contains($query,'SHOW TABLES LIKE')
+            ?'wp_bakata_visible_catalog':null;
+    }
+    public function get_results($query,$output=null) {
+        if (str_contains((string)$query,'COUNT(*) AS total')) return [['total'=>(string)$this->total]];
+        if (!preg_match('/LIMIT (\d+) OFFSET (\d+)/',(string)$query,$m)) return [];
+        $rows=[];$end=min((int)$this->total,(int)$m[2]+(int)$m[1]);
+        for($n=(int)$m[2];$n<$end;$n++) $rows[]=['identity'=>(string)($n+1)];
+        return $rows;
+    }
+};
+$GLOBALS['wpdb']=$fakeWpdb;
+ck(Panel::browsePage([],7)===['total'=>0,'page'=>1,'pages'=>1,'rows'=>[]]);
+$fakeWpdb->existsFlag=true;$fakeWpdb->total=120;
+$p=Panel::browsePage([],999);
+ck($p['total']===120&&$p['pages']===3&&$p['page']===3&&count($p['rows'])===20&&$p['rows'][0]['identity']==='101');
+$p=Panel::browsePage([],0);
+ck($p['page']===1&&$p['pages']===3&&count($p['rows'])===50);
+$fakeWpdb->total=100;$p=Panel::browsePage([],99);
+ck($p['pages']===2&&$p['page']===2&&count($p['rows'])===50);
+$fakeWpdb->total='x';
+try { Panel::browsePage([]); throw new RuntimeException('accepted non-numeric total'); }
+catch (RuntimeException $e) { ck($e->getMessage()==='Count'); }
+unset($GLOBALS['wpdb']);
+echo "Visible catalog browsePage counts and clamped pagination PASS\n";
+
 $req=['schema'=>'bakata-catalog-census-request-v1','request_id'=>'catalog-'.str_repeat('a',32),
  'operator_id'=>1,'requested_at'=>$now,'expires_at'=>$now+604800];
 ck(Panel::censusRequestValid($req,$now));

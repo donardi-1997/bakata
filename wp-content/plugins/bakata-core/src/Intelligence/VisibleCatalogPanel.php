@@ -150,6 +150,23 @@ final class VisibleCatalogPanel
     {
         return self::query($filters,max(1,min(2000,$page)),50,null,false);
     }
+    public static function browsePage(array $filters,int $page=1): array
+    {
+        global $wpdb;
+        if (!self::exists(self::table())) {
+            if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+            return ['total'=>0,'page'=>1,'pages'=>1,'rows'=>[]];
+        }
+        $size=50;
+        $counts=self::query($filters,1,$size,null,true);
+        if (!isset($counts[0]['total']) || !is_numeric($counts[0]['total'])) throw new \RuntimeException('Count');
+        $total=(int)$counts[0]['total'];
+        if ($total<0) throw new \RuntimeException('Count');
+        $pages=max(1,(int)ceil($total/$size));
+        $page=max(1,min($pages,$page));
+        return ['total'=>$total,'page'=>$page,'pages'=>$pages,
+            'rows'=>array_slice(self::query($filters,$page,$size,null,false),0,$size)];
+    }
     private const OBSERVED_ELIGIBLE='(observed_at >= %s AND observed_at <= %s AND stock IS NOT NULL AND stock > 0 AND price IS NOT NULL)';
     private static function observationBounds(int $now): array
     {
@@ -400,14 +417,27 @@ final class VisibleCatalogPanel
         foreach (['bk_q'=>'Nombre, ID o SKU','bk_category'=>'Categoría exacta','bk_warehouse'=>'Bodega exacta'] as $k=>$label) {
             echo '<label for="'.esc_attr($k).'">'.esc_html($label).'<input id="'.esc_attr($k).'" name="'.esc_attr($k).'" maxlength="120" value="'.esc_attr($f[$k]).'"></label>';
         }
-        foreach (['bk_stock'=>[''=>'Todo el stock','positive'=>'Con stock','zero'=>'Sin stock','unknown'=>'Desconocido'],'bk_sort'=>self::SORTS] as $key=>$choices) {
+        $stockLabels=[''=>'Todo el stock','positive'=>'Con stock','zero'=>'Sin stock','unknown'=>'Desconocido'];
+        foreach (['bk_stock'=>$stockLabels,'bk_sort'=>self::SORTS] as $key=>$choices) {
             echo '<label for="'.esc_attr($key).'">'.esc_html($key==='bk_stock'?'Disponibilidad':'Orden').'<select id="'.esc_attr($key).'" name="'.esc_attr($key).'">';
             foreach ($choices as $v=>$label) echo '<option value="'.esc_attr($v).'"'.selected($f[$key],$v,false).'>'.esc_html($label).'</option>';
             echo '</select></label>';
         }
+        $active=[];
+        if (($f['bk_q']??'')!=='') $active[]='búsqueda «'.$f['bk_q'].'»';
+        if (($f['bk_category']??'')!=='') $active[]='categoría «'.$f['bk_category'].'»';
+        if (($f['bk_warehouse']??'')!=='') $active[]='bodega «'.$f['bk_warehouse'].'»';
+        if (($f['bk_stock']??'')!=='') $active[]='disponibilidad «'.($stockLabels[$f['bk_stock']]??$f['bk_stock']).'»';
         echo '<div class="bk-product__actions">';
         submit_button('Aplicar filtros','primary','bk_filter',false);
-        echo ' <a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_view'=>$f['bk_view']],admin_url('admin.php'))).'">Limpiar</a></div></div></form>';
+        if ($active) {
+            $clear=['page'=>self::SLUG];
+            if (self::param('bk_view')!=='') $clear['bk_view']=$f['bk_view'];
+            echo ' <a class="button" href="'.esc_url(add_query_arg($clear,admin_url('admin.php'))).'">Limpiar filtros</a>';
+        }
+        echo '</div></div>';
+        if ($active) echo '<p class="bk-muted">'.esc_html('Filtros activos: '.implode(', ',$active)).'</p>';
+        echo '</form>';
     }
     private static function number($n,bool $delta=false): string
     {
@@ -952,6 +982,7 @@ final class VisibleCatalogPanel
             $id=self::param('bk_history');
             $offset=($page-1)*50;
             $history=preg_match('/\A[a-f0-9]{64}\z/D',$id)===1;
+            $catalog=null;
             if ($history) {
                 $sql=$wpdb->prepare("SELECT t.identity,t.observed_at,t.payload,
                     CAST(JSON_VALUE(t.payload,'$.display_price') AS SIGNED)-CAST(JSON_VALUE(p.payload,'$.display_price') AS SIGNED) price_delta,
@@ -965,11 +996,20 @@ final class VisibleCatalogPanel
                 echo '</p>';
             } else {
                 self::filterForm($f);
-                $rows=self::browse($f,$page);
+                $catalog=self::browsePage($f,$page);
+                $rows=$catalog['rows'];
+                $page=$catalog['page'];
+                $context['bk_page']=$page;
             }
             echo '<p>Las diferencias son valores mostrados, no margen ni rentabilidad. Variaciones frente a la observación inmediatamente anterior; sin comparación cuando falta un valor.</p>';
             if (!is_array($rows) || $wpdb->last_error!=='') throw new \RuntimeException('Read');
-            $more=count($rows)>50;$rows=array_slice($rows,0,50);
+            $more=$catalog!==null?$catalog['page']<$catalog['pages']:count($rows)>50;$rows=array_slice($rows,0,50);
+            $catalogStatus='';
+            if (!$history && $catalog!==null) {
+                $fmt=static fn(int $n): string=>number_format($n,0,',','.');
+                $catalogStatus='Mostrando '.$fmt($catalog['total']===0?0:($catalog['page']-1)*50+1).'–'.$fmt(min($catalog['total'],$catalog['page']*50))
+                    .' de '.$fmt($catalog['total']).' productos · Página '.$fmt($catalog['page']).' de '.$fmt($catalog['pages']);
+            }
             echo '<div class="bk-section-heading"><h2>'.($history?'Historial del producto':'Últimas observaciones por producto').'</h2>';
             if (!$history) {
                 echo '<nav class="bk-view-toggle" aria-label="Vista del catálogo">';
@@ -979,6 +1019,7 @@ final class VisibleCatalogPanel
                 echo '</nav>';
             }
             echo '</div>';
+            if ($catalogStatus!=='') echo '<p class="bk-muted">'.esc_html($catalogStatus).'</p>';
             if (!$history && $f['bk_view']==='cards') {
                 self::renderCards($rows,array_merge($context,['bk_return_page'=>$page,'bk_page'=>1]));
             } else {
@@ -997,10 +1038,10 @@ final class VisibleCatalogPanel
             echo '</tbody></table></div>';
             }
             echo '<p class="bk-pagination">';
-            foreach (['Anterior'=>$page>1?$page-1:null,'Siguiente'=>$more&&$page<2000?$page+1:null] as $label=>$n) {
+            foreach (['Anterior'=>$page>1?$page-1:null,'Siguiente'=>($catalog!==null?$more:($more&&$page<2000))?$page+1:null] as $label=>$n) {
                 if ($n!==null) echo '<a class="button" href="'.esc_url(add_query_arg(array_merge($f,['page'=>self::SLUG,'bk_page'=>$n,'bk_history'=>$history?$id:'','bk_return_page'=>$history?max(1,min(2000,(int)(self::param('bk_return_page')?:1))):'']),admin_url('admin.php'))).'">'.esc_html($label).'</a> ';
             }
-            echo 'Página '.esc_html((string)$page).'</p>';
+            echo esc_html($catalogStatus!==''?$catalogStatus:'Página '.(string)$page).'</p>';
         } catch (\Throwable) { echo '<p role="status">Archivo de catálogo no disponible.</p>'; }
         finally { $wpdb->suppress_errors($prior); echo '</div>'; }
     }
