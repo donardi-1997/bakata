@@ -197,7 +197,42 @@ políticas anteriores conservadas en evidencia local antes de cada cambio.
   tres contenedores detenidos de la migración, sus dos volúmenes, las imágenes
   asociadas y el kernel 7.0.0-1014-aws como rollback.
 
-Manual pendiente del operador: registro DNS `qa.bakata.store` (Spaceship).
+Manual pendiente del operador: ninguno en DNS. Los registros TXT `_acme-chal`
+heredados fueron eliminados en Spaceship tras la automatización webroot (§11).
+
+## 11. Cierre operativo (actualización 2026-12-15 14:35 UTC)
+
+- **Release desplegado**: `ed1de967…-33f05c09…` activo (`journal succeeded`,
+  `backward-compatible`, previous `6208fdd5` como rollback). Verificación
+  post-swap de A3: fingerprint de `CatalogProxy.php`
+  `bf7f6ec7ed965734…` (versión dual corregida), `verify()` del adapter con
+  contenido C1 como `www-data` OK, mounts RO del release + cliente commerce
+  durables, redes `172.19.0.3` + `172.30.246.3`, servicios activos,
+  login 200 / admin 302.
+- **Gateway C1 dual** (`aa50c160` + fix CNAME `696269cb`): sets nft de Dropi
+  (3 IPs) y Mercado Pago (8 IPs, cadena CNAME→ELB) poblados; health por
+  proveedor OK. Evidencia live: credencial mala → 407 sin contacto con el
+  origen; Dropi sin clave de integración → 401 `errno=0`; Mercado Pago
+  `GET /users/me` → 403 `errno=0`. Validación autenticada del conector:
+  `getCategories()` = 30 categorías como `www-data` administrador (sin error DNS).
+- **Executor**: `default_smoke` corregido a `https://bakata.store/wp-login.php`
+  (PR #700) e instalado en el host (paquete 18/18 OK, manifest `7641221e…`);
+  `default_smoke()` en vivo sin excepción. Backup previo en
+  `/var/backups/bakata-prod-candidate/pre-smokefix-20261215T142912Z`.
+- **TLS automatizado**: renovación real con autenticador `webroot`
+  (`/var/www/letsencrypt`, ya servido por nginx en puerto 80), certificado
+  reemitido con expiración 2027-03-15, deploy hook `reload-nginx.sh` probado y
+  `certbot.timer` programado. Ya no se usan TXT manuales `_acme-chal`.
+- **Credenciales del observer**: el `amazon-ssm-agent` rota la sesión cada
+  ~30 min y reescribe `/root/.aws/credentials` («Credentials ready»); el
+  observer la usa por defecto y asume el rol escritor (900 s) en cada run.
+  Sin trust cruzado hacia la cuenta de servicio Lightsail.
+- **DNS**: `qa.bakata.store` y `dev.bakata.store` eliminados y verificados sin
+  resolución; `bakata.store`/`www` → `98.86.5.107` (PROD 4 GB). Los dos TXT
+  `_acme-chal` heredados fueron eliminados de la zona en Spaceship (la UI ya no
+  los muestra); la resolución pública puede conservarlos en caché hasta el TTL
+  (30 min).
+
 
 
 
