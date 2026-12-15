@@ -284,6 +284,16 @@ class OrderedBootTests(unittest.TestCase):
 
     def test_stopped_pinned_containers_can_boot(self):
         self.assertEqual(boot.validate_pinned(*self.fixture(), RELEASE), (False, False))
+        net, wp, db = self.fixture()
+        wp["restart"] = "unless-stopped"
+        self.assertEqual(boot.validate_pinned(net, wp, db, RELEASE), (False, False))
+
+    def test_database_ready_uses_registered_container(self):
+        with patch.object(boot, "command") as command:
+            self.assertTrue(boot.database_ready())
+        command.assert_called_once_with(boot.DOCKER, "exec", upstream.DB,
+                                        "healthcheck.sh", "--connect", "--innodb_initialized",
+                                        timeout=8)
 
     def test_boot_rejects_identity_or_public_container(self):
         for key, value in (("name", "/replacement"), ("image", "wordpress:latest"),
