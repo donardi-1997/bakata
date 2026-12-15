@@ -803,7 +803,7 @@ final class VisibleCatalogPanel
             $summary=self::summary();
             $products=$summary['products'];
             $reference=self::CATALOG_REFERENCE;
-            $pct=number_format($products*100/$reference,2,',','.');
+            $pct=number_format(min(100,$products*100/$reference),2,',','.');
             echo AdminCharts::kpis([
                 ['label'=>'Productos registrados','value'=>number_format($products,0,',','.'),'hint'=>'Identidades únicas en WordPress.','tone'=>'primary'],
                 ['label'=>'Observaciones conservadas','value'=>number_format($summary['observations'],0,',','.'),'hint'=>'Incluye revisiones históricas.','tone'=>'primary'],
