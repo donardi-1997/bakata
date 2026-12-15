@@ -70,7 +70,10 @@ def evaluate(*, runtime_verified, wordpress_running, mariadb_ready, plugins,
     names = set(plugins if isinstance(plugins, (set, list, tuple)) else ())
     return {
         "runtime_inventory": "pass" if runtime_verified is True else "blocked",
-        "wordpress": "pass" if wordpress_running is True and wordpress_status == 200 else "blocked",
+        # WordPress legitimately redirects wp-login.php (canonical/HTTPS);
+        # the runtime adapter accepts the same 2xx/3xx family for HTTP probes.
+        "wordpress": "pass" if wordpress_running is True and wordpress_status in (
+            200, 301, 302, 303, 307, 308) else "blocked",
         "woocommerce": "pass" if "woocommerce/woocommerce.php" in names else "blocked",
         "mariadb": "pass" if mariadb_ready is True else "blocked",
         "bakata_core": "pass" if "bakata-core/bakata-core.php" in names else "blocked",
