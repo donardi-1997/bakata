@@ -15,6 +15,13 @@ namespace Bakata\Core\Commerce;
 
 final class CategoryNameMapper
 {
+    // Bounds mirror the categories parser (DropifyCategoryNameFilter):
+    // at most 1000 entries survive normalization, and a category name is
+    // a short label (200 chars is generous headroom over the 100-char
+    // catalog-bridge text limit, still bounding a poisoned map).
+    private const MAX_ENTRIES = 1000;
+    private const MAX_NAME_LENGTH = 200;
+
     /** @var \Closure(): mixed */
     private \Closure $provider;
 
@@ -89,7 +96,10 @@ final class CategoryNameMapper
     /**
      * Validate a provider-supplied map. Keys must be non-negative integer
      * ids (int or digit string; leading zeros are normalized away) and
-     * values non-empty name strings. Invalid entries are dropped; a map
+     * values non-empty name strings. Digit-only names, names containing
+     * control characters and names over self::MAX_NAME_LENGTH are
+     * dropped, as are entries past self::MAX_ENTRIES valid entries.
+     * Invalid entries are dropped like other invalid entries; a map
      * with no valid entry (or a non-array input) yields null.
      *
      * @return array<string, string>|null
@@ -106,10 +116,18 @@ final class CategoryNameMapper
                 continue;
             }
             $name = \trim($name);
-            if ($name === '' || isset($normalized[$id])) {
+            if ($name === ''
+                // A digit-only "name" would be sent back as another id.
+                || \ctype_digit($name)
+                || \preg_match('/[\x00-\x1f\x7f]/', $name) === 1
+                || \strlen($name) > self::MAX_NAME_LENGTH
+                || isset($normalized[$id])) {
                 continue;
             }
             $normalized[$id] = $name;
+            if (\count($normalized) >= self::MAX_ENTRIES) {
+                break;
+            }
         }
         return $normalized === [] ? null : $normalized;
     }

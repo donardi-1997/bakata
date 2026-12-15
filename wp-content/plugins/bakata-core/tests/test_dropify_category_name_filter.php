@@ -12,6 +12,9 @@ $GLOBALS['remote_calls'] = [];
 $GLOBALS['remote_code'] = 200;
 $GLOBALS['remote_error'] = false;
 $GLOBALS['remote_body'] = '';
+$GLOBALS['token_fixture'] = 'fixture-token-canary';
+$GLOBALS['token_echo'] = false;
+$GLOBALS['token_ctor_throws'] = false;
 
 function add_filter(...$args) { $GLOBALS['filters'][] = $args; return true; }
 function get_transient($key) { return $GLOBALS['transients'][$key] ?? false; }
@@ -34,10 +37,20 @@ function is_wp_error($value) { return $value instanceof WP_Error; }
 // Attested vendor accessor shape: rows expose ->id/->store/->token.
 class JPIODFW_TokenModel
 {
+    public function __construct()
+    {
+        if (!empty($GLOBALS['token_echo'])) {
+            echo 'TOKEN-CTOR-NOISE-THAT-MUST-NOT-LEAK';
+        }
+        if (!empty($GLOBALS['token_ctor_throws'])) {
+            throw new RuntimeException('token ctor failure');
+        }
+    }
+
     public function getTokenById($id)
     {
         return (int) $id === 2
-            ? [(object) ['id' => 2, 'store' => 'Fixture', 'token' => 'fixture-token-canary']]
+            ? [(object) ['id' => 2, 'store' => 'Fixture', 'token' => $GLOBALS['token_fixture']]]
             : [];
     }
 }
@@ -255,5 +268,121 @@ for ($i = 1; $i <= 1001; ++$i) {
     $big['objects'][] = ['id' => $i, 'name' => 'Cat ' . $i];
 }
 ck(F::normalizeCategoryList($big) === null, 'parser oversized list rejected');
+
+// --- Token validation at consumption (remote path). ---
+$GLOBALS['remote_error'] = false;
+$GLOBALS['remote_code'] = 200;
+$GLOBALS['remote_body'] = json_encode([
+    'isSuccess' => true,
+    'objects' => [
+        ['id' => 1247, 'name' => 'Bisutería'],
+        ['id' => 1248, 'name' => 'Ropa Deportiva'],
+        ['id' => 1, 'name' => 'Hogar'],
+    ],
+], JSON_UNESCAPED_UNICODE);
+
+foreach ([
+    'CRLF' => "fixture\r\nInjected: yes",
+    'control-char' => "fixture\x01token",
+    'DEL-char' => "fixture\x7ftoken",
+    'over-long' => str_repeat('a', 1025),
+    'whitespace-only' => " \t ",
+] as $label => $badToken) {
+    $GLOBALS['transients'] = [];
+    $GLOBALS['token_fixture'] = $badToken;
+    $callsBefore = count($GLOBALS['remote_calls']);
+    $out = F::filter(['category' => ['1248']]);
+    ck($out === ['category' => ['1248']], "invalid token ({$label}) fail-visible");
+    ck(count($GLOBALS['remote_calls']) === $callsBefore, "invalid token ({$label}) never sent");
+}
+
+// Boundary: exactly 1024 chars is accepted and sent as the header.
+$GLOBALS['token_fixture'] = str_repeat('b', 1024);
+$GLOBALS['transients'] = [];
+$out = F::filter(['category' => ['1248']]);
+ck($out === ['category' => ['Ropa Deportiva']], '1024-char token accepted');
+[$lastUrl, $lastArgs] = $GLOBALS['remote_calls'][count($GLOBALS['remote_calls']) - 1];
+ck(($lastArgs['headers']['dropi-integration-key'] ?? '') === str_repeat('b', 1024), 'boundary token sent as header');
+$GLOBALS['token_fixture'] = 'fixture-token-canary';
+
+// TokenModel construction output is discarded; a throwing constructor
+// yields no token (null path) and no leaked output.
+$GLOBALS['transients'] = [];
+$GLOBALS['token_echo'] = true;
+ob_start();
+$out = F::filter(['category' => ['1248']]);
+$leaked = ob_get_clean();
+ck($out === ['category' => ['Ropa Deportiva']] && $leaked === '', 'TokenModel ctor echo discarded, remote proceeds');
+$GLOBALS['transients'] = [];
+$GLOBALS['token_ctor_throws'] = true;
+$callsBefore = count($GLOBALS['remote_calls']);
+ob_start();
+$out = F::filter(['category' => ['1248']]);
+$leaked = ob_get_clean();
+ck($out === ['category' => ['1248']] && $leaked === '', 'TokenModel ctor throw fail-visible, no leak');
+ck(count($GLOBALS['remote_calls']) === $callsBefore, 'TokenModel ctor throw sends no request');
+$GLOBALS['token_echo'] = false;
+$GLOBALS['token_ctor_throws'] = false;
+
+// --- Transient-path normalizeMap hardening. ---
+// The remote stub fails here, so any mapping must come from the
+// (poisoned) transient after normalization.
+$GLOBALS['remote_error'] = true;
+
+// Object values are dropped; a valid string sibling is kept.
+$GLOBALS['transients'] = [F::TRANSIENT => [
+    '1248' => (object) ['name' => 'Ropa Deportiva'],
+    '1247' => 'Bisutería',
+]];
+ck(F::filter(['category' => ['1247']]) === ['category' => ['Bisutería']], 'transient object value dropped, sibling kept');
+ck(F::filter(['category' => ['1248']]) === ['category' => ['1248']], 'transient object value not applied');
+
+// More than 1000 valid entries: first 1000 kept, excess dropped.
+$bigMap = [];
+for ($i = 1; $i <= 1001; ++$i) {
+    $bigMap[(string) $i] = 'Cat ' . $i;
+}
+$GLOBALS['transients'] = [F::TRANSIENT => $bigMap];
+$normalized = F::categoryMap();
+ck($normalized !== null && count($normalized) === 1000, 'transient >1000 capped at 1000 valid entries');
+ck(($normalized['1'] ?? null) === 'Cat 1' && !isset($normalized['1001']), 'transient cap keeps first siblings, drops excess');
+ck(F::filter(['category' => ['1']]) === ['category' => ['Cat 1']], 'transient capped map still maps sibling');
+ck(F::filter(['category' => ['1001']]) === ['category' => ['1001']], 'transient excess entry dropped fail-visible');
+
+// Digit-only name dropped (it would be sent back as another id).
+$GLOBALS['transients'] = [F::TRANSIENT => ['1248' => '9999', '1247' => 'Bisutería']];
+ck(F::filter(['category' => ['1247']]) === ['category' => ['Bisutería']], 'transient digit-only name dropped, sibling kept');
+ck(F::filter(['category' => ['1248']]) === ['category' => ['1248']], 'transient digit-only name not applied');
+
+// Control-character names dropped.
+$GLOBALS['transients'] = [F::TRANSIENT => [
+    '1248' => "Ropa\x1fDeportiva",
+    '1' => "Hogar\x7f",
+    '9' => "Bad\x00Name",
+    '1247' => 'Bisutería',
+]];
+ck(F::filter(['category' => ['1247']]) === ['category' => ['Bisutería']], 'transient control-char name dropped, sibling kept');
+ck(F::filter(['category' => ['1248']]) === ['category' => ['1248']], 'transient control-char name not applied');
+
+// Over-long name dropped; exactly 200 chars kept.
+$GLOBALS['transients'] = [F::TRANSIENT => [
+    '1248' => str_repeat('a', 201),
+    '1' => str_repeat('b', 200),
+    '1247' => 'Bisutería',
+]];
+ck(F::filter(['category' => ['1247']]) === ['category' => ['Bisutería']], 'transient over-long name dropped, sibling kept');
+ck(F::filter(['category' => ['1248']]) === ['category' => ['1248']], 'transient over-long name not applied');
+ck(F::filter(['category' => ['1']]) === ['category' => [str_repeat('b', 200)]], 'transient 200-char name kept');
+
+// All-invalid transient: null map, payload byte-unchanged (fail-visible).
+$GLOBALS['transients'] = [F::TRANSIENT => [
+    '1248' => (object) ['name' => 'Ropa Deportiva'],
+    '1247' => '1234',
+    '1' => "Bad\x01Name",
+    '9' => str_repeat('a', 201),
+    'x' => 'drop',
+]];
+ck(F::categoryMap() === null, 'all-invalid transient yields null');
+ck(F::filter(['category' => ['1248']]) === ['category' => ['1248']], 'all-invalid transient payload unchanged');
 
 echo json_encode(['status' => 'PASS', 'cases' => $cases]) . PHP_EOL;

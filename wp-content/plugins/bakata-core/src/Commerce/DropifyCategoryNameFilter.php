@@ -41,6 +41,10 @@ final class DropifyCategoryNameFilter
 
     private const MAX_RESPONSE_BYTES = 524288;
     private const MAX_CATEGORIES = 1000;
+    // Bound for the integration token consumed as a request header,
+    // mirroring the CatalogProxy header validation (control characters
+    // rejected, value length capped).
+    private const MAX_TOKEN_LENGTH = 1024;
     // Token-row id candidate attested by SessionCatalogPilot::STORE, the
     // only bakata-core production use of this vendor class. A missing row
     // or token yields no mapping (fail-visible), never a guessed token.
@@ -185,24 +189,44 @@ final class DropifyCategoryNameFilter
                 || !method_exists('JPIODFW_ProductsModel', 'getCategories')) {
                 return null;
             }
-            $model = \JPIODFW_ProductsModel::GetInstance();
+            $model = self::callDiscardingOutput(
+                static fn () => \JPIODFW_ProductsModel::GetInstance()
+            );
             if (!is_object($model) || !method_exists($model, 'getCategories')) {
                 return null;
             }
-            $level = ob_get_level();
-            ob_start();
-            try {
-                $result = $model->getCategories();
-            } catch (\Throwable) {
-                $result = null;
-            }
-            while (ob_get_level() > $level) {
-                ob_end_clean();
-            }
+            $result = self::callDiscardingOutput(
+                static fn () => $model->getCategories()
+            );
             return self::normalizeCategoryList($result);
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    /**
+     * Run a vendor instantiation/call with any echoed output discarded.
+     * A thrown error (including signature mismatches such as an
+     * ArgumentCountError) yields null. Buffers are drained down to the
+     * level seen on entry; the loop breaks if the level stops
+     * decreasing (e.g. a non-cleanable buffer) instead of spinning.
+     */
+    private static function callDiscardingOutput(callable $call): mixed
+    {
+        $level = ob_get_level();
+        ob_start();
+        try {
+            $result = $call();
+        } catch (\Throwable) {
+            $result = null;
+        }
+        while (ob_get_level() > $level) {
+            $before = ob_get_level();
+            if (!ob_end_clean() || ob_get_level() >= $before) {
+                break;
+            }
+        }
+        return $result;
     }
 
     /**
@@ -269,9 +293,10 @@ final class DropifyCategoryNameFilter
             }
         }
         $candidates[] = self::FALLBACK_TOKEN_ID;
-        try {
-            $model = new \JPIODFW_TokenModel();
-        } catch (\Throwable) {
+        $model = self::callDiscardingOutput(
+            static fn () => new \JPIODFW_TokenModel()
+        );
+        if (!is_object($model)) {
             return null;
         }
         foreach (array_unique($candidates) as $id) {
@@ -285,7 +310,12 @@ final class DropifyCategoryNameFilter
             }
             if ($row !== null && isset($row->token) && is_string($row->token)) {
                 $token = trim($row->token);
-                if ($token !== '') {
+                // Validate at consumption: a token is sent as a request
+                // header, so reject control characters (CRLF injection)
+                // and over-long values; treat them as missing.
+                if ($token !== ''
+                    && strlen($token) <= self::MAX_TOKEN_LENGTH
+                    && preg_match('/[\x00-\x1f\x7f]/', $token) === 0) {
                     return $token;
                 }
             }
