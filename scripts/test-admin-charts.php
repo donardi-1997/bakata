@@ -52,7 +52,7 @@ check(C::money(4590000)==='$45,9 mil' && C::money(120000000)==='$1,2 M' && C::mo
 // The registry is the shared source for header, home and stylesheet membership.
 // Pin the supported page set independently, so accidental route loss fails CI.
 $registry=\Bakata\Core\Intelligence\AdminNavigation::class;
-$expected=['bakata-intelligence','bakata-visible-catalog','bakata-catalog-capture','bakata-catalog-review','bakata-funnel','bakata-market','bakata-alert-dashboard','bakata-marketing-center','bakata-marketing-portfolio','bakata-commercial-center','bakata-operational-center','bakata-bcc-inbox','bakata-analytics','bakata-dropi-connection'];
+$expected=['bakata-intelligence','bakata-visible-catalog','bakata-catalog-capture','bakata-catalog-review','bakata-funnel','bakata-commercial-center','bakata-operational-center','bakata-marketing-portfolio','bakata-marketing-center','bakata-market','bakata-alert-dashboard','bakata-analytics','bakata-dropi-connection','bakata-bcc-inbox'];
 check($registry::pages()===$expected,'registry preserves all routes and order');
 $groupPages=[];
 foreach ($registry::groups() as $links) foreach ($links as $slug=>$label) {
@@ -60,15 +60,21 @@ foreach ($registry::groups() as $links) foreach ($links as $slug=>$label) {
     $groupPages[$slug]=$label;
 }
 check(array_keys($groupPages)===$expected,'header groups match registry');
+check($registry::modules()===['Resumen'=>'bakata-intelligence','Catálogo'=>'bakata-visible-catalog','Análisis y oportunidades'=>'bakata-funnel','Mercado y proveedores'=>'bakata-market','Datos y calidad'=>'bakata-analytics','Configuración'=>'bakata-dropi-connection','Conversaciones'=>'bakata-bcc-inbox'],'seven module destinations, funnel first in Análisis');
+check($registry::groups()['Catálogo']===['bakata-visible-catalog'=>'Catálogo Dropi','bakata-catalog-capture'=>'Captura de productos','bakata-catalog-review'=>'Revisión de catálogo'],'catalog labels');
+check($registry::groups()['Análisis y oportunidades']===['bakata-funnel'=>'Embudo de inteligencia','bakata-commercial-center'=>'Decisiones comerciales','bakata-operational-center'=>'Operaciones comerciales','bakata-marketing-portfolio'=>'Portafolio de marketing','bakata-marketing-center'=>'Campañas y creatividades'],'analysis labels');
+check($registry::groups()['Mercado y proveedores']===['bakata-market'=>'Competencia y precios','bakata-alert-dashboard'=>'Alertas de mercado'],'market labels');
+check($registry::groups()['Datos y calidad']===['bakata-analytics'=>'Analítica avanzada'],'data labels');
+check($registry::groups()['Configuración']===['bakata-dropi-connection'=>'Conexión Dropi'],'configuration label');
 $homePages=[];
 $workspaces=$registry::workspaces();
-check(array_keys($workspaces)===['Productos','Mercado','Marketing','Comercio','Analítica'],'five home workspaces');
+check(array_keys($workspaces)===['Catálogo','Análisis','Mercado','Datos y calidad','Conversaciones'],'five home workspaces');
 foreach ($workspaces as $routes) foreach ($routes as $slug=>$route) {
     check(!isset($homePages[$slug]) && $registry::contains($slug),'unique home destination in registry');
     check($route['title']!=='' && $route['description']!=='' && is_bool($route['direct']),'home metadata complete');
     $homePages[$slug]=$route;
 }
-check(array_keys($homePages)===array_slice($expected,1,-1),'home excludes only summary and configuration');
+check(array_keys($homePages)===array_values(array_diff($expected,['bakata-intelligence','bakata-dropi-connection'])),'home excludes only summary and configuration');
 check($homePages['bakata-market']['reader']===\Bakata\Core\Intelligence\MarketPublishedView::class,'market reader preserved');
 check($homePages['bakata-catalog-review']['reader']===\Bakata\Core\Intelligence\CatalogReviewPublishedView::class,'catalog reader preserved');
 check($homePages['bakata-alert-dashboard']['reader']===\Bakata\Core\Intelligence\AlertDashboardPublishedView::class,'alert reader preserved');
@@ -97,9 +103,9 @@ foreach (['','unknown','bakata-intelligence-extra','BAKATA-INTELLIGENCE'] as $sl
 // Navigation uses fixed slugs, one current page and escaped URL attributes.
 $nav=C::navigation('bakata-funnel',static fn(string $slug):string=>'/wp-admin/admin.php?page='.$slug.'&x="test"');
 check(substr_count($nav,'aria-current="page"')===1,'one active workspace link');
-check(substr_count($nav,'<a ')===11,'seven module links and four product tabs');
-check(str_contains($nav,'Productos') && str_contains($nav,'Marketing') && str_contains($nav,'Configuración'),'commercial navigation groups');
-check(str_contains($nav,'page=bakata-catalog-capture') && !str_contains($nav,'page=bakata-marketing-portfolio'),'only current module tabs');
+check(substr_count($nav,'<a ')===12,'seven module links and five analysis tabs');
+check(str_contains($nav,'Catálogo') && str_contains($nav,'Análisis y oportunidades') && str_contains($nav,'Configuración'),'commercial navigation groups');
+check(str_contains($nav,'page=bakata-funnel') && str_contains($nav,'page=bakata-marketing-portfolio') && !str_contains($nav,'page=bakata-catalog-capture'),'only current module tabs');
 check(substr_count($nav,'page=bakata-dropi-connection')===1,'configuration link preserved');
 check(str_contains($nav,'page=bakata-funnel&amp;x=&quot;test&quot;'),'navigation URL escaping');
 check(C::navigation('unknown',static fn(string $slug):string=>$slug)==='','unknown page has no navigation');
@@ -110,8 +116,8 @@ $admin=static fn(string $cap):bool=>$cap==='manage_options';
 $operator=static fn(string $cap):bool=>$cap==='manage_woocommerce';
 check($registry::capability('bakata-bcc-inbox')==='manage_woocommerce','WhatsApp capability preserved');
 check($registry::capability('unknown')===null,'unknown capability not inferred');
-check(!isset($registry::groups($admin)['Comercio']['bakata-bcc-inbox']),'admin without WooCommerce capability sees no WhatsApp link');
-check($registry::modules($operator)===['Comercio'=>'bakata-bcc-inbox'],'operator only sees WhatsApp');
+check(!isset($registry::groups($admin)['Conversaciones']),'admin without WooCommerce capability sees no WhatsApp link');
+check($registry::modules($operator)===['Conversaciones'=>'bakata-bcc-inbox'],'operator only sees WhatsApp');
 check(C::navigation('bakata-intelligence',static fn(string $s):string=>$s,$operator)==='','unauthorized active page excluded');
 $operatorNav=C::navigation('bakata-bcc-inbox',static fn(string $s):string=>$s,$operator);
 check(substr_count($operatorNav,'<a ')===1 && !str_contains($operatorNav,'bakata-intelligence'),'operator navigation isolated');

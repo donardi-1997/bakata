@@ -4,35 +4,40 @@ Estado: candidato de auditoría final, sin despliegue ni activación. Las etapas
 
 ## Navegación
 
-`AdminNavigation.php` es el registro de presentación compartido por el menú, las pestañas, el resumen y la pertenencia a la hoja de estilos. Conservamos las 14 rutas de WordPress, agrupadas en siete entradas visibles del menú para administradores con las capacidades correspondientes.
+`AdminNavigation.php` es el registro de presentación compartido por el menú, las pestañas, el resumen y la pertenencia a la hoja de estilos. Conservamos las 14 rutas de WordPress, agrupadas en siete destinos visibles del menú: Resumen, Catálogo, Análisis y oportunidades, Mercado y proveedores, Datos y calidad, Configuración y Conversaciones. El primer destino de cada grupo es la entrada visible del menú; el orden del registro determina ese destino.
 
 | Módulo | Sección | Slug | Capacidad |
 | --- | --- | --- | --- |
 | Resumen | Resumen | bakata-intelligence | manage_options |
-| Productos | Catálogo | bakata-visible-catalog | manage_options |
-| Productos | Captura | bakata-catalog-capture | manage_options |
-| Productos | Evaluación | bakata-catalog-review | manage_options |
-| Productos | Embudo / expediente | bakata-funnel | manage_options |
-| Mercado | Competencia y precios | bakata-market | manage_options |
-| Mercado | Alertas | bakata-alert-dashboard | manage_options |
-| Marketing | Campañas y creatividades | bakata-marketing-center | manage_options |
-| Marketing | Portafolio | bakata-marketing-portfolio | manage_options |
-| Comercio | Decisiones | bakata-commercial-center | manage_options |
-| Comercio | Operaciones | bakata-operational-center | manage_options |
-| Comercio | WhatsApp | bakata-bcc-inbox | manage_woocommerce |
-| Analítica | Medición y atribución | bakata-analytics | manage_options |
-| Configuración | Integraciones | bakata-dropi-connection | manage_options |
+| Catálogo | Catálogo Dropi | bakata-visible-catalog | manage_options |
+| Catálogo | Captura de productos | bakata-catalog-capture | manage_options |
+| Catálogo | Revisión de catálogo | bakata-catalog-review | manage_options |
+| Análisis y oportunidades | Embudo de inteligencia | bakata-funnel | manage_options |
+| Análisis y oportunidades | Decisiones comerciales | bakata-commercial-center | manage_options |
+| Análisis y oportunidades | Operaciones comerciales | bakata-operational-center | manage_options |
+| Análisis y oportunidades | Portafolio de marketing | bakata-marketing-portfolio | manage_options |
+| Análisis y oportunidades | Campañas y creatividades | bakata-marketing-center | manage_options |
+| Mercado y proveedores | Competencia y precios | bakata-market | manage_options |
+| Mercado y proveedores | Alertas de mercado | bakata-alert-dashboard | manage_options |
+| Datos y calidad | Analítica avanzada | bakata-analytics | manage_options |
+| Configuración | Conexión Dropi | bakata-dropi-connection | manage_options |
+| Conversaciones | WhatsApp | bakata-bcc-inbox | manage_woocommerce |
 
-El registro no autoriza acciones: cada callback conserva su guardia, sus handlers y sus nonces. El menú del operador WooCommerce permanece independiente de la compactación del administrador. Las rutas ajenas al registro (incluido BBA) no se eliminan.
+Detrás de cada destino del menú están las rutas de su grupo, en este orden: Catálogo abre `bakata-visible-catalog`; Análisis y oportunidades abre primero el embudo (`bakata-funnel`) y reúne además decisiones, operaciones, portafolio y campañas; Mercado y proveedores abre `bakata-market`; Datos y calidad contiene la analítica; Configuración contiene la conexión Dropi; y Conversaciones contiene WhatsApp. En la página de inicio, las tarjetas de espacios de trabajo excluyen Resumen y Configuración (workspace null) y aparecen en el orden Catálogo, Análisis, Mercado, Datos y calidad y Conversaciones.
+
+Esta reorganización es solo de presentación: cambian el grupo visible, la etiqueta y el espacio de trabajo de cada ruta y el orden de las entradas. No cambian slugs, callbacks, registro de menús, capabilities, guardias, handlers `admin_post`/AJAX/REST ni la lógica de datos de ninguna página.
+
+El registro no autoriza acciones: cada callback conserva su guardia, sus handlers y sus nonces. El menú del operador WooCommerce (`manage_woocommerce`) sigue viendo únicamente Conversaciones en la navegación de cabecera. Las rutas ajenas al registro (incluido BBA) no se eliminan.
 
 ## Responsabilidades y límites
 
-- Productos: observaciones persistidas, captura y evaluación de archivo independiente. El expediente vincula evidencia a una observación identificada; una búsqueda no acredita equivalencia.
-- Mercado: comparables publicados y alertas históricas tienen fuentes distintas. Los recuentos no se suman; los filtros afectan listas, no los KPI globales de publicación. Stock vencido/desconocido no equivale a cero.
-- Marketing: evaluación publicada y portafolio; el enlace exige coincidencia de referencia de producto, experimento y SHA-256 de evaluación. CPA y ROAS excluyen pedidos no atribuidos a publicidad. No hay totales globales ni autorización de gasto.
-- Comercio: recomendaciones históricas, escenarios presupuestarios y seguimiento de exportaciones del ledger; no son una reconciliación en vivo. Las búsquedas por referencia no prueban identidad. WhatsApp mantiene sus controles y privacidad.
-- Analítica: agregados de eventos locales en ventanas de 7, 30 o 90 días; error de lectura no es cero. No se calcula conversión por cohorte, atribución global ni rentabilidad sin datos conciliados. WooCommerce sigue siendo fuente comercial. Configuración no acredita conexión.
+- Resumen: resumen ejecutivo y prioridades sobre el catálogo local observado, con accesos a los módulos existentes; no es una medición de ventas ni de rentabilidad.
+- Catálogo: observaciones persistidas, captura de productos y revisión de catálogo; la revisión presenta la captura archivada y la rentabilidad vinculada.
+- Análisis y oportunidades: el embudo vincula evidencia a una observación identificada en candidatos y expedientes reales; una búsqueda no acredita equivalencia. Decisiones comerciales y operaciones comerciales presentan recomendaciones históricas, escenarios presupuestarios y seguimiento de exportaciones del ledger; no son una reconciliación en vivo y las búsquedas por referencia no prueban identidad. La evaluación de marketing publicada y el portafolio exigen coincidencia de referencia de producto, experimento y SHA-256 de evaluación; CPA y ROAS excluyen pedidos no atribuidos a publicidad. No hay totales globales ni autorización de gasto.
+- Mercado y proveedores: comparables publicados y alertas históricas tienen fuentes distintas. Los recuentos no se suman; los filtros afectan listas, no los KPI globales de publicación. Stock vencido/desconocido no equivale a cero.
+- Datos y calidad: agregados de eventos locales en ventanas de 7, 30 o 90 días; error de lectura no es cero. No se calcula conversión por cohorte, atribución global ni rentabilidad sin datos conciliados. WooCommerce sigue siendo fuente comercial. Configuración no acredita conexión.
 - Configuración: integración Dropi y controles existentes; no amplía acceso ni habilita capturas.
+- Conversaciones: WhatsApp mantiene sus controles y privacidad.
 
 ## Componentes de presentación
 

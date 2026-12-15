@@ -148,8 +148,8 @@ final class AdminPanel
         if ($overview===null) echo '<p role="status">Resumen comercial sin evidencia.</p>';
         else echo '<p class="bk-muted">Consulta UTC: '.esc_html($overview['captured_at']).'</p>';
         echo AdminCharts::queueLinks('Colas del catálogo observado',[
-            ['label'=>'Por investigar','value'=>$overview['review']??'Sin evidencia','hint'=>'Abrir candidatos vigentes','url'=>$url('review'),'tone'=>'primary'],
-            ['label'=>'Retenidos','value'=>$overview['retained']??'Sin evidencia','hint'=>'Consultar motivos de retención','url'=>$url('blocked'),'tone'=>'warning'],
+            ['label'=>'Por investigar','value'=>isset($overview['review'])?number_format((int)$overview['review'],0,',','.'):'Sin evidencia','hint'=>'Abrir candidatos vigentes','url'=>$url('review'),'tone'=>'primary'],
+            ['label'=>'Retenidos','value'=>isset($overview['retained'])?number_format((int)$overview['retained'],0,',','.'):'Sin evidencia','hint'=>'Consultar motivos de retención','url'=>$url('blocked'),'tone'=>'warning'],
         ]);
         echo '</section>';
     }
