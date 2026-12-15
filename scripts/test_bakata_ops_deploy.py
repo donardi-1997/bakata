@@ -147,8 +147,24 @@ class SsmRehearsalTests(unittest.TestCase):
             "DocumentName": "Bakata-Prod-Deploy", "DocumentVersion": "2",
             "DocumentHash": "3b12b7af8c458c1fa5401626ef91df171439c8a40db4fae3934d78e804821cc9",
             "DocumentHashType": "Sha256", "InstanceIds": ["mi-00a0a0f9c8820db5c"],
-            "Parameters": {"Sha": [SHA], "CorrelationId": [r["correlation_id"]]},
+            "Parameters": {"Sha": [SHA], "CorrelationId": [r["correlation_id"]],
+                           "CiRun": ["5"], "CiAttempt": ["2"], "ArtifactId": ["11"],
+                           "GithubDigest": ["sha256:" + "b" * 64]},
             "TimeoutSeconds": 120, "MaxConcurrency": "1", "MaxErrors": "0"})
+
+    def test_payload_with_run_context_has_all_v2_parameters(self):
+        p, r = self.fixture()
+        result = deploy.rehearsal(p, r, root=Path(__file__).resolve().parents[1],
+                                  run_id=777, run_attempt=3)
+        parameters = result["ssm_payload"]["Parameters"]
+        self.assertEqual(parameters["RunId"], ["777"])
+        self.assertEqual(parameters["RunAttempt"], ["3"])
+        self.assertEqual(set(parameters), {"Sha", "CorrelationId", "CiRun", "CiAttempt",
+                                           "ArtifactId", "GithubDigest", "RunId", "RunAttempt"})
+        for run_id, run_attempt in ((777, None), (None, 3), (0, 3), ("777", 3)):
+            with self.assertRaises(ValueError):
+                deploy.rehearsal(p, r, root=Path(__file__).resolve().parents[1],
+                                 run_id=run_id, run_attempt=run_attempt)
 
     def test_request_drift_and_unverified_plan_rejected(self):
         for key, value in (("target", "qa"), ("sha", OTHER), ("state", "queued"),

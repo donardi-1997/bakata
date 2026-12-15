@@ -13,6 +13,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 
@@ -156,12 +157,17 @@ SSM_REHEARSAL_SCHEMA = "bakata-bco-ssm-rehearsal-v1"
 COMMAND_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
-def rehearsal(plan, request, *, root):
+def rehearsal(plan, request, *, root, run_id=None, run_attempt=None):
     """Build a fixed SSM payload from the authenticated preparation output.
 
     Offline only. The result is diagnostic data, not an execution permit.
     Never copy parameters or target information from an operator's raw input.
+    The v2 document requires every parameter; the dispatch path must supply
+    the workflow run id/attempt, the prepare diagnostic may omit only those.
     """
+    if (run_id is None) != (run_attempt is None) or (
+            run_id is not None and not (_positive(run_id) and _positive(run_attempt))):
+        raise ValueError("rehearsal-run-required")
     identity = validate_execution(root)
     if (type(plan) is not dict or type(request) is not dict
             or plan.get("target") != "production" or plan.get("component") != "store"
@@ -211,13 +217,22 @@ def rehearsal(plan, request, *, root):
     if request != rebuilt or not all(_positive(request.get(k)) for k in
             ("ci_run", "ci_attempt", "publisher_run", "publisher_attempt", "artifact_id")):
         raise ValueError("rehearsal-request-drift")
+    if not re.fullmatch(r"[a-f0-9]{64}", str(request.get("artifact_sha256", ""))):
+        raise ValueError("rehearsal-artifact-digest-required")
     node = DESTINATIONS["production"].managed_instance
     doc = identity["document"]
+    parameters = {"Sha": [request["sha"]],
+                  "CorrelationId": [request["correlation_id"]],
+                  "CiRun": [str(request["ci_run"])],
+                  "CiAttempt": [str(request["ci_attempt"])],
+                  "ArtifactId": [str(request["artifact_id"])],
+                  "GithubDigest": ["sha256:" + request["artifact_sha256"]]}
+    if run_id is not None:
+        parameters.update(RunId=[str(run_id)], RunAttempt=[str(run_attempt)])
     # Delivery timeout is not the document's execution timeout (1800s).
     payload = {"DocumentName": doc["name"], "DocumentVersion": doc["version"],
                "DocumentHash": doc["hash"], "DocumentHashType": doc["hash_type"],
-               "InstanceIds": [node], "Parameters": {"Sha": [request["sha"]],
-               "CorrelationId": [request["correlation_id"]]}, "TimeoutSeconds": 120,
+               "InstanceIds": [node], "Parameters": parameters, "TimeoutSeconds": 120,
                "MaxConcurrency": "1", "MaxErrors": "0"}
     return {"schema": SSM_REHEARSAL_SCHEMA, "mode": "offline-rehearsal",
             "state": "blocked", "target": "production", "account": ACCOUNT,
@@ -267,7 +282,11 @@ def main(argv=None):
     if args.ssm_rehearsal_output is not None:
         if args.ssm_rehearsal_output.resolve() in (args.output.resolve(), args.plan.resolve()):
             raise ValueError("rehearsal-output-conflict")
-        row = rehearsal(plan, request, root=Path(__file__).resolve().parents[1])
+        run_text, attempt_text = os.environ.get("GITHUB_RUN_ID", ""), os.environ.get("GITHUB_RUN_ATTEMPT", "")
+        run_id = int(run_text) if run_text.isdigit() else None
+        run_attempt = int(attempt_text) if attempt_text.isdigit() else None
+        row = rehearsal(plan, request, root=Path(__file__).resolve().parents[1],
+                        run_id=run_id, run_attempt=run_attempt)
         with args.ssm_rehearsal_output.open("x", encoding="utf-8") as stream:
             stream.write(json.dumps(row, sort_keys=True, indent=2) + "\n")
     args.output.write_text(json.dumps(request, sort_keys=True, indent=2) + "\n", encoding="utf-8")
