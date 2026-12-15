@@ -348,6 +348,7 @@ try {
   await page.goto(visibleUrl+'&bk_q=UX-CI-961');
   await page.getByRole('heading',{name:'Últimas observaciones por producto'}).waitFor();
   assert.equal(await page.locator('.bk-intel table.widefat tbody tr').count(),1);
+  assert.match(await page.locator('.bk-pagination').innerText(),/Mostrando 1–1 de 1 productos · Página 1 de 1/);
   // Private persistent catalog export, independent of visible-page filters.
   // Only synthetic data in the existing disposable browser_admin lane.
   const exportButton=page.getByRole('button',{name:'Exportar catálogo local para Intelligence',exact:true});
