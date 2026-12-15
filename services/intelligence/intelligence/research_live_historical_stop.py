@@ -2,6 +2,9 @@
 
 Only the two reviewed audit intents are admitted. The primary guarded stop
 remains independent. Fail closed if immutable evidence or rules drift.
+D2b exception: when neither intent has been placed yet, validation passes
+as not-provisioned and touches no firewall state; exactly one present
+intent fails closed.
 """
 import hashlib
 import json
@@ -21,6 +24,16 @@ ENTRIES=(
 
 
 def validated(entries):
+    # D2b, mirroring research_live_guarded_boot_stop.restore_guard: before
+    # the historical intents are placed (window B6), the absence of every
+    # pinned intent is a clean not-provisioned state and touches nothing.
+    # A partial pair is ambiguous evidence and fails closed, as does any
+    # present-but-invalid intent below.
+    present=[os.path.lexists(state) for state,_,_,_ in entries]
+    if not any(present):
+        return []
+    if not all(present):
+        raise ValueError("Partial historical stop intents")
     result=[]
     for state,digest,run,bridge in entries:
         # The trusted state loader checks directory ownership, mode and file
@@ -63,4 +76,6 @@ def production(*,restore=False):
 
 
 if __name__=="__main__":
-    print(json.dumps({"state":"historical-stop-restored","tables":production(restore=True)},sort_keys=True))
+    tables=production(restore=True)
+    state="historical-stop-restored" if tables else "historical-stop-not-provisioned"
+    print(json.dumps({"state":state,"tables":tables},sort_keys=True))

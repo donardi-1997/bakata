@@ -146,11 +146,13 @@ def select_commerce(rows):
                     "Commercial health not confirmed")
         return {"mode":"legacy","containers":{name:{"id":legacy[name]["Id"],
                 "started_at":legacy[name]["State"]["StartedAt"]} for name in COMMERCIAL}}
-    # Both the consumer and its database carry the purpose label; the
-    # consumer is the one that mounts the WordPress tree.
+    # D1: the composite consumer is identified by its mounts, not by the
+    # bakata.purpose label, which the deployed cutover runtime does not carry.
+    # Every structural check below (unique WP/DB, running, no published
+    # ports, RW data volume, RO code bind from one release, one network)
+    # remains mandatory.
     wp=[row for row in rows
-        if (row.get("Config",{}).get("Labels") or {}).get("bakata.purpose")==PURPOSE
-        and any(mount["Destination"]=="/var/www/html" for mount in row.get("Mounts") or [])]
+        if any(mount["Destination"]=="/var/www/html" for mount in row.get("Mounts") or [])]
     require(len(wp)==1,"Ambiguous composite WordPress runtime")
     wp=wp[0]
     require(wp["State"]["Running"] is True,"Composite WordPress not running")

@@ -113,6 +113,21 @@ class CommerceDiscoveryTests(unittest.TestCase):
         self.assertEqual(result["wp"]["id"], "w" * 64)
         self.assertEqual(result["db"]["id"], "d" * 64)
 
+    def test_composite_runtime_without_purpose_label_is_accepted(self):
+        # D1: the deployed cutover composite carries no bakata.purpose label.
+        # Selection is by structural mounts only; absent or foreign labels
+        # on either container must not reject an otherwise exact runtime.
+        for labels in ({}, {"bakata.purpose": "foreign"}, None):
+            with self.subTest(labels=labels):
+                result = p.select_commerce([
+                    wp_row(Config={"Labels": labels}),
+                    db_row(Config={"Labels": labels}),
+                ])
+                self.assertEqual(result["mode"], "composite")
+                self.assertEqual(result["release"], RELEASE.name)
+                self.assertEqual(result["wp"]["id"], "w" * 64)
+                self.assertEqual(result["db"]["id"], "d" * 64)
+
     def test_legacy_pair_remains_supported(self):
         result = p.select_commerce(legacy_rows())
         self.assertEqual(result["mode"], "legacy")

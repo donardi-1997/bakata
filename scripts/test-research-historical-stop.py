@@ -33,6 +33,32 @@ def main():
         else:raise RuntimeError("Bad historical digest admitted")
         if subprocess.check_output(["/usr/sbin/nft","list","tables"])!=before:
             raise RuntimeError("Invalid manifest mutated firewall")
+        # D2b: both intents absent (before window B6 places them) passes
+        # without touching nft; exactly one absent fails closed.
+        absent=[(Path(root)/f"absent-{i}","0"*64,run,"bk-e"+run[-8:])
+                for i,run in enumerate(("pilot-1234123412341234","pilot-5678567856785678"))]
+        assert reconcile(absent,restore=True)==[]
+        assert reconcile(absent)==[]
+        if subprocess.check_output(["/usr/sbin/nft","list","tables"])!=before:
+            raise RuntimeError("Absent historical intents mutated firewall")
+        for partial in ((entries[0],absent[1]),(absent[0],entries[1])):
+            try:reconcile(partial,restore=True)
+            except ValueError:pass
+            else:raise RuntimeError("Partial historical intents admitted")
+        if subprocess.check_output(["/usr/sbin/nft","list","tables"])!=before:
+            raise RuntimeError("Partial historical intents mutated firewall")
+        # D2b: a present but malformed intent fails closed before mutation.
+        malformed=[]
+        for i,run in enumerate(("pilot-1234123412341234","pilot-5678567856785678")):
+            path=Path(root)/f"malformed-{i}";path.mkdir(mode=0o700)
+            raw=b"not-json";(path/"current.json").write_bytes(raw)
+            os.chmod(path/"current.json",0o600)
+            malformed.append((path,hashlib.sha256(raw).hexdigest(),run,"bk-e"+run[-8:]))
+        try:reconcile(malformed,restore=True)
+        except ValueError:pass
+        else:raise RuntimeError("Malformed historical intents admitted")
+        if subprocess.check_output(["/usr/sbin/nft","list","tables"])!=before:
+            raise RuntimeError("Malformed historical intents mutated firewall")
         assert reconcile(entries,restore=True)==tables
         assert reconcile(entries)==tables
         for t in tables:
