@@ -172,24 +172,59 @@ def _body(event, fields):
 
 
 def prepare(github, sha, now):
-    """Fresh read-only selection, not artifact-byte proof or execution permit."""
+    """Fresh read-only selection, not artifact-byte proof or execution permit.
+
+    Strict ancestry, Full CI and artifact listing remain hard gates. On top
+    of them the pure eligibility gate is reported for consultation parity:
+    a blocked production adapter (or an already-deployed SHA) makes the
+    result ineligible, distinct from those hard failures, but never grants
+    execution authority.
+    """
     if not _matches(sha, center.SHA):
         raise ValueError("invalid-sha")
-    if center.ancestry(github, sha).get("on_main") is not True:
+    ancestry = center.ancestry(github, sha)
+    on_main = type(ancestry) is dict and ancestry.get("on_main") is True
+    if not on_main:
         raise Conflict("not-on-main")
     ci = center.full_ci(github, sha)
-    if ci.get("verified") is not True:
+    if type(ci) is not dict or ci.get("verified") is not True:
         raise Conflict("full-ci-not-verified")
     artifact = center.store_artifact(github, sha)
-    if artifact.get("state") != "listed":
+    if type(artifact) is not dict or artifact.get("state") != "listed":
         raise Conflict("artifact-not-listed")
+    # Deployed read is consultation input only: a failed/unverified read
+    # degrades to unknown and forces ineligibility below, never to a claim
+    # that the SHA is not already deployed. Hard gates above are unchanged.
+    try:
+        deployed_row = center.deployed(github, "production")
+    except Exception:
+        deployed_row = None
+    deployed_sha = deployed_row.get("sha") if type(deployed_row) is dict else None
+    deployed_known = (type(deployed_row) is dict
+                      and (deployed_sha is None or _matches(deployed_sha, center.SHA)))
+    if not deployed_known:
+        deployed_sha = None
+    raw_eligibility = center.eligibility(
+        sha, "production", on_main=on_main, ci=ci, artifact=artifact,
+        deployed_sha=deployed_sha)
+    if (type(raw_eligibility) is dict
+            and type(raw_eligibility.get("eligible")) is bool
+            and type(raw_eligibility.get("reasons")) is list
+            and all(isinstance(reason, str) for reason in raw_eligibility["reasons"])):
+        eligibility = {"eligible": raw_eligibility["eligible"],
+                       "reasons": list(raw_eligibility["reasons"])}
+    else:
+        eligibility = {"eligible": False, "reasons": ["eligibility-unverified"]}
+    if not deployed_known and "eligibility-unverified" not in eligibility["reasons"]:
+        eligibility = {"eligible": False,
+                       "reasons": eligibility["reasons"] + ["eligibility-unverified"]}
     # Inventory is only a pin; the execution workflow must verify bytes and
     # publisher/CI provenance. Never claim that inventory proves deployment.
     try:
         plan = center.plan(sha, "production", ci, artifact, now=now)
     except ValueError:
         raise Conflict("release-pin-unavailable") from None
-    return {key: plan[key] for key in PINS}
+    return dict({key: plan[key] for key in PINS}, eligibility=eligibility)
 
 
 def _validate_pins(row):
@@ -319,7 +354,17 @@ def handle(event, *, github, storage, issuer, client_id, owner_sub, now=None):
         if route == PREPARE:
             data = _body(event, ("sha", "target"))
             pins = prepare(github, data["sha"], now)
-            return _response(200, dict(pins, deployment_authorized=False,
+            raw_eligibility = pins.get("eligibility") if type(pins) is dict else None
+            if (type(raw_eligibility) is dict
+                    and type(raw_eligibility.get("eligible")) is bool
+                    and type(raw_eligibility.get("reasons")) is list
+                    and all(isinstance(reason, str) for reason in raw_eligibility["reasons"])):
+                eligibility = {"eligible": raw_eligibility["eligible"],
+                               "reasons": list(raw_eligibility["reasons"])}
+            else:
+                eligibility = {"eligible": False, "reasons": ["eligibility-unverified"]}
+            return _response(200, dict(pins, eligibility=eligibility,
+                deployment_authorized=False,
                 artifact_bytes_verified=False, execution_enabled=False))
         if route == CREATE:
             data = _body(event, (*PINS, "authorization"))

@@ -64,6 +64,24 @@ class BabAggregateTests(unittest.TestCase):
         counts = {"registered": 2, "active": 1, "blockers": 0, "pending_messages": 2}
         self.assertEqual(bab.aggregate(document(counts=counts), NOW)["state"], "unknown")
 
+    def test_expiry_cap_returns_unknown_shape(self):
+        generated = NOW - 60
+        at_cap = bab.aggregate(document(), generated + 86400)
+        self.assertEqual(at_cap["state"], "stale")
+        self.assertEqual(len(at_cap["agents"]), 1)
+        expired = bab.aggregate(document(), generated + 86401)
+        self.assertEqual(expired["state"], "unknown")
+        self.assertEqual(expired["agents"], [])
+        self.assertEqual(expired["counts"], {"registered": None, "active": None,
+                                             "blockers": None, "pending_messages": None})
+        self.assertEqual(expired["sessions"], {"active": None, "unknown": None})
+        self.assertEqual(expired["captured"], generated)
+        self.assertEqual(bab.indicators(expired)["active"], "Sin verificar")
+        self.assertEqual(bab.indicators(expired)["unknown"], "Sin verificar")
+        far = bab.aggregate(document(), generated + 90000)
+        self.assertEqual(far["state"], "unknown")
+        self.assertEqual(far["agents"], [])
+
     def test_freshness_and_absence(self):
         self.assertEqual(bab.aggregate(document(), NOW + 2000)["state"], "stale")
         self.assertEqual(bab.aggregate(document(), NOW - 1000)["state"], "unknown")

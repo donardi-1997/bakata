@@ -209,7 +209,8 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(ops["closeout"]["version_suffix"], "yYZ2lnCa")
         self.assertEqual(ops["closeout"]["receipt_version_suffix"], "rnpwxYST")
         self.assertEqual(ops["ledger"],
-                         {"state": "unavailable", "entries": 0, "latest": []})
+                         {"state": "unavailable", "entries": 0, "latest": [],
+                          "rollback_target": None, "previous_verified": None})
         dumped = json.dumps(ops)
         for private in ("d" * 64, "9" * 64, operator_sub):
             self.assertNotIn(private, dumped)
@@ -240,6 +241,338 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(ops["ledger"]["entries"], 2)
         self.assertEqual([row["state"] for row in ops["ledger"]["latest"]],
                          ["dispatched", "requested"])
+        self.assertIsNone(ops["ledger"]["rollback_target"])
+        self.assertIsNone(ops["ledger"]["previous_verified"])
+
+    def test_release_operations_ledger_rollback_over_all_rows(self):
+        # Rollback is computed over ALL rows, not the latest window: two
+        # verified successes followed by 23 failures push both verified rows
+        # out of the latest-20 window, yet previous/rollback must resolve.
+        now = dt.datetime(2026, 12, 15, 12, 0, tzinfo=dt.timezone.utc)
+        def verified(sha, cid):
+            return {"schema": "bakata-control-release-ledger-entry-v1",
+                    "correlation_id": cid, "sha": sha, "target": "production",
+                    "state": "succeeded", "verified": True,
+                    "created": "2026-12-15T10:00:00+00:00", "run_id": 42, "run_attempt": 1}
+        def failed(cid):
+            return {"schema": "bakata-control-release-ledger-entry-v1",
+                    "correlation_id": cid, "sha": "d" * 40, "target": "production",
+                    "state": "failed", "verified": False,
+                    "created": "2026-12-15T11:00:00+00:00"}
+        rows = [verified("b" * 40, "1" * 64), verified("c" * 40, "2" * 64)]
+        rows[1]["rollback_of"] = "b" * 40
+        rows += [failed("%064x" % i) for i in range(3, 26)]
+        ledger_text = chr(10).join(json.dumps(row) for row in rows) + chr(10)
+        objects = {portal.RELEASE_LEDGER_KEY: (ledger_text, "ledgerVersion1")}
+        with patch.dict(os.environ, {"AWS_ACCOUNT_ID": "765761474007"}):
+            # Installed is the newest verified success: rollback is the older one.
+            ops = portal.release_operations_evidence(
+                self._release_ops_client(objects), "bucket", now,
+                installed_sha="c" * 40)
+            self.assertEqual(ops["ledger"]["entries"], 25)
+            self.assertEqual(len(ops["ledger"]["latest"]), 20)
+            self.assertEqual(ops["ledger"]["previous_verified"], "c" * 40)
+            self.assertEqual(ops["ledger"]["rollback_target"], "b" * 40)
+            # Installed unrelated: both resolve to the newest verified success.
+            ops = portal.release_operations_evidence(
+                self._release_ops_client(objects), "bucket", now,
+                installed_sha="e" * 40)
+            self.assertEqual(ops["ledger"]["previous_verified"], "c" * 40)
+            self.assertEqual(ops["ledger"]["rollback_target"], "c" * 40)
+            # Invalid installed SHA is treated as unknown, never inferred.
+            ops = portal.release_operations_evidence(
+                self._release_ops_client(objects), "bucket", now,
+                installed_sha="not-a-sha")
+            self.assertEqual(ops["ledger"]["rollback_target"], "c" * 40)
+        app = (ROOT / "infra/ops-control/app.js").read_text(encoding="utf-8")
+        self.assertIn("rollback_of", app)
+        self.assertIn("Objetivo de reversión", app)
+        self.assertIn("Ver ejecución #", app)
+
+    def test_phase2_app_contract_strings(self):
+        app = (ROOT / "infra/ops-control/app.js").read_text(encoding="utf-8")
+        # P1: eligibility copy, prepareFailure codes, strict-Full-CI relabel.
+        self.assertIn('"release-pin-changed":', app)
+        self.assertIn('"already-deployed":', app)
+        self.assertIn('"operator-approval-required":', app)
+        self.assertIn("Requiere aprobación del operador; la ejecución permanece bloqueada.", app)
+        self.assertIn("Elegibilidad en la revalidación:", app)
+        self.assertIn("CI inventario:", app)
+        self.assertIn("Full CI estricto: este se verifica solo al pulsar", app)
+        # P3: pending section and single main truth.
+        self.assertIn("Pendientes de desplegar", app)
+        self.assertIn("data.github.main_sha", app)
+        self.assertIn("Fuente de main:", app)
+        # P4: alerts for latch reconciliation, failed/rolled-back, GitHub unknown.
+        self.assertIn('phase==="reconciliation-required"', app)
+        self.assertIn('entry.state==="failed"', app)
+        self.assertIn('entry.state==="rolled-back"', app)
+        self.assertIn('data.github?.state!=="available"', app)
+        # P5: CID query input after reload, 64-hex client-side validation.
+        self.assertIn('id="release-cid-query"', app)
+        self.assertIn("/^[a-f0-9]{64}$/.test(value||\"\")", app)
+        self.assertIn('element("button","Consultar"', app)
+        # P6: coverage honesty copy retained.
+        self.assertIn("no implica ausencia", app)
+
+    def test_phase4_app_contract_strings(self):
+        app = (ROOT / "infra/ops-control/app.js").read_text(encoding="utf-8")
+        self.assertIn("Sesión sin verificar", app)
+        self.assertIn('+" confirmadas · "+unknownSessions+" sin verificar"', app)
+        self.assertIn("Captura BAB vencida hace ", app)
+        self.assertIn("última actividad hace ", app)
+        self.assertIn("Sin copias encontradas", app)
+        self.assertIn('"sin publicar"', app)
+        self.assertIn("obsoleta · capturada hace ", app)
+        self.assertIn("Contenedor proxy", app)
+        self.assertIn("Hostname del host", app)
+        self.assertIn("Nodo administrado", app)
+        self.assertIn("item.host_observed_at", app)
+        self.assertIn("Último intento", app)
+        self.assertIn("Última copia completa", app)
+        self.assertIn('every(k=>Number.isSafeInteger(x.counts?.[k]))', app)
+        self.assertIn('rows.length?success+" / "+rows.length:"Sin verificar"', app)
+        self.assertIn("const p0Fresh=freshEvidence(data.p0,300000);", app)
+        self.assertIn("const prodInstalled=p0Fresh&&validSha", app)
+        self.assertIn('freshEvidence(data.p0,300000)&&data.p0?.production?.commit_basis==="mounted-pointer"', app)
+        self.assertNotIn("mounted-checkout", app)
+
+    def test_read_envelopes_missing_vs_unknown_and_agents_sessions(self):
+        now = dt.datetime(2026, 12, 15, 12, 0, tzinfo=dt.timezone.utc)
+        with patch.dict(os.environ, {"AWS_ACCOUNT_ID": "765761474007"}):
+            empty = self._release_ops_client({})
+            self.assertEqual(portal.read_p0(empty, "bucket", now)["state"], "missing")
+            self.assertEqual(portal.read_p1(empty, "bucket", now)["state"], "missing")
+            self.assertEqual(portal.read_p2(empty, "bucket", now)["state"], "missing")
+            agents_missing = portal.read_agents(empty, "bucket", now)
+            self.assertEqual(agents_missing["state"], "missing")
+            self.assertEqual(agents_missing["sessions"], {"active": None, "unknown": None})
+            broken = self._release_ops_client({
+                portal.P0_KEY: ("not-json", "v1"), portal.P1_KEY: ("{}", "v1"),
+                portal.P2_KEY: ("{}", "v1"), portal.BAB_KEY: ("not-json", "v1")})
+            self.assertEqual(portal.read_p0(broken, "bucket", now)["state"], "unknown")
+            self.assertEqual(portal.read_p1(broken, "bucket", now)["state"], "unknown")
+            self.assertEqual(portal.read_p2(broken, "bucket", now)["state"], "unknown")
+            agents_unknown = portal.read_agents(broken, "bucket", now)
+            self.assertEqual(agents_unknown["state"], "unknown")
+            self.assertEqual(agents_unknown["sessions"], {"active": None, "unknown": None})
+            # A botocore-shaped ClientError with a 404 code is also absent.
+            class Absent(Exception):
+                response = {"Error": {"Code": "404"},
+                            "ResponseMetadata": {"HTTPStatusCode": 404}}
+            client = Mock()
+            client.get_object.side_effect = Absent()
+            self.assertEqual(portal.read_p0(client, "bucket", now)["state"], "missing")
+            # Valid BAB aggregate passes sessions through.
+            generated = int(now.timestamp()) - 60
+            doc = {"schema": "bakata-bab-aggregate-v1", "generated_at": generated,
+                   "source_digest": "a" * 64,
+                   "agents": [{"id": "A1", "registered": True, "active_session": "unknown",
+                               "responsibility": "Control", "goal": "g", "task": "t",
+                               "blockers": 1, "pending_messages": 2, "checkpoint": "cp",
+                               "last_activity": "2026-12-15T11:00:00Z"}],
+                   "counts": {"registered": 1, "active": 0, "blockers": 1, "pending_messages": 2}}
+            valid = self._release_ops_client({portal.BAB_KEY: (doc, "v1")})
+            view = portal.read_agents(valid, "bucket", now)
+            self.assertEqual(view["state"], "fresh")
+            self.assertEqual(view["sessions"], {"active": 0, "unknown": 1})
+            self.assertEqual(view["counts"]["blockers"], 1)
+
+    def test_p1_backup_missing_and_latest_complete_ages(self):
+        now = dt.datetime(2026, 12, 7, 14, 40, tzinfo=dt.timezone.utc)
+        base = {"schema": "bakata-control-p1-v1", "captured": now.isoformat(),
+                "costs": None, "release": {"decision": "blocked"}, "repository": None}
+        missing = dict(base, backup={"state": "missing", "count": 0, "latest": None,
+                                     "latest_attempt": None, "latest_complete": None,
+                                     "files": 0, "bytes": 0, "expected": 4,
+                                     "source": {"bucket": "example-bucket", "prefix": "prod4gb/"}})
+        result = portal.p1_evidence(missing, now)
+        self.assertEqual(result["backup"]["state"], "missing")
+        self.assertEqual(result["backup"]["count"], 0)
+        self.assertEqual(result["backup"]["freshness"], "missing")
+        self.assertIsNone(result["backup"]["latest_complete"])
+        incomplete = dict(base, backup={
+            "state": "incomplete", "count": 3,
+            "latest": (now - dt.timedelta(hours=1)).isoformat(),
+            "latest_attempt": (now - dt.timedelta(hours=1)).isoformat(),
+            "latest_complete": (now - dt.timedelta(days=3)).isoformat(),
+            "files": 2, "bytes": 100, "expected": 4,
+            "source": {"bucket": "example-bucket", "prefix": "prod4gb/"}})
+        aged = portal.p1_evidence(incomplete, now)
+        self.assertEqual(aged["backup"]["state"], "incomplete")
+        self.assertEqual(aged["backup"]["latest_attempt"], incomplete["backup"]["latest_attempt"])
+        self.assertEqual(aged["backup"]["latest_complete"], incomplete["backup"]["latest_complete"])
+        self.assertEqual(aged["backup"]["freshness"], "stale")
+        fresh_complete = dict(base, backup=dict(
+            incomplete["backup"], latest_complete=(now - dt.timedelta(hours=2)).isoformat()))
+        self.assertEqual(portal.p1_evidence(fresh_complete, now)["backup"]["freshness"], "fresh")
+        # DB unhealthy is passed through, not sanitised to unknown.
+        p0raw = {"schema": "bakata-control-p0-v1", "captured": now.isoformat(),
+                 "production": {"wordpress": "healthy", "database": "unhealthy",
+                                "storefront": "healthy", "woo_store_api": "healthy"},
+                 "workflows": []}
+        self.assertEqual(portal.p0_evidence(p0raw, now)["production"]["database"], "unhealthy")
+
+    def test_decorate_environments_production_only(self):
+        now = dt.datetime(2026, 12, 7, 14, 40, tzinfo=dt.timezone.utc)
+        raw = {"schema": "bakata-control-p0-v1", "captured": now.isoformat(),
+               "production": {"commit": "a" * 40, "pointer": "verified", "mounts": "verified",
+                              "release_marker": "clear", "host_captured": now.isoformat(),
+                              "hostname": "ip-172-26-7-217", "node_id": "mi-00a0a0f9c8820db5c",
+                              "wordpress": "healthy", "database": "healthy",
+                              "storefront": "healthy", "woo_store_api": "healthy",
+                              "resources": {"captured": now.isoformat(), "cpu_pct": 10}},
+               "workflows": []}
+        p0 = portal.p0_evidence(raw, now)
+        self.assertEqual(p0["state"], "fresh")
+        envs = [{"environment": "production", "provisioned": True, "state": "running", "observed_at": now.isoformat()},
+                {"environment": "qa", "provisioned": True, "state": "running", "observed_at": now.isoformat()},
+                {"environment": "qa", "provisioned": False, "state": "not-provisioned", "observed_at": now.isoformat()}]
+        portal.decorate_environments(envs, p0)
+        self.assertEqual(envs[0]["availability"], "available")
+        self.assertEqual(envs[0]["host_observed_at"], now.isoformat())
+        self.assertEqual(envs[0]["hostname"], "ip-172-26-7-217")
+        self.assertEqual(envs[0]["node_id"], "mi-00a0a0f9c8820db5c")
+        self.assertEqual(envs[1]["availability"], "unknown")
+        self.assertNotIn("host_observed_at", envs[1])
+        self.assertNotIn("hostname", envs[1])
+        self.assertEqual(envs[2]["availability"], "not-provisioned")
+        self.assertIsNone(envs[2]["observed_at"])
+
+    def test_resource_evidence_skew_and_fingerprint_observed_at(self):
+        now = dt.datetime(2026, 12, 7, 16, 0, tzinfo=dt.timezone.utc)
+        ahead = {"captured": (now + dt.timedelta(seconds=20)).isoformat(), "cpu_pct": 10}
+        self.assertIsNotNone(portal.resource_evidence(ahead, now, now))
+        too_ahead = {"captured": (now + dt.timedelta(seconds=31)).isoformat(), "cpu_pct": 10}
+        self.assertIsNone(portal.resource_evidence(too_ahead, now, now))
+        one = {"production": {"sha": "a" * 40, "state": "observed", "observed_at": "t1"}}
+        two = {"production": {"sha": "a" * 40, "state": "observed", "observed_at": "t2"}}
+        self.assertNotEqual(portal._installed_fingerprint(one), portal._installed_fingerprint(two))
+
+    def test_cloud_probe_symmetry_and_backup_groups(self):
+        import importlib.util
+        import types
+        import urllib.error
+        boto = types.ModuleType("boto3")
+        boto.client = Mock(side_effect=AssertionError("unexpected AWS request"))
+        config = types.ModuleType("botocore.config")
+        config.Config = Mock()
+        with patch.dict(sys.modules, {"boto3": boto, "botocore.config": config}):
+            spec = importlib.util.spec_from_file_location(
+                "cloud_fixture2", ROOT / "infra/ops-control/cloud_collector.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        class FakeResp:
+            def __init__(self, status, body=b"[]"):
+                self.status = status; self._body = body
+            def read(self, size=-1):
+                return self._body if size is None or size < 0 else self._body[:size]
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+        class FakeOpener:
+            def __init__(self, outcome): self.outcome = outcome
+            def open(self, req, timeout=None):
+                if isinstance(self.outcome, Exception): raise self.outcome
+                return self.outcome
+        def probe_with(outcome, woo=False):
+            with patch.object(module.urllib.request, "build_opener", return_value=FakeOpener(outcome)):
+                return module.probe(woo)
+        self.assertEqual(probe_with(FakeResp(200, b"[]"), True), "healthy")
+        self.assertEqual(probe_with(FakeResp(200, b"{}"), True), "unknown")
+        self.assertEqual(probe_with(FakeResp(204)), "healthy")
+        self.assertEqual(probe_with(urllib.error.HTTPError("u", 404, "x", {}, None)), "unhealthy")
+        self.assertEqual(probe_with(urllib.error.HTTPError("u", 503, "x", {}, None), True), "unhealthy")
+        self.assertEqual(probe_with(urllib.error.HTTPError("u", 301, "x", {}, None)), "unknown")
+        self.assertEqual(probe_with(urllib.error.URLError("timed out")), "unknown")
+        # Backup: latest attempt incomplete, older complete group exists.
+        groups = ["prod4gb/backup-20261205T000000Z/", "prod4gb/backup-20261207T000000Z/"]
+        def contents(prefixes):
+            return [{"Key": prefixes[0]["Prefix"] + name, "Size": 10} for name in
+                    ("database.sql.gz", "wordpress.tar.gz", "receipt.json", "SHA256SUMS")]
+        s3 = Mock()
+        def list_objects(**kwargs):
+            prefix = kwargs["Prefix"]
+            if prefix == module.BACKUP_PREFIX:
+                return {"CommonPrefixes": [{"Prefix": g} for g in groups]}
+            if prefix == groups[0]:
+                return {"Contents": contents([{"Prefix": prefix}])}
+            return {"Contents": [{"Key": prefix + "database.sql.gz", "Size": 10}]}
+        s3.list_objects_v2.side_effect = list_objects
+        with patch.object(module, "client", return_value=s3):
+            result = module.backup()
+        self.assertEqual(result["state"], "incomplete")
+        self.assertEqual(result["latest_attempt"], "2026-12-07T00:00:00+00:00")
+        self.assertEqual(result["latest_complete"], "2026-12-05T00:00:00+00:00")
+        self.assertEqual(result["count"], 2)
+        s3.list_objects_v2.side_effect = lambda **kw: {"CommonPrefixes": []}
+        with patch.object(module, "client", return_value=s3):
+            missing = module.backup()
+        self.assertEqual(missing["state"], "missing")
+        self.assertEqual(missing["count"], 0)
+        self.assertIsNone(missing["latest_complete"])
+
+    def test_publish_bab_monotonic_guard(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import base64
+        import hashlib
+        import publish_bab_aggregate as pub
+        now = 1_800_000_000
+        def doc(generated):
+            return {"schema": "bakata-bab-aggregate-v1", "generated_at": generated,
+                    "source_digest": "a" * 64,
+                    "agents": [{"id": "A1", "registered": True, "active_session": True,
+                                "responsibility": "Control", "goal": "g", "task": "t",
+                                "blockers": 0, "pending_messages": 1, "checkpoint": "cp",
+                                "last_activity": "2026-12-10T10:00:00Z"}],
+                    "counts": {"registered": 1, "active": 1, "blockers": 0, "pending_messages": 1}}
+        raw = pub.render(doc(now - 60), now)
+        checksum = base64.b64encode(hashlib.sha256(raw).digest()).decode()
+        def make_read(existing_raw):
+            calls = []
+            def read(*cmd):
+                calls.append(cmd)
+                sub = cmd[1]
+                if sub == "get-bucket-versioning": return {"Status": "Enabled"}
+                if sub == "get-public-access-block":
+                    return {"PublicAccessBlockConfiguration": {k: True for k in (
+                        "BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets")}}
+                if sub == "list-objects-v2":
+                    return {"Contents": [{"Key": pub.KEY, "ETag": "etag1"}]} if existing_raw is not None else {"Contents": []}
+                if sub == "get-object":
+                    Path(cmd[cmd.index("--outfile") + 1]).write_bytes(existing_raw)
+                    return {}
+                if sub == "put-object": return {"VersionId": "v-new"}
+                if sub == "head-object": return {"VersionId": "v-new", "ChecksumSHA256": checksum}
+                raise AssertionError(cmd)
+            return read, calls
+        # Regression: existing object is newer -> blocked, no put.
+        read, calls = make_read(pub.render(doc(now), now))
+        with self.assertRaises(ValueError):
+            pub.publish(read, raw)
+        self.assertFalse(any(c[1] == "put-object" for c in calls))
+        self.assertTrue(any(c[1] == "get-object" for c in calls))
+        # Ambiguous existing object -> blocked, no put.
+        read, calls = make_read(b"not-json")
+        with self.assertRaises(ValueError):
+            pub.publish(read, raw)
+        self.assertFalse(any(c[1] == "put-object" for c in calls))
+        # Existing object older -> publish proceeds.
+        read, calls = make_read(pub.render(doc(now - 3600), now - 3600))
+        self.assertEqual(pub.publish(read, raw), "v-new")
+        self.assertTrue(any(c[1] == "put-object" for c in calls))
+
+    def test_repository_evidence_store_artifacts_cap_ten(self):
+        now = dt.datetime(2026, 12, 7, 16, 0, tzinfo=dt.timezone.utc)
+        def store_row(run_id):
+            return {"sha": "a" * 40, "builder_sha": "b" * 40, "run_id": run_id,
+                    "attempt": 1, "publisher_state": "unknown",
+                    "artifact_state": "unknown"}
+        repo = {"captured": now.isoformat(),
+                "store_artifacts": [store_row(i) for i in range(1, 11)]}
+        result = portal.repository_evidence(repo, now, now)
+        self.assertEqual(len(result["store_artifacts"]), 10)
+        repo["store_artifacts"].append(store_row(11))
+        self.assertIsNone(portal.repository_evidence(repo, now, now)["store_artifacts"])
 
     def test_release_center_cache_refreshes_when_installed_changes(self):
         calls = []
@@ -383,13 +716,25 @@ class PortalTests(unittest.TestCase):
     def test_p0_evidence_and_freshness(self):
         now=dt.datetime(2026,12,7,14,40,tzinfo=dt.timezone.utc)
         evidence={"schema":"bakata-control-p0-v1","captured":now.isoformat(),
-                  "production":{"commit":"a"*40,"tracked":"clean","mounts":"verified","release_marker":"clear",
+                  "production":{"commit":"a"*40,"tracked":"clean","pointer":"verified","mounts":"verified","release_marker":"clear",
+                                "host_captured":(now-dt.timedelta(seconds=60)).isoformat(),
+                                "containers":{"wordpress":{"name":"bakata-cutover-wp","status":"running"},
+                                              "mariadb":{"name":"x"*33,"status":"running"},
+                                              "proxy":{"name":"bakata-proxy","status":"bogus"}},
+                                "hostname":"ip-172-26-7-217","node_id":"mi-00a0a0f9c8820db5c",
                                 "wordpress":"healthy","database":"healthy","storefront":"healthy","woo_store_api":"unknown",
                                 "private":"do-not-expose"},
                   "workflows":[{"workflow":"foundation","run_id":42,"head_sha":"b"*40,"status":"completed","conclusion":"success","url":"evil"}]}
         result=portal.p0_evidence(evidence,now)
         self.assertEqual(result["state"],"fresh")
         self.assertEqual(result["production"]["commit"],"a"*40)
+        self.assertEqual(result["production"]["commit_basis"],"mounted-pointer")
+        self.assertEqual(result["production"]["observed_at"],(now-dt.timedelta(seconds=60)).isoformat())
+        self.assertEqual(result["production"]["hostname"],"ip-172-26-7-217")
+        self.assertEqual(result["production"]["node_id"],"mi-00a0a0f9c8820db5c")
+        self.assertEqual(result["production"]["containers"]["wordpress"],{"name":"bakata-cutover-wp","status":"running"})
+        self.assertEqual(result["production"]["containers"]["mariadb"],{"name":None,"status":"running"})
+        self.assertEqual(result["production"]["containers"]["proxy"],{"name":"bakata-proxy","status":"unknown"})
         self.assertNotIn("do-not-expose",json.dumps(result))
         self.assertNotIn("evil",json.dumps(result))
         self.assertEqual(portal.p0_evidence(evidence,now+dt.timedelta(minutes=6))["state"],"stale")
@@ -412,10 +757,17 @@ class PortalTests(unittest.TestCase):
         unknown=portal.installed_release(portal.p0_evidence(
             dict(evidence, production=dict(evidence["production"], commit=None)),now),environments)
         self.assertEqual(unknown["production"]["state"],"unknown")
-        evidence["production"]["tracked"]="dirty"
-        self.assertIsNone(portal.p0_evidence(evidence,now)["production"]["commit"])
+        # tracked=clean alone is no longer a commit basis (dead path).
+        dirty_tracked=dict(evidence, production=dict(evidence["production"], tracked="dirty", pointer="verified"))
+        self.assertEqual(portal.p0_evidence(dirty_tracked,now)["production"]["commit"],"a"*40)
+        tracked_only=dict(evidence, production=dict(evidence["production"], tracked="clean", pointer="unknown"))
+        self.assertIsNone(portal.p0_evidence(tracked_only,now)["production"]["commit"])
+        self.assertEqual(portal.p0_evidence(tracked_only,now)["production"]["commit_basis"],"unknown")
         evidence["workflows"][0]["workflow"]="arbitrary"
-        self.assertEqual(portal.p0_evidence(evidence,now)["state"],"unknown")
+        degraded=portal.p0_evidence(evidence,now)
+        self.assertEqual(degraded["state"],"fresh")
+        self.assertEqual(degraded["workflows"],[])
+        self.assertEqual(degraded["production"]["commit"],"a"*40)
         self.assertEqual(portal.p0_evidence(None,now)["state"],"unknown")
 
     def test_devops_history_and_repository_evidence(self):
@@ -497,9 +849,20 @@ class PortalTests(unittest.TestCase):
             self.assertIsNone(module.catalog_metrics(host,"true"))
             self.assertEqual(run.call_args.kwargs["timeout"],5)
         raw_host=("commit="+"a"*40+"\npointer=verified\ntracked=dirty_or_unknown\n"
-                  "wp=healthy\ndb=healthy\nmounts=verified\nrelease_marker=clear\n")
+                  "wp=healthy\ndb=unhealthy\nmounts=verified\nrelease_marker=clear\n"
+                  "container_wordpress_name=bakata-cutover-wp\ncontainer_wordpress_status=running\n"
+                  "container_mariadb_name=bakata-cutover-db\ncontainer_mariadb_status=exited\n"
+                  "container_proxy_name=unknown\ncontainer_proxy_status=unknown\n")
         parsed=module.parse_host(raw_host)
         self.assertEqual((parsed["commit"],parsed["pointer"]),("a"*40,"verified"))
+        self.assertEqual(parsed["database"],"unhealthy")
+        self.assertEqual(parsed["containers"]["wordpress"],{"name":"bakata-cutover-wp","status":"running"})
+        self.assertEqual(parsed["containers"]["mariadb"],{"name":"bakata-cutover-db","status":"exited"})
+        self.assertEqual(parsed["containers"]["proxy"],{"name":None,"status":"unknown"})
+        self.assertIn('ping_exit=',module.HOST_COMMAND)
+        self.assertIn("db=unhealthy",module.HOST_COMMAND)
+        self.assertIn("4*|5*) echo wp=unhealthy",module.HOST_COMMAND)
+        self.assertNotIn("2*|3*|4*) echo wp=healthy",module.HOST_COMMAND)
         for broken in (raw_host.replace("pointer=verified\n",""),
                        raw_host+"pointer=verified\n",
                        raw_host.replace("pointer=verified","pointer=other")):
@@ -528,9 +891,9 @@ class PortalTests(unittest.TestCase):
         self.assertIsNone(portal.catalog_evidence(sample,now+dt.timedelta(seconds=181),now))
         self.assertIsNone(portal.catalog_evidence(sample,now,now+dt.timedelta(seconds=301)))
         self.assertIsNone(portal.catalog_evidence(dict(sample,latest_observation=None),now,now))
-        raw={"schema":"bakata-control-p0-v1","captured":now.isoformat(),"production":dict(host,commit="a"*40,catalog=sample),"workflows":[]}
+        raw={"schema":"bakata-control-p0-v1","captured":now.isoformat(),"production":dict(host,commit="a"*40,pointer="verified",catalog=sample),"workflows":[]}
         self.assertEqual(portal.p0_evidence(raw,now)["production"]["catalog"],result)
-        raw["production"]["tracked"]="dirty"
+        raw["production"]["pointer"]="unknown"
         self.assertIsNone(portal.p0_evidence(raw,now)["production"]["catalog"])
         self.assertEqual(portal.p0_evidence(raw,now)["state"],"fresh")
 
@@ -799,9 +1162,16 @@ class PortalTests(unittest.TestCase):
             module=importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
         now=dt.datetime(2026,12,7,16,0,tzinfo=dt.timezone.utc)
-        host={"schema":"bakata-control-host-v1","captured":now.isoformat(),"production":{"commit":"a"*40,"tracked":"clean","mounts":"verified","release_marker":"clear","wordpress":"healthy","database":"healthy"}}
+        host={"schema":"bakata-control-host-v1","captured":now.isoformat(),"production":{"commit":"a"*40,"tracked":"clean","pointer":"verified","mounts":"verified","release_marker":"clear","wordpress":"healthy","database":"unhealthy","hostname":"ip-172-26-7-217","node_id":"mi-00a0a0f9c8820db5c","containers":{"wordpress":{"name":"bakata-cutover-wp","status":"running"},"mariadb":{"name":"bakata-cutover-db","status":"exited"},"proxy":{"name":"p","status":"bogus"}}}}
         with patch.object(module,"read",return_value=host):
-            self.assertEqual(module.fresh_host(now)["commit"],"a"*40)
+            fresh=module.fresh_host(now)
+            self.assertEqual(fresh["commit"],"a"*40)
+            self.assertEqual(fresh["database"],"unhealthy")
+            self.assertEqual(fresh["observed_at"],now.isoformat())
+            self.assertEqual(fresh["host_captured"],now.isoformat())
+            self.assertEqual(fresh["hostname"],"ip-172-26-7-217")
+            self.assertEqual(fresh["node_id"],"mi-00a0a0f9c8820db5c")
+            self.assertEqual(fresh["containers"]["proxy"],{"name":"p","status":"unknown"})
             self.assertNotIn("resources",module.fresh_host(now))
             self.assertNotIn("catalog",module.fresh_host(now))
             host["production"]["catalog"]={"source":"wp-visible-catalog","products":2}
@@ -810,7 +1180,15 @@ class PortalTests(unittest.TestCase):
             self.assertEqual(module.fresh_host(now)["resources"],host["production"]["resources"])
             with self.assertRaises(ValueError):
                 module.fresh_host(now+dt.timedelta(seconds=181))
-            host["production"]["tracked"]="dirty"
+            # Host-ahead tolerance is -30s (not -15s).
+            ahead=dict(host,captured=(now+dt.timedelta(seconds=20)).isoformat())
+            with patch.object(module,"read",return_value=ahead):
+                self.assertEqual(module.fresh_host(now)["observed_at"],ahead["captured"])
+            ahead=dict(host,captured=(now+dt.timedelta(seconds=31)).isoformat())
+            with patch.object(module,"read",return_value=ahead):
+                with self.assertRaises(ValueError):
+                    module.fresh_host(now)
+            host["production"]["pointer"]="unknown"
             self.assertNotIn("commit",module.fresh_host(now))
             self.assertNotIn("catalog",module.fresh_host(now))
         ce=Mock()
@@ -847,7 +1225,7 @@ class PortalTests(unittest.TestCase):
             if "/pulls?" in url: return json.dumps([{"number":254,"draft":True,"updated_at":now.isoformat(),"state":"open","base":{"ref":"main","repo":{"full_name":module.REPO}}}]).encode()
             if url.endswith("/releases/latest"): raise ValueError("unavailable")
             if url.endswith("/commits/main"): return json.dumps({"sha":"a"*40}).encode()
-            if url.endswith("/actions/workflows/bpr-release-artifact.yml/runs?branch=main&per_page=2"):
+            if url.endswith("/actions/workflows/bpr-release-artifact.yml/runs?branch=main&per_page=10"):
                 return json.dumps({"workflow_runs":[]}).encode()
             if url.endswith("/actions/workflows/ci.yml/runs?branch=main&per_page=1"):
                 return json.dumps({"workflow_runs":[census_run]}).encode()
@@ -1043,7 +1421,8 @@ class ReleaseRequestApiTests(unittest.TestCase):
         args=dict(github=self.github,storage=self.store,issuer="issuer",client_id="client",
                   owner_sub=self.sub,now=self.clock)
         args.update(overrides)
-        with patch.object(self.api,"prepare",return_value=self.pins):
+        prepared=dict(self.pins,eligibility={"eligible":False,"reasons":["operator-approval-required"]})
+        with patch.object(self.api,"prepare",return_value=prepared):
             return self.api.handle(e,**args)
 
     def test_owner_confirmation_and_pin_binding(self):
@@ -1081,13 +1460,48 @@ class ReleaseRequestApiTests(unittest.TestCase):
         with patch.object(a.center,"ancestry",return_value={"on_main":True}) as ancestry, \
              patch.object(a.center,"full_ci",return_value={"verified":True,"run_id":5,"attempt":1}) as ci, \
              patch.object(a.center,"store_artifact",return_value={"state":"listed","artifact_id":9,
-                        "run_id":7,"attempt":2,"github_digest":self.pins["github_digest"]}) as artifact:
-            self.assertEqual(a.prepare(self.github,"a"*40,self.clock),self.pins)
+                        "run_id":7,"attempt":2,"github_digest":self.pins["github_digest"]}) as artifact, \
+             patch.object(a.center,"deployed",return_value={"sha":"b"*40}) as deployed:
+            # Adapter-blocked (production) is distinct: pins are returned for
+            # consultation, eligibility is false with that exact reason.
+            self.assertEqual(a.prepare(self.github,"a"*40,self.clock),
+                             dict(self.pins,eligibility={"eligible":False,
+                                  "reasons":["operator-approval-required"]}))
             for method in (ancestry,ci,artifact):
                 method.assert_called_once_with(self.github,"a"*40)
+            deployed.assert_called_once_with(self.github,"production")
+            # Already-deployed is an additional, distinct eligibility reason.
+            deployed.return_value={"sha":"a"*40}
+            result=a.prepare(self.github,"a"*40,self.clock)
+            self.assertEqual(result["eligibility"],
+                             {"eligible":False,"reasons":["operator-approval-required","already-deployed"]})
+            # A failed deployed read degrades to unknown and forces
+            # ineligibility; it never claims "not already deployed".
+            deployed.side_effect=RuntimeError("deployments unavailable")
+            result=a.prepare(self.github,"a"*40,self.clock)
+            self.assertEqual(result["eligibility"],
+                             {"eligible":False,"reasons":["operator-approval-required","eligibility-unverified"]})
+            deployed.side_effect=None
             ci.return_value={"verified":False}
             with self.assertRaises(a.Conflict):
                 a.prepare(self.github,"a"*40,self.clock)
+
+    def test_prepare_handle_surfaces_eligibility(self):
+        e=self.request(self.api.PREPARE,{"sha":"a"*40,"target":"production"})
+        r=self.handle(e)
+        self.assertEqual(r["statusCode"],200)
+        body=json.loads(r["body"])
+        self.assertEqual(body["eligibility"],
+                         {"eligible":False,"reasons":["operator-approval-required"]})
+        self.assertFalse(body["deployment_authorized"])
+        self.assertFalse(body["execution_enabled"])
+        self.assertFalse(body["artifact_bytes_verified"])
+        # A prepare result without valid eligibility fails closed in handle().
+        with patch.object(self.api,"prepare",return_value=self.pins):
+            r=self.api.handle(e,github=self.github,storage=self.store,issuer="issuer",
+                              client_id="client",owner_sub=self.sub,now=self.clock)
+        self.assertEqual(json.loads(r["body"])["eligibility"],
+                         {"eligible":False,"reasons":["eligibility-unverified"]})
 
     def test_prepare_full_contract_through_real_github_transport(self):
         from test_bci_topology import EIGHT, V2, fixture_source
@@ -1124,6 +1538,8 @@ class ReleaseRequestApiTests(unittest.TestCase):
                 payload={"workflow_runs":[publisher]}
             elif path=="actions/runs/7/artifacts?per_page=100":
                 payload={"total_count":1,"artifacts":[artifact]}
+            elif path=="deployments?environment=production&per_page=5":
+                payload=[]
             else:
                 raise AssertionError(path)
             response=Mock()
@@ -1137,10 +1553,13 @@ class ReleaseRequestApiTests(unittest.TestCase):
             result=a.handle(e,github=github,storage=self.store,issuer="issuer",client_id="client",
                             owner_sub=self.sub,now=self.clock)
         self.assertEqual(result["statusCode"],200,result)
-        self.assertEqual(json.loads(result["body"]),dict(self.pins,deployment_authorized=False,
+        self.assertEqual(json.loads(result["body"]),dict(
+                         self.pins,eligibility={"eligible":False,"reasons":["operator-approval-required"]},
+                         deployment_authorized=False,
                          artifact_bytes_verified=False,execution_enabled=False))
         self.assertEqual(endpoints.count(f"compare/{sha}...main"),2)
-        self.assertEqual(len(endpoints),8)
+        self.assertEqual(endpoints.count("deployments?environment=production&per_page=5"),1)
+        self.assertEqual(len(endpoints),9)
         self.store.create.assert_not_called()
         self.store.get.assert_not_called()
 

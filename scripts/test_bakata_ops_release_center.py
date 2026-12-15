@@ -280,6 +280,15 @@ class ReleaseCenterTests(unittest.TestCase):
         self.assertIsNone(rc.rollback_target(history, "production", OTHER))
         self.assertIsNone(rc.rollback_target([], "production", SHA))
 
+    def test_rollback_newest_verified_success_wins(self):
+        # Ledger order is chronological; the newest verified success must win,
+        # matching release_ledger.rollback_target (regression: forward scan
+        # returned the oldest match).
+        history = [{"target": "production", "state": "succeeded", "verified": True, "sha": OTHER},
+                   {"target": "production", "state": "succeeded", "verified": True, "sha": "c" * 40}]
+        self.assertEqual(rc.rollback_target(history, "production", "d" * 40), "c" * 40)
+        self.assertEqual(rc.rollback_target(history, "production", "c" * 40), OTHER)
+
     def test_main_ci_groups_by_sha_without_per_commit_calls(self):
         runs = [ci_run(2, sha=SHA, conclusion="failure"), ci_run(1, sha=SHA),
                 ci_run(3, sha=OTHER), ci_run(4, sha=OTHER, event="pull_request"),
@@ -302,6 +311,7 @@ class ReleaseCenterTests(unittest.TestCase):
         result = rc.release_overview(github, page=1, per_page=2, deployed=deployed,
                                      artifacts=artifacts)
         self.assertFalse(result["deploy_enabled"])
+        self.assertEqual(result["main_sha"], SHA)
         self.assertEqual(result["deployed"]["production"]["sha"], OTHER)
         first, second = result["commits"]
         self.assertEqual(first["ci"]["state"], "failed")
@@ -325,6 +335,7 @@ class ReleaseCenterTests(unittest.TestCase):
                      "qa": {"target": "qa", "sha": None, "state": "not-provisioned",
                             "source": None, "observed_at": "2026-12-15T00:00:00+00:00"}}
         result = rc.release_overview(github, page=1, per_page=1, installed=installed)
+        self.assertEqual(result["main_sha"], SHA)
         self.assertEqual(result["installed"]["production"]["sha"], OTHER)
         self.assertEqual(result["release_delta"]["production"],
                          {"installed_sha": OTHER, "main_sha": SHA, "relation": "different",

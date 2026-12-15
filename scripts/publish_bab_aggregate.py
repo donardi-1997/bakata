@@ -7,6 +7,7 @@ never changes agent state and never publishes message content, secrets or PII.
 """
 import argparse
 import base64
+import datetime as dt
 import hashlib
 import json
 import subprocess
@@ -41,6 +42,26 @@ def from_bus(bab="scripts/bab.py", timeout=30):
         raise ValueError("bus-aggregate-invalid")
 
 
+def _generated_at(document):
+    """Epoch seconds of a flat or bus-shaped aggregate, else None."""
+    if type(document) is not dict:
+        return None
+    generated = document.get("generated_at")
+    if type(generated) is int and generated > 0:
+        return generated
+    meta = document.get("meta")
+    if type(meta) is dict:
+        stamp = meta.get("generated_at")
+        if type(stamp) is int and stamp > 0:
+            return stamp
+        try:
+            parsed = dt.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return int(parsed.timestamp()) if parsed.tzinfo is not None else None
+    return None
+
+
 def render(document, now=None):
     """Validated, canonical, bounded evidence body.
 
@@ -72,6 +93,39 @@ def publish(read, raw, bucket=BUCKET, key=KEY):
     current = [x for x in listing.get("Contents", []) if x["Key"] == key]
     if len(current) > 1:
         raise ValueError("object-ambiguous")
+    # Monotonic guard (mirrors cloud_collector.write): read the existing
+    # object's generated_at first and never publish a regression. Any
+    # ambiguity in the existing object blocks the write fail-closed.
+    try:
+        new_generated = _generated_at(json.loads(raw))
+    except (ValueError, TypeError):
+        new_generated = None
+    if new_generated is None:
+        raise ValueError("generated-at-unverified")
+    if current:
+        etag = current[0].get("ETag")
+        if not etag:
+            raise ValueError("existing-generated-at-unverified")
+        try:
+            with tempfile.TemporaryDirectory(prefix="bakata-bab-existing-") as folder:
+                existing_path = Path(folder) / "existing.json"
+                read("s3api", "get-object", *args, "--key", key,
+                     "--if-match", etag, "--outfile", str(existing_path))
+                existing_raw = existing_path.read_bytes()
+        except ValueError:
+            raise
+        except Exception:
+            raise ValueError("existing-generated-at-unverified") from None
+        if not 0 < len(existing_raw) <= MAX_BYTES:
+            raise ValueError("existing-generated-at-unverified")
+        try:
+            existing_generated = _generated_at(json.loads(existing_raw))
+        except (ValueError, TypeError):
+            existing_generated = None
+        if existing_generated is None:
+            raise ValueError("existing-generated-at-unverified")
+        if new_generated <= existing_generated:
+            raise ValueError("generated-at-regression")
     conditional = ("--if-match", current[0]["ETag"]) if current else ("--if-none-match", "*")
     checksum = base64.b64encode(hashlib.sha256(raw).digest()).decode()
     with tempfile.TemporaryDirectory(prefix="bakata-bab-") as folder:

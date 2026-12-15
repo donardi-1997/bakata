@@ -861,6 +861,16 @@ def aggregate(root, active_sessions=None, stale_seconds=STALE_STATE_SECONDS, now
         active = "unknown"
         if isinstance(session, dict) and isinstance(session.get("active"), bool):
             active = session["active"]
+        if active is True and state["last_activity"] and isinstance(stale_seconds, (int, float)) \
+                and not isinstance(stale_seconds, bool):
+            # Honour stale_seconds: a claimed session whose last activity is
+            # older than the threshold is not confirmed active.
+            try:
+                age = now - parse_timestamp(state["last_activity"]).timestamp()
+            except (TypeError, ValueError, OverflowError):
+                age = None
+            if age is None or age > stale_seconds:
+                active = "unknown"
         row = {
             "id": agent,
             "registered": bool(state["worktree"] or state["responsibility"]),

@@ -80,19 +80,31 @@ def optional(fn,default=None):
 
 def fresh_host(now):
     x=read("host")
-    age=(now-dt.datetime.fromisoformat(x["captured"])).total_seconds()
-    if x["schema"]!="bakata-control-host-v1" or not -15<=age<=180: raise ValueError("stale")
+    stamp=dt.datetime.fromisoformat(x["captured"])
+    age=(now-stamp).total_seconds()
+    if x["schema"]!="bakata-control-host-v1" or stamp.tzinfo is None or not -30<=age<=180: raise ValueError("stale")
     h=x["production"]
     out={k:h[k] for k in ("wordpress","database") if h.get(k) in ("healthy","unhealthy","unknown")}
+    out["observed_at"]=out["host_captured"]=stamp.isoformat()
     if (re.fullmatch("[a-f0-9]{40}",h.get("commit","")) and h.get("mounts")=="verified"
             and h.get("release_marker")=="clear"
-            and (h.get("tracked")=="clean" or h.get("pointer")=="verified")):
+            and h.get("pointer")=="verified"):
         out.update(commit=h["commit"],tracked="clean" if h.get("tracked")=="clean" else "unknown",
-                   pointer="verified" if h.get("pointer")=="verified" else "unknown",
-                   mounts="verified",release_marker="clear")
+                   pointer="verified",mounts="verified",release_marker="clear")
     out["release_marker"]=h.get("release_marker") if h.get("release_marker") in ("clear","present") else "unknown"
     if type(h.get("resources")) is dict: out["resources"]=h["resources"]
     if out.get("commit") and type(h.get("catalog")) is dict: out["catalog"]=h["catalog"]
+    hostname=h.get("hostname")
+    if isinstance(hostname,str) and re.fullmatch(r"ip-[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}",hostname): out["hostname"]=hostname
+    node=h.get("node_id") or h.get("managed_node")
+    if isinstance(node,str) and re.fullmatch(r"mi-[0-9a-f]{17}",node): out["node_id"]=node
+    if type(h.get("containers")) is dict:
+        out["containers"]={}
+        for role in ("wordpress","mariadb","proxy"):
+            row=h["containers"].get(role)
+            name=row.get("name") if type(row) is dict else None
+            out["containers"][role]={"name":name if name!="unknown" and isinstance(name,str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}",name) else None,
+                "status":row.get("status") if type(row) is dict and row.get("status") in ("running","paused","restarting","exited","dead","created") else "unknown"}
     return out
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -107,16 +119,20 @@ def get(url,limit,accept):
         return raw
 
 def probe(woo=False):
+    # 2xx healthy (Woo: JSON list too); definitive 4xx/5xx unhealthy;
+    # redirects/timeouts/DNS/TLS/malformed bodies unknown.
     try:
         url="https://bakata.store/"+("wp-json/wc/store/v1/products?per_page=1" if woo else "")
-        if woo:
-            if not isinstance(json.loads(get(url,524288,"application/json")),list): return "unknown"
-        else:
-            req=urllib.request.Request(url,headers={"User-Agent":"Bakata-Control/2"})
-            with urllib.request.build_opener(NoRedirect()).open(req,timeout=5) as r:
-                if r.status!=200: return "unhealthy"
+        req=urllib.request.Request(url,headers={"User-Agent":"Bakata-Control/2"})
+        with urllib.request.build_opener(NoRedirect()).open(req,timeout=5) as r:
+            if 300<=r.status<400: return "unknown"
+            if not 200<=r.status<300: return "unhealthy"
+            if woo:
+                raw=r.read(524289)
+                if len(raw)>524288 or not isinstance(json.loads(raw),list): return "unknown"
         return "healthy"
-    except urllib.error.HTTPError: return "unhealthy"
+    except urllib.error.HTTPError as exc:
+        return "unknown" if 300<=exc.code<400 else "unhealthy" if 400<=exc.code<600 else "unknown"
     except Exception: return "unknown"
 
 def ci():
@@ -183,8 +199,11 @@ def repository_activity(now):
                     result.update(artifact_state="listed",artifact_id=a["id"])
         return result
     def store_artifacts():
-        rows=json.loads(get(root+"/actions/workflows/bpr-release-artifact.yml/runs?branch=main&per_page=2",262144,accept))["workflow_runs"]
-        if type(rows) is not list or len(rows)>2: raise ValueError("store-runs")
+        # Bounded scan (10 runs): listing presence in this window only; an
+        # absent run proves nothing. 10 small rows stay within the 16 KiB
+        # write cap enforced by write() for the slow P1 object.
+        rows=json.loads(get(root+"/actions/workflows/bpr-release-artifact.yml/runs?branch=main&per_page=10",262144,accept))["workflow_runs"]
+        if type(rows) is not list or len(rows)>10: raise ValueError("store-runs")
         out=[]
         for r in rows:
             if type(r) is not dict: continue
@@ -245,18 +264,24 @@ def backup():
     r=s.list_objects_v2(**args,Prefix=BACKUP_PREFIX,Delimiter="/",MaxKeys=500)
     if r.get("IsTruncated"): raise ValueError("pagination")
     groups=[x["Prefix"] for x in r.get("CommonPrefixes",[]) if re.fullmatch(re.escape(BACKUP_PREFIX)+r"backup-[0-9]{8}T[0-9]{6}Z/",x["Prefix"])]
-    if not groups: return {"state":"unknown","count":0,"source":source}
-    latest=max(groups)
-    r=s.list_objects_v2(**args,Prefix=latest,MaxKeys=100)
-    if r.get("IsTruncated"): raise ValueError("pagination")
-    sizes={x["Key"][len(latest):]:x["Size"] for x in r.get("Contents",[])}
-    checksum=next((name for name in CHECKSUMS if sizes.get(name,0)>0),None)
-    complete=set(FILES).issubset(sizes) and checksum is not None and all(sizes[name]>0 for name in FILES)
     expected=len(FILES)+1
-    return {"state":"inventory-complete" if complete else "incomplete","count":len(groups),
-            "latest":dt.datetime.strptime(latest,BACKUP_PREFIX+"backup-%Y%m%dT%H%M%SZ/").replace(tzinfo=dt.timezone.utc).isoformat(),
-            "files":len(FILES.intersection(sizes))+(1 if checksum else 0),"expected":expected,
-            "bytes":sum(sizes.values()),"integrity":"not-verified","restore":"not-verified","source":source}
+    if not groups:
+        return {"state":"missing","count":0,"latest":None,"latest_attempt":None,"latest_complete":None,"files":0,"expected":expected,"bytes":0,"integrity":"not-verified","restore":"not-verified","source":source}
+    def group_info(prefix):
+        listed=s.list_objects_v2(**args,Prefix=prefix,MaxKeys=100)
+        if listed.get("IsTruncated"): raise ValueError("pagination")
+        sizes={x["Key"][len(prefix):]:x["Size"] for x in listed.get("Contents",[])}
+        checksum=next((name for name in CHECKSUMS if sizes.get(name,0)>0),None)
+        complete=set(FILES).issubset(sizes) and checksum is not None and all(sizes[name]>0 for name in FILES)
+        return {"complete":complete,"stamp":dt.datetime.strptime(prefix,BACKUP_PREFIX+"backup-%Y%m%dT%H%M%SZ/").replace(tzinfo=dt.timezone.utc),"files":len(FILES.intersection(sizes))+(1 if checksum else 0),"bytes":sum(sizes.values())}
+    latest_prefix=max(groups)
+    latest=group_info(latest_prefix)
+    latest_complete=None
+    for prefix in sorted(groups,reverse=True):
+        info=latest if prefix==latest_prefix else group_info(prefix)
+        if info["complete"]:
+            latest_complete=info["stamp"]; break
+    return {"state":"inventory-complete" if latest["complete"] else "incomplete","count":len(groups),"latest":latest["stamp"].isoformat(),"latest_attempt":latest["stamp"].isoformat(),"latest_complete":latest_complete.isoformat() if latest_complete else None,"files":latest["files"],"expected":expected,"bytes":latest["bytes"],"integrity":"not-verified","restore":"not-verified","source":source}
 
 def costs(today):
     start=today.replace(day=1)

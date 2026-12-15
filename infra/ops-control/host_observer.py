@@ -88,12 +88,43 @@ except urllib.error.HTTPError as exc:
     print(exc.code)
 ' 2>/dev/null || true)
 case "$wp_http" in
-  2*|3*|4*) echo wp=healthy ;;
-  5*) echo wp=unhealthy ;;
+  2*|3*) echo wp=healthy ;;
+  4*|5*) echo wp=unhealthy ;;
   *) echo wp=unknown ;;
 esac
-if docker exec "$db" sh -ec 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb-admin --protocol=socket --user=root ping' 2>/dev/null | grep -q "mysqld is alive"; then echo db=healthy; else echo db=unknown; fi
+db_ping=$(docker exec "$db" sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb-admin --protocol=socket --user=root ping 2>&1; printf "ping_exit=%s\n" "$?"' 2>/dev/null || printf 'exec_failed\n')
+if printf '%s\n' "$db_ping" | grep -q "mysqld is alive"; then
+  echo db=healthy
+else
+  db_code=$(printf '%s\n' "$db_ping" | sed -n 's/.*ping_exit=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  if [ -n "$db_code" ] && [ "$db_code" != 0 ] && [ "$db_code" != 127 ]; then echo db=unhealthy; else echo db=unknown; fi
+fi
 if docker inspect --format '{{range .Mounts}}{{if not .RW}}{{.Source}}{{"\n"}}{{end}}{{end}}' "$wp" | grep -q '^/srv/bakata/releases/'; then echo mounts=verified; else echo mounts=unknown; fi
+wp_name=$(docker inspect --format '{{.Name}}' "$wp" 2>/dev/null | sed 's|^/||' || true)
+wp_status=$(docker inspect --format '{{.State.Status}}' "$wp" 2>/dev/null || true)
+printf 'container_wordpress_name=%s\n' "${wp_name:-unknown}"
+printf 'container_wordpress_status=%s\n' "${wp_status:-unknown}"
+db_name=$(docker inspect --format '{{.Name}}' "$db" 2>/dev/null | sed 's|^/||' || true)
+db_status=$(docker inspect --format '{{.State.Status}}' "$db" 2>/dev/null || true)
+printf 'container_mariadb_name=%s\n' "${db_name:-unknown}"
+printf 'container_mariadb_status=%s\n' "${db_status:-unknown}"
+proxy=
+for container in $(docker ps -aq 2>/dev/null || true); do
+  if [ "$container" != "$wp" ] && [ "$container" != "$db" ]; then
+    case "$(docker inspect --format '{{.Config.Image}}' "$container" 2>/dev/null || true)" in
+      *proxy*|*traefik*|*caddy*|*nginx*)
+        if [ -z "$proxy" ]; then proxy=$container; else proxy=ambiguous; fi ;;
+    esac
+  fi
+done
+if [ -n "$proxy" ] && [ "$proxy" != ambiguous ]; then
+  proxy_name=$(docker inspect --format '{{.Name}}' "$proxy" 2>/dev/null | sed 's|^/||' || true)
+  proxy_status=$(docker inspect --format '{{.State.Status}}' "$proxy" 2>/dev/null || true)
+else
+  proxy_name=unknown; proxy_status=unknown
+fi
+printf 'container_proxy_name=%s\n' "${proxy_name:-unknown}"
+printf 'container_proxy_status=%s\n' "${proxy_status:-unknown}"
 '''
 
 # Fixed aggregate only; no WordPress bootstrap, product payloads or credential output.
@@ -191,8 +222,21 @@ def local_hostname():
         raise ValueError("unexpected-hostname")
     return name
 
+CONTAINER_ROLES=("wordpress","mariadb","proxy")
+CONTAINER_STATUSES=("running","paused","restarting","exited","dead","created")
+
+def _container_row(rows,role):
+    name=rows[f"container_{role}_name"]
+    if name=="unknown" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}",name):
+        name=None
+    status=rows[f"container_{role}_status"]
+    if status not in CONTAINER_STATUSES:
+        status="unknown"
+    return {"name":name,"status":status}
+
 def parse_host(raw):
     keys={"commit","pointer","tracked","wp","db","mounts","release_marker"}
+    keys.update({f"container_{role}_{part}" for role in CONTAINER_ROLES for part in ("name","status")})
     rows={}
     for line in raw.splitlines():
         k,sep,v=line.partition("=")
@@ -212,7 +256,8 @@ def parse_host(raw):
             "mounts":"verified" if rows["mounts"]=="verified" else "unknown",
             "release_marker":"clear" if rows["release_marker"]=="clear" else "unknown",
             "wordpress":rows["wp"] if rows["wp"] in ("healthy","unhealthy") else "unknown",
-            "database":rows["db"] if rows["db"] in ("healthy","unhealthy") else "unknown"}
+            "database":rows["db"] if rows["db"] in ("healthy","unhealthy") else "unknown",
+            "containers":{role:_container_row(rows,role) for role in CONTAINER_ROLES}}
 
 
 def cpu_ticks():
@@ -275,7 +320,11 @@ def main():
         if catalog is not None: host["catalog"]=catalog
         session=boto3.Session()
         sts=session.client("sts",region_name=REGION,config=CONFIG)
-        caller_identity(sts)
+        _arn,node_id=caller_identity(sts)
+        # Already-documented host identifiers (no secrets): publish them so
+        # the portal can bind health to this exact host/node.
+        host["hostname"]=hostname
+        host["node_id"]=node_id
         c=sts.assume_role(RoleArn=ROLE,RoleSessionName="control-host-evidence",DurationSeconds=900)["Credentials"]
         s3=boto3.client("s3",region_name=REGION,config=CONFIG,aws_access_key_id=c["AccessKeyId"],
                         aws_secret_access_key=c["SecretAccessKey"],aws_session_token=c["SessionToken"])

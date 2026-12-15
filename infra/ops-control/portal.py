@@ -108,7 +108,7 @@ def collect(client):
     for key,label,desired,aliases,url in ENVIRONMENTS:
         matches=[x for x in rows if x.get("name") in aliases] if aliases else []
         item={"environment":key,"label":label,"desired":desired,"url":url,
-              "provisioned":bool(aliases),"observed_at":captured,
+              "provisioned":bool(aliases),"observed_at":captured if aliases else None,
               "reason":environment_state(key)["reason"],
               "actual":None,"tag":None,
               "state":"not-provisioned" if not aliases else "unknown",
@@ -139,9 +139,17 @@ def decorate_environments(environments, p0):
     for item in environments or []:
         if not item.get("provisioned"):
             item["availability"]="not-provisioned"
+            item["observed_at"]=None
+            item.pop("host_observed_at",None)
             continue
         if item.get("state") in ("stopped", "stopping"):
             item["availability"]="stopped"
+            continue
+        if item.get("environment") != "production":
+            # P0 host evidence describes production only; never bind it to
+            # QA (or any other environment) by proximity.
+            item["availability"]="unknown"
+            item.pop("host_observed_at",None)
             continue
         if item.get("state") != "running" or host is None:
             item["availability"]="unknown"
@@ -158,6 +166,8 @@ def decorate_environments(environments, p0):
         if host.get("commit") or host.get("resources"):
             item["host_observed_at"]=((host.get("resources") or {}).get("captured")
                                       or host.get("observed_at"))
+        item["hostname"]=host.get("hostname")
+        item["node_id"]=host.get("node_id")
     return environments
 
 
@@ -173,13 +183,47 @@ def resource_evidence(value, captured, now):
         if type(value) is not dict:
             return None
         stamp=dt.datetime.fromisoformat(value["captured"])
-        if stamp.tzinfo is None or not -15<=(captured-stamp).total_seconds()<=180 or not -30<=(now-stamp).total_seconds()<=300:
+        if stamp.tzinfo is None or not -30<=(captured-stamp).total_seconds()<=180 or not -30<=(now-stamp).total_seconds()<=300:
             return None
         limits={"cpu_pct":100,"memory_pct":100,"root_disk_pct":100,"uptime_seconds":3153600000}
         valid={k:value[k] for k,limit in limits.items() if type(value.get(k)) is int and 0<=value[k]<=limit}
         return dict(valid,captured=stamp.isoformat()) if valid else None
     except (KeyError,ValueError,TypeError,OverflowError):
         return None
+
+P0_CONTAINER_ROLES = ("wordpress", "mariadb", "proxy")
+P0_CONTAINER_STATUSES = ("running", "paused", "restarting", "exited", "dead", "created")
+
+def _p0_containers(value):
+    if type(value) is not dict:
+        return None
+    out = {}
+    for role in P0_CONTAINER_ROLES:
+        row = value.get(role)
+        if type(row) is not dict:
+            out[role] = {"name": None, "status": "unknown"}
+            continue
+        name = row.get("name")
+        if name == "unknown" or not (isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}", name)):
+            name = None
+        status = row.get("status") if row.get("status") in P0_CONTAINER_STATUSES else "unknown"
+        out[role] = {"name": name, "status": status}
+    return out
+
+def _evidence_absent(exc):
+    """True only for a definitive absent object (NoSuchKey/404)."""
+    response = getattr(exc, "response", None)
+    if type(response) is dict:
+        error = response.get("Error")
+        code = error.get("Code") if type(error) is dict else None
+        if code in ("NoSuchKey", "404", "NotFound"):
+            return True
+        meta = response.get("ResponseMetadata")
+        if type(meta) is dict and meta.get("HTTPStatusCode") == 404:
+            return True
+    if getattr(exc, "code", None) == 404:
+        return True
+    return str(exc).strip() in ("NoSuchKey", "404", "NotFound")
 
 def catalog_evidence(value,captured,now):
     """Optional aggregate only; catalog presence does not verify provider coverage."""
@@ -265,43 +309,72 @@ def p0_evidence(value, now):
         if type(host) is not dict:
             return unknown
         commit = host.get("commit")
+        # Mounted-pointer is the only commit basis: host_observer never
+        # emits tracked=clean (no mounted git checkout exists there), so
+        # the former tracked/mounted-checkout path was dead. See Fase 4.
         verified = (isinstance(commit,str) and re.fullmatch(r"[a-f0-9]{40}",commit)
                     and host.get("mounts") == "verified"
                     and host.get("release_marker") == "clear"
-                    and (host.get("tracked") == "clean" or host.get("pointer") == "verified"))
+                    and host.get("pointer") == "verified")
         health = {k:host.get(k) if host.get(k) in P0_STATES else "unknown"
                   for k in ("wordpress","database","storefront","woo_store_api")}
         health["release_marker"] = host.get("release_marker") if host.get("release_marker") in ("clear","present") else "unknown"
         health["commit"] = commit if verified else None
-        health["commit_basis"] = ("mounted-checkout" if verified and host.get("tracked") == "clean"
-                                  else "mounted-pointer" if verified else "unknown")
-        health["observed_at"] = captured.isoformat()
+        health["commit_basis"] = "mounted-pointer" if verified else "unknown"
+        # Inner host capture time wins over the envelope time when present
+        # and coherent with it; never invent a fresher observation.
+        inner_stamp = None
+        for key in ("host_captured", "observed_at", "captured"):
+            raw_stamp = host.get(key)
+            if not isinstance(raw_stamp, str):
+                continue
+            try:
+                candidate = dt.datetime.fromisoformat(raw_stamp)
+            except ValueError:
+                continue
+            if candidate.tzinfo is None:
+                continue
+            if -30 <= (captured - candidate).total_seconds() <= 300:
+                inner_stamp = candidate
+                break
+        health["observed_at"] = (inner_stamp or captured).isoformat()
+        health["host_captured"] = inner_stamp.isoformat() if inner_stamp else None
+        hostname = host.get("hostname")
+        health["hostname"] = hostname if isinstance(hostname,str) and re.fullmatch(r"ip-[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}",hostname) else None
+        node_id = host.get("node_id") or host.get("managed_node")
+        health["node_id"] = node_id if isinstance(node_id,str) and re.fullmatch(r"mi-[0-9a-f]{17}",node_id) else None
+        health["containers"] = _p0_containers(host.get("containers"))
         health["resources"]=resource_evidence(host.get("resources"),captured,now)
         health["catalog"]=catalog_evidence(host.get("catalog"),captured,now) if verified else None
+        # Workflow isolation: one malformed row degrades only the workflow
+        # list to [], never the whole P0 production evidence to unknown.
         workflows = []
-        rows = value["workflows"]
-        if type(rows) is not list or len(rows) > len(P0_WORKFLOWS):
-            return unknown
-        seen = set()
-        for row in rows:
-            if type(row) is not dict or row.get("workflow") not in P0_WORKFLOWS or row["workflow"] in seen:
-                return unknown
-            seen.add(row["workflow"])
-            run = row.get("run_id")
-            sha = row.get("head_sha")
-            state = row.get("status")
-            conclusion = row.get("conclusion")
-            if (type(run) is not int or not 0 < run < 10**18 or not isinstance(sha,str)
-                or not re.fullmatch(r"[a-f0-9]{40}",sha) or state not in ("queued","in_progress","completed","waiting","pending","requested")
-                or conclusion not in (None,"success","failure","cancelled","skipped","timed_out","action_required","neutral","stale","startup_failure")):
-                return unknown
-            item={"workflow":row["workflow"],"run_id":run,"head_sha":sha,
-                  "status":state,"conclusion":conclusion}
-            item.update(workflow_detail(row,captured))
-            history=workflow_history(row.get("history"),row["workflow"],captured)
-            if history and all(history[0][k]==item[k] for k in ("run_id","head_sha","status","conclusion")):
-                item["history"]=history
-            workflows.append(item)
+        rows = value.get("workflows")
+        if type(rows) is list and len(rows) <= len(P0_WORKFLOWS):
+            seen = set()
+            parsed = []
+            valid = True
+            for row in rows:
+                if type(row) is not dict or row.get("workflow") not in P0_WORKFLOWS or row["workflow"] in seen:
+                    valid = False; break
+                seen.add(row["workflow"])
+                run = row.get("run_id")
+                sha = row.get("head_sha")
+                state = row.get("status")
+                conclusion = row.get("conclusion")
+                if (type(run) is not int or not 0 < run < 10**18 or not isinstance(sha,str)
+                    or not re.fullmatch(r"[a-f0-9]{40}",sha) or state not in ("queued","in_progress","completed","waiting","pending","requested")
+                    or conclusion not in (None,"success","failure","cancelled","skipped","timed_out","action_required","neutral","stale","startup_failure")):
+                    valid = False; break
+                item={"workflow":row["workflow"],"run_id":run,"head_sha":sha,
+                      "status":state,"conclusion":conclusion}
+                item.update(workflow_detail(row,captured))
+                history=workflow_history(row.get("history"),row["workflow"],captured)
+                if history and all(history[0][k]==item[k] for k in ("run_id","head_sha","status","conclusion")):
+                    item["history"]=history
+                parsed.append(item)
+            if valid:
+                workflows = parsed
         return {"state":"fresh" if age <= 300 else "stale","captured":captured.isoformat(),
                 "production":health,"workflows":workflows}
     except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
@@ -323,7 +396,9 @@ def read_p0(client, bucket, now):
             return p0_evidence(json.loads(raw),now)
         finally:
             stream.close()
-    except Exception:
+    except Exception as exc:
+        if _evidence_absent(exc):
+            return {"state":"missing","captured":None,"production":None,"workflows":[]}
         return unknown
 
 
@@ -353,7 +428,7 @@ def repository_evidence(value,captured,now):
     if stamp is None or not -30<=(now-stamp).total_seconds()<=3600: return None
     result={"captured":stamp.isoformat(),"pulls":None,"release":None,"main":None,"census_artifact":None,"store_artifacts":None}
     rows=value.get("store_artifacts")
-    if type(rows) is list and len(rows)<=2:
+    if type(rows) is list and len(rows)<=10:
         clean=[]; seen=set()
         for row in rows:
             if (type(row) is not dict or not all(type(row.get(k)) is int and 0<row[k]<10**16 for k in ("run_id","attempt"))
@@ -424,28 +499,66 @@ def p1_evidence(value, now):
             return unknown
         backup=None
         b=value.get("backup")
-        if type(b) is dict and b.get("state") in ("inventory-complete","incomplete"):
-            stamp=dt.datetime.fromisoformat(b["latest"])
-            expected=b.get("expected",6)
-            if (stamp.tzinfo is not None and stamp<=captured
-                and all(type(b.get(k)) is int and 0<=b[k]<=10**14 for k in ("count","files","bytes"))
-                and type(expected) is int and 1<=expected<=6 and b["files"]<=expected
-                and b["count"]>0
-                and (b["state"]!="inventory-complete" or (b["files"]==expected and b["bytes"]>0))):
-                backup={k:b[k] for k in ("state","count","latest","files","bytes")}
-                backup.update(expected=expected,integrity="not-verified",restore="not-verified")
-                latest=dt.datetime.fromisoformat(backup["latest"])
-                backup_age=(now-latest).total_seconds()
-                backup["freshness"]="fresh" if 0<=backup_age<=86400 else "stale"
+        if type(b) is dict and b.get("state") in ("inventory-complete","incomplete","missing"):
+            def _backup_source(candidate):
                 source=b.get("source")
                 if (type(source) is dict and isinstance(source.get("bucket"),str)
                         and re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]",source["bucket"])):
-                    backup["source"]={"bucket":source["bucket"],
+                    candidate["source"]={"bucket":source["bucket"],
                                       "prefix": source.get("prefix") if isinstance(source.get("prefix"),str) and re.fullmatch(r"[A-Za-z0-9/_-]{0,80}",source["prefix"]) else None}
                 # The 4 GB off-host contract has exactly four known objects;
                 # a producer-supplied lower count cannot redefine it.
-                if (backup.get("source") or {}).get("prefix")=="prod4gb/" and backup["expected"]!=4:
-                    backup=None
+                if (candidate.get("source") or {}).get("prefix")=="prod4gb/" and candidate["expected"]!=4:
+                    return None
+                return candidate
+            if b["state"]=="missing":
+                # Zero backup groups is a definitive inventory result, not
+                # "unknown" and not "incomplete": accept the minimal shape.
+                expected=b.get("expected",4)
+                if (type(b.get("count")) is int and b["count"]==0
+                        and b.get("files",0)==0 and b.get("bytes",0)==0
+                        and b.get("latest") is None and b.get("latest_attempt") is None
+                        and b.get("latest_complete") is None
+                        and type(expected) is int and 1<=expected<=6):
+                    backup=_backup_source({"state":"missing","count":0,"latest":None,
+                                           "latest_attempt":None,"latest_complete":None,
+                                           "files":0,"bytes":0,"expected":expected,
+                                           "integrity":"not-verified","restore":"not-verified",
+                                           "freshness":"missing"})
+            else:
+                stamp=dt.datetime.fromisoformat(b.get("latest_attempt") or b["latest"])
+                expected=b.get("expected",6)
+                complete_stamp=None; complete_ok=True
+                if "latest_complete" in b:
+                    if b["latest_complete"] is None:
+                        complete_stamp=None
+                    else:
+                        try:
+                            complete_stamp=dt.datetime.fromisoformat(b["latest_complete"])
+                        except (TypeError,ValueError,OverflowError):
+                            complete_ok=False
+                elif b["state"]=="inventory-complete":
+                    complete_stamp=stamp
+                if (complete_ok and stamp.tzinfo is not None and stamp<=captured
+                    and (complete_stamp is None or (complete_stamp.tzinfo is not None
+                         and complete_stamp<=stamp and complete_stamp<=captured))
+                    and all(type(b.get(k)) is int and 0<=b[k]<=10**14 for k in ("count","files","bytes"))
+                    and type(expected) is int and 1<=expected<=6 and b["files"]<=expected
+                    and b["count"]>0
+                    and (b["state"]!="inventory-complete" or (b["files"]==expected and b["bytes"]>0))):
+                    backup={"state":b["state"],"count":b["count"],"latest":stamp.isoformat(),
+                            "latest_attempt":stamp.isoformat(),
+                            "latest_complete":complete_stamp.isoformat() if complete_stamp else None,
+                            "files":b["files"],"bytes":b["bytes"],"expected":expected,
+                            "integrity":"not-verified","restore":"not-verified"}
+                    # Freshness follows the latest *complete* copy, not a
+                    # merely recent incomplete attempt.
+                    if complete_stamp is not None:
+                        backup_age=(now-complete_stamp).total_seconds()
+                        backup["freshness"]="fresh" if 0<=backup_age<=86400 else "stale"
+                    else:
+                        backup["freshness"]="stale"
+                    backup=_backup_source(backup)
         costs=None
         c=value.get("costs")
         if type(c) is dict and c.get("scope")=="account" and c.get("metric")=="UnblendedCost":
@@ -494,7 +607,10 @@ def read_p1(client,bucket,now):
             return p1_evidence(json.loads(raw),now) if len(raw)<=P0_MAX_BYTES else unknown
         finally:
             stream.close()
-    except Exception:
+    except Exception as exc:
+        if _evidence_absent(exc):
+            return {"state":"missing","captured":None,"backup":None,"costs":None,
+                    "release":{"decision":"blocked"}}
         return unknown
 
 
@@ -555,7 +671,9 @@ def read_p2(client,bucket,now):
             return p2_evidence(json.loads(raw),now) if len(raw)<=P0_MAX_BYTES else unknown
         finally:
             stream.close()
-    except Exception:
+    except Exception as exc:
+        if _evidence_absent(exc):
+            return {"state":"missing","captured":None,"agents":None}
         return unknown
 
 def github_fetch(path, method="GET", body=None, authorization=None):
@@ -677,7 +795,7 @@ def installed_release(p0, environments):
     host = p0.get("production") if type(p0.get("production")) is dict else {}
     production = {"target": "production", "sha": None, "state": "unknown",
                   "source": "host-evidence", "observed_at": None}
-    if (p0.get("state") == "fresh" and host.get("commit_basis") in ("mounted-checkout", "mounted-pointer")
+    if (p0.get("state") == "fresh" and host.get("commit_basis") == "mounted-pointer"
             and isinstance(host.get("commit"), str) and re.fullmatch(r"[a-f0-9]{40}", host["commit"])):
         production.update(sha=host["commit"], state="observed",
                           observed_at=host.get("observed_at") or p0.get("captured"))
@@ -699,7 +817,7 @@ def _installed_fingerprint(installed):
     for target in sorted(installed):
         row = installed.get(target)
         if type(row) is dict:
-            rows.append((target, row.get("sha"), row.get("state")))
+            rows.append((target, row.get("sha"), row.get("state"), row.get("observed_at")))
     return tuple(rows)
 
 
@@ -953,8 +1071,13 @@ def _release_ops_closeout(value, dispatch, now):
             "receipt_version_suffix": suffix}
 
 
-def _release_ops_ledger(text, now):
-    unavailable = {"state": "unavailable", "entries": 0, "latest": []}
+def _release_ops_ledger(text, now, installed_sha=None):
+    # installed_sha is the observed production release; anything else is
+    # treated as unknown (never inferred from the ledger itself).
+    if not (isinstance(installed_sha, str) and _RELEASE_SHA.fullmatch(installed_sha)):
+        installed_sha = None
+    unavailable = {"state": "unavailable", "entries": 0, "latest": [],
+                   "rollback_target": None, "previous_verified": None}
     rows = []
     for line in text.splitlines():
         if not line.strip():
@@ -998,15 +1121,33 @@ def _release_ops_ledger(text, now):
         rows.append(clean)
         if len(rows) > 10000:
             return unavailable
+    # Rollback semantics over ALL parsed rows (release_ledger.rollback_target):
+    # newest verified production success, and newest such success that is not
+    # the installed release. Computed before truncating to the latest window
+    # (20 entries stays well within the 1 MiB input / 4096-byte line caps).
+    previous_verified = None
+    rollback_target = None
+    for row in reversed(rows):
+        if (row["target"] == "production" and row["state"] == "succeeded"
+                and row["verified"] is True):
+            if previous_verified is None:
+                previous_verified = row["sha"]
+            if rollback_target is None and row["sha"] != installed_sha:
+                rollback_target = row["sha"]
+            if previous_verified is not None and rollback_target is not None:
+                break
     return {"state": "observed", "entries": len(rows),
-            "latest": list(reversed(rows[-5:]))}
+            "latest": list(reversed(rows[-20:])),
+            "rollback_target": rollback_target,
+            "previous_verified": previous_verified}
 
 
-def release_operations_evidence(client, bucket, now):
+def release_operations_evidence(client, bucket, now, installed_sha=None):
     # Sanitized dispatch/receipt/closeout/ledger view; never raises.
     result = {"state": "unknown", "dispatch": None, "history": None,
               "request": None, "receipt": None, "closeout": None,
-              "ledger": {"state": "unavailable", "entries": 0, "latest": []}}
+              "ledger": {"state": "unavailable", "entries": 0, "latest": [],
+                         "rollback_target": None, "previous_verified": None}}
     if client is None or not bucket:
         return result
     # The ledger has a fixed key and is read independently: its current
@@ -1014,7 +1155,7 @@ def release_operations_evidence(client, bucket, now):
     try:
         raw, _version = _release_ops_read(client, bucket, RELEASE_LEDGER_KEY,
                                           RELEASE_LEDGER_MAX_BYTES)
-        result["ledger"] = _release_ops_ledger(raw.decode("utf-8"), now)
+        result["ledger"] = _release_ops_ledger(raw.decode("utf-8"), now, installed_sha)
     except Exception:
         pass
     try:
@@ -1045,6 +1186,8 @@ def release_operations_evidence(client, bucket, now):
 
 def read_agents(client,bucket,now):
     unknown=bab_aggregate.aggregate(None)
+    if "sessions" not in unknown:
+        unknown=dict(unknown,sessions={"active":None,"unknown":None})
     if not bucket:
         return unknown
     try:
@@ -1058,8 +1201,17 @@ def read_agents(client,bucket,now):
             stream.close()
         if len(raw)>P0_MAX_BYTES:
             return unknown
-        return bab_aggregate.aggregate(json.loads(raw),now)
-    except Exception:
+        view=bab_aggregate.aggregate(json.loads(raw),now)
+        # Pass sessions through explicitly: valid aggregates already carry
+        # {active, unknown}; the unknown shape gains null sessions here so
+        # consumers never have to guess a missing key.
+        if type(view) is dict and "sessions" not in view:
+            view=dict(view,sessions={"active":None,"unknown":None})
+        return view
+    except Exception as exc:
+        if _evidence_absent(exc):
+            return {"state":"missing","captured":None,"agents":None,"counts":None,
+                    "sessions":{"active":None,"unknown":None}}
         return unknown
 
 
@@ -1145,17 +1297,21 @@ def overview(event, context):
             data["p2"]["agents"]["availability"]=("available" if qa.get("provisioned")
                                                  else "not-provisioned")
         try:
+            installed_rows=installed_release(data["p0"], data["environments"])
+        except Exception:
+            installed_rows=installed_release(None,None)
+        installed_sha=(installed_rows.get("production") or {}).get("sha")
+        try:
             artifacts=(data["p1"].get("repository") or {}).get("store_artifacts")
             data["github"] = release_center_evidence(
-                page=page, artifacts=artifacts,
-                installed=installed_release(data["p0"], data["environments"]))
+                page=page, artifacts=artifacts, installed=installed_rows)
         except Exception as exc:
             # Never leak exception text, tokens or raw responses.
             data["github"] = {"state": "unavailable", "reason": failure_reason(exc)}
         try:
-            data["release_operations"]=release_operations_evidence(boto3.client("s3",region_name=REGION),os.environ.get("P0_BUCKET"),dt.datetime.now(dt.timezone.utc))
+            data["release_operations"]=release_operations_evidence(boto3.client("s3",region_name=REGION),os.environ.get("P0_BUCKET"),dt.datetime.now(dt.timezone.utc),installed_sha=installed_sha)
         except Exception:
-            data["release_operations"]=release_operations_evidence(None,None,dt.datetime.now(dt.timezone.utc))
+            data["release_operations"]=release_operations_evidence(None,None,dt.datetime.now(dt.timezone.utc),installed_sha=installed_sha)
         try:
             data["agents"]=read_agents(boto3.client("s3",region_name=REGION),os.environ.get("P0_BUCKET"),dt.datetime.now(dt.timezone.utc))
         except Exception:

@@ -45,6 +45,12 @@ class PublishTests(unittest.TestCase):
                     "BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets")}}
             if cmd[1] == "list-objects-v2":
                 return {"Contents": [{"Key": pub.KEY, "ETag": "etag"}]}
+            if cmd[1] == "get-object":
+                # Existing object is older than the new aggregate, so the
+                # monotonic guard in publish() allows the conditional put.
+                existing = json.dumps(dict(aggregate(), generated_at=NOW - 3600)).encode()
+                Path(cmd[cmd.index("--outfile") + 1]).write_bytes(existing)
+                return {}
             if cmd[1] == "put-object":
                 return {"VersionId": "v1"}
             if cmd[1] == "head-object":
@@ -99,8 +105,8 @@ class RealBusIntegrationTests(unittest.TestCase):
                                         "open_dependencies": 0, "pending_messages": 1, "registered": 1, "stale": 0},
                              "errors": [], "generated_at": "2026-12-10T16:54:22Z",
                              "protocol_version": 1, "source_digest": "sha256:" + "b" * 64}}
-        raw = pub.render(document)
         now = dt.datetime.fromisoformat("2026-12-10T17:00:00+00:00")
+        raw = pub.render(document, now)
         readback = bab_aggregate.aggregate(json.loads(raw), now)
         self.assertEqual(readback["state"], "fresh")
         self.assertEqual(readback["sessions"], {"active": 0, "unknown": 1})
