@@ -158,3 +158,54 @@ El Bloque 10 (#725) quedó mergeado tras el despliegue y viaja en el siguiente c
 - **Resto visible en el después** (corregido en el Bloque 10, pendiente de
   desplegar): estiramiento de tarjetas de workspace y aviso literal `%1$d` de
   Action Scheduler en cada pantalla (supresión acotada a Intelligence).
+
+## Acreditación post-despliegue Gen5 (2026-12-15, A3)
+
+Release vivo: `db61e5b0…-93fddb83…` (journal `succeeded` 2026-12-15T22:06:54Z).
+Contiene #733 (reescritura HTTP de categorías), #729, Bloques UX 1–13 y
+Control #730/#732.
+
+- **Infra (una pasada post-swap, A3 22:17Z):** `verify()` del adapter exit 0;
+  fingerprint de `CatalogProxy.php`
+  `c3a53a96bf10d8dd3464673759f7613d5aea4995711a9d50873bc3fa46db1ffc` en
+  `db61e5b0` y en vivo; hashes en vivo de `CategoryNameMapper.php`
+  (`ecf2d4aedfbf3c36fe960b2271d404b966f86e0bc74b9dee6567b64203090994`) y
+  `DropifyCategoryNameFilter.php`
+  (`bb09bbb820d6c727950974a8bf6e91a855d49169ce49737e44bbf2fa8b243d25`)
+  coinciden con `db61e5b0` (reescritura #733 desplegada; vendor
+  `hook_count=0` por diseño); mounts RO del release Gen5, redes
+  `172.19.0.3`+`172.30.246.3`; servicios nginx/docker/containerd/
+  wp-proxy/commerce-proxy activos; HTTP 8080=301, login=200, admin=302;
+  gateway dual healthy (dropi+mercadopago ok), sets de nft poblados;
+  credencial errónea falla cerrado; sondas en vivo Dropi 401 `errno=0` /
+  Mercado Pago 403 `errno=0`. La primera sección `readlink` del script
+  imprimió vacía como `ubuntu` (permisos); el fingerprint se confirmó con
+  `sudo` y la pasada se completó.
+- **Visual (Browser, Chrome real, solo lectura, 5 páginas PASS):** sin
+  redirección a login, literal `%1$d` ausente del contenido principal en
+  todas, sin errores de consola tras la carga. Dashboard / Resumen
+  ejecutivo con KPIs «Productos observados», «Observaciones guardadas»,
+  «Última captura 15/12/2026 13:25» y «Avance vs referencia», y
+  «Consulta UTC 2026-12-15T22:22:57Z»; Catálogo con «Mostrando 1–50 de
+  9.988 productos · Página 1 de 200» y filtros etiquetados; Captura con
+  badge «Solicitud de censo: Activa», su frase de no confirmación y
+  «Última observación UTC 2026-12-15T18:25:30Z»; Mercado muestra la línea
+  de publicación deshabilitada (sin `<h3>`, badge «Automático no
+  habilitado»); las tres subsecciones del Embudo («Ranking observado»,
+  «Política de recomendación comercial», «Embudo comercial observado»)
+  muestran «Publicación automática no habilitada.» — el formato de tarjeta
+  tabular llega con el Bloque 14.
+- **Contraste de categorías A4 (Chrome, 22:13Z): PASS.** Categorías
+  1247/1248, conjuntos ID==nombre idénticos 10/10 filas; incidente cerrado.
+  Causa raíz: vendor sin hook → reescritura en capa HTTP (#733).
+- **Mergeado, no desplegado:** Bloque 14 (#735, `c804c684`) + fix de stdout
+  del wrapper (#736, `801551d9`) en `main`, con despachos Full CI
+  autoritativos exitosos (runs 49665750935 SHA `e9fc3892` y 49666415523
+  SHA `6d117a26`, intento 1); wrapper del host reinstalado con pin
+  `534470592534ae2014d56094572a7a613b9b0bcf530c8e78a86abd8442804601`
+  (697B, 0755; staged-hash + rename atómico + guard verificados; backup
+  del wrapper anterior conservado). Acreditación en vivo del Bloque 14
+  pendiente del despacho Gen6 por A2 desde un SHA definitivo que contenga
+  `c804c684`.
+- **Capturas:** acreditación solo textual, sin imágenes versionadas (los
+  datos comerciales reales quedan fuera de Git), como en Gen3.
