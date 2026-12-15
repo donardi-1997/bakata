@@ -29,7 +29,7 @@ from pathlib import Path
 from cryptography import x509
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, padding
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.x509 import ReasonFlags
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
@@ -63,6 +63,12 @@ APPROVAL_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 OP_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 PIN_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 STATES = ("reserved", "issued", "installed", "retired", "revoked", "abandoned")
+# Canonical host destination (runtime: research_reader_identity.py PKI parent).
+READER_DEST = Path("/etc/bakata/research/reader-identity")
+INIT_JOURNAL_SCHEMA = "bakata-reader-pki-init-journal-v1"
+INIT_STEPS = ("ca-generated", "envelope-sealed", "envelope-published",
+              "envelope-copy2-sealed", "crl-published", "ca-published",
+              "inventory-published", "receipt-published")
 
 
 def require(ok, message="Rejected"):
@@ -233,6 +239,10 @@ def read_bounded(path, limit=MAX_FILE):
     with os.fdopen(fd, "rb") as s:
         st = os.fstat(s.fileno())
         require(stat.S_ISREG(st.st_mode) and st.st_size <= limit, "Bad material file")
+        require(st.st_nlink == 1, "Material file nlink != 1")
+        if os.name == "posix":
+            euid = os.geteuid() if hasattr(os, "geteuid") else os.getuid()
+            require(st.st_uid == euid, "Material file owner mismatch")
         raw = s.read(limit + 1)
         require(len(raw) <= limit, "Oversized material file")
         return raw
@@ -242,8 +252,10 @@ def read_bounded(path, limit=MAX_FILE):
 def vault_lock(vault):
     vault = Path(vault)
     ensure_private_dir(vault)
+    check_parents_private(vault)
     lockpath = vault / ".lock"
-    fd = os.open(lockpath, os.O_RDWR | os.O_CREAT, 0o600)
+    lock_flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lockpath, lock_flags, 0o600)
     if os.name == "posix":
         os.chmod(lockpath, 0o600)
     try:
@@ -271,6 +283,30 @@ def inventory_path(vault):
     return Path(vault) / "inventory.json"
 
 
+def ledger_sha256(inv):
+    """Canonical digest of the whole ledger (inventory document)."""
+    raw = json.dumps(inv, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def add_ledger_fields(receipt, inv):
+    """SubQ-B1: every issuer receipt binds crl_number + ledger digest."""
+    receipt["crl_number"] = int(inv["crl_number"])
+    receipt["ledger_sha256"] = ledger_sha256(inv)
+    return receipt
+
+
+def require_ledger_floor(inv, expected_crl_number=None,
+                         expected_ledger_sha256=None):
+    if expected_crl_number is not None:
+        require(int(inv["crl_number"]) >= int(expected_crl_number),
+                "Ledger CRL number below pinned floor")
+    if expected_ledger_sha256 is not None:
+        require(PIN_RE.match(str(expected_ledger_sha256))
+                and ledger_sha256(inv) == str(expected_ledger_sha256).lower(),
+                "Ledger digest mismatch with pinned ledger_sha256")
+
+
 def load_inventory(vault):
     p = inventory_path(vault)
     if not os.path.lexists(p):
@@ -279,6 +315,33 @@ def load_inventory(vault):
     require(inv.get("schema") == INVENTORY_SCHEMA, "Inventory schema")
     require(set(inv) == {"schema", "environment", "generation", "ca_sha256",
                          "crl_number", "entries", "init_op_id"}, "Inventory fields")
+    # SubQ-B1: a joint inventory+CRL rollback must be detected. When a CRL
+    # file is present its CRLNumber must equal the inventory's exactly
+    # (equality, validated under the inventoried CA pin) -- never merely
+    # present. This is the single mechanism every mutating op passes
+    # through (vault_lock -> load_inventory), so a stale CRL can never be
+    # re-signed under a lower number.
+    crl_path = Path(vault) / "crl.pem"
+    if os.path.lexists(crl_path):
+        ca = load_ca(vault)
+        require(fingerprint(ca) == inv["ca_sha256"],
+                "Inventory/CA mismatch loading ledger")
+        crl = x509.load_pem_x509_crl(read_bounded(crl_path))
+        # Signature + AKI + number equality here; the validity window is
+        # enforced by the verifying ops, so an expired CRL remains
+        # diagnosable by check-expiry instead of masking the ledger load.
+        aki = crl.extensions.get_extension_for_class(
+            x509.AuthorityKeyIdentifier).value.key_identifier
+        ski = ca.extensions.get_extension_for_class(
+            x509.SubjectKeyIdentifier).value.digest
+        require(aki is not None and aki == ski, "CRL AKI != CA SKI")
+        ca.public_key().verify(crl.signature, crl.tbs_certlist_bytes,
+                               ec.ECDSA(crl.signature_hash_algorithm))
+        number = crl.extensions.get_extension_for_class(
+            x509.CRLNumber).value.crl_number
+        require(number == int(inv["crl_number"]),
+                "Inventory/CRL number mismatch (rollback suspected): "
+                "ledger=%s crl=%s" % (inv["crl_number"], number))
     return inv
 
 
@@ -330,8 +393,21 @@ def subject_cn(cert):
     return attrs[0].value
 
 
-def validate_issuer(ca_cert, pin=None, now=None):
-    """Exact CA contract; returns public receipt fields."""
+def require_pin(pin):
+    """B4: a CA pin is mandatory everywhere verification is requested."""
+    require(pin is not None and PIN_RE.match(str(pin)),
+            "expected_ca_pin required (64-hex SHA-256 DER pin)")
+    return str(pin).lower()
+
+
+def validate_issuer(ca_cert, pin, now=None):
+    """Exact CA contract; pin is mandatory. Returns public receipt fields.
+
+    Internal construction self-checks pass pin=fingerprint(cert) explicitly;
+    that equality is tautological there by design. Every public entry point
+    (issue/rotate, revoke, verify, host install/verify) requires the caller
+    to supply the independently pinned CA fingerprint and rejects any other.
+    """
     now = trunc(now or utcnow())
     cn = subject_cn(ca_cert)
     require(CA_CN_RE.match(cn), "CA CN not the reader CA pattern")
@@ -356,9 +432,8 @@ def validate_issuer(ca_cert, pin=None, now=None):
         pass
     start, end = validity(ca_cert)
     require(end - start <= timedelta(days=365) and end > start, "CA validity window")
-    if pin is not None:
-        require(PIN_RE.match(pin), "CA pin format")
-        require(fingerprint(ca_cert) == pin.lower(), "CA pin mismatch")
+    require_pin(pin)
+    require(fingerprint(ca_cert) == str(pin).lower(), "CA pin mismatch")
     # Self-signature.
     ca_cert.public_key().verify(ca_cert.signature, ca_cert.tbs_certificate_bytes,
                                 ec.ECDSA(ca_cert.signature_hash_algorithm))
@@ -366,7 +441,18 @@ def validate_issuer(ca_cert, pin=None, now=None):
             "ca_not_before": start.isoformat(), "ca_not_after": end.isoformat()}
 
 
-def validate_leaf(leaf, ca_cert, now=None, crl=None, pin=None):
+def validate_leaf(leaf, ca_cert, now=None, crl=None, pin=None,
+                  expected_crl_number=None, require_crl=False):
+    """Exact leaf contract under a pinned CA.
+
+    CRL semantics (B4): when a CRL is supplied (or require_crl is set),
+    expected_crl_number is mandatory and is a monotonic floor: the CRL read
+    must carry CRLNumber >= expected_crl_number. A floor (not equality) is
+    used at verify time because a newer CRL may legitimately have been
+    published after the pin was taken; install paths additionally require
+    exact equality with the number bound in the issuance receipt.
+    """
+    require_pin(pin)
     now = trunc(now or utcnow())
     info = validate_issuer(ca_cert, pin=pin, now=now)
     require(subject_cn(leaf) == LEAF_CN, "Leaf CN")
@@ -402,8 +488,11 @@ def validate_leaf(leaf, ca_cert, now=None, crl=None, pin=None):
     require(0 < leaf.serial_number < (1 << 159), "Leaf serial range")
     revoked = False
     crl_number = None
+    require(not require_crl or crl is not None,
+            "CRL required for verification (expected_crl_number pinned)")
     if crl is not None:
-        crl_number = validate_crl(crl, ca_cert, now=now)
+        crl_number = validate_crl(crl, ca_cert, pin=pin, now=now,
+                                  expected_crl_number=expected_crl_number)
         revoked = crl.get_revoked_certificate_by_serial_number(
             leaf.serial_number) is not None
         require(not revoked, "Leaf is revoked in CRL")
@@ -417,9 +506,11 @@ def validate_leaf(leaf, ca_cert, now=None, crl=None, pin=None):
     return info
 
 
-def validate_crl(crl, ca_cert, now=None):
+def validate_crl(crl, ca_cert, pin, now=None, expected_crl_number=None):
+    """CRL contract under the pinned CA; expected number is a >= floor."""
+    require_pin(pin)
     now = trunc(now or utcnow())
-    info = validate_issuer(ca_cert, now=now)
+    info = validate_issuer(ca_cert, pin=pin, now=now)
     issuer_name = getattr(crl, "issuer_name", None)
     if issuer_name is not None:
         require(issuer_name == ca_cert.subject, "CRL issuer != CA subject")
@@ -433,6 +524,11 @@ def validate_crl(crl, ca_cert, now=None):
                                 ec.ECDSA(crl.signature_hash_algorithm))
     crl.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier)
     number = crl.extensions.get_extension_for_class(x509.CRLNumber).value.crl_number
+    require(expected_crl_number is None or int(expected_crl_number) >= 1,
+            "Expected CRL number absent")
+    if expected_crl_number is not None:
+        require(number >= int(expected_crl_number),
+                "CRL number below pinned floor")
     this_update, next_update = crl_validity(crl)
     require(this_update <= now < next_update, "CRL not currently valid")
     require(next_update <= this_update + timedelta(days=120), "CRL window >120d")
@@ -460,7 +556,8 @@ def make_ca(now=None, generation=1):
                .not_valid_before(start)
                .not_valid_after(start + timedelta(days=365)))
     cert = _ca_extensions(builder, key.public_key()).sign(key, hashes.SHA256())
-    validate_issuer(cert, now=start + SKEW)
+    # Construction self-check only (tautological pin); public ops pin before use.
+    validate_issuer(cert, pin=fingerprint(cert), now=start + SKEW)
     return key, cert
 
 
@@ -544,6 +641,8 @@ def aad_bytes(version, purpose, environment, generation, op_id,
 
 def seal_vault(plaintext, recipient_pub, *, purpose, environment, generation,
                op_id, ca_sha256, version=1):
+    require(isinstance(recipient_pub, rsa.RSAPublicKey),
+            "Recipient must be an RSA public key")
     require(recipient_pub.key_size >= MIN_RSA_BITS, "Recipient RSA below 3072 bits")
     pin = spki_sha256(recipient_pub)
     aad = aad_bytes(version, purpose, environment, generation, op_id,
@@ -616,7 +715,9 @@ def seal_vault_file(path, plaintext, recipient_pub, **kw):
 
 def load_recipient_pub(path, expected_pin=None):
     pub = serialization.load_pem_public_key(read_bounded(path))
-    require(hasattr(pub, "key_size") and pub.key_size >= MIN_RSA_BITS,
+    require(isinstance(pub, rsa.RSAPublicKey),
+            "Recipient must be an RSA public key")
+    require(pub.key_size >= MIN_RSA_BITS,
             "Recipient RSA below 3072 bits")
     if expected_pin is not None:
         require(PIN_RE.match(expected_pin) and spki_sha256(pub) == expected_pin.lower(),
@@ -626,7 +727,8 @@ def load_recipient_pub(path, expected_pin=None):
 
 def load_recipient_priv(path, expected_pin=None):
     key = serialization.load_pem_private_key(read_bounded(path), password=None)
-    require(hasattr(key, "public_key"), "Recipient private key")
+    require(isinstance(key, rsa.RSAPrivateKey),
+            "Recipient must be an RSA private key")
     if expected_pin is not None:
         require(PIN_RE.match(expected_pin)
                 and spki_sha256(key.public_key()) == expected_pin.lower(),
@@ -647,41 +749,215 @@ def public_receipt(**kw):
     return out
 
 
+def init_journal_path(vault):
+    return Path(vault) / "init-ca-journal.json"
+
+
+def load_init_journal(vault):
+    p = init_journal_path(vault)
+    if not os.path.lexists(p):
+        return None
+    doc = json.loads(read_bounded(p).decode())
+    require(doc.get("schema") == INIT_JOURNAL_SCHEMA, "Init journal schema")
+    require(set(doc) == {"schema", "op_id", "approval_ref", "generation",
+                         "recipient_spki_sha256", "ca_sha256", "ca_pem",
+                         "envelope", "crl_pem", "crl_number",
+                         "copy2_requested", "completed"}, "Init journal fields")
+    return doc
+
+
+def _save_init_journal(vault, doc):
+    write_atomic(init_journal_path(vault),
+                 json.dumps(doc, sort_keys=True).encode() + b"\n", 0o600)
+
+
+def _init_step_done(doc, step):
+    return step in doc.get("completed", {})
+
+
+def _init_mark(doc, step, now):
+    require(step in INIT_STEPS, "Init step")
+    doc["completed"][step] = trunc(now).isoformat() if now else utcnow().isoformat()
+
+
+def _init_incompatible(step, detail):
+    raise ValueError(
+        "init-ca incompatible partial state at step %s: %s (no regeneration; "
+        "reconcile the vault explicitly)" % (step, detail))
+
+
+def _init_ensure_file(path, raw, step, mode=0o400):
+    """Write raw exclusively, or validate an existing file bytes-equal."""
+    if os.path.lexists(path):
+        require(read_bounded(Path(path)) == raw,
+                "artifact does not match init journal at step " + step)
+        return False
+    write_new(Path(path), raw, mode)
+    return True
+
+
 def op_init_ca(vault, recipient_pub_path, recipient_pin, generation, op_id,
-               approval_ref, copy2=None, now=None):
+               approval_ref, copy2=None, now=None, fault=lambda phase: None):
+    """Resumable CA bootstrap (B3), journalled per op_id with fsynced steps.
+
+    The generation commit point is a single atomic journal write carrying
+    only public/encrypted payloads: the CA public PEM, the sealed envelope
+    (ciphertext) and CRL #1 PEM. The CA private key exists in clear only in
+    memory of the first run before that write; it is never persisted in
+    clear and never needed again. Re-running with the same op_id resumes
+    the first unpublished step from the journal payloads, reusing the same
+    CA. Any artifact contradicting the journal (or a partial vault with no
+    journal) is an explicit incompatible-state error naming the exact step;
+    a second CA is never generated for the same op_id.
+    """
     now = trunc(now or utcnow())
     require(APPROVAL_RE.match(approval_ref or ""), "approval_ref")
     require(OP_RE.match(op_id or ""), "op_id")
+    require(PIN_RE.match(recipient_pin or ""), "recipient_pin")
+    generation = int(generation)
     vault = Path(vault)
     ensure_private_dir(vault)
     with vault_lock(vault):
-        require(not load_inventory(vault), "Vault already initialized")
-        require(not os.path.lexists(vault / "ca.pem"), "Vault CA exists")
         pub = load_recipient_pub(Path(recipient_pub_path), recipient_pin)
-        key, cert = make_ca(now=now, generation=generation)
-        inv = new_inventory(cert, generation)
-        inv["init_op_id"] = op_id
-        env = seal_vault_file(
-            vault / "ca-envelope.json", key_pem(key), pub,
-            purpose="reader-ca", environment=ENV, generation=generation,
-            op_id=op_id, ca_sha256=fingerprint(cert))
-        if copy2 is not None:
-            write_new(Path(copy2), json.dumps(env, sort_keys=True).encode() + b"\n",
-                      0o600)
-        write_new(vault / "ca.pem", pem(cert), 0o400)
-        save_inventory(vault, inv)
-        # Initial empty CRL is number 1; revoke advances it monotonically.
-        crl = make_crl(key, cert, [], 1, now=now)
-        write_atomic(vault / "crl.pem", pem_crl(crl), 0o400)
-        receipt = public_receipt(state="READER_CA_INITIALIZED", op_id=op_id,
-                                 approval_ref=approval_ref,
-                                 generation=int(generation),
-                                 **validate_issuer(cert, now=now),
-                                 recipient_spki_sha256=spki_sha256(pub),
-                                 envelope_copies=2 if copy2 else 1)
+        doc = load_init_journal(vault)
+        inv_existing = load_inventory(vault)
+        if doc is None:
+            if inv_existing is not None:
+                if inv_existing.get("init_op_id") == op_id and os.path.lexists(
+                        vault / "receipt-init-ca.json"):
+                    receipt = json.loads(read_bounded(
+                        vault / "receipt-init-ca.json").decode())
+                    require(receipt.get("op_id") == op_id
+                            and receipt.get("ca_sha256")
+                            == inv_existing["ca_sha256"],
+                            "Existing init receipt mismatch")
+                    return receipt  # idempotent: legacy complete vault
+                _init_incompatible(
+                    "inventory-published",
+                    "inventory exists without an init journal")
+            for artifact, step in (("ca-envelope.json", "envelope-published"),
+                                   ("ca.pem", "ca-published"),
+                                   ("crl.pem", "crl-published")):
+                if os.path.lexists(vault / artifact):
+                    _init_incompatible(step, artifact + " exists without an "
+                                       "init journal")
+            key, cert = make_ca(now=now, generation=generation)
+            env = seal_vault(key_pem(key), pub, purpose="reader-ca",
+                             environment=ENV, generation=generation,
+                             op_id=op_id, ca_sha256=fingerprint(cert))
+            # Initial empty CRL is number 1; revoke advances it monotonically.
+            # It is public, so it is sealed into the journal payload while
+            # the key is still in memory; resume never needs the key again.
+            crl = make_crl(key, cert, [], 1, now=now)
+            del key
+            doc = {"schema": INIT_JOURNAL_SCHEMA, "op_id": op_id,
+                   "approval_ref": approval_ref, "generation": generation,
+                   "recipient_spki_sha256": spki_sha256(pub),
+                   "ca_sha256": fingerprint(cert),
+                   "ca_pem": pem(cert).decode(),
+                   "envelope": env, "crl_pem": pem_crl(crl).decode(),
+                   "crl_number": 1,
+                   "copy2_requested": copy2 is not None, "completed": {}}
+            _init_mark(doc, "ca-generated", now)
+            _init_mark(doc, "envelope-sealed", now)
+            _save_init_journal(vault, doc)
+            fault("ca-generated")
+            fault("envelope-sealed")
+        else:
+            require(doc["op_id"] == op_id,
+                    "init-ca journal belongs to a different op_id at step "
+                    "ca-generated (no regeneration)")
+            require(doc["approval_ref"] == approval_ref,
+                    "init-ca approval_ref mismatch on resume at step "
+                    "ca-generated")
+            require(int(doc["generation"]) == generation,
+                    "init-ca generation mismatch on resume at step "
+                    "ca-generated")
+            require(doc["recipient_spki_sha256"] == recipient_pin.lower(),
+                    "init-ca recipient pin mismatch on resume at step "
+                    "ca-generated")
+            require(bool(doc["copy2_requested"]) == (copy2 is not None),
+                    "init-ca copy2 mismatch on resume at step "
+                    "envelope-copy2-sealed")
+            cert = x509.load_pem_x509_certificate(doc["ca_pem"].encode())
+            require(fingerprint(cert) == doc["ca_sha256"],
+                    "Init journal CA fingerprint mismatch at step ca-generated")
+            env = doc["envelope"]
+            require(env.get("ca_sha256") == doc["ca_sha256"]
+                    and env.get("op_id") == op_id
+                    and env.get("generation") == generation,
+                    "Init journal envelope mismatch at step envelope-sealed")
+        cert = x509.load_pem_x509_certificate(doc["ca_pem"].encode())
+        env_bytes = json.dumps(doc["envelope"], sort_keys=True).encode() + b"\n"
+        # envelope-published
+        _init_ensure_file(vault / "ca-envelope.json", env_bytes,
+                          "envelope-published", 0o600)
+        if not _init_step_done(doc, "envelope-published"):
+            _init_mark(doc, "envelope-published", now)
+            _save_init_journal(vault, doc)
+        fault("envelope-published")
+        # envelope-copy2-sealed
+        if doc["copy2_requested"]:
+            _init_ensure_file(Path(copy2), env_bytes,
+                              "envelope-copy2-sealed", 0o600)
+            if not _init_step_done(doc, "envelope-copy2-sealed"):
+                _init_mark(doc, "envelope-copy2-sealed", now)
+                _save_init_journal(vault, doc)
+            fault("envelope-copy2-sealed")
+        else:
+            if not _init_step_done(doc, "envelope-copy2-sealed"):
+                _init_mark(doc, "envelope-copy2-sealed", now)
+                _save_init_journal(vault, doc)
+        # crl-published
+        crl_raw = doc["crl_pem"].encode()
+        crl_obj = x509.load_pem_x509_crl(crl_raw)
+        require(validate_crl(crl_obj, cert, pin=doc["ca_sha256"], now=now,
+                             expected_crl_number=1) == 1,
+                "Init CRL mismatch at step crl-published")
+        _init_ensure_file(vault / "crl.pem", crl_raw, "crl-published", 0o400)
+        if not _init_step_done(doc, "crl-published"):
+            _init_mark(doc, "crl-published", now)
+            _save_init_journal(vault, doc)
+        fault("crl-published")
+        # ca-published
+        _init_ensure_file(vault / "ca.pem", doc["ca_pem"].encode(),
+                          "ca-published", 0o400)
+        if not _init_step_done(doc, "ca-published"):
+            _init_mark(doc, "ca-published", now)
+            _save_init_journal(vault, doc)
+        fault("ca-published")
+        # inventory-published
+        inv = load_inventory(vault)
+        if inv is None:
+            inv = new_inventory(cert, generation)
+            inv["init_op_id"] = op_id
+            save_inventory(vault, inv)
+            _init_mark(doc, "inventory-published", now)
+            _save_init_journal(vault, doc)
+        else:
+            require(inv.get("ca_sha256") == doc["ca_sha256"]
+                    and inv.get("init_op_id") == op_id
+                    and int(inv.get("generation", -1)) == generation,
+                    "Inventory mismatch at step inventory-published")
+            if not _init_step_done(doc, "inventory-published"):
+                _init_mark(doc, "inventory-published", now)
+                _save_init_journal(vault, doc)
+        fault("inventory-published")
+        # receipt-published (public data only; safe to re-derive on resume)
+        receipt = public_receipt(
+            state="READER_CA_INITIALIZED", op_id=op_id,
+            approval_ref=approval_ref, generation=generation,
+            **validate_issuer(cert, pin=doc["ca_sha256"], now=now),
+            recipient_spki_sha256=spki_sha256(pub),
+            envelope_copies=2 if doc["copy2_requested"] else 1)
+        add_ledger_fields(receipt, inv)
         write_atomic(vault / "receipt-init-ca.json",
                      json.dumps(receipt, sort_keys=True).encode() + b"\n", 0o600)
+        _init_mark(doc, "receipt-published", now)
+        _save_init_journal(vault, doc)
+        fault("receipt-published")
         return receipt
+
 
 
 def _unseal_ca(vault, ca_cert, decrypt_key_path, recipient_pin):
@@ -698,25 +974,59 @@ def _unseal_ca(vault, ca_cert, decrypt_key_path, recipient_pin):
                        generation=inv["generation"], op_id=inv["init_op_id"],
                        ca_sha256=fingerprint(ca_cert),
                        recipient_pin=recipient_pin)
-    key = serialization.load_pem_private_key(plain, password=None)
-    del plain
+    # Best-effort wipe of our plaintext copy (bytearray) after parsing;
+    # the parsed key object itself holds immutable ints and cannot be
+    # wiped through the cryptography API -- callers drop it (del) promptly.
+    buf = bytearray(plain)
+    try:
+        key = serialization.load_pem_private_key(bytes(buf), password=None)
+    finally:
+        for i in range(len(buf)):
+            buf[i] = 0
+        del buf, plain
     return key, env
 
 
 def op_issue(vault, csr_path, out_dir, decrypt_key_path, recipient_pin, op_id,
-             approval_ref, now=None, mode="issue"):
+             approval_ref, now=None, mode="issue", fault=lambda phase: None,
+             *, expected_ca_pin, expected_crl_number=None,
+             expected_ledger_sha256=None):
+    """Issue/rotate under a mandatory independent CA pin (B4).
+
+    The serial is reserved and fsynced in the locked inventory BEFORE
+    signing. A cut after reservation strands a `reserved` entry that must
+    be abandoned (never-signed attestation) or revoked (signature may have
+    exited) before any reissue; serials are never reused (B2).
+    expected_crl_number, when given, is a >= floor on the inventory CRL
+    number; the issued receipt binds the exact bundle CRL number.
+    """
     now = trunc(now or utcnow())
+    require_pin(expected_ca_pin)
     require(APPROVAL_RE.match(approval_ref or ""), "approval_ref")
     require(OP_RE.match(op_id or ""), "op_id")
     vault, out_dir = Path(vault), Path(out_dir)
     ca = load_ca(vault)
+    require(fingerprint(ca) == str(expected_ca_pin).lower(),
+            "CA pin mismatch (expected_ca_pin)")
     csr = x509.load_pem_x509_csr(read_bounded(Path(csr_path)))
     csr_info = validate_csr(csr)
     ensure_private_dir(out_dir)
     with vault_lock(vault):
         inv = load_inventory(vault)
         require(inv and inv["ca_sha256"] == fingerprint(ca), "Inventory/CA mismatch")
-        validate_issuer(ca, pin=inv["ca_sha256"], now=now)
+        require(inv["ca_sha256"] == str(expected_ca_pin).lower(),
+                "CA pin mismatch with inventory")
+        if expected_crl_number is not None:
+            require(int(inv["crl_number"]) >= int(expected_crl_number),
+                    "Inventory CRL number below pinned floor")
+        require_ledger_floor(inv, expected_ledger_sha256=(
+            expected_ledger_sha256))
+        # No silent overwrite (hardening): the bundle directory must be
+        # empty before reserving/signing, so a retry cannot clobber a
+        # previously issued bundle under a new serial.
+        require(not list(out_dir.iterdir()),
+                "Issue output directory not empty")
+        validate_issuer(ca, pin=expected_ca_pin, now=now)
         key, env = _unseal_ca(vault, ca, decrypt_key_path, recipient_pin)
         require(spki_der(key.public_key()) == spki_der(ca.public_key()), "CA pair")
         serial = random_unique_serial(inv)
@@ -727,16 +1037,23 @@ def op_issue(vault, csr_path, out_dir, decrypt_key_path, recipient_pin, op_id,
                  "created_at": now.isoformat(), "updated_at": now.isoformat()}
         inv["entries"].append(entry)
         save_inventory(vault, inv)  # reservation durable BEFORE signing
+        fault("serial-reserved")
         leaf = issue_leaf(key, ca, csr, serial, now=now)
-        info = validate_leaf(leaf, ca, now=now)
+        info = validate_leaf(leaf, ca, now=now, pin=expected_ca_pin)
         entry.update({"leaf_sha256": info["leaf_sha256"],
                       "not_before": info["leaf_not_before"],
                       "not_after": info["leaf_not_after"]})
+        fault("leaf-signed")
         transition(inv, entry, "issued", now)
         save_inventory(vault, inv)
+        fault("issued-recorded")
         # Refresh CRL copy for the issued bundle (number kept; revoke advances).
         revoked = [e for e in inv["entries"] if e["state"] == "revoked"]
         crl = make_crl(key, ca, revoked, max(1, inv["crl_number"]), now=now)
+        # Bind the exact CRL number into the leaf info/receipt (B4) and
+        # re-validate the leaf against that CRL under the pin.
+        info = validate_leaf(leaf, ca, now=now, crl=crl, pin=expected_ca_pin,
+                             expected_crl_number=max(1, inv["crl_number"]))
         for fname, raw, m in (("ca.pem", pem(ca), 0o400),
                               ("leaf.pem", pem(leaf), 0o400),
                               ("crl.pem", pem_crl(crl), 0o400)):
@@ -744,6 +1061,7 @@ def op_issue(vault, csr_path, out_dir, decrypt_key_path, recipient_pin, op_id,
         receipt = public_receipt(state="READER_LEAF_ISSUED", op_id=op_id,
                                  approval_ref=approval_ref, mode=mode,
                                  generation=inv["generation"], **info)
+        add_ledger_fields(receipt, inv)
         write_atomic(out_dir / "receipt.json",
                      json.dumps(receipt, sort_keys=True).encode() + b"\n", 0o600)
         del key
@@ -754,9 +1072,126 @@ def pem_crl(crl):
     return crl.public_bytes(serialization.Encoding.PEM)
 
 
-def op_revoke(vault, serial_text, reason_field, decrypt_key_path, recipient_pin,
-              op_id, approval_ref, out_crl=None, now=None):
+def _entry_age_seconds(entry, now):
+    try:
+        created = datetime.fromisoformat(entry["created_at"])
+    except Exception:
+        return None
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return max(0, int((now - created).total_seconds()))
+
+
+def list_reservations(vault, now=None, state=None):
+    """List ledger entries by state/age (B2 reconciliation surface)."""
     now = trunc(now or utcnow())
+    require(state is None or state in STATES, "Bad ledger state filter")
+    inv = load_inventory(Path(vault))
+    require(inv, "Vault not initialized")
+    rows = []
+    for e in inv["entries"]:
+        if state is not None and e["state"] != state:
+            continue
+        rows.append({"serial": e["serial"], "state": e["state"],
+                     "op_id": e.get("op_id"),
+                     "approval_ref": e.get("approval_ref"),
+                     "mode": e.get("mode"),
+                     "created_at": e.get("created_at"),
+                     "updated_at": e.get("updated_at"),
+                     "age_seconds": _entry_age_seconds(e, now),
+                     "leaf_sha256": e.get("leaf_sha256"),
+                     "reason": e.get("reason") or e.get("abandon_reason")})
+    rows.sort(key=lambda r: (r.get("created_at") or "", r["serial"]))
+    return add_ledger_fields(
+        public_receipt(state="READER_RESERVATIONS_LISTED",
+                       ca_sha256=inv["ca_sha256"],
+                       generation=inv["generation"], count=len(rows),
+                       reservations=rows), inv)
+
+
+def serial_is_burned(inv, serial_hex_text):
+    """Any recorded serial (incl. abandoned/revoked) is never reused."""
+    return find_entry(inv, str(serial_hex_text).lower()) is not None
+
+
+def abandon_reserved_serial(vault, serial_hex_text, reason,
+                            signer_attestation, approval_ref, op_id, now=None,
+                            *, expected_ca_pin):
+    """Abandon a stranded reservation (B2a); never reuses the serial.
+
+    Only a `reserved` entry with no recorded leaf signature in the ledger
+    may be abandoned, and only under the caller's explicit attestation
+    signer_attestation="never_signed" (the signing process provably died
+    before a leaf could be recorded/published: reservations are fsynced
+    before signing and leaf_sha256 is only persisted with the issued
+    transition, bundle files only after it). If a signature may have
+    exited, abandonment is refused: revoke the reserved serial first
+    (op_revoke with signature_may_have_exited), which puts it on the CRL
+    under a fresh serial lineage. On any doubt: abandon is prohibited.
+    The motive, attestation, approval and op are persisted on the entry.
+    """
+    now = trunc(now or utcnow())
+    require_pin(expected_ca_pin)
+    require(APPROVAL_RE.match(approval_ref or ""), "approval_ref")
+    require(OP_RE.match(op_id or ""), "op_id")
+    reason = (reason or "").strip()
+    require(1 <= len(reason) <= 200
+            and all(ord(c) >= 0x20 and ord(c) != 0x7f for c in reason),
+            "abandon reason (motive) required, sanitized")
+    require(signer_attestation in ("never_signed",
+                                   "signature_may_have_exited"),
+            "signer_attestation required")
+    vault = Path(vault)
+    ca = load_ca(vault)
+    require(fingerprint(ca) == str(expected_ca_pin).lower(),
+            "CA pin mismatch (expected_ca_pin)")
+    with vault_lock(vault):
+        inv = load_inventory(vault)
+        require(inv and inv["ca_sha256"] == str(expected_ca_pin).lower(),
+                "Inventory/CA pin mismatch")
+        entry = find_entry(inv, str(serial_hex_text).lower())
+        require(entry is not None, "Serial not in inventory")
+        require(entry["state"] == "reserved",
+                "Only a reserved serial can be abandoned (state=%s); "
+                "issued/installed must be revoked or retired"
+                % entry["state"])
+        require(not entry.get("leaf_sha256"),
+                "Ledger records a signature for this serial; abandon "
+                "prohibited, revoke it instead")
+        require(signer_attestation == "never_signed",
+                "Signature may have exited: revoke the reserved serial "
+                "with signature_may_have_exited before abandon/reissue; "
+                "abandon with never_signed attestation is refused on doubt")
+        entry["abandon_reason"] = reason
+        entry["abandon_attestation"] = signer_attestation
+        entry["abandoned_at"] = now.isoformat()
+        entry["abandon_op_id"] = op_id
+        entry["abandon_approval_ref"] = approval_ref
+        entry["serial_reusable"] = False
+        transition(inv, entry, "abandoned", now)
+        save_inventory(vault, inv)
+        return add_ledger_fields(
+            public_receipt(state="READER_SERIAL_ABANDONED",
+                           serial=entry["serial"], reason=reason,
+                           signer_attestation=signer_attestation,
+                           op_id=op_id, approval_ref=approval_ref,
+                           ca_sha256=inv["ca_sha256"],
+                           serial_reusable=False), inv)
+
+
+def op_revoke(vault, serial_text, reason_field, decrypt_key_path, recipient_pin,
+              op_id, approval_ref, out_crl=None, now=None,
+              *, expected_ca_pin, expected_crl_number,
+              expected_ledger_sha256=None,
+              signature_may_have_exited=False):
+    """Revoke under pin + CRL floor (SubQ-B1): the new CRL number is
+    always > the pinned floor and > the inventoried/file number, so a
+    rolled-back ledger can never re-sign a lower CRL."""
+    now = trunc(now or utcnow())
+    require_pin(expected_ca_pin)
+    require(expected_crl_number is not None
+            and int(expected_crl_number) >= 1,
+            "expected_crl_number required (CRL floor)")
     require(APPROVAL_RE.match(approval_ref or ""), "approval_ref")
     require(OP_RE.match(op_id or ""), "op_id")
     require(reason_field in ("key_compromise", "superseded"), "revoke reason")
@@ -764,12 +1199,28 @@ def op_revoke(vault, serial_text, reason_field, decrypt_key_path, recipient_pin,
         else int(serial_text)
     vault = Path(vault)
     ca = load_ca(vault)
+    require(fingerprint(ca) == str(expected_ca_pin).lower(),
+            "CA pin mismatch (expected_ca_pin)")
     with vault_lock(vault):
         inv = load_inventory(vault)
         require(inv and inv["ca_sha256"] == fingerprint(ca), "Inventory/CA mismatch")
+        require(inv["ca_sha256"] == str(expected_ca_pin).lower(),
+                "CA pin mismatch with inventory")
+        require_ledger_floor(inv, expected_crl_number=expected_crl_number,
+                             expected_ledger_sha256=expected_ledger_sha256)
+        validate_issuer(ca, pin=expected_ca_pin, now=now)
         entry = find_entry(inv, serial_hex(serial))
         require(entry is not None, "Serial not in inventory")
-        require(entry["state"] in ("issued", "installed"), "Serial not revocable")
+        if entry["state"] == "reserved":
+            # B2: a reserved serial whose signature may have exited is
+            # revoked (CRL) -- never abandoned-as-never-signed, never reused.
+            require(signature_may_have_exited,
+                    "Reserved serial: set signature_may_have_exited to "
+                    "revoke it, or abandon it with a never_signed "
+                    "attestation; refusing ambiguous revocation")
+        else:
+            require(entry["state"] in ("issued", "installed"),
+                    "Serial not revocable")
         key, _env = _unseal_ca(vault, ca, decrypt_key_path, recipient_pin)
         entry["reason"] = reason_field
         entry["revocation_date"] = now.isoformat()
@@ -786,35 +1237,158 @@ def op_revoke(vault, serial_text, reason_field, decrypt_key_path, recipient_pin,
                                  serial=serial_hex(serial), reason=reason_field,
                                  crl_number=inv["crl_number"],
                                  ca_sha256=fingerprint(ca))
+        add_ledger_fields(receipt, inv)
         write_atomic(vault / "receipt-revoke.json",
                      json.dumps(receipt, sort_keys=True).encode() + b"\n", 0o600)
         del key
         return receipt
 
 
-def mark_installed(vault, op_id, serial_hex_text, now=None):
-    """Ledger transition used after host publish (no AWS)."""
+def _load_install_receipt(install_receipt):
+    """Accept a receipt dict or a path to its JSON (host installer output)."""
+    if isinstance(install_receipt, (str, Path)) and os.path.lexists(
+            install_receipt):
+        doc = json.loads(read_bounded(Path(install_receipt)).decode())
+    else:
+        doc = install_receipt
+    require(isinstance(doc, dict), "Install receipt required")
+    # Canonical in-tree leaf receipt, or the publish_generation return value.
+    if doc.get("schema") == "bakata-reader-pki-leaf-receipt-v1":
+        out = dict(doc)
+    elif doc.get("state") == "READER_GENERATION_PUBLISHED":
+        out = {"schema": "bakata-reader-pki-leaf-receipt-v1",
+               "op_id": doc.get("op_id"), "dest": doc.get("dest"),
+               "leaf_sha256": doc.get("leaf_sha256"),
+               "leaf_serial": doc.get("leaf_serial"),
+               "leaf_spki_sha256": doc.get("leaf_spki_sha256"),
+               "ca_sha256": doc.get("ca_sha256"),
+               "crl_number": doc.get("crl_number")}
+        nested = doc.get("install_receipt")
+        if isinstance(nested, dict):
+            out.update({k: nested.get(k, v) for k, v in out.items()
+                        if nested.get(k) is not None})
+    else:
+        out = dict(doc)
+    return out
+
+
+def mark_installed(vault, install_receipt, now=None, *,
+                   expected_ca_pin, expected_dest=None,
+                   expected_install_op_id=None):
+    """Ledger transition issued->installed from the host install receipt (B2b).
+
+    install_receipt is the public installer receipt (in-tree
+    leaf-receipt.json or the publish_generation output): leaf fingerprint,
+    serial, SPKI fingerprint, CA pin, CRL number, destination and op_id.
+    All must match the ledger entry and the pinned CA/destination.
+    Idempotent when the entry is already installed with the identical
+    receipt (dest+op+leaf fingerprint); a differing receipt is a conflict.
+    The pre-B2 positional form (op_id, serial) is refused: without the
+    receipt there is nothing trustworthy to validate.
+    """
+    now = trunc(now or utcnow())
+    require_pin(expected_ca_pin)
+    receipt = _load_install_receipt(install_receipt)
+    require(receipt.get("schema") == "bakata-reader-pki-leaf-receipt-v1",
+            "Install receipt schema required")
+    require(OP_RE.match(receipt.get("op_id") or ""), "Install receipt op_id")
+    if expected_install_op_id is not None:
+        require(OP_RE.match(expected_install_op_id)
+                and receipt["op_id"] == expected_install_op_id,
+                "Install receipt op_id mismatch with expected op_id")
+    require(receipt.get("leaf_sha256") and PIN_RE.match(
+        str(receipt["leaf_sha256"])), "Install receipt leaf_sha256")
+    require(receipt.get("leaf_serial"), "Install receipt leaf_serial")
+    require(receipt.get("dest"), "Install receipt dest required")
+    require(receipt.get("ca_sha256") == str(expected_ca_pin).lower(),
+            "Install receipt CA pin mismatch")
+    want_dest = str(expected_dest) if expected_dest is not None else str(
+        READER_DEST)
+    require(str(receipt["dest"]) == want_dest,
+            "Install receipt dest mismatch with expected destination")
     vault = Path(vault)
     with vault_lock(vault):
         inv = load_inventory(vault)
-        entry = find_entry(inv, serial_hex_text)
-        require(entry is not None and entry["state"] == "issued"
-                and entry["op_id"] == op_id, "Installed transition mismatch")
-        transition(inv, entry, "installed", trunc(now or utcnow()))
+        require(inv and inv["ca_sha256"] == str(expected_ca_pin).lower(),
+                "Inventory/CA pin mismatch")
+        entry = find_entry(inv, str(receipt["leaf_serial"]).lower())
+        require(entry is not None, "Install receipt serial not in inventory")
+        require(entry.get("leaf_sha256") == str(
+            receipt["leaf_sha256"]).lower(),
+            "Install receipt leaf fingerprint mismatch with issued entry")
+        if receipt.get("leaf_spki_sha256") and entry.get(
+                "leaf_spki_sha256"):
+            require(entry["leaf_spki_sha256"]
+                    == str(receipt["leaf_spki_sha256"]).lower(),
+                    "Install receipt SPKI mismatch")
+        stored = {"dest": entry.get("installed_dest"),
+                  "op_id": entry.get("install_op_id"),
+                  "leaf_sha256": entry.get("leaf_sha256")}
+        incoming = {"dest": str(receipt["dest"]),
+                    "op_id": receipt["op_id"],
+                    "leaf_sha256": str(receipt["leaf_sha256"]).lower()}
+        if entry["state"] == "installed":
+            require(stored == incoming,
+                    "Already installed with a different receipt (conflict)")
+            return add_ledger_fields(public_receipt(
+                state="READER_LEAF_ALREADY_INSTALLED", op_id=receipt["op_id"],
+                serial=entry["serial"], dest=incoming["dest"],
+                leaf_sha256=incoming["leaf_sha256"], idempotent=True), inv)
+        require(entry["state"] == "issued",
+                "Installed transition requires issued state (state=%s)"
+                % entry["state"])
+        entry["installed_dest"] = incoming["dest"]
+        entry["install_op_id"] = incoming["op_id"]
+        entry["install_leaf_sha256"] = incoming["leaf_sha256"]
+        entry["install_crl_number"] = receipt.get("crl_number")
+        entry["installed_at"] = now.isoformat()
+        transition(inv, entry, "installed", now)
         save_inventory(vault, inv)
-        return public_receipt(state="READER_LEAF_MARKED_INSTALLED", op_id=op_id,
-                              serial=serial_hex_text)
+        return add_ledger_fields(public_receipt(
+            state="READER_LEAF_MARKED_INSTALLED",
+            op_id=receipt["op_id"], serial=entry["serial"],
+            dest=incoming["dest"],
+            leaf_sha256=incoming["leaf_sha256"], idempotent=False), inv)
 
 
-def op_restore_check(vault, envelope_path, decrypt_key_path, recipient_pin, now=None):
+op_mark_installed = mark_installed
+
+
+def op_restore_check(vault, envelope_path, decrypt_key_path, recipient_pin,
+                     now=None, *, expected_ca_pin, expected_crl_number,
+                     expected_ledger_sha256=None):
+    """Restore probe bound to pin, generation, init op, CA and CRL floor.
+
+    SubQ-B1/B4 + hardening: the envelope must belong to this generation
+    and init operation (generation/op/CA in the AAD), the CA pin and CRL
+    floor are mandatory, and an optional pinned ledger digest binds the
+    exact inventory. A capsule from another generation/operation or a
+    rolled-back ledger is rejected before any key material is used.
+    """
+    require_pin(expected_ca_pin)
+    require(expected_crl_number is not None
+            and int(expected_crl_number) >= 1,
+            "expected_crl_number required (CRL floor)")
     now = trunc(now or utcnow())
     vault = Path(vault)
     ca = load_ca(vault)
+    require(fingerprint(ca) == str(expected_ca_pin).lower(),
+            "CA pin mismatch (expected_ca_pin)")
     inv = load_inventory(vault)
-    require(inv and inv["ca_sha256"] == fingerprint(ca), "Inventory/CA mismatch")
+    require(inv and inv["ca_sha256"] == str(expected_ca_pin).lower(),
+            "Inventory/CA pin mismatch")
+    require_ledger_floor(inv, expected_crl_number=expected_crl_number,
+                         expected_ledger_sha256=expected_ledger_sha256)
     env = read_envelope(Path(envelope_path))
+    require(env.get("generation") == inv["generation"]
+            and env.get("op_id") == inv.get("init_op_id")
+            and env.get("ca_sha256") == inv["ca_sha256"],
+            "Envelope generation/op/CA mismatch with ledger")
     priv = load_recipient_priv(Path(decrypt_key_path), recipient_pin)
     plain = open_vault(env, priv, purpose="reader-ca", environment=ENV,
+                       generation=inv["generation"],
+                       op_id=inv["init_op_id"],
+                       ca_sha256=inv["ca_sha256"],
                        recipient_pin=recipient_pin)
     try:
         key = serialization.load_pem_private_key(plain, password=None)
@@ -825,32 +1399,57 @@ def op_restore_check(vault, envelope_path, decrypt_key_path, recipient_pin, now=
         del buf, plain
     require(spki_der(key.public_key()) == spki_der(ca.public_key()),
             "Restored key does not match CA")
-    validate_issuer(ca, pin=inv["ca_sha256"], now=now)
-    return public_receipt(state="READER_VAULT_RESTORE_OK",
-                          ca_sha256=fingerprint(ca),
-                          recipient_spki_sha256=spki_sha256(priv.public_key()),
-                          generation=inv["generation"],
-                          crl_number=inv["crl_number"],
-                          envelope_op_id=env["op_id"])
+    validate_issuer(ca, pin=expected_ca_pin, now=now)
+    return add_ledger_fields(
+        public_receipt(state="READER_VAULT_RESTORE_OK",
+                       ca_sha256=fingerprint(ca),
+                       recipient_spki_sha256=spki_sha256(priv.public_key()),
+                       generation=inv["generation"],
+                       envelope_op_id=env["op_id"]), inv)
 
 
 def op_verify(vault=None, ca_pem=None, leaf_pem=None, key_pem_path=None,
-              crl_pem=None, pin=None, now=None):
+              crl_pem=None, now=None, *, pin, expected_crl_number,
+              expected_ledger_sha256=None):
+    """Pinned verification (B4): pin and CRL floor are both mandatory.
+
+    CRL semantics: the expected number is a monotonic floor -- the CRL read
+    (or, for a vault-only check, the inventory CRL number) must be >= the
+    pinned floor. Verifying a leaf without a CRL is refused outright.
+    """
+    require_pin(pin)
+    require(expected_crl_number is not None
+            and int(expected_crl_number) >= 1,
+            "expected_crl_number required (CRL floor)")
     now = trunc(now or utcnow())
+    inv = None
     if vault is not None:
         ca = load_ca(Path(vault))
         inv = load_inventory(Path(vault))
-        if pin is None and inv:
-            pin = inv["ca_sha256"]
+        require(inv and inv["ca_sha256"] == str(pin).lower(),
+                "Vault CA pin mismatch")
+        require(int(inv["crl_number"]) >= int(expected_crl_number),
+                "Inventory CRL number below pinned floor")
+        require_ledger_floor(inv, expected_ledger_sha256=(
+            expected_ledger_sha256))
     else:
+        require(expected_ledger_sha256 is None,
+                "Pinned ledger digest requires a vault ledger")
         ca = x509.load_pem_x509_certificate(read_bounded(Path(ca_pem)))
     info = validate_issuer(ca, pin=pin, now=now)
     if leaf_pem is not None:
+        require(crl_pem is not None,
+                "CRL required to verify a leaf (expected_crl_number pinned)")
         leaf = x509.load_pem_x509_certificate(read_bounded(Path(leaf_pem)))
-        crl = None
-        if crl_pem is not None:
-            crl = x509.load_pem_x509_crl(read_bounded(Path(crl_pem)))
-        info = validate_leaf(leaf, ca, now=now, crl=crl, pin=pin)
+        crl = x509.load_pem_x509_crl(read_bounded(Path(crl_pem)))
+        info = validate_leaf(leaf, ca, now=now, crl=crl, pin=pin,
+                             expected_crl_number=expected_crl_number,
+                             require_crl=True)
+    elif crl_pem is not None:
+        crl = x509.load_pem_x509_crl(read_bounded(Path(crl_pem)))
+        info["crl_number"] = validate_crl(
+            crl, ca, pin=pin, now=now,
+            expected_crl_number=expected_crl_number)
     if key_pem_path is not None:
         require(leaf_pem is not None, "Pair check needs leaf")
         key = serialization.load_pem_private_key(
@@ -859,24 +1458,49 @@ def op_verify(vault=None, ca_pem=None, leaf_pem=None, key_pem_path=None,
                 "Key pair mismatch")
         info["pair_ok"] = True
     out = public_receipt(state="READER_PKI_VERIFY_OK", **info)
+    if inv is not None:
+        add_ledger_fields(out, inv)
+    else:
+        out.setdefault("crl_number", int(expected_crl_number))
+        raw = json.dumps({"ca_sha256": str(pin).lower(),
+                          "crl_number": int(out["crl_number"])},
+                         sort_keys=True, separators=(",", ":")).encode()
+        out["ledger_sha256"] = hashlib.sha256(raw).hexdigest()
     return out
 
 
 def op_plan(vault, now=None):
     now = trunc(now or utcnow())
     vault = Path(vault)
+    doc = load_init_journal(vault) if os.path.lexists(
+        init_journal_path(vault)) else None
+    init_phase = None
+    if doc:
+        done = [s for s in INIT_STEPS if s in doc.get("completed", {})]
+        init_phase = done[-1] if done else "ca-generated"
     if not os.path.lexists(inventory_path(vault)):
-        return public_receipt(state="READER_VAULT_PLAN", vault_initialized=False,
-                              next_action="init-ca")
+        out = public_receipt(state="READER_VAULT_PLAN", vault_initialized=False,
+                             next_action="init-ca")
+        if doc:
+            out.update({"init_op_id": doc["op_id"], "init_phase": init_phase,
+                        "init_complete": init_phase == "receipt-published",
+                        "next_action": ("verify" if init_phase
+                                        == "receipt-published" else "init-ca")})
+        return out
     inv = load_inventory(vault)
     ca = load_ca(vault)
     info = validate_issuer(ca, pin=inv["ca_sha256"], now=now)
     live = [e for e in inv["entries"] if e["state"] in ("issued", "installed")]
-    return public_receipt(state="READER_VAULT_PLAN", vault_initialized=True,
-                          generation=inv["generation"],
-                          crl_number=inv["crl_number"],
-                          entries=len(inv["entries"]), live_leaves=len(live),
-                          **info)
+    by_state = {}
+    for e in inv["entries"]:
+        by_state[e["state"]] = by_state.get(e["state"], 0) + 1
+    return add_ledger_fields(
+        public_receipt(state="READER_VAULT_PLAN", vault_initialized=True,
+                       generation=inv["generation"],
+                       entries=len(inv["entries"]), live_leaves=len(live),
+                       reservations_by_state=by_state,
+                       init_phase=init_phase,
+                       **info), inv)
 
 
 def op_check_expiry(vault, now=None, warn_days=30):
@@ -898,14 +1522,15 @@ def op_check_expiry(vault, now=None, warn_days=30):
                 alerts.append({"subject": "leaf", "serial": e["serial"],
                                "op_id": e["op_id"], "not_after": e["not_after"],
                                "days_remaining": (end - now).days})
-    return public_receipt(state="READER_EXPIRY_CHECK", alerts=alerts,
-                          alert_count=len(alerts),
-                          ca_sha256=fingerprint(ca),
-                          ca_days_remaining=(ca_end - now).days)
+    return add_ledger_fields(
+        public_receipt(state="READER_EXPIRY_CHECK", alerts=alerts,
+                       alert_count=len(alerts),
+                       ca_sha256=fingerprint(ca),
+                       ca_days_remaining=(ca_end - now).days), inv)
 
 
-def crl_receipt(crl, ca):
-    return {"crl_number": validate_crl(crl, ca)}
+def crl_receipt(crl, ca, pin):
+    return {"crl_number": validate_crl(crl, ca, pin=pin)}
 
 
 # ----------------------------- CLI -----------------------------
@@ -922,7 +1547,10 @@ def build_parser():
     sp = sub.add_parser("verify")
     sp.add_argument("--vault", type=Path); sp.add_argument("--ca", type=Path)
     sp.add_argument("--leaf", type=Path); sp.add_argument("--key", type=Path)
-    sp.add_argument("--crl", type=Path); sp.add_argument("--pin"); common(sp)
+    sp.add_argument("--crl", type=Path)
+    sp.add_argument("--pin", "--expected-ca-pin", dest="pin", required=True)
+    sp.add_argument("--expected-crl-number", type=int, required=True)
+    sp.add_argument("--expected-ledger-sha256"); common(sp)
     sp = sub.add_parser("check-expiry")
     sp.add_argument("--vault", type=Path, required=True)
     sp.add_argument("--warn-days", type=int, default=30); common(sp)
@@ -938,7 +1566,10 @@ def build_parser():
         sp.add_argument("--csr", type=Path, required=True)
         sp.add_argument("--out", type=Path, required=True)
         sp.add_argument("--decrypt-key", type=Path, required=True)
-        sp.add_argument("--recipient-pin", required=True); common(sp, True)
+        sp.add_argument("--recipient-pin", required=True)
+        sp.add_argument("--expected-ca-pin", required=True)
+        sp.add_argument("--expected-crl-number", type=int)
+        sp.add_argument("--expected-ledger-sha256"); common(sp, True)
     sp = sub.add_parser("revoke")
     sp.add_argument("--vault", type=Path, required=True)
     sp.add_argument("--serial", required=True)
@@ -946,12 +1577,34 @@ def build_parser():
                     choices=("key_compromise", "superseded"))
     sp.add_argument("--decrypt-key", type=Path, required=True)
     sp.add_argument("--recipient-pin", required=True)
+    sp.add_argument("--expected-ca-pin", required=True)
+    sp.add_argument("--expected-crl-number", type=int, required=True)
+    sp.add_argument("--expected-ledger-sha256")
+    sp.add_argument("--signature-may-have-exited", action="store_true")
     sp.add_argument("--out-crl", type=Path); common(sp, True)
+    sp = sub.add_parser("list-reservations")
+    sp.add_argument("--vault", type=Path, required=True)
+    sp.add_argument("--state", choices=STATES); common(sp)
+    sp = sub.add_parser("abandon-reserved")
+    sp.add_argument("--vault", type=Path, required=True)
+    sp.add_argument("--serial", required=True)
+    sp.add_argument("--reason", required=True)
+    sp.add_argument("--signer-attestation", required=True,
+                    choices=("never_signed", "signature_may_have_exited"))
+    sp.add_argument("--expected-ca-pin", required=True); common(sp, True)
+    sp = sub.add_parser("mark-installed")
+    sp.add_argument("--vault", type=Path, required=True)
+    sp.add_argument("--install-receipt", type=Path, required=True)
+    sp.add_argument("--expected-ca-pin", required=True)
+    sp.add_argument("--expected-dest", default=str(READER_DEST)); common(sp, True)
     sp = sub.add_parser("restore-check")
     sp.add_argument("--vault", type=Path, required=True)
     sp.add_argument("--envelope", type=Path, required=True)
     sp.add_argument("--decrypt-key", type=Path, required=True)
-    sp.add_argument("--recipient-pin", required=True); common(sp)
+    sp.add_argument("--recipient-pin", required=True)
+    sp.add_argument("--expected-ca-pin", required=True)
+    sp.add_argument("--expected-crl-number", type=int, required=True)
+    sp.add_argument("--expected-ledger-sha256"); common(sp)
     return p
 
 
@@ -964,7 +1617,9 @@ def main(argv=None):
             require(args.vault or args.ca, "--vault or --ca required")
             require(bool(args.vault) != bool(args.ca), "Give exactly one of --vault/--ca")
             out = op_verify(vault=args.vault, ca_pem=args.ca, leaf_pem=args.leaf,
-                            key_pem_path=args.key, crl_pem=args.crl, pin=args.pin)
+                            key_pem_path=args.key, crl_pem=args.crl, pin=args.pin,
+                            expected_crl_number=args.expected_crl_number,
+                            expected_ledger_sha256=args.expected_ledger_sha256)
         elif args.cmd == "check-expiry":
             out = op_check_expiry(args.vault, warn_days=args.warn_days)
         elif args.cmd == "init-ca":
@@ -976,19 +1631,51 @@ def main(argv=None):
             require(args.op_id, "--op-id required")
             out = op_issue(args.vault, args.csr, args.out, args.decrypt_key,
                            args.recipient_pin, args.op_id, args.approval_ref,
-                           mode=args.cmd)
+                           mode=args.cmd,
+                           expected_ca_pin=args.expected_ca_pin,
+                           expected_crl_number=args.expected_crl_number,
+                           expected_ledger_sha256=args.expected_ledger_sha256)
         elif args.cmd == "revoke":
             require(args.op_id, "--op-id required")
             out = op_revoke(args.vault, args.serial, args.reason, args.decrypt_key,
                             args.recipient_pin, args.op_id, args.approval_ref,
-                            out_crl=args.out_crl)
+                            out_crl=args.out_crl,
+                            expected_ca_pin=args.expected_ca_pin,
+                            expected_crl_number=args.expected_crl_number,
+                            expected_ledger_sha256=args.expected_ledger_sha256,
+                            signature_may_have_exited=(
+                                args.signature_may_have_exited))
+        elif args.cmd == "list-reservations":
+            out = list_reservations(args.vault, state=args.state)
+        elif args.cmd == "abandon-reserved":
+            require(args.op_id, "--op-id required")
+            out = abandon_reserved_serial(
+                args.vault, args.serial, args.reason, args.signer_attestation,
+                args.approval_ref, args.op_id,
+                expected_ca_pin=args.expected_ca_pin)
+        elif args.cmd == "mark-installed":
+            require(args.op_id, "--op-id required (must match install receipt)")
+            out = mark_installed(
+                args.vault, args.install_receipt,
+                expected_ca_pin=args.expected_ca_pin,
+                expected_dest=args.expected_dest,
+                expected_install_op_id=args.op_id)
         elif args.cmd == "restore-check":
-            out = op_restore_check(args.vault, args.envelope, args.decrypt_key,
-                                   args.recipient_pin)
+            out = op_restore_check(
+                args.vault, args.envelope, args.decrypt_key,
+                args.recipient_pin,
+                expected_ca_pin=args.expected_ca_pin,
+                expected_crl_number=args.expected_crl_number,
+                expected_ledger_sha256=args.expected_ledger_sha256)
         else:  # pragma: no cover
             raise ValueError("unknown command")
     except ValueError as e:
         print(json.dumps({"state": "READER_PKI_REJECTED", "error": str(e)},
+                         sort_keys=True))
+        return 2
+    except OSError:
+        print(json.dumps({"state": "READER_PKI_REJECTED",
+                          "error": "operation failed (os error)"},
                          sort_keys=True))
         return 2
     print(json.dumps(out, sort_keys=True))

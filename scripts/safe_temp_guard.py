@@ -11,6 +11,17 @@ file (``.bakata-exclusive-temp``) binding a random token to the directory
 name. Only such a directory, strictly below the system temp root, with no
 symlink component below the temp root and no overlap with the filesystem
 root, the home directory or a repository/worktree root, may be removed.
+
+Repository overlap is symmetric: a path is rejected when it is inside a
+repository/worktree root, is such a root, or is an ancestor of one. The
+ancestor direction is detected via ``.git`` markers on the path's
+ancestors plus the git toplevel of the nearest existing ancestor; the
+descendant direction (a worktree nested inside the candidate path) is
+detected by a bounded no-follow scan for ``.git`` markers up to
+``_NESTED_GIT_MAX_DEPTH`` levels and ``_NESTED_GIT_MAX_ENTRIES`` entries,
+failing closed (rejecting) if the cap is exceeded. That bound is the
+honest limit of the guarantee: production install trees are a few levels
+deep, so their scan is always complete.
 """
 import os
 import re
@@ -27,6 +38,8 @@ _SENTINEL_HEADER = "bakata-exclusive-temp-v1"
 _TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 _PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _MAX_SENTINEL = 1024
+_NESTED_GIT_MAX_DEPTH = 6
+_NESTED_GIT_MAX_ENTRIES = 20000
 
 # In-process token registry: strengthens stolen-sentinel detection when the
 # deleter runs in the creating process. Cross-process safety rests on the
@@ -119,7 +132,47 @@ def assert_not_repo_or_system_root(path):
         if (resolved == root or _is_within(resolved, root)
                 or _is_within(root, resolved)):
             _reject("Refusing cleanup overlapping a repository/worktree root")
+    if _has_nested_git_marker(resolved):
+        _reject("Refusing cleanup overlapping a nested repository/worktree")
     return resolved
+
+
+def _has_nested_git_marker(resolved):
+    """Bounded no-follow scan for a `.git` marker at/below resolved.
+
+    Returns True (fail closed) when the entry cap is exceeded before the
+    scan completes. Symlinked directories are never descended into.
+    """
+    resolved = Path(resolved)
+    if not os.path.lexists(resolved):
+        return False
+    try:
+        if not stat.S_ISDIR(os.lstat(resolved).st_mode):
+            return False
+    except OSError:
+        return False
+    seen = 0
+    pending = [(resolved, 0)]
+    while pending:
+        current, depth = pending.pop()
+        try:
+            entries = list(os.scandir(current))
+        except OSError:
+            continue
+        for entry in entries:
+            seen += 1
+            if seen > _NESTED_GIT_MAX_ENTRIES:
+                return True
+            if entry.name == ".git":
+                return True
+            if depth < _NESTED_GIT_MAX_DEPTH:
+                try:
+                    mode = os.lstat(entry.path).st_mode
+                except OSError:
+                    continue
+                if stat.S_ISDIR(mode) and not stat.S_ISLNK(mode):
+                    pending.append((Path(entry.path), depth + 1))
+    return False
 
 
 def _reject_symlink_components(resolved, temp_root, lexical):
@@ -352,3 +405,45 @@ def safe_unlink_regular_file(path, expected_parent=None, expected_name=None,
         path, expected_parent=expected_parent, expected_name=expected_name,
         name_prefix=name_prefix)
     os.unlink(candidate)
+
+
+def shred_and_unlink_regular_file(path, expected_parent=None,
+                                  expected_name=None, name_prefix=None):
+    """Overwrite a validated regular file with random bytes, fsync, unlink.
+
+    The file is opened O_NOFOLLOW after assert_safe_regular_file passes, so
+    a symlink swap between validation and open cannot redirect the shred.
+    Used for orphan candidate/previous trees that may hold private key
+    material: unlink alone would leave the bytes recoverable on some
+    filesystems, so destruction is overwrite-then-unlink with fsync.
+    """
+    candidate = assert_safe_regular_file(
+        path, expected_parent=expected_parent, expected_name=expected_name,
+        name_prefix=name_prefix)
+    size = os.lstat(candidate).st_size
+    if os.name == "posix":
+        # Material files are often 0400; the owner-write bit is added on
+        # the validated path only (the O_NOFOLLOW open below still refuses
+        # a symlink swap), mirroring the retire path's prior chmod.
+        try:
+            os.chmod(candidate, 0o600)
+        except OSError:
+            pass
+        assert_safe_regular_file(
+            path, expected_parent=expected_parent,
+            expected_name=expected_name, name_prefix=name_prefix)
+    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(candidate, flags)
+    try:
+        remaining = size
+        while remaining > 0:
+            chunk = os.urandom(min(remaining, 65536))
+            written = os.write(fd, chunk)
+            if written <= 0:
+                _reject("Refusing shred after a short write")
+            remaining -= written
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.unlink(candidate)
+    return candidate

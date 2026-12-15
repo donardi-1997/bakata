@@ -36,6 +36,31 @@ def run_cli(args, cwd):
                           text=True, timeout=120)
 
 
+def _posix_owner():
+    if os.name == "posix":
+        return {"expected_uid": os.getuid(), "expected_gid": os.getgid()}
+    return {}
+
+
+def cand_kw(pin, crl=1):
+    kw = {"expected_ca_pin": pin, "expected_crl_number": crl}
+    kw.update(_posix_owner())
+    return kw
+
+
+def dest_kw(root, dest, pin, crl=1):
+    kw = cand_kw(pin, crl)
+    kw["expected_dest"] = dest
+    if os.name == "posix":
+        kw["ancestor_root"] = root
+    return kw
+
+
+def rec_kw(dest, pin, crl=1):
+    return {"expected_ca_pin": pin, "expected_crl_number": crl,
+            "expected_dest": dest}
+
+
 class ReaderPkiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -57,13 +82,19 @@ class ReaderPkiTests(unittest.TestCase):
             "approval-ca-1", copy2=copy2, now=NOW)
         return vault, pub_path, priv_path, copy2, receipt
 
-    def _issued(self, root, vault, priv_path, op_id="op-issue-1", now=NOW):
+    def _pin_of(self, vault):
+        return issuer_pki.load_inventory(vault)["ca_sha256"]
+
+    def _issued(self, root, vault, priv_path, op_id="op-issue-1", now=NOW,
+                fault=None):
         staging = root / ("staging-" + op_id)
         csr_receipt = host.generate_csr(staging, op_id, now=now)
         issued = root / ("issued-" + op_id)
         receipt = issuer_pki.op_issue(
             vault, staging / "client.csr", issued, priv_path,
-            self.recipient_pin, op_id, "approval-issue-1", now=now)
+            self.recipient_pin, op_id, "approval-issue-1", now=now,
+            expected_ca_pin=self._pin_of(vault),
+            fault=fault or (lambda phase: None))
         return staging, issued, csr_receipt, receipt
 
     # 1. init-ca -> plan/verify, restore second copy, tamper rejection ----
@@ -75,11 +106,17 @@ class ReaderPkiTests(unittest.TestCase):
             self.assertEqual(receipt["envelope_copies"], 2)
             plan = issuer_pki.op_plan(vault, now=NOW)
             self.assertTrue(plan["vault_initialized"])
-            verify = issuer_pki.op_verify(vault=vault, now=NOW)
+            verify = issuer_pki.op_verify(
+                vault=vault, pin=receipt["ca_sha256"],
+                expected_crl_number=1, now=NOW)
             self.assertEqual(verify["ca_sha256"], receipt["ca_sha256"])
             restored = issuer_pki.op_restore_check(
-                vault, copy2, priv, self.recipient_pin, now=NOW)
+                vault, copy2, priv, self.recipient_pin, now=NOW,
+                expected_ca_pin=receipt["ca_sha256"],
+                expected_crl_number=1)
             self.assertEqual(restored["state"], "READER_VAULT_RESTORE_OK")
+            self.assertEqual(restored["crl_number"], 1)
+            self.assertIn("ledger_sha256", restored)
             # Tamper one byte of the ciphertext: GCM tag must reject before parse.
             env = json.loads(copy2.read_text())
             raw = bytearray(issuer_pki.base64.b64decode(env["ciphertext"]))
@@ -88,12 +125,16 @@ class ReaderPkiTests(unittest.TestCase):
             tampered = root / "tampered.json"
             tampered.write_text(json.dumps(env))
             with self.assertRaises(ValueError):
-                issuer_pki.op_restore_check(vault, tampered, priv,
-                                            self.recipient_pin, now=NOW)
+                issuer_pki.op_restore_check(
+                    vault, tampered, priv, self.recipient_pin, now=NOW,
+                    expected_ca_pin=receipt["ca_sha256"],
+                    expected_crl_number=1)
             # Wrong recipient pin pair.
             with self.assertRaises(ValueError):
-                issuer_pki.op_restore_check(vault, copy2, priv, self.wrong_pin,
-                                            now=NOW)
+                issuer_pki.op_restore_check(
+                    vault, copy2, priv, self.wrong_pin, now=NOW,
+                    expected_ca_pin=receipt["ca_sha256"],
+                    expected_crl_number=1)
             self.assertFalse(os.path.lexists(root / "does-not-exist"))
 
     def test_cli_no_secrets_and_tamper_rejected(self):
@@ -109,6 +150,7 @@ class ReaderPkiTests(unittest.TestCase):
                          "--generation", "1", "--op-id", "op-init-1",
                          "--approval-ref", "approval-ca-1"], cwd=str(root))
             self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            init_out = json.loads(r.stdout)
             self.assertNotIn("PRIVATE KEY", r.stdout)
             self.assertNotIn(issuer_pki.key_pem(self.recipient).decode(), r.stdout)
             r = run_cli([str(SCRIPTS / "research_reader_pki.py"), "plan",
@@ -124,7 +166,9 @@ class ReaderPkiTests(unittest.TestCase):
             r = run_cli([str(SCRIPTS / "research_reader_pki.py"), "restore-check",
                          "--vault", str(vault), "--envelope", str(envp),
                          "--decrypt-key", str(priv),
-                         "--recipient-pin", self.recipient_pin], cwd=str(root))
+                         "--recipient-pin", self.recipient_pin,
+                         "--expected-ca-pin", init_out["ca_sha256"],
+                         "--expected-crl-number", "1"], cwd=str(root))
             self.assertEqual(r.returncode, 2)
             self.assertNotIn("PRIVATE KEY", r.stdout + r.stderr)
 
@@ -135,30 +179,44 @@ class ReaderPkiTests(unittest.TestCase):
             vault, _pub, priv, _c2, init_receipt = self._vault(root)
             staging, issued, _csr_r, receipt = self._issued(root, vault, priv)
             self.assertEqual(receipt["state"], "READER_LEAF_ISSUED")
-            cand = host.verify_candidate(issued, staging, now=NOW)
+            cand = host.verify_candidate(
+                issued, staging, now=NOW,
+                **cand_kw(init_receipt["ca_sha256"], crl=receipt["crl_number"]))
             self.assertTrue(cand["pair_ok"] and cand["chain_ok"])
             self.assertEqual(cand["leaf_serial"], receipt["leaf_serial"])
             dest = root / "reader-identity"
             journal = root / "journal.json"
-            out = host.publish_generation(dest, issued, staging, "op-install-1",
-                                          expected_ca_pin=init_receipt["ca_sha256"],
-                                          journal=journal, now=NOW)
+            out = host.publish_generation(
+                dest, issued, staging, "op-install-1", journal=journal,
+                now=NOW,
+                **dest_kw(root, dest, init_receipt["ca_sha256"],
+                          crl=receipt["crl_number"]))
             self.assertEqual(out["state"], "READER_GENERATION_PUBLISHED")
             self.assertEqual(out["leaf_serial"], receipt["leaf_serial"])
             inv = issuer_pki.load_inventory(vault)
             entry = issuer_pki.find_entry(inv, receipt["leaf_serial"])
             self.assertIsNotNone(entry)
             self.assertEqual(entry["state"], "issued")
-            issuer_pki.mark_installed(vault, "op-issue-1", receipt["leaf_serial"],
-                                      now=NOW)
+            install_receipt = json.loads(
+                (dest / "client/leaf-receipt.json").read_text())
+            marked = issuer_pki.mark_installed(
+                vault, install_receipt, now=NOW,
+                expected_ca_pin=init_receipt["ca_sha256"],
+                expected_dest=dest, expected_install_op_id="op-install-1")
+            self.assertEqual(marked["state"], "READER_LEAF_MARKED_INSTALLED")
             inv = issuer_pki.load_inventory(vault)
             self.assertEqual(issuer_pki.find_entry(
                 inv, receipt["leaf_serial"])["state"], "installed")
             installed = host.verify_installed(
-                dest, expected_ca_pin=init_receipt["ca_sha256"], now=NOW)
+                dest, journal=journal, now=NOW,
+                **dest_kw(root, dest, init_receipt["ca_sha256"],
+                          crl=receipt["crl_number"]))
             self.assertTrue(installed["pair_ok"])
             self.assertEqual(host.check_expiry(dest, now=NOW)["alert_count"], 0)
-            rec = host.reconcile(dest, staging=staging, journal=journal, now=NOW)
+            rec = host.reconcile(
+                dest, staging=staging, journal=journal, now=NOW,
+                **rec_kw(dest, init_receipt["ca_sha256"],
+                         crl=receipt["crl_number"]))
             self.assertEqual(rec["state"], "READER_RECONCILED_PUBLISHED")
             # Unique serial: a second issue differs and never collides.
             _s2, _i2, _c, receipt2 = self._issued(root, vault, priv,
@@ -168,13 +226,14 @@ class ReaderPkiTests(unittest.TestCase):
     def test_install_rollback_restores_previous_generation(self):
         with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-rb-") as td:
             root = Path(td)
-            vault, _p, priv, _c, _r = self._vault(root)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
             s1, i1, _c1, r1 = self._issued(root, vault, priv, op_id="op-g1", now=NOW)
             dest = root / "reader-identity"
             host.publish_generation(dest, i1, s1, "op-g1", journal=root / "j.json",
-                                    now=NOW)
+                                    now=NOW, **dest_kw(root, dest, pin, crl=r1["crl_number"]))
             before = (dest / "client/client.pem").read_bytes()
-            s2, i2, _c2, _r2 = self._issued(root, vault, priv, op_id="op-g2", now=NOW)
+            s2, i2, _c2, r2 = self._issued(root, vault, priv, op_id="op-g2", now=NOW)
 
             def boom(phase):
                 if phase == "dest-published":
@@ -183,7 +242,8 @@ class ReaderPkiTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 host.publish_generation(dest, i2, s2, "op-g2",
                                         journal=root / "j2.json", now=NOW,
-                                        fault=boom)
+                                        fault=boom,
+                                        **dest_kw(root, dest, pin, crl=r2["crl_number"]))
             self.assertEqual((dest / "client/client.pem").read_bytes(), before)
 
     # 3. Rejections ---------------------------------------------------------
@@ -194,10 +254,11 @@ class ReaderPkiTests(unittest.TestCase):
             staging, issued, _cr, receipt = self._issued(root, vault, priv)
             # Wrong CA pin.
             with self.assertRaises(ValueError):
-                issuer_pki.op_verify(vault=vault, pin=self.wrong_pin, now=NOW)
+                issuer_pki.op_verify(vault=vault, pin=self.wrong_pin,
+                                     expected_crl_number=1, now=NOW)
             with self.assertRaises(ValueError):
-                host.verify_candidate(issued, staging,
-                                      expected_ca_pin=self.wrong_pin, now=NOW)
+                host.verify_candidate(issued, staging, now=NOW,
+                                      **cand_kw(self.wrong_pin))
             # Controller CA as issuer: equivalent material built inline (the
             # controller module itself is POSIX-only), wrong CN pattern.
             ck = ec.generate_private_key(ec.SECP256R1())
@@ -218,7 +279,9 @@ class ReaderPkiTests(unittest.TestCase):
                                critical=True)
                 .sign(ck, hashes.SHA256()))
             with self.assertRaises(ValueError):
-                issuer_pki.validate_issuer(controller_ca, now=NOW)
+                issuer_pki.validate_issuer(
+                    controller_ca,
+                    pin=issuer_pki.fingerprint(controller_ca), now=NOW)
             # Wrong CN in CSR.
             bad_key = ec.generate_private_key(ec.SECP256R1())
             bad_csr = (x509.CertificateSigningRequestBuilder()
@@ -239,11 +302,15 @@ class ReaderPkiTests(unittest.TestCase):
             ca = x509.load_pem_x509_certificate((issued / "ca.pem").read_bytes())
             _s, leaf_end = issuer_pki.validity(leaf)
             with self.assertRaises(ValueError):
-                issuer_pki.validate_leaf(leaf, ca, now=leaf_end - timedelta(days=10))
+                issuer_pki.validate_leaf(
+                    leaf, ca, now=leaf_end - timedelta(days=10),
+                    pin=issuer_pki.fingerprint(ca))
             # Pair mismatch (other candidate key).
             other = ec.generate_private_key(ec.SECP256R1())
             with self.assertRaises(ValueError):
-                host.verify_candidate(issued, staging, now=NOW, key_override=other)
+                host.verify_candidate(issued, staging, now=NOW,
+                                      key_override=other,
+                                      **cand_kw(init_receipt["ca_sha256"]))
             # Duplicate serial guard: existing serials are never re-drawn.
             inv = issuer_pki.load_inventory(vault)
             drawn = {issuer_pki.random_unique_serial(inv) for _ in range(5)}
@@ -255,20 +322,23 @@ class ReaderPkiTests(unittest.TestCase):
     def test_revoke_crl_rejects_revoked_accepts_current(self):
         with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-crl-") as td:
             root = Path(td)
-            vault, _p, priv, _c, _r = self._vault(root)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
             _s1, i1, _c1, r1 = self._issued(root, vault, priv, op_id="op-old", now=NOW)
             _s2, i2, _c2, r2 = self._issued(root, vault, priv, op_id="op-new", now=NOW)
             issuer_pki.op_revoke(vault, r1["leaf_serial"], "superseded", priv,
                                  self.recipient_pin, "op-revoke-1",
-                                 "approval-revoke-1", now=NOW)
+                                 "approval-revoke-1", now=NOW,
+                                 expected_ca_pin=pin, expected_crl_number=1)
             crl = x509.load_pem_x509_crl((vault / "crl.pem").read_bytes())
             ca = x509.load_pem_x509_certificate((vault / "ca.pem").read_bytes())
-            self.assertEqual(issuer_pki.validate_crl(crl, ca, now=NOW), 2)
+            self.assertEqual(issuer_pki.validate_crl(crl, ca, pin=pin, now=NOW), 2)
             old_leaf = x509.load_pem_x509_certificate((i1 / "leaf.pem").read_bytes())
             with self.assertRaises(ValueError):
-                issuer_pki.validate_leaf(old_leaf, ca, now=NOW, crl=crl)
+                issuer_pki.validate_leaf(old_leaf, ca, now=NOW, crl=crl, pin=pin)
             new_leaf = x509.load_pem_x509_certificate((i2 / "leaf.pem").read_bytes())
-            info = issuer_pki.validate_leaf(new_leaf, ca, now=NOW, crl=crl)
+            info = issuer_pki.validate_leaf(new_leaf, ca, now=NOW, crl=crl,
+                                            pin=pin, expected_crl_number=2)
             self.assertEqual(info["crl_number"], 2)
             self.assertFalse(info["revoked"])
 
@@ -277,7 +347,7 @@ class ReaderPkiTests(unittest.TestCase):
     def test_permissions_and_symlink_rejection(self):
         with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-perm-") as td:
             root = Path(td)
-            vault, _p, priv, _c, _r = self._vault(root)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
             self.assertEqual(mode_of(vault), 0o700)
             self.assertEqual(mode_of(vault / "ca.pem"), 0o400)
             self.assertEqual(mode_of(vault / "inventory.json"), 0o600)
@@ -287,7 +357,10 @@ class ReaderPkiTests(unittest.TestCase):
             self.assertEqual(mode_of(staging / "client.key"), 0o400)
             dest = root / "reader-identity"
             host.publish_generation(dest, issued, staging, "op-install-1",
-                                    journal=root / "j.json", now=NOW)
+                                    journal=root / "j.json", now=NOW,
+                                    **dest_kw(root, dest,
+                                              init_receipt["ca_sha256"],
+                                              crl=receipt["crl_number"]))
             self.assertEqual(mode_of(dest), 0o700)
             self.assertEqual(mode_of(dest / "client"), 0o700)
             self.assertEqual(mode_of(dest / "client/client.key"), 0o400)
@@ -321,15 +394,19 @@ class ReaderPkiTests(unittest.TestCase):
             # Retire removes the installed key entirely.
             dest = root / "reader-identity"
             host.publish_generation(dest, issued, staging, "op-install-1",
-                                    journal=root / "j.json", now=NOW)
-            out = host.retire(dest, "op-retire-1", now=NOW)
+                                    journal=root / "j.json", now=NOW,
+                                    **dest_kw(root, dest,
+                                              issue_receipt["ca_sha256"],
+                                              crl=issue_receipt["crl_number"]))
+            out = host.retire(dest, "op-retire-1", now=NOW,
+                              expected_dest=dest)
             self.assertEqual(out["state"], "READER_GENERATION_RETIRED")
             self.assertFalse(os.path.lexists(dest))
 
     def test_lost_staging_reconciles_without_regeneration(self):
         with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-lost-") as td:
             root = Path(td)
-            vault, _p, priv, _c, _r = self._vault(root)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
             staging, issued, _cr, _receipt = self._issued(root, vault, priv)
             # Existing staging blocks silent regeneration of the same identity.
             with self.assertRaises(ValueError):
@@ -339,12 +416,718 @@ class ReaderPkiTests(unittest.TestCase):
                 staging / "client.key", expected_parent=staging,
                 expected_name="client.key")
             with self.assertRaises(ValueError):
-                host.verify_candidate(issued, staging, now=NOW)
+                host.verify_candidate(issued, staging, now=NOW,
+                                      **cand_kw(init_receipt["ca_sha256"]))
             rec = host.reconcile(root / "reader-identity", staging=staging,
-                                 now=NOW)
+                                 now=NOW,
+                                 **rec_kw(root / "reader-identity",
+                                          init_receipt["ca_sha256"]))
             self.assertIn(rec["state"], ("READER_STAGING_LOST_OR_PENDING",
                                          "READER_NO_INSTALL"))
             self.assertEqual(rec["aws_calls"], 0)
+
+    # 6. B2: stranded reservations, abandon/revoke, no serial reuse -------
+    def test_b2_abandon_stranded_reservation_and_revoke_maybe_signed(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-b2-") as td:
+            root = Path(td)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+
+            def crash_at(phase):
+                def fault(p):
+                    if p == phase:
+                        raise RuntimeError("injected cut at " + p)
+                return fault
+
+            # Stranded by a cut right after the reservation is durable.
+            with self.assertRaises(RuntimeError):
+                self._issued(root, vault, priv, op_id="op-strand",
+                             fault=crash_at("serial-reserved"))
+            listed = issuer_pki.list_reservations(vault, now=NOW,
+                                                  state="reserved")
+            self.assertEqual(listed["count"], 1)
+            stranded = listed["reservations"][0]
+            self.assertEqual(stranded["op_id"], "op-strand")
+            self.assertIsNone(stranded["leaf_sha256"])
+            self.assertEqual(stranded["age_seconds"], 0)
+            serial = stranded["serial"]
+            # Wrong pin: refused.
+            with self.assertRaises(ValueError):
+                issuer_pki.abandon_reserved_serial(
+                    vault, serial, "issuer crash before signing",
+                    "never_signed", "approval-abandon-1", "op-abandon-1",
+                    now=NOW, expected_ca_pin=self.wrong_pin)
+            # Doubt about the signature: abandon refused, revoke directed.
+            with self.assertRaises(ValueError):
+                issuer_pki.abandon_reserved_serial(
+                    vault, serial, "issuer crash before signing",
+                    "signature_may_have_exited", "approval-abandon-1",
+                    "op-abandon-1", now=NOW, expected_ca_pin=pin)
+            # Never-signed attestation: abandon succeeds, motive persisted.
+            done = issuer_pki.abandon_reserved_serial(
+                vault, serial, "issuer crash before signing",
+                "never_signed", "approval-abandon-1", "op-abandon-1",
+                now=NOW, expected_ca_pin=pin)
+            self.assertEqual(done["state"], "READER_SERIAL_ABANDONED")
+            self.assertFalse(done["serial_reusable"])
+            inv = issuer_pki.load_inventory(vault)
+            entry = issuer_pki.find_entry(inv, serial)
+            self.assertEqual(entry["state"], "abandoned")
+            self.assertEqual(entry["abandon_reason"],
+                             "issuer crash before signing")
+            self.assertEqual(entry["abandon_op_id"], "op-abandon-1")
+            self.assertEqual(entry["abandon_approval_ref"],
+                             "approval-abandon-1")
+            self.assertTrue(issuer_pki.serial_is_burned(inv, serial))
+            # Reuse prohibited: redraws and the next issue never reuse it.
+            drawn = {issuer_pki.serial_hex(
+                issuer_pki.random_unique_serial(inv)) for _ in range(20)}
+            self.assertNotIn(serial, drawn)
+            _s, _i, _c2, receipt = self._issued(root, vault, priv,
+                                                op_id="op-after-abandon")
+            self.assertNotEqual(receipt["leaf_serial"], serial)
+            # Double abandon refused; issued entries cannot be abandoned.
+            with self.assertRaises(ValueError):
+                issuer_pki.abandon_reserved_serial(
+                    vault, serial, "again", "never_signed",
+                    "approval-abandon-2", "op-abandon-2", now=NOW,
+                    expected_ca_pin=pin)
+            with self.assertRaises(ValueError):
+                issuer_pki.abandon_reserved_serial(
+                    vault, receipt["leaf_serial"], "nope", "never_signed",
+                    "approval-abandon-3", "op-abandon-3", now=NOW,
+                    expected_ca_pin=pin)
+            # Stranded AFTER signing in memory: may have exited -> revoke.
+            with self.assertRaises(RuntimeError):
+                self._issued(root, vault, priv, op_id="op-strand2",
+                             fault=crash_at("leaf-signed"))
+            listed2 = issuer_pki.list_reservations(vault, now=NOW,
+                                                   state="reserved")
+            self.assertEqual(listed2["count"], 1)
+            serial2 = listed2["reservations"][0]["serial"]
+            with self.assertRaises(ValueError):
+                issuer_pki.abandon_reserved_serial(
+                    vault, serial2, "signed in crashed process",
+                    "signature_may_have_exited", "approval-abandon-4",
+                    "op-abandon-4", now=NOW, expected_ca_pin=pin)
+            with self.assertRaises(ValueError):
+                issuer_pki.op_revoke(vault, serial2, "key_compromise", priv,
+                                     self.recipient_pin, "op-revoke-res",
+                                     "approval-revoke-res", now=NOW,
+                                     expected_ca_pin=pin,
+                                     expected_crl_number=1)
+            revoked = issuer_pki.op_revoke(
+                vault, serial2, "key_compromise", priv, self.recipient_pin,
+                "op-revoke-res", "approval-revoke-res", now=NOW,
+                expected_ca_pin=pin, expected_crl_number=1,
+                signature_may_have_exited=True)
+            self.assertEqual(revoked["state"], "READER_LEAF_REVOKED")
+            crl = x509.load_pem_x509_crl((vault / "crl.pem").read_bytes())
+            ca = x509.load_pem_x509_certificate((vault / "ca.pem").read_bytes())
+            self.assertEqual(
+                issuer_pki.validate_crl(crl, ca, pin=pin, now=NOW,
+                                        expected_crl_number=revoked["crl_number"]),
+                revoked["crl_number"])
+            self.assertIsNotNone(
+                crl.get_revoked_certificate_by_serial_number(
+                    int(serial2, 16)))
+
+    def test_b2_mark_installed_receipt_validation(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-b2mi-") as td:
+            root = Path(td)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            staging, issued, _cr, receipt = self._issued(root, vault, priv)
+            dest = root / "reader-identity"
+            journal = root / "journal.json"
+            out = host.publish_generation(
+                dest, issued, staging, "op-install-1", journal=journal,
+                now=NOW, **dest_kw(root, dest, pin, crl=receipt["crl_number"]))
+            install_receipt = json.loads(
+                (dest / "client/leaf-receipt.json").read_text())
+            # Tampered fingerprint / wrong pin / wrong dest / wrong op.
+            bad = dict(install_receipt, leaf_sha256="0" * 64)
+            with self.assertRaises(ValueError):
+                issuer_pki.mark_installed(
+                    vault, bad, now=NOW, expected_ca_pin=pin,
+                    expected_dest=dest, expected_install_op_id="op-install-1")
+            with self.assertRaises(ValueError):
+                issuer_pki.mark_installed(
+                    vault, install_receipt, now=NOW,
+                    expected_ca_pin=self.wrong_pin, expected_dest=dest)
+            with self.assertRaises(ValueError):
+                issuer_pki.mark_installed(
+                    vault, install_receipt, now=NOW, expected_ca_pin=pin,
+                    expected_dest=root / "elsewhere")
+            with self.assertRaises(ValueError):
+                issuer_pki.mark_installed(
+                    vault, install_receipt, now=NOW, expected_ca_pin=pin,
+                    expected_dest=dest, expected_install_op_id="op-other")
+            marked = issuer_pki.mark_installed(
+                vault, install_receipt, now=NOW, expected_ca_pin=pin,
+                expected_dest=dest, expected_install_op_id="op-install-1")
+            self.assertEqual(marked["state"], "READER_LEAF_MARKED_INSTALLED")
+            # Idempotent with the publish output form of the same receipt.
+            again = issuer_pki.mark_installed(
+                vault, out, now=NOW, expected_ca_pin=pin, expected_dest=dest)
+            self.assertEqual(again["state"], "READER_LEAF_ALREADY_INSTALLED")
+            self.assertTrue(again["idempotent"])
+            # Conflict: same leaf, different destination receipt.
+            conflict = dict(install_receipt, dest=str(root / "other-dest"))
+            with self.assertRaises(ValueError):
+                issuer_pki.mark_installed(
+                    vault, conflict, now=NOW, expected_ca_pin=pin,
+                    expected_dest=root / "other-dest")
+
+    # 7. B3: resumable init-ca ---------------------------------------------
+    def _write_recipient(self, root):
+        pub_path = root / "recipient.pub"
+        pub_path.write_bytes(cls_pub(self.recipient))
+        return pub_path
+
+    def test_b3_init_ca_resumes_after_each_step(self):
+        for step in issuer_pki.INIT_STEPS:
+            with self.subTest(step=step):
+                with temp_guard.exclusive_temp_dir(
+                        prefix="bk-reader-pki-b3-") as td:
+                    root = Path(td)
+                    pub = self._write_recipient(root)
+                    vault = root / "vault"
+                    copy2 = root / "ca-envelope-copy2.json"
+                    fired = {"done": False}
+
+                    def fault(phase, _step=step, _fired=fired):
+                        if phase == _step and not _fired["done"]:
+                            _fired["done"] = True
+                            raise RuntimeError("injected cut at " + phase)
+
+                    with self.assertRaises(RuntimeError):
+                        issuer_pki.op_init_ca(
+                            vault, pub, self.recipient_pin, 1, "op-init-1",
+                            "approval-ca-1", copy2=copy2, now=NOW, fault=fault)
+                    doc = issuer_pki.load_init_journal(vault)
+                    self.assertIsNotNone(doc, step)
+                    ca_before = doc["ca_sha256"]
+                    receipt = issuer_pki.op_init_ca(
+                        vault, pub, self.recipient_pin, 1, "op-init-1",
+                        "approval-ca-1", copy2=copy2, now=NOW)
+                    self.assertEqual(receipt["ca_sha256"], ca_before)
+                    self.assertEqual(receipt["envelope_copies"], 2)
+                    # Sealed capsule, public CA + CRL and inventory converged.
+                    self.assertEqual((vault / "ca-envelope.json").read_bytes(),
+                                     copy2.read_bytes())
+                    verify = issuer_pki.op_verify(
+                        vault=vault, pin=ca_before, expected_crl_number=1,
+                        now=NOW)
+                    self.assertEqual(verify["ca_sha256"], ca_before)
+                    # Idempotent third run: still the same CA, no regeneration.
+                    again = issuer_pki.op_init_ca(
+                        vault, pub, self.recipient_pin, 1, "op-init-1",
+                        "approval-ca-1", copy2=copy2, now=NOW)
+                    self.assertEqual(again["ca_sha256"], ca_before)
+
+    def test_b3_init_ca_incompatible_partial_states_rejected(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-b3bad-") as td:
+            root = Path(td)
+            pub = self._write_recipient(root)
+            vault = root / "vault"
+            fired = {"done": False}
+
+            def fault(phase):
+                if phase == "envelope-published" and not fired["done"]:
+                    fired["done"] = True
+                    raise RuntimeError("injected cut")
+
+            with self.assertRaises(RuntimeError):
+                issuer_pki.op_init_ca(vault, pub, self.recipient_pin, 1,
+                                      "op-init-1", "approval-ca-1", now=NOW,
+                                      fault=fault)
+            doc = issuer_pki.load_init_journal(vault)
+            env_path = vault / "ca-envelope.json"
+            if os.name == "posix":
+                os.chmod(env_path, 0o600)
+            env_path.write_bytes(b"corrupt-not-json")
+            with self.assertRaises(ValueError) as ctx:
+                issuer_pki.op_init_ca(vault, pub, self.recipient_pin, 1,
+                                      "op-init-1", "approval-ca-1", now=NOW)
+            self.assertIn("envelope-published", str(ctx.exception))
+            self.assertEqual(issuer_pki.load_init_journal(vault)["ca_sha256"],
+                             doc["ca_sha256"])
+            self.assertFalse(os.path.lexists(vault / "inventory.json"))
+            # A different op_id cannot adopt or regenerate this vault.
+            with self.assertRaises(ValueError):
+                issuer_pki.op_init_ca(vault, pub, self.recipient_pin, 1,
+                                      "op-init-2", "approval-ca-1", now=NOW)
+            self.assertEqual(issuer_pki.load_init_journal(vault)["ca_sha256"],
+                             doc["ca_sha256"])
+
+    # 8. B4: pinning is mandatory -------------------------------------------
+    def test_b4_pinning_and_receipt_required(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-b4-") as td:
+            root = Path(td)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            staging, issued, _cr, receipt = self._issued(root, vault, priv)
+            # No pin / no CRL floor at the public entry points: TypeError.
+            with self.assertRaises(TypeError):
+                issuer_pki.op_verify(vault=vault, now=NOW)
+            with self.assertRaises(TypeError):
+                issuer_pki.op_verify(vault=vault, pin=pin, now=NOW)
+            with self.assertRaises(TypeError):
+                host.verify_candidate(issued, staging, now=NOW)
+            with self.assertRaises(TypeError):
+                host.verify_installed(root / "reader-identity", now=NOW)
+            with self.assertRaises(TypeError):
+                issuer_pki.op_issue(vault, staging / "client.csr", root / "o",
+                                    priv, self.recipient_pin, "op-x",
+                                    "approval-x", now=NOW)
+            with self.assertRaises(TypeError):
+                issuer_pki.op_revoke(vault, receipt["leaf_serial"],
+                                     "superseded", priv, self.recipient_pin,
+                                     "op-x", "approval-x", now=NOW)
+            # Malformed / wrong pin and CRL floor above the actual number.
+            with self.assertRaises(ValueError):
+                issuer_pki.op_verify(vault=vault, pin="zz",
+                                     expected_crl_number=1, now=NOW)
+            with self.assertRaises(ValueError):
+                issuer_pki.op_verify(vault=vault, pin=pin,
+                                     expected_crl_number=99, now=NOW)
+            with self.assertRaises(ValueError):
+                host.verify_candidate(issued, staging, now=NOW,
+                                      **cand_kw(pin, crl=99))
+            # Leaf verification without a CRL file is refused.
+            with self.assertRaises(ValueError):
+                issuer_pki.op_verify(ca_pem=issued / "ca.pem",
+                                     leaf_pem=issued / "leaf.pem", pin=pin,
+                                     expected_crl_number=1, now=NOW)
+            # Issuance receipt required and bound to the CRL number.
+            no_receipt = root / "issued-no-receipt"
+            no_receipt.mkdir()
+            for name in ("ca.pem", "leaf.pem", "crl.pem"):
+                (no_receipt / name).write_bytes((issued / name).read_bytes())
+            with self.assertRaises(ValueError):
+                host.verify_candidate(no_receipt, staging, now=NOW,
+                                      **cand_kw(pin))
+            tampered = root / "issued-tampered"
+            tampered.mkdir()
+            for name in ("ca.pem", "leaf.pem", "crl.pem"):
+                (tampered / name).write_bytes((issued / name).read_bytes())
+            doc = json.loads((issued / "receipt.json").read_text())
+            doc["crl_number"] = 99
+            (tampered / "receipt.json").write_text(json.dumps(doc))
+            with self.assertRaises(ValueError):
+                host.verify_candidate(tampered, staging, now=NOW,
+                                      **cand_kw(pin))
+            # CLI: verify/init pin flags are required by argparse (exit 2).
+            r = run_cli([str(SCRIPTS / "research_reader_pki.py"), "verify",
+                         "--vault", str(vault)], cwd=str(root))
+            self.assertEqual(r.returncode, 2)
+            r = run_cli([str(SCRIPTS / "research_reader_pki_install.py"),
+                         "verify-candidate", "--issued", str(issued),
+                         "--staging", str(staging)], cwd=str(root))
+            self.assertEqual(r.returncode, 2)
+
+    # 9. B5/B6: host preconditions, reconcile lock, orphan sweep ------------
+    @unittest.skipUnless(os.name == "posix", "POSIX host preconditions")
+    def test_b5_host_preconditions_rejections(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-b5-") as td:
+            root = Path(td)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            staging, issued, _cr, receipt = self._issued(root, vault, priv)
+            dest = root / "reader-identity"
+            host.publish_generation(dest, issued, staging, "op-install-1",
+                                    journal=root / "j.json", now=NOW,
+                                    **dest_kw(root, dest, pin,
+                                              crl=receipt["crl_number"]))
+            good = dest_kw(root, dest, pin, crl=receipt["crl_number"])
+            host.verify_installed(dest, now=NOW, **good)
+            # Destination outside the allowlist.
+            with self.assertRaises(ValueError):
+                host.verify_installed(
+                    root / "other-identity", now=NOW,
+                    **dest_kw(root, dest, pin, crl=receipt["crl_number"]))
+            # Unexpected uid/gid (production expects root:root).
+            if os.getuid() != 0:
+                with self.assertRaises(ValueError):
+                    host.verify_installed(
+                        dest, now=NOW, expected_ca_pin=pin,
+                        expected_crl_number=receipt["crl_number"],
+                        expected_dest=dest, expected_uid=0, expected_gid=0,
+                        ancestor_root=root)
+            # Group/other-writable ancestor.
+            os.chmod(root, 0o777)
+            try:
+                with self.assertRaises(ValueError):
+                    host.verify_installed(dest, now=NOW, **good)
+            finally:
+                os.chmod(root, 0o700)
+            # Symlink in place of a material file.
+            victim = dest / "client/client.pem"
+            real_pem = victim.read_bytes()
+            os.unlink(victim)
+            os.symlink(root / "issued-op-issue-1/leaf.pem", victim)
+            with self.assertRaises(ValueError):
+                host.verify_installed(dest, now=NOW, **good)
+            os.unlink(victim)
+            victim.write_bytes(real_pem)
+            if os.name == "posix":
+                os.chmod(victim, 0o400)
+            host.verify_installed(dest, now=NOW, **good)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX flock semantics")
+    def test_b6_reconcile_and_sweep_reject_while_lock_held(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-b6lk-") as td:
+            root = Path(td)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            staging, issued, _cr, receipt = self._issued(root, vault, priv)
+            dest = root / "reader-identity"
+            journal = root / "journal.json"
+            host.publish_generation(dest, issued, staging, "op-install-1",
+                                    journal=journal, now=NOW,
+                                    **dest_kw(root, dest, pin,
+                                              crl=receipt["crl_number"]))
+            with host.install_lock(dest):
+                with self.assertRaises(ValueError):
+                    host.reconcile(
+                        dest, journal=journal, now=NOW,
+                        **rec_kw(dest, pin, crl=receipt["crl_number"]))
+                with self.assertRaises(ValueError):
+                    host.sweep_orphans(dest, journal=journal, now=NOW,
+                                       expected_dest=dest)
+            rec = host.reconcile(dest, journal=journal, now=NOW,
+                                 **rec_kw(dest, pin,
+                                          crl=receipt["crl_number"]))
+            self.assertEqual(rec["state"], "READER_RECONCILED_PUBLISHED")
+
+    def test_b6_sweep_shreds_orphan_previous_keeps_live(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-b6-") as td:
+            root = Path(td)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            staging, issued, _cr, receipt = self._issued(root, vault, priv)
+            dest = root / "reader-identity"
+            journal = root / "journal.json"
+            host.publish_generation(dest, issued, staging, "op-install-1",
+                                    journal=journal, now=NOW,
+                                    **dest_kw(root, dest, pin,
+                                              crl=receipt["crl_number"]))
+            key_before = (dest / "client/client.key").read_bytes()
+            # Orphaned previous generation: exact install-tree shape with
+            # key material and its public receipt, no active journal.
+            orphan = root / ".previous-op-old"
+            issuer_pki.ensure_private_dir(orphan)
+            issuer_pki.ensure_private_dir(orphan / "client")
+            for rel in ("ca.pem", "crl.pem", "client/client.pem",
+                        "client/client.key", "client/leaf-receipt.json"):
+                raw = (dest / rel).read_bytes()
+                issuer_pki.write_new(orphan / rel, raw, 0o400)
+            listing = host.list_generations(dest, journal=journal,
+                                            expected_dest=dest)
+            self.assertEqual([g["kind"] for g in listing["kept"]], ["live"])
+            self.assertEqual(len(listing["orphans"]), 1)
+            self.assertEqual(listing["orphans"][0]["kind"], "previous")
+            dry = host.sweep_orphans(dest, journal=journal, now=NOW,
+                                     dry_run=True, expected_dest=dest)
+            self.assertEqual(dry["state"], "READER_ORPHANS_LISTED")
+            self.assertTrue(os.path.lexists(orphan / "client/client.key"))
+            swept = host.sweep_orphans(dest, journal=journal, now=NOW,
+                                       expected_dest=dest)
+            self.assertEqual(swept["state"], "READER_ORPHANS_SWEPT")
+            self.assertFalse(os.path.lexists(orphan))
+            evidence = swept["swept"][0]["evidence"]
+            self.assertEqual(evidence["leaf_serial"], receipt["leaf_serial"])
+            self.assertEqual(evidence["leaf_sha256"], receipt["leaf_sha256"])
+            self.assertIn("client/client.key", evidence["files_sha256"])
+            # Live generation untouched: same key bytes, verify still passes.
+            self.assertEqual((dest / "client/client.key").read_bytes(),
+                             key_before)
+            installed = host.verify_installed(
+                dest, journal=journal, now=NOW,
+                **dest_kw(root, dest, pin, crl=receipt["crl_number"]))
+            self.assertTrue(installed["pair_ok"])
+            # A candidate tied to an active (prepared) journal is kept.
+            active_journal = root / "journal-active.json"
+            cand = root / ".candidate-op-active"
+            issuer_pki.ensure_private_dir(cand)
+            issuer_pki.ensure_private_dir(cand / "client")
+            issuer_pki.write_new(cand / "client/client.key", b"junk-key",
+                                 0o400)
+            issuer_pki.write_atomic(
+                active_journal,
+                json.dumps({"schema": host.JOURNAL_SCHEMA,
+                            "op_id": "op-active", "phase": "prepared",
+                            "dest": str(dest), "files_sha256": {},
+                            "leaf_serial": receipt["leaf_serial"],
+                            "ca_sha256": pin,
+                            "activation": False}).encode(), 0o600)
+            kept = host.sweep_orphans(dest, journal=active_journal, now=NOW,
+                                      expected_dest=dest)
+            self.assertTrue(os.path.lexists(cand / "client/client.key"))
+            self.assertIn("candidate",
+                          [g["kind"] for g in kept["kept"]])
+            # Without the active journal it becomes an orphan and is swept.
+            host.sweep_orphans(dest, journal=journal, now=NOW,
+                               expected_dest=dest)
+            self.assertFalse(os.path.lexists(cand))
+
+    # 10. SubQ-B1..B4 + hardenings -------------------------------------------
+    def test_subq_b1_ledger_crl_rollback_rejected(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-sb1-") as td:
+            root = Path(td)
+            vault, _p, priv, copy2, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            _s, issued, _c, receipt = self._issued(root, vault, priv)
+            inv1 = (vault / "inventory.json").read_bytes()
+            crl1 = (vault / "crl.pem").read_bytes()
+            revoked = issuer_pki.op_revoke(
+                vault, receipt["leaf_serial"], "superseded", priv,
+                self.recipient_pin, "op-revoke-1", "approval-revoke-1",
+                now=NOW, expected_ca_pin=pin, expected_crl_number=1)
+            self.assertEqual(revoked["crl_number"], 2)
+            self.assertIn("ledger_sha256", revoked)
+            inv2 = (vault / "inventory.json").read_bytes()
+            crl2 = (vault / "crl.pem").read_bytes()
+            # Old CRL alone (joint rollback, part 1): equality check fires.
+            issuer_pki.write_atomic(vault / "crl.pem", crl1, 0o400)
+            with self.assertRaises(ValueError):
+                issuer_pki.load_inventory(vault)
+            # Restore new CRL, roll back only the inventory: also fires.
+            issuer_pki.write_atomic(vault / "crl.pem", crl2, 0o400)
+            issuer_pki.write_atomic(vault / "inventory.json", inv1, 0o600)
+            with self.assertRaises(ValueError):
+                issuer_pki.load_inventory(vault)
+            # Full old pair is internally consistent, so the pinned floor /
+            # ledger digest are what reject it (single mechanism, B1).
+            issuer_pki.write_atomic(vault / "crl.pem", crl1, 0o400)
+            self.assertIsNotNone(issuer_pki.load_inventory(vault))
+            with self.assertRaises(ValueError):
+                issuer_pki.op_verify(vault=vault, pin=pin,
+                                     expected_crl_number=2, now=NOW)
+            with self.assertRaises(ValueError):
+                issuer_pki.op_verify(
+                    vault=vault, pin=pin, expected_crl_number=1,
+                    expected_ledger_sha256=revoked["ledger_sha256"], now=NOW)
+            with self.assertRaises(ValueError):
+                issuer_pki.op_restore_check(
+                    vault, copy2, priv, self.recipient_pin, now=NOW,
+                    expected_ca_pin=pin, expected_crl_number=2)
+            with self.assertRaises(ValueError):
+                issuer_pki.op_revoke(
+                    vault, receipt["leaf_serial"], "superseded", priv,
+                    self.recipient_pin, "op-revoke-2", "approval-revoke-2",
+                    now=NOW, expected_ca_pin=pin, expected_crl_number=2)
+            # Restore the served pair; a lower reimported CRL is rejected.
+            issuer_pki.write_atomic(vault / "inventory.json", inv2, 0o600)
+            issuer_pki.write_atomic(vault / "crl.pem", crl2, 0o400)
+            self.assertIsNotNone(issuer_pki.load_inventory(vault))
+            issuer_pki.write_atomic(vault / "crl.pem", crl1, 0o400)
+            with self.assertRaises(ValueError):
+                issuer_pki.load_inventory(vault)
+
+    def test_subq_b2_repo_root_dest_rejected_before_any_rename(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-sb2-") as td:
+            root = Path(td)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            staging, issued, _cr, receipt = self._issued(root, vault, priv)
+            simrepo = root / "sim-worktree"
+            (simrepo / ".git").mkdir(parents=True)
+            witness = simrepo / "WORKING.txt"
+            witness.write_text("keep-me")
+            journal = root / "journal.json"
+            with self.assertRaises(temp_guard.UnsafeCleanupPath):
+                host.publish_generation(
+                    simrepo, issued, staging, "op-install-1",
+                    journal=journal, now=NOW,
+                    **dest_kw(root, simrepo, pin, crl=receipt["crl_number"]))
+            self.assertEqual(witness.read_text(), "keep-me")
+            self.assertTrue((simrepo / ".git").is_dir())
+            self.assertFalse(os.path.lexists(root / ".previous-op-install-1"))
+            self.assertFalse(os.path.lexists(root / ".candidate-op-install-1"))
+            self.assertFalse(os.path.lexists(journal))
+            with self.assertRaises(temp_guard.UnsafeCleanupPath):
+                host.retire(simrepo, "op-retire-1", expected_dest=simrepo)
+            self.assertEqual(witness.read_text(), "keep-me")
+            self.assertFalse(os.path.lexists(root / ".retired-op-retire-1"))
+            # Ancestor-of-repo direction: a dest containing a nested worktree.
+            with self.assertRaises(temp_guard.UnsafeCleanupPath):
+                host.publish_generation(
+                    root, issued, staging, "op-install-2",
+                    journal=root / "j2.json", now=NOW,
+                    **dest_kw(root, root, pin, crl=receipt["crl_number"]))
+            self.assertEqual(witness.read_text(), "keep-me")
+            # Teardown: drop the empty fake .git marker so the owned-tree
+            # cleanup guard (descendant scan) can remove the fixture root.
+            os.rmdir(simrepo / ".git")
+
+    def test_subq_b2_guard_rejects_nested_worktree_in_owned_tree(self):
+        owned = temp_guard.make_exclusive_temp_dir(
+            prefix="bk-reader-pki-nested-")
+        try:
+            wt = owned / "nested-wt"
+            (wt / ".git").mkdir(parents=True)
+            witness = wt / "WORKING.txt"
+            witness.write_text("nested-keep")
+            with self.assertRaises(temp_guard.UnsafeCleanupPath):
+                temp_guard.safe_rmtree(owned)
+            self.assertEqual(witness.read_text(), "nested-keep")
+        finally:
+            temp_guard.remove_tree_no_follow(owned)
+
+    def test_subq_b3_no_private_key_digest_in_journal_or_receipts(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-sb3-") as td:
+            root = Path(td)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            staging, issued, _cr, receipt = self._issued(root, vault, priv)
+            dest = root / "reader-identity"
+            journal = root / "journal.json"
+            out = host.publish_generation(
+                dest, issued, staging, "op-install-1", journal=journal,
+                now=NOW, **dest_kw(root, dest, pin, crl=receipt["crl_number"]))
+            import hashlib as _hl
+            key_sha = _hl.sha256(
+                (dest / "client/client.key").read_bytes()).hexdigest()
+            journal_doc = json.loads(journal.read_text())
+            self.assertNotIn("client/client.key",
+                             journal_doc["files_sha256"])
+            self.assertNotIn("client/client.key", out["files_sha256"])
+            self.assertTrue(journal_doc["private_key_present"])
+            self.assertTrue(out["private_key_present"])
+            blob = (json.dumps(journal_doc) + json.dumps(out)
+                    + (dest / "client/leaf-receipt.json").read_text())
+            self.assertNotIn(key_sha, blob)
+            # Public-only journal still reconciles the published tree.
+            rec = host.reconcile(dest, journal=journal, now=NOW,
+                                 **rec_kw(dest, pin,
+                                          crl=receipt["crl_number"]))
+            self.assertEqual(rec["state"], "READER_RECONCILED_PUBLISHED")
+
+    def test_subq_b4_empty_and_wrong_pins_rejected_everywhere(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-sb4-") as td:
+            root = Path(td)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            staging, issued, _cr, receipt = self._issued(root, vault, priv)
+            ca = x509.load_pem_x509_certificate((issued / "ca.pem").read_bytes())
+            leaf = x509.load_pem_x509_certificate(
+                (issued / "leaf.pem").read_bytes())
+            for bad_pin in (None, "", self.wrong_pin):
+                with self.assertRaises(ValueError):
+                    issuer_pki.validate_issuer(ca, pin=bad_pin, now=NOW)
+                with self.assertRaises(ValueError):
+                    issuer_pki.validate_leaf(leaf, ca, now=NOW, pin=bad_pin)
+                with self.assertRaises(ValueError):
+                    issuer_pki.op_verify(vault=vault, pin=bad_pin,
+                                         expected_crl_number=1, now=NOW)
+                with self.assertRaises(ValueError):
+                    host.verify_candidate(issued, staging, now=NOW,
+                                          **cand_kw(bad_pin))
+                with self.assertRaises(ValueError):
+                    host.publish_generation(
+                        root / "reader-identity", issued, staging,
+                        "op-install-1", journal=root / "j.json", now=NOW,
+                        **dest_kw(root, root / "reader-identity", bad_pin))
+            self.assertFalse(os.path.lexists(root / "reader-identity"))
+
+    def test_subq_reconcile_published_but_dest_diverges_is_explicit(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-sdiv-") as td:
+            root = Path(td)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            staging, issued, _cr, receipt = self._issued(root, vault, priv)
+            dest = root / "reader-identity"
+            journal = root / "journal.json"
+            host.publish_generation(dest, issued, staging, "op-install-1",
+                                    journal=journal, now=NOW,
+                                    **dest_kw(root, dest, pin,
+                                              crl=receipt["crl_number"]))
+            ca_bytes = (dest / "ca.pem").read_bytes()
+            issuer_pki.write_atomic(dest / "ca.pem", b"tampered", 0o400)
+            rec = host.reconcile(dest, journal=journal, now=NOW,
+                                 **rec_kw(dest, pin,
+                                          crl=receipt["crl_number"]))
+            self.assertEqual(rec["state"],
+                             "READER_RECONCILED_PUBLISHED_BUT_DEST_DIVERGES")
+            self.assertTrue(rec["action_required"].startswith("blocking"))
+            issuer_pki.write_atomic(dest / "ca.pem", ca_bytes, 0o400)
+            host.retire(dest, "op-retire-1", journal=journal, now=NOW,
+                        expected_dest=dest)
+            rec2 = host.reconcile(dest, journal=journal, now=NOW,
+                                  **rec_kw(dest, pin,
+                                           crl=receipt["crl_number"]))
+            self.assertEqual(rec2["state"],
+                             "READER_RECONCILED_PUBLISHED_BUT_DEST_DIVERGES")
+
+    def test_subq_journal_published_cut_leaves_previous_for_sweep(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-sprev-") as td:
+            root = Path(td)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            s1, i1, _c1, r1 = self._issued(root, vault, priv, op_id="op-g1")
+            dest = root / "reader-identity"
+            host.publish_generation(dest, i1, s1, "op-g1",
+                                    journal=root / "j1.json", now=NOW,
+                                    **dest_kw(root, dest, pin,
+                                              crl=r1["crl_number"]))
+            s2, i2, _c2, r2 = self._issued(root, vault, priv, op_id="op-g2")
+
+            def boom(phase):
+                if phase == "journal-published":
+                    raise RuntimeError("cut after journal publish")
+
+            with self.assertRaises(RuntimeError):
+                host.publish_generation(dest, i2, s2, "op-g2",
+                                        journal=root / "j2.json", now=NOW,
+                                        fault=boom,
+                                        **dest_kw(root, dest, pin,
+                                                  crl=r2["crl_number"]))
+            prev = root / ".previous-op-g2"
+            self.assertTrue(os.path.lexists(prev / "client/client.key"))
+            swept = host.sweep_orphans(dest, journal=root / "j2.json",
+                                       now=NOW, expected_dest=dest)
+            self.assertFalse(os.path.lexists(prev))
+            self.assertEqual(swept["swept"][0]["evidence"]["leaf_serial"],
+                             r1["leaf_serial"])
+            installed = host.verify_installed(
+                dest, journal=root / "j2.json", now=NOW,
+                **dest_kw(root, dest, pin, crl=r2["crl_number"]))
+            self.assertEqual(installed["leaf_serial"], r2["leaf_serial"])
+
+    def test_hardening_rsa_type_clean_and_issue_outdir_empty(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-hard-") as td:
+            root = Path(td)
+            vault, pub_path, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            ec_pub = ec.generate_private_key(ec.SECP256R1()).public_key()
+            ec_pub_path = root / "ec.pub"
+            ec_pub_path.write_bytes(ec_pub.public_bytes(
+                serialization.Encoding.PEM,
+                serialization.PublicFormat.SubjectPublicKeyInfo))
+            with self.assertRaises(ValueError):
+                issuer_pki.load_recipient_pub(ec_pub_path)
+            with self.assertRaises(ValueError):
+                issuer_pki.seal_vault(b"x", ec_pub, purpose="reader-ca",
+                                      environment="prod", generation=1,
+                                      op_id="op-x", ca_sha256=pin)
+            # Non-empty issue output dir: refused before reserving a serial.
+            staging = root / "staging-hard"
+            host.generate_csr(staging, "op-hard", now=NOW)
+            out_dir = root / "issued-hard"
+            out_dir.mkdir()
+            if os.name == "posix":
+                os.chmod(out_dir, 0o700)
+            (out_dir / "junk.txt").write_text("junk")
+            before = len(issuer_pki.load_inventory(vault)["entries"])
+            with self.assertRaises(ValueError):
+                issuer_pki.op_issue(vault, staging / "client.csr", out_dir,
+                                    priv, self.recipient_pin, "op-hard",
+                                    "approval-hard", now=NOW,
+                                    expected_ca_pin=pin)
+            self.assertEqual(
+                len(issuer_pki.load_inventory(vault)["entries"]), before)
 
     # 6. Safe-cleanup guard regression (worktree-wipe incident) ------------
     def test_safe_cleanup_guard_rejects_dangerous_paths(self):
@@ -429,6 +1212,14 @@ class ReaderPkiTests(unittest.TestCase):
             with self.assertRaises(temp_guard.UnsafeCleanupPath):
                 temp_guard.assert_safe_cleanup_path(real_root)
             intact()
+            # Teardown: the descendant scan now (correctly) refuses the
+            # owned root while the fake .git markers exist; remove those
+            # empty marker dirs so context cleanup can proceed.
+            for marker in (simrepo / ".git", wt / ".git"):
+                try:
+                    os.rmdir(marker)
+                except OSError:
+                    pass
 
     @unittest.skipUnless(os.name == "posix", "POSIX symlinks")
     def test_safe_cleanup_guard_symlink_escape_and_happy_path(self):
