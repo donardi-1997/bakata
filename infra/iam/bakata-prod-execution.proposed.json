@@ -3,10 +3,10 @@
   "dispatcher_actor_id": null,
   "dispatcher_identity_verified": false,
   "document": {
-    "hash": "5fe93a634504e74681e19afef99518e5ce3c2f78c46d130a152e5ac580922949",
+    "hash": "3b12b7af8c458c1fa5401626ef91df171439c8a40db4fae3934d78e804821cc9",
     "hash_type": "Sha256",
     "name": "Bakata-Prod-Deploy",
-    "version": "1"
+    "version": "2"
   },
   "execution_authority": false,
   "inline_policy": {

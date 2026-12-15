@@ -13,6 +13,42 @@
       "description": "64-character lowercase immutable request correlation id",
       "allowedPattern": "^[0-9a-f]{64}$",
       "interpolationType": "ENV_VAR"
+    },
+    "CiRun": {
+      "type": "String",
+      "description": "Exact Foundation CI run id bound to the release",
+      "allowedPattern": "^[1-9][0-9]{0,15}$",
+      "interpolationType": "ENV_VAR"
+    },
+    "CiAttempt": {
+      "type": "String",
+      "description": "Exact Foundation CI run attempt",
+      "allowedPattern": "^[1-9][0-9]{0,15}$",
+      "interpolationType": "ENV_VAR"
+    },
+    "ArtifactId": {
+      "type": "String",
+      "description": "Exact BPR store artifact id",
+      "allowedPattern": "^[1-9][0-9]{0,15}$",
+      "interpolationType": "ENV_VAR"
+    },
+    "GithubDigest": {
+      "type": "String",
+      "description": "Exact GitHub container digest sha256:...",
+      "allowedPattern": "^sha256:[a-f0-9]{64}$",
+      "interpolationType": "ENV_VAR"
+    },
+    "RunId": {
+      "type": "String",
+      "description": "GitHub Actions workflow run id",
+      "allowedPattern": "^[1-9][0-9]{0,15}$",
+      "interpolationType": "ENV_VAR"
+    },
+    "RunAttempt": {
+      "type": "String",
+      "description": "GitHub Actions workflow run attempt",
+      "allowedPattern": "^[1-9][0-9]{0,15}$",
+      "interpolationType": "ENV_VAR"
     }
   },
   "mainSteps": [
@@ -26,6 +62,12 @@
           "test \"$(id -u)\" = 0",
           "test -n \"$SSM_Sha\"",
           "test -n \"$SSM_CorrelationId\"",
+          "test -n \"$SSM_CiRun\"",
+          "test -n \"$SSM_CiAttempt\"",
+          "test -n \"$SSM_ArtifactId\"",
+          "test -n \"$SSM_GithubDigest\"",
+          "test -n \"$SSM_RunId\"",
+          "test -n \"$SSM_RunAttempt\"",
           "exec /usr/local/sbin/bakata-prod-release \"$SSM_Sha\" \"$SSM_CorrelationId\""
         ]
       }

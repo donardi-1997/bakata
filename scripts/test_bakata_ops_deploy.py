@@ -144,8 +144,8 @@ class SsmRehearsalTests(unittest.TestCase):
         self.assertFalse(result["deployment_performed"])
         self.assertFalse(result["oidc_verified"])
         self.assertEqual(result["ssm_payload"], {
-            "DocumentName": "Bakata-Prod-Deploy", "DocumentVersion": "1",
-            "DocumentHash": "5fe93a634504e74681e19afef99518e5ce3c2f78c46d130a152e5ac580922949",
+            "DocumentName": "Bakata-Prod-Deploy", "DocumentVersion": "2",
+            "DocumentHash": "3b12b7af8c458c1fa5401626ef91df171439c8a40db4fae3934d78e804821cc9",
             "DocumentHashType": "Sha256", "InstanceIds": ["mi-00a0a0f9c8820db5c"],
             "Parameters": {"Sha": [SHA], "CorrelationId": [r["correlation_id"]]},
             "TimeoutSeconds": 120, "MaxConcurrency": "1", "MaxErrors": "0"})
@@ -173,7 +173,7 @@ class SsmRehearsalTests(unittest.TestCase):
     def test_success_never_means_deployed(self):
         cid = "12345678-1234-1234-1234-123456789abc"
         row = {"CommandId": cid, "InstanceId": "mi-00a0a0f9c8820db5c",
-               "DocumentName": "Bakata-Prod-Deploy", "DocumentVersion": "1",
+               "DocumentName": "Bakata-Prod-Deploy", "DocumentVersion": "2",
                "PluginName": "installProdRelease", "Status": "Success", "ResponseCode": 0}
         for status, state in (("Pending", "running"), ("InProgress", "running"),
                               ("Success", "verifying"), ("Failed", "reconciliation-required"),

@@ -240,7 +240,7 @@ def classify_ssm_invocation(observation, *, command_id):
             or observation.get("CommandId") != command_id
             or observation.get("InstanceId") != node
             or observation.get("DocumentName") != ADAPTERS["production"]["document"]
-            or observation.get("DocumentVersion") != "1"
+            or observation.get("DocumentVersion") != "2"
             or observation.get("PluginName") != "installProdRelease"):
         return {"state": "reconciliation-required", "deployment_verified": False}
     status = observation.get("Status")

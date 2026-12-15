@@ -20,9 +20,13 @@ class ProdDeployDocumentTests(unittest.TestCase):
 
     def test_parameters_are_strict_and_interpolated(self):
         parameters = self.document["parameters"]
-        self.assertEqual(set(parameters), {"Sha", "CorrelationId"})
+        self.assertEqual(set(parameters), {"Sha", "CorrelationId", "CiRun", "CiAttempt",
+                                          "ArtifactId", "GithubDigest", "RunId", "RunAttempt"})
         self.assertEqual(parameters["Sha"]["allowedPattern"], "^[0-9a-f]{40}$")
         self.assertEqual(parameters["CorrelationId"]["allowedPattern"], "^[0-9a-f]{64}$")
+        for name in ("CiRun", "CiAttempt", "ArtifactId", "RunId", "RunAttempt"):
+            self.assertEqual(parameters[name]["allowedPattern"], "^[1-9][0-9]{0,15}$")
+        self.assertEqual(parameters["GithubDigest"]["allowedPattern"], "^sha256:[a-f0-9]{64}$")
         for parameter in parameters.values():
             self.assertEqual(parameter["type"], "String")
             self.assertEqual(parameter["interpolationType"], "ENV_VAR")
@@ -41,6 +45,8 @@ class ProdDeployDocumentTests(unittest.TestCase):
         execs = [line for line in command if line.startswith("exec ")]
         self.assertEqual(execs, ['exec /usr/local/sbin/bakata-prod-release "$SSM_Sha" "$SSM_CorrelationId"'])
         joined = "\n".join(command)
+        for name in ("CiRun", "CiAttempt", "ArtifactId", "GithubDigest", "RunId", "RunAttempt"):
+            self.assertIn('test -n "$SSM_' + name + '"', joined)
         for forbidden in ("curl", "wget", "git ", "docker", "rm ", "bash -c", "sh -c", "eval"):
             self.assertNotIn(forbidden, joined)
         self.assertNotIn("Bakata-DeployDev", joined)
@@ -50,7 +56,7 @@ class ProdDeployDocumentTests(unittest.TestCase):
         self.assertEqual(self.binding["managed_node"], "mi-00a0a0f9c8820db5c")
         self.assertEqual(self.binding["document"]["name"], "Bakata-Prod-Deploy")
         self.assertTrue(self.binding["document"]["installed"])
-        self.assertEqual(self.binding["document"]["version"], "1")
+        self.assertEqual(self.binding["document"]["version"], "2")
         self.assertTrue(self.binding["document"]["matches_source"])
         self.assertFalse(self.binding["dispatch_identity"]["configured"])
         self.assertTrue(self.binding["dispatch_identity"]["oidc_role"].startswith("arn:aws:iam::"))
