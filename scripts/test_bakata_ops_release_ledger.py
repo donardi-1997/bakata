@@ -2,6 +2,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "infra/ops-control"))
@@ -526,6 +527,107 @@ class DispatchLatchTests(unittest.TestCase):
         self.assertEqual(result["state"],"reconciliation-required")
         self.assertEqual(result["reason"],"command-id-invalid")
         self.assertEqual(self.store.inspect()["row"]["phase"],"reconciliation-required")
+
+
+class DispatchScriptTests(unittest.TestCase):
+    def setUp(self):
+        import datetime as dt
+        from unittest.mock import Mock
+        import bakata_ops_dispatch as dispatch
+        import release_request_api as requests
+        self.dispatch=dispatch
+        self.requests=requests
+        self.Mock=Mock
+        self.now=dt.datetime(2026,12,15,12,0,tzinfo=dt.timezone.utc)
+        self.owner="12345678-1234-1234-1234-123456789abc"
+        self.command="12345678-1234-1234-1234-123456789abc"
+        self.plan={"candidate_sha":SHA,"target":"production","component":"store",
+                   "decision":"NO-GO","deployment_authorized":False,"deployment_performed":False,
+                   "ci":{"run_id":5,"run_attempt":1,"source_commit":SHA},
+                   "preparation_binding":{"schema":"bakata-bco-preparation-binding-v1",
+                       "source_commit":SHA,"target":"production","target_ref_sha256":"x",
+                       "ci_run_id":5,"ci_run_attempt":1,"publisher_run_id":7,
+                       "publisher_run_attempt":1,"github_artifact_id":9,
+                       "github_artifact_sha256":"b"*64,"receipt_sha256":"c"*64,
+                       "binding_sha256":"d"*64,"deployment_authorized":False},
+                   "selected_artifact_pin":{"github_artifact_id":9,
+                                            "github_artifact_sha256":"sha256:"+"b"*64},
+                   "artifact_receipt":{"deployment_authorized":False,"deployment_performed":False}}
+
+    def intake(self):
+        client=self.Mock()
+        def put(**kw):
+            return {"VersionId":"v1","ChecksumSHA256":kw["ChecksumSHA256"],
+                    "ServerSideEncryption":"AES256"}
+        client.put_object.side_effect=put
+        return client
+
+    def test_pins_and_reservation_share_the_correlation(self):
+        import release_center
+        row,raw,digest=self.dispatch.reservation(self.plan,self.owner,self.now)
+        self.assertEqual(row["correlation_id"],
+                         release_center.correlation_id(SHA,"production",5,1,9))
+        self.assertEqual(row["sha"],SHA)
+        self.assertEqual(digest,__import__("hashlib").sha256(raw).hexdigest())
+        self.assertEqual(row["deployment_authorized"],False)
+
+    def test_intake_publication_is_conditional_and_verified(self):
+        row,raw,_=self.dispatch.reservation(self.plan,self.owner,self.now)
+        self.assertEqual(self.dispatch.publish_intake(self.intake(),row,raw),"v1")
+        broken=self.Mock()
+        broken.put_object.side_effect=RuntimeError("PreconditionFailed")
+        with self.assertRaisesRegex(self.dispatch.Blocked,"reconciliation-required"):
+            self.dispatch.publish_intake(broken,row,raw)
+        unverified=self.Mock()
+        unverified.put_object.return_value={"ChecksumSHA256":"wrong","ServerSideEncryption":"AES256"}
+        with self.assertRaisesRegex(self.dispatch.Blocked,"unverified"):
+            self.dispatch.publish_intake(unverified,row,raw)
+
+    def test_execute_reserves_latches_and_sends_once(self):
+        class Durable:
+            def __init__(self): self.phases=[]
+            def reserve(self,cid,**kw):
+                self.phases.append(("reserve",cid,kw["version_id"],kw["request_sha256"]))
+                return {"row":{"phase":"reserved","correlation_id":cid},"etag":"e1","version_id":"l1"}
+            def advance(self,claim,phase,**kw):
+                self.phases.append((phase,kw.get("command_id")))
+                return {"row":{"phase":phase},"etag":"e2","version_id":"l2"}
+        import release_center
+        request={"correlation_id":release_center.correlation_id(SHA,"production",5,1,9)}
+        payload={"DocumentName":"Bakata-Prod-Deploy","DocumentVersion":"1",
+                 "InstanceIds":["mi-00a0a0f9c8820db5c"],"Parameters":{"Sha":[SHA]}}
+        durable=Durable()
+        send=self.Mock(return_value=self.command)
+        with patch.object(self.dispatch,"prepare_request",return_value=(request,payload)):
+            receipt=self.dispatch.execute(
+                self.plan,authorization="AUTORIZO DESPLEGAR EN PRODUCCION",
+                owner_sub=self.owner,run_id=101,run_attempt=1,intake=self.intake(),
+                durable=durable,send=send,now=self.now)
+        self.assertEqual(receipt["state"],"dispatched")
+        self.assertEqual(receipt["command_id"],self.command)
+        self.assertFalse(receipt["deployment_verified"])
+        self.assertEqual(receipt["intake_version"],"v1")
+        send.assert_called_once_with(payload)
+        self.assertEqual([row[0] for row in durable.phases],
+                         ["reserve","send-intent","command-recorded"])
+
+    def test_execute_does_not_retry_an_ambiguous_send(self):
+        class Durable:
+            def reserve(self,cid,**kw):
+                return {"row":{"phase":"reserved","correlation_id":cid},"etag":"e1","version_id":"l1"}
+            def advance(self,claim,phase,**kw):
+                return {"row":{"phase":phase},"etag":"e2","version_id":"l2"}
+        import release_center
+        request={"correlation_id":release_center.correlation_id(SHA,"production",5,1,9)}
+        send=self.Mock(side_effect=TimeoutError("lost"))
+        with patch.object(self.dispatch,"prepare_request",return_value=(request,{})):
+            receipt=self.dispatch.execute(
+                self.plan,authorization="AUTORIZO DESPLEGAR EN PRODUCCION",
+                owner_sub=self.owner,run_id=101,run_attempt=1,intake=self.intake(),
+                durable=Durable(),send=send,now=self.now)
+        self.assertEqual(receipt["state"],"reconciliation-required")
+        self.assertFalse(receipt["dispatched"])
+        send.assert_called_once()
 
 
 if __name__ == "__main__":
