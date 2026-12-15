@@ -712,4 +712,51 @@ $diag = $GLOBALS['transients'][F::DIAG_TRANSIENT] ?? null;
 ck(is_array($diag) && ($diag['entry_keys'] ?? null) === ['id', 'name'], 'over-long entry key skipped, normal keys present in diag');
 ck(!str_contains(json_encode($diag), $overLongKey), 'over-long entry key name not in diag payload');
 
+// --- categoryMapForPayload(): HTTP-layer seam over categoryMap(). ---
+// Transient hit: cached map returned with no provider call and no
+// further transient writes (remote would fail if consulted).
+JPIODFW_ProductsModel::$mode = 'unavailable';
+$GLOBALS['remote_error'] = true;
+$GLOBALS['transients'] = [F::TRANSIENT => ['1248' => 'Ropa Deportiva', '1247' => 'Bisutería']];
+$callsBefore = count($GLOBALS['remote_calls']);
+$setsBefore = count($GLOBALS['transient_sets']);
+ck(F::categoryMapForPayload() === ['1248' => 'Ropa Deportiva', '1247' => 'Bisutería']
+    && count($GLOBALS['remote_calls']) === $callsBefore
+    && count($GLOBALS['transient_sets']) === $setsBefore,
+    'categoryMapForPayload transient hit returns cached map without provider calls');
+
+// Cache miss: resolves through probe+remote union, writes diag, caches.
+$GLOBALS['remote_error'] = false;
+$GLOBALS['remote_code'] = 200;
+$GLOBALS['remote_body'] = json_encode([
+    'isSuccess' => true,
+    'objects' => [['id' => 88, 'name' => 'PayloadMapCategory']],
+], JSON_UNESCAPED_UNICODE);
+$GLOBALS['token_fixture'] = 'payload-seam-canary-token';
+$GLOBALS['transients'] = [];
+$callsBefore = count($GLOBALS['remote_calls']);
+$setsBefore = count($GLOBALS['transient_sets']);
+ck(F::categoryMapForPayload() === ['88' => 'PayloadMapCategory']
+    && count($GLOBALS['remote_calls']) === $callsBefore + 1,
+    'categoryMapForPayload miss resolves via provider');
+ck(($GLOBALS['transients'][F::TRANSIENT] ?? null) === ['88' => 'PayloadMapCategory']
+    && count($GLOBALS['transient_sets']) === $setsBefore + 2,
+    'categoryMapForPayload miss caches map and writes diag');
+$diag = $GLOBALS['transients'][F::DIAG_TRANSIENT] ?? null;
+ck(is_array($diag)
+    && ($diag['remote_outcome'] ?? null) === 'map'
+    && ($diag['entries_count'] ?? null) === 1
+    && !str_contains(json_encode($diag), 'PayloadMapCategory')
+    && !str_contains(json_encode($diag), 'payload-seam-canary-token'),
+    'categoryMapForPayload miss diag sanitized, no names or tokens');
+$GLOBALS['token_fixture'] = 'fixture-token-canary';
+
+// Cache miss with both sources failing: null safely, no map cached.
+JPIODFW_ProductsModel::$mode = 'unavailable';
+$GLOBALS['remote_error'] = true;
+$GLOBALS['transients'] = [];
+ck(F::categoryMapForPayload() === null && !isset($GLOBALS['transients'][F::TRANSIENT]),
+    'categoryMapForPayload miss failure returns null safely, never cached as map');
+$GLOBALS['remote_error'] = false;
+
 echo json_encode(['status' => 'PASS', 'cases' => $cases]) . PHP_EOL;
