@@ -442,6 +442,10 @@ try {
   await page.goto(funnelUrl);
   const reasonQueues=page.getByRole('navigation',{name:'Colas por motivo de retención'});
   assert.equal(await reasonQueues.getByRole('link').count(),5);
+  const overview=page.locator('#bk-observed-overview details');
+  assert.equal(await overview.evaluate(el=>el.open),false);
+  await page.locator('#bk-observed-overview summary').click();
+  assert.equal(await overview.evaluate(el=>el.open),true);
   const zeroQueue=reasonQueues.getByRole('link',{name:/Stock reportado en cero/});
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_reason')==='stock_zero',{waitUntil:'domcontentloaded'}),zeroQueue.click()]);
   assert.equal(await page.locator('#bk_reason').inputValue(),'stock_zero');

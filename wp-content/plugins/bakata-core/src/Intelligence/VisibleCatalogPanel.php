@@ -752,7 +752,7 @@ final class VisibleCatalogPanel
         $states=['ready'=>'Listo','incomplete'=>'Incompleto: requiere conciliación',
             'terminal-page-observed'=>'Fin del proveedor observado','page-ceiling-reached'=>'Techo de páginas alcanzado',
             'goal-reached'=>'Meta de productos alcanzada','adopting'=>'Adoptando evidencia existente'];
-        echo '<p role="status">Estado: <strong>'.esc_html($states[$c['state']]??$c['state']).'</strong> · Última actualización de telemetría (UTC): '.esc_html(gmdate('Y-m-d H:i:s',$status['published_at'])).'</p>';
+        echo '<p role="status">Estado: <strong>'.esc_html($states[$c['state']]??'Estado desconocido').'</strong> · Última actualización de telemetría (UTC): '.esc_html(gmdate('Y-m-d H:i:s',$status['published_at'])).'</p>';
         echo AdminCharts::kpis([
             ['label'=>'Descubiertos','value'=>self::number($c['discovered']),'hint'=>'Identidades únicas del recorrido','tone'=>'primary'],
             ['label'=>'Capturados','value'=>self::number($c['captured_observations']),'hint'=>'Observaciones archivadas y publicadas'],

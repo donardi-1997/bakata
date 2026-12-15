@@ -96,9 +96,11 @@ final class FunnelPanel
     }
     private static function renderObservedOverview(int $now): void
     {
-        echo '<section class="bk-card" id="bk-observed-overview"><h3>Resumen del embudo observado</h3><p>Última observación por identidad · catálogo completo, sin los filtros de esta página.</p>';
+        $summary=null;$summaryFailed=false;
+        try { $summary=VisibleCatalogPanel::observedOverview($now); } catch (\Throwable) { $summaryFailed=true; }
+        echo '<section class="bk-card" id="bk-observed-overview"><details class="bk-dossier-disclosure"'.(($summaryFailed||$summary===null)?' open':'').'><summary><h3>Resumen del embudo observado</h3></summary><p>Última observación por identidad · catálogo completo, sin los filtros de esta página.</p>';
         try {
-            $summary=VisibleCatalogPanel::observedOverview($now);
+            if ($summaryFailed) { echo '<p role="status">Resumen comercial no disponible.</p>'; return; }
             if ($summary===null) { echo '<p role="status">Resumen comercial sin evidencia.</p>'; return; }
             echo AdminCharts::kpis([
                 ['label'=>'Identidades evaluadas','value'=>(string)$summary['products'],'hint'=>'Catálogo local'],
@@ -122,22 +124,24 @@ final class FunnelPanel
             }
             echo '<p class="bk-muted">Consulta UTC: '.esc_html($summary['captured_at']).'. Los estados de investigación pueden solaparse. No acreditan equivalencia, costos, rentabilidad ni autorización comercial.</p>';
         } catch (\Throwable) { echo '<p role="status">Resumen comercial no disponible.</p>'; }
-        finally { echo '</section>'; }
+        finally { echo '</details></section>'; }
     }
 
     /** Read-only observed ranking publication; never a coverage or sale claim. */
     /** Observed commercial funnel publication; candidates only, never a sale. */
     private static function renderCommercialFunnel(int $now): void
     {
-        echo '<section class="bk-card" id="bk-commercial-funnel"><h3>Embudo comercial observado</h3>';
-        if (!CommercialFunnelPublishedView::enabled()) {
-            echo '<p class="bk-muted">Publicación automática no habilitada.</p></section>';
+        $enabled=CommercialFunnelPublishedView::enabled();
+        $read=['status'=>'invalid'];
+        if ($enabled) { try { $read=CommercialFunnelPublishedView::read(); } catch (\Throwable) { $read=['status'=>'invalid']; } }
+        $status=$read['status']??'invalid';
+        echo '<section class="bk-card" id="bk-commercial-funnel"><details class="bk-dossier-disclosure"'.((!$enabled||$status!=='fresh')?' open':'').'><summary><h3>Embudo comercial observado</h3></summary>';
+        if (!$enabled) {
+            echo '<p class="bk-muted">Publicación automática no habilitada.</p></details></section>';
             return;
         }
-        try { $read=CommercialFunnelPublishedView::read(); } catch (\Throwable) { $read=['status'=>'invalid']; }
-        $status=$read['status']??'invalid';
         if ($status!=='fresh') {
-            echo '<p role="status">Sin publicación fresca del embudo ('.esc_html($status).').</p></section>';
+            echo '<p role="status">Sin publicación fresca del embudo ('.esc_html($status).').</p></details></section>';
             return;
         }
         $data=$read['data'];
@@ -159,20 +163,22 @@ final class FunnelPanel
                 .'<td>'.esc_html($candidate['break_even_price_minor']===null?'-':self::money($candidate['break_even_price_minor'])).'</td>'
                 .'<td>'.esc_html(implode(', ',array_slice($candidate['blockers'],0,3))).'</td></tr>';
         }
-        echo '</tbody></table></div></section>';
+        echo '</tbody></table></div></details></section>';
     }
 
     private static function renderRecommendationPolicy(int $now): void
     {
-        echo '<section class="bk-card" id="bk-recommendation-policy"><h3>Política de recomendación comercial</h3>';
-        if (!RecommendationPolicyPublishedView::enabled()) {
-            echo '<p class="bk-muted">Publicación automática no habilitada.</p></section>';
+        $enabled=RecommendationPolicyPublishedView::enabled();
+        $read=['status'=>'invalid'];
+        if ($enabled) { try { $read=RecommendationPolicyPublishedView::read(); } catch (\Throwable) { $read=['status'=>'invalid']; } }
+        $status=$read['status']??'invalid';
+        echo '<section class="bk-card" id="bk-recommendation-policy"><details class="bk-dossier-disclosure"'.((!$enabled||$status!=='fresh')?' open':'').'><summary><h3>Política de recomendación comercial</h3></summary>';
+        if (!$enabled) {
+            echo '<p class="bk-muted">Publicación automática no habilitada.</p></details></section>';
             return;
         }
-        try { $read=RecommendationPolicyPublishedView::read(); } catch (\Throwable) { $read=['status'=>'invalid']; }
-        $status=$read['status']??'invalid';
         if ($status!=='fresh') {
-            echo '<p role="status">Sin informe de candidatos frescos ('.esc_html($status).').</p></section>';
+            echo '<p role="status">Sin informe de candidatos frescos ('.esc_html($status).').</p></details></section>';
             return;
         }
         $data=$read['data'];
@@ -192,20 +198,22 @@ final class FunnelPanel
                 .'<td>'.esc_html($candidate['total']===null?'-':(string)$candidate['total']).'</td>'
                 .'<td>'.esc_html(implode(', ',array_slice($candidate['blockers'],0,3))).'</td></tr>';
         }
-        echo '</tbody></table></div></section>';
+        echo '</tbody></table></div></details></section>';
     }
 
     private static function renderObservedRanking(int $now): void
     {
-        echo '<section class="bk-card" id="bk-observed-ranking"><h3>Ranking observado</h3>';
-        if (!ObservedFunnelPublishedView::enabled()) {
-            echo '<p class="bk-muted">Publicación automática no habilitada.</p></section>';
+        $enabled=ObservedFunnelPublishedView::enabled();
+        $read=['status'=>'invalid'];
+        if ($enabled) { try { $read=ObservedFunnelPublishedView::read(); } catch (\Throwable) { $read=['status'=>'invalid']; } }
+        $status=$read['status']??'invalid';
+        echo '<section class="bk-card" id="bk-observed-ranking"><details class="bk-dossier-disclosure"'.((!$enabled||$status!=='fresh')?' open':'').'><summary><h3>Ranking observado</h3></summary>';
+        if (!$enabled) {
+            echo '<p class="bk-muted">Publicación automática no habilitada.</p></details></section>';
             return;
         }
-        try { $read=ObservedFunnelPublishedView::read(); } catch (\Throwable) { $read=['status'=>'invalid']; }
-        $status=$read['status']??'invalid';
         if ($status!=='fresh') {
-            echo '<p role="status">Sin publicación observada fresca ('.esc_html($status).').</p></section>';
+            echo '<p role="status">Sin publicación observada fresca ('.esc_html($status).').</p></details></section>';
             return;
         }
         $data=$read['data'];
@@ -222,7 +230,7 @@ final class FunnelPanel
                 .'<td>'.esc_html($row['state']).'</td><td>'.esc_html($row['stock_reported']===null?'Desconocido':(string)$row['stock_reported']).'</td>'
                 .'<td>'.esc_html(implode(', ',$row['reasons'])).'</td></tr>';
         }
-        echo '</tbody></table></div></section>';
+        echo '</tbody></table></div></details></section>';
     }
 
     private static function renderObserved(): void
@@ -313,6 +321,8 @@ final class FunnelPanel
             if (!$rows) echo '<tr><td colspan="6">Sin candidatos observados en esta página.</td></tr>';
             echo '</tbody></table></div>';
             if ($batchOpen) { submit_button('Registrar solicitudes seleccionadas','primary','bk_research_batch_submit',false);echo '</form>'; }
+            $total=$result['total'];
+            echo '<p class="bk-muted">'.esc_html($total===0?'Mostrando 0 de 0 candidatos':'Mostrando '.number_format(($page-1)*20+1,0,',','.').'–'.number_format(min($total,$page*20),0,',','.').' de '.number_format($total,0,',','.').' candidatos').'</p>';
             echo '<p>';
             foreach (['Primera'=>$page>1?1:null,'Anterior'=>$page>1?$page-1:null,'Siguiente'=>$page<$pages?$page+1:null,'Última'=>$page<$pages?$pages:null] as $label=>$n)
                 if ($n!==null) echo '<a class="button" href="'.esc_url(add_query_arg(array_merge($filters,['page'=>self::SLUG,'bk_observed_page'=>$n]),admin_url('admin.php'))).'">'.esc_html($label).'</a> ';
