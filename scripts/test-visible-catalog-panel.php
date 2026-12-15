@@ -70,6 +70,67 @@ catch (RuntimeException $e) { ck($e->getMessage()==='Count'); }
 unset($GLOBALS['wpdb']);
 echo "Visible catalog browsePage counts and clamped pagination PASS\n";
 
+// Per-request memo: repeated aggregate reads must not re-query; exceptions replay.
+// AdminPanel is required only for its CAPABILITY constant used by summary().
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/AdminPanel.php';
+if (!function_exists('current_user_can')) { function current_user_can(string $capability): bool { return true; } }
+$memoDb=new class {
+    public string $prefix='wp_';
+    public string $last_error='';
+    public bool $fail=false;
+    public int $summaryQueries=0;
+    public int $overviewQueries=0;
+    public function suppress_errors(bool $v=true) { return false; }
+    public function prepare($query,...$args) {
+        $i=0;
+        return preg_replace_callback('/%[sd]/',static function($m) use (&$i,$args) {
+            $a=$args[$i++]??'';
+            return $m[0]==='%d'?(string)(int)$a:"'".(string)$a."'";
+        },(string)$query);
+    }
+    public function esc_like($s) { return addcslashes((string)$s,'%_\\'); }
+    public function get_var($query=null) {
+        $u=str_replace('\\_','_',(string)$query); // esc_like() escapes underscores in SHOW TABLES LIKE.
+        return is_string($query) && str_contains($u,'wp_bakata_visible_catalog') ? 'wp_bakata_visible_catalog' : null;
+    }
+    public function get_row($query,$output=null) {
+        $q=(string)$query;
+        if (str_contains($q,'COUNT(*) observations')) {
+            $this->summaryQueries++;
+            if ($this->fail) { $this->last_error='boom'; return null; }
+            $this->last_error='';
+            return ['products'=>'3','observations'=>'5','latest'=>'2026-12-15T00:00:00.000Z'];
+        }
+        $this->overviewQueries++;
+        if ($this->fail) { $this->last_error='boom'; return null; }
+        $this->last_error='';
+        return ['products'=>'3','review'=>'1','stale'=>'0','future'=>'0','stock_zero'=>'1','stock_unknown'=>'1','price_missing'=>'0'];
+    }
+};
+$GLOBALS['wpdb']=$memoDb;
+Panel::resetRequestCache();
+$summary1=Panel::summary();
+ck($summary1===['products'=>3,'observations'=>5,'latest'=>'2026-12-15T00:00:00.000Z','reference'=>9999]);
+ck(Panel::summary()===$summary1 && $memoDb->summaryQueries===1);
+$overviewNow=$now+3600;
+$overview1=Panel::observedOverview($overviewNow);
+ck($overview1!==null && $overview1['products']===3 && $overview1['review']===1 && $overview1['retained']===2 && $overview1['research']===null);
+ck(Panel::observedOverview($overviewNow)===$overview1 && $memoDb->overviewQueries===1);
+Panel::observedOverview($overviewNow+1);
+ck($memoDb->overviewQueries===2);
+Panel::resetRequestCache();
+$memoDb->fail=true;
+$thrown=0;
+for($i=0;$i<2;$i++){ try { Panel::observedOverview($overviewNow); } catch (RuntimeException $e) { ck($e->getMessage()==='Read'); $thrown++; } }
+ck($thrown===2 && $memoDb->overviewQueries===3);
+$memoDb->fail=false; // Would succeed now, but the memoized exception must still replay.
+try { Panel::observedOverview($overviewNow); throw new RuntimeException('memoized exception not replayed'); } catch (RuntimeException $e) { ck($e->getMessage()==='Read'); }
+ck($memoDb->overviewQueries===3);
+Panel::resetRequestCache();
+ck(Panel::observedOverview($overviewNow)!==null && $memoDb->overviewQueries===4);
+unset($GLOBALS['wpdb']);
+echo "Visible catalog per-request memo PASS\n";
+
 $req=['schema'=>'bakata-catalog-census-request-v1','request_id'=>'catalog-'.str_repeat('a',32),
  'operator_id'=>1,'requested_at'=>$now,'expires_at'=>$now+604800];
 ck(Panel::censusRequestValid($req,$now));

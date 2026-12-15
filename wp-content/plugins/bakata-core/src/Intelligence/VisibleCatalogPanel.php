@@ -221,11 +221,32 @@ final class VisibleCatalogPanel
         return is_string($value)&&isset(self::RETENTION_REASONS[$value])?$value:'';
     }
 
+    /** Per-request memo of read-only aggregates. Exceptions are replayed, not re-queried. */
+    private static array $requestMemo=[];
+
+    private static function memo(string $key,callable $work): mixed
+    {
+        if (array_key_exists($key,self::$requestMemo)) {
+            $cached=self::$requestMemo[$key];
+            if ($cached instanceof \Throwable) throw $cached;
+            return $cached;
+        }
+        try { return self::$requestMemo[$key]=$work(); }
+        catch (\Throwable $error) { self::$requestMemo[$key]=$error; throw $error; }
+    }
+
+    /** Test-only reset; a real request starts with an empty memo. */
+    public static function resetRequestCache(): void
+    {
+        self::$requestMemo=[];
+    }
+
     /** Owner-side summary of latest observations, independent of pagination and filters.
      * Internal application method; no public endpoint, external request or commercial write.
      * A missing ledger is unknown, not a verified zero. */
     public static function observedOverview(int $now): ?array
     {
+        return self::memo('observedOverview:'.$now,static function() use ($now): ?array {
         global $wpdb;
         $prior=$wpdb->suppress_errors(true);
         try {
@@ -289,6 +310,7 @@ final class VisibleCatalogPanel
             return ['basis'=>'latest-observation','captured_at'=>gmdate('Y-m-d\TH:i:s\Z',$now),
                 'products'=>$total,'review'=>$counts['review'],'retained'=>$retained,'reasons'=>$reasons,'research'=>$states];
         } finally { $wpdb->suppress_errors($prior); }
+        });
     }
 
     private static function query(array $filters,int $page,int $size,?int $now,bool $count): array
@@ -407,6 +429,7 @@ final class VisibleCatalogPanel
     /** Read-only aggregate, independent of filters and without loading product payloads. */
     public static function summary(): array
     {
+        return self::memo('summary',static function(): array {
         if (!current_user_can(AdminPanel::CAPABILITY)) throw new \RuntimeException('Access');
         global $wpdb;
         $prior=$wpdb->suppress_errors(true);
@@ -420,6 +443,7 @@ final class VisibleCatalogPanel
             if (!is_array($row) || $wpdb->last_error!=='') throw new \RuntimeException('Read');
             return ['products'=>(int)$row['products'],'observations'=>(int)$row['observations'],'latest'=>$row['latest'],'reference'=>self::CATALOG_REFERENCE];
         } finally { $wpdb->suppress_errors($prior); }
+        });
     }
     private static function filters(): array
     {
