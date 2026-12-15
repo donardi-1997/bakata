@@ -17,20 +17,18 @@
   --bk-background: #F7F4EE;
   --bk-border: #D6D0C4;
   --bk-text: #1E1E1E;
-  --bk-radius: 12px;
   color: var(--bk-text);
-  max-width: 1400px;
 }
 .bk-intel h1, .bk-intel h2, .bk-intel h3 { color: var(--bk-primary); }
-.bk-intel h2 { margin-top: 2rem; font-size: 1.25rem; }
+.bk-intel h2 { margin-top: 2rem; }
 
 /* Header band */
 .bk-intel__header {
-  display: flex; flex-wrap: wrap; gap: 1rem; justify-content: space-between; align-items: flex-end;
-  margin: 1rem 0 1.5rem; padding: 1.5rem 1.75rem; border-radius: var(--bk-radius);
-  background: linear-gradient(120deg, var(--bk-primary) 0%, #2C504B 100%); color: #F7F4EE;
+  display: flex; flex-wrap: wrap; justify-content: space-between;
+  border-radius: var(--bk-radius);
+  color: #F7F4EE;
 }
-.bk-intel__header h1 { color: #FFFFFF; margin: 0.2rem 0; font-size: 1.75rem; padding: 0; }
+.bk-intel__header h1 { color: #FFFFFF; margin: 0.2rem 0; padding: 0; }
 .bk-intel__eyebrow { margin: 0; font-size: 0.75rem; letter-spacing: 0.12em; text-transform: uppercase; color: #E9E1D3; }
 .bk-intel__lead { margin: 0.25rem 0 0; max-width: 70ch; color: #F7F4EE; }
 .bk-intel__status .bk-badge { background: #F7F4EE; }
@@ -163,10 +161,8 @@
 .bk-sources .bk-badge { justify-self: start; }
 
 /* Tables inside Intelligence pages */
-.bk-intel .widefat th[scope="row"] { min-width: 14rem; }
-.bk-intel .widefat td { min-width: 8rem; }
 .bk-intel .widefat { border-radius: var(--bk-radius); overflow: hidden; border-color: var(--bk-border); }
-.bk-intel .widefat thead th { background: var(--bk-primary); color: #FFFFFF; font-weight: 600; }
+.bk-intel .widefat thead th { font-weight: 600; }
 .bk-intel .widefat th[scope="row"] { font-weight: 600; }
 .bk-intel .widefat td, .bk-intel .widefat th { vertical-align: top; }
 .bk-intel details summary { cursor: pointer; color: var(--bk-primary); font-weight: 600; }
@@ -177,7 +173,6 @@
 .bk-bcc-message small { color: var(--bk-muted); }
 .bk-intel .button-primary { background: var(--bk-primary); border-color: var(--bk-primary); }
 .bk-intel .button-primary:hover, .bk-intel .button-primary:focus { background: #142B28; border-color: #142B28; }
-.bk-intel :focus-visible { outline: 3px solid var(--bk-accent); outline-offset: 2px; }
 
 /* BCC conversation operations */
 .bk-bcc-app { max-width: 1480px; }
@@ -199,17 +194,6 @@
 .bk-ai-chat__bottom { padding-top: .75rem; border-top: 1px solid var(--bk-border); }
 .bk-ai-chat__bottom > a { color: var(--bk-primary); font-size: .82rem; font-weight: 700; text-decoration: none; }
 .bk-ai-chat__bottom > a:hover { text-decoration: underline; }
-.bk-switch { display: inline-flex; align-items: center; gap: .5rem; cursor: pointer; color: var(--bk-primary); font-size: .78rem; white-space: nowrap; }
-.bk-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-.bk-switch__track { position: relative; display: inline-block; width: 2.45rem; height: 1.35rem; border-radius: 999px; background: #a8b0ab; transition: background .15s ease; }
-.bk-switch__thumb { position: absolute; top: .17rem; left: .17rem; width: 1.01rem; height: 1.01rem; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 25%); transition: transform .15s ease; }
-.bk-switch input:checked + .bk-switch__track { background: var(--bk-success); }
-.bk-switch input:checked + .bk-switch__track .bk-switch__thumb { transform: translateX(1.1rem); }
-.bk-switch input:focus-visible + .bk-switch__track { outline: 3px solid var(--bk-accent); outline-offset: 3px; }
-.bk-switch--large { padding: .65rem .9rem; border-radius: .7rem; background: var(--bk-primary-soft); font-size: .88rem; }
-.bk-mode-pill { padding: .4rem .7rem; border-radius: 999px; font-size: .78rem; font-weight: 800; white-space: nowrap; }
-.bk-mode-pill.is-ai { background: var(--bk-primary-soft); color: var(--bk-primary); }
-.bk-mode-pill.is-human { background: var(--bk-success-soft); color: var(--bk-success); }
 .bk-control-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; padding-top: 1rem; border-top: 1px solid var(--bk-border); }
 .bk-assignee-form { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
 .bk-assignee-form label { display: flex; align-items: center; gap: .45rem; color: var(--bk-muted); font-size: .82rem; }
