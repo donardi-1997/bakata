@@ -24,6 +24,8 @@ from intelligence.research_live_historical_stop import production as historical_
 
 from intelligence.production_host import verify as verify_production_host
 
+import bakata_prod_upstream as upstream
+
 BASE=Path("/var/lib/bakata-research")
 UNITS=("bakata-guarded-boot-stop.service","bakata-live-egress-stop.service",
        "bakata-guarded-boot-recovery.service")
@@ -129,7 +131,9 @@ def research_state():
 def historical_tables():
     rows=[line.split() for line in command(NFT,"list","tables").splitlines()]
     tables=[row[-1] for row in rows if len(row)==3 and row[:2]==["table","inet"]]
-    require(not any(name.startswith("bk-") for name in tables),"Historical stop tables remain")
+    # EmergencyStop tables are bk_stop_* (research_live_stop), which the
+    # bk- prefix alone does not exclude; both are orphan residue here.
+    require(not any(name.startswith(("bk-","bk_stop_")) for name in tables),"Historical stop tables remain")
     return tables
 
 
@@ -146,11 +150,13 @@ def select_commerce(rows):
                     "Commercial health not confirmed")
         return {"mode":"legacy","containers":{name:{"id":legacy[name]["Id"],
                 "started_at":legacy[name]["State"]["StartedAt"]} for name in COMMERCIAL}}
-    # Both the consumer and its database carry the purpose label; the
-    # consumer is the one that mounts the WordPress tree.
+    # D1: the composite consumer is identified by its mounts, not by the
+    # bakata.purpose label, which the deployed cutover runtime does not carry.
+    # Every structural check below (unique WP/DB, running, no published
+    # ports, RW data volume, RO code bind from one release, Control
+    # primary/C1 network profile) remains mandatory.
     wp=[row for row in rows
-        if (row.get("Config",{}).get("Labels") or {}).get("bakata.purpose")==PURPOSE
-        and any(mount["Destination"]=="/var/www/html" for mount in row.get("Mounts") or [])]
+        if any(mount["Destination"]=="/var/www/html" for mount in row.get("Mounts") or [])]
     require(len(wp)==1,"Ambiguous composite WordPress runtime")
     wp=wp[0]
     require(wp["State"]["Running"] is True,"Composite WordPress not running")
@@ -167,9 +173,13 @@ def select_commerce(rows):
     for row in code:
         source=Path(row["Source"])
         try:
-            roots.add(source.relative_to(RELEASES).parts[0])
+            parts=source.relative_to(RELEASES).parts
         except ValueError:
             raise ValueError("Composite WordPress release outside custody")
+        # A bind whose source is exactly the releases root has no release
+        # component; reject it explicitly instead of indexing an empty tuple.
+        require(parts,"Composite WordPress release outside custody")
+        roots.add(parts[0])
     require(len(roots)==1,"Composite WordPress mixes releases")
     db=[row for row in rows if any(mount["Destination"]=="/var/lib/mysql"
                                    for mount in row.get("Mounts") or [])]
@@ -178,9 +188,26 @@ def select_commerce(rows):
     db=db[0]
     require(not (db.get("HostConfig") or {}).get("PortBindings"),
             "Composite database publishes ports")
-    wp_network=set((wp.get("NetworkSettings") or {}).get("Networks") or {})
-    require(wp_network and wp_network==set((db.get("NetworkSettings") or {}).get("Networks") or {}),
+    require(wp["Id"]!=db["Id"],"Composite WordPress and database are the same container")
+    # Control 4 GB network profile, identified from container inspect with
+    # the exact constants and pure verifier of bakata_prod_upstream: the
+    # database sits only on the primary network, WordPress sits only there
+    # or there plus the exact C1 commerce endpoint, and both share that
+    # primary by NetworkID (not merely by equal network-name keys).
+    wp_networks=(wp.get("NetworkSettings") or {}).get("Networks") or {}
+    db_networks=(db.get("NetworkSettings") or {}).get("Networks") or {}
+    require(isinstance(wp_networks,dict) and isinstance(db_networks,dict)
+            and len(db_networks)==1,"Composite runtime network mismatch")
+    primary,db_endpoint=next(iter(db_networks.items()))
+    wp_endpoint=wp_networks.get(primary) if isinstance(wp_networks,dict) else None
+    require(primary==upstream.NETWORK and isinstance(db_endpoint,dict)
+            and bool(db_endpoint.get("NetworkID")) and isinstance(wp_endpoint,dict)
+            and wp_endpoint.get("NetworkID")==db_endpoint.get("NetworkID"),
             "Composite runtime network mismatch")
+    try:
+        upstream.require_network_profile(wp_networks)
+    except (ValueError,AttributeError,TypeError):
+        raise ValueError("Composite runtime network mismatch")
     return {"mode":"composite","release":next(iter(roots)),
             "wp":{"id":wp["Id"],"name":wp["Name"],"started_at":wp["State"]["StartedAt"]},
             "db":{"id":db["Id"],"name":db["Name"],"started_at":db["State"]["StartedAt"]}}
