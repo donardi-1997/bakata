@@ -220,7 +220,8 @@ function renderReleaseCenter(panel,data){
     dl.append(element("dt","Registrada"),element("dd",row.created_at?localDate(row.created_at):"Sin verificar"));
     dl.append(element("dt","Release instalado en host"),element("dd",validSha(live.sha)?live.sha.slice(0,12)+" ("+live.state+")":live.state==="not-provisioned"?"No aprovisionado":live.state==="stale"?"Evidencia vencida":"Sin verificar"));
     if(validSha(live.sha))dl.append(element("dt","Observado en host"),element("dd",live.observed_at?localDate(live.observed_at):"Sin verificar"));
-    dl.append(element("dt","Diferencia con main"),element("dd",diff.relation==="same"?"Igual a main":diff.relation==="different"?("Difiere: "+diff.ahead_by+" commits de main pendientes, "+diff.behind_by+" no en main"):"Sin verificar"));
+    const shortSha=value=>validSha(value)?value.slice(0,12):"sin verificar";
+    dl.append(element("dt","Diferencia con main"),element("dd",diff.relation==="same"?"Igual a main":diff.relation==="different"?"Difiere · instalado "+shortSha(diff.installed_sha)+" · main "+shortSha(diff.main_sha)+(Number.isInteger(diff.ahead_by)?(" · "+diff.ahead_by+" pendientes, "+diff.behind_by+" no en main"):" · conteo no disponible"):"Sin verificar"));
     card.append(dl);grid.append(card);
   }
   panel.append(grid);

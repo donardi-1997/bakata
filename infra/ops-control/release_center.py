@@ -355,17 +355,18 @@ def release_delta(github, installed_sha, main_sha):
     """
     installed_sha = _sha(installed_sha)
     main_sha = _sha(main_sha)
+    result = {"installed_sha": installed_sha, "main_sha": main_sha}
     if installed_sha == main_sha:
-        return {"relation": "same", "ahead_by": 0, "behind_by": 0}
+        return dict(result, relation="same", ahead_by=0, behind_by=0)
     payload = github(f"compare/{installed_sha}...{MAIN}")
     if type(payload) is not dict:
         raise ValueError("invalid-compare")
     ahead, behind = payload.get("ahead_by"), payload.get("behind_by")
     if not all(type(value) is int and 0 <= value <= 10**6 for value in (ahead, behind)):
         raise ValueError("invalid-compare")
-    return {"relation": "different", "ahead_by": ahead, "behind_by": behind,
-            "status": payload.get("status") if payload.get("status") in
-            ("ahead", "behind", "diverged", "identical") else "unknown"}
+    return dict(result, relation="different", ahead_by=ahead, behind_by=behind,
+                status=payload.get("status") if payload.get("status") in
+                ("ahead", "behind", "diverged", "identical") else "unknown")
 
 
 def release_overview(github, *, page=1, per_page=DEFAULT_PAGE_SIZE, deployed=None,
@@ -419,7 +420,10 @@ def release_overview(github, *, page=1, per_page=DEFAULT_PAGE_SIZE, deployed=Non
         try:
             delta[target] = release_delta(github, row["sha"], main_sha)
         except (ValueError, OSError, RuntimeError):
-            delta[target] = {"relation": "unknown", "reason": "compare-unavailable"}
+            # The SHAs differ (checked above); only the commit counts are unknown.
+            delta[target] = {"relation": "different", "installed_sha": row["sha"],
+                             "main_sha": main_sha, "ahead_by": None, "behind_by": None,
+                             "reason": "compare-unavailable"}
     stamp = (now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
     return {"captured": stamp.isoformat(), "page": listing["page"], "per_page": listing["per_page"],
             "next_page_estimate": listing["next_page_estimate"], "commits": rows,

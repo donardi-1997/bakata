@@ -52,20 +52,29 @@ for container in $(docker ps -q); do
   esac
 done
 test -n "$db"
-mounted=$(docker inspect --format '{{range .Mounts}}{{if not .RW}}{{.Source}}{{"\n"}}{{end}}{{end}}' "$wp" | grep -E '^/srv/bakata/releases/[0-9a-f]{40}-' | sed -E 's#^/srv/bakata/releases/([0-9a-f]{40})-.*#\1#' | sort -u || true)
-count=$(printf '%s\n' "$mounted" | grep -c . || true)
+related=
+wp_networks=$(docker inspect --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{"\n"}}{{end}}' "$wp")
+db_networks=$(docker inspect --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{"\n"}}{{end}}' "$db")
+for network in $wp_networks; do
+  if printf '%s\n' "$db_networks" | grep -Fqx "$network"; then related=verified; fi
+done
+test "$related" = verified
+mounted_targets=$(docker inspect --format '{{range .Mounts}}{{if not .RW}}{{.Source}}{{"\n"}}{{end}}{{end}}' "$wp" | grep -E '^/srv/bakata/releases/[0-9a-f]{40}-' | sort -u || true)
+count=$(printf '%s\n' "$mounted_targets" | grep -c . || true)
+mounted=$(printf '%s\n' "$mounted_targets" | sed -E 's#^/srv/bakata/releases/([0-9a-f]{40})-.*#\1#' | sort -u || true)
 if [ -L /srv/bakata/current ]; then
   target=$(readlink -f /srv/bakata/current)
   case "$target" in
     /srv/bakata/releases/*)
       sha=$(basename "$target" | cut -d- -f1)
       if printf '%s' "$sha" | grep -Eqx '[0-9a-f]{40}'; then printf 'commit=%s\n' "$sha"; else echo commit=unknown; fi
-      if printf '%s\n' "$mounted" | grep -Fqx "$sha"; then echo pointer=verified; else echo pointer=unknown; fi
+      if [ "$count" = 1 ] && printf '%s\n' "$mounted_targets" | grep -Fqx "$target"; then echo pointer=verified; else echo pointer=unknown; fi
       ;;
     *) echo commit=unknown; echo pointer=unknown ;;
   esac
 else
-  if [ "$count" = 1 ]; then printf 'commit=%s\n' "$mounted"; echo pointer=verified; else echo commit=unknown; echo pointer=unknown; fi
+  if [ "$count" = 1 ]; then printf 'commit=%s\n' "$mounted"; fi
+  echo pointer=unknown
 fi
 echo tracked=dirty_or_unknown
 wp_http=$(python3 -c '
@@ -114,6 +123,13 @@ for container in $(docker ps -q); do
   esac
 done
 test -n "$db"
+related=
+wp_networks=$(docker inspect --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{"\n"}}{{end}}' "$wp")
+db_networks=$(docker inspect --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{"\n"}}{{end}}' "$db")
+for network in $wp_networks; do
+  if printf '%s\n' "$db_networks" | grep -Fqx "$network"; then related=verified; fi
+done
+test "$related" = verified
 docker exec "$wp" sh -ec 'test "${WORDPRESS_TABLE_PREFIX:-wp_}" = wp_'
 user=$(docker exec "$wp" printenv WORDPRESS_DB_USER)
 name=$(docker exec "$wp" printenv WORDPRESS_DB_NAME)
