@@ -216,26 +216,55 @@ final class CatalogProxy
 
     /**
      * Detect a provider authority in URLs that parse_url cannot attribute.
-     * Normalization is conservative and only used to deny: userinfo is
-     * discarded (the connection target is after the last @), dot and
-     * fullwidth variants are folded, and only the host before the first
-     * colon is compared. It never makes an otherwise-denied URL allowed.
+     * Normalization only ever denies: backslashes are treated as separators,
+     * percent escapes are decoded (bounded), userinfo is discarded, fullwidth
+     * ASCII and dot variants are folded before lowercasing, and a remaining
+     * non-ASCII skeleton is compared too. Ambiguous input (invalid escapes,
+     * controls, excessive encoding) is denied rather than passed.
      */
     private static function authorityLooksLikeProvider(string $url): bool
     {
-        if (preg_match('~\Ahttps?:/{0,3}([^/?#]*)~i', $url, $match) !== 1) {
+        $url = str_replace('\\', '/', $url);
+        if (preg_match('~\Ahttps?:/*([^/?#]*)~i', $url, $match) !== 1) {
             return false;
         }
         $authority = $match[1];
-        $at = strrpos($authority, '@');
-        if ($at !== false) {
-            $authority = substr($authority, $at + 1);
+        for ($round = 0; $round <= 3; ++$round) {
+            // Clients trim surrounding spaces; controls or inner spaces make
+            // the authority unattributable.
+            $candidate = trim($authority, " \t");
+            if (preg_match('/[\x00-\x1f\x7f]/', $candidate) === 1) {
+                return true;
+            }
+            // Decoding can introduce separators or userinfo: re-split them.
+            $candidate = explode('/', str_replace('\\', '/', $candidate), 2)[0];
+            $at = strrpos($candidate, '@');
+            if ($at !== false) {
+                $candidate = substr($candidate, $at + 1);
+            }
+            if (str_starts_with($candidate, '[')) {
+                return false; // IPv6 literal, never a provider DNS name
+            }
+            $host = rtrim(explode(':', $candidate, 2)[0], '.');
+            if (self::isProviderHost($host)) {
+                return true;
+            }
+            if ($round === 3 || !str_contains($authority, '%')) {
+                break;
+            }
+            if (preg_match('/%(?![0-9A-Fa-f]{2})/', $authority) === 1) {
+                return true;
+            }
+            $authority = rawurldecode($authority);
         }
-        $authority = strtolower(strtr($authority, [
-            "\u{3002}" => '.', "\u{FF0E}" => '.', "\u{FF61}" => '.',
-        ]));
-        static $fullwidth = null;
-        if ($fullwidth === null) {
+        // Anything still escaped after the bounded decoding is ambiguous.
+        return str_contains($authority, '%');
+    }
+
+    private static function isProviderHost(string $host): bool
+    {
+        static $fold = null;
+        if ($fold === null) {
             $ascii = '!"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~';
             $wide = '';
             for ($index = 0; $index < strlen($ascii); ++$index) {
@@ -244,11 +273,18 @@ final class CatalogProxy
                     . chr(0x80 | (($code >> 6) & 0x3F))
                     . chr(0x80 | ($code & 0x3F));
             }
-            $fullwidth = array_combine(str_split($wide, 3), str_split($ascii));
+            $fold = array_combine(str_split($wide, 3), str_split($ascii))
+                + ["\u{3002}" => '.', "\u{FF61}" => '.'];
         }
-        $authority = strtr($authority, $fullwidth);
-        $host = rtrim(explode(':', $authority, 2)[0], '.');
-        return $host === 'api.dropi.co' || $host === 'api.mercadopago.com';
+        // Fold first, then lowercase: fullwidth capitals are not ASCII-lowerable.
+        $folded = strtolower(strtr($host, $fold));
+        if ($folded === 'api.dropi.co' || $folded === 'api.mercadopago.com') {
+            return true;
+        }
+        // A remaining non-ASCII character may be ignorable or mapped by IDNA.
+        // Compare its ASCII skeleton; only a provider match is denied.
+        $skeleton = preg_replace('/[^\x00-\x7f]/', '', $folded);
+        return $skeleton === 'api.dropi.co' || $skeleton === 'api.mercadopago.com';
     }
 
     private static function transport(

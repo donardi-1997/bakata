@@ -47,6 +47,11 @@ $cases = [
         'https://api.dropi.co:99999/integrations/categories/',
         "https://api.dropi.co/integrations/categories/\r\nX: y",
         'https://api．dropi.co/integrations/categories/',
+        'https://ＡＰＩ．ＤＲＯＰＩ．ＣＯ/integrations/categories/',
+        'https://api%2edropi.co/integrations/categories/',
+        'https://api%09.dropi.co/integrations/categories/',
+        'https:\\api.dropi.co/integrations/categories/',
+        'https:// api.dropi.co/integrations/categories/',
         'https://api.dropi.co:443:443/integrations/categories/',
     ], 'GET', false],
     [[

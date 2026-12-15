@@ -239,6 +239,13 @@ try {
         'https:/api.dropi.co/integrations/categories/',
         'https://api.dropi.co:99999/integrations/categories/',
         'https://api．dropi.co/integrations/categories/',
+        'https://ＡＰＩ．ＤＲＯＰＩ．ＣＯ/integrations/categories/',
+        'https://api%2edropi.co/integrations/categories/',
+        'https://api%09.dropi.co/integrations/categories/',
+        'https:\\api.dropi.co/integrations/categories/',
+        'https://api.dropi.co\\@evil.invalid/integrations/categories/',
+        'https:// api.dropi.co/integrations/categories/',
+        "https://\tapi.dropi.co/integrations/categories/",
         'https://api.dropi.co:443:443/integrations/categories/',
     ] as $url) {
         ck(CatalogProxy::allowed($url, 'GET') === false, 'URL policy accepted ' . json_encode($url));
@@ -247,6 +254,15 @@ try {
         ck($decision instanceof WP_Error && $decision->code === 'commerce_proxy_denied',
             'provider-lookalike not denied ' . json_encode($url));
         ck($GLOBALS['inits'] === 0, 'transport attempted for provider-lookalike URL');
+    }
+    foreach ([
+        'https://münchen.example/',
+        'https://api.dropi.co.evil.invalid/',
+        'https://notapi.dropi.co/',
+    ] as $url) {
+        reset_run('transport-false');
+        ck(CatalogProxy::request($sentinel, [], $url) === $sentinel,
+            'legitimate foreign URL decision changed ' . json_encode($url));
     }
     $denied(['method' => 'GET'], "https://api.dropi.co/integrations/categories/\r\nX: y", 'CRLF URL');
 
