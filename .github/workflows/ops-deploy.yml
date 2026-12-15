@@ -37,6 +37,16 @@ on:
         description: Type the exact phrase for the target shown by the preparation plan
         required: true
         type: string
+      dispatch:
+        description: Execute the reviewed dispatch after protected approval (also requires BCO_DISPATCH_ENABLED)
+        required: false
+        type: boolean
+        default: false
+      owner_sub:
+        description: Cognito subject of the release owner (required when dispatch is true)
+        required: false
+        type: string
+        default: ""
 permissions:
   contents: read
   actions: read
@@ -131,3 +141,49 @@ jobs:
               stream.write("Protected deploy approval only; no AWS call and no deployment.\n\n")
               stream.write("```json\n" + json.dumps(receipt, sort_keys=True) + "\n```\n")
           PY
+  dispatch-production:
+    # Two independent opt-ins: an explicit input and a repository variable.
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+      && inputs.target == 'production' && inputs.dispatch == true
+      && vars.BCO_DISPATCH_ENABLED == 'true'
+    needs: [prepare, approve-production]
+    environment: production
+    permissions:
+      id-token: write
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@00943011d9042930efac3dcd3a170e4273319bc8 # v5.1.0
+        with:
+          role-to-assume: arn:aws:iam::765761474007:role/BakataReleaseProductionDeploy
+          role-session-name: bco-dispatch-${{ github.run_id }}-${{ github.run_attempt }}
+          aws-region: us-east-1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ops-deploy-request-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bco-request
+      - name: Dispatch exactly once through the reviewed latch and SSM document
+        env:
+          AUTHORIZATION: ${{ inputs.authorization }}
+          OWNER_SUB: ${{ inputs.owner_sub }}
+        run: |
+          set -euo pipefail
+          [[ "$OWNER_SUB" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+          python3 scripts/bakata_ops_dispatch.py \
+            --plan "$RUNNER_TEMP/bco-request/ops-release-plan.json" \
+            --authorization "$AUTHORIZATION" --owner-sub "$OWNER_SUB" \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --output "$RUNNER_TEMP/ops-dispatch-receipt.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ops-dispatch-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ops-dispatch-receipt.json
+          if-no-files-found: ignore
+          retention-days: 7

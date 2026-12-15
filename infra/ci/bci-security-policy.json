@@ -37,6 +37,9 @@
     ],
     "ecr-candidate-publish.yml": [
       "publish"
+    ],
+    "ops-deploy.yml": [
+      "dispatch-production"
     ]
   },
   "candidate_rules": {
