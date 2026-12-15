@@ -188,22 +188,79 @@ class CommerceProxyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gateway.answer_ttl(_Answer(_RRSet("A", _Row("1.1.1.1", 0))))
 
-    def test_a_records_only_returns_owned_a_rows(self):
-        host = gateway.REQUIRED_PROVIDER
+    def test_a_records_follows_cname_chain_from_host(self):
+        mercado = "api.mercadopago.com."
+        elb = "lb-tl-api-segmented-1.example.elb.amazonaws.com."
         with patch.dict(sys.modules, fake_dns([], [])):
-            answer = _Answer(_RRSet("CNAME", _Row("alias"), name=host),
-                             _RRSet("A", _Row("1.1.1.1"), _Row("8.8.8.8"),
-                                    name=host),
-                             _RRSet("A", _Row("9.9.9.9"),
-                                    name=host.upper().rstrip(".")))
-            self.assertEqual(gateway.a_records(answer, host),
-                             ("1.1.1.1", "8.8.8.8", "9.9.9.9"))
+            answer = _Answer(
+                _RRSet("CNAME", _Row("lb.example."),
+                       name=mercado.upper().rstrip(".")),
+                _RRSet("CNAME", _Row(elb), name="lb.example."),
+                _RRSet("A", _Row("1.1.1.1"), _Row("8.8.8.8"), name=elb))
+            self.assertEqual(gateway.a_records(answer, mercado),
+                             ("1.1.1.1", "8.8.8.8"))
+            # Dropi publishes A directly, without a chain.
+            dropi = gateway.REQUIRED_PROVIDER
+            direct = _Answer(_RRSet("A", _Row("9.9.9.9"), _Row("1.0.0.1"),
+                                    name=dropi.upper().rstrip(".")))
+            self.assertEqual(gateway.a_records(direct, dropi),
+                             ("9.9.9.9", "1.0.0.1"))
             self.assertEqual(gateway.a_records(
-                _Answer(_RRSet("AAAA", _Row("::1"), name=host)), host), ())
-            for owner in ["cdn.example.", "api.dropi.co.evil."]:
-                with self.subTest(owner=owner), self.assertRaises(ValueError):
-                    gateway.a_records(
-                        _Answer(_RRSet("A", _Row("1.1.1.1"), name=owner)), host)
+                _Answer(_RRSet("AAAA", _Row("::1"), name=mercado)), mercado), ())
+
+    def a_records_rejected(self, answer, host):
+        with patch.dict(sys.modules, fake_dns([], [])):
+            with self.assertRaises(ValueError):
+                gateway.a_records(answer, host)
+
+    def test_a_records_rejects_unreachable_owners(self):
+        mercado = "api.mercadopago.com."
+        for owner in ["cdn.example.", "api.dropi.co.evil."]:
+            with self.subTest(owner=owner):
+                self.a_records_rejected(
+                    _Answer(_RRSet("A", _Row("1.1.1.1"), name=owner)), mercado)
+        # A divergent chain is only reachable from its own starting owner.
+        self.a_records_rejected(
+            _Answer(_RRSet("CNAME", _Row("other.example."),
+                           name="unrelated.example."),
+                    _RRSet("A", _Row("1.1.1.1"), name="other.example.")), mercado)
+
+    def test_a_records_broken_and_cyclic_chains(self):
+        mercado = "api.mercadopago.com."
+        with patch.dict(sys.modules, fake_dns([], [])):
+            self.assertEqual(gateway.a_records(
+                _Answer(_RRSet("CNAME", _Row("missing.example."), name=mercado)),
+                mercado), ())
+        self.a_records_rejected(
+            _Answer(_RRSet("CNAME", _Row("a.example."), name=mercado),
+                    _RRSet("CNAME", _Row(mercado), name="a.example.")), mercado)
+        self.a_records_rejected(
+            _Answer(_RRSet("CNAME", _Row(mercado), name=mercado)), mercado)
+        self.a_records_rejected(
+            _Answer(_RRSet("CNAME", _Row("a.example."), name=mercado),
+                    _RRSet("CNAME", _Row("b.example."), name=mercado)), mercado)
+        names = [f"h{index}.example." for index in range(gateway.MAX_CNAME_HOPS + 2)]
+        self.a_records_rejected(
+            _Answer(*[_RRSet("CNAME", _Row(target), name=owner) for owner, target
+                      in zip([mercado] + names, names)]), mercado)
+
+    def test_refresh_host_accepts_mercado_cname_chain(self):
+        dropi, mercado = gateway.HOSTS
+        elb = "lb-tl-api-segmented-1.example.elb.amazonaws.com."
+        answer = _Answer(_RRSet("CNAME", _Row(elb), name=mercado),
+                         _RRSet("A", _Row("1.1.1.1"), _Row("8.8.8.8"), name=elb))
+        dropi_snapshot = (("9.9.9.9",), time.monotonic() + 60)
+        with patch.dict(sys.modules, fake_dns([], [])), \
+             patch.dict(gateway.SNAPSHOTS,
+                        {dropi: dropi_snapshot, mercado: ((), 0.0)}, clear=True), \
+             patch.object(gateway, "resolve_once", return_value=answer), \
+             patch.object(gateway, "nft") as nft, \
+             patch.object(gateway, "print"):
+            gateway.refresh_host(mercado)
+            self.assertEqual(gateway.SNAPSHOTS[dropi], dropi_snapshot)
+            self.assertEqual(gateway.SNAPSHOTS[mercado][0], ("1.1.1.1", "8.8.8.8"))
+        self.assertIn(f"add element inet commerce {gateway.PROVIDERS[mercado]}",
+                      nft.call_args.args[0])
 
     def test_atomic_set_update_per_provider(self):
         for host in gateway.HOSTS:

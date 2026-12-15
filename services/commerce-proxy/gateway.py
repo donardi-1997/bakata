@@ -23,6 +23,7 @@ LOCK = threading.Lock()
 SNAPSHOTS = {host: ((), 0.0) for host in HOSTS}
 MAX_ADDRESSES = 32
 MAX_TTL = 300
+MAX_CNAME_HOPS = 8
 RETRY_SECONDS = 2
 
 
@@ -160,16 +161,42 @@ def canonical_host(name):
     return str(name).lower().rstrip(".") + "."
 
 
-def a_records(answer, host):
-    """Return A rows only from RRsets owned by the queried provider."""
+def cname_targets(answer):
     import dns.rdatatype
-    expected = canonical_host(host)
+    targets = {}
+    for rrset in answer.answer:
+        if rrset.rdtype != dns.rdatatype.CNAME:
+            continue
+        owner = canonical_host(rrset.name)
+        rows = [canonical_host(row) for row in rrset]
+        if len(rows) != 1 or owner in targets:
+            raise ValueError("ambiguous CNAME")
+        targets[owner] = rows[0]
+    return targets
+
+
+def a_records(answer, host):
+    """Return A rows owned by the host or by its in-answer CNAME chain."""
+    import dns.rdatatype
+    chain = {canonical_host(host)}
+    current = canonical_host(host)
+    targets = cname_targets(answer)
+    for _ in range(MAX_CNAME_HOPS):
+        if current not in targets:
+            break
+        current = targets[current]
+        if current in chain:
+            raise ValueError("CNAME loop")
+        chain.add(current)
+    else:
+        if current in targets:
+            raise ValueError("CNAME chain too long")
     records = []
     for rrset in answer.answer:
         if rrset.rdtype != dns.rdatatype.A:
             continue
-        if canonical_host(rrset.name) != expected:
-            # A chain landing on another owner is not this provider's answer.
+        if canonical_host(rrset.name) not in chain:
+            # An owner outside the chain from the queried host is not ours.
             raise ValueError("unexpected A record owner")
         records.extend(str(row) for row in rrset)
     return tuple(records)
