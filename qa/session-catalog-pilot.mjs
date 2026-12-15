@@ -10,7 +10,7 @@ try {
   const page=await browser.newPage();
   const errors=[],calls=[];
   page.on('pageerror',err=>errors.push(String(err)));
-  let pages=606,state='reserved',rangeStart=null,rangeEnd=null,paused=false,phase='legacy-unknown',recoverAllowed=false,splitPart=0,stagedCount=0,providerFailure=null,flex=false,flexEditable=false,cursor=608,blocked=[],completeAllowed=false,completePage=null,completePhase=null;
+  let pages=606,state='reserved',rangeStart=null,rangeEnd=null,paused=false,phase='legacy-unknown',recoverAllowed=false,splitPart=0,stagedCount=0,providerFailure=null,flex=false,flexEditable=false,cursor=608,blocked=[],completeAllowed=false,completePage=null,completePhase=null,retryAllowed=false,retryPage=null,retryPhase=null;
   const snapshot=()=>{
     const active=state==='ready'&&rangeEnd!==null&&(flex?cursor<=rangeEnd:pages<rangeEnd);
     return {state,pages,unique:pages*10,target_pages:1000,can_extend:false,next_target:null,last_ids:[],
@@ -18,6 +18,7 @@ try {
       can_start:flexEditable||state==='ready'&&!active,can_resume:active,can_step:active&&!paused,can_recover:recoverAllowed&&state==='reserved'&&(phase==='legacy-unknown'||splitPart>0),recovery_part:splitPart,provider_failure:providerFailure,staged_count:stagedCount,
       // v1 never advertises completion; only the flexible state can (mirrors publicState()).
       can_complete:flex?completeAllowed:false,complete_page:flex?completePage:null,complete_phase:flex?completePhase:null,
+      can_retry_blocked:flex?retryAllowed:false,retry_blocked_page:flex?retryPage:null,retry_page:flex?retryPage:null,retry_phase:flex?retryPhase:null,
       free_range:flex,editable_range:flexEditable,suggested_from:flexEditable?cursor:pages+1,blocked_pages:flexEditable||flex?blocked:state==='reserved'?[pages+1]:[],range_done:flex?cursor-rangeStart:Math.max(0,pages-(rangeStart??1)+1),last_page:flex?cursor-1:pages};
   };
   let release,arrived;
@@ -49,6 +50,10 @@ try {
         if(splitPart===1){phase='split-first-confirmed';stagedCount=5;splitPart=0;recoverAllowed=false;}
         else {recoverAllowed=false;splitPart=0;stagedCount=0;pages++;state='ready';}
       }
+    }else if(op==='retry-blocked'){
+      assert.equal(state,'done');assert.equal(Number(p.get('expected_page')),retryPage);
+      assert.equal(p.get('confirm'),'retry-blocked-'+retryPage);
+      blocked=blocked.filter(page=>page!==retryPage);retryAllowed=false;retryPage=null;retryPhase=null;pages++;
     }else assert.equal(op,'status');
     return route.fulfill({contentType:'application/json',body:JSON.stringify({success:true,data:snapshot()})});
   });
@@ -138,6 +143,26 @@ try {
   await refresh.click();
   await page.waitForFunction(()=>document.querySelector('#bk-session-catalog-pilot')?.dataset.state==='error');
   completePage=null;completePhase=null;
+  // Generic blocked retry: hidden without the predicate, one confirmed full-page op with it.
+  pages=607;state='done';rangeStart=1;rangeEnd=1000;paused=false;phase='legacy-unknown';recoverAllowed=false;splitPart=0;stagedCount=0;flex=true;flexEditable=false;cursor=1001;blocked=[608];completeAllowed=false;completePage=null;completePhase=null;retryAllowed=false;retryPage=608;retryPhase=null;providerFailure=null;
+  await refresh.click();
+  const retry=panel.getByRole('button',{name:'Reintentar página 608'});
+  assert(await retry.isHidden());
+  retryAllowed=true;retryPhase='provider-unconfirmed';
+  await refresh.click();
+  await retry.waitFor({state:'visible'});
+  assert(await retry.isEnabled());
+  let retryDialogText='';
+  page.once('dialog',dialog=>{retryDialogText=dialog.message();dialog.accept();});
+  const retryBefore=calls.length;
+  await retry.click();
+  await page.waitForFunction(()=>document.querySelector('[data-bk="retry-blocked"]')?.hidden===true);
+  assert.match(retryDialogText,/Reintentar la página 608/);
+  assert.deepEqual(calls.slice(retryBefore).map(x=>[x[0],x[3]]),[['retry-blocked','608']]);
+  retryAllowed=true;retryPage=608;retryPhase='bogus';
+  await refresh.click();
+  await page.waitForFunction(()=>document.querySelector('#bk-session-catalog-pilot')?.dataset.state==='error');
+  retryAllowed=false;retryPage=null;retryPhase=null;
   pages=606;state='reserved';rangeStart=null;rangeEnd=null;phase='provider-unconfirmed';flexEditable=true;cursor=608;blocked=[607];
   await refresh.click();
   const from=panel.getByLabel('Desde página');
