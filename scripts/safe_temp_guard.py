@@ -18,10 +18,13 @@ ancestor direction is detected via ``.git`` markers on the path's
 ancestors plus the git toplevel of the nearest existing ancestor; the
 descendant direction (a worktree nested inside the candidate path) is
 detected by a bounded no-follow scan for ``.git`` markers up to
-``_NESTED_GIT_MAX_DEPTH`` levels and ``_NESTED_GIT_MAX_ENTRIES`` entries,
-failing closed (rejecting) if the cap is exceeded. That bound is the
-honest limit of the guarantee: production install trees are a few levels
-deep, so their scan is always complete.
+``_NESTED_GIT_MAX_DEPTH`` levels and ``_NESTED_GIT_MAX_ENTRIES`` entries.
+If the scan cannot finish within those bounds (a subdirectory below the
+depth cap, the entry cap exceeded, or an unreadable directory), it is
+incomplete and the guard rejects the path (fail closed): "no marker
+found in the scanned prefix" is never reported as "no marker". That
+bound is the honest limit of the guarantee: production install trees
+are a few levels deep, so their scan is always complete.
 """
 import os
 import re
@@ -140,8 +143,14 @@ def assert_not_repo_or_system_root(path):
 def _has_nested_git_marker(resolved):
     """Bounded no-follow scan for a `.git` marker at/below resolved.
 
-    Returns True (fail closed) when the entry cap is exceeded before the
-    scan completes. Symlinked directories are never descended into.
+    Returns True whenever a marker is found OR the scan cannot complete
+    within the depth/entry bounds (fail closed, adjustment 3): a
+    subdirectory at the depth cap that would need descending into, an
+    exceeded entry cap, or an unreadable directory all mean the unscanned
+    remainder could hide a worktree, so the candidate is rejected rather
+    than reported clean. Symlinked directories are never descended into
+    (and do not by themselves make the scan incomplete: the link target
+    is outside this tree by construction of the no-follow rule).
     """
     resolved = Path(resolved)
     if not os.path.lexists(resolved):
@@ -150,29 +159,34 @@ def _has_nested_git_marker(resolved):
         if not stat.S_ISDIR(os.lstat(resolved).st_mode):
             return False
     except OSError:
-        return False
+        return True
     seen = 0
+    truncated = False
     pending = [(resolved, 0)]
     while pending:
         current, depth = pending.pop()
         try:
             entries = list(os.scandir(current))
         except OSError:
-            continue
+            return True
         for entry in entries:
             seen += 1
             if seen > _NESTED_GIT_MAX_ENTRIES:
                 return True
             if entry.name == ".git":
                 return True
-            if depth < _NESTED_GIT_MAX_DEPTH:
-                try:
-                    mode = os.lstat(entry.path).st_mode
-                except OSError:
-                    continue
-                if stat.S_ISDIR(mode) and not stat.S_ISLNK(mode):
+            try:
+                mode = os.lstat(entry.path).st_mode
+            except OSError:
+                truncated = True
+                continue
+            if stat.S_ISDIR(mode) and not stat.S_ISLNK(mode):
+                if depth < _NESTED_GIT_MAX_DEPTH:
                     pending.append((Path(entry.path), depth + 1))
-    return False
+                else:
+                    # Below the cap: completeness is impossible.
+                    truncated = True
+    return truncated
 
 
 def _reject_symlink_components(resolved, temp_root, lexical):

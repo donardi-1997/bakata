@@ -311,16 +311,59 @@ def _build_candidate_tree(dest_parent, op_id, bundle):
     return cand
 
 
+def _ensure_dest_parent(parent, expected_uid=None, expected_gid=None):
+    """Ensure the destination parent without demanding exactly 0700 (adj. 2).
+
+    HOST-FACTS / runtime contract: ancestors of the reader destination
+    may pre-exist (e.g. ``/etc/bakata/research`` at 0755 root:root); only
+    the destination tree itself must be 0700. So: create the parent at
+    0700 when missing; when it exists, accept it as a real non-symlink
+    directory with the expected owners and no group/other write bits
+    (``mode & 0o022 == 0``) -- 0755 and 0700 both pass, 0777 does not.
+    When ``expected_uid``/``expected_gid`` are not threaded by the caller
+    (reconcile/retire/sweep), the effective uid/gid of this process is
+    the expected owner (root in production). The full ancestor chain
+    incl. owners is re-asserted by ``assert_host_preconditions``.
+    """
+    parent = Path(parent)
+    issuer.refuse_symlink(parent)
+    if not os.path.lexists(parent):
+        issuer.ensure_private_dir(parent)
+        return parent
+    st = os.lstat(parent)
+    require(stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode),
+            "Install destination parent is not a real directory: %s" % parent)
+    if os.name == "posix":
+        require(not st.st_mode & 0o022,
+                "Install destination parent group/other writable: %s" % parent)
+        want_uid = expected_uid
+        if want_uid is None and hasattr(os, "geteuid"):
+            want_uid = os.geteuid()
+        if want_uid is not None:
+            require(st.st_uid == want_uid,
+                    "Install destination parent uid mismatch: %s" % parent)
+        want_gid = expected_gid
+        if want_gid is None and hasattr(os, "getegid"):
+            want_gid = os.getegid()
+        if want_gid is not None:
+            require(st.st_gid == want_gid,
+                    "Install destination parent gid mismatch: %s" % parent)
+    return parent
+
+
 @contextmanager
-def install_lock(dest, blocking=True):
+def install_lock(dest, blocking=True, expected_uid=None, expected_gid=None):
     """Exclusive install lock; non-blocking callers fail closed (B6).
 
     publish uses the blocking form; reconcile/sweep use blocking=False so a
     concurrent install makes them reject immediately instead of racing or
-    waiting on an opaque stale transaction.
+    waiting on an opaque stale transaction. The lock file lives in the
+    destination parent, ensured per :func:`_ensure_dest_parent` (0700 if
+    created here; a pre-existing 0755-style ancestor is accepted).
     """
     dest = Path(dest)
-    issuer.ensure_private_dir(dest.parent)
+    _ensure_dest_parent(dest.parent, expected_uid=expected_uid,
+                        expected_gid=expected_gid)
     lockpath = dest.parent / ".reader-pki-install.lock"
     lock_flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(lockpath, lock_flags, 0o600)
@@ -417,10 +460,12 @@ def publish_generation(dest, issued_dir, staging, op_id, approval_ref=None,
                    "private_key_present": True,
                    "leaf_serial": info["leaf_serial"],
                    "ca_sha256": info["ca_sha256"], "activation": False}
-    issuer.ensure_private_dir(dest.parent)
+    _ensure_dest_parent(dest.parent, expected_uid=expected_uid,
+                        expected_gid=expected_gid)
     cand = prev = None
     published = False
-    with install_lock(dest):
+    with install_lock(dest, expected_uid=expected_uid,
+                      expected_gid=expected_gid):
         assert_host_preconditions(
             dest, expected_dest=expected_dest, expected_uid=expected_uid,
             expected_gid=expected_gid, ancestor_root=ancestor_root,
@@ -551,6 +596,26 @@ def read_journal(dest, journal=None):
     return doc
 
 
+def _installed_pair_ok(dest):
+    """Public-SPKI pair check for the installed tree (adjustment 6).
+
+    Compares the SPKI DER of ``client/client.key`` with that of
+    ``client/client.pem``. Only public-key bytes are ever compared; no
+    digest of the private key is computed for storage or export. Any
+    missing/unreadable/non-matching material is simply not a valid pair.
+    """
+    try:
+        leaf = x509.load_pem_x509_certificate(
+            issuer.read_bounded(Path(dest) / "client/client.pem"))
+        key = serialization.load_pem_private_key(
+            issuer.read_bounded(Path(dest) / "client/client.key"),
+            password=None)
+        return issuer.spki_der(key.public_key()) == issuer.spki_der(
+            leaf.public_key())
+    except Exception:
+        return False
+
+
 def reconcile(dest, staging=None, journal=None, now=None, *,
               expected_ca_pin, expected_crl_number,
               expected_dest=PROD_DEST):
@@ -559,8 +624,14 @@ def reconcile(dest, staging=None, journal=None, now=None, *,
     The lock is taken non-blocking: if an install/publish holds it,
     reconcile rejects immediately instead of racing the swap or blocking
     on a stale transaction. When the journal says published and the
-    destination matches it, the CA pin and CRL floor are also checked
-    (a mismatch rejects; reconcile is not a way around pinned verify).
+    destination matches it, the installed key pair is re-checked by
+    public SPKI (adjustment 6) and the CA pin and CRL floor are also
+    checked (a pin/CRL mismatch rejects; reconcile is not a way around
+    pinned verify). A published journal whose public files match but
+    whose key no longer pairs with the leaf is an explicit divergence,
+    never ``PUBLISHED``. A journal in the terminal ``retired`` phase
+    (written by :func:`retire`) reconciles as retired, not as a
+    perpetual divergence.
     """
     issuer.require_pin(expected_ca_pin)
     require(expected_crl_number is not None
@@ -574,7 +645,15 @@ def reconcile(dest, staging=None, journal=None, now=None, *,
         staging_key = staging is not None and os.path.lexists(
             stage_key(staging))
         dest_ok = _dest_matches(dest, doc) if doc else False
-        if doc and doc.get("phase") == "published" and dest_ok:
+        pair_ok = None
+        published_ok = False
+        if doc and doc.get("phase") == "published":
+            # Public-hash match alone never accredits the private key
+            # (SubQ-B3 stores no key digest); the live SPKI pair check
+            # is what ties client.key to client.pem (adjustment 6).
+            pair_ok = _installed_pair_ok(dest) if dest_ok else False
+            published_ok = bool(dest_ok and pair_ok)
+        if published_ok:
             ca = x509.load_pem_x509_certificate(
                 issuer.read_bounded(dest / "ca.pem"))
             require(issuer.fingerprint(ca)
@@ -584,12 +663,21 @@ def reconcile(dest, staging=None, journal=None, now=None, *,
                 issuer.read_bounded(dest / "crl.pem"))
             issuer.validate_crl(crl, ca, pin=expected_ca_pin, now=now,
                                 expected_crl_number=expected_crl_number)
-        if doc and doc["phase"] == "published" and dest_ok:
+        if doc and doc["phase"] == "published" and published_ok:
             state = "READER_RECONCILED_PUBLISHED"
-        elif doc and doc["phase"] == "published" and not dest_ok:
+        elif doc and doc["phase"] == "published" and not published_ok:
             # Explicit blocking state (SubQ hardening): the journal says a
             # generation was published but the destination is missing or
-            # diverges from it. Never collapse this into READER_NO_INSTALL.
+            # diverges from it (public bytes or key pair). Never collapse
+            # this into READER_NO_INSTALL.
+            state = "READER_RECONCILED_PUBLISHED_BUT_DEST_DIVERGES"
+        elif doc and doc["phase"] == "retired" and not os.path.lexists(dest):
+            # Terminal phase written by retire (adjustment 9): a legitimately
+            # retired generation is done, not a perpetual divergence. A
+            # destination still present under a retired journal is the
+            # crash window / external recreation and stays blocking below.
+            state = "READER_RECONCILED_RETIRED"
+        elif doc and doc["phase"] == "retired":
             state = "READER_RECONCILED_PUBLISHED_BUT_DEST_DIVERGES"
         elif doc and doc["phase"] == "prepared":
             require(OP_RE.match(doc.get("op_id") or ""), "Journal op_id")
@@ -604,16 +692,24 @@ def reconcile(dest, staging=None, journal=None, now=None, *,
             state = "READER_STAGING_LOST_OR_PENDING"
         else:
             state = "READER_NO_INSTALL"
+        if state == "READER_RECONCILED_PUBLISHED":
+            action_required = "none"
+        elif state == "READER_RECONCILED_RETIRED":
+            action_required = ("reconcile-or-revoke-before-reissue"
+                               if staging_key else "none")
+        elif state.endswith("DIVERGES"):
+            action_required = ("blocking: journal but destination "
+                               "missing/divergent; investigate and "
+                               "restore before any window")
+        elif staging_key:
+            action_required = "reconcile-or-revoke-before-reissue"
+        else:
+            action_required = "reissue-fresh-csr"
         return {"state": state, "journal": doc, "dest": str(dest),
                 "staging_key_present": bool(staging_key),
                 "dest_matches_journal": dest_ok,
-                "action_required": ("none" if state == "READER_RECONCILED_PUBLISHED"
-                                    else "blocking: published journal but "
-                                    "destination missing/divergent; "
-                                    "investigate and restore before any window"
-                                    if state.endswith("DIVERGES")
-                                    else "reconcile-or-revoke-before-reissue"
-                                    if staging_key else "reissue-fresh-csr"),
+                "pair_ok": pair_ok,
+                "action_required": action_required,
                 "activation": False, "aws_calls": 0, "provider_calls": 0}
 
 
@@ -639,7 +735,8 @@ def _dest_matches(dest, doc):
         return False
     try:
         # Only public files are compared (SubQ-B3); the key pair itself is
-        # accredited by pair_ok in verify, never by a stored key digest.
+        # accredited by the live public-SPKI pair check (_installed_pair_ok
+        # in reconcile, pair check in verify), never by a stored key digest.
         for rel, want in _public_hashes(doc["files_sha256"]).items():
             got = hashlib.sha256(issuer.read_bounded(Path(dest) / rel)).hexdigest()
             if got != want:
@@ -650,6 +747,17 @@ def _dest_matches(dest, doc):
 
 
 def retire(dest, op_id, journal=None, now=None, expected_dest=PROD_DEST):
+    """Retire the live generation and tombstone its journal (adjustment 9).
+
+    After the tree is renamed aside, shredded and removed, the install
+    journal (when one exists) is archived under the same lock to the
+    terminal phase ``retired`` (recording the retire op/at, keeping the
+    publish op and public evidence). A later :func:`reconcile` then
+    reports ``READER_RECONCILED_RETIRED`` instead of being stuck forever
+    in ``..._PUBLISHED_BUT_DEST_DIVERGES`` for a legitimate retirement.
+    The journal is read before any rename, so a malformed journal
+    rejects the retirement with the tree untouched.
+    """
     require(OP_RE.match(op_id or ""), "op_id")
     dest = Path(dest)
     require(dest.is_absolute() and _same_dest(dest, expected_dest),
@@ -658,8 +766,11 @@ def retire(dest, op_id, journal=None, now=None, expected_dest=PROD_DEST):
     # with the tree untouched at its original path.
     assert_dest_not_repo_overlapping(dest)
     require(os.path.lexists(dest), "Nothing installed to retire")
+    retired_at = issuer.trunc(now or now_utc()).isoformat()
+    journal_archived = False
     with install_lock(dest):
         assert_dest_not_repo_overlapping(dest)
+        doc = read_journal(dest, journal)
         retired = dest.parent / (".retired-" + op_id)
         require(not os.path.lexists(retired), "Retired tree exists")
         os.rename(dest, retired)
@@ -673,8 +784,20 @@ def retire(dest, op_id, journal=None, now=None, expected_dest=PROD_DEST):
             issuer.syncdir(keyp.parent)
         _remove_tree(retired)
         issuer.syncdir(dest.parent)
+        if doc is not None:
+            doc["previous_phase"] = doc.get("phase")
+            doc["phase"] = "retired"
+            doc["retire_op_id"] = op_id
+            doc["retired_at"] = retired_at
+            issuer.write_atomic(
+                journal_path(dest, journal),
+                json.dumps(doc, sort_keys=True).encode() + b"\n", 0o600)
+            issuer.syncdir(dest.parent)
+            journal_archived = True
     return {"state": "READER_GENERATION_RETIRED", "op_id": op_id,
-            "retired_at": issuer.trunc(now or now_utc()).isoformat(),
+            "retired_at": retired_at,
+            "journal_archived": journal_archived,
+            "journal_phase": "retired" if journal_archived else None,
             "activation": False, "aws_calls": 0, "provider_calls": 0}
 
 
@@ -802,7 +925,9 @@ def _tree_evidence(tree):
             if stat.S_ISDIR(mode) and not stat.S_ISLNK(mode):
                 pending.append(Path(entry.path))
             elif stat.S_ISREG(mode):
-                rel = str(Path(entry.path).relative_to(tree))
+                # POSIX-relative evidence keys on every platform
+                # (adjustment 8): never `client\client.key` on Windows.
+                rel = Path(entry.path).relative_to(tree).as_posix()
                 try:
                     evidence["files_sha256"][rel] = hashlib.sha256(
                         issuer.read_bounded(Path(entry.path))).hexdigest()

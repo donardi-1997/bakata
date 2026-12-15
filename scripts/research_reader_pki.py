@@ -22,6 +22,7 @@ import re
 import secrets
 import stat
 import sys
+import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -164,15 +165,44 @@ def _is_link(path):
 
 
 def check_parents_private(path):
-    """Ancestors that exist must be real dirs without group/other write."""
+    """Every existing ancestor within the trust boundary must be private.
+
+    Walks the whole existing ancestor chain from ``path`` upwards: each
+    checked ancestor must be a real (non-symlink) directory and, on POSIX,
+    carry no group/other write bits. The walk stops *before* the system
+    temp root when the path lives below it (disposable/fixture vaults
+    legitimately sit under a sticky world-writable ``/tmp``, which is the
+    boundary of the guarantee there); otherwise it runs to the anchor.
+    It does not assert ancestors above that boundary, and it does not
+    check owners: the complete host-side chain (owners included) remains
+    ``assert_host_preconditions`` in the host installer.
+    """
     p = Path(path).absolute()
+    stop_at = set()
+    for cand in (Path(os.path.abspath(tempfile.gettempdir())),
+                 Path(tempfile.gettempdir()).resolve(strict=False)):
+        stop_at.add(cand)
+    boundary = None
+    for cand in list(stop_at):
+        for probe in (p, p.resolve(strict=False)):
+            try:
+                probe.relative_to(cand)
+                boundary = cand
+                break
+            except ValueError:
+                continue
+        if boundary is not None:
+            break
     for anc in [p, *p.parents]:
+        if boundary is not None and anc in stop_at:
+            break
         if os.path.lexists(anc):
             refuse_symlink(anc)
             st = os.lstat(anc)
             require(stat.S_ISDIR(st.st_mode), "Material ancestor is not a directory")
             if os.name == "posix":
                 require(not st.st_mode & 0o022, "Material ancestor group/other writable")
+        if anc.parent == anc:
             break
 
 
@@ -491,6 +521,11 @@ def validate_leaf(leaf, ca_cert, now=None, crl=None, pin=None,
     require(not require_crl or crl is not None,
             "CRL required for verification (expected_crl_number pinned)")
     if crl is not None:
+        # A supplied CRL always demands its pinned floor (adjustment 4):
+        # without it a rolled-back CRL could validate a leaf silently.
+        require(expected_crl_number is not None
+                and int(expected_crl_number) >= 1,
+                "expected_crl_number required when a CRL is supplied")
         crl_number = validate_crl(crl, ca_cert, pin=pin, now=now,
                                   expected_crl_number=expected_crl_number)
         revoked = crl.get_revoked_certificate_by_serial_number(
@@ -787,8 +822,25 @@ def _init_incompatible(step, detail):
 
 
 def _init_ensure_file(path, raw, step, mode=0o400):
-    """Write raw exclusively, or validate an existing file bytes-equal."""
+    """Write raw exclusively, or validate an existing file on resume.
+
+    An existing artifact must not only be bytes-equal to what the journal
+    step published: on POSIX it must also be a regular non-symlink file
+    with exactly the mode that step creates it with and the effective
+    owner's uid (adjustment 10). Anything else is an incompatible partial
+    state at that step, never silently adopted.
+    """
     if os.path.lexists(path):
+        refuse_symlink(path)
+        if os.name == "posix":
+            st = os.lstat(path)
+            require(stat.S_ISREG(st.st_mode),
+                    "artifact is not a regular file at step " + step)
+            require(stat.S_IMODE(st.st_mode) == mode,
+                    "artifact mode mismatch at step " + step)
+            euid = os.geteuid() if hasattr(os, "geteuid") else os.getuid()
+            require(st.st_uid == euid,
+                    "artifact owner mismatch at step " + step)
         require(read_bounded(Path(path)) == raw,
                 "artifact does not match init journal at step " + step)
         return False
@@ -989,19 +1041,30 @@ def _unseal_ca(vault, ca_cert, decrypt_key_path, recipient_pin):
 
 def op_issue(vault, csr_path, out_dir, decrypt_key_path, recipient_pin, op_id,
              approval_ref, now=None, mode="issue", fault=lambda phase: None,
-             *, expected_ca_pin, expected_crl_number=None,
+             *, expected_ca_pin, expected_crl_number,
              expected_ledger_sha256=None):
-    """Issue/rotate under a mandatory independent CA pin (B4).
+    """Issue/rotate under a mandatory independent CA pin (B4) and CRL floor.
 
     The serial is reserved and fsynced in the locked inventory BEFORE
     signing. A cut after reservation strands a `reserved` entry that must
     be abandoned (never-signed attestation) or revoked (signature may have
     exited) before any reissue; serials are never reused (B2).
-    expected_crl_number, when given, is a >= floor on the inventory CRL
-    number; the issued receipt binds the exact bundle CRL number.
+
+    ``expected_crl_number`` is MANDATORY (no default): a vault that has
+    been initialized always carries a CRL numbered >= 1, so issuing
+    without an operator-pinned floor would let a consistently rolled-back
+    vault (inventory+CRL pair restored to #1 after #2 was known) silently
+    re-sign under the lower number (SubQ-B1 residual, adjustment 1). The
+    floor is a >= bound on the inventoried CRL number checked before any
+    reservation or signature; an optional ``expected_ledger_sha256``
+    additionally pins the exact ledger digest. The issued receipt binds
+    the exact bundle CRL number and ledger digest.
     """
     now = trunc(now or utcnow())
     require_pin(expected_ca_pin)
+    require(expected_crl_number is not None
+            and int(expected_crl_number) >= 1,
+            "expected_crl_number required (CRL floor)")
     require(APPROVAL_RE.match(approval_ref or ""), "approval_ref")
     require(OP_RE.match(op_id or ""), "op_id")
     vault, out_dir = Path(vault), Path(out_dir)
@@ -1016,11 +1079,9 @@ def op_issue(vault, csr_path, out_dir, decrypt_key_path, recipient_pin, op_id,
         require(inv and inv["ca_sha256"] == fingerprint(ca), "Inventory/CA mismatch")
         require(inv["ca_sha256"] == str(expected_ca_pin).lower(),
                 "CA pin mismatch with inventory")
-        if expected_crl_number is not None:
-            require(int(inv["crl_number"]) >= int(expected_crl_number),
-                    "Inventory CRL number below pinned floor")
-        require_ledger_floor(inv, expected_ledger_sha256=(
-            expected_ledger_sha256))
+        require_ledger_floor(
+            inv, expected_crl_number=expected_crl_number,
+            expected_ledger_sha256=expected_ledger_sha256)
         # No silent overwrite (hardening): the bundle directory must be
         # empty before reserving/signing, so a retry cannot clobber a
         # previously issued bundle under a new serial.
@@ -1416,6 +1477,13 @@ def op_verify(vault=None, ca_pem=None, leaf_pem=None, key_pem_path=None,
     CRL semantics: the expected number is a monotonic floor -- the CRL read
     (or, for a vault-only check, the inventory CRL number) must be >= the
     pinned floor. Verifying a leaf without a CRL is refused outright.
+
+    Honest output fields (adjustment 5): ``crl_number`` is reported only
+    when a CRL was actually read (leaf/CRL paths) or from the vault
+    inventory actually loaded; ``ledger_sha256`` is reported only for a
+    vault ledger actually loaded. A bare ``--ca`` verify without a CRL
+    therefore omits both fields instead of echoing the pinned floor or a
+    synthesized digest as if they had been read.
     """
     require_pin(pin)
     require(expected_crl_number is not None
@@ -1459,13 +1527,11 @@ def op_verify(vault=None, ca_pem=None, leaf_pem=None, key_pem_path=None,
         info["pair_ok"] = True
     out = public_receipt(state="READER_PKI_VERIFY_OK", **info)
     if inv is not None:
+        # Real ledger fields, read from the loaded inventory.
         add_ledger_fields(out, inv)
-    else:
-        out.setdefault("crl_number", int(expected_crl_number))
-        raw = json.dumps({"ca_sha256": str(pin).lower(),
-                          "crl_number": int(out["crl_number"])},
-                         sort_keys=True, separators=(",", ":")).encode()
-        out["ledger_sha256"] = hashlib.sha256(raw).hexdigest()
+    # No vault: never synthesize crl_number/ledger_sha256. A crl_number
+    # already present in `out` came from an actually-read CRL (leaf or
+    # CRL-only path above); a CA-only check carries neither field.
     return out
 
 
@@ -1568,7 +1634,10 @@ def build_parser():
         sp.add_argument("--decrypt-key", type=Path, required=True)
         sp.add_argument("--recipient-pin", required=True)
         sp.add_argument("--expected-ca-pin", required=True)
-        sp.add_argument("--expected-crl-number", type=int)
+        sp.add_argument("--expected-crl-number", type=int, required=True,
+                        help="mandatory CRL floor pinned by the operator "
+                             "(the vault CRL is >=1 after init-ca; issuing "
+                             "without this floor is refused)")
         sp.add_argument("--expected-ledger-sha256"); common(sp, True)
     sp = sub.add_parser("revoke")
     sp.add_argument("--vault", type=Path, required=True)
