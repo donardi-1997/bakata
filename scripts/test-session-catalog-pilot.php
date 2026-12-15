@@ -11,6 +11,14 @@ namespace Bakata\Core\Intelligence {
         public static array $results=[];
         public static bool $fail=false;
         public static int $forceCount=-1;
+        public static array $archive=[];
+        public static array $archiveCorrupt=[];
+        public static int $archiveLookups=0;
+        public static function archivedCandidateRow(string $externalId): ?array {
+            ++self::$archiveLookups;
+            if(in_array($externalId,self::$archiveCorrupt,true))throw new \RuntimeException('Archive digest');
+            return self::$archive[$externalId]??null;
+        }
         public static function decode(string $json,int $now): array {
             $data=json_decode($json,true,12,JSON_THROW_ON_ERROR);
             $at=$data['captured_at']??null;
@@ -177,6 +185,9 @@ namespace {
         \Bakata\Core\Intelligence\VisibleCatalogPanel::$results=[];
         \Bakata\Core\Intelligence\VisibleCatalogPanel::$fail=false;
         \Bakata\Core\Intelligence\VisibleCatalogPanel::$forceCount=-1;
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$archive=[];
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveCorrupt=[];
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups=0;
         Database::reset();
         unset($GLOBALS['fail_save_at'],$GLOBALS['fail_commit']);
     }
@@ -522,6 +533,259 @@ namespace {
             'deferred_digest_mismatch'=>static function(array &$s): void {$s['deferred_attempt']['deferred_sha256']=str_repeat('f',64);},
         ];
         foreach($mutations as $name=>$mutate){$s=$valid;$mutate($s);resetCompletionGlobals($s);request('status',[],false);}
+    }
+    // ---- Deferred reconciliation harness: no provider read, archived second half.
+    function reconciliationIds(): array {return ['98016','98017','98018','98101','98105','98167','98208','98225','98253','98259'];}
+    function reconciliationBase(array $extraBlocked=[]): array {
+        $ids=array_map('strval',range(1,6050));
+        foreach(['98003','98004','98005','98007','98008','98009','98010','98011','98012','98015'] as $id)$ids[]=$id;
+        $staged=reconciliationIds();$staged=array_slice($staged,0,5);
+        $rows=[];foreach($staged as $id)$rows[]=completionRow($id);
+        $blocked=[607=>['phase'=>'provider-unconfirmed','code'=>'transport','at'=>1]];
+        foreach($extraBlocked as $page=>$failure)$blocked[$page]=$failure;
+        return ['version'=>2,'owner'=>1,'target_pages'=>1000,'pages'=>606,
+            'ids'=>$ids,'at'=>0,'covered'=>range(1,606),'blocked'=>$blocked,
+            'last_page'=>606,'state'=>'ready','range_start'=>608,'range_end'=>1000,'cursor'=>608,'paused'=>false,
+            'deferred_split'=>['page'=>607,'prior_id'=>98015,'stage'=>['grant'=>str_repeat('a',64),'captured_at'=>time()-600,'ids'=>$staged,'rows'=>$rows]]];
+    }
+    function defineReconciliationGrant(array $s,array $overrides=[],array $unset=[]): array {
+        $ids=reconciliationIds();
+        $g=array_merge(['page'=>607,'expires_at'=>time()+600,'checkpoint_sha256'=>hash('sha256',serialize($s)),'transport_verified'=>true,'candidate_ids'=>$ids],$overrides);
+        foreach($unset as $key)unset($g[$key]);
+        define('BAKATA_DROPI_CATALOG_DEFERRED_RECONCILIATION',$g);
+        return $g;
+    }
+    function reconciliationArchiveFill(): void {
+        foreach(array_slice(reconciliationIds(),5) as $id)\Bakata\Core\Intelligence\VisibleCatalogPanel::$archive[$id]=completionRow($id);
+    }
+    function reconciliationRecover(bool $ok=true,array $extra=[]): array {
+        return request('recover',array_merge(['expected_page'=>'607','confirm'=>'deferred-607'],$extra),$ok);
+    }
+    function reconciliationGrantScenario(string $variant): void {
+        $base=reconciliationBase();resetCompletionGlobals($base);
+        $g=['page'=>607,'expires_at'=>time()+600,'checkpoint_sha256'=>hash('sha256',serialize($base)),'transport_verified'=>true,'candidate_ids'=>reconciliationIds()];
+        $expect=false;$recover=false;
+        switch($variant){
+            case 'no_grant': break;
+            case 'transport_false': $g['transport_verified']=false;break;
+            case 'transport_int': $g['transport_verified']=1;break;
+            case 'transport_string': $g['transport_verified']='true';break;
+            case 'transport_null': $g['transport_verified']=null;break;
+            case 'transport_missing': unset($g['transport_verified']);break;
+            case 'not_array': $g='grant';break;
+            case 'extra_key': $g['extra']=1;break;
+            case 'page_string': $g['page']='607';break;
+            case 'page_wrong': $g['page']=608;break;
+            case 'expires_string': $g['expires_at']=(string)(time()+600);break;
+            case 'expires_float': $g['expires_at']=(float)(time()+600);break;
+            case 'expires_now': $g['expires_at']=time();break;
+            case 'expires_max': $g['expires_at']=time()+86400;$expect=true;$recover=true;break;
+            case 'expires_over': $g['expires_at']=time()+86401;break;
+            case 'hash_upper': $g['checkpoint_sha256']=strtoupper(hash('sha256',serialize($base)));break;
+            case 'hash_other': $g['checkpoint_sha256']=str_repeat('b',64);break;
+            case 'expired': $g['expires_at']=time()-1;break;
+            case 'candidate_missing': unset($g['candidate_ids']);break;
+            case 'candidate_not_array': $g['candidate_ids']='98016';break;
+            case 'candidate_ints': $g['candidate_ids']=array_map('intval',reconciliationIds());break;
+            case 'candidate_altered_variant': $g['candidate_ids'][9]='98260';break;
+            case 'candidate_reordered': $tmp=$g['candidate_ids'][8];$g['candidate_ids'][8]=$g['candidate_ids'][9];$g['candidate_ids'][9]=$tmp;break;
+            case 'candidate_short': $g['candidate_ids']=array_slice($g['candidate_ids'],0,9);break;
+            case 'candidate_extra': $g['candidate_ids'][]='98260';break;
+            case 'candidate_duplicate': $g['candidate_ids'][6]=$g['candidate_ids'][5];break;
+            case 'candidate_below': $g['candidate_ids'][5]='98105';break;
+            default: throw new \RuntimeException('Unknown reconciliation grant variant '.$variant);
+        }
+        if($variant!=='no_grant')define('BAKATA_DROPI_CATALOG_DEFERRED_RECONCILIATION',$g);
+        $status=request('status');
+        ck($status['can_complete']===$expect,'reconciliation can_complete '.$variant);
+        ck($status['complete_page']===607,'reconciliation complete_page '.$variant);
+        ck($GLOBALS['checkpoint']===$base,'status pure '.$variant);
+        ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===0,'predicate does no archive I/O '.$variant);
+        if($recover)reconciliationArchiveFill();
+        reconciliationRecover($recover);
+        if($recover){
+            ck(JPIODFW_ProductsModel::$offsets===[], 'No provider read '.$variant);
+            ck($GLOBALS['checkpoint']['pages']===607&&!isset($GLOBALS['checkpoint']['deferred_split'],$GLOBALS['checkpoint']['deferred_attempt']),'Closed '.$variant);
+        }else{
+            ck(JPIODFW_ProductsModel::$offsets===[],'No provider read on rejection '.$variant);
+            ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===0,'No archive I/O on rejection '.$variant);
+            ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes===[],'No archive write on rejection '.$variant);
+            ck($GLOBALS['checkpoint']===$base,'Unchanged '.$variant);
+        }
+    }
+    function reconciliationHappy(): void {
+        $base=reconciliationBase();resetCompletionGlobals($base);reconciliationArchiveFill();defineReconciliationGrant($base);
+        ck(request('status')['can_complete'],'Reconciliation eligible');
+        ck($GLOBALS['checkpoint']===$base&&\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===0,'Status pure, no archive I/O');
+        $res=reconciliationRecover(true);
+        ck(JPIODFW_ProductsModel::$offsets===[]&&JPIODFW_ProductsModel::$sizes===[], 'No provider read');
+        ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===5,'Five archived rows assembled');
+        ck(count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes)===1&&\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes[0]===reconciliationIds(),'Single canonical ten-row batch');
+        ck($res['pages']===607&&$res['unique']===6070&&!$res['can_complete']&&$res['staged_count']===0,'Closed status');
+        $c=$GLOBALS['checkpoint'];
+        ck($c['pages']===607&&$c['covered']===range(1,607)&&!isset($c['blocked'][607],$c['deferred_split'],$c['deferred_attempt']),'Atomic close');
+        ck(count($c['ids'])===6070,'Union grew by exactly ten');
+        foreach(reconciliationIds() as $id)ck(in_array($id,$c['ids'],true),'Candidate in union '.$id);
+        ck($c['cursor']===608&&$c['range_start']===608&&$c['range_end']===1000&&$c['paused']===false&&$c['last_page']===607,'Range untouched');
+        $lookups=\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups;
+        reconciliationRecover(false);
+        ck(JPIODFW_ProductsModel::$offsets===[]&&\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===$lookups,'Grant inert after close');
+    }
+    function reconciliationOverlapScenario(string $variant): void {
+        $base=reconciliationBase();
+        $base['ids'][]=$variant==='tail'?'98016':'98259';sort($base['ids'],SORT_NUMERIC);
+        resetCompletionGlobals($base);reconciliationArchiveFill();defineReconciliationGrant($base);
+        ck(!request('status')['can_complete'],'Overlap denies '.$variant);
+        reconciliationRecover(false);
+        ck(JPIODFW_ProductsModel::$offsets===[]&&\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes===[]&&\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===0,'No I/O on overlap '.$variant);
+        ck($GLOBALS['checkpoint']===$base,'Unchanged on overlap '.$variant);
+    }
+    function reconciliationArchiveMissing(): void {
+        $base=reconciliationBase();resetCompletionGlobals($base);reconciliationArchiveFill();
+        unset(\Bakata\Core\Intelligence\VisibleCatalogPanel::$archive['98208']);
+        defineReconciliationGrant($base);
+        ck(request('status')['can_complete'],'Eligible before assembly');
+        ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===0,'Predicate does no archive I/O');
+        reconciliationRecover(false);
+        $a=$GLOBALS['checkpoint']['deferred_attempt'];
+        ck($a['phase']==='provider-unconfirmed'&&$a['code']===null&&$a['second']===null,'Attempt consumed, no durable half');
+        ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===2,'Assembly stops at first missing row');
+        ck(JPIODFW_ProductsModel::$offsets===[]&&\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes===[]&&$GLOBALS['checkpoint']['pages']===606,'No provider, archive or progress');
+        reconciliationRecover(false);
+        ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===2,'Same grant never reassembles');
+    }
+    function reconciliationArchiveCorrupt(): void {
+        $base=reconciliationBase();resetCompletionGlobals($base);reconciliationArchiveFill();
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveCorrupt=['98225'];
+        defineReconciliationGrant($base);
+        reconciliationRecover(false);
+        $a=$GLOBALS['checkpoint']['deferred_attempt'];
+        ck($a['phase']==='provider-unconfirmed'&&$a['second']===null,'Corrupt digest leaves no durable half');
+        ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===3,'Assembly stops at corrupt row');
+        ck(JPIODFW_ProductsModel::$offsets===[]&&\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes===[]&&$GLOBALS['checkpoint']['pages']===606,'No persist on corrupt archive');
+    }
+    function reconciliationArchiveTampered(): void {
+        $base=reconciliationBase();resetCompletionGlobals($base);reconciliationArchiveFill();
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$archive['98253']['store']='wrong';
+        defineReconciliationGrant($base);
+        reconciliationRecover(false);
+        $a=$GLOBALS['checkpoint']['deferred_attempt'];
+        ck($a['phase']==='provider-unconfirmed'&&$a['second']===null,'Tampered row never durable');
+        ck(JPIODFW_ProductsModel::$offsets===[]&&\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes===[]&&$GLOBALS['checkpoint']['pages']===606,'No persist on tampered row');
+    }
+    function reconciliationRestartNewGrant(): void {
+        $s=reconciliationBase();
+        $s['deferred_attempt']=['grant'=>str_repeat('d',64),'deferred_sha256'=>hash('sha256',serialize($s['deferred_split'])),
+            'phase'=>'provider-unconfirmed','started_at'=>time()-60,'code'=>null,'second'=>null];
+        resetCompletionGlobals($s);reconciliationArchiveFill();defineReconciliationGrant($s);
+        $res=reconciliationRecover(true);
+        ck($res['pages']===607&&JPIODFW_ProductsModel::$offsets===[], 'New grant restarts without provider read');
+        ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===5,'Reassembled once');
+    }
+    function reconciliationPrebuiltAttempt(string $phase): array {
+        $base=reconciliationBase();
+        $g=array_merge(['page'=>607,'expires_at'=>time()+600,'checkpoint_sha256'=>hash('sha256',serialize($base)),'transport_verified'=>true,'candidate_ids'=>reconciliationIds()],[]);
+        $digest=hash('sha256',serialize($g));
+        $half=completionHalf(array_slice(reconciliationIds(),5),time()-600);$half['grant']=$digest;
+        $attempt=['grant'=>$digest,'deferred_sha256'=>hash('sha256',serialize($base['deferred_split'])),
+            'phase'=>$phase,'started_at'=>time()-60,'code'=>null,'second'=>$half];
+        $s=$base;$s['deferred_attempt']=$attempt;
+        return [$s,$g];
+    }
+    function reconciliationResumePrebuilt(): void {
+        [$s,$g]=reconciliationPrebuiltAttempt('projection-unconfirmed');
+        resetCompletionGlobals($s);
+        define('BAKATA_DROPI_CATALOG_DEFERRED_RECONCILIATION',$g);
+        ck(request('status')['can_complete'],'Durable half resumable');
+        $res=reconciliationRecover(true);
+        ck($res['pages']===607&&JPIODFW_ProductsModel::$offsets===[], 'Closed without provider read');
+        ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===0,'Resume reassembles nothing');
+        ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes[0]===reconciliationIds(),'Canonical batch on resume');
+    }
+    function reconciliationResumeScenario(string $variant): void {
+        $base=reconciliationBase();resetCompletionGlobals($base);reconciliationArchiveFill();defineReconciliationGrant($base);
+        $GLOBALS['fail_save_at']=['projection'=>3,'archive'=>4,'checkpoint'=>5][$variant];
+        reconciliationRecover(false);
+        $phase=['projection'=>'projection-unconfirmed','archive'=>'archive-unconfirmed','checkpoint'=>'checkpoint-unconfirmed'][$variant];
+        ck($GLOBALS['checkpoint']['deferred_attempt']['phase']===$phase,'Crash phase '.$variant);
+        ck(JPIODFW_ProductsModel::$offsets===[], 'Crash without provider read '.$variant);
+        $expected=[];
+        foreach([$GLOBALS['checkpoint']['deferred_split']['stage']['captured_at'],$GLOBALS['checkpoint']['deferred_attempt']['second']['captured_at']] as $at)$expected[]=gmdate('Y-m-d\TH:i:s',$at).'.000Z';
+        $GLOBALS['checkpoint']['at']=0;
+        $lookups=\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups;
+        $rows=count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$rows);
+        $observed=count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$observed);
+        $res=reconciliationRecover(true);
+        ck(JPIODFW_ProductsModel::$offsets===[], 'Resume without provider read '.$variant);
+        ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===$lookups,'Resume without reassembly '.$variant);
+        ck($res['pages']===607,'Closed on resume '.$variant);
+        foreach(array_slice(\Bakata\Core\Intelligence\VisibleCatalogPanel::$observed,$observed) as $at)ck(in_array($at,$expected,true),'Stored capture time only');
+        $result=end(\Bakata\Core\Intelligence\VisibleCatalogPanel::$results);
+        if($variant==='projection')ck($result===['inserted'=>10,'replayed'=>0],'First archive on resume');
+        else {ck($result===['inserted'=>0,'replayed'=>10],'Pure replay '.$variant);ck(count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$rows)===$rows,'No extra observations '.$variant);}
+    }
+    function reconciliationCrashEarly(string $variant): void {
+        $base=reconciliationBase();resetCompletionGlobals($base);reconciliationArchiveFill();defineReconciliationGrant($base);
+        $GLOBALS['fail_save_at']=$variant==='first-save'?1:2;
+        reconciliationRecover(false);
+        ck(JPIODFW_ProductsModel::$offsets===[], 'No provider read '.$variant);
+        if($variant==='first-save')ck($GLOBALS['checkpoint']===$base&&\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===0,'First save not applied, nothing assembled');
+        else {ck($GLOBALS['checkpoint']['deferred_attempt']['phase']==='provider-unconfirmed'&&$GLOBALS['checkpoint']['deferred_attempt']['second']===null,'Second half not durable');ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===5&&\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes===[],'Assembled once, never persisted');}
+    }
+    function reconciliationRoutingExclusive(): void {
+        $base=reconciliationBase();resetCompletionGlobals($base);
+        defineCompletionGrant($base);
+        $bad=reconciliationIds();$bad[9]='98260';
+        define('BAKATA_DROPI_CATALOG_DEFERRED_RECONCILIATION',['page'=>607,'expires_at'=>time()+600,'checkpoint_sha256'=>hash('sha256',serialize($base)),'transport_verified'=>true,'candidate_ids'=>$bad]);
+        ck(request('status')['can_complete'],'Normal predicate alone advertises completion');
+        reconciliationRecover(false);
+        ck(JPIODFW_ProductsModel::$offsets===[]&&\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===0,'Defined reconciliation grant blocks positional fallback');
+        ck($GLOBALS['checkpoint']===$base,'Unchanged under exclusive routing');
+    }
+    function reconciliationRetryNoninterference(): void {
+        $base=reconciliationBase([608=>['phase'=>'provider-unconfirmed','code'=>'transport','at'=>1]]);$base['cursor']=609;
+        resetCompletionGlobals($base);reconciliationArchiveFill();defineReconciliationGrant($base);
+        $res=reconciliationRecover(true);
+        ck($res['pages']===607&&JPIODFW_ProductsModel::$offsets===[], 'Closed 607 only');
+        $c=$GLOBALS['checkpoint'];
+        ck(array_keys($c['blocked'])===[608]&&!isset($c['blocked_attempt']),'Generic block untouched, no blocked attempt');
+        request('retry-blocked',['expected_page'=>'607','confirm'=>'retry-blocked-607'],false);
+        ck(JPIODFW_ProductsModel::$offsets===[], 'Deferred page still denied on generic path');
+    }
+    function reconciliationConfirmations(): void {
+        $base=reconciliationBase();resetCompletionGlobals($base);reconciliationArchiveFill();defineReconciliationGrant($base);
+        foreach([['expected_page'=>'608','confirm'=>'deferred-607'],['expected_page'=>'607','confirm'=>'wrong']] as $extra){
+            reconciliationRecover(false,$extra);
+            ck($GLOBALS['checkpoint']===$base&&JPIODFW_ProductsModel::$offsets===[]&&\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===0,'Confirmation rejects before I/O');
+        }
+        request('recover',['confirm'=>'deferred-607'],false);
+        ck($GLOBALS['checkpoint']===$base&&JPIODFW_ProductsModel::$offsets===[]&&\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===0,'Missing page rejects before I/O');
+    }
+    function reconciliationStopBlocked(): void {
+        $base=reconciliationBase([608=>['phase'=>'provider-unconfirmed','code'=>'http-429','at'=>1]]);$base['cursor']=609;
+        resetCompletionGlobals($base);reconciliationArchiveFill();defineReconciliationGrant($base);
+        ck(!request('status')['can_complete'],'Stop code denies reconciliation');
+        reconciliationRecover(false);
+        ck(JPIODFW_ProductsModel::$offsets===[]&&\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===0,'No I/O on stop code');
+    }
+    function reconciliationExpiredMidAttempt(): void {
+        [$s,$g]=reconciliationPrebuiltAttempt('archive-unconfirmed');
+        $g['expires_at']=time()-1;
+        resetCompletionGlobals($s);
+        define('BAKATA_DROPI_CATALOG_DEFERRED_RECONCILIATION',$g);
+        ck(!request('status')['can_complete'],'Expired mid-attempt is terminal');
+        reconciliationRecover(false);
+        ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes===[]&&\Bakata\Core\Intelligence\VisibleCatalogPanel::$archiveLookups===0,'No archive on expired resume');
+        ck($GLOBALS['checkpoint']['deferred_attempt']['second']['ids']===array_slice(reconciliationIds(),5),'Durable half preserved');
+    }
+    function reconciliationNoAdvanceWithoutTen(): void {
+        $base=reconciliationBase();resetCompletionGlobals($base);reconciliationArchiveFill();defineReconciliationGrant($base);
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$forceCount=9;
+        reconciliationRecover(false);
+        ck($GLOBALS['checkpoint']['pages']===606&&($GLOBALS['checkpoint']['deferred_attempt']['phase']??null)==='archive-unconfirmed','Exact count gate');
+        ck(JPIODFW_ProductsModel::$offsets===[], 'No provider read');
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$forceCount=-1;$GLOBALS['checkpoint']['at']=0;
+        ck(reconciliationRecover(true)['pages']===607,'Closes when count is exact');
     }
     // ---- Blocked retry harness: each grant variant runs in its own process (constants are immutable).
     function blockedBase(): array {
@@ -967,6 +1231,38 @@ namespace {
         $exit=proc_close($process);
         ck($exit===0,'Blocked scenario '.$name.' failed: '.trim($err.' '.$out));
     }
+    function reconciliationScenario(string $name): void {
+        require_once __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/SessionCatalogPilot.php';
+        if(!defined('BAKATA_DROPI_CATALOG_10000_AUTHORIZED'))define('BAKATA_DROPI_CATALOG_10000_AUTHORIZED',true);
+        if(str_starts_with($name,'grant-')){reconciliationGrantScenario(substr($name,6));return;}
+        if(str_starts_with($name,'overlap-')){reconciliationOverlapScenario(substr($name,8));return;}
+        if(str_starts_with($name,'crash-')){reconciliationCrashEarly(substr($name,6));return;}
+        if($name==='resume-prebuilt'){reconciliationResumePrebuilt();return;}
+        if(str_starts_with($name,'resume-')){reconciliationResumeScenario(substr($name,7));return;}
+        switch($name){
+            case 'happy': reconciliationHappy();return;
+            case 'archive-missing': reconciliationArchiveMissing();return;
+            case 'archive-corrupt': reconciliationArchiveCorrupt();return;
+            case 'archive-tampered': reconciliationArchiveTampered();return;
+            case 'restart-new-grant': reconciliationRestartNewGrant();return;
+            case 'resume-prebuilt': reconciliationResumePrebuilt();return;
+            case 'routing-exclusive': reconciliationRoutingExclusive();return;
+            case 'retry-noninterference': reconciliationRetryNoninterference();return;
+            case 'confirmations': reconciliationConfirmations();return;
+            case 'stop-blocked': reconciliationStopBlocked();return;
+            case 'expiry-mid-attempt': reconciliationExpiredMidAttempt();return;
+            case 'no-advance': reconciliationNoAdvanceWithoutTen();return;
+        }
+        throw new \RuntimeException('Unknown reconciliation scenario '.$name);
+    }
+    function runReconciliationScenario(string $name): void {
+        $process=proc_open([PHP_BINARY,__FILE__,'--reconciliation-scenario='.$name],[1=>['pipe','w'],2=>['pipe','w']],$pipes);
+        if(!is_resource($process))throw new \RuntimeException('Cannot start '.$name);
+        $out=stream_get_contents($pipes[1]);$err=stream_get_contents($pipes[2]);
+        fclose($pipes[1]);fclose($pipes[2]);
+        $exit=proc_close($process);
+        ck($exit===0,'Reconciliation scenario '.$name.' failed: '.trim($err.' '.$out));
+    }
     function completionScenario(string $name): void {
         require_once __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/SessionCatalogPilot.php';
         if(!defined('BAKATA_DROPI_CATALOG_10000_AUTHORIZED'))define('BAKATA_DROPI_CATALOG_10000_AUTHORIZED',true);
@@ -1013,6 +1309,10 @@ namespace {
     }
     if(is_string($scenario)&&str_starts_with($scenario,'--completion-scenario=')){
         try{completionScenario(substr($scenario,strlen('--completion-scenario=')));echo "PASS\n";exit(0);}
+        catch(\Throwable $e){fwrite(STDERR,$e->getMessage()."\n");exit(1);}
+    }
+    if(is_string($scenario)&&str_starts_with($scenario,'--reconciliation-scenario=')){
+        try{reconciliationScenario(substr($scenario,strlen('--reconciliation-scenario=')));echo "PASS\n";exit(0);}
         catch(\Throwable $e){fwrite(STDERR,$e->getMessage()."\n");exit(1);}
     }
     $GLOBALS['checkpoint']=checkpoint(606,1000,'reserved');
@@ -1250,5 +1550,18 @@ namespace {
         'other-page-attempt-denied','validation-deferred-page','validation-covered-page','persist-conflict'] as $name)$blockedScenarios[]=$name;
     foreach($blockedScenarios as $name)runBlockedScenario($name);
     echo "Session catalog pilot blocked retry scenarios PASS (".count($blockedScenarios)." scenarios)\n";
+    // Deferred reconciliation (607, no provider read): one subprocess per immutable grant.
+    $reconciliationScenarios=[];
+    foreach(['no_grant','transport_false','transport_int','transport_string','transport_null','transport_missing','not_array',
+        'extra_key','page_string','page_wrong','expires_string','expires_float','expires_now','expires_max','expires_over',
+        'hash_upper','hash_other','expired','candidate_missing','candidate_not_array','candidate_ints','candidate_altered_variant',
+        'candidate_reordered','candidate_short','candidate_extra','candidate_duplicate','candidate_below'] as $variant)$reconciliationScenarios[]='grant-'.$variant;
+    foreach(['tail','after-gap'] as $variant)$reconciliationScenarios[]='overlap-'.$variant;
+    foreach(['first-save','second-save'] as $variant)$reconciliationScenarios[]='crash-'.$variant;
+    foreach(['projection','archive','checkpoint'] as $variant)$reconciliationScenarios[]='resume-'.$variant;
+    foreach(['happy','archive-missing','archive-corrupt','archive-tampered','restart-new-grant','resume-prebuilt',
+        'routing-exclusive','retry-noninterference','confirmations','stop-blocked','expiry-mid-attempt','no-advance'] as $name)$reconciliationScenarios[]=$name;
+    foreach($reconciliationScenarios as $name)runReconciliationScenario($name);
+    echo "Session catalog pilot deferred reconciliation scenarios PASS (".count($reconciliationScenarios)." scenarios)\n";
     echo "Session catalog pilot range, diagnostic, manual, split and deferred recovery tests PASS\n";
 }
