@@ -209,3 +209,45 @@ Control #730/#732.
   `c804c684`.
 - **Capturas:** acreditación solo textual, sin imágenes versionadas (los
   datos comerciales reales quedan fuera de Git), como en Gen3.
+
+## Acreditación post-despliegue Gen6 (2026-12-15, A3)
+
+Release vivo: `c804c684…-5fb07f3f…` (journal `succeeded` 2026-12-15T23:15:21Z,
+migración `backward-compatible`, previous Gen5). Despacho ops-deploy
+run 49671690177 contra `c804c684` exacto (BPR 49671216050, artefacto
+16940974599); staged verificado en solo lectura antes del swap.
+
+- **Infra (una pasada post-swap, A3 23:15Z):** `verify()` del adapter
+  exit 0; fingerprint `CatalogProxy.php`
+  `c3a53a96bf10d8dd3464673759f7613d5aea4995711a9d50873bc3fa46db1ffc`
+  actual = esperado; mounts RO del release Gen6 + PKI commerce, redes
+  `172.19.0.3`+`172.30.246.3`; servicios activos; HTTP 8080=301, login=200,
+  admin=302; gateway dual healthy con sets poblados; credencial errónea
+  falla cerrado; sondas Dropi 401 `errno=0` / Mercado Pago 403 `errno=0`.
+  Primera pasada completa sin artefactos de permisos (corrida con
+  sudo/env en una sola vez).
+- **Visual Bloque 14 (Browser, Chrome real, solo lectura, 10/10 PASS):**
+  tarjetas de estado vacío compartidas en vivo con textos exactos —
+  Mercado «Publicación privada no habilitada» + «La publicación de
+  mercado no está habilitada en esta instalación. No se muestran
+  comparables simulados.» y enlace al embudo; Campañas y Portafolio con
+  sus variantes de marketing/experimentos; las tres subsecciones del
+  Embudo (`#bk-commercial-funnel`, `#bk-recommendation-policy`,
+  `#bk-observed-ranking`) con «Publicación automática no habilitada» +
+  «Esta publicación automática no está habilitada en esta instalación.
+  El catálogo observado de esta página sigue disponible.»; Alertas y
+  Operaciones en modo offline en vivo («Sin alertas cargadas» /
+  «Sin vista operativa cargada» + frase de exportación temporal) y
+  Decisiones («Sin vista comercial cargada» + frase análoga). Las
+  variantes automáticas de Alertas/Operaciones no se mostraron en vivo
+  (modo offline vigente); quedan cubiertas por QA del merge. Consola
+  solo con los preexistentes de WooCommerce (`mixins.scss`) y favicon en
+  las páginas capturadas.
+- **Regresiones Gen5:** dashboard sin literal `%1$d` y con frescura
+  («Última captura 15/12/2026 17:58», «Consulta UTC» dinámica); Catálogo
+  «Mostrando 1–50 de 9.988 productos · Página 1 de 200»; Captura con
+  badge «Solicitud de censo: Activa» (sin tocar controles).
+- **Infra de release:** el swap corrió ya con el wrapper nuevo del host
+  (publisher a stderr, pin `53447059…` reconfirmado por A2 al despachar);
+  cierre Gen6 + ledger a cargo de A2. Con esto, los Bloques UX 1–14
+  están desplegados y acreditados end-to-end en PROD.
