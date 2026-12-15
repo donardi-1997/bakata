@@ -7,6 +7,7 @@ namespace Bakata\Core\Intelligence {
         public static array $rows=[];
         public static array $writes=[];
         public static array $observed=[];
+        public static array $decodes=[];
         public static array $results=[];
         public static bool $fail=false;
         public static int $forceCount=-1;
@@ -27,6 +28,7 @@ namespace Bakata\Core\Intelligence {
                 $payload=json_encode($row,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);
                 $out[]=['identity'=>$identity,'observed_at'=>$at,'payload'=>$payload,'digest'=>hash('sha256',$payload)];
             }
+            self::$decodes[]=$at;
             return $out;
         }
         public static function persist(array $rows,int $owner): array {
@@ -171,6 +173,7 @@ namespace {
         \Bakata\Core\Intelligence\VisibleCatalogPanel::$rows=[];
         \Bakata\Core\Intelligence\VisibleCatalogPanel::$writes=[];
         \Bakata\Core\Intelligence\VisibleCatalogPanel::$observed=[];
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$decodes=[];
         \Bakata\Core\Intelligence\VisibleCatalogPanel::$results=[];
         \Bakata\Core\Intelligence\VisibleCatalogPanel::$fail=false;
         \Bakata\Core\Intelligence\VisibleCatalogPanel::$forceCount=-1;
@@ -625,6 +628,16 @@ namespace {
         ck(JPIODFW_ProductsModel::$offsets===[6070]&&$res['pages']===608&&!isset($GLOBALS['checkpoint']['blocked_attempt']),'New grant restarted and closed');
         ck(hash('sha256',serialize($g))!==str_repeat('d',64),'New grant differs');
     }
+    function blockedRestartStaleGrantDenied(): void {
+        $base=blockedBase();
+        $s=$base;$s['blocked_attempt']=['grant'=>str_repeat('d',64),'page'=>608,'blocked_sha256'=>hash('sha256',serialize($base['blocked'][608])),
+            'phase'=>'provider-unconfirmed','started_at'=>time()-60,'code'=>'transport','stage'=>null];
+        resetCompletionGlobals($s);defineBlockedGrant($base);
+        ck(!request('status')['can_retry_blocked'],'Stale pre-attempt grant denied on restart');
+        $calls=count(JPIODFW_ProductsModel::$offsets);
+        blockedRetry(false);
+        ck(count(JPIODFW_ProductsModel::$offsets)===$calls&&$GLOBALS['checkpoint']===$s,'Stale grant makes no read, checkpoint unchanged');
+    }
     function blockedSameGrantProviderNull(): void {
         $base=blockedBase();
         $g=defineBlockedGrant($base);
@@ -654,6 +667,33 @@ namespace {
         ck(!request('status')['can_retry_blocked'],'Prior stop code denies restart');
         blockedRetry(false);
         ck(JPIODFW_ProductsModel::$offsets===[],'No read after prior stop');
+    }
+    function blockedNontransportBlocked(string $code): void {
+        $s=blockedBase();$s['blocked'][608]['code']=$code;
+        resetCompletionGlobals($s);defineBlockedGrant($s);
+        ck(!request('status')['can_retry_blocked'],'Non-transport blocked code denies '.$code);
+        blockedRetry(false);
+        ck(JPIODFW_ProductsModel::$offsets===[]&&\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes===[]&&$GLOBALS['checkpoint']===$s,'No read on non-transport blocked '.$code);
+    }
+    function blockedOtherPageAttemptDenied(): void {
+        $s=blockedBase();$s['blocked'][679]=['phase'=>'provider-unconfirmed','code'=>'transport','at'=>1];
+        $s['blocked_attempt']=['grant'=>str_repeat('d',64),'page'=>608,'blocked_sha256'=>hash('sha256',serialize($s['blocked'][608])),
+            'phase'=>'provider-unconfirmed','started_at'=>time()-60,'code'=>'transport','stage'=>null];
+        resetCompletionGlobals($s);defineBlockedGrant($s,['page'=>679]);
+        $status=request('status');
+        ck(!$status['can_retry_blocked']&&$status['retry_blocked_page']===608&&$status['retry_phase']==='provider-unconfirmed','Attempt for 608 serializes grant for 679');
+        blockedRetry(false,[],679);
+        ck(JPIODFW_ProductsModel::$offsets===[]&&$GLOBALS['checkpoint']===$s,'Other-page grant makes no read');
+        blockedRetry(false,[],608);
+        ck(JPIODFW_ProductsModel::$offsets===[]&&$GLOBALS['checkpoint']===$s,'Attempt page with other-page grant makes no read');
+    }
+    function blockedCoveredPageDenied(): void {
+        $s=blockedBase();
+        $s['covered']=range(1,608);$s['pages']=608;$s['ids']=array_map('strval',range(1,6080));$s['last_page']=608;
+        resetCompletionGlobals($s);defineBlockedGrant($s);
+        ck(!request('status')['can_retry_blocked'],'Covered page denied despite blocked entry and grant');
+        blockedRetry(false);
+        ck(JPIODFW_ProductsModel::$offsets===[]&&\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes===[]&&$GLOBALS['checkpoint']===$s,'Covered page makes no read or write');
     }
     function blockedDeferredNonInterference(): void {
         $s=blockedDeferredBase();$deferred=$s['deferred_split'];
@@ -692,14 +732,18 @@ namespace {
         blockedRetry(false);
         $phase=['projection'=>'projection-unconfirmed','archive'=>'archive-unconfirmed','checkpoint'=>'checkpoint-unconfirmed'][$variant];
         ck($GLOBALS['checkpoint']['blocked_attempt']['phase']===$phase,'Crash phase '.$variant);
+        // Projection only: rows are not archived yet, so backdating the stored time cannot
+        // break a legitimate replay. A resume using time() instead differs by 600 seconds.
+        if($variant==='projection')$GLOBALS['checkpoint']['blocked_attempt']['stage']['captured_at']=time()-600;
         $expected=gmdate('Y-m-d\TH:i:s',$GLOBALS['checkpoint']['blocked_attempt']['stage']['captured_at']).'.000Z';
         $GLOBALS['checkpoint']['at']=0;
         $calls=count(JPIODFW_ProductsModel::$offsets);$rows=count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$rows);
-        $observed=count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$observed);
+        $observed=count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$observed);$decodes=count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$decodes);
         $res=blockedRetry(true);
         ck(count(JPIODFW_ProductsModel::$offsets)===$calls,'Resume without read '.$variant);
         ck($res['pages']===608&&!isset($GLOBALS['checkpoint']['blocked'][608],$GLOBALS['checkpoint']['blocked_attempt']),'Closed on resume '.$variant);
         foreach(array_slice(\Bakata\Core\Intelligence\VisibleCatalogPanel::$observed,$observed) as $at)ck($at===$expected,'Stored capture time only');
+        ck(array_slice(\Bakata\Core\Intelligence\VisibleCatalogPanel::$decodes,$decodes)===[$expected],'Stored capture decoded on resume '.$variant);
         $result=end(\Bakata\Core\Intelligence\VisibleCatalogPanel::$results);
         if($variant==='projection')ck($result===['inserted'=>10,'replayed'=>0],'First archive on resume');
         else {ck($result===['inserted'=>0,'replayed'=>10],'Pure replay '.$variant);ck(count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$rows)===$rows,'No extra observations '.$variant);}
@@ -733,6 +777,24 @@ namespace {
         ck($GLOBALS['checkpoint']['pages']===607&&($GLOBALS['checkpoint']['blocked_attempt']['phase']??null)==='archive-unconfirmed','Exact count gate');
         \Bakata\Core\Intelligence\VisibleCatalogPanel::$forceCount=-1;$GLOBALS['checkpoint']['at']=0;
         ck(blockedRetry(true)['pages']===608,'Closes when count is exact');
+    }
+    function blockedPersistConflict(): void {
+        $base=blockedBase();resetCompletionGlobals($base);defineBlockedGrant($base);
+        $GLOBALS['fail_save_at']=3;blockedRetry(false);
+        ck(($GLOBALS['checkpoint']['blocked_attempt']['phase']??null)==='projection-unconfirmed'&&$GLOBALS['checkpoint']['blocked_attempt']['stage']!==null,'Stage durable before conflict');
+        $stage=$GLOBALS['checkpoint']['blocked_attempt']['stage'];
+        $identity=hash('sha256',json_encode([$stage['rows'][0]['store'],(string)$stage['rows'][0]['external_id']],JSON_THROW_ON_ERROR));
+        $at=gmdate('Y-m-d\TH:i:s',$stage['captured_at']).'.000Z';
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$rows[$identity.'|'.$at]=str_repeat('f',64);
+        $GLOBALS['checkpoint']['at']=0;
+        blockedRetry(false);
+        ck(($GLOBALS['checkpoint']['blocked_attempt']['phase']??null)==='archive-unconfirmed','Conflict stays in archive phase');
+        ck($GLOBALS['checkpoint']['pages']===607&&isset($GLOBALS['checkpoint']['blocked'][608]),'Conflict does not advance');
+        ck(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes===[]&&array_keys(\Bakata\Core\Intelligence\VisibleCatalogPanel::$rows)===[$identity.'|'.$at],'No inserted prefix after conflict');
+        ck(request('status')['retry_phase']==='archive-unconfirmed','Checkpoint remains valid after conflict');
+        $GLOBALS['checkpoint']['at']=0;
+        blockedRetry(false);
+        ck($GLOBALS['checkpoint']['pages']===607,'Repeated conflict does not close');
     }
     function blockedConfirmations(): void {
         $base=blockedBase();resetCompletionGlobals($base);defineBlockedGrant($base);
@@ -785,6 +847,23 @@ namespace {
         ];
         foreach($mutations as $mutate){$x=$s;$mutate($x);resetCompletionGlobals($x);request('status',[],false);}
     }
+    function blockedValidationDeferredPage(): void {
+        $s=blockedDeferredBase();
+        $stage=blockedStage(str_repeat('e',64),range(6061,6070));
+        $s['blocked_attempt']=['grant'=>str_repeat('e',64),'page'=>607,'blocked_sha256'=>hash('sha256',serialize($s['blocked'][607])),
+            'phase'=>'projection-unconfirmed','started_at'=>time()-60,'code'=>null,'stage'=>$stage];
+        resetCompletionGlobals($s);request('status',[],false);
+        ck(JPIODFW_ProductsModel::$offsets===[],'Deferred attempt page rejected without read');
+    }
+    function blockedValidationCoveredPage(): void {
+        $s=blockedBase();
+        $s['covered']=range(1,608);$s['pages']=608;$s['ids']=array_map('strval',range(1,6080));$s['last_page']=608;
+        $stage=blockedStage(str_repeat('e',64),range(6071,6080));
+        $s['blocked_attempt']=['grant'=>str_repeat('e',64),'page'=>608,'blocked_sha256'=>hash('sha256',serialize($s['blocked'][608])),
+            'phase'=>'projection-unconfirmed','started_at'=>time()-60,'code'=>null,'stage'=>$stage];
+        resetCompletionGlobals($s);request('status',[],false);
+        ck(JPIODFW_ProductsModel::$offsets===[],'Covered blocked attempt page rejected without read');
+    }
     function blockedSequentialBase(array $closed): array {
         $remaining=array_values(array_diff([608,679,700],$closed));
         $covered=array_values(array_diff(range(1,1000),$remaining));
@@ -812,6 +891,40 @@ namespace {
             ck($res['blocked_pages']===[]&&$res['pages']===1000,'Missing zero status');
         }
     }
+    function blockedCombinedBase(array $closed): array {
+        $remaining=array_values(array_diff([608,679],$closed));
+        $covered=array_values(array_diff(range(1,1000),array_merge([607],$remaining)));
+        $ids=[];
+        foreach($covered as $p)foreach(range(($p-1)*10+1,$p*10)as $id)$ids[]=(string)$id;
+        $blocked=[607=>['phase'=>'provider-unconfirmed','code'=>'transport','at'=>1]];
+        foreach($remaining as $p)$blocked[$p]=['phase'=>'provider-unconfirmed','code'=>'transport','at'=>1];
+        return ['version'=>2,'owner'=>1,'target_pages'=>1000,'pages'=>count($covered),'ids'=>$ids,'at'=>0,'covered'=>$covered,
+            'blocked'=>$blocked,'last_page'=>1000,'state'=>'done','range_start'=>1,'range_end'=>1000,'cursor'=>1001,'paused'=>false,
+            'deferred_split'=>['page'=>607,'prior_id'=>6060,'stage'=>completionHalf(range(6061,6065))]];
+    }
+    function blockedCombinedStep(int $page): void {
+        if($page===607){
+            $s=blockedCombinedBase([608,679]);resetCompletionGlobals($s);defineCompletionGrant($s);
+            $res=completionRecover(true);
+            ck(JPIODFW_ProductsModel::$offsets===[6065]&&JPIODFW_ProductsModel::$sizes===[5],'Combined deferred second-half read');
+            $c=$GLOBALS['checkpoint'];
+            ck($c['covered']===range(1,1000)&&$c['blocked']===[]&&$c['pages']===1000&&count($c['ids'])===10000,'Combined missing zero');
+            ck(!isset($c['deferred_split'],$c['deferred_attempt'])&&$res['pages']===1000,'Combined deferred closed');
+            return;
+        }
+        $closed=$page===608?[]:[608];
+        $s=blockedCombinedBase($closed);$deferred=$s['deferred_split'];
+        resetCompletionGlobals($s);defineBlockedGrant($s,['page'=>$page]);
+        $status=request('status');
+        ck($status['can_retry_blocked']&&$status['retry_blocked_page']===$page,'Combined status '.$page);
+        blockedRetry(true,[],$page);
+        ck(JPIODFW_ProductsModel::$offsets===[($page-1)*10]&&JPIODFW_ProductsModel::$sizes===[10],'Combined generic read '.$page);
+        $c=$GLOBALS['checkpoint'];
+        $remaining=array_values(array_diff([608,679],array_merge($closed,[$page])));
+        ck(!isset($c['blocked'][$page],$c['blocked_attempt'])&&array_keys($c['blocked'])===array_merge([607],$remaining),'Combined generic close '.$page);
+        ck($c['deferred_split']===$deferred&&isset($c['blocked'][607]),'Combined deferred untouched '.$page);
+        ck($c['pages']===count($c['covered'])&&$c['pages']===999-count($remaining),'Combined coverage count '.$page);
+    }
     function blockedScenario(string $name): void {
         require_once __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/SessionCatalogPilot.php';
         if(!defined('BAKATA_DROPI_CATALOG_10000_AUTHORIZED'))define('BAKATA_DROPI_CATALOG_10000_AUTHORIZED',true);
@@ -821,13 +934,21 @@ namespace {
         if(str_starts_with($name,'reject-new-')){blockedRejectNewGrant(substr($name,11).'-unconfirmed');return;}
         if(str_starts_with($name,'bad-page-')){blockedBadPage(substr($name,9));return;}
         if(str_starts_with($name,'sequential-')){blockedSequentialStep((int)substr($name,11));return;}
+        if(str_starts_with($name,'combined-')){blockedCombinedStep((int)substr($name,9));return;}
+        if(str_starts_with($name,'nontransport-')){blockedNontransportBlocked(substr($name,13));return;}
         switch($name){
             case 'happy': blockedHappy();return;
             case 'provider-failure': blockedProviderFailure();return;
             case 'restart-after-failure': blockedRestartAfterFailure();return;
+            case 'restart-stale-grant': blockedRestartStaleGrantDenied();return;
             case 'same-grant-provider-null': blockedSameGrantProviderNull();return;
             case 'stop-blocked': blockedStopCodes();return;
             case 'stop-attempt': blockedStopAttempt();return;
+            case 'covered-page-denied': blockedCoveredPageDenied();return;
+            case 'other-page-attempt-denied': blockedOtherPageAttemptDenied();return;
+            case 'validation-deferred-page': blockedValidationDeferredPage();return;
+            case 'validation-covered-page': blockedValidationCoveredPage();return;
+            case 'persist-conflict': blockedPersistConflict();return;
             case 'no-advance': blockedNoAdvanceWithoutTen();return;
             case 'confirmations': blockedConfirmations();return;
             case 'expiry-mid-attempt': blockedExpiredMidAttempt();return;
@@ -1122,8 +1243,11 @@ namespace {
     foreach(['projection','archive','checkpoint'] as $variant)$blockedScenarios[]='resume-'.$variant;
     foreach(['short','zero','duplicate','unordered','undecodable'] as $variant)$blockedScenarios[]='bad-page-'.$variant;
     foreach([608,679,700] as $page)$blockedScenarios[]='sequential-'.$page;
-    foreach(['happy','provider-failure','restart-after-failure','same-grant-provider-null','stop-blocked','stop-attempt','no-advance',
-        'confirmations','expiry-mid-attempt','locks','validation-matrix','deferred-noninterference','deferred-page-denied'] as $name)$blockedScenarios[]=$name;
+    foreach(['http-500','unclassified'] as $code)$blockedScenarios[]='nontransport-'.$code;
+    foreach([608,679,607] as $page)$blockedScenarios[]='combined-'.$page;
+    foreach(['happy','provider-failure','restart-after-failure','restart-stale-grant','same-grant-provider-null','stop-blocked','stop-attempt','no-advance',
+        'confirmations','expiry-mid-attempt','locks','validation-matrix','deferred-noninterference','deferred-page-denied','covered-page-denied',
+        'other-page-attempt-denied','validation-deferred-page','validation-covered-page','persist-conflict'] as $name)$blockedScenarios[]=$name;
     foreach($blockedScenarios as $name)runBlockedScenario($name);
     echo "Session catalog pilot blocked retry scenarios PASS (".count($blockedScenarios)." scenarios)\n";
     echo "Session catalog pilot range, diagnostic, manual, split and deferred recovery tests PASS\n";
