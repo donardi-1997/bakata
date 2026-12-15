@@ -99,7 +99,7 @@ final class DropifyCategoryNameFilter
             return $data;
         }
         try {
-            $mapper = new CategoryNameMapper(static fn () => self::categoryMap());
+            $mapper = new CategoryNameMapper(static fn () => self::categoryMapForPayload());
             return $mapper->apply($data, $context);
         } catch (\Throwable) {
             return $data;
@@ -137,6 +137,21 @@ final class DropifyCategoryNameFilter
             }
         }
         return $map;
+    }
+
+    /**
+     * Category id => name map for payload rewriting outside the vendor
+     * filter call site (ProviderHttpAccess HTTP-layer rewrite). Reuses
+     * exactly the categoryMap() resolution: transient cache first, then
+     * probe+remote union with diagnostics written on a cache miss and
+     * only a successful non-empty map cached. Null means no mapping is
+     * available and callers must leave the payload untouched.
+     *
+     * @return array<string, string>|null
+     */
+    public static function categoryMapForPayload(): ?array
+    {
+        return self::categoryMap();
     }
 
     /**
