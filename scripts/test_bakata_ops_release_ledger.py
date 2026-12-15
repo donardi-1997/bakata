@@ -349,6 +349,34 @@ class DispatchLatchTests(unittest.TestCase):
         cid,pins=self.pins(sha)
         return self.store.reserve(cid,**pins,run_id=run,run_attempt=1,now=self.now)
 
+    def receipt_for(self, cid, command):
+        import hashlib
+        import release_ledger as ledger
+        import release_receipt as builder
+        import release_receipt_transport as transport
+        runtime = "c" * 64
+        expected = {"sha": SHA, "correlation_id": cid, "target": "production",
+                    "ci_run": 5, "ci_attempt": 1, "artifact_id": 9,
+                    "github_digest": "sha256:" + "b" * 64, "runtime_digest": runtime,
+                    "run_id": 101, "run_attempt": 1, "command_id": command,
+                    "managed_node": "mi-00a0a0f9c8820db5c",
+                    "document": "Bakata-Prod-Deploy", "document_version": "1"}
+        receipt = builder.build(
+            sha=SHA, correlation_id=cid, ci_run=5, ci_attempt=1, artifact_id=9,
+            github_digest=expected["github_digest"], runtime_digest=runtime,
+            previous_runtime_digest="d" * 64, run_id=101, run_attempt=1,
+            command_id=command, managed_node=expected["managed_node"],
+            document=expected["document"], document_version="1",
+            observed_at=self.now.isoformat(), observed_runtime_digest=runtime,
+            backup_receipt_sha256="e" * 64, restore_receipt_sha256="f" * 64,
+            checks={key: "pass" for key in ledger.PROD_CHECKS})
+        raw = self.requests._canonical(receipt)
+        self.objects[transport.PREFIX + cid + ".json"] = {
+            "raw": raw, "VersionId": "receipt-v1", "ContentLength": len(raw),
+            "ContentType": "application/json", "ServerSideEncryption": "AES256",
+            "ChecksumSHA256": self.requests._checksum(raw)}
+        return expected, "receipt-v1", hashlib.sha256(raw).hexdigest()
+
     def test_exact_absence_listing_and_403(self):
         class Denied(Exception):
             response={"Error":{"Code":"AccessDenied"}}
@@ -490,29 +518,51 @@ class DispatchLatchTests(unittest.TestCase):
             self.reserve(OTHER,103)
 
     def test_verified_closeout_unlocks_the_next_generation(self):
+        import datetime as dt
         first=self.reserve()
         with self.assertRaisesRegex(self.latch.Blocked,"invalid-closeout-phase"):
-            self.store.closeout(first,receipt_version="receipt-v1",
-                                receipt_sha256="a"*64,admission_sha256="b"*64,now=self.now)
+            self.store.closeout(first,expected={},receipt_version="receipt-v1",
+                                receipt_sha256="a"*64,started_at=self.now,now=self.now)
         claim=self.store.advance(first,"send-intent",now=self.now)
         command="12345678-1234-1234-1234-123456789abc"
         claim=self.store.advance(claim,"command-recorded",now=self.now,command_id=command)
         with self.assertRaisesRegex(self.latch.Blocked,"target-held"):
             self.reserve(OTHER,102)
-        closed=self.store.closeout(claim,receipt_version="receipt-v1",
-                                   receipt_sha256="a"*64,admission_sha256="b"*64,now=self.now)
+        expected,version,raw_sha=self.receipt_for(first["row"]["correlation_id"],command)
+        closed=self.store.closeout(claim,expected=expected,receipt_version=version,
+                                   receipt_sha256=raw_sha,
+                                   started_at=self.now-dt.timedelta(minutes=1),now=self.now)
         self.assertEqual((closed["command_id"],closed["generation"]),(command,1))
+        self.assertEqual(closed["receipt_sha256"],raw_sha)
+        self.assertEqual(closed["admission_sha256"],raw_sha)
         second=self.reserve(OTHER,103)
         self.assertEqual(second["row"]["generation"],2)
 
-    def test_tampered_closeout_does_not_unlock(self):
+    def test_closeout_blocks_an_unpinned_receipt(self):
+        import datetime as dt
         first=self.reserve()
         claim=self.store.advance(first,"send-intent",now=self.now)
         command="12345678-1234-1234-1234-123456789abc"
         claim=self.store.advance(claim,"command-recorded",now=self.now,command_id=command)
-        self.store.closeout(claim,receipt_version="receipt-v1",
-                            receipt_sha256="a"*64,admission_sha256="b"*64,now=self.now)
-        key=self.latch.HISTORY_PREFIX+first["row"]["correlation_id"]+"-closeout.json"
+        expected,version,raw_sha=self.receipt_for(first["row"]["correlation_id"],command)
+        for version_arg,sha_arg in (("receipt-v2",raw_sha),(version,"a"*64)):
+            with self.subTest(version=version_arg,sha=sha_arg):
+                with self.assertRaisesRegex(self.latch.Blocked,"receipt-unverified"):
+                    self.store.closeout(claim,expected=expected,
+                                        receipt_version=version_arg,receipt_sha256=sha_arg,
+                                        started_at=self.now-dt.timedelta(minutes=1),now=self.now)
+
+    def test_tampered_closeout_does_not_unlock(self):
+        import datetime as dt
+        first=self.reserve()
+        claim=self.store.advance(first,"send-intent",now=self.now)
+        command="12345678-1234-1234-1234-123456789abc"
+        claim=self.store.advance(claim,"command-recorded",now=self.now,command_id=command)
+        expected,version,raw_sha=self.receipt_for(first["row"]["correlation_id"],command)
+        self.store.closeout(claim,expected=expected,receipt_version=version,
+                            receipt_sha256=raw_sha,
+                            started_at=self.now-dt.timedelta(minutes=1),now=self.now)
+        key=self.latch.CLOSEOUT_PREFIX+first["row"]["correlation_id"]+".json"
         self.objects[key]["raw"]=b"{}"
         with self.assertRaises(self.latch.Blocked):
             self.reserve(OTHER,103)
