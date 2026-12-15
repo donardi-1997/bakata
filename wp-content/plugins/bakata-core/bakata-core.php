@@ -240,6 +240,8 @@ add_action('admin_enqueue_scripts', static function (): void {
 
 // Intelligence panels are server-rendered with no editor JS; drop the heaviest
 // block-editor bundles on these screens only (late priority, after enqueues).
+// Dequeue alone is not enough: WP still prints registered dependencies of
+// queued scripts, so deregister too (dependents are skipped on these screens).
 add_action('admin_enqueue_scripts', static function (): void {
     $page = isset($_GET['page']) && is_string($_GET['page']) ? sanitize_key(wp_unslash($_GET['page'])) : '';
     if (Intelligence\AdminNavigation::capability($page) === null) {
@@ -247,6 +249,7 @@ add_action('admin_enqueue_scripts', static function (): void {
     }
     foreach (['wp-block-editor', 'wp-components', 'wp-blocks', 'wp-core-data'] as $handle) {
         wp_dequeue_script($handle);
+        wp_deregister_script($handle);
     }
 }, 1000);
 
