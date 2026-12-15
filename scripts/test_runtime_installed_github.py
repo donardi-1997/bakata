@@ -10,8 +10,8 @@ import json
 import os
 from pathlib import Path
 import shutil
-import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -165,6 +165,10 @@ class InstalledRuntimeProof(AdapterDockerProof):
             class Proxy(BaseHTTPRequestHandler):
                 def do_GET(self):
                     try:
+                        if proof.fail_candidate:
+                            print("fixture-proxy serving=%s current=%s second=%s" % (
+                                _serving_release(proof), upstream.CURRENT.resolve(),
+                                proof.second), file=sys.stderr, flush=True)
                         if proof.fail_candidate and _serving_release(proof) == proof.second:
                             self.send_response(500)
                             self.end_headers()
@@ -277,21 +281,21 @@ class InstalledRuntimeProof(AdapterDockerProof):
             # Candidate's real smoke gets HTTP 500; rollback's proxy sees first and 200.
             # The terminal smoke probes the public name first and only falls back
             # to this fixture proxy on gaierror, so suppress DNS for this invoke
-            # only (restored in finally; all downloads/pulls already happened).
+            # only, scoped to the executor subprocess via sitecustomize on
+            # PYTHONPATH (host resolver files are regenerated under us).
             self.fail_candidate = True
-            resolv = Path("/etc/resolv.conf")
-            saved_resolv = resolv.read_bytes()
-            try:
-                resolv.write_bytes(b"nameserver 127.0.0.1\noptions timeout:1 attempts:1\n")
-                try:
-                    socket.getaddrinfo("bakata.store", 443)
-                except socket.gaierror:
-                    pass
-                else:
-                    raise RuntimeError("dns-suppression-failed")
-                self.invoke(self.second, 2, "smoke-failed-rolled-back")
-            finally:
-                resolv.write_bytes(saved_resolv)
+            suppress_dir = cache / "dns-suppress"
+            suppress_dir.mkdir(parents=True, exist_ok=True)
+            (suppress_dir / "sitecustomize.py").write_text(
+                "import socket\n"
+                "_orig_getaddrinfo = socket.getaddrinfo\n"
+                "def _guarded(host, port, *args, **kwargs):\n"
+                "    if host == 'bakata.store':\n"
+                "        raise socket.gaierror('fixture-dns-suppressed')\n"
+                "    return _orig_getaddrinfo(host, port, *args, **kwargs)\n"
+                "socket.getaddrinfo = _guarded\n")
+            self.invoke(self.second, 2, "smoke-failed-rolled-back",
+                        env_extra={"PYTHONPATH": str(suppress_dir)})
             rollback, _ = self.identity(first)
             require(rollback != initial and not ACTIVATION.exists(),
                     "rollback-or-marker-contract-failed")
@@ -381,10 +385,12 @@ class InstalledRuntimeProof(AdapterDockerProof):
                                    "policy": "no-data-change", "evidence": "synthetic GitHub VM fixture"}))
         path.chmod(0o600)
 
-    def invoke(self, release, expected, reason=None):
+    def invoke(self, release, expected, reason=None, env_extra=None):
+        env = {"PATH": "/usr/bin:/bin", "HOME": "/root", "LC_ALL": "C.UTF-8"}
+        if env_extra:
+            env.update(env_extra)
         result = subprocess.run([str(WRAPPER), release.name.split("-")[0], uuid.uuid4().hex * 2],
-                                capture_output=True, text=True, timeout=180,
-                                env={"PATH": "/usr/bin:/bin", "HOME": "/root", "LC_ALL": "C.UTF-8"})
+                                capture_output=True, text=True, timeout=180, env=env)
         require(result.returncode == expected, "installed-wrapper-unexpected-exit:" + result.stdout[:500])
         receipt = json.loads(result.stdout)
         if reason:
