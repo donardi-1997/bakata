@@ -714,8 +714,24 @@ ya usado por `ci.yml`, sin checkout, sin secretos y sin ejecutar suites; el
 resultado se imprime como `DOCKERHUB_PROBE_PASS`/`DOCKERHUB_PROBE_FAIL` y la
 conclusión del job es la medición (el fallo no se enmascara).
 
-Resultado literal en esta rama: <pendiente de despachar una vez; se rellena
-con run-id y conclusión literal tras el run, sin re-despachar>.
+Resultado literal del intento (2026-12-16, único despacho, rama
+`feat/host-agent-signer-accreditation` en `324fcd1b`): **no ejecutable desde
+la rama**. GitHub resuelve `workflow_dispatch` exigiendo el fichero en la
+rama por defecto:
+
+```text
+$ gh workflow run dockerhub-probe.yml --ref feat/host-agent-signer-accreditation
+HTTP 404: workflow dockerhub-probe.yml not found on the default branch
+exit=1
+```
+
+No se creó ningún run (confirmado con `gh run list --workflow
+dockerhub-probe.yml`, mismo 404) y no se re-despachó. El workflow queda
+como diseño listo para merge: tras integrarlo en la rama por defecto se
+podrá despachar UNA vez con el mismo comando (sin `--ref`, o con la rama
+integrable) y su conclusión será la medición. Hasta entonces **no** se
+afirma que los pulls de Docker Hub funcionen ni que fallen: eso lo mide el
+primer run post-merge, no este intento.
 
 ## 5. Qué queda explícitamente sin hacer
 
