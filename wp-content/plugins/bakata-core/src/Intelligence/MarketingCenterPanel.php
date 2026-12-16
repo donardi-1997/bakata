@@ -85,7 +85,8 @@ final class MarketingCenterPanel
         if(!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
         echo '<div class="wrap bk-intel">'.AdminCharts::header('Campañas y creatividades','Solo lectura. Evaluaciones históricas revisadas; no autorizan gasto, publicación ni escalamiento.');
         if(!MarketingPublishedView::enabled()){
-            echo '<p>Publicación privada no habilitada.</p></div>';return;
+            echo AdminCharts::emptyState('Publicación privada no habilitada','La publicación de marketing no está habilitada en esta instalación. No se muestran evaluaciones simuladas.');
+            echo '<p>Para consultar candidatos reales, abre el <a href="'.esc_url(admin_url('admin.php?page=bakata-funnel')).'">embudo de inteligencia</a>.</p></div>';return;
         }
         $p=MarketingPublishedView::read();
         $labels=['fresh'=>'Publicación disponible','missing'=>'Sin publicación','stale'=>'Publicación vencida','invalid'=>'Publicación inválida'];

@@ -92,7 +92,11 @@ def receipt_pins(*, version=None, sha256=None, ssm_output=None):
             except ValueError:
                 document = None
             if type(document) is dict:
-                rows = _publication_rows(document.get("StandardOutputContent", ""))
+                # Publisher evidence may arrive on stderr (wrapper keeps stdout
+                # reserved for the executor receipt); scan both SSM channels.
+                rows = _publication_rows("\n".join(
+                    str(document.get(k, ""))
+                    for k in ("StandardOutputContent", "StandardErrorContent")))
         if not rows:
             raise Blocked("ssm-output-without-publication")
         parsed = rows[-1]

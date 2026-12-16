@@ -172,6 +172,9 @@ Intelligence\OperationalCenterPanel::register();
 require_once __DIR__ . '/src/Intelligence/FunnelPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/FunnelPanel.php';
 Intelligence\FunnelPanel::register();
+require_once __DIR__ . '/src/Intelligence/CommercialPrequalification.php';
+require_once __DIR__ . '/src/Intelligence/CommercialPrequalificationStore.php';
+Intelligence\CommercialPrequalificationStore::register();
 require_once __DIR__ . '/src/Intelligence/ObservedMarketEvidence.php';
 Intelligence\ObservedMarketEvidence::register();
 require_once __DIR__ . '/src/Intelligence/ObservedResearchRequest.php';
@@ -234,6 +237,21 @@ add_action('admin_enqueue_scripts', static function (): void {
     wp_enqueue_style('bakata-intelligence-admin', plugins_url('assets/intelligence-admin.css', __FILE__), [],
         (string) (filemtime($css) ?: '1'));
 });
+
+// Intelligence panels are server-rendered with no editor JS; drop the heaviest
+// block-editor bundles on these screens only (late priority, after enqueues).
+// Dequeue alone is not enough: WP still prints registered dependencies of
+// queued scripts, so deregister too (dependents are skipped on these screens).
+add_action('admin_enqueue_scripts', static function (): void {
+    $page = isset($_GET['page']) && is_string($_GET['page']) ? sanitize_key(wp_unslash($_GET['page'])) : '';
+    if (Intelligence\AdminNavigation::capability($page) === null) {
+        return;
+    }
+    foreach (['wp-block-editor', 'wp-components', 'wp-blocks', 'wp-core-data'] as $handle) {
+        wp_dequeue_script($handle);
+        wp_deregister_script($handle);
+    }
+}, 1000);
 
 add_action('before_woocommerce_init', static function (): void {
     if (class_exists(\Automattic\WooCommerce\Utilities\FeaturesUtil::class)) {

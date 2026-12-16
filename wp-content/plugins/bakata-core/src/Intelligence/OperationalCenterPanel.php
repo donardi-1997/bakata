@@ -66,7 +66,7 @@ final class OperationalCenterPanel
             if ($published['published_at']!==null) echo 'Última actualización UTC: '.esc_html(gmdate('Y-m-d H:i:s',$published['published_at']));
             echo ' · Refresca esta página para consultar la última publicación.</p>';
         }
-        if ($d===null) { echo ($auto?'':'</details>').AdminCharts::emptyState('Sin vista operativa cargada').'</div>'; return; }
+        if ($d===null) { echo ($auto?'':'</details>').AdminCharts::emptyState('Sin vista operativa cargada',$auto?'La fuente automática no tiene una vista operativa válida para mostrar.':'Genera la exportación ICO fuera de WordPress y cárgala en el formulario anterior; la vista es temporal e individual (15 minutos).').'</div>'; return; }
         if (!$auto) {
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::CLEAR).'">';
         wp_nonce_field(self::CLEAR,'bk_operational_nonce',false);

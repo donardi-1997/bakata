@@ -127,6 +127,146 @@ final class FunnelPanel
         finally { echo '</details></section>'; }
     }
 
+    private const PREQUAL_LABELS=['apto'=>'Apto','en_observacion'=>'En observación','descartado_temporal'=>'Descartado temporal'];
+    private const PREQUAL_TONES=['apto'=>'success','en_observacion'=>'warning','descartado_temporal'=>'error'];
+    private const PREQUAL_PAGE=20;
+
+    private static function prequalParams(): array
+    {
+        $get=static fn(string $k): string => isset($_GET[$k])&&is_string($_GET[$k])?sanitize_key(wp_unslash($_GET[$k])):'';
+        $hex=static fn(string $v): string => preg_match('/\A[a-f0-9]{64}\z/D',$v)===1?$v:'';
+        $provider=isset($_GET['bk_prequal_provider'])&&is_string($_GET['bk_prequal_provider'])?sanitize_text_field(wp_unslash($_GET['bk_prequal_provider'])):'';
+        $status=$get('bk_prequal_status');
+        return ['status'=>isset(self::PREQUAL_LABELS[$status])?$status:'',
+            'category'=>$hex($get('bk_prequal_category')),'provider'=>strlen($provider)<=64?$provider:'',
+            'cursor'=>$hex($get('bk_prequal_cursor')),'identity'=>$hex($get('bk_prequal_identity'))];
+    }
+
+    private static function prequalScalar(mixed $v): string
+    {
+        return is_bool($v)?($v?'sí':'no'):(is_scalar($v)?(string)$v:'—');
+    }
+
+    private static function renderPrequalification(): void
+    {
+        global $wpdb;
+        $p=self::prequalParams();
+        echo '<section class="bk-card" id="bk-prequal"><details class="bk-dossier-disclosure"'.(($p['status']!==''||$p['identity']!=='')?' open':'').'><summary><h3>Precalificación comercial</h3></summary><p>Evaluación determinista por reglas sobre el catálogo local almacenado; resultados persistidos por identidad. No autoriza compras, publicación ni gasto.</p>';
+        try {
+            $store=new CommercialPrequalificationStore($wpdb);
+            $counts=$store->countsByStatus();
+            $total=array_sum($counts);
+            $config=CommercialPrequalification::loadConfig()??CommercialPrequalification::defaultConfig();
+            $version=is_array($config)?(string)($config['rules_version']??''):'';
+            $provisional=is_array($config['provisional']??null)&&array_filter($config['provisional']);
+            echo '<p class="bk-muted">Reglas '.esc_html($version).($provisional?' · Umbrales provisionales hasta medir la tasa conjunta.':'').'</p>';
+            if ($total===0) {
+                echo AdminCharts::emptyState('Sin resultados de precalificación','La primera evaluación aún no produjo resultados almacenados.');
+            } else {
+                $kpis=[];$queues=[];
+                foreach (self::PREQUAL_LABELS as $status=>$label) {
+                    $value=number_format($counts[$status]??0,0,',','.');
+                    $kpis[]=['label'=>$label,'value'=>$value,'hint'=>'Resultados almacenados','tone'=>self::PREQUAL_TONES[$status]];
+                    $args=['page'=>self::SLUG,'bk_prequal_status'=>$status];
+                    if ($p['category']!=='') $args['bk_prequal_category']=$p['category'];
+                    if ($p['provider']!=='') $args['bk_prequal_provider']=$p['provider'];
+                    $queues[]=['label'=>$label,'value'=>$value,'hint'=>'Ver identidades','tone'=>self::PREQUAL_TONES[$status],'url'=>add_query_arg($args,admin_url('admin.php'))];
+                }
+                echo AdminCharts::kpis($kpis);
+                echo AdminCharts::queueLinks('Colas de precalificación',$queues);
+                $reasons=$store->countsByPrimaryReason();
+                unset($reasons['']);
+                if ($reasons) {
+                    echo '<h4>Motivos principales</h4><ul>';
+                    foreach (array_slice($reasons,0,5,true) as $code=>$n) echo '<li>'.esc_html((string)$code).': <strong>'.esc_html(number_format((int)$n,0,',','.')).'</strong></li>';
+                    echo '</ul>';
+                }
+                self::prequalFilterForm($store,$p);
+                if ($p['status']!=='') self::prequalList($store,$p);
+            }
+            if ($p['identity']!=='') self::prequalDetail($store,$p['identity']);
+        } catch (\Throwable) { echo '<p role="status">Precalificación no disponible.</p>'; }
+        echo '</details></section>';
+    }
+
+    private static function prequalFilterForm(CommercialPrequalificationStore $store,array $p): void
+    {
+        try { $categories=$store->countsByCategory($p['status']!==''?$p['status']:null); } catch (\Throwable) { $categories=[]; }
+        echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'" class="bk-card bk-product-filters"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><div class="bk-filters">';
+        echo '<label for="bk_prequal_status">Estado de precalificación<select id="bk_prequal_status" name="bk_prequal_status">';
+        foreach ([''=>'Todos']+self::PREQUAL_LABELS as $value=>$label) echo '<option value="'.esc_attr($value).'"'.selected($p['status'],$value,false).'>'.esc_html($label).'</option>';
+        echo '</select></label>';
+        echo '<label for="bk_prequal_category">Categoría<select id="bk_prequal_category" name="bk_prequal_category"><option value="">Todas</option>';
+        foreach ($categories as $c) {
+            $key=(string)($c['category_key']??'');
+            if ($key==='') continue;
+            echo '<option value="'.esc_attr($key).'"'.selected($p['category'],$key,false).'>'.esc_html(((string)($c['category']??'Sin categoría')).' ('.number_format((int)($c['count']??0),0,',','.').')').'</option>';
+        }
+        echo '</select></label>';
+        echo '<label for="bk_prequal_provider">Proveedor<input id="bk_prequal_provider" name="bk_prequal_provider" maxlength="64" value="'.esc_attr($p['provider']).'"></label>';
+        echo '<div class="bk-product__actions">';
+        submit_button('Filtrar precalificación','primary','bk_prequal_filter',false);
+        echo ' <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG).'#bk-prequal').'">Limpiar</a></div></div></form>';
+    }
+
+    private static function prequalList(CommercialPrequalificationStore $store,array $p): void
+    {
+        $rows=$store->listByStatus($p['status'],$p['category']!==''?$p['category']:null,$p['provider']!==''?$p['provider']:null,$p['cursor']!==''?$p['cursor']:null,self::PREQUAL_PAGE);
+        if (!$rows) { echo '<p role="status">Sin resultados para estos filtros.</p>'; return; }
+        echo '<div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">Resultados de precalificación</caption><thead><tr><th scope="col">Producto</th><th scope="col">Categoría</th><th scope="col">Motivo primario</th><th scope="col">Estado</th><th scope="col">Evaluado (UTC)</th><th scope="col">Detalle</th></tr></thead><tbody>';
+        foreach ($rows as $row) {
+            $payload=json_decode((string)($row['record_payload']??''),true);
+            $payload=is_array($payload)?$payload:[];
+            $primary=(string)($row['primary_reason']??'');
+            $primaryLabel=$primary;
+            foreach ((array)($payload['reasons']??[]) as $reason) {
+                if (is_array($reason)&&($reason['code']??null)===$primary) { $primaryLabel=(string)($reason['label_es']??$primary); break; }
+            }
+            $args=['page'=>self::SLUG,'bk_prequal_status'=>$p['status'],'bk_prequal_identity'=>(string)$row['identity']];
+            if ($p['category']!=='') $args['bk_prequal_category']=$p['category'];
+            if ($p['provider']!=='') $args['bk_prequal_provider']=$p['provider'];
+            echo '<tr><td><strong>'.esc_html((string)($payload['title']??'Sin título')).'</strong><br>'.esc_html(((string)($payload['sku']??''))!==''?(string)$payload['sku']:'Sin SKU').' · '.esc_html((string)($row['provider_key']??'')).'</td><td>'.esc_html((string)($row['category']??'')).'</td><td>'.esc_html($primary===''?'—':$primaryLabel).'</td><td>'.AdminCharts::badge(self::PREQUAL_LABELS[$p['status']]??$p['status'],self::PREQUAL_TONES[$p['status']]??'muted').'</td><td>'.esc_html(gmdate('Y-m-d H:i',(int)($row['evaluated_at']??0))).'</td><td><a href="'.esc_url(add_query_arg($args,admin_url('admin.php')).'#bk-prequal').'">Ver detalle</a></td></tr>';
+        }
+        echo '</tbody></table></div>';
+        if (count($rows)===self::PREQUAL_PAGE) {
+            $next=['page'=>self::SLUG,'bk_prequal_status'=>$p['status'],'bk_prequal_cursor'=>(string)$rows[count($rows)-1]['identity']];
+            if ($p['category']!=='') $next['bk_prequal_category']=$p['category'];
+            if ($p['provider']!=='') $next['bk_prequal_provider']=$p['provider'];
+            echo '<p><a class="button" href="'.esc_url(add_query_arg($next,admin_url('admin.php')).'#bk-prequal').'">Siguiente página de precalificación</a></p>';
+        }
+    }
+
+    private static function prequalDetail(CommercialPrequalificationStore $store,string $identity): void
+    {
+        $row=$store->getResult($identity);
+        if ($row===null) { echo '<p class="bk-muted">Sin resultado almacenado para esta identidad.</p>'; return; }
+        $payload=json_decode((string)($row['record_payload']??''),true);
+        $payload=is_array($payload)?$payload:[];
+        $status=(string)($row['status']??'');
+        echo '<div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">Detalle de precalificación</caption><thead><tr><th scope="col">Campo</th><th scope="col">Valor</th></tr></thead><tbody>';
+        echo '<tr><th scope="row">Estado</th><td>'.AdminCharts::badge(self::PREQUAL_LABELS[$status]??$status,self::PREQUAL_TONES[$status]??'muted').' '.esc_html((string)($payload['rules_version']??$row['rules_version']??'')).'</td></tr>';
+        echo '<tr><th scope="row">Producto</th><td>'.esc_html((string)($payload['title']??'')).' · '.esc_html((string)($payload['sku']??'')).'</td></tr>';
+        echo '<tr><th scope="row">Evaluado</th><td>'.esc_html(gmdate('Y-m-d H:i:s',(int)($row['evaluated_at']??0))).' UTC · Observación: '.esc_html((string)($row['observed_at']??'')).'</td></tr>';
+        $detail=is_array($payload['status_detail']??null)?$payload['status_detail']:[];
+        foreach (['missing_data'=>'Datos faltantes','confirmed_restriction'=>'Restricción confirmada','unverified_risk'=>'Riesgo sin verificar'] as $class=>$label) {
+            $codes=is_array($detail[$class]??null)?$detail[$class]:[];
+            if ($codes) echo '<tr><th scope="row">'.esc_html($label).'</th><td>'.esc_html(implode(', ',array_map(strval,$codes))).'</td></tr>';
+        }
+        echo '</tbody></table></div>';
+        $reasons=is_array($payload['reasons']??null)?$payload['reasons']:[];
+        if ($reasons) {
+            echo '<h4>Motivos verificables</h4><ul>';
+            foreach ($reasons as $reason) {
+                if (!is_array($reason)) continue;
+                echo '<li><strong>'.esc_html((string)($reason['label_es']??$reason['code']??'')).'</strong> — '.esc_html((string)($reason['message_es']??'')).' <span class="bk-muted">(observado: '.esc_html(self::prequalScalar($reason['observed_value']??null)).' · umbral: '.esc_html(self::prequalScalar($reason['threshold']??null)).')</span></li>';
+            }
+            echo '</ul>';
+        }
+        $reconsider=is_array($payload['reconsider_when']??null)?$payload['reconsider_when']:[];
+        if ($reconsider) echo '<p class="bk-muted">Reconsiderar cuando: '.esc_html(implode(', ',array_map(strval,$reconsider))).'.</p>';
+        echo '<p class="bk-muted">Referencia de datos: '.esc_html((string)($payload['data_ref']['source']??'')).' · Observación '.esc_html((string)($payload['data_ref']['observed_at']??'')).'.</p>';
+    }
+
     /** Read-only observed ranking publication; never a coverage or sale claim. */
     /** Observed commercial funnel publication; candidates only, never a sale. */
     private static function renderCommercialFunnel(int $now): void
@@ -137,7 +277,7 @@ final class FunnelPanel
         $status=$read['status']??'invalid';
         echo '<section class="bk-card" id="bk-commercial-funnel"><details class="bk-dossier-disclosure"'.((!$enabled||$status!=='fresh')?' open':'').'><summary><h3>Embudo comercial observado</h3></summary>';
         if (!$enabled) {
-            echo '<p class="bk-muted">Publicación automática no habilitada.</p></details></section>';
+            echo AdminCharts::emptyState('Publicación automática no habilitada','Esta publicación automática no está habilitada en esta instalación. El catálogo observado de esta página sigue disponible.').'</details></section>';
             return;
         }
         if ($status!=='fresh') {
@@ -174,7 +314,7 @@ final class FunnelPanel
         $status=$read['status']??'invalid';
         echo '<section class="bk-card" id="bk-recommendation-policy"><details class="bk-dossier-disclosure"'.((!$enabled||$status!=='fresh')?' open':'').'><summary><h3>Política de recomendación comercial</h3></summary>';
         if (!$enabled) {
-            echo '<p class="bk-muted">Publicación automática no habilitada.</p></details></section>';
+            echo AdminCharts::emptyState('Publicación automática no habilitada','Esta publicación automática no está habilitada en esta instalación. El catálogo observado de esta página sigue disponible.').'</details></section>';
             return;
         }
         if ($status!=='fresh') {
@@ -209,7 +349,7 @@ final class FunnelPanel
         $status=$read['status']??'invalid';
         echo '<section class="bk-card" id="bk-observed-ranking"><details class="bk-dossier-disclosure"'.((!$enabled||$status!=='fresh')?' open':'').'><summary><h3>Ranking observado</h3></summary>';
         if (!$enabled) {
-            echo '<p class="bk-muted">Publicación automática no habilitada.</p></details></section>';
+            echo AdminCharts::emptyState('Publicación automática no habilitada','Esta publicación automática no está habilitada en esta instalación. El catálogo observado de esta página sigue disponible.').'</details></section>';
             return;
         }
         if ($status!=='fresh') {
@@ -243,6 +383,7 @@ final class FunnelPanel
             $filters=self::observedFilters();
             $now=time();
             self::renderObservedOverview($now);
+            self::renderPrequalification();
             self::renderObservedRanking($now);
             self::renderRecommendationPolicy($now);
             self::renderCommercialFunnel($now);
@@ -301,6 +442,14 @@ final class FunnelPanel
                 echo '<input type="hidden" name="action" value="'.esc_attr(ObservedResearchRequest::BATCH_ACTION).'">';wp_nonce_field(ObservedResearchRequest::BATCH_ACTION);
                 echo '<p>Selecciona hasta 20 observaciones elegibles de esta página sin solicitud registrada. El lote solo registra intenciones locales; no ejecuta búsquedas.</p>';
             }
+            $prequal=[];
+            try {
+                $prequalStore=new CommercialPrequalificationStore($wpdb);
+                foreach ($rows as $r) {
+                    $pr=$prequalStore->getResult($r['identity']);
+                    if ($pr!==null) $prequal[$r['identity']]=(string)$pr['status'];
+                }
+            } catch (\Throwable) { $prequal=[]; }
             $labels=self::observedFlagLabels();
             echo '<div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">Fase 1 · Candidatos reales observados</caption><thead><tr>'.($batchOpen?'<th scope="col">Seleccionar</th>':'').'<th scope="col">Producto / SKU</th><th scope="col">Precio mostrado / sugerido</th><th scope="col">Stock</th><th scope="col">Estado</th><th scope="col">Evidencia pendiente</th><th scope="col">Investigación</th></tr></thead><tbody>';
             foreach ($rows as $r) {
@@ -314,7 +463,7 @@ final class FunnelPanel
                     } else echo '—';
                     echo '</td>';
                 }
-                echo '<td><strong>'.esc_html($r['title']).'</strong><br>'.esc_html($r['external_id'].' / '.$r['sku']).'<br>'.esc_html($r['store'].' / '.$r['warehouse']).'</td><td>'.esc_html($number($r['display_price']).' / '.$number($r['suggested_price'])).'</td><td>'.esc_html($number($r['stock'])).'</td><td>'.AdminCharts::badge($r['status']==='review'?'Por investigar':'Retener',$r['status']==='review'?'primary':'warning').'</td><td><details><summary>Ver motivos y observación</summary><ul>';
+                echo '<td><strong>'.esc_html($r['title']).'</strong><br>'.esc_html($r['external_id'].' / '.$r['sku']).'<br>'.esc_html($r['store'].' / '.$r['warehouse']).'</td><td>'.esc_html($number($r['display_price']).' / '.$number($r['suggested_price'])).'</td><td>'.esc_html($number($r['stock'])).'</td><td>'.AdminCharts::badge($r['status']==='review'?'Por investigar':'Retener',$r['status']==='review'?'primary':'warning').(isset($prequal[$r['identity']])?'<br>'.AdminCharts::badge(self::PREQUAL_LABELS[$prequal[$r['identity']]]??$prequal[$r['identity']],self::PREQUAL_TONES[$prequal[$r['identity']]]??'muted'):'').'</td><td><details><summary>Ver motivos y observación</summary><ul>';
                 foreach ($r['flags'] as $flag) echo '<li>'.esc_html($labels[$flag]).'</li>';
                 echo '</ul><p>UTC: '.esc_html($r['observed_at']).'<br>SHA-256: <code>'.esc_html($r['payload_sha256']).'</code></p><a href="'.esc_url(add_query_arg(['page'=>VisibleCatalogPanel::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Historial de origen</a></details></td><td>'.AdminCharts::badge($presentations[$r['identity']]['label'],$presentations[$r['identity']]['tone']).'<p><a class="button" href="'.esc_url(add_query_arg(array_merge($filters,['bk_observed_page'=>$page]),ObservedMarketEvidence::url($r['identity']))).'">Abrir expediente</a></p></td></tr>';
             }

@@ -119,7 +119,8 @@ final class MarketPanel
         echo '<div class="wrap bk-intel">';
         if (!MarketPublishedView::enabled()) {
             echo AdminCharts::header('Competencia y precios',$lead,AdminCharts::badge('Automático no habilitado','muted'));
-            echo '<p>Publicación privada no habilitada.</p></div>'; return;
+            echo AdminCharts::emptyState('Publicación privada no habilitada','La publicación de mercado no está habilitada en esta instalación. No se muestran comparables simulados.');
+            echo '<p>Para consultar candidatos reales, abre el <a href="'.esc_url(admin_url('admin.php?page=bakata-funnel')).'">embudo de inteligencia</a>.</p></div>'; return;
         }
         $p=MarketPublishedView::read();
         $labels=['fresh'=>'Publicación disponible','missing'=>'Sin publicación','stale'=>'Publicación vencida (más de 8 días)','invalid'=>'Publicación inválida'];
