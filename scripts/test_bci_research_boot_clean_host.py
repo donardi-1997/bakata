@@ -16,8 +16,9 @@ if os.name == "posix":
 WP_NAME = "bakata-recovery-wp-v3-20261208"
 DB_NAME = "bakata-recovery-db-v3-20261208"
 RELEASE = Path("/srv/bakata/releases") / ("a" * 40 + "-" + "b" * 64)
-PRIMARY_ID = "primary-network-id"
-COMMERCE_ID = "commerce-network-id"
+# Docker network IDs are canonical 64-char lowercase hex.
+PRIMARY_ID = "1" * 64
+COMMERCE_ID = "2" * 64
 
 
 WP_ID = "w" * 64
@@ -102,7 +103,7 @@ def wp_row(**changes):
         "Name": "/" + WP_NAME, "Id": WP_ID,
         "State": {"Running": True, "StartedAt": "t-wp"},
         "Config": {"Labels": {"bakata.purpose": p.PURPOSE}},
-        "HostConfig": {"PortBindings": {}},
+        "HostConfig": {"PortBindings": {}, "NetworkMode": upstream.NETWORK},
         "Mounts": [
             {"Destination": "/var/www/html", "Type": "volume", "Name": "vol", "RW": True},
             {"Destination": "/var/www/html/wp-content/themes/bakata", "Type": "bind",
@@ -132,7 +133,7 @@ def db_row(**changes):
         "State": {"Running": True, "StartedAt": "t-db"},
         # The real database carries the same purpose label as the consumer.
         "Config": {"Labels": {"bakata.purpose": p.PURPOSE}},
-        "HostConfig": {"PortBindings": {}},
+        "HostConfig": {"PortBindings": {}, "NetworkMode": upstream.NETWORK},
         "Mounts": [{"Destination": "/var/lib/mysql", "Type": "volume",
                     "Name": "dbvol", "RW": True}],
         "NetworkSettings": {"Networks": db_networks()},
@@ -233,6 +234,161 @@ class CommerceDiscoveryTests(unittest.TestCase):
             with self.subTest(reason=reason):
                 with self.assertRaisesRegex(ValueError, reason):
                     select_commerce([row, db_row()])
+
+    def test_port_publication_shapes_are_rejected(self):
+        # PublishAllPorts and a populated NetworkSettings.Ports publish
+        # even when PortBindings is empty (SubQ probe shapes).
+        published = {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]}
+        cases = (
+            ("wp PublishAllPorts", wp_row(HostConfig={
+                "PortBindings": {}, "PublishAllPorts": True,
+                "NetworkMode": upstream.NETWORK}), db_row()),
+            ("db PublishAllPorts", wp_row(), db_row(HostConfig={
+                "PortBindings": {}, "PublishAllPorts": True,
+                "NetworkMode": upstream.NETWORK})),
+            ("wp NetworkSettings.Ports", wp_row(NetworkSettings={
+                "Networks": primary_networks(), "Ports": published}), db_row()),
+            ("db NetworkSettings.Ports", wp_row(), db_row(NetworkSettings={
+                "Networks": db_networks(), "Ports": published})),
+        )
+        for name, wp, db in cases:
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, "publishes ports"):
+                    select_commerce([wp, db])
+
+    def test_unexpected_network_mode_is_rejected(self):
+        # Cited contract: bakata_prod_upstream.resolve() pins
+        # .HostConfig.NetworkMode to the primary network name, and the
+        # runtime adapter's _validate() does the same. host/none/default
+        # are therefore unexpected for the composite runtime.
+        for mode in ("host", "none", "default", "bridge", "container:other"):
+            with self.subTest(mode=mode, role="wp"):
+                with self.assertRaisesRegex(ValueError, "network mode"):
+                    select_commerce([wp_row(HostConfig={
+                        "PortBindings": {}, "NetworkMode": mode}), db_row()])
+            with self.subTest(mode=mode, role="db"):
+                with self.assertRaisesRegex(ValueError, "network mode"):
+                    select_commerce([wp_row(), db_row(HostConfig={
+                        "PortBindings": {}, "NetworkMode": mode})])
+
+    def test_noncanonical_network_ids_are_rejected(self):
+        # Empty/missing IDs must not reconcile by equality alone: the
+        # SubQ probe passed with Id="" and empty binding NetworkIDs.
+        cases = (
+            ("primary empty object and bindings",
+             [wp_row(NetworkSettings={"Networks": {
+                 upstream.NETWORK: {"NetworkID": "", "IPAddress": WP_IP}}}),
+              db_row(NetworkSettings={"Networks": {
+                 upstream.NETWORK: {"NetworkID": "", "IPAddress": DB_IP}}})],
+             network_objects(obj_id="")),
+            ("primary wp binding without NetworkID",
+             [wp_row(NetworkSettings={"Networks": {
+                 upstream.NETWORK: {"IPAddress": WP_IP}}}), db_row()],
+             network_objects()),
+            ("primary db binding without NetworkID",
+             [wp_row(), db_row(NetworkSettings={"Networks": {
+                 upstream.NETWORK: {"IPAddress": DB_IP}}})],
+             network_objects()),
+        )
+        for name, rows, objects in cases:
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, "network"):
+                    select_commerce(rows, networks=objects)
+        # C1 equivalent, through require_commerce_endpoint.
+        empty_c1 = wp_commerce_row(NetworkSettings={"Networks": {
+            **primary_networks(),
+            upstream.COMMERCE.network: {"NetworkID": "",
+                                        "IPAddress": upstream.COMMERCE.address}}})
+        missing_c1 = wp_commerce_row(NetworkSettings={"Networks": {
+            **primary_networks(),
+            upstream.COMMERCE.network: {"IPAddress": upstream.COMMERCE.address}}})
+        for name, wp, objects in (
+                ("commerce empty object and binding", empty_c1,
+                 network_objects_with_commerce()),
+                ("commerce binding without NetworkID", missing_c1,
+                 network_objects_with_commerce())):
+            with self.subTest(name=name):
+                if name.startswith("commerce empty"):
+                    objects[upstream.COMMERCE.network] = \
+                        commerce_network_object(obj_id="")
+                with self.assertRaisesRegex(ValueError, "network"):
+                    select_commerce([wp, db_row()], networks=objects)
+
+    def test_ambiguous_endpoint_aliases_are_rejected(self):
+        def aliased_wp(aliases):
+            return wp_row(NetworkSettings={"Networks": {
+                upstream.NETWORK: {"NetworkID": PRIMARY_ID,
+                                   "IPAddress": WP_IP, "Aliases": aliases}}})
+
+        def aliased_db(aliases):
+            return db_row(NetworkSettings={"Networks": {
+                upstream.NETWORK: {"NetworkID": PRIMARY_ID,
+                                   "IPAddress": DB_IP, "Aliases": aliases}}})
+
+        cases = (
+            ("wp alias is db name", [aliased_wp([DB_NAME]), db_row()]),
+            ("wp alias is db short id", [aliased_wp([DB_ID[:12]]), db_row()]),
+            ("wp alias is db long id", [aliased_wp([DB_ID]), db_row()]),
+            ("wp alias is db name uppercase",
+             [aliased_wp([DB_NAME.upper()]), db_row()]),
+            ("db alias is wp name", [wp_row(), aliased_db([WP_NAME])]),
+            ("db alias is wp short id", [wp_row(), aliased_db([WP_ID[:12]])]),
+            ("db alias is wp long id", [wp_row(), aliased_db([WP_ID])]),
+            ("shared custom alias", [aliased_wp(["shared"]),
+                                     aliased_db(["shared"])]),
+            ("wp endpoint duplicate alias",
+             [aliased_wp([WP_NAME, WP_NAME]), db_row()]),
+        )
+        for name, rows in cases:
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, "network"):
+                    select_commerce(rows)
+        # The same collision on WP's C1 endpoint is ambiguous too.
+        bad_c1 = wp_commerce_row(NetworkSettings={"Networks": {
+            **primary_networks(),
+            upstream.COMMERCE.network: {
+                "NetworkID": COMMERCE_ID,
+                "IPAddress": upstream.COMMERCE.address,
+                "Aliases": [DB_NAME]}}})
+        with self.assertRaisesRegex(ValueError, "network"):
+            select_commerce([bad_c1, db_row()],
+                            networks=network_objects_with_commerce())
+
+    def test_realistic_inspect_aliases_and_host_config_pass(self):
+        # docker inspect shape: automatic aliases are the container's own
+        # name and short ID; HostConfig carries PublishAllPorts=False and
+        # the primary network mode. These must keep passing.
+        def realistic(row, aliases_by_network):
+            networks = {}
+            for network, (network_id, ip, aliases) in aliases_by_network.items():
+                networks[network] = {
+                    "IPAMConfig": None, "Links": None,
+                    "Aliases": aliases,
+                    "NetworkID": network_id, "EndpointID": "e" * 64,
+                    "IPAddress": ip}
+            return {**row,
+                    "HostConfig": {"PortBindings": {}, "PublishAllPorts": False,
+                                   "NetworkMode": upstream.NETWORK},
+                    "NetworkSettings": {"Networks": networks, "Ports": {}}}
+
+        wp = realistic(wp_row(), {upstream.NETWORK: (
+            PRIMARY_ID, WP_IP, [WP_NAME, WP_ID[:12]])})
+        db = realistic(db_row(), {upstream.NETWORK: (
+            PRIMARY_ID, DB_IP, [DB_NAME, DB_ID[:12]])})
+        result = select_commerce([wp, db])
+        self.assertEqual(result["mode"], "composite")
+        self.assertEqual(result["network_id"], PRIMARY_ID)
+        own_aliases = [WP_NAME, WP_ID[:12]]
+        wp_c1 = realistic(wp_commerce_row(), {
+            upstream.NETWORK: (PRIMARY_ID, WP_IP, own_aliases),
+            upstream.COMMERCE.network: (
+                COMMERCE_ID, upstream.COMMERCE.address, own_aliases)})
+        with_c1 = select_commerce(
+            [wp_c1, realistic(db_row(), {upstream.NETWORK: (
+                PRIMARY_ID, DB_IP, [DB_NAME, DB_ID[:12]])})],
+            networks=network_objects_with_commerce())
+        self.assertEqual(with_c1["mode"], "composite")
+        self.assertEqual(with_c1["commerce_network_id"], COMMERCE_ID)
 
     def test_release_outside_custody_and_mixed_releases_are_rejected(self):
         outside = wp_row(Mounts=[{"Destination": "/var/www/html", "Type": "volume",

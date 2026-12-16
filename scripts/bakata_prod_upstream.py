@@ -49,6 +49,7 @@ CURRENT = Path("/srv/bakata/current")
 MANIFEST = "runtime-manifest.json"
 MAX_MANIFEST = 16 * 1024 * 1024
 RELEASE_NAME = re.compile(r"[0-9a-f]{40}-[0-9a-f]{64}")
+NETWORK_ID = re.compile(r"[0-9a-f]{64}")
 CODE_MOUNTS = ("wp-content/themes/bakata", "wp-content/plugins/bakata-core")
 OPTIONAL_MOUNTS = ("wp-content/plugins/woocommerce-mercadopago",)
 STATE = Path("/run/bakata-wordpress-upstream")
@@ -67,6 +68,11 @@ FORMAT = ('{"id":{{json .Id}},"name":{{json .Name}},'
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
+
+
+def require_network_id(value, reason):
+    """Docker network IDs are canonical: exactly 64 lowercase hex chars."""
+    require(isinstance(value, str) and NETWORK_ID.fullmatch(value), reason)
 
 
 def require_network_profile(networks, profile=COMMERCE, primary=NETWORK,
@@ -107,6 +113,9 @@ def require_commerce_network(net, profile=COMMERCE):
 def require_commerce_endpoint(net, container_id, binding, profile=COMMERCE,
                               live=True):
     endpoint = (net.get("Containers") or {}).get(container_id)
+    require(isinstance(binding, dict), "unexpected-commerce-endpoint")
+    require_network_id(net.get("Id"), "unexpected-commerce-endpoint")
+    require_network_id(binding.get("NetworkID"), "unexpected-commerce-endpoint")
     require(binding.get("NetworkID") == net.get("Id"),
             "unexpected-commerce-endpoint")
     if endpoint is not None and endpoint.get("IPv4Address"):
@@ -125,8 +134,10 @@ def require_commerce_mount(row, profile=COMMERCE):
 
 def require_primary_endpoint(net, container_id, container_name, binding):
     """Reconcile one primary endpoint between network object and container."""
-    require(isinstance(binding, dict) and binding.get("NetworkID") == net.get("Id"),
-            "unexpected-endpoint")
+    require(isinstance(binding, dict), "unexpected-endpoint")
+    require_network_id(net.get("Id"), "unexpected-endpoint")
+    require_network_id(binding.get("NetworkID"), "unexpected-endpoint")
+    require(binding.get("NetworkID") == net.get("Id"), "unexpected-endpoint")
     try:
         ip = ipaddress.ip_address(binding["IPAddress"])
         endpoint = (net.get("Containers") or {}).get(container_id)
@@ -151,6 +162,7 @@ def require_primary_network(net, endpoints):
     require(isinstance(net, dict) and net.get("Name") == NETWORK
             and net.get("Internal") is True and net.get("Driver") == "bridge",
             "unexpected-network")
+    require_network_id(net.get("Id"), "unexpected-network")
     config = ((net.get("IPAM") or {}).get("Config") or [])
     require(len(config) == 1 and config[0].get("Subnet") == str(SUBNET),
             "unexpected-subnet")

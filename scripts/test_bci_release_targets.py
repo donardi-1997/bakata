@@ -166,7 +166,7 @@ class ReleaseTargetTests(unittest.TestCase):
 
 def upstream_fixture():
     net = {"Name": upstream.NETWORK, "Internal": True, "Driver": "bridge",
-           "Id": "network-id", "IPAM": {"Config": [{"Subnet": str(upstream.SUBNET)}]},
+           "Id": "1" * 64, "IPAM": {"Config": [{"Subnet": str(upstream.SUBNET)}]},
            "Containers": {}}
     rows = []
     for name, image, ident, addr, volume, dest, ports in (
@@ -191,7 +191,7 @@ def upstream_fixture():
 def commerce_fixture():
     net, wp, db = upstream_fixture()
     commerce = {"Name": upstream.COMMERCE.network, "Internal": True, "Driver": "bridge",
-                "Id": "commerce-id",
+                "Id": "2" * 64,
                 "IPAM": {"Config": [{"Subnet": str(upstream.COMMERCE.subnet)}]},
                 "Containers": {wp["id"]: {"Name": upstream.WP,
                                           "IPv4Address": upstream.COMMERCE.address + "/28"}}}
@@ -346,6 +346,28 @@ class PrivateUpstreamTests(unittest.TestCase):
         net, wp, db = upstream_fixture()
         with self.assertRaises(ValueError):
             upstream.resolve(net, wp, db, RELEASE, commerce_fixture()[3])
+
+    def test_rejects_noncanonical_network_ids(self):
+        # Empty/missing IDs must not reconcile by equality alone.
+        net, wp, db = upstream_fixture()
+        net.update(Id="")
+        wp["networks"][upstream.NETWORK].update(NetworkID="")
+        db["networks"][upstream.NETWORK].update(NetworkID="")
+        with self.assertRaises(ValueError):
+            upstream.resolve(net, wp, db, RELEASE)
+        net, wp, db = upstream_fixture()
+        wp["networks"][upstream.NETWORK].pop("NetworkID")
+        with self.assertRaises(ValueError):
+            upstream.resolve(net, wp, db, RELEASE)
+        net, wp, db, commerce = commerce_fixture()
+        commerce.update(Id="")
+        wp["networks"][upstream.COMMERCE.network].update(NetworkID="")
+        with self.assertRaises(ValueError):
+            upstream.resolve(net, wp, db, RELEASE, commerce)
+        net, wp, db, commerce = commerce_fixture()
+        wp["networks"][upstream.COMMERCE.network].pop("NetworkID")
+        with self.assertRaises(ValueError):
+            upstream.resolve(net, wp, db, RELEASE, commerce)
 
     def test_socket_and_proxy_are_local_and_separated(self):
         root = Path(__file__).resolve().parents[1] / "infra/nginx/systemd"

@@ -166,6 +166,71 @@ def _require_admitted_release(value):
     return release
 
 
+def _require_isolated_ports(row,label):
+    """Composite containers publish nothing and were created on the primary.
+
+    A PortBindings-only check misses PublishAllPorts (Docker then
+    publishes every exposed port) and a populated NetworkSettings.Ports.
+    NetworkMode is pinned to the primary network name, the contract
+    already enforced for this runtime by bakata_prod_upstream.resolve()
+    (``row["network"] == NETWORK``, sourced from .HostConfig.NetworkMode)
+    and by bakata_prod_runtime_adapter._validate() (NetworkMode ==
+    self.network). host/none/default/bridge/container:<id> are therefore
+    inconsistent with the exact endpoint attachments verified here.
+    """
+    host=row.get("HostConfig") or {}
+    settings=row.get("NetworkSettings") or {}
+    require(isinstance(host,dict) and isinstance(settings,dict)
+            and not host.get("PortBindings")
+            and host.get("PublishAllPorts") is not True
+            and not settings.get("Ports"),
+            "Composite "+label+" publishes ports")
+    require(host.get("NetworkMode")==upstream.NETWORK,
+            "Composite "+label+" network mode mismatch")
+
+
+def _endpoint_aliases(binding):
+    require(isinstance(binding,dict),"Composite runtime network mismatch")
+    aliases=binding.get("Aliases")
+    if aliases is None:return []
+    require(isinstance(aliases,list),"Composite runtime network mismatch")
+    normalized=[]
+    for alias in aliases:
+        require(isinstance(alias,str) and alias.strip("/"),
+                "Composite runtime network mismatch")
+        normalized.append(alias.strip("/").lower())
+    require(len(set(normalized))==len(normalized),
+            "Composite runtime network mismatch")
+    return normalized
+
+
+def _container_identities(row):
+    name=str(row.get("Name") or "").lstrip("/").lower()
+    ident=str(row.get("Id") or "").lower()
+    return {value for value in (name,ident,ident[:12]) if value}
+
+
+def _require_unambiguous_aliases(wp,db,wp_networks,db_networks):
+    """WP/DB endpoint aliases must never name the other container.
+
+    Docker's automatic aliases (the container's own name and short ID)
+    stay legitimate on its own endpoints. An alias equal to the other
+    container's name, short or long ID, or any of its aliases would make
+    DNS resolution ambiguous, as would a duplicated alias within one
+    endpoint. Comparison is case-insensitive, as DNS names are.
+    """
+    wp_aliases=set()
+    for binding in wp_networks.values():
+        wp_aliases.update(_endpoint_aliases(binding))
+    db_aliases=set()
+    for binding in db_networks.values():
+        db_aliases.update(_endpoint_aliases(binding))
+    require(wp_aliases.isdisjoint(db_aliases)
+            and wp_aliases.isdisjoint(_container_identities(db))
+            and db_aliases.isdisjoint(_container_identities(wp)),
+            "Composite runtime network mismatch")
+
+
 def select_commerce(rows,networks=None,admitted_release=None):
     """Pure: exact legacy pair or the verified composite runtime; never a mix.
 
@@ -198,8 +263,7 @@ def select_commerce(rows,networks=None,admitted_release=None):
     require(len(wp)==1,"Ambiguous composite WordPress runtime")
     wp=wp[0]
     require(wp["State"]["Running"] is True,"Composite WordPress not running")
-    require(not (wp.get("HostConfig") or {}).get("PortBindings"),
-            "Composite WordPress publishes ports")
+    _require_isolated_ports(wp,"WordPress")
     mounts=wp.get("Mounts") or []
     data=[row for row in mounts if row["Destination"]=="/var/www/html"]
     require(len(data)==1 and data[0]["Type"]=="volume" and data[0]["RW"] is True,
@@ -211,8 +275,7 @@ def select_commerce(rows,networks=None,admitted_release=None):
     require(len(db)==1 and db[0]["State"]["Running"] is True,
             "Ambiguous composite database runtime")
     db=db[0]
-    require(not (db.get("HostConfig") or {}).get("PortBindings"),
-            "Composite database publishes ports")
+    _require_isolated_ports(db,"database")
     db_data=[row for row in (db.get("Mounts") or []) if row["Destination"]=="/var/lib/mysql"]
     require(len(db_data)==1 and db_data[0]["Type"]=="volume" and db_data[0]["RW"] is True,
             "Composite database data volume mismatch")
@@ -248,6 +311,7 @@ def select_commerce(rows,networks=None,admitted_release=None):
                 commerce_obj,wp["Id"],wp_networks[upstream.COMMERCE.network])
             require(set((commerce_obj.get("Containers") or {}).keys())=={wp["Id"]},
                     "Composite runtime network mismatch")
+        _require_unambiguous_aliases(wp,db,wp_networks,db_networks)
     except (ValueError,AttributeError,TypeError,KeyError):
         raise ValueError("Composite runtime network mismatch") from None
     # Exact WordPress mounts, mirroring upstream.resolve(): the RW data
