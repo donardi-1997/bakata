@@ -702,6 +702,7 @@ final class FunnelPanel
         } catch (\Throwable) { echo '<p role="status">Sin resultados para estos filtros.</p>'; return; }
         if (!$rows) { echo '<p role="status">Sin resultados para estos filtros.</p>'; return; }
         $selected=count($p['compare']);
+        $images=self::stage2ListImages($rows);
         echo '<p class="bk-muted">Orden de revisión, no ranking comercial. La cola se ordena por capa Pareto, oportunidad, confianza y riesgo; no es una recomendación de compra.</p>';
         echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'" id="bk-stage2-compare-form">';
         echo '<input type="hidden" name="page" value="'.esc_attr(self::SLUG).'">';
@@ -709,7 +710,7 @@ final class FunnelPanel
         if ($p['provider']!=='') echo '<input type="hidden" name="bk_stage2_provider" value="'.esc_attr($p['provider']).'">';
         if ($p['cursor']!=='') echo '<input type="hidden" name="bk_stage2_cursor" value="'.esc_attr($p['cursor']).'">';
         echo '<fieldset class="bk-compare-field"><legend>Comparar productos (máximo 3)</legend><p class="bk-muted">Marca 2 o 3 identidades. La comparación consulta solo las identidades marcadas, nunca cada fila de la página.</p><div class="bk-product-cards">';
-        foreach ($rows as $row) echo self::stage2Card($row,$p,$selected);
+        foreach ($rows as $row) echo self::stage2Card($row,$p,$selected,$images);
         echo '</div><div class="bk-product-actions"><button type="submit" class="button button-primary" name="bk_stage2_compare_submit" value="1">Comparar seleccionados</button>';
         if ($selected) {
             $clear=['page'=>self::SLUG];
@@ -731,8 +732,19 @@ final class FunnelPanel
         }
     }
 
+    /** One resolver call for the whole visible page (never per row). */
+    private static function stage2ListImages(array $rows): array
+    {
+        $identities=[];
+        foreach ($rows as $row) {
+            $identity=is_string($row['identity']??null)?$row['identity']:'';
+            if ($identity!=='') $identities[]=$identity;
+        }
+        return self::productImages($identities);
+    }
+
     /** One queue card. Only fields already present on payload-free queue rows are read. */
-    private static function stage2Card(array $row,array $p,int $selected): string
+    private static function stage2Card(array $row,array $p,int $selected,array $images=[]): string
     {
         $identity=is_string($row['identity']??null)?$row['identity']:'';
         $external=is_string($row['external_id']??null)?$row['external_id']:'';
@@ -761,7 +773,7 @@ final class FunnelPanel
         $html.=AdminCharts::badge($layer===null?'Sin capa Pareto':'Capa Pareto '.$layer,$layer===1?'success':'primary');
         $html.='</div>';
         $html.=self::productIdentity([
-            'name'=>$name,'seed'=>$identity,'heading_id'=>$anchor,
+            'name'=>$name,'seed'=>$identity,'heading_id'=>$anchor,'media_size'=>'list','images'=>$images,
             'chips'=>[
                 ['SKU','','SKU pendiente del contrato'],
                 ['ID Dropi',$external,'sin dato'],
@@ -933,7 +945,7 @@ final class FunnelPanel
 #bk-stage2 .bk-product-cards{display:grid;gap:1rem;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));margin:1rem 0}
 #bk-stage2 .bk-product-card{display:flex;flex-direction:column;gap:.75rem;min-width:0;padding:1rem;border:1px solid var(--bk-border);border-radius:var(--bk-radius);background:var(--bk-surface)}
 #bk-stage2 .bk-product-card__top{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;justify-content:space-between}
-#bk-stage2 .bk-product-head{display:flex;gap:.75rem;align-items:flex-start;min-width:0}
+#bk-stage2 .bk-product-head{display:flex;flex-wrap:wrap;gap:.75rem;align-items:flex-start;min-width:0}
 #bk-stage2 .bk-product-media{flex:0 0 44px;display:grid;place-items:center;width:44px;height:44px;border-radius:.75rem;background:var(--bk-primary);color:#fff;font-weight:800;letter-spacing:.04em}
 #bk-stage2 .bk-product-media.bk-tone-accent{background:var(--bk-accent)}
 #bk-stage2 .bk-product-media.bk-tone-success{background:var(--bk-success)}
@@ -967,6 +979,17 @@ final class FunnelPanel
 #bk-stage2 .bk-provenance dt{font-weight:700}
 #bk-stage2 .bk-provenance dd{margin:0;overflow-wrap:anywhere}
 #bk-stage2 .bk-compare-table th,#bk-stage2 .bk-compare-table td{overflow-wrap:anywhere}
+#bk-stage2 .bk-product-figure{display:grid;gap:.4rem;min-width:0;max-width:100%;margin:0}
+#bk-stage2 .bk-product-figure img{display:block;max-width:100%;border-radius:.6rem;background:var(--bk-muted-soft);object-fit:cover}
+#bk-stage2 .bk-product-figure--list .bk-product-image{width:64px;height:64px}
+#bk-stage2 .bk-product-figure--detail{flex:0 0 240px}
+#bk-stage2 .bk-product-figure--detail .bk-product-image{width:240px;max-width:100%;height:auto;aspect-ratio:1;object-fit:contain}
+#bk-stage2 .bk-product-gallery{display:flex;flex-wrap:wrap;gap:.35rem;margin:0;padding:0;list-style:none}
+#bk-stage2 .bk-product-gallery img{width:96px;height:96px}
+#bk-stage2 .bk-product-zoom summary{display:flex;align-items:center;min-height:44px;cursor:pointer;color:var(--bk-primary);font-weight:600}
+#bk-stage2 .bk-product-zoom img{width:100%;max-width:480px;height:auto}
+#bk-stage2 .bk-media-state{margin:.4rem 0 0;font-size:.85rem}
+#bk-stage2 .bk-media-state strong{color:var(--bk-warning)}
 @media (max-width:640px){
  #bk-stage2 .bk-product-cards{grid-template-columns:1fr}
  #bk-stage2 .bk-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -999,8 +1022,9 @@ final class FunnelPanel
         $warehouse=is_string($raw['warehouse']??null)?$raw['warehouse']:'';
         $name=$title!==''?$title:($sku!==''?$sku:($external!==''?'Producto '.$external:'Producto sin nombre publicado'));
         $acquisition=$baseComp['acquisition_unit_cop']??null;
+        $images=self::productImages([$identity]);
         echo self::productIdentity([
-            'name'=>$name,'seed'=>$identity,'heading_id'=>'bk-stage2-detail',
+            'name'=>$name,'seed'=>$identity,'heading_id'=>'bk-stage2-detail','media_size'=>'detail','images'=>$images,
             'chips'=>[
                 ['SKU',$sku,'SKU sin dato'],
                 ['ID Dropi',$external,'sin dato'],
@@ -1106,6 +1130,143 @@ final class FunnelPanel
         return '<span class="bk-product-media bk-tone-'.$tone.'" aria-hidden="true">'.esc_html($letters).'</span>';
     }
 
+    private const PRODUCT_IMAGE_STATUSES=['available','pending','unavailable'];
+
+    /**
+     * Image resolver seam keyed by canonical identity.
+     *
+     * Shape per identity: ['status'=>'available'|'pending'|'unavailable',
+     * 'main'=>?string, 'gallery'=>list<string>, 'alt'=>string]. A ref is
+     * either a positive local attachment ID or a site-relative path;
+     * absolute, protocol-relative, data: and external URLs are rejected.
+     *
+     * v3 integration point (A1): when capture contract v3 exposes batched
+     * image refs by identity, replace the apply_filters() body with ONE
+     * batched read for array_keys($pending) (one query per page, never per
+     * row) and keep the same normalized shape. The rendering below already
+     * consumes available/pending/unavailable, so nothing else changes.
+     *
+     * @param list<string> $identities
+     * @return array<string,array{status:string,main:?string,gallery:list<string>,alt:string}>
+     */
+    private static function productImages(array $identities): array
+    {
+        $pending=[];
+        foreach ($identities as $identity) {
+            if (!is_string($identity)||preg_match('/\A[a-f0-9]{64}\z/D',$identity)!==1||isset($pending[$identity])) continue;
+            $pending[$identity]=['status'=>'pending','main'=>null,'gallery'=>[],'alt'=>''];
+        }
+        if ($pending===[]) return [];
+        // Request-scoped adapter hook: no option, transient or global is written.
+        $resolved=function_exists('apply_filters')?apply_filters('bakata_funnel_product_images',[],array_keys($pending)):[];
+        return self::normalizeProductImages($pending,$resolved);
+    }
+
+    private static function normalizeProductImages(array $pending,mixed $resolved): array
+    {
+        if (!is_array($resolved)) return $pending;
+        foreach ($pending as $identity=>$default) {
+            $entry=$resolved[$identity]??null;
+            if (!is_array($entry)) continue;
+            $status=$entry['status']??null;
+            if (!in_array($status,self::PRODUCT_IMAGE_STATUSES,true)) continue;
+            $main=self::productImageRef($entry['main']??null);
+            $gallery=[];
+            foreach (is_array($entry['gallery']??null)?$entry['gallery']:[] as $ref) {
+                $url=self::productImageRef($ref);
+                if ($url!==null&&$url!==$main&&!in_array($url,$gallery,true)) $gallery[]=$url;
+            }
+            if ($status==='available'&&$main===null&&$gallery!==[]) $main=array_shift($gallery);
+            if ($status==='available'&&$main===null&&$gallery===[]) $status='unavailable';
+            $pending[$identity]=[
+                'status'=>$status,
+                'main'=>$status==='available'?$main:null,
+                'gallery'=>$status==='available'?$gallery:[],
+                'alt'=>is_string($entry['alt']??null)?trim($entry['alt']):'',
+            ];
+        }
+        return $pending;
+    }
+
+    /** Local refs only: positive attachment ID, site-relative path or same-site URL. */
+    private static function productImageRef(mixed $ref): ?string
+    {
+        if (is_int($ref)) $ref=(string)$ref;
+        if (!is_string($ref)) return null;
+        $ref=trim($ref);
+        if ($ref==='') return null;
+        if (preg_match('/\A[1-9][0-9]{0,19}\z/D',$ref)===1) {
+            if (!function_exists('wp_get_attachment_image_url')) return null;
+            try { $url=wp_get_attachment_image_url((int)$ref,'medium'); }
+            catch (\Throwable) { return null; }
+            return is_string($url)?self::localImageUrl($url):null;
+        }
+        if (str_starts_with($ref,'/')) return self::localImagePath($ref);
+        return self::localImageUrl($ref);
+    }
+
+    private static function localImagePath(string $ref): ?string
+    {
+        if (preg_match('#\A/(?!/)[A-Za-z0-9._~!$&\'()*+,;=:@%/-]*\z#D',$ref)!==1) return null;
+        if (preg_match('~(?:^|/)\.\.(?:/|$)~',$ref)===1) return null;
+        return $ref;
+    }
+
+    /** An absolute URL is accepted only when it points at this site, never a remote host. */
+    private static function localImageUrl(string $url): ?string
+    {
+        $url=trim($url);
+        if ($url==='') return null;
+        if (str_starts_with($url,'/')) return self::localImagePath($url);
+        if (preg_match('#\Ahttps?://#i',$url)!==1) return null;
+        if (!function_exists('wp_parse_url')||!function_exists('home_url')) return null;
+        $host=strtolower((string)wp_parse_url($url,PHP_URL_HOST));
+        $site=strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST));
+        if ($host===''||$site===''||$host!==$site) return null;
+        if (wp_parse_url($url,PHP_URL_USER)!==null||wp_parse_url($url,PHP_URL_PASS)!==null) return null;
+        return $url;
+    }
+
+    /** @param array{status:string,main:?string,gallery:list<string>,alt:string} $image */
+    private static function productImageFor(array $images,string $seed): array
+    {
+        $image=$images[$seed]??null;
+        return is_array($image)?$image:['status'=>'pending','main'=>null,'gallery'=>[],'alt'=>''];
+    }
+
+    /** Main slot, gallery and enlarged view; monogram when no image is available. */
+    private static function productMediaBlock(array $image,string $name,string $seed,string $size): string
+    {
+        $status=in_array($image['status']??null,self::PRODUCT_IMAGE_STATUSES,true)?$image['status']:'pending';
+        $main=is_string($image['main']??null)?$image['main']:null;
+        if ($status!=='available'||$main===null) return self::productMedia($name!==''?$name:'Producto',$seed);
+        $alt=trim($name)!==''?trim($name):(is_string($image['alt']??null)?trim($image['alt']):'');
+        $dims=$size==='detail'?[240,240]:[64,64];
+        $html='<figure class="bk-product-figure bk-product-figure--'.esc_attr($size).'">';
+        $html.='<img class="bk-product-image" src="'.esc_url($main).'" alt="'.esc_attr($alt).'" width="'.$dims[0].'" height="'.$dims[1].'" loading="eager" decoding="async">';
+        $html.='<details class="bk-product-zoom"><summary>Ampliar imagen</summary><img src="'.esc_url($main).'" alt="'.esc_attr($alt).'" width="480" height="480" loading="lazy" decoding="async"></details>';
+        $gallery=is_array($image['gallery']??null)?$image['gallery']:[];
+        if ($gallery) {
+            $html.='<ul class="bk-product-gallery" aria-label="Imágenes adicionales">';
+            foreach ($gallery as $ref) {
+                if (!is_string($ref)||$ref==='') continue;
+                $html.='<li><img src="'.esc_url($ref).'" alt="'.esc_attr($alt).'" width="96" height="96" loading="lazy" decoding="async"></li>';
+            }
+            $html.='</ul>';
+        }
+        return $html.'</figure>';
+    }
+
+    /** Honest pending/unavailable line; never a fake placeholder image. */
+    private static function productImageState(array $image): string
+    {
+        $status=$image['status']??null;
+        if ($status==='available') return '';
+        $unavailable=$status==='unavailable';
+        return '<p class="bk-media-state"><strong>'.esc_html($unavailable?'Imagen no disponible':'Imagen pendiente').'</strong> · '
+            .esc_html($unavailable?'La captura no entregó una imagen utilizable para este producto.':'El contrato de captura aún no publica imágenes para este producto.').'</p>';
+    }
+
     private static function identityChip(string $label,?string $value,string $missing='sin dato'): string
     {
         $value=is_string($value)?trim($value):'';
@@ -1119,16 +1280,18 @@ final class FunnelPanel
     }
 
     /**
-     * Shared identity block: monogram, wrapped name (never truncated),
-     * explicit chips and a two-column metric grid. Unknown values keep
-     * their honest placeholder from the caller.
+     * Shared identity block: monogram or resolved media, wrapped name
+     * (never truncated), explicit chips and a two-column metric grid.
+     * Unknown values keep their honest placeholder from the caller.
      */
     private static function productIdentity(array $v): string
     {
         $name=is_string($v['name']??null)?trim($v['name']):'';
         $seed=is_string($v['seed']??null)&&$v['seed']!==''?$v['seed']:$name;
         $headingId=is_string($v['heading_id']??null)?$v['heading_id']:'';
-        $html='<div class="bk-product-head">'.self::productMedia($name!==''?$name:'Producto',$seed).'<div class="bk-product-heading">';
+        $size=($v['media_size']??null)==='detail'?'detail':'list';
+        $image=self::productImageFor(is_array($v['images']??null)?$v['images']:[],$seed);
+        $html='<div class="bk-product-head">'.self::productMediaBlock($image,$name,$seed,$size).'<div class="bk-product-heading">';
         $html.='<h4 class="bk-product-name"'.($headingId!==''?' id="'.esc_attr($headingId).'"':'').'>'.esc_html($name!==''?$name:'Producto sin nombre publicado').'</h4>';
         $html.='<div class="bk-chips">';
         foreach ((array)($v['chips']??[]) as $chip) {
@@ -1136,6 +1299,7 @@ final class FunnelPanel
             $html.=self::identityChip((string)$chip[0],is_string($chip[1])?$chip[1]:null,(string)($chip[2]??'sin dato'));
         }
         $html.='</div></div></div>';
+        $html.=self::productImageState($image);
         $metrics=is_array($v['metrics']??null)?$v['metrics']:[];
         if ($metrics) {
             $html.='<dl class="bk-metrics">';

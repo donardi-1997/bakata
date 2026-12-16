@@ -14,6 +14,8 @@ function sanitize_text_field(string $value): string { return trim(strip_tags($va
 function wp_unslash(mixed $value): mixed { return $value; }
 function sanitize_key(string $value): string { return strtolower((string)preg_replace('/[^a-z0-9_\-]/i','',$value)); }
 function admin_url(string $path=''): string { return 'https://example.test/wp-admin/'.$path; }
+function home_url(string $path=''): string { return 'https://example.test'.$path; }
+function wp_parse_url(string $url,int $component=-1): mixed { return parse_url($url,$component); }
 function add_query_arg(array $args,string $url): string
 {
     $parts=parse_url($url);
@@ -26,10 +28,20 @@ function add_query_arg(array $args,string $url): string
     $base=($parts['scheme']??'https').'://'.($parts['host']??'example.test').($parts['path']??'/');
     return $base.($query?'?'.http_build_query($query):'');
 }
+function apply_filters(string $tag,mixed $value,mixed ...$args): mixed
+{
+    if ($tag==='bakata_funnel_product_images') {
+        $GLOBALS['bk_filter_calls']=($GLOBALS['bk_filter_calls']??0)+1;
+        $GLOBALS['bk_filter_identities']=$args[0]??[];
+        return $GLOBALS['bk_fake_images']??[];
+    }
+    return $value;
+}
 
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/VisibleCatalogPanel.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/AdminCharts.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/ObservedMarketEvidence.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CommercialStage2Store.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/FunnelPanel.php';
 
 use Bakata\Core\Intelligence\FunnelPanel;
@@ -151,6 +163,77 @@ check(!str_contains($card,'<img')&&!str_contains($card,'src='),'no image resourc
 check(str_contains($card,'aria-label="Ver detalle de Producto 96"'),'detail link names the product');
 check(str_contains($card,'https://example.test/wp-admin/admin.php'),'links stay local');
 echo "Queue card honesty and local links PASS\n";
+
+// Image resolver seam: pending by default, zero queries, one batch per page.
+$GLOBALS['wpdb']=new class {
+    public function __call(string $name,array $args): never { throw new RuntimeException('query attempted: '.$name); }
+};
+$GLOBALS['bk_fake_images']=[];
+$GLOBALS['bk_filter_calls']=0;
+$images=priv('productImages')->invoke(null,[$id1,$id2,$id1,'no-hex']);
+check($GLOBALS['bk_filter_calls']===1,'one resolver call for the batch');
+check($GLOBALS['bk_filter_identities']===[$id1,$id2],'canonical identities deduplicated');
+check(array_keys($images)===[$id1,$id2],'only canonical identities mapped');
+foreach ($images as $image) {
+    check($image['status']==='pending'&&$image['main']===null&&$image['gallery']===[],'pending without refs');
+}
+unset($GLOBALS['wpdb']);
+echo "Image resolver pending without query PASS\n";
+
+// Pending rendering: monogram fallback, explicit indicator, no fake image.
+$html=priv('productIdentity')->invoke(null,['name'=>'Camisa','seed'=>$id1,'images'=>$images,'chips'=>[],'metrics'=>[]]);
+check(str_contains($html,'Imagen pendiente'),'pending indicator');
+check(str_contains($html,'bk-product-media'),'monogram fallback');
+check(!str_contains($html,'<img')&&!str_contains($html,'bk-product-gallery'),'no image or gallery while pending');
+echo "Pending image rendering PASS\n";
+
+// Fake v3 resolver: local refs only, deduplicated gallery, lazy gallery, enlarged view.
+$GLOBALS['bk_fake_images']=[
+    $id1=>['status'=>'available','main'=>'/wp-content/uploads/2026/12/dhe02-main.jpg',
+        'gallery'=>['/wp-content/uploads/2026/12/dhe02-1.jpg','/wp-content/uploads/2026/12/dhe02-main.jpg','https://example.test/local.jpg','https://remote.example/x.jpg','/wp-content/uploads/2026/12/dhe02-2.jpg'],
+        'alt'=>''],
+    $id2=>['status'=>'available','main'=>'https://remote.example/x.jpg','gallery'=>['data:image/png;base64,AAAA','//remote.example/y.jpg'],'alt'=>''],
+    $id3=>['status'=>'available','main'=>'/wp-content/uploads/2026/12/../../secret.jpg','gallery'=>[],'alt'=>''],
+];
+$images=priv('productImages')->invoke(null,[$id1,$id2,$id3]);
+check($images[$id1]['status']==='available'&&$images[$id1]['main']==='/wp-content/uploads/2026/12/dhe02-main.jpg','local main accepted');
+check($images[$id1]['gallery']===['/wp-content/uploads/2026/12/dhe02-1.jpg','https://example.test/local.jpg','/wp-content/uploads/2026/12/dhe02-2.jpg'],'gallery deduplicated and limited to local refs');
+check($images[$id2]['status']==='unavailable'&&$images[$id2]['main']===null&&$images[$id2]['gallery']===[],'remote and data refs rejected');
+check($images[$id3]['status']==='unavailable','path traversal rejected');
+$html=priv('productIdentity')->invoke(null,['name'=>'Camisa "><script>alert(1)</script>','seed'=>$id1,'images'=>$images,'chips'=>[],'metrics'=>[],'media_size'=>'detail']);
+check(substr_count($html,'<img')===5,'main + enlarged + three thumbnails');
+check(str_contains($html,'loading="lazy"')&&str_contains($html,'decoding="async"'),'lazy gallery decoding');
+check(str_contains($html,'bk-product-gallery')&&str_contains($html,'bk-product-zoom'),'gallery and enlarged view');
+check(!str_contains($html,'onerror'),'no onerror');
+check(!str_contains($html,'<script'),'alt text escaped');
+check(str_contains($html,'&quot;&gt;&lt;script&gt;'),'alt escaped characters');
+check(!str_contains($html,'remote.example'),'remote ref never rendered');
+echo "Fake v3 image rendering and ref validation PASS\n";
+
+// Batch semantics through the real list: one resolver call, never per row.
+$queueRows=[
+    ['identity'=>$id1,'external_id'=>'96','store'=>'Tienda','provider_key'=>'Dropi','category_key'=>str_repeat('f',64),'pareto_layer'=>1,'opportunity'=>'55.25','confidence'=>'70.00','risk'=>null,'gates'=>'{}','profitability'=>'{}','evaluated_at'=>time()],
+    ['identity'=>$id2,'external_id'=>'97','store'=>'Tienda','provider_key'=>'Dropi','category_key'=>str_repeat('e',64),'pareto_layer'=>1,'opportunity'=>'40.00','confidence'=>'50.00','risk'=>null,'gates'=>'{}','profitability'=>'{}','evaluated_at'=>time()],
+];
+$store=new \Bakata\Core\Intelligence\CommercialStage2Store(null,['resultRows'=>static fn(): array => $queueRows]);
+$params=['layer'=>1,'provider'=>'','cursor'=>'','identity'=>'','compare'=>[],'notice'=>''];
+$GLOBALS['bk_fake_images']=[];
+$GLOBALS['bk_filter_calls']=0;
+ob_start();priv('stage2List')->invoke(null,$store,$params);$list=ob_get_clean();
+check($GLOBALS['bk_filter_calls']===1,'one resolver call per page');
+check($GLOBALS['bk_filter_identities']===[$id1,$id2],'page batch covers each unique identity once');
+check(substr_count($list,'<article')===2,'two cards');
+check(substr_count($list,'Imagen pendiente')===2,'pending per card');
+check(!str_contains($list,'<img'),'zero img tags today');
+$GLOBALS['bk_fake_images']=[$id1=>['status'=>'available','main'=>'/local/main.jpg','gallery'=>['/local/g1.jpg'],'alt'=>'']];
+$GLOBALS['bk_filter_calls']=0;
+ob_start();priv('stage2List')->invoke(null,$store,$params);$list=ob_get_clean();
+check($GLOBALS['bk_filter_calls']===1,'still one resolver call per page');
+check(substr_count($list,'<img')===3,'main + enlarged + one thumbnail on the resolved card');
+preg_match_all('/<img[^>]+src="([^"]*)"/',$list,$matches);
+check($matches[1]!==[]&&array_values(array_filter($matches[1],static fn(string $src): bool => !str_starts_with($src,'/local/')))===[],'only local refs rendered');
+$GLOBALS['bk_fake_images']=[];
+echo "Stage-2 list batch image semantics PASS\n";
 
 // Return URL: stage-1 and stage-2 filters survive; invalid values do not.
 $_GET=[
