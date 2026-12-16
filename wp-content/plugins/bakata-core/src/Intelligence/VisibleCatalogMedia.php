@@ -17,6 +17,8 @@ final class VisibleCatalogMedia
     public const CAMPAIGN_SCHEMA='bakata-media-campaign-v1';
     public const ENABLED_OPTION='bakata_media_enabled_v1';
     public const ACTIVE_CAMPAIGN_OPTION='bakata_media_active_campaign_v1';
+    /** WordPress filter through which Product First asks for batched local images. */
+    public const FUNNEL_FILTER='bakata_funnel_product_images';
 
     public const MAX_REFS=20;
     public const MAX_DOWNLOADABLE=8;
@@ -978,5 +980,56 @@ final class VisibleCatalogMedia
                 'gallery'=>array_slice($resolved,1),'alt'=>''];
         }
         return $out;
+    }
+
+    /**
+     * Registers the Product First funnel provider. Registration is inert
+     * outside WordPress or while media is disabled (the default): in those
+     * cases no filter is added and nothing is queried.
+     */
+    public static function register(): void
+    {
+        try {
+            if (!function_exists('add_filter')||!self::enabled()) return;
+            add_filter(self::FUNNEL_FILTER,[self::class,'funnelFilter'],10,2);
+        } catch (\Throwable) {
+            // Registration must never break plugin loading.
+        }
+    }
+
+    /**
+     * Provider for `bakata_funnel_product_images`: one funnelImages() call per
+     * page for the canonical identities, returning the four-key map consumed
+     * by FunnelPanel. Fail-closed: when media is disabled, when no canonical
+     * identity survives validation, or on any database/environment error, the
+     * incoming $images value is returned unchanged and nothing is logged
+     * (no URLs, ids or personal data ever reach a log here).
+     */
+    public static function funnelFilter(mixed $images,mixed $identities): mixed
+    {
+        try {
+            if (!self::enabled()) return $images;
+            if (!is_array($identities)) return $images;
+            $ids=[];
+            foreach ($identities as $identity) {
+                if (!is_string($identity)||preg_match('/\A[a-f0-9]{64}\z/D',$identity)!==1) continue;
+                $ids[$identity]=true;
+            }
+            $ids=array_keys($ids);
+            if ($ids===[]) return $images;
+            $result=self::funnelImages($ids,time());
+            if (!is_array($result)) return $images;
+            foreach ($result as $identity=>$entry) {
+                if (!is_string($identity)||preg_match('/\A[a-f0-9]{64}\z/D',$identity)!==1
+                    ||!is_array($entry)||array_keys($entry)!==['status','main','gallery','alt']
+                    ||!in_array($entry['status']??null,['available','pending','unavailable'],true)
+                    ||!(($entry['main']??null)===null||is_string($entry['main']??null))
+                    ||!is_array($entry['gallery']??null)||!array_is_list($entry['gallery'])
+                    ||!is_string($entry['alt']??null)) return $images;
+            }
+            return $result;
+        } catch (\Throwable) {
+            return $images;
+        }
     }
 }

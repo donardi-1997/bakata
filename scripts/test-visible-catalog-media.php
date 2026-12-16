@@ -19,6 +19,11 @@ if (!defined('DB_NAME')) define('DB_NAME','media_fixture');
 $GLOBALS['media_options']=[];
 function get_option($key,$default=false) { return array_key_exists($key,$GLOBALS['media_options'])?$GLOBALS['media_options'][$key]:$default; }
 function update_option($key,$value,$autoload=null) { $GLOBALS['media_options'][$key]=$value; return true; }
+$GLOBALS['media_filters']=[];
+function add_filter($hook,$callback,$priority=10,$acceptedArgs=1) {
+    $GLOBALS['media_filters'][]=['hook'=>$hook,'callback'=>$callback,'priority'=>$priority,'accepted_args'=>$acceptedArgs];
+    return true;
+}
 
 $GLOBALS['media_assertions']=0;
 function ck(bool $ok,string $label): void
@@ -56,6 +61,7 @@ final class MediaFakeWpdb
     public ?int $forcedRows=null;
     public ?int $forcedBytes=null;
     public int $joinQueries=0;
+    public bool $failJoin=false;
     public $onInsert=null;
     private ?array $snapshot=null;
 
@@ -215,6 +221,7 @@ final class MediaFakeWpdb
             return $rows;
         }
         if (str_contains($q,'LEFT JOIN')) {
+            if ($this->failJoin) throw new RuntimeException('fixture join failure');
             ++$this->joinQueries;
             preg_match_all("/'([a-f0-9]{64})'/",$q,$m);
             $campaign=$m[1][0]??null;$ids=array_slice($m[1],1);
@@ -802,6 +809,113 @@ $page=Media::readPage([$identity],$now);
 ck($page['products'][$identity]['state']==='no_disponible'&&$page['products'][$identity]['refs']===[],'no_disponible campaign read');
 ck(Media::funnelImages([$identity],$now)[$identity]['status']==='unavailable','seam unavailable without images');
 echo "Media no_disponible campaign read PASS\n";
+
+// --- Funnel filter provider `bakata_funnel_product_images` (contract v3.3).
+// Registration is inert outside WordPress and while media is disabled; the
+// callback itself is fail-closed and never throws to the UI.
+$GLOBALS['media_filters']=[];
+$GLOBALS['media_options']=[Media::ENABLED_OPTION=>false];
+Media::register();
+ck($GLOBALS['media_filters']===[],'provider does not register the filter when media is disabled');
+$db=freshDb();
+$GLOBALS['media_filters']=[];
+Media::register();
+ck(count($GLOBALS['media_filters'])===1,'provider registers exactly one filter when media is enabled');
+ck($GLOBALS['media_filters'][0]['hook']==='bakata_funnel_product_images','provider filter name is canonical');
+ck($GLOBALS['media_filters'][0]['callback']===[Media::class,'funnelFilter'],'provider filter callback');
+ck($GLOBALS['media_filters'][0]['priority']===10&&$GLOBALS['media_filters'][0]['accepted_args']===2,
+    'provider filter priority and arity');
+
+$db=freshDb();[$identity,$payloadJson]=seedLatest($db,observationPayload('900040'),$sourceAt);
+[$c,$r]=fixture('900040');
+Media::persist($c,$r);
+$GLOBALS['media_options'][Media::ACTIVE_CAMPAIGN_OPTION]=$c['campaign_id'];
+seedAttachment($db,70,$r[0]['url']);seedAttachment($db,71,$r[1]['url']);
+$GLOBALS['media_filters']=[];
+Media::register();
+$provider=$GLOBALS['media_filters'][0]['callback'];
+$result=call_user_func($provider,[],[$identity]);
+ck($result[$identity]['status']==='available'&&$result[$identity]['main']==='70'
+    &&$result[$identity]['gallery']===['71']&&$result[$identity]['alt']==='',
+    'provider returns available with the synthetic attachment id');
+ck(!str_contains((string)$result[$identity]['main'],'://'),'provider never returns a remote URL');
+ck(array_keys($result[$identity])===['status','main','gallery','alt'],'provider entry has exactly four keys');
+$absent=str_repeat('d',64);
+$result=Media::funnelFilter([],[$absent]);
+ck($result[$absent]===['status'=>'pending','main'=>null,'gallery'=>[],'alt'=>''],
+    'absent identity stays pending');
+$sentinel=['keep'=>['status'=>'pending','main'=>null,'gallery'=>[],'alt'=>'']];
+$joinsBefore=$db->joinQueries;
+$result=Media::funnelFilter([],['nope',str_repeat('A',64),str_repeat('a',63),str_repeat('g',64),'',
+    123,null,true,[],$identity,$identity]);
+ck(array_keys($result)===[$identity],'invalid identities are ignored and duplicates collapse');
+ck($result[$identity]['status']==='available','valid identity beside invalid ones still resolves');
+ck(Media::funnelFilter($sentinel,'not-a-list')===$sentinel,'non-array identities return the input unchanged');
+ck(Media::funnelFilter($sentinel,null)===$sentinel,'null identities return the input unchanged');
+$joinsBefore=$db->joinQueries;
+ck(Media::funnelFilter($sentinel,[])===$sentinel&&$db->joinQueries===$joinsBefore,
+    'empty identities return the input without querying');
+ck(Media::funnelFilter($sentinel,['invalid'])===$sentinel&&$db->joinQueries===$joinsBefore,
+    'identities with no canonical value return the input without querying');
+
+$db=freshDb();[$identity,$payloadJson]=seedLatest($db,observationPayload('900042'),$sourceAt);
+[$c,$r]=fixture('900042');
+Media::persist($c,$r);
+$GLOBALS['media_options'][Media::ACTIVE_CAMPAIGN_OPTION]=$c['campaign_id'];
+seedAttachment($db,72,$r[0]['url']);
+$joinsBefore=$db->joinQueries;$attachmentsBefore=$db->attachmentQueries;
+$GLOBALS['media_options'][Media::ENABLED_OPTION]=false;
+ck(Media::funnelFilter($sentinel,[$identity])===$sentinel,'disabled media returns the input unchanged');
+ck($db->joinQueries===$joinsBefore&&$db->attachmentQueries===$attachmentsBefore,
+    'disabled media does not query');
+
+$db=freshDb();[$identity,$payloadJson]=seedLatest($db,observationPayload('900043'),$sourceAt);
+[$c,$r]=fixture('900043');
+Media::persist($c,$r);
+$GLOBALS['media_options'][Media::ACTIVE_CAMPAIGN_OPTION]=$c['campaign_id'];
+seedAttachment($db,73,$r[0]['url']);seedAttachment($db,74,$r[0]['url']);
+$result=Media::funnelFilter([],[$identity]);
+ck($result[$identity]===['status'=>'pending','main'=>null,'gallery'=>[],'alt'=>''],
+    'ambiguous attachment stays pending through the provider');
+ck(Media::localAudit()['ambiguous']===1,'ambiguity through the provider is audited');
+
+$db=freshDb();$pageIds=[];$lastCampaign=null;
+for ($i=0;$i<12;$i++) {
+    $external=(string)(910010+$i);
+    [$pageIdentity,$payloadJson]=seedLatest($db,observationPayload($external),$sourceAt);
+    [$pageCampaign,$pageRefs]=fixture($external);
+    Media::persist($pageCampaign,$pageRefs);$lastCampaign=$pageCampaign;
+    seedAttachment($db,200+$i,$pageRefs[0]['url']);
+    $pageIds[]=$pageIdentity;
+}
+$GLOBALS['media_options'][Media::ACTIVE_CAMPAIGN_OPTION]=$lastCampaign['campaign_id'];
+$joinsBefore=$db->joinQueries;$attachmentsBefore=$db->attachmentQueries;
+$result=Media::funnelFilter([],$pageIds);
+ck(count($result)===12&&count(array_filter($result,static fn($entry)=>$entry['status']==='available'))===12,
+    'every identity of a large page resolves through the provider');
+ck($db->joinQueries===$joinsBefore+1,'provider performs one batched media read per page');
+ck($db->attachmentQueries===$attachmentsBefore+1,'provider performs one attachment lookup per page');
+foreach ($result as $entry)
+    ck(array_keys($entry)===['status','main','gallery','alt'],'large page entries keep the four-key shape');
+
+$db=freshDb();[$identity,$payloadJson]=seedLatest($db,observationPayload('900051'),$sourceAt);
+[$c,$r]=fixture('900051','1',0,0,['state'=>'no_disponible','bytes'=>0]);
+Media::persist($c,[]);
+$GLOBALS['media_options'][Media::ACTIVE_CAMPAIGN_OPTION]=$c['campaign_id'];
+$result=Media::funnelFilter([],[$identity]);
+ck($result[$identity]===['status'=>'unavailable','main'=>null,'gallery'=>[],'alt'=>''],
+    'no_disponible identity is unavailable through the provider with exactly four keys');
+
+$db=freshDb();[$identity,$payloadJson]=seedLatest($db,observationPayload('900050'),$sourceAt);
+[$c,$r]=fixture('900050');
+Media::persist($c,$r);
+$GLOBALS['media_options'][Media::ACTIVE_CAMPAIGN_OPTION]=$c['campaign_id'];
+seedAttachment($db,80,$r[0]['url']);
+$db->failJoin=true;
+ck(Media::funnelFilter($sentinel,[$identity])===$sentinel,
+    'database error returns the original input instead of throwing');
+$db->failJoin=false;
+echo "Media funnel filter provider register, fail-closed and batching PASS\n";
 
 // --- Quality and archive are fail-closed for any media/v3 payload (Rule A).
 $v2Payload=json_encode(observationPayload('96'),JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);
