@@ -94,4 +94,3 @@ keeps `deployment_verified=false`. The dispatch receipt is v2
 5. The full recovery coordinator (claim/fence/independent verification/approval/
    apply) and the IAM adapter remain for the next increment; this increment ships
    the persisted contracts, the closeout, the succession and their tests.
-

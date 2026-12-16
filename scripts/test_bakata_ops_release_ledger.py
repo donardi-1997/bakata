@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "infra/ops-control"))
+sys.path.insert(0, str(ROOT / "scripts"))
 import release_ledger as ledger  # noqa: E402
 
 SHA = "a" * 40
@@ -1247,6 +1248,16 @@ class DispatchLatchTests(unittest.TestCase):
         self.assertEqual(stored["outcome"], "failed-verified-no-effect")
         self.assertEqual(stored["version_id"], failed["version_id"])
 
+    def observation(self, **changes):
+        from test_bakata_ops_preflight import observation
+        return observation(**changes)
+
+    def checked(self, evidence):
+        import hashlib
+        raw = self.requests._canonical(evidence)
+        return {"schema": self.latch.PREFLIGHT_SCHEMA, "observation": evidence,
+                "preflight_sha256": hashlib.sha256(raw).hexdigest()}
+
     def test_history_v2_carries_preflight_and_v1_still_reads(self):
         import hashlib
         first = self.reserve()
@@ -1257,11 +1268,13 @@ class DispatchLatchTests(unittest.TestCase):
                                      sha256=hashlib.sha256(stored["raw"]).hexdigest())
         self.assertEqual(v1["schema"], self.latch.HISTORY_SCHEMA)
         self.store.advance(first, "cancelled-before-send", now=self.now)
-        evidence = {"schema": self.latch.PREFLIGHT_SCHEMA, "state": "observed",
-                    "sha": OTHER}
-        raw = self.requests._canonical(evidence)
-        checked = {"schema": self.latch.PREFLIGHT_SCHEMA, "observation": evidence,
-                   "preflight_sha256": hashlib.sha256(raw).hexdigest()}
+        # A hand-written minimal observation the runner parser rejects is not
+        # admitted as a v2 baseline.
+        minimal = {"schema": self.latch.PREFLIGHT_SCHEMA, "state": "observed",
+                   "sha": OTHER}
+        with self.assertRaisesRegex(self.latch.Blocked, "preflight-invalid"):
+            self.reserve(OTHER, 102, preflight=self.checked(minimal))
+        checked = self.checked(self.observation(sha=OTHER))
         second = self.reserve(OTHER, 102, preflight=checked)
         key = self.latch.HISTORY_PREFIX + second["row"]["correlation_id"] + ".json"
         stored = self.objects[key]
@@ -1276,12 +1289,8 @@ class DispatchLatchTests(unittest.TestCase):
                 {key: value for key, value in v2.items() if key != "preflight"})
 
     def test_invalid_preflight_never_writes_history_or_latch(self):
-        import hashlib
-        evidence = {"schema": self.latch.PREFLIGHT_SCHEMA, "state": "observed",
-                    "sha": SHA}
-        checked = {"schema": self.latch.PREFLIGHT_SCHEMA, "observation": evidence,
-                   "preflight_sha256": hashlib.sha256(
-                       self.requests._canonical(evidence)).hexdigest()}
+        evidence = self.observation()
+        checked = self.checked(evidence)
         for changes in ({"preflight_sha256": "f" * 64},
                         {"observation": dict(evidence, sha=OTHER)},
                         {"observation": dict(evidence, state="blocked")},
@@ -1338,6 +1347,35 @@ class DispatchLatchTests(unittest.TestCase):
             with self.assertRaisesRegex(recovery.Blocked,
                                         "recovery-write-reconciliation-required"):
                 dossier.put_manifest(manifest)
+
+    def test_recovery_pinned_reads_are_limited_to_the_dossier(self):
+        recovery, dossier = self.dossier()
+        cid = "a" * 64
+        for key in (self.latch.KEY, cid,
+                    recovery.prefix(cid) + "other.json",
+                    recovery.prefix(cid) + "events/00000000.json",
+                    recovery.prefix(cid) + "evidence/../claim.json"):
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    dossier.read_pinned(key, version_id="v1", sha256="a" * 64)
+
+    def test_first_event_must_pin_the_written_claim(self):
+        recovery, dossier = self.dossier()
+        self.failed_claim()
+        record = recovery.build_claim(self.store.inspect(), exclusion_epoch=1,
+                                      reason="owner-requested", now=self.now)
+        first = dossier.create_claim(record)
+        for previous in (
+                {"ordinal": 0, "version_id": "999999",
+                 "sha256": first["sha256"], "state": None},
+                {"ordinal": 0, "version_id": first["version_id"],
+                 "sha256": "f" * 64, "state": None}):
+            event = recovery.build_event(
+                claim=record, previous=previous, state="recovery-claimed",
+                reason="owner-requested", detail=None, evidence=[], now=self.now)
+            with self.assertRaisesRegex(recovery.Blocked,
+                                        "recovery-event-chain-unverified"):
+                dossier.append_event(record, event)
 
     def test_dispatch_once_sends_exactly_once_and_records(self):
         import release_dispatch as dispatch
@@ -2064,6 +2102,27 @@ class DispatchScriptTests(unittest.TestCase):
                     follow=follow)
                 self.assertEqual(self.dispatch.exit_code(receipt),2)
                 self.assertFalse(receipt["deployment_verified"])
+
+    def test_blocked_follow_with_pending_invocation_is_never_progress(self):
+        followed=self._followed("Pending",None)
+        followed.update(state="blocked",identity_mismatch=True)
+        receipt=self._run_execute(
+            durable=self._durable(),send=self.Mock(return_value=self.command),
+            follow=lambda command_id:followed)
+        self.assertEqual(receipt["command"]["state"],"blocked")
+        self.assertTrue(receipt["command"]["identity_mismatch"])
+        self.assertEqual(receipt["command"]["reason"],"identity-mismatch")
+        self.assertEqual(self.dispatch.exit_code(receipt),2)
+
+    def test_blocked_follow_without_identity_mismatch_is_red(self):
+        followed=self._followed("Pending",None)
+        followed.update(state="blocked")
+        receipt=self._run_execute(
+            durable=self._durable(),send=self.Mock(return_value=self.command),
+            follow=lambda command_id:followed)
+        self.assertEqual(receipt["command"]["state"],"blocked")
+        self.assertEqual(receipt["command"]["reason"],"follow-blocked")
+        self.assertEqual(self.dispatch.exit_code(receipt),2)
 
 
 class ReceiptBuilderTests(unittest.TestCase):
