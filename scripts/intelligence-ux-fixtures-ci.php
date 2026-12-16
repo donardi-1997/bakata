@@ -22,6 +22,66 @@ foreach (['963','964'] as $id) {
     $batchFixture['rows'][]=$candidate;
 }
 if ($panel::persist($panel::decode(json_encode($batchFixture,JSON_THROW_ON_ERROR),$now),1)['inserted']!==2) throw new RuntimeException('Batch fixture already exists');
+/* Product First stage-2 browser fixture (CI-only, synthetic data only).
+ * Real evaluation path, not hand-inserted stage-2 rows: two v2 catalog
+ * rows shaped to pass the default stage-1 thresholds (same price/stock
+ * arithmetic as S2A/S2B in scripts/test-commercial-stage2-persistence-ci.php:
+ * spread >= 23000, suggested within 32700..90000, stock >= 29), then the
+ * real prequalification and stage-2 stores evaluate them in this disposable
+ * sandbox with a declared test config (unit costs by identity; BOS floors
+ * null, so G1/G2 stay not_configured). The store name deliberately differs
+ * from 'CI fixture' so the persistent-export journey (identities 961-964
+ * only) stays unchanged. No customer data, no provider contact. */
+$stage2FixtureData=['schema'=>'bakata-dropify-visible-v2','captured_at'=>gmdate('Y-m-d\TH:i:s',$now).'.000Z','rows'=>[
+    ['external_id'=>'971','sku'=>'PF-CI-971','title'=>'Product First fixture uno','display_price'=>'60.000','suggested_price'=>'90.000','display_stock'=>'100','category'=>'Product First CI','warehouse'=>'Norte','store'=>'CI stage2 fixture','supplier_store_id'=>'991'],
+    ['external_id'=>'972','sku'=>'PF-CI-972','title'=>'Product First fixture dos','display_price'=>'66.000','suggested_price'=>'90.000','display_stock'=>'50','category'=>'Product First CI','warehouse'=>'Norte','store'=>'CI stage2 fixture','supplier_store_id'=>'991'],
+]];
+$stage2Decoded=$panel::decode(json_encode($stage2FixtureData,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE),$now);
+if ($panel::persist($stage2Decoded,1)!==['inserted'=>2,'replayed'=>0]) throw new RuntimeException('Stage-2 fixture catalog rows already exist');
+$stage2IdsBySku=[];
+foreach($stage2Decoded as $r){$payload=json_decode($r['payload'],true,12,JSON_THROW_ON_ERROR);$stage2IdsBySku[$payload['sku']]=$r['identity'];}
+$idPfA=$stage2IdsBySku['PF-CI-971']??'';$idPfB=$stage2IdsBySku['PF-CI-972']??'';
+if ($idPfA===''||$idPfB==='') throw new RuntimeException('Stage-2 fixture identities missing');
+$prequalStore=new \Bakata\Core\Intelligence\CommercialPrequalificationStore($GLOBALS['wpdb']);
+$prequalStore->install();
+$s1Run=$prequalStore->runAll(100);
+if (($s1Run['done']??false)!==true) throw new RuntimeException('Stage-1 fixture run incomplete: '.json_encode($s1Run));
+foreach ([$idPfA,$idPfB] as $pfId) {
+    $pfResult=$prequalStore->getResult($pfId);
+    if (!is_array($pfResult)||($pfResult['status']??null)!=='apto') throw new RuntimeException('Stage-2 fixture identity is not stage-1 apto');
+}
+$stage2Store=new \Bakata\Core\Intelligence\CommercialStage2Store($GLOBALS['wpdb']);
+$stage2Cfg=[
+    'schema'=>'bakata-stage2-config-v1',
+    'profitability'=>[
+        'schema'=>'bakata-commercial-profitability-v1',
+        'config_version'=>'profitability-1.0.0',
+        'acquisition'=>['mode'=>'sale_price_payable','platform_fee_pct_bps'=>250,'platform_fee_fixed_cop'=>1000],
+        'acquisition_unit_costs_cop'=>[$idPfA=>35000,$idPfB=>38000],
+        'logistics'=>['default'=>['outbound_cop'=>12000,'return_freight_cop'=>10000,'cod_fixed_cop'=>3000,'cod_pct_bps'=>300,'insurance_cop'=>2000],'by_warehouse'=>[]],
+        'handling'=>['packaging_cop'=>2000,'handling_cop'=>1500],
+        'scenarios'=>[
+            'conservative'=>['refusal_bps'=>3000,'return_bps'=>1000,'cac_cop_per_dispatched'=>8000,'recovery_pct_bps'=>5000],
+            'base'=>['refusal_bps'=>2000,'return_bps'=>500,'cac_cop_per_dispatched'=>5000,'recovery_pct_bps'=>5000],
+            'favorable'=>['refusal_bps'=>1500,'return_bps'=>200,'cac_cop_per_dispatched'=>3000,'recovery_pct_bps'=>6000],
+        ],
+        'prepaid_mix_bps'=>0,
+        'gateway'=>null,
+        'provisional'=>false,
+    ],
+    'bos'=>['version'=>'bos-1.0.0','floor_confidence'=>null,'ceiling_risk'=>null],
+];
+if ($stage2Store->saveConfig($stage2Cfg)!==true) throw new RuntimeException('Stage-2 fixture config rejected');
+$stage2Store->install();
+$s2Run=$stage2Store->runAll(100);
+if (($s2Run['done']??false)!==true||($s2Run['scanned']??null)!==2||($s2Run['changed']??null)!==2) throw new RuntimeException('Stage-2 fixture run unexpected: '.json_encode($s2Run));
+foreach ([$idPfA=>'PF-CI-971',$idPfB=>'PF-CI-972'] as $pfId=>$pfSku) {
+    $pfRecord=$stage2Store->getResult($pfId);
+    if (!is_array($pfRecord)||($pfRecord['sku']??null)!==$pfSku
+        ||($pfRecord['gates']??null)!==['G0'=>true,'G1'=>'not_configured','G2'=>'not_configured']
+        ||($pfRecord['profitability']['base']['status']??null)!=='computed'
+        ||($pfRecord['commercial_authorized']??null)!==false) throw new RuntimeException('Stage-2 fixture record mismatch for '.$pfSku);
+}
 $at=gmdate('Y-m-d\TH:i:s',$now).'+00:00';
 $status=['schema'=>'bakata-catalog-capture-status-v1','published_at'=>$now,'source_sha'=>str_repeat('a',40),
     'capture'=>['discovered'=>2,'captured_pages'=>1,'captured_observations'=>2,'new'=>2,'updated'=>0,
