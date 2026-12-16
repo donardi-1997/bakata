@@ -507,4 +507,164 @@ $badType['thresholds']['min_stock'] = '5';
 ck($plain->saveConfig($badType) === false && $GLOBALS['__prequal_options'][Prequal::OPTION] === $storedBefore, 'type-invalid config is rejected untouched');
 echo "saveConfig PASS\n";
 
+// --- install() against a fake $wpdb (CREATE only when the table is absent) --
+if (!defined('ARRAY_A')) {
+    define('ARRAY_A', 'ARRAY_A');
+}
+if (!function_exists('current_user_can')) {
+    function current_user_can(string $capability): bool
+    {
+        return $capability === 'manage_options';
+    }
+}
+
+final class PrequalFakeWpdb
+{
+    public string $prefix = 'wp_';
+    public string $last_error = '';
+    /** @var list<string> SQL passed to query() (the DDL path install() uses). */
+    public array $queries = [];
+    /** @var list<string> */
+    public array $columns;
+    /** @var list<array{Key_name:string,Seq_in_index:int,Column_name:string}> */
+    public array $indexRows;
+
+    public function __construct(
+        public bool $tableExists,
+        ?array $columns = null,
+        ?array $indexRows = null,
+        public string $engine = 'InnoDB',
+    ) {
+        $this->columns = $columns ?? self::exactColumns();
+        $this->indexRows = $indexRows ?? self::exactIndexRows();
+    }
+
+    /** @return list<string> */
+    public static function exactColumns(): array
+    {
+        return [
+            'identity', 'observed_at', 'digest', 'config_sha256', 'status', 'reasons',
+            'primary_reason', 'category', 'category_key', 'provider_key', 'rules_version',
+            'evaluated_at', 'record_payload',
+        ];
+    }
+
+    /** @return list<array{Key_name:string,Seq_in_index:int,Column_name:string}> */
+    public static function exactIndexRows(): array
+    {
+        $rows = [];
+        foreach ([
+            'PRIMARY' => ['identity'],
+            'status_rules_evaluated' => ['status', 'rules_version', 'evaluated_at'],
+            'status_category' => ['status', 'category_key'],
+            'status_provider' => ['status', 'provider_key'],
+            'status_primary_reason' => ['status', 'primary_reason'],
+        ] as $name => $cols) {
+            foreach ($cols as $i => $col) {
+                $rows[] = ['Key_name' => $name, 'Seq_in_index' => $i + 1, 'Column_name' => $col];
+            }
+        }
+        return $rows;
+    }
+
+    public function get_charset_collate(): string
+    {
+        return 'DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci';
+    }
+
+    public function esc_like(string $text): string
+    {
+        return addcslashes($text, '%_\\');
+    }
+
+    public function prepare(string $query, mixed ...$args): string
+    {
+        $index = 0;
+        $prepared = preg_replace_callback(
+            '/%([sdf]|%)/',
+            static function (array $m) use ($args, &$index): string {
+                if ($m[1] === '%') {
+                    return '%';
+                }
+                $arg = $args[$index++] ?? '';
+                return match ($m[1]) {
+                    'd' => (string) (int) $arg,
+                    'f' => (string) (float) $arg,
+                    default => "'" . str_replace("'", "\\'", (string) $arg) . "'",
+                };
+            },
+            $query,
+        );
+        return is_string($prepared) ? $prepared : $query;
+    }
+
+    public function query(string $query): int
+    {
+        $this->queries[] = $query;
+        if (str_contains($query, 'CREATE TABLE')) {
+            $this->tableExists = true;
+        }
+        return 1;
+    }
+
+    public function get_var(string $query): ?string
+    {
+        if (str_contains($query, 'SHOW TABLES LIKE')) {
+            return $this->tableExists ? $this->resultTable() : null;
+        }
+        return null;
+    }
+
+    public function get_row(string $query, mixed $output = null): ?array
+    {
+        if (str_contains($query, 'SHOW TABLE STATUS')) {
+            return ['Name' => $this->resultTable(), 'Engine' => $this->engine];
+        }
+        return null;
+    }
+
+    public function get_results(string $query, mixed $output = null): ?array
+    {
+        if (str_contains($query, 'SHOW COLUMNS FROM')) {
+            return array_map(static fn(string $field): array => ['Field' => $field], $this->columns);
+        }
+        if (str_contains($query, 'SHOW INDEX FROM')) {
+            return $this->indexRows;
+        }
+        return null;
+    }
+
+    public function createCount(): int
+    {
+        return count(array_filter(
+            $this->queries,
+            static fn(string $q): bool => str_contains($q, 'CREATE TABLE')));
+    }
+
+    private function resultTable(): string
+    {
+        return $this->prefix . Store::TABLE_SUFFIX;
+    }
+}
+
+$existingDb = new PrequalFakeWpdb(true);
+(new Store($existingDb))->install();
+ck($existingDb->createCount() === 0, 'install() issues no CREATE when the table already exists');
+
+$mismatchDb = new PrequalFakeWpdb(true, ['identity', 'bogus_column']);
+$mismatchMessage = null;
+try {
+    (new Store($mismatchDb))->install();
+} catch (RuntimeException $e) {
+    $mismatchMessage = $e->getMessage();
+}
+ck($mismatchMessage === 'Incompatible prequalification schema.', 'install() fails closed on an incompatible pre-existing schema');
+ck($mismatchDb->createCount() === 0, 'install() issues no CREATE for an incompatible pre-existing table');
+
+$absentDb = new PrequalFakeWpdb(false);
+(new Store($absentDb))->install();
+ck($absentDb->createCount() === 1, 'install() issues CREATE exactly once when the table is absent');
+ck(str_contains($absentDb->queries[0] ?? '', 'CREATE TABLE IF NOT EXISTS `wp_bakata_prequal_result_v1`'), 'absent-table CREATE targets the result table');
+echo "install PASS\n";
+
 echo "Commercial prequalification persistence PASS (" . $GLOBALS['ck_count'] . " assertions)\n";

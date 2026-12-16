@@ -299,7 +299,14 @@ final class CommercialPrequalificationStore
             . ") ENGINE=InnoDB" . $suffix;
     }
 
-    /** Capability-gated DDL; fails closed on incompatible pre-existing schema. */
+    /**
+     * Capability-gated DDL; fails closed on incompatible pre-existing schema.
+     *
+     * The runtime user needs no CREATE privilege when the table has been
+     * pre-created by a DBA with schemaSql(): an existing table skips CREATE
+     * entirely and proceeds directly to verification. CREATE is attempted
+     * only when the table is absent (privileged contexts).
+     */
     public function install(): void
     {
         if (!function_exists('current_user_can') || !current_user_can('manage_options')) {
@@ -308,7 +315,9 @@ final class CommercialPrequalificationStore
         $db = $this->requireWpdb();
         $table = $this->resultTable();
         $collate = method_exists($db, 'get_charset_collate') ? (string) $db->get_charset_collate() : '';
-        if ($db->query(self::schemaSql($table, $collate)) === false) {
+        $exists = method_exists($db, 'get_var') && method_exists($db, 'prepare') && method_exists($db, 'esc_like')
+            && $db->get_var($db->prepare('SHOW TABLES LIKE %s', $db->esc_like($table))) === $table;
+        if (!$exists && $db->query(self::schemaSql($table, $collate)) === false) {
             throw new \RuntimeException('Prequalification schema setup failed.');
         }
         $status = $db->get_row($db->prepare('SHOW TABLE STATUS WHERE Name = %s', $table), ARRAY_A);
