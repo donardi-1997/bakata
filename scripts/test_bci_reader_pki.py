@@ -2357,6 +2357,35 @@ class ReaderPkiTests(unittest.TestCase):
     def _crl_revoked_serials(crl_obj):
         return {format(rc.serial_number, "x") for rc in crl_obj}
 
+    def _assert_journal_chain(self, vault, expected):
+        """Chain-verify the CRL journal and bind its tail to the vault.
+
+        ``load_crl_journal`` already validates contiguity and the entry
+        hash chain; this helper additionally recomputes every entry
+        hash, checks the prev_hash linkage from genesis, and requires
+        the last entry to match the current inventory number and the
+        vault CRL DER hash.
+        """
+        inv = issuer_pki.load_inventory(vault)
+        journal = issuer_pki.load_crl_journal(vault, inv=inv)
+        self.assertIsNotNone(journal)
+        self.assertEqual(
+            [(e["seq"], e["crl_number"], e["kind"], e["op_id"])
+             for e in journal["entries"]],
+            expected)
+        prev_hash = issuer_pki._CRL_GENESIS_PREV_HASH
+        for entry in journal["entries"]:
+            self.assertEqual(entry["prev_hash"], prev_hash)
+            self.assertEqual(entry["entry_hash"],
+                             issuer_pki._crl_journal_entry_hash(entry))
+            prev_hash = entry["entry_hash"]
+        vault_crl = x509.load_pem_x509_crl((vault / "crl.pem").read_bytes())
+        last = journal["entries"][-1]
+        self.assertEqual(last["crl_number"], inv["crl_number"])
+        self.assertEqual(last["crl_sha256"], hashlib.sha256(
+            vault_crl.public_bytes(serialization.Encoding.DER)).hexdigest())
+        return journal
+
     def test_rec2_refresh_consecutive_preserves_revocation_and_leaf(self):
         with temp_guard.exclusive_temp_dir(prefix="bk-reader-rec2-ref-") as td:
             root = Path(td)
@@ -2545,6 +2574,174 @@ class ReaderPkiTests(unittest.TestCase):
             (vault / "crl-journal.json").write_bytes(journal3)
             done = self._refresh(vault, priv, pin, "op-low-ref-6", 3)
             self.assertEqual(done["crl_number"], 4)
+
+    def test_rec2_b1_refresh_revoke_refresh_sequence_keeps_vault_usable(self):
+        # SubQ-B1 regression: refresh (#2) -> revoke (#3) -> second
+        # refresh (#4). The completed refresh intent (to_number=2) must
+        # be inert history once revoke advances the number, not a
+        # permanent "Pending CRL refresh publication" rejection.
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-rec2-b1-seq-") as td:
+            root = Path(td)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            self._assert_journal_chain(vault, [(1, 1, "init", "op-init-1")])
+            _s, _i, _c1, doomed = self._issued(
+                root, vault, priv, op_id="op-b1-doomed")
+            f1 = self._refresh(vault, priv, pin, "op-b1-ref-1", 1)
+            self.assertEqual(f1["crl_number"], 2)
+            self.assertEqual(issuer_pki.load_inventory(vault)["crl_number"], 2)
+            self._assert_journal_chain(
+                vault, [(1, 1, "init", "op-init-1"),
+                        (2, 2, "refresh", "op-b1-ref-1")])
+            revoked = issuer_pki.op_revoke(
+                vault, doomed["leaf_serial"], "superseded", priv,
+                self.recipient_pin, "op-b1-revoke", "approval-b1-revoke",
+                now=NOW, expected_ca_pin=pin, expected_crl_number=2)
+            self.assertEqual(revoked["crl_number"], 3)
+            # The vault must stay usable at #3 despite the intent
+            # still recording to_number=2 (retained inert history).
+            self.assertEqual(issuer_pki.load_inventory(vault)["crl_number"], 3)
+            intent_doc = json.loads(
+                (vault / issuer_pki.CRL_REFRESH_JOURNAL_NAME).read_text())
+            self.assertEqual((intent_doc["op_id"], intent_doc["to_number"]),
+                             ("op-b1-ref-1", 2))
+            self._assert_journal_chain(
+                vault, [(1, 1, "init", "op-init-1"),
+                        (2, 2, "refresh", "op-b1-ref-1"),
+                        (3, 3, "revoke", "op-b1-revoke")])
+            f2 = self._refresh(vault, priv, pin, "op-b1-ref-2", 3)
+            self.assertEqual(f2["crl_number"], 4)
+            self.assertEqual(f2["revoked_serials_count"], 1)
+            self.assertEqual(issuer_pki.load_inventory(vault)["crl_number"], 4)
+            journal = self._assert_journal_chain(
+                vault, [(1, 1, "init", "op-init-1"),
+                        (2, 2, "refresh", "op-b1-ref-1"),
+                        (3, 3, "revoke", "op-b1-revoke"),
+                        (4, 4, "refresh", "op-b1-ref-2")])
+            self.assertEqual(f2["crl_sha256"],
+                             journal["entries"][-1]["crl_sha256"])
+            vault_crl = x509.load_pem_x509_crl((vault / "crl.pem").read_bytes())
+            self.assertEqual(self._crl_revoked_serials(vault_crl),
+                             {doomed["leaf_serial"]})
+
+    def test_rec2_b1_rollback_below_completed_refresh_intent_rejected(self):
+        # SubQ-B1 guardrail: after refresh #2 + revoke #3, restoring an
+        # older inventory+CRL pair (#2 or #1) must still be rejected at
+        # load; the completed-intent tolerance (>= its to_number, tail
+        # bound) must not swallow the regression because the journal
+        # tail (#3) no longer matches the rolled-back pair.
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-rec2-b1-rb-") as td:
+            root = Path(td)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            _s, _i, _c1, doomed = self._issued(
+                root, vault, priv, op_id="op-b1-rb-doomed")
+            inv1 = (vault / "inventory.json").read_bytes()
+            crl1 = (vault / "crl.pem").read_bytes()
+            f1 = self._refresh(vault, priv, pin, "op-b1-rb-ref", 1)
+            self.assertEqual(f1["crl_number"], 2)
+            inv2 = (vault / "inventory.json").read_bytes()
+            crl2 = (vault / "crl.pem").read_bytes()
+            revoked = issuer_pki.op_revoke(
+                vault, doomed["leaf_serial"], "superseded", priv,
+                self.recipient_pin, "op-b1-rb-revoke", "approval-b1-rb-revoke",
+                now=NOW, expected_ca_pin=pin, expected_crl_number=2)
+            self.assertEqual(revoked["crl_number"], 3)
+            self.assertEqual(issuer_pki.load_inventory(vault)["crl_number"], 3)
+            inv3 = (vault / "inventory.json").read_bytes()
+            crl3 = (vault / "crl.pem").read_bytes()
+
+            def restore(inv_bytes, crl_bytes):
+                issuer_pki.write_atomic(vault / "inventory.json", inv_bytes, 0o600)
+                issuer_pki.write_atomic(vault / "crl.pem", crl_bytes, 0o400)
+
+            # Rollback to the intent's own number (#2): rejected.
+            restore(inv2, crl2)
+            with self.assertRaisesRegex(ValueError, "Pending CRL refresh"):
+                issuer_pki.load_inventory(vault)
+            restore(inv3, crl3)
+            self.assertEqual(issuer_pki.load_inventory(vault)["crl_number"], 3)
+            # Rollback below the intent (#1): rejected.
+            restore(inv1, crl1)
+            with self.assertRaisesRegex(ValueError, "Pending CRL refresh"):
+                issuer_pki.load_inventory(vault)
+            # Restoring the current pair loads again; journal untouched.
+            restore(inv3, crl3)
+            self.assertEqual(issuer_pki.load_inventory(vault)["crl_number"], 3)
+            self._assert_journal_chain(
+                vault, [(1, 1, "init", "op-init-1"),
+                        (2, 2, "refresh", "op-b1-rb-ref"),
+                        (3, 3, "revoke", "op-b1-rb-revoke")])
+
+    def test_rec2_b1_incomplete_refresh_intent_blocks_until_resume(self):
+        # SubQ-B1 guardrail: a cut right after the intent is durable
+        # (before inventory/CRL/journal publication) is NOT completed:
+        # ordinary ops and any other op_id stay blocked until the
+        # recorded op_id resumes it, completing the same DER, and a
+        # second resume is idempotent. (Existing cut-after-inventory
+        # coverage stays in test_rec2_refresh_cut_after_inventory_*.)
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-rec2-b1-cut-") as td:
+            root = Path(td)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            self._issued(root, vault, priv, op_id="op-b1-cut-1")
+            pre_ledger = issuer_pki.ledger_sha256(
+                issuer_pki.load_inventory(vault))
+            state = {"cut": True}
+
+            def fault(phase):
+                if phase == "refresh-journal-published" and state["cut"]:
+                    state["cut"] = False
+                    raise RuntimeError("simulated cut")
+            with self.assertRaises(RuntimeError):
+                self._refresh(vault, priv, pin, "op-b1-cut-ref", 1,
+                              fault=fault, approval_ref="approval-b1-cut")
+            # Ordinary loads fail closed on the pending intent...
+            with self.assertRaisesRegex(ValueError, "Pending CRL refresh"):
+                issuer_pki.load_inventory(vault)
+            # ...ordinary issuance stays blocked and writes nothing...
+            staging2 = root / "staging-b1-after-cut"
+            host.generate_csr(staging2, "op-b1-after-cut", now=NOW)
+            out_dir = root / "b1-should-stay-empty"
+            with self.assertRaises(ValueError):
+                issuer_pki.op_issue(
+                    vault, staging2 / "client.csr", out_dir, priv,
+                    self.recipient_pin, "op-b1-after-cut", "approval-x",
+                    now=NOW, expected_ca_pin=pin, expected_crl_number=1)
+            self.assertEqual(list(out_dir.iterdir()), [])
+            # ...and a different op_id cannot start a competing refresh.
+            with self.assertRaisesRegex(ValueError, "different op_id"):
+                self._refresh(vault, priv, pin, "op-b1-other-ref", 1,
+                              approval_ref="approval-b1-cut")
+            # The recorded op_id resumes to exactly the intended DER.
+            out_crl = root / "b1-resumed-crl.pem"
+            resumed = self._refresh(
+                vault, priv, pin, "op-b1-cut-ref", 1, out_crl=out_crl,
+                approval_ref="approval-b1-cut",
+                expected_ledger_sha256=pre_ledger)
+            self.assertEqual(resumed["crl_number"], 2)
+            self.assertEqual(out_crl.read_bytes(),
+                             (vault / "crl.pem").read_bytes())
+            self.assertEqual(resumed["crl_sha256"], hashlib.sha256(
+                x509.load_pem_x509_crl(out_crl.read_bytes()).public_bytes(
+                    serialization.Encoding.DER)).hexdigest())
+            self._assert_journal_chain(
+                vault, [(1, 1, "init", "op-init-1"),
+                        (2, 2, "refresh", "op-b1-cut-ref")])
+            vault_crl_bytes = (vault / "crl.pem").read_bytes()
+            receipt_bytes = (vault / "receipt-refresh-crl.json").read_bytes()
+            # Second resume: same receipt, same bytes, no re-publication.
+            again = self._refresh(
+                vault, priv, pin, "op-b1-cut-ref", 1, out_crl=out_crl,
+                approval_ref="approval-b1-cut",
+                expected_ledger_sha256=pre_ledger)
+            self.assertEqual(again, resumed)
+            self.assertEqual((vault / "crl.pem").read_bytes(), vault_crl_bytes)
+            self.assertEqual(
+                (vault / "receipt-refresh-crl.json").read_bytes(), receipt_bytes)
+            self._assert_journal_chain(
+                vault, [(1, 1, "init", "op-init-1"),
+                        (2, 2, "refresh", "op-b1-cut-ref")])
 
     def _readback_doc(self, rt, dest, pin, generation, number, **over):
         crl_obj = x509.load_pem_x509_crl((dest / "crl.pem").read_bytes())

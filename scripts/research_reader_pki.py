@@ -565,6 +565,42 @@ def _vault_crl_info(vault, ca):
     return raw, int(number), der_sha
 
 
+def _refresh_intent_completed(inv, intent, journal_doc, vault_crl_number,
+                              vault_crl_der_sha):
+    """True when a recorded refresh intent is fully published (SubQ-B1).
+
+    The journal must accredit the intent's own ``to_number`` as a
+    ``refresh`` under the intent's ``op_id`` and DER hash, the inventory
+    must have reached at least that number, and the journal's LAST entry
+    must coincide with the current inventory and vault CRL (number and
+    DER hash). ``>=`` (not equality) is deliberate: a later publication
+    (e.g. a revoke) legitimately advances the number past a completed
+    refresh, which then stays inert history. A rollback of the
+    inventory+CRL pair to (or below) the intent number fails the
+    last-entry check -- or the ``>=`` check below it -- so the intent
+    never swallows a regression, and an intent whose number was never
+    journalized stays pending.
+    """
+    if journal_doc is None or vault_crl_number is None \
+            or vault_crl_der_sha is None:
+        return False
+    if int(inv["crl_number"]) < int(intent["to_number"]):
+        return False
+    entries = journal_doc["entries"]
+    if not entries:
+        return False
+    last = entries[-1]
+    if int(last["crl_number"]) != int(inv["crl_number"]) \
+            or int(last["crl_number"]) != int(vault_crl_number) \
+            or last["crl_sha256"] != vault_crl_der_sha:
+        return False
+    return any(int(e["crl_number"]) == int(intent["to_number"])
+               and e["kind"] == "refresh"
+               and e["op_id"] == intent["op_id"]
+               and e["crl_sha256"] == intent["crl_sha256"]
+               for e in entries)
+
+
 def load_inventory(vault):
     inv = _parse_inventory(vault)
     if inv is None:
@@ -576,6 +612,8 @@ def load_inventory(vault):
     # through (vault_lock -> load_inventory), so a stale CRL can never be
     # re-signed under a lower number.
     crl_path = Path(vault) / "crl.pem"
+    vault_crl_number = None
+    vault_crl_der_sha = None
     if os.path.lexists(crl_path):
         ca = load_ca(vault)
         require(fingerprint(ca) == inv["ca_sha256"],
@@ -596,28 +634,28 @@ def load_inventory(vault):
         require(number == int(inv["crl_number"]),
                 "Inventory/CRL number mismatch (rollback suspected): "
                 "ledger=%s crl=%s" % (inv["crl_number"], number))
+        vault_crl_number = int(number)
+        vault_crl_der_sha = hashlib.sha256(
+            crl.public_bytes(serialization.Encoding.DER)).hexdigest()
     # REC-2: a present CRL journal must chain-validate against this
     # ledger's generation/CA. Absence is tolerated here (legacy vaults and
     # the init-ca window before its journal step); the CRL-publishing ops
     # enforce last-entry accreditation before advancing any number.
     journal_doc = load_crl_journal(vault, inv=inv)
     # REC-2: a recorded refresh intent that is not fully completed
-    # (inventory + vault CRL + journal all binding its number/DER) is a
-    # pending publication: ordinary ops fail closed until the recorded
-    # op_id resumes it. A completed intent is inert history.
+    # (journal accrediting its number/DER, inventory at or past it, and
+    # the journal tail binding the current inventory+vault CRL; see
+    # _refresh_intent_completed) is a pending publication: ordinary ops
+    # fail closed until the recorded op_id resumes it. A completed
+    # intent is inert history, even after a later publication (such as
+    # a revoke) advances the number beyond it; the intent file is
+    # deliberately retained, not renamed away, so the recorded op_id
+    # resume stays idempotent and no cut can strand the vault without
+    # its only intent evidence. The next fresh refresh overwrites it.
     intent = _load_refresh_journal(vault)
     if intent is not None:
-        completed = (
-            journal_doc is not None
-            and int(intent["to_number"]) == int(inv["crl_number"])
-            and os.path.lexists(crl_path)
-            and read_bounded(crl_path)
-            == intent["crl_pem"].encode()
-            and any(int(e["crl_number"]) == int(intent["to_number"])
-                    and e["kind"] == "refresh"
-                    and e["op_id"] == intent["op_id"]
-                    and e["crl_sha256"] == intent["crl_sha256"]
-                    for e in journal_doc["entries"]))
+        completed = _refresh_intent_completed(
+            inv, intent, journal_doc, vault_crl_number, vault_crl_der_sha)
         require(completed,
                 "Pending CRL refresh publication (op %s): ordinary ops "
                 "fail closed; resume refresh-crl with the recorded op_id"
@@ -2018,7 +2056,11 @@ def op_refresh_crl(vault, decrypt_key_path, recipient_pin, op_id, approval_ref,
     is always reused verbatim). A fresh refresh refuses to advance unless
     the CRL journal accredits the current number (last entry number and
     DER hash match inventory and vault CRL); a completed refresh op_id
-    recorded in the journal can never advance the number again.
+    recorded in the journal can never advance the number again. Once
+    the journal accredits a refresh intent, that intent is inert
+    history even if a later publication advances the number beyond it
+    (see ``_refresh_intent_completed``); it is retained, not removed,
+    so its recorded resume stays idempotent.
     """
     now = trunc(now or utcnow())
     require_pin(expected_ca_pin)
@@ -2052,19 +2094,16 @@ def op_refresh_crl(vault, decrypt_key_path, recipient_pin, op_id, approval_ref,
                 resume = True
             else:
                 # A different op may only start once the recorded refresh
-                # is fully completed (inventory, vault CRL and journal all
-                # bind its DER); an incomplete intent blocks every other op.
+                # is fully completed, by the same criterion load_inventory
+                # uses (_refresh_intent_completed): the journal accredits
+                # the intent's number, the inventory is at or past it, and
+                # the journal tail binds the current inventory+vault CRL.
+                # A later publication (e.g. a revoke) advancing the number
+                # past the intent therefore does not resurrect it as
+                # pending; an incomplete intent blocks every other op.
                 journal_doc = load_crl_journal(vault, inv=inv)
-                completed = (
-                    journal_doc is not None
-                    and int(intent["to_number"]) == int(inv["crl_number"])
-                    and int(intent["to_number"]) == int(vault_number)
-                    and intent["crl_pem"].encode() == vault_raw
-                    and any(int(e["crl_number"]) == int(intent["to_number"])
-                            and e["kind"] == "refresh"
-                            and e["op_id"] == intent["op_id"]
-                            and e["crl_sha256"] == intent["crl_sha256"]
-                            for e in journal_doc["entries"]))
+                completed = _refresh_intent_completed(
+                    inv, intent, journal_doc, vault_number, vault_sha)
                 require(completed,
                         "Pending CRL refresh belongs to a different op_id; "
                         "resume it with its recorded op_id")
