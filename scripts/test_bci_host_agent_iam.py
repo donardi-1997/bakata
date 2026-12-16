@@ -359,12 +359,12 @@ class UnitTemplateTests(unittest.TestCase):
 
     def test_executor_unit_is_oneshot_without_timer(self):
         text = self._text("bakata-host-agent-executor@.service")
-        # B-1: the automatic local trigger from the poller signal is
-        # pending (runbook §4); poll-signal itself exists offline.
-        self.assertIn("from the poller signal once the automatic local "
-                      "trigger exists", text)
-        self.assertIn("(pending, runbook §4)", text)
+        # The automatic local trigger exists offline as the .path unit
+        # (runbook §2.6/§4); neither unit is installed.
+        self.assertIn("bakata-host-agent-signal@%i.path", text)
+        self.assertIn("NOT installed, live", text)
         self.assertNotIn("future signal-only poller mode", text)
+        self.assertNotIn("once the automatic local trigger exists", text)
         self.assertIn("Type=oneshot", text)
         self.assertIn("poll --cycles 1", text)
         # m3: --no-stage wires no stage executor, so a writable releases
@@ -379,6 +379,32 @@ class UnitTemplateTests(unittest.TestCase):
         self.assertIn("/srv/bakata/current", text)
         self.assertNotIn("ReadWritePaths=/srv/bakata/current", text)
         self.assertFalse((UNITS / "bakata-host-agent-executor@.timer").exists())
+
+    def test_signal_path_unit_triggers_only_unprivileged_executor(self):
+        text = self._text("bakata-host-agent-signal@.path")
+        self.assertIn("NOT installed", text)
+        # Watches exactly the poller's signal file under the shared
+        # state dir both split units already use.
+        self.assertIn(
+            "PathChanged=/var/lib/bakata/host-agent/signal.json", text)
+        # Activates only the existing unprivileged executor template,
+        # propagating the instance; never the root stage unit.
+        self.assertIn("Unit=bakata-host-agent-executor@%i.service", text)
+        unit_lines = [line for line in text.splitlines()
+                      if line.startswith("Unit=")]
+        self.assertEqual(unit_lines,
+                         ["Unit=bakata-host-agent-executor@%i.service"])
+        # Poll-coherent accuracy and standard enablement.
+        self.assertIn("AccuracySec=120s", text)
+        self.assertIn("WantedBy=multi-user.target", text)
+        self.assertIn("[Path]", text)
+        self.assertIn("[Install]", text)
+        # No shell, no payload handling in the path unit itself.
+        self.assertNotIn("ExecStart=", text)
+        self.assertNotIn("ExecStartPre=", text)
+        self.assertIn("never authority", text)
+        self.assertIn("consumed-signal.json", text)
+        self.assertIn("never deletes or rewrites signal.json", text)
 
 
 class RunbookTests(unittest.TestCase):
@@ -443,6 +469,18 @@ class RunbookTests(unittest.TestCase):
             self.assertIn(needle, self.runbook)
         self.assertNotIn("Modo `poll-signal` del poller y disparo local "
                          "del ejecutor: no implementados", self.runbook)
+
+    def test_runbook_states_signal_path_trigger_offline_not_installed(self):
+        for needle in ("bakata-host-agent-signal@.path", "PathChanged",
+                       "/var/lib/bakata/host-agent/signal.json",
+                       "Unit=bakata-host-agent-executor@%i.service",
+                       "AccuracySec=120s", "consumed-signal.json",
+                       "signal-already-consumed", "implementado offline",
+                       "no instalado"):
+            self.assertIn(needle, self.runbook)
+        # The manual start is no longer the (only) documented trigger.
+        self.assertNotIn("Pendiente: el disparo local automático del "
+                         "ejecutor desde la señal", self.runbook)
 
     def test_ed25519_contract_separates_purposes_and_defers_decisions(self):
         for needle in ("owner-authorization", "verifier-attestation",

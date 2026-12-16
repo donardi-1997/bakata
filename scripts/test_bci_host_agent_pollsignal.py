@@ -190,6 +190,30 @@ def make_signaler(s3, root):
     return signaler, local
 
 
+def simulate_path_unit(root, seen, invoke, *, force=False):
+    """Mirror systemd PathChanged semantics for one watched signal file.
+
+    ``seen`` carries the last delivered signal bytes, like systemd's
+    inotify watch: an absent or unchanged file does not start the unit;
+    a changed (or, with ``force``, spuriously re-fired) file invokes the
+    executor exactly as ``Unit=`` would. The executor-side consumed
+    gate under test lives in ``host_agent_cli`` -- this helper only
+    models when systemd starts the unit, never what it decides.
+    """
+    path = Path(root) / "signal.json"
+    if not path.exists():
+        return {"invoked": False, "reason": "no-signal", "code": None,
+                "rows": []}
+    raw = path.read_bytes()
+    if not force and raw == seen.get("raw"):
+        return {"invoked": False, "reason": "unchanged", "code": None,
+                "rows": []}
+    seen["raw"] = raw
+    code, rows = invoke()
+    return {"invoked": True, "reason": "changed-or-forced",
+            "code": code, "rows": rows}
+
+
 FAKE_SIGNER = (
     "import datetime as dt, json, sys\n"
     "role = sys.argv[1] if len(sys.argv) > 1 else 'poller'\n"
@@ -437,6 +461,245 @@ class PollSignalTests(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit, msg=str(argv)):
                     cli.main(argv)
+
+
+class SignalPathTriggerTests(unittest.TestCase):
+    """Offline .path trigger: exact watch, exactly-once, anti-loop, no signal."""
+
+    def _unit_value(self, text, key):
+        for line in text.splitlines():
+            if line.startswith(key + "="):
+                return line.split("=", 1)[1].strip()
+        self.fail("missing %s= in path unit" % key)
+
+    def _service_state_dir(self, name):
+        text = (AGENT_DIR / "systemd" / name).read_text(encoding="utf-8")
+        for line in text.splitlines():
+            if line.startswith("ExecStart="):
+                return line.split("--state-dir ", 1)[1].split()[0]
+        self.fail("no --state-dir in " + name)
+
+    def _run_executor_poll(self, root, s3, clock, executions, builds):
+        real_agent = cli._agent
+
+        def capturing_agent(args, client, now):
+            agent = real_agent(args, client, now)
+
+            def counting(op):
+                executions.append(op["operation_id"])
+                return {"schema": observe.OBSERVATION_SCHEMA,
+                        "profile": op["parameters"]["profile"],
+                        "captured": clock.now().isoformat()}
+
+            agent.observe = counting
+            return agent
+
+        def counting_client(profile=None):
+            builds.append(1)
+            return s3
+
+        real_local_state = state.LocalState
+
+        def fake_local_state(path, **kwargs):
+            return real_local_state(
+                path, lock_factory=lambda p: NullHandle(),
+                fsync_dir=lambda p: None)
+
+        load = classmethod(
+            lambda cls, path, **kw: identity.HostIdentity(HOST, 1))
+        env = {k: v for k, v in os.environ.items()
+               if k != cli.CREDENTIALS_CONFIG_ENV}
+        stdout = io.StringIO()
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(cli, "_client", counting_client), \
+                patch.object(cli, "_agent", capturing_agent), \
+                patch.object(cli, "_utcnow", clock.now), \
+                patch.object(identity.HostIdentity, "load", load), \
+                patch.object(cli.state, "LocalState", fake_local_state), \
+                contextlib.redirect_stdout(stdout):
+            code = cli.main(["poll", "--no-stage", "--cycles", "1",
+                             "--registry", "unused-registry",
+                             "--state-dir", str(root)])
+        rows = [json.loads(line) for line in stdout.getvalue().splitlines()
+                if line.strip()]
+        return code, rows
+
+    def test_path_unit_watches_exactly_the_poller_signal_file(self):
+        text = (AGENT_DIR / "systemd" / "bakata-host-agent-signal@.path"
+                ).read_text(encoding="utf-8")
+        watched = self._unit_value(text, "PathChanged")
+        poller_dir = self._service_state_dir(
+            "bakata-host-agent-poller@.service")
+        executor_dir = self._service_state_dir(
+            "bakata-host-agent-executor@.service")
+        self.assertEqual(poller_dir, executor_dir)
+        self.assertEqual(watched, poller_dir + "/signal.json")
+        self.assertEqual(self._unit_value(text, "Unit"),
+                         "bakata-host-agent-executor@%i.service")
+        self.assertEqual(int(self._unit_value(text, "AccuracySec")
+                             .rstrip("s")), slot.POLL_SECONDS)
+        self.assertEqual(slot.POLL_SECONDS, 120)
+        self.assertIn("WantedBy=multi-user.target", text)
+        # The PollSignaler really writes that exact relative file.
+        root = Path(tempfile.mkdtemp())
+        s3 = FakeS3()
+        publish(s3, operation())
+        signaler, _local = make_signaler(s3, root)
+        self.assertIs(signaler.signal_once()["signaled"], True)
+        self.assertTrue((root / "signal.json").is_file())
+        self.assertEqual(
+            watched.rsplit("/", 1)[1], (root / "signal.json").name)
+
+    def test_new_signal_fires_executor_once_and_refire_never_reexecutes(self):
+        root = Path(tempfile.mkdtemp())
+        s3 = FakeS3()
+        publish(s3, operation())
+        signaler, local = make_signaler(s3, root)
+        self.assertIs(signaler.signal_once()["signaled"], True)
+        signal = local.local_signal()
+        clock = FakeClock()
+        executions = []
+        builds = []
+        seen = {}
+
+        def invoke():
+            return self._run_executor_poll(root, s3, clock, executions,
+                                           builds)
+
+        first = simulate_path_unit(root, seen, invoke)
+        self.assertTrue(first["invoked"])
+        self.assertEqual(first["code"], 0)
+        self.assertEqual(first["rows"][0]["state"], "succeeded")
+        self.assertEqual(executions, [OP])
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(len(s3.objects[slot.claim_key(HOST, OP)]), 1)
+        self.assertEqual(len(s3.objects[slot.receipt_key(HOST, OP)]), 1)
+        self.assertEqual(make_local(root).high_water(), (1, 1))
+        # Durable consumption mark names the exact signal identity, and
+        # recording it did not touch signal.json (no PathChanged loop).
+        signal_bytes = (root / "signal.json").read_bytes()
+        reopened = make_local(root)
+        self.assertTrue(reopened.signal_consumed(signal))
+        mark = reopened.consumed_signal()
+        self.assertEqual(mark["operation_id"], OP)
+        self.assertEqual(mark["version_id"], signal["version_id"])
+        self.assertEqual(mark["etag"], signal["etag"])
+        self.assertEqual(mark["sha256"], signal["sha256"])
+        self.assertEqual(mark["host_epoch"], signal["host_epoch"])
+        self.assertEqual(mark["sequence"], signal["sequence"])
+        self.assertEqual((root / "signal.json").read_bytes(), signal_bytes)
+
+        # Unchanged signal: systemd does not even start the unit again.
+        again = simulate_path_unit(root, seen, invoke)
+        self.assertFalse(again["invoked"])
+        self.assertEqual(executions, [OP])
+
+        # Spurious re-fire with the same signal: the executor unit is
+        # started, but its gate no-ops before any client/session/Agent.
+        forced = simulate_path_unit(root, seen, invoke, force=True)
+        self.assertTrue(forced["invoked"])
+        self.assertEqual(forced["code"], 0)
+        self.assertEqual(forced["rows"], [{
+            "state": "skipped", "reason": "signal-already-consumed",
+            "operation_id": OP, "executed": False}])
+        self.assertEqual(executions, [OP])
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(len(s3.objects[slot.claim_key(HOST, OP)]), 1)
+        self.assertEqual(len(s3.objects[slot.receipt_key(HOST, OP)]), 1)
+
+        # A genuinely new ready identity signals and fires again, once.
+        publish(s3, operation(sequence=2, operation_id=OTHER_OP))
+        self.assertIs(signaler.signal_once()["signaled"], True)
+        third = simulate_path_unit(root, seen, invoke)
+        self.assertTrue(third["invoked"])
+        self.assertEqual(third["rows"][0]["state"], "succeeded")
+        self.assertEqual(executions, [OP, OTHER_OP])
+        self.assertEqual(len(builds), 2)
+        self.assertEqual(
+            make_local(root).consumed_signal()["operation_id"], OTHER_OP)
+
+    def test_without_signal_no_executor_invocation(self):
+        root = Path(tempfile.mkdtemp())
+        s3 = FakeS3()
+        publish(s3, operation())  # ready in S3, but poller never signaled
+        self.assertFalse((root / "signal.json").exists())
+        executions = []
+        builds = []
+        clock = FakeClock()
+
+        def invoke():
+            return self._run_executor_poll(root, s3, clock, executions,
+                                           builds)
+
+        fired = simulate_path_unit(root, {}, invoke)
+        self.assertEqual(fired, {"invoked": False, "reason": "no-signal",
+                                 "code": None, "rows": []})
+        self.assertEqual(executions, [])
+        self.assertEqual(builds, [])
+        self.assertNotIn(slot.claim_key(HOST, OP), s3.objects)
+        self.assertNotIn(slot.receipt_key(HOST, OP), s3.objects)
+
+    def test_signal_outcome_consumes_only_definitive_outcomes(self):
+        signal = {"operation_id": OP}
+        cases = [
+            ({"state": "succeeded", "operation_id": OP, "receipt": {},
+              "executed": True}, True),
+            ({"state": "blocked", "operation_id": OP, "receipt": {},
+              "executed": False}, True),  # receipt-bearing blocked
+            ({"state": "done", "operation_id": OP, "receipt": None}, True),
+            ({"state": "quarantined", "operation_id": OP,
+              "receipt": None}, True),
+            ({"state": "idle"}, True),  # signaled delivery gone
+            ({"state": "suspended"}, True),
+            ({"state": "unavailable", "reason": "slot-unavailable"}, False),
+            ({"state": "invalid", "reason": "x"}, False),
+            ({"state": "busy", "operation_id": OP, "receipt": None}, False),
+            ({"state": "blocked", "operation_id": OP, "receipt": None,
+              "reason": "claim-not-owned"}, False),
+            ({"state": "blocked", "operation_id": OP, "receipt": None,
+              "reason": "local-state-invalid"}, False),
+            ({"state": "skipped", "operation_id": OP, "receipt": None}, False),
+            # Definitive but for a different operation: not this signal.
+            ({"state": "succeeded", "operation_id": OTHER_OP,
+              "receipt": {}}, False),
+        ]
+        for result, expected in cases:
+            with self.subTest(result=result):
+                self.assertIs(cli._signal_outcome_consumes(result, signal),
+                              expected)
+
+    def test_consumed_signal_mark_fsynced_durable_and_strict(self):
+        root = Path(tempfile.mkdtemp())
+        s3 = FakeS3()
+        publish(s3, operation())
+        signaler, _local = make_signaler(s3, root)
+        self.assertIs(signaler.signal_once()["signaled"], True)
+        fsynced = []
+        local = state.LocalState(
+            root, lock_factory=lambda p: NullHandle(),
+            fsync_dir=lambda p: fsynced.append(p))
+        signal = local.local_signal()
+        self.assertFalse(local.signal_consumed(signal))
+        before = (root / "signal.json").read_bytes()
+        local.mark_signal_consumed(signal, NOW.isoformat())
+        self.assertIn(str(root), [str(p) for p in fsynced])
+        self.assertEqual((root / "signal.json").read_bytes(), before)
+        reopened = state.LocalState(
+            root, lock_factory=lambda p: NullHandle(),
+            fsync_dir=lambda p: None)
+        self.assertTrue(reopened.signal_consumed(signal))
+        self.assertEqual(set(reopened.consumed_signal()), {
+            "schema", "host_id", "host_epoch", "sequence", "operation_id",
+            "version_id", "etag", "sha256", "consumed_at"})
+        other = dict(signal, operation_id=OTHER_OP)
+        self.assertFalse(reopened.signal_consumed(other))
+        # Corrupt mark fails closed, never reads as unconsumed-by-default.
+        bad_root = Path(tempfile.mkdtemp())
+        make_local(bad_root)
+        (bad_root / "consumed-signal.json").write_text('{"schema":"wrong"}')
+        bad = make_local(bad_root)
+        with self.assertRaises(state.StateError):
+            bad.consumed_signal()
 
 
 class CredentialsHelperTests(unittest.TestCase):

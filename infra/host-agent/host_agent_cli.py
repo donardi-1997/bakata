@@ -8,9 +8,16 @@ poller and the executor can be run as separate units with separate sessions.
 ``poll-signal`` is the poller half of the split: it reads only the slot with
 the poller session and writes a local signal. It never builds an executor
 Agent, so no claim, receipt, approval/artifact read or execution can happen
-in the poller process. When the unit provisions
-``BAKATA_HOST_AGENT_CREDENTIALS_CONFIG`` (an absolute, operator-fixed
-credentials config; see ``host_agent_credentials.py``), the provisioned
+in the poller process. The systemd ``.path`` unit watching that signal
+starts the executor unit; its ``poll`` gate then checks the durable
+consumed-signal mark before any S3 client or session is built (already
+consumed = closed ``skipped`` no-op, never a re-execution), and records
+the mark only after a definitive poll outcome. The signal payload itself
+is never authority: a consuming poll still re-reads and re-validates the
+slot and the pinned approval from S3 under the executor session. When the
+unit provisions ``BAKATA_HOST_AGENT_CREDENTIALS_CONFIG`` (an absolute,
+operator-fixed credentials config; see ``host_agent_credentials.py``), the
+provisioned
 signer helper is ensured before any S3 client is built and the session is
 pointed at the helper-maintained 0600 credentials file -- never at a
 default or ``/root/.aws`` file. Without that variable the legacy operator
@@ -168,6 +175,31 @@ def _run_poll_signal(args):
     return 0
 
 
+def _signal_outcome_consumes(result, signal):
+    """True when one poll outcome definitively consumes ``signal``.
+
+    Definitive means the outcome can never need this wake-up again: the
+    slot is now idle/suspended (the signaled delivery is gone), or the
+    signaled operation reached a terminal record -- a published receipt
+    (``succeeded``/``failed``/receipt-bearing ``blocked``), an already
+    existing receipt (``done``), or a durable quarantine by version/hash
+    (``quarantined``). Transient outcomes (``unavailable``, ``busy``,
+    claim/local-state/receipt-read blocks without a receipt, ``skipped``
+    for another unit's type) leave the signal unconsumed so a later
+    start may retry; the Agent high-water/claim/entry invariants still
+    guarantee at-most-once execution either way.
+    """
+    if not isinstance(result, dict):
+        return False
+    if result.get("state") in ("idle", "suspended"):
+        return True
+    if result.get("operation_id") != signal["operation_id"]:
+        return False
+    return (result.get("state") in ("succeeded", "failed", "done",
+                                     "quarantined")
+            or result.get("receipt") is not None)
+
+
 def _add_common(parser, *, suppress=False):
     """Shared options, accepted before or after the subcommand.
 
@@ -264,6 +296,32 @@ def main(argv=None):
         except credentials_helper.CredentialsError as exc:
             print(json.dumps({"error": exc.code}, sort_keys=True))
             return 1
+    # Executor path-trigger gate (``poll`` only; ``run`` -- the combined
+    # and root stage units -- is never signal-gated). Before any client,
+    # session or Agent is built: a signal already named by the durable
+    # consumed-signal mark is a closed no-op, and unreadable signal
+    # custody fails closed. No signal file at all keeps the pre-existing
+    # manual ``poll`` contract (operator start in a sandbox with no
+    # poller); the automatic ``.path`` unit never starts this unit
+    # without a signal change, so that fall-through is manual-only.
+    gate_local = None
+    signal_snapshot = None
+    if args.command == "poll":
+        try:
+            gate_local = state.LocalState(args.state_dir)
+            signal_snapshot = gate_local.local_signal()
+            if signal_snapshot is not None and gate_local.signal_consumed(
+                    signal_snapshot):
+                print(json.dumps(
+                    {"state": "skipped",
+                     "reason": "signal-already-consumed",
+                     "operation_id": signal_snapshot["operation_id"],
+                     "executed": False}, sort_keys=True))
+                return 0
+        except state.StateError as exc:
+            print(json.dumps(
+                {"error": str(exc) or "local-state-invalid"}, sort_keys=True))
+            return 1
     try:
         client = _client(args.profile)
     except credentials_helper.CredentialsError as exc:
@@ -276,6 +334,23 @@ def main(argv=None):
                                 invalid=agent.quarantine_invalid)
         for row in results:
             print(json.dumps(row, sort_keys=True))
+        # Record consumption of the signal snapshot taken at the gate,
+        # only on a definitive outcome (see _signal_outcome_consumes).
+        # ``signal.json`` is deliberately left untouched: deleting or
+        # replacing it would itself fire PathChanged and loop the
+        # ``.path`` unit, while the PollSignaler rewrites it only for a
+        # new ready identity and this mark makes a re-fire a no-op.
+        if signal_snapshot is not None and gate_local is not None and any(
+                _signal_outcome_consumes(row, signal_snapshot)
+                for row in results):
+            try:
+                gate_local.mark_signal_consumed(
+                    signal_snapshot, _utcnow().isoformat())
+            except state.StateError:
+                print(json.dumps(
+                    {"error": "signal-consumption-record-failed"},
+                    sort_keys=True))
+                return 1
         return 0
 
     def report(delivery):
