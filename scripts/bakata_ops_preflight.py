@@ -25,7 +25,7 @@ SCHEMA = "bakata-prod-staging-observation-v1"
 DOCUMENT = "Bakata-Prod-Staging-Observe"
 DOCUMENT_PATH = ROOT / "infra/ssm/Bakata-Prod-Staging-Observe.json"
 BINDING_PATH = ROOT / "infra/ops-control/prod-staging-observe-binding.json"
-BINDING_SCHEMA = "bakata-prod-staging-observe-binding-v1"
+BINDING_SCHEMA = "bakata-prod-staging-observe-binding-v2"
 # Single shared byte limit for the canonical observation: the latch admission
 # (infra/ops-control/release_dispatch_latch.PREFLIGHT_MAX_BYTES) validates the
 # same evidence and a test enforces both sides agree.
@@ -321,7 +321,8 @@ def _plan_pins(plan):
 
 def _validate_binding(binding):
     _exact(binding, ("schema", "account", "region", "document", "document_version",
-                     "document_sha256", "observer_role", "managed_node", "hostname",
+                     "document_sha256", "staging_observe_role", "follow_role",
+                     "managed_node", "hostname",
                      "activation", "execution_authority"))
     if (binding["schema"] != BINDING_SCHEMA or binding["account"] != ACCOUNT
             or binding["region"] != REGION or binding["document"] != DOCUMENT
@@ -330,8 +331,10 @@ def _validate_binding(binding):
         raise ValueError("binding")
     _text(binding["document_version"], re.compile(r"[1-9][0-9]{0,3}"), maximum=4)
     _text(binding["document_sha256"], HEX64, maximum=64)
-    _text(binding["observer_role"], re.compile(r"BakataReleaseProductionObserver"),
-          maximum=64)
+    _text(binding["staging_observe_role"],
+          re.compile(r"BakataReleaseProductionStagingObserve"), maximum=64)
+    _text(binding["follow_role"],
+          re.compile(r"BakataReleaseProductionObserverFollow"), maximum=64)
     expected = destination("production")
     if binding["managed_node"] != expected.managed_instance \
             or binding["hostname"] != expected.hostname:

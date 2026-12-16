@@ -455,15 +455,21 @@ class DispatchLatch:
             raise Blocked("closeout-unverified") from None
         return None
 
-    def inspect(self):
+    def _read_latch(self, version_id=None):
         body = None
         try:
-            obj = self.client.get_object(Bucket=requests.BUCKET, Key=KEY,
-                         ExpectedBucketOwner=requests.ACCOUNT, ChecksumMode="ENABLED")
+            request = {"Bucket": requests.BUCKET, "Key": KEY,
+                       "ExpectedBucketOwner": requests.ACCOUNT,
+                       "ChecksumMode": "ENABLED"}
+            if version_id is not None:
+                request["VersionId"] = _version(version_id)
+            obj = self.client.get_object(**request)
             body = obj["Body"]
             size = obj.get("ContentLength")
             etag = obj.get("ETag")
             version = _version(obj.get("VersionId"))
+            if version_id is not None and version != _version(version_id):
+                raise Blocked("latch-invalid")
             if (type(size) is not int or not 0 < size <= requests.MAX_BYTES
                     or not requests._matches(etag, ETAG)
                     or obj.get("ContentType") != "application/json"
@@ -481,12 +487,34 @@ class DispatchLatch:
         except Exception as exc:
             # NoSuchKey or AccessDenied alone never establishes absence.
             # An explicit complete empty version listing is also required.
-            if body is None and requests._error_code(exc) in ("NoSuchKey", "AccessDenied"):
+            # A pinned-version read never falls back to absence.
+            if (version_id is None and body is None
+                    and requests._error_code(exc) in ("NoSuchKey", "AccessDenied")):
                 return self._prove_absence()
             raise Blocked("latch-read-unverified") from None
         finally:
             if body is not None:
                 body.close()
+
+    def inspect(self):
+        """Current latch claim; ``version_id`` is whatever S3 serves now."""
+        return self._read_latch()
+
+    def inspect_version(self, version_id):
+        """Pinned latch claim read by exact ``VersionId`` (no fallback)."""
+        return self._read_latch(version_id=_version(version_id))
+
+    def current_matches_version(self, version_id):
+        """True iff the current read and the pinned-version read agree.
+
+        Callers must compare row, ETag and VersionId themselves; this helper
+        only proves both reads succeeded and returned identical claims.
+        """
+        pinned = self.inspect_version(version_id)
+        current = self.inspect()
+        if current != pinned or current.get("version_id") != _version(version_id):
+            raise Blocked("latch-version-mismatch")
+        return current
 
     def _write(self, row, previous):
         raw = requests._canonical(_validate(row))
@@ -977,6 +1005,15 @@ class DispatchLatch:
         attestations, one signer, or two signatures of one person/key all
         block. This never rewrites the latch, never enters the success
         ledger and never by itself grants a successor.
+
+        BAJO-3 (chosen branch, documented): the coordinator path requires
+        both ``c15_ref`` pins null at verify time (C15 does not exist yet).
+        If a direct call arrives with non-null pins anyway, this method
+        requires the exact closeout key and the SHA-256 of the canonical
+        closeout result being written (or already stored, sans
+        ``version_id``) to match ``c15_ref.sha256`` before any PUT; the
+        ``version_id`` pin is deliberately not checked before the PUT
+        because S3 assigns it at write time.
         """
         import release_recovery as recovery
         if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
@@ -996,7 +1033,7 @@ class DispatchLatch:
                                               requests.SUB))):
             raise Blocked("closeout-invalid")
         try:
-            baseline = recovery.validate_baseline_decision(baseline_decision)
+            baseline = recovery.validate_baseline_decision_v2(baseline_decision)
             evidence = recovery._validate_current_evidence(current_evidence)
             decision = recovery.validate_current_decision(current_decision)
         except (ValueError, TypeError, KeyError):
@@ -1018,7 +1055,11 @@ class DispatchLatch:
                 or evidence["latch"]["generation_current"] is not True
                 or evidence["latch"]["clock_regressed"] is not False
                 or evidence["receipt_absence"]["present"] is not False
-                or evidence["closeout_absence"]["present"] is not False):
+                or evidence["closeout_absence"]["present"] is not False
+                or evidence["time_anchors"]["latch_updated_at"]
+                != row["updated_at"]
+                or evidence["time_anchors"]["send_command_at"]
+                != baseline["send_command_at"]):
             raise Blocked("closeout-invalid")
         now_text = _stamp(now)
         corte_text = _time_text(t_corte)
@@ -1080,8 +1121,16 @@ class DispatchLatch:
                 now=now_text)
         except dual.ApprovalBlocked:
             raise Blocked("closeout-invalid") from None
-        if verifier_checked["signer_id"] != baseline["verifier_id"]:
+        if verifier_checked["signer_id"] != baseline["verifier"]["subject"]:
             raise Blocked("closeout-invalid")
+        if baseline["owner_decision"]["subject"] != owner_checked["signer_id"]:
+            raise Blocked("closeout-invalid")
+        try:
+            recovery.verify_baseline_decision_signature(
+                baseline, pinned_keys=pinned_keys,
+                verifier=approval_verifier, now=now_text)
+        except Exception:
+            raise Blocked("closeout-invalid") from None
         # The signing owner must be the owner identity bound into the
         # recovery claim authorization, never an arbitrary pinned owner key.
         if (expected_owner_id is not None
@@ -1106,13 +1155,32 @@ class DispatchLatch:
             manifest, manifest_version_id, manifest_sha256,
             correlation_id=row["correlation_id"], epoch=exclusion_epoch)
         existing = self.read_closeout(row["correlation_id"])
+        # BAJO-3: non-null c15_ref pins (direct calls only; the coordinator
+        # path pins both null at verify) must name this exact closeout slot
+        # and the canonical result digest -- checked before any write, and
+        # against the stored row on the idempotent path. version_id is not
+        # checked here: S3 assigns it at PUT time.
+        c15_ref = baseline["owner_decision"]["c15_ref"]
         if existing is not None:
             if existing.get("schema") != EXTRA_CLOSEOUT_SCHEMA:
                 raise Blocked("closeout-conflict")
             if any(existing[key] != result[key]
                    for key in EXTRA_CLOSEOUT_FIELDS - {"closed_at"}):
                 raise Blocked("closeout-conflict")
+            if c15_ref.get("sha256") is not None and (
+                    c15_ref.get("key") != self._closeout_key(
+                        row["correlation_id"])
+                    or c15_ref.get("sha256") != hashlib.sha256(
+                        requests._canonical(
+                            {key: value for key, value in existing.items()
+                             if key != "version_id"})).hexdigest()):
+                raise Blocked("closeout-invalid")
             return existing
+        if c15_ref.get("sha256") is not None and (
+                c15_ref.get("key") != self._closeout_key(row["correlation_id"])
+                or c15_ref.get("sha256") != hashlib.sha256(
+                    requests._canonical(result)).hexdigest()):
+            raise Blocked("closeout-invalid")
         raw = requests._canonical(result)
         checksum = requests._checksum(raw)
         try:

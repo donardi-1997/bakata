@@ -1,0 +1,67 @@
+{
+  "schema": "bakata-prod-staging-observe-proposal-v1",
+  "name": "BakataReleaseProductionStagingObserve",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "role_arn": "arn:aws:iam::765761474007:role/BakataReleaseProductionStagingObserve",
+  "role_status": "proposed-not-created",
+  "trust_policy": null,
+  "activation": false,
+  "execution_authority": false,
+  "granted_by_default": false,
+  "default_grant_note": "NOT granted by default. The default observer cut is follow-only (bakata-prod-observer.proposed.json). This SendCommand capability may only be enabled by a separate owner authorization after the broker allowlist, document hash/version pin and node pin below are provisioned and validated against effective IAM.",
+  "document": {
+    "name": "Bakata-Prod-Staging-Observe",
+    "arn": "arn:aws:ssm:us-east-1:765761474007:document/Bakata-Prod-Staging-Observe",
+    "managed_instance_arn": "arn:aws:ssm:us-east-1:765761474007:managed-instance/mi-00a0a0f9c8820db5c",
+    "version_pin": "infra/ops-control/prod-staging-observe-binding.json (document_version and document_sha256)",
+    "node_pin": "mi-00a0a0f9c8820db5c"
+  },
+  "required_trust": {
+    "principal_role": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher",
+    "principal_note": "protected dispatcher/job identity, distinct from both SSM emitters (BakataReleaseProductionExecution and the historical BakataReleaseProductionDeploy); this role is never assumed by an emitter identity and never grants the deploy document",
+    "condition": {
+      "StringEquals": {
+        "aws:RequestedRegion": "us-east-1"
+      }
+    },
+    "proposed_broker_conditions": {
+      "job_workflow_ref": "refs/heads/main",
+      "environment": "production",
+      "allowlist": "exact document ARN + document version/hash + managed-instance ARN above; the broker must refuse any other document, node or parameter set before calling SendCommand"
+    }
+  },
+  "inline_policy": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "SendStagingObserveDocument",
+        "Effect": "Allow",
+        "Action": "ssm:SendCommand",
+        "Resource": [
+          "arn:aws:ssm:us-east-1:765761474007:document/Bakata-Prod-Staging-Observe",
+          "arn:aws:ssm:us-east-1:765761474007:managed-instance/mi-00a0a0f9c8820db5c"
+        ],
+        "Condition": {
+          "StringEquals": {
+            "aws:RequestedRegion": "us-east-1"
+          }
+        }
+      }
+    ]
+  },
+  "explicitly_absent": [
+    "ssm:GetCommandInvocation (use BakataReleaseProductionObserverFollow)",
+    "ssm:SendCommand on Bakata-Prod-Deploy",
+    "ssm:SendCommand on AWS-RunShellScript",
+    "ssm:StartSession",
+    "ssm:ListCommands",
+    "ssm:ListCommandInvocations",
+    "ssm:CancelCommand",
+    "s3:*",
+    "secretsmanager:*",
+    "iam:*",
+    "kms:Decrypt"
+  ],
+  "notes": "Proposal only, not granted by default. IAM scopes SendCommand to the document and node ARNs but cannot validate document version, hash or command parameters; the broker allowlist and the binding pins (document_version/document_sha256 in prod-staging-observe-binding.json) are therefore load-bearing and remain pending before any live enablement. The previous combined observer proposal carried an unaccounted document ARN (arn:aws:ssm:us-east-1::document/...); it is superseded by this file and must never be provisioned."
+}

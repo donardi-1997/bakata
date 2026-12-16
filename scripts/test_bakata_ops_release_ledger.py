@@ -590,14 +590,14 @@ class DispatchLatchTests(unittest.TestCase):
             allow("ReadPinnedIntake","s3:GetObjectVersion",requests,{"StringEquals":owner}),
             allow("ReadCurrentLatch","s3:GetObject",latch,{"StringEquals":owner}),
             allow("ProveLatchAbsence","s3:ListBucketVersions",arn,
-                  {"StringEquals":dict(owner,**{"s3:prefix":self.latch.KEY}),"NumericLessThanEquals":{"s3:max-keys":"1"}}),
+                  {"StringEquals":dict(owner,**{"s3:prefix":self.latch.KEY}),"NumericEquals":{"s3:max-keys":"1"},"Null":{"s3:delimiter":"true","s3:key-marker":"true","s3:version-id-marker":"true","s3:start-after":"true"}}),
             allow("CreateDispatchHistory","s3:PutObject",history,
                   {"StringEquals":dict(owner,**{"s3:if-none-match":"*","s3:x-amz-server-side-encryption":"AES256"})}),
             allow("ReadDispatchCloseout","s3:GetObject",closeout,{"StringEquals":owner}),
             allow("ReadPinnedDispatchHistory","s3:GetObjectVersion",arn+"/"+self.latch.HISTORY_PREFIX+"*", {"StringEquals":owner}),
             allow("ReadRecoveryDossierVersion","s3:GetObjectVersion",arn+"/"+self.latch.RECOVERY_PREFIX+"*", {"StringEquals":owner}),
             allow("ProveCloseoutAbsence","s3:ListBucketVersions",arn,
-                  {"StringEquals":owner,"StringLike":{"s3:prefix":self.latch.CLOSEOUT_PREFIX+"*.json"},"NumericLessThanEquals":{"s3:max-keys":"1"}}),
+                  {"StringEquals":owner,"StringLike":{"s3:prefix":self.latch.CLOSEOUT_PREFIX+"*.json"},"NumericEquals":{"s3:max-keys":"1"},"Null":{"s3:delimiter":"true","s3:key-marker":"true","s3:version-id-marker":"true","s3:start-after":"true"}}),
             allow("CreateLatch","s3:PutObject",latch,
                   {"StringEquals":dict(owner,**{"s3:if-none-match":"*","s3:x-amz-server-side-encryption":"AES256"}),"Null":{"s3:if-match":"true"}}),
             allow("CompareAndSwapLatch","s3:PutObject",latch,
@@ -622,7 +622,8 @@ class DispatchLatchTests(unittest.TestCase):
         self.assertEqual(statements[3]["Condition"]["StringEquals"]["s3:ResourceAccount"],"765761474007")
         self.assertEqual(statements[3]["Condition"]["StringLike"]["s3:prefix"],
                          "observability/releases/production/dispatch-closeout/*")
-        self.assertEqual(statements[3]["Condition"]["NumericLessThanEquals"]["s3:max-keys"],"1")
+        self.assertEqual(statements[3]["Condition"]["NumericEquals"]["s3:max-keys"],"1")
+        self.assertEqual(statements[3]["Condition"]["Null"]["s3:delimiter"],"true")
         self.assertEqual(statements[4]["Action"],"s3:PutObject")
         self.assertIn("dispatch-closeout/*.json",statements[4]["Resource"])
         self.assertEqual(statements[4]["Condition"]["StringEquals"]["s3:if-none-match"],"*")
@@ -1043,18 +1044,40 @@ class DispatchLatchTests(unittest.TestCase):
         import hashlib
         import release_recovery_coordinator as coordinator
         recovery, dossier = self.dossier()
-        coord = coordinator.RecoveryCoordinator(store=self.store, dossier=dossier)
+        from test_bakata_ops_recovery_coordinator import (
+            SESSION_CONTROL_ARN, SESSION_HOST_ARN, _FakeSigner, _fake_verify,
+            fence_row, signed_authorization)
+        owner_signer = _FakeSigner("owner", self.OWNER, "owner-test-1",
+                                   "ledger-owner-seed")
+        obs_control = _FakeSigner(
+            "observer", "55555555-5555-4555-8555-555555555555",
+            "observer-control-1", "ledger-obs-control-seed")
+        obs_host = _FakeSigner(
+            "observer", "66666666-6666-4666-8666-666666666666",
+            "observer-host-1", "ledger-obs-host-seed")
+        pinned = {
+            "owner": {"owner-test-1": owner_signer.pinned_entry()},
+            "observer": {
+                "observer-control-1": obs_control.pinned_entry(),
+                "observer-host-1": obs_host.pinned_entry()}}
+        coord = coordinator.RecoveryCoordinator(
+            store=self.store, dossier=dossier,
+            approval_verifier=_fake_verify, pinned_keys=pinned)
         old = claim["row"]
         cid = old["correlation_id"]
         stamp = self.now.isoformat()
+        coi = {"requester_id": self.OWNER,
+               "custodian_ids": ["77777777-7777-4777-8777-777777777777"],
+               "implementer_ids": ["88888888-8888-4888-8888-888888888888"],
+               "reviewer_ids": ["99999999-9999-4999-8999-999999999999"]}
         pin = coord.claim(claim, exclusion_epoch=1, reason="owner-requested", now=self.now,
-                          authorization=coordinator.build_authorization(
-                              owner_id=self.OWNER, owner_attestation="b" * 64, epoch=1, now=self.now))
+                          authorization=signed_authorization(
+                              owner_signer, claim, epoch=1, now=self.now, coi=coi))
         coord.fence(pin, command={"command_id": old["command_id"], "status": "failed"},
-                    control=coordinator.build_fence(domain="control", epoch=1,
-                                                    evidence_sha256="c" * 64, now=self.now),
-                    host=coordinator.build_fence(domain="host", epoch=1,
-                                                 evidence_sha256="d" * 64, now=self.now),
+                    control=fence_row(dossier, cid, "control", 1, obs_control,
+                                      SESSION_CONTROL_ARN, now=self.now),
+                    host=fence_row(dossier, cid, "host", 1, obs_host,
+                                   SESSION_HOST_ARN, now=self.now),
                     now=self.now)
         history = self.objects[self.latch.HISTORY_PREFIX + cid + ".json"]
         baseline = self.requests._json(history["raw"])["preflight"]["evidence"]

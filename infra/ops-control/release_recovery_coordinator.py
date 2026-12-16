@@ -35,6 +35,7 @@ import secrets
 
 import release_dispatch_latch as latch
 import release_dual_approval as dual
+import release_observer_evidence as observer
 import release_recovery as recovery
 import release_request_api as requests
 
@@ -55,10 +56,41 @@ AUTHORIZATION_FIELDS = frozenset((
     "execution_authorized"))
 AUTHORIZATION_PURPOSES = frozenset(("recovery-claim", "epoch-reassignment"))
 
+# v2 claim authorization (canonical for new claims): the owner signs the
+# claim payload (this row minus its signature, plus the exact latch pin)
+# with an Ed25519 key pinned outside the dossier *before* anything is
+# written. An opaque hex attestation or a bare CLI owner_id never suffices.
+# The row also binds an independent AWS-side clock anchor and the COI
+# registry (requester/custodians/implementers/reviewers) used to reject a
+# verifier who coincides with any of those roles.
+AUTHORIZATION_SCHEMA_V2 = "bakata-control-recovery-authorization-v2"
+AUTHORIZATION_FIELDS_V2 = frozenset((
+    "schema", "purpose", "owner_id", "epoch", "created_at",
+    "clock_anchor_source", "clock_anchor_request_id", "clock_anchor_digest",
+    "clock_anchor_observed_at", "coi", "owner_signature",
+    "execution_authorized"))
+CLAIM_PURPOSE = "recovery-claim"
+OWNER_SIGNATURE_FIELDS = frozenset((
+    "key_id", "fingerprint", "signature_b64", "signed_at"))
+COI_FIELDS = frozenset((
+    "requester_id", "custodian_ids", "implementer_ids", "reviewer_ids"))
+CLOCK_ANCHOR_SOURCES = frozenset((
+    "cloudtrail-sendcommand", "s3-lastmodified", "ssm-invocation"))
+
 FENCE_SCHEMA = "bakata-control-recovery-fence-v1"
 FENCE_FIELDS = frozenset((
     "schema", "domain", "epoch", "closed", "drained", "evidence_sha256",
     "captured_at", "execution_authorized"))
+# v2 fence rows (canonical for new fences): who closed the domain, under
+# which session and effective-policy fingerprint, with the evidence digest
+# pinned to a signed observer envelope in the dossier. The v1 boolean
+# ``closed``/``drained`` row stays readable via validate_fence_v1 only;
+# ``fence()`` never accepts it.
+FENCE_SCHEMA_V2 = "bakata-control-recovery-fence-v2"
+FENCE_FIELDS_V2 = frozenset((
+    "schema", "domain", "epoch", "closed_by", "session_arn",
+    "policy_fingerprint", "evidence_sha256", "captured_at",
+    "execution_authorized"))
 
 # Fresh per-case challenge minted by the fence itself (CSPRNG) and recorded
 # as an evidence blob referenced by the recovery-fenced event. The
@@ -164,15 +196,49 @@ def validate_case(row):
 
 # --- closed evidence rows ---------------------------------------------------
 
-def build_authorization(*, owner_id, owner_attestation, epoch, now,
-                        purpose="recovery-claim"):
+def validate_coi(row):
+    if type(row) is not dict or set(row) != COI_FIELDS:
+        raise ValueError("invalid-coi")
+    if not _sub(row.get("requester_id")):
+        raise ValueError("invalid-coi")
+    for key in ("custodian_ids", "implementer_ids", "reviewer_ids"):
+        values = row.get(key)
+        if (type(values) is not list
+                or values != sorted(set(values))
+                or not all(_sub(item) for item in values)):
+            raise ValueError("invalid-coi")
+    return row
+
+
+def coi_subjects(coi):
+    coi = validate_coi(coi)
+    subjects = {coi["requester_id"]}
+    for key in ("custodian_ids", "implementer_ids", "reviewer_ids"):
+        subjects.update(coi[key])
+    return subjects
+
+
+def build_authorization(*, owner_id, epoch, now, clock_anchor_source,
+                        clock_anchor_request_id, clock_anchor_digest,
+                        clock_anchor_observed_at, coi, key_id, fingerprint,
+                        signature_b64, signed_at, purpose="recovery-claim"):
+    """Assemble a v2 claim authorization (the signature is made outside)."""
     return validate_authorization({
-        "schema": AUTHORIZATION_SCHEMA, "purpose": purpose, "owner_id": owner_id,
-        "owner_attestation": owner_attestation, "epoch": epoch,
-        "created_at": _time(now), "execution_authorized": False})
+        "schema": AUTHORIZATION_SCHEMA_V2, "purpose": purpose,
+        "owner_id": owner_id, "epoch": epoch, "created_at": _time(now),
+        "clock_anchor_source": clock_anchor_source,
+        "clock_anchor_request_id": clock_anchor_request_id,
+        "clock_anchor_digest": clock_anchor_digest,
+        "clock_anchor_observed_at": _time(clock_anchor_observed_at),
+        "coi": coi,
+        "owner_signature": {
+            "key_id": key_id, "fingerprint": fingerprint,
+            "signature_b64": signature_b64, "signed_at": _time(signed_at)},
+        "execution_authorized": False})
 
 
-def validate_authorization(row):
+def validate_authorization_v1(row):
+    """Legacy opaque-attestation authorization; readability only."""
     if (type(row) is not dict or set(row) != AUTHORIZATION_FIELDS
             or row.get("schema") != AUTHORIZATION_SCHEMA
             or row.get("purpose") not in AUTHORIZATION_PURPOSES
@@ -185,20 +251,105 @@ def validate_authorization(row):
     return row
 
 
-def build_fence(*, domain, epoch, evidence_sha256, now):
+def validate_authorization(row):
+    """Canonical v2 authorization; v1 rows are rejected here."""
+    if (type(row) is not dict or set(row) != AUTHORIZATION_FIELDS_V2
+            or row.get("schema") != AUTHORIZATION_SCHEMA_V2
+            or row.get("purpose") not in AUTHORIZATION_PURPOSES
+            or not _sub(row.get("owner_id"))
+            or type(row.get("epoch")) is not int or not 0 < row["epoch"] < 10**16
+            or row.get("clock_anchor_source") not in CLOCK_ANCHOR_SOURCES
+            or not requests._matches(row.get("clock_anchor_request_id"),
+                                    observer.REQUEST_ID)
+            or not _hex(row.get("clock_anchor_digest"))
+            or row.get("execution_authorized") is not False
+            or _time(row.get("created_at")) != row.get("created_at")
+            or _time(row.get("clock_anchor_observed_at"))
+            != row.get("clock_anchor_observed_at")):
+        raise ValueError("invalid-authorization")
+    validate_coi(row.get("coi"))
+    signature = row.get("owner_signature")
+    if (type(signature) is not dict or set(signature) != OWNER_SIGNATURE_FIELDS
+            or not requests._matches(signature.get("key_id"), dual.KEY_ID)
+            or not _hex(signature.get("fingerprint"))
+            or not isinstance(signature.get("signature_b64"), str)
+            or _time(signature.get("signed_at")) != signature.get("signed_at")):
+        raise ValueError("invalid-authorization")
+    import base64 as _base64
+    import binascii as _binascii
+    try:
+        decoded = _base64.b64decode(signature["signature_b64"], validate=True)
+    except (_binascii.Error, ValueError, TypeError):
+        raise ValueError("invalid-authorization") from None
+    # An empty signature is shape-only (pre-signing assembly); the claim
+    # path always runs the Ed25519 check, which rejects it.
+    if signature["signature_b64"] != "" and (
+            len(decoded) != 64
+            or _base64.b64encode(decoded).decode() != signature["signature_b64"]):
+        raise ValueError("invalid-authorization")
+    if dt.datetime.fromisoformat(signature["signed_at"]) > \
+            dt.datetime.fromisoformat(row["created_at"]):
+        raise ValueError("invalid-authorization")
+    return row
+
+
+def claim_payload_sha256(authorization, latch_claim):
+    """Digest the owner signs for a claim: authorization + exact latch pin."""
+    auth = validate_authorization(authorization)
+    if (type(latch_claim) is not dict
+            or set(latch_claim) != {"row", "etag", "version_id"}):
+        raise ValueError("invalid-claim")
+    row = latch._validate(latch_claim["row"])
+    unsigned = dict(auth, owner_signature=dict(
+        auth["owner_signature"], signature_b64=""))
+    return _sha(_raw({
+        "authorization": unsigned,
+        "latch": {
+            "correlation_id": row["correlation_id"],
+            "generation": row["generation"],
+            "command_id": row["command_id"],
+            "version_id": latch._version(latch_claim["version_id"]),
+            "etag": latch_claim["etag"],
+            "sha256": _sha(_raw(row))}}))
+
+
+def build_fence(*, domain, epoch, closed_by, session_arn,
+                policy_fingerprint, evidence_sha256, now):
     return validate_fence({
-        "schema": FENCE_SCHEMA, "domain": domain, "epoch": epoch,
-        "closed": True, "drained": True, "evidence_sha256": evidence_sha256,
+        "schema": FENCE_SCHEMA_V2, "domain": domain, "epoch": epoch,
+        "closed_by": closed_by, "session_arn": session_arn,
+        "policy_fingerprint": policy_fingerprint,
+        "evidence_sha256": evidence_sha256,
         "captured_at": _time(now), "execution_authorized": False})
 
 
-def validate_fence(row):
+def validate_fence_v1(row):
+    """Legacy boolean fence row; readability only, never accepted anew."""
     if (type(row) is not dict or set(row) != FENCE_FIELDS
             or row.get("schema") != FENCE_SCHEMA
             or row.get("domain") not in FENCE_DOMAINS
             or type(row.get("epoch")) is not int or not 0 < row["epoch"] < 10**16
             or row.get("closed") is not True or row.get("drained") is not True
             or not _hex(row.get("evidence_sha256"))
+            or row.get("execution_authorized") is not False
+            or _time(row.get("captured_at")) != row.get("captured_at")):
+        raise ValueError("invalid-fence")
+    return row
+
+
+def validate_fence(row):
+    """Canonical v2 fence row: closed_by/session/policy/evidence pinned."""
+    if (type(row) is not dict or set(row) != FENCE_FIELDS_V2
+            or row.get("schema") != FENCE_SCHEMA_V2
+            or row.get("domain") not in FENCE_DOMAINS
+            or type(row.get("epoch")) is not int or not 0 < row["epoch"] < 10**16
+            or not _sub(row.get("closed_by"))
+            or not requests._matches(row.get("session_arn"),
+                                    observer.SESSION_ARN)
+            or not _hex(row.get("policy_fingerprint"))
+            or row.get("policy_fingerprint") == "0" * 64
+            or not _hex(row.get("evidence_sha256"))
+            or row.get("evidence_sha256") == "0" * 64
             or row.get("execution_authorized") is not False
             or _time(row.get("captured_at")) != row.get("captured_at")):
         raise ValueError("invalid-fence")
@@ -489,11 +640,37 @@ class RecoveryCoordinator:
                 or current.get("version_id") != claim["latch_version_id"]
                 or _sha(_raw(current["row"])) != claim["latch_sha256"]):
             raise RecoveryBlocked("recovery-stale", "latch-etag-changed")
+        # F5: cotejar la lectura corriente contra la lectura por VersionId.
+        # The current read alone could be served a different version with
+        # the same ETag in a confused/ABA scenario; both reads must agree
+        # byte for byte on row, ETag and VersionId. A store without the
+        # pinned read cannot prove this and blocks here.
+        inspect_version = getattr(self.store, "inspect_version", None)
+        if inspect_version is None:
+            raise RecoveryBlocked("recovery-stale", "latch-etag-changed")
+        try:
+            pinned = inspect_version(claim["latch_version_id"])
+        except Exception:
+            raise RecoveryBlocked("recovery-stale", "latch-etag-changed") from None
+        if pinned != current:
+            raise RecoveryBlocked("recovery-stale", "latch-etag-changed")
 
     def _require_clock(self, case, now):
         text = _time(now)
         floor = case["events"][-1]["created_at"] if case["events"] else \
             case["claim"]["created_at"]
+        # Independent AWS-side anchor (F18): ``now`` may not precede the
+        # instant attested by the claim's clock anchor either. Before the
+        # first event the anchor was already checked in ``claim`` itself.
+        if case["events"]:
+            try:
+                anchor = self._read_claim_authorization(case)[
+                    "clock_anchor_observed_at"]
+            except Exception:
+                anchor = None
+            if anchor is not None and dt.datetime.fromisoformat(anchor) > \
+                    dt.datetime.fromisoformat(floor):
+                floor = anchor
         if dt.datetime.fromisoformat(text) < dt.datetime.fromisoformat(floor):
             raise RecoveryBlocked("recovery-stale", "clock-regressed")
         return text
@@ -590,8 +767,8 @@ class RecoveryCoordinator:
                 case["claim"]["correlation_id"], digest)
             row = requests._json(_content(slot))
             schema = row.get("schema") if type(row) is dict else None
-            if schema == recovery.BASELINE_DECISION_SCHEMA:
-                found["baseline_decision"] = recovery.validate_baseline_decision(row)
+            if schema == recovery.BASELINE_DECISION_SCHEMA_V2:
+                found["baseline_decision"] = recovery.validate_baseline_decision_v2(row)
             elif schema == recovery.CURRENT_EVIDENCE_SCHEMA:
                 found["current_evidence"] = recovery._validate_current_evidence(row)
             elif schema == recovery.CURRENT_DECISION_SCHEMA:
@@ -617,6 +794,30 @@ class RecoveryCoordinator:
         if set(found) != {"owner", "verifier"}:
             raise latch.Blocked("recovery-approval-unverified")
         return found["owner"], found["verifier"]
+
+    def _fence_rows_by_domain(self, case, fence_event):
+        """The two v2 fence rows recorded by this case's fence event."""
+        cid = case["claim"]["correlation_id"]
+        found = {}
+        for digest in fence_event.get("evidence") or []:
+            try:
+                slot = self.dossier.read_evidence(cid, digest)
+                row = requests._json(_content(slot))
+            except Exception:
+                continue
+            if type(row) is not dict or row.get("schema") != FENCE_SCHEMA_V2:
+                continue
+            try:
+                checked = validate_fence(row)
+            except ValueError:
+                raise RecoveryBlocked("recovery-invalid",
+                                      "evidence-invalid") from None
+            if checked["domain"] in found:
+                raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+            found[checked["domain"]] = checked
+        if set(found) != set(FENCE_DOMAINS):
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+        return found
 
     def _read_fence_challenge(self, case, fence_event):
         """The single fresh challenge recorded by this case's fence event."""
@@ -677,6 +878,9 @@ class RecoveryCoordinator:
         if case is not None:
             authorization = self._read_claim_authorization(case)
             if checked[0]["signer_id"] != authorization["owner_id"]:
+                raise RecoveryBlocked("recovery-unauthorized",
+                                      "authorization-mismatch")
+            if checked[1]["signer_id"] in coi_subjects(authorization["coi"]):
                 raise RecoveryBlocked("recovery-unauthorized",
                                       "authorization-mismatch")
         start = dt.datetime.fromisoformat(reservation["window_start"])
@@ -759,6 +963,39 @@ class RecoveryCoordinator:
         auth = validate_authorization(authorization)
         if auth["epoch"] != exclusion_epoch:
             raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
+        # COI at claim: the signing owner may not be a registered reviewer
+        # or implementer of this case.
+        if (auth["owner_id"] in auth["coi"]["reviewer_ids"]
+                or auth["owner_id"] in auth["coi"]["implementer_ids"]):
+            raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
+        # Independent clock anchor: the claim instant may not precede the
+        # AWS-side instant attested in the authorization.
+        now_text = _time(now)
+        if dt.datetime.fromisoformat(now_text) < \
+                dt.datetime.fromisoformat(auth["clock_anchor_observed_at"]):
+            raise RecoveryBlocked("recovery-stale", "clock-regressed")
+        # F6: verify the owner's Ed25519 signature over the claim payload
+        # (authorization + exact latch pin) against keys pinned outside the
+        # dossier, BEFORE any write. A bare owner_id or opaque attestation
+        # never reaches storage.
+        signature = auth["owner_signature"]
+        synthetic = {
+            "schema": dual.SCHEMA, "purpose": CLAIM_PURPOSE, "role": "owner",
+            "signer_id": auth["owner_id"], "key_id": signature["key_id"],
+            "fingerprint": signature["fingerprint"],
+            "payload_sha256": claim_payload_sha256(auth, latch_claim),
+            "signature_b64": signature["signature_b64"],
+            "signed_at": signature["signed_at"],
+            "execution_authorized": False}
+        try:
+            dual.verify_one(
+                synthetic, role="owner", purpose=CLAIM_PURPOSE,
+                expected_payload_sha256=synthetic["payload_sha256"],
+                pinned_keys=self.pinned_keys,
+                verifier=self.approval_verifier, now=now_text)
+        except (dual.ApprovalBlocked, ValueError, TypeError, KeyError):
+            raise RecoveryBlocked("recovery-unauthorized",
+                                  "authorization-mismatch") from None
         cid = latch_claim["row"]["correlation_id"]
         if self.store.read_closeout(cid) is not None:
             raise RecoveryBlocked("recovery-conflict", "closeout-present")
@@ -827,6 +1064,34 @@ class RecoveryCoordinator:
             checked = validate_fence(row)
             if checked["domain"] != name or checked["epoch"] != epoch:
                 raise RecoveryBlocked("recovery-invalid", "record-invalid")
+            # F2: the fence evidence digest is validated against the signed
+            # observer envelope pinned in the dossier -- never a free digest
+            # or boolean. The envelope's session must be the fence session,
+            # its subject must be the fence row's closed_by, and its signed
+            # payload must carry closed_by/policy_fingerprint equal to the
+            # fence row (MEDIO-1). A generic payload lacking them blocks by
+            # absence (.get), not by KeyError.
+            try:
+                slot = self.dossier.read_evidence(
+                    claim["correlation_id"], checked["evidence_sha256"])
+                observation = observer.verify_observation(
+                    requests._json(_content(slot)),
+                    pinned_keys=self.pinned_keys,
+                    verifier=self.approval_verifier, now=_time(now))
+            except Exception:
+                raise RecoveryBlocked("recovery-invalid",
+                                      "evidence-invalid") from None
+            payload = observation["payload"]
+            if (observation["session_arn"] != checked["session_arn"]
+                    or observation.get("subject") != checked.get("closed_by")
+                    or payload.get("domain") != name
+                    or payload.get("epoch") != epoch
+                    or payload.get("closed_by") != checked.get("closed_by")
+                    or payload.get("policy_fingerprint")
+                    != checked.get("policy_fingerprint")
+                    or dt.datetime.fromisoformat(observation["captured_at"])
+                    > dt.datetime.fromisoformat(checked["captured_at"])):
+                raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
             blob = self.dossier.put_evidence(claim["correlation_id"], _raw(checked))
             evidence.append(blob["sha256"])
         if reassignment_row is not None:
@@ -860,12 +1125,28 @@ class RecoveryCoordinator:
 
     def _read_claim_authorization(self, case):
         first = case["events"][0] if case["events"] else None
-        if (first is None or first["state"] != "recovery-claimed"
-                or len(first["evidence"]) != 1):
+        if first is None or first["state"] != "recovery-claimed":
             raise latch.Blocked("recovery-authorization-missing")
-        slot = self.dossier.read_evidence(case["claim"]["correlation_id"],
-                                          first["evidence"][0])
-        return validate_authorization(requests._json(_content(slot)))
+        for digest in first["evidence"]:
+            slot = self.dossier.read_evidence(
+                case["claim"]["correlation_id"], digest)
+            try:
+                row = requests._json(_content(slot))
+            except Exception:
+                continue
+            if type(row) is dict and row.get("schema") == AUTHORIZATION_SCHEMA_V2:
+                return validate_authorization(row)
+        raise latch.Blocked("recovery-authorization-missing")
+
+    def _require_verifier_independent(self, case, verifier_id):
+        """COI (F17): the verifier may coincide with no registered party."""
+        authorization = self._read_claim_authorization(case)
+        if (not _sub(verifier_id)
+                or verifier_id == authorization["owner_id"]
+                or verifier_id in coi_subjects(authorization["coi"])):
+            raise RecoveryBlocked("recovery-unauthorized",
+                                  "authorization-mismatch")
+        return authorization
 
     def _require_baseline(self, case, current, host):
         """The baseline must be the pre-send admission of this exact release."""
@@ -926,6 +1207,10 @@ class RecoveryCoordinator:
             raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
         owner = self._read_claim_authorization(case)
         if verifier.get("id") == owner["owner_id"]:
+            raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
+        # COI (F17): a verifier registered as requester, custodian,
+        # implementer or reviewer of this case is not independent.
+        if verifier.get("id") in coi_subjects(owner["coi"]):
             raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
         ssm = evidence.get("ssm") if type(evidence) is dict else None
         if type(ssm) is not dict or type(expected_ssm) is not dict or set(
@@ -1077,6 +1362,11 @@ class RecoveryCoordinator:
                 or approval["manifest_sha256"] != case["events"][-1]["manifest_sha256"]
                 or approval["owner_id"] == verifier["verifier_id"]):
             raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
+        claim_auth = self._read_claim_authorization(case)
+        if (verifier["verifier_id"] in coi_subjects(claim_auth["coi"])
+                or approval["owner_id"] in claim_auth["coi"]["reviewer_ids"]
+                or approval["owner_id"] in claim_auth["coi"]["implementer_ids"]):
+            raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
         revalidation = validate_revalidation(revalidation)
         host_digests = {entry["sha256"] for entry in manifest["entries"]
                         if entry["source"] == "host-observation"}
@@ -1149,6 +1439,13 @@ class RecoveryCoordinator:
         Requires a decided irreconstructible baseline (never a current
         snapshot presented as history, never a filled v1 admission) and a
         complete current-state PASS at/after the fence. This grants nothing.
+
+        BAJO-3 (chosen branch, documented): at this instant C15 does not
+        exist yet, so both pins of ``owner_decision.c15_ref``
+        (``version_id``/``sha256``) must be null here. A direct latch call
+        carrying non-null pins is handled in
+        ``closeout_failed_insufficient_evidence`` (exact closeout key +
+        canonical-result SHA-256 before writing, no pre-PUT version check).
         """
         case = self._case_after(pin)
         if case["state"] == "extraordinary-evidence-verified":
@@ -1161,7 +1458,7 @@ class RecoveryCoordinator:
                 artifacts = self._read_cut_artifacts(case)
                 manifest, _slot = self._read_extraordinary_manifest(
                     case, case["events"][-1]["manifest_sha256"], "cut")
-                baseline = recovery.validate_baseline_decision(
+                baseline = recovery.validate_baseline_decision_v2(
                     baseline_decision)
                 evidence = recovery._validate_current_evidence(
                     current_evidence)
@@ -1178,8 +1475,12 @@ class RecoveryCoordinator:
                     or evidence != artifacts["current_evidence"]
                     or decision != artifacts["current_decision"]
                     or rebuilt != manifest
+                    or baseline["owner_decision"]["c15_ref"].get("version_id")
+                    is not None
+                    or baseline["owner_decision"]["c15_ref"].get("sha256")
+                    is not None
                     or verifier_id
-                    != artifacts["baseline_decision"]["verifier_id"]):
+                    != artifacts["baseline_decision"]["verifier"]["subject"]):
                 raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
             return {"state": "extraordinary-evidence-verified",
                     "ordinal": case["ordinal"], "epoch": case["epoch"],
@@ -1191,18 +1492,52 @@ class RecoveryCoordinator:
         owner = self._read_claim_authorization(case)
         if (not _sub(verifier_id) or verifier_id == owner["owner_id"]):
             raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
+        # COI (F17): the current-state verifier may coincide with none of
+        # the requester, custodians, implementers or reviewers.
+        if verifier_id in coi_subjects(owner["coi"]):
+            raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
         try:
-            baseline = recovery.validate_baseline_decision(baseline_decision)
+            baseline = recovery.validate_baseline_decision_v2(baseline_decision)
             evidence = recovery._validate_current_evidence(current_evidence)
         except (ValueError, TypeError, KeyError):
             raise RecoveryBlocked("recovery-invalid", "evidence-invalid") from None
-        if (baseline["verifier_id"] != verifier_id
+        # BAJO-3: C15 does not exist at verify time, so both c15_ref pins
+        # must be null. Non-null pins block here, before any signature or
+        # blob read can be mistaken for proof of a future closeout.
+        if (baseline["verifier"]["subject"] != verifier_id
+                or baseline["owner_decision"]["subject"] != owner["owner_id"]
+                or baseline["owner_decision"]["c15_ref"].get("version_id")
+                is not None
+                or baseline["owner_decision"]["c15_ref"].get("sha256")
+                is not None
                 or baseline["correlation_id"] != claim["correlation_id"]
                 or baseline["generation"] != claim["old_generation"]
                 or baseline["latch_version_id"] != claim["latch_version_id"]
                 or baseline["latch_etag"] != claim["latch_etag"]
-                or baseline["latch_sha256"] != claim["latch_sha256"]):
+                or baseline["latch_sha256"] != claim["latch_sha256"]
+                or dt.datetime.fromisoformat(baseline["created_at"])
+                > dt.datetime.fromisoformat(_time(now))):
             raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+        # F1: verify the verifier's Ed25519 signature over the inventory,
+        # then read and parse every pinned per-source evidence blob. A
+        # source entry without its blob (or with a non-PASS disguised as
+        # PASS, already rejected by the v2 validator) blocks here.
+        try:
+            recovery.verify_baseline_decision_signature(
+                baseline, pinned_keys=self.pinned_keys,
+                verifier=self.approval_verifier, now=_time(now))
+        except Exception:
+            raise RecoveryBlocked("recovery-unauthorized",
+                                  "authorization-mismatch") from None
+        for entry in baseline["source_entries"]:
+            try:
+                pinned = self.dossier.read_pinned(
+                    entry["evidence_key"], version_id=entry["version_id"],
+                    sha256=entry["sha256"])
+                recovery.parse_evidence(pinned["raw"])
+            except Exception:
+                raise RecoveryBlocked("recovery-invalid",
+                                      "evidence-invalid") from None
         decision = recovery.evaluate_current_state(evidence)
         if decision["decision"] != "current-state-verified":
             raise RecoveryBlocked(decision["reason"], decision["detail"])
@@ -1217,12 +1552,31 @@ class RecoveryCoordinator:
                 or evidence["challenge"] != fence_challenge
                 or evidence["challenge"] == claim["correlation_id"]):
             raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
-        if not (dt.datetime.fromisoformat(fence_event["created_at"])
-                <= dt.datetime.fromisoformat(evidence["t_corte"])
-                <= dt.datetime.fromisoformat(_time(now))
-                and dt.datetime.fromisoformat(current["row"]["updated_at"])
-                <= dt.datetime.fromisoformat(evidence["t_corte"])):
+        # F15/F18: reconcile the three instants as separate facts. The
+        # latch ``updated_at`` is a runner-written timestamp, not a verified
+        # AWS instant; the SendCommand and S3 LastModified anchors come
+        # from AWS-side sources. The cut must follow the fence and cover
+        # every anchor, and the runner anchor must equal the live row.
+        anchors = evidence["time_anchors"]
+        if (anchors["latch_updated_at"] != current["row"]["updated_at"]
+                or anchors["send_command_at"] != baseline["send_command_at"]
+                or not (dt.datetime.fromisoformat(fence_event["created_at"])
+                        <= dt.datetime.fromisoformat(evidence["t_corte"])
+                        <= dt.datetime.fromisoformat(_time(now))
+                        and all(dt.datetime.fromisoformat(anchors[key])
+                                <= dt.datetime.fromisoformat(evidence["t_corte"])
+                                for key in anchors))):
             raise RecoveryBlocked("recovery-stale", "clock-regressed")
+        # The current-evidence fence summary must equal the durable v2
+        # fence rows recorded by the fence event, field for field.
+        fence_rows = self._fence_rows_by_domain(case, fence_event)
+        expected_fence = {
+            domain: {key: fence_rows[domain][key] for key in (
+                "closed_by", "session_arn", "policy_fingerprint",
+                "evidence_sha256")}
+            for domain in ("control", "host")}
+        if evidence["fence"] != expected_fence:
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
         if (type(entries) not in (list, tuple) or not entries
                 or len(entries) > recovery.MAX_MANIFEST_ENTRIES):
             raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
@@ -1291,6 +1645,12 @@ class RecoveryCoordinator:
         if (type(owner_approval) is not dict
                 or owner_approval.get("signer_id")
                 != authorization["owner_id"]):
+            raise RecoveryBlocked("recovery-unauthorized",
+                                  "authorization-mismatch")
+        if (type(verifier_approval) is not dict
+                or verifier_approval.get("signer_id") is None
+                or verifier_approval.get("signer_id")
+                in coi_subjects(authorization["coi"])):
             raise RecoveryBlocked("recovery-unauthorized",
                                   "authorization-mismatch")
         artifacts = self._read_cut_artifacts(case)

@@ -40,8 +40,14 @@
             "s3:ResourceAccount": "765761474007",
             "s3:prefix": "observability/releases/production/dispatch-latch.json"
           },
-          "NumericLessThanEquals": {
+          "NumericEquals": {
             "s3:max-keys": "1"
+          },
+          "Null": {
+            "s3:delimiter": "true",
+            "s3:key-marker": "true",
+            "s3:version-id-marker": "true",
+            "s3:start-after": "true"
           }
         }
       },
@@ -103,8 +109,14 @@
           "StringLike": {
             "s3:prefix": "observability/releases/production/dispatch-closeout/*.json"
           },
-          "NumericLessThanEquals": {
+          "NumericEquals": {
             "s3:max-keys": "1"
+          },
+          "Null": {
+            "s3:delimiter": "true",
+            "s3:key-marker": "true",
+            "s3:version-id-marker": "true",
+            "s3:start-after": "true"
           }
         }
       },

@@ -22,7 +22,10 @@
       "session_name_pattern": "bakata-gen15-succession-${successor_cid}",
       "max_session_duration_seconds": 900,
       "mfa_required": true,
-      "parameters": ["predecessor_cid", "successor_cid"],
+      "parameters": [
+        "predecessor_cid",
+        "successor_cid"
+      ],
       "required_caller": "protected production run with separate owner deployment authorization; this session is never granted to the recovery adapter or the host",
       "inline_policy_template": {
         "Version": "2012-10-17",
@@ -93,7 +96,13 @@
             }
           }
         ]
-      }
+      },
+      "trust_condition": {
+        "Bool": {
+          "aws:MultiFactorAuthPresent": "true"
+        }
+      },
+      "trust_condition_note": "MFA is required in the role trust itself; mfa_required metadata alone is not an IAM condition. A protected-job broker must additionally pin its workflow ref/environment."
     }
   },
   "explicitly_absent": [

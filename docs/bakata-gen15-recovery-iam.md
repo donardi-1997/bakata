@@ -89,7 +89,7 @@ listing is.
 ## 4. Follow live of the deploy command (M11)
 
 `scripts/bakata_ops_dispatch.py` follows the deploy command with the SSM client
-built from `BakataReleaseProductionObserver`. The previous observer proposal
+built from `BakataReleaseProductionObserverFollow`. The previous observer proposal
 conditioned `ssm:GetCommandInvocation` on
 `ssm:resourceTag/bakata-role = prod-staging-observe`. That condition cannot
 work: the AWS Service Authorization Reference lists **no resource types and no
@@ -105,9 +105,20 @@ minimum AWS actually supports:
  "Condition": {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}}
 ```
 
-The role is unchanged otherwise: it can `SendCommand` only the fixed
-`Bakata-Prod-Staging-Observe` document to `mi-00a0a0f9c8820db5c`, and it still
-cannot send `Bakata-Prod-Deploy` or `AWS-RunShellScript`. The sender
+Gen16 hardening splits the combined observer into two proposals. The
+follow role above grants **no** `SendCommand` and is the default cut.
+Sending the staging-observe document is the separate
+`BakataReleaseProductionStagingObserve` proposal
+(`infra/iam/bakata-prod-staging-observe.proposed.json`,
+`granted_by_default=false`), scoped only to
+`arn:aws:ssm:us-east-1:765761474007:document/Bakata-Prod-Staging-Observe`
+and `arn:aws:ssm:us-east-1:765761474007:managed-instance/mi-00a0a0f9c8820db5c`;
+the previous combined proposal carried an unaccounted document ARN
+(`arn:aws:ssm:us-east-1::document/...`) and must never be provisioned.
+Neither observer role can send `Bakata-Prod-Deploy` or
+`AWS-RunShellScript`. Both trusts are proposed from the protected
+dispatcher/job identity, distinct from either SSM emitter; the broker
+allowlist for the exact follow query remains pending. The sender
 (`BakataReleaseProductionExecution`) keeps only `ssm:SendCommand`; writer and
 reader remain separate.
 

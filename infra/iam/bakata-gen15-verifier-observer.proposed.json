@@ -3,11 +3,55 @@
   "mode": "offline-candidate",
   "activation": false,
   "execution_authority": false,
-  "role_arn": "arn:aws:iam::765761474007:role/BakataControlProductionCloseout",
+  "role_arn": "arn:aws:iam::765761474007:role/BakataControlGen15VerifierObserver",
+  "role_status": "proposed-not-created",
   "trust_policy": null,
+  "required_trust": {
+    "principal_type": "protected-human-verifier-identity",
+    "principal_arn_note": "identity provisioned by the owner outside GitHub; never the writer adapter and never BakataControlProductionCloseout",
+    "condition": {
+      "Bool": {
+        "aws:MultiFactorAuthPresent": "true"
+      }
+    },
+    "job_workflow_ref_note": "when the verifier session is brokered from a protected job instead of a human session, the broker must additionally pin the job workflow ref/environment in its own trust; MFA remains required for every human assume"
+  },
+  "separation": {
+    "verifier_role": "arn:aws:iam::765761474007:role/BakataControlGen15VerifierObserver",
+    "writer_role": "arn:aws:iam::765761474007:role/BakataControlProductionCloseout",
+    "shared_role": false,
+    "session_policy_is_load_bearing": false,
+    "effective_without_session_policy": "the identity policy contains no write action at all (it grants no write whatsoever), and the permissions boundary below additionally denies the enumerated write actions even if a caller omits or widens the session policy; the boundary is not a blanket deny of every conceivable write, and the session policy only narrows reads to one case",
+    "permissions_boundary": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Sid": "DenyAllVerifierWrites",
+          "Effect": "Deny",
+          "Action": [
+            "s3:PutObject",
+            "s3:DeleteObject",
+            "s3:DeleteObjectVersion",
+            "s3:PutObjectAcl",
+            "s3:PutBucketPolicy",
+            "s3:PutLifecycleConfiguration",
+            "ssm:SendCommand",
+            "ssm:StartSession",
+            "iam:CreatePolicy",
+            "iam:AttachRolePolicy",
+            "iam:UpdateAssumeRolePolicy"
+          ],
+          "Resource": "*"
+        }
+      ]
+    }
+  },
+  "github_protection_precondition": {
+    "status": "not-verified-in-this-proposal",
+    "required_before_use": "production environment must require reviewers and prevent self-review for the protected job that can broker this role; the repository proposal infra/iam/bakata-release-identity.proposed.json currently records prevent_self_review=false, so this remains an owner/A1 precondition and is not changed by this file"
+  },
   "reuses": [
-    "BakataControlProductionCloseout (existing role; read-only session, never the writer session)",
-    "ReadPinnedReceipt and ProveCloseoutAbsence statements already proposed for that role",
+    "ReadPinnedReceipt and ProveCloseoutAbsence statement shapes from the closeout proposals (now attached to the separate verifier role, never to the writer role)",
     "VersionId/SHA-256 pinned read pattern from release_receipt_transport.read"
   ],
   "identity_policy_additions": {
@@ -36,8 +80,14 @@
           "StringLike": {
             "s3:prefix": "observability/releases/production/receipts/*.json"
           },
-          "NumericLessThanEquals": {
+          "NumericEquals": {
             "s3:max-keys": "1"
+          },
+          "Null": {
+            "s3:delimiter": "true",
+            "s3:key-marker": "true",
+            "s3:version-id-marker": "true",
+            "s3:start-after": "true"
           }
         }
       },
@@ -56,9 +106,14 @@
   },
   "session_contracts": {
     "verifier": {
-      "principal_arn": "arn:aws:iam::765761474007:role/BakataControlProductionCloseout",
+      "principal_arn": "arn:aws:iam::765761474007:role/BakataControlGen15VerifierObserver",
       "action": "sts:AssumeRole",
-      "resource": "arn:aws:iam::765761474007:role/BakataControlProductionCloseout",
+      "resource": "arn:aws:iam::765761474007:role/BakataControlGen15VerifierObserver",
+      "trust_condition": {
+        "Bool": {
+          "aws:MultiFactorAuthPresent": "true"
+        }
+      },
       "session_name_pattern": "bakata-gen15-verifier-${correlation_id}",
       "max_session_duration_seconds": 900,
       "mfa_required": true,
@@ -79,6 +134,20 @@
             }
           },
           {
+            "Sid": "ReadPinnedPredecessorLatchVersion",
+            "Effect": "Allow",
+            "Action": "s3:GetObjectVersion",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              },
+              "Null": {
+                "s3:VersionId": "false"
+              }
+            }
+          },
+          {
             "Sid": "ListExactReceiptVersions",
             "Effect": "Allow",
             "Action": "s3:ListBucketVersions",
@@ -88,8 +157,14 @@
                 "s3:ResourceAccount": "765761474007",
                 "s3:prefix": "observability/releases/production/receipts/${correlation_id}.json"
               },
-              "NumericLessThanEquals": {
+              "NumericEquals": {
                 "s3:max-keys": "1"
+              },
+              "Null": {
+                "s3:delimiter": "true",
+                "s3:key-marker": "true",
+                "s3:version-id-marker": "true",
+                "s3:start-after": "true"
               }
             }
           },
@@ -103,8 +178,14 @@
                 "s3:ResourceAccount": "765761474007",
                 "s3:prefix": "observability/releases/production/dispatch-closeout/${correlation_id}.json"
               },
-              "NumericLessThanEquals": {
+              "NumericEquals": {
                 "s3:max-keys": "1"
+              },
+              "Null": {
+                "s3:delimiter": "true",
+                "s3:key-marker": "true",
+                "s3:version-id-marker": "true",
+                "s3:start-after": "true"
               }
             }
           },

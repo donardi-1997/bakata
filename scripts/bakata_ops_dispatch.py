@@ -35,7 +35,8 @@ ACCOUNT = requests.ACCOUNT
 INTAKE_ROLE = f"arn:aws:iam::{ACCOUNT}:role/BakataControlReleaseRequestIntake"
 DISPATCHER_ROLE = f"arn:aws:iam::{ACCOUNT}:role/BakataControlProductionDispatcher"
 EXECUTION_ROLE = f"arn:aws:iam::{ACCOUNT}:role/BakataReleaseProductionExecution"
-OBSERVER_ROLE = f"arn:aws:iam::{ACCOUNT}:role/BakataReleaseProductionObserver"
+STAGING_OBSERVE_ROLE = f"arn:aws:iam::{ACCOUNT}:role/BakataReleaseProductionStagingObserve"
+OBSERVER_FOLLOW_ROLE = f"arn:aws:iam::{ACCOUNT}:role/BakataReleaseProductionObserverFollow"
 # v2 adds the live preflight digest and the bounded command observation.
 # v1 receipts remain readable by the operator follow/closeout path.
 SCHEMAS = ("bakata-control-dispatch-receipt-v1",
@@ -323,7 +324,10 @@ def main(argv=None):
         intake = session(INTAKE_ROLE, "bco-intake").client("s3")
         dispatcher = session(DISPATCHER_ROLE, "bco-latch").client("s3")
         execution = ssm_client(session(EXECUTION_ROLE, "bco-send"))
-        observer = ssm_client(session(OBSERVER_ROLE, "bco-observe"))
+        # F4 split: staging observe (send) and follow (read invocation)
+        # are distinct assumed roles; the follow role holds no SendCommand.
+        observer = ssm_client(session(STAGING_OBSERVE_ROLE, "bco-observe-staging"))
+        follow_observer = ssm_client(session(OBSERVER_FOLLOW_ROLE, "bco-observe-follow"))
         def send(payload):
             response = execution.send_command(**{key: payload[key] for key in PAYLOAD_FIELDS
                                                  if key in payload})
@@ -336,7 +340,7 @@ def main(argv=None):
                 auxiliary_manifest_sha256=runtime_layer.AUX,
                 now=dt.datetime.now(dt.timezone.utc))
         def run_follow(command_id):
-            return ssm.follow(observer, command_id, target="production",
+            return ssm.follow(follow_observer, command_id, target="production",
                               timeout_seconds=180, interval_seconds=5)
         receipt = execute(plan, authorization=args.authorization, owner_sub=args.owner_sub,
                           run_id=args.run_id, run_attempt=args.run_attempt,
