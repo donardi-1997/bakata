@@ -25,6 +25,11 @@ from research_census_release_package import verify
 from research_census_install_rehearsal import _plan
 
 STATE = "var/lib/bakata-research/census-install-transaction"
+# Stable transaction lock: it must NOT live inside STATE, because
+# archive_rolled_back renames that whole directory into HISTORY. A lock
+# inside the moved tree would free the original path for a second process
+# between the rename and the archive receipt (CORTE-1).
+LOCK = "var/lib/bakata-research/census-install-transaction.lock"
 HISTORY = "var/lib/bakata-research/census-install-history"
 ARCHIVE_OP_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 PRIVATE = ("var/lib/bakata-research/catalog-census",
@@ -80,6 +85,11 @@ def parents(root, path, *, create=False):
             parent.mkdir(mode=0o700)
             syncdir(parent.parent)
         trusted_dir(parent)
+        # CORTE-4: the production research root itself is private-exact
+        # (0700), even though other ancestors only require no group/other
+        # write. Fixture roots (the common case here) never equal this path.
+        if str(parent) == "/etc/bakata/research":
+            trusted_dir(parent, private=True)
 
 
 def stage_for(path):
@@ -125,6 +135,7 @@ class Transaction:
         self.root = Path(root)
         self.plan = plan
         self.state = self.root / STATE
+        self.lockfile = self.root / LOCK
         self.journal = self.state / "transaction.json"
         self.receipt = self.state / "installed.json"
         self.recovered = self.state / "rolled-back.json"
@@ -140,10 +151,11 @@ class Transaction:
 
     @contextmanager
     def locked(self):
-        parents(self.root, self.state / "lock", create=True)
-        trusted_dir(self.state, private=True)
-        lock = self.state / "lock"
-        fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        # The lock file lives beside (not inside) the state directory, so
+        # it survives the archive rename at a stable path and keeps
+        # excluding other processes across the rename/receipt window.
+        parents(self.root, self.lockfile, create=True)
+        fd = os.open(self.lockfile, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
             i = os.fstat(fd)
             require(stat.S_ISREG(i.st_mode) and i.st_uid == os.geteuid()
@@ -153,6 +165,12 @@ class Transaction:
             yield
         finally:
             os.close(fd)
+
+    def _ensure_state_dir(self):
+        # After an archive rename the state directory is gone; a fresh
+        # install recreates it private before publishing the journal.
+        parents(self.root, self.journal, create=True)
+        trusted_dir(self.state, private=True)
 
     def private_roots(self, create=False):
         for name in PRIVATE:
@@ -188,6 +206,7 @@ class Transaction:
             require(not exists(p) and not exists(stage_for(p)), "Existing transaction evidence")
         self.private_roots()
         self.targets()
+        self._ensure_state_dir()
         publish_new(self.journal, self.expected, 0o600)
         fault("journal", "")
         self.private_roots(create=True)
@@ -239,22 +258,81 @@ class Transaction:
             require(raw["installed.json"] == self.accepted, "Archived install receipt mismatch")
         return {name: hashlib.sha256(data).hexdigest() for name, data in sorted(raw.items())}
 
-    def archive_rolled_back(self, op_id, *, validate=lambda: None):
+    def archive_rolled_back(self, op_id, *, validate=lambda: None,
+                            fault=lambda phase: None):
         """Archive a rolled-back transaction instead of overwriting evidence.
 
-        Preconditions, all under the exclusive transaction lock: journal
-        and rolled-back receipt match this exact package byte-for-byte, no
+        Preconditions, all under the exclusive stable transaction lock
+        (``LOCK``, outside the directory being moved): journal and
+        rolled-back receipt match this exact package byte-for-byte, no
         staging files, no plan targets present, census roots empty, and
         the caller's validate() accredits the inactive pre-B host state
         (CLI: fresh host_inactive plus no boot-adoption receipt). The
         whole state directory is renamed without replacement, on the
         same filesystem, to
-        ``census-install-history/<commit>-<op_id>`` (0700 root) with a
-        migration receipt beside it. Nothing is deleted or edited, so a
+        ``census-install-history/<commit>-<op_id>`` (0700 root); both
+        rename parents are fsynced before the migration receipt beside
+        the history is published. Nothing is deleted or edited, so a
         later install can proceed without destroying rollback evidence.
+
+        Resume (CORTE-1): a cut between the rename and the receipt leaves
+        the history durable but no receipt and no journal at STATE.
+        Re-running with the same op_id and this exact package validates
+        the archived bytes/targets/roots again and publishes (or, when
+        already present and exact, returns) the receipt idempotently;
+        the rename itself was already accredited by validate() on the
+        first attempt, so resume does not re-gate it. Any byte, target
+        or root drift on resume is an explicit STOP, never a rewrite.
         """
         require(isinstance(op_id, str) and ARCHIVE_OP_RE.match(op_id), "Archive op_id invalid")
         with self.locked():
+            history_root = self._history_root(create=True)
+            target = history_root / (self.record["commit"] + "-" + op_id)
+            receipt_path = history_root / (target.name + ".json")
+            if not exists(self.journal):
+                # Resume-after-rename: only this exact package's history
+                # may complete its receipt; anything else is drift.
+                require(exists(target),
+                        "Archive resume requires archived history for this commit/op")
+                hashes = self._archived_hashes(target)
+                if exists(self.state):
+                    require(set(os.listdir(self.state)) <= {"lock"},
+                            "Transaction state drift on archive resume")
+                require(not exists(stage_for(receipt_path)),
+                        "Archive receipt staging present; reconcile first")
+                self.targets()
+                self.private_roots()
+                if exists(receipt_path):
+                    doc = json.loads(read_exact(receipt_path, 0o600).decode())
+                    require(set(doc) == {"schema", "state", "commit",
+                                         "package_sha256", "op_id",
+                                         "archived_from", "history",
+                                         "files_sha256", "archived_at",
+                                         "activation"}
+                            and doc.get("schema") == "bakata-census-install-archive-v1"
+                            and doc.get("state") == "CENSUS_ROLLED_BACK_ARCHIVED"
+                            and doc.get("commit") == self.record["commit"]
+                            and doc.get("package_sha256") == self.record["package_sha256"]
+                            and doc.get("op_id") == op_id
+                            and doc.get("archived_from") == STATE
+                            and doc.get("history") == HISTORY + "/" + target.name
+                            and doc.get("files_sha256") == hashes
+                            and doc.get("activation") is False
+                            and type(doc.get("archived_at")) is int,
+                            "Archive receipt drift on resume")
+                    return doc
+                receipt_doc = {"schema": "bakata-census-install-archive-v1",
+                               "state": "CENSUS_ROLLED_BACK_ARCHIVED",
+                               "commit": self.record["commit"],
+                               "package_sha256": self.record["package_sha256"],
+                               "op_id": op_id, "archived_from": STATE,
+                               "history": HISTORY + "/" + target.name,
+                               "files_sha256": hashes,
+                               "archived_at": int(time.time()),
+                               "activation": False}
+                publish_new(receipt_path, encoded(receipt_doc), 0o600)
+                fault("archive-receipt-published")
+                return receipt_doc
             require(read_exact(self.journal, 0o600) == self.expected, "Journal mismatch")
             require(exists(self.recovered)
                     and read_exact(self.recovered, 0o600) == self.rolled_back,
@@ -273,12 +351,13 @@ class Transaction:
                       "rolled-back.json": hashlib.sha256(self.rolled_back).hexdigest()}
             if exists(self.receipt):
                 hashes["installed.json"] = hashlib.sha256(self.accepted).hexdigest()
-            history_root = self._history_root(create=True)
-            target = history_root / (self.record["commit"] + "-" + op_id)
-            require(not exists(target) and not exists(stage_for(target)),
+            require(not exists(target) and not exists(stage_for(target))
+                    and not exists(receipt_path),
                     "Archive collision; refusing to overwrite history")
             rename_new(self.state, target)
             syncdir(history_root)
+            syncdir(self.state.parent)
+            fault("archived-renamed")
             receipt_doc = {"schema": "bakata-census-install-archive-v1",
                            "state": "CENSUS_ROLLED_BACK_ARCHIVED",
                            "commit": self.record["commit"],
@@ -287,7 +366,8 @@ class Transaction:
                            "history": HISTORY + "/" + target.name,
                            "files_sha256": hashes, "archived_at": int(time.time()),
                            "activation": False}
-            publish_new(history_root / (target.name + ".json"), encoded(receipt_doc), 0o600)
+            publish_new(receipt_path, encoded(receipt_doc), 0o600)
+            fault("archive-receipt-published")
             return receipt_doc
 
     def install_after_archive(self, op_id, *, pre_validate=lambda: None,
