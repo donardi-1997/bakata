@@ -897,6 +897,30 @@ ck(recordOf($results->rows[$idD])['gates'] === ['G0' => true, 'G1' => 'fail', 'G
 ck($floorsStore->summarize()['gates'] === ['G1_fail' => 1, 'G2_fail' => 1, 'not_configured' => 0]);
 echo "population/config change PASS\n";
 
+// --- P1-3 identity paging (pure): multi-chunk coverage, no gaps/duplicates ---------
+$identityPage = new \ReflectionMethod(Store::class, 'identityPage');
+$identityPage->setAccessible(true);
+$snapshot = [];
+for ($i = 0; $i < 1200; ++$i) {
+    $snapshot[hash('sha256', 'snapshot-id-' . $i)] = obsAt(STAGE2_T0 + $i);
+}
+ksort($snapshot, SORT_STRING);
+$collected = [];
+$cursor = null;
+$pages = 0;
+do {
+    $page = $identityPage->invoke(null, $snapshot, $cursor, 500);
+    ++$pages;
+    foreach ($page as $pageId => $pageAt) {
+        $collected[(string) $pageId] = $pageAt;
+    }
+    $cursor = $page === [] ? null : (string) array_key_last($page);
+} while ($cursor !== null && count($page) === 500);
+ck($pages === 3, 'identity paging needs exactly three chunks for 1200 identities');
+ck(array_keys($collected) === array_keys($snapshot), 'identity paging covers every identity once, in order');
+ck($identityPage->invoke(null, $snapshot, $cursor, 500) === [], 'identity paging terminates after the last chunk');
+ck($identityPage->invoke(null, $snapshot, null, 1) === [array_key_first($snapshot) => $snapshot[array_key_first($snapshot)]], 'identity paging honours a one-row limit');
+
 // --- saveConfig / loadConfig against stubbed options ------------------------------
 $GLOBALS['__stage2_options'] = [];
 $plain = new Store(null);

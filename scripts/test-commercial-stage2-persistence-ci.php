@@ -192,6 +192,22 @@ try {
     $ck(!array_key_exists('cursor_identity',$checkpoint),'checkpoint carries no cursor field (completion record only)');
     $ck(($checkpoint['prequal_rules_version']??null)==='prequal-1.1.0','checkpoint records the prequal rules version');
     $ck(($checkpoint['population_sha256']??null)===$rowA['population_sha256']&&($checkpoint['config_sha256']??null)===$rowA['stage2_config_sha256'],'checkpoint hashes match the stored rows');
+    // P1-3 equality proof: the population hash produced by the materialized
+    // identity snapshot must equal the hash of the legacy latest-per-identity
+    // CTE over the raw catalog (one line per identity, as the run keeps the
+    // first row of a duplicated latest observation and flags the rest).
+    $catalogTable=$wpdb->prefix.'bakata_visible_catalog';
+    $legacyLatest=$wpdb->get_results(
+        "SELECT t.identity,t.observed_at,t.digest FROM `$catalogTable` t"
+        ." JOIN (SELECT identity,MAX(observed_at) latest_at FROM `$catalogTable` GROUP BY identity) l"
+        ." ON l.identity=t.identity AND l.latest_at=t.observed_at",ARRAY_A);
+    $ck(is_array($legacyLatest),'legacy latest-per-identity CTE readable for the equality proof');
+    $legacyById=[];
+    foreach($legacyLatest as $legacyRow)
+        $legacyById[$legacyRow['identity']]??=$legacyRow['identity'].'|'.$legacyRow['observed_at'].'|'.$legacyRow['digest'];
+    $legacyLines=array_values($legacyById);
+    sort($legacyLines,SORT_STRING);
+    $ck(hash('sha256',implode("\n",$legacyLines))===$rowA['population_sha256'],'P1-3 population hash equals the legacy CTE (no evaluated population changed)');
     echo "Stage-2 replay and checkpoint PASS\n";
 
     // Snapshot prune on MariaDB: a newer stock-0 observation demotes

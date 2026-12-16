@@ -119,6 +119,10 @@ final class CommercialStage2Store
     private readonly mixed $prequalConfigSeam;
     private readonly bool $hasPrequalConfigSeam;
     private readonly ?\Closure $nowSeam;
+    /** @var array<string,string>|null Per-run latest identity snapshot (P1-3). */
+    private ?array $latestIdentitySnapshot = null;
+    /** @var bool|null Whether binary identity collation makes strcmp paging exact. */
+    private ?bool $latestSnapshotUsable = null;
 
     /**
      * @param mixed $wpdb WPDB handle for production defaults, or null when
@@ -1144,6 +1148,11 @@ final class CommercialStage2Store
      */
     private function computeEvaluations(array $stage2Config, int $asOf): array
     {
+        // Every full pass recomputes the latest-identity snapshot: a reused
+        // store instance must never evaluate a later run against an earlier
+        // catalog snapshot.
+        $this->latestIdentitySnapshot = null;
+        $this->latestSnapshotUsable = null;
         $prequalConfig = $this->resolvePrequalConfig();
         $rulesVersion = (string) $prequalConfig['rules_version'];
         $stage2Sha = self::configSha256($stage2Config);
@@ -2277,12 +2286,88 @@ final class CommercialStage2Store
         return $this->prodLatestChunk($cursor, $limit);
     }
 
-    private function prodLatestChunk(?string $cursor, int $limit): array
+    /**
+     * Latest observation timestamp per identity, materialized once per
+     * full evaluation pass (reset in computeEvaluations) instead of
+     * re-running the GROUP BY for every 500-row batch. Identities are few
+     * (~10k) and each entry is two short strings; payloads are never
+     * retained here. A mid-run catalog write therefore no longer shifts
+     * later chunks: the pass sees one consistent identity snapshot (the
+     * chunk ORDER BY is unchanged).
+     *
+     * @return array<string,string> identity => latest observed_at, sorted by identity
+     */
+    private function latestIdentitySnapshot(): array
     {
+        if ($this->latestIdentitySnapshot !== null) {
+            return $this->latestIdentitySnapshot;
+        }
         $table = $this->catalogTable();
         if (!$this->prodTableExists($table)) {
-            return [];
+            return $this->latestIdentitySnapshot = [];
         }
+        $db = $this->requireWpdb();
+        $rows = $db->get_results(
+            "SELECT identity,MAX(observed_at) AS latest_at FROM `$table` GROUP BY identity ORDER BY identity ASC", ARRAY_A);
+        if (!is_array($rows) || $db->last_error !== '') {
+            throw new \RuntimeException('Stage-2 catalog read failed.');
+        }
+        $map = [];
+        foreach ($rows as $row) {
+            $identity = is_string($row['identity'] ?? null) ? $row['identity'] : '';
+            $latestAt = is_string($row['latest_at'] ?? null) ? $row['latest_at'] : '';
+            // An empty latest_at is still a real row the legacy CTE returned
+            // (observed_at is NOT NULL); only an empty identity is excluded.
+            if ($identity !== '') {
+                $map[$identity] = $latestAt;
+            }
+        }
+        return $this->latestIdentitySnapshot = $map;
+    }
+
+    /**
+     * Exact cursor paging over the identity snapshot (SQL order is
+     * preserved). strcmp matches the SQL cursor only under binary
+     * collation, which is why prodLatestChunk checks it first.
+     *
+     * @param array<string,string> $snapshot
+     * @return array<string,string>
+     */
+    private static function identityPage(array $snapshot, ?string $cursor, int $limit): array
+    {
+        $page = [];
+        foreach ($snapshot as $identity => $latestAt) {
+            $identity = (string) $identity;
+            if ($cursor !== null && strcmp($identity, $cursor) <= 0) {
+                continue;
+            }
+            $page[$identity] = $latestAt;
+            if (count($page) >= $limit) {
+                break;
+            }
+        }
+        return $page;
+    }
+
+    /** Binary identity collation keeps PHP strcmp and SQL ORDER BY identical. */
+    private function latestSnapshotUsable(string $table): bool
+    {
+        if ($this->latestSnapshotUsable !== null) {
+            return $this->latestSnapshotUsable;
+        }
+        $db = $this->requireWpdb();
+        $column = $db->get_row("SHOW FULL COLUMNS FROM `$table` LIKE 'identity'", ARRAY_A);
+        if (!is_array($column) || $db->last_error !== '') {
+            throw new \RuntimeException('Stage-2 catalog read failed.');
+        }
+        $collation = strtolower((string) ($column['Collation'] ?? ''));
+        return $this->latestSnapshotUsable = str_ends_with($collation, '_bin');
+    }
+
+    /** Legacy live CTE, kept for non-binary legacy catalog collations. */
+    private function legacyLatestChunk(?string $cursor, int $limit): array
+    {
+        $table = $this->catalogTable();
         $db = $this->requireWpdb();
         $sql = "WITH latest AS (
                 SELECT t.identity,t.observed_at,t.digest,t.payload FROM `$table` t
@@ -2290,6 +2375,43 @@ final class CommercialStage2Store
                 ON l.identity=t.identity AND l.latest_at=t.observed_at
             ) SELECT identity,observed_at,digest,payload FROM latest WHERE identity > %s ORDER BY identity ASC LIMIT %d";
         $rows = $db->get_results($db->prepare($sql, $cursor ?? '', $limit), ARRAY_A);
+        if (!is_array($rows) || $db->last_error !== '') {
+            throw new \RuntimeException('Stage-2 catalog read failed.');
+        }
+        return $rows;
+    }
+
+    private function prodLatestChunk(?string $cursor, int $limit): array
+    {
+        $table = $this->catalogTable();
+        if (!$this->prodTableExists($table)) {
+            return [];
+        }
+        if (!$this->latestSnapshotUsable($table)) {
+            return $this->legacyLatestChunk($cursor, $limit);
+        }
+        $ids = self::identityPage($this->latestIdentitySnapshot(), $cursor, $limit);
+        if ($ids === []) {
+            return [];
+        }
+        $table = $this->catalogTable();
+        $db = $this->requireWpdb();
+        $clauses = [];
+        $args = [];
+        foreach ($ids as $identity => $latestAt) {
+            $clauses[] = '(identity = %s AND observed_at = %s)';
+            $args[] = $identity;
+            $args[] = $latestAt;
+        }
+        // No LIMIT: every row of a selected identity travels in the same
+        // chunk, so a duplicated latest observation is returned (and
+        // counted as an anomaly by the caller) instead of being silently
+        // split away by the identity cursor.
+        $rows = $db->get_results(
+            $db->prepare(
+                "SELECT identity,observed_at,digest,payload FROM `$table` WHERE " . implode(' OR ', $clauses) . ' ORDER BY identity ASC',
+                ...$args),
+            ARRAY_A);
         if (!is_array($rows) || $db->last_error !== '') {
             throw new \RuntimeException('Stage-2 catalog read failed.');
         }
