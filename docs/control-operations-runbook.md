@@ -155,6 +155,8 @@ Verificar release realmente ejecutada
   slot.
 - La reanudación es por observación del estado (host/S3/GitHub), nunca por
   reenvío de la operación.
+- Modo reanudable local (opt-in): `bakata_ops_deploy.py --follow-closeout --journal <ruta-privada> --dispatch-receipt <recibo>` sigue un `command_id` conocido, attesta en una sola observación vía `bakata_ops_ssm.observe` y solo entonces llama el cierre existente; nunca despacha.
+- El journal del operador es local, atómico y restrictivo, con solo ids operativos (sin frase, `owner_sub`, credenciales ni logs); la reanudación reconstruye por observación SSM/S3 y, ante cero/múltiples coincidencias o conflicto CAS, queda bloqueada sin reenviar.
 
 ## 11. Matriz paralelo vs. serializado
 
