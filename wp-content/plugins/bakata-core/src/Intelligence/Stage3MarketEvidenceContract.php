@@ -203,6 +203,126 @@ final class Stage3MarketEvidenceContract
         ];
     }
 
+    public const WORKSHEET_SCHEMA = 'bakata-stage3-evidence-worksheet-v1';
+
+    /**
+     * Builds a no-evidence worksheet from stage-2 queue rows. Each entry
+     * carries the exact Stage-2 binding, its priority band and a blank
+     * seven-dimension skeleton (not_started/unknown). It never invents
+     * findings or sources: the operator fills them from manual captures.
+     * Layer-1 rows are marked first priority; every other layer stays in
+     * the worksheet (excluded is never true).
+     *
+     * @param list<array> $queueRows Rows as returned by CommercialStage2Store::listQueue()
+     * @return array{schema:string,captured_on:string,operator_ref:string,entry_count:int,priority:array{pareto_1_first:int,remaining_candidate:int},entries:list<array>}
+     */
+    public static function worksheet(array $queueRows, string $capturedOn, string $operatorRef): array
+    {
+        if (!self::date($capturedOn) || !self::token($operatorRef, 128)) {
+            throw new \InvalidArgumentException('Invalid worksheet parameters.');
+        }
+        $entries = [];
+        $seen = [];
+        foreach ($queueRows as $row) {
+            if (!is_array($row)) {
+                throw new \InvalidArgumentException('Invalid worksheet queue row.');
+            }
+            $identity = (string) ($row['identity'] ?? '');
+            $prequal = (string) ($row['prequal_evaluation_id'] ?? '');
+            $population = (string) ($row['population_sha256'] ?? '');
+            $config = (string) ($row['stage2_config_sha256'] ?? '');
+            $layer = $row['pareto_layer'] ?? null;
+            if (is_string($layer) && preg_match('/\A[0-9]+\z/D', $layer) === 1) {
+                $layer = (int) $layer;
+            }
+            if (!self::hash64($identity) || !self::hash64($prequal)
+                || !self::hash64($population) || !self::hash64($config)
+                || !is_int($layer) || $layer < 1 || isset($seen[$identity])
+            ) {
+                throw new \InvalidArgumentException('Invalid worksheet queue row.');
+            }
+            $seen[$identity] = true;
+            $dimensions = [];
+            foreach (self::DIMENSIONS as $dimension) {
+                $dimensions[$dimension] = [
+                    'status' => 'not_started',
+                    'finding' => 'unknown',
+                    'evidence_refs' => [],
+                    'notes' => '',
+                ];
+            }
+            $entries[] = [
+                'stage2_binding' => [
+                    'identity' => $identity,
+                    'prequal_evaluation_id' => $prequal,
+                    'population_sha256' => $population,
+                    'stage2_config_sha256' => $config,
+                    'pareto_layer' => $layer,
+                ],
+                'priority_band' => self::priorityBand($layer),
+                'captured_on' => $capturedOn,
+                'operator_ref' => trim($operatorRef),
+                'sources' => [],
+                'dimensions' => $dimensions,
+            ];
+        }
+        $first = count(array_filter($entries, static fn(array $e): bool => $e['priority_band'] === 'pareto_1_first'));
+        return [
+            'schema' => self::WORKSHEET_SCHEMA,
+            'captured_on' => $capturedOn,
+            'operator_ref' => trim($operatorRef),
+            'entry_count' => count($entries),
+            'priority' => [
+                'pareto_1_first' => $first,
+                'remaining_candidate' => count($entries) - $first,
+            ],
+            'entries' => $entries,
+        ];
+    }
+
+    /**
+     * Deterministic manifest identifier from the binding, date and operator.
+     * It names the review; it is not a signature or an authentication of
+     * the operator or the sources.
+     */
+    public static function suggestManifestId(array $stage2Binding, string $capturedOn, string $operatorRef): string
+    {
+        return hash('sha256', self::canonicalJson([
+            'binding' => $stage2Binding,
+            'captured_on' => $capturedOn,
+            'operator_ref' => $operatorRef,
+        ]));
+    }
+
+    /**
+     * Assembles a full manifest from a completed worksheet entry (the
+     * operator adds sources and dimension findings). Returns the validated
+     * manifest (same shape as validate()) or null. Manifest flags are
+     * always false: this contract never authorizes commerce.
+     */
+    public static function manifestFromEntry(array $entry): ?array
+    {
+        $binding = $entry['stage2_binding'] ?? null;
+        $capturedOn = $entry['captured_on'] ?? null;
+        $operatorRef = $entry['operator_ref'] ?? null;
+        if (!is_array($binding) || !is_string($capturedOn) || !is_string($operatorRef)) {
+            return null;
+        }
+        return self::validate([
+            'schema' => self::SCHEMA,
+            'manifest_id' => self::suggestManifestId($binding, $capturedOn, $operatorRef),
+            'stage2_binding' => $binding,
+            'captured_on' => $capturedOn,
+            'operator_ref' => $operatorRef,
+            'sources' => $entry['sources'] ?? null,
+            'dimensions' => $entry['dimensions'] ?? null,
+            'automated_queries' => false,
+            'commercial_authorized' => false,
+            'dispatch_authorized' => false,
+            'publication_authorized' => false,
+        ], $capturedOn);
+    }
+
     private static function sources(mixed $value, string $asOf): ?array
     {
         if (!is_array($value) || !array_is_list($value) || count($value) > 20) {

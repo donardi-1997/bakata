@@ -142,6 +142,25 @@ Reglas mínimas:
 * el digest del manifiesto es reproducible después de validarlo; no es una
   firma ni autentica al operador o a la fuente.
 
+### Hoja de trabajo para la cola real
+
+`Stage3EvidenceWorksheet` (CLI de solo lectura, sin red) exporta la cola
+persistida de etapa 2 como hoja de trabajo:
+
+```sh
+wp bakata-stage3 worksheet --layer=1 --operator=<ref> \
+    --captured-on=YYYY-MM-DD --out=/ruta/privada/hoja.json --user=<administrador>
+```
+
+Cada entrada lleva el `stage2_binding` exacto (identidad, evaluación de
+etapa 1, hashes de población y configuración, capa), su banda de prioridad y
+las siete dimensiones en `not_started`/`unknown`. La hoja no inventa fuentes
+ni hallazgos: el operador las completa con capturas manuales y
+`manifestFromEntry()` ensambla el manifiesto validado (con
+`suggestManifestId()` determinista). `--out` se rechaza dentro del web root
+y el archivo se escribe con permisos privados; sin `--out` se imprime por
+stdout. Las capas 2–13 se incluyen siempre: la prioridad solo ordena.
+
 ## 5. Selección, experimentación y aprendizaje
 
 ### Selección explicable

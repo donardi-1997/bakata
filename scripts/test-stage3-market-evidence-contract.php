@@ -108,4 +108,45 @@ $bad = $manifest;
 $bad['dimensions']['demand']['evidence_refs'] = ['unknown-ref'];
 ck(Evidence::validate($bad, '2026-12-16') === null, 'dimension cannot cite an unbound artifact');
 
+// --- worksheet: queue export keeps every layer, blanks stay honest --------------
+$queueRow = static fn(string $identityHex, int $layer): array => [
+    'identity' => str_repeat($identityHex, 64),
+    'prequal_evaluation_id' => $hash('c'),
+    'population_sha256' => $hash('d'),
+    'stage2_config_sha256' => $hash('e'),
+    'pareto_layer' => $layer,
+];
+$worksheet = Evidence::worksheet([$queueRow('1', 1), $queueRow('2', 3)], '2026-12-16', 'operator-a4');
+ck($worksheet['schema'] === Evidence::WORKSHEET_SCHEMA, 'worksheet carries its own schema');
+ck($worksheet['entry_count'] === 2, 'worksheet includes every queue row');
+ck($worksheet['priority'] === ['pareto_1_first' => 1, 'remaining_candidate' => 1], 'layer 1 is prioritized without excluding layer 3');
+ck($worksheet['entries'][1]['priority_band'] === 'remaining_candidate', 'non-layer-1 band is explicit');
+foreach (Evidence::DIMENSIONS as $dimension) {
+    ck($worksheet['entries'][0]['dimensions'][$dimension] === ['status' => 'not_started', 'finding' => 'unknown', 'evidence_refs' => [], 'notes' => ''], 'worksheet invents no finding for ' . $dimension);
+}
+$blankManifest = Evidence::manifestFromEntry($worksheet['entries'][0]);
+ck(is_array($blankManifest) && $blankManifest['automated_queries'] === false, 'blank entry assembles an unauthorized manifest template');
+ck(Evidence::suggestManifestId($worksheet['entries'][0]['stage2_binding'], '2026-12-16', 'operator-a4') === $blankManifest['manifest_id'], 'manifest id is deterministic');
+$completed = $worksheet['entries'][0];
+$completed['sources'] = [$manifest['sources'][0]];
+$completed['dimensions']['demand'] = ['status' => 'reviewed', 'finding' => 'rising', 'evidence_refs' => ['gt-query-001'], 'notes' => 'Interés relativo revisado.'];
+$completedManifest = Evidence::manifestFromEntry($completed);
+ck(is_array($completedManifest) && strlen(Evidence::digest($completedManifest)) === 64, 'completed entry assembles a digestible manifest');
+$threw = false;
+try {
+    Evidence::worksheet([$queueRow('1', 1), $queueRow('1', 2)], '2026-12-16', 'operator-a4');
+} catch (\InvalidArgumentException) {
+    $threw = true;
+}
+ck($threw, 'duplicate identity is rejected');
+foreach ([0, -1] as $badLayer) {
+    $threw = false;
+    try {
+        Evidence::worksheet([$queueRow('3', $badLayer)], '2026-12-16', 'operator-a4');
+    } catch (\InvalidArgumentException) {
+        $threw = true;
+    }
+    ck($threw, 'layer ' . $badLayer . ' is rejected');
+}
+
 echo 'Stage-3 market evidence contract PASS (' . $GLOBALS['ck_count'] . " assertions)\n";
