@@ -30,10 +30,16 @@ jobs:
         with:
           node-version: 22.23.5
           package-manager-cache: false
+      - name: Provision pinned CI test cryptography
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/bci-test-venv"
+          "$RUNNER_TEMP/bci-test-venv/bin/python" -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r services/intelligence/ci-test-requirements.lock
+          "$RUNNER_TEMP/bci-test-venv/bin/python" -c 'import cryptography; print("cryptography", cryptography.__version__)'
       - name: BCI contracts — locks, impact, promotion, security and required CI coverage
         run: |
           set -euo pipefail
-          python3 -m unittest discover -s scripts -p 'test_bci_*.py' -v
+          "$RUNNER_TEMP/bci-test-venv/bin/python" -m unittest discover -s scripts -p 'test_bci_*.py' -v
           python3 scripts/bci_dependencies.py
           python3 scripts/bci_security.py
           python3 scripts/bci_parallel.py --check
@@ -991,10 +997,16 @@ jobs:
         with:
           node-version: 22.23.5
           package-manager-cache: false
+      - name: Provision pinned CI test cryptography
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/bci-test-venv"
+          "$RUNNER_TEMP/bci-test-venv/bin/python" -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r services/intelligence/ci-test-requirements.lock
+          "$RUNNER_TEMP/bci-test-venv/bin/python" -c 'import cryptography; print("cryptography", cryptography.__version__)'
       - name: BCI contracts — locks, impact, promotion, security and required CI coverage
         run: |
           set -euo pipefail
-          python3 -m unittest discover -s scripts -p 'test_bci_*.py' -v
+          "$RUNNER_TEMP/bci-test-venv/bin/python" -m unittest discover -s scripts -p 'test_bci_*.py' -v
           python3 scripts/bci_dependencies.py
           python3 scripts/bci_security.py
           python3 scripts/bci_parallel.py --check

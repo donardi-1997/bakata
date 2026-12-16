@@ -6,12 +6,39 @@ import unittest
 from unittest.mock import patch
 
 from intelligence import research_reader_window as window
-from intelligence.research_reader_identity import ACCOUNT, PROFILE, ANCHOR, ROLE_ARN
+from intelligence import research_reader_identity as reader_identity
+from intelligence.research_reader_identity import ACCOUNT, ROLE_ARN
 from intelligence.research_reader_stop_watchdog import GROUP
 
 
+def fixture_binding_and_ca():
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "bakata-prod-dropi-reader-ca-20261215-g02")])
+    now = datetime(2026, 12, 8, tzinfo=timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+            .public_key(key.public_key()).serial_number(12345)
+            .not_valid_before(now - timedelta(days=1))
+            .not_valid_after(now + timedelta(days=300))
+            .sign(key, hashes.SHA256()))
+    pem = cert.public_bytes(serialization.Encoding.PEM).decode()
+    pin = cert.fingerprint(hashes.SHA256()).hex()
+    binding = {"schema": reader_identity.TRUST_SCHEMA, "generation": 2,
+               "account": ACCOUNT, "region": reader_identity.REGION,
+               "role_arn": ROLE_ARN,
+               "anchor_arn": f"arn:aws:rolesanywhere:{reader_identity.REGION}:{ACCOUNT}:trust-anchor/11111111-1111-4111-8111-111111111111",
+               "profile_arn": f"arn:aws:rolesanywhere:{reader_identity.REGION}:{ACCOUNT}:profile/22222222-2222-4222-8222-222222222222",
+               "ca_sha256": pin, "expected_crl_number": 1}
+    return binding, pem
+
+
 class Control:
-    def __init__(self):
+    def __init__(self, binding, ca_pem):
+        self.binding = binding
+        self.ca_pem = ca_pem
         self.profile = False
         self.anchor = False
         self.items = {}
@@ -23,13 +50,15 @@ class Control:
         return {"Account": ACCOUNT, "Arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/{self.role}/offline-test"}
 
     def get_profile(self, **kwargs):
-        assert kwargs == {"profileId": window.PROFILE_ID}
-        return {"profile": {"profileArn": PROFILE, "enabled": self.profile,
+        assert kwargs == {"profileId": self.binding["profile_arn"].rsplit("/", 1)[1]}
+        return {"profile": {"profileArn": self.binding["profile_arn"], "enabled": self.profile,
                             "roleArns": [ROLE_ARN], "durationSeconds": 900}}
 
     def get_trust_anchor(self, **kwargs):
-        assert kwargs == {"trustAnchorId": window.ANCHOR_ID}
-        return {"trustAnchor": {"trustAnchorArn": ANCHOR, "enabled": self.anchor}}
+        assert kwargs == {"trustAnchorId": self.binding["anchor_arn"].rsplit("/", 1)[1]}
+        return {"trustAnchor": {"trustAnchorArn": self.binding["anchor_arn"], "enabled": self.anchor,
+                                "source": {"sourceType": "CERTIFICATE_BUNDLE",
+                                           "sourceData": {"x509CertificateData": self.ca_pem}}}}
 
     def list_schedules(self, **kwargs):
         assert kwargs == {"GroupName": GROUP, "MaxResults": 100}
@@ -76,13 +105,19 @@ class ReaderWindowTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.control = Control()
+        self.binding, self.ca_pem = fixture_binding_and_ca()
+        self.control = Control(self.binding, self.ca_pem)
         self.now = datetime(2026, 12, 8, 1, 0, 0, tzinfo=timezone.utc)
         self.closed = 0
         self.policy = {"approved": True, "valid_until": int(self.now.timestamp())+3600}
         self.patch = patch.object(window, "read_policy", side_effect=lambda *a, **k: self.policy)
         self.patch.start()
         self.addCleanup(self.patch.stop)
+        self.local_info = {"leaf_serial": "abc", "ca_sha256": self.binding["ca_sha256"],
+                           "pair_ok": True, "chain_ok": True}
+        self.verify_patch = patch.object(window, "verify_local", return_value=self.local_info)
+        self.verify_mock = self.verify_patch.start()
+        self.addCleanup(self.verify_patch.stop)
 
     def close(self):
         self.closed += 1
@@ -91,7 +126,40 @@ class ReaderWindowTests(unittest.TestCase):
     def context(self, **kwargs):
         return window.reader_window(root=self.root, policy_path="/offline/not-installed-policy",
                                     sts=self.control, roles=self.control, scheduler=self.control,
-                                    close_egress=kwargs.get("close", self.close), clock=lambda: self.now)
+                                    close_egress=kwargs.get("close", self.close), clock=lambda: self.now,
+                                    binding=kwargs.get("binding", self.binding))
+
+    def test_binding_captured_in_receipt(self):
+        with self.context() as (_, receipt):
+            self.assertEqual(receipt["reader_generation"], 2)
+            self.assertEqual(receipt["reader_ca_sha256"], self.binding["ca_sha256"])
+            self.assertEqual(receipt["reader_binding_sha256"],
+                             reader_identity.binding_digest(self.binding))
+            self.assertEqual(receipt["reader_leaf_serial"], "abc")
+
+    def test_wrong_pin_blocks_before_arm_or_enable(self):
+        self.verify_mock.side_effect = ValueError("Reader CA pin mismatch")
+        with self.assertRaisesRegex(ValueError, "pin mismatch"):
+            with self.context():
+                self.fail("must not admit")
+        self.assertEqual(self.control.calls, [])
+        self.assertEqual(self.control.items, {})
+
+    def test_retired_binding_blocks_before_enable(self):
+        retired = dict(self.binding, profile_arn=reader_identity.RETIRED_PROFILE_ARN)
+        with self.assertRaisesRegex(ValueError, "retired"):
+            with self.context(binding=retired):
+                self.fail("must not admit")
+        self.assertEqual(self.control.calls, [])
+
+    def test_local_divergence_blocks_admit_but_finally_disables_captured(self):
+        with self.context() as (admit, _):
+            self.verify_mock.side_effect = ValueError("Reader key pair mismatch")
+            with self.assertRaisesRegex(ValueError, "pair mismatch"):
+                admit()
+            self.verify_mock.side_effect = None
+        self.assertFalse(self.control.profile or self.control.anchor)
+        self.assertEqual(self.control.calls[-4:-2], ["disable-profile", "disable-anchor"])
 
     def test_arm_readback_before_enable_and_finally_close(self):
         with self.context() as (admit, receipt):

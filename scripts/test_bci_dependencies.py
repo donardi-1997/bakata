@@ -55,7 +55,12 @@ class DependenciesTest(unittest.TestCase):
     def test_dockerfile_base_digest(self):
         pinned = "FROM python:3.12-slim@sha256:" + "a" * 64
         self.assertEqual(check_dockerfile(pinned), 1)
-        for source in ("FROM python:3.12-slim", "FROM latest", ""):
+        # Internal stages may build on an earlier stage; only the external
+        # digest-pinned base is counted (MERGE-1 fixture-ci layer).
+        staged = pinned + " AS base\nFROM base AS fixture-ci\nFROM base AS runtime\n"
+        self.assertEqual(check_dockerfile(staged), 1)
+        for source in ("FROM python:3.12-slim", "FROM latest", "",
+                       "FROM runtime AS fixture-ci\n", pinned + " AS a\nFROM b\n"):
             with self.subTest(source=source), self.assertRaises(ValueError):
                 check_dockerfile(source)
 

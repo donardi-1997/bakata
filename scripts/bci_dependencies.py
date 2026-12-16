@@ -79,14 +79,27 @@ def check_compose(text):
 
 
 def check_dockerfile(text):
-    bases = []
+    # External bases must stay digest pinned; `FROM <stage>` references to a
+    # stage defined earlier in the same file are internal and not counted.
+    stages = set()
+    bases = 0
     for line in text.splitlines():
-        match = re.match(r"^\s*FROM\s+([^\s]+)", line, re.IGNORECASE)
-        if match:
-            bases.append(match.group(1))
-    if not bases or any(not IMAGE.fullmatch(image) for image in bases):
+        match = re.match(r"^\s*FROM\s+([^\s]+)(?:\s+AS\s+([^\s]+))?\s*$", line,
+                         re.IGNORECASE)
+        if not match:
+            continue
+        ref, stage = match.group(1), match.group(2)
+        if ref in stages:
+            pass
+        elif IMAGE.fullmatch(ref):
+            bases += 1
+        else:
+            raise ValueError("Dockerfile base images must remain digest pinned")
+        if stage:
+            stages.add(stage)
+    if not bases:
         raise ValueError("Dockerfile base images must remain digest pinned")
-    return len(bases)
+    return bases
 
 
 def main():
@@ -97,12 +110,15 @@ def main():
             json.loads((root / "qa/package-lock.json").read_text()),
         )
         python = check_python((root / "infra/research-aws/coordinator-requirements.lock").read_text())
+        ci_test_python = check_python(
+            (root / "services/intelligence/ci-test-requirements.lock").read_text())
         images = check_compose((root / "compose.yaml").read_text())
         dockerfile = check_dockerfile((root / "services/intelligence/Dockerfile").read_text())
     except (OSError, TypeError, KeyError, AttributeError, ValueError) as exc:
         print("BCI dependency contract failed: " + str(exc), file=sys.stderr)
         return 1
     print(json.dumps({"npm_tarballs": npm, "python_hashed_pins": python,
+                      "ci_test_python_hashed_pins": ci_test_python,
                       "compose_digest_images": images, "dockerfile_digest_bases": dockerfile,
                       "scope": "static lock format; not provenance or vulnerability scanning"}, sort_keys=True))
     return 0
