@@ -659,8 +659,10 @@ class GrantChannelTests(unittest.TestCase):
         path = os.path.join(directory, name)
         with open(path, "wb") as handle:
             handle.write(auth.canonical_bytes(make_grant()))
-        if mode is not None and os.name == "posix":
-            os.chmod(path, mode)
+        if os.name == "posix":
+            # Channel fixtures must satisfy the 0600 loader contract on
+            # POSIX (umask would otherwise leave a group-readable file).
+            os.chmod(path, 0o600 if mode is None else mode)
         return path
 
     def test_valid_single_link_file_loads(self):
