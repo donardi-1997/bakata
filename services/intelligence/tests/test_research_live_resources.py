@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 from intelligence.research_live_resources import (
-    STANDARD, COMPACT_LAB, ResourceProfile, memory_args,
+    STANDARD, COMPACT_LAB, COMPACT_CENSUS_2GB, ResourceProfile, memory_args,
     parse_available_mib, require_capacity,
 )
 
@@ -13,6 +13,25 @@ class CapacityTests(unittest.TestCase):
         self.assertEqual(STANDARD.required(("database", "proxy")), 1024)
         self.assertEqual(memory_args(COMPACT_LAB, "worker"),
                          ["--memory", "320m", "--memory-swap", "320m"])
+
+    def test_census_2gb_reserve_and_caps(self):
+        self.assertEqual(COMPACT_CENSUS_2GB.required(), 896)
+        self.assertEqual(COMPACT_CENSUS_2GB.required(("database", "proxy")), 448)
+        self.assertEqual(COMPACT_LAB.required(), 1024)
+        for role in ("database", "worker", "proxy"):
+            self.assertEqual(memory_args(COMPACT_CENSUS_2GB, role),
+                             memory_args(COMPACT_LAB, role))
+        for available, active, expected in ((895, (), False), (896, (), True),
+                                             (447, ("database", "proxy"), False),
+                                             (448, ("database", "proxy"), True)):
+            with self.subTest(available=available, active=active):
+                with patch("intelligence.research_live_resources.Path.read_text",
+                           return_value=f"MemAvailable: {available * 1024} kB\nSwapFree: 9999999 kB\n"):
+                    if expected:
+                        self.assertEqual(require_capacity(COMPACT_CENSUS_2GB, active=active), available)
+                    else:
+                        with self.assertRaises(ValueError):
+                            require_capacity(COMPACT_CENSUS_2GB, active=active)
 
     def test_parse_available(self):
         self.assertEqual(parse_available_mib("MemTotal: 2048000 kB\nMemAvailable: 1122304 kB\nSwapFree: 2000000 kB\n"), 1096)

@@ -18,7 +18,7 @@ from .research_live_dns import DnsBoundary
 from .research_live_host_firewall import DenyAdapter
 from .research_live_launcher import RuntimeBinding, _command, _private_path
 from .research_live_recovery import _directory, _sync_directory, persist_binding
-from .research_live_resources import COMPACT_LAB, require_capacity
+from .research_live_resources import COMPACT_LAB, COMPACT_PROFILES, require_capacity, validate_profile
 from .research_live_staging import ID, IMAGE, container_args, verify_compact_container
 
 
@@ -227,7 +227,7 @@ class ShapeDocker:
             raise RuntimeError("Shape resources remain")
 
 
-def stage_shape(state,plan,docker,deny,*,verify_host,deny_prepared=False):
+def stage_shape(state,plan,docker,deny,*,verify_host,deny_prepared=False,profile=COMPACT_LAB):
     """One create-only run; caller holds lifecycle lock. No starts or grants."""
     if os.geteuid()!=0 or type(plan) is not ShapePlan or docker.plan!=plan or deny.binding!=plan.boundary:
         raise ValueError("Exact trusted shape required")
@@ -246,7 +246,10 @@ def stage_shape(state,plan,docker,deny,*,verify_host,deny_prepared=False):
         gate=plan.root/"proxy-gate"
         _private_path(gate,directory=True,uid=0,gid=0,mode=0o755)
         if list(gate.iterdir()):raise ValueError("Gate must be empty before provisioning")
-    require_capacity(COMPACT_LAB)
+    validate_profile(profile)
+    if profile not in COMPACT_PROFILES:
+        raise ValueError("Compact shape resource profile required")
+    require_capacity(profile)
     if verify_host() is not True:raise ValueError("Host isolation preflight required")
     record=asdict(plan);record["root"]=str(plan.root);record["client_pki"]=str(plan.client_pki)
     raw=json.dumps({"schema":"bakata-live-shape-denied-v1","plan":record},sort_keys=True,separators=(",",":")).encode()

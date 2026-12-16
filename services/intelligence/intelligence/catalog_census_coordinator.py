@@ -881,6 +881,16 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
                 and target.get("reason") == "aborted-before-provider"
                 and target.get("pages") == 0 and target.get("page_hashes") == []):
             raise ValueError("Existing window receipt requires reconciliation")
+        # Live adapters check capacity under the coordinator lock, immediately
+        # before the durable reservation. Synthetic adapters need no host RAM.
+        capacity_check = getattr(adapter, "pre_reservation_capacity", None)
+        if capacity_check is not None:
+            admitted = capacity_check()
+            if admitted is False:
+                return {**result, "tick_state": "awaiting-memory-capacity",
+                        "next_update": None, "reader_activated": False}
+            if admitted is not True:
+                raise ValueError("Unexpected capacity admission result")
         r._txn(r._put(target_key, target, active), r._put(KEY, state, claim))
         try:
             adapter.execute(root=root, claim=active, archive=Path(state["archive"]), policy_path=policy_path)

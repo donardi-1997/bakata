@@ -1,7 +1,7 @@
 from pathlib import Path
 import unittest
 from intelligence.research_live_launcher import RuntimeBinding,create_arguments,verify_created_worker,WORKER_TMPFS,verify_runtime_limits,DockerPageLauncher
-from intelligence.research_live_resources import COMPACT_LAB,STANDARD,ResourceProfile
+from intelligence.research_live_resources import COMPACT_LAB,COMPACT_CENSUS_2GB,STANDARD,ResourceProfile
 from intelligence.research_live_pilot import PilotLedger
 from intelligence.research_live_staging import DB_TMPFS,DB_OPTIONS
 
@@ -30,6 +30,7 @@ class LauncherTests(unittest.TestCase):
         compact=create_arguments(self.binding,self.scope,3,profile=COMPACT_LAB)
         self.assertEqual(compact[compact.index("--memory")+1],"320m")
         self.assertEqual(compact[compact.index("--memory-swap")+1],"320m")
+        self.assertEqual(compact,create_arguments(self.binding,self.scope,3,profile=COMPACT_CENSUS_2GB))
 
     def test_fixed_runtime_caps(self):
         db={"HostConfig":{"Memory":384*1024*1024,"MemorySwap":384*1024*1024,
@@ -39,6 +40,12 @@ class LauncherTests(unittest.TestCase):
             "IpcMode":"private","Dns":["127.0.0.1"]}}
         verify_runtime_limits(db,"database",COMPACT_LAB)
         verify_runtime_limits(proxy,"proxy",COMPACT_LAB)
+        verify_runtime_limits(db,"database",COMPACT_CENSUS_2GB)
+        verify_runtime_limits(proxy,"proxy",COMPACT_CENSUS_2GB)
+        with self.assertRaises(ValueError):
+            verify_runtime_limits({**db,"Config":{"Cmd":[]}},"database",COMPACT_CENSUS_2GB)
+        with self.assertRaises(ValueError):
+            verify_runtime_limits({**db,"HostConfig":{**db["HostConfig"],"Tmpfs":{}}},"database",COMPACT_CENSUS_2GB)
         for key,value in (("Memory",0),("MemorySwap",-1),("IpcMode","host"),("Dns",[]),("Tmpfs",{})):
             with self.subTest(key=key):
                 changed={**db,"HostConfig":{**db["HostConfig"],key:value}}
