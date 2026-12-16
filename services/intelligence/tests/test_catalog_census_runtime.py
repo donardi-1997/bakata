@@ -1152,6 +1152,24 @@ class WordpressDiscoveryTests(unittest.TestCase):
                         source="/var/www/html/wp-content/plugins/commercial"),
                      **self.mounts(expected)}
         self.assertEqual(select_wordpress_container(inventory, self.ROOT), expected)
+        # Exact-source binding: sub-binds, the release root itself and
+        # traversal spellings under the root are not the admitted plugin.
+        for source in (str(self.ROOT/"wp-content/plugins/bakata-core/extra"),
+                       str(self.ROOT),
+                       str(self.ROOT/"wp-content/plugins/../plugins/bakata-core")):
+            with self.subTest(source=source):
+                with self.assertRaises(ValueError):
+                    select_wordpress_container(self.mounts("a", source=source), self.ROOT)
+
+    def test_expected_id_binds_the_unique_match(self):
+        from intelligence.catalog_census_runtime import select_wordpress_container
+        inventory = {**self.mounts("a"*64), "b"*64: []}
+        self.assertEqual(
+            select_wordpress_container(inventory, self.ROOT, expected_id="a"*64), "a"*64)
+        for wrong in ("b"*64, "c"*64, ""):
+            with self.subTest(wrong=wrong):
+                with self.assertRaises(ValueError):
+                    select_wordpress_container(inventory, self.ROOT, expected_id=wrong)
 
     def test_ambiguous_or_wrong_mounts_rejected(self):
         from intelligence.catalog_census_runtime import select_wordpress_container

@@ -54,6 +54,10 @@ class PairTests(unittest.TestCase):
         self.command.assert_not_called()
 
 
+ADMISSION={"composite_runtime":{"manifest":
+    "/srv/bakata/releases/"+"a"*40+"-"+"b"*64+"/runtime-manifest.json"}}
+
+
 class InspectProductionHistoricalTests(unittest.TestCase):
     @contextlib.contextmanager
     def patched_inspect(self,mode,**historical):
@@ -64,14 +68,15 @@ class InspectProductionHistoricalTests(unittest.TestCase):
             enter=stack.enter_context
             enter(patch.object(os,"geteuid",return_value=0))
             enter(patch.object(p,"verify_production_host"))
-            enter(patch("intelligence.reader_admission.verify"))
+            admission=enter(patch("intelligence.reader_admission.verify",
+                                  return_value=ADMISSION))
             enter(patch.object(p,"_directory"))
             enter(patch.object(p,"absent",return_value=True))
             enter(patch.object(p,"boot_units",return_value={}))
             enter(patch.object(p,"prior_recovery",return_value={"state":"absent-clean-host"}))
             enter(patch.object(p,"command",return_value="inactive"))
             enter(patch.object(p,"daemon",return_value={"MainPID":"1"}))
-            enter(patch.object(p,"commerce",return_value={"mode":"composite"}))
+            commerce=enter(patch.object(p,"commerce",return_value={"mode":"composite"}))
             enter(patch.object(p,"no_pilot"))
             enter(patch.object(p,"existing_lock",side_effect=lambda state:contextlib.nullcontext()))
             guarded=enter(patch.object(p,"guarded",return_value={"run":"guarded"}))
@@ -79,7 +84,8 @@ class InspectProductionHistoricalTests(unittest.TestCase):
             historical_stop=enter(patch.object(p,"historical_stop",**historical))
             enter(patch.object(p,"historical_tables",return_value=["docker0"]))
             enter(patch.object(p,"research_state",side_effect=states))
-            yield SimpleNamespace(guarded=guarded,staged=staged,historical_stop=historical_stop)
+            yield SimpleNamespace(guarded=guarded,staged=staged,historical_stop=historical_stop,
+                                  admission=admission,commerce=commerce)
 
     def test_reconcile_rejects_absent_historical_pair(self):
         # D2b consumer regression: a reconcile preflight must report the
@@ -99,6 +105,27 @@ class InspectProductionHistoricalTests(unittest.TestCase):
             mocks.historical_stop.assert_not_called()
             mocks.guarded.assert_not_called()
             mocks.staged.assert_not_called()
+
+    def test_verified_admission_release_binds_both_commerce_readings(self):
+        # D1 efectiva wiring: the admission verified at the start is not
+        # discarded; both commerce readings receive its release directory.
+        with self.patched_inspect("first-install",return_value=[]) as mocks:
+            p.inspect_production()
+            mocks.admission.assert_called_once_with()
+            admitted=Path("/srv/bakata/releases/"+"a"*40+"-"+"b"*64)
+            self.assertEqual(mocks.commerce.call_count,2)
+            for call in mocks.commerce.call_args_list:
+                self.assertEqual(call.kwargs["admitted_release"],admitted)
+
+    def test_commerce_drift_between_readings_is_rejected(self):
+        # B4 double reading: a changed StartedAt/network/release between
+        # the two fresh commerce() readings aborts the preflight.
+        with self.patched_inspect("first-install",return_value=[]) as mocks:
+            mocks.commerce.side_effect=[
+                {"mode":"composite","wp":{"started_at":"t1"}},
+                {"mode":"composite","wp":{"started_at":"t2"}}]
+            with self.assertRaisesRegex(ValueError,"Commercial runtime changed"):
+                p.inspect_production()
 
 
 if __name__=="__main__":unittest.main()
