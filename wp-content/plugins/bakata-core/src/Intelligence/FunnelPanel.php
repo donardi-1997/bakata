@@ -12,14 +12,42 @@ final class FunnelPanel
     private static function money(?int $v): string {
         return $v===null?'Desconocido':'COP '.number_format($v/100,2,',','.');
     }
+    /** Display-only lists stay bounded; an explicit request may expand them. */
+    private const OPTION_LIMIT=50;
+    private static function showAllOptions(): bool
+    {
+        return isset($_GET['bk_options_all'])&&is_string($_GET['bk_options_all'])&&$_GET['bk_options_all']==='1';
+    }
+    /** Bounded HTML list; the source collection and its counts are untouched. */
+    private static function optionSlice(array $items): array
+    {
+        return self::showAllOptions()?$items:array_slice($items,0,self::OPTION_LIMIT,true);
+    }
+    private static function optionsHint(int $total,array $args): string
+    {
+        if ($total<=self::OPTION_LIMIT) return '';
+        $args=array_filter($args,static fn($v)=>$v!==null&&$v!=='');
+        if (self::showAllOptions()) {
+            return '<p class="bk-muted">Mostrando las '.esc_html((string)$total).' opciones. <a href="'.esc_url(add_query_arg($args,admin_url('admin.php'))).'">Limitar la lista</a>.</p>';
+        }
+        $args['bk_options_all']='1';
+        return '<p class="bk-muted">Mostrando '.self::OPTION_LIMIT.' de '.esc_html((string)$total).' opciones. <a href="'.esc_url(add_query_arg($args,admin_url('admin.php'))).'">Ver todas</a>.</p>';
+    }
     /** Local observations are evidence for review, never synthetic fixtures or approval. */
     public static function observedCandidate(array $row,int $now,bool $marketEvidence=false,bool $shippingReviewed=false,bool $acquisitionCostReviewed=false): array
     {
-        if (isset($row['digest'])&&!hash_equals($row['digest'],hash('sha256',$row['payload']))) throw new \RuntimeException('Observation digest');
-        $v=json_decode($row['payload'],true,12,JSON_THROW_ON_ERROR);
-        $at=new \DateTimeImmutable($row['observed_at']);
-        $identity=hash('sha256',json_encode([$v['store'],$v['external_id']],JSON_THROW_ON_ERROR));
-        if (!hash_equals($identity,$row['identity'])) throw new \RuntimeException('Observation identity');
+        $digest=$row['digest']??null;
+        $payload=$row['payload']??null;
+        if (!is_string($digest)||!is_string($payload)||!hash_equals($digest,hash('sha256',$payload))) throw new \RuntimeException('Observation digest');
+        $v=json_decode($payload,true,12,JSON_THROW_ON_ERROR);
+        if (!is_array($v)) throw new \RuntimeException('Observation payload');
+        $observedAt=$row['observed_at']??null;
+        $observedAt=is_string($observedAt)?$observedAt:'';
+        $at=new \DateTimeImmutable($observedAt);
+        $identity=hash('sha256',json_encode([$v['store']??null,$v['external_id']??null],JSON_THROW_ON_ERROR));
+        $rowIdentity=$row['identity']??null;
+        if (!is_string($rowIdentity)||!hash_equals($identity,$rowIdentity)) throw new \RuntimeException('Observation identity');
+        $text=static fn(mixed $value): string => is_string($value)?$value:(is_int($value)?(string)$value:'');
         $flags=['currency-unverified','variant-unresolved'];
         if (!$acquisitionCostReviewed) $flags[]='acquisition-cost-unknown';
         if (!$marketEvidence) $flags[]='market-evidence-missing';
@@ -27,16 +55,43 @@ final class FunnelPanel
         $status='review';
         if ($at->getTimestamp()>$now) { $flags[]='future-observation';$status='blocked'; }
         elseif ($now-$at->getTimestamp()>86400) { $flags[]='stale-observation';$status='blocked'; }
-        if ($v['display_stock']===null||$v['display_stock']<0) { $flags[]='stock-unknown';$status='blocked'; }
-        elseif ($v['display_stock']===0) { $flags[]='stock-reported-zero';$status='blocked'; }
-        if ($v['display_price']===null) { $flags[]='display-price-unknown';$status='blocked'; }
-        if ($v['category']==='') $flags[]='category-missing';
+        $stock=is_int($v['display_stock']??null)?$v['display_stock']:null;
+        $price=is_int($v['display_price']??null)?$v['display_price']:null;
+        $category=$text($v['category']??null);
+        if ($stock===null||$stock<0) { $flags[]='stock-unknown';$status='blocked'; }
+        elseif ($stock===0) { $flags[]='stock-reported-zero';$status='blocked'; }
+        if ($price===null) { $flags[]='display-price-unknown';$status='blocked'; }
+        if ($category==='') $flags[]='category-missing';
         return ['candidate_id'=>'observed:dropify:'.$identity,'identity'=>$identity,'mode'=>'observed-visible',
-            'external_id'=>$v['external_id'],'title'=>$v['title'],'sku'=>$v['sku'],'store'=>$v['store'],
-            'warehouse'=>$v['warehouse'],'category'=>$v['category'],'observed_at'=>$row['observed_at'],
-            'payload_sha256'=>hash('sha256',$row['payload']),'status'=>$status,'flags'=>$flags,
-            'display_price'=>$v['display_price'],'suggested_price'=>$v['suggested_price'],'stock'=>$v['display_stock'],
+            'external_id'=>$text($v['external_id']??null),'title'=>$text($v['title']??null),'sku'=>$text($v['sku']??null),'store'=>$text($v['store']??null),
+            'warehouse'=>$text($v['warehouse']??null),'category'=>$category,'observed_at'=>$observedAt,
+            'payload_sha256'=>hash('sha256',$payload),'status'=>$status,'flags'=>$flags,
+            'display_price'=>$price,'suggested_price'=>is_int($v['suggested_price']??null)?$v['suggested_price']:null,'stock'=>$stock,
             'currency'=>null,'acquisition_cost_minor'=>null,'commercial_authorized'=>false];
+    }
+    /** One malformed observed row must not abort the page; keep an honest placeholder. */
+    private static function observedRowOrUnavailable(array $row,int $now,bool $market=false,bool $shipping=false,bool $acquisition=false): array
+    {
+        try { return self::observedCandidate($row,$now,$market,$shipping,$acquisition); }
+        catch (\Throwable $e) {
+            return ['unavailable'=>true,
+                'identity'=>is_string($row['identity']??null)?$row['identity']:'',
+                'reason'=>self::observedUnavailableReason($e)];
+        }
+    }
+    /** Fixed, non-PII reason labels; raw payloads and exception text are never shown. */
+    private static function observedUnavailableReason(\Throwable $e): string
+    {
+        if ($e instanceof \JsonException) return 'Payload JSON inválido';
+        if ($e instanceof \RuntimeException) {
+            return match($e->getMessage()) {
+                'Observation digest'=>'Digest de observación no coincide',
+                'Observation identity'=>'Identidad de observación no coincide',
+                'Observation payload'=>'Payload de observación inválido',
+                default=>'Lectura de observación no disponible',
+            };
+        }
+        return 'Datos de observación inválidos';
     }
     /** Shared human-readable labels for observed candidate blockers. */
     public static function observedFlagLabels(): array
@@ -62,7 +117,16 @@ final class FunnelPanel
     }
     public static function returnUrl(): string
     {
-        return add_query_arg(array_merge(self::observedFilters(),['page'=>self::SLUG,'bk_observed_page'=>self::observedPageNumber()]),admin_url('admin.php'));
+        $args=array_merge(self::observedFilters(),['page'=>self::SLUG,'bk_observed_page'=>self::observedPageNumber()]);
+        // Stage-2 context survives a detour through the market dossier or a
+        // research batch redirect; only validated values are copied back.
+        $stage2=self::stage2Params();
+        if ($stage2['layer']!==null) $args['bk_stage2_layer']=$stage2['layer'];
+        if ($stage2['provider']!=='') $args['bk_stage2_provider']=$stage2['provider'];
+        if ($stage2['cursor']!=='') $args['bk_stage2_cursor']=$stage2['cursor'];
+        if ($stage2['identity']!=='') $args['bk_stage2_identity']=$stage2['identity'];
+        if ($stage2['compare']) $args['bk_stage2_compare']=$stage2['compare'];
+        return add_query_arg($args,admin_url('admin.php'));
     }
     public static function researchPresentation(?array $request,?array $attempt,bool $available=true): array
     {
@@ -197,12 +261,22 @@ final class FunnelPanel
         foreach ([''=>'Todos']+self::PREQUAL_LABELS as $value=>$label) echo '<option value="'.esc_attr($value).'"'.selected($p['status'],$value,false).'>'.esc_html($label).'</option>';
         echo '</select></label>';
         echo '<label for="bk_prequal_category">Categoría<select id="bk_prequal_category" name="bk_prequal_category"><option value="">Todas</option>';
-        foreach ($categories as $c) {
+        $categoryTotal=count($categories);
+        $shownCategories=self::optionSlice($categories);
+        $selectedShown=false;
+        foreach ($shownCategories as $c) if ((string)($c['category_key']??'')===$p['category']) $selectedShown=true;
+        if ($p['category']!==''&&!$selectedShown) {
+            $selectedLabel='Categoría seleccionada';
+            foreach ($categories as $c) if ((string)($c['category_key']??'')===$p['category']) { $selectedLabel=((string)($c['category']??'Sin categoría')).' ('.number_format((int)($c['count']??0),0,',','.').')'; break; }
+            echo '<option value="'.esc_attr($p['category']).'" selected="selected">'.esc_html($selectedLabel).'</option>';
+        }
+        foreach ($shownCategories as $c) {
             $key=(string)($c['category_key']??'');
             if ($key==='') continue;
             echo '<option value="'.esc_attr($key).'"'.selected($p['category'],$key,false).'>'.esc_html(((string)($c['category']??'Sin categoría')).' ('.number_format((int)($c['count']??0),0,',','.').')').'</option>';
         }
         echo '</select></label>';
+        echo self::optionsHint($categoryTotal,['page'=>self::SLUG,'bk_prequal_status'=>$p['status'],'bk_prequal_provider'=>$p['provider'],'bk_prequal_category'=>$p['category']]);
         echo '<label for="bk_prequal_provider">Proveedor<input id="bk_prequal_provider" name="bk_prequal_provider" maxlength="64" value="'.esc_attr($p['provider']).'"></label>';
         echo '<div class="bk-product__actions">';
         submit_button('Filtrar precalificación','primary','bk_prequal_filter',false);
@@ -275,6 +349,14 @@ final class FunnelPanel
     // ------------------------------------------------------------------
 
     private const STAGE2_PAGE=20;
+    /**
+     * The tuple cursor is base64url(JSON) of layer/O/C/R/store/
+     * external_id/identity (CommercialStage2Store::queueCursorForRow()).
+     * Visible-catalog fields may be up to 512 characters each, so the
+     * encoded tuple can legitimately exceed 1024; 4096 covers that
+     * producer range while still bounding the URL.
+     */
+    private const STAGE2_CURSOR_MAX=4096;
     private const STAGE2_SCENARIOS=['conservative'=>'Conservador','base'=>'Base','favorable'=>'Favorable'];
     private const STAGE2_COMPONENT_LABELS=[
         'display_price_cop'=>'Precio mostrado','acquisition_unit_cop'=>'Costo unitario de adquisición',
@@ -289,6 +371,76 @@ final class FunnelPanel
         'expected_cm_ship_cop'=>'Margen esperado por envío','expected_cm_at_zero_cac_cop'=>'Margen esperado con CAC cero',
         'cac_per_kept_cop'=>'CAC por pedido entregado','r_star_simplified_bps'=>'Tasa de rechazo rentable (simplificada)',
     ];
+    /**
+     * Operator-facing meaning per engine code. A code is never translated
+     * into an approval or a success claim; thresholds come from the stored
+     * record, never from this table.
+     */
+    private const OPERATOR_CODES=[
+        'not_configured'=>'Umbral sin configurar',
+        'fail'=>'No cumple',
+        'pass'=>'Dentro del umbral',
+        'computed'=>'Calculada',
+        'insufficient_cost_data'=>'Datos de costo insuficientes',
+        'acquisition_cost_unknown'=>'Costo de adquisición desconocido',
+        'declared_acquisition_invalid'=>'Costo declarado inválido',
+        'display_price_missing_or_invalid'=>'Precio mostrado ausente o inválido',
+        'platform_fee_unknown'=>'Tarifa de plataforma desconocida',
+        'logistics_outbound_unknown'=>'Transporte de ida desconocido',
+        'logistics_return_freight_unknown'=>'Flete de devolución desconocido',
+        'logistics_cod_unknown'=>'Recaudo COD desconocido',
+        'prepaid_mix_unknown'=>'Mezcla prepago desconocida',
+        'gateway_fee_unknown'=>'Comisión gateway desconocida',
+        'handling_unknown'=>'Manipulación desconocida',
+        'scenario_refusal_unknown'=>'Tasa de rechazo del escenario desconocida',
+        'scenario_return_unknown'=>'Tasa de devolución del escenario desconocida',
+        'scenario_cac_unknown'=>'CAC del escenario desconocido',
+        'scenario_unknown'=>'Escenario desconocido',
+        'config_invalid'=>'Configuración inválida',
+        'recovery_pct_unknown'=>'Porcentaje de recuperación desconocido',
+        'non_informative_all_components'=>'Sin componentes informativos',
+        'non_informative'=>'Sin variación informativa',
+        'missing'=>'Valor faltante',
+        'stage1_ineligible'=>'No elegible en etapa 1',
+        'insufficient_evidence'=>'Evidencia insuficiente',
+        'high_risk_review'=>'Riesgo alto: requiere revisión',
+        'incomplete_components'=>'Componentes incompletos',
+        'apto'=>'Apto',
+        'en_observacion'=>'En observación',
+        'descartado_temporal'=>'Descartado temporal',
+        'missing_data'=>'Datos faltantes',
+        'confirmed_restriction'=>'Restricción confirmada',
+        'unverified_risk'=>'Riesgo sin verificar',
+        'stock_known'=>'Stock informado',
+        'stock_unknown'=>'Stock desconocido',
+        'category_missing'=>'Categoría ausente',
+        'suggested_price_missing'=>'Precio sugerido ausente',
+        'suggested_not_positive'=>'Precio sugerido no positivo',
+        'no_crossing'=>'Sin cruce',
+        'above_grid'=>'Siempre positivo en la grilla',
+        'below_grid'=>'Siempre negativo en la grilla',
+        'exact'=>'Cruce exacto',
+        'interpolated'=>'Cruce interpolado',
+    ];
+
+    private static function operatorCode(string $code): string
+    {
+        $code=trim($code);
+        if ($code==='') return 'Sin código';
+        if (isset(self::OPERATOR_CODES[$code])) return self::OPERATOR_CODES[$code];
+        if (str_starts_with($code,'missing_component:')) {
+            $component=substr($code,strlen('missing_component:'));
+            return 'Componente faltante: '.($component!==''?$component:'sin identificar');
+        }
+        return 'Código no reconocido ('.$code.'). No se interpreta.';
+    }
+
+    /** The raw code is always available next to its translation. */
+    private static function technicalCode(?string $code): string
+    {
+        if ($code===null||$code==='') return '';
+        return '<details class="bk-technical"><summary>Código técnico</summary><code class="bk-id">'.esc_html($code).'</code></details>';
+    }
 
     private static function stage2Params(): array
     {
@@ -301,30 +453,97 @@ final class FunnelPanel
         $cursor=$get('bk_stage2_cursor');
         return ['layer'=>$layer,'identity'=>$identity,
             'provider'=>strlen($provider)<=64?$provider:'',
-            'cursor'=>strlen($cursor)<=1024?$cursor:'',
+            'cursor'=>strlen($cursor)<=self::STAGE2_CURSOR_MAX?$cursor:'',
+            'compare'=>self::compareIdentities($_GET['bk_stage2_compare']??null),
             'notice'=>sanitize_key($get('bk_stage2_notice'))];
+    }
+
+    /** Validated comparison selection: 64-hex lower-case, deduplicated, max 3. */
+    private static function compareIdentities(mixed $raw): array
+    {
+        if (!is_array($raw)) return [];
+        $out=[];
+        foreach ($raw as $value) {
+            if (!is_string($value)) continue;
+            $value=trim($value);
+            if (preg_match('/\A[a-f0-9]{64}\z/D',$value)!==1||in_array($value,$out,true)) continue;
+            $out[]=$value;
+            if (count($out)===3) break;
+        }
+        return $out;
+    }
+
+    /** Stage-2 context carried by detail, dossier, comparison and pagination links. */
+    private static function stage2QueryArgs(array $p,bool $identity=true): array
+    {
+        $args=[];
+        if (($p['layer']??null)!==null) $args['bk_stage2_layer']=$p['layer'];
+        if (($p['provider']??'')!=='') $args['bk_stage2_provider']=$p['provider'];
+        if (($p['cursor']??'')!=='') $args['bk_stage2_cursor']=$p['cursor'];
+        if ($identity&&($p['identity']??'')!=='') $args['bk_stage2_identity']=$p['identity'];
+        if (($p['compare']??[])!==[]) $args['bk_stage2_compare']=$p['compare'];
+        return $args;
     }
 
     private static function stage2Money(mixed $v): string
     {
-        return is_int($v)?'COP '.number_format($v,0,',','.'):($v===null?'Pendiente':'—');
+        if (is_int($v)) return 'COP '.number_format($v,0,',','.');
+        if (is_float($v)&&is_finite($v)) return 'COP '.number_format($v,0,',','.');
+        if (is_string($v)&&preg_match('/\A-?[0-9]+\z/D',$v)===1) return 'COP '.number_format((int)$v,0,',','.');
+        return $v===null?'Pendiente':'Desconocido';
     }
 
     private static function stage2Score(mixed $v): string
     {
-        return is_int($v)||is_float($v)?number_format((float)$v,2,',','.'):($v===null?'—':'—');
+        if (is_int($v)||is_float($v)) return number_format((float)$v,2,',','.');
+        if (is_string($v)&&is_numeric($v)) return number_format((float)$v,2,',','.');
+        return 'Pendiente';
     }
 
     private static function stage2Bps(mixed $v): string
     {
-        return is_int($v)?number_format($v/100,2,',','.').'%':'Pendiente';
+        if (is_int($v)) return number_format($v/100,2,',','.').'%';
+        if (is_string($v)&&preg_match('/\A-?[0-9]+\z/D',$v)===1) return number_format((int)$v/100,2,',','.').'%';
+        return 'Pendiente';
+    }
+
+    /** Raw BOS values stay scalar and labelled; arrays are never dumped. */
+    private static function stage2Scalar(mixed $v): string
+    {
+        if (is_int($v)) return number_format($v,0,',','.');
+        if (is_float($v)) return number_format($v,6,',','.');
+        if (is_bool($v)) return $v?'Sí':'No';
+        if (is_string($v)) return $v===''?'Sin dato':$v;
+        if ($v===null) return 'Pendiente';
+        return 'Detalle disponible';
+    }
+
+    private static function stage2Json(mixed $v): array
+    {
+        if (is_array($v)) return $v;
+        if (is_string($v)&&$v!=='') {
+            $decoded=json_decode($v,true,12);
+            return is_array($decoded)?$decoded:[];
+        }
+        return [];
+    }
+
+    private static function utcStamp(mixed $v): string
+    {
+        if (is_int($v)) return gmdate('Y-m-d H:i:s',$v).' UTC';
+        if (is_string($v)&&$v!=='') {
+            $ts=strtotime($v);
+            return $ts===false?$v:gmdate('Y-m-d H:i:s',$ts).' UTC';
+        }
+        return 'No disponible';
     }
 
     private static function renderStage2(): void
     {
         global $wpdb;
         $p=self::stage2Params();
-        echo '<section class="bk-card" id="bk-stage2"><details class="bk-dossier-disclosure"'.(($p['layer']!==null||$p['identity']!==''||$p['provider']!==''||$p['notice']!=='')?' open':'').'><summary><h3>Rentabilidad y oportunidad (etapa 2)</h3></summary><p>Rentabilidad esperada y Opportunity Score deterministas sobre los aptos de la etapa 1, con la configuración comercial registrada. No autoriza compras, publicación ni gasto; ningún resultado se presenta como utilidad neta.</p>';
+        self::stage2Styles();
+        echo '<section class="bk-card" id="bk-stage2"><details class="bk-dossier-disclosure"'.(($p['layer']!==null||$p['identity']!==''||$p['provider']!==''||$p['notice']!==''||$p['compare']!==[])?' open':'').'><summary><h3>Rentabilidad y oportunidad (etapa 2)</h3></summary><p>Rentabilidad esperada y Opportunity Score deterministas sobre los aptos de la etapa 1, con la configuración comercial registrada. No autoriza compras, publicación ni gasto; ningún resultado se presenta como utilidad neta.</p>';
         try {
             if (!class_exists(CommercialStage2Store::class)) {
                 echo AdminCharts::emptyState('Etapa 2 no disponible en este release','El motor de rentabilidad aún no está instalado en esta versión.');
@@ -353,15 +572,17 @@ final class FunnelPanel
                     $ranked=array_sum(array_map('intval',array_values($layers)));
                     echo '<p class="bk-muted">Sin capa Pareto (no rankeables): '.esc_html(number_format(max(0,$total-$ranked),0,',','.')).'</p>';
                     $queues=[];
-                    foreach ($layers as $layer=>$n) {
+                    foreach (self::optionSlice($layers) as $layer=>$n) {
                         $queues[]=['label'=>'Capa Pareto '.(int)$layer,'value'=>number_format((int)$n,0,',','.'),'hint'=>'Ver identidades','tone'=>(int)$layer===1?'success':'primary',
                             'url'=>add_query_arg(['page'=>self::SLUG,'bk_stage2_layer'=>(int)$layer],admin_url('admin.php')).'#bk-stage2'];
                     }
                     if ($queues) echo AdminCharts::queueLinks('Capas Pareto de etapa 2',$queues);
+                    echo self::optionsHint(count($layers),['page'=>self::SLUG,'bk_stage2_layer'=>$p['layer'],'bk_stage2_provider'=>$p['provider']]);
                     self::stage2FilterForm($p,$layers);
                     self::stage2List($store,$p);
                 }
-                if ($p['identity']!=='') self::stage2Detail($store,$p['identity']);
+                self::stage2Compare($store,$p);
+                if ($p['identity']!=='') self::stage2Detail($store,$p);
             }
         } catch (\Throwable) { echo '<p role="status">Rentabilidad etapa 2 no disponible.</p>'; }
         echo '</details></section>';
@@ -454,12 +675,23 @@ final class FunnelPanel
 
     private static function stage2FilterForm(array $p,array $layers): void
     {
-        echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'" class="bk-card bk-product-filters"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><div class="bk-filters">';
+        echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'" class="bk-card bk-product-filters"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'">';
+        foreach ($p['compare'] as $identity) echo '<input type="hidden" name="bk_stage2_compare[]" value="'.esc_attr($identity).'">';
+        echo '<div class="bk-filters">';
         echo '<label for="bk_stage2_layer">Capa Pareto<select id="bk_stage2_layer" name="bk_stage2_layer"><option value="">Todas</option>';
-        foreach ($layers as $layer=>$n) echo '<option value="'.(int)$layer.'"'.selected($p['layer'],(int)$layer,false).'>Capa Pareto '.(int)$layer.'</option>';
+        $layerTotal=count($layers);
+        $shownLayers=self::optionSlice($layers);
+        $selectedShown=$p['layer']!==null&&array_key_exists($p['layer'],$shownLayers);
+        if ($p['layer']!==null&&!$selectedShown) {
+            $selectedCount=null;
+            foreach ($layers as $layer=>$n) if ((int)$layer===$p['layer']) { $selectedCount=(int)$n; break; }
+            echo '<option value="'.(int)$p['layer'].'" selected="selected">Capa Pareto '.(int)$p['layer'].($selectedCount!==null?' ('.number_format($selectedCount,0,',','.').')':'').'</option>';
+        }
+        foreach ($shownLayers as $layer=>$n) echo '<option value="'.(int)$layer.'"'.selected($p['layer'],(int)$layer,false).'>Capa Pareto '.(int)$layer.'</option>';
         echo '</select></label>';
         echo '<label for="bk_stage2_provider">Proveedor (exacto)<input id="bk_stage2_provider" name="bk_stage2_provider" maxlength="64" value="'.esc_attr($p['provider']).'"></label>';
         echo '</div><button type="submit" name="bk_stage2_filter" value="1" class="button">Filtrar etapa 2</button> <a href="'.esc_url(admin_url('admin.php').'?page='.self::SLUG).'#bk-stage2">Limpiar</a></form>';
+        echo self::optionsHint($layerTotal,['page'=>self::SLUG,'bk_stage2_layer'=>$p['layer'],'bk_stage2_provider'=>$p['provider']]);
     }
 
     private static function stage2List(CommercialStage2Store $store,array $p): void
@@ -469,81 +701,371 @@ final class FunnelPanel
             $rows=$store->listQueue($p['layer'],null,$p['provider']!==''?$p['provider']:null,$p['cursor']!==''?$p['cursor']:null,self::STAGE2_PAGE);
         } catch (\Throwable) { echo '<p role="status">Sin resultados para estos filtros.</p>'; return; }
         if (!$rows) { echo '<p role="status">Sin resultados para estos filtros.</p>'; return; }
-        echo '<div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">Resultados de etapa 2</caption><thead><tr><th scope="col">Producto</th><th scope="col">Capa Pareto</th><th scope="col">Oportunidad</th><th scope="col">Confianza</th><th scope="col">Riesgo</th><th scope="col">Rentabilidad (base)</th><th scope="col">Detalle</th></tr></thead><tbody>';
-        foreach ($rows as $row) {
-            $record=is_array($row['record_payload']??null)?$row['record_payload']:(is_string($row['record_payload']??null)?json_decode($row['record_payload'],true):[]);
-            $record=is_array($record)?$record:[];
-            $profit=is_array($row['profitability']??null)?$row['profitability']:(is_string($row['profitability']??null)?json_decode($row['profitability'],true):[]);
-            $baseStatus=is_array($profit)&&is_array($profit['base']??null)?(string)($profit['base']['status']??''):'';
-            $badge=$baseStatus==='computed'
-                ?AdminCharts::badge('Calculada','success')
-                :AdminCharts::badge('Datos insuficientes','warning');
-            $detailArgs=['page'=>self::SLUG,'bk_stage2_identity'=>(string)($row['identity']??'')];
-            if ($p['layer']!==null) $detailArgs['bk_stage2_layer']=$p['layer'];
-            if ($p['provider']!=='') $detailArgs['bk_stage2_provider']=$p['provider'];
-            $detailUrl=add_query_arg($detailArgs,admin_url('admin.php')).'#bk-stage2';
-            $sku=(string)($row['sku']??($record['sku']??''));
-            $storeLabel=(string)($row['store']??($record['store']??''));
-            echo '<tr><td>'.esc_html($sku!==''?$sku:'Sin SKU').' · '.esc_html($storeLabel).'<br><span class="bk-muted">'.esc_html(implode(', ',array_map('strval',is_array($record['categories']??null)?$record['categories']:[]))).'</span></td>'
-                .'<td>'.esc_html(($row['pareto_layer']??null)!==null?(string)(int)$row['pareto_layer']:'—').'</td>'
-                .'<td>'.esc_html(self::stage2Score($row['opportunity']??null)).'</td>'
-                .'<td>'.esc_html(self::stage2Score($row['confidence']??null)).'</td>'
-                .'<td>'.esc_html(self::stage2Score($row['risk']??null)).'</td>'
-                .'<td>'.$badge.'</td>'
-                .'<td><a href="'.esc_url($detailUrl).'">Ver detalle</a></td></tr>';
+        $selected=count($p['compare']);
+        $images=self::stage2ListImages($rows);
+        echo '<p class="bk-muted">Orden de revisión, no ranking comercial. La cola se ordena por capa Pareto, oportunidad, confianza y riesgo; no es una recomendación de compra.</p>';
+        echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'" id="bk-stage2-compare-form">';
+        echo '<input type="hidden" name="page" value="'.esc_attr(self::SLUG).'">';
+        if ($p['layer']!==null) echo '<input type="hidden" name="bk_stage2_layer" value="'.esc_attr((string)$p['layer']).'">';
+        if ($p['provider']!=='') echo '<input type="hidden" name="bk_stage2_provider" value="'.esc_attr($p['provider']).'">';
+        if ($p['cursor']!=='') echo '<input type="hidden" name="bk_stage2_cursor" value="'.esc_attr($p['cursor']).'">';
+        echo '<fieldset class="bk-compare-field"><legend>Comparar productos (máximo 3)</legend><p class="bk-muted">Marca 2 o 3 identidades. La comparación consulta solo las identidades marcadas, nunca cada fila de la página.</p><div class="bk-product-cards">';
+        foreach ($rows as $row) echo self::stage2Card($row,$p,$selected,$images);
+        echo '</div><div class="bk-product-actions"><button type="submit" class="button button-primary" name="bk_stage2_compare_submit" value="1">Comparar seleccionados</button>';
+        if ($selected) {
+            $clear=['page'=>self::SLUG];
+            if ($p['layer']!==null) $clear['bk_stage2_layer']=$p['layer'];
+            if ($p['provider']!=='') $clear['bk_stage2_provider']=$p['provider'];
+            if ($p['cursor']!=='') $clear['bk_stage2_cursor']=$p['cursor'];
+            echo ' <a class="button" href="'.esc_url(add_query_arg($clear,admin_url('admin.php')).'#bk-stage2').'">Limpiar comparación</a>';
         }
-        echo '</tbody></table></div>';
+        echo '</div></fieldset></form>';
         if (count($rows)===self::STAGE2_PAGE) {
             try {
                 $cursor=CommercialStage2Store::queueCursorForRow($rows[count($rows)-1]);
                 $next=['page'=>self::SLUG,'bk_stage2_cursor'=>$cursor];
                 if ($p['layer']!==null) $next['bk_stage2_layer']=$p['layer'];
                 if ($p['provider']!=='') $next['bk_stage2_provider']=$p['provider'];
+                if ($p['compare']) $next['bk_stage2_compare']=$p['compare'];
                 echo '<p><a class="button" href="'.esc_url(add_query_arg($next,admin_url('admin.php')).'#bk-stage2').'">Siguiente página de etapa 2</a></p>';
             } catch (\Throwable) {}
         }
     }
 
-    private static function stage2Detail(CommercialStage2Store $store,string $identity): void
+    /** One resolver call for the whole visible page (never per row). */
+    private static function stage2ListImages(array $rows): array
     {
+        $identities=[];
+        foreach ($rows as $row) {
+            $identity=is_string($row['identity']??null)?$row['identity']:'';
+            if ($identity!=='') $identities[]=$identity;
+        }
+        return self::productImages($identities);
+    }
+
+    /** One queue card. Only fields already present on payload-free queue rows are read. */
+    private static function stage2Card(array $row,array $p,int $selected,array $images=[]): string
+    {
+        $identity=is_string($row['identity']??null)?$row['identity']:'';
+        $external=is_string($row['external_id']??null)?$row['external_id']:'';
+        $store=is_string($row['store']??null)?$row['store']:'';
+        $sku=is_string($row['sku']??null)?$row['sku']:'';
+        $provider=is_string($row['provider_key']??null)?$row['provider_key']:'';
+        $category=is_string($row['category_key']??null)?$row['category_key']:'';
+        $name=$external!==''?'Producto '.$external:'Producto sin identificar';
+        $layer=is_int($row['pareto_layer']??null)?$row['pareto_layer']:null;
+        $profit=self::stage2Json($row['profitability']??null);
+        $base=is_array($profit['base']??null)?$profit['base']:[];
+        $baseStatus=is_string($base['status']??null)?$base['status']:'';
+        $gates=self::stage2Json($row['gates']??null);
+        $gateText=[];
+        foreach (['G0','G1','G2'] as $gate) {
+            if (array_key_exists($gate,$gates)) $gateText[]=$gate.': '.self::gateShort($gates[$gate]);
+        }
+        $checked=in_array($identity,$p['compare']??[],true);
+        $disabled=!$checked&&$selected>=3;
+        $anchor='bk-p-'.substr(hash('sha256',$identity),0,12);
+        $detailArgs=['page'=>self::SLUG,'bk_stage2_identity'=>$identity]+self::stage2QueryArgs($p,false);
+        $detailUrl=add_query_arg($detailArgs,admin_url('admin.php')).'#bk-stage2';
+        $marketArgs=self::stage2QueryArgs(array_merge($p,['identity'=>$identity]));
+        $marketUrl=add_query_arg($marketArgs,ObservedMarketEvidence::url($identity));
+        $html='<article class="bk-product-card" aria-labelledby="'.$anchor.'">';
+        $html.='<div class="bk-product-card__top"><label class="bk-compare-toggle"><input type="checkbox" name="bk_stage2_compare[]" value="'.esc_attr($identity).'"'.($checked?' checked="checked"':'').($disabled?' disabled="disabled"':'').'> <span>'.esc_html($checked?'Seleccionado para comparar':'Comparar').'</span></label>';
+        $html.=AdminCharts::badge($layer===null?'Sin capa Pareto':'Capa Pareto '.$layer,$layer===1?'success':'primary');
+        $html.='</div>';
+        $html.=self::productIdentity([
+            'name'=>$name,'seed'=>$identity,'heading_id'=>$anchor,'media_size'=>'list','images'=>$images,
+            'chips'=>[
+                ['SKU',$sku,'SKU pendiente'],
+                ['ID Dropi',$external,'sin dato'],
+                ['Proveedor',$provider,'sin dato'],
+                ['Tienda',$store,'sin dato'],
+                ['Categoría',$category!==''?'Clave '.substr($category,0,12).'…':'','sin dato'],
+            ],
+            'metrics'=>[
+                ['Oportunidad BOS',self::stage2Score($row['opportunity']??null),'Pendiente'],
+                ['Confianza BOS',self::stage2Score($row['confidence']??null),'Pendiente'],
+                ['Riesgo BOS',self::stage2Score($row['risk']??null),'Pendiente'],
+                ['Rentabilidad base',$baseStatus!==''?self::operatorCode($baseStatus):null,'Pendiente'],
+                ['Compuertas',$gateText?implode(' · ',$gateText):null,'Pendiente'],
+                ['Identidad',$identity!==''?substr($identity,0,12).'…':null,'No disponible'],
+            ],
+        ]);
+        $html.='<p class="bk-muted bk-card-note">Costo declarado, precio sugerido, stock y edad de observación: pendientes del contrato de cola. El nombre publicado tampoco viaja en esta proyección.</p>';
+        $html.='<div class="bk-product-actions"><a class="button" href="'.esc_url($detailUrl).'" aria-label="'.esc_attr('Ver detalle de '.$name).'">Ver detalle</a>';
+        $html.='<a class="button" href="'.esc_url($marketUrl).'" aria-label="'.esc_attr('Ficha completa de '.$name).'">Ficha completa</a></div></article>';
+        return $html;
+    }
+
+    private static function gateShort(mixed $value): string
+    {
+        if (is_bool($value)) return $value?'Elegible en etapa 1':'No elegible en etapa 1';
+        if (is_string($value)&&$value!=='') return self::operatorCode($value);
+        return 'Pendiente';
+    }
+
+    /** Side-by-side view of the 2-3 selected identities; one getResult each. */
+    private static function stage2Compare(CommercialStage2Store $store,array $p): void
+    {
+        $identities=is_array($p['compare']??null)?$p['compare']:[];
+        if (!$identities) return;
+        echo '<section class="bk-compare" aria-labelledby="bk-compare-title">';
+        echo '<h4 id="bk-compare-title">Comparación de productos</h4>';
+        $clear=['page'=>self::SLUG];
+        if (($p['layer']??null)!==null) $clear['bk_stage2_layer']=$p['layer'];
+        if (($p['provider']??'')!=='') $clear['bk_stage2_provider']=$p['provider'];
+        if (($p['cursor']??'')!=='') $clear['bk_stage2_cursor']=$p['cursor'];
+        echo '<p><a class="button" href="'.esc_url(add_query_arg($clear,admin_url('admin.php')).'#bk-stage2').'">Limpiar comparación</a></p>';
+        if (count($identities)===1) { echo '<p role="status">Selecciona al menos 2 productos para comparar.</p></section>'; return; }
+        $records=[];
+        foreach ($identities as $identity) {
+            try { $records[$identity]=$store->getResult($identity); }
+            catch (\Throwable) { $records[$identity]=null; }
+        }
+        echo '<p class="bk-muted">Solo se consultaron las '.esc_html((string)count($identities)).' identidades seleccionadas. La comparación es informativa y no autoriza compras.</p>';
+        echo '<div class="bk-scroll" role="region" tabindex="0" aria-label="Comparación de productos de etapa 2"><table class="widefat striped bk-compare-table"><caption class="screen-reader-text">Comparación lado a lado de las identidades seleccionadas</caption><thead><tr><th scope="col">Campo</th>';
+        foreach ($identities as $position=>$identity) {
+            echo '<th scope="col">'.esc_html('Producto '.($position+1)).'<br><code class="bk-id">'.esc_html(substr($identity,0,12)).'…</code></th>';
+        }
+        echo '</tr></thead><tbody>';
+        $fields=[
+            'Identidad'=>static fn(array $r): string => '<code class="bk-id">'.esc_html((string)($r['identity']??'')).'</code>',
+            'Producto'=>static fn(array $r): string => esc_html(self::stage2ProductLabel($r)),
+            'Precalificación'=>fn(array $r): string => self::stage2ComparePrequal($r,$p),
+            'Pareto'=>static fn(array $r): string => self::paretoSummary($r),
+            'BOS O'=>static fn(array $r): string => esc_html(self::stage2Score($r['indexes']['O']??$r['opportunity']??null)),
+            'BOS C'=>static fn(array $r): string => esc_html(self::stage2Score($r['indexes']['C']??$r['confidence']??null)),
+            'BOS R'=>static fn(array $r): string => esc_html(self::stage2Score($r['indexes']['R']??$r['risk']??null)),
+            'Compuertas'=>static fn(array $r): string => self::stage2CompareGates($r),
+            'Rentabilidad base'=>static fn(array $r): string => self::stage2CompareProfitability($r),
+            'Faltantes principales'=>static fn(array $r): string => self::stage2CompareMissing($r),
+            'Edad'=>static fn(array $r): string => esc_html('Edad: '.self::observationAge(is_array($r['bos']['raw']??null)?$r['bos']['raw']:[]).' · Observado: '.self::utcStamp($r['bos']['raw']['observed_ts']??null)),
+            'Enlaces'=>fn(array $r): string => self::stage2CompareLinks($r,$p),
+        ];
+        foreach ($fields as $label=>$render) {
+            echo '<tr><th scope="row">'.esc_html($label).'</th>';
+            foreach ($identities as $identity) {
+                $record=$records[$identity];
+                echo '<td>'.($record===null?'No encontrado en etapa 2':$render($record)).'</td>';
+            }
+            echo '</tr>';
+        }
+        echo '</tbody></table></div></section>';
+    }
+
+    private static function stage2ProductLabel(array $record): string
+    {
+        $bos=is_array($record['bos']??null)?$record['bos']:[];
+        $raw=is_array($bos['raw']??null)?$bos['raw']:[];
+        $title=is_string($raw['title']??null)?trim($raw['title']):'';
+        $sku=is_string($record['sku']??null)&&$record['sku']!==''?$record['sku']:(is_string($bos['sku']??null)?$bos['sku']:'');
+        $external=is_string($record['external_id']??null)&&$record['external_id']!==''?$record['external_id']:(is_string($bos['external_id']??null)?$bos['external_id']:'');
+        $parts=[];
+        if ($title!=='') $parts[]=$title;
+        if ($sku!=='') $parts[]='SKU '.$sku;
+        if ($external!=='') $parts[]='ID Dropi '.$external;
+        return $parts?implode(' · ',$parts):'Producto sin nombre publicado';
+    }
+
+    private static function stage2ComparePrequal(array $record,array $p): string
+    {
+        $status=is_string($record['stage1_status']??null)?$record['stage1_status']:'';
+        $evaluation=is_string($record['prequal_evaluation_id']??null)?$record['prequal_evaluation_id']:'';
+        $identity=is_string($record['identity']??null)?$record['identity']:'';
+        $linkArgs=array_merge(['page'=>self::SLUG,'bk_prequal_identity'=>$identity],self::stage2QueryArgs($p,false));
+        $html=AdminCharts::badge($status!==''?self::operatorCode($status):'Pendiente',self::PREQUAL_TONES[$status]??'muted');
+        $html.='<br><span class="bk-muted">Evaluación '.esc_html($evaluation!==''?substr($evaluation,0,12).'…':'no disponible').'</span>';
+        $html.='<br><a href="'.esc_url(add_query_arg($linkArgs,admin_url('admin.php')).'#bk-prequal').'">Ver precalificación</a>';
+        return $html;
+    }
+
+    private static function stage2CompareGates(array $record): string
+    {
+        $gates=is_array($record['gates']??null)?$record['gates']:[];
+        $manifest=is_array($record['bos_manifest']??null)?$record['bos_manifest']:[];
+        $indexes=is_array($record['indexes']??null)?$record['indexes']:[];
+        $parts=[];
+        foreach (['G0','G1','G2'] as $gate) {
+            if (!array_key_exists($gate,$gates)) { $parts[]=$gate.': Pendiente'; continue; }
+            $pres=self::gatePresentation($gate,$gates[$gate],$manifest,$indexes);
+            $parts[]=$gate.': '.$pres['label'];
+        }
+        return esc_html(implode(' · ',$parts));
+    }
+
+    private static function stage2CompareProfitability(array $record): string
+    {
+        $profitability=is_array($record['profitability']??null)?$record['profitability']:[];
+        $base=is_array($profitability['base']??null)?$profitability['base']:[];
+        $comp=is_array($base['components']??null)?$base['components']:[];
+        $status=is_string($base['status']??null)?$base['status']:'';
+        $parts=['Estado: '.($status!==''?self::operatorCode($status):'Pendiente')];
+        $parts[]='CM_kept: '.self::stage2Money($comp['CM_kept_cop']??null);
+        $parts[]='E_CM_ship: '.self::stage2Money($base['E_CM_ship_cop']??$comp['expected_cm_ship_cop']??null);
+        $parts[]='CAC_max: '.self::stage2Money($base['CAC_max_cop']??null);
+        if (is_int($base['r_star_bps']??null)) $parts[]='r_star: '.self::stage2Bps($base['r_star_bps']);
+        return esc_html(implode(' · ',$parts));
+    }
+
+    private static function stage2CompareMissing(array $record): string
+    {
+        $profitability=is_array($record['profitability']??null)?$record['profitability']:[];
+        $base=is_array($profitability['base']??null)?$profitability['base']:[];
+        $missing=is_array($base['missing_codes']??null)?$base['missing_codes']:[];
+        if (!$missing) return 'Sin códigos faltantes.';
+        $html='';
+        foreach (array_slice($missing,0,3) as $code) {
+            $code=(string)$code;
+            $html.='<div>'.esc_html(self::operatorCode($code)).self::technicalCode($code).'</div>';
+        }
+        if (count($missing)>3) $html.='<p class="bk-muted">'.esc_html((string)(count($missing)-3)).' códigos más.</p>';
+        return $html;
+    }
+
+    private static function stage2CompareLinks(array $record,array $p): string
+    {
+        $identity=is_string($record['identity']??null)?$record['identity']:'';
+        $name=self::stage2ProductLabel($record);
+        $detailArgs=['page'=>self::SLUG,'bk_stage2_identity'=>$identity]+self::stage2QueryArgs($p,false);
+        $marketArgs=self::stage2QueryArgs(array_merge($p,['identity'=>$identity]));
+        $marketUrl=add_query_arg($marketArgs,ObservedMarketEvidence::url($identity));
+        return '<a href="'.esc_url(add_query_arg($detailArgs,admin_url('admin.php')).'#bk-stage2').'" aria-label="'.esc_attr('Ver detalle de '.$name).'">Ver detalle</a><br>'
+            .'<a href="'.esc_url($marketUrl).'" aria-label="'.esc_attr('Ficha completa de '.$name).'">Ficha completa</a>';
+    }
+
+    /**
+     * Scoped, self-contained styles: cards stack at 390px, metrics keep a
+     * two-column grid, touch targets are 44px and long IDs wrap anywhere.
+     */
+    private static function stage2Styles(): void
+    {
+        static $printed=false;
+        if ($printed) return;
+        $printed=true;
+        echo '<style>
+#bk-stage2 .bk-product-cards{display:grid;gap:1rem;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));margin:1rem 0}
+#bk-stage2 .bk-product-card{display:flex;flex-direction:column;gap:.75rem;min-width:0;padding:1rem;border:1px solid var(--bk-border);border-radius:var(--bk-radius);background:var(--bk-surface)}
+#bk-stage2 .bk-product-card__top{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;justify-content:space-between}
+#bk-stage2 .bk-product-head{display:flex;flex-wrap:wrap;gap:.75rem;align-items:flex-start;min-width:0}
+#bk-stage2 .bk-product-media{flex:0 0 44px;display:grid;place-items:center;width:44px;height:44px;border-radius:.75rem;background:var(--bk-primary);color:#fff;font-weight:800;letter-spacing:.04em}
+#bk-stage2 .bk-product-media.bk-tone-accent{background:var(--bk-accent)}
+#bk-stage2 .bk-product-media.bk-tone-success{background:var(--bk-success)}
+#bk-stage2 .bk-product-media.bk-tone-warning{background:var(--bk-warning)}
+#bk-stage2 .bk-product-media.bk-tone-error{background:var(--bk-error)}
+#bk-stage2 .bk-product-media.bk-tone-muted{background:var(--bk-muted)}
+#bk-stage2 .bk-product-heading{flex:1;min-width:0}
+#bk-stage2 .bk-product-name{margin:0 0 .35rem;font-size:1rem;line-height:1.3;overflow-wrap:anywhere}
+#bk-stage2 .bk-chips{display:flex;flex-wrap:wrap;gap:.35rem}
+#bk-stage2 .bk-chip{display:inline-flex;gap:.3rem;align-items:baseline;max-width:100%;padding:.15rem .5rem;border:1px solid var(--bk-border);border-radius:999px;background:var(--bk-muted-soft);font-size:.78rem;overflow-wrap:anywhere}
+#bk-stage2 .bk-chip__label{font-weight:700;color:var(--bk-primary)}
+#bk-stage2 .bk-chip__value{min-width:0;overflow-wrap:anywhere}
+#bk-stage2 .bk-chip--missing .bk-chip__value{color:var(--bk-muted);font-style:italic}
+#bk-stage2 .bk-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem .75rem;margin:0}
+#bk-stage2 .bk-metric{min-width:0;margin:0}
+#bk-stage2 .bk-metric dt{font-size:.72rem;letter-spacing:.05em;text-transform:uppercase;color:var(--bk-muted)}
+#bk-stage2 .bk-metric dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+#bk-stage2 .bk-product-actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+#bk-stage2 .bk-product-actions .button,#bk-stage2 .bk-product-card .button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 .9rem}
+#bk-stage2 .bk-compare-toggle{display:inline-flex;align-items:center;gap:.4rem;min-height:44px;font-weight:600}
+#bk-stage2 .bk-compare-toggle input{width:20px;height:20px}
+#bk-stage2 .bk-compare-field{border:1px solid var(--bk-border);border-radius:var(--bk-radius);padding:1rem;margin:0 0 1rem}
+#bk-stage2 .bk-compare-field legend{padding:0 .35rem;font-weight:700}
+#bk-stage2 .bk-scroll[role="region"]:focus-visible{outline:3px solid var(--bk-accent);outline-offset:2px}
+#bk-stage2 .bk-id{overflow-wrap:anywhere;word-break:break-word}
+#bk-stage2 .bk-technical{margin:.25rem 0;font-size:.8rem}
+#bk-stage2 .bk-technical summary{cursor:pointer;color:var(--bk-muted);font-weight:600}
+#bk-stage2 .bk-why{border:1px solid var(--bk-border);border-radius:var(--bk-radius);padding:.6rem .8rem;margin:.5rem 0}
+#bk-stage2 .bk-why>summary{font-weight:700}
+#bk-stage2 .bk-provenance{display:grid;grid-template-columns:max-content 1fr;gap:.25rem .75rem}
+#bk-stage2 .bk-provenance dt{font-weight:700}
+#bk-stage2 .bk-provenance dd{margin:0;overflow-wrap:anywhere}
+#bk-stage2 .bk-compare-table th,#bk-stage2 .bk-compare-table td{overflow-wrap:anywhere}
+#bk-stage2 .bk-product-figure{display:grid;gap:.4rem;min-width:0;max-width:100%;margin:0}
+#bk-stage2 .bk-product-figure img{display:block;max-width:100%;border-radius:.6rem;background:var(--bk-muted-soft);object-fit:cover}
+#bk-stage2 .bk-product-figure--list .bk-product-image{width:64px;height:64px}
+#bk-stage2 .bk-product-figure--detail{flex:0 0 240px}
+#bk-stage2 .bk-product-figure--detail .bk-product-image{width:240px;max-width:100%;height:auto;aspect-ratio:1;object-fit:contain}
+#bk-stage2 .bk-product-gallery{display:flex;flex-wrap:wrap;gap:.35rem;margin:0;padding:0;list-style:none}
+#bk-stage2 .bk-product-gallery img{width:96px;height:96px}
+#bk-stage2 .bk-product-zoom summary{display:flex;align-items:center;min-height:44px;cursor:pointer;color:var(--bk-primary);font-weight:600}
+#bk-stage2 .bk-product-zoom img{width:100%;max-width:480px;height:auto}
+#bk-stage2 .bk-media-state{margin:.4rem 0 0;font-size:.85rem}
+#bk-stage2 .bk-media-state strong{color:var(--bk-warning)}
+@media (max-width:640px){
+ #bk-stage2 .bk-product-cards{grid-template-columns:1fr}
+ #bk-stage2 .bk-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #bk-stage2 .bk-product-actions .button{flex:1 1 100%}
+ #bk-stage2 .bk-provenance{grid-template-columns:1fr}
+}
+</style>';
+    }
+
+    private static function stage2Detail(CommercialStage2Store $store,array $p): void
+    {
+        $identity=$p['identity'];
         $record=$store->getResult($identity);
         if ($record===null) { echo '<p class="bk-muted">Sin resultado de etapa 2 almacenado para esta identidad.</p>'; return; }
         $indexes=is_array($record['indexes']??null)?$record['indexes']:[];
         $bos=is_array($record['bos']??null)?$record['bos']:[];
+        $raw=is_array($bos['raw']??null)?$bos['raw']:[];
+        $manifest=is_array($record['bos_manifest']??null)?$record['bos_manifest']:[];
         $gates=is_array($record['gates']??null)?$record['gates']:[];
-        echo '<div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">Detalle de etapa 2</caption><thead><tr><th scope="col">Campo</th><th scope="col">Valor</th></tr></thead><tbody>';
-        echo '<tr><th scope="row">Producto</th><td>'.esc_html((string)($record['sku']??'Sin SKU')).' · '.esc_html((string)($record['store']??'')).' · '.esc_html(implode(', ',array_map('strval',is_array($record['categories']??null)?$record['categories']:[]))).'</td></tr>';
+        $profitability=is_array($record['profitability']??null)?$record['profitability']:[];
+        $base=is_array($profitability['base']??null)?$profitability['base']:[];
+        $baseComp=is_array($base['components']??null)?$base['components']:[];
+        $baseStatus=is_string($base['status']??null)?$base['status']:'';
+        $title=is_string($raw['title']??null)?trim($raw['title']):'';
+        $sku=is_string($record['sku']??null)&&$record['sku']!==''?$record['sku']:(is_string($bos['sku']??null)?$bos['sku']:'');
+        $external=is_string($record['external_id']??null)&&$record['external_id']!==''?$record['external_id']:(is_string($bos['external_id']??null)?$bos['external_id']:'');
+        $storeName=is_string($record['store']??null)&&$record['store']!==''?$record['store']:(is_string($bos['store']??null)?$bos['store']:'');
+        $provider=is_string($record['provider_key']??null)?$record['provider_key']:'';
+        $categories=is_array($record['categories']??null)?array_values(array_filter(array_map('strval',$record['categories']),static fn(string $c): bool=>$c!=='')):[];
+        $warehouse=is_string($raw['warehouse']??null)?$raw['warehouse']:'';
+        $name=$title!==''?$title:($sku!==''?$sku:($external!==''?'Producto '.$external:'Producto sin nombre publicado'));
+        $acquisition=$baseComp['acquisition_unit_cop']??null;
+        $images=self::productImages([$identity]);
+        echo self::productIdentity([
+            'name'=>$name,'seed'=>$identity,'heading_id'=>'bk-stage2-detail','media_size'=>'detail','images'=>$images,
+            'chips'=>[
+                ['SKU',$sku,'SKU sin dato'],
+                ['ID Dropi',$external,'sin dato'],
+                ['Proveedor',$provider,'sin dato'],
+                ['Tienda',$storeName,'sin dato'],
+                ['Categoría',implode(', ',$categories),'sin dato'],
+                ['Bodega',$warehouse,'sin dato'],
+            ],
+            'metrics'=>[
+                ['Costo declarado (no verificado)',is_int($acquisition)?self::stage2Money($acquisition):null,'Pendiente'],
+                ['Precio mostrado',is_int($raw['display_price']??null)?self::stage2Money($raw['display_price']):null,'Pendiente'],
+                ['Precio sugerido',is_int($raw['suggested_price']??null)?self::stage2Money($raw['suggested_price']):null,'Pendiente'],
+                ['Stock reportado',is_int($raw['display_stock']??null)?(string)$raw['display_stock']:null,'Desconocido'],
+                ['Edad de observación',self::observationAge($raw),'Desconocido'],
+            ],
+        ]);
+        echo '<div class="bk-scroll" role="region" tabindex="0" aria-label="Resumen de etapa 2"><table class="widefat striped"><caption class="screen-reader-text">Resumen de etapa 2</caption><thead><tr><th scope="col">Campo</th><th scope="col">Valor</th></tr></thead><tbody>';
         echo '<tr><th scope="row">Oportunidad (BOS)</th><td>'.esc_html(self::stage2Score($record['opportunity']??$indexes['O']??null)).'</td></tr>';
         echo '<tr><th scope="row">Confianza (BOS)</th><td>'.esc_html(self::stage2Score($record['confidence']??$indexes['C']??null)).'</td></tr>';
         echo '<tr><th scope="row">Riesgo (BOS)</th><td>'.esc_html(self::stage2Score($record['risk']??$indexes['R']??null)).'</td></tr>';
-        echo '<tr><th scope="row">Capa Pareto</th><td>'.esc_html(($record['pareto_layer']??null)!==null?(string)(int)$record['pareto_layer']:'—').' · '.esc_html((string)($record['pareto_stratum']??'')).' · '.esc_html((string)($record['pareto_track']??'')).'</td></tr>';
-        foreach (['G0','G1','G2'] as $gate) {
-            if (array_key_exists($gate,$gates)) {
-                $gv=$gates[$gate];
-                $gateLabels=['pass'=>'Pasa','fail'=>'No pasa','not_configured'=>'Sin configurar'];
-                $text=is_bool($gv)?($gv?'Pasa':'No pasa'):($gateLabels[(string)$gv]??(string)$gv);
-                echo '<tr><th scope="row">Compuerta '.$gate.'</th><td>'.esc_html($text).'</td></tr>';
-            }
-        }
-        echo '<tr><th scope="row">Evaluado</th><td>'.esc_html(gmdate('Y-m-d H:i:s',(int)($record['evaluated_at']??0))).' UTC</td></tr>';
+        echo '<tr><th scope="row">Capa Pareto</th><td>'.self::paretoSummary($record).'</td></tr>';
+        echo '<tr><th scope="row">Compuertas</th><td>'.self::gateSummary($gates,$manifest,$indexes).'</td></tr>';
+        echo '<tr><th scope="row">Evaluado</th><td>'.esc_html(self::utcStamp($record['evaluated_at']??null)).'</td></tr>';
         echo '</tbody></table></div>';
-        $profitability=is_array($record['profitability']??null)?$record['profitability']:[];
+        self::stage2Why($record,$p);
         if ($profitability) {
-            echo '<h4>Rentabilidad por escenario</h4><div class="bk-scroll"><table class="widefat striped"><thead><tr><th scope="col">Escenario</th><th scope="col">Estado</th><th scope="col">Margen por entregado</th><th scope="col">Margen esperado</th><th scope="col">CAC máximo</th><th scope="col">Rechazo máx. rentable</th></tr></thead><tbody>';
+            echo '<h4>Rentabilidad por escenario</h4><div class="bk-scroll" role="region" tabindex="0" aria-label="Rentabilidad por escenario"><table class="widefat striped"><caption class="screen-reader-text">Rentabilidad por escenario</caption><thead><tr><th scope="col">Escenario</th><th scope="col">Estado</th><th scope="col">Margen por entregado</th><th scope="col">Margen esperado</th><th scope="col">CAC máximo</th><th scope="col">Rechazo máx. rentable</th></tr></thead><tbody>';
             foreach (self::STAGE2_SCENARIOS as $key=>$label) {
                 $sc=is_array($profitability[$key]??null)?$profitability[$key]:null;
                 if ($sc===null) continue;
                 $comp=is_array($sc['components']??null)?$sc['components']:[];
-                $computed=($sc['status']??'')==='computed';
-                echo '<tr><th scope="row">'.esc_html($label).'</th><td>'.esc_html($computed?'Calculada':'Datos insuficientes').'</td>'
+                $status=is_string($sc['status']??null)?$sc['status']:'';
+                echo '<tr><th scope="row">'.esc_html($label).'</th><td>'.esc_html($status!==''?self::operatorCode($status):'Pendiente').self::technicalCode($status!==''?$status:null).'</td>'
                     .'<td>'.esc_html(self::stage2Money($comp['CM_kept_cop']??null)).'</td>'
                     .'<td>'.esc_html(self::stage2Money($sc['E_CM_ship_cop']??$comp['expected_cm_ship_cop']??null)).'</td>'
                     .'<td>'.esc_html(self::stage2Money($sc['CAC_max_cop']??null)).'</td>'
                     .'<td>'.esc_html(self::stage2Bps($sc['r_star_bps']??null)).'</td></tr>';
             }
             echo '</tbody></table></div>';
-            $base=is_array($profitability['base']??null)?$profitability['base']:[];
-            $comp=is_array($base['components']??null)?$base['components']:[];
+            $comp=$baseComp;
             if ($comp) {
                 echo '<h4>Desglose de costes (escenario base)</h4><ul>';
                 foreach (self::STAGE2_COMPONENT_LABELS as $key=>$label) {
@@ -556,14 +1078,498 @@ final class FunnelPanel
             }
             $missing=is_array($base['missing_codes']??null)?$base['missing_codes']:[];
             echo '<h4>Calidad de datos</h4>';
-            echo '<p class="bk-muted">Rentabilidad base: '.esc_html(($base['status']??'')==='computed'?'Calculada':'Datos insuficientes').($missing?' · Faltantes: '.esc_html(implode(', ',array_map('strval',$missing))):' · Sin códigos faltantes.').'</p>';
+            echo '<p class="bk-muted">Rentabilidad base: '.esc_html($baseStatus!==''?self::operatorCode($baseStatus):'Pendiente').'.</p>';
+            if ($missing) {
+                echo '<ul>';
+                foreach ($missing as $code) { $code=(string)$code; echo '<li>'.esc_html(self::operatorCode($code)).self::technicalCode($code).'</li>'; }
+                echo '</ul>';
+            } else echo '<p class="bk-muted">Sin códigos faltantes registrados.</p>';
             $bosDetail=is_array($bos['status_detail']??null)?$bos['status_detail']:[];
             $bosMissing=is_array($bosDetail['missing_components']??null)?$bosDetail['missing_components']:[];
-            if (($bosDetail['primary_class']??'')!==''||$bosMissing) {
-                echo '<p class="bk-muted">BOS: '.esc_html((string)($bosDetail['primary_class']??'')).' · Componentes faltantes: '.esc_html(implode(', ',array_map('strval',$bosMissing))).'</p>';
+            $primary=is_string($bosDetail['primary_class']??null)?$bosDetail['primary_class']:'';
+            if ($primary!==''||$bosMissing) {
+                echo '<p class="bk-muted">Clasificación BOS: '.esc_html($primary!==''?self::operatorCode($primary):'Pendiente')
+                    .($bosMissing?' · Componentes faltantes: '.esc_html(implode(', ',array_map('strval',$bosMissing))):'').'</p>';
             }
         }
-        echo '<p class="bk-muted">Referencia de datos: etapa 2 sobre precalificación · Autorización comercial: '.esc_html(($record['commercial_authorized']??false)===true?'sí':'no').'.</p>';
+    }
+
+    // ---- Shared product identity (list + detail) ----------------------
+
+    private const PRODUCT_TONES=['primary','accent','success','warning','error','muted'];
+
+    /**
+     * Monogram instead of media. The capture contract carries no image,
+     * and (store+external_id) does not resolve to one local attachment
+     * reliably: _bakata_dropi_store/_bakata_dropi_source_id can match
+     * duplicates, trashed rows or variations, and the store is a display
+     * name. No image lookup is made and no Dropi/CDN URL is ever fetched.
+     * @return array{0:string,1:string} [letters, tone]
+     */
+    private static function monogram(?string $name,string $seed): array
+    {
+        $text=trim((string)$name);
+        $letters='';
+        if ($text!=='') {
+            $ascii=strtr($text,['á'=>'a','à'=>'a','ä'=>'a','â'=>'a','ã'=>'a','å'=>'a','é'=>'e','è'=>'e','ë'=>'e','ê'=>'e','í'=>'i','ì'=>'i','ï'=>'i','î'=>'i','ó'=>'o','ò'=>'o','ö'=>'o','ô'=>'o','õ'=>'o','ú'=>'u','ù'=>'u','ü'=>'u','û'=>'u','ñ'=>'n','ç'=>'c',
+                'Á'=>'A','À'=>'A','Ä'=>'A','Â'=>'A','Ã'=>'A','Å'=>'A','É'=>'E','È'=>'E','Ë'=>'E','Ê'=>'E','Í'=>'I','Ì'=>'I','Ï'=>'I','Î'=>'I','Ó'=>'O','Ò'=>'O','Ö'=>'O','Ô'=>'O','Õ'=>'O','Ú'=>'U','Ù'=>'U','Ü'=>'U','Û'=>'U','Ñ'=>'N','Ç'=>'C']);
+            $words=preg_split('/[^A-Za-z0-9]+/',$ascii,-1,PREG_SPLIT_NO_EMPTY)?:[];
+            foreach ($words as $word) {
+                $letters.=strtoupper(substr($word,0,1));
+                if (strlen($letters)>=2) break;
+            }
+            if (strlen($letters)<2&&$words) $letters=strtoupper(substr($words[0],0,2));
+        }
+        if ($letters==='') $letters='·';
+        $hash=(int)hexdec(substr(hash('sha256',$seed),0,7));
+        return [$letters,self::PRODUCT_TONES[$hash%count(self::PRODUCT_TONES)]];
+    }
+
+    private static function productMedia(?string $name,string $seed): string
+    {
+        [$letters,$tone]=self::monogram($name,$seed);
+        return '<span class="bk-product-media bk-tone-'.$tone.'" aria-hidden="true">'.esc_html($letters).'</span>';
+    }
+
+    private const PRODUCT_IMAGE_STATUSES=['available','pending','unavailable'];
+
+    /**
+     * Image resolver seam keyed by canonical identity.
+     *
+     * Shape per identity: ['status'=>'available'|'pending'|'unavailable',
+     * 'main'=>?string, 'gallery'=>list<string>, 'alt'=>string]. A ref is
+     * either a positive local attachment ID or a site-relative path;
+     * absolute, protocol-relative, data: and external URLs are rejected.
+     *
+     * v3 integration point (A1): when capture contract v3 exposes batched
+     * image refs by identity, replace the apply_filters() body with ONE
+     * batched read for array_keys($pending) (one query per page, never per
+     * row) and keep the same normalized shape. The rendering below already
+     * consumes available/pending/unavailable, so nothing else changes.
+     *
+     * @param list<string> $identities
+     * @return array<string,array{status:string,main:?string,gallery:list<string>,alt:string}>
+     */
+    private static function productImages(array $identities): array
+    {
+        $pending=[];
+        foreach ($identities as $identity) {
+            if (!is_string($identity)||preg_match('/\A[a-f0-9]{64}\z/D',$identity)!==1||isset($pending[$identity])) continue;
+            $pending[$identity]=['status'=>'pending','main'=>null,'gallery'=>[],'alt'=>''];
+        }
+        if ($pending===[]) return [];
+        // Request-scoped adapter hook: no option, transient or global is written.
+        $resolved=function_exists('apply_filters')?apply_filters('bakata_funnel_product_images',[],array_keys($pending)):[];
+        return self::normalizeProductImages($pending,$resolved);
+    }
+
+    private static function normalizeProductImages(array $pending,mixed $resolved): array
+    {
+        if (!is_array($resolved)) return $pending;
+        foreach ($pending as $identity=>$default) {
+            $entry=$resolved[$identity]??null;
+            if (!is_array($entry)) continue;
+            $status=$entry['status']??null;
+            if (!in_array($status,self::PRODUCT_IMAGE_STATUSES,true)) continue;
+            $main=self::productImageRef($entry['main']??null);
+            $gallery=[];
+            foreach (is_array($entry['gallery']??null)?$entry['gallery']:[] as $ref) {
+                $url=self::productImageRef($ref);
+                if ($url!==null&&$url!==$main&&!in_array($url,$gallery,true)) $gallery[]=$url;
+            }
+            if ($status==='available'&&$main===null&&$gallery!==[]) $main=array_shift($gallery);
+            if ($status==='available'&&$main===null&&$gallery===[]) $status='unavailable';
+            $pending[$identity]=[
+                'status'=>$status,
+                'main'=>$status==='available'?$main:null,
+                'gallery'=>$status==='available'?$gallery:[],
+                'alt'=>is_string($entry['alt']??null)?trim($entry['alt']):'',
+            ];
+        }
+        return $pending;
+    }
+
+    /** Local refs only: positive attachment ID, site-relative path or same-site URL. */
+    private static function productImageRef(mixed $ref): ?string
+    {
+        if (is_int($ref)) $ref=(string)$ref;
+        if (!is_string($ref)) return null;
+        $ref=trim($ref);
+        if ($ref==='') return null;
+        if (preg_match('/\A[1-9][0-9]{0,19}\z/D',$ref)===1) {
+            if (!function_exists('wp_get_attachment_image_url')) return null;
+            try { $url=wp_get_attachment_image_url((int)$ref,'medium'); }
+            catch (\Throwable) { return null; }
+            return is_string($url)?self::localImageUrl($url):null;
+        }
+        if (str_starts_with($ref,'/')) return self::localImagePath($ref);
+        return self::localImageUrl($ref);
+    }
+
+    private static function localImagePath(string $ref): ?string
+    {
+        if (preg_match('#\A/(?!/)[A-Za-z0-9._~!$&\'()*+,;=:@%/-]*\z#D',$ref)!==1) return null;
+        if (preg_match('~(?:^|/)\.\.(?:/|$)~',$ref)===1) return null;
+        return $ref;
+    }
+
+    /** An absolute URL is accepted only when it points at this site, never a remote host. */
+    private static function localImageUrl(string $url): ?string
+    {
+        $url=trim($url);
+        if ($url==='') return null;
+        if (str_starts_with($url,'/')) return self::localImagePath($url);
+        if (preg_match('#\Ahttps?://#i',$url)!==1) return null;
+        if (!function_exists('wp_parse_url')||!function_exists('home_url')) return null;
+        $host=strtolower((string)wp_parse_url($url,PHP_URL_HOST));
+        $site=strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST));
+        if ($host===''||$site===''||$host!==$site) return null;
+        if (wp_parse_url($url,PHP_URL_USER)!==null||wp_parse_url($url,PHP_URL_PASS)!==null) return null;
+        return $url;
+    }
+
+    /** @param array{status:string,main:?string,gallery:list<string>,alt:string} $image */
+    private static function productImageFor(array $images,string $seed): array
+    {
+        $image=$images[$seed]??null;
+        return is_array($image)?$image:['status'=>'pending','main'=>null,'gallery'=>[],'alt'=>''];
+    }
+
+    /** Main slot, gallery and enlarged view; monogram when no image is available. */
+    private static function productMediaBlock(array $image,string $name,string $seed,string $size): string
+    {
+        $status=in_array($image['status']??null,self::PRODUCT_IMAGE_STATUSES,true)?$image['status']:'pending';
+        $main=is_string($image['main']??null)?$image['main']:null;
+        if ($status!=='available'||$main===null) return self::productMedia($name!==''?$name:'Producto',$seed);
+        $alt=trim($name)!==''?trim($name):(is_string($image['alt']??null)?trim($image['alt']):'');
+        $dims=$size==='detail'?[240,240]:[64,64];
+        $html='<figure class="bk-product-figure bk-product-figure--'.esc_attr($size).'">';
+        $html.='<img class="bk-product-image" src="'.esc_url($main).'" alt="'.esc_attr($alt).'" width="'.$dims[0].'" height="'.$dims[1].'" loading="eager" decoding="async">';
+        $html.='<details class="bk-product-zoom"><summary>Ampliar imagen</summary><img src="'.esc_url($main).'" alt="'.esc_attr($alt).'" width="480" height="480" loading="lazy" decoding="async"></details>';
+        $gallery=is_array($image['gallery']??null)?$image['gallery']:[];
+        if ($gallery) {
+            $html.='<ul class="bk-product-gallery" aria-label="Imágenes adicionales">';
+            foreach ($gallery as $ref) {
+                if (!is_string($ref)||$ref==='') continue;
+                $html.='<li><img src="'.esc_url($ref).'" alt="'.esc_attr($alt).'" width="96" height="96" loading="lazy" decoding="async"></li>';
+            }
+            $html.='</ul>';
+        }
+        return $html.'</figure>';
+    }
+
+    /** Honest pending/unavailable line; never a fake placeholder image. */
+    private static function productImageState(array $image): string
+    {
+        $status=$image['status']??null;
+        if ($status==='available') return '';
+        $unavailable=$status==='unavailable';
+        return '<p class="bk-media-state"><strong>'.esc_html($unavailable?'Imagen no disponible':'Imagen pendiente').'</strong> · '
+            .esc_html($unavailable?'La captura no entregó una imagen utilizable para este producto.':'El contrato de captura aún no publica imágenes para este producto.').'</p>';
+    }
+
+    private static function identityChip(string $label,?string $value,string $missing='sin dato'): string
+    {
+        $value=is_string($value)?trim($value):'';
+        $present=$value!=='';
+        return '<span class="bk-chip'.($present?'':' bk-chip--missing').'"><span class="bk-chip__label">'.esc_html($label).'</span> <span class="bk-chip__value">'.esc_html($present?$value:$missing).'</span></span>';
+    }
+
+    private static function stage2Metric(string $label,string $value): string
+    {
+        return '<div class="bk-metric"><dt>'.esc_html($label).'</dt><dd>'.esc_html($value).'</dd></div>';
+    }
+
+    /**
+     * Shared identity block: monogram or resolved media, wrapped name
+     * (never truncated), explicit chips and a two-column metric grid.
+     * Unknown values keep their honest placeholder from the caller.
+     */
+    private static function productIdentity(array $v): string
+    {
+        $name=is_string($v['name']??null)?trim($v['name']):'';
+        $seed=is_string($v['seed']??null)&&$v['seed']!==''?$v['seed']:$name;
+        $headingId=is_string($v['heading_id']??null)?$v['heading_id']:'';
+        $size=($v['media_size']??null)==='detail'?'detail':'list';
+        $image=self::productImageFor(is_array($v['images']??null)?$v['images']:[],$seed);
+        $html='<div class="bk-product-head">'.self::productMediaBlock($image,$name,$seed,$size).'<div class="bk-product-heading">';
+        $html.='<h4 class="bk-product-name"'.($headingId!==''?' id="'.esc_attr($headingId).'"':'').'>'.esc_html($name!==''?$name:'Producto sin nombre publicado').'</h4>';
+        $html.='<div class="bk-chips">';
+        foreach ((array)($v['chips']??[]) as $chip) {
+            if (!is_array($chip)||count($chip)<2) continue;
+            $html.=self::identityChip((string)$chip[0],is_string($chip[1])?$chip[1]:null,(string)($chip[2]??'sin dato'));
+        }
+        $html.='</div></div></div>';
+        $html.=self::productImageState($image);
+        $metrics=is_array($v['metrics']??null)?$v['metrics']:[];
+        if ($metrics) {
+            $html.='<dl class="bk-metrics">';
+            foreach ($metrics as $metric) {
+                if (!is_array($metric)||count($metric)<2) continue;
+                $value=is_string($metric[1])&&$metric[1]!==''?$metric[1]:(string)($metric[2]??'Pendiente');
+                $html.=self::stage2Metric((string)$metric[0],$value);
+            }
+            $html.='</dl>';
+        }
+        return $html;
+    }
+
+    private static function observationAge(array $raw): string
+    {
+        $age=$raw['age_days']??null;
+        if (is_int($age)) return $age.' días';
+        $ts=$raw['observed_ts']??null;
+        if (is_int($ts)) {
+            $days=(int)floor((time()-$ts)/86400);
+            return $days<0?'Fecha futura':$days.' días';
+        }
+        return 'Desconocido';
+    }
+
+    // ---- Why is it here? ----------------------------------------------
+
+    private static function stage2Why(array $record,array $p): void
+    {
+        $bos=is_array($record['bos']??null)?$record['bos']:[];
+        $manifest=is_array($record['bos_manifest']??null)?$record['bos_manifest']:[];
+        $indexes=is_array($record['indexes']??null)?$record['indexes']:(is_array($bos['indexes']??null)?$bos['indexes']:[]);
+        $gates=is_array($record['gates']??null)?$record['gates']:[];
+        $identity=is_string($record['identity']??null)?$record['identity']:'';
+        echo '<h4>¿Por qué está aquí?</h4>';
+        echo '<p class="bk-muted">Trazabilidad de índices BOS, capa Pareto, compuertas y precalificación. Explica el resultado; no es una recomendación comercial.</p>';
+        self::stage2WhyBos($bos,$manifest,$indexes);
+        self::stage2WhyPareto($record);
+        self::stage2WhyGates($gates,$manifest,$indexes);
+        self::stage2WhyPrequal($identity,$p);
+        self::stage2WhyEvidence($record);
+        self::stage2WhyProvenance($record,$manifest);
+    }
+
+    private static function stage2WhyBos(array $bos,array $manifest,array $indexes): void
+    {
+        echo '<h5>Índices BOS y componentes</h5>';
+        $groups=['O'=>['Oportunidad',['O1','O2','O3','O4']],'C'=>['Confianza',['C1','C2','C3','C4']],'R'=>['Riesgo',['R2','R3']]];
+        foreach ($groups as $key=>[$label,$components]) {
+            $reason=$bos['index_reasons'][$key]??null;
+            echo '<details class="bk-why"'.($key==='O'?' open':'').'><summary>'.esc_html($label.' '.$key.': '.self::stage2Score($indexes[$key]??null)).'</summary>';
+            if (is_string($reason)&&$reason!=='') echo '<p>'.esc_html(self::operatorCode($reason)).' '.self::technicalCode($reason).'</p>';
+            echo '<div class="bk-scroll" role="region" tabindex="0" aria-label="'.esc_attr('Componentes del índice '.$key).'"><table class="widefat striped"><caption class="screen-reader-text">'.esc_html('Componentes del índice '.$key).'</caption><thead><tr><th scope="col">Componente</th><th scope="col">Valor</th><th scope="col">Puntaje</th><th scope="col">Base (n)</th><th scope="col">Estado</th></tr></thead><tbody>';
+            foreach ($components as $code) {
+                $c=is_array($bos['components'][$code]??null)?$bos['components'][$code]:null;
+                if ($c===null) {
+                    echo '<tr><th scope="row">'.esc_html($code).'</th><td>Pendiente</td><td>Pendiente</td><td>'.esc_html(self::basisN($manifest,$code)).'</td><td>Pendiente del contrato BOS</td></tr>';
+                    continue;
+                }
+                $included=($c['included']??null)===true;
+                $reasonCode=is_string($c['reason']??null)?$c['reason']:'';
+                $state=$included?($reasonCode==='missing'?'Incluido · valor faltante':'Incluido'):'Excluido';
+                if (!$included&&$reasonCode!=='') $state.=': '.self::operatorCode($reasonCode);
+                echo '<tr><th scope="row">'.esc_html($code).'</th><td>'.esc_html(self::stage2Scalar($c['raw']??null)).'</td><td>'.esc_html(self::stage2Score($c['score']??null)).'</td><td>'.esc_html(self::basisN($manifest,$code,$c)).'</td><td>'.esc_html($state).($reasonCode!==''?self::technicalCode($reasonCode):'').'</td></tr>';
+            }
+            echo '</tbody></table></div></details>';
+        }
+    }
+
+    private static function basisN(array $manifest,string $code,array $component=[]): string
+    {
+        $n=$component['basis_n']??null;
+        if (!is_int($n)) $n=$manifest['basis_n'][$code]??null;
+        return is_int($n)?number_format($n,0,',','.'):'No disponible';
+    }
+
+    private static function stage2WhyPareto(array $record): void
+    {
+        echo '<h5>Capa Pareto</h5>';
+        $pareto=is_array($record['pareto']??null)?$record['pareto']:[];
+        $layer=$record['pareto_layer']??$pareto['layer']??null;
+        $stratum=(string)($record['pareto_stratum']??$pareto['stratum']??'');
+        $track=(string)($record['pareto_track']??$pareto['track']??'');
+        $dominated=($pareto['dominated']??null)===true;
+        $reason=is_string($pareto['reason']??null)?$pareto['reason']:'';
+        $objectives=is_array($pareto['objectives']??null)?$pareto['objectives']:[];
+        $ratio=$objectives['ratio']??null;
+        echo '<dl class="bk-metrics">';
+        echo self::stage2Metric('Capa Pareto',is_int($layer)?(string)$layer:'Sin capa');
+        echo self::stage2Metric('Estrato',$stratum!==''?$stratum:'Sin dato');
+        echo self::stage2Metric('Pista',$track!==''?self::operatorCode($track):'Sin dato');
+        echo self::stage2Metric('Dominada',$dominated?'Sí':'No');
+        echo self::stage2Metric('Monto',self::stage2Money($objectives['amount']??null));
+        echo self::stage2Metric('Ratio',is_int($ratio)||is_float($ratio)?number_format($ratio*100,2,',','.').'%':'Pendiente');
+        echo self::stage2Metric('Stock',is_int($objectives['stock']??null)?(string)$objectives['stock']:'Desconocido');
+        echo '</dl>';
+        if ($reason!=='') echo '<p>Motivo sin capa: '.esc_html(self::operatorCode($reason)).' '.self::technicalCode($reason).'</p>';
+        echo '<p class="bk-muted">Una capa mayor indica que otra identidad la domina en los objetivos de Pareto; no implica rechazo comercial.</p>';
+    }
+
+    private static function stage2WhyGates(array $gates,array $manifest,array $indexes): void
+    {
+        echo '<h5>Compuertas</h5>';
+        foreach (['G0','G1','G2'] as $gate) {
+            if (!array_key_exists($gate,$gates)) { echo '<p><strong>'.esc_html($gate).'</strong>: Pendiente</p>'; continue; }
+            $pres=self::gatePresentation($gate,$gates[$gate],$manifest,$indexes);
+            echo '<p><strong>'.esc_html($gate).'</strong> '.AdminCharts::badge($pres['label'],$pres['tone']).'</p><p class="bk-muted">'.esc_html($pres['detail']).'</p>'.self::technicalCode($pres['code']);
+        }
+    }
+
+    private static function gatePresentation(string $gate,mixed $value,array $manifest,array $indexes): array
+    {
+        $gateConfig=is_array($manifest['gate_config']??null)?$manifest['gate_config']:[];
+        if ($gate==='G0') {
+            if ($value===true) return ['label'=>'Elegible en etapa 1','tone'=>'primary','detail'=>'La identidad cumple la elegibilidad registrada de la etapa 1.','code'=>''];
+            if ($value===false) return ['label'=>'No elegible en etapa 1','tone'=>'error','detail'=>'La etapa 1 no la marcó como apta. No se interpreta como recomendación.','code'=>'G0=false'];
+            return ['label'=>'Elegibilidad sin dato','tone'=>'warning','detail'=>'La compuerta G0 no trae un valor booleano interpretable.','code'=>''];
+        }
+        $isConfidence=$gate==='G1';
+        $threshold=$gateConfig[$isConfidence?'confidence_floor':'risk_ceiling']??null;
+        $thresholdKnown=is_int($threshold)||is_float($threshold);
+        $observed=$indexes[$isConfidence?'C':'R']??null;
+        $observedText=self::stage2Score($observed);
+        $thresholdText=$thresholdKnown?self::stage2Score($threshold):'no configurado';
+        $code=is_string($value)?$value:'';
+        if ($value==='not_configured'||!$thresholdKnown) {
+            return ['label'=>'Umbral sin configurar','tone'=>'warning',
+                'detail'=>$gate.' · '.($isConfidence?'confianza':'riesgo').' observado: '.$observedText.' · umbral: '.$thresholdText.'. No se evalúa como aprobado.',
+                'code'=>$code];
+        }
+        if ($value==='fail') {
+            if ($observed===null) {
+                $detail='No cumple: '.($isConfidence?'confianza':'riesgo').' sin dato · umbral '.$thresholdText.'.';
+            } elseif ($isConfidence) {
+                $detail='No cumple: confianza '.$observedText.' bajo el mínimo '.$thresholdText.'.';
+            } else {
+                $detail='No cumple: riesgo '.$observedText.' sobre el techo '.$thresholdText.'.';
+            }
+            return ['label'=>'No cumple','tone'=>'error','detail'=>$detail,'code'=>$code];
+        }
+        if ($value==='pass') {
+            if ($observed===null) {
+                $detail='Dentro del umbral, pero '.($isConfidence?'la confianza':'el riesgo').' no está publicada · umbral '.$thresholdText.'.';
+            } elseif ($isConfidence) {
+                $detail='Dentro del umbral: confianza '.$observedText.' ≥ mínimo '.$thresholdText.'.';
+            } else {
+                $detail='Dentro del umbral: riesgo '.$observedText.' ≤ techo '.$thresholdText.'.';
+            }
+            return ['label'=>'Dentro del umbral','tone'=>'success','detail'=>$detail,'code'=>$code];
+        }
+        return ['label'=>'Estado no reconocido','tone'=>'warning','detail'=>'El valor de la compuerta no se interpreta.','code'=>$code];
+    }
+
+    private static function gateSummary(array $gates,array $manifest,array $indexes): string
+    {
+        $parts=[];
+        foreach (['G0','G1','G2'] as $gate) {
+            if (!array_key_exists($gate,$gates)) { $parts[]=$gate.': Pendiente'; continue; }
+            $pres=self::gatePresentation($gate,$gates[$gate],$manifest,$indexes);
+            $parts[]=$gate.': '.$pres['label'];
+        }
+        return esc_html(implode(' · ',$parts));
+    }
+
+    private static function paretoSummary(array $record): string
+    {
+        $pareto=is_array($record['pareto']??null)?$record['pareto']:[];
+        $layer=$record['pareto_layer']??$pareto['layer']??null;
+        $stratum=(string)($record['pareto_stratum']??$pareto['stratum']??'');
+        $track=(string)($record['pareto_track']??$pareto['track']??'');
+        $dominated=($pareto['dominated']??null)===true;
+        $parts=['Capa '.(is_int($layer)?(string)$layer:'sin capa')];
+        $parts[]='Estrato '.($stratum!==''?$stratum:'sin dato');
+        $parts[]=$track!==''?'Pista: '.self::operatorCode($track):'Pista sin dato';
+        $parts[]=$dominated?'Dominada: sí':'Dominada: no';
+        return esc_html(implode(' · ',$parts));
+    }
+
+    private static function stage2WhyPrequal(string $identity,array $p): void
+    {
+        echo '<h5>Precalificación</h5>';
+        $linkArgs=array_merge(['page'=>self::SLUG,'bk_prequal_identity'=>$identity],self::stage2QueryArgs($p,false));
+        $link=add_query_arg($linkArgs,admin_url('admin.php')).'#bk-prequal';
+        $row=null;
+        try {
+            global $wpdb;
+            $row=(new CommercialPrequalificationStore($wpdb))->getResult($identity);
+        } catch (\Throwable) { $row=null; }
+        if ($row===null) {
+            echo '<p>Estado de precalificación no disponible para esta identidad.</p>';
+        } else {
+            $status=(string)($row['status']??'');
+            $payload=json_decode((string)($row['record_payload']??''),true);
+            $payload=is_array($payload)?$payload:[];
+            $primary=(string)($row['primary_reason']??'');
+            $primaryLabel=$primary;
+            foreach ((array)($payload['reasons']??[]) as $reason) {
+                if (is_array($reason)&&($reason['code']??null)===$primary&&is_string($reason['label_es']??null)) { $primaryLabel=$reason['label_es']; break; }
+            }
+            $rules=(string)($payload['rules_version']??$row['rules_version']??'');
+            echo '<p>'.AdminCharts::badge(self::PREQUAL_LABELS[$status]??($status!==''?$status:'Pendiente'),self::PREQUAL_TONES[$status]??'muted')
+                .($rules!==''?' '.AdminCharts::badge('Reglas '.$rules,'muted'):'').'</p>';
+            echo '<p>Motivo principal: '.esc_html($primary===''?'Sin motivo registrado':$primaryLabel).($primary!==''?self::technicalCode($primary):'').'</p>';
+            echo '<p class="bk-muted">Evaluado '.esc_html(self::utcStamp($row['evaluated_at']??null)).' · Observación '.esc_html(self::utcStamp($row['observed_at']??null)).'</p>';
+            $detail=is_array($payload['status_detail']??null)?$payload['status_detail']:[];
+            foreach (['missing_data'=>'Datos faltantes','confirmed_restriction'=>'Restricción confirmada','unverified_risk'=>'Riesgo sin verificar'] as $class=>$label) {
+                $codes=is_array($detail[$class]??null)?$detail[$class]:[];
+                if (!$codes) continue;
+                echo '<p><strong>'.esc_html($label).'</strong></p><ul>';
+                foreach (array_slice($codes,0,5) as $code) {
+                    $code=(string)$code;
+                    echo '<li>'.esc_html(self::operatorCode($code)).self::technicalCode($code).'</li>';
+                }
+                if (count($codes)>5) echo '<li class="bk-muted">'.esc_html((string)(count($codes)-5)).' códigos más.</li>';
+                echo '</ul>';
+            }
+        }
+        echo '<p><a class="button" href="'.esc_url($link).'">Abrir precalificación de esta identidad</a></p>';
+    }
+
+    private static function stage2WhyEvidence(array $record): void
+    {
+        echo '<h5>Evidencia disponible</h5>';
+        $bos=is_array($record['bos']??null)?$record['bos']:[];
+        $raw=is_array($bos['raw']??null)?$bos['raw']:[];
+        $profitability=is_array($record['profitability']??null)?$record['profitability']:[];
+        $base=is_array($profitability['base']??null)?$profitability['base']:[];
+        $comp=is_array($base['components']??null)?$base['components']:[];
+        $categories=is_array($record['categories']??null)?$record['categories']:[];
+        $warehouse=$raw['warehouse']??null;
+        $price=$raw['display_price']??null;
+        $suggested=$raw['suggested_price']??null;
+        $stock=$raw['display_stock']??null;
+        $items=[
+            ['Precio mostrado',!is_int($price)?'Pendiente':($price>0?'Sí':'No')],
+            ['Precio sugerido',!is_int($suggested)?'Pendiente':($suggested>0?'Sí':'No')],
+            ['Stock reportado',!is_int($stock)?'Pendiente':($stock>=0?'Sí':'No')],
+            ['Categoría',$categories?'Sí':'Pendiente'],
+            ['Bodega',is_string($warehouse)&&$warehouse!==''?'Sí':'Pendiente'],
+            ['Edad de observación',is_int($raw['age_days']??null)||is_int($raw['observed_ts']??null)?'Sí':'Pendiente'],
+            ['Costo de adquisición',is_int($comp['acquisition_unit_cop']??null)?'Sí':'Pendiente'],
+            ['Transporte de ida',is_int($comp['outbound_cop']??null)?'Sí':'Pendiente'],
+        ];
+        echo '<ul class="bk-checklist">';
+        foreach ($items as [$label,$state]) {
+            echo '<li>'.esc_html($label).': '.AdminCharts::badge($state,$state==='Sí'?'success':($state==='No'?'error':'warning')).'</li>';
+        }
+        echo '</ul><p class="bk-muted">«Pendiente» significa que el dato no está en el registro; no se interpreta como cero ni como ausencia confirmada.</p>';
+    }
+
+    private static function stage2WhyProvenance(array $record,array $manifest): void
+    {
+        echo '<h5>Procedencia</h5>';
+        $bos=is_array($record['bos']??null)?$record['bos']:[];
+        $raw=is_array($bos['raw']??null)?$bos['raw']:[];
+        $sha=static fn(mixed $v): string => is_string($v)&&$v!==''?substr($v,0,12).'…':'No disponible';
+        $items=[
+            'Observado'=>self::utcStamp($raw['observed_ts']??null),
+            'Evaluado'=>self::utcStamp($record['evaluated_at']??null),
+            'Versión BOS'=>is_string($record['bos_version']??null)&&$record['bos_version']!==''?$record['bos_version']:(is_string($manifest['version']??null)?$manifest['version']:'No disponible'),
+            'Reglas de precalificación'=>(string)($record['prequal_rules_version']??'No disponible'),
+            'Configuración etapa 2'=>$sha($record['stage2_config_sha256']??null),
+            'Configuración precalificación'=>$sha($record['prequal_config_sha256']??null),
+            'Población'=>$sha($record['population_sha256']??null),
+            'Autorización comercial'=>'No',
+        ];
+        echo '<dl class="bk-provenance">';
+        foreach ($items as $label=>$value) echo '<dt>'.esc_html($label).'</dt><dd>'.esc_html($value!==''?$value:'No disponible').'</dd>';
+        echo '</dl><p class="bk-muted">Los índices no autorizan compra, publicación ni gasto; la autorización comercial permanece en no.</p>';
     }
 
     /** Read-only observed ranking publication; never a coverage or sale claim. */
@@ -689,26 +1695,32 @@ final class FunnelPanel
             self::renderCommercialFunnel($now);
             $result=VisibleCatalogPanel::observedSearch($filters,$page,$now);
             $page=$result['page'];$pages=$result['pages'];
-            $rows=[];
+            $rows=[];$unavailable=[];
             foreach ($result['rows'] as $r) {
+                $identity=is_string($r['identity']??null)?$r['identity']:'';
                 $market=false;$shipping=false;$acquisition=false;
-                try { $market=ObservedMarketEvidence::entries($r['identity'])!==[]; } catch (\Throwable) {}
+                try { $market=$identity!==''&&ObservedMarketEvidence::entries($identity)!==[]; } catch (\Throwable) {}
                 try {
-                    $cost=ObservedCostReview::current($r['identity'],$now);
-                    if ($cost['status']==='recorded') {
-                        $shipping=($cost['review']['inputs']['shipping_minor']['value']??null)!==null;
-                        $acquisition=($cost['review']['inputs']['supplier_cost_minor']['value']??null)!==null;
+                    if ($identity!=='') {
+                        $cost=ObservedCostReview::current($identity,$now);
+                        if ($cost['status']==='recorded') {
+                            $shipping=($cost['review']['inputs']['shipping_minor']['value']??null)!==null;
+                            $acquisition=($cost['review']['inputs']['supplier_cost_minor']['value']??null)!==null;
+                        }
                     }
                 } catch (\Throwable) {}
-                $rows[]=self::observedCandidate($r,$now,$market,$shipping,$acquisition);
+                $candidate=self::observedRowOrUnavailable($r,$now,$market,$shipping,$acquisition);
+                if ($candidate['unavailable']??false) $unavailable[]=$candidate;
+                else $rows[]=$candidate;
             }
             self::observedFilterForm($filters);
             echo '<p><strong>Candidatos encontrados: '.esc_html((string)$result['total']).'</strong> · 20 por página</p>';
-            $review=count(array_filter($rows,static fn($r)=>$r['status']==='review'));
+            $review=count(array_filter($rows,static fn($r)=>($r['status']??'')==='review'));
+            $pageHint=$unavailable?'Solo esta página · excluye no disponibles':'Solo esta página';
             echo AdminCharts::kpis([
                 ['label'=>'Coincidencias con filtros','value'=>(string)$result['total'],'hint'=>'Total del resultado local'],
-                ['label'=>'Por investigar','value'=>(string)$review,'hint'=>'Solo esta página','tone'=>'primary'],
-                ['label'=>'Retener','value'=>(string)(count($rows)-$review),'hint'=>'Solo esta página','tone'=>'warning'],
+                ['label'=>'Por investigar','value'=>(string)$review,'hint'=>$pageHint,'tone'=>'primary'],
+                ['label'=>'Retener','value'=>(string)(count($rows)-$review),'hint'=>$pageHint,'tone'=>'warning'],
             ]);
             $requests=[];$attempts=[];$available=true;
             try {
@@ -767,7 +1779,10 @@ final class FunnelPanel
                 foreach ($r['flags'] as $flag) echo '<li>'.esc_html($labels[$flag]).'</li>';
                 echo '</ul><p>UTC: '.esc_html($r['observed_at']).'<br>SHA-256: <code>'.esc_html($r['payload_sha256']).'</code></p><a href="'.esc_url(add_query_arg(['page'=>VisibleCatalogPanel::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Historial de origen</a></details></td><td>'.AdminCharts::badge($presentations[$r['identity']]['label'],$presentations[$r['identity']]['tone']).'<p><a class="button" href="'.esc_url(add_query_arg(array_merge($filters,['bk_observed_page'=>$page]),ObservedMarketEvidence::url($r['identity']))).'">Abrir expediente</a></p></td></tr>';
             }
-            if (!$rows) echo '<tr><td colspan="6">Sin candidatos observados en esta página.</td></tr>';
+            foreach ($unavailable as $u) {
+                echo '<tr><td colspan="'.($batchOpen?7:6).'"><strong>No disponible</strong> · '.esc_html($u['identity']!==''?'Identidad '.substr($u['identity'],0,12).'…':'Identidad no legible').' · '.esc_html($u['reason']).'</td></tr>';
+            }
+            if (!$rows&&!$unavailable) echo '<tr><td colspan="6">Sin candidatos observados en esta página.</td></tr>';
             echo '</tbody></table></div>';
             if ($batchOpen) { submit_button('Registrar solicitudes seleccionadas','primary','bk_research_batch_submit',false);echo '</form>'; }
             $total=$result['total'];
