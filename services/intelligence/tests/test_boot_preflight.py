@@ -1,7 +1,11 @@
+from contextlib import contextmanager
 import hashlib
 import json
+import os
 from pathlib import Path
+import stat
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -38,6 +42,22 @@ def intent_bytes(run):
                        "binding": {"run": run}}, sort_keys=True).encode()
 
 
+@contextmanager
+def root_owned():
+    """Present root ownership while preserving the fixtures' real modes."""
+    original = Path.lstat
+
+    def metadata(path):
+        info = original(path)
+        return SimpleNamespace(st_mode=info.st_mode, st_uid=0, st_gid=0,
+                               st_nlink=info.st_nlink, st_size=info.st_size,
+                               st_dev=info.st_dev, st_ino=info.st_ino,
+                               st_mtime_ns=info.st_mtime_ns)
+
+    with patch.object(Path, "lstat", metadata):
+        yield
+
+
 class BootPreflightTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -52,7 +72,7 @@ class BootPreflightTests(unittest.TestCase):
             state = self.base/relative
             state.mkdir(parents=True)
             raw = intent_bytes(RUNS[name])
-            (state/"current.json").write_bytes(raw)
+            self._write_intent(state/"current.json", RUNS[name])
             self.intent_paths[name] = state/"current.json"
             if name in boot_preflight.EXPECTED_SHA256:
                 expected[name] = hashlib.sha256(raw).hexdigest()
@@ -60,12 +80,19 @@ class BootPreflightTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def _write_intent(self, path, run):
+        path = Path(path)
+        path.write_bytes(intent_bytes(run))
+        if os.name == "posix":
+            path.chmod(0o600)
+
     def evaluate(self, **changes):
         options = dict(hostname="ip-172-26-7-217", admission=ADMISSION, engine=ENGINE,
                        mounts=inventory(), units=units(), base=self.base,
                        boot_root=self.boot, policy={"approved": False})
         options.update(changes)
-        return evaluate(**options)
+        with root_owned():
+            return evaluate(**options)
 
     def test_ready_when_observations_complete(self):
         result = self.evaluate()
@@ -116,17 +143,75 @@ class BootPreflightTests(unittest.TestCase):
                       if item["name"] == "live-egress-pages-4-13")
         self.assertEqual(report["state"], "missing")
         self.assertIsNone(report["table"])
-        self.intent_paths["live-egress-pages-4-13"].write_bytes(
-            intent_bytes(RUNS["live-egress-pages-4-13"]))
+        self._write_intent(self.intent_paths["live-egress-pages-4-13"],
+                           RUNS["live-egress-pages-4-13"])
         self.intent_paths["live-egress"].write_text("{}")
         result = self.evaluate()
         self.assertIn("permanent-stop-intent-invalid:live-egress", result["blocked"])
-        self.intent_paths["live-egress"].write_bytes(intent_bytes(RUNS["live-egress"]))
-        self.intent_paths["live-egress-pages-5-13"].write_bytes(
-            intent_bytes(RUNS["live-egress-pages-4-13"]))
+        self._write_intent(self.intent_paths["live-egress"], RUNS["live-egress"])
+        self._write_intent(self.intent_paths["live-egress-pages-5-13"],
+                           RUNS["live-egress-pages-4-13"])
         result = self.evaluate()
         self.assertIn("permanent-stop-table-duplicate:bk_stop_"
                       + RUNS["live-egress-pages-4-13"][-16:], result["blocked"])
+
+    def test_symlink_intent_is_blocked_and_never_followed(self):
+        link = self.intent_paths["live-egress"]
+        target = self.intent_paths["live-egress-pages-5-13"]
+        link.unlink()
+        try:
+            link.symlink_to(target)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink fixtures unavailable on this filesystem")
+        result = self.evaluate()
+        self.assertIn("permanent-stop-intent-invalid:live-egress",
+                      result["blocked"])
+        report = next(item for item in result["stops"]
+                      if item["name"] == "live-egress")
+        self.assertEqual(report["state"], "invalid")
+        self.assertIsNone(report["table"])
+        self.assertIsNone(report["intent_sha256"])
+        target_report = next(item for item in result["stops"]
+                             if item["name"] == "live-egress-pages-5-13")
+        self.assertEqual(target_report["state"], "present")
+
+    def test_symlink_component_below_base_is_blocked(self):
+        state = self.base/"live-egress"
+        parked = self.root/"parked-live-egress"
+        state.rename(parked)
+        try:
+            state.symlink_to(parked, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink fixtures unavailable on this filesystem")
+        result = self.evaluate()
+        self.assertIn("permanent-stop-intent-invalid:live-egress",
+                      result["blocked"])
+        report = next(item for item in result["stops"]
+                      if item["name"] == "live-egress")
+        self.assertEqual(report["state"], "invalid")
+        self.assertIsNone(report["table"])
+        self.assertIsNone(report["intent_sha256"])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX mode fixture required")
+    def test_wrong_mode_intent_is_blocked_until_restored_to_0600(self):
+        path = self.intent_paths["live-egress"]
+        path.chmod(0o644)
+        if stat.S_IMODE(path.lstat().st_mode) != 0o644:
+            self.skipTest("filesystem does not honour POSIX modes")
+        result = self.evaluate()
+        self.assertIn("permanent-stop-intent-invalid:live-egress",
+                      result["blocked"])
+        self.assertFalse(result["ready"])
+        report = next(item for item in result["stops"]
+                      if item["name"] == "live-egress")
+        self.assertEqual(report["state"], "invalid")
+        self.assertIsNone(report["table"])
+        self.assertIsNone(report["intent_sha256"])
+        path.chmod(0o600)
+        result = self.evaluate()
+        self.assertNotIn("permanent-stop-intent-invalid:live-egress",
+                         result["blocked"])
+        self.assertTrue(result["ready"])
 
     def test_sha_drift_against_custodied_pin_blocks(self):
         with patch.dict(boot_preflight.EXPECTED_SHA256,

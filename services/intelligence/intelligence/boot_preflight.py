@@ -7,8 +7,10 @@ intent SHA (expected where custodied), never as a bare boolean.
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import stat
 
 from .wordpress_runtime import select_wordpress_container
 
@@ -44,17 +46,67 @@ EXPECTED_SHA256 = {
 }
 
 
+# Custody contract for a stop intent, mirroring research_live_stop's
+# loader: a regular root-owned 0600 file with a single link, bounded by
+# the loader's size limit. Checked from lstat before any byte is read,
+# so a symlink (in the file or in a component below the custodied base)
+# or a wrong mode/owner is reported by name and never followed.
+MAX_INTENT_BYTES = 4096
+
+
 def _stop_report(base, name, relative):
     """Per-stop report: exact table name and intent SHA, never a boolean."""
     expected = EXPECTED_SHA256.get(name)
     report = {"name": name, "state": "missing", "table": None,
               "intent_sha256": None, "expected_sha256": expected}
-    path = Path(base)/relative/"current.json"
-    if not path.is_file():
-        return report, "permanent-stop-missing:"+name
+    base = Path(base)
+    relative = Path(relative)
+    path = base/relative/"current.json"
+    current = base
+    for part in relative.parts:
+        current = current/part
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            return report, "permanent-stop-missing:"+name
+        except OSError:
+            report["state"] = "invalid"
+            return report, "permanent-stop-intent-invalid:"+name
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            report["state"] = "invalid"
+            return report, "permanent-stop-intent-invalid:"+name
     try:
-        raw = path.read_bytes()
+        info = path.lstat()
+    except FileNotFoundError:
+        return report, "permanent-stop-missing:"+name
     except OSError:
+        report["state"] = "invalid"
+        return report, "permanent-stop-intent-invalid:"+name
+    if (stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode)
+            or info.st_uid != 0 or info.st_gid != 0 or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or not 0 < info.st_size <= MAX_INTENT_BYTES):
+        report["state"] = "invalid"
+        return report, "permanent-stop-intent-invalid:"+name
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_NONBLOCK", 0))
+    try:
+        descriptor = os.open(path, flags)
+    except OSError:
+        report["state"] = "invalid"
+        return report, "permanent-stop-intent-invalid:"+name
+    try:
+        with os.fdopen(descriptor, "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if ((opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino)
+                    or not stat.S_ISREG(opened.st_mode)):
+                report["state"] = "invalid"
+                return report, "permanent-stop-intent-invalid:"+name
+            raw = stream.read(info.st_size + 1)
+    except OSError:
+        report["state"] = "invalid"
+        return report, "permanent-stop-intent-invalid:"+name
+    if len(raw) != info.st_size:
         report["state"] = "invalid"
         return report, "permanent-stop-intent-invalid:"+name
     report["intent_sha256"] = hashlib.sha256(raw).hexdigest()
