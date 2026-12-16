@@ -466,11 +466,95 @@ try {
   const prequalDetails=page.locator('#bk-prequal details');
   await page.getByRole('heading',{name:'Precalificación comercial'}).waitFor();
   if (!(await prequalDetails.evaluate(el=>el.open))) await page.locator('#bk-prequal summary').click();
-  assert((await page.locator('#bk-prequal').innerText()).includes('Sin resultados de precalificación'));
+  // Deliberately updated empty-state assertions: the CI fixture now runs the
+  // real stage-1/stage-2 evaluation (scripts/intelligence-ux-fixtures-ci.php),
+  // so both sections render populated results instead of empty states.
+  assert.equal(await page.locator('#bk-prequal .bk-kpi').count(),3,'real stage-1 fixture run populates prequalification KPIs');
+  assert(!(await page.locator('#bk-prequal').innerText()).includes('Sin resultados de precalificación'));
   const stage2Details=page.locator('#bk-stage2 details');
   await page.getByRole('heading',{name:'Rentabilidad y oportunidad (etapa 2)'}).waitFor();
   if (!(await stage2Details.evaluate(el=>el.open))) await page.locator('#bk-stage2 summary').click();
-  assert((await page.locator('#bk-stage2').innerText()).includes('Sin resultados de etapa 2'));
+  assert.equal(await page.locator('#bk-stage2 .bk-kpi').count(),3,'real stage-2 fixture run populates stage-2 KPIs');
+  assert(!(await page.locator('#bk-stage2').innerText()).includes('Sin resultados de etapa 2'));
+  // Product First regression: populated stage-2 queue (synthetic PF-CI-971/972,
+  // provider 991) produced by the real evaluation path in the fixture above.
+  const pfConsoleErrors=[];const pfPageErrors=[];
+  page.on('console',message=>{if(message.type()==='error')pfConsoleErrors.push(message.text());});
+  page.on('pageerror',error=>pfPageErrors.push(String(error)));
+  const pfStage2=page.locator('#bk-stage2');
+  await page.goto(funnelUrl+'&bk_stage2_provider=991');
+  const pfCards=pfStage2.locator('.bk-product-card');
+  await pfCards.first().waitFor();
+  assert.equal(await pfCards.count(),2,'stage-2 queue holds the 2 apto fixture identities');
+  const pfQueueText=await pfStage2.innerText();
+  assert(!pfQueueText.includes('Sin SKU'),'populated stage-2 queue never shows Sin SKU');
+  assert(!pfQueueText.includes('SKU pendiente'),'resolved SKU projection reaches the cards');
+  const pfChips=async card=>Object.fromEntries(await card.locator('.bk-chip').evaluateAll(chips=>chips.map(chip=>[chip.querySelector('.bk-chip__label')?.innerText.trim()??'',chip.querySelector('.bk-chip__value')?.innerText.trim()??''])));
+  const pfCardData=[];
+  for(const card of await pfCards.all()){
+    pfCardData.push(await pfChips(card));
+    assert((await card.innerText()).includes('Imagen pendiente'));
+    assert.equal(await card.locator('.bk-product-media').count(),1,'image slot falls back to the monogram');
+    assert.equal((await card.locator('.bk-product-media').innerText()).trim(),'P9');
+    assert.equal(await card.locator('img').count(),0,'no <img> (remote or local) while the image is pending');
+  }
+  pfCardData.sort((a,b)=>a.SKU.localeCompare(b.SKU));
+  assert.deepEqual(pfCardData.map(chips=>chips.SKU),['PF-CI-971','PF-CI-972']);
+  assert.deepEqual(pfCardData.map(chips=>chips['ID Dropi']),['971','972']);
+  for(const chips of pfCardData){
+    assert.equal(chips.Proveedor,'991');
+    assert.match(chips.Categoría,/^Clave [a-f0-9]{12}…$/);
+  }
+  const pfBoxes=pfStage2.locator('input[name="bk_stage2_compare[]"]');
+  const pfIds=await pfBoxes.evaluateAll(boxes=>boxes.map(box=>box.value));
+  assert.equal(pfIds.length,2);
+  for(const pfId of pfIds) assert.match(pfId,/^[a-f0-9]{64}$/);
+  const pfDetailLink=pfCards.first().getByRole('link',{name:'Ver detalle de Producto 971',exact:true});
+  await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_stage2_identity')!==null,{waitUntil:'domcontentloaded'}),pfDetailLink.click()]);
+  const pfIdentity=new URL(page.url()).searchParams.get('bk_stage2_identity');
+  assert.match(pfIdentity,/^[a-f0-9]{64}$/);
+  await page.getByRole('heading',{name:'Product First fixture uno',exact:true}).waitFor();
+  const pfDetailText=await pfStage2.innerText();
+  assert(pfDetailText.includes('¿Por qué está aquí?'));
+  assert(pfDetailText.includes('Oportunidad O:')&&pfDetailText.includes('Confianza C:')&&pfDetailText.includes('Riesgo R:'),'BOS O/C/R explained in the detail');
+  assert(pfDetailText.includes('Capa 1 · Estrato product first ci · Pista:'),'Pareto layer text in the detail');
+  assert(pfDetailText.includes('Una capa mayor indica que otra identidad la domina'),'Pareto meaning in the detail');
+  assert(pfDetailText.includes('G0: Elegible en etapa 1'),'G0 translated in the detail');
+  assert(pfDetailText.includes('G1: Umbral sin configurar')&&pfDetailText.includes('G2: Umbral sin configurar'),'G1/G2 not_configured translated in the detail');
+  assert(pfDetailText.includes('No se evalúa como aprobado'),'not_configured is never evaluated as approved');
+  assert(!pfDetailText.includes('Pasa'),'not_configured is never shown as Pasa');
+  assert.match(await pfStage2.locator('.bk-provenance').innerText(),/Autorización comercial\s+No/,'commercial authorization stays No');
+  assert(pfDetailText.includes('la autorización comercial permanece en no'));
+  assert(!pfDetailText.includes('SKU sin dato'),'detail keeps the resolved SKU');
+  assert.equal(await pfStage2.locator('img').count(),0,'detail image slot shows monogram + Imagen pendiente, no <img>');
+  await page.screenshot({path:new URL('product-first-stage2-detail.png',reports).pathname,fullPage:true});
+  await page.goto(funnelUrl+'&bk_stage2_provider=991');
+  assert.equal(await pfBoxes.count(),2);
+  for(const box of await pfBoxes.all()) await box.check();
+  await Promise.all([page.waitForURL(u=>u.searchParams.getAll('bk_stage2_compare').length===2,{waitUntil:'domcontentloaded'}),pfStage2.getByRole('button',{name:'Comparar seleccionados',exact:true}).click()]);
+  const pfCompare=pfStage2.locator('.bk-compare');
+  await pfCompare.getByRole('heading',{name:'Comparación de productos'}).waitFor();
+  const pfCompareText=await pfCompare.innerText();
+  assert.equal(await pfCompare.locator('.bk-compare-table thead th').count(),3,'Campo + 2 product columns side by side');
+  assert(pfCompareText.includes('Solo se consultaron las 2 identidades seleccionadas.'));
+  assert(pfCompareText.includes('Producto 1')&&pfCompareText.includes('Producto 2'));
+  const pfCappedUrl=funnelUrl+'&bk_stage2_provider=991'+pfIds.map(id=>'&bk_stage2_compare[]='+id).join('')+'&bk_stage2_compare[]='+'a'.repeat(64)+'&bk_stage2_compare[]='+'b'.repeat(64);
+  await page.goto(pfCappedUrl);
+  const pfCompareCapped=pfStage2.locator('.bk-compare');
+  await pfCompareCapped.getByRole('heading',{name:'Comparación de productos'}).waitFor();
+  assert.equal(await pfCompareCapped.locator('.bk-compare-table thead th').count(),4,'Campo + maximum 3 product columns');
+  assert((await pfCompareCapped.innerText()).includes('Solo se consultaron las 3 identidades seleccionadas.'));
+  assert(!(await pfCompareCapped.innerText()).includes('bbbbbbbbbbbb'),'a fourth identity is dropped by the max-3 cap');
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(funnelUrl+'&bk_stage2_provider=991');
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'Product First stage-2 document has no horizontal overflow at 390px');
+  assert(await pfStage2.evaluate(el=>el.scrollWidth<=el.clientWidth+2),'Product First stage-2 section fits 390px');
+  await page.screenshot({path:new URL('product-first-stage2-mobile.png',reports).pathname,fullPage:true});
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto(funnelUrl);
+  assert.deepEqual(pfPageErrors,[],'no page errors on Product First surfaces');
+  assert.deepEqual(pfConsoleErrors,[],'no console errors on Product First surfaces');
+  console.log('Product First stage-2 queue, detail, comparison (max 3) and 390px journeys PASS.');
   assert.equal(await reasonQueues.getByRole('link').count(),5);
   const zeroQueue=reasonQueues.getByRole('link',{name:/Stock reportado en cero/});
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_reason')==='stock_zero',{waitUntil:'domcontentloaded'}),zeroQueue.click()]);
