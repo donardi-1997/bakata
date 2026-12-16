@@ -418,6 +418,65 @@ class PortalTests(unittest.TestCase):
         self.assertIn('more.textContent="Consultando inventario…"', app)
         self.assertIn('back.textContent="Consultando inventario…"', app)
 
+    def test_three_clocks_backup_gate_and_bab_ttl(self):
+        # Three clocks kept apart in app.js: portal consultation (client-side
+        # last successful /api/overview), collector capture (payload captured
+        # per section) and backup age vs 24 h gated by the P1 collector (1 h).
+        # No portal.py field was missing: p1.captured, backup.latest_complete
+        # and agents.captured already ride in the payload, so only app.js grows.
+        app = (ROOT / "infra/ops-control/app.js").read_text(encoding="utf-8")
+        self.assertIn("overviewLoadedAt=Date.now()", app)
+        self.assertIn("evidence=data;overviewLoadedAt=Date.now();render(data);", app)
+        self.assertIn("function portalQueryLabel()", app)
+        self.assertIn('"Consulta del portal: "+portalQueryLabel()', app)
+        self.assertIn('Captura del inventario: "+localDate(data.captured)', app)
+        self.assertIn('"Consulta del portal "+portalQueryLabel()', app)
+        self.assertIn("function backupFreshnessLabel(b,envelopeStale)", app)
+        self.assertIn('if(envelopeStale)return "captura del colector vencida";', app)
+        self.assertIn("function backupAgeExpired(b)", app)
+        self.assertIn('age>86400000;}', app)
+        self.assertIn('if(backupAgeExpired(b))return "Vencido";', app)
+        self.assertIn('b&&backupAgeExpired(b)?"Vencido"', app)
+        self.assertIn('["Frescura",backupFreshnessLabel(b,envelopeStale)]', app)
+        self.assertIn("captura del colector vencida (última captura P1 obsoleta)", app)
+        self.assertIn('"Captura vencida"', app)
+        self.assertIn("antigüedad \"+backupAgeLabel(b.latest_complete)", app)
+        # BAB consumer TTL stays 900 s end to end (backend state, untouched).
+        import bab_aggregate
+        self.assertEqual(bab_aggregate.MAX_AGE_SECONDS, 900)
+        self.assertIn("ventana de frescura del consumidor: 15 min (900 s)", app)
+        # Backend envelopes behind the fixtures: P1 fresh + backup 16 h is a
+        # fresh backup; P1 captured 2 h ago is a stale envelope whose backup
+        # is still fresh, which is exactly why the JS gate exists. A BAB
+        # aggregate older than 900 s classifies stale, never fresh.
+        now = dt.datetime(2026, 12, 7, 14, 40, tzinfo=dt.timezone.utc)
+        def p1(captured, complete_age_hours):
+            return portal.p1_evidence({
+                "schema": "bakata-control-p1-v1", "captured": captured.isoformat(),
+                "costs": None, "release": {"decision": "blocked"}, "repository": None,
+                "backup": {"state": "inventory-complete", "count": 2,
+                           "latest": (captured - dt.timedelta(hours=1)).isoformat(),
+                           "latest_attempt": (captured - dt.timedelta(hours=1)).isoformat(),
+                           "latest_complete": (captured - dt.timedelta(hours=complete_age_hours)).isoformat(),
+                           "files": 4, "bytes": 100, "expected": 4,
+                           "source": {"bucket": "example-bucket", "prefix": "prod4gb/"}}}, now)
+        fresh = p1(now, 16)
+        self.assertEqual(fresh["state"], "fresh")
+        self.assertEqual(fresh["backup"]["freshness"], "fresh")
+        stale_p1 = p1(now - dt.timedelta(hours=2), 1)
+        self.assertEqual(stale_p1["state"], "stale")
+        self.assertEqual(stale_p1["backup"]["freshness"], "fresh")
+        doc = {"schema": "bakata-bab-aggregate-v1",
+               "generated_at": int(now.timestamp()) - 901, "source_digest": "a" * 64,
+               "agents": [{"id": "A1", "registered": True, "active_session": True,
+                           "responsibility": "Control", "goal": "g", "task": "t",
+                           "blockers": 0, "pending_messages": 0, "checkpoint": "cp",
+                           "last_activity": "2026-12-07T10:00:00Z"}],
+               "counts": {"registered": 1, "active": 1, "blockers": 0, "pending_messages": 0}}
+        self.assertEqual(bab_aggregate.aggregate(doc, now)["state"], "stale")
+        self.assertEqual(bab_aggregate.aggregate(
+            dict(doc, generated_at=int(now.timestamp()) - 900), now)["state"], "fresh")
+
     def test_phase4_app_contract_strings(self):
         app = (ROOT / "infra/ops-control/app.js").read_text(encoding="utf-8")
         self.assertIn("Sesión sin verificar", app)
