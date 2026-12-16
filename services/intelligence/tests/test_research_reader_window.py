@@ -145,6 +145,31 @@ class ReaderWindowTests(unittest.TestCase):
         self.assertEqual(self.control.calls, [])
         self.assertEqual(self.control.items, {})
 
+    def test_rec2_readback_required_before_arm(self):
+        # Entry verify must demand the REC-2 readback; when it rejects,
+        # nothing is armed or enabled (rejection precedes any SDK call).
+        seen = []
+        def demanding(*args, **kwargs):
+            seen.append(kwargs.get("require_crl_readback"))
+            if kwargs.get("require_crl_readback") is not True:
+                raise AssertionError("readback fence not demanded")
+            raise ValueError("Reader CRL readback receipt required")
+        self.verify_mock.side_effect = demanding
+        with self.assertRaisesRegex(ValueError, "readback"):
+            with self.context():
+                self.fail("must not admit")
+        self.assertEqual(seen, [True])
+        self.assertEqual(self.control.calls, [])
+        self.assertEqual(self.control.items, {})
+        self.assertFalse(self.control.profile or self.control.anchor)
+
+    def test_rec2_readback_flag_on_every_verify(self):
+        with self.context() as (admit, _):
+            self.assertTrue(admit())
+        self.assertTrue(self.verify_mock.call_args_list)
+        for call in self.verify_mock.call_args_list:
+            self.assertIs(call.kwargs.get("require_crl_readback"), True)
+
     def test_retired_binding_blocks_before_enable(self):
         retired = dict(self.binding, profile_arn=reader_identity.RETIRED_PROFILE_ARN)
         with self.assertRaisesRegex(ValueError, "retired"):

@@ -143,7 +143,10 @@ def x509_session(config, *, controller, binding=None, expected_ca_pin=None):
             "--role-arn", config["controller_role_arn"], "--session-duration", "900"]
     else:
         checked = reader.validate_binding(binding) if binding is not None else reader.load_binding()
-        reader.verify_local(checked, expected_ca_pin=expected_ca_pin)
+        # REC-2: no reader session opens without the A3-attested AWS CRL
+        # readback bound to the local CRL in this same fence.
+        reader.verify_local(checked, expected_ca_pin=expected_ca_pin,
+                            require_crl_readback=True)
         args = reader.helper_args(checked)
     result = subprocess.run(args, env=reader.ENV, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20, check=True)
@@ -379,7 +382,10 @@ class LiveCensusRuntime:
         # session may only open with this verified identity/pin, captured
         # here and re-checked by the window and the capture worker.
         binding = reader.validate_binding(reader.load_binding())
-        local = reader.verify_local(binding, expected_ca_pin=binding["ca_sha256"])
+        # REC-2: receipt + CRL/pin/serial fence before any provisioning,
+        # reservation downstream, or session opening.
+        local = reader.verify_local(binding, expected_ca_pin=binding["ca_sha256"],
+                                    require_crl_readback=True)
         binding_sha = reader.binding_digest(binding)
         window = HostWindow(root=root, claim=claim, config=controller_config(self.config_path))
         try:
@@ -512,6 +518,11 @@ class LiveCensusRuntime:
 
 def prepare_window(window):
     """Existing provisioning/guard functions, never to recurrent fixtures."""
+    # REC-2: provisioning never starts without the verified reader
+    # binding, pin/serial fence and the A3-attested AWS CRL readback.
+    _binding = reader.validate_binding(reader.load_binding())
+    reader.verify_local(_binding, expected_ca_pin=_binding["ca_sha256"],
+                        require_crl_readback=True)
     from research_live_pki import packages
     from research_live_guarded_service import verify_host
     production_admission()
@@ -660,7 +671,9 @@ def capture_worker():
             or reader_binding["anchor_arn"] != admission["reader_anchor_arn"]
             or reader_binding["profile_arn"] != admission["reader_profile_arn"]):
         raise ValueError("Reader binding differs from window admission")
-    local = reader.verify_local(reader_binding, expected_ca_pin=admission["reader_ca_sha256"])
+    local = reader.verify_local(reader_binding,
+                                expected_ca_pin=admission["reader_ca_sha256"],
+                                require_crl_readback=True)
     if local.get("leaf_serial") != admission["reader_leaf_serial"]:
         raise ValueError("Reader leaf differs from window admission")
     credentials = x509_session(config, controller=True)
@@ -688,7 +701,8 @@ def capture_worker():
                 # the next page; the parent finally still disables the
                 # captured targets.
                 current_local = reader.verify_local(
-                    reader_binding, expected_ca_pin=admission["reader_ca_sha256"])
+                    reader_binding, expected_ca_pin=admission["reader_ca_sha256"],
+                    require_crl_readback=True)
                 if current_local.get("leaf_serial") != admission["reader_leaf_serial"]:
                     raise ValueError("Reader leaf changed during page sequence")
                 verify_active_window(policy_path=policy_path,
