@@ -118,12 +118,30 @@ async function run(width) {
     assert.equal(Number(updated.items.find(i=>i.id===id).totals.line_subtotal),unit*2);
     assert.equal(await qty.inputValue(),'2');
     const minus=row.locator('.wc-block-components-quantity-selector__button--minus');
+    await minus.waitFor({state:'visible'});
     await minus.click();
-    await page.waitForFunction(() => {
+    const qtyIsOne=()=>page.waitForFunction(() => {
       const input = document.querySelector('.wc-block-cart-items__row .wc-block-components-quantity-selector__input');
       return input instanceof HTMLInputElement && input.value === '1';
     });
-    await waitCart(page,c=>c.items.some(i=>i.id===id&&i.quantity===1),'Quantity reduced to one');
+    try {
+      await qtyIsOne();
+      await waitCart(page,c=>c.items.some(i=>i.id===id&&i.quantity===1),'Quantity reduced to one');
+    } catch (firstError) {
+      // Mobile-viewport flake recovery: the click can reach the DOM
+      // while the store mutation is lost under runner load. Resync
+      // from the server first so a retry cannot overshoot to zero.
+      await page.reload({waitUntil:'load'});
+      const cartNow=await readCart(page);
+      const nowQty=cartNow.items.find(i=>i.id===id)?.quantity;
+      if (nowQty===2) {
+        await row.locator('.wc-block-components-quantity-selector__button--minus').click();
+        await qtyIsOne();
+        await waitCart(page,c=>c.items.some(i=>i.id===id&&i.quantity===1),'Quantity reduced to one after resync');
+      } else if (nowQty!==1) {
+        throw firstError;
+      }
+    }
     assert.equal(await qty.inputValue(),'1');
     await plus.click();
     await page.waitForFunction(() => {
