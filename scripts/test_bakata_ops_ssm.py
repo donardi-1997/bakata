@@ -168,6 +168,32 @@ class FollowTests(unittest.TestCase):
         self.assertEqual(result["polls"], 2)
         self.assertEqual(fake.sends, [])
 
+    def test_document_identity_is_returned_only_when_well_formed(self):
+        clock = FakeClock()
+        fake = FakeSSM()
+        row = invocation(CMD, "Success")
+        row["Command"].update(DocumentName="Bakata-Prod-Deploy",
+                              DocumentVersion="2", PluginName="installProdRelease")
+        fake.add(CMD, row)
+        result = ssm.follow(fake, CMD, timeout_seconds=30, interval_seconds=5,
+                            sleeper=clock.sleep, monotonic=clock.monotonic)
+        self.assertEqual((result["document"], result["document_version"],
+                          result["plugin_name"]),
+                         ("Bakata-Prod-Deploy", "2", "installProdRelease"))
+        for key, field in (("DocumentName", "document"),
+                           ("DocumentVersion", "document_version"),
+                           ("PluginName", "plugin_name")):
+            with self.subTest(key=key):
+                clock = FakeClock()
+                fake = FakeSSM()
+                row = invocation(CMD, "Success")
+                row["Command"][key] = "x" * 65
+                fake.add(CMD, row)
+                result = ssm.follow(fake, CMD, timeout_seconds=30,
+                                    interval_seconds=5, sleeper=clock.sleep,
+                                    monotonic=clock.monotonic)
+                self.assertIsNone(result[field])
+
     def test_terminal_and_unknown_and_identity_states(self):
         for status, code, state in (("Failed", 1, "failed"),
                                     ("TimedOut", None, "failed"),
@@ -187,6 +213,7 @@ class FollowTests(unittest.TestCase):
         result = ssm.follow(fake, CMD, timeout_seconds=10, interval_seconds=5,
                             sleeper=clock.sleep, monotonic=clock.monotonic)
         self.assertEqual(result["state"], "blocked")
+        self.assertTrue(result["identity_mismatch"])
         self.assertEqual(result["stdout"], "")
 
     def test_polling_caps_are_enforced(self):
@@ -292,13 +319,25 @@ class ObserveTests(unittest.TestCase):
 
 
 class TransportPinTests(unittest.TestCase):
+    def test_ssm_client_is_pinned_to_one_attempt(self):
+        session = Mock()
+        session.client.return_value = "ssm-client"
+        self.assertEqual(ssm.ssm_client(session), "ssm-client")
+        args, kwargs = session.client.call_args
+        self.assertEqual(args, ("ssm",))
+        self.assertEqual(kwargs["retries"] if "retries" in kwargs else
+                         kwargs["config"].retries,
+                         {"total_max_attempts": 1, "mode": "standard"})
+        session.client.assert_called_once()
+
     def test_dispatch_ssm_client_is_pinned_to_one_attempt(self):
         session = Mock()
         session.client.return_value = "ssm-client"
         self.assertEqual(dispatch.ssm_client(session), "ssm-client")
         args, kwargs = session.client.call_args
         self.assertEqual(args, ("ssm",))
-        self.assertEqual(kwargs["config"].retries, {"max_attempts": 1})
+        self.assertEqual(kwargs["config"].retries,
+                         {"total_max_attempts": 1, "mode": "standard"})
         session.client.assert_called_once()
 
 

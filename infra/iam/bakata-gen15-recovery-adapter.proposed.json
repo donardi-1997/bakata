@@ -1,0 +1,265 @@
+{
+  "schema": "bakata-gen15-recovery-adapter-identity-v1",
+  "mode": "offline-candidate",
+  "activation": false,
+  "execution_authority": false,
+  "role_arn": "arn:aws:iam::765761474007:role/BakataControlProductionCloseout",
+  "trust_policy": null,
+  "reuses": [
+    "BakataControlProductionCloseout (existing principal allowed by DenyForeignCloseoutWriter)",
+    "dispatch-closeout/* Deny set in infra/ops-control/storage-template.json (unchanged)",
+    "release_recovery.RecoveryDossier and DispatchLatch.closeout_failed_no_effect (no new code path)"
+  ],
+  "identity_policy_additions": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "ReadRecoveryDossierVersion",
+        "Effect": "Allow",
+        "Action": "s3:GetObjectVersion",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/recovery/*",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007"
+          }
+        }
+      },
+      {
+        "Sid": "ReadRecoveryDossierCurrent",
+        "Effect": "Allow",
+        "Action": "s3:GetObject",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/recovery/*",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007"
+          }
+        }
+      },
+      {
+        "Sid": "CreateRecoveryDossierRecord",
+        "Effect": "Allow",
+        "Action": "s3:PutObject",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/recovery/*",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007",
+            "s3:if-none-match": "*",
+            "s3:x-amz-server-side-encryption": "AES256"
+          }
+        }
+      }
+    ]
+  },
+  "session_contracts": {
+    "adapter": {
+      "principal_arn": "arn:aws:iam::765761474007:role/BakataControlProductionCloseout",
+      "action": "sts:AssumeRole",
+      "resource": "arn:aws:iam::765761474007:role/BakataControlProductionCloseout",
+      "session_name_pattern": "bakata-gen15-recovery-${correlation_id}",
+      "max_session_duration_seconds": 900,
+      "mfa_required": true,
+      "parameter": "correlation_id",
+      "required_caller": "authenticated owner or verifier subject recorded in the dossier (UUID); the session name alone is not authority",
+      "inline_policy_template": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "ReadPinnedPredecessorLatch",
+            "Effect": "Allow",
+            "Action": "s3:GetObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              }
+            }
+          },
+          {
+            "Sid": "ReadCaseCloseoutSlot",
+            "Effect": "Allow",
+            "Action": "s3:GetObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/${correlation_id}.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              }
+            }
+          },
+          {
+            "Sid": "ProveCaseCloseoutAbsence",
+            "Effect": "Allow",
+            "Action": "s3:ListBucketVersions",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007",
+                "s3:prefix": "observability/releases/production/dispatch-closeout/${correlation_id}.json"
+              },
+              "NumericLessThanEquals": {
+                "s3:max-keys": "1"
+              }
+            }
+          },
+          {
+            "Sid": "ProveCaseDossierAbsence",
+            "Effect": "Allow",
+            "Action": "s3:ListBucketVersions",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              },
+              "StringLike": {
+                "s3:prefix": "observability/releases/production/dispatch-closeout/recovery/${correlation_id}/*"
+              },
+              "NumericLessThanEquals": {
+                "s3:max-keys": "1"
+              }
+            }
+          },
+          {
+            "Sid": "ReadCaseDossierVersion",
+            "Effect": "Allow",
+            "Action": "s3:GetObjectVersion",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/recovery/${correlation_id}/*",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              }
+            }
+          },
+          {
+            "Sid": "ReadCaseDossierCurrent",
+            "Effect": "Allow",
+            "Action": "s3:GetObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/recovery/${correlation_id}/*",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              }
+            }
+          },
+          {
+            "Sid": "CreateCaseDossierRecord",
+            "Effect": "Allow",
+            "Action": "s3:PutObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/recovery/${correlation_id}/*",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007",
+                "s3:if-none-match": "*",
+                "s3:x-amz-server-side-encryption": "AES256"
+              }
+            }
+          },
+          {
+            "Sid": "CreateCaseCloseoutRecord",
+            "Effect": "Allow",
+            "Action": "s3:PutObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/${correlation_id}.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007",
+                "s3:if-none-match": "*",
+                "s3:x-amz-server-side-encryption": "AES256"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "succession_boundary": {
+    "performed_by": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher",
+    "inside_adapter_session": false,
+    "existing_proposal": "infra/iam/bakata-prod-dispatcher.proposed.json",
+    "existing_statement": "CompareAndSwapLatch",
+    "predecessor_failure_closeout_required": true,
+    "reason": "Only reserve() consumes a failed-verified-no-effect closeout, and reserve() runs under the dispatcher identity after a separate protected run and owner deployment authorization. The adapter session never writes the latch and never reads or writes the ledger."
+  },
+  "signature_contract": {
+    "current_state": "opaque-attestation",
+    "verified_cryptographically": false,
+    "fields": ["verifier_attestation", "owner_attestation"],
+    "current_validation": "release_dispatch_latch.ATTESTATION accepts any 64 lowercase hex characters; no key, message or verification is involved",
+    "gap": "A 64-hex value is not proof of key possession and not proof that the named verifier or owner approved this closeout payload. Two arbitrary hex strings validate today.",
+    "proposed_future_verification": {
+      "mode": "kms-asymmetric-sign-verify",
+      "not_created_here": true,
+      "applied": false,
+      "key_custody": [
+        "Verifier and owner use distinct KMS asymmetric keys whose ARNs are fixed in the coordinator configuration, never read from the closeout, manifest or any dossier object.",
+        "Each key policy admits kms:Sign only for its human principal and kms:Verify only for the closeout validator role.",
+        "The key ARNs and the signing time are recorded as evidence outside the signed payload; a signature is accepted only with the pinned ARN.",
+        "Rotation keeps the key ARN; revocation is by disabling the key and must be recorded before the next closeout."
+      ],
+      "message": "SHA-256 digest of the canonical failure-closeout row with verifier_attestation and owner_attestation removed",
+      "message_type": "DIGEST",
+      "signing_algorithm": "ECDSA_SHA_384",
+      "verifier_key_arn_template": "arn:aws:kms:us-east-1:765761474007:key/<verifier-key-id>",
+      "owner_key_arn_template": "arn:aws:kms:us-east-1:765761474007:key/<owner-key-id>",
+      "identity_requirements": [
+        "verifier_id != owner_id",
+        "verifier key ARN != owner key ARN",
+        "the signing principal is fixed outside the data it signs"
+      ],
+      "iam_permissions": [
+        {
+          "Sid": "SignCloseoutAsVerifier",
+          "Effect": "Allow",
+          "Action": "kms:Sign",
+          "Resource": "arn:aws:kms:us-east-1:765761474007:key/<verifier-key-id>",
+          "Condition": {
+            "StringEquals": {
+              "kms:MessageType": "DIGEST",
+              "kms:SigningAlgorithm": "ECDSA_SHA_384"
+            }
+          }
+        },
+        {
+          "Sid": "SignCloseoutAsOwner",
+          "Effect": "Allow",
+          "Action": "kms:Sign",
+          "Resource": "arn:aws:kms:us-east-1:765761474007:key/<owner-key-id>",
+          "Condition": {
+            "StringEquals": {
+              "kms:MessageType": "DIGEST",
+              "kms:SigningAlgorithm": "ECDSA_SHA_384"
+            }
+          }
+        },
+        {
+          "Sid": "VerifyCloseoutSignatures",
+          "Effect": "Allow",
+          "Action": "kms:Verify",
+          "Resource": [
+            "arn:aws:kms:us-east-1:765761474007:key/<verifier-key-id>",
+            "arn:aws:kms:us-east-1:765761474007:key/<owner-key-id>"
+          ],
+          "Condition": {
+            "StringEquals": {
+              "kms:MessageType": "DIGEST",
+              "kms:SigningAlgorithm": "ECDSA_SHA_384"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "explicitly_absent": [
+    "s3:PutObject on observability/releases/production/dispatch-latch.json",
+    "s3:PutObject on observability/releases/ledger.jsonl",
+    "s3:GetObject or s3:PutObject on observability/releases/ledger.jsonl",
+    "s3:PutObject on observability/releases/production/dispatch-history/*",
+    "s3:PutObject on observability/releases/production/receipts/*",
+    "s3:ListBucket (unversioned, general)",
+    "s3:DeleteObject",
+    "s3:DeleteObjectVersion",
+    "s3:PutBucketPolicy",
+    "s3:PutLifecycleConfiguration",
+    "ssm:*",
+    "iam:*",
+    "sts:* beyond the single AssumeRole on the closeout role"
+  ],
+  "notes": "Offline proposal only. The role and its current inline policy already exist; no role, trust policy, session, bucket policy or object is created or changed by this file. The session policy is caller-supplied, so it is a contract the broker must enforce, not a guarantee that the role cannot be used with broader permissions. Splitting the closeout role or adding a permissions boundary is an owner decision."
+}

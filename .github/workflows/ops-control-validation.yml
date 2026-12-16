@@ -12,7 +12,11 @@ on:
       - 'scripts/test_bakata_ops_dashboard.py'
       - 'infra/ops-control/release_center.py'
       - 'infra/ops-control/release_ledger.py'
+      - 'infra/ops-control/release_recovery.py'
+      - 'infra/ops-control/release_recovery_coordinator.py'
+      - 'scripts/bakata_ops_recovery.py'
       - 'scripts/test_bakata_ops_release_ledger.py'
+      - 'scripts/test_bakata_ops_recovery_coordinator.py'
       - 'infra/ops-control/backup_receipts.py'
       - 'scripts/test_bakata_ops_backup_receipts.py'
       - 'scripts/test_bakata_ops_release_center.py'
@@ -21,6 +25,11 @@ on:
       - 'infra/ssm/Bakata-Prod-Deploy.json'
       - 'infra/ops-control/prod-deploy-adapter-binding.json'
       - 'scripts/test_bci_prod_deploy_document.py'
+      - 'scripts/bakata_ops_preflight.py'
+      - 'scripts/test_bakata_ops_preflight.py'
+      - 'infra/ops-control/prod_staging_observe.py'
+      - 'infra/ops-control/prod-staging-observe-binding.json'
+      - 'infra/ssm/Bakata-Prod-Staging-Observe.json'
       - '.github/workflows/ops-control-validation.yml'
   push:
     branches: [main]
@@ -32,7 +41,11 @@ on:
       - 'scripts/test_bakata_ops_dashboard.py'
       - 'infra/ops-control/release_center.py'
       - 'infra/ops-control/release_ledger.py'
+      - 'infra/ops-control/release_recovery.py'
+      - 'infra/ops-control/release_recovery_coordinator.py'
+      - 'scripts/bakata_ops_recovery.py'
       - 'scripts/test_bakata_ops_release_ledger.py'
+      - 'scripts/test_bakata_ops_recovery_coordinator.py'
       - 'infra/ops-control/backup_receipts.py'
       - 'scripts/test_bakata_ops_backup_receipts.py'
       - 'scripts/test_bakata_ops_release_center.py'
@@ -41,6 +54,11 @@ on:
       - 'infra/ssm/Bakata-Prod-Deploy.json'
       - 'infra/ops-control/prod-deploy-adapter-binding.json'
       - 'scripts/test_bci_prod_deploy_document.py'
+      - 'scripts/bakata_ops_preflight.py'
+      - 'scripts/test_bakata_ops_preflight.py'
+      - 'infra/ops-control/prod_staging_observe.py'
+      - 'infra/ops-control/prod-staging-observe-binding.json'
+      - 'infra/ssm/Bakata-Prod-Staging-Observe.json'
       - '.github/workflows/ops-control-validation.yml'
 permissions:
   contents: read
@@ -55,6 +73,8 @@ jobs:
       - run: python3 scripts/test_bakata_ops_dashboard.py
       - run: python3 scripts/test_bakata_ops_release_center.py
       - run: python3 scripts/test_bakata_ops_release_ledger.py
+      - run: python3 scripts/test_bakata_ops_preflight.py
+      - run: python3 scripts/test_bakata_ops_recovery_coordinator.py
       - run: python3 scripts/test_bakata_ops_backup_receipts.py
       - run: python3 scripts/test_bakata_prod_release_executor.py
       - run: python3 scripts/test_bci_prod_deploy_document.py

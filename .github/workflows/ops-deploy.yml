@@ -61,6 +61,7 @@ jobs:
       - run: |
           python3 scripts/test_bakata_ops_deploy.py
           python3 scripts/test_bakata_ops_ssm.py
+          python3 scripts/test_bakata_ops_preflight.py
           python3 scripts/test_bakata_ops_release_center.py
           python3 scripts/test_bakata_ops_release.py
           python3 scripts/test_bci_release_targets.py
@@ -173,7 +174,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/bco-venv"
           "$RUNNER_TEMP/bco-venv/bin/pip" install "boto3>=1.36,<2"
-      - name: Dispatch exactly once through the reviewed latch and SSM document
+      - name: Dispatch once (does not verify deployment)
         env:
           AUTHORIZATION: ${{ inputs.authorization }}
           OWNER_SUB: ${{ inputs.owner_sub }}
@@ -185,10 +186,38 @@ jobs:
             --authorization "$AUTHORIZATION" --owner-sub "$OWNER_SUB" \
             --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
             --output "$RUNNER_TEMP/ops-dispatch-receipt.json"
+      - name: Declare dispatch scope (never a deployment)
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          path = Path(os.environ["RUNNER_TEMP"]) / "ops-dispatch-receipt.json"
+          row = {}
+          if path.exists():
+              try:
+                  row = json.loads(path.read_text())
+              except ValueError:
+                  row = {}
+          command = row.get("command") if isinstance(row.get("command"), dict) else {}
+          state = command.get("state") or "unobserved"
+          latch = row.get("latch_after") or row.get("latch") or {}
+          line = ("DISPATCH ONLY \u2014 DEPLOYMENT NOT VERIFIED: sha=%s correlation=%s "
+                  "command=%s command_state=%s latch_phase=%s"
+                  % (row.get("sha"), row.get("correlation_id"), row.get("command_id"),
+                     state, latch.get("phase")))
+          print(line)
+          if state in ("failed", "blocked"):
+              print("::error::" + line)
+          else:
+              print("::warning::" + line)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
+              stream.write(line + "\n")
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: ops-dispatch-receipt-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ops-dispatch-receipt.json
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 90
