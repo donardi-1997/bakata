@@ -27,6 +27,10 @@ final class VisibleCatalogMedia
     public const MAX_PRODUCT_URL_BYTES=20480;
     public const MAX_PRODUCT_BYTES=32768;
     public const MAX_DETAIL_BYTES=49152;
+    /** Fixed local per-item overhead reserved inside the window budget (C-3). */
+    public const ITEM_OVERHEAD_BYTES=32768;
+    /** Technical ceiling for items per execution slice (local protection). */
+    public const LOCAL_SLICE_TECHNICAL_CEILING=256;
     public const MAX_WINDOW_BYTES=1048576;
     public const MAX_ROWS=200000;
     public const MAX_BYTES=67108864;
@@ -433,18 +437,30 @@ final class VisibleCatalogMedia
     }
 
     /**
-     * Window reserve: at most ten details, each within the 48 KiB detail cap,
-     * so the 1 MiB window cap is structurally bounded and checked explicitly.
+     * Derived slice bound (C-3, A3 review): items per execution slice from
+     * local resources only — the 1 MiB window reserve divided by the
+     * worst-case per-item reservation (48 KiB detail envelope + fixed
+     * overhead), under a technical ceiling. This is a local protection
+     * bound, never a provider quota or the census page budget; detail
+     * authorization lives in the signed durable grant.
      */
+    public static function sliceBound(): int
+    {
+        $perItem=self::MAX_DETAIL_BYTES+self::ITEM_OVERHEAD_BYTES;
+        return min(self::LOCAL_SLICE_TECHNICAL_CEILING,
+            intdiv(self::MAX_WINDOW_BYTES,$perItem));
+    }
+
+    /** Window reserve: accounted bytes (payload + per-item overhead) <= 1 MiB. */
     public static function windowBytes(array $details): int
     {
-        if (count($details)>10) throw new \InvalidArgumentException('STOP-MEDIA-CAPACITY');
+        if (count($details)>self::sliceBound()) throw new \InvalidArgumentException('STOP-MEDIA-CAPACITY');
         $total=0;
         foreach ($details as $detail) {
             if (!is_array($detail) || !isset($detail['bytes']) || !is_int($detail['bytes'])
                 || $detail['bytes']<0 || $detail['bytes']>self::MAX_DETAIL_BYTES)
                 throw new \InvalidArgumentException('STOP-MEDIA-CAPACITY');
-            $total+=$detail['bytes'];
+            $total+=$detail['bytes']+self::ITEM_OVERHEAD_BYTES;
         }
         if ($total>self::MAX_WINDOW_BYTES) throw new \InvalidArgumentException('STOP-MEDIA-CAPACITY');
         return $total;
