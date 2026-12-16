@@ -592,6 +592,8 @@ final class PrequalFakeWpdb
     public array $indexRows;
     /** When true, metadata reads (information_schema / SHOW CREATE) fail. */
     public bool $metadataFails = false;
+    /** When true, SHOW COLUMNS fails the way real wpdb does ([] + last_error). */
+    public bool $columnsMetadataFails = false;
     /** @var list<array>|null Override for information_schema.COLUMNS rows. */
     public ?array $columnDefinitions = null;
     /** Override for the SHOW CREATE TABLE sql; null means the exact MariaDB shape. */
@@ -777,6 +779,10 @@ final class PrequalFakeWpdb
             return $this->columnDefinitions ?? self::exactColumnDefinitions();
         }
         if (str_contains($query, 'SHOW COLUMNS FROM')) {
+            if ($this->columnsMetadataFails) {
+                $this->last_error = 'Simulated columns failure';
+                return [];
+            }
             $this->last_error = '';
             return array_map(static fn(string $field): array => ['Field' => $field], $this->columns);
         }
@@ -948,6 +954,65 @@ try {
     $jsonThrew = true;
 }
 ck(!$jsonThrew && $jsonDb->createCount() === 0, 'native json reasons type accepted without CREATE');
+
+// --- install() verification v2: SHOW COLUMNS failure is a metadata error ----
+$colsDb = new PrequalFakeWpdb(true);
+$colsDb->columnsMetadataFails = true;
+$colsMessage = null;
+try {
+    (new Store($colsDb))->install();
+} catch (RuntimeException $e) {
+    $colsMessage = $e->getMessage();
+}
+ck($colsMessage === 'Prequalification schema metadata read failed.', 'SHOW COLUMNS failure (empty result + last_error) is the distinct metadata message');
+
+// --- install() verification v2: json_valid spoofed via COMMENT rejected -----
+$spoofDb = new PrequalFakeWpdb(true);
+$spoofDb->createTableSql = "CREATE TABLE `wp_bakata_prequal_result_v1` (\n"
+    . "  `reasons` longtext NOT NULL COMMENT 'json_valid(`reasons`)'\n"
+    . ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci";
+$spoofMessage = null;
+try {
+    (new Store($spoofDb))->install();
+} catch (RuntimeException $e) {
+    $spoofMessage = $e->getMessage();
+}
+ck($spoofMessage === 'Incompatible prequalification schema: reasons JSON definition mismatch.', 'json_valid only inside a column COMMENT does not satisfy the reasons check');
+
+// --- install() verification v2: EXTRA / COLUMN_DEFAULT deviations ------------
+$extraColDb = new PrequalFakeWpdb(true);
+$extraDefs = PrequalFakeWpdb::exactColumnDefinitions();
+foreach ($extraDefs as &$edef) {
+    if ($edef['COLUMN_NAME'] === 'evaluated_at') {
+        $edef['EXTRA'] = 'auto_increment';
+    }
+}
+unset($edef);
+$extraColDb->columnDefinitions = $extraDefs;
+$extraColMessage = null;
+try {
+    (new Store($extraColDb))->install();
+} catch (RuntimeException $e) {
+    $extraColMessage = $e->getMessage();
+}
+ck($extraColMessage === 'Incompatible prequalification schema: column definition mismatch.', 'EXTRA auto_increment fails closed as column definition mismatch');
+
+$defaultDb = new PrequalFakeWpdb(true);
+$defaultDefs = PrequalFakeWpdb::exactColumnDefinitions();
+foreach ($defaultDefs as &$ddef) {
+    if ($ddef['COLUMN_NAME'] === 'status') {
+        $ddef['COLUMN_DEFAULT'] = 'apto';
+    }
+}
+unset($ddef);
+$defaultDb->columnDefinitions = $defaultDefs;
+$defaultMessage = null;
+try {
+    (new Store($defaultDb))->install();
+} catch (RuntimeException $e) {
+    $defaultMessage = $e->getMessage();
+}
+ck($defaultMessage === 'Incompatible prequalification schema: column definition mismatch.', 'unexpected COLUMN_DEFAULT fails closed as column definition mismatch');
 echo "install PASS\n";
 
 // --- prodUpsert() against the fake $wpdb (upsert seam omitted) --------------

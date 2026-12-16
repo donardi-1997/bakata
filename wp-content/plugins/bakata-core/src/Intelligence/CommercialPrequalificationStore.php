@@ -388,6 +388,9 @@ final class CommercialPrequalificationStore
         $table = $this->resultTable();
         $exists = method_exists($db, 'get_var') && method_exists($db, 'prepare') && method_exists($db, 'esc_like')
             && $db->get_var($db->prepare('SHOW TABLES LIKE %s', $db->esc_like($table))) === $table;
+        if ((string) ($db->last_error ?? '') !== '') {
+            throw new \RuntimeException('Prequalification schema metadata read failed.');
+        }
         if (!$exists && $db->query(self::schemaSql($table)) === false) {
             throw new \RuntimeException('Prequalification schema setup failed.');
         }
@@ -401,10 +404,10 @@ final class CommercialPrequalificationStore
             throw new \RuntimeException('Incompatible prequalification schema.');
         }
         $columns = $db->get_results("SHOW COLUMNS FROM `$table`", ARRAY_A);
-        if (!is_array($columns)) {
-            throw new \RuntimeException(((string) ($db->last_error ?? '')) !== ''
-                ? 'Prequalification schema metadata read failed.'
-                : 'Incompatible prequalification schema.');
+        if (!is_array($columns) || (string) ($db->last_error ?? '') !== '') {
+            // Real wpdb returns [] with last_error set on failure; that is
+            // a metadata read failure, not evidence of an incompatible schema.
+            throw new \RuntimeException('Prequalification schema metadata read failed.');
         }
         $fields = array_map(static fn($row): string => (string) ($row['Field'] ?? ''), $columns);
         if ($fields !== self::COLUMNS) {
@@ -482,6 +485,9 @@ final class CommercialPrequalificationStore
                 // null there, so accept before the charset comparison.
                 continue;
             }
+            if ((string) ($row['EXTRA'] ?? '') !== '' || ($row['COLUMN_DEFAULT'] ?? null) !== null) {
+                throw new \RuntimeException('Incompatible prequalification schema: column definition mismatch.');
+            }
             $actualCharset = ($row['CHARACTER_SET_NAME'] ?? null) === null ? null : strtolower((string) $row['CHARACTER_SET_NAME']);
             $actualCollation = ($row['COLLATION_NAME'] ?? null) === null ? null : strtolower((string) $row['COLLATION_NAME']);
             if ($actualCharset !== $charset || $actualCollation !== $collation) {
@@ -515,7 +521,7 @@ final class CommercialPrequalificationStore
                 throw new \RuntimeException('Prequalification schema metadata read failed.');
             }
             $createSql = (string) ($create['Create Table'] ?? '');
-            if (preg_match('/json_valid\s*\(\s*`?reasons`?\s*\)/i', $createSql) !== 1) {
+            if (preg_match('/CHECK\s*\(\s*json_valid\s*\(\s*`?reasons`?\s*\)\s*\)/i', $createSql) !== 1) {
                 throw new \RuntimeException('Incompatible prequalification schema: reasons JSON definition mismatch.');
             }
         }
