@@ -12,7 +12,7 @@ from intelligence.catalog_census_coordinator import (
     reconcile_active, snapshot, status, tick,
 )
 from intelligence.dropify_bridge import BridgeArchive
-from intelligence.dropify_capture import policy
+from intelligence.dropify_capture import approval, policy
 from intelligence.research_live_pilot import PilotLedger, run
 from intelligence.storage import encode
 from test_research_live_pilot import LivePilotTests
@@ -84,6 +84,32 @@ class OfflineRuntime:
             for ident, at, payload in db.execute("SELECT id,at,payload FROM observations"):
                 self.published[ident] = (at, json.loads(payload))
         return self.publish(directory, hashes)
+
+
+def catalog_row(i, *, price="7000", suggested=None, stock=5, title="Fixture"):
+    return {"external_id": str(i), "sku": str(i), "title": title, "type": "simple",
+            "base_price": price, "suggested_price": suggested,
+            "simple_stock": stock, "categories": [], "warehouse": "Fixture"}
+
+
+class CatalogRuntime(OfflineRuntime):
+    """Serves a mutable catalog by identity order; page offsets drift with it."""
+    def __init__(self, rows):
+        super().__init__()
+        self.catalog = sorted((dict(r) for r in rows),
+                              key=lambda r: int(r["external_id"]))
+
+    def raw(self, scope):
+        page = scope["page"]
+        chunk = [dict(r) for r in self.catalog[(page - 1) * 10:page * 10]]
+        return json.dumps({
+            "schema": "bakata-dropify-bridge-v1",
+            "captured_at": datetime.fromtimestamp(self.now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "store_id": scope["store"], "page": page, "page_size": 10,
+            "offset": (page - 1) * 10, "possible_next": len(chunk) == 10,
+            "approval_ref": approval(scope["run"], page),
+            "query_sha256": hashlib.sha256(b"").hexdigest(),
+            "rows": chunk}).encode()
 
 
 class FailingRuntime(OfflineRuntime):
@@ -158,12 +184,14 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.policy = self.base/"approved.json"
         self.write_policy(total=23)
 
-    def write_policy(self, *, total, pages=10, mode=None, goal=None):
+    def write_policy(self, *, total, pages=10, mode=None, goal=None,
+                     approval_ref="offline-owner-approval", valid_until=None):
         data = {"schema": "bakata-real-census-policy-v1", "approved": True,
                 "store": "1", "interval_seconds": 21600, "pages_per_window": pages,
                 "max_requests_per_day": min(40, total), "total_request_budget": total,
-                "max_catalog_page": 2000, "valid_until": self.now+180000,
-                "approval_ref": "offline-owner-approval"}
+                "max_catalog_page": 2000,
+                "valid_until": self.now+180000 if valid_until is None else valid_until,
+                "approval_ref": approval_ref}
         if mode is not None:
             data = {**data, "schema": "bakata-real-census-policy-v2", "mode": mode,
                     "goal_unique_products": goal,
@@ -526,6 +554,210 @@ class RuntimeIntegrationTests(unittest.TestCase):
                  clock=lambda: runtime.now)
         self.assertEqual(runtime.executions, 0)
 
+    def _complete_first_sweep(self):
+        runtime = CatalogRuntime([catalog_row(i) for i in range(1, 34)])
+        runtime.now = 1795748600
+        result = tick(self.root, policy_path=self.policy, now=runtime.now,
+                      adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual((result["tick_state"], result["state"], result["next_page"],
+                          result["unique_products"]), ("window-reconciled",
+                                                       "terminal-page-observed", None, 33))
+        return runtime, result
+
+    def test_completed_sweep_freezes_snapshot_and_renewal_starts_second_sweep_with_delta(self):
+        from intelligence.catalog_census_coordinator import snapshot_rows
+        first, result = self._complete_first_sweep()
+        # Seed (3) + terminal page (1); reservation of 10 released to actual.
+        self.assertEqual(result["budget_charged"], 4)
+        self.assertEqual((result["sweep_number"], result["sweep_complete"]), (1, True))
+        self.assertEqual(len(result["snapshots"]), 1)
+        self.assertIsNone(result["last_delta"])
+        s0 = result["snapshots"][0]
+        self.assertEqual((s0["sweep"], s0["pages"], s0["unique_products"]), (1, 4, 33))
+        self.assertEqual(len(s0["page_hashes"]), 4)
+        # Same policy: no auto second sweep, no extra execution.
+        again = tick(self.root, policy_path=self.policy, now=first.now,
+                     adapter=first, clock=lambda: first.now)
+        self.assertEqual(again["tick_state"], "terminal-page-observed")
+        self.assertEqual(first.executions, 1)
+        with closing(sqlite3.connect(self.archive)) as db:
+            rows_s0 = snapshot_rows(db, s0)
+        self.assertEqual(len(rows_s0), 33)
+        self.assertTrue(all(r["plane"] == "v2" for r in rows_s0))
+        self.assertEqual(next(r for r in rows_s0 if r["external_id"] == "7")["payload"]["simple_stock"], 5)
+        # Renewal (new approval_ref => new digest): sweep 2 from page 1 with
+        # drifted offsets (id 11 removed), new ids 34-35, price/stock changes,
+        # and a Decimal-equal price rewrite on id 5.
+        self.write_policy(total=23, approval_ref="renewal-approval-2")
+        rows = []
+        for i in range(1, 36):
+            if i == 11:
+                continue
+            changes = {}
+            if i == 5:
+                changes["price"] = "7000.00"
+            elif i == 7:
+                changes["stock"] = 0
+            elif i == 9:
+                changes["price"] = "7500.50"
+            rows.append(catalog_row(i, **changes))
+        second = CatalogRuntime(rows)
+        second.now = first.now + 21600
+        result = tick(self.root, policy_path=self.policy, now=second.now,
+                      adapter=second, clock=lambda: second.now)
+        self.assertEqual(result["tick_state"], "window-reconciled")
+        self.assertEqual(second.pages, [1, 2, 3, 4])
+        self.assertEqual((result["sweep_number"], result["sweep_complete"]), (2, True))
+        self.assertEqual(len(result["snapshots"]), 2)
+        self.assertEqual(result["budget_baseline"], 4)  # preserved, not reset
+        self.assertEqual(result["budget_charged"], 8)   # no double charge
+        delta = result["last_delta"]
+        self.assertTrue(delta["absence_assessed"])
+        self.assertEqual(delta["new"], ["34", "35"])
+        self.assertEqual(delta["removed"], ["11"])
+        self.assertEqual([m["external_id"] for m in delta["modified"]], ["7", "9"])
+        self.assertEqual(delta["unchanged"], 30)
+        modified = {m["external_id"]: m for m in delta["modified"]}
+        self.assertEqual(modified["7"]["stock_changes"],
+                         {"simple_stock": {"old": 5, "new": 0}})
+        self.assertEqual(modified["9"]["price_changes"],
+                         {"base_price": {"old": "7000", "new": "7500.50"}})
+        # S0 stays bound to its sweep pages even after S1 advanced latest.
+        with closing(sqlite3.connect(self.archive)) as db:
+            rows_s0_again = snapshot_rows(db, result["snapshots"][0])
+        self.assertEqual(next(r for r in rows_s0_again if r["external_id"] == "7")["payload"]["simple_stock"], 5)
+        self.assertEqual(rows_s0, rows_s0_again)
+        # No auto third sweep under the same renewed policy.
+        again = tick(self.root, policy_path=self.policy, now=second.now,
+                     adapter=second, clock=lambda: second.now)
+        self.assertEqual(again["tick_state"], "terminal-page-observed")
+        self.assertEqual(second.executions, 1)
+
+    def test_partial_sweep_and_mid_sweep_renewal_no_double_charge_no_snapshot(self):
+        first, _ = self._complete_first_sweep()
+        catalog = [catalog_row(i) for i in range(1, 36) if i != 11]
+        self.write_policy(total=23, pages=2, approval_ref="renewal-partial-1")
+        partial = CatalogRuntime(catalog)
+        partial.now = first.now + 21600
+        result = tick(self.root, policy_path=self.policy, now=partial.now,
+                      adapter=partial, clock=lambda: partial.now)
+        self.assertEqual(partial.pages, [1, 2])
+        self.assertEqual((result["next_page"], result["sweep_complete"]), (3, False))
+        self.assertEqual(len(result["snapshots"]), 1)  # partial freezes nothing
+        self.assertIsNone(result["last_delta"])
+        self.assertEqual(result["budget_charged"], 6)
+        # Renewal mid-sweep continues the SAME sweep from page 3.
+        self.write_policy(total=23, approval_ref="renewal-partial-2")
+        rest = CatalogRuntime(catalog)
+        rest.now = partial.now + 21600
+        result = tick(self.root, policy_path=self.policy, now=rest.now,
+                      adapter=rest, clock=lambda: rest.now)
+        self.assertEqual(rest.pages, [3, 4])
+        self.assertEqual((result["sweep_number"], result["sweep_complete"]), (2, True))
+        self.assertEqual(len(result["snapshots"]), 2)
+        self.assertEqual(result["budget_baseline"], 6)
+        self.assertEqual(result["budget_charged"], 8)  # 4 + 2 + 2, never recharged
+        delta = result["last_delta"]
+        self.assertEqual(delta["removed"], ["11"])
+        self.assertEqual(delta["new"], ["34", "35"])
+        self.assertEqual(delta["modified"], [])
+
+    def test_goal_before_terminal_freezes_no_snapshot(self):
+        self.write_policy(total=13, mode="initial", goal=40, approval_ref="goal-approval")
+        runtime = CatalogRuntime([catalog_row(i) for i in range(1, 61)])
+        runtime.now = 1795748600
+        result = tick(self.root, policy_path=self.policy, now=runtime.now,
+                      adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(result["state"], "goal-reached")
+        self.assertTrue(result["goal_reached"])
+        self.assertFalse(result["sweep_complete"])
+        self.assertEqual(result["snapshots"], [])
+        self.assertIsNone(result["last_delta"])
+        self.assertIsNotNone(result["next_page"])
+        again = tick(self.root, policy_path=self.policy, now=runtime.now + 300,
+                     adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(again["tick_state"], "goal-reached")
+        self.assertEqual(runtime.executions, 1)
+
+    def test_expired_policy_pauses_without_charging(self):
+        first, _ = self._complete_first_sweep()
+        self.write_policy(total=23, approval_ref="expired-approval",
+                          valid_until=1795748500)
+        probe = CatalogRuntime([catalog_row(i) for i in range(1, 34)])
+        probe.now = first.now + 21600
+        before = status(self.root, now=probe.now)
+        result = tick(self.root, policy_path=self.policy, now=probe.now,
+                      adapter=probe, clock=lambda: probe.now)
+        self.assertEqual(result["tick_state"], "awaiting-recurring-policy")
+        self.assertEqual(probe.executions, 0)
+        self.assertEqual(result["budget_charged"], before["budget_charged"])
+        self.assertEqual(len(result["snapshots"]), 1)
+
+    def test_maintenance_tick_requires_admin_request(self):
+        self.write_policy(total=40, mode="maintenance", approval_ref="maint-approval")
+        runtime = CatalogRuntime([catalog_row(i) for i in range(1, 34)])
+        runtime.now = 1795748600
+        before = status(self.root, now=runtime.now)
+        result = tick(self.root, policy_path=self.policy, now=runtime.now,
+                      adapter=runtime, request_check=lambda approved, now: False,
+                      clock=lambda: runtime.now)
+        self.assertEqual(result["tick_state"], "awaiting-admin-request")
+        self.assertEqual(runtime.executions, 0)
+        self.assertEqual(status(self.root, now=runtime.now)["budget_charged"],
+                         before["budget_charged"])
+        result = tick(self.root, policy_path=self.policy, now=runtime.now,
+                      adapter=runtime, request_check=lambda approved, now: True,
+                      clock=lambda: runtime.now)
+        self.assertEqual(result["tick_state"], "window-reconciled")
+        self.assertEqual(runtime.executions, 1)
+
+    def test_sweep_start_claim_reverified_and_closeable(self):
+        from types import SimpleNamespace
+        from intelligence import catalog_census_runtime as runtime_module
+        from intelligence.catalog_census_coordinator import (
+            KEY, ledger, verify_sweep_claim,
+        )
+        first, _ = self._complete_first_sweep()
+        self.write_policy(total=23, approval_ref="renewal-claim")
+        failing = FailingRuntime()
+        failing.now = first.now + 21600
+        with self.assertRaisesRegex(RuntimeError, "controller identity"):
+            tick(self.root, policy_path=self.policy, now=failing.now,
+                 adapter=failing, clock=lambda: failing.now)
+        claim = status(self.root, now=failing.now)["active"]
+        self.assertIsNotNone(claim)
+        self.assertIsNone(claim["predecessor_ledger"])
+        self.assertEqual(claim["plan"]["first"], 1)
+        self.assertEqual(claim["sweep_start"]["previous_sweep"], 1)
+        self.assertEqual(claim["sweep_start"]["sweep"], 2)
+        digest = verify_sweep_claim(self.root, claim, now=failing.now)
+        self.assertEqual(digest, claim["sweep_start"]["previous_snapshot_sha256"])
+        tampered = json.loads(json.dumps(claim))
+        tampered["sweep_start"]["previous_snapshot_sha256"] = "0" * 64
+        with self.assertRaises(ValueError):
+            verify_sweep_claim(self.root, tampered, now=failing.now)
+
+        class FakeWindow:
+            def __init__(self, **kwargs):
+                self.state = Path(kwargs["root"])/kwargs["claim"]["directory"]/"live"
+                self.binding = None
+                self.stack = SimpleNamespace(close=lambda: None)
+            def close(self):
+                return True
+
+        with patch.object(runtime_module, "controller_config", return_value={}), \
+             patch.object(runtime_module, "HostWindow", FakeWindow):
+            closed = runtime_module._close_active(self.root, self.root/"config.json")
+            self.assertEqual(closed["state"], "active-window-closed-claim-retained")
+            self.assertEqual(closed["run"], claim["plan"]["run"])
+            with ledger(self.root) as r:
+                state = r._read(KEY)
+                bad = dict(state["active"])
+                del bad["sweep_start"]
+                r._txn(r._put(KEY, state, dict(state, active=bad)))
+            with self.assertRaisesRegex(ValueError, "Unknown active claim"):
+                runtime_module._close_active(self.root, self.root/"config.json")
+
 
 
 class PristineCoordinatorTests(unittest.TestCase):
@@ -833,6 +1065,33 @@ class PristineCoordinatorTests(unittest.TestCase):
                 runtime_module.prepare_window(window)
         self.assertFalse(window.directory.exists())
 
+    def test_prepare_window_rejects_unverified_sweep_claim_before_effects(self):
+        from intelligence import catalog_census_runtime as runtime_module
+        host_root = self.base/"hostroot-sweep"
+        host_root.mkdir(mode=0o700)
+        claim = {"kind": "runtime", "directory": "window-0002",
+                 "predecessor_ledger": None, "policy_digest": "b"*64,
+                 "plan": policy("pilot-"+"b"*16, "1", 1, 10, self.TICK_NOW+600, "ci", "a"*64),
+                 "sweep_start": {"schema": "bakata-census-sweep-start-v1",
+                                 "sweep": 2, "previous_sweep": 1,
+                                 "previous_snapshot_sha256": "a"*64,
+                                 "policy_digest": "b"*64}}
+        window = runtime_module.HostWindow(
+            root=host_root, claim=claim,
+            config={"network_third_octet": 25, "provider_ipv4": "18.119.227.107"})
+        import sys
+        from types import ModuleType
+        stubs = {"research_live_pki": ModuleType("research_live_pki"),
+                 "research_live_guarded_service": ModuleType("research_live_guarded_service")}
+        stubs["research_live_pki"].packages = lambda *a, **k: None
+        stubs["research_live_guarded_service"].verify_host = lambda *a, **k: True
+        with patch.dict(sys.modules, stubs), \
+             patch.object(runtime_module, "production_admission", return_value=True), \
+             patch.object(runtime_module, "require_capacity", return_value=True):
+            with self.assertRaises(ValueError):
+                runtime_module.prepare_window(window)
+        self.assertFalse(window.directory.exists())
+
 
 class AdminRequestTests(unittest.TestCase):
     def test_bound_request_and_expiry(self):
@@ -850,12 +1109,31 @@ class AdminRequestTests(unittest.TestCase):
         self.assertFalse(valid_admin_request(request,policy,now+604800))
 
     def test_unavailable_transport_fails_closed(self):
+        # P2/REC-1: no mode bypass — maintenance also fails closed when the
+        # WP request cannot be read.
         from intelligence.catalog_census_runtime import require_admin_request
         with patch("intelligence.catalog_census_runtime.subprocess.run",side_effect=OSError):
             self.assertFalse(require_admin_request({"mode":"initial"},1795748600))
-        with patch("intelligence.catalog_census_runtime.subprocess.run") as process:
-            self.assertTrue(require_admin_request({"mode":"maintenance"},1795748600))
-            process.assert_not_called()
+            self.assertFalse(require_admin_request({"mode":"maintenance"},1795748600))
+
+    def test_maintenance_requires_bound_wp_request(self):
+        from types import SimpleNamespace
+        from intelligence.catalog_census_runtime import require_admin_request
+        now = 1795748600
+        request = dict(schema="bakata-catalog-census-request-v1",
+                       request_id="catalog-"+"a"*32, operator_id=1,
+                       requested_at=now, expires_at=now+604800)
+        approved = {"mode": "maintenance", "approval_ref": request["request_id"],
+                    "valid_until": now+3600}
+        ok = SimpleNamespace(stdout=json.dumps(request).encode(), returncode=0)
+        with patch("intelligence.catalog_census_runtime.wordpress_container", return_value="wp"), \
+             patch("intelligence.catalog_census_runtime.subprocess.run", return_value=ok):
+            self.assertTrue(require_admin_request(approved, now))
+            self.assertFalse(require_admin_request(dict(approved, approval_ref="other"), now))
+        paused = SimpleNamespace(stdout=b"null", returncode=0)
+        with patch("intelligence.catalog_census_runtime.wordpress_container", return_value="wp"), \
+             patch("intelligence.catalog_census_runtime.subprocess.run", return_value=paused):
+            self.assertFalse(require_admin_request(approved, now))
 
 
 class WordpressDiscoveryTests(unittest.TestCase):

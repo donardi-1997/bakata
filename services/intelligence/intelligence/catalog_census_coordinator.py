@@ -3,10 +3,23 @@
 Reuse the bounded connector archive/audit and local autocensus lock. Fixture
 receipts/schedules remain fixture-only. A tick cannot invoke a missing or
 unapproved live window adapter.
+
+Recurring sweeps (P2/P3): each complete page-1-to-observed-terminal sweep
+freezes a snapshot bound to that sweep's own page hashes/receipts (never to
+the bridge latest). A partial sweep, a goal stop before terminal, or a
+budget ceiling before terminal freezes nothing and assesses no absences.
+A changed policy digest is a *renewal* (new approval_ref + current validity
+window): accumulated charges, budget_days and checkpoint counters are
+preserved, the lifetime budget cap is re-based at the verified charged
+total when the renewal takes effect (so previous charges are never reset
+nor charged twice), and a renewal after a completed sweep starts the next
+sweep at page 1. With no renewal (same digest, expired, missing or WP
+paused/absent request) the tick pauses without charging.
 """
 import argparse
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import os
@@ -19,7 +32,7 @@ import time
 
 from .dropify_capture import durable, policy, read_record
 from .dropify_catalog import MAX_BYTES
-from .dropify_bridge import APP_ID as BRIDGE_APP_ID, decode
+from .dropify_bridge import APP_ID as BRIDGE_APP_ID, FIELDS as BRIDGE_FIELDS, decode
 from .dropify_census import audit
 from .research_local_autocensus import _lock
 from .research_local_history import changed
@@ -36,6 +49,16 @@ MAX_SEED_BYTES = 32 * 1024 * 1024
 REFERENCE_TOTAL = 9999
 STATUS_SCHEMA = "bakata-catalog-capture-status-v1"
 PRISTINE_SCHEMA = "bakata-census-pristine-v1"
+SNAPSHOT_SCHEMA = "bakata-census-snapshot-v1"
+SWEEP_START_SCHEMA = "bakata-census-sweep-start-v1"
+DELTA_SCHEMA = "bakata-census-snapshot-delta-v1"
+HOST_PLANE = "v2"
+# Real 9-field bridge observation schema (dropify_bridge.FIELDS), ordered.
+SNAPSHOT_FIELDS = ("external_id", "sku", "title", "type", "base_price",
+                   "suggested_price", "simple_stock", "categories", "warehouse")
+PRICE_FIELDS = ("base_price", "suggested_price")
+if set(SNAPSHOT_FIELDS) != set(BRIDGE_FIELDS):
+    raise ValueError("Snapshot fields differ from the bridge 9-field schema")
 MAX_HISTORY = 20
 STATUS_AWS_SERVICES = ("sts", "rolesanywhere", "scheduler", "secretsmanager")
 
@@ -72,6 +95,9 @@ def initialize(root, *, name, archive, now):
                  "unique_products": 0, "requests_observed": 0, "requests_new": 0,
                   "errors": 0, "duplicates": 0, "initialized_at": now,
                   "budget_charged": 0, "budget_days": {}, "policy_digest": None,
+                  "policy_approval_ref": None, "budget_baseline": 0,
+                  "sweep_number": 0, "sweep_complete": False,
+                  "snapshots": [], "last_delta": None,
                  "next_due": None, "recurrence_authorized": False,
                   "goal_reached": False, "history_new": 0, "history_updated": 0,
                   "history_unchanged": 0, "last_checkpoint_at": None,
@@ -270,6 +296,60 @@ def verify_pristine_claim(active, *, executing_source_commit=None):
     return digest
 
 
+def verify_sweep_claim(root, active, *, now):
+    """Re-verify a sweep-start claim against the frozen previous sweep.
+
+    No side effects. The claim must be exactly the active checkpoint claim,
+    its policy digest/sweep number must match the checkpoint, the frozen
+    previous snapshot digest must match its embedded digest, and a fresh
+    audit must reproduce that snapshot from the previous sweep's own
+    pages/receipts. This is the runtime gate for a predecessorless page-1
+    window that is NOT pristine (bridge already holds earlier sweeps).
+    """
+    marker = active.get("sweep_start") if isinstance(active, dict) else None
+    plan = active.get("plan") if isinstance(active, dict) else None
+    if (not isinstance(active, dict) or active.get("kind") != "runtime"
+            or active.get("predecessor_ledger") is not None or "initial" in active
+            or not isinstance(marker, dict) or not isinstance(plan, dict)
+            or marker.get("schema") != SWEEP_START_SCHEMA
+            or plan.get("first") != 1 or plan.get("store") != "1"
+            or type(plan.get("last")) is not int or not 1 <= plan["last"] <= MAX_WINDOW
+            or type(marker.get("sweep")) is not int
+            or type(marker.get("previous_sweep")) is not int
+            or marker.get("sweep") != marker.get("previous_sweep") + 1
+            or not re.fullmatch(r"[0-9a-f]{64}", marker.get("previous_snapshot_sha256") or "")
+            or marker.get("policy_digest") != active.get("policy_digest")):
+        raise ValueError("Sweep-start claim required for predecessorless sweep window")
+    root = private_root(root)
+    try:
+        with ledger(root) as r:
+            state = r._read(KEY)
+            if state is None or encode(state.get("active")) != encode(active):
+                raise ValueError("Sweep-start claim is not the active checkpoint claim")
+            if (state.get("policy_digest") != active.get("policy_digest")
+                    or state.get("sweep_number") != marker.get("sweep")):
+                raise ValueError("Sweep-start claim policy or sweep changed")
+            frozen = [item for item in (state.get("snapshots") or [])
+                      if isinstance(item, dict)
+                      and item.get("sweep") == marker.get("previous_sweep")]
+            if len(frozen) != 1 or snapshot_digest(frozen[0]) != marker["previous_snapshot_sha256"]:
+                raise ValueError("Previous sweep snapshot changed")
+            result, _archive = verified(root, r, state, now=now)
+    except ValueError:
+        raise
+    except (KeyError, TypeError, OSError, sqlite3.Error) as error:
+        raise ValueError("Sweep-start claim required for predecessorless sweep window") from error
+    sweeps = result.get("sweeps") or []
+    last = sweeps[-1] if sweeps else None
+    if (last is None or last.get("sweep") != marker.get("previous_sweep")
+            or not last.get("terminal")
+            or last.get("page_hashes") != frozen[0].get("page_hashes")
+            or last.get("unique_products") != frozen[0].get("unique_products")
+            or last.get("pages") != frozen[0].get("pages")):
+        raise ValueError("Previous sweep evidence changed")
+    return marker["previous_snapshot_sha256"]
+
+
 def window_key(number):
     return {"pk": {"S": "OBSERVED#STORE#1"}, "sk": {"S": f"WINDOW#{number:04d}"}}
 
@@ -307,6 +387,16 @@ def verified(root, r, state, *, now):
             or result["unique_products_observed"] != state["unique_products"]
             or result["next_page"] != state["next_page"]):
         raise ValueError("Checkpoint differs from reverified census")
+    frozen = state.get("snapshots") or []
+    if frozen:
+        by_sweep = {item.get("sweep"): item for item in result.get("sweeps") or []}
+        for snapshot in frozen:
+            entry = by_sweep.get(snapshot.get("sweep")) if isinstance(snapshot, dict) else None
+            if (entry is None or not entry.get("terminal")
+                    or entry.get("page_hashes") != snapshot.get("page_hashes")
+                    or entry.get("unique_products") != snapshot.get("unique_products")
+                    or entry.get("pages") != snapshot.get("pages")):
+                raise ValueError("Frozen snapshot differs from audited sweep")
     return result, archive_counts
 
 
@@ -373,6 +463,9 @@ def metrics(state, archive=None, history=(), *, reference=REFERENCE_TOTAL):
     state_name = state.get("state")
     return {
         "discovered": discovered,
+        "sweep_number": count("sweep_number") or 0,
+        "sweep_complete": bool(state.get("sweep_complete")),
+        "snapshots_completed": len(state.get("snapshots") or []),
         "captured_pages": count("pages_completed"),
         "captured_observations": observations,
         "new": count("history_new"),
@@ -465,24 +558,227 @@ def adopt_pilot(root, pilot_path, *, now):
                        next_page=result["next_page"], pages_completed=result["pages_archived"],
                        unique_products=result["unique_products_observed"],
                        requests_observed=len(rows), budget_charged=len(rows),
-                       budget_days=_days([row["reserved_at"] for row in rows]))
+                       budget_days=_days([row["reserved_at"] for row in rows]),
+                       **_adopted_sweep_fields(result, now=now))
         r._txn(r._put(window_key(1), None, receipt), r._put(KEY, claim, updated))
     return status(root, now=now)
 
 
+def _freeze_sweep(descriptor, *, now):
+    """Freeze a terminal-observed sweep descriptor; partial sweeps never freeze."""
+    if not isinstance(descriptor, dict) or not descriptor.get("terminal"):
+        raise ValueError("Only a terminal-observed sweep can be frozen as a snapshot")
+    return {"schema": SNAPSHOT_SCHEMA, "sweep": descriptor["sweep"],
+            "pages": descriptor["pages"],
+            "unique_products": descriptor["unique_products"],
+            "page_hashes": list(descriptor["page_hashes"]),
+            "first_at": descriptor.get("first_at"),
+            "last_at": descriptor.get("last_at"), "terminal": True,
+            "frozen_at": int(now)}
+
+
+def _adopted_sweep_fields(result, *, now):
+    sweeps = result.get("sweeps") or []
+    last = sweeps[-1] if sweeps else None
+    terminal = bool(last and last.get("terminal"))
+    return {"sweep_number": 1 if sweeps else 0, "sweep_complete": terminal,
+            "snapshots": [_freeze_sweep(last, now=now)] if terminal else [],
+            "last_delta": None}
+
+
+def snapshot_digest(descriptor):
+    """Canonical digest of a frozen snapshot descriptor."""
+    return hashlib.sha256(encode(descriptor).encode()).hexdigest()
+
+
+def snapshot_rows(db, descriptor):
+    """Observations bound to THIS sweep's pages (by hash join), never latest.
+
+    Every frozen page hash must be present in the bridge archive; rows are
+    marked with the host plane (``v2``) because bridge pages are archived by
+    the dedicated host reader and published as v2 frames.
+    """
+    hashes = list(descriptor.get("page_hashes") or [])
+    if not hashes:
+        return []
+    found = set()
+    joined = []
+    for start in range(0, len(hashes), 500):  # stay below SQLite variable caps
+        chunk = hashes[start:start+500]
+        placeholders = ",".join("?" for _ in chunk)
+        found.update(row[0] for row in db.execute(
+            f"SELECT sha FROM pages WHERE sha IN ({placeholders})", chunk))
+        joined.extend(db.execute(
+            f"""SELECT o.id,o.at,o.payload FROM page_rows r JOIN observations o
+                ON (r.store,r.id,r.at)=(o.store,o.id,o.at)
+                WHERE r.sha IN ({placeholders})""", chunk).fetchall())
+    if found != set(hashes):
+        raise ValueError("Snapshot pages missing from bridge archive")
+    joined.sort(key=lambda row: (row[1], len(row[0]), row[0]))
+    return [{"external_id": ident, "observed_at": at, "plane": HOST_PLANE,
+             "payload": json.loads(payload)} for ident, at, payload in joined]
+
+
+def _normalized_price(value):
+    # "7000.00" == "7000" == Decimal("7000"); never rounds beyond input form.
+    try:
+        return format(Decimal(value).normalize(), "f")
+    except (InvalidOperation, ValueError, TypeError) as error:
+        raise ValueError("Invalid raw price") from error
+
+
+def _at_key(value):
+    if value is None:
+        return ""
+    if type(value) is int:
+        return datetime.fromtimestamp(value, timezone.utc).isoformat()
+    text = str(value)
+    return text[:-1] + "+00:00" if text.endswith("Z") else text
+
+
+def _observation_parts(row):
+    if not isinstance(row, dict):
+        raise ValueError("Observation must be a mapping")
+    payload = row.get("payload")
+    if not isinstance(payload, dict):
+        payload = {field: row[field] for field in SNAPSHOT_FIELDS if field in row}
+    if set(payload) != set(SNAPSHOT_FIELDS):
+        raise ValueError("Exact 9-field observation required")
+    identity = payload["external_id"]
+    if not isinstance(identity, str) or not re.fullmatch(r"[1-9][0-9]{0,29}", identity):
+        raise ValueError("Invalid observation identity")
+    observed_at = None
+    for key in ("observed_at", "at", "captured_at"):
+        if row.get(key) is not None:
+            observed_at = row[key]
+            break
+    return identity, observed_at, payload, row.get("plane")
+
+
+def _observation_digest(payload):
+    normalized = {}
+    for field in SNAPSHOT_FIELDS:
+        value = payload[field]
+        if field in PRICE_FIELDS and value is not None:
+            value = _normalized_price(value)
+        normalized[field] = value
+    return hashlib.sha256(encode(normalized).encode()).hexdigest(), normalized
+
+
+def _latest_by_identity(rows, *, label):
+    """Dedup by identity; latest observed_at wins; conflicts never collapse.
+
+    Rows collapsing only when (identity, observed_at, normalized digest) are
+    identical. Same (identity, observed_at) with a different digest is an
+    explicit conflict error. Rows carrying a non-host ``plane`` marker are
+    excluded from the exact delta (D9: only host v2 observations count);
+    unmarked bridge rows are host rows by construction (snapshot_rows).
+    """
+    latest = {}
+    seen = {}
+    collapsed = 0
+    excluded = 0
+    for row in rows or []:
+        identity, observed_at, payload, plane = _observation_parts(row)
+        if plane is not None and plane != HOST_PLANE:
+            excluded += 1
+            continue
+        digest, normalized = _observation_digest(payload)
+        key = (identity, _at_key(observed_at))
+        if key in seen:
+            if seen[key] != digest:
+                raise ValueError(
+                    f"Conflicting {label} observations for identity {identity} "
+                    "at the same observed_at")
+            collapsed += 1
+            continue
+        seen[key] = digest
+        entry = (_at_key(observed_at), payload, normalized, digest)
+        current = latest.get(identity)
+        if current is None or entry[0] > current[0]:
+            latest[identity] = entry
+    return latest, collapsed, excluded
+
+
+def _identity_sort(identities):
+    # Canonical decimal strings without leading zeros: length, then lexical.
+    return sorted(identities, key=lambda value: (len(value), value))
+
+
+def compare_snapshots(previous, current, *, previous_complete=False, current_complete=False):
+    """Exact delta latest(S0) vs latest(S1), by identity (P3).
+
+    Classification is by external identity only (never page position or
+    offset). ``removed`` and absence assessment require BOTH sweeps complete
+    (terminal observed and frozen); otherwise identities only in the
+    previous snapshot are reported as ``unassessed_absences``, never as
+    deletions. Price equality uses Decimal normalization ("7000.00" ==
+    "7000"), matching research_local_history.changed() semantics for
+    base_price/suggested_price; a normalized-digest equality is unchanged.
+    """
+    before, before_collapsed, before_excluded = _latest_by_identity(
+        previous, label="previous snapshot")
+    after, after_collapsed, after_excluded = _latest_by_identity(
+        current, label="current snapshot")
+    absence = bool(previous_complete and current_complete)
+    new_ids = _identity_sort(set(after) - set(before))
+    only_before = _identity_sort(set(before) - set(after))
+    modified = []
+    unchanged = 0
+    for identity in _identity_sort(set(before) & set(after)):
+        _old_at, old_payload, old_norm, old_digest = before[identity]
+        _new_at, new_payload, new_norm, new_digest = after[identity]
+        if old_digest == new_digest:
+            unchanged += 1
+            continue
+        fields = [field for field in SNAPSHOT_FIELDS
+                  if old_norm[field] != new_norm[field]]
+        detail = {field: {"old": old_payload[field], "new": new_payload[field]}
+                  for field in fields}
+        entry = {"external_id": identity, "changed_fields": fields,
+                 "fields": detail}
+        price = {field: detail[field] for field in fields if field in PRICE_FIELDS}
+        if price:
+            entry["price_changes"] = price
+        if "simple_stock" in detail:
+            entry["stock_changes"] = {"simple_stock": detail["simple_stock"]}
+        modified.append(entry)
+    removed = only_before if absence else []
+    counts = {"new": len(new_ids), "removed": len(removed),
+              "modified": len(modified), "unchanged": unchanged,
+              "previous": len(before), "current": len(after),
+              "duplicates_collapsed": before_collapsed + after_collapsed,
+              "excluded_non_host": before_excluded + after_excluded}
+    return {"schema": DELTA_SCHEMA,
+            "previous_complete": bool(previous_complete),
+            "current_complete": bool(current_complete),
+            "absence_assessed": absence,
+            "new": new_ids, "removed": removed,
+            "unassessed_absences": [] if absence else only_before,
+            "modified": modified, "unchanged": unchanged,
+            "counts": counts,
+            "duplicates_collapsed": counts["duplicates_collapsed"],
+            "excluded_non_host": counts["excluded_non_host"]}
+
+
 def compare_observations(previous, current):
-    """Reuse existing history semantics without treating fixture rounds as real."""
-    before = {row["external_id"]: row for row in previous}
-    after = {}
-    result = {"new": 0, "updated": 0, "unchanged": 0, "duplicates": 0}
-    for row in current:
-        ident = row["external_id"]
-        if ident in after:
-            raise ValueError("Duplicate current observation; never silently deduplicate")
-        after[ident] = row
-        key = "new" if ident not in before else "updated" if changed(before[ident], row) else "unchanged"
-        result[key] += 1
-    # A bounded or partial window cannot establish supplier deletions/absence.
+    """Per-window history counts (legacy _finalize semantics, P3 dedup core).
+
+    Reuses existing history semantics without treating fixture rounds as
+    real: exact duplicates collapse (counted), conflicting duplicates at
+    one observed_at raise, Decimal-equal prices are unchanged. A bounded
+    or partial window cannot establish supplier deletions/absence.
+    """
+    before, _, _ = _latest_by_identity(previous, label="previous window")
+    after, collapsed, _ = _latest_by_identity(current, label="current window")
+    result = {"new": 0, "updated": 0, "unchanged": 0, "duplicates": collapsed}
+    for identity, entry in after.items():
+        if identity not in before:
+            result["new"] += 1
+        elif entry[3] != before[identity][3]:
+            result["updated"] += 1
+        else:
+            result["unchanged"] += 1
     return {**result, "absence_assessed": False}
 
 
@@ -712,7 +1008,8 @@ def adopt_windows(root, directories, pilot_path, *, now):
         updated = dict(state, windows=len(directories), active=None, state=result["state"],
                        next_page=result["next_page"], pages_completed=result["pages_archived"],
                        unique_products=result["unique_products_observed"], requests_observed=len(times),
-                       budget_charged=len(times), budget_days=_days(times))
+                       budget_charged=len(times), budget_days=_days(times),
+                       **_adopted_sweep_fields(result, now=now))
         r._txn(*operations, r._put(KEY, claim, updated))
     return status(root, now=now)
 
@@ -757,6 +1054,30 @@ def _finalize(root, r, claim, *, adapter, read_only, now):
                                  ("1", product["external_id"], at)).fetchone()
                 if old:
                     previous.append(json.loads(old[0]))
+        # P2/P3: freeze only a terminal-observed sweep, bound to its own
+        # pages; goal/budget stops before terminal freeze nothing. The
+        # snapshot delta (previous frozen vs this frozen) is computed here,
+        # in memory, from sweep-joined bridge rows; no commercial writes.
+        sweeps = result.get("sweeps") or []
+        current_sweep = sweeps[-1] if sweeps else None
+        sweep_number = claim.get("sweep_number") or (current_sweep or {}).get("sweep") or 1
+        snapshots_frozen = list(claim.get("snapshots") or [])
+        delta = claim.get("last_delta")
+        frozen = None
+        sweep_complete = False
+        if current_sweep is not None and current_sweep.get("terminal"):
+            if current_sweep.get("sweep") != sweep_number:
+                raise ValueError("Sweep numbering differs from audit")
+            frozen = _freeze_sweep(current_sweep, now=now)
+            snapshots_frozen = sorted(
+                [item for item in snapshots_frozen if item.get("sweep") != sweep_number]
+                + [frozen], key=lambda item: item.get("sweep", 0))
+            sweep_complete = True
+            if len(snapshots_frozen) >= 2:
+                delta = compare_snapshots(
+                    snapshot_rows(db, snapshots_frozen[-2]),
+                    snapshot_rows(db, frozen),
+                    previous_complete=True, current_complete=True)
     history = compare_observations(previous, current)
     if not read_only:
         durable(directory/"publication-attempt.json", encode({"page_hashes": hashes}).encode())
@@ -773,7 +1094,8 @@ def _finalize(root, r, claim, *, adapter, read_only, now):
                "products": len(current), "captured_at": at,
                "reader_state": receipt["reader_state"],
                "aws_services": ["sts", "rolesanywhere", "scheduler"],
-               "pilot_ledger": str(path), "publication": publication, "history": history}
+               "pilot_ledger": str(path), "publication": publication, "history": history,
+               "sweep": sweep_number, "snapshot": frozen, "delta": delta}
     target = active.get("goal_target")
     reached = target is not None and result["unique_products_observed"] >= target
     updated = dict(claim, active=None, state="goal-reached" if reached else result["state"],
@@ -786,6 +1108,8 @@ def _finalize(root, r, claim, *, adapter, read_only, now):
                    budget_charged=claim["budget_charged"]-active["reserved"]+len(rows),
                    budget_days=charges,
                    next_due=None if reached or result["next_page"] is None else now+active["interval_seconds"],
+                   sweep_number=sweep_number, sweep_complete=sweep_complete,
+                   snapshots=snapshots_frozen, last_delta=delta,
                    last_history=history,
                    history_new=claim.get("history_new", 0)+history["new"],
                    history_updated=claim.get("history_updated", 0)+history["updated"],
@@ -1059,7 +1383,13 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
             return {**result, "tick_state": "retry-parked", "next_update": None}
         if not Path(policy_path).exists():
             return {**result, "tick_state": "awaiting-recurring-policy", "next_update": None}
-        approved = read_policy(policy_path, now=now)
+        try:
+            approved = read_policy(policy_path, now=now)
+        except ValueError:
+            # Expired/malformed approval: pause without charging (P2). A
+            # current renewal (approval_ref + validity window) resumes;
+            # accumulated charges/counters are never reset by expiry.
+            return {**result, "tick_state": "awaiting-recurring-policy", "next_update": None}
         if approved is None:
             return {**result, "tick_state": "awaiting-recurring-policy", "next_update": None}
         control = control_check(now) if control_check is not None else "run"
@@ -1073,12 +1403,33 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
                     "recurrence_authorized": True, "reader_activated": False}
         state = r._read(KEY)
         digest = hashlib.sha256(encode(approved).encode()).hexdigest()
-        if state["policy_digest"] not in (None, digest):
-            raise ValueError("Policy changed; explicit reconciliation required, no budget reset")
+        # Renewal (P2): a different digest only takes effect as a renewal.
+        # First adoption keeps the lifetime cumulative cap (baseline 0, so
+        # seed/adoption charges count); a renewal re-bases the cap at the
+        # verified charged total, preserving every previous charge and
+        # charging nothing twice (reservation release stays in _finalize).
+        renewed = state.get("policy_digest") not in (None, digest)
+        if renewed:
+            baseline = state["budget_charged"]
+        elif type(state.get("budget_baseline")) is int:
+            baseline = state["budget_baseline"]
+        else:
+            baseline = 0
         goal = approved.get("goal_unique_products")
-        if state["goal_reached"] or (goal is not None and result["unique_products"] >= goal):
+        audit_result = result.get("audit") if isinstance(result.get("audit"), dict) else {}
+        sweeps = audit_result.get("sweeps") or []
+        last_sweep = sweeps[-1] if sweeps else None
+        sweep_complete = bool(state.get("sweep_complete")) or (
+            state.get("next_page") is None and bool(state.get("windows"))
+            and last_sweep is not None and last_sweep.get("terminal"))
+        start_new_sweep = bool(sweep_complete and renewed)
+        if sweep_complete and not start_new_sweep:
+            return {**result, "tick_state": "terminal-page-observed", "next_update": None}
+        if not start_new_sweep and goal is not None and result["unique_products"] >= goal:
             return {**result, "tick_state": "goal-reached", "next_update": None}
-        if state["next_page"] is None:
+        if state.get("next_page") is None and not start_new_sweep:
+            # Page-ceiling (or legacy terminal) without an observed terminal:
+            # no new sweep may start and nothing is frozen (P2).
             return {**result, "tick_state": "terminal-page-observed", "next_update": None}
         if state["next_due"] is not None and now < state["next_due"]:
             return {**result, "tick_state": "not-due", "next_update": state["next_due"]}
@@ -1089,16 +1440,40 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
         # fully reconciled ledger may release proven unused reservations.
         until = min(now+270, approved["valid_until"])
         days = sorted({_day(now), _day(until-1)})
+        first_page = 1 if start_new_sweep else state["next_page"]
+        current_unique = 0 if start_new_sweep else result["unique_products"]
         remaining = [approved["pages_per_window"],
-                     approved["max_catalog_page"]-state["next_page"]+1,
-                     approved["total_request_budget"]-state["budget_charged"]]
+                     approved["max_catalog_page"]-first_page+1,
+                     approved["total_request_budget"]-(state["budget_charged"]-baseline)]
         if goal is not None:
-            remaining.append((goal-result["unique_products"]+9)//10)
+            remaining.append((goal-current_unique+9)//10)
         remaining.extend(approved["max_requests_per_day"]-state["budget_days"].get(day, 0) for day in days)
         count = min(remaining)
         if count <= 0 or until-now < 30:
             return {**result, "tick_state": "authorization-budget-or-deadline-limit",
                     "next_update": None}
+        sweep_number = state.get("sweep_number")
+        if type(sweep_number) is not int or sweep_number < 0:
+            sweep_number = len(sweeps) or (1 if state.get("windows") else 0)
+        if start_new_sweep:
+            sweep_number += 1
+        elif sweep_number == 0:
+            sweep_number = 1
+        snapshots_frozen = list(state.get("snapshots") or [])
+        if sweep_complete and last_sweep is not None and last_sweep.get("terminal") and all(
+                item.get("sweep") != last_sweep["sweep"] for item in snapshots_frozen):
+            # Legacy checkpoint completed before snapshots existed: freeze
+            # the audited last sweep (its own page hashes) before renewing.
+            snapshots_frozen = sorted(
+                snapshots_frozen + [_freeze_sweep(last_sweep, now=now)],
+                key=lambda item: item.get("sweep", 0))
+        previous_snapshot = None
+        if start_new_sweep:
+            matching = [item for item in snapshots_frozen
+                        if item.get("sweep") == sweep_number-1]
+            if len(matching) != 1:
+                raise ValueError("Completed sweep snapshot required to start a new sweep")
+            previous_snapshot = matching[0]
         if not state["windows"]:
             # PRISTINE page 1 only via _pristine_claim gates; any failure
             # rejects before reserving with the pre-existing motive.
@@ -1106,6 +1481,27 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
                                      until=until, now=now, days=days, goal=goal,
                                      digest=digest, request_check=request_check,
                                      executing_source_commit=executing_source_commit)
+            sweep_number = 1
+        elif start_new_sweep:
+            # New sweep from page 1: predecessorless ledger chain (the prior
+            # sweep's ledger ended at its terminal), bound to the frozen
+            # previous snapshot instead of a pristine empty bridge.
+            previous = r._read(window_key(state["windows"]))
+            import uuid
+            prior_plan = json.loads(read_record(root/previous["directory"]/"run.json", 8192))
+            plan = policy("pilot-"+uuid.uuid4().hex[:16], "1", 1, count,
+                          until, approved["approval_ref"], prior_plan["source_ref"])
+            active = {"kind": "runtime", "plan": plan,
+                      "directory": f"window-{state['windows']+1:04d}",
+                      "reserved": count, "charged_days": days, "started_at": now,
+                      "interval_seconds": approved["interval_seconds"],
+                      "goal_target": goal, "policy_digest": digest,
+                      "predecessor_ledger": None,
+                      "sweep_start": {"schema": SWEEP_START_SCHEMA,
+                                      "sweep": sweep_number,
+                                      "previous_sweep": previous_snapshot["sweep"],
+                                      "previous_snapshot_sha256": snapshot_digest(previous_snapshot),
+                                      "policy_digest": digest}}
         else:
             previous = r._read(window_key(state["windows"]))
             if not previous.get("pilot_ledger"):
@@ -1123,6 +1519,10 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
         for day in days:
             charges[day] = charges.get(day, 0)+count
         claim = dict(state, active=active, policy_digest=digest,
+                     policy_approval_ref=approved["approval_ref"],
+                     budget_baseline=baseline, sweep_number=sweep_number,
+                     sweep_complete=False, snapshots=snapshots_frozen,
+                     goal_reached=False,
                      budget_charged=state["budget_charged"]+count, budget_days=charges,
                      recurrence_authorized=True,
                      authorized_total=approved["total_request_budget"],
