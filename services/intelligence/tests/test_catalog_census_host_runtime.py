@@ -301,12 +301,15 @@ class HostRuntimeTests(unittest.TestCase):
         binding = self._rec2_binding()
         directory = self.root / "window"
         directory.mkdir()
-        plan = {"until": 4102444800, "first": 4, "last": 13}
-        admission = {"schema": "bakata-census-window-admission-v2",
+        plan = {"until": 4102444800, "first": 4, "last": 13,
+                "store": runtime.SECRET.store}
+        admission = {"schema": runtime.ADMISSION_SCHEMA,
                      "policy_digest": "a" * 64,
                      "watchdog_run": "reader-" + "b" * 16,
                      "watchdog_at": "2026-12-08T01:06:00+00:00",
                      "deadline": plan["until"], "plan": plan,
+                     "credential_ref": runtime.binding_ref(runtime.SECRET),
+                     "credential_store": runtime.SECRET.store,
                      "reader_binding_sha256": runtime.reader.binding_digest(binding),
                      "reader_generation": binding["generation"],
                      "reader_ca_sha256": binding["ca_sha256"],
