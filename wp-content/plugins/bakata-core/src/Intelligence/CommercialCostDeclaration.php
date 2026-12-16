@@ -476,6 +476,38 @@ final class CommercialCostDeclaration
     }
 
     /**
+     * Initial commercial proposal from official tariff research
+     * (docs/intelligence-cost-configuration-proposal-2026-12-16.md).
+     * It mixes VERIFIED public rates (Interrapidísimo COD 5%, Mercado Pago
+     * 329 bps + 800 COP) with HYPOTHESIS scenario priors: it is meant for
+     * simulation only and must never be persisted as confirmed costs
+     * without operator approval. Kept identical to the documented JSON
+     * (its canonical sha is asserted in the contract test).
+     */
+    public static function initialProposal(): array
+    {
+        return [
+            'schema' => CommercialProfitability::SCHEMA,
+            'config_version' => 'profitability-0.1.0',
+            'acquisition' => ['mode' => 'unknown', 'platform_fee_pct_bps' => null, 'platform_fee_fixed_cop' => null],
+            'acquisition_unit_costs_cop' => [],
+            'logistics' => [
+                'default' => ['outbound_cop' => null, 'return_freight_cop' => null, 'cod_fixed_cop' => null, 'cod_pct_bps' => 500, 'insurance_cop' => null],
+                'by_warehouse' => [],
+            ],
+            'handling' => ['packaging_cop' => null, 'handling_cop' => null],
+            'scenarios' => [
+                'conservative' => ['refusal_bps' => 3000, 'return_bps' => null, 'cac_cop_per_dispatched' => 30000, 'recovery_pct_bps' => null],
+                'base' => ['refusal_bps' => 2200, 'return_bps' => null, 'cac_cop_per_dispatched' => 25000, 'recovery_pct_bps' => null],
+                'favorable' => ['refusal_bps' => 1500, 'return_bps' => null, 'cac_cop_per_dispatched' => 20000, 'recovery_pct_bps' => null],
+            ],
+            'prepaid_mix_bps' => null,
+            'gateway' => ['pct_bps' => 329, 'fixed_cop' => 800],
+            'provisional' => true,
+        ];
+    }
+
+    /**
      * Decodes an advanced form map (warehouses / unit costs).
      * json_decode('{}') and json_decode('[]') both yield [], so an empty
      * array is accepted (it means "no entries"); key validation stays in

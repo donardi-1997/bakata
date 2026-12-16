@@ -114,6 +114,12 @@ foreach ($expectedPaths as $path) {
     ck(in_array($path, $cataloguePaths, true), 'field catalogue covers engine skeleton path ' . $path);
 }
 
+// The code proposal is exactly the documented one: same canonical hash.
+$proposal = \Bakata\Core\Intelligence\CommercialProfitability::validateConfig(Declaration::initialProposal());
+ck(is_array($proposal), 'initial proposal validates against the engine');
+ck(\Bakata\Core\Intelligence\CommercialProfitability::configSha256($proposal) === 'd5467b1e94f32f74d20f486c0ef8b2fb36c6a63945387ff6ff90af4b1c39c5ad', 'initial proposal matches the documented configuration hash');
+ck($proposal['provisional'] === true, 'initial proposal stays provisional');
+
 $bad = $values;
 $bad['acquisition']['platform_fee_pct_bps'] = '-1';
 ck(Declaration::buildConfig($bad, [], [], null) === null, 'negative fee fails closed');

@@ -551,6 +551,12 @@ final class FunnelPanel
                 $store=new CommercialStage2Store($wpdb);
                 if ($p['notice']==='saved') echo AdminCharts::notice('success','Configuración comercial guardada.');
                 elseif ($p['notice']==='invalid') echo AdminCharts::notice('error','Configuración inválida: no se guardó ningún cambio.');
+                elseif ($p['notice']==='simulated') {
+                    $simKey='bakata_stage2_sim_'.get_current_user_id();
+                    $sim=get_transient($simKey);
+                    delete_transient($simKey);
+                    self::stage2SimulationSummary(is_array($sim)?$sim:null);
+                }
                 self::stage2ConfigForm($store);
                 self::stage2CostDeclarationForm($store);
                 $summary=$store->summarize();
@@ -593,13 +599,42 @@ final class FunnelPanel
         if (!current_user_can('manage_options')) return;
         $cfg=method_exists($store,'loadConfig')?$store->loadConfig():null;
         if (!is_array($cfg)) $cfg=method_exists($store,'defaultConfig')?$store->defaultConfig():[];
+        $proposal=isset($_GET['bk_stage2_proposal'])&&$_GET['bk_stage2_proposal']==='1';
+        if ($proposal) {
+            $cfg['profitability']=CommercialCostDeclaration::initialProposal();
+            echo AdminCharts::notice('warning','Propuesta inicial cargada SIN guardar: mezcla tarifas verificadas (Interrapidísimo 5% COD; Mercado Pago 329 bps + 800 COP) con HIPÓTESIS de escenario. Simula y revisa; no la guardes como coste confirmado sin aprobación.');
+        }
         $json=json_encode($cfg,JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE);
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'" class="bk-card bk-product-filters"><input type="hidden" name="action" value="bakata_stage2_save_config">';
         wp_nonce_field('bakata_stage2_save_config');
         echo '<div class="bk-filters"><label for="bk_stage2_config">Configuración comercial (JSON)<textarea id="bk_stage2_config" name="config" class="widefat" rows="10">'.esc_textarea(is_string($json)?$json:'{}').'</textarea></label></div>';
         echo '<p class="bk-muted">Valores null = pendiente de configuración. La validación formal la aplica el motor; si es inválida no se guarda ningún cambio.</p>';
         submit_button('Guardar configuración comercial','secondary','bk_stage2_save',false);
+        submit_button('Simular escenarios (no guarda)','secondary','bk_stage2_simulate',false);
+        if (!$proposal) echo ' <a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_stage2_proposal'=>'1'],admin_url('admin.php')).'#bk-stage2').'">Cargar propuesta inicial (hipótesis)</a>';
         echo '</form>';
+    }
+
+    /** Read-only summary of a simulated candidate config (nothing was written). */
+    private static function stage2SimulationSummary(?array $sim): void
+    {
+        if ($sim===null||($sim['valid']??null)!==true) {
+            echo AdminCharts::notice('error','Configuración inválida: la simulación no se ejecutó y no se guardó nada.');
+            return;
+        }
+        $avail=is_array($sim['profitability_availability']??null)?$sim['profitability_availability']:[];
+        echo '<div class="bk-card" id="bk-stage2-simulation"><h4>Simulación de escenarios (sin guardar)</h4>';
+        echo AdminCharts::kpis([
+            ['label'=>'Población','value'=>number_format((int)($sim['population']??0),0,',','.'),'hint'=>'Observaciones vigentes','tone'=>'primary'],
+            ['label'=>'Aptos','value'=>number_format((int)($sim['apto_count']??0),0,',','.'),'hint'=>'Etapa 1','tone'=>'success'],
+            ['label'=>'Rentabilidad calculada','value'=>number_format((int)($avail['computed']??0),0,',','.'),'hint'=>'Escenario base','tone'=>'success'],
+            ['label'=>'Datos insuficientes','value'=>number_format((int)($avail['insufficient_cost_data']??0),0,',','.'),'hint'=>'Costes pendientes','tone'=>'warning'],
+        ]);
+        $layers=is_array($sim['counts_by_layer']??null)?$sim['counts_by_layer']:[];
+        $queues=[];
+        foreach ($layers as $layer=>$n) $queues[]=['label'=>'Capa '.(int)$layer,'value'=>number_format((int)$n,0,',','.'),'hint'=>'Simulada','tone'=>(int)$layer===1?'success':'primary'];
+        if ($queues) echo AdminCharts::queueLinks('Capas simuladas',$queues);
+        echo '<p class="bk-muted">Config SHA: '.esc_html((string)($sim['stage2_config_sha256']??'')).' · población SHA: '.esc_html((string)($sim['population_sha256']??'')).' · sin filas escritas ni checkpoint.</p></div>';
     }
 
     private static function stage2CostDeclarationForm(CommercialStage2Store $store): void
