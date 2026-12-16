@@ -69,6 +69,29 @@ ck(Evidence::priorityBand(1) === 'pareto_1_first', 'layer 1 is first priority');
 ck(Evidence::priorityBand(13) === 'remaining_candidate', 'other layers remain candidates');
 ck(Evidence::queueMetadata(2)['excluded'] === false, 'non-layer-1 candidates are not excluded');
 ck(strlen(Evidence::digest($valid)) === 64, 'validated manifest has stable digest');
+$projection = Evidence::project($valid);
+ck($projection['identity'] === $manifest['stage2_binding']['identity'] && $projection['pareto_layer'] === 1, 'projection carries the stage-2 binding');
+ck($projection['priority_band'] === 'pareto_1_first' && $projection['commercial_authorization'] === 'no', 'projection is prioritized and unauthorized');
+ck($projection['manifest_sha256'] === Evidence::digest($valid), 'projection exposes the manifest hash as provenance');
+ck(count($projection['dimensions']) === 7, 'projection keeps all seven dimensions');
+ck($projection['dimensions']['demand']['state'] === 'con_evidencia' && $projection['dimensions']['demand']['source_labels'] === ['Google Trends web UI'], 'reviewed demand shows its source');
+ck($projection['dimensions']['demand']['cta'] === ['mecanismo' => 'humano', 'url' => 'https://trends.google.com/'], 'external manual source offers a human CTA');
+ck($projection['dimensions']['trends']['state'] === 'pendiente' && $projection['dimensions']['trends']['cta'] === ['mecanismo' => 'ninguno', 'url' => null], 'not-started dimension stays pending without CTA');
+ck(Evidence::projectBatch([$valid]) === [$manifest['stage2_binding']['identity'] => $projection], 'batch projection is keyed by identity');
+$threw = false;
+try {
+    Evidence::projectBatch([$valid, $valid]);
+} catch (\InvalidArgumentException) {
+    $threw = true;
+}
+ck($threw, 'duplicate identity in a batch is rejected');
+$threw = false;
+try {
+    Evidence::ctaForSource('unknown_source');
+} catch (\InvalidArgumentException) {
+    $threw = true;
+}
+ck($threw, 'unknown source has no CTA');
 ck(count(Evidence::sourceCatalog()) === 6, 'authorized source catalog is explicit and bounded');
 
 // digest() must be total over anything validate() accepted: the manifest

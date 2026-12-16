@@ -205,6 +205,126 @@ final class Stage3MarketEvidenceContract
 
     public const WORKSHEET_SCHEMA = 'bakata-stage3-evidence-worksheet-v1';
 
+    public const DIMENSION_LABELS = [
+        'demand' => 'Demanda',
+        'trends' => 'Tendencias',
+        'competition' => 'Competencia',
+        'ad_saturation' => 'Saturación publicitaria',
+        'differentiation' => 'Diferenciación',
+        'seasonality' => 'Estacionalidad',
+        'product_risk' => 'Riesgo de producto',
+    ];
+
+    /**
+     * Manifest status => honest UI state. 'blocked' is shown as unavailable,
+     * never as "not applicable" or as zero evidence.
+     */
+    public const UI_STATES = [
+        'reviewed' => ['state' => 'con_evidencia', 'label' => 'Con evidencia'],
+        'insufficient_evidence' => ['state' => 'ausente', 'label' => 'Ausente'],
+        'not_started' => ['state' => 'pendiente', 'label' => 'Pendiente'],
+        'blocked' => ['state' => 'no_disponible', 'label' => 'No disponible'],
+    ];
+
+    /**
+     * Presentation CTA for a source kind: external manual sources point to
+     * their authorized public page; internal/operator sources need none.
+     * There is no automatic mechanism yet (external queries stay inactive),
+     * so 'automatico' is never returned until an authorized connector exists.
+     *
+     * @return array{mecanismo:string,url:?string}
+     */
+    public static function ctaForSource(string $kind): array
+    {
+        if (!isset(self::SOURCES[$kind])) {
+            throw new \InvalidArgumentException('Unknown source kind.');
+        }
+        $source = self::SOURCES[$kind];
+        $human = in_array($source['mode'], ['manual_snapshot', 'manual_review'], true);
+        return [
+            'mecanismo' => $human ? 'humano' : 'ninguno',
+            'url' => $human ? $source['url'] : null,
+        ];
+    }
+
+    /**
+     * Read-only presentation projection of one validated manifest for the
+     * Product First surface. It shows states, labels and references; it
+     * never recomputes scores, never emits placeholders as zero and never
+     * authorizes commerce.
+     *
+     * @return array{identity:string,pareto_layer:int,priority_band:string,manifest_sha256:string,captured_on:string,operator_ref:string,dimensions:array<string,array>,commercial_authorization:string}
+     */
+    public static function project(array $validatedManifest): array
+    {
+        $digest = self::digest($validatedManifest);
+        $sources = [];
+        foreach ($validatedManifest['sources'] as $source) {
+            $sources[$source['source_ref']] = $source;
+        }
+        $dimensions = [];
+        foreach (self::DIMENSIONS as $dimension) {
+            $entry = $validatedManifest['dimensions'][$dimension];
+            $state = self::UI_STATES[$entry['status']];
+            $sourceLabels = [];
+            $sourceDates = [];
+            $ctas = [];
+            foreach ($entry['evidence_refs'] as $ref) {
+                $source = $sources[$ref] ?? null;
+                if ($source === null) {
+                    continue;
+                }
+                $sourceLabels[] = self::SOURCES[$source['kind']]['label'];
+                $sourceDates[] = $source['captured_on'];
+                $ctas[$source['kind']] = self::ctaForSource($source['kind']);
+            }
+            $dimensions[$dimension] = [
+                'code' => $dimension,
+                'label_es' => self::DIMENSION_LABELS[$dimension],
+                'state' => $state['state'],
+                'state_label' => $state['label'],
+                'finding' => $entry['finding'],
+                'source_labels' => array_values(array_unique($sourceLabels)),
+                'source_dates' => array_values(array_unique($sourceDates)),
+                'provenance_ref' => $digest,
+                'cta' => $ctas === [] ? ['mecanismo' => 'ninguno', 'url' => null] : array_values($ctas)[0],
+            ];
+        }
+        $binding = $validatedManifest['stage2_binding'];
+        return [
+            'identity' => $binding['identity'],
+            'pareto_layer' => $binding['pareto_layer'],
+            'priority_band' => self::priorityBand($binding['pareto_layer']),
+            'manifest_sha256' => $digest,
+            'captured_on' => $validatedManifest['captured_on'],
+            'operator_ref' => $validatedManifest['operator_ref'],
+            'dimensions' => $dimensions,
+            'commercial_authorization' => 'no',
+        ];
+    }
+
+    /**
+     * Batch projection keyed by identity (no N+1 in the page). Each item
+     * is validated first; an invalid manifest fails closed.
+     *
+     * @param list<array> $validatedManifests
+     * @return array<string,array>
+     */
+    public static function projectBatch(array $validatedManifests): array
+    {
+        $out = [];
+        foreach ($validatedManifests as $manifest) {
+            $projection = self::project($manifest);
+            $identity = $projection['identity'];
+            if (isset($out[$identity])) {
+                throw new \InvalidArgumentException('Duplicate identity in batch.');
+            }
+            $out[$identity] = $projection;
+        }
+        ksort($out, SORT_STRING);
+        return $out;
+    }
+
     /**
      * Builds a no-evidence worksheet from stage-2 queue rows. Each entry
      * carries the exact Stage-2 binding, its priority band and a blank
