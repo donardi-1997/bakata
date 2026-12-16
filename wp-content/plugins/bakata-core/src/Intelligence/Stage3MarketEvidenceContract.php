@@ -304,6 +304,56 @@ final class Stage3MarketEvidenceContract
     }
 
     /**
+     * Read contract for the UI: turns a completed worksheet back into
+     * validated manifests keyed by identity. Entries with no evidence are
+     * reported as pending and entries that claim evidence but fail
+     * validation are reported as rejected: nothing is dropped silently and
+     * nothing is fabricated.
+     *
+     * @return array{manifests:array<string,array>,pending:list<string>,rejected:list<string>}
+     */
+    public static function manifestsFromWorksheet(array $worksheet): array
+    {
+        if (($worksheet['schema'] ?? null) !== self::WORKSHEET_SCHEMA
+            || !is_array($worksheet['entries'] ?? null)
+            || !array_is_list($worksheet['entries'])
+            || count($worksheet['entries']) > 10000
+        ) {
+            throw new \InvalidArgumentException('Invalid stage-3 worksheet.');
+        }
+        $manifests = [];
+        $pending = [];
+        $rejected = [];
+        foreach ($worksheet['entries'] as $entry) {
+            if (!is_array($entry) || !self::hash64($entry['stage2_binding']['identity'] ?? null)) {
+                throw new \InvalidArgumentException('Invalid stage-3 worksheet entry.');
+            }
+            $identity = (string) $entry['stage2_binding']['identity'];
+            if (isset($manifests[$identity]) || in_array($identity, $pending, true) || in_array($identity, $rejected, true)) {
+                throw new \InvalidArgumentException('Duplicate identity in stage-3 worksheet.');
+            }
+            $manifest = self::manifestFromEntry($entry);
+            if ($manifest !== null) {
+                $manifests[$identity] = $manifest;
+                continue;
+            }
+            $claimsEvidence = ($entry['sources'] ?? []) !== [];
+            foreach (self::DIMENSIONS as $dimension) {
+                if (($entry['dimensions'][$dimension]['status'] ?? 'not_started') !== 'not_started') {
+                    $claimsEvidence = true;
+                }
+            }
+            if ($claimsEvidence) {
+                $rejected[] = $identity;
+            } else {
+                $pending[] = $identity;
+            }
+        }
+        ksort($manifests, SORT_STRING);
+        return ['manifests' => $manifests, 'pending' => $pending, 'rejected' => $rejected];
+    }
+
+    /**
      * Batch projection keyed by identity (no N+1 in the page). Each item
      * is validated first; an invalid manifest fails closed.
      *

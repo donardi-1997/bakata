@@ -1701,7 +1701,9 @@ final class CommercialStage2Store
         // Phase B: fetch the remaining columns only for the page identities
         // and return them in the phase-A order.
         $ids = array_map(static fn(array $row): string => (string) $row['identity'], $rows);
+        // sku is display-only for the page (the queue table has no sku column).
         $pageSql = 'SELECT ' . implode(',', $columns) . $keyColumns
+            . ", JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.sku')) AS sku"
             . " FROM `$table` WHERE identity IN (" . implode(',', array_fill(0, count($ids), '%s')) . ')';
         $pageRows = $db->get_results($db->prepare($pageSql, ...$ids), ARRAY_A);
         if (!is_array($pageRows) || $db->last_error !== '') {
@@ -1971,6 +1973,7 @@ final class CommercialStage2Store
         $out['provider_key'] = self::resolvedQueueKey($row, $record, 'provider_key');
         $out['store'] = self::resolvedQueueKey($row, $record, 'store') ?? '';
         $out['external_id'] = self::resolvedQueueKey($row, $record, 'external_id') ?? '';
+        $out['sku'] = self::resolvedQueueKey($row, $record, 'sku') ?? '';
         return $out;
     }
 

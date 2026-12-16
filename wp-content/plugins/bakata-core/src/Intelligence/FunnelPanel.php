@@ -749,6 +749,7 @@ final class FunnelPanel
         $identity=is_string($row['identity']??null)?$row['identity']:'';
         $external=is_string($row['external_id']??null)?$row['external_id']:'';
         $store=is_string($row['store']??null)?$row['store']:'';
+        $sku=is_string($row['sku']??null)?$row['sku']:'';
         $provider=is_string($row['provider_key']??null)?$row['provider_key']:'';
         $category=is_string($row['category_key']??null)?$row['category_key']:'';
         $name=$external!==''?'Producto '.$external:'Producto sin identificar';
@@ -775,7 +776,7 @@ final class FunnelPanel
         $html.=self::productIdentity([
             'name'=>$name,'seed'=>$identity,'heading_id'=>$anchor,'media_size'=>'list','images'=>$images,
             'chips'=>[
-                ['SKU','','SKU pendiente del contrato'],
+                ['SKU',$sku,'SKU pendiente'],
                 ['ID Dropi',$external,'sin dato'],
                 ['Proveedor',$provider,'sin dato'],
                 ['Tienda',$store,'sin dato'],
@@ -790,7 +791,7 @@ final class FunnelPanel
                 ['Identidad',$identity!==''?substr($identity,0,12).'…':null,'No disponible'],
             ],
         ]);
-        $html.='<p class="bk-muted bk-card-note">Costo declarado, precio sugerido, stock y edad de observación: pendientes del contrato de cola. El nombre y el SKU publicados tampoco viajan en esta proyección.</p>';
+        $html.='<p class="bk-muted bk-card-note">Costo declarado, precio sugerido, stock y edad de observación: pendientes del contrato de cola. El nombre publicado tampoco viaja en esta proyección.</p>';
         $html.='<div class="bk-product-actions"><a class="button" href="'.esc_url($detailUrl).'" aria-label="'.esc_attr('Ver detalle de '.$name).'">Ver detalle</a>';
         $html.='<a class="button" href="'.esc_url($marketUrl).'" aria-label="'.esc_attr('Ficha completa de '.$name).'">Ficha completa</a></div></article>';
         return $html;

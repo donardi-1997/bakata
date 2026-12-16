@@ -173,6 +173,23 @@ try {
     $threw = true;
 }
 ck($threw, 'duplicate identity is rejected');
+
+// --- worksheet read contract: manifests, pending and rejected are distinct -------
+$readWorksheet = Evidence::worksheet([$queueRow('1', 1), $queueRow('2', 2), $queueRow('3', 3)], '2026-12-16', 'operator-a4');
+$readWorksheet['entries'][0] = $completed; // complete entry
+$readWorksheet['entries'][2]['sources'] = [$manifest['sources'][0]];
+$readWorksheet['entries'][2]['dimensions']['demand'] = ['status' => 'reviewed', 'finding' => 'rising', 'evidence_refs' => ['unknown-ref'], 'notes' => ''];
+$read = Evidence::manifestsFromWorksheet($readWorksheet);
+ck(array_keys($read['manifests']) === [$readWorksheet['entries'][0]['stage2_binding']['identity']], 'read contract returns the completed manifest');
+ck($read['pending'] === [$readWorksheet['entries'][1]['stage2_binding']['identity']], 'blank entry is pending, not fabricated');
+ck($read['rejected'] === [$readWorksheet['entries'][2]['stage2_binding']['identity']], 'entry claiming evidence but invalid is rejected visibly');
+$threw = false;
+try {
+    Evidence::manifestsFromWorksheet(['schema' => 'wrong', 'entries' => []]);
+} catch (\InvalidArgumentException) {
+    $threw = true;
+}
+ck($threw, 'invalid worksheet schema is rejected');
 foreach ([0, -1] as $badLayer) {
     $threw = false;
     try {

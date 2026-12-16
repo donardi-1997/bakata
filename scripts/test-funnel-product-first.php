@@ -155,7 +155,15 @@ $card=priv('stage2Card')->invoke(null,[
     'profitability'=>json_encode(['base'=>['status'=>'insufficient_cost_data']],JSON_THROW_ON_ERROR),
 ],['layer'=>1,'provider'=>'','cursor'=>'','identity'=>'','compare'=>[$id1]],1);
 check(str_contains($card,'<article'),'semantic product card');
-check(str_contains($card,'SKU pendiente del contrato'),'SKU is honestly pending');
+check(str_contains($card,'SKU pendiente'),'SKU is honestly pending when absent');
+$cardWithSku=priv('stage2Card')->invoke(null,[
+    'identity'=>$id1,'external_id'=>'96','store'=>'Tienda','provider_key'=>'Proveedor','sku'=>'SKU-96',
+    'category_key'=>str_repeat('e',64),'pareto_layer'=>1,'opportunity'=>55.5,
+    'confidence'=>70.0,'risk'=>10.0,
+    'gates'=>json_encode(['G0'=>true,'G1'=>'not_configured','G2'=>'pass'],JSON_THROW_ON_ERROR),
+    'profitability'=>json_encode(['base'=>['status'=>'insufficient_cost_data']],JSON_THROW_ON_ERROR),
+],['layer'=>1,'provider'=>'','cursor'=>'','identity'=>'','compare'=>[]],0);
+check(str_contains($cardWithSku,'SKU-96'),'resolved SKU travels in the queue card');
 check(str_contains($card,'Umbral sin configurar'),'gate code translated');
 check(!str_contains($card,'>Pasa<'),'not_configured is never Pasa');
 check(str_contains($card,'checked="checked"'),'selected comparison is preserved');
