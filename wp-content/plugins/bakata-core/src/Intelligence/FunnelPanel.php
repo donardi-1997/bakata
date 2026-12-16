@@ -469,8 +469,9 @@ final class FunnelPanel
             echo '<h4>Calidad de datos</h4>';
             echo '<p class="bk-muted">Rentabilidad base: '.esc_html(($base['status']??'')==='computed'?'Calculada':'Datos insuficientes').($missing?' · Faltantes: '.esc_html(implode(', ',array_map('strval',$missing))):' · Sin códigos faltantes.').'</p>';
             $bosDetail=is_array($bos['status_detail']??null)?$bos['status_detail']:[];
-            if ($bosDetail) {
-                echo '<p class="bk-muted">BOS: '.esc_html((string)($bosDetail['primary_class']??'')).' · Componentes faltantes: '.esc_html(implode(', ',array_map('strval',is_array($bosDetail['missing_components']??null)?$bosDetail['missing_components']:[]))).'</p>';
+            $bosMissing=is_array($bosDetail['missing_components']??null)?$bosDetail['missing_components']:[];
+            if (($bosDetail['primary_class']??'')!==''||$bosMissing) {
+                echo '<p class="bk-muted">BOS: '.esc_html((string)($bosDetail['primary_class']??'')).' · Componentes faltantes: '.esc_html(implode(', ',array_map('strval',$bosMissing))).'</p>';
             }
         }
         echo '<p class="bk-muted">Referencia de datos: etapa 2 sobre precalificación · Autorización comercial: '.esc_html(($record['commercial_authorized']??false)===true?'sí':'no').'.</p>';
