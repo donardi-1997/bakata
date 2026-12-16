@@ -1279,6 +1279,25 @@ unset($edef);
 $extraColDb->columnDefinitions = $extraDefs;
 ck(installFailureMessage($extraColDb) === 'Incompatible stage-2 schema: column definition mismatch.', 'EXTRA auto_increment fails closed as column definition mismatch');
 
+// MariaDB reports the implicit default of nullable NUMERIC columns as
+// the string 'NULL' (not SQL NULL) — that must verify clean.
+$nullDefaultDb = new Stage2FakeWpdb(true);
+$nullDefaultDefs = Stage2FakeWpdb::exactColumnDefinitions();
+foreach ($nullDefaultDefs as &$ndef) {
+    if (in_array($ndef['COLUMN_NAME'], ['opportunity', 'confidence', 'risk', 'pareto_layer'], true)) {
+        $ndef['COLUMN_DEFAULT'] = 'NULL';
+    }
+}
+unset($ndef);
+$nullDefaultDb->columnDefinitions = $nullDefaultDefs;
+$nullDefaultThrew = false;
+try {
+    (new Store($nullDefaultDb))->install();
+} catch (RuntimeException) {
+    $nullDefaultThrew = true;
+}
+ck(!$nullDefaultThrew && $nullDefaultDb->createCount() === 0, "MariaDB string-'NULL' implicit defaults on nullable numerics verify clean");
+
 $indexDb = new Stage2FakeWpdb(true);
 $badIndexRows = Stage2FakeWpdb::exactIndexRows();
 foreach ($badIndexRows as &$irow) {

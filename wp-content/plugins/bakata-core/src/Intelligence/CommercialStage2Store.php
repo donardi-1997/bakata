@@ -502,7 +502,11 @@ final class CommercialStage2Store
                 // reported null there, so accept before that comparison.
                 continue;
             }
-            if ((string) ($row['EXTRA'] ?? '') !== '' || ($row['COLUMN_DEFAULT'] ?? null) !== null) {
+            $columnDefault = $row['COLUMN_DEFAULT'] ?? null;
+            // MariaDB reports the implicit default of nullable numeric
+            // columns as the string 'NULL' (not SQL NULL); normalize it.
+            if ((string) ($row['EXTRA'] ?? '') !== ''
+                || ($columnDefault !== null && strcasecmp((string) $columnDefault, 'NULL') !== 0)) {
                 throw new \RuntimeException('Incompatible stage-2 schema: column definition mismatch.');
             }
             $actualCharset = ($row['CHARACTER_SET_NAME'] ?? null) === null ? null : strtolower((string) $row['CHARACTER_SET_NAME']);
