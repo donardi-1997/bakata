@@ -92,6 +92,23 @@ EXPIRY_KIND_ORDER = {"ca": 0, "leaf": 1, "crl": 2}
 # actionable alert, JSON still printed; 2 = the check itself rejected).
 EXPIRY_ACTIONABLE_BUCKETS = frozenset(
     b for b, rank in EXPIRY_BUCKET_RANK.items() if rank <= 4)
+# REC-2 (Sol integral 07609B50... section 6 "Delta minimo de CRL para
+# operar de verdad" / "Frontera de concurrencia", section 7 REC-2 row):
+# one durable monotonic CRL-publication journal (outbox) in the vault and
+# one resumable refresh intent. The journal lives beside the inventory as
+# crl-journal.json: seq is contiguous from 1, crl_number == seq (exactly
+# one publication per number, starting at init CRL #1), each entry hash-
+# chains to its predecessor, and every entry binds the DER SHA-256 of the
+# CRL it published. Re-publishing an old number (different DER/op under
+# an existing number), skipping a number, or refreshing without an
+# accredited entry for the current number are all rejected.
+CRL_JOURNAL_SCHEMA = "bakata-reader-pki-crl-journal-v1"
+CRL_JOURNAL_NAME = "crl-journal.json"
+CRL_JOURNAL_KINDS = ("init", "revoke", "refresh")
+_CRL_GENESIS_PREV_HASH = "0" * 64
+CRL_REFRESH_JOURNAL_SCHEMA = "bakata-reader-pki-crl-refresh-journal-v1"
+CRL_REFRESH_JOURNAL_NAME = "crl-refresh-journal.json"
+CRL_REFRESH_RECEIPT_NAME = "receipt-refresh-crl.json"
 
 
 def require(ok, message="Rejected"):
@@ -579,6 +596,32 @@ def load_inventory(vault):
         require(number == int(inv["crl_number"]),
                 "Inventory/CRL number mismatch (rollback suspected): "
                 "ledger=%s crl=%s" % (inv["crl_number"], number))
+    # REC-2: a present CRL journal must chain-validate against this
+    # ledger's generation/CA. Absence is tolerated here (legacy vaults and
+    # the init-ca window before its journal step); the CRL-publishing ops
+    # enforce last-entry accreditation before advancing any number.
+    journal_doc = load_crl_journal(vault, inv=inv)
+    # REC-2: a recorded refresh intent that is not fully completed
+    # (inventory + vault CRL + journal all binding its number/DER) is a
+    # pending publication: ordinary ops fail closed until the recorded
+    # op_id resumes it. A completed intent is inert history.
+    intent = _load_refresh_journal(vault)
+    if intent is not None:
+        completed = (
+            journal_doc is not None
+            and int(intent["to_number"]) == int(inv["crl_number"])
+            and os.path.lexists(crl_path)
+            and read_bounded(crl_path)
+            == intent["crl_pem"].encode()
+            and any(int(e["crl_number"]) == int(intent["to_number"])
+                    and e["kind"] == "refresh"
+                    and e["op_id"] == intent["op_id"]
+                    and e["crl_sha256"] == intent["crl_sha256"]
+                    for e in journal_doc["entries"]))
+        require(completed,
+                "Pending CRL refresh publication (op %s): ordinary ops "
+                "fail closed; resume refresh-crl with the recorded op_id"
+                % intent["op_id"])
     return inv
 
 
@@ -591,6 +634,263 @@ def new_inventory(ca_cert, generation):
     return {"schema": INVENTORY_SCHEMA, "environment": ENV,
             "generation": int(generation), "ca_sha256": fingerprint(ca_cert),
             "crl_number": 1, "entries": [], "init_op_id": None}
+
+
+# ----------------------- REC-2 CRL publication journal -----------------------
+
+def crl_journal_path(vault):
+    return Path(vault) / CRL_JOURNAL_NAME
+
+
+def crl_refresh_journal_path(vault):
+    return Path(vault) / CRL_REFRESH_JOURNAL_NAME
+
+
+def _crl_journal_entry_hash(entry):
+    doc = {k: v for k, v in entry.items() if k != "entry_hash"}
+    raw = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _parse_journal_ts(value):
+    require(isinstance(value, str) and value, "CRL journal timestamp")
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    require(parsed.tzinfo is not None, "CRL journal timestamp must carry UTC")
+    return trunc(parsed.astimezone(timezone.utc))
+
+
+def _validate_crl_journal_doc(doc, inv=None):
+    """Internal chain check: contiguous seq/number from 1 + hash chain.
+
+    Equality with the *current* inventory CRL number is deliberately NOT
+    enforced here: a rolled-back inventory+CRL pair stays internally
+    loadable (the pinned floor/digest reject it at the ops, SubQ-B1) and
+    a pending revoke/refresh legitimately lags the inventory by one
+    number. The CRL-publishing ops enforce last-entry accreditation.
+    """
+    require(isinstance(doc, dict), "CRL journal shape")
+    require(set(doc) == {"schema", "generation", "ca_sha256", "entries"},
+            "CRL journal fields")
+    require(doc["schema"] == CRL_JOURNAL_SCHEMA, "CRL journal schema")
+    require(type(doc["generation"]) is int
+            and 0 <= doc["generation"] <= 99, "CRL journal generation")
+    require(isinstance(doc["ca_sha256"], str)
+            and PIN_RE.match(doc["ca_sha256"])
+            and doc["ca_sha256"] == doc["ca_sha256"].lower(),
+            "CRL journal CA pin")
+    if inv is not None:
+        require(int(doc["generation"]) == int(inv["generation"])
+                and doc["ca_sha256"] == inv["ca_sha256"],
+                "CRL journal does not belong to this inventory/CA")
+    entries = doc["entries"]
+    require(isinstance(entries, list) and entries, "CRL journal entries")
+    prev_hash = _CRL_GENESIS_PREV_HASH
+    for idx, entry in enumerate(entries, 1):
+        require(isinstance(entry, dict)
+                and set(entry) == {"seq", "crl_number", "kind", "op_id",
+                                   "crl_sha256", "prev_hash", "published_at",
+                                   "entry_hash"},
+                "CRL journal entry fields")
+        require(type(entry["seq"]) is int and entry["seq"] == idx
+                and type(entry["crl_number"]) is int
+                and entry["crl_number"] == idx,
+                "CRL journal sequence/number gap or re-publication suspected")
+        require(entry["kind"] in CRL_JOURNAL_KINDS, "CRL journal entry kind")
+        require(OP_RE.match(entry["op_id"] or ""), "CRL journal entry op_id")
+        for field in ("crl_sha256", "prev_hash", "entry_hash"):
+            value = entry[field]
+            require(isinstance(value, str) and PIN_RE.match(value)
+                    and value == value.lower(),
+                    "CRL journal entry hash field %s" % field)
+        require(entry["prev_hash"] == prev_hash,
+                "CRL journal hash chain broken")
+        require(entry["entry_hash"] == _crl_journal_entry_hash(entry),
+                "CRL journal entry hash mismatch")
+        _parse_journal_ts(entry["published_at"])
+        prev_hash = entry["entry_hash"]
+    return doc
+
+
+def load_crl_journal(vault, inv=None):
+    """Load and chain-validate crl-journal.json; None when absent (legacy)."""
+    p = crl_journal_path(vault)
+    if not os.path.lexists(p):
+        return None
+    doc = json.loads(read_bounded(p).decode())
+    return _validate_crl_journal_doc(doc, inv=inv)
+
+
+def _write_crl_journal(vault, doc):
+    write_atomic(crl_journal_path(vault),
+                 json.dumps(doc, sort_keys=True, indent=1).encode() + b"\n",
+                 0o600)
+
+
+def _genesis_crl_journal(vault, inv, vault_crl_raw, vault_crl_der_sha):
+    """Accredit a legacy vault's CRL #1 (the only accreditable legacy state).
+
+    The entry is derived solely from objects already signature-checked by
+    the caller (inventory + vault CRL #1 under the pinned CA). A legacy
+    vault already past #1 without a journal cannot accredit its skipped
+    intermediate publications and is rejected fail-closed instead of
+    inventing a history.
+    """
+    require(OP_RE.match(inv.get("init_op_id") or ""),
+            "CRL journal genesis needs the inventory init_op_id")
+    crl_obj = x509.load_pem_x509_crl(vault_crl_raw)
+    last_update, _nxt = crl_validity(crl_obj)
+    entry = {"seq": 1, "crl_number": 1, "kind": "init",
+             "op_id": inv["init_op_id"], "crl_sha256": vault_crl_der_sha,
+             "prev_hash": _CRL_GENESIS_PREV_HASH,
+             "published_at": iso_z(last_update)}
+    entry["entry_hash"] = _crl_journal_entry_hash(entry)
+    doc = {"schema": CRL_JOURNAL_SCHEMA, "generation": int(inv["generation"]),
+           "ca_sha256": inv["ca_sha256"], "entries": [entry]}
+    _write_crl_journal(vault, _validate_crl_journal_doc(doc, inv=inv))
+    return doc
+
+
+def _ensure_crl_journal_genesis(vault, inv, vault_crl_raw, vault_crl_number,
+                                vault_crl_der_sha):
+    doc = load_crl_journal(vault, inv=inv)
+    if doc is not None:
+        return doc
+    require(int(vault_crl_number) == 1 and int(inv["crl_number"]) == 1,
+            "CRL journal missing: previous CRL publication not accredited")
+    return _genesis_crl_journal(vault, inv, vault_crl_raw,
+                                vault_crl_der_sha)
+
+
+def _require_crl_journal_accredited(vault, inv, vault_crl_raw,
+                                    vault_crl_number, vault_crl_der_sha):
+    """Previous-number accreditation gate for every number advance."""
+    doc = _ensure_crl_journal_genesis(vault, inv, vault_crl_raw,
+                                      vault_crl_number, vault_crl_der_sha)
+    last = doc["entries"][-1]
+    require(int(last["crl_number"]) == int(inv["crl_number"])
+            and int(last["crl_number"]) == int(vault_crl_number),
+            "CRL journal last publication != inventory/vault CRL number "
+            "(unaccredited previous publication or rollback suspected)")
+    require(last["crl_sha256"] == vault_crl_der_sha,
+            "CRL journal last DER hash != vault CRL DER hash")
+    return doc
+
+
+def _append_crl_journal(vault, inv, kind, op_id, crl_number, crl_der_sha,
+                        published_at):
+    """Append one monotonic publication entry; idempotent on exact replay.
+
+    Caller must hold the vault lock and must already have published the
+    CRL object for ``crl_number``. Re-appending the same number with a
+    different kind/op/DER is an explicit re-publication rejection; a gap
+    (number != next seq) is rejected before anything is written.
+    """
+    require(kind in CRL_JOURNAL_KINDS, "CRL journal kind")
+    require(OP_RE.match(op_id or ""), "CRL journal op_id")
+    require(PIN_RE.match(crl_der_sha or ""), "CRL journal DER hash")
+    crl_der_sha = str(crl_der_sha).lower()
+    crl_number = int(crl_number)
+    doc = load_crl_journal(vault, inv=inv)
+    if doc is None:
+        doc = {"schema": CRL_JOURNAL_SCHEMA,
+               "generation": int(inv["generation"]),
+               "ca_sha256": inv["ca_sha256"], "entries": []}
+    entries = doc["entries"]
+    for existing in entries:
+        if int(existing["crl_number"]) == crl_number:
+            require(existing["kind"] == kind
+                    and existing["op_id"] == op_id
+                    and existing["crl_sha256"] == crl_der_sha,
+                    "CRL journal re-publication of number %s with a "
+                    "different kind/op/DER suspected" % crl_number)
+            return doc
+    require(crl_number == len(entries) + 1,
+            "CRL journal gap: cannot publish number %s after %s entries"
+            % (crl_number, len(entries)))
+    entry = {"seq": crl_number, "crl_number": crl_number, "kind": kind,
+             "op_id": op_id, "crl_sha256": crl_der_sha,
+             "prev_hash": entries[-1]["entry_hash"] if entries
+             else _CRL_GENESIS_PREV_HASH,
+             "published_at": iso_z(published_at)}
+    entry["entry_hash"] = _crl_journal_entry_hash(entry)
+    entries.append(entry)
+    _write_crl_journal(vault, _validate_crl_journal_doc(doc, inv=inv))
+    return doc
+
+
+def _revoked_map_from_crl(crl_obj):
+    got = {}
+    for rc in crl_obj:
+        when = getattr(rc, "revocation_date_utc", None) or rc.revocation_date
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        got[int(rc.serial_number)] = (
+            rc.extensions.get_extension_for_class(
+                x509.CRLReason).value.reason, trunc(when))
+    return got
+
+
+def _revoked_map_from_ledger(inv):
+    want = {}
+    for e in inv["entries"]:
+        if e.get("state") != "revoked":
+            continue
+        require(e.get("revocation_date"),
+                "Revoked ledger entry without revocation_date")
+        when = datetime.fromisoformat(e["revocation_date"])
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        want[int(e["serial"], 16)] = (
+            ReasonFlags.key_compromise
+            if e.get("reason") == "key_compromise"
+            else ReasonFlags.superseded, trunc(when))
+    return want
+
+
+def _require_crl_matches_ledger(crl_obj, inv):
+    require(_revoked_map_from_crl(crl_obj) == _revoked_map_from_ledger(inv),
+            "CRL revoked set differs from the ledger revoked set")
+
+
+def _load_refresh_journal(vault):
+    """Load the single refresh intent (public CRL PEM + binding fields)."""
+    p = crl_refresh_journal_path(vault)
+    if not os.path.lexists(p):
+        return None
+    doc = json.loads(read_bounded(p).decode())
+    require(isinstance(doc, dict)
+            and set(doc) == {"schema", "op_id", "approval_ref", "generation",
+                             "ca_sha256", "from_number", "to_number",
+                             "crl_pem", "crl_sha256",
+                             "pre_refresh_ledger_sha256", "refresh_at_utc"},
+            "Refresh journal fields")
+    require(doc["schema"] == CRL_REFRESH_JOURNAL_SCHEMA, "Refresh journal schema")
+    require(OP_RE.match(doc["op_id"] or ""), "Refresh journal op_id")
+    require(APPROVAL_RE.match(doc["approval_ref"] or ""),
+            "Refresh journal approval_ref")
+    require(type(doc["generation"]) is int, "Refresh journal generation")
+    require(PIN_RE.match(str(doc["ca_sha256"]))
+            and PIN_RE.match(str(doc["crl_sha256"]))
+            and PIN_RE.match(str(doc["pre_refresh_ledger_sha256"])),
+            "Refresh journal pin/hash fields")
+    require(type(doc["from_number"]) is int and doc["from_number"] >= 1
+            and type(doc["to_number"]) is int
+            and doc["to_number"] == doc["from_number"] + 1,
+            "Refresh journal numbers must be adjacent")
+    crl_obj = x509.load_pem_x509_crl(str(doc["crl_pem"]).encode())
+    require(crl_number_of(crl_obj) == doc["to_number"],
+            "Refresh journal CRL number mismatch")
+    der_sha = hashlib.sha256(
+        crl_obj.public_bytes(serialization.Encoding.DER)).hexdigest()
+    require(der_sha == str(doc["crl_sha256"]).lower(),
+            "Refresh journal DER hash mismatch")
+    _parse_journal_ts(doc["refresh_at_utc"])
+    return doc
+
+
+def _save_refresh_journal(vault, doc):
+    write_atomic(crl_refresh_journal_path(vault),
+                 json.dumps(doc, sort_keys=True).encode() + b"\n", 0o600)
 
 
 def find_entry(inv, serial_hex):
@@ -753,7 +1053,10 @@ def validate_crl(crl, ca_cert, pin, now=None, expected_crl_number=None):
     require_pin(pin)
     now = trunc(now or utcnow())
     info = validate_issuer(ca_cert, pin=pin, now=now)
-    issuer_name = getattr(crl, "issuer_name", None)
+    # ``issuer`` on current cryptography, ``issuer_name`` on older ones.
+    issuer_name = getattr(crl, "issuer", None)
+    if issuer_name is None:
+        issuer_name = getattr(crl, "issuer_name", None)
     if issuer_name is not None:
         require(issuer_name == ca_cert.subject, "CRL issuer != CA subject")
     # AKI/SKI binding is version-independent and always checked.
@@ -1244,6 +1547,14 @@ def op_init_ca(vault, recipient_pub_path, recipient_pin, generation, op_id,
                 _init_mark(doc, "inventory-published", now)
                 _save_init_journal(vault, doc)
         fault("inventory-published")
+        # REC-2: accredit CRL #1 in the monotonic CRL journal before the
+        # receipt; idempotent on resume (same op/DER re-append is a no-op).
+        init_crl_obj = x509.load_pem_x509_crl(doc["crl_pem"].encode())
+        _append_crl_journal(
+            vault, inv, "init", op_id, 1,
+            hashlib.sha256(init_crl_obj.public_bytes(
+                serialization.Encoding.DER)).hexdigest(), now)
+        fault("crl-journal-published")
         # receipt-published (public data only; safe to re-derive on resume)
         receipt = public_receipt(
             state="READER_CA_INITIALIZED", op_id=op_id,
@@ -1586,6 +1897,11 @@ def op_revoke(vault, serial_text, reason_field, decrypt_key_path, recipient_pin,
             require(int(inv["crl_number"]) == vault_crl_number,
                     "Inventory/CRL number mismatch (rollback suspected): "
                     "ledger=%s crl=%s" % (inv["crl_number"], vault_crl_number))
+            # REC-2: the previous number must be accredited in the CRL
+            # journal before this op advances it (legacy #1 genesis is
+            # derived from the signature-checked vault CRL).
+            _require_crl_journal_accredited(
+                vault, inv, _vault_raw, vault_crl_number, vault_crl_der_sha)
             if entry["state"] == "reserved":
                 # B2: a reserved serial whose signature may have exited is
                 # revoked (CRL) -- never abandoned-as-never-signed, never reused.
@@ -1660,6 +1976,13 @@ def op_revoke(vault, serial_text, reason_field, decrypt_key_path, recipient_pin,
             if out_crl is not None:
                 write_atomic(Path(out_crl), crl_raw, 0o400)
                 fault("revoke-out-crl-published")
+            # REC-2: accredit this publication in the monotonic CRL
+            # journal (idempotent on resume; published_at is the recorded
+            # revocation instant, fixed by the first attempt).
+            _append_crl_journal(vault, inv, "revoke", op_id,
+                                int(inv["crl_number"]), crl_der_sha,
+                                revocation_dt)
+            fault("revoke-crl-journal-published")
             receipt = public_receipt(state="READER_LEAF_REVOKED", op_id=op_id,
                                      approval_ref=approval_ref,
                                      serial=serial_hex(serial), reason=reason_field,
@@ -1673,6 +1996,214 @@ def op_revoke(vault, serial_text, reason_field, decrypt_key_path, recipient_pin,
             return receipt
         finally:
             del key
+
+
+def op_refresh_crl(vault, decrypt_key_path, recipient_pin, op_id, approval_ref,
+                   out_crl=None, now=None, *, expected_ca_pin,
+                   expected_crl_number, expected_ledger_sha256=None,
+                   fault=lambda phase: None, password_provider=None):
+    """REC-2: advance the CRL number without revoking any leaf.
+
+    Under the vault lock, publishes exactly the next CRL number carrying
+    a revoked set identical to the ledger's current one (hence identical
+    to the CRL it replaces): refreshing never revokes a healthy leaf and
+    never rotates leaves. Resumable like ``op_revoke``: the refresh intent
+    (public CRL PEM for the new number, DER hash, from/to numbers and the
+    pre-refresh ledger digest) is fsynced BEFORE the inventory advances,
+    so a cut between intent, inventory, vault CRL, journal and receipt
+    leaves ordinary ops failing closed on the inventory/CRL mismatch
+    while re-running with the same ``op_id``/``approval_ref`` completes
+    publication of that same DER object -- never a second DER for the
+    same number (ECDSA signatures are randomized, so a published object
+    is always reused verbatim). A fresh refresh refuses to advance unless
+    the CRL journal accredits the current number (last entry number and
+    DER hash match inventory and vault CRL); a completed refresh op_id
+    recorded in the journal can never advance the number again.
+    """
+    now = trunc(now or utcnow())
+    require_pin(expected_ca_pin)
+    require(expected_crl_number is not None
+            and int(expected_crl_number) >= 1,
+            "expected_crl_number required (CRL floor)")
+    require(APPROVAL_RE.match(approval_ref or ""), "approval_ref")
+    require(OP_RE.match(op_id or ""), "op_id")
+    vault = Path(vault)
+    ca = load_ca(vault)
+    require(fingerprint(ca) == str(expected_ca_pin).lower(),
+            "CA pin mismatch (expected_ca_pin)")
+    with vault_lock(vault):
+        inv = _parse_inventory(vault)
+        require(inv and inv["ca_sha256"] == fingerprint(ca),
+                "Inventory/CA mismatch")
+        require(inv["ca_sha256"] == str(expected_ca_pin).lower(),
+                "CA pin mismatch with inventory")
+        validate_issuer(ca, pin=expected_ca_pin, now=now)
+        vault_raw, vault_number, vault_sha = _vault_crl_info(vault, ca)
+        intent = _load_refresh_journal(vault)
+        resume = False
+        if intent is not None:
+            require(int(intent["generation"]) == int(inv["generation"])
+                    and intent["ca_sha256"] == inv["ca_sha256"],
+                    "Refresh journal does not belong to this vault/CA")
+            if intent["op_id"] == op_id:
+                require(intent["approval_ref"] == approval_ref,
+                        "Refresh resume approval mismatch with the "
+                        "recorded first attempt")
+                resume = True
+            else:
+                # A different op may only start once the recorded refresh
+                # is fully completed (inventory, vault CRL and journal all
+                # bind its DER); an incomplete intent blocks every other op.
+                journal_doc = load_crl_journal(vault, inv=inv)
+                completed = (
+                    journal_doc is not None
+                    and int(intent["to_number"]) == int(inv["crl_number"])
+                    and int(intent["to_number"]) == int(vault_number)
+                    and intent["crl_pem"].encode() == vault_raw
+                    and any(int(e["crl_number"]) == int(intent["to_number"])
+                            and e["kind"] == "refresh"
+                            and e["op_id"] == intent["op_id"]
+                            and e["crl_sha256"] == intent["crl_sha256"]
+                            for e in journal_doc["entries"]))
+                require(completed,
+                        "Pending CRL refresh belongs to a different op_id; "
+                        "resume it with its recorded op_id")
+        if not resume:
+            require_ledger_floor(inv, expected_crl_number=expected_crl_number,
+                                 expected_ledger_sha256=expected_ledger_sha256)
+            require(int(inv["crl_number"]) == int(vault_number),
+                    "Inventory/CRL number mismatch (rollback suspected): "
+                    "ledger=%s crl=%s" % (inv["crl_number"], vault_number))
+            journal_doc = _require_crl_journal_accredited(
+                vault, inv, vault_raw, vault_number, vault_sha)
+            require(not any(e["op_id"] == op_id
+                            for e in journal_doc["entries"]),
+                    "Refresh op_id already completed a CRL publication; "
+                    "refusing to advance the number again under it")
+            current_obj = x509.load_pem_x509_crl(vault_raw)
+            _require_crl_matches_ledger(current_obj, inv)
+            key, _env = _unseal_ca(vault, ca, decrypt_key_path,
+                                   recipient_pin,
+                                   password_provider=password_provider)
+            try:
+                to_number = int(inv["crl_number"]) + 1
+                revoked = [e for e in inv["entries"]
+                           if e["state"] == "revoked"]
+                crl_obj = make_crl(key, ca, revoked, to_number, now=now)
+                crl_raw_new = pem_crl(crl_obj)
+                der_sha = hashlib.sha256(
+                    crl_obj.public_bytes(
+                        serialization.Encoding.DER)).hexdigest()
+                require(validate_crl(crl_obj, ca, pin=expected_ca_pin,
+                                     now=now, expected_crl_number=to_number)
+                        == to_number, "Generated refresh CRL number mismatch")
+                _require_crl_matches_ledger(crl_obj, inv)
+            finally:
+                del key
+            intent = {"schema": CRL_REFRESH_JOURNAL_SCHEMA, "op_id": op_id,
+                      "approval_ref": approval_ref,
+                      "generation": int(inv["generation"]),
+                      "ca_sha256": inv["ca_sha256"],
+                      "from_number": int(inv["crl_number"]),
+                      "to_number": to_number,
+                      "crl_pem": crl_raw_new.decode(),
+                      "crl_sha256": der_sha,
+                      "pre_refresh_ledger_sha256": ledger_sha256(inv),
+                      "refresh_at_utc": iso_z(now)}
+            _save_refresh_journal(vault, intent)
+            fault("refresh-journal-published")
+            inv["crl_number"] = to_number
+            save_inventory(vault, inv)
+            fault("refresh-inventory-published")
+        else:
+            require(int(inv["crl_number"]) >= int(expected_crl_number),
+                    "Ledger CRL number below pinned floor")
+            if expected_ledger_sha256 is not None:
+                require(PIN_RE.match(str(expected_ledger_sha256))
+                        and intent["pre_refresh_ledger_sha256"]
+                        == str(expected_ledger_sha256).lower(),
+                        "Refresh resume ledger digest mismatch with "
+                        "recorded pre-refresh ledger")
+            intent_obj = x509.load_pem_x509_crl(
+                intent["crl_pem"].encode())
+            require(validate_crl(intent_obj, ca, pin=expected_ca_pin,
+                                 now=now,
+                                 expected_crl_number=int(intent["to_number"]))
+                    == int(intent["to_number"]),
+                    "Recorded refresh CRL is invalid on resume")
+            _require_crl_matches_ledger(intent_obj, inv)
+            # Accredit the from-number in the journal (genesis only when
+            # the vault CRL still is #1 and no journal exists yet).
+            journal_doc = load_crl_journal(vault, inv=inv)
+            if journal_doc is None:
+                require(int(vault_number) == 1
+                        and int(intent["from_number"]) == 1,
+                        "CRL journal missing: previous CRL publication "
+                        "not accredited")
+                journal_doc = _genesis_crl_journal(
+                    vault, inv, vault_raw, vault_sha)
+            by_number = {int(e["crl_number"]): e
+                         for e in journal_doc["entries"]}
+            require(int(intent["from_number"]) in by_number,
+                    "CRL journal does not accredit the from-number")
+            if int(intent["to_number"]) in by_number:
+                recorded = by_number[int(intent["to_number"])]
+                require(recorded["kind"] == "refresh"
+                        and recorded["op_id"] == op_id
+                        and recorded["crl_sha256"] == intent["crl_sha256"],
+                        "CRL journal already holds a different publication "
+                        "for the refresh number")
+            require(max(by_number) <= int(intent["to_number"]),
+                    "CRL journal runs ahead of the refresh intent")
+            if int(inv["crl_number"]) == int(intent["from_number"]):
+                inv["crl_number"] = int(intent["to_number"])
+                save_inventory(vault, inv)
+                fault("refresh-inventory-published")
+            else:
+                require(int(inv["crl_number"]) == int(intent["to_number"]),
+                        "Inventory/CRL number mismatch on refresh resume: "
+                        "ledger=%s intent=%s"
+                        % (inv["crl_number"], intent["to_number"]))
+        # Common completion: publish the intent DER verbatim, append the
+        # journal entry idempotently, then the deterministic receipt.
+        to_number = int(intent["to_number"])
+        intent_raw = intent["crl_pem"].encode()
+        current_raw = read_bounded(vault / "crl.pem")
+        current_obj = x509.load_pem_x509_crl(current_raw)
+        current_number = crl_number_of(current_obj)
+        if int(current_number) == to_number:
+            require(current_raw == intent_raw,
+                    "Vault CRL at the refresh number is a different DER "
+                    "object; refusing to replace it")
+        else:
+            require(int(current_number) == int(intent["from_number"]),
+                    "Vault CRL number mismatch on refresh publication")
+            write_atomic(vault / "crl.pem", intent_raw, 0o400)
+            fault("refresh-crl-published")
+        if out_crl is not None:
+            write_atomic(Path(out_crl), intent_raw, 0o400)
+            fault("refresh-out-crl-published")
+        _append_crl_journal(vault, inv, "refresh", op_id, to_number,
+                            intent["crl_sha256"],
+                            _parse_journal_ts(intent["refresh_at_utc"]))
+        fault("refresh-crl-journal-published")
+        final_obj = x509.load_pem_x509_crl(intent_raw)
+        _last, nxt = crl_validity(final_obj)
+        receipt = public_receipt(
+            state="READER_CRL_REFRESHED", op_id=op_id,
+            approval_ref=approval_ref, generation=int(inv["generation"]),
+            ca_fingerprint=str(expected_ca_pin).lower(),
+            ca_sha256=str(expected_ca_pin).lower(),
+            previous_crl_number=int(intent["from_number"]),
+            crl_number=to_number, crl_sha256=intent["crl_sha256"],
+            next_update_utc=iso_z(nxt),
+            revoked_serials_count=len(_revoked_map_from_ledger(inv)))
+        add_ledger_fields(receipt, inv)
+        write_atomic(vault / CRL_REFRESH_RECEIPT_NAME,
+                     json.dumps(receipt, sort_keys=True).encode() + b"\n",
+                     0o600)
+        fault("refresh-receipt-published")
+        return receipt
 
 
 def _load_install_receipt(install_receipt):
@@ -2140,6 +2671,17 @@ def build_parser():
     sp.add_argument("--expected-ledger-sha256")
     sp.add_argument("--signature-may-have-exited", action="store_true")
     sp.add_argument("--out-crl", type=Path); common(sp, True)
+    sp = sub.add_parser("refresh-crl")
+    sp.add_argument("--vault", type=Path, required=True)
+    sp.add_argument("--decrypt-key", type=Path, required=True)
+    sp.add_argument("--recipient-pin", required=True)
+    sp.add_argument("--expected-ca-pin", required=True)
+    sp.add_argument("--expected-crl-number", type=int, required=True,
+                    help="mandatory CRL floor pinned by the operator "
+                         "(no greater than the current inventoried CRL "
+                         "number; refresh publishes exactly that number+1)")
+    sp.add_argument("--expected-ledger-sha256")
+    sp.add_argument("--out-crl", type=Path); common(sp, True)
     sp = sub.add_parser("list-reservations")
     sp.add_argument("--vault", type=Path, required=True)
     sp.add_argument("--state", choices=STATES); common(sp)
@@ -2210,6 +2752,15 @@ def main(argv=None):
                             signature_may_have_exited=(
                                 args.signature_may_have_exited),
                             password_provider=_interactive_passphrase)
+        elif args.cmd == "refresh-crl":
+            require(args.op_id, "--op-id required")
+            out = op_refresh_crl(args.vault, args.decrypt_key,
+                                 args.recipient_pin, args.op_id,
+                                 args.approval_ref, out_crl=args.out_crl,
+                                 expected_ca_pin=args.expected_ca_pin,
+                                 expected_crl_number=args.expected_crl_number,
+                                 expected_ledger_sha256=args.expected_ledger_sha256,
+                                 password_provider=_interactive_passphrase)
         elif args.cmd == "list-reservations":
             out = list_reservations(args.vault, state=args.state)
         elif args.cmd == "abandon-reserved":

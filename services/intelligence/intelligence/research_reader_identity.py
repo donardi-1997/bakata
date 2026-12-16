@@ -18,6 +18,43 @@ divergence (missing/archived destination, non-terminal journal,
 mismatched pair or pin). The CA pin is mandatory: it comes from the
 validated binding and, when supplied, must also equal the independently
 expected pin. No helper/STS/provider call happens here.
+
+REC-2 external CRL readback (Sol integral 07609B50... section 6 "Delta
+minimo de CRL para operar de verdad", section 7 REC-2 row): the runtime
+never calls AWS to learn the CRL state. A3 (outside this runtime, with
+its own channel) imports each published CRL into AWS and attests the
+readback in a root-only file sibling of the trust document,
+``/etc/bakata/research/reader-crl-readback.json`` (0600 root, i.e.
+``dest.parent / "reader-crl-readback.json"``; schema
+``bakata-reader-crl-readback-v1``, exact fields below). ``verify_local``
+binds that receipt, in the same pre-session fence as pin/CRL/serial, to
+the locally verified CRL: CA fingerprint, generation, CRL number and
+CRL DER SHA-256 must all equal the local objects, the CRL issuer must
+equal the leaf issuer, ``readback_at_utc`` must not be in the future nor
+older than 7 days, and ``next_update_utc`` must equal the local CRL
+nextUpdate with at least 24 h of margin from the readback and still lie
+in the future. Any divergence rejects before a session can open.
+
+Exact readback schema (required keys, no others unless listed optional):
+``schema``, ``ca_fingerprint`` (64-hex CA DER SHA-256), ``generation``
+(binding generation), ``crl_number``, ``crl_sha256`` (64-hex SHA-256 of
+the CRL DER), ``next_update_utc``, ``readback_at_utc`` (both ISO-8601
+with UTC offset). Optional keys: ``crl_id`` (alias ``crlId``),
+``anchor_id``, ``profile_id``, ``anchor_arn``, ``profile_arn`` -- each,
+when present, must match the captured binding.
+
+``verify_local`` gains ``crl_readback`` (dict fixture, path, or None)
+plus ``require_crl_readback`` (default False, retrocompatible for pure
+test routes). Real window paths MUST pass
+``require_crl_readback=True`` -- with a None receipt that loads the
+sibling file above and fails closed when it is missing/invalid: the
+call sites in ``catalog_census_runtime.execute``,
+``catalog_census_runtime.capture_worker`` (entry and per-page),
+``catalog_census_runtime.x509_session`` (reader branch),
+``catalog_census_runtime.prepare_window`` and
+``research_reader_window._reader_window`` (entry and ``admit``), plus
+``probe_identity`` in this module. Pure offline fixtures pass an explicit
+``crl_readback`` dict/path instead.
 """
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -37,6 +74,7 @@ HELPER_SHA = "3553fdc515e5682541a9ebdd37031ec7f461169aa13ccbb6fbd5b7259644113d"
 DEST = Path("/etc/bakata/research/reader-identity")
 PKI = DEST / "client"
 TRUST_PATH = DEST.parent / "reader-identity-trust.json"
+READBACK_PATH = DEST.parent / "reader-crl-readback.json"
 JOURNAL_PATH = DEST.parent / "reader-pki-journal.json"
 CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 ENV = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LC_ALL": "C",
@@ -64,6 +102,17 @@ RETIRED_PROFILE_ARN = f"arn:aws:rolesanywhere:{REGION}:{ACCOUNT}:profile/e4832a2
 RETIRED_CA_PIN = "5a498627a0991b99575be5f8d67ee23b32a28669c7c8a4bbaf206e42b6cd18a4"
 _MAX_FILE = 1024 * 1024
 _MAX_TRUST = 16 * 1024
+# REC-2 external CRL readback receipt (attested by A3 outside this runtime).
+READBACK_SCHEMA = "bakata-reader-crl-readback-v1"
+READBACK_NAME = "reader-crl-readback.json"
+READBACK_REQUIRED_KEYS = {"schema", "ca_fingerprint", "generation",
+                          "crl_number", "crl_sha256", "next_update_utc",
+                          "readback_at_utc"}
+READBACK_OPTIONAL_KEYS = {"crl_id", "crlId", "anchor_id", "profile_id",
+                          "anchor_arn", "profile_arn"}
+READBACK_MAX_AGE = timedelta(days=7)
+READBACK_NEXT_UPDATE_MARGIN = timedelta(hours=24)
+_READBACK_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 
 def _posix():
@@ -158,6 +207,147 @@ def load_binding(*, dest=None, expected_uid=0, expected_gid=0, path=None):
     return validate_binding(doc)
 
 
+def readback_path(*, dest=None):
+    """Sibling-of-trust location of the REC-2 readback receipt."""
+    dest = Path(dest) if dest is not None else DEST
+    return dest.parent / READBACK_NAME
+
+
+def load_crl_readback(*, dest=None, expected_uid=0, expected_gid=0, path=None):
+    """Read the attested readback document (root 0600 in production).
+
+    Full binding to the local CRL happens in :func:`validate_crl_readback`
+    (called by ``verify_local``); this loader enforces only the file
+    contract: trusted mode/owner on POSIX, bounded size, no duplicate keys.
+    """
+    target = Path(path) if path is not None else readback_path(dest=dest)
+    if _posix():
+        _trusted(target, 0o600, uid=expected_uid, gid=expected_gid)
+    raw = _read_bounded(target, _MAX_TRUST)
+    try:
+        doc = json.loads(raw, object_pairs_hook=_unique)
+    except Exception:
+        raise ValueError("Reader CRL readback receipt unreadable") from None
+    if not isinstance(doc, dict):
+        raise ValueError("Reader CRL readback receipt unreadable")
+    return doc
+
+
+def _parse_readback_time(value, field):
+    if not isinstance(value, str) or not value:
+        raise ValueError("Reader CRL readback %s invalid" % field)
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError("Reader CRL readback %s invalid" % field) from None
+    if parsed.tzinfo is None:
+        raise ValueError("Reader CRL readback %s must carry UTC" % field)
+    return parsed.astimezone(timezone.utc).replace(microsecond=0)
+
+
+def _iso_z(value):
+    return value.astimezone(timezone.utc).replace(
+        microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def validate_crl_readback(receipt, *, binding, crl, leaf, now, pin=None):
+    """Bind the external AWS readback receipt to the local CRL (REC-2).
+
+    Rejects (all ValueError, before any session can open): wrong
+    schema/fields, CA fingerprint or generation differing from the
+    binding, CRL number or DER hash differing from the locally verified
+    CRL, a CRL issuer differing from the leaf issuer, a future or
+    >7-day-old ``readback_at_utc``, a ``next_update_utc`` differing from
+    the CRL nextUpdate, already past, or with <24 h margin from the
+    readback, and any optional anchor/profile/crl identifier that does
+    not match the captured binding.
+    """
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    checked = validate_binding(binding)
+    pin = pin or checked["ca_sha256"]
+    if not isinstance(pin, str) or not PIN_RE.match(pin) \
+            or pin.lower() != checked["ca_sha256"]:
+        raise ValueError("Reader CRL readback CA mismatch")
+    pin = pin.lower()
+    if not isinstance(receipt, dict):
+        raise ValueError("Reader CRL readback receipt required")
+    keys = set(receipt)
+    if not READBACK_REQUIRED_KEYS <= keys \
+            or not keys <= (READBACK_REQUIRED_KEYS | READBACK_OPTIONAL_KEYS):
+        raise ValueError("Reader CRL readback fields mismatch")
+    if receipt["schema"] != READBACK_SCHEMA:
+        raise ValueError("Reader CRL readback schema mismatch")
+    ca_fp = receipt["ca_fingerprint"]
+    if not isinstance(ca_fp, str) or not PIN_RE.match(ca_fp) \
+            or ca_fp.lower() != pin:
+        raise ValueError("Reader CRL readback CA mismatch")
+    if type(receipt["generation"]) is not int \
+            or receipt["generation"] != checked["generation"]:
+        raise ValueError("Reader CRL readback generation mismatch")
+    local_number = crl.extensions.get_extension_for_class(
+        x509.CRLNumber).value.crl_number
+    if type(receipt["crl_number"]) is not int \
+            or receipt["crl_number"] != int(local_number):
+        raise ValueError("Reader CRL readback number mismatch")
+    local_sha = hashlib.sha256(
+        crl.public_bytes(serialization.Encoding.DER)).hexdigest()
+    crl_sha = receipt["crl_sha256"]
+    if not isinstance(crl_sha, str) or not PIN_RE.match(crl_sha) \
+            or crl_sha.lower() != local_sha:
+        raise ValueError("Reader CRL readback DER hash mismatch")
+    # Exact issuer binding: CRL issuer must be the leaf's issuer
+    # (``issuer`` on current cryptography, ``issuer_name`` on older ones).
+    crl_issuer = getattr(crl, "issuer", None)
+    if crl_issuer is None:
+        crl_issuer = getattr(crl, "issuer_name", None)
+    if crl_issuer is None or crl_issuer != leaf.issuer:
+        raise ValueError("Reader CRL readback issuer mismatch")
+    crl_id = None
+    for field in ("crl_id", "crlId"):
+        if field in receipt:
+            value = receipt[field]
+            if not isinstance(value, str) or not _READBACK_ID_RE.match(value):
+                raise ValueError("Reader CRL readback crl_id invalid")
+            if crl_id is not None and value != crl_id:
+                raise ValueError("Reader CRL readback crl_id mismatch")
+            crl_id = value
+    if "anchor_id" in receipt \
+            and receipt["anchor_id"] != arn_id(checked["anchor_arn"], "anchor"):
+        raise ValueError("Reader CRL readback anchor mismatch")
+    if "profile_id" in receipt \
+            and receipt["profile_id"] != arn_id(checked["profile_arn"], "profile"):
+        raise ValueError("Reader CRL readback profile mismatch")
+    if "anchor_arn" in receipt and receipt["anchor_arn"] != checked["anchor_arn"]:
+        raise ValueError("Reader CRL readback anchor mismatch")
+    if "profile_arn" in receipt \
+            and receipt["profile_arn"] != checked["profile_arn"]:
+        raise ValueError("Reader CRL readback profile mismatch")
+    readback_at = _parse_readback_time(receipt["readback_at_utc"],
+                                       "readback_at_utc")
+    next_update = _parse_readback_time(receipt["next_update_utc"],
+                                       "next_update_utc")
+    now = now.astimezone(timezone.utc).replace(microsecond=0)
+    if readback_at > now:
+        raise ValueError("Reader CRL readback time is in the future")
+    if now - readback_at > READBACK_MAX_AGE:
+        raise ValueError("Reader CRL readback receipt is stale (>7 days)")
+    _this, local_next = _crl_validity(crl)
+    local_next = local_next.astimezone(timezone.utc).replace(microsecond=0)
+    if next_update != local_next:
+        raise ValueError("Reader CRL readback nextUpdate mismatch")
+    if next_update <= now:
+        raise ValueError("Reader CRL readback nextUpdate already expired")
+    if next_update - readback_at < READBACK_NEXT_UPDATE_MARGIN:
+        raise ValueError(
+            "Reader CRL readback nextUpdate margin <24h from readback")
+    return {"schema": READBACK_SCHEMA, "ca_fingerprint": pin,
+            "generation": checked["generation"],
+            "crl_number": int(local_number), "crl_sha256": local_sha,
+            "crl_id": crl_id, "next_update_utc": _iso_z(next_update),
+            "readback_at_utc": _iso_z(readback_at)}
+
+
 def _validity(cert):
     if hasattr(cert, "not_valid_before_utc"):
         return cert.not_valid_before_utc, cert.not_valid_after_utc
@@ -239,7 +429,10 @@ def _validate_crl(crl, ca, pin, now, floor):
     from cryptography import x509
     from cryptography.hazmat.primitives.asymmetric import ec
     _validate_ca(ca, pin, now)
-    if getattr(crl, "issuer_name", None) is not None and crl.issuer_name != ca.subject:
+    _crl_issuer = getattr(crl, "issuer", None)
+    if _crl_issuer is None:
+        _crl_issuer = getattr(crl, "issuer_name", None)
+    if _crl_issuer is not None and _crl_issuer != ca.subject:
         raise ValueError("Reader CRL issuer mismatch")
     aki = crl.extensions.get_extension_for_class(
         x509.AuthorityKeyIdentifier).value.key_identifier
@@ -320,7 +513,8 @@ def _check_ancestors(paths, uid, ancestor_root=None):
 def verify_local(binding=None, *, expected_ca_pin=None, now=None, dest=None,
                  expected_uid=0, expected_gid=0, require_root=True,
                  require_journal=True, helper=None, expected_helper_sha=None,
-                 ancestor_root=None):
+                 ancestor_root=None, crl_readback=None,
+                 require_crl_readback=False):
     """Verify the installed pair against the pinned binding; fail closed.
 
     Production callers pass only ``binding``/``expected_ca_pin``/``now``.
@@ -330,6 +524,13 @@ def verify_local(binding=None, *, expected_ca_pin=None, now=None, dest=None,
     helper. On non-POSIX hosts mode/owner assertions are skipped (the
     test host cannot credibly assert them); all cryptographic, receipt
     and journal checks still run.
+
+    REC-2: real window paths pass ``require_crl_readback=True`` (see the
+    module docstring for the mandatory call sites); a None receipt then
+    loads the sibling ``reader-crl-readback.json`` and any
+    missing/mismatched receipt rejects here, before the caller can open
+    a session. Pure fixture routes pass an explicit ``crl_readback``
+    dict/path, which is always fully validated when supplied.
     """
     from cryptography import x509
     from cryptography.hazmat.primitives import serialization
@@ -384,6 +585,32 @@ def verify_local(binding=None, *, expected_ca_pin=None, now=None, dest=None,
     crl_number = _validate_crl(crl, ca, pin, now, binding["expected_crl_number"])
     if crl.get_revoked_certificate_by_serial_number(leaf.serial_number) is not None:
         raise ValueError("Reader leaf revoked in CRL")
+    # REC-2 fence: the A3-attested AWS readback must bind to this exact
+    # locally verified CRL before any caller may reserve or open a session.
+    readback_info = None
+    if require_crl_readback or crl_readback is not None:
+        if crl_readback is None:
+            try:
+                receipt_doc = load_crl_readback(
+                    dest=dest, expected_uid=expected_uid,
+                    expected_gid=expected_gid)
+            except (OSError, ValueError):
+                raise ValueError(
+                    "Reader CRL readback receipt required") from None
+        elif isinstance(crl_readback, (str, Path)):
+            try:
+                receipt_doc = load_crl_readback(
+                    expected_uid=expected_uid, expected_gid=expected_gid,
+                    path=Path(crl_readback))
+            except (OSError, ValueError):
+                raise ValueError(
+                    "Reader CRL readback receipt required") from None
+        elif isinstance(crl_readback, dict):
+            receipt_doc = crl_readback
+        else:
+            raise ValueError("Reader CRL readback receipt required")
+        readback_info = validate_crl_readback(
+            receipt_doc, binding=binding, pin=pin, crl=crl, leaf=leaf, now=now)
     # In-tree install receipt binds serial/SPKI/pin/CRL/dest (public only).
     try:
         receipt = json.loads(_read_bounded(client / "leaf-receipt.json", _MAX_TRUST),
@@ -438,13 +665,20 @@ def verify_local(binding=None, *, expected_ca_pin=None, now=None, dest=None,
                 raise ValueError("Reader install journal tree mismatch")
     elif require_journal:
         raise ValueError("Reader install journal required")
-    return {"pair_ok": True, "chain_ok": True, "ca_sha256": pin,
-            "leaf_sha256": _fingerprint(leaf), "leaf_serial": leaf_serial,
-            "leaf_spki_sha256": hashlib.sha256(_spki_der(leaf.public_key())).hexdigest(),
-            "crl_number": crl_number, "generation": binding["generation"],
-            "binding_sha256": binding_digest(binding),
-            "anchor_arn": binding["anchor_arn"], "profile_arn": binding["profile_arn"],
-            "dest": str(dest)}
+    result = {"pair_ok": True, "chain_ok": True, "ca_sha256": pin,
+              "leaf_sha256": _fingerprint(leaf), "leaf_serial": leaf_serial,
+              "leaf_spki_sha256": hashlib.sha256(_spki_der(leaf.public_key())).hexdigest(),
+              "crl_number": crl_number, "generation": binding["generation"],
+              "binding_sha256": binding_digest(binding),
+              "anchor_arn": binding["anchor_arn"], "profile_arn": binding["profile_arn"],
+              "dest": str(dest)}
+    if readback_info is not None:
+        result["crl_readback_ok"] = True
+        result["crl_sha256"] = readback_info["crl_sha256"]
+        result["crl_readback_at_utc"] = readback_info["readback_at_utc"]
+        if readback_info.get("crl_id") is not None:
+            result["crl_id"] = readback_info["crl_id"]
+    return result
 
 
 def helper_args(binding, *, dest=None, helper=None):
@@ -464,6 +698,7 @@ def probe_state(binding=None, *, dest=None):
     """Read-only presence/mode/owner state for the runtime; reads no key/cert content."""
     dest = Path(dest) if dest is not None else DEST
     rels = {"trust": dest.parent / "reader-identity-trust.json",
+            "crl_readback": dest.parent / READBACK_NAME,
             "journal": dest.parent / "reader-pki-journal.json",
             "ca.pem": dest / "ca.pem", "crl.pem": dest / "crl.pem",
             "client/client.pem": dest / "client/client.pem",
@@ -564,7 +799,8 @@ def probe_identity(*, admit, binding, expected_ca_pin=None,
         if admit() is not True:
             raise ValueError()
         checked = validate_binding(binding)
-        info = verify_local(checked, expected_ca_pin=expected_ca_pin, now=clock())
+        info = verify_local(checked, expected_ca_pin=expected_ca_pin, now=clock(),
+                            require_crl_readback=True)
         result = subprocess.run(helper_args(checked), env=ENV, stdin=subprocess.DEVNULL,
              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20, check=True)
         data = parse_session(result.stdout, clock())
