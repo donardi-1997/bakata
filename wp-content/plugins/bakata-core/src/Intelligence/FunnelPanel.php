@@ -12,14 +12,42 @@ final class FunnelPanel
     private static function money(?int $v): string {
         return $v===null?'Desconocido':'COP '.number_format($v/100,2,',','.');
     }
+    /** Display-only lists stay bounded; an explicit request may expand them. */
+    private const OPTION_LIMIT=50;
+    private static function showAllOptions(): bool
+    {
+        return isset($_GET['bk_options_all'])&&is_string($_GET['bk_options_all'])&&$_GET['bk_options_all']==='1';
+    }
+    /** Bounded HTML list; the source collection and its counts are untouched. */
+    private static function optionSlice(array $items): array
+    {
+        return self::showAllOptions()?$items:array_slice($items,0,self::OPTION_LIMIT,true);
+    }
+    private static function optionsHint(int $total,array $args): string
+    {
+        if ($total<=self::OPTION_LIMIT) return '';
+        $args=array_filter($args,static fn($v)=>$v!==null&&$v!=='');
+        if (self::showAllOptions()) {
+            return '<p class="bk-muted">Mostrando las '.esc_html((string)$total).' opciones. <a href="'.esc_url(add_query_arg($args,admin_url('admin.php'))).'">Limitar la lista</a>.</p>';
+        }
+        $args['bk_options_all']='1';
+        return '<p class="bk-muted">Mostrando '.self::OPTION_LIMIT.' de '.esc_html((string)$total).' opciones. <a href="'.esc_url(add_query_arg($args,admin_url('admin.php'))).'">Ver todas</a>.</p>';
+    }
     /** Local observations are evidence for review, never synthetic fixtures or approval. */
     public static function observedCandidate(array $row,int $now,bool $marketEvidence=false,bool $shippingReviewed=false,bool $acquisitionCostReviewed=false): array
     {
-        if (isset($row['digest'])&&!hash_equals($row['digest'],hash('sha256',$row['payload']))) throw new \RuntimeException('Observation digest');
-        $v=json_decode($row['payload'],true,12,JSON_THROW_ON_ERROR);
-        $at=new \DateTimeImmutable($row['observed_at']);
-        $identity=hash('sha256',json_encode([$v['store'],$v['external_id']],JSON_THROW_ON_ERROR));
-        if (!hash_equals($identity,$row['identity'])) throw new \RuntimeException('Observation identity');
+        $digest=$row['digest']??null;
+        $payload=$row['payload']??null;
+        if (!is_string($digest)||!is_string($payload)||!hash_equals($digest,hash('sha256',$payload))) throw new \RuntimeException('Observation digest');
+        $v=json_decode($payload,true,12,JSON_THROW_ON_ERROR);
+        if (!is_array($v)) throw new \RuntimeException('Observation payload');
+        $observedAt=$row['observed_at']??null;
+        $observedAt=is_string($observedAt)?$observedAt:'';
+        $at=new \DateTimeImmutable($observedAt);
+        $identity=hash('sha256',json_encode([$v['store']??null,$v['external_id']??null],JSON_THROW_ON_ERROR));
+        $rowIdentity=$row['identity']??null;
+        if (!is_string($rowIdentity)||!hash_equals($identity,$rowIdentity)) throw new \RuntimeException('Observation identity');
+        $text=static fn(mixed $value): string => is_string($value)?$value:(is_int($value)?(string)$value:'');
         $flags=['currency-unverified','variant-unresolved'];
         if (!$acquisitionCostReviewed) $flags[]='acquisition-cost-unknown';
         if (!$marketEvidence) $flags[]='market-evidence-missing';
@@ -27,16 +55,43 @@ final class FunnelPanel
         $status='review';
         if ($at->getTimestamp()>$now) { $flags[]='future-observation';$status='blocked'; }
         elseif ($now-$at->getTimestamp()>86400) { $flags[]='stale-observation';$status='blocked'; }
-        if ($v['display_stock']===null||$v['display_stock']<0) { $flags[]='stock-unknown';$status='blocked'; }
-        elseif ($v['display_stock']===0) { $flags[]='stock-reported-zero';$status='blocked'; }
-        if ($v['display_price']===null) { $flags[]='display-price-unknown';$status='blocked'; }
-        if ($v['category']==='') $flags[]='category-missing';
+        $stock=is_int($v['display_stock']??null)?$v['display_stock']:null;
+        $price=is_int($v['display_price']??null)?$v['display_price']:null;
+        $category=$text($v['category']??null);
+        if ($stock===null||$stock<0) { $flags[]='stock-unknown';$status='blocked'; }
+        elseif ($stock===0) { $flags[]='stock-reported-zero';$status='blocked'; }
+        if ($price===null) { $flags[]='display-price-unknown';$status='blocked'; }
+        if ($category==='') $flags[]='category-missing';
         return ['candidate_id'=>'observed:dropify:'.$identity,'identity'=>$identity,'mode'=>'observed-visible',
-            'external_id'=>$v['external_id'],'title'=>$v['title'],'sku'=>$v['sku'],'store'=>$v['store'],
-            'warehouse'=>$v['warehouse'],'category'=>$v['category'],'observed_at'=>$row['observed_at'],
-            'payload_sha256'=>hash('sha256',$row['payload']),'status'=>$status,'flags'=>$flags,
-            'display_price'=>$v['display_price'],'suggested_price'=>$v['suggested_price'],'stock'=>$v['display_stock'],
+            'external_id'=>$text($v['external_id']??null),'title'=>$text($v['title']??null),'sku'=>$text($v['sku']??null),'store'=>$text($v['store']??null),
+            'warehouse'=>$text($v['warehouse']??null),'category'=>$category,'observed_at'=>$observedAt,
+            'payload_sha256'=>hash('sha256',$payload),'status'=>$status,'flags'=>$flags,
+            'display_price'=>$price,'suggested_price'=>is_int($v['suggested_price']??null)?$v['suggested_price']:null,'stock'=>$stock,
             'currency'=>null,'acquisition_cost_minor'=>null,'commercial_authorized'=>false];
+    }
+    /** One malformed observed row must not abort the page; keep an honest placeholder. */
+    private static function observedRowOrUnavailable(array $row,int $now,bool $market=false,bool $shipping=false,bool $acquisition=false): array
+    {
+        try { return self::observedCandidate($row,$now,$market,$shipping,$acquisition); }
+        catch (\Throwable $e) {
+            return ['unavailable'=>true,
+                'identity'=>is_string($row['identity']??null)?$row['identity']:'',
+                'reason'=>self::observedUnavailableReason($e)];
+        }
+    }
+    /** Fixed, non-PII reason labels; raw payloads and exception text are never shown. */
+    private static function observedUnavailableReason(\Throwable $e): string
+    {
+        if ($e instanceof \JsonException) return 'Payload JSON inválido';
+        if ($e instanceof \RuntimeException) {
+            return match($e->getMessage()) {
+                'Observation digest'=>'Digest de observación no coincide',
+                'Observation identity'=>'Identidad de observación no coincide',
+                'Observation payload'=>'Payload de observación inválido',
+                default=>'Lectura de observación no disponible',
+            };
+        }
+        return 'Datos de observación inválidos';
     }
     /** Shared human-readable labels for observed candidate blockers. */
     public static function observedFlagLabels(): array
@@ -197,12 +252,22 @@ final class FunnelPanel
         foreach ([''=>'Todos']+self::PREQUAL_LABELS as $value=>$label) echo '<option value="'.esc_attr($value).'"'.selected($p['status'],$value,false).'>'.esc_html($label).'</option>';
         echo '</select></label>';
         echo '<label for="bk_prequal_category">Categoría<select id="bk_prequal_category" name="bk_prequal_category"><option value="">Todas</option>';
-        foreach ($categories as $c) {
+        $categoryTotal=count($categories);
+        $shownCategories=self::optionSlice($categories);
+        $selectedShown=false;
+        foreach ($shownCategories as $c) if ((string)($c['category_key']??'')===$p['category']) $selectedShown=true;
+        if ($p['category']!==''&&!$selectedShown) {
+            $selectedLabel='Categoría seleccionada';
+            foreach ($categories as $c) if ((string)($c['category_key']??'')===$p['category']) { $selectedLabel=((string)($c['category']??'Sin categoría')).' ('.number_format((int)($c['count']??0),0,',','.').')'; break; }
+            echo '<option value="'.esc_attr($p['category']).'" selected="selected">'.esc_html($selectedLabel).'</option>';
+        }
+        foreach ($shownCategories as $c) {
             $key=(string)($c['category_key']??'');
             if ($key==='') continue;
             echo '<option value="'.esc_attr($key).'"'.selected($p['category'],$key,false).'>'.esc_html(((string)($c['category']??'Sin categoría')).' ('.number_format((int)($c['count']??0),0,',','.').')').'</option>';
         }
         echo '</select></label>';
+        echo self::optionsHint($categoryTotal,['page'=>self::SLUG,'bk_prequal_status'=>$p['status'],'bk_prequal_provider'=>$p['provider'],'bk_prequal_category'=>$p['category']]);
         echo '<label for="bk_prequal_provider">Proveedor<input id="bk_prequal_provider" name="bk_prequal_provider" maxlength="64" value="'.esc_attr($p['provider']).'"></label>';
         echo '<div class="bk-product__actions">';
         submit_button('Filtrar precalificación','primary','bk_prequal_filter',false);
@@ -275,6 +340,14 @@ final class FunnelPanel
     // ------------------------------------------------------------------
 
     private const STAGE2_PAGE=20;
+    /**
+     * The tuple cursor is base64url(JSON) of layer/O/C/R/store/
+     * external_id/identity (CommercialStage2Store::queueCursorForRow()).
+     * Visible-catalog fields may be up to 512 characters each, so the
+     * encoded tuple can legitimately exceed 1024; 4096 covers that
+     * producer range while still bounding the URL.
+     */
+    private const STAGE2_CURSOR_MAX=4096;
     private const STAGE2_SCENARIOS=['conservative'=>'Conservador','base'=>'Base','favorable'=>'Favorable'];
     private const STAGE2_COMPONENT_LABELS=[
         'display_price_cop'=>'Precio mostrado','acquisition_unit_cop'=>'Costo unitario de adquisición',
@@ -301,7 +374,7 @@ final class FunnelPanel
         $cursor=$get('bk_stage2_cursor');
         return ['layer'=>$layer,'identity'=>$identity,
             'provider'=>strlen($provider)<=64?$provider:'',
-            'cursor'=>strlen($cursor)<=1024?$cursor:'',
+            'cursor'=>strlen($cursor)<=self::STAGE2_CURSOR_MAX?$cursor:'',
             'notice'=>sanitize_key($get('bk_stage2_notice'))];
     }
 
@@ -353,11 +426,12 @@ final class FunnelPanel
                     $ranked=array_sum(array_map('intval',array_values($layers)));
                     echo '<p class="bk-muted">Sin capa Pareto (no rankeables): '.esc_html(number_format(max(0,$total-$ranked),0,',','.')).'</p>';
                     $queues=[];
-                    foreach ($layers as $layer=>$n) {
+                    foreach (self::optionSlice($layers) as $layer=>$n) {
                         $queues[]=['label'=>'Capa Pareto '.(int)$layer,'value'=>number_format((int)$n,0,',','.'),'hint'=>'Ver identidades','tone'=>(int)$layer===1?'success':'primary',
                             'url'=>add_query_arg(['page'=>self::SLUG,'bk_stage2_layer'=>(int)$layer],admin_url('admin.php')).'#bk-stage2'];
                     }
                     if ($queues) echo AdminCharts::queueLinks('Capas Pareto de etapa 2',$queues);
+                    echo self::optionsHint(count($layers),['page'=>self::SLUG,'bk_stage2_layer'=>$p['layer'],'bk_stage2_provider'=>$p['provider']]);
                     self::stage2FilterForm($p,$layers);
                     self::stage2List($store,$p);
                 }
@@ -456,10 +530,19 @@ final class FunnelPanel
     {
         echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'" class="bk-card bk-product-filters"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><div class="bk-filters">';
         echo '<label for="bk_stage2_layer">Capa Pareto<select id="bk_stage2_layer" name="bk_stage2_layer"><option value="">Todas</option>';
-        foreach ($layers as $layer=>$n) echo '<option value="'.(int)$layer.'"'.selected($p['layer'],(int)$layer,false).'>Capa Pareto '.(int)$layer.'</option>';
+        $layerTotal=count($layers);
+        $shownLayers=self::optionSlice($layers);
+        $selectedShown=$p['layer']!==null&&array_key_exists($p['layer'],$shownLayers);
+        if ($p['layer']!==null&&!$selectedShown) {
+            $selectedCount=null;
+            foreach ($layers as $layer=>$n) if ((int)$layer===$p['layer']) { $selectedCount=(int)$n; break; }
+            echo '<option value="'.(int)$p['layer'].'" selected="selected">Capa Pareto '.(int)$p['layer'].($selectedCount!==null?' ('.number_format($selectedCount,0,',','.').')':'').'</option>';
+        }
+        foreach ($shownLayers as $layer=>$n) echo '<option value="'.(int)$layer.'"'.selected($p['layer'],(int)$layer,false).'>Capa Pareto '.(int)$layer.'</option>';
         echo '</select></label>';
         echo '<label for="bk_stage2_provider">Proveedor (exacto)<input id="bk_stage2_provider" name="bk_stage2_provider" maxlength="64" value="'.esc_attr($p['provider']).'"></label>';
         echo '</div><button type="submit" name="bk_stage2_filter" value="1" class="button">Filtrar etapa 2</button> <a href="'.esc_url(admin_url('admin.php').'?page='.self::SLUG).'#bk-stage2">Limpiar</a></form>';
+        echo self::optionsHint($layerTotal,['page'=>self::SLUG,'bk_stage2_layer'=>$p['layer'],'bk_stage2_provider'=>$p['provider']]);
     }
 
     private static function stage2List(CommercialStage2Store $store,array $p): void
@@ -687,26 +770,32 @@ final class FunnelPanel
             self::renderCommercialFunnel($now);
             $result=VisibleCatalogPanel::observedSearch($filters,$page,$now);
             $page=$result['page'];$pages=$result['pages'];
-            $rows=[];
+            $rows=[];$unavailable=[];
             foreach ($result['rows'] as $r) {
+                $identity=is_string($r['identity']??null)?$r['identity']:'';
                 $market=false;$shipping=false;$acquisition=false;
-                try { $market=ObservedMarketEvidence::entries($r['identity'])!==[]; } catch (\Throwable) {}
+                try { $market=$identity!==''&&ObservedMarketEvidence::entries($identity)!==[]; } catch (\Throwable) {}
                 try {
-                    $cost=ObservedCostReview::current($r['identity'],$now);
-                    if ($cost['status']==='recorded') {
-                        $shipping=($cost['review']['inputs']['shipping_minor']['value']??null)!==null;
-                        $acquisition=($cost['review']['inputs']['supplier_cost_minor']['value']??null)!==null;
+                    if ($identity!=='') {
+                        $cost=ObservedCostReview::current($identity,$now);
+                        if ($cost['status']==='recorded') {
+                            $shipping=($cost['review']['inputs']['shipping_minor']['value']??null)!==null;
+                            $acquisition=($cost['review']['inputs']['supplier_cost_minor']['value']??null)!==null;
+                        }
                     }
                 } catch (\Throwable) {}
-                $rows[]=self::observedCandidate($r,$now,$market,$shipping,$acquisition);
+                $candidate=self::observedRowOrUnavailable($r,$now,$market,$shipping,$acquisition);
+                if ($candidate['unavailable']??false) $unavailable[]=$candidate;
+                else $rows[]=$candidate;
             }
             self::observedFilterForm($filters);
             echo '<p><strong>Candidatos encontrados: '.esc_html((string)$result['total']).'</strong> · 20 por página</p>';
-            $review=count(array_filter($rows,static fn($r)=>$r['status']==='review'));
+            $review=count(array_filter($rows,static fn($r)=>($r['status']??'')==='review'));
+            $pageHint=$unavailable?'Solo esta página · excluye no disponibles':'Solo esta página';
             echo AdminCharts::kpis([
                 ['label'=>'Coincidencias con filtros','value'=>(string)$result['total'],'hint'=>'Total del resultado local'],
-                ['label'=>'Por investigar','value'=>(string)$review,'hint'=>'Solo esta página','tone'=>'primary'],
-                ['label'=>'Retener','value'=>(string)(count($rows)-$review),'hint'=>'Solo esta página','tone'=>'warning'],
+                ['label'=>'Por investigar','value'=>(string)$review,'hint'=>$pageHint,'tone'=>'primary'],
+                ['label'=>'Retener','value'=>(string)(count($rows)-$review),'hint'=>$pageHint,'tone'=>'warning'],
             ]);
             $requests=[];$attempts=[];$available=true;
             try {
@@ -765,7 +854,10 @@ final class FunnelPanel
                 foreach ($r['flags'] as $flag) echo '<li>'.esc_html($labels[$flag]).'</li>';
                 echo '</ul><p>UTC: '.esc_html($r['observed_at']).'<br>SHA-256: <code>'.esc_html($r['payload_sha256']).'</code></p><a href="'.esc_url(add_query_arg(['page'=>VisibleCatalogPanel::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Historial de origen</a></details></td><td>'.AdminCharts::badge($presentations[$r['identity']]['label'],$presentations[$r['identity']]['tone']).'<p><a class="button" href="'.esc_url(add_query_arg(array_merge($filters,['bk_observed_page'=>$page]),ObservedMarketEvidence::url($r['identity']))).'">Abrir expediente</a></p></td></tr>';
             }
-            if (!$rows) echo '<tr><td colspan="6">Sin candidatos observados en esta página.</td></tr>';
+            foreach ($unavailable as $u) {
+                echo '<tr><td colspan="'.($batchOpen?7:6).'"><strong>No disponible</strong> · '.esc_html($u['identity']!==''?'Identidad '.substr($u['identity'],0,12).'…':'Identidad no legible').' · '.esc_html($u['reason']).'</td></tr>';
+            }
+            if (!$rows&&!$unavailable) echo '<tr><td colspan="6">Sin candidatos observados en esta página.</td></tr>';
             echo '</tbody></table></div>';
             if ($batchOpen) { submit_button('Registrar solicitudes seleccionadas','primary','bk_research_batch_submit',false);echo '</form>'; }
             $total=$result['total'];
