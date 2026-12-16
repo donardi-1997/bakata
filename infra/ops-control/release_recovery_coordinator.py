@@ -63,9 +63,9 @@ REASSIGNMENT_FIELDS = frozenset((
     "drained", "revocation_sha256", "drain_sha256", "owner_id",
     "owner_attestation", "created_at", "execution_authorized"))
 
-VERIFIER_SCHEMA = "bakata-control-recovery-verifier-v1"
+VERIFIER_SCHEMA = "bakata-control-recovery-verifier-v2"
 VERIFIER_FIELDS = frozenset((
-    "schema", "correlation_id", "epoch", "manifest_sha256", "verifier_id",
+    "schema", "correlation_id", "epoch", "manifest_sha256", "evidence_sha256", "verifier_id",
     "verifier_attestation", "challenge", "created_at", "execution_authorized"))
 
 APPROVAL_SCHEMA = "bakata-control-recovery-approval-v1"
@@ -202,11 +202,11 @@ def validate_reassignment(row):
     return row
 
 
-def build_verifier(*, correlation_id, epoch, manifest_sha256, verifier_id,
+def build_verifier(*, correlation_id, epoch, manifest_sha256, evidence_sha256, verifier_id,
                    verifier_attestation, now):
     return validate_verifier({
         "schema": VERIFIER_SCHEMA, "correlation_id": correlation_id,
-        "epoch": epoch, "manifest_sha256": manifest_sha256,
+        "epoch": epoch, "manifest_sha256": manifest_sha256, "evidence_sha256": evidence_sha256,
         "verifier_id": verifier_id, "verifier_attestation": verifier_attestation,
         "challenge": correlation_id, "created_at": _time(now),
         "execution_authorized": False})
@@ -218,6 +218,7 @@ def validate_verifier(row):
             or not _hex(row.get("correlation_id"))
             or type(row.get("epoch")) is not int or not 0 < row["epoch"] < 10**16
             or not _hex(row.get("manifest_sha256"))
+            or not _hex(row.get("evidence_sha256"))
             or not _sub(row.get("verifier_id"))
             or not _attestation(row.get("verifier_attestation"))
             or row.get("challenge") != row.get("correlation_id")
@@ -293,6 +294,7 @@ class RecoveryCoordinator:
         Nothing is granted by this read; the only grant is the verified
         released closeout.
         """
+        self._case = None
         pin = validate_case(pin)
         cid = pin["correlation_id"]
         claim_slot = self.dossier.read_pinned(
@@ -311,7 +313,7 @@ class RecoveryCoordinator:
         previous = {"ordinal": 0, "version_id": claim_slot["version_id"],
                     "sha256": claim_slot["sha256"], "state": None}
         events = []
-        grant = GRANT_NONE
+        closeout = None
         for ordinal in range(1, MAX_CHAIN + 1):
             slot = self.dossier.read_slot(recovery.event_key(cid, ordinal))
             if slot is None:
@@ -328,10 +330,13 @@ class RecoveryCoordinator:
                     or row["correlation_id"] != cid
                     or row["ordinal"] != ordinal
                     or row["previous_ordinal"] != previous["ordinal"]
+                    or row["previous_version_id"] != previous["version_id"]
                     or row["previous_sha256"] != previous["sha256"]):
                 raise latch.Blocked("recovery-chain-unverified")
-            if (previous["state"] is not None
-                    and row["state"] not in recovery.TRANSITIONS[previous["state"]]):
+            allowed = (recovery.TRANSITIONS[previous["state"]] if events
+                       else ("recovery-claimed", "recovery-blocked"))
+            if (row["state"] not in allowed
+                    or (closeout is not None and previous["state"] == "recovery-blocked")):
                 raise latch.Blocked("recovery-chain-unverified")
             row_epoch = row.get("epoch", epoch)
             if row_epoch == epoch:
@@ -342,20 +347,27 @@ class RecoveryCoordinator:
             else:
                 raise latch.Blocked("recovery-epoch-invalid")
             if row["state"] == "released-after-verified-no-effect":
-                self._verify_closeout(claim, row)
-                grant = GRANT_SUCCESSOR
+                if row.get("manifest_sha256") != events[-1].get("manifest_sha256"):
+                    raise latch.Blocked("recovery-chain-unverified")
+                closeout = self._verify_closeout(claim, row)
             previous = {"ordinal": ordinal, "version_id": slot["version_id"],
                         "sha256": slot["sha256"], "state": row["state"]}
             events.append(row)
         else:
             raise latch.Blocked("recovery-chain-too-long")
+        grant = (GRANT_SUCCESSOR if previous["state"] == "released-after-verified-no-effect"
+                 else GRANT_NONE)
         return {"claim": claim, "claim_slot": claim_slot, "epoch": epoch,
                 "state": previous["state"], "ordinal": previous["ordinal"],
-                "last": previous, "grant": grant, "events": events}
+                "last": previous, "grant": grant, "events": events, "closeout": closeout}
 
     def _require_latch(self, case):
-        claim = case["claim"]
         current = self.store.inspect()
+        self._check_latch(case, current)
+        return current
+
+    def _check_latch(self, case, current):
+        claim = case["claim"]
         if (current is None or type(current.get("row")) is not dict
                 or current["row"].get("generation") != claim["old_generation"]
                 or current["row"].get("correlation_id") != claim["correlation_id"]
@@ -365,7 +377,6 @@ class RecoveryCoordinator:
                 or current.get("version_id") != claim["latch_version_id"]
                 or _sha(_raw(current["row"])) != claim["latch_sha256"]):
             raise RecoveryBlocked("recovery-stale", "latch-etag-changed")
-        return current
 
     def _require_clock(self, case, now):
         text = _time(now)
@@ -491,8 +502,6 @@ class RecoveryCoordinator:
 
     def block(self, pin, *, reason, detail, evidence, now):
         case = self._case_after(pin)
-        if case["state"] == "released-after-verified-no-effect":
-            raise RecoveryBlocked("recovery-invalid", "record-invalid")
         if not requests._matches(reason, recovery.REASON):
             raise RecoveryBlocked("recovery-invalid", "record-invalid")
         if detail is not None and not requests._matches(detail, recovery.REASON):
@@ -510,7 +519,7 @@ class RecoveryCoordinator:
                                           first["evidence"][0])
         return validate_authorization(requests._json(_content(slot)))
 
-    def _require_baseline(self, case, host):
+    def _require_baseline(self, case, current, host):
         """The baseline must be the pre-send admission of this exact release."""
         claim = case["claim"]
         try:
@@ -526,6 +535,8 @@ class RecoveryCoordinator:
                 or type(stored) is not dict or type(preflight) is not dict
                 or stored.get("correlation_id") != claim["correlation_id"]
                 or stored.get("generation") != claim["old_generation"]
+                or any(stored.get(key) != current["row"][key] for key in
+                       ("nonce", "run_id", "run_attempt", "request_sha256"))
                 or stored.get("phase") != "reserved"
                 or stored.get("command_id") is not None):
             raise RecoveryBlocked("recovery-uncertain", "baseline-missing")
@@ -537,8 +548,13 @@ class RecoveryCoordinator:
                 or observation.get("schema") != latch.PREFLIGHT_SCHEMA
                 or observation.get("state") != "observed"
                 or observation.get("sha") != host["baseline_sha"]
+                or observation["release"]["source_commit"] != host["baseline_sha"]
                 or type(host_row) is not dict
-                or host_row.get("managed_node") != host["baseline_node"]):
+                or host_row.get("managed_node") != host["baseline_node"]
+                or observation["current"]["target"] != host["baseline_current_target"]
+                or (observation["journal"]["state"] or "absent") != host["baseline_journal_state"]
+                or observation["journal"]["target"] != host["baseline_journal_target"]
+                or observation["migration_policy"]["sha256"] != host["baseline_policy_sha256"]):
             raise RecoveryBlocked("recovery-uncertain", "baseline-missing")
         return record
 
@@ -551,7 +567,7 @@ class RecoveryCoordinator:
                     "idempotent": True,
                     "manifest_sha256": case["events"][-1].get("manifest_sha256")}
         self._require_state(case, "recovery-fenced")
-        self._require_latch(case)
+        current = self._require_latch(case)
         if (type(verifier) is not dict
                 or set(verifier) != {"id", "attestation", "epoch"}
                 or verifier.get("epoch") != case["epoch"]):
@@ -568,7 +584,7 @@ class RecoveryCoordinator:
         decision = recovery.evaluate(evidence)
         if decision["decision"] != "release-verified-no-effect":
             raise RecoveryBlocked(decision["reason"], decision["detail"])
-        self._require_baseline(case, evidence["host"])
+        self._require_baseline(case, current, evidence["host"])
         claim = case["claim"]
         latch_row = evidence.get("latch") or {}
         if (latch_row.get("generation") != claim["old_generation"]
@@ -602,7 +618,8 @@ class RecoveryCoordinator:
             raise latch.Blocked("recovery-manifest-unverified")
         verifier_row = build_verifier(
             correlation_id=claim["correlation_id"], epoch=epoch,
-            manifest_sha256=written["sha256"], verifier_id=verifier.get("id"),
+            manifest_sha256=written["sha256"], evidence_sha256=decision["evidence_sha256"],
+            verifier_id=verifier.get("id"),
             verifier_attestation=verifier.get("attestation"), now=now)
         blob = self.dossier.put_evidence(claim["correlation_id"], _raw(verifier_row))
         return self._append(case, state="recovery-evidence-verified",
@@ -626,14 +643,13 @@ class RecoveryCoordinator:
             raise latch.Blocked("recovery-manifest-unverified")
         return manifest, slot
 
-    def _read_verifier(self, case):
-        last = case["events"][-1]
+    def _read_verifier(self, correlation_id, last):
         if len(last["evidence"]) != 1:
             raise latch.Blocked("recovery-verifier-missing")
-        slot = self.dossier.read_evidence(case["claim"]["correlation_id"],
-                                          last["evidence"][0])
+        slot = self.dossier.read_evidence(correlation_id, last["evidence"][0])
         row = validate_verifier(requests._json(_content(slot)))
-        if (row["manifest_sha256"] != last["manifest_sha256"]
+        if (row["correlation_id"] != correlation_id
+                or row["manifest_sha256"] != last["manifest_sha256"]
                 or row["epoch"] != last["epoch"]):
             raise latch.Blocked("recovery-verifier-missing")
         return row
@@ -678,9 +694,10 @@ class RecoveryCoordinator:
             return {"state": "released", "ordinal": case["ordinal"],
                     "epoch": case["epoch"], "idempotent": True}
         self._require_state(case, "recovery-evidence-verified")
+        self._require_clock(case, now)
         claim = case["claim"]
         manifest, manifest_slot = self._read_manifest(case)
-        verifier = self._read_verifier(case)
+        verifier = self._read_verifier(claim["correlation_id"], case["events"][-1])
         approval = validate_approval(approval)
         if (approval["correlation_id"] != claim["correlation_id"]
                 or approval["generation"] != claim["old_generation"]
@@ -690,14 +707,15 @@ class RecoveryCoordinator:
                 or approval["owner_id"] == verifier["verifier_id"]):
             raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
         revalidation = validate_revalidation(revalidation)
-        manifest_digests = {entry["sha256"] for entry in manifest["entries"]}
+        host_digests = {entry["sha256"] for entry in manifest["entries"]
+                        if entry["source"] == "host-observation"}
         if (revalidation["correlation_id"] != claim["correlation_id"]
                 or revalidation["generation"] != claim["old_generation"]
                 or revalidation["latch_etag"] != claim["latch_etag"]
                 or revalidation["epoch"] != case["epoch"]
                 or revalidation["manifest_sha256"] != approval["manifest_sha256"]
-                or revalidation["host_identity_sha256"] not in manifest_digests
-                or revalidation["host_state_sha256"] not in manifest_digests):
+                or revalidation["host_identity_sha256"] not in host_digests
+                or revalidation["host_state_sha256"] not in host_digests):
             raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
         try:
             evidence = recovery._validate_evidence(evidence)
@@ -709,6 +727,8 @@ class RecoveryCoordinator:
             raise RecoveryBlocked("recovery-invalid", "record-invalid")
         if evaluated["decision"] != "release-verified-no-effect":
             raise RecoveryBlocked(evaluated["reason"], evaluated["detail"])
+        if evaluated["evidence_sha256"] != verifier["evidence_sha256"]:
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
         latch_evidence = evidence["latch"]
         if (latch_evidence["generation"] != claim["old_generation"]
                 or latch_evidence["correlation_id"] != claim["correlation_id"]
@@ -751,9 +771,36 @@ class RecoveryCoordinator:
                             approval_sha256=approval_blob["sha256"],
                             closeout_sha256=_sha(_raw(row)))
 
+    def require_successor(self, pin, *, predecessor, closeout):
+        """Require the durable grant for the exact row that reserve will CAS."""
+        case = self._case_after(pin)
+        if case["grant"] != GRANT_SUCCESSOR or case["closeout"] != closeout:
+            raise RecoveryBlocked("recovery-unauthorized", "authorization-missing")
+        self._check_latch(case, predecessor)
+        cid = closeout["correlation_id"]
+        last = case["events"][-1]
+        if len(last["evidence"]) != 1 or closeout["manifest_key"] != recovery.manifest_key(cid):
+            raise RecoveryBlocked("recovery-invalid", "record-invalid")
+        verifier = self._read_verifier(cid, case["events"][-2])
+        approval = validate_approval(requests._json(_content(
+            self.dossier.read_evidence(cid, last["approval_sha256"]))))
+        revalidation = validate_revalidation(requests._json(_content(
+            self.dossier.read_evidence(cid, last["evidence"][0]))))
+        binding = {"correlation_id": cid, "generation": closeout["generation"],
+                   "latch_etag": closeout["latch_etag"], "epoch": case["epoch"],
+                   "manifest_sha256": closeout["manifest_sha256"]}
+        if (any(proof[key] != value for proof in (approval, revalidation)
+                for key, value in binding.items())
+                or any(approval[key] != closeout[key] for key in ("owner_id", "owner_attestation"))
+                or any(verifier[key] != closeout[key] for key in
+                       ("verifier_id", "verifier_attestation", "evidence_sha256"))):
+            raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
+        self.dossier.read_pinned(closeout["manifest_key"],
+                               version_id=closeout["manifest_version_id"],
+                               sha256=closeout["manifest_sha256"])
+
     def deliver_successor(self, pin, *, dispatcher, correlation_id, version_id,
-                          request_sha256, run_id, run_attempt, now,
-                          alert="none"):
+                          request_sha256, run_id, run_attempt, now, alert, preflight):
         """Deliver reserved(g+1) through the one successor latch CAS.
 
         This is the only latch write in the recovery path. It never sends,
@@ -762,7 +809,7 @@ class RecoveryCoordinator:
         case = self._case_after(pin)
         if case["grant"] != GRANT_SUCCESSOR:
             raise RecoveryBlocked("recovery-unauthorized", "authorization-missing")
-        closed = self._verify_closeout(case["claim"], case["events"][-1])
+        closed = case["closeout"]
         current_latch = self._require_latch(case)
         if alert != "none":
             raise RecoveryBlocked("recovery-conflict", "alert-active")
@@ -774,7 +821,8 @@ class RecoveryCoordinator:
             successor = dispatcher.reserve(
                 correlation_id, version_id=version_id,
                 request_sha256=request_sha256, run_id=run_id,
-                run_attempt=run_attempt, now=now)
+                run_attempt=run_attempt, now=now, recovery_pin=pin,
+                recovery_dossier=self.dossier, preflight=preflight)
         except Exception:
             raise latch.Blocked("successor-reservation-blocked") from None
         try:

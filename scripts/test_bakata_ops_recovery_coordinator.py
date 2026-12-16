@@ -1,8 +1,7 @@
 """Offline tests for the Gen15 recovery coordinator (M6/M7/M9 + crash seam).
 
-The exhaustive M8 crash matrix belongs to another lane; this file exercises
-the `crash_at`/`crash_after`/lost-response seam only for the coordinator's
-claim and closeout boundaries.
+The ledger suite covers the storage crash matrix. This suite exercises the
+coordinator's claim, verification event and closeout boundaries.
 
 No AWS, no real latch, no SSM send: a versioned in-memory S3 fake provides
 real IfMatch/IfNoneMatch CAS semantics.
@@ -26,6 +25,7 @@ import release_ledger as ledger  # noqa: E402
 import release_recovery as recovery  # noqa: E402
 import release_recovery_coordinator as coordinator  # noqa: E402
 import release_request_api as requests  # noqa: E402
+from test_bakata_ops_preflight import admission_preflight  # noqa: E402
 
 NOW = dt.datetime(2026, 12, 16, 12, 0, tzinfo=dt.timezone.utc)
 LATER = NOW + dt.timedelta(days=30)
@@ -151,13 +151,8 @@ class Harness:
         self.old = self.seed_failed_generation()
 
     def preflight_observation(self, sha=OLD_SHA):
-        # The latch re-validates the baseline with the runner's closed-schema
-        # parser, so the seeded admission must be a full valid observation
-        # (the preflight suite's fixture), not a hand-written minimum. Only
-        # the top-level sha is pinned to this case; the coordinator requires
-        # exactly that sha plus host.managed_node == baseline_node.
         from test_bakata_ops_preflight import observation
-        return observation(sha=sha)
+        return observation(sha=sha, observed_at=(NOW - dt.timedelta(hours=1)).isoformat())
 
     def seed_failed_generation(self):
         row = {"schema": latch.SCHEMA, "target": "production",
@@ -174,7 +169,9 @@ class Harness:
                      "observation": observation,
                      "preflight_sha256": hashlib.sha256(
                          requests._canonical(observation)).hexdigest()}
-        history_claim = dict(row, phase="reserved", command_id=None)
+        history_claim = dict(
+            row, phase="reserved", command_id=None,
+            updated_at=(NOW - dt.timedelta(minutes=59)).isoformat())
         record = {"schema": latch.HISTORY_SCHEMA_V2, "claim": history_claim,
                   "request_version": "intake-v15", "preflight": preflight}
         self.history_raw = requests._canonical(record)
@@ -185,6 +182,10 @@ class Harness:
 
     def evidence(self, claim=None, **changes):
         claim = claim or self.old
+        preflight = self.preflight_observation()
+        current = preflight["current"]["target"]
+        policy = preflight["migration_policy"]["sha256"]
+        journal = preflight["journal"]
         row = {
             "schema": recovery.EVIDENCE_SCHEMA,
             "latch": {"generation": claim["row"]["generation"],
@@ -204,14 +205,11 @@ class Harness:
                          self.history_raw).hexdigest(),
                      "baseline_sha": OLD_SHA, "baseline_node": ledger.PROD_NODE,
                      "staging_count": 0, "staging_verified": False,
-                     "current_target": "/srv/bakata/releases/prev",
-                     "baseline_current_target": "/srv/bakata/releases/prev",
-                     "policy_sha256": "f" * 64,
-                     "baseline_policy_sha256": "f" * 64,
-                     "journal_state": "succeeded",
-                     "journal_target": "/srv/bakata/releases/prev",
-                     "baseline_journal_state": "succeeded",
-                     "baseline_journal_target": "/srv/bakata/releases/prev",
+                     "current_target": current, "baseline_current_target": current,
+                     "policy_sha256": policy, "baseline_policy_sha256": policy,
+                     "journal_state": journal["state"], "journal_target": journal["target"],
+                     "baseline_journal_state": journal["state"],
+                     "baseline_journal_target": journal["target"],
                      "receipt_present": False, "closeout_present": False},
             "ledger": "none", "receipt_absence_proven": True,
             "closeout_absence_proven": True, "authorization": "approved"}
@@ -297,14 +295,16 @@ class Harness:
                 "approved_at": NOW.isoformat(), "execution_authorized": False}
 
     def revalidation(self, manifest_sha256, entries, epoch=1):
+        host_digest = next(entry["sha256"] for entry in entries
+                           if entry["source"] == "host-observation")
         return {"schema": coordinator.REVALIDATION_SCHEMA,
                 "correlation_id": OLD_CID, "generation": 15,
                 "latch_etag": self.old["etag"], "epoch": epoch,
                 "manifest_sha256": manifest_sha256,
                 "receipt_absence_proven": True,
                 "closeout_absence_proven": True,
-                "host_identity_sha256": entries[0]["sha256"],
-                "host_state_sha256": entries[1]["sha256"],
+                "host_identity_sha256": host_digest,
+                "host_state_sha256": host_digest,
                 "captured_at": NOW.isoformat(), "execution_authorized": False}
 
     def release_case(self, pin, *, manifest_sha256, entries, evidence=None,
@@ -355,6 +355,8 @@ class OneFactOffTests(Harness, unittest.TestCase):
              "recovery-active", "in-progress"),
             ("ssm-command", lambda r: r["ssm"].update(
                 command_id="99999999-9999-4999-8999-999999999999"),
+             "recovery-conflict", "ssm-identity-mismatch"),
+            ("ssm-document", lambda r: r["ssm"].update(document="Other-Document"),
              "recovery-conflict", "ssm-identity-mismatch"),
             ("ssm-document-version", lambda r: r["ssm"].update(
                 document_version="1"),
@@ -422,15 +424,12 @@ class OneFactOffTests(Harness, unittest.TestCase):
                 mutate(row)
                 self.assertBlocked(row, reason, detail)
 
-    @unittest.expectedFailure
     def test_plan_row_5_instance_identity_is_a_conflict_not_invalid(self):
-        # The test plan (§11 row 5) expects recovery-conflict/ssm-identity-mismatch
-        # for a different SSM instance, but release_recovery._validate_evidence
-        # rejects it as evidence-invalid (release_recovery.py:493). The lane
-        # does not decide between the two contracts.
-        self.assertBlocked(self.evidence(ssm=dict(self.evidence()["ssm"],
-                                                 instance_id="mi-other")),
-                           "recovery-conflict", "ssm-identity-mismatch")
+        row = self.evidence()
+        row["ssm"]["instance_id"] = "mi-" + "9" * 17
+        self.assertBlocked(row, "recovery-conflict", "ssm-identity-mismatch")
+        row["ssm"]["instance_id"] = "mi-other"
+        self.assertBlocked(row, "recovery-invalid", "evidence-invalid")
 
     def test_oversized_evidence_is_bounded_and_blocks(self):
         row = self.evidence()
@@ -450,6 +449,26 @@ class OneFactOffTests(Harness, unittest.TestCase):
                                     "baseline-missing"):
             self.verify_case(pin, evidence=row, entries=entries)
         self.assertEqual(len(self.client.puts), puts)
+        # Matching before/after summaries must use the pinned baseline values.
+        row = self.evidence()
+        row["host"].update(current_target="/srv/bakata/releases/other",
+                           baseline_current_target="/srv/bakata/releases/other")
+        self.assertEqual(recovery.evaluate(row)["decision"], "release-verified-no-effect")
+        with self.assertRaisesRegex(coordinator.RecoveryBlocked, "baseline-missing"):
+            self.verify_case(pin, evidence=row, entries=entries)
+        self.assertEqual(len(self.client.puts), puts)
+
+    def test_release_cannot_replace_the_verified_evidence(self):
+        pin = self.claim_case()
+        self.fence_case(pin)
+        entries = self.entries(OLD_CID)
+        verified = self.verify_case(pin, entries=entries)
+        row = self.evidence()
+        row["host"]["baseline_admission_sha256"] = "f" * 64
+        with self.assertRaisesRegex(coordinator.RecoveryBlocked, "evidence-invalid"):
+            self.release_case(pin, manifest_sha256=verified["manifest_sha256"],
+                              entries=entries, evidence=row)
+        self.assertIsNone(self.store.read_closeout(OLD_CID))
 
     def test_active_command_blocks_recovery_without_ttl(self):
         pin = self.claim_case()
@@ -507,7 +526,7 @@ class ConcurrencyTests(Harness, unittest.TestCase):
             correlation_id=new_row["correlation_id"],
             version_id=new_pins["version_id"],
             request_sha256=new_pins["request_sha256"], run_id=202,
-            run_attempt=1, now=NOW)
+            run_attempt=1, now=NOW, alert="none", preflight=admission_preflight(NEW_SHA, NOW))
         self.assertEqual(delivered["generation"], 16)
         # A dispatcher holding the stale Gen15 read loses the CAS.
         stale = self.old
@@ -519,7 +538,9 @@ class ConcurrencyTests(Harness, unittest.TestCase):
                     losing_row["correlation_id"],
                     version_id=losing_pins["version_id"],
                     request_sha256=losing_pins["request_sha256"],
-                    run_id=203, run_attempt=1, now=NOW)
+                    run_id=203, run_attempt=1, now=NOW,
+                    recovery_pin=released["pin"], recovery_dossier=self.dossier,
+                    preflight=admission_preflight(losing_row["sha"], NOW))
         self.assertEqual(self.store.inspect()["row"]["generation"], 16)
         self.assertEqual(self.store.inspect()["row"]["phase"], "reserved")
 
@@ -537,21 +558,91 @@ class ConcurrencyTests(Harness, unittest.TestCase):
         self.assertIsNone(self.store.read_closeout(OLD_CID))
 
     def test_double_reserve_same_correlation(self):
-        self.full_case()
+        pin, _verified, _released = self.full_case()
         new_row, new_pins = self.reservation(NEW_SHA, artifact_id=11)
+        recovery_pins = {"recovery_pin": pin, "recovery_dossier": self.dossier,
+                         "preflight": admission_preflight(NEW_SHA, NOW)}
         with patch.object(self.dispatcher, "inspect", return_value=self.old):
             first = self.dispatcher.reserve(
                 new_row["correlation_id"], version_id=new_pins["version_id"],
                 request_sha256=new_pins["request_sha256"], run_id=202,
-                run_attempt=1, now=NOW)
+                run_attempt=1, now=NOW, **recovery_pins)
             with self.assertRaisesRegex(latch.Blocked, "request-already-seen"):
                 self.dispatcher.reserve(
                     new_row["correlation_id"], version_id=new_pins["version_id"],
                     request_sha256=new_pins["request_sha256"], run_id=202,
-                    run_attempt=1, now=NOW)
+                    run_attempt=1, now=NOW, **recovery_pins)
         self.assertEqual(len(self.client.versions[
             latch.HISTORY_PREFIX + new_row["correlation_id"] + ".json"]), 1)
         self.assertEqual(self.store.inspect(), first)
+
+    def test_successor_does_not_rebase_on_a_new_cancelled_generation(self):
+        pin, _verified, _released = self.full_case()
+        new_row, pins = self.reservation(NEW_SHA, artifact_id=11)
+        cancelled = dict(self.old["row"], generation=16, phase="cancelled-before-send",
+                         command_id=None, correlation_id="8" * 64, nonce="9" * 64, run_id=202)
+        reserve = self.dispatcher.reserve
+
+        def race(*args, **kwargs):
+            self.client.seed(latch.KEY, requests._canonical(cancelled))
+            return reserve(*args, **kwargs)
+
+        puts = len(self.client.puts)
+        with patch.object(self.dispatcher, "reserve", side_effect=race):
+            with self.assertRaisesRegex(latch.Blocked, "successor-reservation-blocked"):
+                self.coord.deliver_successor(
+                    pin, dispatcher=self.dispatcher, correlation_id=new_row["correlation_id"],
+                    **pins, run_id=203, run_attempt=1, now=NOW, alert="none",
+                    preflight=admission_preflight(NEW_SHA, NOW))
+        self.assertEqual(self.store.inspect()["row"], cancelled)
+        self.assertEqual(len(self.client.puts), puts)
+
+    def test_committed_block_revokes_the_successor_grant(self):
+        pin, _verified, _released = self.full_case()
+        closed = self.store.read_closeout(OLD_CID)
+        self.coord.block(pin, reason="evidence-contradiction", detail=None, evidence=[], now=NOW)
+        new_row, pins = self.reservation(NEW_SHA, artifact_id=11)
+        puts = len(self.client.puts)
+        with self.assertRaisesRegex(coordinator.RecoveryBlocked, "authorization-missing"):
+            self.dispatcher.reserve(
+                new_row["correlation_id"], **pins, run_id=202, run_attempt=1, now=NOW,
+                recovery_pin=pin, recovery_dossier=self.dossier,
+                preflight=admission_preflight(NEW_SHA, NOW))
+        self.assertEqual(self.coord.state()["grant"], "none")
+        self.assertEqual(self.store.read_closeout(OLD_CID), closed)
+        self.assertEqual(self.store.inspect(), self.old)
+        self.assertEqual(len(self.client.puts), puts)
+
+    def test_successor_requires_readable_approval_evidence(self):
+        pin, _verified, _released = self.full_case()
+        event = requests._json(self.client.current(recovery.event_key(OLD_CID, 4))["raw"])
+        approval_key = recovery.evidence_key(OLD_CID, event["approval_sha256"])
+        new_row, pins = self.reservation(NEW_SHA, artifact_id=11)
+        get = self.client.get_object
+
+        def deny_approval(**kwargs):
+            if kwargs["Key"] == approval_key:
+                raise _Denied()
+            return get(**kwargs)
+
+        puts = len(self.client.puts)
+        with patch.object(self.client, "get_object", side_effect=deny_approval):
+            with self.assertRaisesRegex(recovery.Blocked, "recovery-slot-unverified"):
+                self.dispatcher.reserve(
+                    new_row["correlation_id"], **pins, run_id=202, run_attempt=1, now=NOW,
+                    recovery_pin=pin, recovery_dossier=self.dossier,
+                    preflight=admission_preflight(NEW_SHA, NOW))
+        self.assertEqual(self.store.inspect(), self.old)
+        self.assertEqual(len(self.client.puts), puts)
+
+    def test_resume_checks_predecessor_version_even_if_its_bytes_match(self):
+        pin, _verified, _released = self.full_case()
+        claim_key = recovery.claim_key(OLD_CID)
+        same_bytes = self.client.seed(claim_key, self.client.current(claim_key)["raw"])
+        wrong_pin = dict(pin, claim_version_id=same_bytes["VersionId"])
+        with self.assertRaisesRegex(latch.Blocked, "recovery-chain-unverified"):
+            self.coord.open_case(wrong_pin)
+        self.assertEqual(self.coord.state()["grant"], "none")
 
     def test_epoch_reassignment_needs_revocation_and_drain(self):
         pin = self.claim_case()
@@ -640,17 +731,20 @@ class EndToEndTests(Harness, unittest.TestCase):
         self.assertEqual(self.coord.state()["grant"],
                          coordinator.GRANT_SUCCESSOR)
         new_row, new_pins = self.reservation(NEW_SHA, artifact_id=11)
+        new_preflight = admission_preflight(NEW_SHA, NOW)
         delivered = self.coord.deliver_successor(
             _released["pin"], dispatcher=self.dispatcher,
             correlation_id=new_row["correlation_id"],
             version_id=new_pins["version_id"],
             request_sha256=new_pins["request_sha256"], run_id=202,
-            run_attempt=1, now=NOW)
+            run_attempt=1, now=NOW, alert="none", preflight=new_preflight)
         self.assertEqual(delivered["generation"], 16)
         successor = self.store.inspect()
         self.assertEqual(successor["row"]["phase"], "reserved")
         self.assertNotEqual(successor["row"]["correlation_id"], OLD_CID)
         self.assertNotEqual(successor["row"]["nonce"], OLD_NONCE)
+        history = self.client.current(latch.HISTORY_PREFIX + new_row["correlation_id"] + ".json")
+        self.assertEqual(requests._json(history["raw"])["preflight"], new_preflight)
         outcome = release_dispatch.dispatch_once(
             self.store, successor, send=lambda _row: NEW_CMD, now=NOW)
         self.assertEqual(outcome["state"], "dispatched")
@@ -703,7 +797,7 @@ class EndToEndTests(Harness, unittest.TestCase):
 
 
 class CrashSeamTests(Harness, unittest.TestCase):
-    """Crash/resume at claim and closeout; the full M8 matrix is another lane."""
+    """Crash/resume at claim, verification and closeout."""
 
     def test_crash_after_claim_write_resumes_with_one_event(self):
         base = self.client.counts.get("put_object", 0)
@@ -733,6 +827,16 @@ class CrashSeamTests(Harness, unittest.TestCase):
         # The closeout was committed; the released event is not written yet.
         self.assertIsNotNone(self.store.read_closeout(OLD_CID))
         self.assertNotIn(recovery.event_key(OLD_CID, 4), self.client.versions)
+        new_row, pins = self.reservation(NEW_SHA, artifact_id=11)
+        puts = len(self.client.puts)
+        for recovery_pins in ({}, {"recovery_pin": pin, "recovery_dossier": self.dossier}):
+            with self.subTest(recovery_pins=bool(recovery_pins)):
+                with self.assertRaises(latch.Blocked):
+                    self.dispatcher.reserve(
+                        new_row["correlation_id"], **pins, run_id=202, run_attempt=1,
+                        now=NOW, preflight=admission_preflight(NEW_SHA, NOW), **recovery_pins)
+        self.assertEqual(len(self.client.puts), puts)
+        self.assertEqual(self.store.inspect(), self.old)
         # Rerun completes the event exactly once (the closeout is immutable).
         again = self.release_case(pin,
                                   manifest_sha256=verified["manifest_sha256"],
@@ -744,6 +848,40 @@ class CrashSeamTests(Harness, unittest.TestCase):
                                   manifest_sha256=verified["manifest_sha256"],
                                   entries=self.entries(OLD_CID))
         self.assertTrue(rerun.get("idempotent"))
+        puts = len(self.client.puts)
+        with self.assertRaisesRegex(latch.Blocked, "preflight-required"):
+            self.dispatcher.reserve(
+                new_row["correlation_id"], **pins, run_id=202, run_attempt=1, now=NOW,
+                recovery_pin=pin, recovery_dossier=self.dossier)
+        self.assertEqual(len(self.client.puts), puts)
+
+    def test_p3_crash_after_attestation_cas_keeps_one_pinned_event(self):
+        pin = self.claim_case()
+        self.fence_case(pin)
+        entries = self.entries(OLD_CID)
+        fenced = self.client.current(recovery.event_key(OLD_CID, 2))
+        # verify(): manifest, verifier evidence, then the durable event CAS.
+        self.client.crash_after = ("put_object", self.client.counts["put_object"] + 3)
+        with self.assertRaises(Crash):
+            self.verify_case(pin, entries=entries)
+        key = recovery.event_key(OLD_CID, 3)
+        committed = self.client.current(key)
+        event = requests._json(committed["raw"])
+        self.assertEqual(event["previous_version_id"], fenced["VersionId"])
+        self.assertEqual(event["state"], "recovery-evidence-verified")
+        self.assertEqual(event["grant"], "none")
+        self.assertEqual(self.store.inspect(), self.old)
+        self.assertIsNone(self.store.read_closeout(OLD_CID))
+
+        self.coord = coordinator.RecoveryCoordinator(store=self.store, dossier=self.dossier)
+        self.assertTrue(self.coord.state()["closed"])
+        puts = len(self.client.puts)
+        resumed = self.verify_case(pin, entries=entries)
+        self.assertTrue(resumed["idempotent"])
+        self.assertEqual(resumed["manifest_sha256"], event["manifest_sha256"])
+        self.assertEqual(self.client.versions[key], [committed])
+        self.assertEqual(len(self.client.puts), puts)
+        self.assertEqual(self.coord.state()["grant"], "none")
 
 
 class PreflightLatchIntegrationTests(unittest.TestCase):
@@ -907,6 +1045,15 @@ class CliAdapterTests(Harness, unittest.TestCase):
             cli.run(self.args(command="successor", case="x", reservation="x",
                               run_id=1, run_attempt=1),
                     closeout_client=self.client, now=NOW)
+
+    def test_standalone_cli_requires_authenticated_adapter(self):
+        from contextlib import redirect_stdout
+        import bakata_ops_recovery as cli
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(cli.main(["status", "--correlation-id", OLD_CID]), 2)
+        self.assertEqual(json.loads(output.getvalue())["reason"],
+                         "authenticated-recovery-adapter-required")
 
 
 if __name__ == "__main__":

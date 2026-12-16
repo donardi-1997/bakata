@@ -16,6 +16,7 @@ import base64
 import datetime as dt
 import hashlib
 import json
+import re
 
 import release_dispatch_latch as latch
 import release_ledger as ledger
@@ -76,7 +77,7 @@ TRANSITIONS = {
     # A blocked case may resume only with a full new verification, a new
     # challenge and a new approval; it can never jump straight to a release.
     "recovery-blocked": frozenset(("recovery-fenced",)),
-    "released-after-verified-no-effect": frozenset(),
+    "released-after-verified-no-effect": frozenset(("recovery-blocked",)),
 }
 EVALUATIONS = frozenset(("pass", "fail", "uncertain"))
 SOURCE = latch.FAILURE_REASON
@@ -435,6 +436,8 @@ LATCH_FIELDS = frozenset((
 SSM_FIELDS = frozenset((
     "readable", "status", "response_code", "command_id", "instance_id",
     "document", "document_version", "plugin", "sha"))
+SSM_INSTANCE = re.compile(r"(?:mi-[0-9a-f]{17}|i-(?:[0-9a-f]{8}|[0-9a-f]{17}))")
+SSM_DOCUMENT = re.compile(r"[a-zA-Z0-9_.-]{3,128}")
 HOST_FIELDS = frozenset((
     "state", "baseline_candidates", "baseline_admission_version_id",
     "baseline_admission_sha256", "baseline_sha", "baseline_node",
@@ -511,8 +514,8 @@ def _validate_evidence(evidence):
             or (ssm["response_code"] is not None
                 and type(ssm["response_code"]) is not int)
             or not requests._matches(ssm["command_id"], latch.COMMAND)
-            or ssm["instance_id"] != ledger.PROD_NODE
-            or ssm["document"] != ledger.PROD_DOCUMENT
+            or not requests._matches(ssm["instance_id"], SSM_INSTANCE)
+            or not requests._matches(ssm["document"], SSM_DOCUMENT)
             or not requests._matches(ssm["sha"], latch.RELEASE_SHA)
             or not isinstance(ssm["document_version"], str)
             or not isinstance(ssm["plugin"], str)):
@@ -609,9 +612,11 @@ def evaluate(evidence):
         return _decision("block", "recovery-active", SSM_ACTIVE[ssm["status"]], digest)
     if ssm["status"] == "success" or ssm["response_code"] == 0:
         return _decision("block", "recovery-conflict", "ssm-success", digest)
-    if ssm["command_id"] != latch_row["command_id"]:
-        return _decision("block", "recovery-conflict", "ssm-identity-mismatch", digest)
-    if (ssm["document_version"] != "2" or ssm["plugin"] != "installProdRelease"):
+    if (ssm["command_id"] != latch_row["command_id"]
+            or ssm["instance_id"] != ledger.PROD_NODE
+            or ssm["document"] != ledger.PROD_DOCUMENT
+            or ssm["document_version"] != "2"
+            or ssm["plugin"] != "installProdRelease"):
         return _decision("block", "recovery-conflict", "ssm-identity-mismatch", digest)
     if ssm["status"] not in ("failed", "timedout", "cancelled"):
         return _decision("block", "recovery-unavailable", "ssm-read-failed", digest)

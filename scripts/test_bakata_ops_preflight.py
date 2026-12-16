@@ -1,5 +1,6 @@
 import copy
 import datetime as dt
+import hashlib
 import io
 import json
 import os
@@ -49,19 +50,19 @@ def plan(**changes):
     return row
 
 
-def observation(**changes):
+def observation(*, sha=SHA, **changes):
     row = {
         "schema": preflight.SCHEMA, "state": "observed", "transport": "ssm",
-        "sha": SHA,
+        "sha": sha,
         "host": {"managed_node": NODE, "hostname": HOSTNAME, "private_ipv4": IP,
                  "euid": 0, "account": targets.ACCOUNT, "region": targets.REGION},
         "releases_root": "/srv/bakata/releases",
         "selection": {"match_count": 1,
-                      "matching_entries": [SHA + "-" + MANIFEST],
+                      "matching_entries": [sha + "-" + MANIFEST],
                       "obstructions": []},
-        "release": {"name": SHA + "-" + MANIFEST,
+        "release": {"name": sha + "-" + MANIFEST,
                     "manifest_schema": "bakata-composite-runtime-v1",
-                    "manifest_sha256": MANIFEST, "source_commit": SHA,
+                    "manifest_sha256": MANIFEST, "source_commit": sha,
                     "bpr_artifact_sha256": INTERNAL,
                     "auxiliary_manifest_sha256": AUX, "file_count": 934},
         "current": {"is_symlink": True,
@@ -91,6 +92,11 @@ def observation(**changes):
 
 def text(row):
     return json.dumps(row, sort_keys=True, separators=(",", ":"))
+
+
+def admission_preflight(sha, now):
+    row = observation(sha=sha, observed_at=now.isoformat())
+    return {"evidence": row, "preflight_sha256": hashlib.sha256(text(row).encode()).hexdigest()}
 
 
 class ObservationParserTests(unittest.TestCase):

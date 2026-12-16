@@ -226,6 +226,10 @@ opaque with no `kms:` action in any current policy.
 - The recovery coordinator (claim/fence/approval/apply orchestration) is
   implemented offline in BCO-13c; this increment is the IAM adapter contract
   only, and no IAM resource is created here.
+- The case-scoped adapter proposal does not yet include a pinned read of the
+  predecessor admission, which the coordinator requires. Dossier slot reads
+  also fail closed if S3 cannot distinguish an absent slot from `AccessDenied`
+  under that session. The fake's `NoSuchKey` does not prove effective IAM.
 - The interpretation of CAS succession ("not overwriting" vs changing the
   current version) remains an explicit owner decision recorded in the Gen15
   design.

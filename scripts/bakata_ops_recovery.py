@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 """Operator adapter for the Gen15 recovery coordinator (offline candidate).
 
-Runs the serialized recovery transitions with two short, separate sessions:
+Runs the serialized recovery transitions with two injected, case-scoped sessions:
 
 - ``BakataControlProductionCloseout`` for the dossier, the latch read and the
   one create-only closeout slot;
 - ``BakataControlProductionDispatcher`` only for the successor reservation
   CAS (``reserve``), never for a send and never for a latch rewrite.
 
-The IAM roles/policies and the real owner authentication provider are
-external adapters prepared by another lane: this script assumes the reviewed
-role names but creates nothing, and it validates only closed evidence rows.
+The IAM session broker and owner authentication provider are external adapters.
+Without them the standalone CLI stops before acquiring credentials.
 It never sends an SSM command, never retries a write and never deletes or
 overwrites history. A blocked or lost response prints a fixed reason and
 exits non-zero.
@@ -28,11 +27,7 @@ sys.path.insert(0, str(ROOT / "infra/ops-control"))
 import release_dispatch_latch as latch  # noqa: E402
 import release_recovery as recovery  # noqa: E402
 import release_recovery_coordinator as coordinator  # noqa: E402
-import release_request_api as requests  # noqa: E402
 
-ACCOUNT = requests.ACCOUNT
-CLOSEOUT_ROLE = f"arn:aws:iam::{ACCOUNT}:role/BakataControlProductionCloseout"
-DISPATCHER_ROLE = f"arn:aws:iam::{ACCOUNT}:role/BakataControlProductionDispatcher"
 SCHEMA = "bakata-control-recovery-cli-v1"
 
 
@@ -145,14 +140,14 @@ def _release(client, args):
     return dict(result, state="released-after-verified-no-effect")
 
 
-def _successor(dispatcher_client, closeout_client, args):
+def _successor(dispatcher_client, closeout_client, args, *, alert, preflight):
     reservation = _load(args.reservation)
     result = _coordinator(closeout_client).deliver_successor(
         _case(_load(args.case)), dispatcher=_store(dispatcher_client),
         correlation_id=reservation["correlation_id"],
         version_id=reservation["version_id"],
         request_sha256=reservation["request_sha256"], run_id=args.run_id,
-        run_attempt=args.run_attempt, now=args.now)
+        run_attempt=args.run_attempt, now=args.now, alert=alert, preflight=preflight)
     return dict(result, schema=SCHEMA)
 
 
@@ -163,8 +158,10 @@ def _block(client, args):
     return dict(result, state="recovery-blocked")
 
 
-def run(args, *, closeout_client, dispatcher_client=None, now=None):
+def run(args, *, closeout_client, dispatcher_client=None, alert=None, preflight=None, now=None):
     """Dispatch one subcommand with already-assumed, case-limited clients."""
+    if closeout_client is None:
+        raise Blocked("authenticated-recovery-adapter-required")
     args.now = now or dt.datetime.now(dt.timezone.utc)
     if args.command == "status":
         return _status(closeout_client, args)
@@ -181,25 +178,15 @@ def run(args, *, closeout_client, dispatcher_client=None, now=None):
     if args.command == "successor":
         if dispatcher_client is None:
             raise Blocked("dispatcher-session-required")
-        return _successor(dispatcher_client, closeout_client, args)
+        if alert is None:
+            raise Blocked("alert-state-required")
+        if preflight is None:
+            raise Blocked("preflight-required")
+        return _successor(dispatcher_client, closeout_client, args, alert=alert, preflight=preflight)
     raise Blocked("unknown-command")
 
 
-def _assume(sts, role, session):
-    credentials = sts.assume_role(RoleArn=role, RoleSessionName=session,
-                                  DurationSeconds=900)["Credentials"]
-    return credentials
-
-
-def _session(credentials):
-    import boto3
-    return boto3.Session(
-        aws_access_key_id=credentials["AccessKeyId"],
-        aws_secret_access_key=credentials["SecretAccessKey"],
-        aws_session_token=credentials["SessionToken"])
-
-
-def main(argv=None):
+def main(argv=None, *, closeout_client=None, dispatcher_client=None, alert=None, preflight=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -259,15 +246,8 @@ def main(argv=None):
 
     args = parser.parse_args(argv)
     try:
-        import boto3
-        sts = boto3.Session().client("sts")
-        closeout = _session(_assume(sts, CLOSEOUT_ROLE, "bco-recovery")).client("s3")
-        dispatcher = None
-        if args.command == "successor":
-            dispatcher = _session(
-                _assume(sts, DISPATCHER_ROLE, "bco-successor")).client("s3")
-        summary = run(args, closeout_client=closeout,
-                      dispatcher_client=dispatcher)
+        summary = run(args, closeout_client=closeout_client,
+                      dispatcher_client=dispatcher_client, alert=alert, preflight=preflight)
         _output(args.output, summary)
         print(json.dumps({key: summary[key] for key in
                           ("state", "grant", "epoch", "ordinal")

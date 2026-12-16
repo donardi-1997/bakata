@@ -46,10 +46,11 @@ into `observability/releases/ledger.jsonl`; Gen14 remains the last verified depl
 ### Succession from a verified failed predecessor
 
 `DispatchLatch.reserve` accepts a failure closeout only when all of the following
-hold: the predecessor is still `command-recorded` with a known command; the
-closeout's pinned latch `VersionId`, ETag and row digest equal the current row; the
-new request has a different correlation id and a different run id; and the CAS
-`If-Match` still wins the exact predecessor ETag. On success it creates
+hold: the predecessor is still `command-recorded` or `reconciliation-required`
+with a known command; the closeout's latch `VersionId`, ETag and row digest bind
+the current row; the coordinator's verified successor grant is durable and
+unblocked; the new request has a different correlation id and run id and a
+preflight; and `If-Match` still wins the exact predecessor ETag. On success it creates
 `generation+1` with a fresh CSPRNG nonce, `command_id=null` and `phase=reserved`.
 The failed generation is preserved as a historical S3 version and its admission
 history is never rewritten or reused. Two valid successors race on the same ETag;
@@ -132,14 +133,15 @@ over the append-only dossier of `release_recovery.py`:
 - The only grant is `successor-reservation` in the released state, after the
   closeout is verified by version and digest. No state grants a dispatch or a
   send.
-- The released state is committed by the create-only closeout CAS. An identical
-  rerun after a lost response completes the missing event once; a conflicting
-  rerun is a conflict.
-- `scripts/bakata_ops_recovery.py` is the operator adapter: it assumes the
-  reviewed closeout role for the dossier/closeout and, only for `successor`, the
-  dispatcher role. The IAM policies/roles and the real owner authentication are
-  external adapters (another lane); the CLI validates their closed rows and
-  creates nothing.
+- The create-only CAS commits the failure closeout. The grant requires the
+  separate durable release event, so a crash between those writes leaves the
+  latch held. A rerun can complete that event once after an identical closeout.
+  A later durable block leaves that closeout intact and revokes the grant.
+- `scripts/bakata_ops_recovery.py` accepts authenticated, case-scoped clients
+  from the external adapter. The standalone CLI stops before using credentials.
+  Succession also requires the adapter's alert state and preflight result.
+  Live activation requires the external fence to cover the grant check and latch
+  CAS: S3 cannot condition the latch write on an event in a different object.
 
 ### Review fixes in this lane
 
@@ -149,8 +151,8 @@ over the append-only dossier of `release_recovery.py`:
   `compare -> validate_result -> DispatchLatch.reserve` (no patched
   `validate_result`, no fake durable).
 - **A3:** the failure closeout requires the exact
-  `release-verified-no-effect` decision over the same evidence digest, a
-  terminal/non-active SSM state, and a pinned dossier manifest parsed and bound
+  `release-verified-no-effect` decision over the same evidence digest, exact SSM
+  `Failed/2`, and a pinned dossier manifest parsed and bound
   to the closeout correlation and epoch.
 - **A4:** fields are named *attestations*; cryptographic signature verification
   is declared as an external gap (no keys pinned here).
@@ -163,7 +165,8 @@ over the append-only dossier of `release_recovery.py`:
 - **M5:** the proven interval must contain the latch row's `updated_at`.
 - **M6:** the baseline carries its pre-send admission `VersionId`/SHA-256 and
   release/node; the coordinator re-reads that admission with
-  `DispatchLatch.read_history` and requires it to match.
+  `DispatchLatch.read_history` and checks the request, runtime target, journal
+  and policy. Release requires the same evidence digest the verifier sealed.
 - **M7:** evidence strings/collections are bounded and an oversized row is a
   block, never an exception.
 - **M8:** `reconciliation-required` with a known command is recoverable under the
@@ -176,6 +179,7 @@ over the append-only dossier of `release_recovery.py`:
 
 ### Crash seam
 
-The test fake exposes `crash_at`, `crash_after` and `lose_next` seams. This lane
-only exercises the claim and closeout boundaries; the exhaustive M8 P1-P5 matrix
-belongs to another lane and is not claimed here.
+The coordinator suite covers interruption at claim, the attestation event CAS
+and closeout. After a crash at the attestation CAS, the same event is recovered
+with no grant and no additional write. The ledger suite exercises the storage
+crash matrix, including admission and latch CAS at succession.

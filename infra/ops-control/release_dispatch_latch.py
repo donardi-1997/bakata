@@ -185,10 +185,9 @@ def _validate_failure_closeout(row):
             or not _hex(row.get("manifest_sha256"))
             or not _hex(row.get("decision_sha256"))
             or not _hex(row.get("evidence_sha256"))
-            or row.get("ssm_status") not in ("failed", "timedout", "cancelled")
-            or (row.get("ssm_status") == "failed" and row.get("ssm_response_code") != 2)
-            or (row.get("ssm_response_code") is not None
-                and type(row.get("ssm_response_code")) is not int)
+            or row.get("ssm_status") != "failed"
+            or type(row.get("ssm_response_code")) is not int
+            or row.get("ssm_response_code") != 2
             or not requests._positive(row.get("generation"))
             or not requests._positive(row.get("exclusion_epoch"))
             or not requests._matches(row.get("command_id"), COMMAND)
@@ -681,7 +680,7 @@ class DispatchLatch:
                 or evidence["authorization"] != "approved"):
             raise Blocked("closeout-invalid")
         ssm_state = evidence["ssm"]
-        if ssm_state["status"] not in ("failed", "timedout", "cancelled"):
+        if ssm_state["status"] != "failed" or ssm_state["response_code"] != 2:
             raise Blocked("closeout-invalid")
         raw_reason = str(failure_reason)
         manifest = _recovery_key(manifest_key, row["correlation_id"])
@@ -745,13 +744,18 @@ class DispatchLatch:
         return dict(result, version_id=version)
 
     def reserve(self, correlation_id, *, version_id, request_sha256,
-                run_id, run_attempt, now, preflight=None):
+                run_id, run_attempt, now, preflight=None,
+                recovery_pin=None, recovery_dossier=None):
         # No caller-supplied reservation bytes or latest-version substitution.
         if not all(requests._positive(x) for x in (run_id, run_attempt)):
             raise Blocked("invalid-run")
         reservation = self.read_reservation(correlation_id, version_id=version_id,
                                             request_sha256=request_sha256)
         previous = self.inspect()
+        recovering = recovery_pin is not None or recovery_dossier is not None
+        if recovering and (previous is None or previous["row"]["phase"] not in (
+                "command-recorded", "reconciliation-required")):
+            raise Blocked("target-held")
         if previous is not None:
             old = previous["row"]
             if old["phase"] != "cancelled-before-send":
@@ -762,9 +766,7 @@ class DispatchLatch:
                 if closed.get("schema") == FAILURE_CLOSEOUT_SCHEMA:
                     # The failed attempt stays preserved as a historical
                     # version. Succession is allowed only from the exact
-                    # command-recorded predecessor that the closeout binds by
-                    # VersionId, ETag and row digest; the CAS below then uses
-                    # that same ETag, so a stale or replaced row cannot win.
+                    # predecessor that the committed recovery decision binds.
                     if old["phase"] not in ("command-recorded",
                                             "reconciliation-required"):
                         raise Blocked("target-held")
@@ -773,6 +775,15 @@ class DispatchLatch:
                             or closed["latch_sha256"] != hashlib.sha256(
                                 requests._canonical(old)).hexdigest()):
                         raise Blocked("target-held")
+                    if recovery_pin is None or recovery_dossier is None:
+                        raise Blocked("target-held")
+                    if preflight is None:
+                        raise Blocked("preflight-required")
+                    from release_recovery_coordinator import RecoveryCoordinator
+                    coordinator = RecoveryCoordinator(store=self, dossier=recovery_dossier)
+                    coordinator.require_successor(recovery_pin, predecessor=previous, closeout=closed)
+                elif recovering:
+                    raise Blocked("target-held")
             if (old["correlation_id"] == reservation["correlation_id"]
                     or old["run_id"] == run_id):
                 raise Blocked("request-already-seen")
