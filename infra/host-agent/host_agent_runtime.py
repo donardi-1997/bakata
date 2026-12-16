@@ -467,24 +467,44 @@ class Agent:
     def _receipt(self, operation, binding, state, reason, started, *,
                  observation=None, release_name=None, release_digest=None,
                  executed=False):
+        # Durable post-effect mark *before* any clock-based exit (and
+        # before publishing): a wall-clock jump detected here must
+        # not lose the proof that the effect already happened, or a
+        # restart would reconcile with executed=False over a real
+        # effect. The stamp is the pre-effect ``started`` instant,
+        # never the (possibly jumped) clock being checked below. If
+        # the write cannot be confirmed, the receipt is not sealed:
+        # the outcome stays pending/unknown with executed inherited
+        # from this attempt, no re-execution happens (the entry
+        # mark still guards it) and the signal is not consumed.
+        effect_confirmed = True
+        if executed:
+            recorder = getattr(self.state, "record_effect", None)
+            if callable(recorder):
+                if isinstance(started, dt.datetime) \
+                        and started.tzinfo is not None:
+                    stamp = started.astimezone(
+                        dt.timezone.utc).isoformat()
+                elif isinstance(started, str):
+                    stamp = started
+                else:
+                    stamp = dt.datetime.now(dt.timezone.utc).isoformat()
+                try:
+                    recorder(operation["operation_id"], stamp)
+                except Exception:
+                    # Any recorder failure (StateError from real
+                    # custody, or an fsync/OSError escaping a fake)
+                    # means the write is unconfirmed, never a crash.
+                    effect_confirmed = False
         try:
             now = self.clock.check()
         except envelope.Invalid:
             return _outcome("blocked", operation,
                             reason="clock-not-synchronized", executed=executed)
-        if executed:
-            # Durable post-effect mark *before* publishing: if the
-            # receipt publish then times out ambiguously, a later
-            # reconciliation can still prove the effect happened
-            # (and must not run it again). Best effort here -- the
-            # in-memory ``executed`` diagnostic below stays True for
-            # this attempt either way.
-            recorder = getattr(self.state, "record_effect", None)
-            if callable(recorder):
-                try:
-                    recorder(operation["operation_id"], now.isoformat())
-                except state_module.StateError:
-                    pass
+        if executed and not effect_confirmed:
+            return _outcome("blocked", operation,
+                            reason="receipt-reconciliation-required",
+                            executed=True)
         if isinstance(started, str):
             started = envelope._stamp(started)
         if started > now:

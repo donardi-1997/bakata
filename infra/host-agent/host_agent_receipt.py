@@ -287,6 +287,11 @@ class ReceiptStore:
                     or type(size) is not int or not 0 < size <= envelope.MAX_BYTES):
                 raise ValueError("invalid-receipt-object")
             raw = body.read(envelope.MAX_BYTES + 1)
+            if type(raw) is bytes and len(raw) < size:
+                # Premature EOF is transport unavailability (the
+                # runtime keeps the operation pending), not a
+                # definitively invalid receipt object.
+                raise ValueError("receipt-read-unavailable")
             if (type(raw) is not bytes or len(raw) != size
                     or obj.get("ChecksumSHA256") != envelope.checksum(raw)):
                 raise ValueError("invalid-receipt-object")
@@ -300,4 +305,9 @@ class ReceiptStore:
             raise ValueError("receipt-read-unverified") from None
         finally:
             if body is not None:
-                body.close()
+                # A close() timeout must never mask the read result
+                # above (valid row or pending outcome alike).
+                try:
+                    body.close()
+                except Exception:
+                    pass

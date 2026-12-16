@@ -251,10 +251,18 @@ test -w /var/lib/bakata/host-agent/lock
 # `host_agent_credentials.group_list_is_primary_only` con dobles
 # `id -G` sí/no (`test_service_group_gate_primary_only`).
 for svc in bakata-poller bakata-executor; do
-  primary_gid=$(id -g "$svc")
-  groups=$(id -G "$svc")
-  if [ "$groups" != "$primary_gid" ]; then
-    echo "FAIL: $svc grupos=$groups primario=$primary_gid (suplementarios prohibidos)"
+  # Ambos rc mandan: un `id` que falla o no devuelve salida es FAIL
+  # del gate, nunca un bucle que termina rc=0 con cadenas vacías.
+  primary_gid=$(id -g "$svc") || {
+    echo "FAIL: uid de $svc sin GID primario (id -g falló)"; exit 1; }
+  groups=$(id -G "$svc") || {
+    echo "FAIL: uid de $svc sin lista de grupos (id -G falló)"; exit 1; }
+  case "$primary_gid" in
+    ''|*[!0-9]*)
+      echo "FAIL: $svc GID primario no numérico: '$primary_gid'"; exit 1 ;;
+  esac
+  if [ -z "$groups" ] || [ "$groups" != "$primary_gid" ]; then
+    echo "FAIL: $svc grupos='$groups' primario='$primary_gid' (suplementarios prohibidos o sin salida válida)"
     exit 1
   fi
 done
@@ -509,7 +517,13 @@ systemd-analyze verify /etc/systemd/system/bakata-host-agent-signal@.path
   sin depender de que el fichero preexistiera al armar la `.path`
   ni de que la señal llegara durante un oneshot en curso; el
   ejecutor, al arrancar, lee además cualquier señal preexistente
-  en su gate. `signaled=true` marca solo la primera escritura de
+  en su gate. La prueba offline de la llegada durante el oneshot
+  (`test_systemd_signal_arriving_during_oneshot_is_not_lost`) es
+  una **simulación** de la semántica `PathChanged` por comparación
+  de bytes (`simulate_path_unit`), no systemd real: exige que el
+  evento perdido durante la primera activación solo se recupere
+  tras el rearme del poller escrito **antes** de la segunda
+  activación (sin rearme no hay segunda invocación). `signaled=true` marca solo la primera escritura de
   una identidad nueva; los rearmados salen como `rearmed=true`.
   Tras un resultado definitivo, el ejecutor deja la marca durable
   `consumed-signal.json` (identidad exacta, `0644` en su directorio

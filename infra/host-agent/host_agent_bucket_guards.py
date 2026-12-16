@@ -10,6 +10,13 @@ validation/merge step, and it is deliberately unforgiving:
 - the previous policy must be present, non-empty, valid JSON with a
   ``Statement`` list (any read failure, empty output or malformed
   document aborts; there is no ``Statement: []`` substitute);
+- duplicated JSON keys at any level abort (strict
+  ``object_pairs_hook`` parser, used for the previous policy, the
+  guards, the merged document and the readback alike): a repeated
+  ``Statement`` field must never silently drop an earlier Deny; every
+  statement carries exactly one valid ``Principal``/``NotPrincipal``,
+  and the previous policy ``Id`` is preserved into the merged
+  document and required back in the readback;
 - the approved guards document must contain exactly the six required
   Deny statements, validated by full content (Sid, ``Effect: Deny``,
   principal, exact action, exact resource and exact condition for
@@ -144,10 +151,12 @@ def _valid_string_or_list(value):
 
 def _valid_principal(value):
     if isinstance(value, str):
-        return bool(value)
+        return _valid_string_or_list(value)
     if type(value) is not dict or not value:
         return False
     return all(isinstance(key, str) and key
+               and not any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F
+                           for ch in key)
                and _valid_string_or_list(item) for key, item in value.items())
 
 
@@ -179,6 +188,10 @@ def _valid_statement(row):
     for name in ("Action", "NotAction", "Resource", "NotResource"):
         if name in row and not _valid_string_or_list(row[name]):
             return False
+    # Exactly one of Principal/NotPrincipal, with a valid form: both
+    # present or neither present aborts before any write.
+    if ("Principal" in row) == ("NotPrincipal" in row):
+        return False
     for name in ("Principal", "NotPrincipal"):
         if name in row and not _valid_principal(row[name]):
             return False
@@ -192,7 +205,9 @@ def _statements(doc, *, what):
         raise BucketGuardError("invalid-" + what + "-policy")
     if doc.get("Version") != POLICY_VERSION:
         raise BucketGuardError("invalid-" + what + "-policy")
-    if "Id" in doc and not isinstance(doc["Id"], str):
+    if "Id" in doc and (not isinstance(doc["Id"], str) or not doc["Id"]
+                        or any(ord(ch) < 0x20 or ord(ch) == 0x7F
+                               for ch in doc["Id"])):
         raise BucketGuardError("invalid-" + what + "-policy")
     statements = doc.get("Statement")
     if type(statements) is not list or not statements:
@@ -260,6 +275,12 @@ def merge_guards(before_doc, guards_doc):
         merged_statements.append(copy.deepcopy(guard))
         by_sid[sid] = guard
     merged = {"Version": POLICY_VERSION, "Statement": merged_statements}
+    # Preserve the previous policy's Id exactly: it is part of the
+    # document being replaced, and dropping it would silently change
+    # the policy identity. (_statements above already validated its
+    # type; an Id that cannot be preserved aborts before any put.)
+    if "Id" in before_doc:
+        merged["Id"] = before_doc["Id"]
     _statements(merged, what="merged")
     validate_merged(before_doc, guards_doc, merged)
     return merged
@@ -285,6 +306,10 @@ def validate_merged(before_doc, guards_doc, merged_doc):
     for guard in guards:
         if by_sid.get(guard["Sid"]) != guard:
             raise BucketGuardError("merged-policy-invalid")
+    # The previous policy Id (presence and value) must survive intact.
+    if ("Id" in before_doc) != ("Id" in merged_doc) or (
+            "Id" in before_doc and before_doc["Id"] != merged_doc["Id"]):
+        raise BucketGuardError("merged-policy-invalid")
     return True
 
 
@@ -297,7 +322,33 @@ def verify_readback(merged_doc, readback_doc):
     if sorted(_canonical(row) for row in merged) != sorted(
             _canonical(row) for row in readback):
         raise BucketGuardError("readback-mismatch")
+    # The policy Id preserved into the merged document must come
+    # back in the readback exactly (presence and value).
+    if ("Id" in merged_doc) != ("Id" in readback_doc) or (
+            "Id" in merged_doc and merged_doc["Id"] != readback_doc["Id"]):
+        raise BucketGuardError("readback-mismatch")
     return True
+
+
+def _object_no_duplicates(pairs):
+    """``object_pairs_hook`` rejecting any duplicated JSON key.
+
+    ``json.loads`` silently keeps only the last value of a repeated
+    key, so a document with two ``Statement`` fields would drop the
+    first list (and any Deny in it) without a trace. Raising here --
+    at every nesting level, before the merge and again on the
+    readback -- makes such a document invalid instead of truncated.
+    """
+    row = {}
+    for key, value in pairs:
+        if key in row:
+            raise ValueError("duplicate-json-key")
+        row[key] = value
+    return row
+
+
+def strict_json_loads(text):
+    return json.loads(text, object_pairs_hook=_object_no_duplicates)
 
 
 def load_policy_file(path, *, what):
@@ -308,7 +359,7 @@ def load_policy_file(path, *, what):
     if not raw.strip():
         raise BucketGuardError("empty-" + what + "-policy")
     try:
-        doc = json.loads(raw.decode("utf-8"))
+        doc = strict_json_loads(raw.decode("utf-8"))
     except (UnicodeError, ValueError):
         raise BucketGuardError("invalid-" + what + "-policy") from None
     if type(doc) is not dict:

@@ -60,15 +60,48 @@ CLOUDTRAIL_SOURCES = ("ssm.amazonaws.com", "ssmmessages.amazonaws.com")
 MAX_EXPORT_PAGES = 10000
 
 
+def _object_no_duplicates(pairs):
+    """Strict ``object_pairs_hook``: any duplicated key, any level."""
+    row = {}
+    for key, value in pairs:
+        if key in row:
+            raise ValueError("duplicate-json-key")
+        row[key] = value
+    return row
+
+
+def _has_control(value):
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _event_attributable(row):
+    """Time, source and name present and well-typed (meter aliases)."""
+    try:
+        _stamp(_field(row, "eventTime", "event_time", "timestamp",
+                      "time", "date"))
+        source = _field(row, "eventSource", "event_source", "source")
+        name = _field(row, "eventName", "event_name", "name")
+    except MeterError:
+        return False
+    for value in (source, name):
+        if (type(value) is not str or not value.strip()
+                or value != value.strip() or _has_control(value)):
+            return False
+    return True
+
+
 def parse_cloudtrail_page(raw):
     """Validate one exported CloudTrail page; return ``(events, token)``.
 
-    Exactly one JSON object per page (concatenated documents are
-    rejected by the strict parser), ``Events`` must be a list of
-    objects, and ``NextToken`` -- when present at all -- must be a
-    non-empty string without surrounding whitespace. ``NextToken:
-    false`` (or null/a number) is invalid, never an implicit
-    end-of-pages: only an absent token ends pagination.
+    Exactly one JSON object per page under the strict parser
+    (concatenated documents and duplicated keys at any level are
+    rejected), ``Events`` must be a list of attributable objects
+    (valid time, source and name -- an event that cannot be
+    attributed to a window/source/name aborts the export), and
+    ``NextToken`` -- when present at all -- must be a non-empty
+    string without surrounding whitespace or control characters.
+    ``NextToken: false`` (or null/a number) is invalid, never an
+    implicit end-of-pages: only an absent token ends pagination.
     """
     if isinstance(raw, bytes):
         try:
@@ -82,7 +115,7 @@ def parse_cloudtrail_page(raw):
     if not text.strip():
         raise MeterError("invalid-page-json")
     try:
-        doc = json.loads(text)
+        doc = json.loads(text, object_pairs_hook=_object_no_duplicates)
     except ValueError:
         raise MeterError("invalid-page-json") from None
     if type(doc) is not dict:
@@ -90,11 +123,13 @@ def parse_cloudtrail_page(raw):
     events = doc.get("Events")
     if type(events) is not list or any(type(row) is not dict for row in events):
         raise MeterError("invalid-page-events")
+    if any(not _event_attributable(row) for row in events):
+        raise MeterError("invalid-page-event-attribution")
     if "NextToken" not in doc:
         return events, None
     token = doc["NextToken"]
     if (type(token) is not str or not token or token != token.strip()
-            or any(ch.isspace() for ch in token)):
+            or any(ch.isspace() for ch in token) or _has_control(token)):
         raise MeterError("invalid-next-token")
     return events, token
 
@@ -275,8 +310,10 @@ def main(argv=None):
                         help="ISO-8601 window end (default: latest event time)")
     args = parser.parse_args(argv)
     try:
-        events = json.loads(Path(args.events).read_text(encoding="utf-8"))
-        costs = (json.loads(Path(args.costs).read_text(encoding="utf-8"))
+        events = json.loads(Path(args.events).read_text(encoding="utf-8"),
+                            object_pairs_hook=_object_no_duplicates)
+        costs = (json.loads(Path(args.costs).read_text(encoding="utf-8"),
+                            object_pairs_hook=_object_no_duplicates)
                  if args.costs else None)
         if args.as_of:
             as_of = args.as_of

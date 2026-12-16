@@ -157,4 +157,7 @@ class ClaimStore:
             raise ValueError("claim-read-unverified") from None
         finally:
             if body is not None:
-                body.close()
+                try:
+                    body.close()
+                except Exception:
+                    pass

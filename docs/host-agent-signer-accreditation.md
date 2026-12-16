@@ -156,7 +156,9 @@ las dos cosas, en este orden y antes de preparar ningún JSON: (1) que
 (`rc == 0` capturado en la misma línea, nunca fiado a un pipeline cuyo
 fallo se pierda), y (2) que su salida lista el token **completo**
 `--no-crl-dp-revocation-enabled` delimitado por espacio/fin de línea
-en la sinopsis (un prefijo de un token más largo no vale). Si
+o por los corchetes de la sinopsis (`[…]`/`--no-crl-…]`, sin aceptar
+sufijos: `--no-crl-dp-revocation-enabled-extra` no vale) en la
+sinopsis (un prefijo de un token más largo no vale). Si
 cualquiera de las dos falla, el
 procedimiento sale **no-cero antes de preparar el JSON o crear el
 anchor**; no seguir con el JSON como sustituto silencioso salvo
@@ -171,7 +173,7 @@ if [ "$rc" -ne 0 ]; then
   echo "STOP: create-trust-anchor help falló (rc=$rc); no crear el anchor"
   exit 1
 fi
-grep -Eq '(^|[[:space:]])--no-crl-dp-revocation-enabled([[:space:]]|$)' /tmp/bakata-ta-help.txt || {
+grep -Eq '(^|[[:space:]\[])--no-crl-dp-revocation-enabled([][:space:]]|$)' /tmp/bakata-ta-help.txt || {
   echo "STOP: el CLI no lista --no-crl-dp-revocation-enabled; actualizar antes de crear el anchor"
   exit 1
 }
@@ -288,7 +290,16 @@ salida vacía, JSON roto, `Statement: []` o statements inválidos
 prescinde de validarla; la política previa válida se conserva íntegra,
 statement a statement, en el merged. Se exige una política previa
 válida (JSON con `Version` y lista `Statement` no vacía, Sids únicos,
-acción/recurso/principal/condición con tipos válidos) y las seis
+acción/recurso/principal/condición con tipos válidos). La lectura es
+un parser JSON estricto (`object_pairs_hook`): una clave duplicada
+en cualquier nivel —en particular dos campos `Statement`, donde el
+parser habitual se quedaría solo con el último y perdería una Deny
+previa— aborta antes del merge y también en el readback, con cero
+puts y la lectura previa conservada íntegra; cada statement debe
+llevar exactamente uno de `Principal`/`NotPrincipal` con forma
+válida (ambos o ninguno abortan sin put); y el `Id` de la política
+previa, si lo hay, se preserva en el merged y se comprueba en el
+readback (si no puede preservarse, abortar antes del put). Y las seis
 Deny **comparadas en completo** contra la referencia canónica
 aprobada incluida en el repo
 (`infra/iam/bakata-host-agent-bucket-guards.approved.json`, fijada por
@@ -306,8 +317,11 @@ son la herramienta offline `infra/host-agent/host_agent_bucket_guards.py`
 (tests en `scripts/test_bci_host_agent_bucket_guards.py`: AccessDenied
 —también con stdout no vacío—, salida vacía, JSON roto,
 `Statement: []`, conflicto de Sid, acción cambiada, recurso a prefijo
-ajeno, condición eliminada, `Action: {}` y `Resource: false` producen
-cero puts).
+ajeno, condición eliminada, `Action: {}` y `Resource: false`,
+claves JSON duplicadas en cualquier nivel (dos `Statement`, dos
+`Sid`, también en el readback), statement sin `Principal`/
+`NotPrincipal` o con ambos, e `Id` no preservado/no re-verificado
+producen cero puts).
 
 La referencia aprobada vive **en el repo**, en
 `infra/iam/bakata-host-agent-bucket-guards.approved.json` (documento
@@ -832,11 +846,15 @@ export_cloudtrail_window() {
       page=$((page+1))
       if [ -z "$TOKEN" ]; then NEXT=(); else NEXT=(--next-token "$TOKEN"); fi
       # Cada página exige éxito explícito de la llamada Y validación
-      # estricta antes de tocar el acumulado: un único objeto JSON
-      # (documentos concatenados abortan), .Events lista de objetos,
-      # y NextToken solo ausente o cadena no vacía sin espacios
-      # (false/null/número abortan; un token repetido aborta). Una
-      # página fallida aborta la exportación entera (return 1).
+      # estricta antes de tocar el acumulado -- el mismo parser
+      # estricto que `host_agent_ssm_meter.parse_cloudtrail_page`:
+      # un único objeto JSON sin claves duplicadas en ningún nivel
+      # (documentos concatenados abortan), .Events lista de objetos
+      # con atribución suficiente (hora, fuente y nombre válidos),
+      # y NextToken solo ausente o cadena no vacía sin espacios ni
+      # caracteres de control (false/null/número abortan; un token
+      # repetido aborta). Una página fallida aborta la exportación
+      # entera (return 1).
       aws cloudtrail lookup-events --region us-east-1 \
         --lookup-attributes AttributeKey=EventSource,AttributeValue="$SRC" \
         --start-time "$T_MASK" --end-time "$T_CLOSE" \
@@ -849,10 +867,46 @@ export_cloudtrail_window() {
       python3 - "$out_prefix-$SRC-page-$page.json" \
           "$out_prefix-$SRC-page-$page.next-token" \
           > "$out_prefix-$SRC-page-$page.events.tmp" <<'PY' || page_rc=$?
-import json, sys
+import datetime as dt, json, sys
+def no_duplicates(pairs):
+    row = {}
+    for key, value in pairs:
+        if key in row:
+            raise ValueError("duplicate-json-key")
+        row[key] = value
+    return row
+def has_control(value):
+    return any(ord(c) < 0x20 or ord(c) == 0x7F for c in value)
+def field(row, *names):
+    for name in names:
+        if name in row and row[name] is not None:
+            return row[name]
+    raise ValueError("missing-field")
+def attributable(row):
+    try:
+        when = field(row, "eventTime", "event_time", "timestamp",
+                     "time", "date")
+        if isinstance(when, (int, float)) and not isinstance(when, bool):
+            dt.datetime.fromtimestamp(when, dt.timezone.utc)
+        elif isinstance(when, str):
+            parsed = dt.datetime.fromisoformat(
+                when.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                return False
+            parsed.astimezone(dt.timezone.utc)
+        else:
+            return False
+        for value in (field(row, "eventSource", "event_source", "source"),
+                      field(row, "eventName", "event_name", "name")):
+            if type(value) is not str or not value.strip() \
+                    or value != value.strip() or has_control(value):
+                return False
+    except (ValueError, OverflowError, OSError):
+        return False
+    return True
 raw = open(sys.argv[1], encoding="utf-8").read()
 try:
-    doc = json.loads(raw)
+    doc = json.loads(raw, object_pairs_hook=no_duplicates)
 except ValueError:
     sys.exit(1)
 if type(doc) is not dict:
@@ -860,10 +914,12 @@ if type(doc) is not dict:
 events = doc.get("Events")
 if type(events) is not list or any(type(r) is not dict for r in events):
     sys.exit(1)
+if any(not attributable(r) for r in events):
+    sys.exit(1)
 if "NextToken" in doc:
     tok = doc["NextToken"]
     if type(tok) is not str or not tok or tok != tok.strip() \
-            or any(c.isspace() for c in tok):
+            or any(c.isspace() for c in tok) or has_control(tok):
         sys.exit(1)
 else:
     tok = ""
@@ -872,7 +928,7 @@ for row in events:
     print(json.dumps(row, sort_keys=True, separators=(",", ":")))
 PY
       if [ "$page_rc" -ne 0 ]; then
-        echo "FAIL: página $page ($SRC) sin JSON único válido/.Events objetos/NextToken válido; ABORTAR acreditación"
+        echo "FAIL: página $page ($SRC) sin JSON único sin duplicadas/.Events objetos atribuibles/NextToken válido; ABORTAR acreditación"
         return 1
       fi
       cat "$out_prefix-$SRC-page-$page.events.tmp" \
@@ -913,10 +969,18 @@ PY
 }
 
 hash_events_file() {
-  # Huella de UNA fuente, con éxito de lectura comprobado: sin
-  # fichero o sin salida no hay hash y el llamador aborta.
+  # Huella de UNA fuente, con éxito de lectura comprobado
+  # directamente: el rc de `sha256sum` manda (sin pipeline cuyo
+  # fallo se pierda; una salida no vacía con rc != 0 --p. ej. 29--
+  # NO es un hash válido) y el resultado debe ser exactamente un
+  # SHA-256 de 64 hex. Sin fichero, sin rc=0 o sin 64 hex no hay
+  # hash y el llamador aborta.
+  local out hash
   [ -f "$1" ] || return 1
-  sha256sum -- "$1" | cut -d' ' -f1
+  out=$(sha256sum -- "$1") || return 1
+  hash=${out%% *}
+  printf '%s' "$hash" | grep -Eq '^[0-9a-f]{64}$' || return 1
+  printf '%s\n' "$hash"
 }
 
 sleep 300   # espera de entrega de CloudTrail tras T_CLOSE antes de exportar
@@ -967,11 +1031,15 @@ agente en `[T_MASK, T_CLOSE]`, y solo se declara tras paginar
 exportaciones consecutivas idénticas tras la espera de entrega (si la
 exportación no estabiliza, A12-6 no es PASS). Una sola página fallida o
 con JSON inválido **aborta la acreditación entera** (salida no-cero del
-procedimiento): cada página debe ser un único objeto JSON con
-`Events` de objetos, `NextToken` solo ausente o cadena válida no
-repetida, y la identidad entre exportaciones se comprueba **por
-fuente** (`ssm.amazonaws.com` y `ssmmessages.amazonaws.com` por
-separado) con hashes leídos con éxito de ambas — la misma lógica
+procedimiento): cada página debe ser un único objeto JSON sin
+claves duplicadas en ningún nivel, con `Events` de objetos
+atribuibles (hora, fuente y nombre válidos), `NextToken` solo
+ausente o cadena válida sin control no repetida, y la identidad
+entre exportaciones se comprueba **por fuente**
+(`ssm.amazonaws.com` y `ssmmessages.amazonaws.com` por separado)
+con hashes de 64 hex cuyo `sha256sum` salió con rc=0 comprobado
+directamente (una salida con rc=29 no se acepta aunque no venga
+vacía) — la misma lógica
 está implementada offline en
 `host_agent_ssm_meter.collect_cloudtrail_events` /
 `exports_identical` con dobles de página. A-12 jamás puede dar PASS

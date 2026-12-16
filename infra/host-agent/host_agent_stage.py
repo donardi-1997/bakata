@@ -683,7 +683,10 @@ class StageExecutor:
             return raw
         finally:
             if body is not None:
-                body.close()
+                try:
+                    body.close()
+                except Exception:
+                    pass
 
     # -- archive -----------------------------------------------------------
 

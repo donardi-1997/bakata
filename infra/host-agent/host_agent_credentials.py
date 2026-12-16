@@ -38,6 +38,7 @@ printed. This module imports no AWS SDK.
 import argparse
 import configparser
 import datetime as dt
+import errno
 import hashlib
 import json
 import os
@@ -129,7 +130,12 @@ def validate_config(doc):
     """Validate one provisioned config document; return a normalized copy."""
     if type(doc) is not dict or not _REQUIRED <= set(doc) or not set(doc) <= _FIELDS:
         raise CredentialsError("invalid-provisioned-config")
-    if doc.get("schema") != SCHEMA or doc.get("role") not in ROLES:
+    # Type-check ``role`` before the set-membership test: an
+    # unhashable value (``role: []``) would raise TypeError from
+    # ``in ROLES`` instead of the closed CredentialsError, and a
+    # caller catching TypeError could fall back to another config.
+    if doc.get("schema") != SCHEMA or type(doc.get("role")) is not str \
+            or doc.get("role") not in ROLES:
         raise CredentialsError("invalid-provisioned-config")
     command = doc.get("signer_command")
     if (type(command) is not list or not command
@@ -323,11 +329,99 @@ def _effective_owner_uid(config, expected_uid):
     return config.get("owner_uid")
 
 
+_UID_SKIP = object()
+
+
+def _validate_custody_info(info, *, expected_uid=None, require_mode=False):
+    """Validate one stat result (lstat or fstat) for managed custody."""
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise CredentialsError("credentials-custody-invalid")
+    if require_mode and stat.S_IMODE(info.st_mode) != 0o600:
+        raise CredentialsError("credentials-custody-invalid")
+    uid_expected = expected_uid
+    if uid_expected is None and os.name == "posix":
+        geteuid = getattr(os, "geteuid", None)
+        uid_expected = geteuid() if geteuid is not None else None
+    if uid_expected is not None and uid_expected is not _UID_SKIP \
+            and info.st_uid != uid_expected:
+        raise CredentialsError("credentials-custody-invalid")
+    return info
+
+
+def _read_custody_bytes(path, *, expected_uid=None, require_mode=None):
+    """Open a managed file once and read it from that same descriptor.
+
+    POSIX opens use ``O_NOFOLLOW`` so a symlink is never followed;
+    ``fstat`` on the open descriptor (type, mode, owner) is checked
+    and the bytes are read from the very descriptor that was checked
+    -- there is no check-then-reopen window a substitution
+    (symlink to a 0644 file) could win. Where ``O_NOFOLLOW`` is
+    unavailable the path is lstat-validated first and the opened
+    descriptor must still describe that same inode. A missing file
+    is ``credentials-unavailable``; a present file with bad custody
+    is ``credentials-custody-invalid``.
+    """
+    if require_mode is None:
+        require_mode = os.name == "posix"
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    have_nofollow = hasattr(os, "O_NOFOLLOW")
+    pre = None
+    if have_nofollow:
+        flags |= os.O_NOFOLLOW
+    else:
+        try:
+            pre = os.lstat(path)
+        except OSError:
+            raise CredentialsError("credentials-unavailable") from None
+        _validate_custody_info(pre, expected_uid=expected_uid,
+                               require_mode=require_mode)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        raise CredentialsError("credentials-unavailable") from None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise CredentialsError("credentials-custody-invalid") from None
+        # Any other open failure of a present path (permission, a
+        # swapped-in non-regular file, ...) fails closed the same
+        # way a missing managed file does.
+        try:
+            os.lstat(path)
+        except OSError:
+            raise CredentialsError("credentials-unavailable") from None
+        raise CredentialsError("credentials-custody-invalid") from None
+    try:
+        info = os.fstat(fd)
+        _validate_custody_info(info, expected_uid=expected_uid,
+                               require_mode=require_mode)
+        if pre is not None and (getattr(info, "st_ino", None) != getattr(
+                pre, "st_ino", None) or getattr(info, "st_dev", None)
+                != getattr(pre, "st_dev", None)):
+            raise CredentialsError("credentials-custody-invalid")
+        chunks = []
+        total = 0
+        while total <= MAX_SIGNER_BYTES:
+            chunk = os.read(fd, 8192)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        return b"".join(chunks)
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 def _read_meta(path, *, expected_uid=None, now=None, ttl_seconds=None,
                _lstat=None):
     """Read the sidecar only after custody validation of the sidecar.
 
-    A missing sidecar is ``None`` (the caller refreshes or fails
+    The sidecar is opened once (``O_NOFOLLOW`` on POSIX), validated
+    with ``fstat`` on that descriptor and read from it, so a swap
+    after any path check (symlink to a 0644 file) is rejected. A
+    missing sidecar is ``None`` (the caller refreshes or fails
     unavailable). A present sidecar with bad custody (symlink, mode
     other than exactly 0600 on POSIX, unexpected owner) raises
     ``credentials-custody-invalid``; an expiry outside ``(now,
@@ -336,21 +430,48 @@ def _read_meta(path, *, expected_uid=None, now=None, ttl_seconds=None,
     ``None`` so ``ensure`` can refresh it from the signer, while
     ``read_managed_credentials`` treats ``None`` as unavailable.
     """
-    lstat = _lstat or os.lstat
+    if _lstat is not None:
+        try:
+            injected = _lstat(path)
+        except OSError:
+            return None
+        _validate_custody_info(injected, expected_uid=expected_uid,
+                               require_mode=True)
+        # Injected-stat seam (tests): custody was judged on the
+        # injected result; the actual read still goes through one
+        # descriptor and never follows a symlink on POSIX.
+        read_uid = _UID_SKIP
+        read_require_mode = False
+    else:
+        read_uid = expected_uid
+        read_require_mode = None
+    if _lstat is None:
+        # Path custody pre-check (defence in depth; the descriptor
+        # read below re-validates by fstat, so a substitution after
+        # this check is still rejected).
+        try:
+            _check_credentials_custody(path, expected_uid=expected_uid)
+        except CredentialsError as exc:
+            if exc.code == "credentials-unavailable":
+                return None
+            raise
     try:
-        lstat(path)
-    except OSError:
-        return None
-    _check_credentials_custody(path, expected_uid=expected_uid, _lstat=_lstat)
+        raw = _read_custody_bytes(path, expected_uid=read_uid,
+                                  require_mode=read_require_mode)
+    except CredentialsError as exc:
+        if exc.code == "credentials-unavailable":
+            return None
+        raise
     try:
-        row = json.loads(Path(path).read_bytes().decode("utf-8"))
-    except (OSError, UnicodeError, ValueError):
+        row = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError):
         return None
     if type(row) is not dict or set(row) != {
             "schema", "role", "access_key_id", "expires_at", "profile_arn",
             "generation"}:
         return None
-    if row.get("schema") != META_SCHEMA or row.get("role") not in ROLES:
+    if row.get("schema") != META_SCHEMA or type(row.get("role")) is not str \
+            or row.get("role") not in ROLES:
         return None
     try:
         expiry = _parse_expiry(row.get("expires_at"))
@@ -394,26 +515,14 @@ def _check_credentials_custody(path, *, expected_uid=None, _lstat=None):
         info = (_lstat or os.lstat)(path)
     except OSError:
         raise CredentialsError("credentials-unavailable") from None
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-        raise CredentialsError("credentials-custody-invalid")
-    if os.name == "posix" or _lstat is not None:
-        if stat.S_IMODE(info.st_mode) != 0o600:
-            raise CredentialsError("credentials-custody-invalid")
-    uid_expected = expected_uid
-    if uid_expected is None and os.name == "posix":
-        geteuid = getattr(os, "geteuid", None)
-        uid_expected = geteuid() if geteuid is not None else None
-    if uid_expected is not None and info.st_uid != uid_expected:
-        raise CredentialsError("credentials-custody-invalid")
-    return info
+    return _validate_custody_info(
+        info, expected_uid=expected_uid,
+        require_mode=(os.name == "posix" or _lstat is not None))
 
 
-def _read_ini_terna(path):
-    """Parse the managed shared-credentials INI; require the exact terna."""
-    try:
-        raw = Path(path).read_bytes()
-    except OSError:
-        raise CredentialsError("credentials-unavailable") from None
+def _read_ini_terna(path, *, expected_uid=None):
+    """Parse the managed INI from one custody-validated descriptor."""
+    raw = _read_custody_bytes(path, expected_uid=expected_uid)
     return _read_ini_terna_from_raw(raw)
 
 
@@ -478,11 +587,12 @@ def read_managed_credentials(config_or_path, *, role=None, now=None,
     if (meta is None or meta["role"] != config["role"]
             or meta["profile_arn"] != config["profile_arn"]):
         raise CredentialsError("credentials-unavailable")
+    # Single-descriptor custody read: validated by fstat on the
+    # opened file and read from that same descriptor (no reopen
+    # window for a symlink/mode substitution to win). The path
+    # pre-check is defence in depth only.
     _check_credentials_custody(cred_file, expected_uid=owner_uid)
-    try:
-        raw = cred_file.read_bytes()
-    except OSError:
-        raise CredentialsError("credentials-unavailable") from None
+    raw = _read_custody_bytes(cred_file, expected_uid=owner_uid)
     values = _read_ini_terna_from_raw(raw)
     if values["access_key_id"] != meta["access_key_id"]:
         raise CredentialsError("credentials-invalid")
@@ -582,29 +692,39 @@ def ensure(config_or_path, *, role=None, now=None, runner=None,
         raise
     if (meta is not None and meta["role"] == config["role"]
             and meta["profile_arn"] == config["profile_arn"]
-            and cred_file.is_file() and not cred_file.is_symlink()
             and meta["expires_at"] - wall > margin):
         # Fail closed on bad custody or a mismatched/mixed-generation
         # terna instead of trusting the sidecar alone: a fresh-looking
         # sidecar next to a 0700/group-readable/foreign-owned
         # credentials file, one naming a different access key, or one
         # whose bytes do not digest to the sidecar generation, is
-        # never served.
+        # never served. The terna is read through one custody-
+        # validated descriptor, so a symlink/mode substitution after
+        # any path check is rejected the same way. A merely *missing*
+        # credentials file falls through to the signer refresh below
+        # (the pair is regenerated atomically); bad custody revokes.
         try:
-            _check_credentials_custody(cred_file, expected_uid=owner_uid)
+            _check_credentials_custody(cred_file,
+                                       expected_uid=owner_uid)
+            raw = _read_custody_bytes(cred_file, expected_uid=owner_uid)
+        except CredentialsError as exc:
+            if exc.code == "credentials-unavailable":
+                raw = None
+            else:
+                _revoke(config, fsync_dir)
+                raise
+        if raw is not None:
             try:
-                raw = cred_file.read_bytes()
-            except OSError:
-                raise CredentialsError("credentials-unavailable") from None
-            if _read_ini_terna_from_raw(raw)["access_key_id"] != (
-                    meta["access_key_id"]):
-                raise CredentialsError("credentials-invalid")
-            if hashlib.sha256(raw).hexdigest() != meta["generation"]:
-                raise CredentialsError("credentials-invalid")
-        except CredentialsError:
-            _revoke(config, fsync_dir)
-            raise
-        return _metadata(config, meta["access_key_id"], meta["expires_at"])
+                if _read_ini_terna_from_raw(raw)["access_key_id"] != (
+                        meta["access_key_id"]):
+                    raise CredentialsError("credentials-invalid")
+                if hashlib.sha256(raw).hexdigest() != meta["generation"]:
+                    raise CredentialsError("credentials-invalid")
+            except CredentialsError:
+                _revoke(config, fsync_dir)
+                raise
+            return _metadata(config, meta["access_key_id"],
+                             meta["expires_at"])
 
     argv = _argv(config)
     if not Path(argv[0]).is_file():

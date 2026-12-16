@@ -125,6 +125,54 @@ class FakeS3:
             ChecksumAlgorithm="SHA256", **extra)
 
 
+class ShortBody:
+    """Body whose read() returns fewer bytes than ContentLength
+    advertises, without raising (premature EOF)."""
+
+    def __init__(self, raw):
+        self._raw = raw[:-1] if raw else raw
+
+    def read(self, size=-1):
+        return self._raw
+
+    def close(self):
+        pass
+
+
+class CloseTimeoutBody:
+    """Valid body whose close() times out (must not mask the read)."""
+
+    def __init__(self, raw):
+        self._stream = io.BytesIO(raw)
+
+    def read(self, size=-1):
+        return self._stream.read(size)
+
+    def close(self):
+        raise TimeoutError("body-close-timeout")
+
+
+def truncate_key_bodies(s3, key):
+    """Wrap ``s3.get_object``: ``key`` reads come back short.
+
+    Returns the enabled flag dict; set ``flag["on"] = False`` to
+    restore full reads. ContentLength/Checksum stay those of the
+    full object, exactly like a premature-EOF transport body.
+    """
+    original = s3.get_object
+    flag = {"on": True}
+
+    def wrapped(**kwargs):
+        obj = original(**kwargs)
+        if flag["on"] and kwargs.get("Key") == key:
+            obj = dict(obj)
+            obj["Body"] = ShortBody(obj["Body"].read())
+        return obj
+
+    s3.get_object = wrapped
+    return flag
+
+
 class FakeLocks:
     """Shared exclusivity across LocalState instances in one test process."""
 
@@ -1235,6 +1283,152 @@ class AgentRuntimeTests(unittest.TestCase):
         result = agent.process(delivery(self.s3))
         self.assertEqual(result["reason"], "clock-not-synchronized")
         self.assertEqual(len(calls), 1)
+
+    def test_short_slot_body_initial_read_is_unavailable_not_invalid(self):
+        publish(self.s3, operation())
+        agent, local, _clock, calls = make_agent(self.s3, self.root)
+        flag = truncate_key_bodies(self.s3, slot.slot_key(HOST))
+        outcome = slot.poll_once(agent.slot)
+        self.assertEqual(outcome["state"], "unavailable")
+        self.assertEqual(outcome["reason"], "slot-unavailable")
+        results = slot.run_poll(agent.slot, agent.process, cycles=1,
+                                sleeper=lambda seconds: None,
+                                invalid=agent.quarantine_invalid)
+        self.assertEqual(results[0]["state"], "unavailable")
+        # Pending, never quarantined or consumed over a short body.
+        self.assertEqual(list((self.root / "quarantine").iterdir()), [])
+        self.assertEqual(calls, [])
+        flag["on"] = False
+        result = agent.process(delivery(self.s3))
+        self.assertEqual(result["state"], "succeeded")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+
+    def test_short_slot_body_under_guard_stays_pending(self):
+        publish(self.s3, operation())
+        agent, _local, _clock, calls = make_agent(self.s3, self.root)
+        row = delivery(self.s3)  # full initial read
+        flag = truncate_key_bodies(self.s3, slot.slot_key(HOST))
+        result = agent.process(row)  # re-read under guard comes back short
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["reason"], "slot-unavailable")
+        self.assertIs(result["executed"], False)
+        self.assertEqual(calls, [])
+        self.assertNotIn(slot.claim_key(HOST, OP), self.s3.objects)
+        self.assertEqual(list((self.root / "quarantine").iterdir()), [])
+        flag["on"] = False
+        recovered = agent.process(row)
+        self.assertEqual(recovered["state"], "succeeded")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+
+    def test_short_approval_body_stays_pending(self):
+        publish(self.s3, operation())
+        agent, _local, _clock, calls = make_agent(self.s3, self.root)
+        row = delivery(self.s3)
+        flag = truncate_key_bodies(
+            self.s3, slot.approval_key(HOST, OP))
+        result = agent.process(row)
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["reason"], "approval-unavailable")
+        self.assertEqual(calls, [])
+        self.assertNotIn(slot.claim_key(HOST, OP), self.s3.objects)
+        self.assertEqual(list((self.root / "quarantine").iterdir()), [])
+        flag["on"] = False
+        recovered = agent.process(row)
+        self.assertEqual(recovered["state"], "succeeded")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+        self.assertEqual(len(self.s3.objects[slot.receipt_key(HOST, OP)]), 1)
+
+    def test_receipt_read_close_timeout_does_not_mask_result(self):
+        publish(self.s3, operation())
+        agent, _local, _clock, _calls = make_agent(self.s3, self.root)
+        self.assertEqual(agent.process(delivery(self.s3))["state"],
+                         "succeeded")
+        original = self.s3.get_object
+
+        def wrapped(**kwargs):
+            obj = original(**kwargs)
+            if kwargs.get("Key") == slot.receipt_key(HOST, OP):
+                obj = dict(obj)
+                obj["Body"] = CloseTimeoutBody(obj["Body"].read())
+            return obj
+
+        self.s3.get_object = wrapped
+        # Valid read result survives the close() timeout.
+        stored = receipt.ReceiptStore(self.s3, HOST).read(OP)
+        self.assertEqual(stored["row"]["operation_id"], OP)
+        # Short-body read stays a pending ValueError, not the
+        # close timeout escaping as a new failure.
+        def wrapped_short(**kwargs):
+            obj = original(**kwargs)
+            if kwargs.get("Key") == slot.receipt_key(HOST, OP):
+                obj = dict(obj)
+                body = ShortBody(obj["Body"].read())
+
+                class ShortCloseBoom:
+                    def read(self, size=-1):
+                        return body.read(size)
+
+                    def close(self):
+                        raise TimeoutError("body-close-timeout")
+
+                obj["Body"] = ShortCloseBoom()
+            return obj
+
+        self.s3.get_object = wrapped_short
+        with self.assertRaises(ValueError):
+            receipt.ReceiptStore(self.s3, HOST).read(OP)
+
+    def test_clock_jump_after_effect_persists_executed_before_exit(self):
+        publish(self.s3, operation())
+        clock = FakeClock()
+        calls = []
+
+        def jumping(op):
+            calls.append(op)
+            clock.jump_wall(-30)
+            return stub_observation(op, clock)
+
+        agent, local, _clock, _calls = make_agent(
+            self.s3, self.root, observe_fn=jumping, clock=clock)
+        row = delivery(self.s3)
+        first = agent.process(row)
+        self.assertEqual(first["state"], "blocked")
+        self.assertEqual(first["reason"], "clock-not-synchronized")
+        self.assertIs(first["executed"], True)
+        self.assertEqual(len(calls), 1)
+        # The effect mark was persisted before the clock exit.
+        self.assertTrue(local.effect_recorded(OP))
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
+        # Restart with a sane clock reconciles with executed=True,
+        # still exactly one claim and one effect.
+        agent2, _local2, _clock2, calls2 = make_agent(self.s3, self.root)
+        second = agent2.process(row)
+        self.assertEqual(second["state"], "blocked")
+        self.assertEqual(second["reason"], "entry-already-consumed")
+        self.assertIs(second["executed"], True)
+        self.assertIsNotNone(second["receipt"])
+        self.assertEqual(calls2, [])
+        self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+        self.assertEqual(len(self.s3.objects[slot.receipt_key(HOST, OP)]), 1)
+
+    def test_unconfirmed_effect_mark_keeps_receipt_pending(self):
+        publish(self.s3, operation())
+        agent, local, _clock, calls = make_agent(self.s3, self.root)
+
+        def boom(operation_id, stamp):
+            raise state.StateError("effect-write-failed")
+
+        local.record_effect = boom
+        result = agent.process(delivery(self.s3))
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["reason"], "receipt-reconciliation-required")
+        self.assertIs(result["executed"], True)
+        self.assertEqual(len(calls), 1)
+        # Nothing sealed: pending/unknown, signal not closable.
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
 
     def test_observe_timeout_seals_blocked_receipt_once(self):
         publish(self.s3, operation())

@@ -152,6 +152,12 @@ def _read_body(obj, version_id, *, what):
         raw = body.read(envelope.MAX_BYTES + 1)
     except Exception:
         raise _BodyTransportError("body-read-transport") from None
+    if type(raw) is bytes and len(raw) < size:
+        # Premature EOF without an exception: the transport ended
+        # early (ContentLength still advertises the full object), so
+        # the object was never shown invalid -- recoverable, never
+        # quarantined or consumed over a short body.
+        raise _BodyTransportError("body-read-short")
     if (type(raw) is not bytes or len(raw) != size
             or obj.get("ChecksumSHA256") != envelope.checksum(raw)):
         raise SlotInvalid("invalid-" + what + "-integrity", version_id=version_id)

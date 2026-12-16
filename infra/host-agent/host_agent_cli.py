@@ -131,7 +131,15 @@ def _provisioned_credentials(expected_role=None, credentials_config=None,
     pair with full custody/generation/TTL validation. Any failure
     raises ``CredentialsError``: there is no fallback session.
     """
-    if credentials_config is not None and not credentials_config:
+    # Validate argument types before anything else: a non-string
+    # role/config (e.g. ``[]``) must fail closed here, never raise a
+    # TypeError a retry could turn into a default/alternate session.
+    if expected_role is not None and not isinstance(expected_role, str):
+        raise credentials_helper.CredentialsError(
+            "invalid-provisioned-config")
+    if credentials_config is not None and (
+            not isinstance(credentials_config, str)
+            or not credentials_config):
         raise credentials_helper.CredentialsError(
             "credentials-config-required")
     config_path = credentials_config
@@ -147,16 +155,6 @@ def _provisioned_credentials(expected_role=None, credentials_config=None,
         config_path, role=expected_role)
     _neutralize_aws_env(meta["credentials_file"])
     return meta
-
-
-def _call_provisioned(expected_role, credentials_config, required):
-    """Call ``_provisioned_credentials`` tolerating old test doubles
-    that only accept the expected-role argument."""
-    try:
-        return _provisioned_credentials(
-            expected_role, credentials_config, required=required)
-    except TypeError:
-        return _provisioned_credentials(expected_role)
 
 
 _LAST_CLIENT_GENERATION = None
@@ -177,6 +175,13 @@ def _helper_session(meta, profile=None):
     """A boto3 Session from the helper terna, never the default chain."""
     import boto3
     if meta is not None:
+        # Build only from the already-validated managed-file terna:
+        # a malformed terna fails closed here instead of degrading
+        # into a default-chain session.
+        for name in ("access_key_id", "secret_access_key", "session_token"):
+            if not isinstance(meta.get(name), str) or not meta[name]:
+                raise credentials_helper.CredentialsError(
+                    "credentials-invalid")
         return boto3.Session(
             aws_access_key_id=meta["access_key_id"],
             aws_secret_access_key=meta["secret_access_key"],
@@ -194,23 +199,28 @@ def _client(profile=None, expected_role=None, credentials_config=None,
     meta = _provisioned_credentials(
         expected_role, credentials_config,
         required=required or credentials_config is not None)
-    # Associate the client being built with the exact credential
-    # generation it was constructed from, so the rotation refresher
-    # can tell a rotation that happens before the very first cycle.
-    _LAST_CLIENT_GENERATION = _generation_key(meta)
     session = _helper_session(meta, profile)
-    return session.client(
+    client = session.client(
         "s3", region_name=slot.REGION,
         config=Config(connect_timeout=5, read_timeout=10,
                       retries={"total_max_attempts": 1}))
+    # Associate the client with its credential generation only after
+    # the session/client exchange succeeded, so the rotation
+    # refresher can tell a rotation that happens before the very
+    # first cycle -- and a failed build never records a generation
+    # no live client was actually built from.
+    _LAST_CLIENT_GENERATION = _generation_key(meta)
+    return client
 
 
 def _build_client(profile, expected_role, credentials_config=None):
-    """``_client`` tolerating test doubles with the old 2-arg shape."""
-    try:
-        return _client(profile, expected_role, credentials_config)
-    except TypeError:
-        return _client(profile, expected_role)
+    """Build always through the provisioned-config route.
+
+    No TypeError retry with fewer arguments: a failing factory must
+    propagate (the cycle aborts unavailable), never rebuild a
+    default/alternate-config session.
+    """
+    return _client(profile, expected_role, credentials_config)
 
 
 _UNSET = object()
@@ -237,8 +247,8 @@ def _rotation_refresher(expected_role, profile, rebuild, *,
             else initial_key}
 
     def before_cycle():
-        meta = _call_provisioned(expected_role, credentials_config,
-                                 required)
+        meta = _provisioned_credentials(
+            expected_role, credentials_config, required=required)
         if meta is None:
             if required:
                 raise credentials_helper.CredentialsError(
@@ -246,9 +256,20 @@ def _rotation_refresher(expected_role, profile, rebuild, *,
             return
         key = _generation_key(meta)
         if seen["key"] is None:
+            # The initial client's generation is unknown (no
+            # generation was recorded for the client in hand): it
+            # must never be silently adopted as current. Rebuild
+            # onto the validated terna before any read; a failed
+            # rebuild propagates (cycle unavailable, generation
+            # still unknown) and is retried next cycle.
+            rebuild()
             seen["key"] = key
             return
         if key != seen["key"]:
+            # Update the generation only after a successful rebuild:
+            # if it fails, the exception aborts this cycle as
+            # unavailable with no read on the old client, and the
+            # next cycle retries the exchange.
             rebuild()
             seen["key"] = key
 
@@ -278,9 +299,9 @@ def _default_session_policy_client_factory(host_id, profile=None,
     def factory(operation):
         import boto3
         from botocore.config import Config
-        meta = _call_provisioned(
+        meta = _provisioned_credentials(
             expected_role, credentials_config,
-            required or credentials_config is not None)
+            required=required or credentials_config is not None)
         if meta is None and (required or credentials_config is not None):
             # Provisioned mode never falls back to a default-chain
             # session for STS/base: the runtime blocks the delivery

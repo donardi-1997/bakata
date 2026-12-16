@@ -297,6 +297,141 @@ class BucketGuardMergeTests(unittest.TestCase):
         reordered["Statement"] = list(reversed(reordered["Statement"]))
         self.assertTrue(guards.verify_readback(merged, reordered))
 
+    def test_duplicate_statement_key_produces_zero_puts_and_preserves_before(self):
+        # Two top-level `Statement` fields: a lenient parser keeps
+        # only the last list and would drop the Deny (and make the
+        # readback PASS over the truncated merged policy). The
+        # strict parser must abort: zero puts, no merged file, and
+        # the previous document byte-for-byte intact.
+        deny = guard("DenyHostAgentDeletion")
+        allow = {"Sid": "ExistingAllow", "Effect": "Allow",
+                 "Principal": {"AWS": "arn:aws:iam::765761474007:role/Control"},
+                 "Action": ["s3:GetObject"],
+                 "Resource": ["arn:aws:s3:::" + BUCKET + "/other/*"]}
+        raw = (
+            '{"Version":"2012-10-17","Statement":['
+            + json.dumps(deny) + "],"
+            '"Statement":[' + json.dumps(allow) + "]}")
+        before = self._write("before.json", raw)
+        original = before.read_bytes()
+        approved = self._write("guards.json", approved_guards())
+        rc, exists = self._run_chain(before, approved)
+        self.assertEqual(rc, 1)
+        self.assertFalse(exists)
+        self.assertEqual(self.put_calls, [])
+        self.assertEqual(before.read_bytes(), original)
+        # The same rejection applies to a duplicated key nested
+        # inside a statement (two Sid fields).
+        nested = (
+            '{"Version":"2012-10-17","Statement":[{"Sid":"X",'
+            '"Sid":"DenyHostAgentDeletion","Effect":"Deny",'
+            '"Principal":"*","Action":"s3:PutObject",'
+            '"Resource":"arn:aws:s3:::' + BUCKET + "/" + PREFIX
+            + 'claims/*"}]}')
+        before2 = self._write("before2.json", nested)
+        rc, exists = self._run_chain(before2, approved)
+        self.assertEqual(rc, 1)
+        self.assertFalse(exists)
+        self.assertEqual(self.put_calls, [])
+
+    def test_duplicate_key_in_readback_is_not_pass(self):
+        merged = guards.merge_guards(before_policy(), approved_guards())
+        good = json.dumps(merged)
+        # Readback with a duplicated Statement key (last one wins
+        # under a lenient parser and would PASS) must be rejected.
+        dup = good[:-1] + ',"Statement":[]}'
+        with self.assertRaises(ValueError):
+            guards.strict_json_loads(dup)
+        readback = self._write("readback.json", dup)
+        merged_path = self._write("merged.json", merged)
+        rc = guards.main(["verify", "--merged", str(merged_path),
+                          "--readback", str(readback)])
+        self.assertEqual(rc, 1)
+
+    def test_not_principal_exactly_one_required(self):
+        cases = []
+        both = before_policy()
+        both["Statement"][0] = dict(both["Statement"][0],
+                                    NotPrincipal={"AWS": "*"})
+        cases.append(both)
+        neither = before_policy()
+        row = dict(neither["Statement"][0])
+        row.pop("Principal")
+        neither["Statement"][0] = row
+        cases.append(neither)
+        bad_form = before_policy()
+        bad_form["Statement"][0] = dict(bad_form["Statement"][0],
+                                        Principal={"AWS": []})
+        cases.append(bad_form)
+        bad_form2 = before_policy()
+        bad_form2["Statement"][0] = dict(bad_form2["Statement"][0],
+                                         NotPrincipal=123)
+        bad_form2["Statement"][0].pop("Principal")
+        cases.append(bad_form2)
+        for index, doc in enumerate(cases):
+            with self.subTest(case=index):
+                self.put_calls.clear()
+                merged = self.root / "merged.json"
+                if merged.exists():
+                    merged.unlink()
+                rc, exists = self._run_chain(
+                    self._write("before.json", doc),
+                    self._write("guards.json", approved_guards()))
+                self.assertEqual(rc, 1)
+                self.assertFalse(exists)
+                self.assertEqual(self.put_calls, [])
+        # A valid NotPrincipal-only previous statement merges fine.
+        ok = before_policy()
+        row = dict(ok["Statement"][0])
+        row.pop("Principal")
+        row["NotPrincipal"] = {"AWS": "arn:aws:iam::765761474007:role/Other"}
+        ok["Statement"][0] = row
+        rc, exists = self._run_chain(
+            self._write("before.json", ok),
+            self._write("guards.json", approved_guards()))
+        self.assertEqual(rc, 0)
+        self.assertTrue(exists)
+
+    def test_policy_id_preserved_and_verified_in_readback(self):
+        before_doc = before_policy()
+        before_doc["Id"] = "bakata-bucket-policy-1"
+        before = self._write("before.json", before_doc)
+        approved = self._write("guards.json", approved_guards())
+        rc, exists = self._run_chain(before, approved)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.put_calls, [1])
+        merged = json.loads((self.root / "merged.json").read_text())
+        self.assertEqual(merged["Id"], "bakata-bucket-policy-1")
+        # Readback must carry the same Id; a changed/missing Id is
+        # not a PASS even when every statement matches.
+        self.assertTrue(guards.verify_readback(merged, copy.deepcopy(merged)))
+        changed = copy.deepcopy(merged)
+        changed["Id"] = "different-id"
+        with self.assertRaises(guards.BucketGuardError):
+            guards.verify_readback(merged, changed)
+        missing = copy.deepcopy(merged)
+        missing.pop("Id")
+        with self.assertRaises(guards.BucketGuardError):
+            guards.verify_readback(merged, missing)
+        # An invalid Id type aborts before any put.
+        self.put_calls.clear()
+        bad = before_policy()
+        bad["Id"] = ["not-a-string"]
+        rc, exists = self._run_chain(
+            self._write("before.json", bad),
+            self._write("guards.json", approved_guards()))
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.put_calls, [])
+        # No Id before -> no Id in merged, and a readback inventing
+        # one is a mismatch.
+        merged_no_id = guards.merge_guards(before_policy(),
+                                           approved_guards())
+        self.assertNotIn("Id", merged_no_id)
+        invented = copy.deepcopy(merged_no_id)
+        invented["Id"] = "invented"
+        with self.assertRaises(guards.BucketGuardError):
+            guards.verify_readback(merged_no_id, invented)
+
     def test_signer_doc_chains_exclusive_temp_and_no_fallback(self):
         doc = (ROOT / "docs/host-agent-signer-accreditation.md").read_text(
             encoding="utf-8")
@@ -323,6 +458,13 @@ class BucketGuardMergeTests(unittest.TestCase):
         self.assertNotIn("la política queda intacta", section)
         self.assertIn("infra/iam/bakata-host-agent-bucket-guards.approved.json",
                       section)
+        # Strict duplicate-key parser, exactly-one principal and
+        # preserved Id are part of the §1.3 fail-closed contract.
+        self.assertIn("claves JSON duplicadas", section + doc)
+        self.assertIn("object_pairs_hook", section + doc)
+        self.assertIn("exactamente uno de `Principal`/`NotPrincipal`",
+                      section + doc)
+        self.assertIn("se preserva en el merged", section + doc)
 
 
 if __name__ == "__main__":
