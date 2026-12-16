@@ -53,11 +53,18 @@ El catálogo de fuentes de `Stage3MarketEvidenceContract::sourceCatalog()` es
 deliberadamente pequeño:
 
 * `google_trends_ui` — captura manual de la interfaz pública;
+* `google_trends_rss` — feed público oficial Trending Now (automatizable);
 * `meta_ads_library` — búsqueda manual en la biblioteca pública;
 * `tiktok_creative_center` — captura manual de la interfaz pública;
+* `tiktok_discovery_api` — API oficial con cuenta de anunciante autorizada;
 * `mercado_libre_web` — observación manual de listados;
+* `mercado_libre_api` — API oficial MCO con app y OAuth;
 * `stored_catalog` — snapshot interno ya almacenado;
 * `operator_review` — revisión manual con referencia privada.
+
+Cada fuente declara su modo real (`manual_snapshot`, `manual_review`,
+`internal_snapshot`, `official_public_feed`, `official_api`): una captura RSS o
+de API nunca se etiqueta como manual ni al revés.
 
 Los conectores son **preparadores de solicitud y validadores de artefacto**,
 no clientes HTTP:
@@ -212,6 +219,11 @@ Cada candidato se liga a un resultado Stage 2 exacto:
     "seasonality": {"status": "not_started", "finding": "unknown", "evidence_refs": [], "notes": ""},
     "product_risk": {"status": "not_started", "finding": "unknown", "evidence_refs": [], "notes": ""}
   },
+  "relevance": {
+    "match": "unreviewed",
+    "reviewed_by": null,
+    "reviewed_on": null
+  },
   "automated_queries": false,
   "commercial_authorized": false,
   "dispatch_authorized": false,
@@ -227,6 +239,11 @@ Reglas mínimas:
   manifiesto; `not_started` solo admite `unknown` y ninguna referencia;
 * `automated_queries`, publicación, despacho y autorización comercial deben
   ser `false`;
+* `relevance` declara la equivalencia revisada de la evidencia con el producto:
+  `unreviewed` (por defecto, sin revisor) o `exact|probable|unrelated` con
+  revisor y fecha de revisión no posterior a la captura. **Un manifiesto válido
+  no equivale a investigación comercial suficiente**: la aceptación del piloto
+  exige relevancia revisada y al menos una dimensión con evidencia;
 * el contrato no contiene números de demanda, competencia o saturación. Si
   una fuente entrega valores, se conservan en el artefacto privado y el
   manifiesto solo referencia el archivo exacto;

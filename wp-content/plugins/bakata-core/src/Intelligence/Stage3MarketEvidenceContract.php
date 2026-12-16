@@ -61,6 +61,24 @@ final class Stage3MarketEvidenceContract
             'url' => 'https://www.mercadolibre.com.co/',
             'limitations' => 'Listados y precios visibles; no ventas ni conversión.',
         ],
+        'google_trends_rss' => [
+            'label' => 'Google Trends RSS (Trending Now)',
+            'mode' => 'official_public_feed',
+            'url' => 'https://trends.google.com/trending/rss?geo=CO',
+            'limitations' => 'Términos en tendencia por geo con cubos de tráfico; no interés de un término ausente, volumen absoluto ni ventas.',
+        ],
+        'mercado_libre_api' => [
+            'label' => 'Mercado Libre API (MCO)',
+            'mode' => 'official_api',
+            'url' => 'https://api.mercadolibre.com/',
+            'limitations' => 'Listados y precios autorizados; cantidades referenciales, sin ventas reales; TyC exigen uso acotado y frescura.',
+        ],
+        'tiktok_discovery_api' => [
+            'label' => 'TikTok Discovery API',
+            'mode' => 'official_api',
+            'url' => 'https://business-api.tiktok.com/',
+            'limitations' => 'Top hashtags con cuenta de anunciante autorizada; no demanda ni ventas por producto.',
+        ],
         'stored_catalog' => [
             'label' => 'Catálogo local almacenado',
             'mode' => 'internal_snapshot',
@@ -112,7 +130,7 @@ final class Stage3MarketEvidenceContract
         if (!self::date($asOf) || !is_array($manifest)
             || !self::exactKeys($manifest, [
                 'schema', 'manifest_id', 'stage2_binding', 'captured_on',
-                'operator_ref', 'sources', 'dimensions',
+                'operator_ref', 'sources', 'dimensions', 'relevance',
                 'automated_queries', 'commercial_authorized',
                 'dispatch_authorized', 'publication_authorized',
             ])
@@ -154,6 +172,10 @@ final class Stage3MarketEvidenceContract
         if ($dimensions === null) {
             return null;
         }
+        $relevance = self::relevance($manifest['relevance'] ?? null, (string) $manifest['captured_on']);
+        if ($relevance === null) {
+            return null;
+        }
 
         return [
             'schema' => self::SCHEMA,
@@ -169,6 +191,7 @@ final class Stage3MarketEvidenceContract
             'operator_ref' => trim((string) $manifest['operator_ref']),
             'sources' => $sources,
             'dimensions' => $dimensions,
+            'relevance' => $relevance,
             'automated_queries' => false,
             'commercial_authorized' => false,
             'dispatch_authorized' => false,
@@ -299,6 +322,9 @@ final class Stage3MarketEvidenceContract
             'captured_on' => $validatedManifest['captured_on'],
             'operator_ref' => $validatedManifest['operator_ref'],
             'dimensions' => $dimensions,
+            // A valid manifest is not automatically sufficient research:
+            // the UI shows whether the evidence was reviewed as relevant.
+            'relevance' => $validatedManifest['relevance'],
             'commercial_authorization' => 'no',
         ];
     }
@@ -443,6 +469,7 @@ final class Stage3MarketEvidenceContract
                 'operator_ref' => trim($operatorRef),
                 'sources' => [],
                 'dimensions' => $dimensions,
+                'relevance' => ['match' => 'unreviewed', 'reviewed_by' => null, 'reviewed_on' => null],
             ];
         }
         $first = count(array_filter($entries, static fn(array $e): bool => $e['priority_band'] === 'pareto_1_first'));
@@ -504,6 +531,8 @@ final class Stage3MarketEvidenceContract
             'operator_ref' => $operatorRef,
             'sources' => $entry['sources'] ?? null,
             'dimensions' => $entry['dimensions'] ?? null,
+            'relevance' => $entry['relevance']
+                ?? ['match' => 'unreviewed', 'reviewed_by' => null, 'reviewed_on' => null],
             'automated_queries' => false,
             'commercial_authorized' => false,
             'dispatch_authorized' => false,
@@ -643,6 +672,38 @@ final class Stage3MarketEvidenceContract
             ];
         }
         return $out;
+    }
+
+    /**
+     * Reviewed equivalence of the captured evidence to this exact product.
+     * 'unreviewed' is the honest default and carries no reviewer; any other
+     * match requires the reviewer and a review date not after the capture.
+     */
+    private static function relevance(mixed $value, string $capturedOn): ?array
+    {
+        if (!is_array($value) || !self::exactKeys($value, ['match', 'reviewed_by', 'reviewed_on'])
+            || !is_string($value['match'] ?? null)
+            || !in_array($value['match'], ['unreviewed', 'exact', 'probable', 'unrelated'], true)
+        ) {
+            return null;
+        }
+        if ($value['match'] === 'unreviewed') {
+            if ($value['reviewed_by'] !== null || $value['reviewed_on'] !== null) {
+                return null;
+            }
+            return ['match' => 'unreviewed', 'reviewed_by' => null, 'reviewed_on' => null];
+        }
+        if (!self::token($value['reviewed_by'] ?? null, 128)
+            || !self::date($value['reviewed_on'] ?? null)
+            || (string) $value['reviewed_on'] > $capturedOn
+        ) {
+            return null;
+        }
+        return [
+            'match' => $value['match'],
+            'reviewed_by' => trim((string) $value['reviewed_by']),
+            'reviewed_on' => $value['reviewed_on'],
+        ];
     }
 
     private static function exactKeys(array $value, array $expected): bool
