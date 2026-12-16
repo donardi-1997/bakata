@@ -400,14 +400,90 @@ def verified(root, r, state, *, now):
     return result, archive_counts
 
 
+DELTA_COUNT_FIELDS = ("new", "removed", "modified", "unchanged", "previous",
+                      "current", "duplicates_collapsed", "excluded_non_host")
+HISTORY_COUNT_FIELDS = ("new", "updated", "unchanged", "duplicates")
+# Checkpoint fields that may carry catalog identities/values. Their public
+# projection is aggregate-only; the private values stay in the checkpoint.
+PRIVATE_STATE_FIELDS = ("last_delta", "last_history", "snapshots")
+
+
+def _aggregate_counts(value, fields, *, label):
+    if not isinstance(value, dict):
+        raise ValueError(f"Invalid private {label}")
+    result = {}
+    for name in fields:
+        count = value.get(name)
+        if type(count) is not int or count < 0:
+            raise ValueError(f"Invalid private {label}")
+        result[name] = count
+    return result
+
+
+def public_delta(delta):
+    """Aggregate-only projection of a private snapshot delta; never identities.
+
+    The comparator result (external ids, old/new field values, titles, SKUs,
+    warehouses) remains private in the checkpoint and window receipt. stdout,
+    the journal, status and reconciliation output receive only these counts.
+    """
+    if delta is None:
+        return None
+    if not isinstance(delta, dict) or delta.get("schema") != DELTA_SCHEMA:
+        raise ValueError("Invalid private delta")
+    return {"schema": DELTA_SCHEMA,
+            "previous_complete": bool(delta.get("previous_complete")),
+            "current_complete": bool(delta.get("current_complete")),
+            "absence_assessed": bool(delta.get("absence_assessed")),
+            "counts": _aggregate_counts(delta.get("counts"), DELTA_COUNT_FIELDS,
+                                        label="delta")}
+
+
+def public_history(history):
+    """Aggregate-only projection of per-window history counts."""
+    if history is None:
+        return None
+    counts = _aggregate_counts(history, HISTORY_COUNT_FIELDS, label="history")
+    return {**counts, "absence_assessed": bool(history.get("absence_assessed"))}
+
+
+def public_snapshots(snapshots):
+    """Frozen snapshot descriptors reduced to counts and page digests."""
+    result = []
+    for item in snapshots or []:
+        if (not isinstance(item, dict) or item.get("schema") != SNAPSHOT_SCHEMA
+                or type(item.get("sweep")) is not int or item["sweep"] < 1
+                or type(item.get("pages")) is not int or item["pages"] < 0
+                or type(item.get("unique_products")) is not int
+                or item["unique_products"] < 0
+                or item.get("terminal") is not True
+                or not isinstance(item.get("page_hashes"), list)
+                or any(not isinstance(digest, str)
+                       or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                       for digest in item["page_hashes"])):
+            raise ValueError("Invalid private snapshot descriptor")
+        result.append({"schema": SNAPSHOT_SCHEMA, "sweep": item["sweep"],
+                       "pages": item["pages"],
+                       "unique_products": item["unique_products"],
+                       "page_hashes": list(item["page_hashes"]),
+                       "terminal": True})
+    return result
+
+
 def status(root, *, now):
+    """Operational status: aggregates only, never catalog identities/values."""
     root = private_root(root)
     with ledger(root) as r:
         state = r._read(KEY)
         if state is None or state.get("schema") != "bakata-real-census-checkpoint-v1":
             raise ValueError("Missing real census checkpoint")
         result, archive = verified(root, r, state, now=now)
-        return {**state, "audit": result, "archive": archive,
+        public = {key: value for key, value in state.items()
+                  if key not in PRIVATE_STATE_FIELDS}
+        public["delta"] = public_delta(state.get("last_delta"))
+        public["last_history"] = public_history(state.get("last_history"))
+        public["snapshots"] = public_snapshots(state.get("snapshots"))
+        return {**public, "audit": result, "archive": archive,
                 "coverage_verified": False, "provider_total_verified": False,
                 "global_snapshot": False, "provider_calls_this_execution": 0}
 
@@ -688,8 +764,7 @@ def _latest_by_identity(rows, *, label):
         if key in seen:
             if seen[key] != digest:
                 raise ValueError(
-                    f"Conflicting {label} observations for identity {identity} "
-                    "at the same observed_at")
+                    f"Conflicting {label} observations at the same observed_at")
             collapsed += 1
             continue
         seen[key] = digest

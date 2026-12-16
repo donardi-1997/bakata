@@ -18,6 +18,13 @@ from intelligence.storage import encode
 from test_research_live_pilot import LivePilotTests
 
 
+def private_checkpoint(root):
+    """Private checkpoint state: the only place delta identities/values live."""
+    from intelligence.catalog_census_coordinator import KEY, ledger
+    with ledger(root) as receipts:
+        return receipts._read(KEY)
+
+
 class OfflineRuntime:
     """The real durable runtime/archive contracts; only transport/panel are fake."""
     def __init__(self, *, terminal=False, publish_error=False):
@@ -537,6 +544,71 @@ class RuntimeIntegrationTests(unittest.TestCase):
             "aws": {"sts": "verified", "rolesanywhere": "verified",
                     "scheduler": "verified", "secretsmanager": "unknown"}})
 
+    def test_private_delta_never_reaches_status_cli_or_journal_output(self):
+        import contextlib
+        import io
+        import sys
+        from intelligence import catalog_census_coordinator as coordinator
+        from intelligence.catalog_census_coordinator import KEY, compare_snapshots, encode, ledger
+        runtime = OfflineRuntime()
+        tick(self.root, policy_path=self.policy, now=1795748600,
+             adapter=runtime, clock=lambda: runtime.now)
+        canaries = {"identity": "CANARY-EXTERNAL-ID-424242",
+                    "title": "CANARY-PRIVATE-TITLE",
+                    "sku": "CANARY-PRIVATE-SKU",
+                    "warehouse": "CANARY-PRIVATE-WAREHOUSE",
+                    "price": "CANARY-987654-PRICE"}
+        delta = {"schema": "bakata-census-snapshot-delta-v1",
+                 "previous_complete": True, "current_complete": True,
+                 "absence_assessed": True, "new": [canaries["identity"]],
+                 "removed": [], "unassessed_absences": [],
+                 "modified": [{"external_id": canaries["identity"],
+                               "changed_fields": ["base_price", "sku", "title", "warehouse"],
+                               "fields": {name: {"old": canaries[name], "new": canaries[name]}
+                                          for name in ("title", "sku", "warehouse", "price")},
+                               "price_changes": {"base_price": {"old": canaries["price"],
+                                                                "new": canaries["price"]}}}],
+                 "unchanged": 0,
+                 "counts": {"new": 1, "removed": 0, "modified": 1, "unchanged": 0,
+                            "previous": 1, "current": 2, "duplicates_collapsed": 0,
+                            "excluded_non_host": 0},
+                 "duplicates_collapsed": 0, "excluded_non_host": 0}
+        with ledger(self.root) as r:
+            state = r._read(KEY)
+            r._txn(r._put(KEY, state, dict(
+                state, last_delta=delta,
+                last_history={"new": 1, "updated": 0, "unchanged": 0,
+                              "duplicates": 0, "absence_assessed": False})))
+        public = coordinator.status(self.root, now=runtime.now)
+        self.assertNotIn("last_delta", public)
+        self.assertEqual(public["delta"]["counts"]["modified"], 1)
+        rendered = encode(public)
+        for value in canaries.values():
+            self.assertNotIn(value, rendered)
+        # The unit sends stdout to the journal: capture exactly what the CLI
+        # would print for the status/reconciliation route.
+        output = io.StringIO()
+        with patch.object(sys, "argv", ["catalog_census_coordinator",
+                                       "--root", str(self.root), "status"]), \
+             contextlib.redirect_stdout(output):
+            coordinator.main()
+        self.assertEqual(json.loads(output.getvalue()), public)
+        for value in canaries.values():
+            self.assertNotIn(value, output.getvalue())
+        # A pulse that opens no window returns the same aggregate-only view.
+        pulse = tick(self.root, policy_path=self.policy, now=runtime.now,
+                     adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(pulse["tick_state"], "not-due")
+        self.assertNotIn("last_delta", pulse)
+        for value in canaries.values():
+            self.assertNotIn(value, encode(pulse))
+        # Conflict errors never echo the identity involved.
+        row = dict(catalog_row(1), external_id="424242424242")
+        with self.assertRaises(ValueError) as caught:
+            compare_snapshots([row], [dict(row, title="one"), dict(row, title="two")],
+                              previous_complete=True, current_complete=True)
+        self.assertNotIn("424242424242", str(caught.exception))
+
     def test_pause_cancel_and_invalid_control_never_reserve_or_charge(self):
         runtime = OfflineRuntime()
         before = status(self.root, now=1795748600)
@@ -571,7 +643,8 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(result["budget_charged"], 4)
         self.assertEqual((result["sweep_number"], result["sweep_complete"]), (1, True))
         self.assertEqual(len(result["snapshots"]), 1)
-        self.assertIsNone(result["last_delta"])
+        self.assertIsNone(result["delta"])
+        self.assertIsNone(private_checkpoint(self.root)["last_delta"])
         s0 = result["snapshots"][0]
         self.assertEqual((s0["sweep"], s0["pages"], s0["unique_products"]), (1, 4, 33))
         self.assertEqual(len(s0["page_hashes"]), 4)
@@ -611,7 +684,7 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(len(result["snapshots"]), 2)
         self.assertEqual(result["budget_baseline"], 4)  # preserved, not reset
         self.assertEqual(result["budget_charged"], 8)   # no double charge
-        delta = result["last_delta"]
+        delta = private_checkpoint(self.root)["last_delta"]
         self.assertTrue(delta["absence_assessed"])
         self.assertEqual(delta["new"], ["34", "35"])
         self.assertEqual(delta["removed"], ["11"])
@@ -644,7 +717,8 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(partial.pages, [1, 2])
         self.assertEqual((result["next_page"], result["sweep_complete"]), (3, False))
         self.assertEqual(len(result["snapshots"]), 1)  # partial freezes nothing
-        self.assertIsNone(result["last_delta"])
+        self.assertIsNone(result["delta"])
+        self.assertIsNone(private_checkpoint(self.root)["last_delta"])
         self.assertEqual(result["budget_charged"], 6)
         # Renewal mid-sweep continues the SAME sweep from page 3.
         self.write_policy(total=23, approval_ref="renewal-partial-2")
@@ -657,7 +731,7 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(len(result["snapshots"]), 2)
         self.assertEqual(result["budget_baseline"], 6)
         self.assertEqual(result["budget_charged"], 8)  # 4 + 2 + 2, never recharged
-        delta = result["last_delta"]
+        delta = private_checkpoint(self.root)["last_delta"]
         self.assertEqual(delta["removed"], ["11"])
         self.assertEqual(delta["new"], ["34", "35"])
         self.assertEqual(delta["modified"], [])
@@ -672,7 +746,8 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertTrue(result["goal_reached"])
         self.assertFalse(result["sweep_complete"])
         self.assertEqual(result["snapshots"], [])
-        self.assertIsNone(result["last_delta"])
+        self.assertIsNone(result["delta"])
+        self.assertIsNone(private_checkpoint(self.root)["last_delta"])
         self.assertIsNotNone(result["next_page"])
         again = tick(self.root, policy_path=self.policy, now=runtime.now + 300,
                      adapter=runtime, clock=lambda: runtime.now)
