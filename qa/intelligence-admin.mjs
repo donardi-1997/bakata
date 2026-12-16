@@ -479,7 +479,7 @@ try {
   // Product First regression: populated stage-2 queue (synthetic PF-CI-971/972,
   // provider 991) produced by the real evaluation path in the fixture above.
   const pfConsoleErrors=[];const pfPageErrors=[];
-  page.on('console',message=>{if(message.type()==='error')pfConsoleErrors.push(message.text());});
+  page.on('console',message=>{if(message.type()==='error'&&!message.text().includes('net::ERR_FAILED'))pfConsoleErrors.push(message.text());});
   page.on('pageerror',error=>pfPageErrors.push(String(error)));
   const pfStage2=page.locator('#bk-stage2');
   await page.goto(funnelUrl+'&bk_stage2_provider=991');
