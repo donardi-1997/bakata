@@ -18,6 +18,7 @@ autorizaciones descritas en la sección «Gates».
 | Dossier de ventana | `docs/control-runtime-activation-window-2026-12-09.md` |
 | Contrato BCS de proyección | `docs/bcs-control-contract.md` |
 | Developer Toolkit | `docs/developer-toolkit.md` |
+| Coordinación por hitos | `docs/agent-bus.md` («Protocolo liviano por hitos») |
 
 ## 2. Clasificación de acciones
 
@@ -37,7 +38,7 @@ autorizaciones descritas en la sección «Gates».
 | --- | --- | --- |
 | `deploy_enabled` | `false` | Aprobación específica del operador |
 | Activación del runtime (`/etc/bakata/runtime-consumes-current`) | ausente | Contrato validado A1/A3 + ventana |
-| Ejecución de despliegues | bloqueada | Environment `production` en GitHub + rol OIDC `BakataReleaseProductionDeploy` + job AWS/SSM inexistente |
+| Ejecución de despliegues | bloqueada por defecto | Job `dispatch-production` de `.github/workflows/ops-deploy.yml`: environment `production` + rol OIDC `BakataReleaseProductionDeploy` + doble opt-in (`dispatch=true` y variable `BCO_DISPATCH_ENABLED=true`); sin ambos opt-ins no hay llamada AWS |
 | Trust del colector de host | apunta al nodo retirado | Actualización IAM autorizada del stack `bakata-control-collectors` |
 | IAM de respaldos (#461) | en main, sin aplicar | Autorización del operador |
 | Intelligence (`activation`) | `false` | A2 |
@@ -97,9 +98,70 @@ Verificar release realmente ejecutada
 
 ## 6. Coordinación
 
-- **A2** Intelligence, **A3** runtime y PROD, **A4** QA/toolkit, **A5**
-  Customer Service.
+- **A1** Intelligence/dictamen, **A2** Control y cola PROD (§10), **A3**
+  UX/runtime y post-swap, **A4** datos/motor y persistencia, **A5** Customer
+  Service.
+- El detalle operativo de corte, freeze, fixes tardíos y carriles está en
+  §§7–11; el protocolo de coordinación por hitos, en `docs/agent-bus.md`.
 - Operaciones compartidas requieren ventana coordinada; no operar durante otra
   intervención.
 - Registrar cada acción de ejecución en el PR correspondiente con SHA,
   comandos, evidencia y rollback.
+
+## 7. Corte por bloque consolidado (generación)
+
+- **Checkpoint de corte, 10 min antes:** cada carril declara sus PRs
+  obligatorios y opcionales para la generación; lo no declarado no entra.
+- **Freeze elegible solo tras Full CI verde del SHA exacto:** el job
+  `checks` de `.github/workflows/ci.yml` en verde para ese SHA. BPR
+  (`.github/workflows/bpr-release-artifact.yml`) exige además el SHA completo
+  ya fusionado en `main` con Full CI exitoso.
+- **`main` estable durante un `bci full` manual:** mientras corre, no se
+  integra nada que cambie el SHA bajo validación; cualquier cambio reinicia
+  la evidencia sobre el nuevo SHA.
+
+## 8. Fixes tardíos
+
+- Por defecto, un fix tardío (perf, pulido, telemetría o no bloqueante) viaja
+  en la **siguiente generación**.
+- Sustitución **antes de BPR** solo por: regresión de seguridad, migración o
+  rollback; gate rojo; o dependencia demostrada del objetivo del release. El
+  SHA sustituto repite el freeze (§7 y §9) y su propio BPR; entre BPR y
+  send-intent tampoco se sustituye. Registrar motivo y alcance.
+- Tras el **send-intent** el SHA nunca se sustituye: un flake externo conserva
+  freeze y run; un fix posterior va en otra generación.
+- El GO de evaluación puede revocarse sin afectar el cierre técnico de la
+  generación.
+
+## 9. Listo-para-freeze por carril
+
+| Carril | Criterio mínimo |
+| --- | --- |
+| A1 | Dictamen y dependencias declaradas; alcance de activación explícito |
+| A2 | Alcance y SHA definidos; política de migración y rollback; autorización; slot PROD; CI exacto del SHA |
+| A3 | Escenarios y huellas definidos; prueba de arranque con las herramientas presentes en la imagen; ventana sin captura si hay evaluación |
+| A4 | Regla, contrato y persistencia probados, con SHA mínimo y resultado discriminante definidos antes del corte |
+| A5 | Sin criterio de freeze: no bloquea la generación; sus merges ya en `main` viajan por ancestría |
+
+## 10. Cola única PROD de A2
+
+- Un solo release ocupa la cola desde el staging persistente hasta
+  cierre + ledger; ningún otro release entra en paralelo (el workflow
+  `ops-deploy.yml` serializa por target con su grupo de concurrencia).
+- La evaluación se reserva en la **misma** cola, como entrada separada que
+  espera su turno: nunca se ejecuta en paralelo con el release ni ocupa o
+  desplaza su slot.
+- Si el cierre ya existe y falta el ledger, reconciliar antes de liberar el
+  slot.
+- La reanudación es por observación del estado (host/S3/GitHub), nunca por
+  reenvío de la operación.
+
+## 11. Matriz paralelo vs. serializado
+
+| Modo | Trabajos |
+| --- | --- |
+| Paralelo | PRs, CI, sandboxes; BPR de un candidato aceptado fuera del host |
+| Serializado | Promoción a staging, repin, envío, swap, observación independiente, cierre y evaluación/captura activa |
+
+Ningún trabajo serializado se solapa con otro: el siguiente empieza solo tras
+el cierre (técnico o reconciliado, §10) del anterior.
