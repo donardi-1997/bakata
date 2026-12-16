@@ -469,3 +469,55 @@ wp_set_current_user(1);
 $ck((int)$wpdb->get_var("SELECT COUNT(*) FROM $rt")===1);
 $ck($attempt::pilotQuota()===$quota);
 echo "Isolated dossier receipt presentation and production fence PASS\n";
+
+/* D9 plane barrier (P4) + latest capacity gate (P5) on real MariaDB.
+ * Appended last: earlier sections assert exact table counts. v1/v2 rows here
+ * use the shared bakata.store identity namespace of session vs host census. */
+$d9Row=static function(string $id,string $plane):array {
+    $row=['external_id'=>$id,'sku'=>'S-'.$id,'title'=>'D9 fixture '.$id,'display_price'=>'1.000','suggested_price'=>'2.000','display_stock'=>'5','category'=>'Cocina','warehouse'=>'Sur','store'=>'bakata.store'];
+    if($plane==='v2') $row['supplier_store_id']='1';
+    return $row;
+};
+$d9Decode=static function(string $id,string $at,string $plane) use ($d9Row,$decode) {
+    return $decode(['schema'=>$plane==='v2'?'bakata-dropify-visible-v2':'bakata-dropify-visible-v1','captured_at'=>$at,'rows'=>[$d9Row($id,$plane)]]);
+};
+$d9Expect=static function(callable $fn,string $message,string $label) use ($ck):void {
+    try {$fn();} catch(InvalidArgumentException $e) {$ck($e->getMessage()===$message,$label);return;}
+    throw new RuntimeException($label.': rejection missing');
+};
+$d9At=static fn(int $offset):string=>gmdate('Y-m-d\TH:i:s',$now+$offset).'.000Z';
+$ck($panel::persist($d9Decode('98201',$d9At(20),'v1'),1)===['inserted'=>1,'replayed'=>0],'D9 v1 seed');
+$d9Expect(static fn()=>$panel::persist($d9Decode('98201',$d9At(21),'v2'),1),'D9-PLANE-MIX','D9 v1->v2 rejected on MariaDB');
+$ck($panel::persist($d9Decode('98202',$d9At(20),'v2'),1)===['inserted'=>1,'replayed'=>0],'D9 v2 seed');
+$d9Expect(static fn()=>$panel::persist($d9Decode('98202',$d9At(21),'v1'),1),'D9-PLANE-MIX','D9 v2->v1 rejected on MariaDB');
+$mixedBatch=array_merge($d9Decode('98203',$d9At(21),'v1'),$d9Decode('98204',$d9At(21),'v2'));
+$d9Expect(static fn()=>$panel::persist($mixedBatch,1),'D9-PLANE-MIX','D9 mixed batch rejected on MariaDB');
+$d9Id=static fn(string $id):string=>hash('sha256',json_encode(['bakata.store',$id],JSON_THROW_ON_ERROR));
+$ck((int)$wpdb->get_var("SELECT COUNT(*) FROM $table WHERE identity=".$wpdb->prepare('%s',$d9Id('98203')))===0,'D9 mixed batch wrote nothing for v1 identity');
+$ck((int)$wpdb->get_var("SELECT COUNT(*) FROM $table WHERE identity=".$wpdb->prepare('%s',$d9Id('98204')))===0,'D9 mixed batch wrote nothing for v2 identity');
+$ck($panel::observedLatest($d9Id('98201'))['observed_at']===$d9At(20),'D9 v1 latest not substituted');
+$ck($panel::observedLatest($d9Id('98202'))['observed_at']===$d9At(20),'D9 v2 latest not substituted');
+echo "D9 plane barrier on MariaDB (both directions, mixed batch) PASS\n";
+
+/* P5: seed direct rows to 9999 distinct latest, then 2 new must reject whole
+ * batch and 1 new must pass; replay at capacity inserts nothing. Direct
+ * inserts only seed pre-existing latest identities; the gate itself is
+ * exercised through persist below. */
+$d9Distinct=(int)$wpdb->get_var("SELECT COUNT(DISTINCT identity) FROM $table");
+$seedPayload=static function(string $id) use ($d9Row):array {
+    $row=$d9Row($id,'v1');
+    $row['display_price']=1000;$row['suggested_price']=2000;$row['display_stock']=5;
+    return $row;
+};
+for($i=0;$i<9999-$d9Distinct;$i++){
+    $payload=json_encode($seedPayload((string)(990000+$i)),JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);
+    $ck($wpdb->insert($table,['identity'=>$d9Id((string)(990000+$i)),'observed_at'=>$d9At(15),'digest'=>hash('sha256',$payload),'payload'=>$payload,'operator_id'=>1])===1,'P5 seed row');
+}
+$ck((int)$wpdb->get_var("SELECT COUNT(DISTINCT identity) FROM $table")===9999,'P5 seeded to 9999 latest');
+$twoNew=array_merge($d9Decode('98301',$d9At(22),'v1'),$d9Decode('98302',$d9At(22),'v1'));
+$d9Expect(static fn()=>$panel::persist($twoNew,1),'CAPACITY-WP-LATEST','P5 9999 + 2 new rejected on MariaDB');
+$ck((int)$wpdb->get_var("SELECT COUNT(DISTINCT identity) FROM $table")===9999,'P5 rejection wrote nothing');
+$ck($panel::persist($d9Decode('98301',$d9At(22),'v1'),1)===['inserted'=>1,'replayed'=>0],'P5 9999 + 1 new passes on MariaDB');
+$ck((int)$wpdb->get_var("SELECT COUNT(DISTINCT identity) FROM $table")===10000,'P5 now at 10000 latest');
+$ck($panel::persist($d9Decode('98301',$d9At(22),'v1'),1)===['inserted'=>0,'replayed'=>1],'P5 replay at capacity is idempotent');
+echo "P5 latest capacity gate on MariaDB PASS\n";

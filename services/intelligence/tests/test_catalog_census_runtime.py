@@ -42,9 +42,13 @@ class OfflineRuntime:
         assert read_policy(policy_path, now=self.now)["approved"] is True
         directory = Path(root)/claim["directory"]
         directory.mkdir(mode=0o700)
-        with closing(PilotLedger(claim["predecessor_ledger"])) as predecessor:
+        if claim.get("predecessor_ledger") is None:
             ledger = PilotLedger.initialize(directory/"ledger.sqlite", claim["plan"],
-                                           now=self.now, predecessor=predecessor)
+                                            now=self.now, predecessor=None)
+        else:
+            with closing(PilotLedger(claim["predecessor_ledger"])) as predecessor:
+                ledger = PilotLedger.initialize(directory/"ledger.sqlite", claim["plan"],
+                                               now=self.now, predecessor=predecessor)
         with closing(ledger):
             with closing(sqlite3.connect(archive)) as db:
                 db.execute("PRAGMA synchronous=FULL")
@@ -91,11 +95,34 @@ class FailingRuntime(OfflineRuntime):
         manifest = directory/"run.json"
         manifest.write_bytes(encode(claim["plan"]).encode())
         manifest.chmod(0o600)
-        with closing(PilotLedger(claim["predecessor_ledger"])) as predecessor:
+        if claim.get("predecessor_ledger") is None:
             ledger = PilotLedger.initialize(directory/"ledger.sqlite", claim["plan"],
-                                            now=self.now, predecessor=predecessor)
+                                            now=self.now, predecessor=None)
+        else:
+            with closing(PilotLedger(claim["predecessor_ledger"])) as predecessor:
+                ledger = PilotLedger.initialize(directory/"ledger.sqlite", claim["plan"],
+                                               now=self.now, predecessor=predecessor)
         ledger.close()
         raise RuntimeError("controller identity unavailable")
+
+
+class SavedNotArchivedRuntime(OfflineRuntime):
+    """Fails after ledger.save, before archive_saved (page only in pilot ledger)."""
+    def execute(self, *, root, claim, archive, policy_path):
+        self.executions += 1
+        directory = Path(root)/claim["directory"]
+        directory.mkdir(mode=0o700)
+        if claim.get("predecessor_ledger") is None:
+            ledger = PilotLedger.initialize(directory/"ledger.sqlite", claim["plan"],
+                                            now=self.now, predecessor=None)
+        else:
+            with closing(PilotLedger(claim["predecessor_ledger"])) as predecessor:
+                ledger = PilotLedger.initialize(directory/"ledger.sqlite", claim["plan"],
+                                               now=self.now, predecessor=predecessor)
+        with closing(ledger):
+            scope = ledger.start_page(now=self.now)
+            ledger.save(scope, self.raw(scope), now=self.now)
+        raise RuntimeError("injected after save before archive")
 
 
 class PreDirectoryRuntime(OfflineRuntime):
@@ -499,6 +526,295 @@ class RuntimeIntegrationTests(unittest.TestCase):
                  clock=lambda: runtime.now)
         self.assertEqual(runtime.executions, 0)
 
+
+
+class PristineCoordinatorTests(unittest.TestCase):
+    """P1: page-1 PRISTINE bootstrap, failures and first-window close."""
+
+    TICK_NOW = 1795748600
+
+    def setUp(self):
+        import tempfile
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.root, self.archive, self.policy = self.pristine_fixture("main")
+
+    def pristine_fixture(self, name, *, nonempty=False):
+        import os
+        from datetime import datetime, timezone
+        base = self.base/name
+        base.mkdir(mode=0o700)
+        archive = base/"bridge.sqlite"
+        with closing(sqlite3.connect(archive)) as db:
+            bridge = BridgeArchive(db)
+            if nonempty:
+                fixture = LivePilotTests(methodName="test_partial_stop_archive_and_no_replay")
+                fixture.now = self.TICK_NOW
+                scope = {"run": "pilot-ci", "store": "1", "page": 1}
+                bridge.ingest(fixture.raw(scope), "ci",
+                              datetime.fromtimestamp(self.TICK_NOW, timezone.utc))
+        archive.chmod(0o600)
+        root = base/"coordinator"
+        root.mkdir(mode=0o700)
+        initialize(root, name="catalog-pristine-ci", archive=archive, now=self.TICK_NOW-600)
+        policy = base/"pristine-policy.json"
+        self.write_pristine_policy(policy, total=1000)
+        return root, archive, policy
+
+    def write_pristine_policy(self, policy, *, total=1000, mode="initial", approved=True):
+        import os
+        data = {"schema": "bakata-real-census-policy-v2", "mode": mode,
+                "approved": approved, "store": "1",
+                "interval_seconds": 300 if mode == "initial" else 21600,
+                "pages_per_window": 10,
+                "max_requests_per_day": 100 if mode == "initial" else 40,
+                "total_request_budget": total, "max_catalog_page": 2000,
+                "valid_until": self.TICK_NOW+604800,
+                "approval_ref": "catalog-"+"a"*32,
+                "goal_unique_products": 20000 if mode == "initial" else None}
+        if mode == "maintenance":
+            data["total_request_budget"] = min(total, 280)
+        policy.write_text(json.dumps(data))
+        policy.chmod(0o600)
+        if os.geteuid() != 0:
+            info = policy.lstat()
+            from types import SimpleNamespace
+            fake = SimpleNamespace(st_uid=0, st_nlink=1, st_mode=info.st_mode, st_size=info.st_size)
+            original = Path.lstat
+            metadata = patch.object(Path, "lstat",
+                lambda path: fake if path == policy else original(path))
+            metadata.start()
+            self.addCleanup(metadata.stop)
+
+    def tick_pristine(self, runtime, root=None, policy=None, now=None, request_check=True):
+        return tick(root or self.root, policy_path=policy or self.policy,
+                    now=self.TICK_NOW if now is None else now, adapter=runtime,
+                    request_check=(lambda approved, at: True) if request_check is True else request_check,
+                    clock=lambda: runtime.now)
+
+    def test_first_claim_page1_then_continuity_with_real_ledger(self):
+        from intelligence import catalog_census_coordinator as coordinator
+        import hashlib
+        empty_sha = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        first = OfflineRuntime()
+        result = self.tick_pristine(first)
+        self.assertEqual((result["tick_state"], result["windows"], result["pages_completed"],
+                          result["unique_products"], result["next_page"],
+                          result["budget_charged"]),
+                         ("window-reconciled", 1, 10, 100, 11, 10))
+        self.assertEqual(first.pages, list(range(1, 11)))
+        plan = json.loads((self.root/"window-0001"/"run.json").read_text())
+        expected_ref = coordinator.pristine_source_ref(
+            checkpoint_name="catalog-pristine-ci", archive_sha256=empty_sha,
+            source_commit=coordinator._executing_source_commit())
+        self.assertEqual((plan["first"], plan["store"]), (1, "1"))
+        self.assertEqual(plan["source_ref"], expected_ref)
+        self.assertRegex(plan["source_ref"], r"\A[0-9a-f]{64}\Z")
+        second = OfflineRuntime()
+        second.now = first.now+1800
+        result = self.tick_pristine(second, now=second.now)
+        self.assertEqual((result["tick_state"], result["windows"], result["pages_completed"],
+                          result["unique_products"], result["next_page"],
+                          result["budget_charged"]),
+                         ("window-reconciled", 2, 20, 200, 21, 20))
+        self.assertEqual(second.pages, list(range(11, 21)))
+
+    def test_rejections_before_reserve_then_retry_allowed(self):
+        runtime = OfflineRuntime()
+        before = status(self.root, now=self.TICK_NOW)
+        self.assertEqual(before["budget_charged"], 0)
+        rejected = self.tick_pristine(runtime, request_check=lambda approved, at: False)
+        self.assertEqual(rejected["tick_state"], "awaiting-admin-request")
+        with self.assertRaisesRegex(ValueError, "Adopt the verified predecessor"):
+            self.tick_pristine(runtime, request_check=None)
+        self.write_pristine_policy(self.policy, mode="maintenance")
+        with self.assertRaisesRegex(ValueError, "Adopt the verified predecessor"):
+            self.tick_pristine(runtime)
+        self.write_pristine_policy(self.policy, approved=False)
+        self.assertEqual(self.tick_pristine(runtime)["tick_state"], "awaiting-recurring-policy")
+        self.write_pristine_policy(self.policy)
+        after = status(self.root, now=self.TICK_NOW)
+        self.assertEqual((after["budget_charged"], after["active"], after["windows"]),
+                         (0, None, 0))
+        self.assertEqual(runtime.executions, 0)
+        self.assertFalse((self.root/"window-0001").exists())
+        result = self.tick_pristine(runtime)
+        self.assertEqual((result["tick_state"], result["next_page"]), ("window-reconciled", 11))
+        self.assertEqual(runtime.executions, 1)
+
+    def test_rejects_nonempty_bridge_tampered_state_and_residue(self):
+        from intelligence.catalog_census_coordinator import KEY, ledger
+        for label, mutate in (
+                ("nonempty", None), ("tampered", "counter"), ("residue", "directory")):
+            with self.subTest(label=label):
+                root, archive, policy = self.pristine_fixture(
+                    label, nonempty=(label == "nonempty"))
+                if mutate == "counter":
+                    with ledger(root) as r:
+                        state = r._read(KEY)
+                        r._txn(r._put(KEY, state, dict(state, pages_completed=7)))
+                elif mutate == "directory":
+                    (root/"window-0001").mkdir(mode=0o700)
+                runtime = OfflineRuntime()
+                with self.assertRaisesRegex(ValueError, "Adopt the verified predecessor"):
+                    self.tick_pristine(runtime, root=root, policy=policy)
+                state = status(root, now=self.TICK_NOW)
+                self.assertEqual((state["budget_charged"], state["active"], state["windows"]),
+                                 (0, None, 0))
+                self.assertEqual(runtime.executions, 0)
+
+    def test_failure_after_reserve_retains_claim_and_close_active_first_window(self):
+        from intelligence import catalog_census_runtime as runtime_module
+        from types import SimpleNamespace
+        runtime = FailingRuntime()
+        with self.assertRaisesRegex(RuntimeError, "controller identity"):
+            self.tick_pristine(runtime)
+        claim = status(self.root, now=self.TICK_NOW)
+        active = claim["active"]
+        self.assertIsNotNone(active)
+        self.assertEqual((active["plan"]["first"], active["predecessor_ledger"]),
+                         (1, None))
+        self.assertEqual(active["initial"]["schema"], "bakata-census-pristine-v1")
+        self.assertEqual(active["initial"]["source_ref"], active["plan"]["source_ref"])
+        self.assertEqual((claim["budget_charged"], claim["windows"], claim["next_page"],
+                          claim["pages_completed"], claim["errors"]),
+                         (active["reserved"], 0, 1, 0, 1))
+        self.assertEqual(self.tick_pristine(runtime)["tick_state"], "blocked-active-claim")
+        self.assertEqual(runtime.executions, 1)
+        with closing(PilotLedger(self.root/"window-0001"/"ledger.sqlite")) as pilot:
+            self.assertEqual((pilot.status()["state"], pilot.status()["next_page"]),
+                             ("ready", 1))
+            self.assertEqual(pilot.db.execute("SELECT COUNT(*) FROM pages").fetchone()[0], 0)
+
+        class FakeWindow:
+            def __init__(self, **kwargs):
+                self.state = Path(kwargs["root"])/kwargs["claim"]["directory"]/"live"
+                self.binding = None
+                self.stack = SimpleNamespace(close=lambda: None)
+            def close(self):
+                return True
+
+        with patch.object(runtime_module, "controller_config", return_value={}), \
+             patch.object(runtime_module, "HostWindow", FakeWindow):
+            closed = runtime_module._close_active(self.root, self.root/"config.json")
+        self.assertEqual(closed["state"], "active-window-closed-claim-retained")
+        self.assertEqual((closed["run"], closed["provider_calls_this_action"]),
+                         (active["plan"]["run"], 0))
+        self.assertIsNotNone(status(self.root, now=self.TICK_NOW)["active"])
+        # A predecessor-bearing page-1 claim is not first-window membership.
+        from intelligence.catalog_census_coordinator import KEY, ledger
+        with ledger(self.root) as r:
+            state = r._read(KEY)
+            r._txn(r._put(KEY, state,
+                          dict(state, active=dict(state["active"],
+                                                  predecessor_ledger=str(self.archive)))))
+        with patch.object(runtime_module, "controller_config", return_value={}), \
+             patch.object(runtime_module, "HostWindow", FakeWindow):
+            with self.assertRaisesRegex(ValueError, "Unknown active claim"):
+                runtime_module._close_active(self.root, self.root/"config.json")
+
+    def test_failure_after_save_before_archive_retains_and_never_retries(self):
+        runtime = SavedNotArchivedRuntime()
+        with self.assertRaisesRegex(RuntimeError, "injected after save"):
+            self.tick_pristine(runtime)
+        claim = status(self.root, now=self.TICK_NOW)
+        self.assertIsNotNone(claim["active"])
+        self.assertEqual((claim["windows"], claim["next_page"], claim["pages_completed"]),
+                         (0, 1, 0))
+        with closing(sqlite3.connect(self.archive)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM observations").fetchone()[0], 0)
+        with closing(PilotLedger(self.root/"window-0001"/"ledger.sqlite")) as pilot:
+            self.assertEqual(pilot.status()["state"], "saved")
+        self.assertEqual(self.tick_pristine(runtime)["tick_state"], "blocked-active-claim")
+        self.assertEqual(runtime.executions, 1)
+        with self.assertRaises(ValueError):
+            reconcile_active(self.root, adapter=runtime, now=self.TICK_NOW)
+        self.assertEqual(status(self.root, now=self.TICK_NOW)["windows"], 0)
+
+    def test_failure_after_archive_before_cas_reconciles_without_replay(self):
+        runtime = OfflineRuntime()
+        runtime.publish_error = True
+        with self.assertRaisesRegex(RuntimeError, "offline publication"):
+            self.tick_pristine(runtime)
+        claim = status(self.root, now=self.TICK_NOW)
+        self.assertIsNotNone(claim["active"])
+        self.assertEqual((claim["windows"], claim["next_page"], claim["pages_completed"]),
+                         (0, 1, 0))
+        with closing(sqlite3.connect(self.archive)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM observations").fetchone()[0], 100)
+        self.assertEqual(self.tick_pristine(runtime)["tick_state"], "blocked-active-claim")
+        self.assertEqual((runtime.executions, runtime.pages), (1, list(range(1, 11))))
+        runtime.publish_error = False
+        result = reconcile_active(self.root, adapter=runtime, now=runtime.now+60)
+        self.assertEqual((result["windows"], result["next_page"],
+                          result["pages_completed"], result["unique_products"],
+                          result["budget_charged"]), (1, 11, 10, 100, 10))
+        self.assertEqual((runtime.executions, runtime.pages), (1, list(range(1, 11))))
+
+    def test_close_active_old_continuity_range_unchanged(self):
+        from intelligence import catalog_census_runtime as runtime_module
+        from intelligence.catalog_census_coordinator import KEY, ledger
+        from types import SimpleNamespace
+        first = OfflineRuntime()
+        self.tick_pristine(first)
+        failing = FailingRuntime()
+        failing.now = first.now+1800
+        with self.assertRaisesRegex(RuntimeError, "controller identity"):
+            self.tick_pristine(failing, now=failing.now)
+        active = status(self.root, now=failing.now)["active"]
+        self.assertEqual(active["plan"]["first"], 11)
+        self.assertIsNotNone(active["predecessor_ledger"])
+
+        class FakeWindow:
+            def __init__(self, **kwargs):
+                self.state = Path(kwargs["root"])/kwargs["claim"]["directory"]/"live"
+                self.binding = None
+                self.stack = SimpleNamespace(close=lambda: None)
+            def close(self):
+                return True
+
+        with patch.object(runtime_module, "controller_config", return_value={}), \
+             patch.object(runtime_module, "HostWindow", FakeWindow):
+            closed = runtime_module._close_active(self.root, self.root/"config.json")
+            self.assertEqual(closed["state"], "active-window-closed-claim-retained")
+            with ledger(self.root) as r:
+                state = r._read(KEY)
+                bad = dict(state["active"], plan=dict(state["active"]["plan"], first=2))
+                r._txn(r._put(KEY, state, dict(state, active=bad)))
+            with self.assertRaisesRegex(ValueError, "Unknown active claim"):
+                runtime_module._close_active(self.root, self.root/"config.json")
+
+    def test_prepare_window_rejects_pristine_claim_before_effects(self):
+        from intelligence import catalog_census_runtime as runtime_module
+        host_root = self.base/"hostroot"
+        host_root.mkdir(mode=0o700)
+        archive = self.base/"nonempty-bridge.sqlite"
+        with closing(sqlite3.connect(archive)) as db:
+            BridgeArchive(db)
+        archive.chmod(0o600)
+        claim = {"kind": "runtime", "directory": "window-0001",
+                 "predecessor_ledger": None,
+                 "plan": policy("pilot-"+"a"*16, "1", 1, 10, self.TICK_NOW+600, "ci", "a"*64),
+                 "initial": {"schema": "bakata-census-pristine-v1",
+                             "checkpoint_name": "catalog-pristine-ci",
+                             "archive": str(archive), "archive_sha256": "a"*64,
+                             "source_ref": "a"*64}}
+        window = runtime_module.HostWindow(
+            root=host_root, claim=claim,
+            config={"network_third_octet": 25, "provider_ipv4": "18.119.227.107"})
+        import sys
+        from types import ModuleType
+        stubs = {"research_live_pki": ModuleType("research_live_pki"),
+                 "research_live_guarded_service": ModuleType("research_live_guarded_service")}
+        stubs["research_live_pki"].packages = lambda *a, **k: None
+        stubs["research_live_guarded_service"].verify_host = lambda *a, **k: True
+        with patch.dict(sys.modules, stubs), \
+             patch.object(runtime_module, "production_admission", return_value=True), \
+             patch.object(runtime_module, "require_capacity", return_value=True):
+            with self.assertRaises(ValueError):
+                runtime_module.prepare_window(window)
+        self.assertFalse(window.directory.exists())
 
 
 class AdminRequestTests(unittest.TestCase):
