@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 import tempfile
@@ -330,11 +331,43 @@ def _fixture_key():
     return _fixture_private_key
 
 
-def fixture_public_keys():
+def _raw_public_key(private_key) -> str:
     from cryptography.hazmat.primitives import serialization
-    raw = _fixture_key().public_key().public_bytes(
+    raw = private_key.public_key().public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    return {FIXTURE_KEY_ID: base64.b64encode(raw).decode("ascii")}
+    return base64.b64encode(raw).decode("ascii")
+
+
+def registry_document(public_key, *, status="active", not_before=0,
+                      not_after=None, rotated_from=None, key_id=FIXTURE_KEY_ID,
+                      extra_keys=None):
+    keys = {
+        key_id: {"public_key": public_key, "status": status,
+                 "not_before": not_before, "not_after": not_after,
+                 "rotated_from": rotated_from},
+    }
+    if extra_keys:
+        keys.update(extra_keys)
+    return {"schema": auth.KEY_REGISTRY_SCHEMA, "keys": keys}
+
+
+def pinned(document, digest=None):
+    if digest is None:
+        digest = hashlib.sha256(auth.canonical_bytes(document)).hexdigest()
+    return auth.PublicKeyRegistry(document, pinned_digest=digest)
+
+
+def fixture_registry_document(**entry):
+    return registry_document(_raw_public_key(_fixture_key()), **entry)
+
+
+def fixture_public_keys():
+    return pinned(fixture_registry_document())
+
+
+def fixture_registry_digest():
+    return hashlib.sha256(
+        auth.canonical_bytes(fixture_registry_document())).hexdigest()
 
 
 _SCOPE_KEYS = {"schema", "policy_version", "store", "provider", "mode",
@@ -342,7 +375,8 @@ _SCOPE_KEYS = {"schema", "policy_version", "store", "provider", "mode",
                "valid_until", "approval_ref", "key_id"}
 
 
-def make_grant(sign=True, scope_overrides=None, **overrides):
+def make_grant(sign=True, scope_overrides=None, signing_key=None,
+               **overrides):
     """Builds a signed durable-grant fixture (test-only signing).
 
     Scope fields may be passed either inside ``scope_overrides`` or as
@@ -386,7 +420,7 @@ def make_grant(sign=True, scope_overrides=None, **overrides):
     payload.update(overrides)
     if sign:
         message = auth.canonical_bytes(payload)
-        signature = _fixture_key().sign(message)
+        signature = (signing_key or _fixture_key()).sign(message)
         payload["signature"] = {
             "alg": "ed25519", "key_id": scope.get("key_id", FIXTURE_KEY_ID),
             "value_b64": base64.b64encode(signature).decode("ascii")}
@@ -401,16 +435,45 @@ def sealed_artifact_for(products, grant=None):
                          if isinstance(p, dict) and p.get("external_id")])
 
 
+def anchored_population_for(products, grant=None):
+    """Sealed artifact + hash-chained ledger + signed external anchor."""
+    grant = grant if grant is not None else make_grant()
+    artifact = sealed_artifact_for(products, grant)
+    classification = popmod.classify_population(
+        {}, {external: "a" * 64 for external in artifact["identities"]})
+    ledger = popmod.PopulationLedger()
+    entry = ledger.seal(
+        scope_digest_value=grant["scope_digest"], policy_version=1,
+        authorization_id=grant["authorization_id"], sequence=grant["sequence"],
+        artifact=artifact, previous_artifact_sha=None,
+        classification=classification,
+        sweep_range={"sweep_ref": "sweep-fixture", "started_at": NOW - 10,
+                     "completed_at": NOW, "complete": True,
+                     "absence_assessed": True},
+        source_refs=[], observed_at=NOW)
+    message = popmod.anchor_message(entry, NOW, popmod.GENESIS_ANCHOR)
+    anchor = {
+        "ledger_seq": entry["ledger_seq"],
+        "entry_sha256": entry["entry_sha256"],
+        "population_sha256": entry["population_sha256"],
+        "scope_digest": entry["scope_digest"],
+        "anchored_at": NOW,
+        "prev_anchor_sha256": popmod.GENESIS_ANCHOR,
+        "key_id": FIXTURE_KEY_ID,
+        "value_b64": base64.b64encode(
+            _fixture_key().sign(message)).decode("ascii"),
+    }
+    return artifact, ledger, anchor
+
+
 def attacker_public_keys():
-    """A substituted registry: a different, valid Ed25519 keypair."""
-    from cryptography.hazmat.primitives import serialization
+    """A substituted registry: attacker key material under the fixture pin."""
     from cryptography.hazmat.primitives.asymmetric.ed25519 import (
         Ed25519PrivateKey,
     )
     key = Ed25519PrivateKey.generate()
-    raw = key.public_key().public_bytes(
-        serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    return {FIXTURE_KEY_ID: base64.b64encode(raw).decode("ascii")}, key
+    document = registry_document(_raw_public_key(key))
+    return pinned(document, fixture_registry_digest()), key
 
 
 def verify(grant, **kwargs):
@@ -448,7 +511,7 @@ def make_regulator(clock, grant=None, **overrides):
         "conservative_min_interval_seconds": 1.0,
         "max_interval_seconds": 120.0,
         "provider_window_seconds": None,
-        "max_concurrency": params["initial_concurrency"],
+        "max_concurrency": params["max_concurrency"],
         "failure_threshold": 3,
         "breaker_cooldown_seconds": float(params["breaker_base_seconds"]),
         "max_breaker_cooldown_seconds": 300.0,
@@ -459,7 +522,8 @@ def make_regulator(clock, grant=None, **overrides):
     config.update(overrides)
     return AdaptiveRateRegulator(
         RegulatorConfig(**config), monotonic_clock=clock.monotonic,
-        wall_clock=clock.wall_clock, rng=lambda: 0.5)
+        wall_clock=clock.wall_clock, rng=lambda: 0.5,
+        initial_concurrency=params["initial_concurrency"])
 
 
 class ScriptedTransport:
@@ -724,9 +788,24 @@ class AdaptiveWiringTests(unittest.TestCase):
         kwargs.setdefault("expected_contract_digest", CONTRACT_DIGEST)
         kwargs.setdefault("expected_priority_binding_digest", "b" * 64)
         sealed = kwargs.pop("sealed_population", "auto")
+        ledger = kwargs.pop("population_ledger", "auto")
+        anchor = kwargs.pop("anchor_record", "auto")
         if sealed == "auto":
-            sealed = sealed_artifact_for(products, grant)
+            sealed, auto_ledger, auto_anchor = anchored_population_for(
+                products, grant)
+            if ledger == "auto":
+                ledger = auto_ledger
+            if anchor == "auto":
+                anchor = auto_anchor
+        else:
+            if ledger == "auto":
+                ledger = None
+            if anchor == "auto":
+                anchor = None
         kwargs["sealed_population"] = sealed
+        kwargs.setdefault("population_ledger", ledger)
+        kwargs.setdefault("anchor_record", anchor)
+        kwargs.setdefault("anchor_public_keys", fixture_public_keys())
         result = budget.capture_authorized(
             products, transport, grant, public_keys=fixture_public_keys(),
             now=NOW, regulator=regulator, **kwargs)
@@ -881,11 +960,17 @@ class AdaptiveWiringTests(unittest.TestCase):
         return items, clock, grant, regulator, ledger, artifact, head, transport
 
     def _checkpoint_capture(self, items, transport, grant, regulator, ledger,
-                            artifact, head, expected):
+                            artifact, head, expected, pop_ledger=None,
+                            anchor=None):
+        if pop_ledger is None or anchor is None:
+            rebuilt, pop_ledger, anchor = anchored_population_for(items, grant)
+            self.assertEqual(rebuilt["population_sha256"],
+                             artifact["population_sha256"])
         return budget.capture_authorized(
             items, transport, grant, public_keys=fixture_public_keys(),
             now=NOW, regulator=regulator, ledger=ledger, checkpoint=head,
-            sealed_population=artifact,
+            sealed_population=artifact, population_ledger=pop_ledger,
+            anchor_record=anchor, anchor_public_keys=fixture_public_keys(),
             expected_checkpoint_digest=expected,
             expected_release_digest="c" * 64,
             expected_contract_digest=CONTRACT_DIGEST,
@@ -998,23 +1083,29 @@ class AdaptiveWiringTests(unittest.TestCase):
         outside = product("900002", identity="b" * 64)
         items = [inside, outside]
         grant = make_grant()
-        artifact = sealed_artifact_for([inside], grant)
+        artifact, pop_ledger, anchor = anchored_population_for([inside], grant)
         clock = FakeClock()
         transport = ScriptedTransport(ok_script(items), clock=clock)
         result, _, _ = self.capture(items, transport, grant=grant, clock=clock,
-                                    sealed_population=artifact)
+                                    sealed_population=artifact,
+                                    population_ledger=pop_ledger,
+                                    anchor_record=anchor)
         self.assertEqual(len(transport.calls), 1)
         self.assertEqual(result["results"][1]["error"],
                          auth.STOP_SCOPE_CHECKPOINT)
         self.assertEqual(result["stop_code"], auth.STOP_SCOPE_CHECKPOINT)
         transport2 = ScriptedTransport(ok_script(items))
+        anchored, anchored_ledger, anchored_anchor = anchored_population_for(items)
         priority = budget.capture_authorized(
             items, transport2, make_grant(),
             public_keys=fixture_public_keys(), now=NOW,
             expected_priority_binding_digest="e" * 64,
             expected_release_digest="c" * 64,
             expected_contract_digest=CONTRACT_DIGEST,
-            sealed_population=sealed_artifact_for(items))
+            sealed_population=anchored,
+            population_ledger=anchored_ledger,
+            anchor_record=anchored_anchor,
+            anchor_public_keys=fixture_public_keys())
         self.assertEqual(priority["stop_code"], auth.STOP_PRIORITY)
         self.assertEqual(transport2.calls, [])
 
@@ -1142,6 +1233,7 @@ class SliceBoundAndHeaderTests(unittest.TestCase):
         items = batch(2)
         clock = FakeClock()
         transport = ScriptedTransport(ok_script(items), clock=clock)
+        artifact, pop_ledger, anchor = anchored_population_for(items)
         outcome = budget.capture_authorized(
             items, transport, make_grant(),
             public_keys=fixture_public_keys(), now=NOW,
@@ -1150,7 +1242,9 @@ class SliceBoundAndHeaderTests(unittest.TestCase):
             expected_release_digest="c" * 64,
             expected_contract_digest=CONTRACT_DIGEST,
             expected_priority_binding_digest="b" * 64,
-            sealed_population=sealed_artifact_for(items))
+            sealed_population=artifact,
+            population_ledger=pop_ledger, anchor_record=anchor,
+            anchor_public_keys=fixture_public_keys())
         self.assertEqual(transport.calls, [])
         self.assertEqual(outcome["plan"]["counters"]["calls"], 0)
 
@@ -1356,7 +1450,7 @@ class AdditionalNegativeTests(unittest.TestCase):
         regulator = make_regulator(clock, grant)
         ledger = MediaRequestLedger()
         watermark = auth.SequenceWatermark()
-        artifact = sealed_artifact_for(items, grant)
+        artifact, pop_ledger, anchor = anchored_population_for(items, grant)
         head = budget.make_checkpoint(
             authorization_id="media-grant-fixture-1", sequence=1,
             grant_digest_value=auth.grant_digest(grant),
@@ -1369,6 +1463,8 @@ class AdditionalNegativeTests(unittest.TestCase):
             items, transport, grant, public_keys=fixture_public_keys(),
             now=NOW, regulator=regulator, ledger=ledger, watermark=watermark,
             checkpoint=head, sealed_population=artifact,
+            population_ledger=pop_ledger, anchor_record=anchor,
+            anchor_public_keys=fixture_public_keys(),
             expected_checkpoint_digest=head["digest"],
             expected_release_digest="c" * 64,
             expected_contract_digest=CONTRACT_DIGEST,
@@ -1380,7 +1476,7 @@ class AdditionalNegativeTests(unittest.TestCase):
         items = batch(1)
         clock = FakeClock()
         grant = make_grant()
-        artifact = sealed_artifact_for(items, grant)
+        artifact, pop_ledger, anchor = anchored_population_for(items, grant)
         head = budget.make_checkpoint(
             authorization_id="media-grant-fixture-1", sequence=1,
             grant_digest_value=auth.grant_digest(grant),
@@ -1391,6 +1487,8 @@ class AdditionalNegativeTests(unittest.TestCase):
             items, transport, grant, public_keys=fixture_public_keys(),
             now=NOW, regulator=make_regulator(clock, grant),
             checkpoint=head, sealed_population=artifact,
+            population_ledger=pop_ledger, anchor_record=anchor,
+            anchor_public_keys=fixture_public_keys(),
             expected_checkpoint_digest=head["digest"],
             expected_release_digest="c" * 64,
             expected_contract_digest=CONTRACT_DIGEST,
@@ -1461,12 +1559,17 @@ class AdditionalNegativeTests(unittest.TestCase):
         regulator = budget.build_regulator_from_grant(
             grant, monotonic_clock=clock.monotonic,
             wall_clock=clock.wall_clock, rng=lambda: 0.5)
-        self.assertEqual(regulator.config.max_concurrency, 2)
+        # The grant's max_concurrency is the cap; initial_concurrency is
+        # only the starting point of the adaptive limit.
+        self.assertEqual(regulator.config.max_concurrency, 4)
+        self.assertEqual(regulator.concurrency_limit, 2)
         self.assertEqual(regulator.config.failure_threshold,
                          budget.LOCAL_BREAKER_FAILURE_THRESHOLD)
         self.assertEqual(
             regulator.config.conservative_min_interval_seconds,
             budget.LOCAL_MIN_INTERVAL_SECONDS)
+        self.assertEqual(regulator.config.initial_interval_seconds,
+                         budget.LOCAL_INITIAL_INTERVAL_SECONDS)
         self.assertEqual(regulator.config.breaker_cooldown_seconds, 15.0)
         self.assertIsNone(regulator.config.provider_window_seconds)
 
@@ -1505,6 +1608,266 @@ class AdditionalNegativeTests(unittest.TestCase):
         self.assertEqual(result["stop_code"], "STOP-RUN-LOCK-HELD")
         self.assertEqual(transport.calls, [])
 
+
+
+def reseal(checkpoint):
+    payload = {key: value for key, value in checkpoint.items()
+               if key != "digest"}
+    return dict(payload, digest=hashlib.sha256(
+        auth.canonical_bytes(payload)).hexdigest())
+
+
+class StopFindingProbeTests(unittest.TestCase):
+    """Probes for the STOP findings of the independent SubQ review (#799)."""
+
+    def capture(self, *args, **kwargs):
+        return AdaptiveWiringTests().capture(*args, **kwargs)
+
+    def test_c5_grant_max_concurrency_respected_and_adaptive(self):
+        grant = make_grant(regulator={
+            "initial_concurrency": 1, "max_concurrency": 4,
+            "max_attempts_per_product": 1, "backoff_base_seconds": 1.0,
+            "backoff_cap_seconds": 60.0, "breaker_base_seconds": 10.0})
+        clock = FakeClock()
+        regulator = budget.build_regulator_from_grant(
+            grant, monotonic_clock=clock.monotonic,
+            wall_clock=clock.wall_clock, rng=lambda: 0.5)
+        self.assertEqual(regulator.config.max_concurrency, 4)
+        self.assertEqual(regulator.concurrency_limit, 1)
+        for index in range(100):
+            key = f"1:{900000 + index}"
+            self.assertTrue(regulator.acquire("product_detail", key).allowed)
+            regulator.record_response("product_detail", status=200, key=key)
+            clock.advance(200.0, 200.0)
+        self.assertEqual(regulator.concurrency_limit, 4)
+        key = "1:999999"
+        self.assertTrue(regulator.acquire("product_detail", key).allowed)
+        regulator.record_response("product_detail", status=429,
+                                  headers={"Retry-After": "1"}, key=key)
+        self.assertEqual(regulator.concurrency_limit, 2)
+        clock.advance(400.0, 400.0)
+        key = "1:999998"
+        self.assertTrue(regulator.acquire("product_detail", key).allowed)
+        regulator.record_response("product_detail", status=500, key=key)
+        self.assertEqual(regulator.concurrency_limit, 1)
+        clock.advance(400.0, 400.0)
+        key = "1:999997"
+        self.assertTrue(regulator.acquire("product_detail", key).allowed)
+        regulator.record_response("product_detail", timeout=True, key=key)
+        self.assertEqual(regulator.concurrency_limit, 1)
+
+    def test_c5_burst_deadline_accumulates_elapsed_time(self):
+        items = batch(2)
+        clock = FakeClock()
+        grant = make_grant()
+        regulator = make_regulator(
+            clock, grant, initial_interval_seconds=1.0,
+            conservative_min_interval_seconds=1.0, max_interval_seconds=4.0)
+        script = ok_script(items)
+        script[(items[1]["supplier_store_id"], items[1]["external_id"])] = \
+            media.SimulatedResponse(429, {"Retry-After": "5"}, None)
+        transport = ScriptedTransport(script, clock=clock, advance=4.0)
+        result, _, _ = self.capture(
+            items, transport, grant=grant, clock=clock, regulator=regulator,
+            burst_deadline_seconds=10.0)
+        # The single wait (5 s) is below the 10 s deadline, but 8 s of
+        # elapsed burst time plus it is not: the deadline is cumulative.
+        self.assertEqual(len(transport.calls), 2)
+        self.assertEqual(result["stop_code"], "STOP-RATE-429")
+        self.assertEqual(len(result["results"]), 2)
+
+    def test_c4_revocation_advances_watermark_per_lineage(self):
+        watermark = auth.SequenceWatermark(
+            "media-grant-fixture-1", 1, auth.grant_digest(make_grant()))
+        revoked = make_grant(
+            status="revoked", sequence=2,
+            revocation={"revoked_at": NOW, "reason_code": "owner_decision"})
+        result = verify(revoked, watermark=watermark)
+        self.assertEqual(result.code, auth.STOP_REVOKED)
+        self.assertEqual(watermark.sequence, 2)
+        replay = verify(make_grant(), watermark=watermark)
+        self.assertFalse(replay.ok)
+        self.assertEqual(replay.code, auth.STOP_SEQUENCE)
+        # A second lineage does not erase the first lineage's protection.
+        other = make_grant(authorization_id="media-grant-fixture-2")
+        self.assertTrue(verify(other, watermark=watermark).ok)
+        self.assertEqual(verify(make_grant(), watermark=watermark).code,
+                         auth.STOP_SEQUENCE)
+        self.assertEqual(verify(revoked, watermark=watermark).code,
+                         auth.STOP_REVOKED)
+
+    def test_c4_clock_revalidated_per_send_not_frozen(self):
+        items = batch(2)
+        clock = FakeClock()
+        grant = make_grant(valid_until=NOW + 10)
+        regulator = make_regulator(clock, grant)
+        transport = ScriptedTransport(ok_script(items), clock=clock,
+                                      advance=11.0)
+        result, _, _ = self.capture(
+            items, transport, grant=grant, clock=clock, regulator=regulator,
+            now_refresher=clock.wall_clock)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(result["stop_code"], auth.STOP_EXPIRED)
+        # Same burst with a frozen `now`: the expiry would be missed.
+        clock2 = FakeClock()
+        frozen_transport = ScriptedTransport(ok_script(items), clock=clock2,
+                                             advance=11.0)
+        _frozen, _, _ = self.capture(
+            items, frozen_transport, grant=make_grant(valid_until=NOW + 10),
+            clock=clock2, regulator=make_regulator(clock2, grant))
+        self.assertEqual(len(frozen_transport.calls), 2)
+    def test_c8_checkpoint_missing_identity_fields_stops(self):
+        fixture = AdaptiveWiringTests()
+        for missing in ("scope_digest", "population_sha256", "grant_digest",
+                        "authorization_id", "sequence"):
+            with self.subTest(missing=missing):
+                (items, _clock, grant, regulator, ledger, artifact, head,
+                 transport) = fixture._checkpoint_fixture()
+                broken = reseal(dict(head, **{missing: None}))
+                result = fixture._checkpoint_capture(
+                    items, transport, grant, regulator, ledger, artifact,
+                    broken, broken["digest"])
+                self.assertEqual(result["stop_code"],
+                                 auth.STOP_SCOPE_CHECKPOINT)
+                self.assertEqual(transport.calls, [])
+
+    def test_c8_checkpoint_population_and_lineage_mismatch_stops(self):
+        fixture = AdaptiveWiringTests()
+        (items, _clock, grant, regulator, ledger, artifact, head,
+         transport) = fixture._checkpoint_fixture()
+        foreign = sealed_artifact_for(batch(1, start=800000), grant)
+        for change in ({"population_sha256": foreign["population_sha256"]},
+                       {"authorization_id": "media-grant-fixture-9"},
+                       {"sequence": 9},
+                       {"cursor_identity": "999999"},
+                       {"grant_digest": "e" * 64}):
+            with self.subTest(change=change):
+                broken = reseal(dict(head, **change))
+                result = fixture._checkpoint_capture(
+                    items, transport, grant, regulator, ledger, artifact,
+                    broken, broken["digest"])
+                self.assertEqual(result["stop_code"],
+                                 auth.STOP_SCOPE_CHECKPOINT)
+                self.assertEqual(transport.calls, [])
+
+    def test_c8_anchor_is_mandatory_before_sending(self):
+        items = batch(1)
+        transport = ScriptedTransport(ok_script(items))
+        artifact = sealed_artifact_for(items)
+        result = budget.capture_authorized(
+            items, transport, make_grant(), public_keys=fixture_public_keys(),
+            now=NOW, regulator=make_regulator(FakeClock()),
+            sealed_population=artifact, population_ledger=None,
+            anchor_record=None)
+        self.assertEqual(result["stop_code"],
+                         popmod.STOP_ANCHOR_UNAVAILABLE)
+        self.assertEqual(transport.calls, [])
+        anchored, pop_ledger, _anchor = anchored_population_for(items)
+        no_anchor = budget.capture_authorized(
+            items, transport, make_grant(), public_keys=fixture_public_keys(),
+            now=NOW, regulator=make_regulator(FakeClock()),
+            sealed_population=anchored, population_ledger=pop_ledger,
+            anchor_record=None, anchor_public_keys=fixture_public_keys())
+        self.assertEqual(no_anchor["stop_code"],
+                         popmod.STOP_ANCHOR_UNAVAILABLE)
+        self.assertEqual(transport.calls, [])
+
+    def test_n12_substituted_registry_and_self_signed_grant(self):
+        attacker_registry, attacker_key = attacker_public_keys()
+        forged = make_grant(signing_key=attacker_key)
+        result = verify(forged, public_keys=attacker_registry)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.code, auth.STOP_SIGNATURE)
+        # A registry substituted under the legitimate pin is rejected even
+        # when the grant and registry agree with each other.
+        self.assertEqual(verify(make_grant()).ok, True)
+
+    def test_n12_registry_rotation_state_and_window(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+        self.assertEqual(
+            verify(make_grant(),
+                   public_keys=pinned(fixture_registry_document(
+                       status="retired"))).code,
+            auth.STOP_SIGNATURE)
+        self.assertEqual(
+            verify(make_grant(),
+                   public_keys=pinned(fixture_registry_document(
+                       not_after=NOW))).code,
+            auth.STOP_SIGNATURE)
+        self.assertEqual(
+            verify(make_grant(),
+                   public_keys=pinned(fixture_registry_document(
+                       not_before=NOW + 10))).code,
+            auth.STOP_SIGNATURE)
+        new_key = Ed25519PrivateKey.generate()
+        incoherent = {"schema": auth.KEY_REGISTRY_SCHEMA, "keys": {
+            FIXTURE_KEY_ID: {"public_key": _raw_public_key(_fixture_key()),
+                             "status": "active", "not_before": 0,
+                             "not_after": None, "rotated_from": None},
+            "media-fixture-key-2": {"public_key": _raw_public_key(new_key),
+                                    "status": "active", "not_before": NOW,
+                                    "not_after": None,
+                                    "rotated_from": FIXTURE_KEY_ID}}}
+        with self.assertRaises(ValueError):
+            pinned(incoherent)  # rotation from an active key is incoherent
+        rotated = {"schema": auth.KEY_REGISTRY_SCHEMA, "keys": {
+            FIXTURE_KEY_ID: {"public_key": _raw_public_key(_fixture_key()),
+                             "status": "retired", "not_before": 0,
+                             "not_after": NOW, "rotated_from": None},
+            "media-fixture-key-2": {"public_key": _raw_public_key(new_key),
+                                    "status": "active", "not_before": NOW,
+                                    "not_after": None,
+                                    "rotated_from": FIXTURE_KEY_ID}}}
+        registry = pinned(rotated)
+        self.assertEqual(verify(make_grant(), public_keys=registry).code,
+                         auth.STOP_SIGNATURE)
+        successor = make_grant(
+            signing_key=new_key,
+            scope_overrides={"key_id": "media-fixture-key-2"})
+        self.assertTrue(verify(successor, public_keys=registry).ok)
+
+    def test_n01_checkpoint_identity_outside_population(self):
+        fixture = AdaptiveWiringTests()
+        (items, _clock, grant, regulator, ledger, artifact, head,
+         transport) = fixture._checkpoint_fixture()
+        foreign = reseal(dict(head, cursor_identity="999999"))
+        result = fixture._checkpoint_capture(
+            items, transport, grant, regulator, ledger, artifact, foreign,
+            foreign["digest"])
+        self.assertEqual(result["stop_code"], auth.STOP_SCOPE_CHECKPOINT)
+        self.assertEqual(transport.calls, [])
+
+    def test_memory_guard_derived_from_available_budget(self):
+        items = batch(2)
+        per_item = media.MAX_DETAIL_BYTES + media.ITEM_OVERHEAD_BYTES
+        clock = FakeClock()
+        transport = ScriptedTransport(ok_script(items), clock=clock)
+        low, _, _ = self.capture(
+            items, transport, clock=clock,
+            host_available_memory_bytes=budget.HOST_MEMORY_RESERVE_BYTES - 1)
+        self.assertEqual(low["stop_code"], budget.STOP_MEDIA_MEMORY)
+        self.assertEqual(transport.calls, [])
+        tight, _, _ = self.capture(
+            items, transport, clock=clock, slice_size=2,
+            host_available_memory_bytes=budget.HOST_MEMORY_RESERVE_BYTES
+            + per_item)
+        self.assertEqual(tight["stop_code"], budget.STOP_MEDIA_MEMORY)
+        self.assertEqual(transport.calls, [])
+        ok, _, _ = self.capture(
+            items, transport, clock=clock, slice_size=2,
+            host_available_memory_bytes=budget.HOST_MEMORY_RESERVE_BYTES
+            + per_item * 2)
+        self.assertIsNone(ok["stop_code"])
+        self.assertEqual(len(transport.calls), 2)
+        with self.assertRaises(ValueError):
+            budget.memory_budget_guard(available_bytes=-1, requested_bytes=0)
+        self.assertEqual(
+            budget.memory_budget_guard(
+                available_bytes=budget.HOST_MEMORY_RESERVE_BYTES,
+                requested_bytes=1),
+            (False, budget.STOP_MEDIA_MEMORY))
 
 
 class PopulationTests(unittest.TestCase):
