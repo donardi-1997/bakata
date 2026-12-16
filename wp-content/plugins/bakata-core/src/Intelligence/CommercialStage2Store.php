@@ -1603,18 +1603,16 @@ final class CommercialStage2Store
      * of the previous page); a plain identity of the last seen row is
      * also accepted. Malformed cursors throw InvalidArgumentException.
      *
-     * Production paging (honest approach): filtering and ordering run
-     * in SQL over a payload-free projection — record_payload (the
-     * LONGTEXT column) is NOT selected; category_key/provider_key/
-     * store/external_id are extracted from it in SQL instead, and the
-     * PHP recheck filter is retained on those extracted values. The
-     * cursor token is a tuple (layer/O/C/R/store/external_id/
-     * identity), not an offset count, so no SQL LIMIT pushdown is
-     * applied: the SQL-ordered, payload-free filtered set is fetched
-     * and the tuple cursor + limit slicing happen in PHP. That keeps
-     * the cost at O(filtered payload-free rows) rather than
-     * O(full payloads), but it is not O(limit). The seam path keeps
-     * the same filter/order/cursor semantics over seam rows.
+     * Production paging is two-phase: phase A reads only the scalar
+     * sort keys (identity/pareto_layer/O/C/R plus category_key/
+     * provider_key/store/external_id extracted in SQL, never
+     * record_payload), applies the retained PHP recheck filter, the
+     * tuple cursor (layer/O/C/R/store/external_id/identity) and the
+     * limit; phase B then reads the remaining table columns for at
+     * most $limit identities and returns them in phase-A order.
+     * Memory therefore scales with the page, not with the filtered
+     * set, while order/filter/cursor semantics are unchanged. The
+     * seam path keeps the same semantics over seam rows.
      *
      * @return list<array> Result-table rows (table column shape;
      *                     gates/profitability remain JSON strings;
@@ -1647,43 +1645,72 @@ final class CommercialStage2Store
         $db = $this->requireWpdb();
         $table = $this->resultTable();
         $columns = array_values(array_diff(self::COLUMNS, ['record_payload']));
-        $sql = 'SELECT ' . implode(',', $columns)
-            . ", JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.category_key')) AS category_key"
+        $keyColumns = ", JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.category_key')) AS category_key"
             . ", JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.provider_key')) AS provider_key"
             . ", JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.store')) AS store"
-            . ", JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.external_id')) AS external_id"
-            . " FROM `$table` WHERE 1 = 1";
+            . ", JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.external_id')) AS external_id";
+        $where = ' WHERE 1 = 1';
         $args = [];
         if ($layer !== null) {
-            $sql .= ' AND pareto_layer = %d';
+            $where .= ' AND pareto_layer = %d';
             $args[] = $layer;
         }
         if ($categoryKey !== null) {
-            $sql .= " AND JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.category_key')) = %s";
+            $where .= " AND JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.category_key')) = %s";
             $args[] = $categoryKey;
         }
         if ($providerKey !== null) {
-            $sql .= " AND JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.provider_key')) = %s";
+            $where .= " AND JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.provider_key')) = %s";
             $args[] = $providerKey;
         }
-        $sql .= ' ORDER BY (pareto_layer IS NULL) ASC, pareto_layer ASC,'
+        $order = ' ORDER BY (pareto_layer IS NULL) ASC, pareto_layer ASC,'
             . ' (opportunity IS NULL) ASC, opportunity DESC,'
             . ' (confidence IS NULL) ASC, confidence DESC,'
             . ' (risk IS NULL) ASC, risk ASC,'
             . " COALESCE(JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.store')), '') ASC,"
             . " COALESCE(JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.external_id')), '') ASC,"
             . ' identity ASC';
-        $rows = $db->get_results($args === [] ? $sql : $db->prepare($sql, ...$args), ARRAY_A);
-        if (!is_array($rows) || $db->last_error !== '') {
+        // Phase A: page selection over scalar sort keys only. A row here is
+        // equivalent to a full projection row for filtering, cursor and
+        // ordering (those never read gates/profitability/record_payload).
+        $selectKeys = 'SELECT identity,pareto_layer,opportunity,confidence,risk' . $keyColumns;
+        $keySql = $selectKeys . " FROM `$table`" . $where . $order;
+        $keyRows = $db->get_results($args === [] ? $keySql : $db->prepare($keySql, ...$args), ARRAY_A);
+        if (!is_array($keyRows) || $db->last_error !== '') {
             throw new \RuntimeException('Stage-2 queue read failed.');
         }
-        $rows = array_map(static fn(array $row): array => self::normalizeQueueRow($row), $rows);
+        $rows = array_map(static fn(array $row): array => self::normalizeQueueRow($row), $keyRows);
         // Belt-and-braces PHP filter with the same criteria over the
         // extracted queue keys: guards against JSON_EXTRACT
         // null/coercion quirks on stored text.
         $rows = self::filterQueueRows($rows, $layer, $categoryKey, $providerKey);
         $rows = self::applyQueueCursor($rows, $cursor);
-        return array_slice($rows, 0, $limit);
+        $rows = array_slice($rows, 0, $limit);
+        if ($rows === []) {
+            return [];
+        }
+        // Phase B: fetch the remaining columns only for the page identities
+        // and return them in the phase-A order.
+        $ids = array_map(static fn(array $row): string => (string) $row['identity'], $rows);
+        $pageSql = 'SELECT ' . implode(',', $columns) . $keyColumns
+            . " FROM `$table` WHERE identity IN (" . implode(',', array_fill(0, count($ids), '%s')) . ')';
+        $pageRows = $db->get_results($db->prepare($pageSql, ...$ids), ARRAY_A);
+        if (!is_array($pageRows) || $db->last_error !== '') {
+            throw new \RuntimeException('Stage-2 queue read failed.');
+        }
+        $byIdentity = [];
+        foreach ($pageRows as $row) {
+            $normalized = self::normalizeQueueRow($row);
+            $byIdentity[(string) $normalized['identity']] = $normalized;
+        }
+        $out = [];
+        foreach ($ids as $id) {
+            if (!isset($byIdentity[$id])) {
+                throw new \RuntimeException('Stage-2 queue read failed.');
+            }
+            $out[] = $byIdentity[$id];
+        }
+        return $out;
     }
 
     /**
@@ -1767,15 +1794,73 @@ final class CommercialStage2Store
         }
         $db = $this->requireWpdb();
         $table = $this->resultTable();
-        // identity is selected so the decodedRecord() identity check
-        // in the gates/profitability fallback can pass.
-        $rows = $db->get_results(
-            "SELECT identity,opportunity,confidence,risk,pareto_layer,gates,profitability,record_payload FROM `$table`", ARRAY_A);
-        if (!is_array($rows) || $db->last_error !== '') {
+        // The PHP path falls back to record_payload when a JSON column is
+        // not a decodable array/object. Detect those (schema-invalid) rows
+        // first and keep the exact legacy path for them instead of
+        // approximating the fallback in SQL.
+        $needsFallback = $db->get_var(
+            "SELECT COUNT(*) FROM `$table` WHERE NOT JSON_VALID(gates)"
+            . " OR LEFT(TRIM(gates), 1) NOT IN ('{', '[')"
+            . " OR (profitability IS NOT NULL AND (NOT JSON_VALID(profitability)"
+            . " OR LEFT(TRIM(profitability), 1) NOT IN ('{', '[')))");
+        if ($needsFallback === null || $db->last_error !== '') {
             throw new \RuntimeException('Stage-2 summary read failed.');
         }
-        $rows = array_map(static fn(array $row): array => self::normalizeResultRow($row), $rows);
-        return self::summarizeRows($rows);
+        if ((int) $needsFallback > 0) {
+            // identity is selected so the decodedRecord() identity check
+            // in the gates/profitability fallback can pass.
+            $rows = $db->get_results(
+                "SELECT identity,opportunity,confidence,risk,pareto_layer,gates,profitability,record_payload FROM `$table`", ARRAY_A);
+            if (!is_array($rows) || $db->last_error !== '') {
+                throw new \RuntimeException('Stage-2 summary read failed.');
+            }
+            $rows = array_map(static fn(array $row): array => self::normalizeResultRow($row), $rows);
+            return self::summarizeRows($rows);
+        }
+        // Payload-free aggregate: sumarizeRows() over the same columns
+        // reduces exactly to these counts (no formulas move here).
+        $agg = $db->get_row(
+            "SELECT COUNT(*) AS total,"
+            . " SUM(opportunity IS NOT NULL) AS o,"
+            . " SUM(confidence IS NOT NULL) AS c,"
+            . " SUM(risk IS NOT NULL) AS r,"
+            . " SUM(JSON_UNQUOTE(JSON_EXTRACT(gates, '$.G1')) = 'fail') AS g1_fail,"
+            . " SUM(JSON_UNQUOTE(JSON_EXTRACT(gates, '$.G2')) = 'fail') AS g2_fail,"
+            . " SUM(JSON_UNQUOTE(JSON_EXTRACT(gates, '$.G1')) = 'not_configured'"
+            . " OR JSON_UNQUOTE(JSON_EXTRACT(gates, '$.G2')) = 'not_configured') AS not_configured,"
+            . " SUM(JSON_UNQUOTE(JSON_EXTRACT(profitability, '$.base.status')) = 'computed') AS profit"
+            . " FROM `$table`", ARRAY_A);
+        $layerRows = $db->get_results(
+            "SELECT pareto_layer, COUNT(*) AS n FROM `$table` WHERE pareto_layer IS NOT NULL AND pareto_layer >= 1"
+            . " GROUP BY pareto_layer ORDER BY pareto_layer ASC", ARRAY_A);
+        if (!is_array($agg) || !is_array($layerRows) || $db->last_error !== '') {
+            throw new \RuntimeException('Stage-2 summary read failed.');
+        }
+        $layers = [];
+        foreach ($layerRows as $row) {
+            $layers[(int) ($row['pareto_layer'] ?? 0)] = (int) ($row['n'] ?? 0);
+        }
+        ksort($layers, SORT_NUMERIC);
+        $total = (int) ($agg['total'] ?? 0);
+        $computed = (int) ($agg['profit'] ?? 0);
+        return [
+            'total_aptos_evaluated' => $total,
+            'layers' => $layers,
+            'gates' => [
+                'G1_fail' => (int) ($agg['g1_fail'] ?? 0),
+                'G2_fail' => (int) ($agg['g2_fail'] ?? 0),
+                'not_configured' => (int) ($agg['not_configured'] ?? 0),
+            ],
+            'index_availability' => [
+                'O' => (int) ($agg['o'] ?? 0),
+                'C' => (int) ($agg['c'] ?? 0),
+                'R' => (int) ($agg['r'] ?? 0),
+            ],
+            'profitability_availability' => [
+                'computed' => $computed,
+                'insufficient_cost_data' => $total - $computed,
+            ],
+        ];
     }
 
     private static function summarizeRows(array $rows): array

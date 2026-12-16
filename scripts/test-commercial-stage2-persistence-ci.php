@@ -137,11 +137,48 @@ try {
     $summary=$stage2Store->summarize();
     $ck($summary['total_aptos_evaluated']===$expectedAptos,'summarize total matches the apto count');
     $ck($summary['profitability_availability']===['computed'=>2,'insufficient_cost_data'=>$expectedAptos-2],'only the two declared-cost seeds compute profitability');
+    // Equality proof of the payload-free SQL aggregate against the exact
+    // PHP reduction over raw MariaDB rows (the legacy algorithm).
+    $rawSummaryRows=$wpdb->get_results("SELECT pareto_layer,opportunity,confidence,risk,gates,profitability FROM `$stage2Table`",ARRAY_A);
+    $ck(is_array($rawSummaryRows),'raw summary rows readable for the equality proof');
+    $expLayers=[];$expGates=['G1_fail'=>0,'G2_fail'=>0,'not_configured'=>0];$expIndex=['O'=>0,'C'=>0,'R'=>0];$expProfit=0;
+    foreach($rawSummaryRows as $rawRow){
+        $rawLayer=$rawRow['pareto_layer']===null?null:(int)$rawRow['pareto_layer'];
+        if($rawLayer!==null&&$rawLayer>=1) $expLayers[$rawLayer]=($expLayers[$rawLayer]??0)+1;
+        $rawGates=json_decode((string)$rawRow['gates'],true,12);
+        $rawGates=is_array($rawGates)?$rawGates:[];
+        if(($rawGates['G1']??null)==='fail') ++$expGates['G1_fail'];
+        if(($rawGates['G2']??null)==='fail') ++$expGates['G2_fail'];
+        if(($rawGates['G1']??null)==='not_configured'||($rawGates['G2']??null)==='not_configured') ++$expGates['not_configured'];
+        foreach(['O'=>'opportunity','C'=>'confidence','R'=>'risk'] as $idxKey=>$idxCol) if($rawRow[$idxCol]!==null) ++$expIndex[$idxKey];
+        $rawProfit=json_decode((string)$rawRow['profitability'],true,12);
+        if(is_array($rawProfit)&&is_array($rawProfit['base']??null)&&($rawProfit['base']['status']??null)==='computed') ++$expProfit;
+    }
+    ksort($expLayers);
+    $ck($summary['layers']===$expLayers,'SQL aggregate layers equal the PHP reduction over raw rows');
+    $ck($summary['gates']===$expGates,'SQL aggregate gates equal the PHP reduction over raw rows');
+    $ck($summary['index_availability']===$expIndex,'SQL aggregate O/C/R availability equals the PHP reduction over raw rows');
+    $ck($summary['profitability_availability']===['computed'=>$expProfit,'insufficient_cost_data'=>$expectedAptos-$expProfit],'SQL aggregate profitability equals the PHP reduction over raw rows');
     $queueIds=array_map(static fn(array $r):string=>(string)$r['identity'],$stage2Store->listQueue(null,null,'91',null,10));
     $ck($queueIds===[$idA2,$idB2],'listQueue provider_key 91 returns S2A (layer 1) before S2B (layer 2)');
     $categoryKey=hash('sha256',mb_strtolower('Etapa Dos Única 🎪','UTF-8'));
     $queueIdsCat=array_map(static fn(array $r):string=>(string)$r['identity'],$stage2Store->listQueue(null,$categoryKey,null,null,10));
     $ck($queueIdsCat===[$idA2,$idB2],'listQueue category_key returns the stage-2 stratum in queue order');
+    // Two-phase paging equality: the concatenation of 10-row pages (cursor
+    // continuation) must equal the single full read, and every page row
+    // must carry the full table columns (phase B), not just the sort keys.
+    $queueFull=array_map(static fn(array $r):string=>(string)$r['identity'],$stage2Store->listQueue(null,null,null,null,500));
+    $ck(count($queueFull)===$expectedAptos,'full queue read returns every apto once');
+    $paged=[];$cursor=null;
+    do {
+        $page=$stage2Store->listQueue(null,null,null,$cursor,10);
+        foreach($page as $pageRow){
+            $ck(array_key_exists('gates',$pageRow)&&array_key_exists('profitability',$pageRow)&&array_key_exists('record_payload',$pageRow),'page row carries the full column shape from phase B');
+            $paged[]=(string)$pageRow['identity'];
+        }
+        $cursor=$page===[]?null:$stage2StoreClass::queueCursorForRow($page[count($page)-1]);
+    } while($cursor!==null&&count($paged)<$expectedAptos);
+    $ck($paged===$queueFull,'cursor paging concatenates exactly to the full queue order');
     echo "Stage-2 MariaDB runAll, apto-only rows, hand-checked Pareto/profitability PASS\n";
 
     $run2=$stage2Store->runAll(100);
