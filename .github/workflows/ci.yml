@@ -257,6 +257,8 @@ jobs:
           php scripts/test-commercial-center-ingest.php < /tmp/bakata-commercial-center.json
           python3 -m unittest discover -s services/intelligence/tests -p 'test_commercial_center_delivery.py' -v
           python3 -m unittest discover -s services/intelligence/tests -p 'test_commercial_experiment_preregistration.py' -v
+          python3 -m unittest discover -s services/intelligence/tests -p 'test_evidence_connector.py' -v
+          python3 -m unittest discover -s services/intelligence/tests -p 'test_learning_readiness.py' -v
       - name: Operational intelligence center — Python/PHP contract
         env:
           PYTHONPATH: services/intelligence
@@ -1237,6 +1239,8 @@ jobs:
           php scripts/test-commercial-center-ingest.php < /tmp/bakata-commercial-center.json
           python3 -m unittest discover -s services/intelligence/tests -p 'test_commercial_center_delivery.py' -v
           python3 -m unittest discover -s services/intelligence/tests -p 'test_commercial_experiment_preregistration.py' -v
+          python3 -m unittest discover -s services/intelligence/tests -p 'test_evidence_connector.py' -v
+          python3 -m unittest discover -s services/intelligence/tests -p 'test_learning_readiness.py' -v
       - name: Operational intelligence center — Python/PHP contract
         env:
           PYTHONPATH: services/intelligence

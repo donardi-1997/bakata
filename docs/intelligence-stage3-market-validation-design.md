@@ -129,6 +129,19 @@ conector (local, Host Agent)      ->  normalizador puro  ->  registro de evidenc
   autorizado), `normalize()`, `dedupeKey()`, `ttlSeconds()`, `provenance()`.
   Un conector sin autorización vigente devuelve `unavailable` sin red.
 
+### Contrato de declaración de conector
+
+`services/intelligence/intelligence/evidence_connector.py` valida (sin red) la
+declaración de un conector: `source_kind` cerrado (Trends, TikTok, Meta,
+Mercado Libre, catálogo propio), `access_mode`
+(`official_api|official_public_feed|manual_ui|internal`), `authorization_state`
+(`authorized|requires_approval|human_only|restricted`), TTL acotado, campos de
+deduplicación y procedencia (obligatorios `captured_at` y `payload_sha256`),
+nota de límites, fecha de verificación (nunca futura) y referencia opaca al
+documento. `dedupe_key()` produce la clave natural estable de una observación;
+`capture_allowed()` solo es cierto con autorización `authorized`. Una
+declaración no autorizada debe reportar `unavailable`, nunca cero.
+
 ### Registro de evidencia (campos mínimos)
 
 | Grupo | Campos | Regla |
