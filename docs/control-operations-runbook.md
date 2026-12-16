@@ -157,6 +157,8 @@ Verificar release realmente ejecutada
   reenvío de la operación.
 - Modo reanudable local (opt-in): `bakata_ops_deploy.py --follow-closeout --journal <ruta-privada> --dispatch-receipt <recibo>` sigue un `command_id` conocido, attesta en una sola observación vía `bakata_ops_ssm.observe` y solo entonces llama el cierre existente; nunca despacha.
 - El journal del operador es local, atómico y restrictivo, con solo ids operativos (sin frase, `owner_sub`, credenciales ni logs); la reanudación reconstruye por observación SSM/S3 y, ante cero/múltiples coincidencias o conflicto CAS, queda bloqueada sin reenviar.
+- Cadena CD local (opt-in): `bakata_ops_deploy.py --chain --source <SHA-40> --journal <ruta>` es dry-run por defecto e imprime el plan; solo con `--execute-chain` persiste `bpr-intent`/`staging-intent` antes de cada efecto y reanuda por observación (BPR existente adoptado sin re-despachar; staging verificado y solo repin si falta).
+- Al llegar a `ready-to-dispatch` se detiene e imprime el comando `gh workflow run ops-deploy.yml ...` exacto sin ejecutarlo: el dispatch PROD sigue manual por ese workflow y `--follow-closeout` continúa desde el receipt que pase el operador.
 
 ## 11. Matriz paralelo vs. serializado
 
