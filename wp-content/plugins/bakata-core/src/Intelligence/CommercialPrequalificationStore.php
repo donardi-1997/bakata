@@ -1073,40 +1073,57 @@ final class CommercialPrequalificationStore
         $this->prodUpsert($rows);
     }
 
+    /**
+     * Production upsert, chunked at 100 rows per INSERT statement to bound
+     * statement size (packet/placeholder limits) for full batches. Uses the
+     * row-alias form (`VALUES (...) AS `baeval_new` ON DUPLICATE KEY UPDATE
+     * `col`=`baeval_new`.`col``) instead of the VALUES() update function,
+     * whose availability/compatibility varies across MariaDB/MySQL versions
+     * (alias form: MariaDB >= 10.6 / MySQL >= 8.0.20); the identity primary
+     * key is excluded from the update list, as before. On failure the thrown
+     * RuntimeException surfaces that chunk's sanitized $db->last_error
+     * (control characters stripped, capped at 300 characters) so operators
+     * can discriminate write failures without leaking row data.
+     */
     private function prodUpsert(array $rows): void
     {
         $db = $this->requireWpdb();
         $table = $this->resultTable();
         $columns = self::COLUMNS;
-        $valueRows = [];
-        $args = [];
-        foreach ($rows as $row) {
-            $cells = [];
-            foreach ($columns as $column) {
-                $value = $row[$column] ?? null;
-                if ($value === null) {
-                    $cells[] = 'NULL';
-                } elseif ($column === 'evaluated_at') {
-                    $cells[] = '%d';
-                    $args[] = (int) $value;
-                } else {
-                    $cells[] = '%s';
-                    $args[] = (string) $value;
-                }
-            }
-            $valueRows[] = '(' . implode(',', $cells) . ')';
-        }
         $updates = implode(',', array_map(
-            static fn(string $c): string => "`$c`=VALUES(`$c`)", array_slice($columns, 1)));
-        $sql = "INSERT INTO `$table` (`" . implode('`,`', $columns) . '`) VALUES '
-            . implode(',', $valueRows) . " ON DUPLICATE KEY UPDATE $updates";
-        if ($args === []) {
-            $result = $db->query($sql);
-        } else {
-            $result = $db->query($db->prepare($sql, ...$args));
-        }
-        if ($result === false || $db->last_error !== '') {
-            throw new \RuntimeException('Prequalification result write failed.');
+            static fn(string $c): string => "`$c`=`baeval_new`.`$c`", array_slice($columns, 1)));
+        foreach (array_chunk($rows, 100) as $chunkRows) {
+            $valueRows = [];
+            $args = [];
+            foreach ($chunkRows as $row) {
+                $cells = [];
+                foreach ($columns as $column) {
+                    $value = $row[$column] ?? null;
+                    if ($value === null) {
+                        $cells[] = 'NULL';
+                    } elseif ($column === 'evaluated_at') {
+                        $cells[] = '%d';
+                        $args[] = (int) $value;
+                    } else {
+                        $cells[] = '%s';
+                        $args[] = (string) $value;
+                    }
+                }
+                $valueRows[] = '(' . implode(',', $cells) . ')';
+            }
+            $sql = "INSERT INTO `$table` (`" . implode('`,`', $columns) . '`) VALUES '
+                . implode(',', $valueRows) . " AS `baeval_new` ON DUPLICATE KEY UPDATE $updates";
+            if ($args === []) {
+                $result = $db->query($sql);
+            } else {
+                $result = $db->query($db->prepare($sql, ...$args));
+            }
+            if ($result === false || $db->last_error !== '') {
+                $detail = self::truncate(
+                    (string) preg_replace('/[\x00-\x1F\x7F]/', '', (string) ($db->last_error ?? '')), 300);
+                throw new \RuntimeException(
+                    'Prequalification result write failed: ' . ($detail === '' ? 'unknown' : $detail));
+            }
         }
     }
 

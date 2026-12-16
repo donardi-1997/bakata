@@ -533,6 +533,9 @@ final class PrequalFakeWpdb
 {
     public string $prefix = 'wp_';
     public string $last_error = '';
+    /** When > 0, the Nth query() call (1-based) fails with $forcedLastError. */
+    public int $failOnQueryNumber = 0;
+    public string $forcedLastError = '';
     /** @var list<string> SQL passed to query() (the DDL path install() uses). */
     public array $queries = [];
     /** @var list<string> */
@@ -609,13 +612,26 @@ final class PrequalFakeWpdb
         return is_string($prepared) ? $prepared : $query;
     }
 
-    public function query(string $query): int
+    public function query(string $query): int|false
     {
         $this->queries[] = $query;
+        if ($this->failOnQueryNumber > 0 && count($this->queries) === $this->failOnQueryNumber) {
+            $this->last_error = $this->forcedLastError;
+            return false;
+        }
+        $this->last_error = '';
         if (str_contains($query, 'CREATE TABLE')) {
             $this->tableExists = true;
         }
         return 1;
+    }
+
+    /** @return list<string> INSERT statements passed to query(). */
+    public function upsertQueries(): array
+    {
+        return array_values(array_filter(
+            $this->queries,
+            static fn(string $q): bool => str_contains($q, 'INSERT INTO')));
     }
 
     public function get_var(string $query): ?string
@@ -677,5 +693,146 @@ $absentDb = new PrequalFakeWpdb(false);
 ck($absentDb->createCount() === 1, 'install() issues CREATE exactly once when the table is absent');
 ck(str_contains($absentDb->queries[0] ?? '', 'CREATE TABLE IF NOT EXISTS `wp_bakata_prequal_result_v1`'), 'absent-table CREATE targets the result table');
 echo "install PASS\n";
+
+// --- prodUpsert() against the fake $wpdb (upsert seam omitted) --------------
+function makeProdUpsertStore(PrequalFakeWpdb $db, PrequalFakeCatalog $catalog, PrequalFakeResults $results): Store
+{
+    // Identical seams to makeStore() except 'upsert' is omitted, so
+    // runBatch() falls back to the production prodUpsert() on $db.
+    return new Store($db, [
+        'latestChunk' => static fn(?string $cursor, int $limit): array => $catalog->latestChunk($cursor, $limit),
+        'loadExisting' => static function (array $identities) use ($results): array {
+            $map = [];
+            foreach ($identities as $identity) {
+                if (isset($results->rows[$identity])) {
+                    $map[$identity] = $results->rows[$identity];
+                }
+            }
+            return $map;
+        },
+        'checkpointLoad' => static fn(): ?array => $results->checkpoint,
+        'checkpointSave' => static function (array $checkpoint) use ($results): bool {
+            $results->checkpoint = $checkpoint;
+            ++$results->checkpointSaves;
+            return true;
+        },
+        'duplicateCounts' => static function (array $chunkRows) use ($catalog): array {
+            $pairCounts = [];
+            foreach ($catalog->latestRows() as $row) {
+                $payload = decodedPayload($row);
+                $sku = trim((string) ($payload['sku'] ?? ''));
+                if ($sku === '') {
+                    continue;
+                }
+                $key = trim((string) ($payload['store'] ?? '')) . "\0" . $sku;
+                $pairCounts[$key] = ($pairCounts[$key] ?? 0) + 1;
+            }
+            $map = [];
+            foreach ($chunkRows as $row) {
+                $payload = decodedPayload($row);
+                $sku = trim((string) ($payload['sku'] ?? ''));
+                $map[$row['identity']] = $sku === ''
+                    ? 0
+                    : ($pairCounts[trim((string) ($payload['store'] ?? '')) . "\0" . $sku] ?? 0);
+            }
+            return $map;
+        },
+        'resultRows' => static fn(): array => array_values($results->rows),
+        'config' => Prequal::defaultConfig(),
+        'now' => static fn(): int => $results->now,
+    ]);
+}
+
+function prodUpsertSingleRowCatalog(string $label): PrequalFakeCatalog
+{
+    $catalog = new PrequalFakeCatalog();
+    $catalog->add(catalogRow(
+        basePayload(['external_id' => '500', 'sku' => 'SKU-' . $label]),
+        obsAt(PREQUAL_T0 - 3600),
+        identityFor('prod-upsert-' . $label)));
+    return $catalog;
+}
+
+function prodUpsertFailure(PrequalFakeWpdb $db, PrequalFakeCatalog $catalog, PrequalFakeResults $results): ?string
+{
+    try {
+        makeProdUpsertStore($db, $catalog, $results)->runAll();
+    } catch (RuntimeException $e) {
+        return $e->getMessage();
+    }
+    return null;
+}
+
+$upsertCatalog = new PrequalFakeCatalog();
+$upsertIds = [];
+for ($i = 0; $i < 250; ++$i) {
+    $id = identityFor('prod-upsert-chunk-' . $i);
+    $upsertIds[] = $id;
+    $upsertCatalog->add(catalogRow(
+        basePayload(['external_id' => (string) (1000 + $i), 'sku' => 'SKU-U' . $i]), $obs, $id));
+}
+$prodDb = new PrequalFakeWpdb(true);
+$chunkRun = makeProdUpsertStore($prodDb, $upsertCatalog, new PrequalFakeResults())->runAll(250);
+ck($chunkRun['scanned'] === 250 && $chunkRun['changed'] === 250 && $chunkRun['done'] === true, 'prod upsert run evaluates 250 rows');
+$upsertStmts = $prodDb->upsertQueries();
+ck(count($upsertStmts) === 3, '250-row prod upsert produces 3 INSERT statements');
+$chunkSizes = [];
+foreach ($upsertStmts as $stmt) {
+    ck(str_contains($stmt, ' AS `baeval_new` ON DUPLICATE KEY UPDATE '), 'prod upsert uses the row-alias form');
+    ck(!str_contains($stmt, 'VALUES('), 'prod upsert uses no VALUES() update function');
+    ck(str_contains($stmt, '`observed_at`=`baeval_new`.`observed_at`'), 'alias form updates observed_at');
+    ck(str_contains($stmt, '`record_payload`=`baeval_new`.`record_payload`'), 'alias form updates record_payload');
+    ck(!str_contains($stmt, '`identity`=`baeval_new`'), 'alias form leaves the identity PK out of the update list');
+    $inStmt = 0;
+    foreach ($upsertIds as $uid) {
+        if (str_contains($stmt, "'" . $uid . "'")) {
+            ++$inStmt;
+        }
+    }
+    $chunkSizes[] = $inStmt;
+}
+ck($chunkSizes === [100, 100, 50], 'prod upsert chunks 250 rows as 100/100/50');
+echo "prod upsert chunking + alias shape PASS\n";
+
+$failDb = new PrequalFakeWpdb(true);
+$failDb->failOnQueryNumber = 1;
+$failDb->forcedLastError = "1406 Data too long for column 'category' at row 1";
+$failResults = new PrequalFakeResults();
+ck(prodUpsertFailure($failDb, prodUpsertSingleRowCatalog('data-too-long'), $failResults)
+    === "Prequalification result write failed: 1406 Data too long for column 'category' at row 1",
+    'prod upsert surfaces the sanitized last_error');
+ck($failResults->checkpointSaves === 0 && $failResults->checkpoint === null, 'failed prod upsert saves no checkpoint');
+ck(count($failDb->upsertQueries()) === 1);
+
+$controlDb = new PrequalFakeWpdb(true);
+$controlDb->failOnQueryNumber = 1;
+$controlDb->forcedLastError = "1406\x00 Data\x1F too\x7Flong\ncategory\r\n";
+$controlMsg = prodUpsertFailure($controlDb, prodUpsertSingleRowCatalog('control-chars'), new PrequalFakeResults());
+ck($controlMsg === 'Prequalification result write failed: 1406 Data toolongcategory', 'control characters are stripped from last_error');
+ck(is_string($controlMsg) && preg_match('/[\x00-\x1F\x7F]/', $controlMsg) !== 1, 'surfaced message carries no control characters');
+
+$longDb = new PrequalFakeWpdb(true);
+$longDb->failOnQueryNumber = 1;
+$longDb->forcedLastError = str_repeat('á', 400);
+ck(prodUpsertFailure($longDb, prodUpsertSingleRowCatalog('too-long'), new PrequalFakeResults())
+    === 'Prequalification result write failed: ' . str_repeat('á', 300),
+    '>300-char last_error is truncated at 300 characters (mb-safe)');
+
+$emptyDb = new PrequalFakeWpdb(true);
+$emptyDb->failOnQueryNumber = 1;
+$emptyDb->forcedLastError = '';
+ck(prodUpsertFailure($emptyDb, prodUpsertSingleRowCatalog('empty-error'), new PrequalFakeResults())
+    === 'Prequalification result write failed: unknown', 'empty last_error surfaces as unknown');
+
+$chunkFailDb = new PrequalFakeWpdb(true);
+$chunkFailDb->failOnQueryNumber = 2;
+$chunkFailDb->forcedLastError = '1205 Lock wait timeout exceeded; try restarting transaction';
+$chunkFailResults = new PrequalFakeResults();
+ck(prodUpsertFailure($chunkFailDb, $upsertCatalog, $chunkFailResults)
+    === 'Prequalification result write failed: 1205 Lock wait timeout exceeded; try restarting transaction',
+    'a failing chunk throws with that chunk last_error');
+ck(count($chunkFailDb->upsertQueries()) === 2, 'chunk failure stops after the failing statement');
+ck($chunkFailResults->checkpointSaves === 0 && $chunkFailResults->checkpoint === null, 'chunk failure saves no checkpoint');
+echo "prod upsert failure surfacing PASS\n";
 
 echo "Commercial prequalification persistence PASS (" . $GLOBALS['ck_count'] . " assertions)\n";
