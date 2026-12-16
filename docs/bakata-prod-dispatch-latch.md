@@ -30,11 +30,16 @@ The single create-only closeout slot `dispatch-closeout/<cid>.json` now admits a
 second terminal outcome, `failed-verified-no-effect`, under its own closed schema
 (`bakata-control-dispatch-closeout-failed-no-effect-v1`). It never carries receipt or
 success fields; it pins the exact failed latch row by `VersionId`, ETag and row
-SHA-256, the append-only dossier manifest by key/version/digest, two distinct human
-identities with signatures, one exclusion epoch and the proven interval.
-`execution_authorized` is always `false`. A reader that only knows the success
-schema (`v1`) rejects it by schema; the new reader discriminates by schema and keeps
-accepting success `v1` unchanged. Success and failure compete on the same key with
+SHA-256, the append-only dossier manifest by key/version/digest, the exact
+`release-verified-no-effect` decision and evidence digests, the terminal SSM
+status/response code, two distinct human identities with attestations, one
+exclusion epoch and the proven interval. `execution_authorized` is always `false`.
+An *attestation* is a 64-hex binding to an external signature check: no
+cryptographic key is pinned in this module, so the operator IAM/authentication
+adapter must verify the signature before invoking it (declared gap, not a claim of
+cryptographic verification). A reader that only knows the success schema (`v1`)
+rejects it by schema; the new reader discriminates by schema and keeps accepting
+success `v1` unchanged. Success and failure compete on the same key with
 `If-None-Match: "*"` and can never coexist. The failure outcome is never projected
 into `observability/releases/ledger.jsonl`; Gen14 remains the last verified deploy.
 
@@ -94,4 +99,83 @@ keeps `deployment_verified=false`. The dispatch receipt is v2
 5. The full recovery coordinator (claim/fence/independent verification/approval/
    apply) and the IAM adapter remain for the next increment; this increment ships
    the persisted contracts, the closeout, the succession and their tests.
+
+## BCO-13c — Recovery coordinator and review hardening (offline)
+
+This section records the coordinator increment plus the fixes for the
+independent review of `713a165f`. Nothing is activated: no AWS, IAM, SSM, bucket
+policy, PROD host or real latch was touched, no PR was opened and no secret or key
+material exists in the repository.
+
+### Coordinator
+
+`infra/ops-control/release_recovery_coordinator.py` serializes one recovery case
+over the append-only dossier of `release_recovery.py`:
+
+`retained -> recovery-claimed -> recovery-fenced -> recovery-evidence-verified
+-> released-after-verified-no-effect`, plus a separate delivery of the successor
+`reserved(g+1)` through the one `DispatchLatch.reserve` CAS.
+
+- The claim fixes `L15` by generation, command, `VersionId`, ETag and row SHA-256
+  and the first exclusion epoch. A reassignment may commit `epoch+1` only on a
+  fenced event carrying revocation and drain evidence; an older worker has no
+  authority once the greater epoch is durable.
+- Events use the closed v2 extension
+  (`bakata-control-dispatch-recovery-event-v2`) with `epoch`, `grant` and
+  nullable `manifest_sha256`/`approval_sha256`/`closeout_sha256`. v1 events stay
+  readable. One create-only ordinal per event is chained to the last confirmed
+  event by version and digest.
+- A restart starts closed: state is rebuilt from the pinned claim plus the
+  verified chain, and any missing/gap/unreadable link blocks. No TTL, no
+  automatic takeover and no inference from a lost ACK.
+- The only grant is `successor-reservation` in the released state, after the
+  closeout is verified by version and digest. No state grants a dispatch or a
+  send.
+- The released state is committed by the create-only closeout CAS. An identical
+  rerun after a lost response completes the missing event once; a conflicting
+  rerun is a conflict.
+- `scripts/bakata_ops_recovery.py` is the operator adapter: it assumes the
+  reviewed closeout role for the dossier/closeout and, only for `successor`, the
+  dispatcher role. The IAM policies/roles and the real owner authentication are
+  external adapters (another lane); the CLI validates their closed rows and
+  creates nothing.
+
+### Review fixes in this lane
+
+- **B1:** the latch now admits the real `bakata_ops_preflight.compare()` envelope
+  (`{"evidence", "preflight_sha256"}`) as well as the legacy
+  `{"schema", "observation", "preflight_sha256"}`, with an integration test
+  `compare -> validate_result -> DispatchLatch.reserve` (no patched
+  `validate_result`, no fake durable).
+- **A3:** the failure closeout requires the exact
+  `release-verified-no-effect` decision over the same evidence digest, a
+  terminal/non-active SSM state, and a pinned dossier manifest parsed and bound
+  to the closeout correlation and epoch.
+- **A4:** fields are named *attestations*; cryptographic signature verification
+  is declared as an external gap (no keys pinned here).
+- **A5:** `evaluate()` always rejects `switching`/`verifying`/
+  `reconciliation-required` journals (even when equal to the baseline), rejects
+  null policy digests and pins SSM document version `2` and plugin
+  `installProdRelease`.
+- **M4:** the pinned manifest is parsed, validated and crossed with the closeout
+  correlation/epoch.
+- **M5:** the proven interval must contain the latch row's `updated_at`.
+- **M6:** the baseline carries its pre-send admission `VersionId`/SHA-256 and
+  release/node; the coordinator re-reads that admission with
+  `DispatchLatch.read_history` and requires it to match.
+- **M7:** evidence strings/collections are bounded and an oversized row is a
+  block, never an exception.
+- **M8:** `reconciliation-required` with a known command is recoverable under the
+  same exact binding (claim and closeout), instead of being incompatible with
+  the `reconcile` dispatch mode.
+- **M13:** the claim revalidates the live latch after its create-only slot, and
+  claim/manifest/approval/closeout share one epoch.
+- Low: pinned dossier reads are restricted to the recovery prefix, and the
+  first event must chain to the exact written claim version.
+
+### Crash seam
+
+The test fake exposes `crash_at`, `crash_after` and `lose_next` seams. This lane
+only exercises the claim and closeout boundaries; the exhaustive M8 P1-P5 matrix
+belongs to another lane and is not claimed here.
 

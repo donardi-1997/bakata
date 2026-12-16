@@ -26,6 +26,10 @@ HISTORY_FIELDS_V2 = HISTORY_FIELDS | {"preflight"}
 # both sides agree. This module validates structure, size and self-digest only.
 PREFLIGHT_SCHEMA = "bakata-prod-staging-observation-v1"
 PREFLIGHT_FIELDS = frozenset(("schema", "observation", "preflight_sha256"))
+# The runner's compare() emits the observation under ``evidence``. Both
+# closed envelopes carry the same canonical observation and digest; the latch
+# accepts the producer shape instead of requiring a lossy re-wrap.
+PREFLIGHT_EVIDENCE_FIELDS = frozenset(("evidence", "preflight_sha256"))
 PREFLIGHT_MAX_BYTES = 6144
 CLOSEOUT_SCHEMA = "bakata-control-dispatch-closeout-v1"
 FAILURE_CLOSEOUT_SCHEMA = "bakata-control-dispatch-closeout-failed-no-effect-v1"
@@ -51,11 +55,16 @@ FAILURE_CLOSEOUT_FIELDS = frozenset((
     "schema", "outcome", "correlation_id", "generation", "command_id",
     "latch_version_id", "latch_etag", "latch_sha256",
     "manifest_key", "manifest_version_id", "manifest_sha256",
-    "verifier_id", "verifier_signature", "owner_id", "owner_signature",
+    "decision_sha256", "evidence_sha256", "ssm_status", "ssm_response_code",
+    "verifier_id", "verifier_attestation", "owner_id", "owner_attestation",
     "exclusion_epoch", "interval_start", "interval_end", "failure_reason",
     "closed_at", "execution_authorized"))
 FAILURE_REASON = re.compile(r"[a-z0-9-]{1,40}")
-SIGNATURE = re.compile(r"[0-9a-f]{64}")
+# An attestation is a 64-hex binding to an external signature check. This
+# module cannot verify a cryptographic signature (no keys are pinned here):
+# the operator IAM/authentication adapter must do that before invoking it.
+# Naming it an attestation avoids claiming more than the bytes prove.
+ATTESTATION = re.compile(r"[0-9a-f]{64}")
 RELEASE_SHA = re.compile(r"[0-9a-f]{40}")
 MAX_RECOVERY_KEY = 512
 
@@ -160,9 +169,10 @@ def _validate_failure_closeout(row):
 
     Closed schema with no receipt/success fields. It binds the exact failed
     latch version by VersionId, ETag and row digest, the append-only dossier
-    manifest by version and digest, two distinct human identities with
-    signatures, one exclusion epoch and the proven interval. A reader that
-    only knows the success schema rejects it by schema.
+    manifest by version and digest, the release-verified-no-effect decision
+    and its evidence digest, the terminal SSM state and two distinct human
+    identities with attestations. A reader that only knows the success
+    schema rejects it by schema.
     """
     if (type(row) is not dict or set(row) != FAILURE_CLOSEOUT_FIELDS
             or row.get("schema") != FAILURE_CLOSEOUT_SCHEMA
@@ -171,6 +181,12 @@ def _validate_failure_closeout(row):
             or not _hex(row.get("correlation_id"))
             or not _hex(row.get("latch_sha256"))
             or not _hex(row.get("manifest_sha256"))
+            or not _hex(row.get("decision_sha256"))
+            or not _hex(row.get("evidence_sha256"))
+            or row.get("ssm_status") not in ("failed", "timedout", "cancelled")
+            or (row.get("ssm_status") == "failed" and row.get("ssm_response_code") != 2)
+            or (row.get("ssm_response_code") is not None
+                and type(row.get("ssm_response_code")) is not int)
             or not requests._positive(row.get("generation"))
             or not requests._positive(row.get("exclusion_epoch"))
             or not requests._matches(row.get("command_id"), COMMAND)
@@ -178,8 +194,8 @@ def _validate_failure_closeout(row):
             or not requests._matches(row.get("verifier_id"), requests.SUB)
             or not requests._matches(row.get("owner_id"), requests.SUB)
             or row.get("verifier_id") == row.get("owner_id")
-            or not requests._matches(row.get("verifier_signature"), SIGNATURE)
-            or not requests._matches(row.get("owner_signature"), SIGNATURE)
+            or not requests._matches(row.get("verifier_attestation"), ATTESTATION)
+            or not requests._matches(row.get("owner_attestation"), ATTESTATION)
             or not requests._matches(row.get("failure_reason"), FAILURE_REASON)):
         raise Blocked("closeout-invalid")
     _version(row.get("latch_version_id"))
@@ -195,11 +211,16 @@ def _validate_failure_closeout(row):
 
 def _validate_preflight(preflight, *, sha=None):
     """Structural baseline admission; the runner validates its semantics."""
-    if (type(preflight) is not dict or set(preflight) != PREFLIGHT_FIELDS
-            or preflight.get("schema") != PREFLIGHT_SCHEMA
-            or not _hex(preflight.get("preflight_sha256"))):
+    if type(preflight) is not dict:
         raise Blocked("preflight-invalid")
-    observation = preflight.get("observation")
+    if set(preflight) == PREFLIGHT_FIELDS:
+        observation = preflight.get("observation")
+    elif set(preflight) == PREFLIGHT_EVIDENCE_FIELDS:
+        observation = preflight.get("evidence")
+    else:
+        raise Blocked("preflight-invalid")
+    if not _hex(preflight.get("preflight_sha256")):
+        raise Blocked("preflight-invalid")
     if (type(observation) is not dict
             or observation.get("schema") != PREFLIGHT_SCHEMA
             or observation.get("state") != "observed"
@@ -539,14 +560,16 @@ class DispatchLatch:
             raise Blocked("closeout-reconciliation-required") from None
         return dict(result, version_id=version)
 
-    def _read_manifest_pin(self, manifest_key, manifest_version_id, manifest_sha256):
-        """Verify the exact pinned dossier manifest bytes before closing."""
+    def _read_manifest_pin(self, manifest_key, manifest_version_id, manifest_sha256,
+                           *, correlation_id, epoch):
+        """Verify the exact pinned dossier manifest content before closing."""
         version = _version(manifest_version_id)
         if not _hex(manifest_sha256):
             raise Blocked("closeout-invalid")
+        manifest = _recovery_key(manifest_key, correlation_id)
         body = None
         try:
-            obj = self.client.get_object(Bucket=requests.BUCKET, Key=manifest_key,
+            obj = self.client.get_object(Bucket=requests.BUCKET, Key=manifest,
                         VersionId=version, ExpectedBucketOwner=requests.ACCOUNT,
                         ChecksumMode="ENABLED")
             body = obj["Body"]
@@ -561,6 +584,15 @@ class DispatchLatch:
                     or obj.get("ChecksumSHA256") != requests._checksum(raw)
                     or hashlib.sha256(raw).hexdigest() != manifest_sha256):
                 raise ValueError("invalid-manifest")
+            import release_recovery as recovery
+            parsed = recovery.validate_manifest(requests._json(raw))
+            if (recovery._raw(parsed) != raw
+                    or parsed["correlation_id"] != correlation_id
+                    or parsed["epoch"] != epoch):
+                raise ValueError("invalid-manifest")
+            return parsed
+        except Blocked:
+            raise
         except Exception:
             raise Blocked("recovery-manifest-unverified") from None
         finally:
@@ -568,33 +600,67 @@ class DispatchLatch:
                 body.close()
 
     def closeout_failed_no_effect(self, claim, *, manifest_key, manifest_version_id,
-                                  manifest_sha256, verifier_id, verifier_signature,
-                                  owner_id, owner_signature, exclusion_epoch,
+                                  manifest_sha256, decision, evidence,
+                                  verifier_id, verifier_attestation,
+                                  owner_id, owner_attestation, exclusion_epoch,
                                   interval_start, interval_end, failure_reason, now):
         """Record the second terminal outcome in the shared create-only slot.
 
         This never rewrites the latch row, never carries a success receipt and
         never authorizes execution. The exact claim must still be current, so
         the row digest/VersionId/ETag bound here are the ones a successor CAS
-        must later match. An identical rerun returns the stored closeout; any
-        divergence or a success closeout in the slot is a conflict.
+        must later match. The decision must be the exact
+        ``release-verified-no-effect`` evaluation of the supplied evidence,
+        the SSM invocation must be terminal (never active/success), and the
+        dossier manifest is parsed and bound to this correlation and epoch.
+        An identical rerun returns the stored closeout; any divergence or a
+        success closeout in the slot is a conflict.
         """
+        import release_recovery as recovery
         if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
             raise Blocked("invalid-claim")
         row = _validate(claim["row"])
         current = self.inspect()
         if current != claim:
             raise Blocked("stale-claim")
-        if (row["phase"] != "command-recorded"
+        if (row["phase"] not in ("command-recorded", "reconciliation-required")
                 or not requests._matches(row["command_id"], COMMAND)):
             raise Blocked("invalid-closeout-phase")
         if (not requests._matches(verifier_id, requests.SUB)
                 or not requests._matches(owner_id, requests.SUB)
                 or verifier_id == owner_id
-                or not requests._matches(verifier_signature, SIGNATURE)
-                or not requests._matches(owner_signature, SIGNATURE)
+                or not requests._matches(verifier_attestation, ATTESTATION)
+                or not requests._matches(owner_attestation, ATTESTATION)
                 or not requests._positive(exclusion_epoch)
                 or not requests._matches(failure_reason, FAILURE_REASON)):
+            raise Blocked("closeout-invalid")
+        try:
+            evidence = recovery._validate_evidence(evidence)
+            decision = recovery.validate_decision(decision)
+        except (ValueError, TypeError, KeyError):
+            raise Blocked("closeout-invalid") from None
+        evaluated = recovery.evaluate(evidence)
+        if (decision != evaluated
+                or decision["decision"] != "release-verified-no-effect"):
+            raise Blocked("closeout-invalid")
+        if decision["evidence_sha256"] != hashlib.sha256(
+                requests._canonical(evidence)).hexdigest():
+            raise Blocked("closeout-invalid")
+        latch_evidence = evidence["latch"]
+        if (latch_evidence["generation"] != row["generation"]
+                or latch_evidence["correlation_id"] != row["correlation_id"]
+                or latch_evidence["command_id"] != row["command_id"]
+                or latch_evidence["phase"] != row["phase"]
+                or latch_evidence["etag_pinned"] is not True
+                or latch_evidence["generation_current"] is not True
+                or latch_evidence["clock_regressed"] is not False):
+            raise Blocked("closeout-invalid")
+        if (evidence["host"]["receipt_present"] is not False
+                or evidence["host"]["closeout_present"] is not False
+                or evidence["authorization"] != "approved"):
+            raise Blocked("closeout-invalid")
+        ssm_state = evidence["ssm"]
+        if ssm_state["status"] not in ("failed", "timedout", "cancelled"):
             raise Blocked("closeout-invalid")
         raw_reason = str(failure_reason)
         manifest = _recovery_key(manifest_key, row["correlation_id"])
@@ -602,6 +668,7 @@ class DispatchLatch:
         started_text = _time_text(interval_start)
         ended_text = _time_text(interval_end)
         if not (dt.datetime.fromisoformat(started_text)
+                <= dt.datetime.fromisoformat(row["updated_at"])
                 <= dt.datetime.fromisoformat(ended_text)
                 <= dt.datetime.fromisoformat(now_text)):
             raise Blocked("closeout-invalid")
@@ -615,13 +682,24 @@ class DispatchLatch:
                   "manifest_key": manifest, "manifest_version_id":
                       _version(manifest_version_id),
                   "manifest_sha256": manifest_sha256,
-                  "verifier_id": verifier_id, "verifier_signature": verifier_signature,
-                  "owner_id": owner_id, "owner_signature": owner_signature,
+                  "decision_sha256": hashlib.sha256(
+                      requests._canonical(decision)).hexdigest(),
+                  "evidence_sha256": decision["evidence_sha256"],
+                  "ssm_status": ssm_state["status"],
+                  "ssm_response_code": ssm_state["response_code"],
+                  "verifier_id": verifier_id,
+                  "verifier_attestation": verifier_attestation,
+                  "owner_id": owner_id, "owner_attestation": owner_attestation,
                   "exclusion_epoch": exclusion_epoch,
                   "interval_start": started_text, "interval_end": ended_text,
                   "failure_reason": raw_reason, "closed_at": now_text,
                   "execution_authorized": False}
         _validate_failure_closeout(result)
+        # Validate the pinned manifest on every call, including an identical
+        # rerun, before trusting an existing closeout.
+        self._read_manifest_pin(manifest, manifest_version_id, manifest_sha256,
+                                correlation_id=row["correlation_id"],
+                                epoch=exclusion_epoch)
         if existing is not None:
             if existing.get("schema") != FAILURE_CLOSEOUT_SCHEMA:
                 raise Blocked("closeout-conflict")
@@ -629,7 +707,6 @@ class DispatchLatch:
                    for key in FAILURE_CLOSEOUT_FIELDS - {"closed_at"}):
                 raise Blocked("closeout-conflict")
             return existing
-        self._read_manifest_pin(manifest, manifest_version_id, manifest_sha256)
         raw = requests._canonical(result)
         checksum = requests._checksum(raw)
         try:
@@ -667,7 +744,8 @@ class DispatchLatch:
                     # command-recorded predecessor that the closeout binds by
                     # VersionId, ETag and row digest; the CAS below then uses
                     # that same ETag, so a stale or replaced row cannot win.
-                    if old["phase"] != "command-recorded":
+                    if old["phase"] not in ("command-recorded",
+                                            "reconciliation-required"):
                         raise Blocked("target-held")
                     if (closed["latch_version_id"] != previous["version_id"]
                             or closed["latch_etag"] != previous["etag"]
