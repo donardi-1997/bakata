@@ -35,6 +35,11 @@ def _client(profile=None):
 def _agent(args, client, now):
     host = identity.HostIdentity.load(args.registry)
     local = state.LocalState(args.state_dir)
+    # Shared state root<->agent: in root mode LocalState delivers every
+    # file it creates/replaces to the owner fixed by provisioning on the
+    # state directory itself (runbook §2.3, bakata-agent), so staging can
+    # never strand root-owned 0600 custody. There is intentionally no CLI
+    # flag for that delivery owner either.
     # Custody defaults stay root-only and on the shared production paths;
     # there is intentionally no flag to downgrade custody_uid. The lock,
     # journal, activation and backup checks default to the shared executor
@@ -121,8 +126,9 @@ def main(argv=None):
     poll.add_argument("--cycles", type=int, default=1)
     run = commands.add_parser("run", help="poll until stopped")
     _add_common(run, suppress=True)
-    status = commands.add_parser("status",
-                                  help="print local high-water without AWS")
+    status = commands.add_parser(
+        "status",
+        help="print local high-water without AWS (no --registry required)")
     _add_common(status, suppress=True)
     args = parser.parse_args(argv)
     if getattr(args, "no_stage", False) and getattr(args, "stage_only", False):
@@ -130,8 +136,17 @@ def main(argv=None):
     if args.command in ("poll", "run") and not args.registry:
         parser.error("the following arguments are required: --registry")
     if args.command == "status":
-        local = state.LocalState(args.state_dir)
-        mark = local.high_water()
+        # By design status needs no --registry (main() only enforces it
+        # for poll/run): it reads only local high-water, uses neither the
+        # registry nor AWS. Unreadable custody is a clean error, not a
+        # traceback.
+        try:
+            local = state.LocalState(args.state_dir)
+            mark = local.high_water()
+        except state.StateError as exc:
+            print(json.dumps(
+                {"error": str(exc) or "local-state-invalid"}, sort_keys=True))
+            return 1
         print(json.dumps({"high_water": None if mark is None else {
             "host_epoch": mark[0], "sequence": mark[1]}}, sort_keys=True))
         return 0

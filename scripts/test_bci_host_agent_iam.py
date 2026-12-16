@@ -322,11 +322,37 @@ class UnitTemplateTests(unittest.TestCase):
                          if line.startswith("ReadOnlyPaths="))
         self.assertIn("/var/lib/bakata/production", read_line)
 
+    def test_all_units_use_runbook_layout(self):
+        # N2: every unit (stage root included) uses the §2.1 layout.
+        for name in ("bakata-host-agent@.service",
+                     "bakata-host-agent-poller@.service",
+                     "bakata-host-agent-executor@.service",
+                     "bakata-host-agent-stage@.service"):
+            text = self._text(name)
+            self.assertIn(
+                "Environment=PYTHONPATH=/opt/bakata-host-agent/infra/"
+                "host-agent:/opt/bakata-host-agent/scripts", text, name)
+            self.assertNotIn(
+                "PYTHONPATH=/opt/bakata-host-agent:/opt/bakata-control",
+                text, name)
+            execstart = self._execstart(name)
+            self.assertIn(
+                "/opt/bakata-host-agent/infra/host-agent/host_agent_cli.py",
+                execstart, name)
+            self.assertNotIn("/opt/bakata-host-agent/host_agent_cli.py",
+                             execstart, name)
+
     def test_executor_unit_is_oneshot_without_timer(self):
         text = self._text("bakata-host-agent-executor@.service")
         self.assertIn("Type=oneshot", text)
         self.assertIn("poll --cycles 1", text)
-        self.assertIn("/srv/bakata/releases", text)
+        # m3: --no-stage wires no stage executor, so a writable releases
+        # tree would be vestigial; only agent state stays writable.
+        write_line = next(line for line in text.splitlines()
+                          if line.startswith("ReadWritePaths="))
+        self.assertEqual(write_line,
+                         "ReadWritePaths=/var/lib/bakata/host-agent")
+        self.assertNotIn("/srv/bakata/releases", write_line)
         # current must stay read-only: staging never switches the runtime.
         self.assertIn("ReadOnlyPaths=", text)
         self.assertIn("/srv/bakata/current", text)
@@ -368,6 +394,20 @@ class RunbookTests(unittest.TestCase):
         self.assertNotIn(
             "install -d -m 0700 -o root -g root /etc/bakata/host-agent\n",
             self.runbook)
+
+    def test_runbook_provisions_shared_state_for_both_uids(self):
+        # N1(d)/§3.7 + m2: pre-provisioned agent-owned lock, r/w gates for
+        # both users, two-UID observe->stage->observe, status w/o registry.
+        for needle in (
+                "install -m 0600 -o bakata-agent -g bakata-agent /dev/null",
+                "/var/lib/bakata/host-agent/lock",
+                "sudo -u bakata-agent test -w "
+                "/var/lib/bakata/host-agent/lock",
+                "test -w /var/lib/bakata/host-agent/lock",
+                "dos UID reales",
+                "observe→stage→observe",
+                "ni exige\n`--registry` por diseño"):
+            self.assertIn(needle, self.runbook)
 
     def test_accreditation_covers_ssm_disabled_and_pass_fail(self):
         for needle in ("PASS", "FAIL", "amazon-ssm-agent", "/root/.aws",

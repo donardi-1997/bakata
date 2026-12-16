@@ -13,8 +13,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import types
@@ -167,10 +169,11 @@ class FakeClock:
         self.wall += dt.timedelta(seconds=seconds)
 
 
-def make_state(root, locks=None, fsync=None):
+def make_state(root, locks=None, fsync=None, delivery_uid=None, delivery_gid=None):
     return state.LocalState(
         root, lock_factory=(locks.factory if locks else lambda path: NullHandle()),
-        fsync_dir=fsync or (lambda path: None))
+        fsync_dir=fsync or (lambda path: None),
+        delivery_uid=delivery_uid, delivery_gid=delivery_gid)
 
 
 def operation(*, sequence=1, epoch=1, profile="host-health", operation_id=OP,
@@ -233,10 +236,12 @@ def stub_observation(op, clock):
 
 
 def make_agent(s3, root, *, locks=None, fsync=None, observe_fn=None, clock=None,
-               stage_executor=None, stage_only=False):
+               stage_executor=None, stage_only=False, delivery_uid=None,
+               delivery_gid=None):
     clock = clock or FakeClock()
     calls = []
-    local = make_state(root, locks, fsync)
+    local = make_state(root, locks, fsync, delivery_uid=delivery_uid,
+                       delivery_gid=delivery_gid)
 
     def default_observe(op):
         calls.append(op)
@@ -922,9 +927,82 @@ class StateTests(unittest.TestCase):
         with self.assertRaises(state.StateInvalid):
             local.record_consumed(OP, self.entry())
 
+    def test_root_delivery_chowns_every_created_or_replaced_object(self):
+        # Faithful double for root mode (N1): fake euid 0 + recording chown.
+        # Every object LocalState creates/replaces must be delivered to the
+        # provisioned agent owner; the agent's own use must chown nothing.
+        delivered = []
+        root = Path(tempfile.mkdtemp())
+
+        def lock_factory(path):
+            Path(path).touch(exist_ok=True)
+            return NullHandle()
+
+        def recording_chown(path, uid, gid):
+            delivered.append((Path(path).name, uid, gid))
+
+        local = state.LocalState(
+            root, lock_factory=lock_factory, fsync_dir=lambda path: None,
+            delivery_uid=4242, delivery_gid=4243, geteuid=lambda: 0,
+            chown=recording_chown)
+        local.advance_high_water(1, 1)
+        local.record_consumed(OP, self.entry())
+        local.record_claim(OTHER_OP, {name: "x" for name in
+                                      state._claim_fields() - {"schema"}})
+        local.quarantine("replay-or-regression", version_id="v1",
+                         sha256="d" * 64)
+        with local.guard():
+            pass
+        names = {name for name, _, _ in delivered}
+        for expected in (root.name, "claims", "consumed", "quarantine",
+                         "lock", "high-water.json", OP + ".json",
+                         OTHER_OP + ".json", "d" * 64 + ".json"):
+            self.assertIn(expected, names)
+        self.assertTrue(all((uid, gid) == (4242, 4243)
+                            for _, uid, gid in delivered))
+        # Normal agent use (euid != 0): delivery is fully inactive.
+        delivered.clear()
+        agent_local = state.LocalState(
+            Path(tempfile.mkdtemp()), lock_factory=lock_factory,
+            fsync_dir=lambda path: None, delivery_uid=4242, delivery_gid=4243,
+            geteuid=lambda: 1000, chown=recording_chown)
+        agent_local.advance_high_water(1, 1)
+        self.assertEqual(delivered, [])
+
+    @unittest.skipUnless(os.name == "posix", "delivery uid lookup is POSIX-only")
+    def test_delivery_uid_must_exist_with_real_chown(self):
+        with self.assertRaises(state.StateInvalid):
+            state.LocalState(Path(tempfile.mkdtemp()), delivery_uid=42424242,
+                             geteuid=lambda: 0, fsync_dir=lambda path: None)
+
+    def test_unreadable_high_water_maps_to_state_invalid_not_permission_error(self):
+        real_open = os.open
+
+        def denied(path, *args, **kwargs):
+            if str(path).endswith("high-water.json"):
+                raise PermissionError("simulated EACCES")
+            return real_open(path, *args, **kwargs)
+
+        with patch.object(state.os, "open", denied):
+            with self.assertRaises(state.StateInvalid):
+                self.local.high_water()
+
+    def test_guard_permission_error_maps_to_state_invalid(self):
+        def denied(path):
+            raise PermissionError("simulated EACCES")
+
+        local = make_state(Path(tempfile.mkdtemp()), locks=None,
+                           fsync=lambda path: None)
+        local._lock_factory = denied
+        with self.assertRaises(state.StateInvalid):
+            with local.guard():
+                pass
+
     def test_readme_uses_utf8_ellipsis_for_decision_range(self):
         text = (AGENT_DIR / "README.md").read_text(encoding="utf-8")
         self.assertIn("D-E1…D-E7", text)
+        # m2: status needs no registry by design (no registry, no AWS).
+        self.assertIn("does not require `--registry` by design", text)
 
     def test_quarantine_dedupes_by_version_hash(self):
         self.assertTrue(self.local.quarantine("replay-or-regression",
@@ -1173,6 +1251,175 @@ class AgentRuntimeTests(unittest.TestCase):
         receipt_puts = [row for row in self.s3.puts
                         if row["Key"] == slot.receipt_key(HOST, OP)]
         self.assertEqual(len(receipt_puts), 1)
+
+
+    def test_unreadable_high_water_blocks_without_executing(self):
+        # N1(b): EACCES reading high-water is blocked/local-state-invalid,
+        # never a raw PermissionError escaping process().
+        publish(self.s3, operation())
+        agent, _, _, calls = make_agent(self.s3, self.root)
+        real_open = os.open
+
+        def denied(path, *args, **kwargs):
+            if str(path).endswith("high-water.json"):
+                raise PermissionError("simulated EACCES")
+            return real_open(path, *args, **kwargs)
+
+        with patch.object(state.os, "open", denied):
+            result = agent.process(delivery(self.s3))
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["reason"], "local-state-invalid")
+        self.assertEqual(calls, [])
+        self.assertNotIn(slot.claim_key(HOST, OP), self.s3.objects)
+
+    def test_unopenable_lock_blocks_without_executing(self):
+        publish(self.s3, operation())
+
+        class DeniedLocks:
+            def factory(self, path):
+                raise PermissionError("simulated EACCES")
+
+        agent, _, _, calls = make_agent(self.s3, self.root, locks=DeniedLocks())
+        result = agent.process(delivery(self.s3))
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["reason"], "local-state-invalid")
+        self.assertEqual(calls, [])
+        self.assertNotIn(slot.claim_key(HOST, OP), self.s3.objects)
+
+
+class SharedStateTwoUidTests(unittest.TestCase):
+    """N1(c)/§3.7: shared root<->agent state with two real UIDs.
+
+    Root mode processes observe->stage->observe exactly once each while
+    delivering custody to the second UID; a real child process running as
+    that UID reopens LocalState, reads high-water/marks and takes the
+    guard after every phase. Requires euid 0 on Linux (WSL root or the
+    sandbox); skipped honestly everywhere else.
+    """
+
+    @unittest.skipUnless(os.name == "posix", "two-UID shared state is POSIX-only")
+    def test_root_stage_shared_state_two_uids_observe_stage_observe(self):
+        if os.geteuid() != 0:
+            self.skipTest("requires euid 0 (two real UIDs); run as root in "
+                          "WSL/sandbox, honest skip elsewhere")
+        import pwd
+        try:
+            agent_info = pwd.getpwnam("bakata-agent")
+        except KeyError:
+            agent_info = pwd.getpwnam("nobody")
+        agent_uid, agent_gid = agent_info.pw_uid, agent_info.pw_gid
+        base = Path(tempfile.mkdtemp())
+        os.chmod(base, 0o755)
+        self.addCleanup(shutil.rmtree, base, True)
+        # Provision exactly like runbook §2.3: agent-owned dirs + lock 0600.
+        state_root = base / "state"
+        state_root.mkdir()
+        for directory in (state_root, state_root / "claims",
+                          state_root / "consumed", state_root / "quarantine"):
+            directory.mkdir(exist_ok=True)
+            os.chown(directory, agent_uid, agent_gid)
+            os.chmod(directory, 0o700)
+        lock_path = state_root / "lock"
+        lock_path.touch()
+        os.chown(lock_path, agent_uid, agent_gid)
+        os.chmod(lock_path, 0o600)
+        # Agent-readable copy of the agent code for the second-UID child.
+        code_dir = base / "code"
+        shutil.copytree(AGENT_DIR, code_dir,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        for directory, _, files in os.walk(code_dir):
+            os.chmod(directory, 0o755)
+            for name in files:
+                os.chmod(Path(directory) / name, 0o644)
+        child_code = (
+            "import json, sys\n"
+            "sys.path.insert(0, sys.argv[2])\n"
+            "import host_agent_state as st\n"
+            "try:\n"
+            "    local = st.LocalState(sys.argv[1])\n"
+            "    with local.guard():\n"
+            "        hw = local.high_water()\n"
+            "        marks = [local.read_consumed(op)['operation_id']\n"
+            "                 for op in sys.argv[3:]]\n"
+            "except st.StateError as exc:\n"
+            "    print(json.dumps({'error': str(exc)})); sys.exit(3)\n"
+            "print(json.dumps({'high_water': hw, 'marks': marks}))\n")
+
+        def read_as_agent(op_ids):
+            def demote():
+                os.setgroups([])
+                os.setgid(agent_gid)
+                os.setuid(agent_uid)
+            env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+            result = subprocess.run(
+                [sys.executable, "-c", child_code, str(state_root),
+                 str(code_dir), *op_ids],
+                capture_output=True, text=True, env=env, cwd=str(base),
+                preexec_fn=demote)
+            return result
+
+        def assert_readable_as_agent(expected_hw, op_ids):
+            result = read_as_agent(op_ids)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["high_water"],
+                             None if expected_hw is None else list(expected_hw))
+            self.assertEqual(payload["marks"], list(op_ids))
+
+        def assert_owned(path):
+            info = os.stat(path)
+            self.assertEqual((info.st_uid, info.st_gid),
+                             (agent_uid, agent_gid), str(path))
+
+        harness = StageHarness(self)
+        s3 = harness.s3
+        first = "1" * 64
+        seq1 = operation(sequence=1, operation_id=first)
+        publish(s3, seq1)
+        agent1, _, _, calls1 = make_agent(
+            s3, state_root, delivery_uid=agent_uid, delivery_gid=agent_gid)
+        self.assertEqual(agent1.process(delivery(s3))["state"], "succeeded")
+        self.assertEqual(len(calls1), 1)
+        for path in (state_root / "high-water.json", lock_path,
+                     state_root / "claims" / (first + ".json"),
+                     state_root / "consumed" / (first + ".json")):
+            assert_owned(path)
+        self.assertEqual(stat.S_IMODE(os.stat(lock_path).st_mode), 0o600)
+        assert_readable_as_agent((1, 1), [first])
+        # Stage root (seq 2): the operation that stranded custody pre-N1.
+        harness.publish(params={"operation_id": "2" * 64})
+        publish(s3, operation(kind="release.stage", parameters=harness.params,
+                              operation_id="2" * 64, sequence=2))
+        stage_agent, _, _, stage_calls = make_agent(
+            s3, state_root, delivery_uid=agent_uid, delivery_gid=agent_gid,
+            stage_executor=harness.executor(), stage_only=True)
+        self.assertEqual(stage_agent.process(delivery(s3))["state"], "succeeded")
+        self.assertEqual(stage_calls, [])
+        self.assertEqual(len([p for p in harness.releases.iterdir()
+                              if p.name.startswith(SHA + "-")]), 1)
+        for path in (state_root / "high-water.json",
+                     state_root / "claims" / ("2" * 64 + ".json"),
+                     state_root / "consumed" / ("2" * 64 + ".json")):
+            assert_owned(path)
+        assert_readable_as_agent((1, 2), [first, "2" * 64])
+        # Observe again as the agent owner would (seq 3), exactly once.
+        publish(s3, operation(sequence=3, operation_id="3" * 64))
+        agent3, local3, _, calls3 = make_agent(
+            s3, state_root, delivery_uid=agent_uid, delivery_gid=agent_gid)
+        self.assertEqual(agent3.process(delivery(s3))["state"], "succeeded")
+        self.assertEqual(len(calls3), 1)
+        self.assertEqual(local3.high_water(), (1, 3))
+        assert_owned(state_root / "high-water.json")
+        assert_readable_as_agent((1, 3), [first, "2" * 64, "3" * 64])
+        # Negative: truly unreadable high-water for the agent UID maps to
+        # StateInvalid (child exit 3), never a raw PermissionError/crash.
+        os.chmod(state_root / "high-water.json", 0o000)
+        try:
+            denied = read_as_agent(["3" * 64])
+        finally:
+            os.chmod(state_root / "high-water.json", 0o600)
+        self.assertEqual(denied.returncode, 3, denied.stderr)
+        self.assertIn("local-state-invalid", denied.stdout)
 
 
 class ObserveProfileTests(unittest.TestCase):
@@ -2017,7 +2264,38 @@ class StageRuntimeTests(unittest.TestCase):
         self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
         self.assertNotIn(slot.receipt_key(HOST, OP), self.h.s3.objects)
         self.assertFalse(local.consumed(OP))
+        self.assertIsNone(local.high_water())
         self.assertEqual(list((self.state_root / "claims").iterdir()), [])
+
+    def test_cli_no_stage_wires_stage_none_end_to_end(self):
+        # m1: CLI --no-stage must reach Agent as stage=None and refuse a
+        # release.stage before any claim/mark/receipt/high-water exists.
+        self.h.publish()
+        publish(self.h.s3, self.h.operation())
+        args = types.SimpleNamespace(
+            registry="unused-registry", state_dir=str(self.state_root),
+            no_stage=True, stage_only=False,
+            status_root=str(self.state_root), backup_evidence=None)
+        clock = FakeClock()
+        real_local_state = state.LocalState
+
+        def fake_local_state(root):
+            return real_local_state(root,
+                                    lock_factory=lambda path: NullHandle(),
+                                    fsync_dir=lambda path: None)
+
+        with patch.object(cli.identity.HostIdentity, "load",
+                          return_value=identity.HostIdentity(HOST, 1)), \
+                patch.object(cli.state, "LocalState", fake_local_state):
+            agent = cli._agent(args, self.h.s3, clock.now)
+        self.assertIsNone(agent.stage)
+        result = agent.process(delivery(self.h.s3))
+        self.assertEqual(result["state"], "quarantined")
+        self.assertEqual(result["reason"], "operation-declared-not-implemented")
+        self.assertIsNone(agent.state.high_water())
+        self.assertFalse(agent.state.consumed(OP))
+        self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.h.s3.objects)
 
     def test_stage_only_skips_observe_without_claim_quarantine_or_mark(self):
         publish(self.h.s3, operation())

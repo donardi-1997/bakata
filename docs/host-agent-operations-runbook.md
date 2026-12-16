@@ -129,6 +129,16 @@ install -d -m 0700 -o bakata-agent -g bakata-agent /var/lib/bakata/host-agent
 install -d -m 0700 -o bakata-agent -g bakata-agent /var/lib/bakata/host-agent/claims
 install -d -m 0700 -o bakata-agent -g bakata-agent /var/lib/bakata/host-agent/consumed
 install -d -m 0700 -o bakata-agent -g bakata-agent /var/lib/bakata/host-agent/quarantine
+# Lock del guard local: fichero regular PREEXISTENTE propiedad del agente
+# 0600, no creado al vuelo por ninguna unit. La unit root de staging abre
+# este mismo fichero en sitio y, en modo root, `LocalState` entrega todo
+# lo que crea/reemplaza (high-water, claims, consumed, quarantine, lock si
+# lo creara, directorios) al propietario fijado aquí en el aprovisionamiento
+# (`bakata-agent`, derivado del propio directorio de estado; sin flag CLI).
+# Sin esta preprovisión un stage root dejaría custodia root-owned 0600 que
+# el agente no puede leer (EACCES -> `blocked/local-state-invalid`).
+install -m 0600 -o bakata-agent -g bakata-agent /dev/null \
+  /var/lib/bakata/host-agent/lock
 # Custodia compartida que la unit root de staging necesita (§2.6): sin estas
 # rutas preexistentes la unit no arranca o stage bloquea fail-closed.
 # Son prerrequisito del sandbox acreditado de stage (§3.7), no se crean
@@ -156,9 +166,30 @@ stat -c '%n %U %a' /srv/bakata/releases /var/backups/bakata-prod-candidate \
   /var/lib/bakata/production /run/lock/bakata-candidate-ops.lock
 #   esperado: releases root 755; backups root 750; production root 755;
 #   lock root 600 y fichero regular preexistente
+stat -c '%n %U %a' /var/lib/bakata/host-agent /var/lib/bakata/host-agent/lock \
+  /var/lib/bakata/host-agent/claims /var/lib/bakata/host-agent/consumed \
+  /var/lib/bakata/host-agent/quarantine
+#   esperado: bakata-agent 700 (directorios) y bakata-agent 600 (lock);
+#   debe seguir igual tras el primer stage root (§3.7)
 sudo -u bakata-agent test -r /etc/bakata/host-agent/identity.json
 sudo -u bakata-agent test ! -r /etc/bakata/host-agent/<instancia>.env
+# Estado compartido usable por AMBOS usuarios antes de habilitar units:
+sudo -u bakata-agent test -r /var/lib/bakata/host-agent/lock
+sudo -u bakata-agent test -w /var/lib/bakata/host-agent/lock
+sudo -u bakata-agent test -w /var/lib/bakata/host-agent/claims
+sudo -u bakata-agent test -w /var/lib/bakata/host-agent/consumed
+sudo -u bakata-agent test -w /var/lib/bakata/host-agent/quarantine
+test -r /var/lib/bakata/host-agent/lock
+test -w /var/lib/bakata/host-agent/lock
 ```
+
+Si el directorio de estado no se aprovisionó como `bakata-agent`, un
+`LocalState` root deriva su propietario de sí mismo (root) y el agente
+quedará bloqueado fail-closed (`blocked/local-state-invalid`, sin
+excepción cruda ni crash-loop): el gate anterior debe dar PASS **antes**
+de habilitar cualquier unit. Esta entrega root→agente no toca la custodia
+root de políticas (`/etc/bakata/host-agent/policy` sigue root:root 0700,
+ficheros root 0400/0600, sin flag que la degrade).
 
 El marcador de activación (`/etc/bakata/runtime-consumes-current`) y el
 journal (`/var/lib/bakata/production/release-journal.json`) se **verifican**,
@@ -196,7 +227,9 @@ PY
 ```
 
 (modo `0644` root:root — nunca `0664/0666` — y verificar con
-`host_agent_cli.py status` en offline, que no usa AWS, más el gate de
+`host_agent_cli.py status` en offline, que no usa AWS ni exige
+`--registry` por diseño — `status` no usa el registro, solo lee el
+high-water local —, más el gate de
 lectura del agente en §3.3 A-4 (directorio `0750 root:bakata-agent` de
 §2.3; el `.env` sigue `0600` root e ilegible para el agente). El registro de
 identidad completo (fuera del host, en el expediente) añade: epoch, ARN de
@@ -357,6 +390,28 @@ política/backup equivocados bloquean; predecesor sigue operativo; máximo
 un directorio `<sha>-<manifest>` por SHA; `current` intacto (sin switch,
 sin consumo de CID, sin latch). Hasta entonces `release.stage` en vivo
 es FAIL por gate, aunque el código offline pase sus tests.
+
+Acreditación del estado compartido root↔agente (dos UID reales, obligatoria
+dentro de §3.7): con el aprovisionamiento de §2.3 (directorios y `lock`
+`bakata-agent`), ejecutar en orden `observe→stage→observe` con secuencias
+crecientes, cada operación exactamente una vez (root solo procesa el
+`release.stage`; el agente, los dos `observe`):
+
+1. `observe` (n) como `bakata-agent`: PASS si ejecuta 1 vez y su recibo es
+   el único.
+2. `release.stage` (n+1) como root: PASS si promueve 1 vez y ningún fichero
+   del estado compartido queda root-owned (repetir aquí los `stat`/`test
+   -r`/`-w` por ambos usuarios de §2.3).
+3. `observe` (n+2) como `bakata-agent`: PASS si ejecuta 1 vez.
+
+PASS global: cero `EACCES`/`PermissionError`, cero
+`blocked/local-state-invalid` por ownership, conteos 1/1/1. FAIL: cualquier
+fichero root-owned `0600` en `/var/lib/bakata/host-agent`, cualquier
+segunda ejecución o cualquier bloqueo de este origen. El equivalente
+offline es `test_root_stage_shared_state_two_uids_observe_stage_observe`
+(`scripts/test_bci_host_agent.py`): exige euid 0 en Linux (skip honesto en
+Windows/usuario normal), procesa la misma secuencia entregando cada
+fichero al segundo UID y reabre `LocalState` como ese UID tras cada fase.
 
 ## 4. Gaps abiertos (no resueltos por este incremento)
 

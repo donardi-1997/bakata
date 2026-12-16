@@ -13,6 +13,9 @@
 #   release.stage delivery is refused before any claim. Staging belongs to
 #   the separate root unit (bakata-host-agent-stage@.service).
 # - /srv/bakata/current stays read-only here (staging never switches).
+# - /srv/bakata/releases is NOT writable here: with --no-stage there is no
+#   stage executor in this unit, so a writable releases tree would be pure
+#   vestige. Promotion stays in the root staging unit only.
 # %i selects an optional environment file (for example "sandbox"), not a host
 # identity: host_id/epoch come only from /etc/bakata/host-agent/identity.json.
 [Unit]
@@ -43,7 +46,7 @@ LockPersonality=true
 SystemCallArchitectures=native
 MemoryMax=1536M
 CPUQuota=100%
-ReadWritePaths=/var/lib/bakata/host-agent /srv/bakata/releases
+ReadWritePaths=/var/lib/bakata/host-agent
 ReadOnlyPaths=/etc/bakata/host-agent /opt/bakata-host-agent /var/lib/bakata/status /srv/bakata/current /usr/local/lib/bakata/control-runtime-package-v1.json
 UMask=0077
 

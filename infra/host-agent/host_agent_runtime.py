@@ -95,6 +95,10 @@ class Agent:
             return _outcome("busy", operation, reason="guard-busy")
         except state_module.GuardUnavailable:
             return _outcome("blocked", operation, reason="guard-unavailable")
+        except state_module.StateInvalid:
+            # Unopenable lock / unreadable custody is blocked local state,
+            # never a raw exception escaping process() (crash-loop).
+            return _outcome("blocked", operation, reason="local-state-invalid")
 
     def _locked(self, delivery):
         operation = delivery.operation

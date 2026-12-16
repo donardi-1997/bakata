@@ -8,6 +8,19 @@ never be reused: a restart loses the cache, not the consumption
 
 ``lock_factory`` and ``fsync_dir`` are injectable only for offline tests; the
 defaults are the real POSIX primitives and fail closed elsewhere.
+
+Shared state root<->agent (runbook §2.3/§3.7): the root staging unit and the
+unprivileged agent units share one state directory. Provisioning fixes that
+directory (and the pre-created ``lock`` file) to the agent user
+(``bakata-agent``). In root mode (euid 0 only) every directory/file this
+process creates or replaces is handed to that provisioned owner with
+``chown`` before it is relied on, so root staging can never strand
+root-owned ``0600`` custody the agent cannot read. The delivery uid/gid are
+injectable only by provisioning/test code (``delivery_uid``/``delivery_gid``)
+or, by default in root mode, derived from the provisioned state directory's
+own ownership; there is intentionally no CLI flag for them, and no flag can
+downgrade root custody of policy documents. In normal agent use (euid != 0)
+nothing is chowned and behaviour is unchanged.
 """
 import contextlib
 import datetime as dt
@@ -90,16 +103,74 @@ def _reason(value):
 
 
 class LocalState:
-    def __init__(self, root=DEFAULT_ROOT, *, lock_factory=None, fsync_dir=None):
+    def __init__(self, root=DEFAULT_ROOT, *, lock_factory=None, fsync_dir=None,
+                 delivery_uid=None, delivery_gid=None, geteuid=None, chown=None):
         self.root = Path(root)
         self._lock_factory = lock_factory or _flock
         self._fsync_dir = fsync_dir or _fsync_dir
-        self._ensure(self.root)
+        self._chown = chown or getattr(os, "chown", None)
+        self._chown_injected = chown is not None
+        # Root-mode delivery only: a non-root agent never chowns anything,
+        # and a root process with no provisioned delivery owner simply
+        # keeps its own ownership (the agent then fails closed, mapped to
+        # StateInvalid, until provisioning fixes the state directory).
+        self._delivery_uid = None
+        self._delivery_gid = delivery_gid
+        self._root_delivery = False
+        euid_fn = geteuid or getattr(os, "geteuid", None)
+        if euid_fn is not None:
+            self._root_delivery = euid_fn() == 0
+        if self._root_delivery and delivery_uid is not None:
+            self._delivery_uid = delivery_uid
+            self._validate_delivery_uid(delivery_uid)
+            self._ensure(self.root)
+        else:
+            self._ensure(self.root)
+            if self._root_delivery:
+                # Provisioning fixed the state directory's owner (runbook
+                # §2.3: bakata-agent); root mode delivers to that owner.
+                info = self.root.stat()
+                self._delivery_uid = info.st_uid
+                if self._delivery_gid is None:
+                    self._delivery_gid = info.st_gid
         for name in ("claims", "consumed", "quarantine"):
             self._ensure(self.root / name)
 
-    @staticmethod
-    def _ensure(path):
+    def _validate_delivery_uid(self, uid):
+        # With the real chown the delivery uid must be a real account;
+        # injected test doubles declare their own (fake) owner instead.
+        if self._chown_injected or os.name != "posix":
+            return
+        import pwd
+        try:
+            info = pwd.getpwuid(uid)
+        except (KeyError, OverflowError):
+            raise StateInvalid("unsafe-state-directory") from None
+        if self._delivery_gid is None:
+            self._delivery_gid = info.pw_gid
+
+    def _deliver(self, path):
+        """Hand ``path`` to the provisioned agent owner in root mode only.
+
+        No-op for the agent's own use (euid != 0), when no delivery owner
+        is fixed, when the object is already correctly owned, or when the
+        object does not exist (injected lock factories may not create it).
+        """
+        if not self._root_delivery or self._delivery_uid is None:
+            return
+        if self._chown is None:
+            raise StateInvalid("unsafe-state-directory")
+        try:
+            info = os.stat(path)
+        except FileNotFoundError:
+            return
+        gid = (self._delivery_gid if self._delivery_gid is not None
+               else info.st_gid)
+        if info.st_uid == self._delivery_uid and info.st_gid == gid:
+            return
+        self._chown(path, self._delivery_uid, gid)
+
+    def _ensure(self, path):
         if path.is_symlink():
             raise StateInvalid("unsafe-state-directory")
         try:
@@ -110,12 +181,34 @@ class LocalState:
         if not stat.S_ISDIR(info.st_mode) or (os.name == "posix"
                                               and stat.S_IMODE(info.st_mode) & 0o022):
             raise StateInvalid("unsafe-state-directory")
+        # Shared directories must stay usable by both units: in root mode
+        # hand a just-ensured directory to the provisioned agent owner
+        # (mode checks above are unchanged; policy custody lives outside
+        # this state tree and is never relaxed here).
+        try:
+            self._deliver(path)
+        except StateInvalid:
+            raise
+        except OSError:
+            raise StateInvalid("unsafe-state-directory") from None
 
     @contextlib.contextmanager
     def guard(self):
         """Exclusive local guard; busy is a refusal, never a wait."""
-        handle = self._lock_factory(str(self.root / "lock"))
         try:
+            handle = self._lock_factory(str(self.root / "lock"))
+        except PermissionError:
+            # A lock file the caller cannot open (e.g. stranded root-owned
+            # 0600 from a staging run) is invalid local state, never a raw
+            # PermissionError escaping process().
+            raise StateInvalid("local-state-invalid") from None
+        try:
+            try:
+                self._deliver(self.root / "lock")
+            except StateInvalid:
+                raise
+            except OSError:
+                raise StateInvalid("local-state-invalid") from None
             yield
         finally:
             handle.release()
@@ -125,6 +218,10 @@ class LocalState:
             fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         except FileNotFoundError:
             return None
+        except PermissionError:
+            # Unreadable custody (e.g. root-owned 0600 high-water seen by
+            # the agent) is invalid local state, never a raw EACCES.
+            raise StateInvalid("local-state-invalid") from None
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(stream.fileno())
             if (not stat.S_ISREG(info.st_mode)
@@ -149,6 +246,7 @@ class LocalState:
                 stream.write(raw)
                 stream.flush()
                 os.fsync(stream.fileno())
+            self._deliver(path)
             self._fsync_dir(str(path.parent))
         except StateError:
             raise
@@ -181,6 +279,7 @@ class LocalState:
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temp, path)
+            self._deliver(path)
             self._fsync_dir(str(path.parent))
         except StateError:
             raise
@@ -264,6 +363,8 @@ class LocalState:
             info = os.lstat(path)
         except FileNotFoundError:
             return False
+        except PermissionError:
+            raise StateInvalid("local-state-invalid") from None
         if not stat.S_ISREG(info.st_mode):
             raise StateInvalid("invalid-entry-mark")
         return True

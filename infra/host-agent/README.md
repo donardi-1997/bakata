@@ -24,7 +24,7 @@ the same host lock/marker/journal (`docs/control-operations-runbook.md` §10).
 | Offline `release.stage` | `host_agent_stage.py` | One pinned artifact read by `VersionId`, bounded/validated ZIP, quota, derived manifest, root-custodied policy/executor package, verified predecessor, and promotion under the shared operations lock with journal/activation/fresh-backup gates pinned in the accreditation. Exactly one immutable release. No switch, no WordPress start, no CID consumption, no latch. |
 | Create-only receipt, no SSM fields | `host_agent_receipt.py` | `succeeded`/`blocked`/`failed`, `deployment_verified=false`, `execution_authorized=false`; stage receipts carry the accredited release name/digest. Mirrors the transport discipline of `infra/ops-control/release_receipt_transport.py` because the v1 receipt is SSM-bound. |
 | Single-use runtime | `host_agent_runtime.py` | Re-reads the current slot under the guard, checks clock/window/epoch/sequence, reads the approval pin, claims, marks the entry, executes once, seals the receipt. |
-| CLI | `host_agent_cli.py` | `poll`, `run`, `status`; no role assumption and no SSM client. `--no-stage` wires no stage executor (unprivileged units); `--stage-only` executes only `release.stage` and skips every other type without claiming, quarantining or marking it. |
+| CLI | `host_agent_cli.py` | `poll`, `run`, `status`; no role assumption and no SSM client. `status` does not require `--registry` by design: it reads only local high-water and uses neither the registry nor AWS. `--no-stage` wires no stage executor (unprivileged units); `--stage-only` executes only `release.stage` and skips every other type without claiming, quarantining or marking it. |
 | systemd template (not installed) | `systemd/bakata-host-agent@.service` | Unprivileged user, hardened unit; `%i` selects an optional environment file. Observe/poller only (`--no-stage`): `/srv/bakata` is read-only here. |
 | systemd staging proposal (not installed) | `systemd/bakata-host-agent-stage@.service` | Separate privileged (root) unit running `--stage-only`: `release.stage` only (other types skipped unclaimed), root custody, shared operations lock, writable releases/state paths, read-only production journal. Proposal only; nothing is installed by this increment. |
 | Own IAM identity proposal (not applied) | `infra/iam/bakata-host-agent-identity.proposed.json` + `host_agent_iam.py` | Separate poller (exact-slot `GetObject` only) and executor roles, Roles Anywhere trust of their own, 900 s sessions; validated offline, never created here. |
@@ -148,6 +148,13 @@ Idle/suspended slots use `bakata-host-agent-slot-v1` with exactly
 - A restart loses cache, not consumption: an existing mark never executes
   again; it can only seal an honest `blocked` receipt (or reconcile).
 - A `(host_epoch, sequence)` high-water mark rejects replays and regressions.
+- Root↔agent shared state: the state directory and its pre-created `lock`
+  file are provisioned to `bakata-agent` (runbook §2.3); in root mode only,
+  `LocalState` chowns every created/replaced object (high-water, claims,
+  consumed, quarantine, lock, directories) to that provisioned owner — no
+  CLI flag exists for it and root policy custody is unchanged. Unreadable
+  high-water or an unopenable lock maps to `blocked/local-state-invalid`,
+  never a raw `EACCES` escaping `process()`.
 - Invalid, foreign, stale or corrupt objects are quarantined by
   version/hash with an enumerated reason; they are not moved, deleted or
   reparsed on every poll.
