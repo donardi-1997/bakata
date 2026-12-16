@@ -262,7 +262,9 @@ def run_poll(reader, process, *, cycles=1, sleeper=time.sleep, rand=random.unifo
         else:
             results.append(outcome)
             if outcome["state"] == "invalid" and invalid is not None:
-                invalid(outcome)
+                # Propagate the quarantine result (BAJO-2): the cli
+                # poll gate consumes the signal only when this is True.
+                outcome["quarantined"] = bool(invalid(outcome))
             delay = backoff_delay(attempt, rand)
             attempt += 1
         if cycles is None or completed < cycles:

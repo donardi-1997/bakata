@@ -179,8 +179,12 @@ def _signal_outcome_consumes(result, signal):
     """True when one poll outcome definitively consumes ``signal``.
 
     Definitive means the outcome can never need this wake-up again: the
-    slot is now idle/suspended (the signaled delivery is gone), or the
-    signaled operation reached a terminal record -- a published receipt
+    slot is now idle/suspended (the signaled delivery is gone), a
+    poll-level invalid slot was successfully quarantined by
+    version/hash (``invalid`` with ``quarantined`` propagated from
+    ``quarantine_invalid``; that outcome carries no ``operation_id``,
+    so it consumes like ``idle``), or the signaled operation reached
+    a terminal record -- a published receipt
     (``succeeded``/``failed``/receipt-bearing ``blocked``), an already
     existing receipt (``done``), or a durable quarantine by version/hash
     (``quarantined``). Transient outcomes (``unavailable``, ``busy``,
@@ -193,6 +197,8 @@ def _signal_outcome_consumes(result, signal):
         return False
     if result.get("state") in ("idle", "suspended"):
         return True
+    if result.get("state") == "invalid":
+        return result.get("quarantined") is True
     if result.get("operation_id") != signal["operation_id"]:
         return False
     return (result.get("state") in ("succeeded", "failed", "done",
@@ -300,15 +306,20 @@ def main(argv=None):
     # and root stage units -- is never signal-gated). Before any client,
     # session or Agent is built: a signal already named by the durable
     # consumed-signal mark is a closed no-op, and unreadable signal
-    # custody fails closed. No signal file at all keeps the pre-existing
-    # manual ``poll`` contract (operator start in a sandbox with no
-    # poller); the automatic ``.path`` unit never starts this unit
-    # without a signal change, so that fall-through is manual-only.
+    # custody fails closed. The consumed mark is read unconditionally
+    # (BAJO-3), before the no-signal short-circuit below, so a corrupt
+    # mark fails closed without touching S3 even when no signal file
+    # exists; with no signal and no mark that read returns None and
+    # the pre-existing manual ``poll`` contract (operator start in a
+    # sandbox with no poller) is unchanged. The automatic ``.path``
+    # unit never starts this unit without a signal change, so that
+    # fall-through is manual-only.
     gate_local = None
     signal_snapshot = None
     if args.command == "poll":
         try:
             gate_local = state.LocalState(args.state_dir)
+            gate_local.consumed_signal()
             signal_snapshot = gate_local.local_signal()
             if signal_snapshot is not None and gate_local.signal_consumed(
                     signal_snapshot):

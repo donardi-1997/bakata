@@ -536,9 +536,18 @@ class SignalPathTriggerTests(unittest.TestCase):
         self.assertEqual(watched, poller_dir + "/signal.json")
         self.assertEqual(self._unit_value(text, "Unit"),
                          "bakata-host-agent-executor@%i.service")
-        self.assertEqual(int(self._unit_value(text, "AccuracySec")
-                             .rstrip("s")), slot.POLL_SECONDS)
+        # BAJO-1: systemd 255 ignores AccuracySec in [Path], so the
+        # directive must be absent; the poller alone marks the
+        # 120 +/- 15 s cadence (slot.poll_interval), not the .path.
+        self.assertNotIn("AccuracySec=120s", text)
+        self.assertFalse(any(
+            line.startswith("AccuracySec=") for line in text.splitlines()))
+        self.assertIn("No `AccuracySec` directive", text)
+        self.assertIn("120 s +/- 15 s", text)
         self.assertEqual(slot.POLL_SECONDS, 120)
+        self.assertEqual(slot.POLL_JITTER, 15)
+        self.assertEqual(slot.poll_interval(lambda low, high: low), 105)
+        self.assertEqual(slot.poll_interval(lambda low, high: high), 135)
         self.assertIn("WantedBy=multi-user.target", text)
         # The PollSignaler really writes that exact relative file.
         root = Path(tempfile.mkdtemp())
@@ -653,6 +662,13 @@ class SignalPathTriggerTests(unittest.TestCase):
             ({"state": "suspended"}, True),
             ({"state": "unavailable", "reason": "slot-unavailable"}, False),
             ({"state": "invalid", "reason": "x"}, False),
+            # BAJO-2: poll-level invalid successfully quarantined
+            # (propagated quarantined=True) consumes like idle; a
+            # failed quarantine leaves the signal for a later retry.
+            ({"state": "invalid", "reason": "x",
+              "quarantined": True}, True),
+            ({"state": "invalid", "reason": "x",
+              "quarantined": False}, False),
             ({"state": "busy", "operation_id": OP, "receipt": None}, False),
             ({"state": "blocked", "operation_id": OP, "receipt": None,
               "reason": "claim-not-owned"}, False),
@@ -667,6 +683,77 @@ class SignalPathTriggerTests(unittest.TestCase):
             with self.subTest(result=result):
                 self.assertIs(cli._signal_outcome_consumes(result, signal),
                               expected)
+
+    def test_poll_level_invalid_quarantined_consumes_signal(self):
+        # BAJO-2: a poll-level invalid slot (no operation_id) whose
+        # quarantine_invalid succeeds propagates quarantined=True and
+        # consumes the signal like idle; a re-fire then no-ops before
+        # any new S3 client, and nothing executes or is claimed.
+        root = Path(tempfile.mkdtemp())
+        s3 = FakeS3()
+        publish(s3, operation())
+        signaler, local = make_signaler(s3, root)
+        self.assertIs(signaler.signal_once()["signaled"], True)
+        signal = local.local_signal()
+        record = s3.objects[slot.slot_key(HOST)][-1]
+        record["Body"] = record["Body"].replace(
+            b"host-health", b"host-healtH")
+        clock = FakeClock()
+        executions = []
+        builds = []
+        code, rows = self._run_executor_poll(
+            root, s3, clock, executions, builds)
+        self.assertEqual(code, 0)
+        self.assertEqual(rows[0]["state"], "invalid")
+        self.assertIs(rows[0]["quarantined"], True)
+        self.assertEqual(executions, [])
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(len(list((root / "quarantine").iterdir())), 1)
+        self.assertNotIn(slot.claim_key(HOST, OP), s3.objects)
+        self.assertNotIn(slot.receipt_key(HOST, OP), s3.objects)
+        self.assertTrue(make_local(root).signal_consumed(signal))
+        # Same signal re-fired: pre-session no-op, no new client build.
+        code, rows = self._run_executor_poll(
+            root, s3, clock, executions, builds)
+        self.assertEqual(code, 0)
+        self.assertEqual(rows, [{
+            "state": "skipped", "reason": "signal-already-consumed",
+            "operation_id": OP, "executed": False}])
+        self.assertEqual(executions, [])
+        self.assertEqual(len(builds), 1)
+
+    def test_corrupt_consumed_mark_without_signal_fails_closed(self):
+        # BAJO-3: with no signal file, a corrupt consumed-signal mark
+        # is still read at the poll gate and fails closed before any
+        # S3 client; once the corrupt mark is gone, the legitimate
+        # manual poll (no signal, no mark) works exactly as before.
+        root = Path(tempfile.mkdtemp())
+        s3 = FakeS3()
+        publish(s3, operation())
+        make_local(root)
+        self.assertFalse((root / "signal.json").exists())
+        (root / "consumed-signal.json").write_text('{"schema":"wrong"}')
+        clock = FakeClock()
+        executions = []
+        builds = []
+        code, rows = self._run_executor_poll(
+            root, s3, clock, executions, builds)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(rows), 1)
+        self.assertIn("error", rows[0])
+        self.assertEqual(builds, [])
+        self.assertEqual(executions, [])
+        self.assertNotIn(slot.claim_key(HOST, OP), s3.objects)
+        self.assertNotIn(slot.receipt_key(HOST, OP), s3.objects)
+        # Legitimate manual contract preserved: no signal, no mark.
+        (root / "consumed-signal.json").unlink()
+        code, rows = self._run_executor_poll(
+            root, s3, clock, executions, builds)
+        self.assertEqual(code, 0)
+        self.assertEqual(rows[0]["state"], "succeeded")
+        self.assertEqual(executions, [OP])
+        self.assertEqual(len(builds), 1)
+        self.assertIsNone(make_local(root).consumed_signal())
 
     def test_consumed_signal_mark_fsynced_durable_and_strict(self):
         root = Path(tempfile.mkdtemp())

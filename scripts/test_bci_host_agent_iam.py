@@ -394,8 +394,13 @@ class UnitTemplateTests(unittest.TestCase):
                       if line.startswith("Unit=")]
         self.assertEqual(unit_lines,
                          ["Unit=bakata-host-agent-executor@%i.service"])
-        # Poll-coherent accuracy and standard enablement.
-        self.assertIn("AccuracySec=120s", text)
+        # No AccuracySec in [Path] (systemd 255 ignores it there); the
+        # poller alone marks the 120 s +/- 15 s cadence.
+        self.assertNotIn("AccuracySec=120s", text)
+        self.assertFalse(any(
+            line.startswith("AccuracySec=") for line in text.splitlines()))
+        self.assertIn("No `AccuracySec` directive", text)
+        self.assertIn("120 s +/- 15 s", text)
         self.assertIn("WantedBy=multi-user.target", text)
         self.assertIn("[Path]", text)
         self.assertIn("[Install]", text)
@@ -474,10 +479,15 @@ class RunbookTests(unittest.TestCase):
         for needle in ("bakata-host-agent-signal@.path", "PathChanged",
                        "/var/lib/bakata/host-agent/signal.json",
                        "Unit=bakata-host-agent-executor@%i.service",
-                       "AccuracySec=120s", "consumed-signal.json",
+                       "sin directiva `AccuracySec`",
+                       "consumed-signal.json",
                        "signal-already-consumed", "implementado offline",
                        "no instalado"):
             self.assertIn(needle, self.runbook)
+        # BAJO-1: no AccuracySec on the .path; the poller marks cadence.
+        self.assertNotIn("AccuracySec=120s", self.runbook)
+        self.assertIn("120 s ±15 s", self.runbook)
+        self.assertIn("no la `.path`", self.runbook)
         # The manual start is no longer the (only) documented trigger.
         self.assertNotIn("Pendiente: el disparo local automático del "
                          "ejecutor desde la señal", self.runbook)

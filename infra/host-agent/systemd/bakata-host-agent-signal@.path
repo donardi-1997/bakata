@@ -34,14 +34,13 @@
 #   its poll gate then no-ops a re-fire for the same unchanged signal
 #   before building any S3 client. The PollSignaler rewrites signal.json
 #   only for a new ready identity, which is the next legitimate trigger.
-# - AccuracySec=120s mirrors the poller cadence (slot.poll_interval:
-#   120 s +/- 15 s) so wake-up coalescing stays coherent with polling.
-#   Note for the authorized install: systemd 255 `systemd-analyze verify`
-#   on a temp copy warned "Unknown key name 'AccuracySec' in section
-#   'Path', ignoring" and still exited 0 -- PathChanged is event-driven
-#   on the local file, there is no periodic path polling to tighten.
-#   Keep/remove the directive is an install-time verify decision (gap
-#   in the runbook §4), not a licence to add polling here.
+# - No `AccuracySec` directive in [Path]: systemd 255 ignores that key
+#   there (`systemd-analyze verify` on a temp copy warned "Unknown key
+#   name 'AccuracySec' in section 'Path', ignoring"), so it is absent
+#   on purpose. PathChanged is event-driven on the local file; there
+#   is no periodic path polling to tighten, and no licence to add any.
+#   The cadence is marked by the poller alone (slot.poll_interval:
+#   120 s +/- 15 s), not by this .path unit.
 #
 # Live activation is still pending and NOT done by this template: it
 # requires the authorized install of runbook §2.6 (systemd-analyze verify
@@ -55,7 +54,6 @@ Documentation=file:/opt/bakata-host-agent/README.md
 [Path]
 PathChanged=/var/lib/bakata/host-agent/signal.json
 Unit=bakata-host-agent-executor@%i.service
-AccuracySec=120s
 
 [Install]
 WantedBy=multi-user.target

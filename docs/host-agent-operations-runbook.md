@@ -320,8 +320,11 @@ systemd-analyze verify /etc/systemd/system/bakata-host-agent-signal@.path
   instalada**; su activación en vivo es el gate A-2) vigila
   `PathChanged=/var/lib/bakata/host-agent/signal.json` —exactamente el
   `<state-dir>/signal.json` que escribe `PollSignaler`— con
-  `Unit=bakata-host-agent-executor@%i.service`, `AccuracySec=120s`
-  (coherente con el poll de 120 s ±15 s) y `WantedBy=multi-user.target`.
+  `Unit=bakata-host-agent-executor@%i.service`, sin directiva
+  `AccuracySec` (systemd 255 la ignora en `[Path]`, ver §4) y
+  `WantedBy=multi-user.target`. La cadencia la marca el poller
+  (120 s ±15 s), no la `.path`: `PathChanged` es event-driven sobre
+  el fichero local y no hay sondeo periódico que estrechar.
   systemd nunca parsea la señal ni ejecuta shell/payload: solo observa
   el cambio del fichero; el ejecutor sigue reclamando desde S3 con su
   sesión propia y revalidando slot/aprobación —la señal local nunca es
@@ -343,8 +346,17 @@ systemd-analyze verify /etc/systemd/system/bakata-host-agent-signal@.path
   de construir cliente S3, sesión o `Agent`: segunda pasada, cero
   re-ejecuciones. Resultados transitorios (no disponible, `busy`,
   bloqueos sin recibo) no marcan consumo y dejan reintento al siguiente
-  arranque. El ejecutor **nunca borra ni toca `signal.json`**: borrarlo
-  o reemplazarlo es en sí un `PathChanged` que re-dispararía la unit en
+  arranque. Un slot inválido a nivel poll cuarentenado con éxito
+  (`quarantine_invalid` verdadero, propagado por `run_poll`) también
+  consume la señal, análogo a `idle`: la entrega señalada ya no es el
+  slot vigente o quedó en cuarentena por versión/hash y nunca se
+  re-parsea; si la cuarentena falla, no hay consumo. El gate lee
+  `consumed-signal.json` incondicionalmente antes del cortocircuito
+  por ausencia de señal: una marca corrupta falla cerrado (error
+  local, sin tocar S3) incluso sin `signal.json`, mientras que el
+  `poll` manual legítimo sin señal y sin marca sigue funcionando. El
+  ejecutor **nunca borra ni toca `signal.json`**: borrarlo o
+  reemplazarlo es en sí un `PathChanged` que re-dispararía la unit en
   bucle; lo deja intacto y el `PollSignaler` solo lo reescribe ante una
   identidad `ready` nueva, que es el siguiente disparo legítimo. La
   unit root de stage (`bakata-host-agent-stage@.service`) no se activa
@@ -533,18 +545,19 @@ fichero al segundo UID y reabre `LocalState` como ese UID tras cada fase.
    también está **implementado offline, sin instalar**:
    `systemd/bakata-host-agent-signal@.path` (`PathChanged` sobre
    `<state-dir>/signal.json`, `Unit=bakata-host-agent-executor@%i.service`,
-   `AccuracySec=120s`, `WantedBy=multi-user.target`; sin shell ni payload,
+   sin directiva `AccuracySec`, `WantedBy=multi-user.target`; sin shell ni payload,
    la señal nunca es autoridad) más la marca durable
    `consumed-signal.json` que hace no-op un re-disparo de la misma señal
    (§2.6). Pendiente: la acreditación viva de A-2 (instalar/verificar/
    habilitar la `.path` en sandbox autorizado y probar permisos systemd
    reales) y, como cambio separado de instalación, nada de esto está
-   activado en ningún host. Dato de verify offline (copia temporal en
-   WSL, sin instalar): `systemd-analyze verify` salió 0 pero avisó
-   `Unknown key name 'AccuracySec' in section 'Path', ignoring` en
-   systemd 255 —`PathChanged` es event-driven y no hay sondeo periódico
-   que estrechar—; mantener o retirar esa directiva es decisión del
-   verify de la instalación autorizada, anotada en la propia unit. El
+   activado en ningún host. La directiva `AccuracySec` se retiró de
+   la unit: systemd 255 la ignora en `[Path]` (`systemd-analyze verify`
+   sobre copia temporal avisaba `Unknown key name 'AccuracySec' in
+   section 'Path', ignoring`, con salida 0) —`PathChanged` es
+   event-driven y no hay sondeo periódico que estrechar—; la cadencia
+   la marca el poller (120 s ±15 s), no la `.path`. El verify de la
+   instalación autorizada sigue siendo obligatorio (§2.6). El
    ejecutor además debe presentar la session policy estrechada por
    `operation_id`
    (`host_agent_iam.render_executor_session`) al crear su sesión; el CLI
