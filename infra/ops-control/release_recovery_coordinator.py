@@ -343,6 +343,11 @@ class RecoveryCoordinator:
                 pass
             elif (row_epoch == epoch + 1
                   and row["state"] in ("recovery-fenced", "recovery-blocked")):
+                # Resume must re-derive the bump from durable evidence: an
+                # epoch+1 event without a validating reassignment blob
+                # (this case, previous -> new) never advances the epoch.
+                if not self._has_reassignment(cid, row, epoch, row_epoch):
+                    raise latch.Blocked("recovery-epoch-invalid")
                 epoch = row_epoch
             else:
                 raise latch.Blocked("recovery-epoch-invalid")
@@ -360,6 +365,20 @@ class RecoveryCoordinator:
         return {"claim": claim, "claim_slot": claim_slot, "epoch": epoch,
                 "state": previous["state"], "ordinal": previous["ordinal"],
                 "last": previous, "grant": grant, "events": events, "closeout": closeout}
+
+    def _has_reassignment(self, cid, row, previous_epoch, new_epoch):
+        """True iff an evidence blob proves exactly this epoch transition."""
+        for digest in row.get("evidence") or []:
+            try:
+                slot = self.dossier.read_evidence(cid, digest)
+                candidate = validate_reassignment(requests._json(_content(slot)))
+            except Exception:
+                continue
+            if (candidate["correlation_id"] == cid
+                    and candidate["previous_epoch"] == previous_epoch
+                    and candidate["new_epoch"] == new_epoch):
+                return True
+        return False
 
     def _require_latch(self, case):
         current = self.store.inspect()
@@ -521,6 +540,10 @@ class RecoveryCoordinator:
 
     def _require_baseline(self, case, current, host):
         """The baseline must be the pre-send admission of this exact release."""
+        # The observed candidate set is not free evidence: the sole admitted
+        # candidate must be the pinned baseline admission itself.
+        if host.get("baseline_candidates") != [host.get("baseline_admission_sha256")]:
+            raise RecoveryBlocked("recovery-uncertain", "baseline-missing")
         claim = case["claim"]
         try:
             record = self.store.read_history(

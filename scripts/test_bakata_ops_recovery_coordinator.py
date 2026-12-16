@@ -199,7 +199,9 @@ class Harness:
                     "instance_id": ledger.PROD_NODE,
                     "document": ledger.PROD_DOCUMENT, "document_version": "2",
                     "plugin": "installProdRelease", "sha": OLD_SHA},
-            "host": {"state": "observed", "baseline_candidates": ["e" * 64],
+            "host": {"state": "observed",
+                     "baseline_candidates": [hashlib.sha256(
+                         self.history_raw).hexdigest()],
                      "baseline_admission_version_id": self.history["VersionId"],
                      "baseline_admission_sha256": hashlib.sha256(
                          self.history_raw).hexdigest(),
@@ -458,6 +460,23 @@ class OneFactOffTests(Harness, unittest.TestCase):
             self.verify_case(pin, evidence=row, entries=entries)
         self.assertEqual(len(self.client.puts), puts)
 
+    def test_baseline_candidates_must_be_the_admission_digest(self):
+        # D3: the pure decision accepts any single well-formed candidate;
+        # the coordinator additionally requires it to be the pinned
+        # baseline admission digest itself.
+        pin = self.claim_case()
+        self.fence_case(pin)
+        row = self.evidence()
+        row["host"]["baseline_candidates"] = ["e" * 64]
+        self.assertEqual(recovery.evaluate(row)["decision"],
+                         "release-verified-no-effect")
+        entries = self.entries(OLD_CID)
+        puts = len(self.client.puts)
+        with self.assertRaisesRegex(coordinator.RecoveryBlocked,
+                                    "baseline-missing"):
+            self.verify_case(pin, evidence=row, entries=entries)
+        self.assertEqual(len(self.client.puts), puts)
+
     def test_release_cannot_replace_the_verified_evidence(self):
         pin = self.claim_case()
         self.fence_case(pin)
@@ -662,6 +681,33 @@ class ConcurrencyTests(Harness, unittest.TestCase):
         self.assertEqual(result["epoch"], 2)
         self.assertEqual(self.coord.state()["epoch"], 2)
         self.assertEqual(self.coord.state()["state"], "recovery-fenced")
+
+    def test_epoch_bump_without_reassignment_evidence_blocks_on_resume(self):
+        # D2: a durable epoch+1 fenced event whose evidence contains no
+        # validating reassignment (previous -> new) must not advance the
+        # epoch when a fresh coordinator resumes the case.
+        pin = self.claim_case()
+        claim = self.coord._case["claim"]
+        previous = dict(self.coord._case["last"])
+        evidence = []
+        for domain, digest in (("control", "c" * 64), ("host", "d" * 64)):
+            blob = self.dossier.put_evidence(
+                OLD_CID, recovery._raw(coordinator.build_fence(
+                    domain=domain, epoch=2, evidence_sha256=digest, now=NOW)))
+            evidence.append(blob["sha256"])
+        event = recovery.build_coordinator_event(
+            claim=claim, previous=previous, state="recovery-fenced",
+            reason="exclusion-proven", detail=None,
+            evidence=sorted(evidence), now=NOW, epoch=2)
+        self.dossier.append_event(
+            claim, event,
+            claim_version_id=self.coord._case["claim_slot"]["version_id"])
+        fresh = coordinator.RecoveryCoordinator(store=self.store,
+                                                dossier=self.dossier)
+        with self.assertRaisesRegex(latch.Blocked, "recovery-epoch-invalid"):
+            fresh.open_case(pin)
+        self.assertEqual(fresh.state()["grant"], "none")
+        self.assertIsNone(fresh.state()["epoch"])
 
     def test_claim_revalidates_the_latch_after_the_slot_write(self):
         changed = dict(self.old, etag='"' + "0" * 32 + '"')

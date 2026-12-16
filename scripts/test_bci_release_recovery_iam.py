@@ -160,7 +160,8 @@ class ExactSessionPolicyTests(unittest.TestCase):
         policy = iam.session_policy("adapter", "adapter", correlation_id=CID)
         self.assertEqual([row["Sid"] for row in statements(policy)], [
             "ReadPinnedPredecessorLatch", "ReadCaseCloseoutSlot",
-            "ProveCaseCloseoutAbsence", "ReadCaseDossierVersion",
+            "ProveCaseCloseoutAbsence", "ProveCaseDossierAbsence",
+            "ReadCaseDossierVersion",
             "ReadCaseDossierCurrent", "CreateCaseDossierRecord",
             "CreateCaseCloseoutRecord"])
         rows = {row["Sid"]: row for row in statements(policy)}
@@ -177,6 +178,16 @@ class ExactSessionPolicyTests(unittest.TestCase):
                          "observability/releases/production/dispatch-closeout/" + CID + ".json")
         self.assertEqual(absence["Condition"]["NumericLessThanEquals"],
                          {"s3:max-keys": "1"})
+        dossier_absence = rows["ProveCaseDossierAbsence"]
+        self.assertEqual(dossier_absence["Action"], "s3:ListBucketVersions")
+        self.assertEqual(dossier_absence["Resource"], BASE)
+        self.assertEqual(dossier_absence["Condition"]["StringEquals"],
+                         {"s3:ResourceAccount": ACCOUNT})
+        self.assertEqual(dossier_absence["Condition"]["StringLike"], {
+            "s3:prefix": "observability/releases/production/"
+                         "dispatch-closeout/recovery/" + CID + "/*"})
+        self.assertEqual(dossier_absence["Condition"]["NumericLessThanEquals"],
+                         {"s3:max-keys": "1"})
         for row in statements(policy):
             if "s3:PutObject" in _row_actions(row):
                 self.assertEqual(
@@ -184,6 +195,47 @@ class ExactSessionPolicyTests(unittest.TestCase):
                 self.assertEqual(
                     row["Condition"]["StringEquals"][
                         "s3:x-amz-server-side-encryption"], "AES256")
+
+    def test_dossier_absence_listing_cannot_be_widened(self):
+        # D1: only the exact case dossier StringLike prefix with
+        # max-keys<=1 validates; widenings fail closed.
+        policy = iam.session_policy("adapter", "adapter", correlation_id=CID)
+        prefix = ("observability/releases/production/dispatch-closeout/"
+                  "recovery/")
+        def dossier_row(changed):
+            row = next(item for item in changed["Statement"]
+                       if item["Sid"] == "ProveCaseDossierAbsence")
+            return row
+        mutations = []
+        widened = copy.deepcopy(policy)
+        dossier_row(widened)["Condition"]["StringLike"]["s3:prefix"] = (
+            prefix + "*")
+        mutations.append(widened)
+        widened = copy.deepcopy(policy)
+        dossier_row(widened)["Condition"]["StringLike"]["s3:prefix"] = (
+            "observability/releases/production/dispatch-closeout/*")
+        mutations.append(widened)
+        as_equals = copy.deepcopy(policy)
+        row = dossier_row(as_equals)
+        row["Condition"]["StringEquals"]["s3:prefix"] = (
+            row["Condition"]["StringLike"].pop("s3:prefix"))
+        del row["Condition"]["StringLike"]
+        mutations.append(as_equals)
+        no_limit = copy.deepcopy(policy)
+        del dossier_row(no_limit)["Condition"]["NumericLessThanEquals"]
+        mutations.append(no_limit)
+        bigger_limit = copy.deepcopy(policy)
+        dossier_row(bigger_limit)["Condition"][
+            "NumericLessThanEquals"]["s3:max-keys"] = "2"
+        mutations.append(bigger_limit)
+        other_case = copy.deepcopy(policy)
+        dossier_row(other_case)["Condition"]["StringLike"]["s3:prefix"] = (
+            prefix + OTHER + "/*")
+        mutations.append(other_case)
+        for changed in mutations:
+            with self.assertRaises(iam.InvalidPolicy):
+                iam.validate(changed, name="adapter", contract="adapter",
+                             correlation_id=CID)
 
     def test_verifier_session_is_read_only_and_exact(self):
         policy = iam.session_policy("verifier", "verifier", correlation_id=CID)

@@ -988,6 +988,7 @@ class DispatchLatchTests(unittest.TestCase):
 
     def _failure_closeout_args(self, claim, **changes):
         import datetime as dt
+        import hashlib
         import release_recovery as recovery
         recovery, dossier, pins = self.recovery_manifest(
             claim["row"]["correlation_id"])
@@ -996,6 +997,15 @@ class DispatchLatchTests(unittest.TestCase):
             command_id=claim["row"]["command_id"],
             generation=claim["row"]["generation"],
             phase=claim["row"]["phase"])
+        # Pin the real admission history (D3/D5): sole candidate, version
+        # and digest of the stored history object for this correlation.
+        history = self.objects[self.latch.HISTORY_PREFIX
+                               + claim["row"]["correlation_id"] + ".json"]
+        admission_sha256 = hashlib.sha256(history["raw"]).hexdigest()
+        evidence["host"].update(
+            baseline_candidates=[admission_sha256],
+            baseline_admission_version_id=history["VersionId"],
+            baseline_admission_sha256=admission_sha256)
         decision = recovery.evaluate(evidence)
         values = dict(
             manifest_key=pins["manifest_key"],
@@ -1050,9 +1060,11 @@ class DispatchLatchTests(unittest.TestCase):
         current = baseline["current"]["target"]
         policy = baseline["migration_policy"]["sha256"]
         journal = baseline["journal"]
+        admission_sha256 = hashlib.sha256(history["raw"]).hexdigest()
         evidence["host"].update(
+            baseline_candidates=[admission_sha256],
             baseline_admission_version_id=history["VersionId"],
-            baseline_admission_sha256=hashlib.sha256(history["raw"]).hexdigest(),
+            baseline_admission_sha256=admission_sha256,
             current_target=current, baseline_current_target=current,
             policy_sha256=policy, baseline_policy_sha256=policy,
             journal_state=journal["state"], baseline_journal_state=journal["state"],
@@ -1167,8 +1179,11 @@ class DispatchLatchTests(unittest.TestCase):
 
     def test_failure_closeout_cannot_use_a_success_slot(self):
         import datetime as dt
-        first, pins, receipt, expected, version, raw_sha = self._closeout_setup()
-        claim = self.store.inspect()
+        # A v2 (preflight-bearing) admission: the failure path must reach
+        # the slot-conflict check, not stop earlier at the baseline anchor.
+        claim, command = self.failed_claim()
+        expected, version, raw_sha = self.receipt_for(
+            claim["row"]["correlation_id"], command)
         self.store.closeout(claim, expected=expected, receipt_version=version,
                             receipt_sha256=raw_sha,
                             started_at=self.now - dt.timedelta(minutes=1),
@@ -1222,6 +1237,105 @@ class DispatchLatchTests(unittest.TestCase):
                 with self.assertRaises(self.latch.Blocked):
                     self.store.closeout_failed_no_effect(claim, **dict(base, **change))
         self.assertEqual(len(self.puts), puts)
+
+    def test_read_slot_access_denied_absence_uses_bounded_listing(self):
+        # D1: without ListBucket an absent key answers AccessDenied, not
+        # NoSuchKey. Absence is proven only by the exact bounded listing;
+        # truncation, tombstones, common prefixes or >1 version block.
+        recovery, dossier = self.dossier()
+        key = recovery.event_key(CID, 1)
+        class Denied(Exception):
+            response = {"Error": {"Code": "AccessDenied"}}
+        original_get = self.client.get_object.side_effect
+        def denied_current(**kw):
+            if "VersionId" not in kw:
+                raise Denied()
+            return original_get(**kw)
+        self.client.get_object.side_effect = denied_current
+        self.client.list_object_versions.side_effect = lambda **kw: {
+            "Prefix": kw["Prefix"], "IsTruncated": False, "Versions": [],
+            "DeleteMarkers": [], "CommonPrefixes": []}
+        self.assertIsNone(dossier.read_slot(key))
+        self.client.list_object_versions.assert_called_once_with(
+            Bucket=self.requests.BUCKET, Prefix=key, MaxKeys=1,
+            ExpectedBucketOwner=self.requests.ACCOUNT)
+        for changes in ({"IsTruncated": True}, {"Prefix": "x"},
+                        {"DeleteMarkers": [{"Key": key}]},
+                        {"CommonPrefixes": [{"Prefix": key}]},
+                        {"Versions": [{"Key": key, "VersionId": "v1"},
+                                      {"Key": key, "VersionId": "v2"}]}):
+            with self.subTest(changes=changes):
+                base = {"Prefix": key, "IsTruncated": False, "Versions": [],
+                        "DeleteMarkers": [], "CommonPrefixes": []}
+                base.update(changes)
+                self.client.list_object_versions.side_effect = (
+                    lambda _base=base, **kw: dict(_base))
+                with self.assertRaisesRegex(recovery.Blocked,
+                                            "recovery-slot-unverified"):
+                    dossier.read_slot(key)
+        # A single listed version is read back pinned by VersionId and
+        # verified by checksum/size.
+        blob = dossier.put_evidence(CID, b"denied-current-read")
+        self.client.list_object_versions.side_effect = lambda **kw: {
+            "Prefix": kw["Prefix"], "IsTruncated": False,
+            "Versions": [{"Key": blob["key"], "VersionId": blob["version_id"],
+                          "Size": blob["size"]}],
+            "DeleteMarkers": [], "CommonPrefixes": []}
+        slot = dossier.read_slot(blob["key"])
+        self.assertEqual(slot["version_id"], blob["version_id"])
+        self.assertEqual(slot["sha256"], blob["sha256"])
+
+    def test_failure_closeout_rejects_noncanonical_manifest_key(self):
+        # D4: any other key under the dossier prefix is not the manifest.
+        claim, _ = self.failed_claim()
+        recovery, values = self.recovery_closeout_args(claim)
+        puts = len(self.puts)
+        bad_key = recovery.evidence_key(claim["row"]["correlation_id"], "a" * 64)
+        with self.assertRaisesRegex(self.latch.Blocked, "closeout-invalid"):
+            self.store.closeout_failed_no_effect(
+                claim, **dict(values, manifest_key=bad_key))
+        self.assertEqual(len(self.puts), puts)
+        self.assertIsNone(self.store.read_closeout(claim["row"]["correlation_id"]))
+
+    def test_failure_closeout_interval_must_not_start_after_baseline_capture(self):
+        # D5: the proven interval is anchored to the pinned admission's
+        # observed_at, not merely to the latch row's updated_at.
+        import datetime as dt
+        t0 = self.now
+        observed = t0 - dt.timedelta(minutes=5)
+        cid, pins = self.pins(SHA)
+        first = self.store.reserve(
+            cid, **pins, run_id=101, run_attempt=1, now=t0,
+            preflight=admission_preflight(SHA, observed))
+        claim = self.store.advance(first, "send-intent",
+                                   now=t0 + dt.timedelta(minutes=5))
+        later = t0 + dt.timedelta(minutes=10)
+        claim = self.store.advance(claim, "command-recorded", now=later,
+                                   command_id=self.RECOVERY_COMMAND)
+        _recovery, values = self.recovery_closeout_args(claim)
+        with self.assertRaisesRegex(self.latch.Blocked, "closeout-invalid"):
+            self.store.closeout_failed_no_effect(
+                claim, **dict(values, interval_start=t0,
+                              interval_end=later, now=later))
+        self.assertIsNone(self.store.read_closeout(claim["row"]["correlation_id"]))
+        closed = self.store.closeout_failed_no_effect(
+            claim, **dict(values, interval_start=observed,
+                          interval_end=later, now=later))
+        self.assertEqual(closed["outcome"], "failed-verified-no-effect")
+
+    def test_preflight_freshness_and_precedence_at_admission(self):
+        # D6: stale (>600 s before now) and future (after the row being
+        # admitted) captures never reach the history or latch writes.
+        import datetime as dt
+        puts = len(self.puts)
+        stale = admission_preflight(SHA, self.now - dt.timedelta(seconds=601))
+        with self.assertRaisesRegex(self.latch.Blocked, "preflight-invalid"):
+            self.reserve(SHA, 101, preflight=stale)
+        future = admission_preflight(OTHER, self.now + dt.timedelta(seconds=60))
+        with self.assertRaisesRegex(self.latch.Blocked, "preflight-invalid"):
+            self.reserve(OTHER, 102, preflight=future)
+        self.assertEqual(len(self.puts), puts)
+        self.assertIsNone(self.store.inspect())
 
     def test_failed_predecessor_succession_is_exact_and_distinct(self):
         claim, _ = self.failed_claim()
@@ -1377,7 +1491,8 @@ class DispatchLatchTests(unittest.TestCase):
                    "sha": OTHER}
         with self.assertRaisesRegex(self.latch.Blocked, "preflight-invalid"):
             self.reserve(OTHER, 102, preflight=self.checked(minimal))
-        checked = self.checked(self.observation(sha=OTHER))
+        checked = self.checked(self.observation(
+            sha=OTHER, observed_at=self.now.isoformat()))
         second = self.reserve(OTHER, 102, preflight=checked)
         key = self.latch.HISTORY_PREFIX + second["row"]["correlation_id"] + ".json"
         stored = self.objects[key]

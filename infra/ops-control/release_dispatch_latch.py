@@ -148,6 +148,15 @@ def _version(value):
     return value
 
 
+def _observed_stamp(observation):
+    if type(observation) is not dict:
+        raise Blocked("preflight-invalid")
+    try:
+        return dt.datetime.fromisoformat(_time_text(observation.get("observed_at")))
+    except Exception:
+        raise Blocked("preflight-invalid") from None
+
+
 def _canonical_time(value):
     try:
         stamp = dt.datetime.fromisoformat(value)
@@ -210,7 +219,7 @@ def _validate_failure_closeout(row):
     return row
 
 
-def _validate_preflight(preflight, *, sha=None):
+def _validate_preflight(preflight, *, sha=None, now=None, updated_at=None):
     """Baseline admission through the runner's own closed observation schema.
 
     Both closed envelopes are admitted: the legacy ``{"schema",
@@ -251,6 +260,20 @@ def _validate_preflight(preflight, *, sha=None):
     if (len(raw) > PREFLIGHT_MAX_BYTES
             or hashlib.sha256(raw).hexdigest() != preflight["preflight_sha256"]):
         raise Blocked("preflight-invalid")
+    if now is not None or updated_at is not None:
+        # Admission-time freshness only (historical reads pass neither):
+        # the capture must be 0..600 s before ``now`` and must precede the
+        # latch row being admitted. Both bounds fail closed together.
+        if now is None or updated_at is None:
+            raise Blocked("preflight-invalid")
+        observed = _observed_stamp(observation)
+        try:
+            current = dt.datetime.fromisoformat(_time_text(now))
+            updated = dt.datetime.fromisoformat(_time_text(updated_at))
+        except Exception:
+            raise Blocked("preflight-invalid") from None
+        if not 0 <= (current - observed).total_seconds() <= 600 or observed > updated:
+            raise Blocked("preflight-invalid")
     return preflight
 
 
@@ -402,7 +425,7 @@ class DispatchLatch:
             if body is not None:
                 body.close()
 
-    def _admit_once(self, row, request_version, preflight=None, sha=None):
+    def _admit_once(self, row, request_version, preflight=None, sha=None, now=None):
         """Consume this correlation permanently before attempting target CAS.
 
         A crash after admission but before the target write burns the request.
@@ -419,7 +442,9 @@ class DispatchLatch:
         if preflight is not None:
             record = {"schema": HISTORY_SCHEMA_V2, "claim": record["claim"],
                       "request_version": record["request_version"],
-                      "preflight": _validate_preflight(preflight, sha=sha)}
+                      "preflight": _validate_preflight(
+                          preflight, sha=sha, now=now,
+                          updated_at=record["claim"]["updated_at"])}
         raw = requests._canonical(record)
         checksum = requests._checksum(raw)
         try:
@@ -580,13 +605,35 @@ class DispatchLatch:
             raise Blocked("closeout-reconciliation-required") from None
         return dict(result, version_id=version)
 
+    def _baseline_observed_at(self, correlation_id, host):
+        """Capture instant of the pinned baseline admission; fail closed."""
+        try:
+            record = self.read_history(
+                correlation_id,
+                version_id=host["baseline_admission_version_id"],
+                sha256=host["baseline_admission_sha256"])
+            preflight = record.get("preflight") if type(record) is dict else None
+            observation = None
+            if type(preflight) is dict:
+                observation = preflight.get("observation")
+                if observation is None:
+                    observation = preflight.get("evidence")
+            return _observed_stamp(observation)
+        except Exception:
+            raise Blocked("closeout-invalid") from None
+
     def _read_manifest_pin(self, manifest_key, manifest_version_id, manifest_sha256,
                            *, correlation_id, epoch):
         """Verify the exact pinned dossier manifest content before closing."""
+        import release_recovery as recovery
         version = _version(manifest_version_id)
         if not _hex(manifest_sha256):
             raise Blocked("closeout-invalid")
         manifest = _recovery_key(manifest_key, correlation_id)
+        # Any other key under the dossier prefix (claim, event, evidence)
+        # is not the manifest slot this closeout binds.
+        if manifest != recovery.manifest_key(correlation_id):
+            raise Blocked("closeout-invalid")
         body = None
         try:
             obj = self.client.get_object(Bucket=requests.BUCKET, Key=manifest,
@@ -604,7 +651,6 @@ class DispatchLatch:
                     or obj.get("ChecksumSHA256") != requests._checksum(raw)
                     or hashlib.sha256(raw).hexdigest() != manifest_sha256):
                 raise ValueError("invalid-manifest")
-            import release_recovery as recovery
             parsed = recovery.validate_manifest(requests._json(raw))
             if (recovery._raw(parsed) != raw
                     or parsed["correlation_id"] != correlation_id
@@ -633,8 +679,11 @@ class DispatchLatch:
         ``release-verified-no-effect`` evaluation of the supplied evidence,
         the SSM invocation must be terminal (never active/success), and the
         dossier manifest is parsed and bound to this correlation and epoch.
-        An identical rerun returns the stored closeout; any divergence or a
-        success closeout in the slot is a conflict.
+        The proven interval must also start at or before the pinned baseline
+        admission's capture instant, so the window cannot begin after the
+        baseline it claims to compare against. An identical rerun returns
+        the stored closeout; any divergence or a success closeout in the
+        slot is a conflict.
         """
         import release_recovery as recovery
         if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
@@ -687,7 +736,11 @@ class DispatchLatch:
         now_text = _stamp(now)
         started_text = _time_text(interval_start)
         ended_text = _time_text(interval_end)
-        if not (dt.datetime.fromisoformat(started_text)
+        started_stamp = dt.datetime.fromisoformat(started_text)
+        observed_stamp = self._baseline_observed_at(
+            row["correlation_id"], evidence["host"])
+        if not (started_stamp <= observed_stamp
+                and started_stamp
                 <= dt.datetime.fromisoformat(row["updated_at"])
                 <= dt.datetime.fromisoformat(ended_text)
                 <= dt.datetime.fromisoformat(now_text)):
@@ -797,7 +850,7 @@ class DispatchLatch:
         # Persist the one-time admission before the target CAS. Both writes
         # are independently conditional; a loser cannot claim the target.
         self._admit_once(row, version_id, preflight=preflight,
-                         sha=reservation["sha"])
+                         sha=reservation["sha"], now=now)
         return self._write(row, previous)
 
     def advance(self, claim, phase, *, now, command_id=None):
