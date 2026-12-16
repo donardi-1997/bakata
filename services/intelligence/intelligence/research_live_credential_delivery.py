@@ -25,7 +25,7 @@ import time
 from .research_credentials import SecretBinding, load_pinned
 from .research_live_pilot import PilotLedger
 
-FRAME_SCHEMA = "bakata-dropify-live-page-credential-v1"
+FRAME_SCHEMA = "bakata-dropify-live-page-credential-v2"
 ADMISSION_SCHEMA = "bakata-census-window-admission-v3"
 
 
@@ -95,7 +95,8 @@ def delivery(ledger, binding, client, invoke, *, admission, clock=time.time):
             if remaining <= 0:
                 raise ValueError()
             frame = json.dumps({"schema":FRAME_SCHEMA,"store_id":credential_value.store,
-                 "binding_ref":credential,"token":credential_value.token},separators=(",",":")).encode("ascii")
+                 "binding_ref":credential,"provenance_ref":provenance,
+                 "token":credential_value.token},separators=(",",":")).encode("ascii")
             if len(frame)>4096:
                 raise ValueError()
             raw = invoke(scope,stdin=frame,timeout=remaining)

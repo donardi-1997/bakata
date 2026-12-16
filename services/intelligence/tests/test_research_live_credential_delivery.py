@@ -54,7 +54,7 @@ class DeliveryTests(unittest.TestCase):
         self.invoke.assert_called_once()
         args,kwargs=self.invoke.call_args
         self.assertEqual(args,(scope,))
-        self.assertEqual(json.loads(kwargs["stdin"]),{"schema":FRAME_SCHEMA,"store_id":"7","binding_ref":binding_ref(self.binding),"token":"fixture-token-canary"})
+        self.assertEqual(json.loads(kwargs["stdin"]),{"schema":FRAME_SCHEMA,"store_id":"7","binding_ref":binding_ref(self.binding),"provenance_ref":self.provenance,"token":"fixture-token-canary"})
         self.assertNotIn("fixture-token-canary",repr(scope))
 
     def test_no_reservation_no_read(self):
