@@ -337,7 +337,14 @@ def require_ledger_floor(inv, expected_crl_number=None,
                 "Ledger digest mismatch with pinned ledger_sha256")
 
 
-def load_inventory(vault):
+def _parse_inventory(vault):
+    """Schema/fields check only; no inventory/CRL joint-consistency check.
+
+    ``load_inventory`` adds the joint check for every ordinary op. The
+    revoke resume path (canonical CRL delta) parses raw here so it can
+    distinguish a pending CRL publication from a rollback explicitly,
+    instead of failing opaquely inside the shared loader.
+    """
     p = inventory_path(vault)
     if not os.path.lexists(p):
         return None
@@ -345,6 +352,33 @@ def load_inventory(vault):
     require(inv.get("schema") == INVENTORY_SCHEMA, "Inventory schema")
     require(set(inv) == {"schema", "environment", "generation", "ca_sha256",
                          "crl_number", "entries", "init_op_id"}, "Inventory fields")
+    return inv
+
+
+def _vault_crl_info(vault, ca):
+    """Read and signature-check the vault CRL: (raw PEM, number, DER SHA-256)."""
+    p = Path(vault) / "crl.pem"
+    require(os.path.lexists(p), "Vault CRL missing (canonical CRL required)")
+    raw = read_bounded(p)
+    crl = x509.load_pem_x509_crl(raw)
+    aki = crl.extensions.get_extension_for_class(
+        x509.AuthorityKeyIdentifier).value.key_identifier
+    ski = ca.extensions.get_extension_for_class(
+        x509.SubjectKeyIdentifier).value.digest
+    require(aki is not None and aki == ski, "CRL AKI != CA SKI")
+    ca.public_key().verify(crl.signature, crl.tbs_certlist_bytes,
+                           ec.ECDSA(crl.signature_hash_algorithm))
+    number = crl.extensions.get_extension_for_class(
+        x509.CRLNumber).value.crl_number
+    der_sha = hashlib.sha256(
+        crl.public_bytes(serialization.Encoding.DER)).hexdigest()
+    return raw, int(number), der_sha
+
+
+def load_inventory(vault):
+    inv = _parse_inventory(vault)
+    if inv is None:
+        return None
     # SubQ-B1: a joint inventory+CRL rollback must be detected. When a CRL
     # file is present its CRLNumber must equal the inventory's exactly
     # (equality, validated under the inventoried CA pin) -- never merely
@@ -760,8 +794,50 @@ def load_recipient_pub(path, expected_pin=None):
     return pub
 
 
-def load_recipient_priv(path, expected_pin=None):
-    key = serialization.load_pem_private_key(read_bounded(path), password=None)
+def _interactive_passphrase():
+    """TTY prompt for an encrypted recipient key; never argv/env/stdout."""
+    import getpass
+    return getpass.getpass("Recipient private key passphrase: ")
+
+
+def load_recipient_priv(path, expected_pin=None, password_provider=None):
+    """Load the custodian RSA key, unencrypted or interactively unlocked.
+
+    An unencrypted key (the format declares no encryption) loads with no
+    password and the provider is never called. An encrypted PKCS#8 key
+    requires ``password_provider`` -- a reviewed callable returning the
+    passphrase from a secure interactive prompt (CLI: getpass). Passwords
+    are never accepted via argv, environment or stdout, and an encrypted
+    key without a provider is an explicit rejection, not a silent retry.
+    """
+    raw = read_bounded(path)
+    encrypted = b"BEGIN ENCRYPTED" in raw[:4096]
+
+    def _load_with_provider():
+        require(password_provider is not None,
+                "Recipient private key is encrypted; interactive unlock "
+                "required (passwords are never accepted via argv/env)")
+        pw = password_provider()
+        require(pw, "Empty recipient passphrase")
+        if isinstance(pw, str):
+            pw = pw.encode()
+        buf = bytearray(pw)
+        try:
+            return serialization.load_pem_private_key(raw, password=bytes(buf))
+        finally:
+            for i in range(len(buf)):
+                buf[i] = 0
+            del buf
+
+    if encrypted:
+        key = _load_with_provider()
+    else:
+        try:
+            key = serialization.load_pem_private_key(raw, password=None)
+        except TypeError:
+            # Format declares encryption through the parser instead of the
+            # PEM header; treat it exactly like the encrypted branch.
+            key = _load_with_provider()
     require(isinstance(key, rsa.RSAPrivateKey),
             "Recipient must be an RSA private key")
     if expected_pin is not None:
@@ -1012,16 +1088,21 @@ def op_init_ca(vault, recipient_pub_path, recipient_pin, generation, op_id,
 
 
 
-def _unseal_ca(vault, ca_cert, decrypt_key_path, recipient_pin):
+def _unseal_ca(vault, ca_cert, decrypt_key_path, recipient_pin,
+               password_provider=None):
     env_path = Path(vault) / "ca-envelope.json"
     require(os.path.lexists(env_path), "CA envelope missing")
     env = read_envelope(env_path)
-    inv = load_inventory(vault)
+    # Raw parse: every caller gates inventory/CRL joint consistency (or,
+    # for revoke resume, the explicit pending-publication checks) before
+    # unsealing; the pending state must remain unsealable by resume only.
+    inv = _parse_inventory(vault)
     require(env["ca_sha256"] == fingerprint(ca_cert), "Envelope CA mismatch")
     require(inv is not None and env["op_id"] == inv.get("init_op_id"),
             "Envelope init op mismatch")
     require(env["generation"] == inv["generation"], "Envelope generation mismatch")
-    priv = load_recipient_priv(Path(decrypt_key_path), recipient_pin)
+    priv = load_recipient_priv(Path(decrypt_key_path), recipient_pin,
+                               password_provider=password_provider)
     plain = open_vault(env, priv, purpose="reader-ca", environment=ENV,
                        generation=inv["generation"], op_id=inv["init_op_id"],
                        ca_sha256=fingerprint(ca_cert),
@@ -1042,7 +1123,7 @@ def _unseal_ca(vault, ca_cert, decrypt_key_path, recipient_pin):
 def op_issue(vault, csr_path, out_dir, decrypt_key_path, recipient_pin, op_id,
              approval_ref, now=None, mode="issue", fault=lambda phase: None,
              *, expected_ca_pin, expected_crl_number,
-             expected_ledger_sha256=None):
+             expected_ledger_sha256=None, password_provider=None):
     """Issue/rotate under a mandatory independent CA pin (B4) and CRL floor.
 
     The serial is reserved and fsynced in the locked inventory BEFORE
@@ -1088,7 +1169,8 @@ def op_issue(vault, csr_path, out_dir, decrypt_key_path, recipient_pin, op_id,
         require(not list(out_dir.iterdir()),
                 "Issue output directory not empty")
         validate_issuer(ca, pin=expected_ca_pin, now=now)
-        key, env = _unseal_ca(vault, ca, decrypt_key_path, recipient_pin)
+        key, env = _unseal_ca(vault, ca, decrypt_key_path, recipient_pin,
+                              password_provider=password_provider)
         require(spki_der(key.public_key()) == spki_der(ca.public_key()), "CA pair")
         serial = random_unique_serial(inv)
         entry = {"op_id": op_id, "serial": serial_hex(serial),
@@ -1108,21 +1190,28 @@ def op_issue(vault, csr_path, out_dir, decrypt_key_path, recipient_pin, op_id,
         transition(inv, entry, "issued", now)
         save_inventory(vault, inv)
         fault("issued-recorded")
-        # Refresh CRL copy for the issued bundle (number kept; revoke advances).
-        revoked = [e for e in inv["entries"] if e["state"] == "revoked"]
-        crl = make_crl(key, ca, revoked, max(1, inv["crl_number"]), now=now)
+        # Canonical CRL (delta minimo): reuse the vault's official current
+        # CRL object verbatim -- same DER, same number -- instead of
+        # re-signing a second CRL under the same number. One DER object
+        # per (CA, number); its digest is bound into the issue receipt.
+        vault_crl_raw, vault_crl_number, vault_crl_der_sha = _vault_crl_info(
+            vault, ca)
+        require(vault_crl_number == int(inv["crl_number"]),
+                "Vault CRL number != inventory CRL number at issue")
+        crl = x509.load_pem_x509_crl(vault_crl_raw)
         # Bind the exact CRL number into the leaf info/receipt (B4) and
         # re-validate the leaf against that CRL under the pin.
         info = validate_leaf(leaf, ca, now=now, crl=crl, pin=expected_ca_pin,
                              expected_crl_number=max(1, inv["crl_number"]))
         for fname, raw, m in (("ca.pem", pem(ca), 0o400),
                               ("leaf.pem", pem(leaf), 0o400),
-                              ("crl.pem", pem_crl(crl), 0o400)):
+                              ("crl.pem", vault_crl_raw, 0o400)):
             write_atomic(out_dir / fname, raw, m)
         receipt = public_receipt(state="READER_LEAF_ISSUED", op_id=op_id,
                                  approval_ref=approval_ref, mode=mode,
                                  generation=inv["generation"], **info)
         add_ledger_fields(receipt, inv)
+        receipt["crl_sha256"] = vault_crl_der_sha
         write_atomic(out_dir / "receipt.json",
                      json.dumps(receipt, sort_keys=True).encode() + b"\n", 0o600)
         del key
@@ -1244,10 +1333,27 @@ def op_revoke(vault, serial_text, reason_field, decrypt_key_path, recipient_pin,
               op_id, approval_ref, out_crl=None, now=None,
               *, expected_ca_pin, expected_crl_number,
               expected_ledger_sha256=None,
-              signature_may_have_exited=False):
+              signature_may_have_exited=False, fault=lambda phase: None,
+              password_provider=None):
     """Revoke under pin + CRL floor (SubQ-B1): the new CRL number is
     always > the pinned floor and > the inventoried/file number, so a
-    rolled-back ledger can never re-sign a lower CRL."""
+    rolled-back ledger can never re-sign a lower CRL.
+
+    Recoverable publication (canonical CRL delta): the inventory
+    transition (revoked entry, recorded revocation date, advanced CRL
+    number, pre-revoke ledger digest) is fsynced FIRST; the new CRL is
+    then generated from that recorded date, so exactly one DER object
+    exists per (CA, number): a resume that finds a CRL already at the
+    new number validates its revoked set against the ledger and reuses
+    that object verbatim (ECDSA signatures are randomized, so it is
+    never regenerated). A cut between inventory, vault CRL, out CRL and
+    receipt leaves an explicit pending state: ordinary ops keep failing
+    closed on the number mismatch, while re-running this same revoke
+    (same serial/reason; pinned ledger digest must equal the recorded
+    pre-revoke digest) resumes publication idempotently. Any other
+    mismatch -- different serial/reason, non-adjacent numbers, or a
+    different DER already at the new number -- is rejected explicitly.
+    """
     now = trunc(now or utcnow())
     require_pin(expected_ca_pin)
     require(expected_crl_number is not None
@@ -1263,46 +1369,137 @@ def op_revoke(vault, serial_text, reason_field, decrypt_key_path, recipient_pin,
     require(fingerprint(ca) == str(expected_ca_pin).lower(),
             "CA pin mismatch (expected_ca_pin)")
     with vault_lock(vault):
-        inv = load_inventory(vault)
+        inv = _parse_inventory(vault)
         require(inv and inv["ca_sha256"] == fingerprint(ca), "Inventory/CA mismatch")
         require(inv["ca_sha256"] == str(expected_ca_pin).lower(),
                 "CA pin mismatch with inventory")
-        require_ledger_floor(inv, expected_crl_number=expected_crl_number,
-                             expected_ledger_sha256=expected_ledger_sha256)
         validate_issuer(ca, pin=expected_ca_pin, now=now)
         entry = find_entry(inv, serial_hex(serial))
         require(entry is not None, "Serial not in inventory")
-        if entry["state"] == "reserved":
-            # B2: a reserved serial whose signature may have exited is
-            # revoked (CRL) -- never abandoned-as-never-signed, never reused.
-            require(signature_may_have_exited,
-                    "Reserved serial: set signature_may_have_exited to "
-                    "revoke it, or abandon it with a never_signed "
-                    "attestation; refusing ambiguous revocation")
+        _vault_raw, vault_crl_number, vault_crl_der_sha = _vault_crl_info(vault, ca)
+        resume = entry["state"] == "revoked"
+        if resume:
+            # Pending-publication resume: bind to the recorded first
+            # attempt, never to a silently different revocation.
+            require(int(inv["crl_number"]) >= int(expected_crl_number),
+                    "Ledger CRL number below pinned floor")
+            require(entry.get("reason") == reason_field
+                    and entry.get("revocation_date"),
+                    "Revoke resume mismatch (serial/reason/date); "
+                    "refusing ambiguous revocation resume")
+            if entry.get("revoke_op_id") is not None:
+                require(entry["revoke_op_id"] == op_id
+                        and entry.get("revoke_approval_ref") == approval_ref,
+                        "Revoke resume op/approval mismatch with the "
+                        "recorded first attempt")
+            require(int(inv["crl_number"]) in (vault_crl_number,
+                                                vault_crl_number + 1),
+                    "Inventory/CRL number mismatch (rollback suspected): "
+                    "ledger=%s crl=%s; refusing revoke resume"
+                    % (inv["crl_number"], vault_crl_number))
+            if expected_ledger_sha256 is not None:
+                require(PIN_RE.match(str(expected_ledger_sha256))
+                        and entry.get("pre_revoke_ledger_sha256")
+                        == str(expected_ledger_sha256).lower(),
+                        "Revoke resume ledger digest mismatch with "
+                        "recorded pre-revoke ledger")
+            revocation_dt = datetime.fromisoformat(entry["revocation_date"])
+            if revocation_dt.tzinfo is None:
+                revocation_dt = revocation_dt.replace(tzinfo=timezone.utc)
+            revocation_dt = trunc(revocation_dt)
         else:
-            require(entry["state"] in ("issued", "installed"),
-                    "Serial not revocable")
-        key, _env = _unseal_ca(vault, ca, decrypt_key_path, recipient_pin)
-        entry["reason"] = reason_field
-        entry["revocation_date"] = now.isoformat()
-        transition(inv, entry, "revoked", now)
-        inv["crl_number"] = int(inv["crl_number"]) + 1
-        revoked = [e for e in inv["entries"] if e["state"] == "revoked"]
-        crl = make_crl(key, ca, revoked, inv["crl_number"], now=now)
-        save_inventory(vault, inv)
-        write_atomic(vault / "crl.pem", pem_crl(crl), 0o400)
-        if out_crl is not None:
-            write_atomic(Path(out_crl), pem_crl(crl), 0o400)
-        receipt = public_receipt(state="READER_LEAF_REVOKED", op_id=op_id,
-                                 approval_ref=approval_ref,
-                                 serial=serial_hex(serial), reason=reason_field,
-                                 crl_number=inv["crl_number"],
-                                 ca_sha256=fingerprint(ca))
-        add_ledger_fields(receipt, inv)
-        write_atomic(vault / "receipt-revoke.json",
-                     json.dumps(receipt, sort_keys=True).encode() + b"\n", 0o600)
-        del key
-        return receipt
+            require_ledger_floor(inv, expected_crl_number=expected_crl_number,
+                                 expected_ledger_sha256=expected_ledger_sha256)
+            require(int(inv["crl_number"]) == vault_crl_number,
+                    "Inventory/CRL number mismatch (rollback suspected): "
+                    "ledger=%s crl=%s" % (inv["crl_number"], vault_crl_number))
+            if entry["state"] == "reserved":
+                # B2: a reserved serial whose signature may have exited is
+                # revoked (CRL) -- never abandoned-as-never-signed, never reused.
+                require(signature_may_have_exited,
+                        "Reserved serial: set signature_may_have_exited to "
+                        "revoke it, or abandon it with a never_signed "
+                        "attestation; refusing ambiguous revocation")
+            else:
+                require(entry["state"] in ("issued", "installed"),
+                        "Serial not revocable")
+            revocation_dt = now
+        key, _env = _unseal_ca(vault, ca, decrypt_key_path, recipient_pin,
+                               password_provider=password_provider)
+        try:
+            if not resume:
+                # Durable intent first: record the exact pre-revoke ledger
+                # digest so a later resume can be pinned to this attempt.
+                entry["pre_revoke_ledger_sha256"] = ledger_sha256(inv)
+                entry["revoke_op_id"] = op_id
+                entry["revoke_approval_ref"] = approval_ref
+                entry["reason"] = reason_field
+                entry["revocation_date"] = revocation_dt.isoformat()
+                transition(inv, entry, "revoked", revocation_dt)
+                inv["crl_number"] = int(inv["crl_number"]) + 1
+                save_inventory(vault, inv)
+                fault("revoke-inventory-published")
+            revoked = [e for e in inv["entries"] if e["state"] == "revoked"]
+            if resume and vault_crl_number == int(inv["crl_number"]):
+                # ECDSA signatures are randomized: a CRL already published
+                # at this number is the canonical object. Validate its
+                # revoked set against the ledger and reuse it verbatim
+                # instead of regenerating a second DER for the number.
+                existing = x509.load_pem_x509_crl(_vault_raw)
+                require(validate_crl(existing, ca, pin=expected_ca_pin,
+                                     now=now,
+                                     expected_crl_number=inv["crl_number"])
+                        == int(inv["crl_number"]),
+                        "Existing CRL at this number is invalid")
+                want = {}
+                for e in revoked:
+                    want[int(e["serial"], 16)] = (
+                        ReasonFlags.key_compromise
+                        if e.get("reason") == "key_compromise"
+                        else ReasonFlags.superseded,
+                        trunc(datetime.fromisoformat(e["revocation_date"])))
+                got = {}
+                for rc in existing:
+                    when = getattr(rc, "revocation_date_utc", None) \
+                        or rc.revocation_date
+                    if when.tzinfo is None:
+                        when = when.replace(tzinfo=timezone.utc)
+                    got[rc.serial_number] = (
+                        rc.extensions.get_extension_for_class(
+                            x509.CRLReason).value.reason, trunc(when))
+                require(got == want,
+                        "Existing CRL revoked set differs from the "
+                        "ledger; refusing to replace it")
+                crl_raw = _vault_raw
+                crl_der_sha = vault_crl_der_sha
+            else:
+                crl = make_crl(key, ca, revoked, inv["crl_number"],
+                               now=revocation_dt)
+                crl_raw = pem_crl(crl)
+                crl_der_sha = hashlib.sha256(
+                    crl.public_bytes(serialization.Encoding.DER)).hexdigest()
+                require(validate_crl(crl, ca, pin=expected_ca_pin, now=now,
+                                     expected_crl_number=inv["crl_number"])
+                        == int(inv["crl_number"]),
+                        "Generated revoke CRL number mismatch")
+            write_atomic(vault / "crl.pem", crl_raw, 0o400)
+            fault("revoke-crl-published")
+            if out_crl is not None:
+                write_atomic(Path(out_crl), crl_raw, 0o400)
+                fault("revoke-out-crl-published")
+            receipt = public_receipt(state="READER_LEAF_REVOKED", op_id=op_id,
+                                     approval_ref=approval_ref,
+                                     serial=serial_hex(serial), reason=reason_field,
+                                     crl_number=inv["crl_number"],
+                                     crl_sha256=crl_der_sha,
+                                     ca_sha256=fingerprint(ca))
+            add_ledger_fields(receipt, inv)
+            write_atomic(vault / "receipt-revoke.json",
+                         json.dumps(receipt, sort_keys=True).encode() + b"\n", 0o600)
+            fault("revoke-receipt-published")
+            return receipt
+        finally:
+            del key
 
 
 def _load_install_receipt(install_receipt):
@@ -1417,7 +1614,8 @@ op_mark_installed = mark_installed
 
 def op_restore_check(vault, envelope_path, decrypt_key_path, recipient_pin,
                      now=None, *, expected_ca_pin, expected_crl_number,
-                     expected_ledger_sha256=None):
+                     expected_ledger_sha256=None, crl_path=None,
+                     password_provider=None):
     """Restore probe bound to pin, generation, init op, CA and CRL floor.
 
     SubQ-B1/B4 + hardening: the envelope must belong to this generation
@@ -1445,7 +1643,8 @@ def op_restore_check(vault, envelope_path, decrypt_key_path, recipient_pin,
             and env.get("op_id") == inv.get("init_op_id")
             and env.get("ca_sha256") == inv["ca_sha256"],
             "Envelope generation/op/CA mismatch with ledger")
-    priv = load_recipient_priv(Path(decrypt_key_path), recipient_pin)
+    priv = load_recipient_priv(Path(decrypt_key_path), recipient_pin,
+                               password_provider=password_provider)
     plain = open_vault(env, priv, purpose="reader-ca", environment=ENV,
                        generation=inv["generation"],
                        op_id=inv["init_op_id"],
@@ -1461,12 +1660,34 @@ def op_restore_check(vault, envelope_path, decrypt_key_path, recipient_pin,
     require(spki_der(key.public_key()) == spki_der(ca.public_key()),
             "Restored key does not match CA")
     validate_issuer(ca, pin=expected_ca_pin, now=now)
-    return add_ledger_fields(
-        public_receipt(state="READER_VAULT_RESTORE_OK",
-                       ca_sha256=fingerprint(ca),
-                       recipient_spki_sha256=spki_sha256(priv.public_key()),
-                       generation=inv["generation"],
-                       envelope_op_id=env["op_id"]), inv)
+    # CORTE-2: the CRL is part of the restore evidence, not an assumption.
+    # The vault CRL must be the canonical object for the inventoried
+    # number, and a separately supplied CRL copy must correspond to it
+    # DER-for-DER (restoring from copy 2 does not prove a stray CRL file).
+    vault_crl_raw, vault_crl_number, vault_crl_der_sha = _vault_crl_info(vault, ca)
+    require(vault_crl_number == int(inv["crl_number"]),
+            "Vault CRL number mismatch on restore-check")
+    require(validate_crl(x509.load_pem_x509_crl(vault_crl_raw), ca,
+                         pin=expected_ca_pin, now=now,
+                         expected_crl_number=int(inv["crl_number"]))
+            == int(inv["crl_number"]), "Vault CRL invalid on restore-check")
+    if crl_path is not None:
+        separate = x509.load_pem_x509_crl(read_bounded(Path(crl_path)))
+        separate_number = validate_crl(
+            separate, ca, pin=expected_ca_pin, now=now,
+            expected_crl_number=int(inv["crl_number"]))
+        separate_der_sha = hashlib.sha256(
+            separate.public_bytes(serialization.Encoding.DER)).hexdigest()
+        require(separate_number == int(inv["crl_number"])
+                and separate_der_sha == vault_crl_der_sha,
+                "Separate CRL does not correspond to the vault CRL")
+    receipt = public_receipt(state="READER_VAULT_RESTORE_OK",
+                             ca_sha256=fingerprint(ca),
+                             recipient_spki_sha256=spki_sha256(priv.public_key()),
+                             generation=inv["generation"],
+                             envelope_op_id=env["op_id"],
+                             crl_sha256=vault_crl_der_sha)
+    return add_ledger_fields(receipt, inv)
 
 
 def op_verify(vault=None, ca_pem=None, leaf_pem=None, key_pem_path=None,
@@ -1595,6 +1816,56 @@ def op_check_expiry(vault, now=None, warn_days=30):
                        ca_days_remaining=(ca_end - now).days), inv)
 
 
+def op_station_preflight(vault=None, now=None):
+    """Read-only offline-station preflight (CORTE-2); writes nothing.
+
+    Reports the interpreter, ``cryptography`` and OpenSSL provenance the
+    operator must accredit before disconnecting the station, plus UTC
+    clock awareness and (when a vault is named) its private-directory
+    mode. It opens no vault, unlocks no key and makes no network call;
+    wheel/ABI correspondence for the live host is still accreditated by
+    the pinned CI/provisioning lock, not by this probe.
+    """
+    import importlib.metadata
+    import platform
+    import shutil
+    import subprocess
+    import sys
+    now = trunc(now or utcnow())
+    try:
+        crypto_version = importlib.metadata.version("cryptography")
+    except importlib.metadata.PackageNotFoundError:
+        crypto_version = None
+    openssl_path = shutil.which("openssl")
+    openssl_version = None
+    if openssl_path:
+        try:
+            result = subprocess.run([openssl_path, "version"],
+                                    capture_output=True, text=True, timeout=5)
+            openssl_version = result.stdout.strip() or None
+        except (OSError, subprocess.SubprocessError):
+            openssl_version = None
+    vault_private = None
+    if vault is not None:
+        vault_private = False
+        if os.path.isdir(vault) and not os.path.islink(vault):
+            vault_private = True
+            if os.name == "posix":
+                vault_private = stat.S_IMODE(os.lstat(vault).st_mode) == 0o700
+    ok = bool(sys.version_info >= (3, 11) and crypto_version
+              and openssl_path and openssl_version
+              and vault_private is not False)
+    return public_receipt(
+        state="READER_STATION_PREFLIGHT", ok=ok,
+        python_version=platform.python_version(),
+        python_implementation=platform.python_implementation(),
+        platform=platform.platform(), filesystem=os.name,
+        cryptography_version=crypto_version,
+        openssl_path=openssl_path, openssl_version=openssl_version,
+        utc_now=now.isoformat(), vault=str(vault) if vault else None,
+        vault_private_0700=vault_private)
+
+
 def crl_receipt(crl, ca, pin):
     return {"crl_number": validate_crl(crl, ca, pin=pin)}
 
@@ -1673,7 +1944,11 @@ def build_parser():
     sp.add_argument("--recipient-pin", required=True)
     sp.add_argument("--expected-ca-pin", required=True)
     sp.add_argument("--expected-crl-number", type=int, required=True)
-    sp.add_argument("--expected-ledger-sha256"); common(sp)
+    sp.add_argument("--expected-ledger-sha256")
+    sp.add_argument("--crl", type=Path,
+                    help="separate CRL copy to correspond against the vault CRL"); common(sp)
+    sp = sub.add_parser("station-preflight")
+    sp.add_argument("--vault", type=Path); common(sp)
     return p
 
 
@@ -1703,7 +1978,8 @@ def main(argv=None):
                            mode=args.cmd,
                            expected_ca_pin=args.expected_ca_pin,
                            expected_crl_number=args.expected_crl_number,
-                           expected_ledger_sha256=args.expected_ledger_sha256)
+                           expected_ledger_sha256=args.expected_ledger_sha256,
+                           password_provider=_interactive_passphrase)
         elif args.cmd == "revoke":
             require(args.op_id, "--op-id required")
             out = op_revoke(args.vault, args.serial, args.reason, args.decrypt_key,
@@ -1713,7 +1989,8 @@ def main(argv=None):
                             expected_crl_number=args.expected_crl_number,
                             expected_ledger_sha256=args.expected_ledger_sha256,
                             signature_may_have_exited=(
-                                args.signature_may_have_exited))
+                                args.signature_may_have_exited),
+                            password_provider=_interactive_passphrase)
         elif args.cmd == "list-reservations":
             out = list_reservations(args.vault, state=args.state)
         elif args.cmd == "abandon-reserved":
@@ -1735,7 +2012,11 @@ def main(argv=None):
                 args.recipient_pin,
                 expected_ca_pin=args.expected_ca_pin,
                 expected_crl_number=args.expected_crl_number,
-                expected_ledger_sha256=args.expected_ledger_sha256)
+                expected_ledger_sha256=args.expected_ledger_sha256,
+                crl_path=args.crl,
+                password_provider=_interactive_passphrase)
+        elif args.cmd == "station-preflight":
+            out = op_station_preflight(args.vault)
         else:  # pragma: no cover
             raise ValueError("unknown command")
     except ValueError as e:
@@ -1748,6 +2029,8 @@ def main(argv=None):
                          sort_keys=True))
         return 2
     print(json.dumps(out, sort_keys=True))
+    if args.cmd == "station-preflight" and not out.get("ok"):
+        return 2
     return 0
 
 

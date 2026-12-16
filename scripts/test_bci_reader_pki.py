@@ -3,6 +3,7 @@
 All CA/recipient material is generated here in temporary directories and
 destroyed at test close. No AWS, host, Dropi or real material is touched.
 """
+import hashlib
 import json
 import os
 import stat
@@ -1683,7 +1684,7 @@ class ReaderPkiTests(unittest.TestCase):
         helper.write_bytes(b"fixture-helper\n")
         if os.name == "posix":
             helper.chmod(0o755)
-        helper_sha = __import__("hashlib").sha256(helper.read_bytes()).hexdigest()
+        helper_sha = hashlib.sha256(helper.read_bytes()).hexdigest()
         binding = {"schema": rt.TRUST_SCHEMA, "generation": 2,
                    "account": rt.ACCOUNT, "region": rt.REGION,
                    "role_arn": rt.ROLE_ARN,
@@ -1902,6 +1903,266 @@ class ReaderPkiTests(unittest.TestCase):
         by_action = {s["Action"]: s["Resource"] for s in wstmts}
         self.assertEqual(by_action, {"rolesanywhere:DisableProfile": new_profile,
                                      "rolesanywhere:DisableTrustAnchor": new_anchor})
+
+
+    # Canonical CRL + custody (Sol delta / CORTE-2) ---------------------
+    def test_issue_reuses_canonical_vault_crl(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-canon-") as td:
+            root = Path(td)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            vault_crl = (vault / "crl.pem").read_bytes()
+            vault_crl_obj = x509.load_pem_x509_crl(vault_crl)
+            der_sha = hashlib.sha256(
+                vault_crl_obj.public_bytes(serialization.Encoding.DER)).hexdigest()
+            _s1, i1, _c1, r1 = self._issued(root, vault, priv, op_id="op-canon-1", now=NOW)
+            _s2, i2, _c2, r2 = self._issued(root, vault, priv, op_id="op-canon-2", now=NOW)
+            for issued, receipt in ((i1, r1), (i2, r2)):
+                self.assertEqual((issued / "crl.pem").read_bytes(), vault_crl)
+                self.assertEqual(receipt["crl_sha256"], der_sha)
+                self.assertEqual(receipt["crl_number"], 1)
+            bundle_obj = x509.load_pem_x509_crl((i2 / "crl.pem").read_bytes())
+            self.assertEqual(hashlib.sha256(
+                bundle_obj.public_bytes(serialization.Encoding.DER)).hexdigest(), der_sha)
+
+    def test_revoke_cut_resumes_publication_deterministically(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-revcut-") as td:
+            root = Path(td)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            _s, _i, _c1, receipt = self._issued(root, vault, priv, op_id="op-rev-1", now=NOW)
+            pre_ledger = issuer_pki.ledger_sha256(issuer_pki.load_inventory(vault))
+            out_crl = root / "out-crl.pem"
+            state = {"cut": True}
+
+            def fault(phase):
+                if phase == "revoke-inventory-published" and state["cut"]:
+                    state["cut"] = False
+                    raise RuntimeError("simulated cut")
+            with self.assertRaises(RuntimeError):
+                issuer_pki.op_revoke(
+                    vault, receipt["leaf_serial"], "superseded", priv,
+                    self.recipient_pin, "op-revoke-cut", "approval-revoke-cut",
+                    out_crl=out_crl, now=NOW, expected_ca_pin=pin,
+                    expected_crl_number=1, expected_ledger_sha256=pre_ledger,
+                    fault=fault)
+            # Ordinary ops fail closed on the pending mismatch...
+            with self.assertRaises(ValueError):
+                issuer_pki.load_inventory(vault)
+            # ...a different revocation cannot hijack the resume...
+            with self.assertRaises(ValueError):
+                issuer_pki.op_revoke(
+                    vault, receipt["leaf_serial"], "key_compromise", priv,
+                    self.recipient_pin, "op-revoke-cut", "approval-revoke-cut",
+                    out_crl=out_crl, now=NOW, expected_ca_pin=pin,
+                    expected_crl_number=1, expected_ledger_sha256=pre_ledger)
+            # ...and the same attempt resumes to one canonical DER object.
+            resumed = issuer_pki.op_revoke(
+                vault, receipt["leaf_serial"], "superseded", priv,
+                self.recipient_pin, "op-revoke-cut", "approval-revoke-cut",
+                out_crl=out_crl, now=NOW, expected_ca_pin=pin,
+                expected_crl_number=1, expected_ledger_sha256=pre_ledger)
+            self.assertEqual(resumed["state"], "READER_LEAF_REVOKED")
+            self.assertEqual(resumed["crl_number"], 2)
+            vault_crl = (vault / "crl.pem").read_bytes()
+            self.assertEqual(out_crl.read_bytes(), vault_crl)
+            crl_obj = x509.load_pem_x509_crl(vault_crl)
+            self.assertEqual(resumed["crl_sha256"], hashlib.sha256(
+                crl_obj.public_bytes(serialization.Encoding.DER)).hexdigest())
+            self.assertIsNotNone(issuer_pki.load_inventory(vault))
+            again = issuer_pki.op_revoke(
+                vault, receipt["leaf_serial"], "superseded", priv,
+                self.recipient_pin, "op-revoke-cut", "approval-revoke-cut",
+                out_crl=out_crl, now=NOW, expected_ca_pin=pin,
+                expected_crl_number=1, expected_ledger_sha256=pre_ledger)
+            self.assertEqual(again, resumed)
+            self.assertEqual((vault / "crl.pem").read_bytes(), vault_crl)
+
+    def test_encrypted_recipient_unlock_and_restore_crl(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-custody-") as td:
+            root = Path(td)
+            vault, _p, priv, copy2, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            enc = root / "recipient-enc.key"
+            enc.write_bytes(self.recipient.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.BestAvailableEncryption(b"fixture-passphrase")))
+            # Encrypted without a provider: explicit rejection, no prompt.
+            with self.assertRaisesRegex(ValueError, "interactive unlock"):
+                issuer_pki.load_recipient_priv(enc, self.recipient_pin)
+            # Wrong passphrase: parser rejects; nothing leaks to stdout here.
+            with self.assertRaises(ValueError):
+                issuer_pki.load_recipient_priv(
+                    enc, self.recipient_pin,
+                    password_provider=lambda: "wrong-passphrase")
+            key = issuer_pki.load_recipient_priv(
+                enc, self.recipient_pin,
+                password_provider=lambda: "fixture-passphrase")
+            self.assertEqual(issuer_pki.spki_sha256(key.public_key()),
+                             self.recipient_pin)
+            # Unencrypted key never calls the provider.
+            def boom():
+                raise AssertionError("provider must not be called")
+            issuer_pki.load_recipient_priv(priv, self.recipient_pin,
+                                           password_provider=boom)
+            # restore-check with a corresponding separate CRL succeeds and
+            # binds its digest; a foreign CRL is rejected.
+            separate = root / "separate-crl.pem"
+            separate.write_bytes((vault / "crl.pem").read_bytes())
+            restored = issuer_pki.op_restore_check(
+                vault, copy2, enc, self.recipient_pin, now=NOW,
+                expected_ca_pin=pin, expected_crl_number=1,
+                crl_path=separate,
+                password_provider=lambda: "fixture-passphrase")
+            self.assertEqual(restored["state"], "READER_VAULT_RESTORE_OK")
+            crl_obj = x509.load_pem_x509_crl(separate.read_bytes())
+            self.assertEqual(restored["crl_sha256"], hashlib.sha256(
+                crl_obj.public_bytes(serialization.Encoding.DER)).hexdigest())
+            other_root = root / "other"
+            other_root.mkdir()
+            other_vault, _op, _opr, _oc, _or = self._vault(other_root)
+            foreign = root / "foreign-crl.pem"
+            foreign.write_bytes((other_vault / "crl.pem").read_bytes())
+            with self.assertRaises(ValueError):
+                issuer_pki.op_restore_check(
+                    vault, copy2, enc, self.recipient_pin, now=NOW,
+                    expected_ca_pin=pin, expected_crl_number=1,
+                    crl_path=foreign,
+                    password_provider=lambda: "fixture-passphrase")
+
+    def test_station_preflight_is_read_only(self):
+        out = issuer_pki.op_station_preflight(now=NOW)
+        self.assertEqual(out["state"], "READER_STATION_PREFLIGHT")
+        self.assertIn("ok", out)
+        self.assertTrue(out["python_version"])
+        self.assertTrue(out["cryptography_version"])
+        self.assertEqual(out["activation"], False)
+
+    def test_no_leaf_transfer_surface(self):
+        # The leaf always originates on the host (csr); there is no
+        # transfer-receiver variant in issuer, installer or CLI surface.
+        for rel in ("research_reader_pki.py", "research_reader_pki_install.py"):
+            text = (SCRIPTS / rel).read_text()
+            self.assertNotIn("leaf-transfer", text)
+            self.assertNotIn("leaf_transfer", text)
+            self.assertNotIn("transfer", text.lower())
+        parser = issuer_pki.build_parser()
+        commands = set(parser._subparsers._group_actions[0].choices)
+        self.assertEqual(commands, {"plan", "verify", "check-expiry",
+                                    "init-ca", "issue", "rotate", "revoke",
+                                    "list-reservations", "abandon-reserved",
+                                    "mark-installed", "restore-check",
+                                    "station-preflight"})
+
+
+    def test_prepared_reconcile_terminal_transitions(self):
+        # CORTE-3: prepared journals resolve durably to published (only
+        # after full accreditation) or aborted (serial retained); crossed
+        # pairs / stray files never publish and never admit.
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-prepared-") as td:
+            root = Path(td)
+            rt, dest, pin, receipt, binding, helper, helper_sha = \
+                self._installed_with_binding(root)
+            kw = self._verify_kw(root, helper, helper_sha)
+            crl_number = receipt["crl_number"]
+            journal = dest.parent / "reader-pki-journal.json"
+            doc = json.loads(journal.read_text())
+            self.assertEqual(doc["phase"], "published")
+            # Simulated crash after rename, before journal-published.
+            doc["phase"] = "prepared"
+            journal.write_text(json.dumps(doc, sort_keys=True))
+            with self.assertRaises(ValueError):
+                rt.verify_local(binding, dest=dest, **kw)
+            # Crash again between candidate cleanup and journal write:
+            # candidate is gone, journal still prepared, retry completes.
+            cand = dest.parent / (".candidate-" + doc["op_id"])
+            cand.mkdir()
+            (cand / "leftover").write_bytes(b"x")
+            def cut(phase):
+                if phase == "prepared-candidate-cleaned":
+                    raise RuntimeError("simulated cut")
+            with self.assertRaises(RuntimeError):
+                host.reconcile(dest, journal=journal, now=NOW, fault=cut,
+                               **rec_kw(dest, pin, crl_number))
+            self.assertFalse(os.path.lexists(cand))
+            self.assertEqual(json.loads(journal.read_text())["phase"], "prepared")
+            rec = host.reconcile(dest, journal=journal, now=NOW,
+                                 **rec_kw(dest, pin, crl_number))
+            self.assertEqual(rec["state"], "READER_RECONCILED_PUBLISHED")
+            self.assertEqual(rec["prepared_resolution"], "published")
+            self.assertTrue(rec["pair_ok"] and rec["dest_matches_journal"])
+            self.assertEqual(json.loads(journal.read_text())["phase"], "published")
+            self.assertTrue(rt.verify_local(binding, dest=dest, **kw)["pair_ok"])
+            self.assertTrue(host.verify_installed(
+                dest, journal=journal, now=NOW,
+                **dest_kw(root, dest, pin, crl_number))["pair_ok"])
+            # Crossed pair under a prepared journal never publishes.
+            doc = json.loads(journal.read_text())
+            doc["phase"] = "prepared"
+            journal.write_text(json.dumps(doc, sort_keys=True))
+            keyp = dest / "client/client.key"
+            genuine = keyp.read_bytes()
+            other = ec.generate_private_key(ec.SECP256R1())
+            if os.name == "posix":
+                keyp.chmod(0o600)
+            keyp.write_bytes(issuer_pki.key_pem(other))
+            if os.name == "posix":
+                keyp.chmod(0o400)
+            rec = host.reconcile(dest, journal=journal, now=NOW,
+                                 **rec_kw(dest, pin, crl_number))
+            self.assertEqual(rec["state"], "READER_RECONCILED_PREPARED_DIVERGES")
+            self.assertEqual(rec["prepared_resolution"], "diverges")
+            self.assertTrue(rec["prepared_detail"])
+            self.assertEqual(json.loads(journal.read_text())["phase"], "prepared")
+            with self.assertRaises(ValueError):
+                rt.verify_local(binding, dest=dest, **kw)
+            if os.name == "posix":
+                keyp.chmod(0o600)
+            keyp.write_bytes(genuine)
+            if os.name == "posix":
+                keyp.chmod(0o400)
+            # Stray file under a prepared journal never publishes.
+            stray = dest / "client/stray.txt"
+            stray.write_bytes(b"stray")
+            rec = host.reconcile(dest, journal=journal, now=NOW,
+                                 **rec_kw(dest, pin, crl_number))
+            self.assertEqual(rec["state"], "READER_RECONCILED_PREPARED_DIVERGES")
+            stray.unlink()
+            rec = host.reconcile(dest, journal=journal, now=NOW,
+                                 **rec_kw(dest, pin, crl_number))
+            self.assertEqual(rec["state"], "READER_RECONCILED_PUBLISHED")
+            # Prepared with no destination aborts durably, serial retained.
+            doc = json.loads(journal.read_text())
+            doc["phase"] = "prepared"
+            journal.write_text(json.dumps(doc, sort_keys=True))
+            cand = dest.parent / (".candidate-" + doc["op_id"])
+            cand.mkdir()
+            (cand / "leftover").write_bytes(b"x")
+            serial = doc["leaf_serial"]
+            temp_guard.remove_tree_no_follow(dest)
+            rec = host.reconcile(dest, journal=journal, now=NOW,
+                                 **rec_kw(dest, pin, crl_number))
+            self.assertEqual(rec["state"], "READER_RECONCILED_PREPARED_ABORTED")
+            self.assertEqual(rec["prepared_resolution"], "aborted")
+            self.assertFalse(os.path.lexists(cand))
+            aborted = json.loads(journal.read_text())
+            self.assertEqual(aborted["phase"], "aborted")
+            self.assertEqual(aborted["leaf_serial"], serial)
+            self.assertEqual(aborted["reconciled_prepared"]["leaf_serial"], serial)
+            self.assertIn("serial", rec["action_required"])
+            with self.assertRaises(ValueError):
+                rt.verify_local(binding, dest=dest, **kw)
+
+    def test_research_root_mode_contract(self):
+        # CORTE-4 pure mode contract: only the production research root
+        # is demanded exactly 0700; fixture paths are unconstrained.
+        self.assertFalse(host._research_root_mode_ok(
+            Path("/etc/bakata/research"), 0o755))
+        self.assertTrue(host._research_root_mode_ok(
+            Path("/etc/bakata/research"), 0o700))
+        self.assertTrue(host._research_root_mode_ok(
+            Path("/tmp/fixture/reader-identity"), 0o755))
 
 
 def cls_pub(key):

@@ -95,6 +95,20 @@ def _assert_dir(path, mode=None, uid=None, gid=None, exact_mode=False):
     return st
 
 
+def _research_root_mode_ok(path, mode):
+    """CORTE-4 mode contract for the production research root.
+
+    ``/etc/bakata/research`` itself must be exactly 0700 (installer and
+    controller issuance agree with validator I3), even though other
+    ancestors of the reader destination only require no group/other
+    write. Every other path is unconstrained by this helper, so fixture
+    destinations are unaffected.
+    """
+    if str(path) != "/etc/bakata/research":
+        return True
+    return mode == 0o700
+
+
 def _assert_regular(path, mode=None, uid=None, gid=None):
     st = _lstat_require(path, "Host file")
     require(stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode),
@@ -155,8 +169,11 @@ def assert_host_preconditions(dest, expected_dest=PROD_DEST,
             "ancestor_root is not an ancestor of the destination")
     for anc in chain:
         is_dest = require_tree and anc == dest
-        _assert_dir(anc, mode=0o700 if is_dest else None, uid=expected_uid,
-                    gid=expected_gid, exact_mode=is_dest)
+        anc_st = _assert_dir(anc, mode=0o700 if is_dest else None,
+                             uid=expected_uid, gid=expected_gid,
+                             exact_mode=is_dest)
+        require(_research_root_mode_ok(anc, stat.S_IMODE(anc_st.st_mode)),
+                "Production research root must be exactly 0700: %s" % anc)
     if not require_tree and os.path.lexists(dest):
         st = _lstat_require(dest, "Host destination")
         require(stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode),
@@ -315,8 +332,11 @@ def _ensure_dest_parent(parent, expected_uid=None, expected_gid=None):
     """Ensure the destination parent without demanding exactly 0700 (adj. 2).
 
     HOST-FACTS / runtime contract: ancestors of the reader destination
-    may pre-exist (e.g. ``/etc/bakata/research`` at 0755 root:root); only
-    the destination tree itself must be 0700. So: create the parent at
+    may pre-exist at 0755 root:root; only the destination tree itself
+    must be 0700 -- with one CORTE-4 exception: the production research
+    root ``/etc/bakata/research`` itself must be exactly 0700 here too
+    (created 0700 when missing, demanded 0700 when present), matching
+    the controller issuer and validator I3. So: create the parent at
     0700 when missing; when it exists, accept it as a real non-symlink
     directory with the expected owners and no group/other write bits
     (``mode & 0o022 == 0``) -- 0755 and 0700 both pass, 0777 does not.
@@ -348,6 +368,8 @@ def _ensure_dest_parent(parent, expected_uid=None, expected_gid=None):
         if want_gid is not None:
             require(st.st_gid == want_gid,
                     "Install destination parent gid mismatch: %s" % parent)
+        require(_research_root_mode_ok(parent, stat.S_IMODE(st.st_mode)),
+                "Production research root must be exactly 0700: %s" % parent)
     return parent
 
 
@@ -616,9 +638,58 @@ def _installed_pair_ok(dest):
         return False
 
 
+def _prepared_dest_validation(dest, doc, expected_ca_pin,
+                              expected_crl_number, now):
+    """Full prepared-destination accreditation (CORTE-3).
+
+    Returns ``(ok, reason, pair_ok)``. ``ok`` requires, in addition to the
+    public-hash match against the prepared journal: the exact tree entry
+    set (no stray files), a live SPKI key pair, leaf+CRL validation under
+    the pinned CA and CRL floor, and journal/receipt/leaf binding by
+    op_id, serial, CA pin and CRL number. Public hashes alone never
+    accredit a prepared generation.
+    """
+    try:
+        require(set(os.listdir(dest)) == {"ca.pem", "crl.pem", "client"},
+                "destination tree entries drift")
+        require(set(os.listdir(dest / "client"))
+                == {"client.pem", "client.key", "leaf-receipt.json"},
+                "client tree entries drift")
+        require(_dest_matches(dest, doc),
+                "destination public hashes != prepared journal")
+        pair_ok = _installed_pair_ok(dest)
+        require(pair_ok, "installed key pair mismatch (SPKI)")
+        ca = x509.load_pem_x509_certificate(
+            issuer.read_bounded(dest / "ca.pem"))
+        leaf = x509.load_pem_x509_certificate(
+            issuer.read_bounded(dest / "client/client.pem"))
+        crl = x509.load_pem_x509_crl(issuer.read_bounded(dest / "crl.pem"))
+        info = issuer.validate_leaf(
+            leaf, ca, now=now, crl=crl, pin=expected_ca_pin,
+            expected_crl_number=expected_crl_number, require_crl=True)
+        require(doc.get("ca_sha256") == str(expected_ca_pin).lower(),
+                "prepared journal CA pin mismatch")
+        require(doc.get("leaf_serial") == info["leaf_serial"],
+                "prepared journal serial mismatch")
+        receipt = json.loads(issuer.read_bounded(
+            dest / "client/leaf-receipt.json").decode())
+        require(receipt.get("schema") == "bakata-reader-pki-leaf-receipt-v1"
+                and receipt.get("op_id") == doc.get("op_id")
+                and receipt.get("dest") == str(dest)
+                and receipt.get("leaf_sha256") == info["leaf_sha256"]
+                and receipt.get("leaf_serial") == info["leaf_serial"]
+                and receipt.get("ca_sha256") == str(expected_ca_pin).lower()
+                and receipt.get("crl_number") == info["crl_number"],
+                "installed receipt mismatch with prepared journal")
+        return True, "", True
+    except Exception as exc:  # fail closed with a static reason class
+        reason = str(exc) or exc.__class__.__name__
+        return False, reason[:200], _installed_pair_ok(dest)
+
+
 def reconcile(dest, staging=None, journal=None, now=None, *,
               expected_ca_pin, expected_crl_number,
-              expected_dest=PROD_DEST):
+              expected_dest=PROD_DEST, fault=lambda phase: None):
     """Reconcile under the same exclusive lock as install/publish (B6).
 
     The lock is taken non-blocking: if an install/publish holds it,
@@ -631,7 +702,14 @@ def reconcile(dest, staging=None, journal=None, now=None, *,
     whose key no longer pairs with the leaf is an explicit divergence,
     never ``PUBLISHED``. A journal in the terminal ``retired`` phase
     (written by :func:`retire`) reconciles as retired, not as a
-    perpetual divergence.
+    perpetual divergence. A ``prepared`` journal is resolved under the
+    same lock to a durable terminal phase (CORTE-3): ``published`` only
+    after full destination accreditation (SPKI pair, pin/CRL, receipt
+    and journal binding), ``aborted`` with the reconciled serial when
+    no destination exists, or an explicit blocking divergence when a
+    destination is present but does not accredit. The runtime binding
+    therefore only ever admits a generation whose journal reached a
+    terminal published state under this lock.
     """
     issuer.require_pin(expected_ca_pin)
     require(expected_crl_number is not None
@@ -646,6 +724,8 @@ def reconcile(dest, staging=None, journal=None, now=None, *,
             stage_key(staging))
         dest_ok = _dest_matches(dest, doc) if doc else False
         pair_ok = None
+        prepared_resolution = None
+        prepared_detail = None
         published_ok = False
         if doc and doc.get("phase") == "published":
             # Public-hash match alone never accredits the private key
@@ -680,14 +760,62 @@ def reconcile(dest, staging=None, journal=None, now=None, *,
         elif doc and doc["phase"] == "retired":
             state = "READER_RECONCILED_PUBLISHED_BUT_DEST_DIVERGES"
         elif doc and doc["phase"] == "prepared":
+            # CORTE-3: never leave a prepared journal dangling and never
+            # declare PUBLISHED from public hashes alone. The candidate
+            # tree is always cleaned (guarded); the journal then reaches
+            # a durable terminal phase -- published only after full
+            # SPKI/pin/CRL/receipt accreditation of the destination, or
+            # aborted (serial retained) when no destination was ever
+            # published. A present-but-divergent destination stays an
+            # explicit blocking divergence for retire/supervised repair.
             require(OP_RE.match(doc.get("op_id") or ""), "Journal op_id")
             cand = dest.parent / (".candidate-" + doc["op_id"])
+            cleaned = False
             if os.path.lexists(cand):
                 _remove_tree(cand)
-            state = "READER_RECONCILED_PREPARED_CLEANUP" if not dest_ok else \
-                "READER_RECONCILED_PUBLISHED"
-            if dest_ok:
-                state = "READER_RECONCILED_PUBLISHED"
+                issuer.syncdir(dest.parent)
+                cleaned = True
+            fault("prepared-candidate-cleaned")
+            evidence = {"prepared_op_id": doc["op_id"],
+                        "candidate_cleaned": cleaned,
+                        "dest_matched_prepared_journal": dest_ok,
+                        "leaf_serial": doc.get("leaf_serial"),
+                        "ca_sha256": doc.get("ca_sha256")}
+            if not os.path.lexists(dest):
+                pair_ok = False
+                evidence["pair_ok"] = False
+                doc = dict(doc)
+                doc["phase"] = "aborted"
+                doc["aborted_at"] = issuer.trunc(now or now_utc()).isoformat()
+                doc["abort_reason"] = "prepared-destination-missing"
+                doc["reconciled_prepared"] = evidence
+                issuer.write_atomic(
+                    journal_path(dest, journal),
+                    json.dumps(doc, sort_keys=True).encode() + b"\n", 0o600)
+                issuer.syncdir(dest.parent)
+                fault("prepared-transition-written")
+                prepared_resolution = "aborted"
+                state = "READER_RECONCILED_PREPARED_ABORTED"
+            else:
+                ok, reason, pair_ok = _prepared_dest_validation(
+                    dest, doc, expected_ca_pin, expected_crl_number, now)
+                evidence["pair_ok"] = bool(pair_ok)
+                if ok:
+                    doc = dict(doc)
+                    doc["phase"] = "published"
+                    doc["reconciled_prepared"] = evidence
+                    issuer.write_atomic(
+                        journal_path(dest, journal),
+                        json.dumps(doc, sort_keys=True).encode() + b"\n", 0o600)
+                    issuer.syncdir(dest.parent)
+                    fault("prepared-transition-written")
+                    dest_ok = True
+                    prepared_resolution = "published"
+                    state = "READER_RECONCILED_PUBLISHED"
+                else:
+                    prepared_detail = reason
+                    prepared_resolution = "diverges"
+                    state = "READER_RECONCILED_PREPARED_DIVERGES"
         elif staging_key:
             state = "READER_STAGING_LOST_OR_PENDING"
         else:
@@ -701,6 +829,8 @@ def reconcile(dest, staging=None, journal=None, now=None, *,
             action_required = ("blocking: journal but destination "
                                "missing/divergent; investigate and "
                                "restore before any window")
+        elif state == "READER_RECONCILED_PREPARED_ABORTED":
+            action_required = ("reconcile-or-revoke-serial-before-reissue")
         elif staging_key:
             action_required = "reconcile-or-revoke-before-reissue"
         else:
@@ -709,6 +839,8 @@ def reconcile(dest, staging=None, journal=None, now=None, *,
                 "staging_key_present": bool(staging_key),
                 "dest_matches_journal": dest_ok,
                 "pair_ok": pair_ok,
+                "prepared_resolution": prepared_resolution,
+                "prepared_detail": prepared_detail,
                 "action_required": action_required,
                 "activation": False, "aws_calls": 0, "provider_calls": 0}
 
