@@ -201,7 +201,7 @@ def _assert_object_condition(row, *, sse=False):
             raise InvalidPolicy("broad-prefix")
 
 
-def _assert_absence_list(row):
+def _assert_absence_list(row, *, dossier_pattern=None):
     if _actions(row) != ["s3:ListBucketVersions"]:
         raise InvalidPolicy("invalid-absence-list")
     if _resources(row) != [BUCKET_ARN]:
@@ -210,10 +210,6 @@ def _assert_absence_list(row):
     equals = condition.get("StringEquals")
     if type(equals) is not dict or equals.get("s3:ResourceAccount") != ACCOUNT:
         raise InvalidPolicy("invalid-absence-list")
-    prefix = equals.get("s3:prefix")
-    if (not isinstance(prefix, str) or not prefix or "*" in prefix
-            or "?" in prefix):
-        raise InvalidPolicy("broad-prefix")
     if condition.get("NumericLessThanEquals") != {"s3:max-keys": "1"}:
         raise InvalidPolicy("invalid-absence-list")
     for forbidden in ("s3:delimiter", "s3:start-after", "s3:key-marker",
@@ -221,6 +217,21 @@ def _assert_absence_list(row):
         if any(forbidden in values for values in condition.values()
                if type(values) is dict):
             raise InvalidPolicy("invalid-absence-list")
+    like = condition.get("StringLike")
+    if like is not None:
+        # The one bounded wildcard form: a single-key dossier listing for
+        # exactly this case (``<...>/recovery/<cid>/*``, ``MaxKeys<=1``
+        # above). It is accepted only where the caller declares that exact
+        # pattern; any other StringLike prefix is a case-scope mismatch.
+        if ("s3:prefix" in equals or type(like) is not dict
+                or set(like) != {"s3:prefix"} or dossier_pattern is None
+                or like.get("s3:prefix") != dossier_pattern):
+            raise InvalidPolicy("case-mismatch")
+        return like["s3:prefix"]
+    prefix = equals.get("s3:prefix")
+    if (not isinstance(prefix, str) or not prefix or "*" in prefix
+            or "?" in prefix):
+        raise InvalidPolicy("broad-prefix")
     return prefix
 
 
@@ -248,6 +259,12 @@ def validate(policy, *, name, contract, **params):
     """Enforce the closed shape, exact case and action limits of a contract."""
     rows = _statements(policy)
     correlation_id = params.get("correlation_id")
+    # Only the adapter case may list versions under its own dossier prefix
+    # (``StringLike`` ``<...>/recovery/<cid>/*``); every other contract
+    # keeps the exact-key ``StringEquals`` absence listings only.
+    dossier_pattern = None
+    if name == "adapter" and contract == "adapter" and correlation_id is not None:
+        dossier_pattern = RECOVERY_PREFIX + _cid(correlation_id) + "/*"
     for row in rows:
         for action in _actions(row):
             if _denied(action):
@@ -256,7 +273,7 @@ def validate(policy, *, name, contract, **params):
                               "s3:ListBucketVersions", "s3:PutObject"):
                 raise InvalidPolicy("unknown-action")
         if "s3:ListBucketVersions" in _actions(row):
-            _assert_absence_list(row)
+            _assert_absence_list(row, dossier_pattern=dossier_pattern)
         else:
             if any(resource == BUCKET_ARN for resource in _resources(row)):
                 raise InvalidPolicy("bucket-resource-for-object-action")
@@ -290,7 +307,10 @@ def validate(policy, *, name, contract, **params):
                            or key.startswith(RECEIPT_PREFIX) for key in _keys(row)):
                         raise InvalidPolicy("unauthorized-write")
             if "s3:ListBucketVersions" in _actions(row):
-                if _assert_absence_list(row) != closeout_key(cid):
+                listed = _assert_absence_list(
+                    row, dossier_pattern=RECOVERY_PREFIX + cid + "/*")
+                if listed not in (closeout_key(cid),
+                                  RECOVERY_PREFIX + cid + "/*"):
                     raise InvalidPolicy("unauthorized-prefix")
         if any(key == LEDGER_KEY for row in rows for key in _keys(row)):
             raise InvalidPolicy("unauthorized-key")

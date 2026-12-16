@@ -740,12 +740,76 @@ class RecoveryDossier:
             raise Blocked("recovery-write-reconciliation-required")
         return {"version_id": version, "sha256": _sha(raw), "raw": raw}
 
+    def _read_slot_after_denied(self, key):
+        """Prove absence or read the sole version after a bodiless 403.
+
+        Without ``ListBucket``, S3 answers a GET of a missing key with
+        ``AccessDenied`` instead of ``NoSuchKey``. The bounded listing below
+        (exact-prefix echo, ``MaxKeys=1``, not truncated, no common prefixes,
+        no tombstone) is the only absence proof accepted here: an empty
+        listing returns ``None``, a single version is read back pinned by
+        ``VersionId`` with checksum/size verification, and anything else
+        (truncation, tombstone, more than one version, a suffix key) blocks.
+        """
+        body = None
+        try:
+            result = self.client.list_object_versions(
+                Bucket=requests.BUCKET, Prefix=key, MaxKeys=1,
+                ExpectedBucketOwner=requests.ACCOUNT)
+            versions = result.get("Versions", []) if type(result) is dict else None
+            markers = result.get("DeleteMarkers", []) if type(result) is dict else None
+            common = result.get("CommonPrefixes", []) if type(result) is dict else None
+            if (type(result) is not dict or result.get("IsTruncated") is not False
+                    or result.get("Prefix") != key
+                    or type(versions) is not list or type(markers) is not list
+                    or type(common) is not list or markers or common
+                    or result.get("NextKeyMarker")
+                    or result.get("NextVersionIdMarker")):
+                raise ValueError("absence-unverified")
+            if not versions:
+                return None
+            if len(versions) != 1:
+                raise ValueError("absence-unverified")
+            entry = versions[0]
+            if (type(entry) is not dict or entry.get("Key") != key
+                    or entry.get("DeleteMarker") is True
+                    or entry.get("IsDeleteMarker") is True):
+                raise ValueError("absence-unverified")
+            listed_size = entry.get("Size")
+            if listed_size is not None and type(listed_size) is not int:
+                raise ValueError("absence-unverified")
+            version = latch._version(entry.get("VersionId"))
+            obj = self.client.get_object(
+                Bucket=requests.BUCKET, Key=key, VersionId=version,
+                ExpectedBucketOwner=requests.ACCOUNT, ChecksumMode="ENABLED")
+            body = obj["Body"]
+            size = obj.get("ContentLength")
+            if (obj.get("VersionId") != version or obj.get("DeleteMarker") is True
+                    or obj.get("ContentType") != "application/json"
+                    or obj.get("ServerSideEncryption") != "AES256"
+                    or type(size) is not int or not 0 < size <= MAX_BYTES
+                    or (listed_size is not None and listed_size != size)):
+                raise ValueError("invalid-object")
+            raw = body.read(MAX_BYTES + 1)
+            if (type(raw) is not bytes or len(raw) != size
+                    or obj.get("ChecksumSHA256") != requests._checksum(raw)):
+                raise ValueError("invalid-object")
+            return {"version_id": version, "sha256": _sha(raw), "raw": raw}
+        except Blocked:
+            raise
+        except Exception:
+            raise Blocked("recovery-slot-unverified") from None
+        finally:
+            if body is not None:
+                body.close()
+
     def read_slot(self, key):
         """Read the unique current version of an existing create-only slot.
 
         Resume-only: the content is never authority by itself; the caller
         must verify it against a pinned chain root. ``None`` is returned only
-        for an explicit ``NoSuchKey``; every other failure blocks.
+        for an explicit ``NoSuchKey`` or a bounded empty version listing
+        after a bodiless ``AccessDenied``; every other failure blocks.
         """
         body = None
         try:
@@ -768,6 +832,8 @@ class RecoveryDossier:
         except Exception as exc:
             if body is None and requests._error_code(exc) == "NoSuchKey":
                 return None
+            if body is None and requests._error_code(exc) == "AccessDenied":
+                return self._read_slot_after_denied(key)
             raise Blocked("recovery-slot-unverified") from None
         finally:
             if body is not None:
