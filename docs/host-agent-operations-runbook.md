@@ -1,0 +1,317 @@
+# Host Agent — operación: identidad propia, instalación y acreditación
+
+Estado: **propuesta offline**. Este runbook no autoriza crear roles,
+certificados, unidades ni tocar PROD. Toda instalación/activación exige
+autorización explícita del propietario, SHA exacto con Full CI verde y
+ventana; aquí solo se deja el procedimiento reproducible y medible.
+
+Artefactos:
+
+| Pieza | Ruta |
+|---|---|
+| Propuesta IAM propia (poller/ejecutor) | `infra/iam/bakata-host-agent-identity.proposed.json` |
+| Validador offline de esa propuesta | `infra/host-agent/host_agent_iam.py` |
+| Units propuestas (no instaladas) | `infra/host-agent/systemd/bakata-host-agent-poller@.service`, `bakata-host-agent-executor@.service` |
+| Contrato Ed25519 (sin claves) | `docs/host-agent-ed25519-contract.md` |
+
+## 1. Identidad IAM propia (resumen)
+
+Dos roles separados, un solo host (`bakata-prod-4gb`), un solo prefijo
+(`observability/host-agent/bakata-prod-4gb/`), cuenta `765761474007`,
+región `us-east-1`, bucket de Control existente.
+
+| Rol | Sesión | Permiso máximo (identidad) | Sesión estrechada |
+|---|---|---|---|
+| `BakataHostAgentPoller` | continua, 900 s, renovable | `s3:GetObject` **solo** `slot.json` exacto | igual (1 sentencia) |
+| `BakataHostAgentExecutor` | a demanda por operación, 900 s máximo | `GetObject` slot/claims/receipts del prefijo; `GetObjectVersion` approvals/artifacts; `PutObject` create-only (`If-None-Match: *`, AES256) claims/receipts | claim/recibo de **una** `operation_id` exacta (`host_agent_iam.render_executor_session`) |
+
+Confianza: **solo** Roles Anywhere con trust anchor propio del Host Agent;
+CN por rol (`bakata-host-agent-poller-bakata-prod-4gb` /
+`bakata-host-agent-executor-bakata-prod-4gb`), `aws:SourceAccount` fijo,
+`aws:SourceArn` = anchor de ese rol. Prohibido: principal, condición o
+sesión derivada del agente SSM (`BakataProdSSMRole`, `aws:userid`
+`…:mi-00a0a0f9c8820db5c`, servicio `ssm.amazonaws.com`) y cualquier
+principal SSO/federado. Sin `ssm:*`, `ssmmessages:*`, `ec2messages:*`,
+`iam:*`, `s3:List*`, `s3:Delete*`, `s3:CopyObject`, wildcard `*`, ni
+acceso a latch/closeout/ledger/requests/bucket de backups/otros hosts.
+El poller no tiene `sts:` en sus políticas: no puede asumir el ejecutor.
+
+Pendiente de un cambio autorizado aparte: las Deny de bucket del prefijo
+(`pending_bucket_guards_not_applied` en la propuesta: escritor extranjero,
+escritura no condicional, sin AES256, borrado, slot solo por dispatcher).
+Sin esas Deny aplicadas no hay acreditación en vivo (§3, gate A-0).
+
+Validación offline (este incremento):
+
+```bash
+python -m unittest scripts.test_bci_host_agent_iam -v
+python -m unittest discover -s scripts -p "test_bci_host_agent*.py" -v
+```
+
+## 2. Instalación (solo sandbox desechable; nada instalado aquí)
+
+### 2.0 Gates previos (todos obligatorios)
+
+1. Autorización escrita del propietario para: crear anchor/perfiles/
+   certificados PKI propios, roles de §1, Deny de bucket, instalar units
+   en el sandbox concreto. (Crear roles en la cuenta real para un sandbox
+   exige además el entorno aislado que designe A3.)
+2. SHA exacto aprobado, `python scripts/bci.py fast` verde en ese SHA y
+   paquete generado solo desde ese SHA (Full CI antes de cualquier paso
+   en un host real; en sandbox local basta registrar el SHA y el resultado).
+3. Sandbox = VM Linux desechable tipo Lightsail, sin tráfico PROD, snapshot
+   previo. Nunca el host `bakata-prod-4gb` productivo en este procedimiento.
+
+### 2.1 Layout del paquete (conserva las rutas relativas del repo)
+
+El código reutiliza módulos de `scripts/` y el fallback de `stage`
+(`parents[1]/services/intelligence`), así que no se aplana:
+
+```
+/opt/bakata-host-agent/                 (root:root, 0755; agente solo lee)
+  infra/host-agent/host_agent_*.py      (+ README.md)
+  scripts/backup_status.py
+  scripts/bakata_ops_ssm.py             (solo build_observe_script; sin cliente SSM)
+  scripts/bakata_ops_targets.py
+  scripts/candidate_remote_s3.py
+  scripts/bakata_candidate_runtime_layer.py
+  scripts/bakata_release_mounts.py      (si stage lo importa en el SHA fijado)
+  services/intelligence/intelligence/composite_runtime.py
+```
+
+Instálalo conservando esa ruta relativa. Lista exacta =
+la que resulte de revisar los imports del SHA fijado, registrada en el
+manifiesto del paso 2.2 (no improvisar ficheros extra).
+
+`PYTHONPATH=/opt/bakata-host-agent/infra/host-agent:/opt/bakata-host-agent/scripts`
+(fijado en ambas units propuestas).
+
+### 2.2 Generar y verificar el paquete (en el host de construcción, no en el target)
+
+```bash
+SHA=<sha-40-exacto-aprobado>
+git rev-parse "$SHA^{commit}"
+# Construir /opt/bakata-host-agent-pkg-<sha12> desde ese árbol (copia limpia,
+# sin .git, sin secretos) y emitir manifiesto de solo lectura:
+python - <<'PY'
+import hashlib, json, pathlib
+root = pathlib.Path("/opt/bakata-host-agent-pkg-<sha12>")
+rows = [{"path": str(p.relative_to(root)), "bytes": p.stat().st_size,
+         "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
+        for p in sorted(root.rglob("*")) if p.is_file()]
+pathlib.Path("/opt/bakata-host-agent-pkg-<sha12>.manifest.json").write_text(
+    json.dumps(rows, indent=1, sort_keys=True))
+print(len(rows), "files")
+PY
+```
+
+Instalar = copiar el paquete a un directorio nuevo inmutable y apuntar
+`/opt/bakata-host-agent` a él (rename atómico del enlace/dir), nunca
+sobreescribir in situ: así el rollback (§2.7) es volver al paquete anterior.
+
+### 2.3 Usuario y directorios
+
+```bash
+id bakata-agent >/dev/null 2>&1 || useradd --system --no-create-home \
+  --shell /usr/sbin/nologin --user-group bakata-agent
+install -d -m 0755 -o root -g root /opt/bakata-host-agent
+install -d -m 0700 -o root -g root /etc/bakata/host-agent
+install -d -m 0700 -o bakata-agent -g bakata-agent /var/lib/bakata/host-agent
+install -d -m 0700 -o bakata-agent -g bakata-agent /var/lib/bakata/host-agent/policy
+install -d -m 0700 -o bakata-agent -g bakata-agent /var/lib/bakata/host-agent/claims
+install -d -m 0700 -o bakata-agent -g bakata-agent /var/lib/bakata/host-agent/consumed
+install -d -m 0700 -o bakata-agent -g bakata-agent /var/lib/bakata/host-agent/quarantine
+```
+
+`getent passwd bakata-agent` debe mostrar shell `nologin`, sin home útil y
+sin pertenencia a `docker`/grupos privilegiados. El agente nunca escribe
+fuera de `/var/lib/bakata/host-agent` (y, solo el ejecutor en stage
+acreditado, `/srv/bakata/releases`).
+
+### 2.4 Registro de identidad (`identity.json`, root-owned)
+
+Único origen de `host_id`/`epoch` que acepta `host_agent_identity.py`:
+JSON canónico, ≤4096 B, campos exactos `schema, host_id, epoch`, sin grupo/
+otros escribible (lo exige el loader en POSIX):
+
+```bash
+EPOCH=<entero-aprovisionado-por-operador>
+python3 - "$EPOCH" <<'PY'
+import json, pathlib, sys
+row = {"schema": "bakata-host-agent-registry-v1",
+       "host_id": "bakata-prod-4gb", "epoch": int(sys.argv[1])}
+p = pathlib.Path("/etc/bakata/host-agent/identity.json")
+p.write_bytes(json.dumps(row, sort_keys=True,
+                         separators=(",", ":")).encode())
+p.chmod(0o644)
+PY
+```
+
+(modo `0644` root:root — nunca `0664/0666` — y verificar con
+`host_agent_cli.py status` en offline, que no usa AWS). El registro de
+identidad completo (fuera del host, en el expediente) añade: epoch, ARN de
+ambos roles, ARN de anchor/perfiles, CN por rol, huella SHA-256 del anchor,
+SHA del paquete y de cada unit. Ningún secreto en ese registro.
+
+### 2.5 Credenciales de sesión (sin claves largas en el host)
+
+Las units leen `/etc/bakata/host-agent/<instancia>.env` (root:root `0600`).
+Ese fichero **no** contiene claves AWS de larga duración: contiene solo
+nombres de variables que consume el helper de credenciales revisado y
+fijado por hash (p. ej. rutas a certificado/clave del rol y ARN del perfil
+Roles Anywhere). El helper crea sesiones de 900 s (renovadas con margen de
+120 s) y las entrega al proceso hijo; prohíbe fallback a
+`/root/.aws/credentials`, variables del entorno del operador o IMDS.
+Diseñar/approved ese helper es prerrequisito A3 (gap abierto: no se
+implementa en este incremento offline).
+
+### 2.6 Units
+
+```bash
+install -m 0644 infra/host-agent/systemd/bakata-host-agent-poller@.service \
+  /etc/systemd/system/
+install -m 0644 infra/host-agent/systemd/bakata-host-agent-executor@.service \
+  /etc/systemd/system/
+systemctl daemon-reload
+systemd-analyze verify /etc/systemd/system/bakata-host-agent-poller@.service
+systemd-analyze verify /etc/systemd/system/bakata-host-agent-executor@.service
+```
+
+- Poller: `Type=simple`, continuo; **bloqueado** hasta que exista el modo
+  `poll-signal` (gap declarado en la propia unit). No habilitar.
+- Ejecutor: `Type=oneshot`, sin timer; se arranca localmente
+  (`systemctl start bakata-host-agent-executor@sandbox.service`) solo
+  dentro de la ventana de acreditación, o desde el futuro poller por señal
+  local. Cada arranque = una sesión de ejecutor nueva y estrechada.
+
+### 2.7 Rollback (ensayado en sandbox antes de acreditar)
+
+1. `systemctl stop`/disable de ambas units; verificar que no queda sesión
+   de ejecutor (el proceso muere con la unit; las credenciales caducan ≤900 s).
+2. Repuntar `/opt/bakata-host-agent` al paquete anterior (o retirar el
+   enlace); `daemon-reload`. No borrar `/var/lib/bakata/host-agent`:
+   high-water, marcas y cuarentena son evidencia y barrera anti-replay.
+3. Retirar las units instaladas de este cambio; conservar una copia con hash.
+4. En AWS (solo con autorización): deshabilitar perfiles afectados y/o
+   aplicar Deny temporal a los roles; subir epoch en el registro antes de
+   cualquier reinstalación. Revocar certificado vía CRL si hay sospecha.
+5. rollback ≠ reenvío: una operación ya marcada nunca se re-ejecuta al
+   volver; se reconcilia por observación (claim/recibo/journal).
+
+## 3. Acreditación PASS/FAIL (sandbox, MVP `observe`)
+
+Alcance inicial: solo `observe` (`host-health`, `release-state`,
+`backup-status`). `release.stage` se acredita **después**, cuando su
+revisión independiente cierre (§3.8). Acreditar `observe` no acredita
+`stage` ni `install`.
+
+### 3.1 Definiciones
+
+- **Ventana válida**: ciclo de sondeo de 4 min con resultado cerrado
+  (`idle`/`ready` procesado con recibo, o `unavailable`/`invalid`
+  correctamente clasificado y en cuarentena). % válidas = válidas/total.
+- **ready→claim**: `claimed_at` del claim menos `not_before` del slot,
+  en segundos UTC del recibo/claim (reloj del sandbox sincronizado, skew ≤5 s).
+- **Ejecución**: contador del perfil inyectado / entradas de journal del
+  sandbox; cada `operation_id` admite como máximo 1.
+
+### 3.2 Gates previos
+
+| Gate | Criterio | PASS si |
+|---|---|---|
+| A-0 | IAM + bucket | propuesta aprobada aplicada tal cual (readback de roles/trusts/perfiles y Deny de §1 coincide con el JSON; `activation` sigue siendo decisión separada, no un flag en Git) |
+| A-1 | Paquete | manifiesto SHA-256 del §2.2 verificado en el host; `bci fast` verde del SHA exacto; estado local vacío y high-water ausente al iniciar |
+| A-2 | Split real | existe modo signal-only del poller; sin él, FAIL automático del modelo split (puede seguir un ensayo combinado solo-executor, que **no** acredita el canal split) |
+| A-3 | Reloj | `chronyc tracking` (o equiv.) con offset ≤5 s y salto cero durante la ventana |
+
+### 3.3 Procedimiento (registrar inicio/fin UTC y SHA en cada paso)
+
+| Paso | Acción | PASS | FAIL |
+|---|---|---|---|
+| A-4 humo offline | `host_agent_cli.py status` sin red ni credenciales: imprime high-water local (ninguno al inicio) | exit 0, sin llamada AWS (log de red del sandbox vacío) | cualquier intento de red/SSO |
+| A-5 negativos IAM en vivo | con sesión poller: `PutObject` de claim, `GetObjectVersion` de approval, `GetObject` de claim ajeno → deben dar denegado; con sesión ejecutor: `GetObject` slot de **otro host**, `PutObject` slot, `ListBucket`, `DeleteObject`, `ssm:SendCommand` → denegado. Registrar código de error + `eventID` de CloudTrail por intento y conteo de versiones antes/después | 100 % denegados y 0 objetos/versiones nuevos | cualquier permitido o creado |
+| A-6 observe feliz | publicar en el slot del sandbox una operación `observe/host-health` aprobada (aprobación fijada por VersionId+SHA); esperar al ejecutor; leer recibo | recibo `succeeded`, `deployment_verified=false`, `execution_authorized=false`, perfil y pins correctos; ready→claim p95 ≤180 s en la ventana | recibo ausente/otro estado/misma operación ejecutada 2× |
+| A-7 ventana | 7 días en piloto productivo (sandbox largo: mínimo 24 h y ≥360 ciclos) sin detener al agente | ≥99 % ventanas válidas; alerta por ausencia ≤5 min demostrada (matar el poller 6 min y comprobar alerta); p95 ready→claim ≤180 s | cualquier umbral incumplido o ventana sin datos contada como éxito |
+| A-8 replay/reinicio | reinyectar la misma entrega 3×; reiniciar el ejecutor entre claim y efecto (crash inyectado tras la marca local); reiniciar el poller | ejecuciones=1, claims=1 versión, recibos=1 versión; tras crash solo recibo `blocked/entry-already-consumed` o reconciliación, nunca 2ª ejecución | cualquier 2ª ejecución o recibo duplicado distinto |
+| A-9 hostiles | slot con checksum corrupto, host extranjero, secuencia regresiva, ventana caducada, `operation_id` de otro host | cuarentena por versión/hash o bloqueo cerrado; ejecuciones=0; nada borrado ni movido en S3 | ejecución, parseo repetido sin cuarentena o error tratado como vacío |
+| A-10 recursos | medir `MemoryPeak`/`CPUUsageNSec` de cgroup por unit durante A-7 | poller p95 RSS ≤64 MiB y CPU media <1 % vCPU; ejecutor sin OOM ni disco fuera de cuotas | cualquier exceso sostenido (un pico de arranque se anota, no se promedia en silencio) |
+| A-11 revocación | deshabilitar perfil poller; comprobar que sesiones nuevas fallan y las vivas caducan ≤900 s; rehabilitar solo por cambio registrado | denegación inmediata de nuevas sesiones; ninguna acción tras caducidad | sesión nueva emitida tras deshabilitar |
+
+### 3.4 Prueba con SSO/SSM deshabilitado (obligatoria, A-12)
+
+En el sandbox desechable (nunca en PROD):
+
+1. `systemctl stop amazon-ssm-agent` y verificar servicio parado.
+2. Mover `/root/.aws/credentials` (y caches SSO del usuario operador) fuera
+   del alcance del agente, p. ej. `mv /root/.aws/credentials /root/.aws/credentials.disabled-by-accreditation`
+   conservando copia sellada para rollback del sandbox; `env -i` con solo
+   `PATH`, `PYTHONPATH` y las variables del helper de §2.5 al lanzar la unit.
+3. Esperar **más de 900 s** (TTL de la sesión Roles Anywhere y, por
+   construcción del ensayo, más que cualquier credencial SSM cacheada que
+   pudiera seguir viva al parar el agente), y al menos 2 ciclos de sondeo.
+4. Ejecutar A-6 completo (`observe` de punta a punta) en esas condiciones.
+5. Consultar CloudTrail en la ventana: 0 eventos `ssm.amazonaws.com`
+   atribuidos a la identidad del agente y 0 `SendCommand`/`StartSession`
+   del sandbox. (El mantenimiento del agente SSM de emergencia, si el
+   sandbox lo tuviera activo por otra vía, se clasifica aparte y no cuenta
+   como rutinario; en este ensayo debe estar parado.)
+6. PASS solo si A-6 pasa **y** no hay ningún evento SSM atribuido. Si el
+   agente depende de `/root/.aws/credentials` o de un token SSO, FAIL y el
+   canal no es acreditables hasta arreglar la identidad.
+
+### 3.5 Evidencia esperada (bundle por ensayo, sin secretos ni PII)
+
+- SHA del paquete + manifiesto de hashes (§2.2) y readback IAM (roles,
+  trusts, perfiles, Deny) con fecha UTC y `eventID`/consulta CloudTrail.
+- `identity.json` (hash), units instaladas (hash), salida de
+  `systemd-analyze verify` y `systemd-analyze security` si aplica.
+- Por operación: slot VersionId+SHA-256+ETag, approval VersionId+SHA-256,
+  claim y recibo VersionId+SHA-256, tiempos, estado/razón cerrados.
+- Resultados A-4…A-12 con PASS/FAIL/INCIERTO y fuente; conteos de
+  ejecuciones/versiones; métricas de A-7/A-10 con la consulta usada.
+- Log saneado de journal (sin tokens, sin payloads completos) y resultado
+  del rollback ensayado (§2.7) en el sandbox.
+
+### 3.6 Declarar el canal pull acreditado
+
+Solo cuando **todos** se cumplen a la vez; cualquier FAIL o INCIERTO = no
+acreditado (se extiende la ventana, no se baja el umbral):
+
+1. A-0…A-12 en PASS para `observe`, con bundle §3.5 revisado por una
+   persona distinta de quien instaló/ejecutó.
+2. Full CI verde del SHA exacto instalado y aprobación del propietario.
+3. Deny de bucket aplicadas y negativos A-5 en vivo (no solo fixture).
+4. Prueba A-12 (SSM parado >900 s, sin credenciales SSM) y revocación A-11.
+5. En piloto productivo: A-7 sostenido 7 días (≥99 %, alerta ≤5 min,
+   p95 ready→claim ≤180 s) sin operación fuera de catálogo.
+
+La acreditación se declara **por alcance**: «canal pull acreditado para
+`observe`» ≠ stage ≠ install. Cada alcance necesita su fila completa.
+
+### 3.7 Stage (bloqueado hasta cerrar su revisión)
+
+Cuando la revisión independiente de `release.stage` cierre y haya Full CI
+del SHA exacto, añadir a la tabla anterior, en sandbox con SSM parado
+(A-12 repetido): dos artefactos BPR exactos reproducidos con el mismo
+resultado; cero y dos candidatos bloquean antes de promover; digest/
+política/backup equivocados bloquean; predecesor sigue operativo; máximo
+un directorio `<sha>-<manifest>` por SHA; `current` intacto (sin switch,
+sin consumo de CID, sin latch). Hasta entonces `release.stage` en vivo
+es FAIL por gate, aunque el código offline pase sus tests.
+
+## 4. Gaps abiertos (no resueltos por este incremento)
+
+1. Modo `poll-signal` del poller y disparo local del ejecutor: no implementados.
+   El ejecutor además debe presentar la session policy estrechada por
+   `operation_id` (`host_agent_iam.render_executor_session`) al crear su
+   sesión; el CLI actual usa un único cliente sin narrowing, así que sin ese
+   cambio la identidad es cota de prefijo, no de operación exacta.
+2. Helper de credenciales Roles Anywhere en el host (fijado por hash, con
+   renovación 900 s/120 s y sin fallback): diseño y código pendientes de A3.
+3. Aplicación real de roles/anchor/perfiles/Deny de bucket: requiere
+   autorización y readback en vivo; la propuesta validada offline no prueba
+   autorización efectiva.
+4. Escritor del slot/aprobaciones en Control y autenticación del propietario:
+   fuera de alcance aquí (contrato Ed25519 en `docs/host-agent-ed25519-contract.md`).
+5. `release.stage` en vivo: condicionado a que cierre su revisión
+   independiente (§3.7); este runbook no lo da por acreditado.

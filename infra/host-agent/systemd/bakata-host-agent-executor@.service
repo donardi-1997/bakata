@@ -1,0 +1,49 @@
+# PROPOSED template for the executor half of the split Host Agent. NOT installed.
+#
+# Separation contract (docs/host-agent-operations-runbook.md):
+# - On-demand only (no timer): each start obtains a short BakataHostAgentExecutor
+#   session (900 s maximum), narrowed by session policy to the one operation
+#   being processed. It re-reads the current slot and the pinned approval
+#   itself; a poller signal is never proof.
+# - Triggers are local only: `systemctl start bakata-host-agent-executor@%i`
+#   from a future signal-only poller mode, or the operator inside an
+#   accredited sandbox window. There is no network listener and no timer, so
+#   an idle host holds no executor session.
+# - release.stage writes are confined to the releases root; /srv/bakata/current
+#   stays read-only here (staging never switches the runtime).
+# %i selects an optional environment file (for example "sandbox"), not a host
+# identity: host_id/epoch come only from /etc/bakata/host-agent/identity.json.
+[Unit]
+Description=Bakata Host Agent executor (%i) - on-demand, one delivery
+Documentation=file:/opt/bakata-host-agent/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=bakata-agent
+Group=bakata-agent
+Environment=PYTHONPATH=/opt/bakata-host-agent/infra/host-agent:/opt/bakata-host-agent/scripts
+EnvironmentFile=-/etc/bakata/host-agent/%i.env
+ExecStart=/usr/bin/python3 /opt/bakata-host-agent/infra/host-agent/host_agent_cli.py poll --cycles 1 --registry /etc/bakata/host-agent/identity.json --state-dir /var/lib/bakata/host-agent
+TimeoutStartSec=700s
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+SystemCallArchitectures=native
+MemoryMax=1536M
+CPUQuota=100%
+ReadWritePaths=/var/lib/bakata/host-agent /srv/bakata/releases
+ReadOnlyPaths=/etc/bakata/host-agent /opt/bakata-host-agent /var/lib/bakata/status /srv/bakata/current /usr/local/lib/bakata/control-runtime-package-v1.json
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

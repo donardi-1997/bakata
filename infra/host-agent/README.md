@@ -26,6 +26,10 @@ the same host lock/marker/journal (`docs/control-operations-runbook.md` §10).
 | Single-use runtime | `host_agent_runtime.py` | Re-reads the current slot under the guard, checks clock/window/epoch/sequence, reads the approval pin, claims, marks the entry, executes once, seals the receipt. |
 | CLI | `host_agent_cli.py` | `poll`, `run`, `status`; no role assumption and no SSM client. |
 | systemd template (not installed) | `systemd/bakata-host-agent@.service` | Unprivileged user, hardened unit; `%i` selects an optional environment file. |
+| Own IAM identity proposal (not applied) | `infra/iam/bakata-host-agent-identity.proposed.json` + `host_agent_iam.py` | Separate poller (exact-slot `GetObject` only) and executor roles, Roles Anywhere trust of their own, 900 s sessions; validated offline, never created here. |
+| Split unit templates (not installed) | `systemd/bakata-host-agent-poller@.service`, `systemd/bakata-host-agent-executor@.service` | Poller is signal-only (mode pending, see runbook gap); executor is on-demand `oneshot`. |
+| Install + accreditation runbook | `docs/host-agent-operations-runbook.md` | Reproducible sandbox install, rollback, and measurable PASS/FAIL accreditation incl. SSO/SSM-disabled test. |
+| Ed25519 contract (no keys/code) | `docs/host-agent-ed25519-contract.md` | Owner/verifier/host purposes, custody and rotation; decisions D-E1…D-E7 for A1/owner. |
 
 ## S3 layout (Control bucket, derived only from the registry)
 
@@ -139,14 +143,17 @@ injected lock/durability doubles on every platform. Production is Linux.
 
 ## Open gaps (not resolved by this increment)
 
-1. **Real IAM/identity**: the host still needs an identity independent of
-   `/root/.aws/credentials` (SSM agent) and the `bakata-control-host-evidence`
-   / `bakata-control-receipt-publisher` trusts must be re-based. The poller
-   role must have `GetObject` on the exact slot key only; the executor gets
-   short-lived write access to claims/receipts only. Not created here.
-2. **Installation**: units, registry, user and directories are not installed;
-   the package layout (`/opt/bakata-host-agent` plus the reused `scripts/`
-   modules on `PYTHONPATH`) is a proposal, not provisioned.
+1. **Real IAM/identity**: an own-identity proposal now exists
+   (`infra/iam/bakata-host-agent-identity.proposed.json`: separate poller
+   with exact-slot `GetObject` only and executor with short-lived,
+   per-operation claim/receipt access, both trusting only their own PKI,
+   not the SSM-agent session). It is **not created or applied**: roles,
+   anchor/profiles, certificates, bucket Deny guards and the credential
+   helper all still require owner authorization and live readback.
+2. **Installation**: a reproducible procedure and split unit templates now
+   exist (`docs/host-agent-operations-runbook.md` §2), but nothing is
+   installed; the signal-only poller mode and the Roles Anywhere credential
+   helper are prerequisites still to implement/review.
 3. **Document pin**: `Bakata-Prod-Deploy` version/hash pinning stays with the
    SSM emergency path; this MVP adds no SSM dependency.
 4. **Host read**: the read-only host inventory (services, mounts, journal) is
