@@ -9,7 +9,17 @@ function check(bool $ok,string $message=''): void
 }
 function esc_html(string $value): string { return htmlspecialchars($value,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8'); }
 function esc_attr(string $value): string { return esc_html($value); }
-function esc_url(string $value): string { return $value; }
+function esc_url(string $value): string
+{
+    // WordPress-like: strip characters outside the URL whitelist (quotes,
+    // angle brackets, backticks...), encode spaces and display-safe entities.
+    $url=str_replace(' ','%20',ltrim($value));
+    $url=(string)preg_replace('|[^a-z0-9-~+_.?#=!&;,/:%@$\|*\'()\[\]\\x80-\\xff]|i','',$url);
+    if ($url==='') return '';
+    $url=str_replace(';//','://',$url);
+    $url=str_replace('&amp;','&#038;',$url);
+    return str_replace("'",'&#039;',$url);
+}
 function sanitize_text_field(string $value): string { return trim(strip_tags($value)); }
 function wp_unslash(mixed $value): mixed { return $value; }
 function sanitize_key(string $value): string { return strtolower((string)preg_replace('/[^a-z0-9_\-]/i','',$value)); }
@@ -34,6 +44,11 @@ function apply_filters(string $tag,mixed $value,mixed ...$args): mixed
         $GLOBALS['bk_filter_calls']=($GLOBALS['bk_filter_calls']??0)+1;
         $GLOBALS['bk_filter_identities']=$args[0]??[];
         return $GLOBALS['bk_fake_images']??[];
+    }
+    if ($tag==='bakata_funnel_stage3_worksheet') {
+        $GLOBALS['bk_stage3_filter_calls']=($GLOBALS['bk_stage3_filter_calls']??0)+1;
+        if (!empty($GLOBALS['bk_stage3_throw'])) throw new RuntimeException('stage-3 worksheet filter failure');
+        return $GLOBALS['bk_stage3_worksheet']??null;
     }
     return $value;
 }
@@ -66,9 +81,11 @@ require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/ObservedMar
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CommercialProfitability.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CommercialCostDeclaration.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CommercialStage2Store.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/Stage3MarketEvidenceContract.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/FunnelPanel.php';
 
 use Bakata\Core\Intelligence\FunnelPanel;
+use Bakata\Core\Intelligence\Stage3MarketEvidenceContract as Stage3Evidence;
 
 function priv(string $method): ReflectionMethod
 {
@@ -348,5 +365,209 @@ check(substr_count($header,'sin configurar')>=2,'non-integer gate floors fall ba
 check(str_contains($header,'>'.$profitClass::configSha256($hostileCfg['profitability']).'</code>'),'hostile header still shows the profitability SHA from the engine getter');
 check(str_contains($header,'>'.$storeClass::configSha256($hostileCfg).'</code>'),'hostile header still shows the stage-2 SHA from the store getter');
 echo "Cost status header hostile escaping PASS\n";
+
+// Stage-3 section: worksheet seam, read-contract states and projection rendering.
+$id5=str_repeat('e',64);
+function resetStage3Memo(): void
+{
+    foreach (['stage3WorksheetResolved'=>false,'stage3WorksheetMemo'=>null,'stage3ReadResolved'=>false,'stage3ReadMemo'=>null] as $name=>$value) {
+        $property=new ReflectionProperty(FunnelPanel::class,$name);
+        $property->setAccessible(true);
+        $property->setValue(null,$value);
+    }
+}
+$stage3Queue=static fn(string $identity,int $layer): array => [
+    'identity'=>$identity,
+    'prequal_evaluation_id'=>str_repeat('1',64),
+    'population_sha256'=>str_repeat('2',64),
+    'stage2_config_sha256'=>str_repeat('3',64),
+    'pareto_layer'=>$layer,
+];
+$humanSource=['kind'=>'google_trends_ui','source_ref'=>'gt-query-001','raw_sha256'=>str_repeat('f',64),
+    'captured_on'=>'2026-12-16','query_ref'=>'terms-co-001','geo'=>'CO','window_start'=>null,'window_end'=>null];
+$internalSource=['kind'=>'stored_catalog','source_ref'=>'local-catalog-001','raw_sha256'=>str_repeat('9',64),
+    'captured_on'=>'2026-12-16','query_ref'=>null,'geo'=>null,'window_start'=>null,'window_end'=>null];
+$stage3Worksheet=Stage3Evidence::worksheet([
+    $stage3Queue($id1,1),$stage3Queue($id2,2),$stage3Queue($id3,3),$stage3Queue($id4,4),
+],'2026-12-16','operator-a4');
+// id1: completed with a human external source. The hardened contract
+// requires entry headers to match the sheet header (single operator)
+// and confirmed relevance before a reviewed dimension shows evidence.
+$stage3Worksheet['entries'][0]['sources']=[$humanSource];
+$stage3Worksheet['entries'][0]['dimensions']['demand']=['status'=>'reviewed','finding'=>'rising','evidence_refs'=>['gt-query-001'],'notes'=>''];
+$stage3Worksheet['entries'][0]['relevance']=['match'=>'exact','reviewed_by'=>'operator-a4','reviewed_on'=>'2026-12-16'];
+// id2 stays blank: pending. id3 claims evidence with an unbound ref: rejected.
+$stage3Worksheet['entries'][2]['sources']=[$humanSource];
+$stage3Worksheet['entries'][2]['dimensions']['demand']=['status'=>'reviewed','finding'=>'rising','evidence_refs'=>['unknown-ref'],'notes'=>''];
+// id4: completed with an internal source (no CTA). External dimensions
+// cannot rest only on internal sources under the hardened contract, so
+// the internal-evidence scenario uses differentiation.
+$stage3Worksheet['entries'][3]['sources']=[$internalSource];
+$stage3Worksheet['entries'][3]['dimensions']['differentiation']=['status'=>'reviewed','finding'=>'present','evidence_refs'=>['local-catalog-001'],'notes'=>''];
+$stage3Worksheet['entries'][3]['relevance']=['match'=>'exact','reviewed_by'=>'operator-a4','reviewed_on'=>'2026-12-16'];
+// id5 is absent from the worksheet entirely.
+$stage3Render=static function(string $identity): string {
+    ob_start();
+    priv('stage3Detail')->invoke(null,$identity);
+    return (string)ob_get_clean();
+};
+
+$GLOBALS['bk_stage3_worksheet']=null;
+resetStage3Memo();
+$html=$stage3Render($id1);
+check(str_contains($html,'Inteligencia de mercado (etapa 3)'),'stage-3 section is always titled');
+check(str_contains($html,'Manifiesto de etapa 3: pendiente'),'absent worksheet is honestly pending');
+check(str_contains($html,'Pendiente · sin manifiesto revisado'),'no reviewed manifest is explicit');
+check(!str_contains($html,'<img')&&!str_contains($html,'src='),'no invented media without a worksheet');
+echo "Stage-3 pending without worksheet PASS\n";
+
+$GLOBALS['bk_stage3_worksheet']=$stage3Worksheet;
+$GLOBALS['bk_stage3_filter_calls']=0;
+resetStage3Memo();
+$html=$stage3Render($id1);
+$firstId1=$html;
+$projection=Stage3Evidence::project(Stage3Evidence::manifestsFromWorksheet($stage3Worksheet,'2026-12-16')['manifests'][$id1]);
+check(str_contains($html,'primera prioridad'),'layer 1 is presented first');
+check(str_contains($html,'operator-a4'),'operator reference is shown');
+check(str_contains($html,'2026-12-16'),'captured date is shown');
+check(str_contains($html,'Demanda')&&str_contains($html,'Con evidencia'),'reviewed dimension keeps label and state');
+foreach (Stage3Evidence::DIMENSION_LABELS as $label) check(str_contains($html,$label),'all seven dimensions listed: '.$label);
+check(str_contains($html,'https://trends.google.com/'),'human external source renders the contract URL');
+check(str_contains($html,'rel="noopener noreferrer" target="_blank"'),'external link is isolated');
+check(str_contains($html,'Trazabilidad'),'provenance disclosure');
+check(str_contains($html,substr($projection['manifest_sha256'],0,12).'…'),'manifest hash is abbreviated in provenance');
+check(str_contains($html,'La autorización comercial siempre es No'),'commercial authorization is always no');
+check(!str_contains($html,'Capa Pareto 4'),'only the current identity is projected');
+check(!str_contains($html,'<img')&&!str_contains($html,'src=')&&!str_contains($html,'<script'),'no remote resources');
+check(stripos($html,'score')===false&&preg_match('/puntaje\s*(?:[:=]|\d)/iu',$html)!==1,'never a score value');
+check(substr_count($html,'<li>')===7,'exactly seven dimension list items render');
+check(!str_contains($html,$projection['manifest_sha256']),'the full 64-hex manifest hash never reaches the visible text');
+preg_match('/<details class="bk-technical"><summary>Trazabilidad<\/summary><code class="bk-id">([^<]*)<\/code><\/details>/',$html,$traza);
+check(isset($traza[1])&&str_contains($traza[1],substr($projection['manifest_sha256'],0,12).'…'),'the abbreviated hash sits inside the Trazabilidad details');
+check(isset($traza[1])&&!str_contains($traza[1],$projection['manifest_sha256']),'Trazabilidad keeps only the abbreviation, never the full hash');
+echo "Stage-3 completed manifest projection PASS\n";
+
+$html=$stage3Render($id2);
+check(str_contains($html,'no completó la evidencia'),'pending note names the missing operator work');
+check(substr_count($html,'Pendiente')===7,'seven pending dimensions');
+check(!str_contains($html,'<a '),'pending has no CTA');
+echo "Stage-3 blank entry is pending PASS\n";
+
+$html=$stage3Render($id3);
+check(str_contains($html,'Evidencia rechazada: el manifiesto no valida'),'rejected entry is explicit');
+check(!str_contains($html,'Demanda')&&!str_contains($html,'<ul'),'rejected entry shows nothing else');
+check(preg_match('/puntaje|score/iu',$html)!==1,'rejected entry never shows a score-like sentence');
+echo "Stage-3 invalid evidence is rejected PASS\n";
+
+$html=$stage3Render($id5);
+check(str_contains($html,'Pendiente · sin manifiesto revisado'),'identity absent from the worksheet is pending');
+echo "Stage-3 absent identity is pending PASS\n";
+
+$html=$stage3Render($id4);
+check(str_contains($html,'Con evidencia'),'internal evidence still shows its state');
+check(!str_contains($html,'<a ')&&!str_contains($html,'https://'),'internal source renders no link');
+check(str_contains($html,'operator-a4')&&!str_contains($html,'Capa Pareto 1'),'current identity only, never a per-row batch dump');
+check(str_contains($html,'Capa Pareto 4 · candidato restante: sigue en la cola, no excluido'),'layer 4 renders the remaining-candidate priority text');
+check(!str_contains($html,'primera prioridad'),'layer 4 is never presented as first priority');
+echo "Stage-3 internal source has no CTA PASS\n";
+
+// One resolution per request: a later filter value cannot re-parse the sheet.
+$GLOBALS['bk_stage3_worksheet']=null;
+$html=$stage3Render($id1);
+check($html===$firstId1,'worksheet and read result are memoized for the request');
+check($GLOBALS['bk_stage3_filter_calls']===1,'worksheet resolved once for the whole request (no per-row projectBatch)');
+echo "Stage-3 one resolution per request PASS\n";
+
+// A hostile operator ref injected through the filter never reaches the
+// page. Under the hardened contract an entry header that does not match
+// the sheet header invalidates the whole worksheet, so the section
+// fails closed as unavailable instead of pending or evidence.
+$hostileWorksheet=$stage3Worksheet;
+$hostileWorksheet['entries'][1]['operator_ref']='<script>alert(1)</script>';
+$GLOBALS['bk_stage3_worksheet']=$hostileWorksheet;
+resetStage3Memo();
+$html=$stage3Render($id2);
+check(!str_contains($html,'<script'),'hostile operator ref is never echoed');
+check(str_contains($html,'Manifiesto de etapa 3: no disponible'),'header-mismatched worksheet is no disponible');
+check(!str_contains($html,'Pendiente · sin manifiesto revisado')&&!str_contains($html,'Trazabilidad'),'header mismatch fabricates neither pending nor evidence');
+echo "Stage-3 hostile worksheet ref never echoed PASS\n";
+
+// Invalid worksheets fail closed as «no disponible», never as pending or evidence.
+$wrongSchema=$stage3Worksheet;
+$wrongSchema['schema']='bakata-stage3-evidence-worksheet-v0';
+$GLOBALS['bk_stage3_worksheet']=$wrongSchema;
+resetStage3Memo();
+$html=$stage3Render($id1);
+check(str_contains($html,'Manifiesto de etapa 3: no disponible'),'wrong-schema worksheet is no disponible');
+check(!str_contains($html,'Manifiesto de etapa 3: pendiente')&&!str_contains($html,'Pendiente · sin manifiesto revisado'),'wrong schema is not presented as pending');
+check(!str_contains($html,'Trazabilidad')&&!str_contains($html,'Con evidencia'),'wrong schema fabricates no evidence');
+
+$nonList=$stage3Worksheet;
+$nonList['entries']=['first'=>$stage3Worksheet['entries'][0]];
+$GLOBALS['bk_stage3_worksheet']=$nonList;
+resetStage3Memo();
+$html=$stage3Render($id1);
+check(str_contains($html,'Manifiesto de etapa 3: no disponible'),'non-list entries worksheet is no disponible');
+check(!str_contains($html,'Manifiesto de etapa 3: pendiente')&&!str_contains($html,'Demanda'),'non-list entries is not pending and shows no evidence');
+echo "Stage-3 invalid worksheet is unavailable, not pending PASS\n";
+
+// A throwing worksheet filter resolves to pending (null), never fabricated evidence.
+$GLOBALS['bk_stage3_worksheet']=$stage3Worksheet;
+$GLOBALS['bk_stage3_throw']=true;
+resetStage3Memo();
+$html=$stage3Render($id1);
+check(str_contains($html,'Manifiesto de etapa 3: pendiente'),'throwing filter falls back to pending');
+check(!str_contains($html,'Manifiesto de etapa 3: no disponible'),'throwing filter is not reported as an invalid sheet');
+check(!str_contains($html,'Demanda')&&!str_contains($html,'Trazabilidad')&&!str_contains($html,'operator-a4'),'throwing filter never fabricates evidence');
+$GLOBALS['bk_stage3_throw']=false;
+$GLOBALS['bk_stage3_worksheet']=$stage3Worksheet;
+resetStage3Memo();
+echo "Stage-3 throwing worksheet filter stays pending PASS\n";
+
+// Defense in depth: the projection renderer escapes every hostile field.
+$hostile=[
+    'pareto_layer'=>2,'priority_band'=>'remaining_candidate',
+    'manifest_sha256'=>'"><script>alert(1)</script>',
+    'captured_on'=>'<img src=x onerror=1>',
+    'operator_ref'=>'<script>operator</script>',
+    'dimensions'=>[
+        ['label_es'=>'"><script>dim</script>','state_label'=>'<b>Con evidencia</b>','cta'=>['mecanismo'=>'humano','url'=>'javascript:alert(1)']],
+        ['label_es'=>'Demanda','state_label'=>'Con evidencia','cta'=>['mecanismo'=>'humano','url'=>'https://trends.google.com/']],
+    ],
+];
+$html=priv('stage3ManifestHtml')->invoke(null,$hostile);
+check(!str_contains($html,'<script')&&!str_contains($html,'<img')&&!str_contains($html,'<b>'),'hostile operator/date/dimension labels stay escaped');
+check(str_contains($html,'&lt;script&gt;'),'hostile operator ref is escaped, not trusted');
+check(!str_contains($html,'javascript:'),'non-https CTA is never rendered');
+check(str_contains($html,'https://trends.google.com/'),'authorized https CTA survives');
+check(str_contains($html,'candidato restante'),'remaining band is explicit');
+check(substr_count($html,'<li>')===2,'only provided dimensions render');
+echo "Stage-3 hostile projection escaping PASS\n";
+
+// A 'ninguno' mechanism never renders a link, even when a https URL is present.
+$html=priv('stage3DimensionsHtml')->invoke(null,[
+    ['label_es'=>'Demanda','state_label'=>'Con evidencia','cta'=>['mecanismo'=>'ninguno','url'=>'https://trends.google.com/']],
+]);
+check(!str_contains($html,'<a ')&&!str_contains($html,'Abrir fuente'),'ninguno mechanism renders no link');
+check(!str_contains($html,'https://trends.google.com/'),'ninguno mechanism hides the URL entirely');
+check(str_contains($html,'Demanda')&&str_contains($html,'Con evidencia'),'ninguno mechanism still shows the honest state');
+echo "Stage-3 ninguno mechanism never links PASS\n";
+
+// esc_url realism: a quote-bearing https URL cannot break out of href.
+$forgedUrl='https://trends.google.com/"><img src=x onmouseover=alert(1)>';
+$html=priv('stage3ManifestHtml')->invoke(null,[
+    'pareto_layer'=>1,'priority_band'=>'pareto_1_first',
+    'manifest_sha256'=>$id1,'captured_on'=>'2026-12-16','operator_ref'=>'operator-a4',
+    'dimensions'=>[
+        ['label_es'=>'Demanda','state_label'=>'Con evidencia','cta'=>['mecanismo'=>'humano','url'=>$forgedUrl]],
+    ],
+]);
+check(substr_count($html,'<a ')===1,'the authorized link still renders once');
+check(!str_contains($html,'<img'),'forged URL cannot inject an element');
+check(preg_match('/\son\w+\s*=/i',$html)!==1,'forged URL cannot inject an event-handler attribute');
+preg_match('/<a href="([^"]*)" rel="noopener noreferrer" target="_blank">Abrir fuente<\/a>/',$html,$forgedAnchor);
+check(isset($forgedAnchor[1])&&str_starts_with($forgedAnchor[1],'https://trends.google.com/'),'escaped href keeps the authorized origin');
+check(isset($forgedAnchor[1])&&!str_contains($forgedAnchor[1],'"')&&!str_contains($forgedAnchor[1],'<')&&!str_contains($forgedAnchor[1],'>'),'quotes and angle brackets are stripped from href');
+echo "Stage-3 forged URL cannot break the href attribute PASS\n";
 
 echo "Funnel product-first presentation PASS\n";

@@ -1183,6 +1183,140 @@ final class FunnelPanel
                     .($bosMissing?' · Componentes faltantes: '.esc_html(implode(', ',array_map('strval',$bosMissing))):'').'</p>';
             }
         }
+        self::stage3Detail($identity);
+    }
+
+    // ------------------------------------------------------------------
+    // Stage 3 (market evidence): presentation of an operator-completed
+    // worksheet. The worksheet arrives through a request-scoped filter;
+    // this panel never reads files, queries the network or scores. Every
+    // value is escaped and only the contract's human external CTA may
+    // render a link.
+    // ------------------------------------------------------------------
+
+    private static bool $stage3WorksheetResolved=false;
+    /** @var array<string,mixed>|null */
+    private static ?array $stage3WorksheetMemo=null;
+    private static bool $stage3ReadResolved=false;
+    /** @var array{manifests:array<string,array>,pending:list<string>,rejected:list<string>}|null */
+    private static ?array $stage3ReadMemo=null;
+
+    /**
+     * Request-scoped seam: the completed worksheet is resolved once and
+     * reused. No file, option, transient or network access happens here;
+     * without an injected worksheet the section stays honestly pending.
+     */
+    private static function stage3Worksheet(): ?array
+    {
+        if (self::$stage3WorksheetResolved) return self::$stage3WorksheetMemo;
+        self::$stage3WorksheetResolved=true;
+        try { $worksheet=function_exists('apply_filters')?apply_filters('bakata_funnel_stage3_worksheet',null):null; }
+        catch (\Throwable) { $worksheet=null; }
+        self::$stage3WorksheetMemo=is_array($worksheet)?$worksheet:null;
+        return self::$stage3WorksheetMemo;
+    }
+
+    /**
+     * One parse per request: the read contract is memoized, never called
+     * per row. An invalid worksheet fails closed (null), not as pending.
+     *
+     * @return array{manifests:array<string,array>,pending:list<string>,rejected:list<string>}|null
+     */
+    private static function stage3Read(): ?array
+    {
+        if (self::$stage3ReadResolved) return self::$stage3ReadMemo;
+        self::$stage3ReadResolved=true;
+        $worksheet=self::stage3Worksheet();
+        if ($worksheet===null) return null;
+        // The read contract's reference date is today (UTC): a worksheet
+        // dated after it fails closed instead of blessing future evidence.
+        try { self::$stage3ReadMemo=Stage3MarketEvidenceContract::manifestsFromWorksheet($worksheet,gmdate('Y-m-d')); }
+        catch (\Throwable) { self::$stage3ReadMemo=null; }
+        return self::$stage3ReadMemo;
+    }
+
+    private static function stage3Detail(string $identity): void
+    {
+        echo '<h4 id="bk-stage3">Inteligencia de mercado (etapa 3)</h4>';
+        $worksheet=self::stage3Worksheet();
+        if ($worksheet===null) {
+            echo '<p class="bk-muted">'.esc_html('Manifiesto de etapa 3: pendiente').' · '.esc_html('Pendiente · sin manifiesto revisado').'</p>';
+            return;
+        }
+        $read=self::stage3Read();
+        if ($read===null) {
+            echo '<p role="status">Manifiesto de etapa 3: no disponible · la hoja de evidencia no valida.</p>';
+            return;
+        }
+        if (isset($read['manifests'][$identity])) {
+            try { $projection=Stage3MarketEvidenceContract::project($read['manifests'][$identity]); }
+            catch (\Throwable) { echo '<p role="status">Evidencia rechazada: el manifiesto no valida</p>'; return; }
+            echo self::stage3ManifestHtml($projection);
+            return;
+        }
+        if (in_array($identity,$read['rejected'],true)) {
+            echo '<p role="status">Evidencia rechazada: el manifiesto no valida</p>';
+            return;
+        }
+        if (in_array($identity,$read['pending'],true)) {
+            echo '<p class="bk-muted">El operador aún no completó la evidencia de este manifiesto.</p><ul class="bk-checklist">';
+            $pendingLabel=Stage3MarketEvidenceContract::UI_STATES['not_started']['label'];
+            foreach (Stage3MarketEvidenceContract::DIMENSION_LABELS as $label) {
+                echo '<li><strong>'.esc_html($label).'</strong>: '.esc_html($pendingLabel).'</li>';
+            }
+            echo '</ul>';
+            return;
+        }
+        echo '<p class="bk-muted">Pendiente · sin manifiesto revisado</p>';
+    }
+
+    private static function stage3PriorityText(mixed $band,?int $layer): string
+    {
+        $layerText=$layer===null?'Capa Pareto no disponible':'Capa Pareto '.$layer;
+        return match ($band) {
+            'pareto_1_first'=>$layerText.' · primera prioridad: se investiga primero',
+            'remaining_candidate'=>$layerText.' · candidato restante: sigue en la cola, no excluido',
+            default=>$layerText.' · prioridad no disponible',
+        };
+    }
+
+    /** Seven dimensions with their honest state; CTA only for an authorized https human source. */
+    private static function stage3DimensionsHtml(mixed $dimensions): string
+    {
+        if (!is_array($dimensions)) return '';
+        $html='<ul class="bk-checklist">';
+        foreach ($dimensions as $dimension) {
+            if (!is_array($dimension)) continue;
+            $label=is_string($dimension['label_es']??null)&&$dimension['label_es']!==''?$dimension['label_es']:'Dimensión';
+            $state=is_string($dimension['state_label']??null)&&$dimension['state_label']!==''?$dimension['state_label']:'Pendiente';
+            $html.='<li><strong>'.esc_html($label).'</strong>: '.esc_html($state);
+            $cta=is_array($dimension['cta']??null)?$dimension['cta']:[];
+            $url=is_string($cta['url']??null)?$cta['url']:'';
+            if (($cta['mecanismo']??null)==='humano'&&str_starts_with($url,'https://')) {
+                $html.=' · <a href="'.esc_url($url).'" rel="noopener noreferrer" target="_blank">Abrir fuente</a>';
+            }
+            $html.='</li>';
+        }
+        return $html.'</ul>';
+    }
+
+    /** Projection-only rendering: no score, no commercial authorization, escaped fields. */
+    private static function stage3ManifestHtml(array $projection): string
+    {
+        $layer=is_int($projection['pareto_layer']??null)?$projection['pareto_layer']:null;
+        $sha=is_string($projection['manifest_sha256']??null)?$projection['manifest_sha256']:'';
+        $captured=is_string($projection['captured_on']??null)&&$projection['captured_on']!==''?$projection['captured_on']:'No disponible';
+        $operator=is_string($projection['operator_ref']??null)&&$projection['operator_ref']!==''?$projection['operator_ref']:'No disponible';
+        $html='<p class="bk-muted">Manifiesto manual revisado por el operador; no produce un puntaje.</p>';
+        $html.='<dl class="bk-provenance">';
+        $html.='<dt>Prioridad</dt><dd>'.esc_html(self::stage3PriorityText($projection['priority_band']??null,$layer)).'</dd>';
+        $html.='<dt>Capturado</dt><dd>'.esc_html($captured).'</dd>';
+        $html.='<dt>Operador</dt><dd>'.esc_html($operator).'</dd>';
+        $html.='</dl>';
+        $html.='<details class="bk-technical"><summary>Trazabilidad</summary><code class="bk-id">'.esc_html($sha!==''?substr($sha,0,12).'…':'No disponible').'</code></details>';
+        $html.=self::stage3DimensionsHtml($projection['dimensions']??null);
+        $html.='<p class="bk-muted">La autorización comercial siempre es No.</p>';
+        return $html;
     }
 
     // ---- Shared product identity (list + detail) ----------------------
