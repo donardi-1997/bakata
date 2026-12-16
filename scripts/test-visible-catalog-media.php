@@ -512,9 +512,12 @@ $db->forcedRows=0;$db->forcedBytes=60397977;
 expectThrow(static fn()=>Media::persist($c,$r),\InvalidArgumentException::class,'STOP-MEDIA-CAPACITY','byte ceiling stops');
 echo "Media sidecar 90% capacity stop PASS\n";
 
-// --- Window reserve: ten details, each within 48 KiB, bounded by 1 MiB.
-ck(Media::windowBytes(array_fill(0,10,['bytes'=>Media::MAX_DETAIL_BYTES]))===10*Media::MAX_DETAIL_BYTES,'window of ten details');
-expectThrow(static fn()=>Media::windowBytes(array_fill(0,11,['bytes'=>1])),\InvalidArgumentException::class,'STOP-MEDIA-CAPACITY','window detail count');
+// --- Window reserve (C-3): derived local slice bound, payload + overhead <= 1 MiB.
+$perItem=Media::MAX_DETAIL_BYTES+Media::ITEM_OVERHEAD_BYTES;
+ck(Media::sliceBound()===min(Media::LOCAL_SLICE_TECHNICAL_CEILING,intdiv(Media::MAX_WINDOW_BYTES,$perItem)),'derived slice bound from local resources');
+ck(Media::windowBytes(array_fill(0,10,['bytes'=>Media::MAX_DETAIL_BYTES]))===10*$perItem,'window of ten details accounts overhead');
+ck(Media::windowBytes(array_fill(0,Media::sliceBound(),['bytes'=>1]))===Media::sliceBound()*(1+Media::ITEM_OVERHEAD_BYTES),'derived bound is admissible');
+expectThrow(static fn()=>Media::windowBytes(array_fill(0,Media::sliceBound()+1,['bytes'=>1])),\InvalidArgumentException::class,'STOP-MEDIA-CAPACITY','window detail count above derived bound');
 expectThrow(static fn()=>Media::windowBytes([['bytes'=>Media::MAX_WINDOW_BYTES+1]]),\InvalidArgumentException::class,'STOP-MEDIA-CAPACITY','window bytes');
 expectThrow(static fn()=>Media::windowBytes([['bytes'=>Media::MAX_DETAIL_BYTES+1]]),\InvalidArgumentException::class,'STOP-MEDIA-CAPACITY','detail bytes');
 echo "Media window reserve limits PASS\n";

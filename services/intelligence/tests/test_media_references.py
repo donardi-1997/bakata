@@ -1,8 +1,17 @@
+import base64
 import json
+import os
+import tempfile
 import unittest
+from datetime import datetime, timezone
+from email.utils import format_datetime
 
-from intelligence import media_references as media
+from intelligence import media_authorization as auth
 from intelligence import media_detail_budget as budget
+from intelligence import media_population as popmod
+from intelligence import media_references as media
+from intelligence.adaptive_rate_regulator import AdaptiveRateRegulator, RegulatorConfig
+from intelligence.media_detail_budget import InMemoryRunLock, MediaRequestLedger
 
 
 def photo(s3=None, url=None):
@@ -198,8 +207,14 @@ class MediaReferenceTests(unittest.TestCase):
                          "STOP-DETAIL-PARTIAL")
 
     def test_window_cap(self):
-        self.assertEqual(media.window_total([{"bytes": 48 * 1024}] * 10), 480 * 1024)
-        self.assertEqual(media.window_total([{"bytes": media.MAX_WINDOW_BYTES}]), media.MAX_WINDOW_BYTES)
+        per_item = 48 * 1024 + media.ITEM_OVERHEAD_BYTES
+        self.assertEqual(media.window_total([{"bytes": 48 * 1024}] * 10),
+                         10 * per_item)
+        self.assertEqual(media.window_total(
+            [{"bytes": media.MAX_WINDOW_BYTES - media.ITEM_OVERHEAD_BYTES}]),
+            media.MAX_WINDOW_BYTES)
+        with self.assertRaises(ValueError):
+            media.window_total([{"bytes": media.MAX_WINDOW_BYTES}])
         with self.assertRaises(ValueError):
             media.window_total([{"bytes": media.MAX_WINDOW_BYTES + 1}])
         with self.assertRaises(ValueError):
@@ -214,19 +229,19 @@ class DetailPlanTests(unittest.TestCase):
             return detail(gallery=[photo(f"https://d39ru7awumhhs2.cloudfront.net/{i}.jpg") for i in range(20)],
                           external=item["external_id"])
         products = [product(str(900000 + i), identity=f"{i:064x}") for i in range(20)]
-        result = media.capture_details(products, fetch, details_per_window=10)
+        result = media.capture_details(products, fetch, slice_size=10)
         self.assertEqual(len(calls), 10)
         self.assertEqual(result["plan"]["counters"]["calls"], 10)
         self.assertEqual(result["plan"]["counters"]["deferred"], 10)
         calls.clear()
-        result = media.capture_details(products, fetch, details_per_window=10)
+        result = media.capture_details(products, fetch, slice_size=10)
         self.assertEqual(len(calls), 10)
         self.assertEqual(result["plan"]["counters"]["reused"], 0)
         calls.clear()
         duplicated = products + [dict(products[0])] * 5
-        media.capture_details(duplicated, fetch, details_per_window=10)
+        media.capture_details(duplicated, fetch, slice_size=10)
         self.assertEqual(len(calls), 10)
-        self.assertEqual(media.plan_details(duplicated, details_per_window=10)["counters"]["reused"], 5)
+        self.assertEqual(media.plan_details(duplicated, slice_size=10)["counters"]["reused"], 5)
 
     def test_two_stores_invalid_and_default_zero(self):
         calls = []
@@ -235,10 +250,10 @@ class DetailPlanTests(unittest.TestCase):
             return detail(external=item["external_id"])
         products = [product("77", "1", "1" * 64), product("77", "2", "2" * 64),
                     product("77", "1", "1" * 64), product("0"), product("78", "0")]
-        media.capture_details(products, fetch, details_per_window=10)
+        media.capture_details(products, fetch, slice_size=10)
         self.assertEqual(calls, [("1", "77"), ("2", "77")])
         calls.clear()
-        media.capture_details(products, fetch, details_per_window=0)
+        media.capture_details(products, fetch, slice_size=0)
         self.assertEqual(calls, [])
 
     def test_archive_replay_makes_no_new_calls(self):
@@ -253,11 +268,11 @@ class DetailPlanTests(unittest.TestCase):
             return archive[key]
         products = [product(str(900000 + i), identity=f"{i:064x}") for i in range(20)]
         is_known = lambda item: (item["supplier_store_id"], item["external_id"]) in archive
-        media.capture_details(products, fetch, details_per_window=10, known=is_known)
+        media.capture_details(products, fetch, slice_size=10, known=is_known)
         self.assertEqual(len(calls), 10)
-        media.capture_details(products, fetch, details_per_window=10, known=is_known)
+        media.capture_details(products, fetch, slice_size=10, known=is_known)
         self.assertEqual(len(calls), 20)
-        result = media.capture_details(products, fetch, details_per_window=10, known=is_known)
+        result = media.capture_details(products, fetch, slice_size=10, known=is_known)
         self.assertEqual(len(calls), 20)
         self.assertEqual(result["plan"]["counters"]["reused"], 20)
         self.assertEqual(result["plan"]["counters"]["calls"], 0)
@@ -298,88 +313,1392 @@ class ReceiptCacheTests(unittest.TestCase):
             small.put(self.receipt(), now=self.NOW)
 
 
-class DetailBudgetTests(unittest.TestCase):
-    NOW = 1_800_000_000
+NOW = 1_800_000_000
+CONTRACT_DIGEST = "483711819885cd0efe0b1d13f88d91f4958532cb63671864ede1fd38a4599674"
+FIXTURE_KEY_ID = "media-fixture-key-1"
+_fixture_private_key = None
 
-    def census(self, **changes):
-        value = {"schema": budget.CENSUS_SCHEMA, "approved": True, "store": "1",
-                 "mode": "maintenance", "interval_seconds": 300, "pages_per_window": 10,
-                 "max_requests_per_day": 40, "total_request_budget": 280,
-                 "max_catalog_page": 2000, "valid_until": self.NOW + 3600,
-                 "approval_ref": "census-fixture", "goal_unique_products": None}
-        value.update(changes)
+
+def _fixture_key():
+    """Test-only Ed25519 fixture keypair. Never used outside tests."""
+    global _fixture_private_key
+    if _fixture_private_key is None:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+        _fixture_private_key = Ed25519PrivateKey.generate()
+    return _fixture_private_key
+
+
+def fixture_public_keys():
+    from cryptography.hazmat.primitives import serialization
+    raw = _fixture_key().public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return {FIXTURE_KEY_ID: base64.b64encode(raw).decode("ascii")}
+
+
+_SCOPE_KEYS = {"schema", "policy_version", "store", "provider", "mode",
+               "operations", "executor_identity", "valid_from",
+               "valid_until", "approval_ref", "key_id"}
+
+
+def make_grant(sign=True, scope_overrides=None, **overrides):
+    """Builds a signed durable-grant fixture (test-only signing).
+
+    Scope fields may be passed either inside ``scope_overrides`` or as
+    top-level keyword arguments (routed into the signed scope object).
+    """
+    scope = {
+        "schema": auth.SCOPE_SCHEMA,
+        "policy_version": 1,
+        "store": "1",
+        "provider": "dropi",
+        "mode": "accessible_catalog",
+        "operations": ["detail.read", "media.persist_refs"],
+        "executor_identity": "intelligence-media-capture",
+        "valid_from": NOW - 100,
+        "valid_until": NOW + 86400,
+        "approval_ref": "owner-fixture-1",
+        "key_id": FIXTURE_KEY_ID,
+    }
+    for key in list(overrides):
+        if key in _SCOPE_KEYS:
+            scope[key] = overrides.pop(key)
+    if scope_overrides:
+        scope.update(scope_overrides)
+    payload = {
+        "schema": auth.GRANT_SCHEMA,
+        "authorization_id": "media-grant-fixture-1",
+        "sequence": 1,
+        "status": "granted",
+        "scope": scope,
+        "scope_digest": auth.compute_scope_digest(scope),
+        "priority_binding_digest": "b" * 64,
+        "release_digest": "c" * 64,
+        "release_ref": "d" * 40,
+        "contract_digest": CONTRACT_DIGEST,
+        "regulator": {"initial_concurrency": 1, "max_concurrency": 1,
+                      "max_attempts_per_product": 2,
+                      "backoff_base_seconds": 1.0, "backoff_cap_seconds": 60.0,
+                      "breaker_base_seconds": 10.0},
+        "supersedes_authorization_id": None,
+    }
+    payload.update(overrides)
+    if sign:
+        message = auth.canonical_bytes(payload)
+        signature = _fixture_key().sign(message)
+        payload["signature"] = {
+            "alg": "ed25519", "key_id": scope.get("key_id", FIXTURE_KEY_ID),
+            "value_b64": base64.b64encode(signature).decode("ascii")}
+    return payload
+
+
+def sealed_artifact_for(products, grant=None):
+    store = (grant or {}).get("scope", {}).get("store", "1") \
+        if isinstance(grant, dict) else "1"
+    return popmod.population_artifact(
+        store, "dropi", [p["external_id"] for p in products
+                         if isinstance(p, dict) and p.get("external_id")])
+
+
+def attacker_public_keys():
+    """A substituted registry: a different, valid Ed25519 keypair."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+        Ed25519PrivateKey,
+    )
+    key = Ed25519PrivateKey.generate()
+    raw = key.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return {FIXTURE_KEY_ID: base64.b64encode(raw).decode("ascii")}, key
+
+
+def verify(grant, **kwargs):
+    kwargs.setdefault("public_keys", fixture_public_keys())
+    kwargs.setdefault("now", NOW)
+    kwargs.setdefault("expected_release_digest", "c" * 64)
+    kwargs.setdefault("expected_contract_digest", CONTRACT_DIGEST)
+    kwargs.setdefault("expected_priority_binding_digest", "b" * 64)
+    return auth.verify_grant(grant, **kwargs)
+
+
+class FakeClock:
+    def __init__(self, mono=1000.0, wall=None):
+        self.mono = float(mono)
+        self.wall = float(NOW if wall is None else wall)
+
+    def monotonic(self):
+        return self.mono
+
+    def wall_clock(self):
+        return self.wall
+
+    def advance(self, mono=0.0, wall=0.0):
+        self.mono += mono
+        self.wall += wall
+
+
+def make_regulator(clock, grant=None, **overrides):
+    params = auth.regulator_params(grant) if grant else {
+        "initial_concurrency": 1, "max_concurrency": 1,
+        "max_attempts_per_product": 2, "backoff_base_seconds": 1.0,
+        "backoff_cap_seconds": 60.0, "breaker_base_seconds": 10.0}
+    config = {
+        "initial_interval_seconds": 10.0,
+        "conservative_min_interval_seconds": 1.0,
+        "max_interval_seconds": 120.0,
+        "provider_window_seconds": None,
+        "max_concurrency": params["initial_concurrency"],
+        "failure_threshold": 3,
+        "breaker_cooldown_seconds": float(params["breaker_base_seconds"]),
+        "max_breaker_cooldown_seconds": 300.0,
+        "backoff_base_seconds": float(params["backoff_base_seconds"]),
+        "backoff_cap_seconds": float(params["backoff_cap_seconds"]),
+        "success_threshold": 1000,
+    }
+    config.update(overrides)
+    return AdaptiveRateRegulator(
+        RegulatorConfig(**config), monotonic_clock=clock.monotonic,
+        wall_clock=clock.wall_clock, rng=lambda: 0.5)
+
+
+class ScriptedTransport:
+    """Simulated transport: records calls, optionally advances a FakeClock."""
+
+    def __init__(self, script, clock=None, advance=11.0):
+        self.script = script
+        self.clock = clock
+        self.advance_by = advance
+        self.calls = []
+
+    def __call__(self, item):
+        key = (item["supplier_store_id"], item["external_id"])
+        self.calls.append(key)
+        if self.clock is not None:
+            self.clock.advance(self.advance_by, self.advance_by)
+        value = self.script[key]
+        if callable(value):
+            value = value(item)
+        if isinstance(value, BaseException):
+            raise value
         return value
 
-    def policy(self, census, **changes):
-        value = {"schema": budget.POLICY_SCHEMA, "approved": True, "supplier_store_id": "1",
-                 "details_total": 100, "details_per_day": 10, "details_per_window": 5,
-                 "valid_until": self.NOW + 1800, "approval_ref": "media-fixture",
-                 "census_policy_digest": budget.policy_digest(census)}
-        value.update(changes)
-        return value
 
-    def test_default_and_valid_authorization(self):
-        census = self.census()
-        self.assertEqual(budget.details_per_window(None, census, now=self.NOW), 0)
-        self.assertEqual(budget.details_per_window(self.policy(census), None, now=self.NOW), 0)
-        policy = self.policy(census)
-        self.assertEqual(budget.details_per_window(policy, census, now=self.NOW), 5)
-        self.assertEqual(budget.details_per_window(policy, census, now=self.NOW,
-                                                   expected_digest=budget.policy_digest(policy)), 5)
-        self.assertEqual(budget.details_per_window(policy, census, now=self.NOW,
-                                                   charged_day=38, charged_total=10), 2)
-        self.assertEqual(budget.details_per_window(policy, census, now=self.NOW,
-                                                   charged_total=279), 1)
-        self.assertEqual(budget.details_per_window(policy, census, now=self.NOW,
-                                                   charged_details_total=99), 1)
-        self.assertEqual(budget.details_per_window(policy, census, now=self.NOW,
-                                                   pages_count=8), 2)
-        self.assertEqual(budget.details_per_window(policy, census, now=self.NOW,
-                                                   pages_count=11), 0)
+def ok_script(items, headers=None):
+    script = {}
+    for item in items:
+        script[(item["supplier_store_id"], item["external_id"])] = (
+            media.SimulatedResponse(200, headers,
+                                    detail(external=item["external_id"]))
+            if headers is not None else detail(external=item["external_id"]))
+    return script
 
-    def test_fail_closed_cases(self):
-        census = self.census()
-        policy = self.policy(census)
+
+def batch(count, start=900000):
+    return [product(str(start + i), identity=f"{i:064x}") for i in range(count)]
+
+
+class DurableGrantTests(unittest.TestCase):
+    def test_valid_grant_verifies_and_authorizes_identity(self):
+        grant = make_grant()
+        result = verify(grant)
+        self.assertTrue(result.ok, result.code)
+        allowed, code = auth.identity_in_scope(
+            grant, product("900001", identity="a" * 64),
+            population_external_ids=["900001"])
+        self.assertTrue(allowed, code)
+        denied, code = auth.identity_in_scope(
+            grant, {"identity": "a" * 64, "supplier_store_id": "2",
+                    "external_id": "900001"},
+            population_external_ids=["900001"])
+        self.assertFalse(denied)
+        self.assertEqual(code, auth.STOP_SCOPE_CHECKPOINT)
+        denied, _ = auth.identity_in_scope(
+            grant, product("900002", identity="a" * 64),
+            population_external_ids=["900001"])
+        self.assertFalse(denied)
+        denied, _ = auth.identity_in_scope(
+            grant, product("900001", identity="a" * 64))
+        self.assertFalse(denied)
+
+    def test_legacy_approved_digest_policy_is_rejected(self):
+        legacy = {"schema": "bakata-media-detail-policy-v1",
+                  "approved": True, "supplier_store_id": "1",
+                  "details_total": 100, "details_per_day": 40,
+                  "details_per_window": 5, "valid_until": NOW + 3600,
+                  "approval_ref": "media-fixture",
+                  "census_policy_digest": "0" * 64}
+        result = verify(legacy)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.code, auth.STOP_SCHEMA)
+
+    def test_legacy_pilot_scope_is_not_a_durable_grant(self):
+        pilot = make_grant()
+        pilot["scope"] = {"supplier_store_id": "1", "mode": "catalog",
+                          "tiers": ["pareto_layer_1"],
+                          "scope_digest": "a" * 64}
+        pilot["scope_digest"] = "a" * 64
+        self.assertEqual(verify(pilot).code, auth.STOP_SCHEMA)
+        pilot_mode = make_grant(scope_overrides={"mode": "catalog"})
+        self.assertEqual(verify(pilot_mode).code, auth.STOP_SCHEMA)
+
+    def test_signature_key_and_binding_failures(self):
+        tampered = make_grant()
+        tampered["release_digest"] = "e" * 64
+        self.assertEqual(verify(tampered).code, auth.STOP_SIGNATURE)
+        tampered_scope = make_grant()
+        tampered_scope["scope"] = dict(tampered_scope["scope"], store="2")
+        self.assertEqual(verify(tampered_scope).code, auth.STOP_SCOPE_DIGEST)
+        hand_adjusted = make_grant()
+        hand_adjusted["scope"] = dict(hand_adjusted["scope"], store="2")
+        hand_adjusted["scope_digest"] = auth.compute_scope_digest(
+            hand_adjusted["scope"])
+        self.assertEqual(verify(hand_adjusted).code, auth.STOP_SIGNATURE)
+        key_mismatch = make_grant()
+        key_mismatch["signature"] = dict(key_mismatch["signature"],
+                                         key_id="unknown-key")
+        self.assertEqual(verify(key_mismatch).code, auth.STOP_SCHEMA)
+        attacker_keys, _attacker = attacker_public_keys()
+        substituted = auth.verify_grant(
+            make_grant(), public_keys=attacker_keys, now=NOW,
+            expected_release_digest="c" * 64,
+            expected_contract_digest=CONTRACT_DIGEST,
+            expected_priority_binding_digest="b" * 64)
+        self.assertEqual(substituted.code, auth.STOP_SIGNATURE)
+        wrong_release = make_grant(release_digest="e" * 64)
+        self.assertEqual(verify(wrong_release).code, auth.STOP_RELEASE)
+        wrong_contract = make_grant(contract_digest="e" * 64)
+        self.assertEqual(verify(wrong_contract).code, auth.STOP_CONTRACT)
+        wrong_priority = make_grant(priority_binding_digest="e" * 64)
+        self.assertEqual(verify(wrong_priority).code, auth.STOP_PRIORITY)
+        wrong_executor = verify(make_grant(), expected_executor_id="other-exec")
+        self.assertEqual(wrong_executor.code, auth.STOP_EXECUTOR)
+        empty_keys = auth.verify_grant(make_grant(), public_keys={}, now=NOW)
+        self.assertEqual(empty_keys.code, auth.STOP_SIGNATURE)
+
+    def test_canonical_bytes_rejected_not_normalized(self):
+        grant = make_grant()
+        canonical = auth.canonical_bytes(grant)
+        ok = auth.verify_grant_bytes(
+            canonical, public_keys=fixture_public_keys(), now=NOW,
+            expected_release_digest="c" * 64,
+            expected_contract_digest=CONTRACT_DIGEST,
+            expected_priority_binding_digest="b" * 64)
+        self.assertTrue(ok.ok, ok.code)
+        shuffled = json.dumps(grant).encode("utf-8")
+        rejected = auth.verify_grant_bytes(
+            shuffled, public_keys=fixture_public_keys(), now=NOW)
+        self.assertEqual(rejected.code, auth.STOP_SCHEMA)
+        duplicate = canonical.replace(
+            b'"sequence":1', b'"sequence":1,"sequence":1')
+        self.assertEqual(auth.verify_grant_bytes(
+            duplicate, public_keys=fixture_public_keys(), now=NOW).code,
+            auth.STOP_SCHEMA)
+        leading_zero = canonical.replace(b'"sequence":1', b'"sequence":01')
+        self.assertEqual(auth.verify_grant_bytes(
+            leading_zero, public_keys=fixture_public_keys(), now=NOW).code,
+            auth.STOP_SCHEMA)
+
+    def test_window_status_and_sequence_failures(self):
+        self.assertEqual(verify(make_grant(valid_from=NOW + 100)).code,
+                         auth.STOP_NOT_YET_VALID)
+        self.assertEqual(verify(make_grant(valid_until=NOW)).code,
+                         auth.STOP_EXPIRED)
+        self.assertTrue(auth.verify_grant(
+            make_grant(), public_keys=fixture_public_keys(), now=NOW - 100,
+            expected_release_digest="c" * 64,
+            expected_contract_digest=CONTRACT_DIGEST,
+            expected_priority_binding_digest="b" * 64).ok)
+        self.assertEqual(verify(make_grant(), now=NOW + 86400).code,
+                         auth.STOP_EXPIRED)
+        revoked = make_grant(status="revoked", sequence=2,
+                             revocation={"revoked_at": NOW,
+                                         "reason_code": "owner_decision"})
+        self.assertEqual(verify(revoked).code, auth.STOP_REVOKED)
+        superseded = make_grant(status="superseded", sequence=2)
+        self.assertEqual(verify(superseded).code, auth.STOP_SUPERSEDED)
+        watermark = auth.SequenceWatermark("media-grant-fixture-1", 5, "f" * 64)
+        self.assertEqual(verify(make_grant(), watermark=watermark).code,
+                         auth.STOP_SEQUENCE)
+        same_seq_other_digest = auth.SequenceWatermark(
+            "media-grant-fixture-1", 1, "f" * 64)
+        self.assertEqual(verify(make_grant(), watermark=same_seq_other_digest).code,
+                         auth.STOP_SEQUENCE)
+        same_seq_same = auth.SequenceWatermark(
+            "media-grant-fixture-1", 1, auth.grant_digest(make_grant()))
+        self.assertTrue(verify(make_grant(), watermark=same_seq_same).ok)
+        self.assertEqual(verify(make_grant(), clock_watermark=NOW + 10).code,
+                         auth.STOP_CLOCK)
+
+    def test_closed_schema_rejects_extras_and_denied_operations(self):
+        extra = make_grant()
+        extra["unexpected"] = 1
+        self.assertEqual(verify(extra).code, auth.STOP_SCHEMA)
+        denied_op = make_grant(scope_overrides={
+            "operations": ["detail.read", "binary.download"]})
+        self.assertEqual(verify(denied_op).code, auth.STOP_SCHEMA)
+        unordered_ops = make_grant(scope_overrides={
+            "operations": ["media.persist_refs", "detail.read"]})
+        self.assertEqual(verify(unordered_ops).code, auth.STOP_SCHEMA)
+        bad_policy = make_grant(scope_overrides={"policy_version": 99})
+        self.assertEqual(verify(bad_policy).code, auth.STOP_SCHEMA)
+        too_long = make_grant(valid_until=NOW + auth.MAX_SCOPE_VALIDITY_SECONDS + 1)
+        self.assertEqual(verify(too_long).code, auth.STOP_SCHEMA)
+        no_detail = make_grant(scope_overrides={
+            "operations": ["media.persist_refs"]})
+        result = verify(no_detail)
+        self.assertTrue(result.ok, result.code)
+        allowed, _ = auth.identity_in_scope(
+            no_detail, product("900001", identity="a" * 64),
+            population_external_ids=["900001"])
+        self.assertFalse(allowed)
+
+
+class GrantChannelTests(unittest.TestCase):
+    def _write(self, directory, name="grant.json", mode=None):
+        path = os.path.join(directory, name)
+        with open(path, "wb") as handle:
+            handle.write(auth.canonical_bytes(make_grant()))
+        if os.name == "posix":
+            # Channel fixtures must satisfy the 0600 loader contract on
+            # POSIX (umask would otherwise leave a group-readable file).
+            os.chmod(path, 0o600 if mode is None else mode)
+        return path
+
+    def test_valid_single_link_file_loads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self._write(directory)
+            document = auth.load_grant_document(path)
+            self.assertEqual(document["schema"], auth.GRANT_SCHEMA)
+
+    def test_hardlink_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self._write(directory)
+            alias = os.path.join(directory, "alias.json")
+            try:
+                os.link(path, alias)
+            except OSError as error:
+                self.skipTest(f"hardlink unavailable: {error}")
+            with self.assertRaises(auth.GrantChannelError):
+                auth.load_grant_document(path)
+
+    def test_symlink_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self._write(directory)
+            link = os.path.join(directory, "link.json")
+            try:
+                os.symlink(path, link)
+            except OSError as error:
+                self.skipTest(f"symlink unavailable: {error}")
+            with self.assertRaises(auth.GrantChannelError):
+                auth.load_grant_document(link)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX mode bits")
+    def test_group_readable_mode_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self._write(directory, mode=0o644)
+            with self.assertRaises(auth.GrantChannelError):
+                auth.load_grant_document(path)
+            good = self._write(directory, "good.json", mode=0o600)
+            self.assertEqual(auth.load_grant_document(good)["schema"],
+                             auth.GRANT_SCHEMA)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX owner check")
+    def test_require_root_rejects_non_root(self):
+        if os.getuid() == 0:
+            self.skipTest("running as root")
+        with tempfile.TemporaryDirectory() as directory:
+            path = self._write(directory, mode=0o600)
+            with self.assertRaises(auth.GrantChannelError):
+                auth.load_grant_document(path, require_root=True)
+
+
+
+
+class AdaptiveWiringTests(unittest.TestCase):
+    def capture(self, products, transport, grant=None, clock=None, **kwargs):
+        grant = grant if grant is not None else make_grant()
+        clock = clock if clock is not None else FakeClock()
+        regulator = kwargs.pop("regulator", None) or make_regulator(clock, grant)
+        kwargs.setdefault("expected_release_digest", "c" * 64)
+        kwargs.setdefault("expected_contract_digest", CONTRACT_DIGEST)
+        kwargs.setdefault("expected_priority_binding_digest", "b" * 64)
+        sealed = kwargs.pop("sealed_population", "auto")
+        if sealed == "auto":
+            sealed = sealed_artifact_for(products, grant)
+        kwargs["sealed_population"] = sealed
+        result = budget.capture_authorized(
+            products, transport, grant, public_keys=fixture_public_keys(),
+            now=NOW, regulator=regulator, **kwargs)
+        return result, regulator, clock
+
+    def test_census_page_budget_no_longer_gates_details(self):
+        ledger = MediaRequestLedger()
+        for _ in range(300):
+            ledger.record_send("page", None)
+            ledger.record_result("page", None, "answered_2xx")
+        items = batch(3)
+        clock = FakeClock()
+        transport = ScriptedTransport(ok_script(items), clock=clock)
+        result, _, _ = self.capture(items, transport, clock=clock, ledger=ledger)
+        self.assertEqual(len(transport.calls), 3)
+        self.assertEqual(ledger.counters("page")["sent"], 300)
+        detail_events = [e for e in ledger.snapshot()["events"]
+                         if e["identity"] is not None]
+        self.assertTrue(detail_events)
+        self.assertTrue(all(e["kind"] == "detail" for e in detail_events))
+        self.assertEqual(ledger.counters("detail")["sent"], 3)
+        self.assertTrue(ledger.reconciles("detail"))
+        self.assertIsNone(result["stop_code"])
+
+    def test_missing_or_legacy_grant_sends_zero(self):
+        items = batch(2)
+        transport = ScriptedTransport(ok_script(items))
+        clock = FakeClock()
+        no_grant = budget.capture_authorized(
+            items, transport, None, public_keys=fixture_public_keys(),
+            now=NOW, regulator=make_regulator(clock))
+        self.assertEqual(no_grant["stop_code"], auth.STOP_SCHEMA)
+        legacy = {"schema": "bakata-media-detail-policy-v1", "approved": True}
+        legacy_result = budget.capture_authorized(
+            items, transport, legacy, public_keys=fixture_public_keys(),
+            now=NOW, regulator=make_regulator(clock))
+        self.assertEqual(legacy_result["stop_code"], auth.STOP_SCHEMA)
+        self.assertEqual(transport.calls, [])
+
+    def test_nr01_429_without_retry_after_waits_and_counts_attempt(self):
+        items = batch(3)
+        clock = FakeClock()
+        grant = make_grant()
+        regulator = make_regulator(clock, grant, failure_threshold=1)
+        script = ok_script(items)
+        script[(items[0]["supplier_store_id"], items[0]["external_id"])] = \
+            media.SimulatedResponse(429, {}, None)
+        transport = ScriptedTransport(script, clock=clock, advance=0.0)
+        ledger = MediaRequestLedger()
+        result, _, _ = self.capture(items, transport, grant=grant, clock=clock,
+                                    regulator=regulator, ledger=ledger)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(result["stop_code"], "STOP-RATE-429")
+        self.assertEqual(ledger.counters("detail")["answered_429"], 1)
+        self.assertEqual(ledger.counters("detail")["sent"], 1)
+        transport2 = ScriptedTransport(ok_script(items), clock=clock)
+        result2, _, _ = self.capture(items, transport2, grant=grant,
+                                     clock=clock, regulator=regulator)
+        self.assertEqual(transport2.calls, [])
+        self.assertEqual(result2["results"][0]["state"], "wait")
+
+    def test_nr02_malformed_retry_after_never_zero_wait(self):
+        items = batch(1)
+        clock = FakeClock()
+        grant = make_grant()
+        script = {(items[0]["supplier_store_id"], items[0]["external_id"]):
+                  media.SimulatedResponse(429, {"Retry-After": "soon"}, None)}
+        transport = ScriptedTransport(script, clock=clock, advance=0.0)
+        result, regulator, _ = self.capture(items, transport, grant=grant,
+                                            clock=clock)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertGreaterEqual(result["header_malformed"], 1)
+        self.assertGreater(regulator.wait_seconds(), 0.0)
+
+    def test_nr03_far_future_retry_after_date_not_capped(self):
+        items = batch(1)
+        clock = FakeClock()
+        grant = make_grant()
+        future = datetime.fromtimestamp(NOW + 3600, timezone.utc)
+        script = {(items[0]["supplier_store_id"], items[0]["external_id"]):
+                  media.SimulatedResponse(
+                      429, {"Retry-After": format_datetime(future)}, None)}
+        transport = ScriptedTransport(script, clock=clock, advance=0.0)
+        _result, regulator, _ = self.capture(items, transport, grant=grant,
+                                             clock=clock)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertGreater(regulator.wait_seconds(), 3000.0)
+
+    def test_nr04_expanding_headers_never_raise_ceiling(self):
+        items = batch(2)
+        clock = FakeClock()
+        headers = {"RateLimit-Limit": "999999999",
+                   "X-RateLimit-Remaining": "999999", "RateLimit-Reset": "60"}
+        transport = ScriptedTransport(ok_script(items, headers), clock=clock)
+        _result, regulator, _ = self.capture(items, transport, clock=clock)
+        self.assertEqual(len(transport.calls), 2)
+        self.assertEqual(regulator.config.max_concurrency, 1)
+        self.assertEqual(regulator.current_interval_seconds, 10.0)
+
+    def test_nr05_remaining_zero_blocks_until_reset(self):
+        items = batch(2)
+        clock = FakeClock()
+        headers = {"RateLimit-Remaining": "0", "RateLimit-Reset": "60"}
+        transport = ScriptedTransport(ok_script(items, headers), clock=clock)
+        result, regulator, _ = self.capture(items, transport, clock=clock)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(result["results"][1]["state"], "wait")
+        clock.advance(30.0, 30.0)
+        transport2 = ScriptedTransport(ok_script(items), clock=clock)
+        _result2, _, _ = self.capture(items[1:], transport2, clock=clock,
+                                      regulator=regulator)
+        self.assertEqual(transport2.calls, [])
+        clock.advance(31.0, 31.0)
+        transport3 = ScriptedTransport(ok_script(items), clock=clock)
+        result3, _, _ = self.capture(items[1:], transport3, clock=clock,
+                                     regulator=regulator)
+        self.assertEqual(len(transport3.calls), 1)
+        self.assertEqual(result3["results"][0]["state"], "captured")
+
+    def test_nr06_regressive_clock_sends_zero(self):
+        items = batch(1)
+        transport = ScriptedTransport(ok_script(items))
+        result, _, _ = self.capture(items, transport, clock_watermark=NOW + 10)
+        self.assertEqual(result["stop_code"], auth.STOP_CLOCK)
+        self.assertEqual(transport.calls, [])
+
+    def test_nr07_grant_outside_window_sends_zero(self):
+        items = batch(1)
+        transport = ScriptedTransport(ok_script(items))
+        future = self.capture(items, transport,
+                              grant=make_grant(valid_from=NOW + 100))[0]
+        self.assertEqual(future["stop_code"], auth.STOP_NOT_YET_VALID)
+        expired = self.capture(items, transport,
+                               grant=make_grant(valid_until=NOW))[0]
+        self.assertEqual(expired["stop_code"], auth.STOP_EXPIRED)
+        self.assertEqual(transport.calls, [])
+
+    def _checkpoint_fixture(self):
+        items = batch(2)
+        clock = FakeClock()
+        grant = make_grant()
+        regulator = make_regulator(clock, grant)
+        ledger = MediaRequestLedger()
+        artifact = sealed_artifact_for(items, grant)
+        head = budget.make_checkpoint(
+            authorization_id="media-grant-fixture-1", sequence=1,
+            grant_digest_value=auth.grant_digest(grant),
+            scope_digest_value=grant["scope_digest"],
+            population_sha256=artifact["population_sha256"],
+            ledger=ledger, regulator=regulator)
+        transport = ScriptedTransport(ok_script(items), clock=clock)
+        return items, clock, grant, regulator, ledger, artifact, head, transport
+
+    def _checkpoint_capture(self, items, transport, grant, regulator, ledger,
+                            artifact, head, expected):
+        return budget.capture_authorized(
+            items, transport, grant, public_keys=fixture_public_keys(),
+            now=NOW, regulator=regulator, ledger=ledger, checkpoint=head,
+            sealed_population=artifact,
+            expected_checkpoint_digest=expected,
+            expected_release_digest="c" * 64,
+            expected_contract_digest=CONTRACT_DIGEST,
+            expected_priority_binding_digest="b" * 64)
+
+    def test_nr08_stale_checkpoint_sends_zero(self):
+        items, _clock, grant, regulator, ledger, artifact, head, transport = \
+            self._checkpoint_fixture()
+        stale = self._checkpoint_capture(
+            items, transport, grant, regulator, ledger, artifact, head,
+            "0" * 64)
+        self.assertEqual(stale["stop_code"], "STOP-CHECKPOINT-STALE")
+        self.assertEqual(transport.calls, [])
+
+    def test_positive_nr09_exact_head_resume(self):
+        items, _clock, grant, regulator, ledger, artifact, head, transport = \
+            self._checkpoint_fixture()
+        exact = self._checkpoint_capture(
+            items, transport, grant, regulator, ledger, artifact, head,
+            head["digest"])
+        self.assertEqual(len(transport.calls), 2)
+        self.assertIsNone(exact["stop_code"])
+
+    def test_nr10_run_lock_held_sends_zero(self):
+        items = batch(1)
+        transport = ScriptedTransport(ok_script(items))
+        lock = InMemoryRunLock()
+        self.assertTrue(lock.acquire_nowait())
+        try:
+            result, _, _ = self.capture(items, transport, run_lock=lock)
+        finally:
+            lock.release()
+        self.assertEqual(result["stop_code"], "STOP-RUN-LOCK-HELD")
+        self.assertEqual(transport.calls, [])
+
+    def test_nr11_sequential_pulse_same_head_reuses_receipts(self):
+        items = batch(2)
+        clock = FakeClock()
+        transport = ScriptedTransport(ok_script(items), clock=clock)
+        _first, regulator, _ = self.capture(items, transport, clock=clock)
+        self.assertEqual(len(transport.calls), 2)
+        known = {(i["supplier_store_id"], i["external_id"]) for i in items}
+        is_known = lambda item: (
+            item["supplier_store_id"], item["external_id"]) in known
+        second, _, _ = self.capture(items, transport, clock=clock,
+                                    regulator=regulator, known=is_known)
+        self.assertEqual(len(transport.calls), 2)
+        self.assertEqual(second["plan"]["counters"]["reused"], 2)
+
+    def test_nr12_long_absence_of_429_never_raises_ceiling(self):
+        items = batch(6)
+        clock = FakeClock()
+        transport = ScriptedTransport(ok_script(items), clock=clock)
+        ledger = MediaRequestLedger()
+        _result, regulator, _ = self.capture(items, transport, clock=clock,
+                                             ledger=ledger)
+        self.assertEqual(len(transport.calls), 6)
+        self.assertEqual(regulator.current_interval_seconds, 10.0)
+        self.assertIsNone(regulator.observability()["provider_limit"])
+        self.assertEqual(ledger.snapshot()["provider_limit_status"], "unknown")
+
+    def test_nr13_revocation_mid_burst_stops_next_send(self):
+        items = batch(3)
+        clock = FakeClock()
+        granted = make_grant()
+        revoked = make_grant(status="revoked", sequence=2,
+                             revocation={"revoked_at": NOW,
+                                         "reason_code": "owner_decision"})
+        calls = {"n": 0}
+
+        def refresher():
+            calls["n"] += 1
+            return granted if calls["n"] < 3 else revoked
+
+        transport = ScriptedTransport(ok_script(items), clock=clock)
+        result, _, _ = self.capture(items, transport, grant=granted,
+                                    clock=clock, grant_refresher=refresher)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(result["stop_code"], auth.STOP_REVOKED)
+        self.assertTrue(result["checkpoint_sealed"])
+
+    def test_nr14_replayed_sequence_sends_zero(self):
+        items = batch(1)
+        transport = ScriptedTransport(ok_script(items))
+        watermark = auth.SequenceWatermark("media-grant-fixture-1", 5, "f" * 64)
+        result, _, _ = self.capture(items, transport, watermark=watermark)
+        self.assertEqual(result["stop_code"], auth.STOP_SEQUENCE)
+        self.assertEqual(transport.calls, [])
+
+    def test_nr15_bad_signature_release_or_store_sends_zero(self):
+        items = batch(1)
+        transport = ScriptedTransport(ok_script(items))
+        bad_sig = make_grant()
+        bad_sig["priority_binding_digest"] = "e" * 64
+        result, _, _ = self.capture(items, transport, grant=bad_sig)
+        self.assertEqual(result["stop_code"], auth.STOP_SIGNATURE)
+        wrong_release = self.capture(
+            items, transport, grant=make_grant(release_digest="e" * 64))[0]
+        self.assertEqual(wrong_release["stop_code"], auth.STOP_RELEASE)
+        foreign = [product("900001", supplier="2", identity="a" * 64)]
+        transport_f = ScriptedTransport(ok_script(foreign))
+        result_f, _, _ = self.capture(foreign, transport_f)
+        self.assertEqual(transport_f.calls, [])
+        self.assertEqual(result_f["results"][0]["error"],
+                         auth.STOP_SCOPE_CHECKPOINT)
+        self.assertEqual(transport.calls, [])
+
+    def test_nr16_out_of_scope_identity_and_priority_binding(self):
+        inside = product("900001", identity="a" * 64)
+        outside = product("900002", identity="b" * 64)
+        items = [inside, outside]
+        grant = make_grant()
+        artifact = sealed_artifact_for([inside], grant)
+        clock = FakeClock()
+        transport = ScriptedTransport(ok_script(items), clock=clock)
+        result, _, _ = self.capture(items, transport, grant=grant, clock=clock,
+                                    sealed_population=artifact)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(result["results"][1]["error"],
+                         auth.STOP_SCOPE_CHECKPOINT)
+        self.assertEqual(result["stop_code"], auth.STOP_SCOPE_CHECKPOINT)
+        transport2 = ScriptedTransport(ok_script(items))
+        priority = budget.capture_authorized(
+            items, transport2, make_grant(),
+            public_keys=fixture_public_keys(), now=NOW,
+            expected_priority_binding_digest="e" * 64,
+            expected_release_digest="c" * 64,
+            expected_contract_digest=CONTRACT_DIGEST,
+            sealed_population=sealed_artifact_for(items))
+        self.assertEqual(priority["stop_code"], auth.STOP_PRIORITY)
+        self.assertEqual(transport2.calls, [])
+
+    def test_nr17_timeout_is_uncertain_and_never_reemitted(self):
+        items = batch(2)
+        clock = FakeClock()
+        script = ok_script(items)
+        script[(items[0]["supplier_store_id"], items[0]["external_id"])] = \
+            TimeoutError("simulated timeout")
+        transport = ScriptedTransport(script, clock=clock)
+        ledger = MediaRequestLedger()
+        result, regulator, _ = self.capture(items, transport, clock=clock,
+                                            ledger=ledger)
+        self.assertEqual(transport.calls.count(
+            (items[0]["supplier_store_id"], items[0]["external_id"])), 1)
+        self.assertEqual(result["results"][0]["error"], "STOP-DETAIL-UNCERTAIN")
+        self.assertEqual(ledger.counters("detail")["uncertain"], 1)
+        self.assertGreaterEqual(
+            result["regulator_snapshot"]["timeouts"]["product_detail"], 1)
+        # The timeout also lengthens the cadence: the next identity waits in
+        # this burst and is only sent after the wait, on resume.
+        self.assertEqual(result["results"][1]["state"], "wait")
+        clock.advance(100.0, 100.0)
+        transport2 = ScriptedTransport(ok_script(items), clock=clock)
+        resumed, _, _ = self.capture(items[1:], transport2, clock=clock,
+                                     regulator=regulator)
+        self.assertEqual(resumed["results"][0]["state"], "captured")
+        self.assertEqual(len(transport2.calls), 1)
+
+    def test_nr18_401_stops_globally_without_retry(self):
+        items = batch(3)
+        clock = FakeClock()
+        script = ok_script(items)
+        script[(items[0]["supplier_store_id"], items[0]["external_id"])] = \
+            media.SimulatedResponse(401, {}, None)
+        transport = ScriptedTransport(script, clock=clock, advance=0.0)
+        result, _, _ = self.capture(items, transport, clock=clock)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(result["stop_code"], "STOP-AUTH-401")
+
+    def test_nr19_half_open_probe_429_reopens_with_larger_cooldown(self):
+        items = batch(3)
+        clock = FakeClock()
+        grant = make_grant()
+        regulator = make_regulator(clock, grant, failure_threshold=1)
+        script = ok_script(items)
+        for item in items:
+            script[(item["supplier_store_id"], item["external_id"])] = \
+                media.SimulatedResponse(429, {}, None)
+        transport = ScriptedTransport(script, clock=clock, advance=0.0)
+        first, _, _ = self.capture(items[:1], transport, grant=grant,
+                                   clock=clock, regulator=regulator)
+        self.assertEqual(first["regulator_snapshot"]["breaker_state"], "open")
+        self.assertEqual(
+            first["regulator_snapshot"]["breaker_cooldown_seconds"], 20.0)
+        clock.advance(100.0, 100.0)
+        second, _, _ = self.capture(items[1:], transport, grant=grant,
+                                    clock=clock, regulator=regulator)
+        self.assertEqual(len(transport.calls), 2)
+        self.assertEqual(
+            second["regulator_snapshot"]["breaker_cooldown_seconds"], 40.0)
+
+    def test_nr20_restart_keeps_breaker_open(self):
+        items = batch(1)
+        clock = FakeClock()
+        grant = make_grant()
+        regulator = make_regulator(clock, grant, failure_threshold=1)
+        script = {(items[0]["supplier_store_id"], items[0]["external_id"]):
+                  media.SimulatedResponse(429, {}, None)}
+        transport = ScriptedTransport(script, clock=clock, advance=0.0)
+        result, _, _ = self.capture(items, transport, grant=grant, clock=clock,
+                                    regulator=regulator)
+        restored = AdaptiveRateRegulator.from_snapshot(
+            result["regulator_snapshot"], monotonic_clock=clock.monotonic,
+            wall_clock=clock.wall_clock, rng=lambda: 0.5)
+        denied = restored.acquire("product_detail", "9:900001")
+        self.assertFalse(denied.allowed)
+        self.assertEqual(restored.snapshot()["breaker_cooldown_seconds"], 20.0)
+
+    def test_nr21_redirect_parked_and_headers_ignored(self):
+        items = batch(1)
+        clock = FakeClock()
+        script = {(items[0]["supplier_store_id"], items[0]["external_id"]):
+                  media.SimulatedResponse(
+                      302, {"RateLimit-Remaining": "9999",
+                            "RateLimit-Limit": "9999"}, None)}
+        transport = ScriptedTransport(script, clock=clock, advance=0.0)
+        result, regulator, _ = self.capture(items, transport, clock=clock)
+        self.assertEqual(result["results"][0]["error"], "STOP-DETAIL-REDIRECT")
+        self.assertIsNone(regulator.observability()["provider_limit"])
+
+    def test_nr22_capacity_projection_sends_zero(self):
+        items = batch(2)
+        transport = ScriptedTransport(ok_script(items))
+        result, _, _ = self.capture(items, transport,
+                                    capacity_ok=lambda item: False)
+        self.assertEqual(result["stop_code"], "STOP-MEDIA-CAPACITY")
+        self.assertEqual(transport.calls, [])
+
+
+
+class SliceBoundAndHeaderTests(unittest.TestCase):
+    def test_derived_slice_bound_from_local_resources(self):
+        per_item = media.MAX_DETAIL_BYTES + media.ITEM_OVERHEAD_BYTES
+        self.assertEqual(media.derive_slice_bound(),
+                         media.MAX_WINDOW_BYTES // per_item)
+        self.assertEqual(media.derive_slice_bound(
+            slice_memory_budget_bytes=0), 0)
+        self.assertEqual(media.derive_slice_bound(
+            slice_memory_budget_bytes=per_item * 3), 3)
+        self.assertEqual(media.derive_slice_bound(
+            slice_memory_budget_bytes=10 ** 12),
+            media.MAX_WINDOW_BYTES // per_item)
+        with self.assertRaises(ValueError):
+            media.derive_slice_bound(slice_memory_budget_bytes=-1)
+
+    def test_slice_above_derived_bound_fails_closed(self):
+        items = batch(3)
+        transport = ScriptedTransport(ok_script(items))
+        with self.assertRaises(ValueError):
+            media.capture_details(items, transport, slice_size=13)
+        self.assertEqual(transport.calls, [])
+
+    def test_zero_memory_budget_sends_zero(self):
+        items = batch(2)
+        clock = FakeClock()
+        transport = ScriptedTransport(ok_script(items), clock=clock)
+        outcome = budget.capture_authorized(
+            items, transport, make_grant(),
+            public_keys=fixture_public_keys(), now=NOW,
+            regulator=make_regulator(clock, make_grant()),
+            slice_memory_budget_bytes=0,
+            expected_release_digest="c" * 64,
+            expected_contract_digest=CONTRACT_DIGEST,
+            expected_priority_binding_digest="b" * 64,
+            sealed_population=sealed_artifact_for(items))
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(outcome["plan"]["counters"]["calls"], 0)
+
+    def test_header_overflow_and_conflict_sanitizer(self):
         cases = [
-            (self.policy(census, valid_until=self.NOW), census, {}),
-            (policy, self.census(valid_until=self.NOW), {}),
-            (policy, self.census(approved=False), {}),
-            (self.policy(census, approved=False), census, {}),
-            (self.policy(census, census_policy_digest="0" * 64), census, {}),
-            (self.policy(census, details_per_window=11), census, {}),
-            (self.policy(census, details_per_day=0), census, {}),
-            (policy, census, {"expected_digest": "0" * 64}),
-            (policy, self.census(max_requests_per_day=0), {}),
-            (policy, census, {"charged_day": 40}),
-            (policy, census, {"charged_total": 280}),
+            {"Retry-After": "1000000000000"},
+            {"Retry-After": "Wed, 01 Jan 9999 00:00:00 GMT"},
+            {"RateLimit-Reset": "1000000000000"},
+            {"RateLimit-Reset": "1796000000"},
+            {"RateLimit-Remaining": str(2 ** 63)},
         ]
-        for index, (one, two, kwargs) in enumerate(cases):
-            with self.subTest(case=index):
-                self.assertEqual(budget.details_per_window(one, two, now=self.NOW, **kwargs), 0)
-        self.assertEqual(budget.details_per_window({"schema": budget.POLICY_SCHEMA},
-                                                   census, now=self.NOW), 0)
+        for headers in cases:
+            with self.subTest(headers=headers):
+                clean, malformed = media.sanitize_provider_headers(
+                    headers, now_wall=NOW)
+                self.assertEqual(clean, {})
+                self.assertGreaterEqual(malformed, 1)
+        clean, malformed = media.sanitize_provider_headers(
+            {"RateLimit-Remaining": "5", "X-RateLimit-Remaining": "9"},
+            now_wall=NOW)
+        self.assertNotIn("RateLimit-Remaining", clean)
+        self.assertGreaterEqual(malformed, 1)
+        clean, malformed = media.sanitize_provider_headers(
+            {"RateLimit-Remaining": "5", "X-RateLimit-Remaining": "5",
+             "RateLimit-Limit": "100", "RateLimit-Reset": "60",
+             "Retry-After": "30"}, now_wall=NOW)
+        self.assertEqual(malformed, 0)
+        self.assertEqual(clean["RateLimit-Remaining"], "5")
+        self.assertEqual(clean["Retry-After"], "30")
 
-    def test_capture_requires_authorization(self):
-        census = self.census()
-        policy = self.policy(census)
-        calls = []
-        def fetch(item):
-            calls.append(item["external_id"])
-            return detail(external=item["external_id"])
-        products = [product(str(900000 + i), identity=f"{i:064x}") for i in range(8)]
-        result = budget.capture_authorized(products, fetch, None, census, now=self.NOW)
-        self.assertEqual(calls, [])
-        self.assertEqual(result["plan"]["counters"]["deferred"], 8)
-        result = budget.capture_authorized(products, fetch, policy, census, now=self.NOW)
-        self.assertEqual(len(calls), 5)
-        self.assertEqual(result["plan"]["counters"]["calls"], 5)
 
-    def test_digest_binds_the_existing_census_policy(self):
-        census = self.census()
-        policy = self.policy(census)
-        self.assertEqual(budget.details_per_window(policy, census, now=self.NOW), 5)
-        changed = dict(census, max_requests_per_day=39)
-        self.assertEqual(budget.details_per_window(policy, changed, now=self.NOW), 0)
+class AdditionalNegativeTests(unittest.TestCase):
+    def capture(self, products, transport, grant=None, clock=None, **kwargs):
+        return AdaptiveWiringTests().capture(
+            products, transport, grant=grant, clock=clock, **kwargs)
+
+    def test_retry_after_past_date_never_zero_wait(self):
+        items = batch(1)
+        clock = FakeClock()
+        past = format_datetime(
+            datetime.fromtimestamp(NOW - 3600, timezone.utc))
+        script = {(items[0]["supplier_store_id"], items[0]["external_id"]):
+                  media.SimulatedResponse(429, {"Retry-After": past}, None)}
+        transport = ScriptedTransport(script, clock=clock, advance=0.0)
+        result, _regulator, _ = self.capture(items, transport, clock=clock)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(result["results"][0]["state"], "wait")
+        self.assertGreaterEqual(result["results"][0]["wait_seconds"], 1.0)
+
+    def test_burst_deadline_stops_instead_of_retrying_early(self):
+        items = batch(1)
+        clock = FakeClock()
+        script = {(items[0]["supplier_store_id"], items[0]["external_id"]):
+                  media.SimulatedResponse(429, {"Retry-After": "3600"}, None)}
+        transport = ScriptedTransport(script, clock=clock, advance=0.0)
+        result, _, _ = self.capture(items, transport, clock=clock,
+                                    burst_deadline_seconds=10.0)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(result["results"][0]["state"], "wait")
+        self.assertEqual(result["stop_code"], "STOP-RATE-429")
+
+    def test_503_without_retry_after_parked_not_retried(self):
+        items = batch(2)
+        clock = FakeClock()
+        script = ok_script(items)
+        script[(items[0]["supplier_store_id"], items[0]["external_id"])] = \
+            media.SimulatedResponse(503, {}, None)
+        transport = ScriptedTransport(script, clock=clock, advance=0.0)
+        result, _, _ = self.capture(items, transport, clock=clock)
+        self.assertEqual(transport.calls,
+                         [(items[0]["supplier_store_id"],
+                           items[0]["external_id"])])
+        self.assertEqual(result["results"][0]["error"], "STOP-DETAIL-5XX")
+
+    def test_503_with_retry_after_resumes_after_wait(self):
+        items = batch(1)
+        clock = FakeClock()
+        key = (items[0]["supplier_store_id"], items[0]["external_id"])
+        script = {key: media.SimulatedResponse(
+            503, {"Retry-After": "30"}, None)}
+        transport = ScriptedTransport(script, clock=clock, advance=0.0)
+        result, regulator, _ = self.capture(items, transport, clock=clock)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(result["results"][0]["state"], "wait")
+        clock.advance(100.0, 100.0)
+        transport2 = ScriptedTransport(ok_script(items), clock=clock)
+        resumed, _, _ = self.capture(items, transport2, clock=clock,
+                                     regulator=regulator)
+        self.assertEqual(resumed["results"][0]["state"], "captured")
+
+    def test_truncated_body_after_headers_parked(self):
+        items = batch(1)
+        clock = FakeClock()
+        key = (items[0]["supplier_store_id"], items[0]["external_id"])
+        oversized = b"x" * (media.DETAIL_RESPONSE_LIMIT + 1)
+        script = {key: media.SimulatedResponse(
+            200, {"RateLimit-Remaining": "5"}, oversized)}
+        transport = ScriptedTransport(script, clock=clock, advance=0.0)
+        result, _, _ = self.capture(items, transport, clock=clock)
+        self.assertEqual(result["results"][0]["error"], "STOP-DETAIL-PARTIAL")
+
+    def test_remaining_two_one_zero_blocks_fourth(self):
+        items = batch(4)
+        clock = FakeClock()
+        script = {}
+        for item, remaining in zip(items, ("2", "1", "0", "0")):
+            script[(item["supplier_store_id"], item["external_id"])] = \
+                media.SimulatedResponse(
+                    200, {"RateLimit-Remaining": remaining,
+                          "RateLimit-Reset": "60"},
+                    detail(external=item["external_id"]))
+        transport = ScriptedTransport(script, clock=clock)
+        result, _, _ = self.capture(items, transport, clock=clock)
+        self.assertEqual(len(transport.calls), 3)
+        self.assertEqual(result["results"][3]["state"], "wait")
+
+    def test_half_open_success_does_not_raise_ceiling(self):
+        items = batch(2)
+        clock = FakeClock()
+        grant = make_grant()
+        regulator = make_regulator(clock, grant, failure_threshold=1)
+        key0 = (items[0]["supplier_store_id"], items[0]["external_id"])
+        script = ok_script(items)
+        script[key0] = media.SimulatedResponse(429, {}, None)
+        transport = ScriptedTransport(script, clock=clock, advance=0.0)
+        self.capture(items[:1], transport, grant=grant, clock=clock,
+                     regulator=regulator)
+        clock.advance(100.0, 100.0)
+        transport2 = ScriptedTransport(ok_script(items), clock=clock)
+        result, _, _ = self.capture(items[1:], transport2, grant=grant,
+                                    clock=clock, regulator=regulator)
+        self.assertEqual(result["regulator_snapshot"]["breaker_state"],
+                         "closed")
+        self.assertEqual(regulator.config.max_concurrency, 1)
+        self.assertEqual(regulator.current_interval_seconds, 20.0)
+
+    def test_consecutive_redirects_both_parked(self):
+        items = batch(2)
+        clock = FakeClock()
+        script = {(i["supplier_store_id"], i["external_id"]):
+                  media.SimulatedResponse(302, {}, None) for i in items}
+        transport = ScriptedTransport(script, clock=clock)
+        result, _, _ = self.capture(items, transport, clock=clock)
+        self.assertEqual(len(transport.calls), 2)
+        self.assertEqual([r["error"] for r in result["results"]],
+                         ["STOP-DETAIL-REDIRECT"] * 2)
+        self.assertIsNone(result["stop_code"])
+
+    def test_403_global_stop_without_evasion(self):
+        items = batch(3)
+        clock = FakeClock()
+        script = ok_script(items)
+        key = (items[0]["supplier_store_id"], items[0]["external_id"])
+        script[key] = media.SimulatedResponse(403, {}, None)
+        transport = ScriptedTransport(script, clock=clock, advance=0.0)
+        result, _, _ = self.capture(items, transport, clock=clock)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(result["stop_code"], "STOP-AUTH-403")
+        self.assertEqual(
+            result["regulator_snapshot"]["issued"]["catalog_page"], 0)
+
+    def test_crash_between_reserve_and_send_exactly_once(self):
+        class Crash(BaseException):
+            pass
+
+        items = batch(1)
+        clock = FakeClock()
+        grant = make_grant()
+        regulator = make_regulator(clock, grant)
+        key = (items[0]["supplier_store_id"], items[0]["external_id"])
+        script = {key: Crash("simulated crash after reserve")}
+        transport = ScriptedTransport(script, clock=clock, advance=0.0)
+        ledger = MediaRequestLedger()
+        with self.assertRaises(Crash):
+            self.capture(items, transport, grant=grant, clock=clock,
+                         regulator=regulator, ledger=ledger)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(ledger.pending_identities(),
+                         [items[0]["identity"]])
+        restored = AdaptiveRateRegulator.from_snapshot(
+            regulator.snapshot(), monotonic_clock=clock.monotonic,
+            wall_clock=clock.wall_clock, rng=lambda: 0.5)
+        denied = restored.acquire(
+            "product_detail", f"{key[0]}:{key[1]}")
+        self.assertFalse(denied.allowed)
+        self.assertEqual(denied.reason, "duplicate-captured")
+        ledger.reconcile(items[0]["identity"], "e" * 64)
+        with self.assertRaises(ValueError):
+            ledger.reconcile(items[0]["identity"], "e" * 64)
+        transport2 = ScriptedTransport(ok_script(items), clock=clock)
+        done = MediaRequestLedger()
+        result, _, _ = self.capture(
+            items, transport2, grant=grant, clock=clock, regulator=regulator,
+            ledger=done,
+            known=lambda item: item["identity"] == items[0]["identity"])
+        self.assertEqual(transport2.calls, [])
+        self.assertEqual(result["plan"]["counters"]["reused"], 1)
+
+    def test_rollback_bundle_components_must_match(self):
+        items = batch(1)
+        clock = FakeClock()
+        grant = make_grant()
+        regulator = make_regulator(clock, grant)
+        ledger = MediaRequestLedger()
+        watermark = auth.SequenceWatermark()
+        artifact = sealed_artifact_for(items, grant)
+        head = budget.make_checkpoint(
+            authorization_id="media-grant-fixture-1", sequence=1,
+            grant_digest_value=auth.grant_digest(grant),
+            scope_digest_value=grant["scope_digest"],
+            population_sha256=artifact["population_sha256"],
+            ledger=ledger, regulator=regulator, watermark=watermark)
+        ledger.record_send("page", None)
+        transport = ScriptedTransport(ok_script(items), clock=clock)
+        result = budget.capture_authorized(
+            items, transport, grant, public_keys=fixture_public_keys(),
+            now=NOW, regulator=regulator, ledger=ledger, watermark=watermark,
+            checkpoint=head, sealed_population=artifact,
+            expected_checkpoint_digest=head["digest"],
+            expected_release_digest="c" * 64,
+            expected_contract_digest=CONTRACT_DIGEST,
+            expected_priority_binding_digest="b" * 64)
+        self.assertEqual(result["stop_code"], "STOP-CHECKPOINT-STALE")
+        self.assertEqual(transport.calls, [])
+
+    def test_checkpoint_outside_signed_scope_sends_zero(self):
+        items = batch(1)
+        clock = FakeClock()
+        grant = make_grant()
+        artifact = sealed_artifact_for(items, grant)
+        head = budget.make_checkpoint(
+            authorization_id="media-grant-fixture-1", sequence=1,
+            grant_digest_value=auth.grant_digest(grant),
+            scope_digest_value="e" * 64,
+            population_sha256=artifact["population_sha256"])
+        transport = ScriptedTransport(ok_script(items), clock=clock)
+        result = budget.capture_authorized(
+            items, transport, grant, public_keys=fixture_public_keys(),
+            now=NOW, regulator=make_regulator(clock, grant),
+            checkpoint=head, sealed_population=artifact,
+            expected_checkpoint_digest=head["digest"],
+            expected_release_digest="c" * 64,
+            expected_contract_digest=CONTRACT_DIGEST,
+            expected_priority_binding_digest="b" * 64)
+        self.assertEqual(result["stop_code"], auth.STOP_SCOPE_CHECKPOINT)
+        self.assertEqual(transport.calls, [])
+
+    def test_no_sealed_population_sends_zero(self):
+        items = batch(1)
+        transport = ScriptedTransport(ok_script(items))
+        result, _, _ = self.capture(items, transport, sealed_population=None)
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(result["stop_code"], auth.STOP_SCOPE_CHECKPOINT)
+
+    def test_capacity_projection_rows_and_bytes_separately(self):
+        limit_rows = int(budget.MAX_ROWS * budget.CAPACITY_STOP_FRACTION)
+        limit_bytes = int(budget.MAX_BYTES * budget.CAPACITY_STOP_FRACTION)
+        self.assertTrue(budget.within_capacity(
+            current_rows=limit_rows - 1, current_bytes=0,
+            added_rows=1, added_bytes=0))
+        self.assertFalse(budget.within_capacity(
+            current_rows=limit_rows, current_bytes=0,
+            added_rows=1, added_bytes=0))
+        self.assertFalse(budget.within_capacity(
+            current_rows=0, current_bytes=limit_bytes,
+            added_rows=0, added_bytes=1))
+        self.assertTrue(budget.within_capacity(
+            current_rows=0, current_bytes=limit_bytes - 1,
+            added_rows=0, added_bytes=1))
+
+    def test_concurrency_two_sibling_slot_survives_429(self):
+        items = batch(2)
+        clock = FakeClock()
+        grant = make_grant(regulator={
+            "initial_concurrency": 2, "max_concurrency": 2,
+            "max_attempts_per_product": 1, "backoff_base_seconds": 1.0,
+            "backoff_cap_seconds": 60.0, "breaker_base_seconds": 10.0})
+        regulator = make_regulator(clock, grant)
+        sibling = {}
+        first_key = (items[0]["supplier_store_id"], items[0]["external_id"])
+
+        def first_response(item):
+            clock.advance(11.0, 11.0)
+            sibling["grant"] = regulator.acquire(
+                "product_detail",
+                f"{items[1]['supplier_store_id']}:{items[1]['external_id']}")
+            return media.SimulatedResponse(429, {}, None)
+
+        script = ok_script(items)
+        script[first_key] = first_response
+        transport = ScriptedTransport(script, clock=clock, advance=0.0)
+        _result, _, _ = self.capture(items[:1], transport, grant=grant,
+                                     clock=clock, regulator=regulator)
+        self.assertTrue(sibling["grant"].allowed)
+        self.assertEqual(len(transport.calls), 1)
+        recorded = regulator.record_response(
+            "product_detail", status=200, headers=None,
+            key=f"{items[1]['supplier_store_id']}:{items[1]['external_id']}")
+        self.assertEqual(recorded.outcome, "success")
+
+
+    def test_factory_from_grant_uses_local_policy_caps(self):
+        grant = make_grant(regulator={
+            "initial_concurrency": 2, "max_concurrency": 4,
+            "max_attempts_per_product": 3, "backoff_base_seconds": 2.0,
+            "backoff_cap_seconds": 30.0, "breaker_base_seconds": 15.0})
+        clock = FakeClock()
+        regulator = budget.build_regulator_from_grant(
+            grant, monotonic_clock=clock.monotonic,
+            wall_clock=clock.wall_clock, rng=lambda: 0.5)
+        self.assertEqual(regulator.config.max_concurrency, 2)
+        self.assertEqual(regulator.config.failure_threshold,
+                         budget.LOCAL_BREAKER_FAILURE_THRESHOLD)
+        self.assertEqual(
+            regulator.config.conservative_min_interval_seconds,
+            budget.LOCAL_MIN_INTERVAL_SECONDS)
+        self.assertEqual(regulator.config.breaker_cooldown_seconds, 15.0)
+        self.assertIsNone(regulator.config.provider_window_seconds)
+
+    def test_denied_operation_and_bad_provider_send_zero(self):
+        items = batch(1)
+        transport = ScriptedTransport(ok_script(items))
+        no_detail = make_grant(scope_overrides={
+            "operations": ["media.persist_refs"]})
+        result, _, _ = self.capture(items, transport, grant=no_detail)
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(result["results"][0]["error"], auth.STOP_SCOPE)
+        self.assertEqual(verify(make_grant(scope_overrides={
+            "provider": "other"})).code, auth.STOP_SCHEMA)
+        self.assertEqual(verify(make_grant(), expected_scope_digest="e" * 64).code,
+                         auth.STOP_SCOPE_DIGEST)
+
+    def test_500_parked_without_global_stop(self):
+        items = batch(1)
+        clock = FakeClock()
+        key = (items[0]["supplier_store_id"], items[0]["external_id"])
+        script = {key: media.SimulatedResponse(500, {}, None)}
+        transport = ScriptedTransport(script, clock=clock, advance=0.0)
+        result, _, _ = self.capture(items, transport, clock=clock)
+        self.assertEqual(result["results"][0]["error"], "STOP-DETAIL-5XX")
+        self.assertIsNone(result["stop_code"])
+
+    def test_census_lock_held_blocks_media_pulse(self):
+        items = batch(1)
+        transport = ScriptedTransport(ok_script(items))
+        census_lock = InMemoryRunLock()
+        self.assertTrue(census_lock.acquire_nowait())
+        try:
+            result, _, _ = self.capture(items, transport, run_lock=census_lock)
+        finally:
+            census_lock.release()
+        self.assertEqual(result["stop_code"], "STOP-RUN-LOCK-HELD")
+        self.assertEqual(transport.calls, [])
+
+
+
+class PopulationTests(unittest.TestCase):
+    def _anchor(self, entry, anchored_at=NOW, prev=popmod.GENESIS_ANCHOR):
+        message = popmod.anchor_message(entry, anchored_at, prev)
+        signature = _fixture_key().sign(message)
+        return {
+            "ledger_seq": entry["ledger_seq"],
+            "entry_sha256": entry["entry_sha256"],
+            "population_sha256": entry["population_sha256"],
+            "scope_digest": entry["scope_digest"],
+            "anchored_at": anchored_at,
+            "prev_anchor_sha256": prev,
+            "key_id": FIXTURE_KEY_ID,
+            "value_b64": base64.b64encode(signature).decode("ascii"),
+        }
+
+    def _sealed_ledger(self, externals=("900001", "900002")):
+        grant = make_grant()
+        artifact = popmod.population_artifact(
+            "1", "dropi", list(externals))
+        current = {e: "a" * 64 for e in externals}
+        classification = popmod.classify_population({}, current)
+        ledger = popmod.PopulationLedger()
+        entry = ledger.seal(
+            scope_digest_value=grant["scope_digest"], policy_version=1,
+            authorization_id="media-grant-fixture-1", sequence=1,
+            artifact=artifact, previous_artifact_sha=None,
+            classification=classification,
+            sweep_range={"sweep_ref": "sweep-fixture",
+                         "started_at": NOW - 10, "completed_at": NOW,
+                         "complete": True, "absence_assessed": True},
+            source_refs=[{"kind": "latest_snapshot",
+                          "sha256": "f" * 64}],
+            observed_at=NOW)
+        return grant, artifact, ledger, entry
+
+    def test_derive_latest_dedupes_and_conflicts(self):
+        latest = popmod.derive_latest([
+            {"external_id": "900001", "observed_at": 10, "digest": "a" * 64},
+            {"external_id": "900001", "observed_at": 10, "digest": "a" * 64},
+            {"external_id": "900001", "observed_at": 20, "digest": "b" * 64},
+            {"external_id": "900002", "observed_at": 5, "digest": "c" * 64},
+        ])
+        self.assertEqual(latest["900001"]["digest"], "b" * 64)
+        with self.assertRaises(popmod.PopulationConflict):
+            popmod.derive_latest([
+                {"external_id": "900001", "observed_at": 10,
+                 "digest": "a" * 64},
+                {"external_id": "900001", "observed_at": 10,
+                 "digest": "b" * 64},
+            ])
+
+    def test_classification_classes_and_assessed_absence(self):
+        previous = {"900001": "a" * 64, "900002": "a" * 64,
+                    "900003": "a" * 64, "900004": "a" * 64}
+        current = {"900001": "a" * 64, "900002": "b" * 64,
+                   "900003": "c" * 64, "900005": "a" * 64,
+                   "900006": "a" * 64}
+        result = popmod.classify_population(
+            previous, current, changed={"900002"},
+            absence_assessed=True, previously_retired={"900006"})
+        classes = result["classes"]
+        self.assertEqual(classes["unchanged"], ["900001"])
+        self.assertEqual(classes["modified"], ["900002"])
+        self.assertEqual(classes["unchanged_format"], ["900003"])
+        self.assertEqual(classes["new"], ["900005"])
+        self.assertEqual(classes["reobserved_after_retirement"], ["900006"])
+        self.assertEqual(classes["retired_not_observed"], ["900004"])
+        partial = popmod.classify_population(
+            previous, current, changed={"900002"}, absence_assessed=False)
+        self.assertEqual(partial["classes"]["not_assessed_absent"],
+                         ["900004"])
+        self.assertEqual(partial["classes"]["retired_not_observed"], [])
+
+    def test_artifact_and_ledger_chain_tampering(self):
+        _grant, artifact, ledger, _entry = self._sealed_ledger()
+        self.assertTrue(popmod.verify_population_artifact(artifact))
+        tampered = dict(artifact, count=99)
+        self.assertFalse(popmod.verify_population_artifact(tampered))
+        self.assertTrue(ledger.verify_chain())
+        ledger._entries[0]["count"] = 999
+        self.assertFalse(ledger.verify_chain())
+
+    def test_retired_requires_assessed_complete_sweep(self):
+        grant = make_grant()
+        artifact = popmod.population_artifact("1", "dropi", ["900001"])
+        classification = popmod.classify_population(
+            {"900001": "a" * 64, "900002": "a" * 64},
+            {"900001": "a" * 64}, absence_assessed=True)
+        ledger = popmod.PopulationLedger()
+        with self.assertRaises(ValueError):
+            ledger.seal(
+                scope_digest_value=grant["scope_digest"], policy_version=1,
+                authorization_id="media-grant-fixture-1", sequence=1,
+                artifact=artifact, previous_artifact_sha=None,
+                classification=classification,
+                sweep_range={"sweep_ref": "partial", "started_at": NOW - 10,
+                             "completed_at": NOW, "complete": True,
+                             "absence_assessed": False},
+                source_refs=[], observed_at=NOW)
+
+    def test_order_by_priority_derived_never_literal(self):
+        ordered = popmod.order_by_priority(
+            ["900003", "900001", "900002"],
+            {"900001": "pareto_layer_1", "900002": "apt_stage1",
+             "900003": "rest"})
+        self.assertEqual(ordered, ["900001", "900002", "900003"])
+        with self.assertRaises(ValueError):
+            popmod.order_by_priority(["900001"], {})
+
+    def test_anchor_verification_outcomes(self):
+        _grant, _artifact, _ledger, entry = self._sealed_ledger()
+        anchor = self._anchor(entry)
+        ok, code = popmod.verify_anchor(
+            entry, anchor, anchor_public_keys=fixture_public_keys(),
+            now=NOW, max_anchor_age_seconds=86400)
+        self.assertTrue(ok, code)
+        ok, code = popmod.verify_anchor(
+            entry, None, anchor_public_keys=fixture_public_keys(),
+            now=NOW, max_anchor_age_seconds=86400)
+        self.assertEqual((ok, code), (False, popmod.STOP_ANCHOR_UNAVAILABLE))
+        stale = self._anchor(entry, anchored_at=NOW - 999999)
+        ok, code = popmod.verify_anchor(
+            entry, stale, anchor_public_keys=fixture_public_keys(),
+            now=NOW, max_anchor_age_seconds=86400)
+        self.assertEqual((ok, code), (False, popmod.STOP_ANCHOR_UNAVAILABLE))
+        ledger2 = popmod.PopulationLedger()
+        grant2 = make_grant()
+        artifact2 = popmod.population_artifact(
+            "1", "dropi", ["900001", "900002", "900003"])
+        class2 = popmod.classify_population(
+            {"900001": "a" * 64, "900002": "a" * 64},
+            {e: "a" * 64 for e in ("900001", "900002", "900003")})
+        sweep2 = {"sweep_ref": "sweep-2", "started_at": NOW - 10,
+                  "completed_at": NOW, "complete": True,
+                  "absence_assessed": True}
+        entry1 = ledger2.seal(
+            scope_digest_value=grant2["scope_digest"], policy_version=1,
+            authorization_id="media-grant-fixture-1", sequence=1,
+            artifact=popmod.population_artifact("1", "dropi",
+                                                ["900001", "900002"]),
+            previous_artifact_sha=None,
+            classification=popmod.classify_population(
+                {}, {"900001": "a" * 64, "900002": "a" * 64}),
+            sweep_range=sweep2, source_refs=[], observed_at=NOW)
+        entry2 = ledger2.seal(
+            scope_digest_value=grant2["scope_digest"], policy_version=1,
+            authorization_id="media-grant-fixture-1", sequence=1,
+            artifact=artifact2,
+            previous_artifact_sha=entry1["population_sha256"],
+            classification=class2, sweep_range=sweep2, source_refs=[],
+            observed_at=NOW)
+        ahead = self._anchor(entry2, prev=popmod.GENESIS_ANCHOR)
+        ok, code = popmod.verify_anchor(
+            entry1, ahead, anchor_public_keys=fixture_public_keys(),
+            now=NOW, max_anchor_age_seconds=86400)
+        self.assertEqual((ok, code), (False, popmod.STOP_ANCHOR_AHEAD))
+        tampered = dict(anchor, entry_sha256="e" * 64)
+        ok, code = popmod.verify_anchor(
+            entry, tampered, anchor_public_keys=fixture_public_keys(),
+            now=NOW, max_anchor_age_seconds=86400)
+        self.assertEqual((ok, code), (False, popmod.STOP_ANCHOR_MISMATCH))
+
+    def test_anchor_preflight_gates_capture(self):
+        grant, artifact, ledger, entry = self._sealed_ledger()
+        items = [product("900001", identity="a" * 64),
+                 product("900002", identity="b" * 64)]
+        clock = FakeClock()
+        transport = ScriptedTransport(ok_script(items), clock=clock)
+        result = budget.capture_authorized(
+            items, transport, grant, public_keys=fixture_public_keys(),
+            now=NOW, regulator=make_regulator(clock, grant),
+            sealed_population=artifact, population_ledger=ledger,
+            anchor_record=None, anchor_public_keys=fixture_public_keys(),
+            expected_release_digest="c" * 64,
+            expected_contract_digest=CONTRACT_DIGEST,
+            expected_priority_binding_digest="b" * 64)
+        self.assertEqual(result["stop_code"],
+                         popmod.STOP_ANCHOR_UNAVAILABLE)
+        self.assertEqual(transport.calls, [])
+        result2 = budget.capture_authorized(
+            items, transport, grant, public_keys=fixture_public_keys(),
+            now=NOW, regulator=make_regulator(clock, grant),
+            sealed_population=artifact, population_ledger=ledger,
+            anchor_record=self._anchor(entry),
+            anchor_public_keys=fixture_public_keys(),
+            expected_release_digest="c" * 64,
+            expected_contract_digest=CONTRACT_DIGEST,
+            expected_priority_binding_digest="b" * 64)
+        self.assertEqual(len(transport.calls), 2)
+        self.assertIsNone(result2["stop_code"])
+
+
 
 
 if __name__ == "__main__":

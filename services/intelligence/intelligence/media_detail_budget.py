@@ -1,112 +1,500 @@
-"""Fail-closed detail budget gate for media capture (contract v3 §7).
+"""Durable-grant gate and exact page/detail accounting (contract v3.4 + C-8).
 
-`details_per_window` is zero unless a written media authorization is present,
-current and bound by digest to the server-side census policy that already
-exists. This module never calls a provider and never creates a policy.
+C-1: detail capture no longer reads the census page budget (no 40/day,
+no 280/approval). Census pages keep their own budget elsewhere; this
+module never receives a census policy. Provider limits are
+``DESCONOCIDO`` until Dropi communicates them through response headers,
+so ``provider_limit_status`` starts and stays ``unknown`` until the
+regulator learns one.
+
+C-4/C-8: authorization is the signed durable grant verified in
+``media_authorization.py`` against a sealed, anchored population (see
+``media_population.py``). Local guards are preserved: derived slice
+bound (C-3), D-5 capacity projection, single-pulse lock, fail-closed.
+This module performs no network I/O itself; the injected transport in
+``media_references`` is simulated in tests.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import hmac
-import json
+import random
 import re
+import threading
+import time
 
-POLICY_SCHEMA = "bakata-media-detail-policy-v1"
-CENSUS_SCHEMA = "bakata-real-census-policy-v2"
-POLICY_FIELDS = {"schema", "approved", "supplier_store_id", "details_total",
-                 "details_per_day", "details_per_window", "valid_until",
-                 "approval_ref", "census_policy_digest"}
-MAX_DETAILS_PER_WINDOW = 10
+from . import media_authorization as auth
+from . import media_population as population
+from .adaptive_rate_regulator import RegulatorConfig
+from .media_references import capture_details
+
+KIND_PAGE = "page"
+KIND_DETAIL = "detail"
+KINDS = (KIND_PAGE, KIND_DETAIL)
+
+LEDGER_SCHEMA = "bakata-media-ledger-v1"
+COUNTER_FIELDS = ("sent", "answered_2xx", "answered_429", "answered_5xx",
+                  "uncertain", "retries_sent", "reused", "failed",
+                  "breaker_opens")
+
+_SHA256 = re.compile(r"[a-f0-9]{64}")
+
+# Explicit local technical policy (C-5, A3 review). These are protection
+# bounds chosen locally — never provider limits and never request quotas:
+# the grant's regulator parameters may only tighten the concurrency cap.
+LOCAL_MIN_INTERVAL_SECONDS = 1.0
+LOCAL_INITIAL_INTERVAL_SECONDS = 5.0
+LOCAL_MAX_INTERVAL_SECONDS = 120.0
+LOCAL_CONCURRENCY_CEILING = 4
+LOCAL_SUCCESS_THRESHOLD = 8
+LOCAL_BREAKER_FAILURE_THRESHOLD = 3
+LOCAL_MAX_BREAKER_COOLDOWN_SECONDS = 300.0
+LOCAL_BURST_DEADLINE_SECONDS = 900.0
+
+# D-5 capacity (mirrors VisibleCatalogMedia; STOP at 90%).
+MAX_ROWS = 200000
+MAX_BYTES = 67108864
+CAPACITY_STOP_FRACTION = 0.9
 
 
-def canonical_json(value) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+def build_regulator_from_grant(grant, *, monotonic_clock=time.monotonic,
+                               wall_clock=time.time, rng=random.random,
+                               already_captured=None):
+    """Regulator from the signed grant params under the local policy caps."""
+    from .adaptive_rate_regulator import AdaptiveRateRegulator
+    params = auth.regulator_params(grant)
+    cooldown = float(params["breaker_base_seconds"])
+    config = RegulatorConfig(
+        initial_interval_seconds=LOCAL_INITIAL_INTERVAL_SECONDS,
+        conservative_min_interval_seconds=LOCAL_MIN_INTERVAL_SECONDS,
+        max_interval_seconds=LOCAL_MAX_INTERVAL_SECONDS,
+        provider_window_seconds=None,
+        max_concurrency=min(params["initial_concurrency"],
+                            LOCAL_CONCURRENCY_CEILING),
+        failure_threshold=LOCAL_BREAKER_FAILURE_THRESHOLD,
+        breaker_cooldown_seconds=cooldown,
+        max_breaker_cooldown_seconds=max(
+            LOCAL_MAX_BREAKER_COOLDOWN_SECONDS, cooldown),
+        backoff_base_seconds=float(params["backoff_base_seconds"]),
+        backoff_cap_seconds=float(params["backoff_cap_seconds"]),
+        success_threshold=LOCAL_SUCCESS_THRESHOLD,
+    )
+    return AdaptiveRateRegulator(
+        config, monotonic_clock=monotonic_clock, wall_clock=wall_clock,
+        rng=rng, already_captured=already_captured)
 
 
-def policy_digest(policy) -> str:
-    return hashlib.sha256(canonical_json(policy).encode("utf-8")).hexdigest()
+def within_capacity(*, current_rows, current_bytes, added_rows,
+                    added_bytes) -> bool:
+    """D-5 projection: rows and bytes are checked separately at 90%."""
+    for value in (current_rows, current_bytes, added_rows, added_bytes):
+        if type(value) is not int or value < 0:
+            raise ValueError("capacity counters")
+    row_limit = int(MAX_ROWS * CAPACITY_STOP_FRACTION)
+    byte_limit = int(MAX_BYTES * CAPACITY_STOP_FRACTION)
+    return (current_rows + added_rows <= row_limit
+            and current_bytes + added_bytes <= byte_limit)
 
 
-def _non_negative_int(value) -> bool:
-    return type(value) is int and value >= 0
+def _empty_counters() -> dict:
+    return {name: 0 for name in COUNTER_FIELDS}
 
 
-def details_per_window(policy, census_policy, *, now: int,
-                       charged_day: int = 0, charged_total: int = 0,
-                       charged_details_total: int = 0, pages_count: int = 0,
-                       expected_digest: str | None = None) -> int:
-    """Authorized details for this window, or 0 on any missing/invalid input.
+class MediaRequestLedger:
+    """Exact accounting, separated by kind; counters are never a quota."""
 
-    The census policy is the existing server-side authorization: its approval,
-    validity, digest and per-day/total budget bound the shared quota. Anything
-    absent, expired or digest-mismatched fails closed to zero calls.
+    def __init__(self, *, max_events: int = 10000):
+        if type(max_events) is not int or max_events < 1:
+            raise ValueError("ledger event bound")
+        self.max_events = max_events
+        self._counters = {kind: _empty_counters() for kind in KINDS}
+        self._events = []
+        self._reconciled = set()
+        self._provider_limit_status = "unknown"
+
+    @property
+    def provider_limit_status(self) -> str:
+        return self._provider_limit_status
+
+    def mark_provider_limit_communicated(self) -> None:
+        self._provider_limit_status = "communicated"
+
+    @staticmethod
+    def _check_kind(kind) -> None:
+        if kind not in KINDS:
+            raise ValueError("ledger kind")
+
+    @staticmethod
+    def _check_identity(identity) -> None:
+        if identity is not None and not (
+                isinstance(identity, str) and _SHA256.fullmatch(identity)):
+            raise ValueError("ledger identity")
+
+    def record_send(self, kind, identity, *, attempt_no: int = 1) -> None:
+        self._check_kind(kind)
+        if type(attempt_no) is not int or attempt_no < 1:
+            raise ValueError("ledger attempt")
+        self._check_identity(identity)
+        counters = self._counters[kind]
+        counters["sent"] += 1
+        if attempt_no > 1:
+            counters["retries_sent"] += 1
+        self._append(kind, identity, "sent", attempt_no)
+
+    def record_result(self, kind, identity, result_class: str, *,
+                      attempt_no: int = 1) -> None:
+        self._check_kind(kind)
+        if result_class not in ("answered_2xx", "answered_429", "answered_5xx",
+                                "uncertain", "reused", "failed",
+                                "breaker_open"):
+            raise ValueError("ledger result class")
+        self._check_identity(identity)
+        counters = self._counters[kind]
+        if result_class == "breaker_open":
+            counters["breaker_opens"] += 1
+        else:
+            counters[result_class] += 1
+        self._append(kind, identity, result_class, attempt_no)
+
+    def _append(self, kind, identity, result_class, attempt_no) -> None:
+        if len(self._events) >= self.max_events:
+            raise ValueError("ledger event bound exceeded")
+        self._events.append({
+            "kind": kind,
+            "identity": identity,
+            "attempt_no": attempt_no,
+            "result_class": result_class,
+            "provider_limit_status": self._provider_limit_status,
+        })
+
+    def pending_identities(self, kind=KIND_DETAIL):
+        """Identities with a send reserved but never closed (crash seam)."""
+        self._check_kind(kind)
+        sent = {}
+        closed = {}
+        for event in self._events:
+            if event["kind"] != kind or event["identity"] is None:
+                continue
+            if event["result_class"] == "sent":
+                sent[event["identity"]] = sent.get(event["identity"], 0) + 1
+            elif event["result_class"] in (
+                    "answered_2xx", "answered_429", "answered_5xx",
+                    "uncertain", "failed"):
+                closed[event["identity"]] = closed.get(event["identity"], 0) + 1
+        return sorted(identity for identity, count in sent.items()
+                      if count > closed.get(identity, 0))
+
+    def reconcile(self, identity, evidence_digest: str) -> dict:
+        """Exactly-once reconciliation of one uncertain identity."""
+        self._check_identity(identity)
+        if identity is None or not _SHA256.fullmatch(str(evidence_digest)):
+            raise ValueError("reconciliation evidence")
+        if identity in self._reconciled:
+            raise ValueError("already reconciled")
+        if identity not in self.pending_identities():
+            raise ValueError("identity not pending")
+        self._reconciled.add(identity)
+        self._append(KIND_DETAIL, identity, "reconciled", 1)
+        return {"identity": identity, "evidence": evidence_digest}
+
+    def counters(self, kind) -> dict:
+        self._check_kind(kind)
+        return dict(self._counters[kind])
+
+    def reconciles(self, kind) -> bool:
+        self._check_kind(kind)
+        c = self._counters[kind]
+        answered = c["answered_2xx"] + c["answered_429"] + c["answered_5xx"]
+        return c["sent"] == answered + c["uncertain"]
+
+    def snapshot(self) -> dict:
+        return {
+            "schema": LEDGER_SCHEMA,
+            "provider_limit_status": self._provider_limit_status,
+            "counters": {kind: dict(self._counters[kind]) for kind in KINDS},
+            "events": copy.deepcopy(self._events),
+            "reconciled": sorted(self._reconciled),
+        }
+
+
+class InMemoryRunLock:
+    """Offline seam for the single-pulse guard (host lock lives at runtime)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+
+    def acquire_nowait(self) -> bool:
+        return self._lock.acquire(blocking=False)
+
+    def release(self) -> None:
+        if self._lock.locked():
+            self._lock.release()
+
+    @property
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+
+def detail_allowed(grant, product, *, public_keys, now: int,
+                   watermark=None, clock_watermark=None,
+                   expected_release_digest=None, expected_contract_digest=None,
+                   expected_priority_binding_digest=None,
+                   expected_scope_digest=None, expected_executor_id=None,
+                   population_external_ids=None):
+    """Verified durable grant + identity in the sealed population."""
+    result = auth.verify_grant(
+        grant, public_keys=public_keys, now=now,
+        expected_release_digest=expected_release_digest,
+        expected_contract_digest=expected_contract_digest,
+        expected_priority_binding_digest=expected_priority_binding_digest,
+        expected_scope_digest=expected_scope_digest,
+        expected_executor_id=expected_executor_id,
+        watermark=watermark, clock_watermark=clock_watermark)
+    if not result.ok:
+        return False, result.code, result
+    allowed, code = auth.identity_in_scope(
+        result.grant, product,
+        population_external_ids=population_external_ids)
+    return allowed, code, result
+
+
+def _digest_of(value) -> str:
+    return hashlib.sha256(auth.canonical_bytes(value)).hexdigest()
+
+
+def make_checkpoint(*, authorization_id, sequence, grant_digest_value,
+                    scope_digest_value=None, population_sha256=None,
+                    cursor_identity=None, ledger=None, regulator=None,
+                    watermark=None, previous_digest=None) -> dict:
+    payload = {
+        "authorization_id": authorization_id,
+        "sequence": sequence,
+        "grant_digest": grant_digest_value,
+        "scope_digest": scope_digest_value,
+        "population_sha256": population_sha256,
+        "cursor_identity": cursor_identity,
+        "ledger_digest": _digest_of(ledger.snapshot()["counters"])
+        if ledger is not None else None,
+        "regulator_digest": _digest_of(regulator.snapshot())
+        if regulator is not None else None,
+        "watermark_sequence": watermark.sequence if watermark else None,
+        "watermark_digest": watermark.digest if watermark else None,
+        "previous_digest": previous_digest,
+    }
+    checkpoint = dict(payload)
+    checkpoint["digest"] = _digest_of(payload)
+    return checkpoint
+
+
+def checkpoint_is_head(checkpoint, expected_digest) -> bool:
+    if not isinstance(checkpoint, dict) or "digest" not in checkpoint:
+        return False
+    if not isinstance(expected_digest, str) \
+            or not _SHA256.fullmatch(expected_digest):
+        return False
+    payload = {key: value for key, value in checkpoint.items()
+               if key != "digest"}
+    return hmac.compare_digest(_digest_of(payload), checkpoint["digest"]) \
+        and hmac.compare_digest(checkpoint["digest"], expected_digest)
+
+
+def _checkpoint_components_match(checkpoint, *, ledger, regulator,
+                                 watermark) -> bool:
+    """Joint rollback check: components must match the checkpoint copies."""
+    if ledger is not None and checkpoint.get("ledger_digest") is not None \
+            and not hmac.compare_digest(
+                checkpoint["ledger_digest"],
+                _digest_of(ledger.snapshot()["counters"])):
+        return False
+    if regulator is not None \
+            and checkpoint.get("regulator_digest") is not None \
+            and not hmac.compare_digest(
+                checkpoint["regulator_digest"],
+                _digest_of(regulator.snapshot())):
+        return False
+    return not (watermark is not None
+                and checkpoint.get("watermark_sequence") is not None
+                and (watermark.sequence != checkpoint["watermark_sequence"]
+                     or watermark.digest != checkpoint["watermark_digest"]))
+
+
+def _zero_result(products, code, *, auth_result=None, slice_size=0) -> dict:
+    from .media_references import plan_details
+    plan = plan_details(products, slice_size=slice_size)
+    result = {"plan": plan, "results": [], "stop_code": code,
+              "kind": "detail", "checkpoint_sealed": True}
+    if auth_result is not None:
+        result["auth"] = {
+            "authorization_id": auth_result.authorization_id,
+            "sequence": auth_result.sequence,
+            "digest": auth_result.digest,
+            "code": auth_result.code,
+        }
+    return result
+
+
+def capture_authorized(products, fetch, grant, *, public_keys, now: int,
+                       regulator=None, watermark=None, clock_watermark=None,
+                       expected_release_digest=None,
+                       expected_contract_digest=None,
+                       expected_priority_binding_digest=None,
+                       expected_scope_digest=None, expected_executor_id=None,
+                       sealed_population=None, population_ledger=None,
+                       anchor_record=None, anchor_public_keys=None,
+                       anchor_max_age_seconds=86400,
+                       slice_size=None, slice_memory_budget_bytes=None,
+                       known=None, ledger=None, run_lock=None,
+                       grant_refresher=None, capacity_ok=None,
+                       checkpoint=None, expected_checkpoint_digest=None,
+                       max_attempts_per_product=None,
+                       burst_deadline_seconds=LOCAL_BURST_DEADLINE_SECONDS,
+                       monotonic_clock=None, wall_clock=None,
+                       rng=None) -> dict:
+    """Grant-gated capture over a sealed, anchored population.
+
+    Zero calls unless the durable grant verifies, the sealed population
+    artifact recomputes, the external anchor (when a population ledger is
+    supplied) agrees with the local head, and the checkpoint (when given)
+    matches the signed scope, the sealed population and the current
+    watermark/ledger/regulator components. The grant is re-verified
+    before every send; ``grant_refresher`` may supply the current signed
+    document (e.g. a revocation issued mid-burst).
     """
+    lock_acquired = False
+    if run_lock is not None:
+        lock_acquired = run_lock.acquire_nowait()
+        if not lock_acquired:
+            return _zero_result(products, "STOP-RUN-LOCK-HELD")
     try:
-        if type(now) is not int:
-            return 0
-        if not isinstance(policy, dict) or set(policy) != POLICY_FIELDS:
-            return 0
-        if policy.get("schema") != POLICY_SCHEMA or policy.get("approved") is not True:
-            return 0
-        digest = policy_digest(policy)
-        if expected_digest is not None:
-            if not isinstance(expected_digest, str) or not hmac.compare_digest(digest, expected_digest):
-                return 0
-        supplier = policy.get("supplier_store_id")
-        if not isinstance(supplier, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", supplier):
-            return 0
-        if not isinstance(policy.get("approval_ref"), str) \
-                or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", policy["approval_ref"]):
-            return 0
-        for key in ("details_total", "details_per_day", "details_per_window", "valid_until"):
-            if not _non_negative_int(policy.get(key)):
-                return 0
-        if not now < policy["valid_until"]:
-            return 0
-        if not 0 <= policy["details_per_window"] <= MAX_DETAILS_PER_WINDOW:
-            return 0
-        if not isinstance(census_policy, dict) or census_policy.get("approved") is not True:
-            return 0
-        if census_policy.get("schema") != CENSUS_SCHEMA:
-            return 0
-        if not _non_negative_int(census_policy.get("valid_until")) or not now < census_policy["valid_until"]:
-            return 0
-        if not hmac.compare_digest(policy.get("census_policy_digest", ""), policy_digest(census_policy)):
-            return 0
-        if str(census_policy.get("store")) != supplier:
-            return 0
-        max_day = census_policy.get("max_requests_per_day")
-        max_total = census_policy.get("total_request_budget")
-        if not _non_negative_int(max_day) or not _non_negative_int(max_total):
-            return 0
-        if not all(_non_negative_int(value)
-                   for value in (charged_day, charged_total, charged_details_total, pages_count)):
-            return 0
-        if pages_count > census_policy.get("pages_per_window", 0):
-            return 0
-        # Census pages reserve first; detail uses only the remainder (§7.4).
-        request_available = min(
-            max_total - charged_total,
-            max_day - charged_day,
-            policy["details_per_day"],
-            policy["details_total"] - charged_details_total,
-        )
-        return max(0, min(policy["details_per_window"], request_available - pages_count,
-                          MAX_DETAILS_PER_WINDOW))
-    except Exception:
-        return 0
+        population_ids = None
+        population_sha = None
+        if sealed_population is not None:
+            if not population.verify_population_artifact(sealed_population):
+                return _zero_result(products, population.STOP_LEDGER)
+            population_ids = list(sealed_population["identities"])
+            population_sha = sealed_population["population_sha256"]
+        if population_ledger is not None:
+            anchor_ok, anchor_code = population.verify_anchor(
+                population_ledger.head, anchor_record,
+                anchor_public_keys=anchor_public_keys or {}, now=now,
+                max_anchor_age_seconds=anchor_max_age_seconds)
+            if not anchor_ok:
+                return _zero_result(products, anchor_code)
+        if checkpoint is not None:
+            current_probe = grant_refresher() \
+                if grant_refresher is not None else grant
+            probe = auth.verify_grant(
+                current_probe, public_keys=public_keys, now=now,
+                expected_release_digest=expected_release_digest,
+                expected_contract_digest=expected_contract_digest,
+                expected_priority_binding_digest=expected_priority_binding_digest,
+                expected_scope_digest=expected_scope_digest,
+                expected_executor_id=expected_executor_id,
+                watermark=watermark, clock_watermark=clock_watermark)
+            if probe.ok:
+                if checkpoint.get("scope_digest") is not None \
+                        and not hmac.compare_digest(
+                            checkpoint["scope_digest"],
+                            probe.grant["scope_digest"]):
+                    return _zero_result(
+                        products, auth.STOP_SCOPE_CHECKPOINT, auth_result=probe)
+                if population_sha is not None \
+                        and checkpoint.get("population_sha256") is not None \
+                        and not hmac.compare_digest(
+                            checkpoint["population_sha256"], population_sha):
+                    return _zero_result(
+                        products, auth.STOP_SCOPE_CHECKPOINT, auth_result=probe)
+            if expected_checkpoint_digest is not None and (
+                    not checkpoint_is_head(checkpoint,
+                                           expected_checkpoint_digest)
+                    or not _checkpoint_components_match(
+                        checkpoint, ledger=ledger, regulator=regulator,
+                        watermark=watermark)):
+                return _zero_result(products, "STOP-CHECKPOINT-STALE",
+                                    auth_result=probe)
+        current = grant_refresher() if grant_refresher is not None else grant
+        allowed, code, auth_result = detail_allowed(
+            current, {"supplier_store_id": _grant_store(current),
+                      "external_id": None},
+            public_keys=public_keys, now=now, watermark=watermark,
+            clock_watermark=clock_watermark,
+            expected_release_digest=expected_release_digest,
+            expected_contract_digest=expected_contract_digest,
+            expected_priority_binding_digest=expected_priority_binding_digest,
+            expected_scope_digest=expected_scope_digest,
+            expected_executor_id=expected_executor_id,
+            population_external_ids=population_ids)
+        if not allowed and code not in (auth.STOP_SCOPE_CHECKPOINT,
+                                        auth.STOP_SCOPE):
+            return _zero_result(products, code, auth_result=auth_result)
+        if auth_result.ok and watermark is not None:
+            watermark.advance(auth_result.authorization_id,
+                              auth_result.sequence, auth_result.digest)
+        attempts = max_attempts_per_product
+        if attempts is None and auth_result.grant is not None:
+            attempts = auth.regulator_params(auth_result.grant)[
+                "max_attempts_per_product"]
+        if attempts is None:
+            attempts = 1
+        if regulator is None and auth_result.grant is not None:
+            regulator = build_regulator_from_grant(
+                auth_result.grant,
+                monotonic_clock=monotonic_clock or time.monotonic,
+                wall_clock=wall_clock or time.time,
+                rng=rng or random.random)
+
+        def authorize(item):
+            current_grant = grant_refresher() \
+                if grant_refresher is not None else grant
+            ok, item_code, _result = detail_allowed(
+                current_grant, item, public_keys=public_keys, now=now,
+                watermark=watermark, clock_watermark=clock_watermark,
+                expected_release_digest=expected_release_digest,
+                expected_contract_digest=expected_contract_digest,
+                expected_priority_binding_digest=expected_priority_binding_digest,
+                expected_scope_digest=expected_scope_digest,
+                expected_executor_id=expected_executor_id,
+                population_external_ids=population_ids)
+            if not ok:
+                return False, item_code
+            if capacity_ok is not None and not capacity_ok(item):
+                return False, "STOP-MEDIA-CAPACITY"
+            return True, "OK"
+
+        result = capture_details(
+            products, fetch, slice_size=slice_size, known=known,
+            regulator=regulator, authorize=authorize, ledger=ledger,
+            max_attempts_per_product=attempts,
+            slice_memory_budget_bytes=slice_memory_budget_bytes,
+            burst_deadline_seconds=burst_deadline_seconds)
+        result["kind"] = "detail"
+        if auth_result.grant is not None:
+            result["auth"] = {
+                "authorization_id": auth_result.authorization_id,
+                "sequence": auth_result.sequence,
+                "digest": auth_result.digest,
+                "code": "OK",
+            }
+        result["checkpoint_sealed"] = result.get("stop_code") is not None
+        result["checkpoint"] = make_checkpoint(
+            authorization_id=auth_result.authorization_id,
+            sequence=auth_result.sequence,
+            grant_digest_value=auth_result.digest,
+            scope_digest_value=auth_result.grant["scope_digest"]
+            if auth_result.grant else None,
+            population_sha256=population_sha,
+            cursor_identity=(result["results"][-1]["external_id"]
+                             if result["results"] else None),
+            ledger=ledger, regulator=regulator, watermark=watermark)
+        return result
+    finally:
+        if lock_acquired and run_lock is not None:
+            run_lock.release()
 
 
-def capture_authorized(products, fetch, policy, census_policy, *, now: int,
-                       charged_day: int = 0, charged_total: int = 0,
-                       charged_details_total: int = 0,
-                       expected_digest: str | None = None,
-                       known=None):
-    """End-to-end gate: zero calls unless the written authorization is current."""
-    from .media_references import capture_details
-
-    limit = details_per_window(
-        policy, census_policy, now=now, charged_day=charged_day,
-        charged_total=charged_total, charged_details_total=charged_details_total,
-        expected_digest=expected_digest)
-    return capture_details(products, fetch, details_per_window=limit, known=known)
+def _grant_store(grant):
+    try:
+        return grant["scope"]["store"]
+    except Exception:  # noqa: BLE001 - malformed grant fails closed downstream
+        return None
