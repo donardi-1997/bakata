@@ -6,6 +6,18 @@ its pinned VersionId, a create-only claim is won by verified CAS, local claim
 custody and the durable entry mark are written, and only then does the fixed
 observe profile run. A restart, a lost acknowledgement or a second poller can
 never re-execute it (``sol-host-agent-design.md`` §4).
+
+Executor execution additionally requires a per-operation narrowed client:
+``session_policy_client_factory(operation)`` must return a client whose
+session was imposed with the exact session policy for that operation
+(``host_agent_session_policy.build_session_policy``). It is invoked after
+the slot re-read and the supported-operation checks, before the receipt
+read, approval read, claim, artifact read or receipt write. When the
+factory is missing, returns ``None`` or fails, the delivery is ``blocked``
+with reason ``session-policy-unavailable`` and nothing is claimed or
+executed -- the wider base client used for the exact slot read is never
+silently reused for executor inputs/outputs. The poller signal path never
+builds an Agent, so it never invokes the factory.
 """
 import datetime as dt
 
@@ -52,7 +64,7 @@ class Agent:
     def __init__(self, identity, slot_reader, approval_reader, claim_store,
                  local_state, receipt_store, observe_profile, *, now, monotonic,
                  skew=dt.timedelta(0), max_skew_seconds=5.0, stage_executor=None,
-                 stage_only=False):
+                 stage_only=False, session_policy_client_factory=None):
         self.identity = identity
         self.slot = slot_reader
         self.approvals = approval_reader
@@ -64,6 +76,10 @@ class Agent:
         # Privileged staging unit (--stage-only): deliveries of any other
         # type are skipped before any claim, quarantine or entry mark.
         self.stage_only = stage_only
+        # Required for any claimed/executed delivery (fail closed when
+        # absent or failing); see module docstring. Injected so offline
+        # tests can record the exact policy handed to the provider.
+        self.session_policy_client_factory = session_policy_client_factory
         self.clock = ClockGuard(now, monotonic, max_skew_seconds=max_skew_seconds)
         self.skew = skew
 
@@ -100,6 +116,33 @@ class Agent:
             # never a raw exception escaping process() (crash-loop).
             return _outcome("blocked", operation, reason="local-state-invalid")
 
+    def _narrowed_client(self, operation):
+        """Swap executor stores to the per-operation narrowed client.
+
+        Returns the client, or ``None`` (fail closed) when no factory is
+        configured, the factory fails/returns ``None``, or a store cannot
+        be pointed at the narrowed client. The slot reader is deliberately
+        not swapped: it serves only the exact slot reads already done.
+        """
+        factory = self.session_policy_client_factory
+        if factory is None:
+            return None
+        try:
+            client = factory(operation)
+        except Exception:
+            return None
+        if client is None:
+            return None
+        stores = [self.approvals, self.claims, self.receipts]
+        if self.stage is not None and hasattr(self.stage, "client"):
+            stores.append(self.stage)
+        try:
+            for store in stores:
+                store.client = client
+        except Exception:
+            return None
+        return client
+
     def _locked(self, delivery):
         operation = delivery.operation
         try:
@@ -127,6 +170,9 @@ class Agent:
             # release.install, backup.publish and an unwired release.stage:
             # declared contracts only. Refuse before any claim exists.
             return self._quarantine("operation-declared-not-implemented", delivery)
+        if self._narrowed_client(operation) is None:
+            return _outcome("blocked", operation,
+                            reason="session-policy-unavailable")
         try:
             existing = self.receipts.read(operation["operation_id"])
         except ValueError:

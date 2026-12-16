@@ -248,12 +248,17 @@ def make_agent(s3, root, *, locks=None, fsync=None, observe_fn=None, clock=None,
         calls.append(op)
         return stub_observation(op, clock)
 
+    # Offline narrowed-session double: Agent now fails closed without a
+    # per-operation factory, so the fake provider returns the same fake
+    # store (policy construction itself is covered in
+    # test_bci_host_agent_session_policy.py and the poll-signal sandbox).
     agent = runtime.Agent(
         identity.HostIdentity(HOST, 1),
         slot.SlotReader(s3, HOST), slot.ApprovalReader(s3, HOST),
         claim.ClaimStore(s3, HOST), local, receipt.ReceiptStore(s3, HOST),
         observe_fn or default_observe, now=clock.now, monotonic=clock.monotonic,
-        stage_executor=stage_executor, stage_only=stage_only)
+        stage_executor=stage_executor, stage_only=stage_only,
+        session_policy_client_factory=lambda operation: s3)
     return agent, local, clock, calls
 
 
@@ -814,6 +819,16 @@ class SlotTests(unittest.TestCase):
             for forbidden in ("list_objects", "list_object_versions",
                               "assume_role", "send_command", "ssm_client"):
                 self.assertNotIn(forbidden, text, name)
+        # The one reviewed exception: the executor-only narrowed-session
+        # provider in host_agent_session_policy.py, which must always pass
+        # the exact built policy as Policy= and never serve the poller.
+        session_text = (AGENT_DIR / "host_agent_session_policy.py").read_text(
+            encoding="utf-8")
+        self.assertIn("assume_role", session_text)
+        self.assertIn("Policy=policy_json", session_text)
+        self.assertNotIn("host_agent_session_policy",
+                         (AGENT_DIR / "host_agent_poll_signal.py").read_text(
+                             encoding="utf-8"))
 
 
 class ClaimAndReceiptTests(unittest.TestCase):

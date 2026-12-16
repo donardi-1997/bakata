@@ -13,7 +13,8 @@
     "Owner authorization is required before creating any role, Roles Anywhere trust anchor/profile, certificate, bucket Deny guard or host unit; none is granted by this proposal.",
     "A dedicated Host Agent PKI (its own CA generation, CNs and custody) must be issued under a reviewed ceremony; the Intelligence reader CA/certificate and the SSM agent session are not reusable substitutes.",
     "The bucket-policy Deny guards for observability/host-agent/bakata-prod-4gb/* listed in pending_bucket_guards_not_applied must be applied by a separately authorized change before live use.",
-    "implemented offline (`poll-signal`); live accreditation (A-2/A-5/A-12) pending, so the split units remain templates, not an accredited install."
+    "implemented offline (`poll-signal`); live accreditation (A-2/A-5/A-12) pending, so the split units remain templates, not an accredited install.",
+    "session narrowing por operation_id implementado offline (`host_agent_session_policy.py`: policy exacta por operacion con claves fijadas de approval/artifact/claim/receipt, validada como subconjunto de esta identity policy; hook fail-closed en runtime/CLI con proveedor inyectado/fake en tests); la imposicion efectiva por Roles Anywhere/STS en vivo sigue siendo gate de acreditacion viva (A-2/A-5/A-12), junto con binario signer, PKI, unidades e instalacion."
   ],
   "roles": {
     "poller": {
@@ -236,7 +237,7 @@
             "Sid": "ReadPinnedApprovalVersions",
             "Effect": "Allow",
             "Action": "s3:GetObjectVersion",
-            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/approvals/*",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/approvals/${operation_id}.json",
             "Condition": {
               "StringEquals": {
                 "s3:ResourceAccount": "765761474007"
@@ -247,7 +248,7 @@
             "Sid": "ReadPinnedArtifactVersions",
             "Effect": "Allow",
             "Action": "s3:GetObjectVersion",
-            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/artifacts/*",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/artifacts/${artifact_digest}.zip",
             "Condition": {
               "StringEquals": {
                 "s3:ResourceAccount": "765761474007"
