@@ -40,10 +40,15 @@ function expectThrow(callable $fn,string $class,?string $message,string $label):
 final class MediaFakeWpdb
 {
     public string $prefix='wp_';
+    public string $posts='wp_posts';
+    public string $postmeta='wp_postmeta';
     public string $last_error='';
     public array $observations=[];
     public array $references=[];
     public array $campaigns=[];
+    public array $postRows=[];
+    public array $postmetaRows=[];
+    public int $attachmentQueries=0;
     public array $tables=[];
     public array $locks=[];
     public int $lockAttempts=0;
@@ -191,6 +196,24 @@ final class MediaFakeWpdb
     public function get_results($query,$output=null)
     {
         $this->last_error='';$q=(string)$query;
+        if (str_contains($q,'_bakata_dropi_photo_key')&&str_contains($q,'pm.meta_value IN')) {
+            ++$this->attachmentQueries;
+            if (preg_match("/pm.meta_value IN \(([^)]*)\)/",$q,$m)!==1) return [];
+            preg_match_all("/'([a-f0-9]{64})'/",$m[1],$h);
+            $hashes=array_fill_keys($h[1],true);
+            $rows=[];
+            foreach ($this->postmetaRows as $meta) {
+                if (($meta['meta_key']??null)!=='_bakata_dropi_photo_key'
+                    ||!isset($hashes[$meta['meta_value']??''])) continue;
+                $post=$this->postRows[$meta['post_id']]??null;
+                if (!is_array($post)) continue;
+                $rows[]=['photo_key'=>$meta['meta_value'],'attachment_id'=>(string)$post['ID'],
+                    'post_type'=>$post['post_type'],'post_status'=>$post['post_status'],
+                    'post_mime_type'=>$post['post_mime_type']];
+            }
+            usort($rows,static fn($a,$b)=>(int)$a['attachment_id']<=>(int)$b['attachment_id']);
+            return $rows;
+        }
         if (str_contains($q,'LEFT JOIN')) {
             ++$this->joinQueries;
             preg_match_all("/'([a-f0-9]{64})'/",$q,$m);
@@ -332,6 +355,13 @@ function seedLatest(MediaFakeWpdb $db,array $payload,string $at): array
     $db->observations[]=['identity'=>$identity,'observed_at'=>$at,'payload'=>$json,
         'digest'=>hash('sha256',$json),'operator_id'=>1];
     return [$identity,$json];
+}
+function seedAttachment(MediaFakeWpdb $db,int $id,string $url,string $mime='image/jpeg',
+    string $type='attachment',string $status='inherit'): void
+{
+    $db->postRows[$id]=['ID'=>$id,'post_type'=>$type,'post_status'=>$status,'post_mime_type'=>$mime];
+    $db->postmetaRows[]=['post_id'=>$id,'meta_key'=>'_bakata_dropi_photo_key',
+        'meta_value'=>hash('sha256',$url)];
 }
 function fixture(string $external='900001',string $supplier='1',int $cdn=2,int $api=0,
     array $campaignOverrides=[],array $refOverrides=[]): array
@@ -636,6 +666,132 @@ ck($db->joinQueries===$joins+1,'seam performs one batched read');
 $seam=Media::funnelImages([$identity],$now,static fn(string $url): string=>'https://evil.example/x.jpg');
 ck($seam[$identity]['status']==='pending','seam rejects remote resolver refs');
 echo "Media funnel image seam data shape PASS\n";
+
+// --- Default WordPress local resolver: one batched attachment lookup, fail-closed.
+$cdnA='https://d39ru7awumhhs2.cloudfront.net/products/900020/img-0.jpg';
+$cdnB='https://d39ru7awumhhs2.cloudfront.net/products/900020/img-1.jpg';
+$GLOBALS['media_options']=[];
+ck(Media::enabled()===false,'media is disabled by default');
+ck(Media::localAttachments([$cdnA])===[],'resolver is a no-op outside WordPress');
+$db=freshDb();
+ck(Media::localAttachments([])===[]&&$db->attachmentQueries===0,'empty batch does not query');
+ck(Media::localAttachments(['https://api.dropi.co/storage/900020/x.jpg'])===[],'api host is never looked up');
+ck(Media::localAttachments(['http://d39ru7awumhhs2.cloudfront.net/a.jpg'])===[],'non-https URL is rejected');
+ck(Media::localAttachments(['https://d39ru7awumhhs2.cloudfront.net/a.jpg?token=x'])===[],'query URL is rejected');
+ck(Media::localAttachments(['https://user:pass@d39ru7awumhhs2.cloudfront.net/a.jpg'])===[],'userinfo URL is rejected');
+ck($db->attachmentQueries===0,'rejected URLs never reach the lookup');
+$GLOBALS['media_options'][Media::ENABLED_OPTION]=false;
+ck(Media::localAttachments([$cdnA])===[]&&$db->attachmentQueries===0,'disabled media never resolves');
+$GLOBALS['media_options'][Media::ENABLED_OPTION]=true;
+
+$db=freshDb();seedAttachment($db,42,$cdnA);
+ck(Media::localAttachments([$cdnA,$cdnB])===[hash('sha256',$cdnA)=>42],'existing attachment maps by URL hash');
+ck(Media::localAudit()['queries']===1&&$db->attachmentQueries===1,'one batched query for the whole batch');
+
+$db=freshDb();seedAttachment($db,43,$cdnA,'application/pdf');
+ck(Media::localAttachments([$cdnA])===[],'non-image attachment is rejected');
+ck(Media::localAudit()['rejected_rows']===1,'non-image rejection is audited');
+
+$db=freshDb();seedAttachment($db,44,$cdnA,'image/jpeg','product');
+ck(Media::localAttachments([$cdnA])===[],'non-attachment post type is rejected');
+
+$db=freshDb();seedAttachment($db,45,$cdnA,'image/jpeg','attachment','trash');
+ck(Media::localAttachments([$cdnA])===[],'trashed attachment is rejected');
+
+$db=freshDb();seedAttachment($db,0,$cdnA);
+ck(Media::localAttachments([$cdnA])===[],'non-positive attachment id is rejected');
+
+$db=freshDb();$db->postmetaRows[]=['post_id'=>99,'meta_key'=>'_bakata_dropi_photo_key',
+    'meta_value'=>hash('sha256',$cdnA)];
+ck(Media::localAttachments([$cdnA])===[],'meta without an existing post is rejected');
+
+$db=freshDb();seedAttachment($db,46,$cdnA);seedAttachment($db,47,$cdnA);
+ck(Media::localAttachments([$cdnA])===[],'multiple attachments for one hash fail closed');
+ck(Media::localAudit()['ambiguous']===1,'ambiguity is audited');
+
+$db=freshDb();seedAttachment($db,48,$cdnA);
+$db->postmetaRows[]=['post_id'=>48,'meta_key'=>'_bakata_dropi_photo_key','meta_value'=>hash('sha256',$cdnA)];
+ck(Media::localAttachments([$cdnA])===[hash('sha256',$cdnA)=>48],'duplicate rows of one attachment are not ambiguous');
+
+$db=freshDb();$many=[];
+for ($i=0;$i<80;$i++) $many[]='https://d39ru7awumhhs2.cloudfront.net/products/900021/img-'.$i.'.jpg';
+ck(Media::localAttachments($many)===[]&&$db->attachmentQueries===1,'80 hashes still fit one bounded query');
+$db=freshDb();$many=[];
+for ($i=0;$i<150;$i++) $many[]='https://d39ru7awumhhs2.cloudfront.net/products/900021/img-'.$i.'.jpg';
+seedAttachment($db,50,$many[0]);
+ck(Media::localAttachments($many)===[hash('sha256',$many[0])=>50],'large batch maps its attachment');
+ck($db->attachmentQueries===2,'150 hashes use two bounded chunks');
+echo "Media local attachment resolver batch, validation and ambiguity PASS\n";
+
+// --- Seam integration: the default resolver maps a page in one lookup.
+$db=freshDb();[$identity,$payloadJson]=seedLatest($db,observationPayload('900022'),$sourceAt);
+[$c,$r]=fixture('900022');
+Media::persist($c,$r);
+$GLOBALS['media_options'][Media::ACTIVE_CAMPAIGN_OPTION]=$c['campaign_id'];
+seedAttachment($db,60,$r[0]['url']);
+$joins=$db->joinQueries;
+$seam=Media::funnelImages([$identity],$now);
+ck($seam[$identity]['status']==='available'&&$seam[$identity]['main']==='60'
+    &&$seam[$identity]['gallery']===[],'default resolver maps the local attachment');
+ck($db->joinQueries===$joins+1&&$db->attachmentQueries===1,'seam uses one media read and one attachment lookup');
+seedAttachment($db,61,$r[1]['url']);
+$seam=Media::funnelImages([$identity],$now);
+ck($seam[$identity]['main']==='60'&&$seam[$identity]['gallery']===['61'],'gallery keeps reference order');
+ck($db->attachmentQueries===2,'one attachment lookup per page');
+
+$db=freshDb();[$identity,$payloadJson]=seedLatest($db,observationPayload('900023'),$sourceAt);
+[$c,$r]=fixture('900023','1',0,1);
+Media::persist($c,$r);
+$GLOBALS['media_options'][Media::ACTIVE_CAMPAIGN_OPTION]=$c['campaign_id'];
+$seam=Media::funnelImages([$identity],$now);
+ck($seam[$identity]['status']==='pending'&&$db->attachmentQueries===0,'api-only references never reach the resolver');
+
+$db=freshDb();[$identity,$payloadJson]=seedLatest($db,observationPayload('900024'),$sourceAt);
+[$c,$r]=fixture('900024');
+Media::persist($c,$r);
+$GLOBALS['media_options'][Media::ACTIVE_CAMPAIGN_OPTION]=$c['campaign_id'];
+seedAttachment($db,62,$r[0]['url'],'application/pdf');
+ck(Media::funnelImages([$identity],$now)[$identity]['status']==='pending','non-image attachment stays pending');
+
+$db=freshDb();[$identity,$payloadJson]=seedLatest($db,observationPayload('900025'),$sourceAt);
+[$c,$r]=fixture('900025');
+Media::persist($c,$r);
+$GLOBALS['media_options'][Media::ACTIVE_CAMPAIGN_OPTION]=$c['campaign_id'];
+seedAttachment($db,63,$r[0]['url']);seedAttachment($db,64,$r[0]['url']);
+ck(Media::funnelImages([$identity],$now)[$identity]['status']==='pending','ambiguous attachment stays pending');
+
+$db=freshDb();[$identity,$payloadJson]=seedLatest($db,observationPayload('900026'),$sourceAt);
+[$c,$r]=fixture('900026');
+Media::persist($c,$r);
+$GLOBALS['media_options'][Media::ACTIVE_CAMPAIGN_OPTION]=$c['campaign_id'];
+seedAttachment($db,65,$r[0]['url']);
+$GLOBALS['media_options'][Media::ENABLED_OPTION]=false;
+ck(Media::funnelImages([$identity],$now)[$identity]['status']==='pending'
+    &&$db->attachmentQueries===0,'disabled media stays pending without lookup');
+
+$db=freshDb();[$identity,$payloadJson]=seedLatest($db,observationPayload('900027'),$sourceAt);
+[$c,$r]=fixture('900027');
+Media::persist($c,$r);
+$GLOBALS['media_options'][Media::ACTIVE_CAMPAIGN_OPTION]=$c['campaign_id'];
+seedAttachment($db,66,$r[0]['url']);
+$db->campaigns[0]['ignored']=1;
+ck(Media::funnelImages([$identity],$now)[$identity]['status']==='pending'
+    &&$db->attachmentQueries===0,'ignored campaign stays pending without lookup');
+
+$db=freshDb();$pageIds=[];
+for ($i=0;$i<8;$i++) {
+    $external=(string)(900030+$i);
+    [$pageIdentity,$payloadJson]=seedLatest($db,observationPayload($external),$sourceAt);
+    [$pageCampaign,$pageRefs]=fixture($external);
+    Media::persist($pageCampaign,$pageRefs);
+    seedAttachment($db,100+$i,$pageRefs[0]['url']);
+    $pageIds[]=$pageIdentity;
+}
+$GLOBALS['media_options'][Media::ACTIVE_CAMPAIGN_OPTION]=$pageCampaign['campaign_id'];
+$seam=Media::funnelImages($pageIds,$now);
+ck(count(array_filter($seam,static fn($entry)=>$entry['status']==='available'))===8,'every identity of the page resolves');
+ck($db->attachmentQueries===1,'one attachment lookup for the whole page, not one per card');
+echo "Media local resolver seam integration PASS\n";
 
 // --- A complete detail with no usable image is archived as no_disponible and read via LEFT JOIN.
 $db=freshDb();[$identity,$payloadJson]=seedLatest($db,observationPayload('900010'),$sourceAt);
