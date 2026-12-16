@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -232,6 +232,307 @@ class ReaderPkiTests(unittest.TestCase):
             _s2, _i2, _c, receipt2 = self._issued(root, vault, priv,
                                                   op_id="op-issue-2", now=NOW)
             self.assertNotEqual(receipt2["leaf_serial"], receipt["leaf_serial"])
+
+    # REC-4 watchdog: unified per-identity expiry report -------------------
+    def _host_expiry_dest(self, root, name, ca_days, leaf_days, crl_days,
+                          crl_number=7):
+        """Manual host fixture (public files only, no key) at NOW-relative
+        expiries; the serials/dates below never touch real material."""
+        check = issuer_pki.trunc(NOW)
+        ca_key = ec.generate_private_key(ec.SECP256R1())
+        ca_cn = "bakata-prod-dropi-reader-ca-20261207-g01"
+        ca = (x509.CertificateBuilder().subject_name(issuer_pki.name(ca_cn))
+              .issuer_name(issuer_pki.name(ca_cn))
+              .public_key(ca_key.public_key()).serial_number(0xCA01)
+              .not_valid_before(check - timedelta(days=1))
+              .not_valid_after(check + timedelta(days=ca_days))
+              .sign(ca_key, hashes.SHA256()))
+        leaf_key = ec.generate_private_key(ec.SECP256R1())
+        leaf = (x509.CertificateBuilder()
+                .subject_name(issuer_pki.name(issuer_pki.LEAF_CN))
+                .issuer_name(ca.subject)
+                .public_key(leaf_key.public_key()).serial_number(0x1EAF01)
+                .not_valid_before(check - timedelta(days=1))
+                .not_valid_after(check + timedelta(days=leaf_days))
+                .sign(ca_key, hashes.SHA256()))
+        crl = (x509.CertificateRevocationListBuilder()
+               .issuer_name(ca.subject)
+               .last_update(check - timedelta(days=1))
+               .next_update(check + timedelta(days=crl_days))
+               .add_extension(x509.CRLNumber(crl_number), critical=False)
+               .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(
+                   ca_key.public_key()), critical=False)
+               .sign(ca_key, hashes.SHA256()))
+        dest = root / name
+        (dest / "client").mkdir(parents=True)
+        (dest / "ca.pem").write_bytes(ca.public_bytes(
+            serialization.Encoding.PEM))
+        (dest / "client" / "client.pem").write_bytes(leaf.public_bytes(
+            serialization.Encoding.PEM))
+        (dest / "crl.pem").write_bytes(crl.public_bytes(
+            serialization.Encoding.PEM))
+        return dest, check
+
+    @staticmethod
+    def _identities(out, kind):
+        return [i for i in out["identities"] if i["identity_kind"] == kind]
+
+    def test_rec4_host_buckets_crl_always_order_and_legacy_warn(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-rec4-host-") as td:
+            root = Path(td)
+            # Clean far-future tree: CRL reported (never threshold-only),
+            # no alert, recommended exit 0, legacy fields intact.
+            dest, check = self._host_expiry_dest(root, "far", 300, 200, 200)
+            out = host.check_expiry(dest, now=check)
+            self.assertEqual(out["alert_count"], 0)
+            self.assertEqual(out["alert_exit_recommended"], 0)
+            self.assertTrue({"state", "alert_count", "alerts", "ca_sha256",
+                             "leaf_serial", "activation", "aws_calls",
+                             "provider_calls"} <= set(out))
+            self.assertEqual({i["identity_kind"] for i in out["identities"]},
+                             {"ca", "leaf", "crl"})
+            self.assertTrue(all(i["alert_bucket"] == "none"
+                                for i in out["identities"]))
+            self.assertTrue(all(i["expires_at_utc"].endswith("Z")
+                                for i in out["identities"]))
+            self.assertTrue(all(i["generation"] == 1
+                                for i in out["identities"]))
+            self.assertTrue(all(i["ca_fingerprint"] == out["ca_sha256"]
+                                for i in out["identities"]))
+            crl_row = self._identities(out, "crl")[0]
+            self.assertEqual(crl_row["crl_number"], 7)
+            self.assertEqual(crl_row["next_update_utc"],
+                             crl_row["expires_at_utc"])
+            self.assertEqual(crl_row["next_update_utc"],
+                             issuer_pki.iso_z(check + timedelta(days=200)))
+            self.assertEqual(out["crl_number"], 7)
+            self.assertEqual(out["checked_at_utc"], issuer_pki.iso_z(check))
+            # Every REC-4 bucket per type fires exactly one alert.
+            scenarios = [
+                ("leaf", 30, "D-30"), ("leaf", 14, "D-14"),
+                ("leaf", 7, "D-7"), ("leaf", 1, "D-1"),
+                ("leaf", -1, "expired"),
+                ("ca", 120, "D-120"), ("ca", 90, "D-90"), ("ca", 30, "D-30"),
+                ("ca", -1, "expired"),
+                ("crl", 30, "D-30"), ("crl", 14, "D-14"), ("crl", 7, "D-7"),
+                ("crl", -1, "expired"),
+            ]
+            far = {"ca": 300, "leaf": 200, "crl": 200}
+            for idx, (kind, days, bucket) in enumerate(scenarios):
+                kw = dict(far, **{kind: days})
+                dest_i, _ = self._host_expiry_dest(
+                    root, "s%d" % idx, kw["ca"], kw["leaf"], kw["crl"])
+                out_i = host.check_expiry(dest_i, now=check)
+                rows = self._identities(out_i, kind)
+                self.assertEqual(len(rows), 1, (kind, bucket))
+                self.assertEqual(rows[0]["alert_bucket"], bucket)
+                self.assertEqual(rows[0]["expired"], bucket == "expired")
+                self.assertEqual(rows[0]["days_remaining"], days)
+                fired = [a for a in out_i["alerts"]
+                         if a["identity_kind"] == kind]
+                self.assertEqual(len(fired), 1, (kind, bucket))
+                self.assertEqual(fired[0]["subject"], kind)
+                self.assertEqual(fired[0]["not_after"],
+                                 rows[0]["expires_at_utc"])
+                self.assertEqual(fired[0]["days_remaining"], days)
+                if kind == "leaf":
+                    self.assertEqual(out_i["leaf_serial"], "1eaf01")
+                    self.assertEqual(fired[0]["serial"], "1eaf01")
+                if kind == "crl":
+                    self.assertEqual(fired[0]["crl_number"], 7)
+                # Actionable (<=D-30 or expired) drives recommended exit;
+                # a lone CA D-120/D-90 alert stays exit 0 by design.
+                actionable = bucket in ("expired", "D-1", "D-7", "D-14",
+                                        "D-30")
+                self.assertEqual(out_i["alert_exit_recommended"],
+                                 1 if actionable else 0, (kind, bucket))
+            # Stable most-urgent-first ordering across repeated calls.
+            dest_o, _ = self._host_expiry_dest(root, "ordered", 10, 2, 20)
+            first = host.check_expiry(dest_o, now=check)
+            second = host.check_expiry(dest_o, now=check)
+            self.assertEqual(first, second)
+            self.assertEqual([a["subject"] for a in first["alerts"]],
+                             ["leaf", "ca", "crl"])
+            self.assertEqual([a["days_remaining"] for a in first["alerts"]],
+                             [2, 10, 20])
+            # Legacy warn_days still widens (bucket stays "none", exit 0).
+            dest_w, _ = self._host_expiry_dest(root, "wide", 300, 45, 200)
+            wide = host.check_expiry(dest_w, now=check, warn_days=60)
+            self.assertEqual([a["subject"] for a in wide["alerts"]], ["leaf"])
+            self.assertEqual(wide["alerts"][0]["alert_bucket"], "none")
+            self.assertEqual(wide["alert_exit_recommended"], 0)
+            # A CRL row with no future nextUpdate (None) is expired.
+            none_row = issuer_pki.expiry_identity(
+                "crl", generation=1, serial=None, ca_fingerprint="0" * 64,
+                expires_at=None, now=check, crl_number=9)
+            self.assertEqual(none_row["alert_bucket"], "expired")
+            self.assertTrue(none_row["expired"])
+            self.assertIsNone(none_row["days_remaining"])
+            _, none_alerts, rec = issuer_pki.finalize_expiry_identities(
+                [none_row], check)
+            self.assertEqual(len(none_alerts), 1)
+            self.assertEqual(rec, 1)
+
+    def test_rec4_vault_buckets_crl_missing_and_dedupe(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-rec4-vault-") as td:
+            root = Path(td)
+            vault, _pub, priv, _c2, _init = self._vault(root)
+            _staging, _issued, _csr, receipt = self._issued(
+                root, vault, priv)
+            inv = issuer_pki.load_inventory(vault)
+            ca = issuer_pki.load_ca(vault)
+            _, ca_end = issuer_pki.validity(ca)
+            entry = issuer_pki.find_entry(inv, receipt["leaf_serial"])
+            leaf_end = issuer_pki._aware_utc(
+                datetime.fromisoformat(entry["not_after"]))
+            crl = x509.load_pem_x509_crl((vault / "crl.pem").read_bytes())
+            _, crl_next = issuer_pki.crl_validity(crl)
+            base = issuer_pki.op_check_expiry(vault, now=NOW)
+            self.assertTrue({"state", "alerts", "alert_count", "ca_sha256",
+                             "ca_days_remaining", "crl_number",
+                             "ledger_sha256", "schema", "environment",
+                             "activation", "aws_calls", "provider_calls"}
+                            <= set(base))
+            self.assertEqual(base["alert_count"], 0)
+            self.assertEqual(base["alert_exit_recommended"], 0)
+            self.assertEqual(base["ca_days_remaining"],
+                             (ca_end - issuer_pki.trunc(NOW)).days)
+            self.assertEqual({i["identity_kind"] for i in base["identities"]},
+                             {"ca", "leaf", "crl"})
+            crl_row = self._identities(base, "crl")[0]
+            self.assertEqual(crl_row["crl_number"], inv["crl_number"])
+            self.assertEqual(crl_row["next_update_utc"],
+                             issuer_pki.iso_z(crl_next))
+            self.assertEqual(base["crl_next_update_utc"],
+                             crl_row["next_update_utc"])
+            leaf_row = self._identities(base, "leaf")[0]
+            self.assertEqual(leaf_row["serial"], receipt["leaf_serial"])
+            self.assertEqual(leaf_row["generation"], inv["generation"])
+            self.assertEqual(leaf_row["expires_at_utc"],
+                             issuer_pki.iso_z(leaf_end))
+            scenarios = [
+                ("leaf", leaf_end - timedelta(days=30), "D-30"),
+                ("leaf", leaf_end - timedelta(days=14), "D-14"),
+                ("leaf", leaf_end - timedelta(days=7), "D-7"),
+                ("leaf", leaf_end - timedelta(days=1), "D-1"),
+                ("leaf", leaf_end, "expired"),
+                ("ca", ca_end - timedelta(days=120), "D-120"),
+                ("ca", ca_end - timedelta(days=90), "D-90"),
+                ("ca", ca_end - timedelta(days=30), "D-30"),
+                ("ca", ca_end, "expired"),
+                ("crl", crl_next - timedelta(days=30), "D-30"),
+                ("crl", crl_next - timedelta(days=14), "D-14"),
+                ("crl", crl_next - timedelta(days=7), "D-7"),
+                ("crl", crl_next, "expired"),
+            ]
+            for kind, at, bucket in scenarios:
+                out = issuer_pki.op_check_expiry(vault, now=at)
+                rows = self._identities(out, kind)
+                self.assertEqual(len(rows), 1, (kind, bucket))
+                self.assertEqual(rows[0]["alert_bucket"], bucket)
+                self.assertTrue(all(i["expires_at_utc"] is None
+                                    or i["expires_at_utc"].endswith("Z")
+                                    for i in out["identities"]))
+                fired = [a for a in out["alerts"]
+                         if a["identity_kind"] == kind]
+                self.assertEqual(len(fired), 1, (kind, bucket))
+                self.assertEqual(fired[0]["subject"], kind)
+                self.assertEqual(fired[0]["days_remaining"],
+                                 rows[0]["days_remaining"])
+                if kind == "ca":
+                    self.assertEqual(fired[0]["ca_sha256"],
+                                     out["ca_sha256"])
+                if kind == "leaf":
+                    self.assertEqual(fired[0]["serial"],
+                                     receipt["leaf_serial"])
+                    self.assertEqual(fired[0]["op_id"], entry["op_id"])
+                if kind == "crl":
+                    self.assertEqual(fired[0]["crl_number"],
+                                     inv["crl_number"])
+                again = issuer_pki.op_check_expiry(vault, now=at)
+                self.assertEqual(out, again)
+            # Duplicate serial in the ledger alerts once, most urgent wins.
+            dup_at = leaf_end - timedelta(days=14)
+            inv2 = issuer_pki.load_inventory(vault)
+            dup = dict(entry)
+            dup["op_id"] = "op-duplicate"
+            dup["not_after"] = issuer_pki.iso_z(
+                leaf_end - timedelta(days=8))
+            inv2["entries"].append(dup)
+            issuer_pki.save_inventory(vault, inv2)
+            out_dup = issuer_pki.op_check_expiry(vault, now=dup_at)
+            leaf_rows = self._identities(out_dup, "leaf")
+            self.assertEqual(len(leaf_rows), 1)
+            self.assertEqual(leaf_rows[0]["alert_bucket"], "D-7")
+            leaf_fired = [a for a in out_dup["alerts"]
+                          if a["identity_kind"] == "leaf"]
+            self.assertEqual(len(leaf_fired), 1)
+            # Missing CRL file: ledger number reported, row expired.
+            (vault / "crl.pem").unlink()
+            out_missing = issuer_pki.op_check_expiry(vault, now=NOW)
+            gone_rows = self._identities(out_missing, "crl")
+            self.assertEqual(len(gone_rows), 1)
+            self.assertEqual(gone_rows[0]["alert_bucket"], "expired")
+            self.assertIsNone(gone_rows[0]["next_update_utc"])
+            self.assertEqual(gone_rows[0]["crl_number"], inv["crl_number"])
+            self.assertEqual(out_missing["alert_exit_recommended"], 1)
+
+    def test_rec4_cli_now_and_exit_codes(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-rec4-cli-") as td:
+            root = Path(td)
+            dest, check = self._host_expiry_dest(root, "host", 300, 7, 200)
+            script = str(SCRIPTS / "research_reader_pki_install.py")
+            r = run_cli([script, "check-expiry", "--dest", str(dest),
+                         "--now", issuer_pki.iso_z(check)], cwd=str(root))
+            self.assertEqual(r.returncode, 1, r.stderr + r.stdout)
+            out = json.loads(r.stdout)
+            self.assertEqual(out["alert_exit_recommended"], 1)
+            self.assertEqual(out["identities"][0]["identity_kind"], "leaf")
+            r0 = run_cli([script, "check-expiry", "--dest", str(dest),
+                          "--now", issuer_pki.iso_z(
+                              check - timedelta(days=100))],
+                         cwd=str(root))
+            self.assertEqual(r0.returncode, 0, r0.stderr + r0.stdout)
+            self.assertEqual(json.loads(r0.stdout)
+                             ["alert_exit_recommended"], 0)
+            naive = run_cli([script, "check-expiry", "--dest", str(dest),
+                             "--now", "2027-01-01T00:00:00"], cwd=str(root))
+            self.assertEqual(naive.returncode, 2)
+            # Vault CLI: injected clock drives buckets and the exit code.
+            pub = root / "r.pub"
+            pub.write_bytes(cls_pub(self.recipient))
+            vault = root / "vault"
+            r = run_cli([str(SCRIPTS / "research_reader_pki.py"), "init-ca",
+                         "--vault", str(vault), "--recipient", str(pub),
+                         "--recipient-pin", self.recipient_pin,
+                         "--generation", "1", "--op-id", "op-init-1",
+                         "--approval-ref", "approval-ca-1"], cwd=str(root))
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            init_out = json.loads(r.stdout)
+            ca_end = issuer_pki._aware_utc(
+                datetime.fromisoformat(init_out["ca_not_after"]))
+            clean_now = ca_end - timedelta(days=300)
+            r0 = run_cli([str(SCRIPTS / "research_reader_pki.py"),
+                          "check-expiry", "--vault", str(vault),
+                          "--now", issuer_pki.iso_z(clean_now)],
+                         cwd=str(root))
+            self.assertEqual(r0.returncode, 0, r0.stderr + r0.stdout)
+            clean = json.loads(r0.stdout)
+            self.assertEqual(clean["alert_exit_recommended"], 0)
+            self.assertIn("crl",
+                          {i["identity_kind"] for i in clean["identities"]})
+            self.assertNotIn("PRIVATE KEY", r0.stdout)
+            hot_now = ca_end - timedelta(days=10)
+            r1 = run_cli([str(SCRIPTS / "research_reader_pki.py"),
+                          "check-expiry", "--vault", str(vault),
+                          "--now", issuer_pki.iso_z(hot_now)],
+                         cwd=str(root))
+            self.assertEqual(r1.returncode, 1, r1.stderr + r1.stdout)
+            hot = json.loads(r1.stdout)
+            self.assertEqual(hot["alert_exit_recommended"], 1)
+            ca_rows = self._identities(hot, "ca")
+            self.assertEqual(ca_rows[0]["alert_bucket"], "D-30")
+            self.assertNotIn("PRIVATE KEY", r1.stdout)
 
     def test_install_rollback_restores_previous_generation(self):
         with temp_guard.exclusive_temp_dir(prefix="bk-reader-pki-rb-") as td:
