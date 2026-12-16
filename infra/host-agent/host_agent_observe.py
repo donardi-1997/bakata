@@ -7,7 +7,8 @@ the existing ``infra/prod4gb/bakata-prod-health`` timer already exports,
 closed schema: no raw logs, rows, hooks, argv or environment.
 
 ``bcs`` and ``scheduler-counts`` are declared in the Sol catalog but not wired
-here; they are a STOP. Release staging/install and backup publication are
+here; they are a STOP. ``release.stage`` is dispatched by the runtime to
+``host_agent_stage.py``; release installation and backup publication remain
 declared operation contracts, also a STOP in this increment.
 """
 import datetime as dt
@@ -264,8 +265,8 @@ def execute(operation, paths, runner=run_fixed_script, now=None):
         raise ObserveBlocked("unsupported-operation")
     profile = operation.get("parameters", {}).get("profile")
     if not catalog.profile_supported(profile):
-        # release.stage/install, backup.publish and bcs/scheduler-counts all
-        # stop here until their own reviewed phase.
+        # backup.publish and bcs/scheduler-counts stop here until their own
+        # reviewed phase; release.stage is dispatched by the runtime instead.
         raise ObserveBlocked("operation-declared-not-implemented")
     if profile == "host-health":
         return host_health(paths)

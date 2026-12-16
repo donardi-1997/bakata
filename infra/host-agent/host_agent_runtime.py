@@ -14,6 +14,7 @@ import host_agent_envelope as envelope
 import host_agent_observe as observe
 import host_agent_receipt as receipt
 import host_agent_slot as slot
+import host_agent_stage as stage
 import host_agent_state as state_module
 
 
@@ -50,7 +51,7 @@ def _outcome(state, operation=None, *, reason=None, executed=False, receipt_row=
 class Agent:
     def __init__(self, identity, slot_reader, approval_reader, claim_store,
                  local_state, receipt_store, observe_profile, *, now, monotonic,
-                 skew=dt.timedelta(0), max_skew_seconds=5.0):
+                 skew=dt.timedelta(0), max_skew_seconds=5.0, stage_executor=None):
         self.identity = identity
         self.slot = slot_reader
         self.approvals = approval_reader
@@ -58,6 +59,7 @@ class Agent:
         self.state = local_state
         self.receipts = receipt_store
         self.observe = observe_profile
+        self.stage = stage_executor
         self.clock = ClockGuard(now, monotonic, max_skew_seconds=max_skew_seconds)
         self.skew = skew
 
@@ -103,9 +105,13 @@ class Agent:
         if mark is not None and not envelope.newer(operation, *mark):
             return self._quarantine("replay-or-regression", delivery)
         profile = operation["parameters"].get("profile")
-        if (not catalog.operation_supported(operation["type"])
-                or not catalog.profile_supported(profile)):
-            # release.stage/install, backup.publish, bcs, scheduler-counts:
+        if operation["type"] == catalog.OBSERVE:
+            if not catalog.profile_supported(profile):
+                # bcs and scheduler-counts are declared contracts only.
+                return self._quarantine("operation-declared-not-implemented", delivery)
+        elif (not catalog.operation_supported(operation["type"])
+                or self.stage is None):
+            # release.install, backup.publish and an unwired release.stage:
             # declared contracts only. Refuse before any claim exists.
             return self._quarantine("operation-declared-not-implemented", delivery)
         try:
@@ -183,21 +189,39 @@ class Agent:
                                   "execution-deadline"):
             return self._receipt(operation, binding, "blocked",
                                  "execution-deadline-exceeded", started)
+        if operation["type"] == catalog.OBSERVE:
+            try:
+                observation = self.observe(operation)
+            except observe.ObserveBlocked as exc:
+                reason = str(exc) if str(exc) in receipt.BLOCKED_REASONS else "observe-blocked"
+                return self._receipt(operation, binding, "blocked", reason, started,
+                                     executed=True)
+            except observe.ObserveFailed as exc:
+                reason = str(exc) if str(exc) in receipt.FAILED_REASONS else "observe-failed"
+                return self._receipt(operation, binding, "failed", reason, started,
+                                     executed=True)
+            except Exception:
+                return self._receipt(operation, binding, "failed", "observe-failed",
+                                     started, executed=True)
+            return self._receipt(operation, binding, "succeeded", None, started,
+                                 observation=observation, executed=True)
         try:
-            observation = self.observe(operation)
-        except observe.ObserveBlocked as exc:
-            reason = str(exc) if str(exc) in receipt.BLOCKED_REASONS else "observe-blocked"
+            staged = self.stage.run(operation)
+        except stage.StageBlocked as exc:
+            reason = str(exc) if str(exc) in stage.BLOCKED_REASONS else "stage-blocked"
             return self._receipt(operation, binding, "blocked", reason, started,
                                  executed=True)
-        except observe.ObserveFailed as exc:
-            reason = str(exc) if str(exc) in receipt.FAILED_REASONS else "observe-failed"
+        except stage.StageFailed as exc:
+            reason = str(exc) if str(exc) in stage.FAILED_REASONS else "stage-failed"
             return self._receipt(operation, binding, "failed", reason, started,
                                  executed=True)
         except Exception:
-            return self._receipt(operation, binding, "failed", "observe-failed",
+            return self._receipt(operation, binding, "failed", "stage-failed",
                                  started, executed=True)
         return self._receipt(operation, binding, "succeeded", None, started,
-                             observation=observation, executed=True)
+                             observation=staged.accreditation,
+                             release_name=staged.release_name,
+                             release_digest=staged.release_digest, executed=True)
 
     def _blocked_from_mark(self, operation):
         try:
@@ -219,7 +243,8 @@ class Agent:
                              "entry-already-consumed", mark["marked_at"])
 
     def _receipt(self, operation, binding, state, reason, started, *,
-                 observation=None, executed=False):
+                 observation=None, release_name=None, release_digest=None,
+                 executed=False):
         try:
             now = self.clock.check()
         except envelope.Invalid:
@@ -231,7 +256,9 @@ class Agent:
         try:
             row = receipt.build(operation, binding, state=state, reason=reason,
                                 started_at=started, completed_at=now,
-                                observation=observation)
+                                observation=observation,
+                                release_name=release_name,
+                                release_digest=release_digest)
         except ValueError:
             return _outcome("blocked", operation, reason="receipt-invalid")
         try:

@@ -1,9 +1,9 @@
-# Offline MVP: pull-based Host Agent (phase 1, read-only)
+# Offline MVP: pull-based Host Agent (phase 1, read-only + offline staging)
 
-This directory is the **phase 1 (read-only) MVP** of the Host Agent described
-in `gen15-recovery-design/sol-host-agent-design.md` and
+This directory is the **phase 1 MVP** of the Host Agent described in
+`gen15-recovery-design/sol-host-agent-design.md` and
 `consolidated-operational-architecture.md` §3. It is implemented and tested
-**offline**: no AWS call, no IAM, no installation, no release operation and no
+**offline**: no AWS call, no IAM, no installation, no runtime switch and no
 change to SSM, the latch, PROD or the 4 GB host is included here.
 
 The pull protocol replaces only the transport. It keeps the same authority,
@@ -15,13 +15,14 @@ the same host lock/marker/journal (`docs/control-operations-runbook.md` §10).
 | Contract | Module | Notes |
 | --- | --- | --- |
 | Closed operation envelope, slot states, pinned approval | `host_agent_envelope.py` | Strict canonical JSON, ≤ 8 KiB, no extra fields, no caller-chosen path/bucket/host/command. |
-| Closed catalog v1 | `host_agent_catalog.py` | Only `observe`; `release.stage`, `release.install`, `backup.capture`, `backup.publish`, `bcs` and `scheduler-counts` are declared STOPs. |
+| Closed catalog v1 | `host_agent_catalog.py` | `observe` profiles plus `release.stage`; `release.install`, `backup.capture`, `backup.publish`, `bcs` and `scheduler-counts` are declared STOPs. |
 | Fixed-key slot and approval readers, backoff/jitter | `host_agent_slot.py` | One key derived from the host id; no `ListBucket`; `403/404/checksum missing` are unavailability, never an empty slot. |
 | Provisioned identity | `host_agent_identity.py` | `host_id` + `epoch` only from the root-owned registry. |
 | Durable local custody | `host_agent_state.py` | Exclusive non-blocking guard, create-only entry mark with `fsync` of file and directory before the effect, monotonic `(epoch, sequence)` high-water, quarantine by version/hash. |
 | Create-only claim with verified CAS | `host_agent_claim.py` | One PUT attempt with `IfNoneMatch: "*"`; conflict/timeout/lost ACK transfer no authority. |
 | Observe profiles | `host_agent_observe.py` | `host-health` reads the documents produced by `infra/prod4gb/bakata-prod-health`; `release-state` reuses `scripts/bakata_ops_ssm.build_observe_script()`; `backup-status` reuses `scripts/backup_status.status()`. |
-| Create-only receipt, no SSM fields | `host_agent_receipt.py` | `succeeded`/`blocked`/`failed`, `deployment_verified=false`, `execution_authorized=false`; mirrors the transport discipline of `infra/ops-control/release_receipt_transport.py` because the v1 receipt is SSM-bound. |
+| Offline `release.stage` | `host_agent_stage.py` | One pinned artifact read by `VersionId`, bounded/validated ZIP, quota, derived manifest, custodied policy/executor package, verified predecessor, exactly one immutable release. No switch, no WordPress start, no CID consumption, no latch. |
+| Create-only receipt, no SSM fields | `host_agent_receipt.py` | `succeeded`/`blocked`/`failed`, `deployment_verified=false`, `execution_authorized=false`; stage receipts carry the accredited release name/digest. Mirrors the transport discipline of `infra/ops-control/release_receipt_transport.py` because the v1 receipt is SSM-bound. |
 | Single-use runtime | `host_agent_runtime.py` | Re-reads the current slot under the guard, checks clock/window/epoch/sequence, reads the approval pin, claims, marks the entry, executes once, seals the receipt. |
 | CLI | `host_agent_cli.py` | `poll`, `run`, `status`; no role assumption and no SSM client. |
 | systemd template (not installed) | `systemd/bakata-host-agent@.service` | Unprivileged user, hardened unit; `%i` selects an optional environment file. |
@@ -33,11 +34,41 @@ observability/host-agent/<host-id>/slot.json
 observability/host-agent/<host-id>/approvals/<operation_id>.json
 observability/host-agent/<host-id>/claims/<operation_id>.json
 observability/host-agent/<host-id>/receipts/<operation_id>.json
+observability/host-agent/<host-id>/artifacts/<composite-digest>.zip
 ```
 
 The bucket, account, region and key templates are constants in
 `host_agent_slot.py` (they must match `scripts/bakata_ops_targets.py`; a test
 enforces it). Nothing in the payload can change them.
+
+## `release.stage` parameters (closed)
+
+Exactly the Sol §3 pins, no path, bucket, host, command or URL:
+
+```
+sha                     40-hex source commit (must equal manifest.source_commit)
+ci_run_id, ci_run_attempt                 positive integers
+bpr_run_id, bpr_run_attempt,
+bpr_artifact_id                           positive integers
+bpr_artifact_digest      64-hex (manifest.bpr_artifact_sha256)
+composite_digest        64-hex (artifact object SHA-256)
+composite_version       opaque S3 VersionId of that object
+composite_bytes         positive integer size of that object
+manifest_digest         64-hex (SHA-256 of runtime-manifest.json)
+migration_policy_digest 64-hex (exact bytes of the custodied policy)
+executor_package_digest 64-hex (exact bytes of the package manifest)
+correlation_id          64-hex reference to the future release (not consumed)
+operation_id            64-hex, equal to the envelope operation id
+```
+
+`host_agent_stage.py` enforces 64 MiB compressed / 256 MiB expanded / 4096
+files / 10 minutes / at least 2 GiB free; rejects symlinks, traversal,
+duplicates, non-allowlisted names and quota overflow; re-derives the manifest
+from the extracted bytes; requires the custodied `bakata-migration-policy-v1`
+policy pinned to that manifest digest and the custodied executor package
+digest; verifies the predecessor runtime; and promotes at most one
+`/srv/bakata/releases/<sha>-<manifest-digest>` by rename without replacement.
+Zero or more than one candidate release for the SHA blocks.
 
 ## Operation envelope (closed)
 
@@ -83,9 +114,10 @@ Idle/suspended slots use `bakata-host-agent-slot-v1` with exactly
 
 ## Declared but NOT implemented (STOP)
 
-- `release.stage`, `release.install`: need the dispatcher/latch `transport=host-pull`
-  schema, staging accreditation, the fixed `/usr/local/sbin/bakata-prod-release`
-  invocation, a successor-latch CAS and a full PROD window.
+- `release.install`: needs the dispatcher/latch `transport=host-pull` schema,
+  the fixed `/usr/local/sbin/bakata-prod-release` invocation, a successor-latch
+  CAS and a full PROD window. `release.stage` prepares and accredits bytes
+  only; it performs no switch and consumes no installation CID.
 - `backup.publish`, `backup.capture`: need the dedicated backup-publisher
   session and the approved retention/restore policy.
 - `observe` profiles `bcs`, `scheduler-counts`: need the validated local

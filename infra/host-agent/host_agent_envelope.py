@@ -26,6 +26,7 @@ MAX_WINDOW = dt.timedelta(minutes=15)
 MAX_CLOCK_SKEW = dt.timedelta(seconds=5)
 
 HEX64 = re.compile(r"[a-f0-9]{64}")
+SHA40 = re.compile(r"[a-f0-9]{40}")
 HOST_ID = re.compile(r"[a-z0-9][a-z0-9-]{2,63}")
 # Cognito subject form, same shape release_request_api.SUB accepts.
 SUB = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -133,10 +134,29 @@ def parameters(kind, value):
             raise Invalid("invalid-parameters")
         if not catalog.profile_known(value["profile"]):
             raise Invalid("unsupported-observe-profile")
+    elif kind == catalog.RELEASE_STAGE:
+        _stage_parameters(value)
     elif value:
         # Declared operations admit no parameters yet; the runtime STOPs.
         raise Invalid("invalid-parameters")
     return value
+
+
+def _stage_parameters(value):
+    """Closed Sol §3 bag for release.stage: pins only, no path or command."""
+    if set(value) != catalog.RELEASE_STAGE_PARAMETERS:
+        raise Invalid("invalid-parameters")
+    if not _matches(value.get("sha"), SHA40):
+        raise Invalid("invalid-sha")
+    for name in ("ci_run_id", "ci_run_attempt", "bpr_run_id", "bpr_run_attempt",
+                 "bpr_artifact_id", "composite_bytes"):
+        positive(value.get(name), name.replace("_", "-"))
+    for name in ("bpr_artifact_digest", "composite_digest", "manifest_digest",
+                 "migration_policy_digest", "executor_package_digest",
+                 "correlation_id", "operation_id"):
+        if not _matches(value.get(name), HEX64):
+            raise Invalid("invalid-" + name.replace("_", "-"))
+    opaque_version(value.get("composite_version"))
 
 
 def parse_operation(raw):
@@ -156,6 +176,8 @@ def parse_operation(raw):
     if not isinstance(kind, str) or not catalog.operation_known(kind):
         raise Invalid("unsupported-operation")
     params = parameters(kind, row.get("parameters"))
+    if kind == catalog.RELEASE_STAGE and params["operation_id"] != row["operation_id"]:
+        raise Invalid("operation-id-mismatch")
     expected = hashlib.sha256(canonical(params)).hexdigest()
     if row.get("parameters_sha256") != expected:
         raise Invalid("parameters-hash-mismatch")

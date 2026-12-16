@@ -10,6 +10,7 @@ One PUT attempt, no retry loop. Clients are injected.
 """
 import datetime as dt
 
+import host_agent_catalog as catalog
 import host_agent_envelope as envelope
 import host_agent_slot as slot
 
@@ -72,6 +73,7 @@ def validate(row):
     if (not envelope._matches(row["operation_id"], envelope.HEX64)
             or not envelope._matches(row["nonce"], envelope.HEX64)
             or not envelope._matches(row["host_id"], envelope.HOST_ID)
+            or not envelope._matches(row["parameters_sha256"], envelope.HEX64)
             or not envelope._matches(row["slot_sha256"], envelope.HEX64)
             or not envelope._matches(row["approval_sha256"], envelope.HEX64)
             or not envelope._matches(row["slot_etag"], slot.ETAG)
@@ -81,7 +83,7 @@ def validate(row):
         envelope.positive(row[key], key)
     envelope.opaque_version(row["slot_version_id"])
     envelope.opaque_version(row["approval_version_id"])
-    if row["type"] != "observe":
+    if row["type"] not in (catalog.OBSERVE, catalog.RELEASE_STAGE):
         raise ValueError("invalid-claim")
     started = envelope._stamp(row["claimed_at"], "claimed-at")
     before = envelope._stamp(row["claim_before"], "claim-before")

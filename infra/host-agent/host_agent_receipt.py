@@ -7,12 +7,16 @@ create-only transport mirrors the discipline of
 ``infra/ops-control/release_receipt_transport.py`` (single conditional write,
 checksum, VersionId verified, no automatic retry), while the v1 release
 receipt contract does not apply because it is bound to SSM.
+
+``release.stage`` receipts carry the staging accreditation in ``observation``
+and the accredited release name/digest; they still authorize no installation.
 """
 import datetime as dt
 
 import host_agent_catalog as catalog
 import host_agent_envelope as envelope
 import host_agent_slot as slot
+import host_agent_stage as stage
 
 SCHEMA = "bakata-host-agent-receipt-v1"
 OBSERVATION_SCHEMA = "bakata-host-agent-observation-v1"
@@ -28,7 +32,8 @@ FIELDS = frozenset((
     "type", "profile", "state", "reason", "slot_version_id", "slot_sha256",
     "claim_version_id", "claim_sha256", "approval_version_id",
     "approval_sha256", "started_at", "completed_at", "observation",
-    "observation_sha256", "deployment_verified", "execution_authorized"))
+    "observation_sha256", "release_name", "release_digest",
+    "deployment_verified", "execution_authorized"))
 
 
 class ReceiptReconciliationRequired(ValueError):
@@ -47,19 +52,22 @@ def _stamp(value, name):
     return envelope._stamp(value, name).isoformat()
 
 
-def _reason(state, reason):
+def _reason(state, reason, kind):
     if state == "succeeded":
         if reason is not None:
             raise ValueError("invalid-receipt-reason")
         return None
-    allowed = BLOCKED_REASONS if state == "blocked" else FAILED_REASONS
+    if kind == catalog.OBSERVE:
+        allowed = BLOCKED_REASONS if state == "blocked" else FAILED_REASONS
+    else:
+        allowed = stage.BLOCKED_REASONS if state == "blocked" else stage.FAILED_REASONS
     if reason not in allowed:
         raise ValueError("invalid-receipt-reason")
     return reason
 
 
 def build(operation, claim, *, state, reason, started_at, completed_at,
-          observation=None):
+          observation=None, release_name=None, release_digest=None):
     if (type(operation) is not dict or type(claim) is not dict
             or operation.get("operation_id") != claim.get("operation_id")
             or operation.get("nonce") != claim.get("nonce")
@@ -71,22 +79,39 @@ def build(operation, claim, *, state, reason, started_at, completed_at,
         raise ValueError("invalid-receipt-context")
     if state not in STATES:
         raise ValueError("invalid-receipt-state")
-    reason = _reason(state, reason)
+    kind = operation.get("type")
+    if kind == catalog.OBSERVE:
+        profile = operation["parameters"]["profile"]
+        release_name = release_digest = None
+    elif kind == catalog.RELEASE_STAGE:
+        profile = None
+    else:
+        raise ValueError("invalid-receipt-context")
+    reason = _reason(state, reason, kind)
     started = _stamp(started_at, "started-at")
     completed = _stamp(completed_at, "completed-at")
     if envelope._stamp(started, "started-at") > envelope._stamp(completed, "completed-at"):
         raise ValueError("invalid-receipt-window")
-    profile = operation["parameters"]["profile"]
     if state == "succeeded":
-        if type(observation) is not dict or observation.get("schema") != OBSERVATION_SCHEMA \
-                or observation.get("profile") != profile:
-            raise ValueError("invalid-observation")
+        if kind == catalog.OBSERVE:
+            if type(observation) is not dict or observation.get("schema") != OBSERVATION_SCHEMA \
+                    or observation.get("profile") != profile:
+                raise ValueError("invalid-observation")
+        else:
+            if type(observation) is not dict:
+                raise ValueError("invalid-observation")
+            stage.validate_accreditation(observation)
+            if (observation.get("operation_id") != operation["operation_id"]
+                    or observation.get("release_name") != release_name
+                    or observation.get("release_digest") != release_digest):
+                raise ValueError("invalid-observation")
         raw = envelope.canonical(observation)
         if len(raw) > MAX_OBSERVATION_BYTES:
             raise ValueError("oversized-observation")
         observation_sha256 = envelope.digest(raw)
     else:
-        if observation is not None:
+        if observation is not None or release_name is not None \
+                or release_digest is not None:
             raise ValueError("unexpected-observation")
         observation_sha256 = None
     row = {
@@ -110,6 +135,8 @@ def build(operation, claim, *, state, reason, started_at, completed_at,
         "completed_at": completed,
         "observation": observation,
         "observation_sha256": observation_sha256,
+        "release_name": release_name,
+        "release_digest": release_digest,
         "deployment_verified": False,
         "execution_authorized": False,
     }
@@ -124,8 +151,6 @@ def validate(row):
         if not envelope._matches(row[key], envelope.HEX64):
             raise ValueError("invalid-receipt")
     if (not envelope._matches(row["host_id"], envelope.HOST_ID)
-            or row["type"] != "observe"
-            or row["profile"] not in catalog.IMPLEMENTED_OBSERVE_PROFILES
             or row["deployment_verified"] is not False
             or row["execution_authorized"] is not False):
         raise ValueError("invalid-receipt")
@@ -136,14 +161,42 @@ def validate(row):
     envelope.opaque_version(row["approval_version_id"])
     if row["state"] not in STATES:
         raise ValueError("invalid-receipt")
-    _reason(row["state"], row["reason"])
+    kind = row["type"]
+    if kind == catalog.OBSERVE:
+        if (row["profile"] not in catalog.IMPLEMENTED_OBSERVE_PROFILES
+                or row["release_name"] is not None
+                or row["release_digest"] is not None):
+            raise ValueError("invalid-receipt")
+    elif kind == catalog.RELEASE_STAGE:
+        if row["profile"] is not None:
+            raise ValueError("invalid-receipt")
+        if row["state"] == "succeeded":
+            if (not isinstance(row["release_name"], str)
+                    or not stage.RELEASE_NAME.fullmatch(row["release_name"])
+                    or not envelope._matches(row["release_digest"], envelope.HEX64)
+                    or not row["release_name"].endswith("-" + row["release_digest"])):
+                raise ValueError("invalid-receipt")
+        elif row["release_name"] is not None or row["release_digest"] is not None:
+            raise ValueError("invalid-receipt")
+    else:
+        raise ValueError("invalid-receipt")
+    _reason(row["state"], row["reason"], kind)
     _stamp(row["started_at"], "started-at")
     _stamp(row["completed_at"], "completed-at")
     if row["state"] == "succeeded":
         observation = row["observation"]
-        if type(observation) is not dict or observation.get("schema") != OBSERVATION_SCHEMA \
-                or observation.get("profile") != row["profile"]:
-            raise ValueError("invalid-observation")
+        if kind == catalog.OBSERVE:
+            if type(observation) is not dict or observation.get("schema") != OBSERVATION_SCHEMA \
+                    or observation.get("profile") != row["profile"]:
+                raise ValueError("invalid-observation")
+        else:
+            if type(observation) is not dict:
+                raise ValueError("invalid-observation")
+            stage.validate_accreditation(observation)
+            if (observation.get("operation_id") != row["operation_id"]
+                    or observation.get("release_name") != row["release_name"]
+                    or observation.get("release_digest") != row["release_digest"]):
+                raise ValueError("invalid-observation")
         raw = envelope.canonical(observation)
         if len(raw) > MAX_OBSERVATION_BYTES or envelope.digest(raw) != row["observation_sha256"]:
             raise ValueError("invalid-observation")

@@ -86,6 +86,18 @@ def receipt_key(host_id, operation_id):
     return PREFIX + host_id + "/receipts/" + operation_id + ".json"
 
 
+def artifact_key(host_id, digest):
+    """The one published package object for this host, addressed by content.
+
+    The key template is local; the payload only supplies a pinned 64-hex digest.
+    """
+    if not envelope._matches(host_id, envelope.HOST_ID):
+        raise ValueError("invalid-host-id")
+    if not envelope._matches(digest, envelope.HEX64):
+        raise ValueError("invalid-artifact-digest")
+    return PREFIX + host_id + "/artifacts/" + digest + ".zip"
+
+
 def _error_code(exc):
     response = getattr(exc, "response", None)
     if type(response) is not dict:

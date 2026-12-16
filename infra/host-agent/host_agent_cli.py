@@ -8,7 +8,9 @@ poller and the executor can be run as separate units with separate sessions.
 import argparse
 import datetime as dt
 import json
+from pathlib import Path
 import sys
+import time
 
 import host_agent_claim as claim
 import host_agent_identity as identity
@@ -16,6 +18,7 @@ import host_agent_observe as observe
 import host_agent_receipt as receipt
 import host_agent_runtime as runtime
 import host_agent_slot as slot
+import host_agent_stage as stage
 import host_agent_state as state
 
 
@@ -32,6 +35,13 @@ def _client(profile=None):
 def _agent(args, client, now):
     host = identity.HostIdentity.load(args.registry)
     local = state.LocalState(args.state_dir)
+    stage_executor = stage.StageExecutor(
+        client, host.host_id,
+        releases_root=Path(args.releases_root),
+        current=Path(args.current),
+        policy_root=Path(args.policy_root or Path(args.state_dir) / "policy"),
+        executor_package=Path(args.executor_package),
+        monotonic=time.monotonic, utcnow=now)
     return runtime.Agent(
         host, slot.SlotReader(client, host.host_id),
         slot.ApprovalReader(client, host.host_id),
@@ -41,7 +51,7 @@ def _agent(args, client, now):
             operation, observe.ObservePaths(status_root=args.status_root,
                                             backup_evidence_root=args.backup_evidence),
             now=now()),
-        now=now, monotonic=time.monotonic)
+        now=now, monotonic=time.monotonic, stage_executor=stage_executor)
 
 
 def _utcnow():
@@ -55,6 +65,10 @@ def main(argv=None):
     parser.add_argument("--status-root", default=str(observe.ObservePaths.status_root))
     parser.add_argument("--backup-evidence", default=None)
     parser.add_argument("--profile")
+    parser.add_argument("--releases-root", default=str(stage.RELEASES))
+    parser.add_argument("--current", default=str(stage.CURRENT))
+    parser.add_argument("--policy-root", default=None)
+    parser.add_argument("--executor-package", default=str(stage.EXECUTOR_PACKAGE))
     commands = parser.add_subparsers(dest="command", required=True)
     poll = commands.add_parser("poll", help="run bounded poll cycles")
     poll.add_argument("--cycles", type=int, default=1)
