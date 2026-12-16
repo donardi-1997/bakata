@@ -71,6 +71,27 @@ ck(Evidence::queueMetadata(2)['excluded'] === false, 'non-layer-1 candidates are
 ck(strlen(Evidence::digest($valid)) === 64, 'validated manifest has stable digest');
 ck(count(Evidence::sourceCatalog()) === 6, 'authorized source catalog is explicit and bounded');
 
+// digest() must be total over anything validate() accepted: the manifest
+// date bounds its sources, even when the caller passed a later asOf.
+$earlier = $manifest;
+$earlier['captured_on'] = '2026-06-01';
+$earlier['sources'][0]['captured_on'] = '2026-06-01';
+$earlier['sources'][0]['window_start'] = '2025-06-01';
+$earlier['sources'][0]['window_end'] = '2026-06-01';
+$earlier['sources'][1]['captured_on'] = '2026-06-01';
+$earlierValid = Evidence::validate($earlier, '2026-12-16');
+ck(is_array($earlierValid), 'manifest dated earlier than asOf validates');
+ck(strlen(Evidence::digest($earlierValid)) === 64, 'digest is total for a validated manifest with an earlier date');
+
+$bad = $manifest;
+$bad['sources'][0]['captured_on'] = '2026-12-17';
+ck(Evidence::validate($bad, '2026-12-20') === null, 'source captured after the manifest date is rejected');
+$bad = $manifest;
+$bad['sources'][0]['window_end'] = '2027-01-01';
+ck(Evidence::validate($bad, '2026-12-16') === null, 'window ending after capture is rejected');
+$bad = $manifest;
+$bad['sources'][1]['source_ref'] = $manifest['sources'][0]['source_ref'];
+ck(Evidence::validate($bad, '2026-12-16') === null, 'source_ref is unique across source kinds');
 $bad = $manifest;
 $bad['automated_queries'] = true;
 ck(Evidence::validate($bad, '2026-12-16') === null, 'automated queries are rejected');

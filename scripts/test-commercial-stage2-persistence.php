@@ -43,10 +43,15 @@ if (!function_exists('get_option')) {
 if (!function_exists('update_option')) {
     function update_option(string $option, mixed $value, mixed $autoload = null): bool
     {
+        if (($GLOBALS['__stage2_fail_update_for'] ?? null) === $option) {
+            $GLOBALS['__stage2_fail_update_for'] = null;
+            return false;
+        }
         $GLOBALS['__stage2_options'][$option] = $value;
         return true;
     }
 }
+$GLOBALS['__stage2_fail_update_for'] = null;
 if (!function_exists('add_action')) {
     function add_action(string $hook, mixed $callback, int $priority = 10): void
     {
@@ -948,6 +953,24 @@ ck(Store::saveCostDeclaration($declaredValues, [], [], ['acquisition' => ['class
 ck($GLOBALS['__stage2_options'][Store::CONFIG_OPTION] === $configBefore && $GLOBALS['__stage2_options'][Store::COST_PROVENANCE_OPTION] === $provenanceBefore, 'failed declaration leaves both options untouched');
 $GLOBALS['__stage2_options'][Store::COST_PROVENANCE_OPTION] = json_encode(['schema' => 'bakata-stage2-cost-declaration-v1', 'profitability_config_sha256' => str_repeat('0', 64), 'groups' => ['acquisition' => ['class' => 'estimate']]]);
 ck(Store::loadCostProvenance() === [], 'provenance for a different config hash is discarded');
+
+// Choosing "No declarada" clears the group even with prefilled fields.
+ck(Store::saveCostDeclaration($declaredValues, [], [], ['handling' => ['class' => '', 'source_ref' => 'stale', 'captured_on' => '2026-01-01', 'note' => 'old']]) === true, 'empty class clears the group instead of invalidating the save');
+ck(!array_key_exists('handling', Store::loadCostProvenance()), 'cleared group is absent from stored provenance');
+
+// Unreadable prior config must never be replaced by the skeleton.
+$GLOBALS['__stage2_options'][Store::CONFIG_OPTION] = 'not-json{';
+ck(Store::saveCostDeclaration($declaredValues, [], [], []) === false, 'save refuses to overwrite an unreadable prior config');
+ck($GLOBALS['__stage2_options'][Store::CONFIG_OPTION] === 'not-json{', 'unreadable prior config is left untouched');
+
+// A failed write restores exactly the prior values (compare-and-restore).
+$GLOBALS['__stage2_options'] = [];
+Store::saveCostDeclaration($declaredValues, [], [], $declaredProvenance);
+$stableConfig = $GLOBALS['__stage2_options'][Store::CONFIG_OPTION];
+$stableProvenance = $GLOBALS['__stage2_options'][Store::COST_PROVENANCE_OPTION];
+$GLOBALS['__stage2_fail_update_for'] = Store::COST_PROVENANCE_OPTION;
+ck(Store::saveCostDeclaration($declaredValues, [], [], []) === false, 'failed provenance write fails the declaration');
+ck($GLOBALS['__stage2_options'][Store::CONFIG_OPTION] === $stableConfig && $GLOBALS['__stage2_options'][Store::COST_PROVENANCE_OPTION] === $stableProvenance, 'failed write restores both prior options');
 echo "cost declaration PASS\n";
 
 // --- install() against a fake $wpdb (CREATE only when absent) ---------------------

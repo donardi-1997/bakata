@@ -84,6 +84,36 @@ ck($coverage['groups']['acquisition']['class'] === 'verified_tariff', 'coverage 
 ck($coverage['groups']['scenarios.base']['class'] === 'assumption', 'scenario class is distinct from tariff');
 ck($coverage['groups']['logistics_by_warehouse']['total'] === 5, 'warehouse total counts the complete bundle');
 
+ck(Declaration::decodeAdvancedMap('') === [], 'blank advanced map is empty');
+ck(Declaration::decodeAdvancedMap('{}') === [], 'empty JSON object decodes to an empty map');
+ck(Declaration::decodeAdvancedMap('[]') === [], 'empty JSON list is accepted as an empty map');
+ck(Declaration::decodeAdvancedMap('{"Bogota": {"outbound_cop": 1}}') === ['Bogota' => ['outbound_cop' => 1]], 'object map decodes');
+ck(Declaration::decodeAdvancedMap('[1,2]') === false, 'non-empty JSON list is rejected');
+ck(Declaration::decodeAdvancedMap('not-json') === false, 'malformed JSON is rejected');
+
+// The field catalogue must cover every leaf the engine skeleton expects,
+// so a new engine field cannot be silently unsupported by the form.
+$cataloguePaths = array_column(Declaration::fieldCatalogue(), 'path');
+$skeleton = \Bakata\Core\Intelligence\CommercialProfitability::defaultConfig();
+$expectedPaths = ['logistics.by_warehouse', 'acquisition_unit_costs_cop', 'prepaid_mix_bps', 'gateway.pct_bps', 'gateway.fixed_cop'];
+foreach (['mode', 'platform_fee_pct_bps', 'platform_fee_fixed_cop'] as $field) {
+    $expectedPaths[] = 'acquisition.' . $field;
+}
+foreach (array_keys($skeleton['logistics']['default']) as $field) {
+    $expectedPaths[] = 'logistics.default.' . $field;
+}
+foreach (array_keys($skeleton['handling']) as $field) {
+    $expectedPaths[] = 'handling.' . $field;
+}
+foreach (['conservative', 'base', 'favorable'] as $scenario) {
+    foreach (array_keys($skeleton['scenarios'][$scenario]) as $field) {
+        $expectedPaths[] = 'scenarios.' . $scenario . '.' . $field;
+    }
+}
+foreach ($expectedPaths as $path) {
+    ck(in_array($path, $cataloguePaths, true), 'field catalogue covers engine skeleton path ' . $path);
+}
+
 $bad = $values;
 $bad['acquisition']['platform_fee_pct_bps'] = '-1';
 ck(Declaration::buildConfig($bad, [], [], null) === null, 'negative fee fails closed');

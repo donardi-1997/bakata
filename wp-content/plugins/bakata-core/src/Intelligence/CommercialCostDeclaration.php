@@ -475,6 +475,29 @@ final class CommercialCostDeclaration
         ];
     }
 
+    /**
+     * Decodes an advanced form map (warehouses / unit costs).
+     * json_decode('{}') and json_decode('[]') both yield [], so an empty
+     * array is accepted (it means "no entries"); key validation stays in
+     * buildConfig(). Non-empty JSON lists are rejected.
+     *
+     * @return array<string,mixed>|false
+     */
+    public static function decodeAdvancedMap(string $raw): array|false
+    {
+        if (trim($raw) === '') {
+            return [];
+        }
+        $decoded = json_decode($raw, true, 12);
+        if (!is_array($decoded)) {
+            return false;
+        }
+        if ($decoded !== [] && array_is_list($decoded)) {
+            return false;
+        }
+        return $decoded;
+    }
+
     /** @return array<string,?int>|false */
     private static function buildBundle(mixed $bundle): array|false
     {

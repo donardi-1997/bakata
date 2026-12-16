@@ -142,7 +142,11 @@ final class Stage3MarketEvidenceContract
             return null;
         }
 
-        $sources = self::sources($manifest['sources'] ?? null, $asOf);
+        // Bound each source by the manifest date itself (not just $asOf):
+        // digest() revalidates with captured_on as its reference date, so a
+        // source captured after the manifest would make a validated
+        // manifest unhashable.
+        $sources = self::sources($manifest['sources'] ?? null, (string) $manifest['captured_on']);
         if ($sources === null) {
             return null;
         }
@@ -220,7 +224,9 @@ final class Stage3MarketEvidenceContract
             return null;
         }
         $kind = $source['kind'];
-        $key = $kind . ':' . strtolower((string) $source['source_ref']);
+        // Evidence refs resolve by source_ref alone, so a ref must be
+        // unique across ALL source kinds (case-insensitive).
+        $key = strtolower((string) $source['source_ref']);
         if (isset($seen[$key])) {
             return null;
         }
@@ -242,6 +248,12 @@ final class Stage3MarketEvidenceContract
             return null;
         }
         if ($start !== null && $end !== null && (string) $start > (string) $end) {
+            return null;
+        }
+        // A sampled window cannot end after the artifact was captured.
+        if (($start !== null && (string) $start > (string) $source['captured_on'])
+            || ($end !== null && (string) $end > (string) $source['captured_on'])
+        ) {
             return null;
         }
         if (in_array($kind, ['google_trends_ui', 'meta_ads_library', 'tiktok_creative_center', 'mercado_libre_web'], true)

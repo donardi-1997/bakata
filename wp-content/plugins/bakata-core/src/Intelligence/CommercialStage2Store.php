@@ -333,7 +333,6 @@ final class CommercialStage2Store
                 || !is_string($rawWarehouses) || !is_string($rawUnitCosts)) {
                 throw new \InvalidArgumentException('Invalid cost declaration input.');
             }
-            $rawProvenance = self::normalizeCostProvenanceInput($rawProvenance);
             $warehouses = self::decodeOptionalMap($rawWarehouses);
             $unitCosts = self::decodeOptionalMap($rawUnitCosts);
             if ($warehouses === null || $unitCosts === null) {
@@ -787,13 +786,21 @@ final class CommercialStage2Store
             null,
             $provisional
         );
-        $cleanProvenance = CommercialCostDeclaration::validateProvenance($provenance);
+        $cleanProvenance = CommercialCostDeclaration::validateProvenance(
+            self::normalizeCostProvenanceInput($provenance)
+        );
         if ($profitability === null || $cleanProvenance === null) {
             return false;
         }
-        $priorConfig = get_option(self::CONFIG_OPTION, false);
-        $priorProvenance = get_option(self::COST_PROVENANCE_OPTION, false);
-        $current = self::loadConfig() ?? self::defaultConfig();
+        $current = self::loadConfig();
+        if ($current === null) {
+            // Never overwrite an unreadable config with the skeleton: that
+            // would silently drop recoverable BOS floors.
+            if (get_option(self::CONFIG_OPTION, false) !== false) {
+                return false;
+            }
+            $current = self::defaultConfig();
+        }
         $full = self::validateConfig([
             'schema' => self::CONFIG_SCHEMA,
             'profitability' => $profitability,
@@ -811,7 +818,19 @@ final class CommercialStage2Store
         if (!is_string($configJson) || !is_string($provenanceJson)) {
             return false;
         }
+        $lock = null;
+        $locked = false;
+        $db = $GLOBALS['wpdb'] ?? null;
         try {
+            if (is_object($db) && method_exists($db, 'get_var') && method_exists($db, 'prepare')) {
+                $lock = 'bk_stage2_cfg_' . substr(hash('sha256', (defined('DB_NAME') ? DB_NAME : '') . ':' . self::CONFIG_OPTION), 0, 40);
+                $locked = (string) $db->get_var($db->prepare('SELECT GET_LOCK(%s,3)', $lock)) === '1';
+                if (!$locked) {
+                    return false;
+                }
+            }
+            $priorConfig = get_option(self::CONFIG_OPTION, false);
+            $priorProvenance = get_option(self::COST_PROVENANCE_OPTION, false);
             update_option(self::CONFIG_OPTION, $configJson, false);
             update_option(self::COST_PROVENANCE_OPTION, $provenanceJson, false);
             $saved = get_option(self::CONFIG_OPTION) === $configJson
@@ -819,22 +838,25 @@ final class CommercialStage2Store
             if ($saved) {
                 return true;
             }
+            // Restore only what this request actually wrote: a concurrent
+            // winner's value must never be overwritten by this loser.
+            self::restoreOption(self::CONFIG_OPTION, $priorConfig, $configJson);
+            self::restoreOption(self::COST_PROVENANCE_OPTION, $priorProvenance, $provenanceJson);
+            return false;
         } catch (\Throwable) {
-            // Restore below; no partial declaration is accepted as success.
+            return false;
+        } finally {
+            if ($locked && $lock !== null && is_object($db) && method_exists($db, 'get_var') && method_exists($db, 'prepare')) {
+                $db->get_var($db->prepare('SELECT RELEASE_LOCK(%s)', $lock));
+            }
         }
-        self::restoreOption(self::CONFIG_OPTION, $priorConfig);
-        self::restoreOption(self::COST_PROVENANCE_OPTION, $priorProvenance);
-        return false;
     }
 
     /** @return array<string,mixed>|null */
     private static function decodeOptionalMap(string $raw): ?array
     {
-        if (trim($raw) === '') {
-            return [];
-        }
-        $decoded = json_decode($raw, true, 12);
-        return is_array($decoded) && !array_is_list($decoded) ? $decoded : null;
+        $decoded = CommercialCostDeclaration::decodeAdvancedMap($raw);
+        return $decoded === false ? null : $decoded;
     }
 
     /** Converts HTML-safe scenario group names back to contract keys. */
@@ -851,11 +873,9 @@ final class CommercialStage2Store
             if (isset($out[$canonical])) {
                 throw new \InvalidArgumentException('Duplicate cost provenance group.');
             }
-            if (is_array($value) && ($value['class'] ?? '') === ''
-                && trim((string) ($value['source_ref'] ?? '')) === ''
-                && trim((string) ($value['captured_on'] ?? '')) === ''
-                && trim((string) ($value['note'] ?? '')) === ''
-            ) {
+            // "No declarada" clears the whole group even when dependent
+            // fields are still prefilled by the form.
+            if (is_array($value) && (string) ($value['class'] ?? '') === '') {
                 continue;
             }
             $out[$canonical] = $value;
@@ -863,9 +883,17 @@ final class CommercialStage2Store
         return $out;
     }
 
-    private static function restoreOption(string $key, mixed $prior): void
+    /**
+     * Compare-and-restore: only reverts when the option still holds the
+     * exact value this request wrote ($written), so a concurrent winner's
+     * saved value is never clobbered by a loser's rollback.
+     */
+    private static function restoreOption(string $key, mixed $prior, mixed $written): void
     {
         try {
+            if (get_option($key, false) !== $written) {
+                return;
+            }
             if ($prior === false && function_exists('delete_option')) {
                 delete_option($key);
             } elseif (function_exists('update_option')) {

@@ -391,7 +391,7 @@ final class FunnelPanel
             echo '<label>'.esc_html($label).' <input type="number" min="0" step="1" name="'.esc_attr($name).'" value="'.esc_attr($value===null?'':(string)$value).'">'.($unit!==''?' <span class="bk-muted">'.esc_html($unit).'</span>':'').'</label> ';
         };
         $provInput=static function(string $name,string $label,mixed $value,string $type='text'): void {
-            echo '<label>'.esc_html($label).' <input type="'.esc_attr($type).'" name="'.esc_attr($name).'" maxlength="280" value="'.esc_attr(is_string($value)?$value:'').'"></label> ';
+            echo '<label>'.esc_html($label).' <input type="'.esc_attr($type).'" name="'.esc_attr($name).'" maxlength="160" value="'.esc_attr(is_string($value)?$value:'').'"></label> ';
         };
         $provValue=static function(string $key,array $provenance,string $field): string {
             $value=$provenance[$key][$field]??'';
@@ -427,11 +427,11 @@ final class FunnelPanel
             $input('bk_costs[scenarios]['.$scenario.'][recovery_pct_bps]','Recuperación',$profit['scenarios'][$scenario]['recovery_pct_bps']??null,'bps');
             echo '</fieldset>';
         }
-        $warehouses=json_encode($profit['logistics']['by_warehouse']??[],JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE);
-        $unitCosts=json_encode($profit['acquisition_unit_costs_cop']??[],JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE);
+        $warehouses=json_encode($profit['logistics']['by_warehouse']??[],JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE|JSON_FORCE_OBJECT);
+        $unitCosts=json_encode($profit['acquisition_unit_costs_cop']??[],JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE|JSON_FORCE_OBJECT);
         echo '<label>Bodegas con tabla completa (JSON avanzado)<textarea class="widefat" rows="4" name="bk_cost_warehouses_json">'.esc_textarea(is_string($warehouses)?$warehouses:'{}').'</textarea></label>';
         echo '<label>Costes de adquisición por identity/external_id (JSON avanzado)<textarea class="widefat" rows="4" name="bk_cost_unit_costs_json">'.esc_textarea(is_string($unitCosts)?$unitCosts:'{}').'</textarea></label>';
-        echo '<h4>Procedencia por grupo</h4><p class="bk-muted">Use <code>Tarifa verificada</code> solo con documento/URL/ref privada y fecha de captura. Esto etiqueta evidencia; no la autentica ni consulta la fuente.</p>';
+        echo '<h4>Procedencia por grupo</h4><p class="bk-muted">Use <code>Tarifa verificada</code> solo con una referencia privada opaca (documento, carpeta o ticket; sin URL, espacios ni datos personales) y fecha de captura. Esto etiqueta evidencia; no la autentica ni consulta la fuente.</p>';
         foreach (CommercialCostDeclaration::groups() as $group) {
             $key=$group['key'];
             $formKey=str_replace('.','_',$key);
