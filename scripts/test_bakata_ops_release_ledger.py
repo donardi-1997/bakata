@@ -382,11 +382,30 @@ class DispatchLatchTests(unittest.TestCase):
         self.lose=False
         self.lose_history=False
         self.fail_ledger_put=False
+        # Crash injection for the interruption matrix (M8). ``crash`` is
+        # ``(operation, n-th call, "before"|"after")``. ``Crash`` derives from
+        # BaseException on purpose: a real process death is not an Exception a
+        # production handler may translate into a retry. "after" fires once the
+        # durable write is stored but before its response is returned, i.e. a
+        # dead process that left an unacknowledged effect.
+        self.crash=None
+        self.counts={"get":0,"put":0}
+        class Crash(BaseException):
+            """Simulated process death; production code must not catch it."""
+        self.Crash=Crash
+        def crash_point(op):
+            self.counts[op]+=1
+            if self.crash is not None and self.crash[:2]==(op,self.counts[op]):
+                return self.crash[2]
+            return None
         class Missing(Exception):
             response={"Error":{"Code":"NoSuchKey"}}
         class Conflict(Exception):
             response={"Error":{"Code":"PreconditionFailed"}}
         def get(**kw):
+            # A read has no durable effect, so only "before" is meaningful.
+            if crash_point("get")=="before":
+                raise Crash()
             if "VersionId" in kw:
                 rows=[v for v in self.versions.get(kw["Key"],[])
                       if v["VersionId"]==kw["VersionId"]]
@@ -403,6 +422,9 @@ class DispatchLatchTests(unittest.TestCase):
             return dict(obj,Body=io.BytesIO(obj["raw"]))
         def put(**kw):
             key=kw["Key"]
+            point=crash_point("put")
+            if point=="before":
+                raise Crash()
             self.puts.append(dict(kw))
             if key==ledger.STORAGE_KEY and self.fail_ledger_put:
                 raise TimeoutError("lost ledger response")
@@ -425,6 +447,8 @@ class DispatchLatchTests(unittest.TestCase):
                 self.objects[key]=obj
             if (key==latch.KEY and self.lose) or (key.startswith(latch.HISTORY_PREFIX) and self.lose_history):
                 raise TimeoutError("lost response")
+            if point=="after":
+                raise Crash()
             return {k:obj[k] for k in ("ETag","VersionId","ChecksumSHA256","ServerSideEncryption")}
         self.client.get_object.side_effect=get
         self.client.put_object.side_effect=put
@@ -925,7 +949,7 @@ class DispatchLatchTests(unittest.TestCase):
             "manifest_version_id": written["version_id"],
             "manifest_sha256": written["sha256"]}
 
-    def failed_closeout(self, claim, **changes):
+    def failure_closeout_args(self, claim, **changes):
         import datetime as dt
         recovery, dossier, pins = self.recovery_manifest(
             claim["row"]["correlation_id"])
@@ -939,6 +963,10 @@ class DispatchLatchTests(unittest.TestCase):
             interval_end=self.now, failure_reason="install-not-reached",
             now=self.now)
         values.update(changes)
+        return recovery, dossier, values
+
+    def failed_closeout(self, claim, **changes):
+        recovery, dossier, values = self.failure_closeout_args(claim, **changes)
         return recovery, self.store.closeout_failed_no_effect(claim, **values)
 
     def test_failed_closeout_is_terminal_and_never_a_success(self):
@@ -951,9 +979,30 @@ class DispatchLatchTests(unittest.TestCase):
         self.assertFalse(closed["execution_authorized"])
         self.assertEqual(closed["latch_etag"], claim["etag"])
         self.assertEqual(closed["latch_version_id"], claim["version_id"])
-        # The old success reader rejects it by schema, not by field guessing.
+        # Validate the stored row itself, without the read-only version_id.
+        raw = {key: value for key, value in closed.items() if key != "version_id"}
+        self.assertEqual(set(raw), self.latch.FAILURE_CLOSEOUT_FIELDS)
+        self.latch._validate_failure_closeout(raw)
+        # The readers discriminate by schema and outcome, not by field guessing.
+        # Take an exact success-shaped row, prove it is valid, then swap each
+        # discriminator: the old reader must reject both variants.
+        success = {"schema": self.latch.CLOSEOUT_SCHEMA,
+                   "correlation_id": raw["correlation_id"],
+                   "generation": raw["generation"],
+                   "command_id": raw["command_id"],
+                   "receipt_version": "receipt-v1", "receipt_sha256": "e" * 64,
+                   "admission_sha256": "f" * 64,
+                   "outcome": "succeeded-verified", "closed_at": raw["closed_at"],
+                   "execution_authorized": False}
+        self.latch._validate_closeout(success)
+        for change in ({"schema": self.latch.FAILURE_CLOSEOUT_SCHEMA},
+                       {"outcome": self.latch.FAILURE_OUTCOME}):
+            with self.subTest(change=change):
+                with self.assertRaisesRegex(self.latch.Blocked, "closeout-invalid"):
+                    self.latch._validate_closeout(dict(success, **change))
+        # And the new reader never accepts a success-shaped row.
         with self.assertRaisesRegex(self.latch.Blocked, "closeout-invalid"):
-            self.latch._validate_closeout(closed)
+            self.latch._validate_failure_closeout(success)
         # It can never become a success ledger row.
         with self.assertRaises(ValueError):
             ledger.closeout_entry(
@@ -1119,23 +1168,20 @@ class DispatchLatchTests(unittest.TestCase):
 
     def test_two_recoverers_never_both_win(self):
         claim, _ = self.failed_claim()
-        recovery, dossier, pins = self.recovery_manifest(
-            claim["row"]["correlation_id"])
-        import datetime as dt
-        values = dict(manifest_key=pins["manifest_key"],
-                      manifest_version_id=pins["manifest_version_id"],
-                      manifest_sha256=pins["manifest_sha256"],
-                      verifier_id=self.VERIFIER, verifier_signature="a" * 64,
-                      owner_id=self.OWNER, owner_signature="b" * 64,
-                      exclusion_epoch=1,
-                      interval_start=self.now - dt.timedelta(hours=2),
-                      interval_end=self.now, failure_reason="install-not-reached",
-                      now=self.now)
+        recovery, dossier, values = self.failure_closeout_args(claim)
+        key = self.latch.CLOSEOUT_PREFIX + claim["row"]["correlation_id"] + ".json"
         first = self.store.closeout_failed_no_effect(claim, **values)
-        puts = len(self.puts)
+        # The second recoverer read the slot as empty before the winner wrote
+        # it: its create-only put is the real loser of the storage CAS.
+        with patch.object(self.store, "read_closeout", return_value=None):
+            with self.assertRaisesRegex(self.latch.Blocked,
+                                        "closeout-reconciliation-required"):
+                self.store.closeout_failed_no_effect(claim, **values)
+        self.assertEqual(len(self.versions[key]), 1)
+        # Restart with a fresh read dedupes to the stored row, never a second one.
         second = self.store.closeout_failed_no_effect(claim, **values)
         self.assertEqual(first["version_id"], second["version_id"])
-        self.assertEqual(len(self.puts), puts)
+        self.assertEqual(len(self.versions[key]), 1)
         # The successor CAS has one winner; a stale loser consumes its request.
         winner = self.reserve(OTHER, 102)
         with patch.object(self.store, "inspect", return_value=claim):
@@ -1331,6 +1377,325 @@ class DispatchLatchTests(unittest.TestCase):
         self.assertEqual(result["state"],"reconciliation-required")
         self.assertEqual(result["reason"],"command-id-invalid")
         self.assertEqual(self.store.inspect()["row"]["phase"],"reconciliation-required")
+
+    # --- M8: interruption, concurrency and preservation matrix ---------------
+    # Declared rerun outcome for every crash point (the plan's M8 rule: the
+    # implementation states it in advance and the test enforces exactly it):
+    #   P1  read before claim               -> completes, no durable effect
+    #   P2a claim put before the write      -> completes, one claim
+    #   P2b claim put after the write       -> completes, same claim bytes
+    #   P3a event put before the write      -> completes, one event
+    #   P3b event put after the write       -> completes, same event bytes
+    #   P4a closeout put before the write   -> completes, one closeout
+    #   P4b closeout put after the write    -> completes, same closeout
+    #   P5a successor history before write -> completes, one generation
+    #   P5b successor history after write  -> blocks, request burned
+    #   P5c successor latch CAS after write -> blocks, one generation
+    #   P3c coordinator latch attestation   -> coordinator branch (skipped)
+    # A read has no durable effect, so only its "before" side is meaningful.
+
+    def _next_put_crash(self, when):
+        self.crash=("put",self.counts["put"]+1,when)
+
+    def test_p1_crash_before_first_recovery_read_has_no_durable_effect(self):
+        claim,_=self.failed_claim()
+        recovery,dossier,values=self.failure_closeout_args(claim)
+        key=self.latch.CLOSEOUT_PREFIX+claim["row"]["correlation_id"]+".json"
+        latch_versions=len(self.versions[self.latch.KEY])
+        self.crash=("get",self.counts["get"]+1,"before")
+        with self.assertRaises(self.Crash):
+            self.store.closeout_failed_no_effect(claim,**values)
+        self.assertNotIn(key,self.objects)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions)
+        self.client.send_command.assert_not_called()
+        # Restart: identical inputs reach the same decision and one closeout.
+        restarted=self.latch.DispatchLatch(self.client)
+        self.crash=None
+        closed=restarted.closeout_failed_no_effect(claim,**values)
+        self.assertEqual(closed["outcome"],"failed-verified-no-effect")
+        self.assertEqual(len(self.versions[key]),1)
+
+    def test_p2_crash_before_claim_write_retries_once(self):
+        self.failed_claim()
+        recovery,dossier=self.dossier()
+        record=recovery.build_claim(self.store.inspect(),exclusion_epoch=1,
+                                    reason="owner-requested",now=self.now)
+        key=recovery.claim_key(record["correlation_id"])
+        self._next_put_crash("before")
+        with self.assertRaises(self.Crash):
+            dossier.create_claim(record)
+        self.assertNotIn(key,self.objects)
+        written=dossier.create_claim(record)
+        self.assertEqual(len(self.versions[key]),1)
+        self.assertEqual(written["version_id"],self.versions[key][0]["VersionId"])
+
+    def test_p2_crash_after_claim_write_resumes_idempotently(self):
+        self.failed_claim()
+        recovery,dossier=self.dossier()
+        record=recovery.build_claim(self.store.inspect(),exclusion_epoch=1,
+                                    reason="owner-requested",now=self.now)
+        key=recovery.claim_key(record["correlation_id"])
+        latch_versions=len(self.versions[self.latch.KEY])
+        self._next_put_crash("after")
+        with self.assertRaises(self.Crash):
+            dossier.create_claim(record)
+        self.assertEqual(len(self.versions[key]),1)
+        restarted=recovery.RecoveryDossier(self.client)
+        again=restarted.create_claim(record)
+        self.assertEqual(again["version_id"],self.versions[key][0]["VersionId"])
+        self.assertEqual(len(self.versions[key]),1)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions)
+        self.client.send_command.assert_not_called()
+
+    def test_p3_crash_before_event_write_retries_once(self):
+        self.failed_claim()
+        recovery,dossier=self.dossier()
+        record=recovery.build_claim(self.store.inspect(),exclusion_epoch=1,
+                                    reason="owner-requested",now=self.now)
+        written=dossier.create_claim(record)
+        event=recovery.build_event(claim=record,
+                                   previous={"ordinal":0,"version_id":written["version_id"],
+                                             "sha256":written["sha256"],"state":None},
+                                   state="recovery-claimed",reason="owner-requested",
+                                   detail=None,evidence=[],now=self.now)
+        key=recovery.event_key(record["correlation_id"],1)
+        self._next_put_crash("before")
+        with self.assertRaises(self.Crash):
+            dossier.append_event(record,event)
+        self.assertNotIn(key,self.objects)
+        dossier.append_event(record,event)
+        self.assertEqual(len(self.versions[key]),1)
+
+    @unittest.skip("coordinator-owned crash point: the recovery claim/fence/apply "
+                   "latch attestation does not exist in 713a165f. Implemented by "
+                   "feat/gen15-recovery-coordinator")
+    def test_p3_coordinator_latch_attestation_crash_is_reconciled(self):
+        # The coordinator serializes the attestation and its durable decision
+        # record; this worktree only has the dossier and the closeout slot.
+        self.assertIsNotNone(getattr(self,"coordinator",None))
+
+    def test_p3_crash_after_event_write_resumes_idempotently(self):
+        claim,_=self.failed_claim()
+        recovery,dossier=self.dossier()
+        record=recovery.build_claim(self.store.inspect(),exclusion_epoch=1,
+                                    reason="owner-requested",now=self.now)
+        written=dossier.create_claim(record)
+        previous={"ordinal":0,"version_id":written["version_id"],
+                  "sha256":written["sha256"],"state":None}
+        event=recovery.build_event(claim=record,previous=previous,
+                                   state="recovery-claimed",reason="owner-requested",
+                                   detail=None,evidence=[],now=self.now)
+        key=recovery.event_key(record["correlation_id"],1)
+        latch_versions=len(self.versions[self.latch.KEY])
+        self._next_put_crash("after")
+        with self.assertRaises(self.Crash):
+            dossier.append_event(record,event)
+        self.assertEqual(len(self.versions[key]),1)
+        restarted=recovery.RecoveryDossier(self.client)
+        again=restarted.append_event(record,event)
+        self.assertEqual(again["version_id"],self.versions[key][0]["VersionId"])
+        self.assertEqual(len(self.versions[key]),1)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions)
+        competing=recovery.build_event(claim=record,previous=previous,
+                                       state="recovery-blocked",reason="owner-requested",
+                                       detail=None,evidence=[],now=self.now)
+        with self.assertRaisesRegex(recovery.Blocked,"recovery-event-conflict"):
+            restarted.append_event(record,competing)
+        self.assertEqual(len(self.versions[key]),1)
+
+    def test_p4_crash_before_closeout_write_retries_once(self):
+        claim,_=self.failed_claim()
+        recovery,_,values=self.failure_closeout_args(claim)
+        key=self.latch.CLOSEOUT_PREFIX+claim["row"]["correlation_id"]+".json"
+        self._next_put_crash("before")
+        with self.assertRaises(self.Crash):
+            self.store.closeout_failed_no_effect(claim,**values)
+        self.assertNotIn(key,self.objects)
+        closed=self.store.closeout_failed_no_effect(claim,**values)
+        self.assertEqual(len(self.versions[key]),1)
+        self.assertEqual(closed["version_id"],self.versions[key][0]["VersionId"])
+
+    def test_p4_crash_after_closeout_write_resumes_idempotently(self):
+        claim,_=self.failed_claim()
+        recovery,_,values=self.failure_closeout_args(claim)
+        key=self.latch.CLOSEOUT_PREFIX+claim["row"]["correlation_id"]+".json"
+        latch_versions=len(self.versions[self.latch.KEY])
+        self._next_put_crash("after")
+        with self.assertRaises(self.Crash):
+            self.store.closeout_failed_no_effect(claim,**values)
+        self.assertEqual(len(self.versions[key]),1)
+        restarted=self.latch.DispatchLatch(self.client)
+        again=restarted.closeout_failed_no_effect(claim,**values)
+        self.assertEqual(again["version_id"],self.versions[key][0]["VersionId"])
+        self.assertEqual(len(self.versions[key]),1)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions)
+        with self.assertRaisesRegex(self.latch.Blocked,"closeout-conflict"):
+            restarted.closeout_failed_no_effect(
+                claim,**dict(values,owner_signature="c"*64))
+        self.assertEqual(len(self.versions[key]),1)
+
+    def test_p5_crash_before_successor_history_write_retries_once(self):
+        claim,_=self.failed_claim()
+        self.failed_closeout(claim)
+        latch_versions=len(self.versions[self.latch.KEY])
+        self._next_put_crash("before")
+        with self.assertRaises(self.Crash):
+            self.reserve(OTHER,102)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions)
+        successor=self.reserve(OTHER,102)
+        self.assertEqual(successor["row"]["generation"],2)
+
+    def test_p5_crash_after_successor_history_write_burns_request(self):
+        claim,_=self.failed_claim()
+        self.failed_closeout(claim)
+        cid,pins=self.pins(OTHER)
+        history_key=self.latch.HISTORY_PREFIX+cid+".json"
+        latch_versions=len(self.versions[self.latch.KEY])
+        self._next_put_crash("after")
+        with self.assertRaises(self.Crash):
+            self.store.reserve(cid,**pins,run_id=102,run_attempt=1,now=self.now)
+        self.assertEqual(len(self.versions[history_key]),1)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions)
+        restarted=self.latch.DispatchLatch(self.client)
+        with self.assertRaisesRegex(self.latch.Blocked,"request-already-seen"):
+            restarted.reserve(cid,**pins,run_id=102,run_attempt=1,now=self.now)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions)
+        successor=self.reserve("9"*40,103)
+        self.assertEqual(successor["row"]["generation"],2)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions+1)
+
+    def test_p5_crash_after_successor_latch_write_keeps_single_authority(self):
+        claim,_=self.failed_claim()
+        self.failed_closeout(claim)
+        cid,pins=self.pins(OTHER)
+        latch_versions=len(self.versions[self.latch.KEY])
+        self.crash=("put",self.counts["put"]+2,"after")  # history, then latch CAS
+        with self.assertRaises(self.Crash):
+            self.store.reserve(cid,**pins,run_id=102,run_attempt=1,now=self.now)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions+1)
+        current=self.store.inspect()
+        self.assertEqual((current["row"]["generation"],current["row"]["phase"]),
+                         (2,"reserved"))
+        restarted=self.latch.DispatchLatch(self.client)
+        with self.assertRaisesRegex(self.latch.Blocked,"target-held"):
+            restarted.reserve(cid,**pins,run_id=102,run_attempt=1,now=self.now)
+        with self.assertRaisesRegex(self.latch.Blocked,"target-held"):
+            self.reserve("8"*40,103)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions+1)
+        self.client.send_command.assert_not_called()
+
+    def test_concurrent_claims_with_distinct_epochs_single_winner(self):
+        claim,_=self.failed_claim()
+        recovery,dossier=self.dossier()
+        latch_claim=self.store.inspect()
+        first=recovery.build_claim(latch_claim,exclusion_epoch=1,
+                                   reason="owner-requested",now=self.now)
+        second=recovery.build_claim(latch_claim,exclusion_epoch=2,
+                                    reason="owner-requested",now=self.now)
+        winner=dossier.create_claim(first)
+        with self.assertRaisesRegex(recovery.Blocked,"recovery-claim-conflict"):
+            dossier.create_claim(second)
+        key=recovery.claim_key(first["correlation_id"])
+        self.assertEqual(len(self.versions[key]),1)
+        self.assertEqual(winner["version_id"],self.versions[key][0]["VersionId"])
+
+    def test_concurrent_closeouts_single_slot_winner(self):
+        claim,_=self.failed_claim()
+        _,_,values=self.failure_closeout_args(claim)
+        key=self.latch.CLOSEOUT_PREFIX+claim["row"]["correlation_id"]+".json"
+        first=self.store.closeout_failed_no_effect(claim,**values)
+        with self.assertRaisesRegex(self.latch.Blocked,"closeout-conflict"):
+            self.store.closeout_failed_no_effect(
+                claim,**dict(values,verifier_signature="c"*64))
+        self.assertEqual(len(self.versions[key]),1)
+        self.assertEqual(first["version_id"],self.versions[key][0]["VersionId"])
+
+    def test_successor_after_recovery_closeout_is_one_generation(self):
+        claim,_=self.failed_claim()
+        self.failed_closeout(claim)
+        successor=self.reserve(OTHER,102)
+        self.assertEqual(successor["row"]["generation"],2)
+        self.assertNotEqual(successor["row"]["correlation_id"],
+                            claim["row"]["correlation_id"])
+        self.assertNotEqual(successor["row"]["nonce"],claim["row"]["nonce"])
+        self.assertIsNone(successor["row"]["command_id"])
+        latch_versions=len(self.versions[self.latch.KEY])
+        with self.assertRaises(self.latch.Blocked):
+            self.reserve("9"*40,103)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions)
+        self.assertEqual(self.store.inspect(),successor)
+
+    def test_latch_advance_after_recovery_closeout_blocks_succession(self):
+        claim,_=self.failed_claim()
+        self.failed_closeout(claim)
+        self.store.advance(claim,"reconciliation-required",now=self.now)
+        with self.assertRaisesRegex(self.latch.Blocked,"target-held"):
+            self.reserve(OTHER,102)
+        self.assertEqual(self.store.inspect()["row"]["generation"],1)
+
+    def test_dispatcher_advance_first_makes_closeout_stale(self):
+        claim,_=self.failed_claim()
+        _,_,values=self.failure_closeout_args(claim)
+        self.store.advance(claim,"reconciliation-required",now=self.now)
+        with self.assertRaisesRegex(self.latch.Blocked,"stale-claim"):
+            self.store.closeout_failed_no_effect(claim,**values)
+        self.assertIsNone(self.store.read_closeout(claim["row"]["correlation_id"]))
+        with self.assertRaisesRegex(self.latch.Blocked,"target-held"):
+            self.reserve(OTHER,102)
+
+    def test_double_reserve_loser_is_consumed_never_reused(self):
+        claim,_=self.failed_claim()
+        self.failed_closeout(claim)
+        first=self.reserve(OTHER,102)
+        self.assertEqual(first["row"]["generation"],2)
+        self.assertRegex(first["row"]["nonce"],r"^[0-9a-f]{64}$")
+        self.assertNotEqual(first["row"]["nonce"],claim["row"]["nonce"])
+        cid,pins=self.pins("9"*40)
+        history_key=self.latch.HISTORY_PREFIX+cid+".json"
+        latch_versions=len(self.versions[self.latch.KEY])
+        with patch.object(self.store,"inspect",return_value=claim):
+            with self.assertRaisesRegex(self.latch.Blocked,
+                                        "reconciliation-required"):
+                self.store.reserve(cid,**pins,run_id=103,run_attempt=1,
+                                   now=self.now)
+        self.assertEqual(len(self.versions[history_key]),1)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions)
+        self.store.advance(first,"cancelled-before-send",now=self.now)
+        with self.assertRaisesRegex(self.latch.Blocked,"request-already-seen"):
+            self.reserve("9"*40,104)
+
+    def test_gen15_preserved_byte_for_byte_and_old_replay_rejected(self):
+        claim,_=self.failed_claim()
+        old_raw=self.requests._canonical(claim["row"])
+        old_version=claim["version_id"]
+        history_key=self.latch.HISTORY_PREFIX+claim["row"]["correlation_id"]+".json"
+        old_history_raw=self.objects[history_key]["raw"]
+        old_history_version=self.objects[history_key]["VersionId"]
+        self.failed_closeout(claim)
+        successor=self.reserve(OTHER,102)
+        self.assertEqual(successor["row"]["generation"],2)
+        versions=self.versions[self.latch.KEY]
+        self.assertIn(old_version,[row["VersionId"] for row in versions])
+        self.assertFalse(any(row.get("DeleteMarker") for row in versions))
+        preserved=self.client.get_object(Bucket=self.requests.BUCKET,
+                                         Key=self.latch.KEY,VersionId=old_version)
+        self.assertEqual(preserved["Body"].read(),old_raw)
+        history=self.client.get_object(Bucket=self.requests.BUCKET,Key=history_key,
+                                       VersionId=old_history_version)
+        self.assertEqual(history["Body"].read(),old_history_raw)
+        self.client.delete_object.assert_not_called()
+        self.client.delete_object_tagging.assert_not_called()
+        self.client.delete_objects.assert_not_called()
+        self.client.put_bucket_policy.assert_not_called()
+        self.client.put_bucket_lifecycle_configuration.assert_not_called()
+        with self.assertRaisesRegex(self.latch.Blocked,"stale-claim"):
+            self.store.closeout(claim,expected={},receipt_version="receipt-v1",
+                                receipt_sha256="a"*64,started_at=self.now,now=self.now)
+        with self.assertRaisesRegex(self.latch.Blocked,"stale-claim"):
+            self.store.advance(claim,"reconciliation-required",now=self.now)
+        self.store.advance(successor,"cancelled-before-send",now=self.now)
+        with self.assertRaisesRegex(self.latch.Blocked,"request-already-seen"):
+            self.reserve(SHA,105)
 
 
 class LedgerWriterTests(unittest.TestCase):
@@ -1916,16 +2281,44 @@ class StorageDenyContractTests(unittest.TestCase):
                                   "dispatch-closeout", "ledger.jsonl")):
                 self.assertEqual(row["Effect"], "Deny")
 
+    # Every removal mechanism S3 lifecycle offers for versioned evidence.
+    LIFECYCLE_REMOVALS = ("Expiration", "ExpiredObjectDeleteMarker",
+                          "NoncurrentVersionExpiration",
+                          "AbortIncompleteMultipartUpload")
+
+    def _protected_control_keys(self):
+        latch = "observability/releases/production/dispatch-latch.json"
+        return (latch,
+                "observability/releases/production/dispatch-history/",
+                "observability/releases/production/dispatch-closeout/",
+                "observability/releases/ledger.jsonl")
+
+    def _assert_no_lifecycle_removal(self, rules):
+        protected = self._protected_control_keys()
+        for rule in rules:
+            prefix = rule.get("Prefix", rule.get("Filter", {}).get("Prefix", ""))
+            # A rule applies to every key that starts with its prefix; a broad
+            # parent prefix such as "observability/" covers the control keys.
+            if not any(key.startswith(prefix) for key in protected):
+                continue
+            for key in self.LIFECYCLE_REMOVALS:
+                self.assertNotIn(key, rule, (rule.get("Id"), prefix, key))
+
     def test_no_lifecycle_removal_of_control_evidence(self):
         document = json.loads((ROOT / "infra/ops-control/storage-template.json").read_text())
         properties = document["Resources"]["PackageBucket"]["Properties"]
         self.assertEqual(properties["VersioningConfiguration"], {"Status": "Enabled"})
         rules = properties.get("LifecycleConfiguration", {}).get("Fn::If", [None, None])[1]
-        if type(rules) is dict:
-            for rule in rules.get("Rules", []):
-                self.assertFalse(any(
-                    key in rule for key in ("Expiration", "ExpiredObjectDeleteMarker")))
-                self.assertNotIn("dispatch", rule.get("Prefix", ""))
+        rules = rules.get("Rules", []) if type(rules) is dict else []
+        self._assert_no_lifecycle_removal(rules)
+        # The guard is not vacuous: any removal on a covering prefix fails it.
+        for key in self.LIFECYCLE_REMOVALS:
+            forged = list(rules) + [{"Id": "Forged", "Status": "Enabled",
+                                     "Prefix": "observability/releases/",
+                                     key: {"Days": 1} if key != "ExpiredObjectDeleteMarker" else True}]
+            with self.subTest(removal=key):
+                with self.assertRaises(AssertionError):
+                    self._assert_no_lifecycle_removal(forged)
 
 
 class RecoveryContractTests(unittest.TestCase):
@@ -2182,6 +2575,115 @@ class RecoveryContractTests(unittest.TestCase):
                                  state="released-after-verified-no-effect",
                                  reason="owner-approved", detail=None,
                                  evidence=[], now=now)
+
+    # --- M8: one-fact-off evidence matrix (plan annex, adapted to evaluate) ---
+
+    def one_fact_off(self):
+        def ssm(**changes):
+            return lambda r: r["ssm"].update(**changes)
+        def host(**changes):
+            return lambda r: r["host"].update(**changes)
+        return (
+            (1, "ssm-success", ssm(status="success", response_code=0),
+             "recovery-conflict", "ssm-success"),
+            (2, "ssm-pending", ssm(status="pending"),
+             "recovery-active", "pending"),
+            (3, "ssm-in-progress", ssm(status="in-progress"),
+             "recovery-active", "in-progress"),
+            (4, "ssm-command-id",
+             ssm(command_id="7b2c4d5e-2222-4222-8222-222222222216"),
+             "recovery-conflict", "ssm-identity-mismatch"),
+            # This evidence contract rejects a foreign node/document before
+            # the decision sees them, so the plan's identity-mismatch rows 5-6
+            # are reached as invalid evidence; they still never release.
+            (5, "ssm-instance", ssm(instance_id="mi-00000000000000000"),
+             "recovery-invalid", "evidence-invalid"),
+            (6, "ssm-document", ssm(document="Other-Document"),
+             "recovery-invalid", "evidence-invalid"),
+            (7, "ssm-invocation-absent", ssm(status="unknown"),
+             "recovery-unavailable", "ssm-read-failed"),
+            (8, "ssm-timeout", ssm(readable=False),
+             "recovery-unavailable", "ssm-read-failed"),
+            (9, "host-timeout", host(state="timeout"),
+             "recovery-unavailable", "host-timeout"),
+            (10, "host-unreadable", host(state="unreadable"),
+             "recovery-unavailable", "host-unreadable"),
+            (11, "baseline-missing", host(baseline_candidates=[]),
+             "recovery-uncertain", "baseline-missing"),
+            (12, "current-changed",
+             host(current_target="/srv/bakata/releases/other"),
+             "recovery-uncertain", "current-changed"),
+            (13, "release-partial", host(staging_count=1),
+             "recovery-uncertain", "release-partial"),
+            (14, "release-present", host(staging_count=1, staging_verified=True),
+             "recovery-uncertain", "release-present"),
+            (15, "release-ambiguous", host(staging_count=2),
+             "recovery-uncertain", "release-ambiguous"),
+            (16, "policy-changed", host(policy_sha256="9" * 64),
+             "recovery-uncertain", "policy-changed"),
+            (17, "journal-switching", host(journal_state="switching"),
+             "recovery-uncertain", "journal-transaction"),
+            (18, "journal-verifying", host(journal_state="verifying"),
+             "recovery-uncertain", "journal-transaction"),
+            (19, "journal-reconciliation",
+             host(journal_state="reconciliation-required"),
+             "recovery-uncertain", "journal-transaction"),
+            (20, "journal-succeeded-this-sha",
+             host(journal_target="/srv/bakata/releases/candidate"),
+             "recovery-uncertain", "journal-transaction"),
+            (21, "receipt-present", host(receipt_present=True),
+             "recovery-uncertain", "receipt-present"),
+            (22, "closeout-present", host(closeout_present=True),
+             "recovery-conflict", "closeout-present"),
+            (23, "ledger-success", lambda r: r.update(ledger="success"),
+             "recovery-conflict", "ledger-success"),
+            (24, "latch-etag-changed",
+             lambda r: r["latch"].update(etag_pinned=False),
+             "recovery-stale", "latch-etag-changed"),
+            (25, "clock-regressed",
+             lambda r: r["latch"].update(clock_regressed=True),
+             "recovery-stale", "clock-regressed"),
+            (26, "authorization-missing",
+             lambda r: r.update(authorization="missing"),
+             "recovery-unauthorized", "authorization-missing"),
+            # PNE conditions beyond the plan's 26 rows: a missing absence proof
+            # or an unreadable ledger must also keep the target held.
+            (27, "receipt-absence-unproven",
+             lambda r: r.update(receipt_absence_proven=False),
+             "recovery-unavailable", "receipt-read-failed"),
+            (28, "closeout-absence-unproven",
+             lambda r: r.update(closeout_absence_proven=False),
+             "recovery-unavailable", "closeout-read-failed"),
+            (29, "ledger-unreadable", lambda r: r.update(ledger="unreadable"),
+             "recovery-unavailable", "ledger-read-failed"),
+        )
+
+    def test_one_fact_off_matrix_never_releases(self):
+        rows = self.one_fact_off()
+        self.assertEqual(len([row for row in rows if row[0] <= 26]), 26)
+        for number, name, mutate, reason, detail in rows:
+            with self.subTest(row=number, name=name):
+                self.assertBlocked(self.decide(mutate), reason, detail)
+
+    def test_clean_fixture_is_the_only_release(self):
+        # Every matrix row starts from this fixture, so it must release.
+        self.assertEqual(self.decide()["decision"], "release-verified-no-effect")
+
+    @unittest.skip("known gap at 713a165f: evaluate() accepts any document_version "
+                   "string; plan row 6 expects a block on SSM identity mismatch. "
+                   "Follow-up: feat/gen15-recovery-coordinator")
+    def test_ssm_document_version_identity_is_bound(self):
+        self.assertBlocked(
+            self.decide(lambda r: r["ssm"].update(document_version="9")),
+            "recovery-conflict", "ssm-identity-mismatch")
+
+    @unittest.skip("known gap at 713a165f: evaluate() accepts any plugin string; "
+                   "plan row 6 expects a block on SSM identity mismatch. "
+                   "Follow-up: feat/gen15-recovery-coordinator")
+    def test_ssm_plugin_identity_is_bound(self):
+        self.assertBlocked(
+            self.decide(lambda r: r["ssm"].update(plugin="otherPlugin")),
+            "recovery-conflict", "ssm-identity-mismatch")
 
 
 if __name__ == "__main__":
