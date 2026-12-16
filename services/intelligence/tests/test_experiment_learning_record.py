@@ -10,7 +10,8 @@ from intelligence import experiment_learning_record as learning_record
 
 TODAY = "2026-12-16"
 NOW = 1796830000
-EXPECTED_REASONS = ["loss-cap-exceeded", "success-metric-reached", "learning-net-error"]
+EXPECTED_REASONS = ["success-metric-reached"]
+LOSS_REASONS = ["loss-cap-exceeded", "learning-loss-breach"]
 
 
 # All values below are synthetic placeholders, not Bakata results or real hashes.
@@ -22,9 +23,7 @@ def record(**changes):
             "disposition": "success-review",
             "decided_on": TODAY,
             "operator_ref": "operator-sintetico-1",
-            # Deliberately scrambled: the record normalizes to REASONS order.
-            "reasons": ["learning-net-error", "success-metric-reached",
-                        "loss-cap-exceeded"],
+            "reasons": list(EXPECTED_REASONS),
             "note": "Registro sintetico sin datos reales",
             "commercial_authorized": False}
     data.update(changes)
@@ -95,7 +94,7 @@ class ExperimentLearningRecordTests(unittest.TestCase):
 
     def test_exact_profile_is_consumable_by_decide(self):
         expected = {"schema": "bakata-learning-profile-v1",
-                    "signals": EXPECTED_REASONS,
+                    "signals": [],
                     "auto_policy_change": False,
                     "weights_changed": False,
                     "commercial_authorized": False}
@@ -109,6 +108,25 @@ class ExperimentLearningRecordTests(unittest.TestCase):
         decision = ce.decide(plan(), outcome(), from_raw, now=NOW)
         self.assertEqual(decision["decision"], "success")
         self.assertIs(decision["commercial_authorized"], False)
+
+    def test_safety_signals_reach_decide_not_just_the_shape(self):
+        # A closed loss experiment must feed decide() with the INPUT vocabulary
+        # it understands, so the next experiment can actually stop.
+        loss_record = record(disposition="stopped-loss", reasons=LOSS_REASONS)
+        profile = learning_record.to_profile(loss_record)
+        self.assertEqual(profile["signals"], ["loss-cap-breached"])
+        decision = ce.decide(plan(), outcome(), profile, now=NOW)
+        self.assertEqual(decision["decision"], "stop-loss")
+        self.assertIn("learning-loss-breach", decision["reasons"])
+
+    def test_incoherent_disposition_and_reasons_rejected(self):
+        for changes in (
+            {"disposition": "success-review", "reasons": ["loss-cap-exceeded"]},
+            {"disposition": "stopped-loss", "reasons": ["success-metric-reached"]},
+            {"disposition": "stopped-spend", "reasons": ["window-exceeded"]},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                learning_record.report(record(**changes), today=TODAY)
 
     def test_to_profile_rechecks_digest_and_validates_record(self):
         tampered = learning_record.report(record(), today=TODAY)
@@ -192,7 +210,9 @@ class ExperimentLearningRecordTests(unittest.TestCase):
 
     def test_note_with_control_characters_rejected(self):
         for value in ("bad\x01note", "bad\nnote", "bad\tnote", "bad\x7f",
-                      "x" * 1001, 7, None):
+                      "bad\u202enote", "bad\u200bnote",
+                      "contacto juan@example.com", "ver www.example.com",
+                      "tel 3001234567", "x" * 1001, 7, None):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 learning_record.report(record(note=value), today=TODAY)
         # Empty and maximal notes are accepted.
@@ -207,9 +227,15 @@ class ExperimentLearningRecordTests(unittest.TestCase):
                 with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                     learning_record.report(record(**{key: value}), today=TODAY)
         for key in ("experiment_ref", "operator_ref"):
-            for value in ("", "bad ref", "colon:ref", "x" * 129, 7, None):
+            for value in ("", "bad ref", "x" * 129, 7, None):
                 with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                     learning_record.report(record(**{key: value}), today=TODAY)
+        # The experiment reference follows the plan/outcome policy (colon ok).
+        self.assertEqual(
+            learning_record.report(record(experiment_ref="exp:1"), today=TODAY)["experiment_ref"],
+            "exp:1")
+        with self.assertRaises(ValueError):
+            learning_record.report(record(operator_ref="colon:ref"), today=TODAY)
 
     def test_document_size_limit(self):
         with mock.patch.object(learning_record, "MAX_DOCUMENT_BYTES", 10):

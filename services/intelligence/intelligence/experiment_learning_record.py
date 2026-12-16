@@ -18,7 +18,9 @@ commerce. ``to_profile()`` returns the exact shape already accepted by
 import hashlib
 import json
 import re
+import unicodedata
 
+from .commercial_experiment import REF as EXPERIMENT_REF
 from .experiment_checkpoint import DISPOSITIONS
 from .experiment_learning import day
 from .references import ref
@@ -39,6 +41,29 @@ REASONS = (
     "samples-below-minimum", "success-metric-reached", "no-stop-condition",
     "learning-loss-breach", "learning-advertising-overrun", "learning-net-error",
 )
+# Disposition => reasons it requires and reasons it forbids. A record may not
+# claim a successful close while carrying a stop/learning reason.
+COHERENCE = {
+    "success-review": (("success-metric-reached",),
+                       ("loss-cap-exceeded", "spend-cap-exceeded", "window-exceeded",
+                        "learning-loss-breach", "learning-advertising-overrun",
+                        "learning-net-error")),
+    "stopped-loss": (("loss-cap-exceeded", "learning-loss-breach"), ()),
+    "stopped-spend": (("spend-cap-exceeded",), ()),
+    "stopped-window": (("window-exceeded",), ()),
+}
+# Input signal vocabulary consumed by commercial_experiment._learning(); it is
+# deliberately different from decide()'s output reasons. The mapping below is
+# the only bridge, so a profile never silently means something else.
+PROFILE_SIGNALS = ("stress-plan-breached", "loss-cap-breached",
+                   "advertising-overrun", "net-error-outside-tolerance")
+REASON_TO_SIGNAL = {
+    "loss-cap-exceeded": "loss-cap-breached",
+    "learning-loss-breach": "loss-cap-breached",
+    "spend-cap-exceeded": "advertising-overrun",
+    "learning-advertising-overrun": "advertising-overrun",
+    "learning-net-error": "net-error-outside-tolerance",
+}
 DENIED_KEYS = frozenset((
     "campaign", "account", "credential", "secret", "token", "url", "pixel",
     "checkout", "order_id", "customer", "email", "phone", "address",
@@ -84,9 +109,16 @@ def _reasons(value):
 
 
 def _note(value):
-    if (not isinstance(value, str) or len(value) > MAX_NOTE_CHARS
-            or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value)):
+    if not isinstance(value, str) or len(value) > MAX_NOTE_CHARS:
         raise ValueError("Invalid learning record note")
+    for char in value:
+        if ord(char) < 32 or 127 <= ord(char) <= 159 or unicodedata.category(char) == "Cf":
+            raise ValueError("Invalid learning record note")
+    # Free text is the only PII channel left in the record: keep it to
+    # non-identifying prose (no e-mail, site or phone-like digit runs).
+    lowered = value.casefold()
+    if "@" in lowered or "www." in lowered or re.search(r"\d{7,}", value):
+        raise ValueError("Learning record note must not carry personal data")
     return value
 
 
@@ -101,7 +133,10 @@ def _validated_document(data, *, reference):
         raise ValueError("Unexpected learning record")
     if data["schema"] != SCHEMA:
         raise ValueError("Unsupported learning record schema")
-    experiment_ref = ref(data["experiment_ref"])
+    # Same reference policy as the experiment plan/outcome (colon allowed).
+    experiment_ref = data["experiment_ref"]
+    if not isinstance(experiment_ref, str) or EXPERIMENT_REF.fullmatch(experiment_ref) is None:
+        raise ValueError("Invalid experiment reference")
     operator_ref = ref(data["operator_ref"])
     pre_registration_sha256 = _hash64(data["pre_registration_sha256"])
     observation_sha256 = _hash64(data["observation_sha256"])
@@ -112,6 +147,12 @@ def _validated_document(data, *, reference):
     if reference is not None and decided_on > reference:
         raise ValueError("Decision date cannot be in the future")
     reasons = _reasons(data["reasons"])
+    if disposition in COHERENCE:
+        required, forbidden = COHERENCE[disposition]
+        if not any(reason in reasons for reason in required):
+            raise ValueError("Disposition and reasons are incoherent")
+        if any(reason in reasons for reason in forbidden):
+            raise ValueError("Disposition and reasons are incoherent")
     note = _note(data["note"])
     if data["commercial_authorized"] is not False:
         raise ValueError("A learning record never authorizes commerce")
@@ -164,8 +205,9 @@ def to_profile(data, *, today=None) -> dict:
     (a reported record already enforced it against its own ``today``).
 
     The result is exactly the shape ``commercial_experiment._learning()``
-    accepts. Signals are the reasons in canonical vocabulary order; no
-    weights or policies are ever changed and commerce stays unauthorized.
+    accepts. Signals are the decision reasons translated to the INPUT
+    vocabulary that ``decide()`` understands (see ``REASON_TO_SIGNAL``);
+    no weights or policies are ever changed and commerce stays unauthorized.
     """
     reference = day(today) if today is not None else None
     candidate = data
@@ -177,8 +219,8 @@ def to_profile(data, *, today=None) -> dict:
     digest = _document_digest(document)
     if reported_digest is not None and reported_digest != digest:
         raise ValueError("Learning record digest mismatch")
-    chosen = set(document["reasons"])
-    signals = [reason for reason in REASONS if reason in chosen]
+    mapped = {REASON_TO_SIGNAL[reason] for reason in document["reasons"] if reason in REASON_TO_SIGNAL}
+    signals = [signal for signal in PROFILE_SIGNALS if signal in mapped]
     return {
         "schema": PROFILE_SCHEMA,
         "signals": signals,
