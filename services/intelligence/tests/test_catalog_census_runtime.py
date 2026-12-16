@@ -1126,12 +1126,18 @@ class AdminRequestTests(unittest.TestCase):
         approved = {"mode": "maintenance", "approval_ref": request["request_id"],
                     "valid_until": now+3600}
         ok = SimpleNamespace(stdout=json.dumps(request).encode(), returncode=0)
-        with patch("intelligence.catalog_census_runtime.wordpress_container", return_value="wp"), \
+        # The verified boot receipt is covered by its own tests; stub the WP
+        # container binding here so this test exercises only the request gate.
+        # create=True keeps the stub valid whether or not the boot-identity
+        # chain (_receipt_wp_id) is present in this tree.
+        with patch("intelligence.catalog_census_runtime._receipt_wp_id", return_value="wp", create=True), \
+             patch("intelligence.catalog_census_runtime.wordpress_container", return_value="wp"), \
              patch("intelligence.catalog_census_runtime.subprocess.run", return_value=ok):
             self.assertTrue(require_admin_request(approved, now))
             self.assertFalse(require_admin_request(dict(approved, approval_ref="other"), now))
         paused = SimpleNamespace(stdout=b"null", returncode=0)
-        with patch("intelligence.catalog_census_runtime.wordpress_container", return_value="wp"), \
+        with patch("intelligence.catalog_census_runtime._receipt_wp_id", return_value="wp", create=True), \
+             patch("intelligence.catalog_census_runtime.wordpress_container", return_value="wp"), \
              patch("intelligence.catalog_census_runtime.subprocess.run", return_value=paused):
             self.assertFalse(require_admin_request(approved, now))
 
