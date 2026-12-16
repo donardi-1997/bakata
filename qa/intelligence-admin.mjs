@@ -555,7 +555,10 @@ try {
   assert.deepEqual(pfPageErrors,[],'no page errors on Product First surfaces');
   assert.deepEqual(pfConsoleErrors,[],'no console errors on Product First surfaces');
   console.log('Product First stage-2 queue, detail, comparison (max 3) and 390px journeys PASS.');
-  assert.equal(await reasonQueues.getByRole('link').count(),5);
+  const overviewFresh=page.locator('#bk-observed-overview details');
+  if(!(await overviewFresh.evaluate(el=>el.open))) await page.locator('#bk-observed-overview summary').click();
+  const reasonCount=await reasonQueues.getByRole('link').count();
+  assert.equal(reasonCount,5,`observed overview state: ${(await page.locator('#bk-observed-overview').innerText()).slice(0,300)}`);
   const zeroQueue=reasonQueues.getByRole('link',{name:/Stock reportado en cero/});
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_reason')==='stock_zero',{waitUntil:'domcontentloaded'}),zeroQueue.click()]);
   assert.equal(await page.locator('#bk_reason').inputValue(),'stock_zero');
