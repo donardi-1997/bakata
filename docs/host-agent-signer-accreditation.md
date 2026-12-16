@@ -126,9 +126,19 @@ Ningún fichero de esta sección entra en Git.
 ### 1.2 Trust anchor (CA bundle) 🔒
 
 El bundle que se sube a AWS es el PEM público de la CA (más intermedios si
-los hubiera; con la raíz de §1.1 basta la raíz). Se crea **deshabilitado**:
+los hubiera; con la raíz de §1.1 basta la raíz). Se crea **deshabilitado**.
+
+Preflight de versión de AWS CLI (obligatorio, antes de crear el anchor):
+registrar `aws --version` en el expediente y comprobar que la sinopsis de
+`create-trust-anchor` lista `--no-crl-dp-revocation-enabled`. Si el CLI
+instalado no la lista, STOP explícito: actualizar el CLI antes de crear el
+anchor; no seguir con el JSON como sustituto silencioso salvo decisión
+registrada de DP previa, como ya dice el párrafo de la bandera CRL de abajo.
 
 ```bash
+aws --version  # registrar la versión exacta en el expediente
+aws rolesanywhere create-trust-anchor help | \
+  grep -F -- '--no-crl-dp-revocation-enabled'
 python3 - <<'PY'
 import json, pathlib
 pem = pathlib.Path("/etc/bakata/host-agent/pki/host-agent-ca.pem").read_text()
@@ -161,10 +171,12 @@ aws rolesanywhere get-trust-anchor --region us-east-1 \
   --trust-anchor-id <TA_ID>   # registrar enabled=true y el ARN final
 ```
 
-**Evidencia §1.2**: `TA_ID`, ARN del anchor, huella de la CA cuyo PEM se
-subió (debe coincidir con §1.1), bandera CRL fijada en el propio
-`create-trust-anchor` (`crlDpRevocationEnabled` en el readback) y `enabled`
-antes/después con fecha UTC.
+**Evidencia §1.2**: `aws --version` registrado (preflight: la sinopsis de
+`create-trust-anchor` lista `--no-crl-dp-revocation-enabled`), `TA_ID`, ARN
+del anchor, huella de la CA cuyo PEM se subió (debe coincidir con §1.1),
+bandera CRL fijada en el propio `create-trust-anchor`
+(`crlDpRevocationEnabled` en el readback) y `enabled` antes/después con
+fecha UTC.
 
 ### 1.3 Roles IAM y Deny de bucket 🔒
 
@@ -227,6 +239,9 @@ Esqueleto obligatorio `get-bucket-policy` → merge conservando las guardas
 existentes → `put-bucket-policy`, sobre el bucket literal de la propuesta
 (campo `bucket`). Si el JSON aprobado de guardas no está en el expediente,
 STOP explícito: no se aplica ninguna Deny y no se habilita ningún perfil.
+El `merged` se borra antes del merge y el `put-bucket-policy` va encadenado
+al éxito del Python, para que un STOP del merge nunca pueda reaplicar un
+merged rancio de un intento anterior.
 
 ```bash
 BUCKET=bakata-control-storage-packagebucket-e2v3ayi3y7c3  # propuesta: "bucket"
@@ -239,7 +254,9 @@ else
     --query Policy --output text > /tmp/bakata-bucket-before.json || \
     printf '{"Version":"2012-10-17","Statement":[]}\n' \
       > /tmp/bakata-bucket-before.json
-  python3 - <<'PY'
+  rm -f /tmp/bakata-bucket-merged.json
+  python3 - <<'PY' && aws s3api put-bucket-policy --bucket "$BUCKET" \
+    --policy file:///tmp/bakata-bucket-merged.json
 import json, os, pathlib
 before = json.loads(pathlib.Path(
     "/tmp/bakata-bucket-before.json").read_text() or "{}")
@@ -272,8 +289,6 @@ if missing:
 pathlib.Path("/tmp/bakata-bucket-merged.json").write_text(
     json.dumps(before))
 PY
-  aws s3api put-bucket-policy --bucket "$BUCKET" \
-    --policy file:///tmp/bakata-bucket-merged.json
   aws s3api get-bucket-policy --bucket "$BUCKET" \
     --query Policy --output text > /tmp/bakata-bucket-after.json
   python3 -m json.tool /tmp/bakata-bucket-after.json \
