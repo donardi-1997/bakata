@@ -56,6 +56,109 @@ def _field(row, *names):
     raise MeterError("missing-field")
 
 
+CLOUDTRAIL_SOURCES = ("ssm.amazonaws.com", "ssmmessages.amazonaws.com")
+MAX_EXPORT_PAGES = 10000
+
+
+def parse_cloudtrail_page(raw):
+    """Validate one exported CloudTrail page; return ``(events, token)``.
+
+    Exactly one JSON object per page (concatenated documents are
+    rejected by the strict parser), ``Events`` must be a list of
+    objects, and ``NextToken`` -- when present at all -- must be a
+    non-empty string without surrounding whitespace. ``NextToken:
+    false`` (or null/a number) is invalid, never an implicit
+    end-of-pages: only an absent token ends pagination.
+    """
+    if isinstance(raw, bytes):
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeError:
+            raise MeterError("invalid-page-json") from None
+    elif isinstance(raw, str):
+        text = raw
+    else:
+        raise MeterError("invalid-page-json")
+    if not text.strip():
+        raise MeterError("invalid-page-json")
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        raise MeterError("invalid-page-json") from None
+    if type(doc) is not dict:
+        raise MeterError("invalid-page-document")
+    events = doc.get("Events")
+    if type(events) is not list or any(type(row) is not dict for row in events):
+        raise MeterError("invalid-page-events")
+    if "NextToken" not in doc:
+        return events, None
+    token = doc["NextToken"]
+    if (type(token) is not str or not token or token != token.strip()
+            or any(ch.isspace() for ch in token)):
+        raise MeterError("invalid-next-token")
+    return events, token
+
+
+def collect_cloudtrail_events(fetch_page, *, sources=CLOUDTRAIL_SOURCES):
+    """Paginate every source to exhaustion or raise ``MeterError``.
+
+    ``fetch_page(source, token)`` returns the raw page text/bytes, or
+    ``(success, raw)``; anything but an explicit success value, any
+    fetch exception, any invalid page, and any repeated token aborts
+    the whole collection -- a partial export can never be counted as
+    a complete zero.
+    """
+    result = {}
+    for source in sources:
+        token = None
+        seen_tokens = set()
+        events = []
+        pages = 0
+        while True:
+            pages += 1
+            if pages > MAX_EXPORT_PAGES:
+                raise MeterError("export-pagination-unbounded")
+            try:
+                page = fetch_page(source, token)
+            except MeterError:
+                raise
+            except Exception:
+                raise MeterError("export-page-fetch-failed") from None
+            if isinstance(page, tuple):
+                if len(page) != 2 or page[0] is not True:
+                    raise MeterError("export-page-fetch-failed")
+                page = page[1]
+            page_events, next_token = parse_cloudtrail_page(page)
+            events.extend(page_events)
+            if next_token is None:
+                break
+            if next_token in seen_tokens:
+                raise MeterError("export-repeated-next-token")
+            seen_tokens.add(next_token)
+            token = next_token
+        result[source] = {"events": events, "pages": pages}
+    return result
+
+
+def exports_identical(first, second, *, sources=CLOUDTRAIL_SOURCES):
+    """True only when both exports succeeded and match per source.
+
+    Both results must carry exactly the expected sources; a missing
+    source raises ``MeterError`` (never declares an incomplete
+    export identical), while complete-but-different exports return
+    False.
+    """
+    for label, result in (("first", first), ("second", second)):
+        if type(result) is not dict or set(result) != set(sources):
+            raise MeterError("export-incomplete-" + label)
+        for source in sources:
+            row = result[source]
+            if type(row) is not dict or type(row.get("events")) is not list:
+                raise MeterError("export-incomplete-" + label)
+    return all(first[source]["events"] == second[source]["events"]
+               for source in sources)
+
+
 def _records(document):
     if type(document) is list:
         return document

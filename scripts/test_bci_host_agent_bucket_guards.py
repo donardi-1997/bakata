@@ -24,20 +24,28 @@ PREFIX = "observability/host-agent/bakata-prod-4gb/"
 
 
 def guard(sid, **overrides):
-    row = {
-        "Sid": sid,
-        "Effect": "Deny",
-        "Principal": {"AWS": "arn:aws:iam::765761474007:root"},
-        "Action": ["s3:PutObject"],
-        "Resource": ["arn:aws:s3:::" + BUCKET + "/" + PREFIX + "claims/*"],
-    }
-    row.update(overrides)
-    return row
+    base = None
+    for row in approved_guards()["Statement"]:
+        if row["Sid"] == sid:
+            base = copy.deepcopy(row)
+            break
+    if base is None:
+        base = {
+            "Sid": sid,
+            "Effect": "Deny",
+            "Principal": "*",
+            "Action": "s3:PutObject",
+            "Resource": "arn:aws:s3:::" + BUCKET + "/" + PREFIX + "claims/*",
+        }
+    base.update(overrides)
+    return base
 
 
 def approved_guards():
-    return {"Version": "2012-10-17",
-            "Statement": [guard(sid) for sid in guards.REQUIRED_SIDS]}
+    # The independently included repo reference, not a test-local shape.
+    return json.loads(
+        (ROOT / "infra/iam/bakata-host-agent-bucket-guards.approved.json"
+         ).read_text(encoding="utf-8"))
 
 
 def before_policy():
@@ -158,6 +166,115 @@ class BucketGuardMergeTests(unittest.TestCase):
                 self.assertFalse(exists)
                 self.assertEqual(self.put_calls, [])
 
+    def test_repo_reference_matches_embedded_canonical(self):
+        doc = approved_guards()
+        rows = {row["Sid"]: row for row in doc["Statement"]}
+        for sid in guards.REQUIRED_SIDS:
+            self.assertEqual(rows[sid], guards.APPROVED_GUARDS_BY_SID[sid])
+        self.assertEqual([row["Sid"] for row in guards.validate_guards(doc)],
+                         list(guards.REQUIRED_SIDS))
+
+    def test_weakened_guards_produce_zero_puts(self):
+        mutations = []
+        changed_action = approved_guards()
+        changed_action["Statement"][0] = guard(
+            "DenyForeignHostAgentWriter", Action=["s3:DeleteObject"])
+        mutations.append(("guards", changed_action))
+        foreign_resource = approved_guards()
+        foreign_resource["Statement"][1] = guard(
+            "DenyNonConditionalHostAgentWrite",
+            Resource=["arn:aws:s3:::" + BUCKET + "/other-host/claims/*",
+                      "arn:aws:s3:::" + BUCKET + "/other-host/receipts/*"])
+        mutations.append(("guards", foreign_resource))
+        dropped_condition = approved_guards()
+        row = dict(dropped_condition["Statement"][2])
+        row.pop("Condition")
+        dropped_condition["Statement"][2] = row
+        mutations.append(("guards", dropped_condition))
+        weakened_condition = approved_guards()
+        weakened_condition["Statement"][2] = guard(
+            "DenyUnencryptedHostAgentWrite",
+            Condition={"StringEquals": {
+                "s3:x-amz-server-side-encryption": "AES256"}})
+        mutations.append(("guards", weakened_condition))
+        empty_action = approved_guards()
+        empty_action["Statement"][3] = guard("DenyHostAgentDeletion", Action={})
+        mutations.append(("guards", empty_action))
+        false_resource = approved_guards()
+        false_resource["Statement"][4] = guard(
+            "DenyHostAgentSlotOverwrite", Resource=False)
+        mutations.append(("guards", false_resource))
+        # The same malformed shapes in the *previous* policy are also
+        # never preserved-trusted: strict previous validation aborts.
+        bad_previous_action = before_policy()
+        bad_previous_action["Statement"][0] = dict(
+            bad_previous_action["Statement"][0], Action={})
+        mutations.append(("before", bad_previous_action))
+        bad_previous_resource = before_policy()
+        bad_previous_resource["Statement"][0] = dict(
+            bad_previous_resource["Statement"][0], Resource=False)
+        mutations.append(("before", bad_previous_resource))
+        for label, doc in mutations:
+            with self.subTest(mutation=label,
+                              sid=doc["Statement"][0].get("Sid")
+                              if doc.get("Statement") else None):
+                self.put_calls.clear()
+                merged = self.root / "merged.json"
+                if merged.exists():
+                    merged.unlink()
+                before_doc = doc if label == "before" else before_policy()
+                guards_doc = doc if label == "guards" else approved_guards()
+                rc, exists = self._run_chain(
+                    self._write("before.json", before_doc),
+                    self._write("guards.json", guards_doc))
+                self.assertEqual(rc, 1)
+                self.assertFalse(exists)
+                self.assertEqual(self.put_calls, [])
+
+    def test_access_denied_stdout_empty_statement_and_broken_json_zero_puts(self):
+        cases = [
+            # get-bucket-policy failed but stdout was captured anyway.
+            "An error occurred (AccessDenied) when calling the "
+            "GetBucketPolicy operation: Access Denied\n",
+            "",
+            "{not-json",
+            json.dumps({"Version": "2012-10-17", "Statement": []}),
+            json.dumps({"Version": "2012-10-17", "Statement": [
+                {"Sid": "X", "Effect": "Allow", "Action": {},
+                 "Resource": ["arn:aws:s3:::b/*"]}]}),
+            json.dumps({"Version": "2012-10-17", "Statement": [
+                {"Sid": "X", "Effect": "Allow", "Action": ["s3:GetObject"],
+                 "Resource": False}]}),
+        ]
+        for index, raw in enumerate(cases):
+            with self.subTest(case=index):
+                self.put_calls.clear()
+                merged = self.root / "merged.json"
+                if merged.exists():
+                    merged.unlink()
+                rc, exists = self._run_chain(
+                    self._write("before.json", raw),
+                    self._write("guards.json", approved_guards()))
+                self.assertEqual(rc, 1)
+                self.assertFalse(exists)
+                self.assertEqual(self.put_calls, [])
+
+    def test_lost_put_ack_is_unknown_until_readback(self):
+        merged = guards.merge_guards(before_policy(), approved_guards())
+        stored = copy.deepcopy(merged)  # put materialized, ACK lost
+
+        def fake_put_lost_ack():
+            raise TimeoutError("ack-lost")
+
+        with self.assertRaises(TimeoutError):
+            fake_put_lost_ack()
+        # No PASS may be claimed from the lost ACK alone: only a
+        # readback matching the merged document verifies it, and the
+        # still-old policy readback does not.
+        self.assertTrue(guards.verify_readback(merged, stored))
+        with self.assertRaises(guards.BucketGuardError):
+            guards.verify_readback(merged, before_policy())
+
     def test_already_present_identical_guards_merge_idempotently(self):
         before_doc = before_policy()
         before_doc["Statement"] += [guard(sid)
@@ -194,9 +311,18 @@ class BucketGuardMergeTests(unittest.TestCase):
         verify_at = section.index("host_agent_bucket_guards.py verify")
         self.assertLess(merge_at, put_at)
         self.assertLess(put_at, verify_at)
-        self.assertIn("&& aws s3api put-bucket-policy", section)
+        self.assertIn("aws s3api put-bucket-policy", section)
+        self.assertIn("merge_rc=0", section)
+        self.assertIn("cero puts", section)
         self.assertIn('[ -s "$WORK/before.json" ]', section)
         self.assertIn("STOP", section)
+        # Lost put ACK: DESCONOCIDO until readback, never an
+        # unconditional "policy intact" claim.
+        self.assertIn("DESCONOCIDO", section)
+        self.assertIn("PUT_STATE=unknown", section)
+        self.assertNotIn("la política queda intacta", section)
+        self.assertIn("infra/iam/bakata-host-agent-bucket-guards.approved.json",
+                      section)
 
 
 if __name__ == "__main__":

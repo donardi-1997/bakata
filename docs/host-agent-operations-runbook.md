@@ -243,6 +243,21 @@ sudo -u bakata-executor test -w /var/lib/bakata/host-agent/consumed
 sudo -u bakata-executor test -w /var/lib/bakata/host-agent/quarantine
 test -r /var/lib/bakata/host-agent/lock
 test -w /var/lib/bakata/host-agent/lock
+# Separación POSIX por grupos: `id -G <usuario>` debe contener SOLO
+# su GID primario (ni un grupo suplementario). `getent passwd` solo
+# muestra el GID primario y NO prueba la ausencia de suplementarios;
+# si esta comprobación falla, el aprovisionamiento es FAIL y no se
+# habilita ninguna unit. La misma regla está fijada offline en
+# `host_agent_credentials.group_list_is_primary_only` con dobles
+# `id -G` sí/no (`test_service_group_gate_primary_only`).
+for svc in bakata-poller bakata-executor; do
+  primary_gid=$(id -g "$svc")
+  groups=$(id -G "$svc")
+  if [ "$groups" != "$primary_gid" ]; then
+    echo "FAIL: $svc grupos=$groups primario=$primary_gid (suplementarios prohibidos)"
+    exit 1
+  fi
+done
 # Separación cruzada (ambos sentidos): sin lectura de config/clave/
 # caché ajenos y sin escritura en el directorio compartido ajeno.
 sudo -u bakata-poller test ! -r /etc/bakata/host-agent/credentials-executor.json
@@ -276,9 +291,11 @@ vacío también bloquea fail-closed: la acreditación de stage exige además
 un `backup-*` verificado sembrado en el sandbox (§3.7).
 
 `getent passwd bakata-poller` y `getent passwd bakata-executor` deben
-mostrar shell `nologin`, sin home útil y sin pertenencia a
-`docker`/grupos privilegiados (ni son miembros el uno del grupo del
-otro). El poller solo escribe su estado privado y el directorio de
+mostrar shell `nologin`, sin home útil. Eso **no basta** como gate de
+separación: el gate vinculante es el bucle `id -G` de arriba —
+`id -G <usuario>` debe ser exactamente su GID primario, sin ningún
+grupo suplementario (incluidos `docker` o el grupo del otro servicio);
+cualquier suplementario es FAIL de aprovisionamiento. El poller solo escribe su estado privado y el directorio de
 señal; el ejecutor solo escribe su estado privado y el de consumo;
 ninguno escribe sobre el estado del otro. Solo la unit root de
 staging (`--stage-only`) escribe además `/srv/bakata/releases`, el
@@ -322,8 +339,16 @@ Estado: **implementado offline** (`host_agent_credentials.py`, tests con
 signer fake en `scripts/test_bci_host_agent_pollsignal.py`);
 **acreditación viva pendiente** (ningún binario real instalado aquí).
 
-Las units fijan `BAKATA_HOST_AGENT_CREDENTIALS_CONFIG` a un fichero de
-configuración aprovisionado por el operador, **uno por servicio** y
+Las units pasan la ruta de su config **por argumento CLI**
+(`--credentials-config /etc/bakata/host-agent/credentials-<rol>.json`
+en `ExecStart`), además de fijar
+`BAKATA_HOST_AGENT_CREDENTIALS_CONFIG` por `Environment=`: el
+argumento manda sobre cualquier valor del `EnvironmentFile` de
+instancia (vacío incluido), y `poll-signal`/`run`/stage **fallan
+cerrado sin el argumento** antes de construir cliente alguno. Solo
+un `poll` manual explícito sin argumento conserva el comportamiento
+heredado sin config; ninguna unit aprobada lo omite. Cada fichero de
+configuración aprovisionado por el operador es **uno por servicio** y
 legible solo por su UID (directorio `0751 root:root` de §2.3, sin
 grupos suplementarios): `credentials-poller.json`
 (`root:bakata-poller 0640`, legible solo por `bakata-poller`),
@@ -343,8 +368,13 @@ proviene del payload del slot. Campos exactos: `schema`
 `{profile_arn}`, `{role}`, `{ttl_seconds}`), `certificate`, `key`,
 `trust_anchor`, `profile_arn` (rutas/ARN por servicio),
 `credentials_file` (ruta absoluta que el helper mantiene),
-`ttl_seconds` (900, único valor aceptado) y `refresh_margin_seconds`
-(120 por defecto; el refresco ocurre al quedar ≤120 s). La clave
+`ttl_seconds` (900, único valor aceptado), `refresh_margin_seconds`
+(120 por defecto; el refresco ocurre al quedar ≤120 s) y
+`owner_uid` (opcional: uid numérico de aprovisionamiento que debe
+poseer ambos ficheros gestionados — el del servicio poller/ejecutor,
+o 0 para el caché root de stage; sin él, en POSIX manda el uid
+efectivo del proceso del servicio, que es ese mismo uid dentro de
+su unit). La clave
 privada de cada servicio debe ser legible solo por su UID (`0600`;
 stage: root): el signer corre como el usuario de la unit; certificado
 y anchor son públicos (legibles por su servicio). Ningún secreto va en
@@ -371,7 +401,9 @@ no más longeva que el TTL aprovisionado) y la escribe como fichero de
 credenciales compartidas INI `[default]` `0600` atómico (temp en el
 mismo directorio, fsync de fichero, rename, fsync de directorio), más un
 sidecar de metadatos sin secretos
-(`<credentials_file>.metadata.json`: rol, `access_key_id`, expiración).
+(`<credentials_file>.metadata.json`: rol, `access_key_id`,
+expiración y `generation`, el digest de los bytes exactos del
+fichero de credenciales).
 Al invocarlo (`host_agent_credentials.py ensure --config <fichero>`)
 imprime solo metadatos. Dentro del flujo de la unit, `host_agent_cli.py`
 neutraliza primero todo el entorno ambiente (`AWS_PROFILE`,
@@ -379,16 +411,26 @@ neutraliza primero todo el entorno ambiente (`AWS_PROFILE`,
 identity fuera; `AWS_CONFIG_FILE` fijado al fichero vacío del sistema;
 IMDS desactivado), asegura el helper **exigiendo el rol esperado**
 (`poller` para `poll-signal`, `executor` para `poll`/`run`/stage) y
-lee de vuelta la terna del fichero gestionado validando custodia
-(`0600`, propietario el UID del proceso en POSIX, no-symlink,
-access-key coincidente con el sidecar, no caducada). Esa terna se pasa
+lee de vuelta la terna del fichero gestionado validando **ambos**
+ficheros al abrirlos: regular, sin symlink, modo exactamente `0600`
+(el `0700` también falla) y propietario el uid esperado de
+aprovisionamiento por servicio en POSIX, misma generación
+(digest del fichero == `generation` del sidecar y access-key
+coincidente) y expiración dentro del TTL `(ahora, ahora+900s]` —
+una expiración a siete días se rechaza. Esa terna se pasa
 **explícitamente** (`aws_access_key_id`/`aws_secret_access_key`/
 `aws_session_token`) a las sesiones boto3 base (S3) y STS de la
-factory estrechada: nunca la cadena por defecto de boto3. En
-`poll-signal` continuo **y** en `run` (`--stage-only` incluido), el CLI
-re-asegura el helper antes de cada ciclo y reconstruye el cliente base
-del slot cuando la credencial rota, sin reutilizar la sesión inicial
-caducada. **Fail-closed**: signer ausente, caída, salida
+factory estrechada: nunca `boto3.Session()` con la cadena por
+defecto en modo aprovisionado. En `poll-signal` continuo **y** en
+`run` (`--stage-only` incluido; también en un `poll` aprovisionado),
+el CLI asocia al cliente inicial la generación con la que se
+construyó, re-asegura el helper antes de cada ciclo y reconstruye
+el cliente base del slot cuando la credencial rota —incluida una
+rotación anterior al primer ciclo—; la generación se actualiza
+**solo tras** un intercambio (rebuild) exitoso, y si la
+construcción del cliente nuevo falla una vez, ese ciclo aborta
+unavailable con backoff y se reintenta: nunca se sigue leyendo en
+silencio con el cliente anterior. **Fail-closed**: signer ausente, caída, salida
 inválida/caducada, configuración inválida, rol inesperado o fichero
 gestionado ausente/con custodia inválida ⇒ error (con borrado de las
 credenciales gestionadas cuando el helper las invalida) y ningún
@@ -557,7 +599,7 @@ revisión independiente cierre (§3.8). Acreditar `observe` no acredita
 |---|---|---|
 | A-0 | IAM + bucket | propuesta aprobada aplicada tal cual (readback de roles/trusts/perfiles y Deny de §1 coincide con el JSON; `activation` sigue siendo decisión separada, no un flag en Git) |
 | A-1 | Paquete | manifiesto SHA-256 del §2.2 verificado en el host; `bci fast` verde del SHA exacto; estado local vacío y high-water ausente al iniciar |
-| A-2 | Split real | modo signal-only del poller **implementado offline** (`poll-signal` como `bakata-poller`; tests `test_bci_host_agent_pollsignal.py`: ready nuevo señala una vez, misma versión sin consumo se rearma (`rearmed`) con backoff, con consumo deja de rearmar, idle no señala, inválido bloquea local sin escrituras S3, cero claim/recibo/proceso, estados privados separados con solo señal/confirmación compartidas) y disparo automático **implementado offline** (`bakata-host-agent-signal@.path` + marca `consumed-signal.json` + gate que no consume lo recuperable; tests con semántica systemd real: señal preexistente al armar, llegada durante un oneshot y recuperación tras timeout del primer GET disparan exactamente una ejecución, el re-disparo con la misma señal no re-ejecuta, sin señal no hay invocación, `poll` manual explícito intacto) — **acreditación viva pendiente**: el PASS en vivo de este gate se recoge *durante* la ventana A-12 autorizada (`systemd-analyze verify`/enable de la `.path`, orden de armado y permisos systemd reales incluidos; signer doc §2), sin exigirlo como prerrequisito de esa misma ventana y nunca solo con código offline; un ensayo combinado solo-executor **no** acredita el canal split |
+| A-2 | Split real | modo signal-only del poller **implementado offline** (`poll-signal` como `bakata-poller`; tests `test_bci_host_agent_pollsignal.py`: ready nuevo señala una vez, misma versión sin consumo se rearma (`rearmed`) con backoff, con consumo deja de rearmar, idle no señala, inválido bloquea local sin escrituras S3, cero claim/recibo/proceso, estados privados separados con solo señal/confirmación compartidas) y disparo automático **implementado offline** (`bakata-host-agent-signal@.path` + marca `consumed-signal.json` + gate que no consume lo recuperable; tests con **simulación offline** de la semántica PathChanged (`simulate_path_unit` compara bytes; **no es systemd real**): señal preexistente al armar no dispara sola y el rearme la recupera, llegada durante un oneshot pierde su evento y el rearme posterior la recupera antes de la segunda activación, y recuperación tras timeout del primer GET disparan exactamente una ejecución, el re-disparo con la misma señal no re-ejecuta, sin señal no hay invocación, `poll` manual explícito intacto (una identidad = como máximo una ejecución en todos los casos)) — **acreditación viva pendiente**: el PASS en vivo de este gate se recoge *durante* la ventana A-12 autorizada (`systemd-analyze verify`/enable de la `.path`, orden de armado y permisos systemd reales incluidos; signer doc §2), sin exigirlo como prerrequisito de esa misma ventana y nunca solo con código offline; un ensayo combinado solo-executor **no** acredita el canal split |
 | A-3 | Reloj | `chronyc tracking` (o equiv.) con offset ≤5 s y salto cero durante la ventana |
 
 ### 3.3 Procedimiento (registrar inicio/fin UTC y SHA en cada paso)

@@ -20,8 +20,14 @@ accepted. Output is validated (present, unexpired beyond the refresh
 margin, not longer-lived than the provisioned TTL) and written as a
 standard shared-credentials INI file with mode 0600, atomically (temp
 file, file fsync, rename, directory fsync). A non-secret sidecar
-(``<credentials_file>.metadata.json``) records role, access-key id and
-expiry so freshness can be decided without re-running the signer.
+(``<credentials_file>.metadata.json``) records role, access-key id,
+expiry and the generation digest of the managed file bytes, so
+freshness can be decided without re-running the signer. At opening,
+*both* files must be regular, non-symlink, exactly ``0600`` (POSIX)
+and owned by the expected provisioning uid (config ``owner_uid``, or
+the service process's effective uid) with matching generation and an
+expiry inside the provisioned TTL; anything else is rejected and the
+pair is never served mixed or long-lived.
 
 Fail closed: a missing/failing/invalid/expired signer, an invalid config
 or an unwritable target is an error with no fallback to SSM, IMDS, a
@@ -32,6 +38,7 @@ printed. This module imports no AWS SDK.
 import argparse
 import configparser
 import datetime as dt
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -52,7 +59,8 @@ _REGION = re.compile(r"[a-z0-9-]{2,32}")
 _FIELDS = frozenset((
     "schema", "role", "signer_command", "signer_args", "certificate", "key",
     "trust_anchor", "profile_arn", "credentials_file", "ttl_seconds",
-    "refresh_margin_seconds", "region"))
+    "refresh_margin_seconds", "region", "owner_uid"))
+SERVICE_USERS = ("bakata-poller", "bakata-executor")
 _REQUIRED = frozenset((
     "schema", "role", "signer_command", "certificate", "key", "trust_anchor",
     "profile_arn", "credentials_file"))
@@ -151,14 +159,58 @@ def validate_config(doc):
     region = doc.get("region", "us-east-1")
     if not isinstance(region, str) or _REGION.fullmatch(region) is None:
         raise CredentialsError("invalid-provisioned-config")
+    # Optional provisioning pin: the exact uid that must own both the
+    # managed credentials file and its sidecar (the service uid fixed
+    # at provisioning: bakata-poller, bakata-executor, or 0 for the
+    # root stage cache). Absent, POSIX custody falls back to the
+    # service process's own effective uid -- which is that same
+    # provisioned service uid inside its unit.
+    owner_uid = doc.get("owner_uid")
+    if owner_uid is not None and (type(owner_uid) is not int or isinstance(
+            owner_uid, bool) or owner_uid < 0):
+        raise CredentialsError("invalid-provisioned-config")
     clean = {"schema": SCHEMA, "role": doc["role"],
              "signer_command": list(command), "signer_args": list(args),
              "certificate": doc["certificate"], "key": doc["key"],
              "trust_anchor": doc["trust_anchor"], "profile_arn": profile,
              "credentials_file": doc["credentials_file"],
              "ttl_seconds": ttl, "refresh_margin_seconds": margin,
-             "region": region}
+             "region": region, "owner_uid": owner_uid}
     return clean
+
+
+def group_list_is_primary_only(primary_gid, groups):
+    """True only when ``id -G <user>`` output is exactly the primary GID.
+
+    Provisioning gate (runbook §2.3): for ``bakata-poller`` /
+    ``bakata-executor`` the group list must contain *only* the user's
+    primary group. ``getent passwd`` shows the primary GID but says
+    nothing about supplementary membership, so it can never pass this
+    gate alone. Accepts the raw ``id -G`` output (str/bytes) or an
+    iterable of ints; duplicates, extras, a wrong single GID and
+    empty/unparseable output all fail.
+    """
+    if type(primary_gid) is not int or isinstance(primary_gid, bool) \
+            or primary_gid < 0:
+        return False
+    if isinstance(groups, bytes):
+        try:
+            groups = groups.decode("utf-8")
+        except UnicodeError:
+            return False
+    if isinstance(groups, str):
+        parts = groups.split()
+        parsed = []
+        for part in parts:
+            if not part.isdigit():
+                return False
+            parsed.append(int(part))
+        groups = parsed
+    try:
+        values = list(groups)
+    except TypeError:
+        return False
+    return values == [primary_gid]
 
 
 def load_config(path):
@@ -265,13 +317,38 @@ def _meta_path(credentials_file):
     return Path(str(credentials_file) + ".metadata.json")
 
 
-def _read_meta(path):
+def _effective_owner_uid(config, expected_uid):
+    if expected_uid is not None:
+        return expected_uid
+    return config.get("owner_uid")
+
+
+def _read_meta(path, *, expected_uid=None, now=None, ttl_seconds=None,
+               _lstat=None):
+    """Read the sidecar only after custody validation of the sidecar.
+
+    A missing sidecar is ``None`` (the caller refreshes or fails
+    unavailable). A present sidecar with bad custody (symlink, mode
+    other than exactly 0600 on POSIX, unexpected owner) raises
+    ``credentials-custody-invalid``; an expiry outside ``(now,
+    now + ttl]`` raises ``credentials-invalid`` -- a sidecar claiming
+    a seven-day session is never trusted. Unparseable shape is
+    ``None`` so ``ensure`` can refresh it from the signer, while
+    ``read_managed_credentials`` treats ``None`` as unavailable.
+    """
+    lstat = _lstat or os.lstat
     try:
-        row = json.loads(Path(path).read_text(encoding="utf-8"))
+        lstat(path)
+    except OSError:
+        return None
+    _check_credentials_custody(path, expected_uid=expected_uid, _lstat=_lstat)
+    try:
+        row = json.loads(Path(path).read_bytes().decode("utf-8"))
     except (OSError, UnicodeError, ValueError):
         return None
     if type(row) is not dict or set(row) != {
-            "schema", "role", "access_key_id", "expires_at", "profile_arn"}:
+            "schema", "role", "access_key_id", "expires_at", "profile_arn",
+            "generation"}:
         return None
     if row.get("schema") != META_SCHEMA or row.get("role") not in ROLES:
         return None
@@ -281,33 +358,53 @@ def _read_meta(path):
         return None
     if not isinstance(row.get("access_key_id"), str) or not row["access_key_id"]:
         return None
+    generation = row.get("generation")
+    if not isinstance(generation, str) or re.fullmatch(r"[0-9a-f]{64}",
+                                                       generation) is None:
+        return None
+    if now is not None and ttl_seconds is not None:
+        wall = now.astimezone(dt.timezone.utc)
+        # An already-expired sidecar is returned as-is: ensure()
+        # falls through to a signer refresh and
+        # read_managed_credentials() answers credentials-expired.
+        # An expiry beyond now+TTL is forged/long-lived and is
+        # rejected outright in both callers.
+        if expiry > wall + dt.timedelta(seconds=ttl_seconds):
+            raise CredentialsError("credentials-invalid")
     return {"role": row["role"], "access_key_id": row["access_key_id"],
-            "expires_at": expiry, "profile_arn": row.get("profile_arn")}
+            "expires_at": expiry, "profile_arn": row.get("profile_arn"),
+            "generation": generation}
 
 
-def _check_credentials_custody(path):
-    """Require a regular, non-symlink managed file owned by this process.
+def _check_credentials_custody(path, *, expected_uid=None, _lstat=None):
+    """Require a regular, non-symlink ``0600`` file of the expected owner.
 
-    On POSIX the mode must carry no group/other permission bit and the
-    owner must be the current effective uid: the poller, the executor
-    and the root stage unit each keep a private credentials cache, so a
-    file with wider mode or another owner is never trusted, let alone
-    fallen back from. Windows has no equivalent mode/owner contract
-    here, so only the regular-file shape is enforced (honest skip).
+    On POSIX the mode must be *exactly* ``0600`` (``0700``, ``0640``,
+    ``0644`` all fail) and the owner must be the expected provisioning
+    uid for the service (explicit ``expected_uid`` / config
+    ``owner_uid``, else the service process's effective uid, which is
+    that provisioned uid inside its unit). With an injected
+    ``_lstat`` the exact-mode and owner checks run on any platform so
+    offline tests can exercise them honestly. Windows without
+    injection has no mode/owner contract here, so only the
+    regular-file shape is enforced (honest skip).
     """
     path = Path(path)
     try:
-        info = path.lstat()
+        info = (_lstat or os.lstat)(path)
     except OSError:
         raise CredentialsError("credentials-unavailable") from None
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
         raise CredentialsError("credentials-custody-invalid")
-    if os.name == "posix":
-        if stat.S_IMODE(info.st_mode) & 0o077:
+    if os.name == "posix" or _lstat is not None:
+        if stat.S_IMODE(info.st_mode) != 0o600:
             raise CredentialsError("credentials-custody-invalid")
+    uid_expected = expected_uid
+    if uid_expected is None and os.name == "posix":
         geteuid = getattr(os, "geteuid", None)
-        if geteuid is not None and info.st_uid != geteuid():
-            raise CredentialsError("credentials-custody-invalid")
+        uid_expected = geteuid() if geteuid is not None else None
+    if uid_expected is not None and info.st_uid != uid_expected:
+        raise CredentialsError("credentials-custody-invalid")
     return info
 
 
@@ -317,6 +414,10 @@ def _read_ini_terna(path):
         raw = Path(path).read_bytes()
     except OSError:
         raise CredentialsError("credentials-unavailable") from None
+    return _read_ini_terna_from_raw(raw)
+
+
+def _read_ini_terna_from_raw(raw):
     if not raw or len(raw) > MAX_SIGNER_BYTES:
         raise CredentialsError("credentials-invalid")
     parser = configparser.RawConfigParser(strict=True)
@@ -344,14 +445,21 @@ def _read_ini_terna(path):
     return values
 
 
-def read_managed_credentials(config_or_path, *, role=None, now=None):
+def read_managed_credentials(config_or_path, *, role=None, now=None,
+                             expected_uid=None):
     """Read back the managed file's terna after full custody validation.
 
     This is the *only* credential source the CLI may build sessions
-    from when a provisioned config exists: the file must exist, pass
-    the 0600/owner custody check, name the sidecar's access key, and
-    be unexpired. Any failure raises :class:`CredentialsError` --
-    callers must not fall back to any default chain.
+    from when a provisioned config exists. Both files are validated
+    at opening: the sidecar and the credentials file must each be
+    regular, non-symlink, mode exactly 0600 (POSIX) and owned by the
+    expected provisioning uid; the sidecar's ``generation`` (digest
+    of the managed file bytes) must equal the file's digest and its
+    access key must equal the file's, so a mixed-generation pair is
+    never served; and the expiry must lie within ``(now, now + TTL]``
+    -- a seven-day expiry is rejected, not trusted. Any failure
+    raises :class:`CredentialsError` -- callers must not fall back to
+    any default chain.
     """
     if isinstance(config_or_path, (str, Path)):
         config = load_config(config_or_path)
@@ -359,19 +467,28 @@ def read_managed_credentials(config_or_path, *, role=None, now=None):
         config = validate_config(config_or_path)
     if role is not None and role != config["role"]:
         raise CredentialsError("invalid-provisioned-config")
-    cred_file = Path(config["credentials_file"])
-    meta = _read_meta(_meta_path(cred_file))
-    if (meta is None or meta["role"] != config["role"]
-            or meta["profile_arn"] != config["profile_arn"]):
-        raise CredentialsError("credentials-unavailable")
-    _check_credentials_custody(cred_file)
-    values = _read_ini_terna(cred_file)
-    if values["access_key_id"] != meta["access_key_id"]:
-        raise CredentialsError("credentials-invalid")
     wall = now or dt.datetime.now(dt.timezone.utc)
     if not isinstance(wall, dt.datetime) or wall.tzinfo is None:
         raise CredentialsError("invalid-provisioned-config")
-    if meta["expires_at"] <= wall.astimezone(dt.timezone.utc):
+    wall = wall.astimezone(dt.timezone.utc)
+    owner_uid = _effective_owner_uid(config, expected_uid)
+    cred_file = Path(config["credentials_file"])
+    meta = _read_meta(_meta_path(cred_file), expected_uid=owner_uid,
+                      now=wall, ttl_seconds=config["ttl_seconds"])
+    if (meta is None or meta["role"] != config["role"]
+            or meta["profile_arn"] != config["profile_arn"]):
+        raise CredentialsError("credentials-unavailable")
+    _check_credentials_custody(cred_file, expected_uid=owner_uid)
+    try:
+        raw = cred_file.read_bytes()
+    except OSError:
+        raise CredentialsError("credentials-unavailable") from None
+    values = _read_ini_terna_from_raw(raw)
+    if values["access_key_id"] != meta["access_key_id"]:
+        raise CredentialsError("credentials-invalid")
+    if hashlib.sha256(raw).hexdigest() != meta["generation"]:
+        raise CredentialsError("credentials-invalid")
+    if meta["expires_at"] <= wall:
         raise CredentialsError("credentials-expired")
     return {"role": config["role"], "profile_arn": config["profile_arn"],
             "credentials_file": config["credentials_file"],
@@ -383,7 +500,8 @@ def read_managed_credentials(config_or_path, *, role=None, now=None):
 
 
 def ensure_credentials(config_or_path, *, role=None, now=None, runner=None,
-                       timeout=SIGNER_TIMEOUT_SECONDS, fsync_dir=None):
+                       timeout=SIGNER_TIMEOUT_SECONDS, fsync_dir=None,
+                       expected_uid=None):
     """Ensure fresh credentials and return the validated in-process terna.
 
     The returned dict carries the secret values for the caller's
@@ -393,8 +511,10 @@ def ensure_credentials(config_or_path, *, role=None, now=None, runner=None,
     enforced against the provisioned config before anything runs.
     """
     meta = ensure(config_or_path, role=role, now=now, runner=runner,
-                  timeout=timeout, fsync_dir=fsync_dir)
-    values = read_managed_credentials(config_or_path, role=role, now=now)
+                  timeout=timeout, fsync_dir=fsync_dir,
+                  expected_uid=expected_uid)
+    values = read_managed_credentials(config_or_path, role=role, now=now,
+                                      expected_uid=expected_uid)
     if values["access_key_id"] != meta["access_key_id"]:
         raise CredentialsError("credentials-invalid")
     merged = dict(meta)
@@ -426,7 +546,7 @@ def _metadata(config, access_key_id, expiry):
 
 
 def ensure(config_or_path, *, role=None, now=None, runner=None,
-           timeout=SIGNER_TIMEOUT_SECONDS, fsync_dir=None):
+           timeout=SIGNER_TIMEOUT_SECONDS, fsync_dir=None, expected_uid=None):
     """Return fresh-credential metadata, invoking the signer when needed.
 
     ``config_or_path`` is a provisioned config path or an already-parsed
@@ -450,19 +570,36 @@ def ensure(config_or_path, *, role=None, now=None, runner=None,
     wall = wall.astimezone(dt.timezone.utc)
     margin = dt.timedelta(seconds=config["refresh_margin_seconds"])
     cred_file = Path(config["credentials_file"])
-    meta = _read_meta(_meta_path(cred_file))
+    owner_uid = _effective_owner_uid(config, expected_uid)
+    try:
+        meta = _read_meta(_meta_path(cred_file), expected_uid=owner_uid,
+                          now=wall, ttl_seconds=config["ttl_seconds"])
+    except CredentialsError:
+        # Bad sidecar custody or an out-of-TTL expiry: fail closed and
+        # revoke the pair instead of serving or silently refreshing
+        # over a custody violation.
+        _revoke(config, fsync_dir)
+        raise
     if (meta is not None and meta["role"] == config["role"]
             and meta["profile_arn"] == config["profile_arn"]
             and cred_file.is_file() and not cred_file.is_symlink()
             and meta["expires_at"] - wall > margin):
-        # Fail closed on bad custody or a mismatched terna instead of
-        # trusting the sidecar alone: a fresh-looking sidecar next to a
-        # group-readable or foreign-owned credentials file, or one
-        # naming a different access key, is never served.
+        # Fail closed on bad custody or a mismatched/mixed-generation
+        # terna instead of trusting the sidecar alone: a fresh-looking
+        # sidecar next to a 0700/group-readable/foreign-owned
+        # credentials file, one naming a different access key, or one
+        # whose bytes do not digest to the sidecar generation, is
+        # never served.
         try:
-            _check_credentials_custody(cred_file)
-            if _read_ini_terna(cred_file)["access_key_id"] != (
+            _check_credentials_custody(cred_file, expected_uid=owner_uid)
+            try:
+                raw = cred_file.read_bytes()
+            except OSError:
+                raise CredentialsError("credentials-unavailable") from None
+            if _read_ini_terna_from_raw(raw)["access_key_id"] != (
                     meta["access_key_id"]):
+                raise CredentialsError("credentials-invalid")
+            if hashlib.sha256(raw).hexdigest() != meta["generation"]:
                 raise CredentialsError("credentials-invalid")
         except CredentialsError:
             _revoke(config, fsync_dir)
@@ -500,10 +637,15 @@ def ensure(config_or_path, *, role=None, now=None, runner=None,
            "aws_secret_access_key = %s\n"
            "aws_session_token = %s\n"
            "region = %s\n") % (access, secret, token, config["region"])
+    # Generation: digest of the exact managed-file bytes. The sidecar
+    # and the file are only ever served as the same generation; any
+    # later edit to either half breaks the equality and fails closed.
+    generation = hashlib.sha256(ini.encode("utf-8")).hexdigest()
     meta_row = {"schema": META_SCHEMA, "role": config["role"],
                 "access_key_id": access,
                 "expires_at": expiry.astimezone(dt.timezone.utc).isoformat(),
-                "profile_arn": config["profile_arn"]}
+                "profile_arn": config["profile_arn"],
+                "generation": generation}
     try:
         _atomic_write(cred_file, ini.encode("utf-8"), fsync_dir)
         _atomic_write(_meta_path(cred_file),

@@ -99,6 +99,39 @@ class Agent:
         self.clock = ClockGuard(now, monotonic, max_skew_seconds=max_skew_seconds)
         self.skew = skew
 
+    def _entry_matches(self, operation, delivery, mark):
+        return (type(mark) is dict
+                and mark.get("operation_id") == operation.get("operation_id")
+                and mark.get("nonce") == operation.get("nonce")
+                and mark.get("host_id") == operation.get("host_id")
+                and mark.get("host_epoch") == operation.get("host_epoch")
+                and mark.get("sequence") == operation.get("sequence")
+                and mark.get("slot_version_id") == delivery.version_id
+                and mark.get("slot_sha256") == delivery.sha256)
+
+    def _own_entry_mark(self, operation, delivery):
+        """Own entry mark matching this delivery, else ``None``/``False``.
+
+        Returns the mark when a durable entry mark exists *and*
+        matches this exact delivery (own consumed operation),
+        ``None`` when no mark exists, and ``False`` when a mark for
+        this operation id exists but binds a different delivery.
+        ``StateError`` from custody propagates to the caller, which
+        answers blocked/local-state-invalid. Legacy fakes without
+        ``read_consumed`` fall back to the boolean ``consumed``.
+        """
+        reader = getattr(self.state, "read_consumed", None)
+        if callable(reader):
+            mark = reader(operation["operation_id"])
+            if mark is None:
+                return None
+            return mark if self._entry_matches(
+                operation, delivery, mark) else False
+        consumed = getattr(self.state, "consumed", None)
+        if callable(consumed):
+            return True if consumed(operation["operation_id"]) else None
+        return None
+
     def process(self, delivery):
         if not isinstance(delivery, slot.Delivery):
             raise TypeError("delivery-required")
@@ -112,12 +145,31 @@ class Agent:
             wall = self.clock.check()
             envelope.check_identity(operation, self.identity.host_id,
                                     self.identity.epoch)
-            envelope.valid_at(operation, wall, self.skew)
-            mark = self.state.high_water()
         except envelope.Invalid as exc:
             if _not_yet_valid(exc):
                 return _pending(operation, "operation-not-yet-valid")
             return self._quarantine(str(exc), delivery)
+        # Reconciliation precedes the entry deadline: an operation
+        # whose own durable entry mark matches this delivery is
+        # reconciled (existing receipt, or entry-mark receipt) even
+        # after claim_before has passed -- it must never be consumed
+        # as operation-expired when its effect already happened, nor
+        # left as effect-without-receipt undiagnosed. Only a delivery
+        # with no own matching mark is subject to the new-entry
+        # window here.
+        try:
+            own_mark = self._own_entry_mark(operation, delivery)
+        except state_module.StateError:
+            return _outcome("blocked", operation, reason="local-state-invalid")
+        if not own_mark:
+            try:
+                envelope.valid_at(operation, wall, self.skew)
+            except envelope.Invalid as exc:
+                if _not_yet_valid(exc):
+                    return _pending(operation, "operation-not-yet-valid")
+                return self._quarantine(str(exc), delivery)
+        try:
+            mark = self.state.high_water()
         except state_module.StateError:
             return _outcome("blocked", operation, reason="local-state-invalid")
         if mark is not None and not envelope.newer(operation, *mark):
@@ -126,13 +178,7 @@ class Agent:
             # the existing receipt / entry mark is reconciled first
             # (never a second claim or effect). Only an older
             # operation with no own entry mark is quarantined here.
-            try:
-                own_consumed = self.state.consumed(
-                    operation["operation_id"])
-            except state_module.StateError:
-                return _outcome("blocked", operation,
-                                reason="local-state-invalid")
-            if not own_consumed:
+            if not own_mark:
                 return self._quarantine("replay-or-regression", delivery)
         try:
             with self.state.guard():
@@ -236,9 +282,23 @@ class Agent:
             existing = self.receipts.read(operation["operation_id"])
         except ValueError:
             # Transport or unverifiable receipt: pending, never a
-            # silent miss that proceeds to claim/execute.
-            return _pending(operation, "receipt-unreadable")
-        if existing is not None:
+            # silent miss that proceeds to claim/execute. The durable
+            # post-effect mark is consulted so a retry after an
+            # ambiguous receipt ACK keeps executed=True instead of
+            # reporting a false never-ran diagnostic.
+            try:
+                already_executed = self._effect_recorded(
+                    operation["operation_id"])
+            except state_module.StateError:
+                return _outcome("blocked", operation,
+                                reason="local-state-invalid")
+            return _outcome("blocked", operation,
+                            reason="receipt-unreadable",
+                            executed=already_executed)
+        absent_access_denied = (
+            type(existing) is dict
+            and existing.get("absent_access_denied") is True)
+        if existing is not None and not absent_access_denied:
             # Reconcile the existing receipt without claiming or
             # executing again; the effect mark says whether the
             # effect already happened before this receipt was sealed.
@@ -250,14 +310,23 @@ class Agent:
                                 reason="local-state-invalid")
             return _outcome("done", operation, reason="receipt-exists",
                             executed=already_executed, receipt_row=existing)
-        # Backstop for stores/fakes whose read reports a transport
-        # miss as None: the entry mark check below still prevents any
-        # second claim or effect on a later attempt.
+        # No receipt yet: definite 404, or the 403-absent sentinel of
+        # a narrowed client without ListBucket. The sentinel may
+        # proceed only through the gates below -- pinned approval
+        # validation and a *confirmed* create-only claim -- and a
+        # claim conflict or ambiguous claim ACK still transfers no
+        # authority (claim-not-owned, no execution). Backstop for
+        # stores/fakes whose read reports a transport miss as None:
+        # the entry-mark check still prevents any second claim or
+        # effect on a later attempt.
         try:
-            if self.state.consumed(operation["operation_id"]):
-                return self._blocked_from_mark(operation)
+            own_mark = self._own_entry_mark(operation, delivery)
         except state_module.StateError:
             return _outcome("blocked", operation, reason="local-state-invalid")
+        if own_mark is not None:
+            if own_mark is False:
+                return self._quarantine("replay-or-regression", delivery)
+            return self._blocked_from_mark(operation)
         if mark is not None and not envelope.newer(operation, *mark):
             return self._quarantine("replay-or-regression", delivery)
         try:

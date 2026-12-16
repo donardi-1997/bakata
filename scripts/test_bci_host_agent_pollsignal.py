@@ -192,14 +192,24 @@ def make_signaler(s3, root):
 
 
 def simulate_path_unit(root, seen, invoke, *, force=False):
-    """Mirror systemd PathChanged semantics for one watched signal file.
+    """Simulate (not real systemd) PathChanged for one signal file.
 
-    ``seen`` carries the last delivered signal bytes, like systemd's
-    inotify watch: an absent or unchanged file does not start the unit;
-    a changed (or, with ``force``, spuriously re-fired) file invokes the
-    executor exactly as ``Unit=`` would. The executor-side consumed
-    gate under test lives in ``host_agent_cli`` -- this helper only
-    models when systemd starts the unit, never what it decides.
+    This is an offline byte-comparison model of the watcher, used
+    only to decide *when* the executor would start; the executor-side
+    consumed gate under test lives in ``host_agent_cli``. Semantics
+    modelled, mirroring real ``.path`` behaviour:
+
+    - ``seen["raw"]`` is the watcher baseline (the bytes present
+      when the watcher armed / last delivered an event). A file
+      whose bytes equal the baseline does not fire -- in particular
+      a signal that pre-existed at arm time never fires alone.
+    - Bytes changed *while an invocation runs* lose that event:
+      after ``invoke()`` returns, the baseline is advanced to the
+      post-run bytes and ``lost_during_run`` is reported, so the
+      next check with unchanged bytes does not fire. Only a further
+      change after the run -- the poller's rearm rewrite -- fires
+      the next invocation.
+    - ``force`` models a spurious re-fire of the unchanged file.
     """
     path = Path(root) / "signal.json"
     if not path.exists():
@@ -211,8 +221,18 @@ def simulate_path_unit(root, seen, invoke, *, force=False):
                 "rows": []}
     seen["raw"] = raw
     code, rows = invoke()
+    lost = False
+    if path.exists():
+        after = path.read_bytes()
+        if after != raw:
+            # Changed during the run: that PathChanged event is lost
+            # (unit was busy); advance the baseline past it so only
+            # a post-run rearm rewrite can fire again.
+            seen["raw"] = after
+            seen["lost_during_run"] = True
+            lost = True
     return {"invoked": True, "reason": "changed-or-forced",
-            "code": code, "rows": rows}
+            "lost_during_run": lost, "code": code, "rows": rows}
 
 
 FAKE_SIGNER = (
@@ -542,8 +562,14 @@ class PollSignalTests(unittest.TestCase):
                if k != cli.CREDENTIALS_CONFIG_ENV}
         load = classmethod(
             lambda cls, path, **kw: identity.HostIdentity(HOST, 1))
+        fake_meta = {"access_key_id": "AKIAFAKE-POLLER",
+                     "expires_at": NOW + dt.timedelta(seconds=900),
+                     "credentials_file": "/tmp/offline-creds",
+                     "role": "poller"}
         with patch.dict(os.environ, env, clear=True), \
                 patch.object(cli, "_client", return_value=self.s3), \
+                patch.object(cli, "_provisioned_credentials",
+                             lambda *a, **kw: fake_meta), \
                 patch.object(cli, "_agent",
                              side_effect=AssertionError("agent built")), \
                 patch.object(identity.HostIdentity, "load", load), \
@@ -551,6 +577,8 @@ class PollSignalTests(unittest.TestCase):
                 contextlib.redirect_stdout(stdout):
             code = cli.main(["poll-signal", "--no-stage", "--cycles", "2",
                              "--interval", "0.01", "--registry", "x",
+                             "--credentials-config",
+                             "/etc/bakata/host-agent/credentials-poller.json",
                              "--state-dir", str(root)])
         self.assertEqual(code, 0)
         rows = [json.loads(line) for line in stdout.getvalue().splitlines()]
@@ -562,8 +590,17 @@ class PollSignalTests(unittest.TestCase):
         root = str(Path(tempfile.mkdtemp()))
         for argv in (["poll-signal", "--state-dir", root],
                      ["poll-signal", "--stage-only", "--registry", "x",
+                      "--credentials-config", "/etc/bakata/x.json",
                       "--state-dir", root],
                      ["poll-signal", "--cycles", "0", "--registry", "x",
+                      "--credentials-config", "/etc/bakata/x.json",
+                      "--state-dir", root],
+                     # Provisioned route by argument is mandatory for
+                     # poll-signal: no argument, no client at all.
+                     ["poll-signal", "--registry", "x",
+                      "--state-dir", root],
+                     ["run", "--registry", "x", "--state-dir", root],
+                     ["poll", "--stage-only", "--registry", "x",
                       "--state-dir", root]):
             with contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit, msg=str(argv)):
@@ -902,6 +939,18 @@ class SignalPathTriggerTests(unittest.TestCase):
         first = simulate_path_unit(root, seen, invoke)
         self.assertTrue(first["invoked"])
         self.assertEqual(executions, [OP])
+        # Simulated PathChanged semantics: the signal written during
+        # the running oneshot lost its event. Without a rearm
+        # rewrite the next check must not fire at all.
+        self.assertIs(first["lost_during_run"], True)
+        not_yet = simulate_path_unit(root, seen, lambda: (
+            self._run_executor_poll(root, s3, clock, executions, builds)))
+        self.assertFalse(not_yet["invoked"])
+        self.assertEqual(executions, [OP])
+        # The poller's rearm rewrite of the same (still unconsumed)
+        # identity is what recovers the lost event.
+        box[0] = NOW + dt.timedelta(seconds=5)
+        self.assertIs(signaler.signal_once()["rearmed"], True)
         second = simulate_path_unit(root, seen, lambda: (
             self._run_executor_poll(root, s3, clock, executions, builds)))
         self.assertTrue(second["invoked"])
@@ -1303,7 +1352,13 @@ class CredentialsHelperTests(unittest.TestCase):
             "schema": creds.META_SCHEMA, "role": "poller",
             "access_key_id": "OLD",
             "expires_at": (NOW - dt.timedelta(seconds=1)).isoformat(),
-            "profile_arn": self.config["profile_arn"]}))
+            "profile_arn": self.config["profile_arn"],
+            "generation": hashlib.sha256(
+                self.cred_file.read_bytes()).hexdigest()}))
+        # Custody-valid fixture (0600 both halves) so the expired
+        # sidecar reaches the signer-refresh path on POSIX too.
+        os.chmod(self.cred_file, 0o600)
+        os.chmod(meta_path, 0o600)
         sessions = []
 
         class ExplodingSession:
@@ -1597,6 +1652,219 @@ class CredentialsHelperTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "credentials-custody-invalid")
         self.assertFalse(self.cred_file.exists())
 
+    def test_custody_exact_mode_symlink_and_owner_via_fake_lstat(self):
+        # Cross-platform custody negatives through the injected lstat
+        # seam: symlink, 0700 (owner-only but not exactly 0600) and a
+        # foreign uid all fail; only a regular 0600 file owned by the
+        # expected provisioning uid passes.
+        import stat as stat_module
+
+        def fake(mode, uid):
+            return types.SimpleNamespace(st_mode=mode, st_uid=uid)
+
+        path = Path("aws-credentials")
+        good = fake(stat_module.S_IFREG | 0o600, 1001)
+        info = creds._check_credentials_custody(
+            path, expected_uid=1001, _lstat=lambda p: good)
+        self.assertIs(info, good)
+        for bad in (
+                fake(stat_module.S_IFLNK | 0o777, 1001),
+                fake(stat_module.S_IFREG | 0o700, 1001),
+                fake(stat_module.S_IFREG | 0o640, 1001),
+                fake(stat_module.S_IFREG | 0o600, 1002),
+                fake(stat_module.S_IFREG | 0o400, 1001)):
+            with self.assertRaises(creds.CredentialsError) as caught:
+                creds._check_credentials_custody(
+                    path, expected_uid=1001, _lstat=lambda p, b=bad: b)
+            self.assertEqual(caught.exception.code,
+                             "credentials-custody-invalid")
+
+    def test_owner_uid_and_long_expiry_and_mixed_generation_rejected(self):
+        creds.ensure_credentials(self.config_path, role="poller")
+        # Foreign provisioning uid pinned in the config: the managed
+        # file (owned by the current uid) is never served.
+        foreign = dict(self.config,
+                       owner_uid=self.cred_file.stat().st_uid + 1)
+        with self.assertRaises(creds.CredentialsError) as caught:
+            creds.read_managed_credentials(foreign, role="poller")
+        self.assertEqual(caught.exception.code, "credentials-custody-invalid")
+        # Seven-day sidecar expiry: rejected at opening, and ensure()
+        # revokes the pair instead of refreshing over the violation.
+        meta_path = self.cred_file.with_name(
+            self.cred_file.name + ".metadata.json")
+        row = json.loads(meta_path.read_text(encoding="utf-8"))
+        row["expires_at"] = (
+            dt.datetime.now(dt.timezone.utc)
+            + dt.timedelta(days=7)).isoformat()
+        meta_path.write_text(json.dumps(row), encoding="utf-8")
+        with self.assertRaises(creds.CredentialsError) as caught:
+            creds.read_managed_credentials(self.config_path, role="poller")
+        self.assertEqual(caught.exception.code, "credentials-invalid")
+        with self.assertRaises(creds.CredentialsError):
+            creds.ensure(self.config_path, role="poller")
+        self.assertFalse(self.cred_file.exists())
+        # Mixed generation: same access key, edited secret bytes no
+        # longer digest to the sidecar generation.
+        creds.ensure_credentials(self.config_path, role="poller")
+        original = self.cred_file.read_text(encoding="utf-8")
+        self.cred_file.write_text(
+            original.replace("fake-secret-offline-value", "tampered-secret"),
+            encoding="utf-8")
+        with self.assertRaises(creds.CredentialsError) as caught:
+            creds.read_managed_credentials(self.config_path, role="poller")
+        self.assertEqual(caught.exception.code, "credentials-invalid")
+
+    @unittest.skipUnless(os.name == "posix",
+                         "real symlink/mode custody is POSIX-only")
+    def test_sidecar_symlink_and_0700_rejected_on_posix(self):
+        creds.ensure_credentials(self.config_path, role="poller")
+        # 0700 owner-only mode is still not exactly 0600: rejected.
+        os.chmod(self.cred_file, 0o700)
+        with self.assertRaises(creds.CredentialsError) as caught:
+            creds.read_managed_credentials(self.config_path, role="poller")
+        self.assertEqual(caught.exception.code, "credentials-custody-invalid")
+        os.chmod(self.cred_file, 0o600)
+        # Sidecar replaced by a symlink: never followed, never served.
+        meta_path = self.cred_file.with_name(
+            self.cred_file.name + ".metadata.json")
+        target = self.root / "sidecar-target.json"
+        target.write_bytes(meta_path.read_bytes())
+        os.chmod(target, 0o600)
+        meta_path.unlink()
+        meta_path.symlink_to(target)
+        with self.assertRaises(creds.CredentialsError) as caught:
+            creds.read_managed_credentials(self.config_path, role="poller")
+        self.assertEqual(caught.exception.code, "credentials-custody-invalid")
+
+    def test_service_group_gate_primary_only(self):
+        self.assertEqual(creds.SERVICE_USERS,
+                         ("bakata-poller", "bakata-executor"))
+        self.assertTrue(creds.group_list_is_primary_only(1001, "1001"))
+        self.assertTrue(creds.group_list_is_primary_only(1001, b"1001\n"))
+        self.assertTrue(creds.group_list_is_primary_only(1001, [1001]))
+        for bad in ("1001 27", "27 1001", "27", "", "1001 1001",
+                    "abc", [1001, 27], None):
+            with self.subTest(groups=bad):
+                self.assertFalse(creds.group_list_is_primary_only(1001, bad))
+        self.assertFalse(creds.group_list_is_primary_only("1001", "1001"))
+
+    def test_credentials_config_arg_wins_over_empty_environment(self):
+        # An empty EnvironmentFile value (env var present but "")
+        # cannot annul the route passed by argument: the CLI arg is
+        # authoritative and the explicit terna reaches boto3.
+        session_kwargs = []
+
+        class RecordingSession:
+            def __init__(self, *args, **kwargs):
+                session_kwargs.append(kwargs)
+
+            def client(self, service, **kwargs):
+                return FakeS3()
+
+        fake_boto3 = types.ModuleType("boto3")
+        fake_boto3.Session = RecordingSession
+        fake_config_module = types.ModuleType("botocore.config")
+
+        class FakeConfig:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        fake_config_module.Config = FakeConfig
+        fake_botocore = types.ModuleType("botocore")
+        fake_botocore.config = fake_config_module
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("AWS_")}
+        env[cli.CREDENTIALS_CONFIG_ENV] = ""
+        env["AWS_ACCESS_KEY_ID"] = "AKIA-ENV-CONTAMINANT"
+        env["AWS_SECRET_ACCESS_KEY"] = "env-contaminant-secret"
+        with patch.dict(sys.modules, {"boto3": fake_boto3,
+                                      "botocore": fake_botocore,
+                                      "botocore.config": fake_config_module}), \
+                patch.dict(os.environ, env, clear=True):
+            cli._client(None, "poller", str(self.config_path))
+            self.assertEqual(len(session_kwargs), 1)
+            self.assertEqual(session_kwargs[0]["aws_access_key_id"],
+                             "AKIAFAKE-POLLER")
+            self.assertNotIn("profile_name", session_kwargs[0])
+            # Required mode with no route at all fails closed; legacy
+            # manual mode (no arg, no env) is the only None path.
+            with self.assertRaises(creds.CredentialsError) as caught:
+                cli._provisioned_credentials("poller", "", required=True)
+            self.assertEqual(caught.exception.code,
+                             "credentials-config-required")
+            os.environ.pop(cli.CREDENTIALS_CONFIG_ENV, None)
+            with self.assertRaises(creds.CredentialsError):
+                cli._provisioned_credentials("poller", None, required=True)
+            self.assertIsNone(
+                cli._provisioned_credentials("poller", None))
+
+    def test_units_pass_credentials_config_by_argument(self):
+        expected = {
+            "bakata-host-agent-poller@.service":
+                "--credentials-config "
+                "/etc/bakata/host-agent/credentials-poller.json",
+            "bakata-host-agent-executor@.service":
+                "--credentials-config "
+                "/etc/bakata/host-agent/credentials-executor.json",
+            "bakata-host-agent-stage@.service":
+                "--credentials-config "
+                "/etc/bakata/host-agent/credentials-stage.json",
+            "bakata-host-agent@.service":
+                "--credentials-config "
+                "/etc/bakata/host-agent/credentials-executor.json",
+        }
+        for name, fragment in expected.items():
+            with self.subTest(unit=name):
+                text = (AGENT_DIR / "systemd" / name).read_text(
+                    encoding="utf-8")
+                exec_lines = [line for line in text.splitlines()
+                              if line.startswith("ExecStart=")]
+                self.assertEqual(len(exec_lines), 1)
+                self.assertIn(fragment, exec_lines[0])
+
+    def test_rotation_before_first_cycle_and_failed_rebuild_retries(self):
+        # Direct refresher contract: the initial client is associated
+        # with generation A; a rotation to B before the first cycle
+        # rebuilds before any read; a failing rebuild to C aborts the
+        # cycle (exception, generation unchanged) and is retried --
+        # the old B client is never silently read with.
+        exp_a = NOW + dt.timedelta(seconds=900)
+        metas = {"current": {"access_key_id": "AKIA-B",
+                             "expires_at": exp_a}}
+        client = {"tag": "A"}
+        rebuilds = []
+        fail_next = {"on": False}
+
+        def rebuild():
+            rebuilds.append(client["tag"])
+            if fail_next["on"]:
+                fail_next["on"] = False
+                raise RuntimeError("client-build-failed")
+            client["tag"] = metas["current"]["access_key_id"][-1]
+
+        def fake_provisioned(role=None, config=None, required=False):
+            return metas["current"]
+
+        with patch.object(cli, "_provisioned_credentials",
+                          fake_provisioned):
+            before = cli._rotation_refresher(
+                "executor", None, rebuild, credentials_config="cfg",
+                required=True, initial_key=("AKIA-A", exp_a))
+            before()
+            self.assertEqual(client["tag"], "B")
+            self.assertEqual(rebuilds, ["A"])
+            metas["current"] = {"access_key_id": "AKIA-C",
+                                "expires_at": exp_a}
+            fail_next["on"] = True
+            with self.assertRaises(RuntimeError):
+                before()
+            # No read happened in the aborted cycle; generation was
+            # not updated, so the next cycle retries the exchange.
+            self.assertEqual(client["tag"], "B")
+            before()
+            self.assertEqual(client["tag"], "C")
+            self.assertEqual(rebuilds, ["A", "B", "B"])
+
     def test_official_signing_helper_argv_shape(self):
         # Provisioning contract for the real AWS signing helper (runbook
         # §2.5 / docs/host-agent-signer-accreditation.md §1): the helper
@@ -1830,6 +2098,16 @@ class SandboxSsmDisabledTests(unittest.TestCase):
 class ServiceSeparationCustodyTests(unittest.TestCase):
     """Cross-service denial for keys/config/cache (honest when unavailable)."""
 
+    def test_runbook_gate_requires_id_g_primary_only(self):
+        doc = (ROOT / "docs/host-agent-operations-runbook.md").read_text(
+            encoding="utf-8")
+        self.assertIn('groups=$(id -G "$svc")', doc)
+        self.assertIn('primary_gid=$(id -g "$svc")', doc)
+        self.assertIn('[ "$groups" != "$primary_gid" ]', doc)
+        self.assertIn("for svc in bakata-poller bakata-executor", doc)
+        self.assertIn("getent passwd", doc)
+        self.assertIn("NO prueba la ausencia de suplementarios", doc)
+
     def test_private_trees_carry_no_cross_uid_permission_bits(self):
         # Mode-bit encoding of the separation contract, available on
         # every POSIX runner: private dirs 0700 and files 0600 grant
@@ -2022,6 +2300,8 @@ class StageRootRenewalTests(unittest.TestCase):
                 patch.object(cli.slot, "run_poll", bounded_run_poll), \
                 contextlib.redirect_stdout(stdout):
             code = cli.main(["run", "--stage-only", "--registry", "x",
+                             "--credentials-config",
+                             "/etc/bakata/host-agent/credentials-stage.json",
                              "--state-dir", str(state_root)])
         self.assertEqual(code, 0)
         # Exactly the initial build plus one rebuild on rotation.
@@ -2140,8 +2420,12 @@ class SignerAccreditationDocTests(unittest.TestCase):
         self.assertLess(help_at, json_at)
         self.assertLess(json_at, create_at)
         self.assertIn("|| rc=$?", section)
-        self.assertIn("grep -Fq -- '--no-crl-dp-revocation-enabled'",
+        # Full token delimited in the synopsis, not a substring grep
+        # that a longer token sharing the prefix would satisfy.
+        self.assertIn("grep -Eq '(^|[[:space:]])--no-crl-dp-revocation-enabled([[:space:]]|$)'",
                       section)
+        self.assertNotIn("grep -Fq -- '--no-crl-dp-revocation-enabled'",
+                         section)
         self.assertIn("exit 1", section[:json_at])
 
     def test_profiles_use_enable_disable_with_readback_not_update(self):
@@ -2159,12 +2443,26 @@ class SignerAccreditationDocTests(unittest.TestCase):
 
     def test_a12_export_aborts_on_any_failed_page(self):
         section = self.doc.split("### 2.4")[1].split("### 2.5")[0]
-        self.assertIn("jq -e '.Events | type == \"array\"'", section)
+        # One strict JSON object per page (jq stream parsing would
+        # accept concatenated documents), Events of objects, and a
+        # validated NextToken: absent or non-empty string only.
+        self.assertIn("json.loads(raw)", section)
+        self.assertIn("any(type(r) is not dict for r in events)", section)
+        self.assertIn('type(tok) is not str or not tok', section)
+        self.assertNotIn("'.NextToken // empty'", section)
+        self.assertIn("NextToken repetido", section)
+        self.assertIn("SEEN_TOKENS", section)
         self.assertIn("ABORTAR acreditación", section)
         self.assertIn('export_cloudtrail_window "cloudtrail-export$attempt"'
                       " || {", section)
         self.assertLess(section.index("aws cloudtrail lookup-events"),
-                        section.index("jq -e '.Events"))
+                        section.index("json.loads(raw)"))
+        # Identity is compared per source with successfully read
+        # hashes for both sources before any PASS.
+        self.assertIn("HASH_SSM=", section.replace("HASH_SSMMESSAGES=", ""))
+        self.assertIn("HASH_SSMMESSAGES=", section)
+        self.assertIn("hash_events_file", section)
+        self.assertIn("ssm.amazonaws.com=$HASH_SSM", section)
         # Negatives A-5 stay outside the zero-event window.
         self.assertIn("fuera** de la ventana de", self.doc)
         self.assertIn("negativos SSM de A-5", self.doc)
@@ -2250,6 +2548,69 @@ class SsmMeterTests(unittest.TestCase):
         self.assertIsNone(cli_report["windows"]["30"]["ssm_cost_usd"])
         self.assertIsNone(cli_report["delta_30d"]["cost_usd"])
         self.assertEqual(cli_report["baseline"]["cost_usd_30d"], "16.214")
+
+    def test_export_collector_rejects_false_token_and_concatenated_json(self):
+        def page(events=None, token="absent"):
+            doc = {"Events": events or []}
+            if token != "absent":
+                doc["NextToken"] = token
+            return json.dumps(doc)
+
+        cases = [
+            # NextToken:false must not read as end-of-pages.
+            lambda src, tok: page(token=False),
+            lambda src, tok: page(token=None),
+            lambda src, tok: page(token=123),
+            lambda src, tok: page(token=""),
+            lambda src, tok: page(token=" spaced "),
+            # Two concatenated JSON documents are not one page.
+            lambda src, tok: page() + page(),
+            # Events elements must be objects.
+            lambda src, tok: page(events=["not-an-object"]),
+            lambda src, tok: json.dumps({"Events": "nope"}),
+            lambda src, tok: (False, page()),
+            # Repeated token: pagination never terminates honestly.
+            lambda src, tok: page(token="tok-1"),
+        ]
+        for index, fetch in enumerate(cases):
+            with self.subTest(case=index):
+                with self.assertRaises(meter.MeterError):
+                    meter.collect_cloudtrail_events(fetch)
+
+        def exploding(src, tok):
+            raise TimeoutError("page-timeout")
+
+        with self.assertRaises(meter.MeterError):
+            meter.collect_cloudtrail_events(exploding)
+
+    def test_export_collector_paginates_both_sources_and_compares(self):
+        pages = {
+            ("ssm.amazonaws.com", None):
+                (True, json.dumps({"Events": [{"eventName": "SendCommand"}],
+                                   "NextToken": "t1"})),
+            ("ssm.amazonaws.com", "t1"):
+                (True, json.dumps({"Events": [{"eventName": "SendCommand"}]})),
+            ("ssmmessages.amazonaws.com", None):
+                (True, json.dumps({"Events": []})),
+        }
+
+        def fetch(source, token):
+            return pages[(source, token)]
+
+        first = meter.collect_cloudtrail_events(fetch)
+        second = meter.collect_cloudtrail_events(fetch)
+        self.assertEqual(first["ssm.amazonaws.com"]["pages"], 2)
+        self.assertEqual(len(first["ssm.amazonaws.com"]["events"]), 2)
+        self.assertEqual(first["ssmmessages.amazonaws.com"]["pages"], 1)
+        self.assertTrue(meter.exports_identical(first, second))
+        # Per-source comparison: drift in either source alone breaks
+        # identity, and a missing source is an error, never identical.
+        second["ssmmessages.amazonaws.com"] = {"events": [{"x": 1}],
+                                               "pages": 1}
+        self.assertFalse(meter.exports_identical(first, second))
+        del second["ssmmessages.amazonaws.com"]
+        with self.assertRaises(meter.MeterError):
+            meter.exports_identical(first, second)
 
     def test_meter_cli_offline(self):
         path = Path(tempfile.mkdtemp()) / "events.json"

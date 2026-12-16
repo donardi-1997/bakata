@@ -154,8 +154,10 @@ registrar `aws --version` en el expediente y comprobar **explícitamente**
 las dos cosas, en este orden y antes de preparar ningún JSON: (1) que
 `aws rolesanywhere create-trust-anchor help` termina con éxito
 (`rc == 0` capturado en la misma línea, nunca fiado a un pipeline cuyo
-fallo se pierda), y (2) que su salida lista
-`--no-crl-dp-revocation-enabled`. Si cualquiera de las dos falla, el
+fallo se pierda), y (2) que su salida lista el token **completo**
+`--no-crl-dp-revocation-enabled` delimitado por espacio/fin de línea
+en la sinopsis (un prefijo de un token más largo no vale). Si
+cualquiera de las dos falla, el
 procedimiento sale **no-cero antes de preparar el JSON o crear el
 anchor**; no seguir con el JSON como sustituto silencioso salvo
 decisión registrada de DP previa, como ya dice el párrafo de la
@@ -169,7 +171,7 @@ if [ "$rc" -ne 0 ]; then
   echo "STOP: create-trust-anchor help falló (rc=$rc); no crear el anchor"
   exit 1
 fi
-grep -Fq -- '--no-crl-dp-revocation-enabled' /tmp/bakata-ta-help.txt || {
+grep -Eq '(^|[[:space:]])--no-crl-dp-revocation-enabled([[:space:]]|$)' /tmp/bakata-ta-help.txt || {
   echo "STOP: el CLI no lista --no-crl-dp-revocation-enabled; actualizar antes de crear el anchor"
   exit 1
 }
@@ -276,41 +278,58 @@ de `pending_bucket_guards_not_applied` en la propuesta:
 `DenyHostAgentSlotOverwrite`, `DenyForeignHostAgentArtifactWriter`.
 
 **Fallo cerrado ante cualquier error de lectura o validación** (el
-merge nunca puede borrar una guarda): si el JSON aprobado de guardas
-no está en el expediente, STOP explícito sin ningún `put`. Si
-`get-bucket-policy` falla por cualquier motivo (AccessDenied incluido)
-o devuelve salida vacía o inválida, STOP igualmente: **nunca** se
-sustituye la política previa por una vacía. Se exige una política
-previa válida (JSON con `Version` y lista `Statement` no vacía, Sids
-únicos) y las seis Deny aprobadas validadas **por contenido completo**
-de cada statement (`Effect: Deny`, principal/acción/recurso), no solo
-por Sid; un Sid requerido ya presente con contenido distinto es un
-conflicto que aborta sin escribir. La secuencia completa —
+merge nunca puede borrar una guarda): si la referencia aprobada de
+guardas no está en el checkout revisado, STOP explícito sin ningún
+`put`. Si `get-bucket-policy` falla por cualquier motivo
+(AccessDenied incluido, aunque stdout no venga vacío) o devuelve
+salida vacía, JSON roto, `Statement: []` o statements inválidos
+(`Action: {}`, `Resource: false`, tipos imposibles), STOP igualmente:
+**nunca** se sustituye la política previa por una vacía ni se
+prescinde de validarla; la política previa válida se conserva íntegra,
+statement a statement, en el merged. Se exige una política previa
+válida (JSON con `Version` y lista `Statement` no vacía, Sids únicos,
+acción/recurso/principal/condición con tipos válidos) y las seis
+Deny **comparadas en completo** contra la referencia canónica
+aprobada incluida en el repo
+(`infra/iam/bakata-host-agent-bucket-guards.approved.json`, fijada por
+test contra la constante canónica de la herramienta): Sid, `Effect:
+Deny`, principal, **acción exacta, recurso exacto y condiciones
+exactas** por guarda, no solo el Sid. Una acción cambiada, un recurso
+movido a un prefijo ajeno o una condición eliminada abortan con cero
+puts, igual que un Sid requerido ya presente con contenido distinto
+(conflicto que aborta sin escribir). La secuencia completa —
 lectura → validación → merge → escritura → readback — va encadenada
 con `&&` dentro de un directorio temporal **exclusivo** recién creado
 (`mktemp -d`, borrado al salir): un `merged` rancio de un intento
 anterior no puede existir ni re-aplicarse. El merge y la verificación
 son la herramienta offline `infra/host-agent/host_agent_bucket_guards.py`
-(tests en `scripts/test_bci_host_agent_bucket_guards.py`: AccessDenied,
-salida vacía y conflicto de Sid producen cero puts).
+(tests en `scripts/test_bci_host_agent_bucket_guards.py`: AccessDenied
+—también con stdout no vacío—, salida vacía, JSON roto,
+`Statement: []`, conflicto de Sid, acción cambiada, recurso a prefijo
+ajeno, condición eliminada, `Action: {}` y `Resource: false` producen
+cero puts).
 
-El fichero de guardas aprobadas del expediente
-(`bucket-guards.approved.json`) es un documento
-`{"Version":"2012-10-17","Statement":[…seis statements completos…]}`
-revisado antes de la ventana desde las descripciones de
-`pending_bucket_guards_not_applied` (la propuesta solo enumera nombres
-y alcance; el contenido completo aprobado vive en ese fichero, fuera
-de Git). Sin ese fichero, STOP: no se aplica ninguna Deny y no se
-habilita ningún perfil.
+La referencia aprobada vive **en el repo**, en
+`infra/iam/bakata-host-agent-bucket-guards.approved.json` (documento
+`{"Version":"2012-10-17","Statement":[…seis statements completos…]}`):
+es la materialización revisada de los nombres y alcances de
+`pending_bucket_guards_not_applied`, y la herramienta la compara en
+completo contra su referencia canónica embebida (un test fija que
+ambas coinciden), así que ni una copia manipulada en el expediente ni
+una deriva entre fichero y herramienta pueden dar PASS con guardas
+ineficaces. El procedimiento se ejecuta desde el checkout en el SHA
+revisado, con esa ruta del repo. Sin el fichero, STOP: no se aplica
+ninguna Deny y no se habilita ningún perfil.
 
 ```bash
 BUCKET=bakata-control-storage-packagebucket-e2v3ayi3y7c3  # propuesta: "bucket"
-BUCKET_GUARDS_JSON="<EXPEDIENTE>/bucket-guards.approved.json"
+BUCKET_GUARDS_JSON="infra/iam/bakata-host-agent-bucket-guards.approved.json"
+PUT_STATE=ok
 WORK=$(mktemp -d /tmp/bakata-bucket-guards.XXXXXX) || {
   echo "STOP: no se pudo crear el directorio temporal exclusivo"; exit 1; }
 trap 'rm -rf "$WORK"' EXIT
 if [ ! -f "$BUCKET_GUARDS_JSON" ] || [ ! -s "$BUCKET_GUARDS_JSON" ]; then
-  echo "STOP: $BUCKET_GUARDS_JSON no está (o está vacío) en el expediente; no aplicar Deny"
+  echo "STOP: $BUCKET_GUARDS_JSON no está (o está vacío) en el checkout revisado; no aplicar Deny"
   exit 1
 fi
 aws s3api get-bucket-policy --bucket "$BUCKET" \
@@ -322,31 +341,52 @@ aws s3api get-bucket-policy --bucket "$BUCKET" \
   echo "STOP: get-bucket-policy devolvió salida vacía; abortar sin put"
   exit 1
 }
+merge_rc=0
 python3 infra/host-agent/host_agent_bucket_guards.py merge \
   --before "$WORK/before.json" --guards "$BUCKET_GUARDS_JSON" \
-  --merged "$WORK/merged.json" \
-  && aws s3api put-bucket-policy --bucket "$BUCKET" \
-    --policy "file://$WORK/merged.json" || {
-  echo "STOP: validación/merge/put falló; la política queda intacta"
+  --merged "$WORK/merged.json" || merge_rc=$?
+if [ "$merge_rc" -ne 0 ]; then
+  echo "STOP: validación/merge falló (rc=$merge_rc); cero puts, no aplicar Deny"
   exit 1
+fi
+aws s3api put-bucket-policy --bucket "$BUCKET" \
+  --policy "file://$WORK/merged.json" || {
+  # ACK ambiguo o fallo del put (el merge ya pasó): estado
+  # DESCONOCIDO hasta verificar por readback. Nunca se afirma que
+  # la política quedó intacta ni que el put no se aplicó: el
+  # readback siguiente decide.
+  PUT_STATE=unknown
+  echo "DESCONOCIDO: ACK del put ambiguo o fallido; verificar por readback antes de afirmar cualquier estado"
 }
 aws s3api get-bucket-policy --bucket "$BUCKET" \
   --query Policy --output text > "$WORK/after.json" || {
-  echo "STOP: readback get-bucket-policy falló tras el put"
+  echo "DESCONOCIDO: readback get-bucket-policy falló tras el put ambiguo; estado desconocido, no afirmar política intacta"
+  exit 1
+}
+[ -s "$WORK/after.json" ] || {
+  echo "DESCONOCIDO: readback vacío tras el put; estado desconocido"
   exit 1
 }
 python3 infra/host-agent/host_agent_bucket_guards.py verify \
   --merged "$WORK/merged.json" --readback "$WORK/after.json" || {
-  echo "STOP: el readback no coincide por contenido con el merged"
+  echo "DESCONOCIDO/FAIL: el readback no coincide por contenido con el merged; no se afirma política intacta"
   exit 1
 }
-echo "PASS: Deny aplicadas; readback verificado por contenido"
+if [ "$PUT_STATE" = "unknown" ]; then
+  echo "PASS verificado por readback tras ACK ambiguo: Deny aplicadas; readback coincide por contenido con el merged"
+else
+  echo "PASS: Deny aplicadas; readback verificado por contenido"
+fi
 ```
 
 PASS solo si la verificación de readback sale 0: el `after` conserva
 intactas todas las statements previas y contiene las seis Deny con el
-contenido aprobado exacto. Sin esto, A-0 es FAIL y no se habilita
-ningún perfil.
+contenido aprobado exacto. Si el ACK del put se perdió, el estado es
+DESCONOCIDO hasta ese readback: solo un readback que coincide en
+completo con el merged convierte el caso en PASS verificado por
+readback; cualquier otro resultado es desconocido/FAIL y jamás se
+afirma «política intacta» sin readback que lo pruebe. Sin PASS de
+readback, A-0 es FAIL y no se habilita ningún perfil.
 
 **Evidencia §1.3**: readbacks de ambos roles/policies, diffs contra la
 propuesta (vacíos), readback de la bucket policy con las seis Deny.
@@ -448,6 +488,18 @@ Tres configs, una por servicio, cada una legible solo por su UID
 | `credentials-poller.json` | `root:bakata-poller 0640` | `poller` | `pki/poller/poller-client.*` (`bakata-poller 0600`) | `/var/lib/bakata/host-agent-poller/aws-credentials` |
 | `credentials-executor.json` | `root:bakata-executor 0640` | `executor` | `pki/executor/executor-client.*` (`bakata-executor 0600`) | `/var/lib/bakata/host-agent/aws-credentials-executor` |
 | `credentials-stage.json` | `root:root 0600` | `executor` | `pki/stage/stage-client.*` (`root 0600`, CN ejecutor) | `/var/lib/bakata/host-agent-stage/aws-credentials` (directorio `root:root 0700`, fuera del estado del agente) |
+
+Cada config aprovisionada puede fijar además `owner_uid` (entero:
+el uid numérico del servicio en ese host —`bakata-poller`,
+`bakata-executor`, o `0` en la de stage—) que el helper exige como
+propietario de **ambos** ficheros gestionados (credenciales y
+sidecar, regulares sin symlink, modo exactamente `0600`, misma
+generación y expiración dentro del TTL de 900 s) al abrirlos; sin
+`owner_uid`, en POSIX manda el uid efectivo del proceso de la unit,
+que es ese uid de servicio. Las units pasan la ruta por
+`--credentials-config` en `ExecStart` (manda sobre el
+`EnvironmentFile` de instancia, vacío incluido): poller, executor,
+`run` combinado y stage fallan cerrado sin el argumento.
 
 La de poller (las otras dos varían solo en las rutas/ARN/perfil/rol
 de la tabla; la de stage usa la ruta y el caché de root de arriba):
@@ -773,15 +825,18 @@ fi
 : "${T_MASK:?T_MASK no asignado}" "${T_CLOSE:?T_CLOSE no asignado}"
 
 export_cloudtrail_window() {
-  local out_prefix="$1" SRC TOKEN page
+  local out_prefix="$1" SRC TOKEN page SEEN_TOKENS
   for SRC in ssm.amazonaws.com ssmmessages.amazonaws.com; do
-    TOKEN=""; page=0; : > "$out_prefix-$SRC-events.jsonl"
+    TOKEN=""; page=0; SEEN_TOKENS=""; : > "$out_prefix-$SRC-events.jsonl"
     while :; do
       page=$((page+1))
       if [ -z "$TOKEN" ]; then NEXT=(); else NEXT=(--next-token "$TOKEN"); fi
-      # Cada página exige éxito explícito de la llamada Y JSON válido
-      # con .Events antes de tocar el acumulado: una página fallida
-      # aborta la exportación entera (return 1), nunca se omite.
+      # Cada página exige éxito explícito de la llamada Y validación
+      # estricta antes de tocar el acumulado: un único objeto JSON
+      # (documentos concatenados abortan), .Events lista de objetos,
+      # y NextToken solo ausente o cadena no vacía sin espacios
+      # (false/null/número abortan; un token repetido aborta). Una
+      # página fallida aborta la exportación entera (return 1).
       aws cloudtrail lookup-events --region us-east-1 \
         --lookup-attributes AttributeKey=EventSource,AttributeValue="$SRC" \
         --start-time "$T_MASK" --end-time "$T_CLOSE" \
@@ -790,34 +845,78 @@ export_cloudtrail_window() {
         echo "FAIL: lookup-events página $page ($SRC) falló; ABORTAR acreditación"
         return 1
       }
-      jq -e '.Events | type == "array"' \
-        "$out_prefix-$SRC-page-$page.json" > /dev/null || {
-        echo "FAIL: página $page ($SRC) sin JSON válido/.Events; ABORTAR acreditación"
+      page_rc=0
+      python3 - "$out_prefix-$SRC-page-$page.json" \
+          "$out_prefix-$SRC-page-$page.next-token" \
+          > "$out_prefix-$SRC-page-$page.events.tmp" <<'PY' || page_rc=$?
+import json, sys
+raw = open(sys.argv[1], encoding="utf-8").read()
+try:
+    doc = json.loads(raw)
+except ValueError:
+    sys.exit(1)
+if type(doc) is not dict:
+    sys.exit(1)
+events = doc.get("Events")
+if type(events) is not list or any(type(r) is not dict for r in events):
+    sys.exit(1)
+if "NextToken" in doc:
+    tok = doc["NextToken"]
+    if type(tok) is not str or not tok or tok != tok.strip() \
+            or any(c.isspace() for c in tok):
+        sys.exit(1)
+else:
+    tok = ""
+open(sys.argv[2], "w", encoding="utf-8").write(tok)
+for row in events:
+    print(json.dumps(row, sort_keys=True, separators=(",", ":")))
+PY
+      if [ "$page_rc" -ne 0 ]; then
+        echo "FAIL: página $page ($SRC) sin JSON único válido/.Events objetos/NextToken válido; ABORTAR acreditación"
         return 1
-      }
-      jq -c '.Events[]' "$out_prefix-$SRC-page-$page.json" \
+      fi
+      cat "$out_prefix-$SRC-page-$page.events.tmp" \
         >> "$out_prefix-$SRC-events.jsonl" || {
         echo "FAIL: no se pudo acumular la página $page ($SRC); ABORTAR acreditación"
         return 1
       }
-      TOKEN=$(jq -r '.NextToken // empty' \
-        "$out_prefix-$SRC-page-$page.json") || {
+      TOKEN=$(cat "$out_prefix-$SRC-page-$page.next-token") || {
         echo "FAIL: NextToken ilegible en página $page ($SRC); ABORTAR acreditación"
         return 1
       }
-      [ -z "$TOKEN" ] && break   # NextToken agotado: paginación completa
+      if [ -z "$TOKEN" ]; then
+        break   # NextToken ausente (validado): paginación completa
+      fi
+      case " $SEEN_TOKENS " in
+        *" $TOKEN "*)
+          echo "FAIL: NextToken repetido en página $page ($SRC); ABORTAR acreditación"
+          return 1 ;;
+      esac
+      SEEN_TOKENS="$SEEN_TOKENS $TOKEN"
       if [ "$page" -ge 10000 ]; then
         echo "FAIL: paginación sin agotar tras $page páginas ($SRC); ABORTAR acreditación"
         return 1
       fi
     done
-    # El acumulado también debe ser JSONL válido línea a línea.
+    # El acumulado también debe ser JSONL válido línea a línea y
+    # existir como fichero de esta fuente antes de hashear.
+    [ -f "$out_prefix-$SRC-events.jsonl" ] || {
+      echo "FAIL: acumulado $SRC ausente; ABORTAR acreditación"
+      return 1
+    }
     jq -c . "$out_prefix-$SRC-events.jsonl" > /dev/null || {
       echo "FAIL: acumulado $SRC inválido; ABORTAR acreditación"
       return 1
     }
     echo "export=$out_prefix src=$SRC pages=$page events=$(wc -l < "$out_prefix-$SRC-events.jsonl")"
   done
+}
+
+hash_events_file() {
+  # Huella de UNA fuente, con éxito de lectura comprobado: sin
+  # fichero o sin salida no hay hash y el llamador aborta.
+  [ -f "$1" ] || return 1
+  sha256sum -- "$1" | cut -d' ' -f1
 }
 
 sleep 300   # espera de entrega de CloudTrail tras T_CLOSE antes de exportar
@@ -828,11 +927,26 @@ while :; do
     echo "FAIL: exportación $attempt incompleta; A-12 ABORTADO, ningún PASS"
     exit 1
   }
-  CUR_HASH=$(cat cloudtrail-export$attempt-*-events.jsonl \
-    | sha256sum | cut -d' ' -f1)
-  echo "cloudtrail-export$attempt sha256=$CUR_HASH"
+  HASH_SSM=$(hash_events_file \
+    "cloudtrail-export$attempt-ssm.amazonaws.com-events.jsonl") || {
+    echo "FAIL: sin hash legible de ssm.amazonaws.com; ABORTAR acreditación"
+    exit 1
+  }
+  HASH_SSMMESSAGES=$(hash_events_file \
+    "cloudtrail-export$attempt-ssmmessages.amazonaws.com-events.jsonl") || {
+    echo "FAIL: sin hash legible de ssmmessages.amazonaws.com; ABORTAR acreditación"
+    exit 1
+  }
+  [ -n "$HASH_SSM" ] && [ -n "$HASH_SSMMESSAGES" ] || {
+    echo "FAIL: hash vacío por fuente; ABORTAR acreditación"
+    exit 1
+  }
+  # Comparación por fuente: ambas huellas deben coincidir con las
+  # de la exportación previa para declararlas idénticas.
+  CUR_HASH="ssm.amazonaws.com=$HASH_SSM ssmmessages.amazonaws.com=$HASH_SSMMESSAGES"
+  echo "cloudtrail-export$attempt sha256 por fuente: $CUR_HASH"
   if [ -n "$PREV_HASH" ] && [ "$CUR_HASH" = "$PREV_HASH" ]; then
-    echo "OK: dos exportaciones consecutivas completas e idénticas"
+    echo "OK: dos exportaciones consecutivas completas e idénticas por fuente"
     break
   fi
   if [ "$attempt" -ge 5 ]; then
@@ -853,9 +967,17 @@ agente en `[T_MASK, T_CLOSE]`, y solo se declara tras paginar
 exportaciones consecutivas idénticas tras la espera de entrega (si la
 exportación no estabiliza, A12-6 no es PASS). Una sola página fallida o
 con JSON inválido **aborta la acreditación entera** (salida no-cero del
-procedimiento): A-12 jamás puede dar PASS con una exportación fallida o
-parcial, porque comparar exportaciones incompletas fabricaría un cero
-falso. Solo se comparan exportaciones completas y estables. Los negativos
+procedimiento): cada página debe ser un único objeto JSON con
+`Events` de objetos, `NextToken` solo ausente o cadena válida no
+repetida, y la identidad entre exportaciones se comprueba **por
+fuente** (`ssm.amazonaws.com` y `ssmmessages.amazonaws.com` por
+separado) con hashes leídos con éxito de ambas — la misma lógica
+está implementada offline en
+`host_agent_ssm_meter.collect_cloudtrail_events` /
+`exports_identical` con dobles de página. A-12 jamás puede dar PASS
+con una exportación fallida o parcial, porque comparar
+exportaciones incompletas fabricaría un cero falso. Solo se
+comparan exportaciones completas y estables. Los negativos
 SSM de A-5 se hacen fuera de esta ventana (§2 intro), nunca dentro.
 Los eventos sobre `mi-*`
 pre-clasificados ajenos en §2.1 se listan aparte con su justificación;

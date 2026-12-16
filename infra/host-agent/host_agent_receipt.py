@@ -256,16 +256,27 @@ class ReceiptStore:
                 Bucket=self.bucket, Key=slot.receipt_key(self.host_id, operation_id),
                 ExpectedBucketOwner=self.owner, ChecksumMode="ENABLED")
         except Exception as exc:
-            # A definite not-found means "no receipt yet". Anything
-            # else (timeout, transport, 5xx) is recoverable
-            # unavailability, never a silent miss: the caller must
-            # not proceed as if no receipt existed.
+            # A definite not-found means "no receipt yet". A 403
+            # AccessDenied on a client without ListBucket is the S3
+            # shape of that same absence (no list permission to prove
+            # the negative): it is returned as an explicit
+            # absent-access-denied sentinel, distinct from both the
+            # definite 404/None and from transport unavailability.
+            # The runtime may only act on the sentinel after the
+            # slot and pinned approval validate and the create-only
+            # claim is confirmed (every receipt that will ever exist
+            # is preceded by that indeleble claim); a timeout or any
+            # other error here stays recoverable unavailability and
+            # the caller must not proceed as if no receipt existed.
             response = getattr(exc, "response", None)
             code = None
             if type(response) is dict and type(response.get("Error")) is dict:
                 code = response["Error"].get("Code")
             if code in ("NoSuchKey", "404"):
                 return None
+            if code in ("AccessDenied", "403"):
+                return {"row": None, "version_id": None, "sha256": None,
+                        "absent_access_denied": True}
             raise ValueError("receipt-read-unavailable") from None
         body = obj.get("Body")
         try:

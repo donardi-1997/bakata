@@ -1363,6 +1363,263 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertNotIn(slot.claim_key(HOST, OP), self.s3.objects)
 
 
+class BodyTimeoutReceipt403ReconciliationTests(unittest.TestCase):
+    """Sol re-dictamen: body transport timeouts, receipt 403 absence,
+    and receipt reconciliation after ambiguous ACKs."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.s3 = FakeS3()
+
+    def _flaky_body(self, failures):
+        """Wrap get_object so Body.read() for keyed objects times out
+        while ``failures[key] > 0`` (shared countdown, then recovers)."""
+        original = self.s3.get_object
+
+        def flaky_get(**kwargs):
+            obj = original(**kwargs)
+            key = kwargs.get("Key")
+            if key not in failures:
+                return obj
+            data = obj["Body"].read()
+            obj = dict(obj)
+
+            class FlakyBody:
+                def __init__(self):
+                    self._buf = io.BytesIO(data)
+                    self.closed = False
+
+                def read(self, size=-1):
+                    if failures.get(key, 0) > 0:
+                        failures[key] -= 1
+                        raise TimeoutError("body-read-timeout")
+                    return self._buf.read(size)
+
+                def close(self):
+                    self.closed = True
+
+            obj["Body"] = FlakyBody()
+            return obj
+
+        self.s3.get_object = flaky_get
+        return failures
+
+    def test_slot_body_timeout_unavailable_not_invalid_then_once(self):
+        publish(self.s3, operation())
+        agent, local, _clock, calls = make_agent(self.s3, self.root)
+        failures = self._flaky_body({slot.slot_key(HOST): 1})
+        with self.assertRaises(slot.SlotUnavailable):
+            slot.SlotReader(self.s3, HOST).read()
+        failures[slot.slot_key(HOST)] = 1
+        outcome = slot.poll_once(agent.slot)
+        self.assertEqual(outcome["state"], "unavailable")
+        self.assertEqual(list((self.root / "quarantine").iterdir()), [])
+        failures[slot.slot_key(HOST)] = 0
+        result = agent.process(delivery(self.s3))
+        self.assertEqual(result["state"], "succeeded")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+
+    def test_slot_reread_body_timeout_under_guard_recovers_once(self):
+        publish(self.s3, operation())
+        agent, local, _clock, calls = make_agent(self.s3, self.root)
+        row = delivery(self.s3)
+        failures = self._flaky_body({slot.slot_key(HOST): 0})
+        failures[slot.slot_key(HOST)] = 1
+        result = agent.process(row)
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["reason"], "slot-unavailable")
+        self.assertIs(result["executed"], False)
+        self.assertEqual(calls, [])
+        self.assertNotIn(slot.claim_key(HOST, OP), self.s3.objects)
+        self.assertFalse(local.consumed(OP))
+        self.assertEqual(list((self.root / "quarantine").iterdir()), [])
+        failures[slot.slot_key(HOST)] = 0
+        result = agent.process(row)
+        self.assertEqual(result["state"], "succeeded")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+
+    def test_approval_body_timeout_unavailable_then_once(self):
+        op = publish(self.s3, operation())
+        agent, local, _clock, calls = make_agent(self.s3, self.root)
+        failures = self._flaky_body(
+            {slot.approval_key(HOST, OP): 1})
+        with self.assertRaises(slot.ApprovalUnavailable):
+            slot.ApprovalReader(self.s3, HOST).read(op)
+        row = delivery(self.s3)
+        failures[slot.approval_key(HOST, OP)] = 1
+        result = agent.process(row)
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["reason"], "approval-unavailable")
+        self.assertEqual(calls, [])
+        self.assertNotIn(slot.claim_key(HOST, OP), self.s3.objects)
+        self.assertEqual(list((self.root / "quarantine").iterdir()), [])
+        failures[slot.approval_key(HOST, OP)] = 0
+        result = agent.process(row)
+        self.assertEqual(result["state"], "succeeded")
+        self.assertEqual(len(calls), 1)
+
+    def _receipt_403_when_absent(self):
+        original = self.s3.get_object
+        receipt_key = slot.receipt_key(HOST, OP)
+
+        def wrapped(**kwargs):
+            if kwargs.get("Key") == receipt_key \
+                    and receipt_key not in self.s3.objects:
+                raise FakeError("AccessDenied")
+            return original(**kwargs)
+
+        self.s3.get_object = wrapped
+
+    def test_receipt_403_absence_distinguished_from_timeout(self):
+        class Stub:
+            def __init__(self, exc):
+                self.exc = exc
+
+            def get_object(self, **kwargs):
+                raise self.exc
+
+        absent = receipt.ReceiptStore(
+            Stub(FakeError("AccessDenied")), HOST).read(OP)
+        self.assertEqual(absent, {"row": None, "version_id": None,
+                                  "sha256": None,
+                                  "absent_access_denied": True})
+        definite = receipt.ReceiptStore(
+            Stub(FakeError("NoSuchKey")), HOST).read(OP)
+        self.assertIsNone(definite)
+        with self.assertRaises(ValueError) as caught:
+            receipt.ReceiptStore(
+                Stub(TimeoutError("get-timeout")), HOST).read(OP)
+        self.assertEqual(str(caught.exception), "receipt-read-unavailable")
+
+    def test_receipt_403_absence_proceeds_only_via_confirmed_claim(self):
+        publish(self.s3, operation())
+        agent, _local, _clock, calls = make_agent(self.s3, self.root)
+        self._receipt_403_when_absent()
+        result = agent.process(delivery(self.s3))
+        self.assertEqual(result["state"], "succeeded")
+        self.assertIs(result["executed"], True)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+        self.assertEqual(
+            len(self.s3.objects[slot.receipt_key(HOST, OP)]), 1)
+        # A claim conflict under the same 403 absence transfers no
+        # authority: blocked, never executed.
+        s3b = FakeS3()
+        publish(s3b, operation())
+        s3b.put_raw(slot.claim_key(HOST, OP), b"{}")
+        agent_b, _lb, _cb, calls_b = make_agent(
+            s3b, Path(tempfile.mkdtemp()))
+        original = s3b.get_object
+
+        def wrapped_b(**kwargs):
+            if kwargs.get("Key") == slot.receipt_key(HOST, OP) \
+                    and slot.receipt_key(HOST, OP) not in s3b.objects:
+                raise FakeError("AccessDenied")
+            return original(**kwargs)
+
+        s3b.get_object = wrapped_b
+        result_b = agent_b.process(delivery(s3b))
+        self.assertEqual(result_b["state"], "blocked")
+        self.assertEqual(result_b["reason"], "claim-not-owned")
+        self.assertEqual(calls_b, [])
+
+    def _ambiguous_receipt_ack(self, *, materialized):
+        """First process(): effect runs, receipt ACK is lost and the
+        publish-internal readback also fails."""
+        publish(self.s3, operation())
+
+        failing_reads = {"receipt": 1, "enabled": False}
+        effect_calls = []
+
+        def observe_fn(op):
+            effect_calls.append(op)
+            if materialized:
+                self.s3.fail_after_put = 1
+            else:
+                self.s3.fail_before_put = 1
+            # Only reads from the receipt publish onwards fail: the
+            # pre-claim receipt read must see the definite absence.
+            failing_reads["enabled"] = True
+            return stub_observation(op, FakeClock())
+
+        agent, local, clock, calls = make_agent(
+            self.s3, self.root, observe_fn=observe_fn)
+        original_get = self.s3.get_object
+
+        def flaky_get(**kwargs):
+            if failing_reads["enabled"] \
+                    and kwargs.get("Key") == slot.receipt_key(HOST, OP) \
+                    and failing_reads["receipt"] > 0:
+                failing_reads["receipt"] -= 1
+                raise TimeoutError("receipt-read-timeout")
+            return original_get(**kwargs)
+
+        self.s3.get_object = flaky_get
+        row = delivery(self.s3)
+        first = agent.process(row)
+        return agent, local, clock, effect_calls, row, first, failing_reads
+
+    def test_ambiguous_receipt_ack_reread_failure_keeps_executed(self):
+        agent, local, _clock, calls, row, first, failing = (
+            self._ambiguous_receipt_ack(materialized=True))
+        self.assertEqual(first["state"], "blocked")
+        self.assertEqual(first["reason"], "receipt-reconciliation-required")
+        self.assertIs(first["executed"], True)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(local.effect_recorded(OP))
+        # Retry while the receipt read still fails: executed=True is
+        # preserved from the durable effect mark, never reset.
+        failing["receipt"] = 1
+        retry = agent.process(row)
+        self.assertEqual(retry["state"], "blocked")
+        self.assertEqual(retry["reason"], "receipt-unreadable")
+        self.assertIs(retry["executed"], True)
+        self.assertEqual(len(calls), 1)
+        # Recovery in-window: existing receipt reconciles to done,
+        # still exactly one claim and one effect.
+        recovered = agent.process(row)
+        self.assertEqual(recovered["state"], "done")
+        self.assertIs(recovered["executed"], True)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+        self.assertEqual(
+            len(self.s3.objects[slot.receipt_key(HOST, OP)]), 1)
+
+    def test_recovery_after_claim_before_with_receipt_no_reexecute(self):
+        agent, _local, clock, calls, row, first, _failing = (
+            self._ambiguous_receipt_ack(materialized=True))
+        self.assertIs(first["executed"], True)
+        clock.advance(16 * 60)  # past claim_before (15 min window)
+        recovered = agent.process(row)
+        self.assertEqual(recovered["state"], "done")
+        self.assertIs(recovered["executed"], True)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+
+    def test_recovery_after_claim_before_without_receipt_reconciles(self):
+        agent, local, clock, calls, row, first, _failing = (
+            self._ambiguous_receipt_ack(materialized=False))
+        self.assertEqual(first["reason"], "receipt-reconciliation-required")
+        self.assertIs(first["executed"], True)
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
+        clock.advance(16 * 60)  # past claim_before
+        recovered = agent.process(row)
+        # Reconciled first, not consumed as operation-expired: a
+        # diagnostic entry-already-consumed receipt is published and
+        # executed=True survives -- no 1-effect/0-receipt silence.
+        self.assertEqual(recovered["state"], "blocked")
+        self.assertEqual(recovered["reason"], "entry-already-consumed")
+        self.assertIs(recovered["executed"], True)
+        self.assertIsNotNone(recovered["receipt"])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+        stored = receipt.ReceiptStore(self.s3, HOST).read(OP)["row"]
+        self.assertEqual(stored["reason"], "entry-already-consumed")
+        self.assertEqual(list((self.root / "quarantine").iterdir()), [])
+
+
 class SharedStateTwoUidTests(unittest.TestCase):
     """N1(c)/§3.7: shared root<->agent state with two real UIDs.
 

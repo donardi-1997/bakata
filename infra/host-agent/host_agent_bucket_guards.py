@@ -12,7 +12,11 @@ validation/merge step, and it is deliberately unforgiving:
   document aborts; there is no ``Statement: []`` substitute);
 - the approved guards document must contain exactly the six required
   Deny statements, validated by full content (Sid, ``Effect: Deny``,
-  principal/action/resource shape), never by Sid alone;
+  principal, exact action, exact resource and exact condition for
+  every guard) against the canonical reference embedded below and
+  pinned by test to ``infra/iam/bakata-host-agent-bucket-guards.approved.json``,
+  never by Sid alone; a weakened guard (changed action, resource moved
+  to a foreign prefix, condition removed) aborts with zero puts;
 - a required Sid already present with different content is a
   conflict: abort, never overwrite;
 - the merged policy must preserve every previous statement intact
@@ -40,9 +44,85 @@ REQUIRED_SIDS = (
 )
 POLICY_VERSION = "2012-10-17"
 _STATEMENT_KEYS = frozenset((
-    "Sid", "Effect", "Principal", "Action", "Resource", "Condition"))
+    "Sid", "Effect", "Principal", "NotPrincipal", "Action", "NotAction",
+    "Resource", "NotResource", "Condition"))
 _GUARD_KEYS = frozenset((
     "Sid", "Effect", "Principal", "Action", "Resource", "Condition"))
+ACCOUNT = "765761474007"
+BUCKET = "bakata-control-storage-packagebucket-e2v3ayi3y7c3"
+BUCKET_ARN = "arn:aws:s3:::" + BUCKET
+HOST_PREFIX = "observability/host-agent/bakata-prod-4gb/"
+EXECUTOR_ROLE_ARN = "arn:aws:iam::" + ACCOUNT + ":role/BakataHostAgentExecutor"
+DISPATCHER_ROLE_ARN = (
+    "arn:aws:iam::" + ACCOUNT + ":role/BakataControlProductionDispatcher")
+
+
+def _resource(suffix):
+    return BUCKET_ARN + "/" + suffix
+
+
+_CLAIM_RECEIPT_RESOURCES = [
+    _resource(HOST_PREFIX + "claims/*"),
+    _resource(HOST_PREFIX + "receipts/*"),
+]
+# Canonical approved guards, complete. This embedded reference is the
+# authority the merge compares against; the identical document in
+# ``infra/iam/bakata-host-agent-bucket-guards.approved.json`` is pinned
+# to it by test, so neither an operator-supplied guards file nor a
+# drifted copy can weaken a guard and still merge.
+APPROVED_GUARDS = (
+    {
+        "Sid": "DenyForeignHostAgentWriter",
+        "Effect": "Deny",
+        "Principal": "*",
+        "Action": "s3:PutObject",
+        "Resource": list(_CLAIM_RECEIPT_RESOURCES),
+        "Condition": {"ArnNotEquals": {"aws:PrincipalArn": EXECUTOR_ROLE_ARN}},
+    },
+    {
+        "Sid": "DenyNonConditionalHostAgentWrite",
+        "Effect": "Deny",
+        "Principal": "*",
+        "Action": "s3:PutObject",
+        "Resource": list(_CLAIM_RECEIPT_RESOURCES),
+        "Condition": {"StringNotEqualsIfExists": {"s3:if-none-match": "*"}},
+    },
+    {
+        "Sid": "DenyUnencryptedHostAgentWrite",
+        "Effect": "Deny",
+        "Principal": "*",
+        "Action": "s3:PutObject",
+        "Resource": list(_CLAIM_RECEIPT_RESOURCES),
+        "Condition": {"StringNotEqualsIfExists": {
+            "s3:x-amz-server-side-encryption": "AES256"}},
+    },
+    {
+        "Sid": "DenyHostAgentDeletion",
+        "Effect": "Deny",
+        "Principal": "*",
+        "Action": ["s3:DeleteObject", "s3:DeleteObjectVersion"],
+        "Resource": _resource(HOST_PREFIX + "*"),
+    },
+    {
+        "Sid": "DenyHostAgentSlotOverwrite",
+        "Effect": "Deny",
+        "Principal": "*",
+        "Action": "s3:PutObject",
+        "Resource": _resource(HOST_PREFIX + "slot.json"),
+        "Condition": {"ArnNotEquals": {
+            "aws:PrincipalArn": DISPATCHER_ROLE_ARN}},
+    },
+    {
+        "Sid": "DenyForeignHostAgentArtifactWriter",
+        "Effect": "Deny",
+        "Principal": "*",
+        "Action": "s3:PutObject",
+        "Resource": _resource(HOST_PREFIX + "artifacts/*"),
+        "Condition": {"ArnNotEquals": {
+            "aws:PrincipalArn": DISPATCHER_ROLE_ARN}},
+    },
+)
+APPROVED_GUARDS_BY_SID = {row["Sid"]: row for row in APPROVED_GUARDS}
 
 
 class BucketGuardError(ValueError):
@@ -53,33 +133,96 @@ class BucketGuardError(ValueError):
         self.code = code
 
 
+def _valid_string_or_list(value):
+    """A non-empty string, or a non-empty list of non-empty strings."""
+    if isinstance(value, str):
+        return bool(value) and not any(ch.isspace() for ch in value)
+    return (type(value) is list and bool(value) and all(
+        isinstance(item, str) and bool(item)
+        and not any(ch.isspace() for ch in item) for item in value))
+
+
+def _valid_principal(value):
+    if isinstance(value, str):
+        return bool(value)
+    if type(value) is not dict or not value:
+        return False
+    return all(isinstance(key, str) and key
+               and _valid_string_or_list(item) for key, item in value.items())
+
+
+def _valid_condition(value):
+    if type(value) is not dict or not value:
+        return False
+    for operator, terms in value.items():
+        if not isinstance(operator, str) or not operator:
+            return False
+        if type(terms) is not dict or not terms:
+            return False
+        for key, term in terms.items():
+            if not isinstance(key, str) or not key:
+                return False
+            if not _valid_string_or_list(term):
+                return False
+    return True
+
+
+def _valid_statement(row):
+    if type(row) is not dict or not set(row) <= _STATEMENT_KEYS:
+        return False
+    if not {"Sid", "Effect"} <= set(row):
+        return False
+    if ("Action" in row) == ("NotAction" in row):
+        return False
+    if ("Resource" in row) == ("NotResource" in row):
+        return False
+    for name in ("Action", "NotAction", "Resource", "NotResource"):
+        if name in row and not _valid_string_or_list(row[name]):
+            return False
+    for name in ("Principal", "NotPrincipal"):
+        if name in row and not _valid_principal(row[name]):
+            return False
+    if "Condition" in row and not _valid_condition(row["Condition"]):
+        return False
+    return True
+
+
 def _statements(doc, *, what):
-    if type(doc) is not dict:
+    if type(doc) is not dict or not set(doc) <= {"Version", "Statement", "Id"}:
         raise BucketGuardError("invalid-" + what + "-policy")
     if doc.get("Version") != POLICY_VERSION:
+        raise BucketGuardError("invalid-" + what + "-policy")
+    if "Id" in doc and not isinstance(doc["Id"], str):
         raise BucketGuardError("invalid-" + what + "-policy")
     statements = doc.get("Statement")
     if type(statements) is not list or not statements:
         raise BucketGuardError("invalid-" + what + "-policy")
     seen = set()
     for row in statements:
-        if (type(row) is not dict
+        if (not _valid_statement(row)
                 or not isinstance(row.get("Sid"), str) or not row["Sid"]
                 or row["Sid"] in seen
-                or row.get("Effect") not in ("Allow", "Deny")
-                or "Action" not in row or "Resource" not in row):
+                or row.get("Effect") not in ("Allow", "Deny")):
             raise BucketGuardError("invalid-" + what + "-statement")
         seen.add(row["Sid"])
     return statements
 
 
 def validate_guards(guards_doc):
-    """Return the six approved guard statements, validated by content."""
+    """Return the six canonical guards, or raise.
+
+    The supplied document is compared *in full* against the canonical
+    reference above: Sid, ``Effect``, principal, exact action, exact
+    resource(s) and exact condition per guard. Any deviation -- a
+    changed action, a resource moved to a foreign prefix, a removed
+    or weakened condition, an extra/missing statement -- is invalid,
+    however plausible the Sid looks. The returned rows are the
+    canonical ones, never the caller's copies.
+    """
     if type(guards_doc) is dict and "Statement" in guards_doc:
         if set(guards_doc) - {"Version", "Statement", "Id"}:
             raise BucketGuardError("invalid-approved-guards")
-        if "Version" in guards_doc and (
-                guards_doc.get("Version") != POLICY_VERSION):
+        if guards_doc.get("Version") != POLICY_VERSION:
             raise BucketGuardError("invalid-approved-guards")
         statements = guards_doc.get("Statement")
     elif type(guards_doc) is list:
@@ -90,19 +233,16 @@ def validate_guards(guards_doc):
         raise BucketGuardError("invalid-approved-guards")
     by_sid = {}
     for row in statements:
-        if (type(row) is not dict or not set(row) <= _GUARD_KEYS
-                or not {"Sid", "Effect", "Principal", "Action",
-                        "Resource"} <= set(row)
-                or row.get("Effect") != "Deny"
-                or row.get("Sid") not in REQUIRED_SIDS
-                or row["Sid"] in by_sid
-                or not isinstance(row.get("Principal"), dict)
-                or not row["Principal"]):
+        if type(row) is not dict or row.get("Sid") not in REQUIRED_SIDS \
+                or row["Sid"] in by_sid:
             raise BucketGuardError("invalid-approved-guards")
         by_sid[row["Sid"]] = row
     if set(by_sid) != set(REQUIRED_SIDS):
         raise BucketGuardError("invalid-approved-guards")
-    return [by_sid[sid] for sid in REQUIRED_SIDS]
+    for sid in REQUIRED_SIDS:
+        if by_sid[sid] != APPROVED_GUARDS_BY_SID[sid]:
+            raise BucketGuardError("invalid-approved-guards")
+    return [copy.deepcopy(APPROVED_GUARDS_BY_SID[sid]) for sid in REQUIRED_SIDS]
 
 
 def merge_guards(before_doc, guards_doc):

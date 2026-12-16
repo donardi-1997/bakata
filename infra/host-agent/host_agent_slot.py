@@ -115,8 +115,32 @@ def _error_code(exc):
     return error.get("Code") if type(error) is dict else None
 
 
+class _BodyTransportError(RuntimeError):
+    """``Body.read()`` failed in transport (timeout/reset mid-read).
+
+    Kept private: callers map it to their recoverable
+    ``*Unavailable`` outcome, never to Invalid. Only content or
+    integrity failures that ``_read_body`` can check definitively
+    (size bound, type, checksum) stay ``SlotInvalid``.
+    """
+
+
+def _close_body(body):
+    try:
+        body.close()
+    except Exception:
+        pass
+
+
 def _read_body(obj, version_id, *, what):
-    """Common bounded body read; caller owns closing."""
+    """Common bounded body read; caller owns closing.
+
+    A transport failure raised by ``Body.read()`` itself (timeout,
+    reset) becomes :class:`_BodyTransportError` so the caller can
+    answer with its recoverable unavailable outcome: the object was
+    never shown invalid, so nothing may be quarantined or consumed
+    over a mid-read timeout.
+    """
     body = obj.get("Body")
     size = obj.get("ContentLength")
     if (body is None or type(size) is not int or not 0 < size <= envelope.MAX_BYTES
@@ -124,7 +148,10 @@ def _read_body(obj, version_id, *, what):
             or obj.get("ServerSideEncryption") != "AES256"
             or obj.get("DeleteMarker") is True):
         raise SlotInvalid("invalid-" + what + "-object", version_id=version_id)
-    raw = body.read(envelope.MAX_BYTES + 1)
+    try:
+        raw = body.read(envelope.MAX_BYTES + 1)
+    except Exception:
+        raise _BodyTransportError("body-read-transport") from None
     if (type(raw) is not bytes or len(raw) != size
             or obj.get("ChecksumSHA256") != envelope.checksum(raw)):
         raise SlotInvalid("invalid-" + what + "-integrity", version_id=version_id)
@@ -156,13 +183,15 @@ class SlotReader:
             raw, sha256 = _read_body(obj, version, what="slot")
             if not envelope._matches(obj.get("ETag"), ETAG):
                 raise SlotInvalid("invalid-slot-etag", version_id=version, sha256=sha256)
+        except _BodyTransportError:
+            raise SlotUnavailable("slot-unavailable") from None
         except SlotInvalid:
             raise
         except Exception:
             raise SlotInvalid("invalid-slot-object", version_id=version) from None
         finally:
             if body is not None:
-                body.close()
+                _close_body(body)
         try:
             row = envelope.json_object(raw)
             if row.get("schema") == envelope.SLOT_SCHEMA:
@@ -208,13 +237,15 @@ class ApprovalReader:
             if sha256 != pin["sha256"]:
                 raise ApprovalInvalid("approval-digest-mismatch")
             return envelope.parse_approval(raw, operation)
+        except _BodyTransportError:
+            raise ApprovalUnavailable("approval-unavailable") from None
         except ApprovalInvalid:
             raise
         except Exception:
             raise ApprovalInvalid("approval-invalid") from None
         finally:
             if body is not None:
-                body.close()
+                _close_body(body)
 
 
 def poll_interval(rand=random.uniform):

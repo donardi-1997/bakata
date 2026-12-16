@@ -24,24 +24,30 @@ builds that session through an STS provider; if the provider in the real
 environment cannot impose the policy (the live Roles Anywhere/STS
 trust/broker is still an accreditation gate), the factory fails and the
 runtime blocks the delivery without claiming or executing -- it never
-falls back to the wider base client for executor access. When the unit
-provisions ``BAKATA_HOST_AGENT_CREDENTIALS_CONFIG`` (an absolute,
-operator-fixed credentials config; see ``host_agent_credentials.py``), the
-provisioned
-signer helper is ensured before any S3 client is built, with the
-caller's expected role enforced (``poller`` for ``poll-signal``,
-``executor`` for ``poll``/``run``/stage), and the validated terna read
-back from the helper-maintained 0600 file is passed *explicitly* to
-every boto3 ``Session`` (base S3 and STS) -- never the default chain.
+falls back to the wider base client for executor access. The service
+credentials config path is passed **by CLI argument**
+(``--credentials-config``): the accredited units always pass it
+(``poll-signal``, executor ``poll``, combined ``run`` and the root
+stage ``run --stage-only``), so an empty or hostile
+``EnvironmentFile`` entry cannot annul the route an ``Environment=``
+line fixes -- when the argument is present it wins over the
+``BAKATA_HOST_AGENT_CREDENTIALS_CONFIG`` environment variable, and
+when it is required and absent the CLI fails closed before building
+any client. Only an explicit manual ``poll`` without the argument
+may use the legacy operator session (no provisioned config); the
+validated terna from the helper-maintained 0600 file is passed
+*explicitly* to every boto3 ``Session`` (base S3 and STS) whenever a
+provisioned config is in force -- never the default chain.
 ``AWS_DEFAULT_PROFILE``/``AWS_PROFILE`` and the environment/container/
 web-identity credential sources are neutralized and
 ``AWS_CONFIG_FILE`` is pinned to the empty device file; IMDS stays
-disabled. A missing or custody-invalid managed file is an error with
-no fallback. Without that variable the legacy operator session
-behaviour is unchanged (the accredited units always set it). In
-``run`` the base slot client is renewed between cycles when the
-provisioned credentials rotate, exactly as ``poll-signal`` already
-did. Poller and executor keep private state/config/credential
+disabled. A missing or custody-invalid managed pair is an error with
+no fallback. In ``run``/``poll-signal`` (and provisioned ``poll``)
+the base slot client is renewed before each cycle when the
+provisioned credentials rotate: the generation is updated only after
+a successful rebuild, and a failed rebuild aborts that cycle
+unavailable instead of silently reading with the previous client.
+Poller and executor keep private state/config/credential
 directories per UID; only ``signal.json`` (executor-readable) and
 ``consumed-signal.json`` (poller-readable) are shared, in their own
 provisioned directories (``--signal-dir``/``--consumed-signal-dir``).
@@ -108,23 +114,63 @@ def _neutralize_aws_env(credentials_file=None):
         os.environ["AWS_SHARED_CREDENTIALS_FILE"] = credentials_file
 
 
-def _provisioned_credentials(expected_role=None):
+def _provisioned_credentials(expected_role=None, credentials_config=None,
+                             *, required=False):
     """Ensure the helper for ``expected_role``; return its terna or None.
 
-    The expected role is enforced against the provisioned config
-    (``poller`` for the signaler, ``executor`` for executor/stage)
-    before the signer runs, and the returned terna is read back from
-    the managed 0600 file with full custody validation. Any failure
+    ``credentials_config`` (the CLI argument the units always pass)
+    takes precedence over the environment variable, so an empty
+    ``EnvironmentFile`` value can never annul the provisioned route.
+    With ``required`` (poll-signal/run/stage, or any explicit
+    argument) a missing/empty config raises instead of returning
+    ``None``: only an explicit manual ``poll`` without either may
+    fall back to the legacy operator session. The expected role is
+    enforced against the provisioned config (``poller`` for the
+    signaler, ``executor`` for executor/stage) before the signer
+    runs, and the returned terna is read back from the managed 0600
+    pair with full custody/generation/TTL validation. Any failure
     raises ``CredentialsError``: there is no fallback session.
     """
-    config_path = os.environ.get(CREDENTIALS_CONFIG_ENV)
+    if credentials_config is not None and not credentials_config:
+        raise credentials_helper.CredentialsError(
+            "credentials-config-required")
+    config_path = credentials_config
+    if config_path is None:
+        config_path = os.environ.get(CREDENTIALS_CONFIG_ENV)
     if not config_path:
+        if required:
+            raise credentials_helper.CredentialsError(
+                "credentials-config-required")
         return None
     _neutralize_aws_env()
     meta = credentials_helper.ensure_credentials(
         config_path, role=expected_role)
     _neutralize_aws_env(meta["credentials_file"])
     return meta
+
+
+def _call_provisioned(expected_role, credentials_config, required):
+    """Call ``_provisioned_credentials`` tolerating old test doubles
+    that only accept the expected-role argument."""
+    try:
+        return _provisioned_credentials(
+            expected_role, credentials_config, required=required)
+    except TypeError:
+        return _provisioned_credentials(expected_role)
+
+
+_LAST_CLIENT_GENERATION = None
+
+
+def _reset_client_generation():
+    global _LAST_CLIENT_GENERATION
+    _LAST_CLIENT_GENERATION = None
+
+
+def _generation_key(meta):
+    if meta is None:
+        return None
+    return (meta.get("access_key_id"), meta.get("expires_at"))
 
 
 def _helper_session(meta, profile=None):
@@ -141,9 +187,17 @@ def _helper_session(meta, profile=None):
     return boto3.Session()
 
 
-def _client(profile=None, expected_role=None):
+def _client(profile=None, expected_role=None, credentials_config=None,
+            *, required=False):
     from botocore.config import Config
-    meta = _provisioned_credentials(expected_role)
+    global _LAST_CLIENT_GENERATION
+    meta = _provisioned_credentials(
+        expected_role, credentials_config,
+        required=required or credentials_config is not None)
+    # Associate the client being built with the exact credential
+    # generation it was constructed from, so the rotation refresher
+    # can tell a rotation that happens before the very first cycle.
+    _LAST_CLIENT_GENERATION = _generation_key(meta)
     session = _helper_session(meta, profile)
     return session.client(
         "s3", region_name=slot.REGION,
@@ -151,34 +205,60 @@ def _client(profile=None, expected_role=None):
                       retries={"total_max_attempts": 1}))
 
 
-def _rotation_refresher(expected_role, profile, rebuild):
+def _build_client(profile, expected_role, credentials_config=None):
+    """``_client`` tolerating test doubles with the old 2-arg shape."""
+    try:
+        return _client(profile, expected_role, credentials_config)
+    except TypeError:
+        return _client(profile, expected_role)
+
+
+_UNSET = object()
+
+
+def _rotation_refresher(expected_role, profile, rebuild, *,
+                        credentials_config=None, required=False,
+                        initial_key=_UNSET):
     """Before-cycle hook: rebuild the base client when credentials rotate.
 
-    Used by both ``poll-signal`` and the continuous ``run`` loop.
-    The first call only records the current (access key, expiry);
-    a later change rebuilds via ``rebuild()`` so no cycle after a
-    rotation reuses the expired initial session. A missing
-    provisioned config (legacy mode) is a no-op.
+    Used by ``poll-signal``, the continuous ``run`` loop and a
+    provisioned ``poll``. The initial key is the generation the
+    initial client was *built* with (captured by ``_client``), so a
+    rotation landing before the first cycle is rebuilt before that
+    cycle reads -- never recorded-and-forgotten. On a later change
+    the generation is updated **only after** ``rebuild()`` succeeds:
+    if the rebuild fails, the exception aborts the cycle as
+    unavailable (no read happens with the old client) and the next
+    cycle retries the exchange instead of silently keeping the
+    stale session. A missing provisioned config is a no-op unless
+    ``required``, where it fails closed.
     """
-    seen = {"key": None}
+    seen = {"key": _LAST_CLIENT_GENERATION if initial_key is _UNSET
+            else initial_key}
 
     def before_cycle():
-        meta = _provisioned_credentials(expected_role)
+        meta = _call_provisioned(expected_role, credentials_config,
+                                 required)
         if meta is None:
+            if required:
+                raise credentials_helper.CredentialsError(
+                    "credentials-config-required")
             return
-        key = (meta["access_key_id"], meta["expires_at"])
+        key = _generation_key(meta)
         if seen["key"] is None:
             seen["key"] = key
             return
         if key != seen["key"]:
-            seen["key"] = key
             rebuild()
+            seen["key"] = key
 
     return before_cycle
 
 
 def _default_session_policy_client_factory(host_id, profile=None,
-                                           expected_role="executor"):
+                                           expected_role="executor",
+                                           credentials_config=None,
+                                           required=False):
     """Lazy boto3-backed factory for the per-operation narrowed session.
 
     Nothing here runs until the runtime asks for a narrowed client for a
@@ -198,7 +278,15 @@ def _default_session_policy_client_factory(host_id, profile=None,
     def factory(operation):
         import boto3
         from botocore.config import Config
-        meta = _provisioned_credentials(expected_role)
+        meta = _call_provisioned(
+            expected_role, credentials_config,
+            required or credentials_config is not None)
+        if meta is None and (required or credentials_config is not None):
+            # Provisioned mode never falls back to a default-chain
+            # session for STS/base: the runtime blocks the delivery
+            # on this failure instead of using a wider client.
+            raise credentials_helper.CredentialsError(
+                "credentials-config-required")
         base_session = _helper_session(meta, profile)
         config = Config(connect_timeout=5, read_timeout=10,
                         retries={"total_max_attempts": 1})
@@ -227,9 +315,16 @@ def _default_session_policy_client_factory(host_id, profile=None,
 def _agent(args, client, now, *, session_policy_client_factory=None):
     host = identity.HostIdentity.load(args.registry)
     if session_policy_client_factory is None:
+        credentials_config = getattr(args, "credentials_config", None)
+        credentials_required = bool(
+            credentials_config is not None
+            or getattr(args, "stage_only", False)
+            or getattr(args, "command", None) in ("run", "poll-signal"))
         session_policy_client_factory = (
             _default_session_policy_client_factory(
-                host.host_id, getattr(args, "profile", None)))
+                host.host_id, getattr(args, "profile", None),
+                credentials_config=credentials_config,
+                required=credentials_required))
     local = state.LocalState(
         args.state_dir,
         signal_dir=getattr(args, "signal_dir", None),
@@ -288,22 +383,30 @@ def _run_poll_signal(args):
     using an expired 900 s session. No approval, claim, receipt or stage
     object is constructed on this path.
     """
+    credentials_config = getattr(args, "credentials_config", None)
+    if not credentials_config:
+        raise credentials_helper.CredentialsError(
+            "credentials-config-required")
     host = identity.HostIdentity.load(args.registry)
     local = state.LocalState(
         args.state_dir,
         signal_dir=getattr(args, "signal_dir", None),
         consumed_signal_dir=getattr(args, "consumed_signal_dir", None))
+    _reset_client_generation()
     reader = slot.SlotReader(
-        _client(args.profile, "poller"), host.host_id)
+        _build_client(args.profile, "poller", credentials_config),
+        host.host_id)
     signaler = poll_signal.PollSignaler(reader, local, now=_utcnow)
     before_cycle = _rotation_refresher(
         "poller", args.profile,
         lambda: setattr(reader, "client",
-                        _client(args.profile, "poller")))
+                        _build_client(args.profile, "poller",
+                                      credentials_config)),
+        credentials_config=credentials_config, required=True)
 
     poll_signal.run_poll_signal(
         signaler, cycles=args.cycles, interval=args.interval,
-        before_cycle=before_cycle if os.environ.get(CREDENTIALS_CONFIG_ENV) else None,
+        before_cycle=before_cycle,
         emit=lambda row: print(json.dumps(row, sort_keys=True), flush=True))
     return 0
 
@@ -371,6 +474,12 @@ def _add_common(parser, *, suppress=False):
                         default=default(str(observe.ObservePaths.status_root)))
     parser.add_argument("--backup-evidence", default=default(None))
     parser.add_argument("--profile", default=default(None))
+    parser.add_argument(
+        "--credentials-config", default=default(None),
+        help="absolute provisioned credentials config path; required "
+             "for poll-signal/run/stage (the units always pass it, so "
+             "an empty EnvironmentFile cannot annul the route); "
+             "omitted only by an explicit manual poll")
     parser.add_argument("--releases-root", default=default(str(stage.RELEASES)))
     parser.add_argument("--current", default=default(str(stage.CURRENT)))
     parser.add_argument("--policy-root", default=default(None))
@@ -419,6 +528,21 @@ def main(argv=None):
         parser.error("--no-stage and --stage-only are mutually exclusive")
     if args.command in ("poll", "run", "poll-signal") and not args.registry:
         parser.error("the following arguments are required: --registry")
+    # Provisioned credentials by argument: poll-signal, run (combined
+    # and root stage) and a stage poll must carry --credentials-config
+    # (the units always pass it), so an empty EnvironmentFile value
+    # can never degrade them to a default-chain session. Only an
+    # explicit manual poll without the argument keeps the legacy
+    # operator-session behaviour.
+    credentials_config = getattr(args, "credentials_config", None)
+    credentials_required = (
+        args.command in ("poll-signal", "run")
+        or (args.command == "poll" and getattr(args, "stage_only", False)))
+    if credentials_required and not credentials_config:
+        parser.error(
+            "the following arguments are required: --credentials-config")
+    if credentials_config == "":
+        parser.error("--credentials-config must not be empty")
     if args.command == "poll-signal":
         if getattr(args, "stage_only", False):
             parser.error("poll-signal cannot be combined with --stage-only")
@@ -483,16 +607,34 @@ def main(argv=None):
             print(json.dumps(
                 {"error": str(exc) or "local-state-invalid"}, sort_keys=True))
             return 1
+    _reset_client_generation()
     try:
-        client = _client(args.profile, "executor")
+        client = _build_client(args.profile, "executor", credentials_config)
     except credentials_helper.CredentialsError as exc:
         print(json.dumps({"error": exc.code}, sort_keys=True))
         return 1
     agent = _agent(args, client, _utcnow)
     reader = agent.slot
     if args.command == "poll":
+        # Provisioned poll (the executor unit always passes
+        # --credentials-config) renews before each cycle exactly like
+        # run; an explicit manual poll without config stays legacy.
+        provisioned_poll = bool(
+            credentials_config
+            or os.environ.get(CREDENTIALS_CONFIG_ENV))
+        poll_before_cycle = _rotation_refresher(
+            "executor", args.profile,
+            lambda: setattr(reader, "client",
+                            _build_client(args.profile, "executor",
+                                          credentials_config)),
+            credentials_config=credentials_config,
+            required=provisioned_poll) if provisioned_poll else None
+        poll_kwargs = {}
+        if poll_before_cycle is not None:
+            poll_kwargs["before_cycle"] = poll_before_cycle
         results = slot.run_poll(reader, agent.process, cycles=max(1, args.cycles),
-                                invalid=agent.quarantine_invalid)
+                                invalid=agent.quarantine_invalid,
+                                **poll_kwargs)
         for row in results:
             print(json.dumps(row, sort_keys=True))
         # Record consumption of the signal snapshot taken at the gate,
@@ -531,11 +673,12 @@ def main(argv=None):
     before_cycle = _rotation_refresher(
         "executor", args.profile,
         lambda: setattr(reader, "client",
-                        _client(args.profile, "executor")))
+                        _build_client(args.profile, "executor",
+                                      credentials_config)),
+        credentials_config=credentials_config, required=True)
     slot.run_poll(reader, report, cycles=None,
                   invalid=agent.quarantine_invalid,
-                  before_cycle=before_cycle
-                  if os.environ.get(CREDENTIALS_CONFIG_ENV) else None)
+                  before_cycle=before_cycle)
     return 0
 
 
