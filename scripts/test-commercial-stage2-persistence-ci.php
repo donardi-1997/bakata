@@ -151,9 +151,30 @@ try {
     $checkpointRaw=get_option($stage2StoreClass::CHECKPOINT_OPTION,false);
     $ck(is_string($checkpointRaw),'stage-2 checkpoint option stored');
     $checkpoint=json_decode((string)$checkpointRaw,true,12,JSON_THROW_ON_ERROR);
-    $ck(($checkpoint['done']??null)===true&&is_string($checkpoint['cursor_identity']??null),'checkpoint records completion');
+    $ck(($checkpoint['done']??null)===true,'checkpoint records completion');
+    $ck(!array_key_exists('cursor_identity',$checkpoint),'checkpoint carries no cursor field (completion record only)');
+    $ck(($checkpoint['prequal_rules_version']??null)==='prequal-1.1.0','checkpoint records the prequal rules version');
     $ck(($checkpoint['population_sha256']??null)===$rowA['population_sha256']&&($checkpoint['config_sha256']??null)===$rowA['stage2_config_sha256'],'checkpoint hashes match the stored rows');
     echo "Stage-2 replay and checkpoint PASS\n";
+
+    // Snapshot prune on MariaDB: a newer stock-0 observation demotes
+    // S2A at stage 1; the next stage-2 pass must prune its stale row.
+    // The demotion timestamp is newer than the seed capture ($now-3600)
+    // yet within the decode/stage-1 freshness windows at rerun time.
+    $rowA2Demoted=$rowA2;$rowA2Demoted['display_stock']='0';
+    $atDemoted=gmdate('Y-m-d\TH:i:s',$now-60).'.000Z';
+    $decodedDemoted=$decode(['schema'=>'bakata-dropify-visible-v2','captured_at'=>$atDemoted,'rows'=>[$rowA2Demoted]]);
+    $ck($decodedDemoted[0]['identity']===$idA2,'demotion observation keeps the S2A identity');
+    $ck($panel::persist($decodedDemoted,1)===['inserted'=>1,'replayed'=>0],'demotion observation persisted');
+    $s1Demoted=$prequalStore->runAll(100);
+    $ck($s1Demoted['done']===true,'stage-1 rerun after demotion completes: '.json_encode($s1Demoted));
+    $ck($prequalStore->getResult($idA2)['status']!=='apto','S2A demoted from apto by the stock-0 observation');
+    $pruneRun=$stage2Store->runAll(100);
+    $ck($pruneRun['scanned']===$expectedAptos-1&&$pruneRun['done']===true,'stage-2 rerun after demotion scans one fewer apto: '.json_encode($pruneRun));
+    $ck((int)$wpdb->get_var("SELECT COUNT(*) FROM `$stage2Table`")===$expectedAptos-1,'stage-2 stale row pruned on MariaDB (row count drops)');
+    $ck($stage2Store->getResult($idA2)===null,'demoted S2A no longer readable from the stage-2 store');
+    $ck($stage2Store->getResult($idB2)!==null,'remaining apto S2B survives the prune');
+    echo "Stage-2 snapshot prune on MariaDB PASS\n";
 
     $ck((array)wp_count_posts('product')===(array)$before&&count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
 } finally {

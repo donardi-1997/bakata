@@ -22,7 +22,7 @@ namespace Bakata\Core\Intelligence;
  *     'aptoRows'        => callable(string $rulesVersion): list<array>,
  *     'loadExisting'    => callable(list<string> $identities): array<string,array>,
  *     'upsert'          => callable(list<array> $dbRows): void,
- *     'checkpointLoad'  => callable(): ?array,
+ *     'deleteStale'     => callable(list<string> $keepIdentities): void,
  *     'checkpointSave'  => callable(array $checkpoint): bool,
  *     'resultRows'      => callable(): list<array>, // aggregates/getResult/listQueue
  *     'config'          => array|callable|null,     // stage-2 config seam
@@ -34,21 +34,39 @@ namespace Bakata\Core\Intelligence;
  * CommercialPrequalification::loadConfig() ?? defaultConfig();
  * now: time()). Tests inject all seams with in-memory fakes and no WP DB.
  * Unknown seam keys are rejected so a typo cannot silently hit production.
+ * There is intentionally no checkpointLoad seam: the checkpoint is a
+ * completion record only (see below), never read back as a skip gate.
  *
  * Evaluation is single-pass: the full latest catalog population is loaded
  * in keyset chunks and normalized (raw payloads are never retained), the
  * BOS percentile basis is that population, and apto rows join it by
  * identity with observed_at/digest alignment to the stage-1 record.
- * Rows matching an existing result on (prequal_evaluation_id,
- * prequal_config_sha256, population_sha256, stage2_config_sha256,
- * bos_version) are skipped untouched; only changed rows are upserted in
- * chunks (INSERT ... ON DUPLICATE KEY UPDATE with VALUES() syntax). The
+ * Rows matching an existing result are skipped untouched (see
+ * matchesExisting() for the full key, including the BOS indexes whose
+ * C1 component depends on the evaluation clock); only changed rows are
+ * upserted in chunks (INSERT ... ON DUPLICATE KEY UPDATE with VALUES()
+ * syntax). After every upsert of a successful full pass, before the
+ * checkpoint is saved, stored rows whose identity is not in the current
+ * validated apto item set are pruned (production: complement computed
+ * from the stored identity list, then chunked DELETEs of 500; an empty
+ * apto set deletes every row). If pruning fails the exception
+ * propagates and the checkpoint is not advanced.
+ *
+ * Snapshot semantics: the stored rows are a snapshot as of the last
+ * successful runAll(). Reads (listQueue/countsByLayer/summarize/
+ * getResult) serve that previous snapshot between runs, so an identity
+ * demoted from apto (or dropped by a population/rules change) keeps
+ * appearing until the next successful runAll() prunes it. The
  * checkpoint (option bakata_stage2_checkpoint_v1, autoload=false,
- * readback-verified) records completion only after a successful full
- * pass; a crash mid-run leaves it untouched and a rerun redoes the pass
- * idempotently (already-written chunks skip). Callers must invoke
- * install() before runAll() (every in-repo entry point does); the
- * evaluator itself does not enforce it.
+ * readback-verified) is a completion record ONLY — {done,
+ * population_sha256, config_sha256 (the stage-2 config sha),
+ * prequal_rules_version, evaluated_at} — not a skip gate: runAll()
+ * always recomputes the full pass and skips unchanged rows via
+ * matchesExisting(). A crash mid-run leaves the checkpoint untouched
+ * (and prunes nothing) and a rerun redoes the pass idempotently
+ * (already-written chunks skip). Callers must invoke install() before
+ * runAll() (every in-repo entry point does); the evaluator itself does
+ * not enforce it.
  *
  * commercial_authorized stays false in every stored record; this store
  * publishes no products, sends no orders and calls no provider.
@@ -60,7 +78,6 @@ final class CommercialStage2Store
     public const CATALOG_TABLE_SUFFIX = 'bakata_visible_catalog';
     public const CHECKPOINT_OPTION = 'bakata_stage2_checkpoint_v1';
     public const CONFIG_OPTION = 'bakata_stage2_config_v1';
-    public const OPTION = 'bakata_stage2_config_v1';
     public const CONFIG_SCHEMA = 'bakata-stage2-config-v1';
     public const BOS_VERSION = 'bos-1.0.0';
     public const AJAX_ACTION = 'bakata_stage2_batch';
@@ -82,7 +99,7 @@ final class CommercialStage2Store
     ];
     private const JSON_COLUMNS = ['gates', 'profitability'];
     private const SEAM_KEYS = [
-        'latestChunk', 'aptoRows', 'loadExisting', 'upsert', 'checkpointLoad',
+        'latestChunk', 'aptoRows', 'loadExisting', 'upsert', 'deleteStale',
         'checkpointSave', 'resultRows', 'config', 'prequalConfig', 'now',
     ];
 
@@ -91,7 +108,7 @@ final class CommercialStage2Store
     private readonly ?\Closure $aptoRowsSeam;
     private readonly ?\Closure $loadExistingSeam;
     private readonly ?\Closure $upsertSeam;
-    private readonly ?\Closure $checkpointLoadSeam;
+    private readonly ?\Closure $deleteStaleSeam;
     private readonly ?\Closure $checkpointSaveSeam;
     private readonly ?\Closure $resultRowsSeam;
     private readonly mixed $configSeam;
@@ -117,7 +134,7 @@ final class CommercialStage2Store
         $this->aptoRowsSeam = self::seamClosure($seams, 'aptoRows');
         $this->loadExistingSeam = self::seamClosure($seams, 'loadExisting');
         $this->upsertSeam = self::seamClosure($seams, 'upsert');
-        $this->checkpointLoadSeam = self::seamClosure($seams, 'checkpointLoad');
+        $this->deleteStaleSeam = self::seamClosure($seams, 'deleteStale');
         $this->checkpointSaveSeam = self::seamClosure($seams, 'checkpointSave');
         $this->resultRowsSeam = self::seamClosure($seams, 'resultRows');
         $this->nowSeam = self::seamClosure($seams, 'now');
@@ -209,7 +226,11 @@ final class CommercialStage2Store
      * CommercialPrequalificationStore::ajaxBatch (capability, POST,
      * check_ajax_referer nonce field, wp_send_json_*) plus the
      * GET_LOCK(...,0) skip-if-busy pattern; here a busy lock and any
-     * failure both answer an empty 503.
+     * failure both answer an empty 503. set_time_limit(120) is raised
+     * (guarded) before the pass because a full run is unbounded; CLI
+     * (WP-CLI / scripts/run-bakata-stage2-eval.php) remains the
+     * preferred entry point for full runs, as ajax can still hit
+     * web-server/proxy timeouts the PHP limit does not control.
      */
     public static function ajaxBatch(): void
     {
@@ -232,6 +253,9 @@ final class CommercialStage2Store
                 $locked = true;
                 $store = new CommercialStage2Store($wpdb);
                 $store->install();
+                if (function_exists('set_time_limit')) {
+                    set_time_limit(120);
+                }
                 $result = $store->runAll();
             }
         } catch (\Throwable) {
@@ -519,7 +543,14 @@ final class CommercialStage2Store
             }
             $createSql = (string) ($create['Create Table'] ?? '');
             foreach ($jsonLongtextColumns as $jsonColumn) {
-                if (preg_match('/CHECK\s*\(\s*json_valid\s*\(\s*`?' . $jsonColumn . '`?\s*\)\s*\)/i', $createSql) !== 1) {
+                // Require the backtick-quoted column inside the CHECK
+                // (json_valid(`gates`) / json_valid(`profitability`)).
+                // Residual, accepted: a spoofed COMMENT on the column
+                // containing this exact CHECK text could theoretically
+                // satisfy the text search, but writing a COMMENT needs
+                // ALTER/DDL privilege, which is the trust boundary here
+                // (only the manage_options-gated install() path runs DDL).
+                if (preg_match('/CHECK\s*\(\s*json_valid\s*\(\s*`' . $jsonColumn . '`\s*\)\s*\)/i', $createSql) !== 1) {
                     throw new \RuntimeException('Incompatible stage-2 schema: JSON definition mismatch.');
                 }
             }
@@ -697,8 +728,13 @@ final class CommercialStage2Store
      * Evaluates every stage-1 apto at the current prequal
      * rules_version: BOS indexes over the full latest catalog
      * population, Pareto layers over aptos only, profitability per
-     * scenario. Upserts changed rows in chunks of $batchSize; the
-     * checkpoint is saved only after the whole pass succeeds.
+     * scenario. Upserts changed rows in chunks of $batchSize, then
+     * prunes stored rows outside the current validated apto item set,
+     * and only after the whole pass (upserts + prune) succeeds saves
+     * the checkpoint. The checkpoint is a completion record only, NOT
+     * a skip gate: every call recomputes the full pass and skips
+     * unchanged rows via matchesExisting(). Throws a RuntimeException
+     * on a stage-2 BOS version mismatch (see assertBosVersionTie()).
      *
      * population_sha256 is the SHA-256 of the sorted
      * "identity|observed_at|digest" lines (joined with "\n", no
@@ -709,6 +745,7 @@ final class CommercialStage2Store
      */
     public function runAll(?int $batchSize = 100): array
     {
+        self::assertBosVersionTie();
         $batchSize = max(1, min(1000, $batchSize ?? 100));
         $config = $this->resolveStage2Config();
         $asOf = $this->resolveNow();
@@ -735,12 +772,19 @@ final class CommercialStage2Store
             }
         }
 
-        $lastIdentity = $items === [] ? null : $items[count($items) - 1]['identity'];
+        // Snapshot prune: drop every stored row that is not part of
+        // this run's validated apto item set (apto->non-apto demotions,
+        // rules-version/population changes). Runs only after all
+        // upserts succeeded and before the checkpoint advances; a
+        // failure here throws and leaves the checkpoint untouched.
+        $this->callDeleteStale(array_map(
+            static fn(array $item): string => $item['identity'], $items));
+
         $this->saveCheckpoint([
             'done' => true,
-            'cursor_identity' => is_string($lastIdentity) ? $lastIdentity : null,
             'population_sha256' => $result['population_sha256'],
             'config_sha256' => $result['stage2_config_sha256'],
+            'prequal_rules_version' => $result['prequal_rules_version'],
             'evaluated_at' => $asOf,
         ]);
 
@@ -774,12 +818,15 @@ final class CommercialStage2Store
     /**
      * Read-only candidate evaluation: the same computation in memory,
      * writing no result rows and no checkpoint. Invalid candidate:
-     * 'valid' => false with zeroed counts and empty queue.
+     * 'valid' => false with zeroed counts and empty queue. A stage-2
+     * BOS version mismatch throws (see assertBosVersionTie()) instead
+     * of returning a result, exactly as in runAll().
      *
      * @return array{valid:bool,stage2_config_sha256:?string,bos_version:?string,population:int,population_sha256:?string,apto_count:int,anomalies:int,counts_by_gate:array{G1_fail:int,G2_fail:int,not_configured:int},counts_by_layer:array<int,int>,queue_identities:list<string>,index_availability:array{O:int,C:int,R:int},profitability_availability:array{computed:int,insufficient_cost_data:int},evaluated_at:int}
      */
     public function simulateCandidate(array $candidateConfig, int $asOf): array
     {
+        self::assertBosVersionTie();
         $validated = self::validateConfig($candidateConfig);
         if ($validated === null) {
             return [
@@ -822,7 +869,14 @@ final class CommercialStage2Store
         }
         ksort($layerCounts, SORT_NUMERIC);
 
-        $queueRows = array_map(static fn(array $item): array => $item['dbRow'], $items);
+        // Carry store/external_id top-level for the queueCompare
+        // tie-break so sorting does not decode record_payload per compare.
+        $queueRows = array_map(static function (array $item): array {
+            $row = $item['dbRow'];
+            $row['store'] = (string) ($item['record']['store'] ?? '');
+            $row['external_id'] = (string) ($item['record']['external_id'] ?? '');
+            return $row;
+        }, $items);
         usort($queueRows, static fn(array $a, array $b): int => self::queueCompare($a, $b));
         $queueIdentities = array_map(static fn(array $row): string => (string) $row['identity'], $queueRows);
 
@@ -851,7 +905,7 @@ final class CommercialStage2Store
      * Reads only (latestChunk + aptoRows seams / production readers);
      * writes nothing.
      *
-     * @return array{items:list<array>,anomalies:int,scanned:int,population:int,population_sha256:string,stage2_config_sha256:string}
+     * @return array{items:list<array>,anomalies:int,scanned:int,population:int,population_sha256:string,stage2_config_sha256:string,prequal_rules_version:string}
      */
     private function computeEvaluations(array $stage2Config, int $asOf): array
     {
@@ -1064,6 +1118,7 @@ final class CommercialStage2Store
             'population' => count($seenIdentities),
             'population_sha256' => $populationSha,
             'stage2_config_sha256' => $stage2Sha,
+            'prequal_rules_version' => $rulesVersion,
         ];
     }
 
@@ -1114,7 +1169,19 @@ final class CommercialStage2Store
 
     /**
      * Changed-only comparison: an existing row is skipped only when
-     * every identity-defining field matches the candidate DB row.
+     * every identity-defining field matches the candidate DB row AND
+     * the computed values match: opportunity/confidence/risk
+     * (decimal-normalized string compare), pareto_layer, gates and
+     * profitability (canonical decoded compare). Including the BOS
+     * indexes is what makes the comparison clock-aware: BOS C1 derives
+     * from the evaluation clock (age in days vs asOf), so a later run
+     * whose day boundary moved a row's confidence re-evaluates that
+     * row even though every identity field still matches. The
+     * evaluated_at column stays out of the key (as do evaluated_at
+     * timestamps nested inside the profitability JSON, stripped before
+     * the canonical compare): a skipped row keeps its stored
+     * evaluated_at — and its whole stored record_payload — untouched,
+     * which is the honest snapshot behaviour.
      */
     private static function matchesExisting(array $prior, array $candidateRow): bool
     {
@@ -1128,7 +1195,94 @@ final class CommercialStage2Store
                 return false;
             }
         }
+        foreach (['opportunity', 'confidence', 'risk'] as $column) {
+            if (self::decimalString($prior[$column] ?? null) !== self::decimalString($candidateRow[$column] ?? null)) {
+                return false;
+            }
+        }
+        if (self::normalizedLayerValue($prior['pareto_layer'] ?? null) !== self::normalizedLayerValue($candidateRow['pareto_layer'] ?? null)) {
+            return false;
+        }
+        if (!self::jsonFieldMatches($prior['gates'] ?? null, $candidateRow['gates'] ?? null, false)) {
+            return false;
+        }
+        if (!self::jsonFieldMatches($prior['profitability'] ?? null, $candidateRow['profitability'] ?? null, true)) {
+            return false;
+        }
         return true;
+    }
+
+    private static function normalizedLayerValue(mixed $value): ?int
+    {
+        if (is_int($value)) {
+            return $value;
+        }
+        if (is_string($value) && preg_match('/\A-?[0-9]+\z/D', $value) === 1) {
+            return (int) $value;
+        }
+        if (is_float($value) && is_finite($value) && floor($value) === $value) {
+            return (int) $value;
+        }
+        return null;
+    }
+
+    /**
+     * Canonical decoded equality for a JSON column (the deterministic
+     * canonicalJson()/canonicalize() encoding already used for config
+     * hashes): MariaDB may reorder JSON keys or reformat numbers on
+     * storage, so raw string compare would flap. When $stripTimestamps
+     * is set, evaluated_at keys at any depth are removed first (see
+     * matchesExisting()).
+     */
+    private static function jsonFieldMatches(mixed $priorValue, mixed $candidateValue, bool $stripTimestamps): bool
+    {
+        $priorDecoded = self::decodeJsonField($priorValue);
+        $candidateDecoded = self::decodeJsonField($candidateValue);
+        if ($priorDecoded === null || $candidateDecoded === null) {
+            return false;
+        }
+        if ($stripTimestamps) {
+            $priorDecoded = self::stripEvaluatedAtKeys($priorDecoded);
+            $candidateDecoded = self::stripEvaluatedAtKeys($candidateDecoded);
+        }
+        return self::canonicalJson($priorDecoded) === self::canonicalJson($candidateDecoded);
+    }
+
+    private static function stripEvaluatedAtKeys(mixed $value): mixed
+    {
+        if (!is_array($value)) {
+            return $value;
+        }
+        if (array_is_list($value)) {
+            return array_map(static fn(mixed $item): mixed => self::stripEvaluatedAtKeys($item), $value);
+        }
+        $out = [];
+        foreach ($value as $key => $item) {
+            if ($key === 'evaluated_at') {
+                continue;
+            }
+            $out[$key] = self::stripEvaluatedAtKeys($item);
+        }
+        return $out;
+    }
+
+    /**
+     * Hard tie between this store's pinned BOS version and the engine's:
+     * a divergence means rows would be stamped with a version the
+     * computing engine does not claim, so runAll()/simulateCandidate()
+     * refuse to proceed. (No equivalent tie exists for profitability:
+     * CommercialProfitability exposes no VERSION constant to compare
+     * against — only its SCHEMA and the config_version literal/regex —
+     * and the stage-2 config sha already covers config_version
+     * changes inside the validated config.)
+     */
+    private static function assertBosVersionTie(): void
+    {
+        if (self::BOS_VERSION !== OpportunityScore::VERSION) {
+            throw new \RuntimeException(
+                'Stage-2 BOS version mismatch: store pins ' . self::BOS_VERSION
+                . ', OpportunityScore::VERSION is ' . OpportunityScore::VERSION . '.');
+        }
     }
 
     private static function addGateCounts(array &$counts, array $gates): void
@@ -1160,14 +1314,19 @@ final class CommercialStage2Store
     // Aggregates / reads (contract for the stage-2 UI).
     // ------------------------------------------------------------------
 
-    /** @return array<int,int> pareto_layer => count, ascending; unrankable (null) rows are excluded. */
+    /**
+     * @return array<int,int> pareto_layer => count, ascending; unrankable (null) rows are excluded.
+     *         Both paths group every non-null layer (the SQL IS NOT NULL
+     *         bucketing includes a hypothetical layer 0, and the seam
+     *         branch now mirrors that instead of dropping layer 0).
+     */
     public function countsByLayer(): array
     {
         if ($this->resultRowsSeam !== null) {
             $counts = [];
             foreach ($this->seamResultRows() as $row) {
                 $layer = self::normalizeResultRow($row)['pareto_layer'];
-                if (is_int($layer) && $layer >= 1) {
+                if (is_int($layer)) {
                     $counts[$layer] = ($counts[$layer] ?? 0) + 1;
                 }
             }
@@ -1179,8 +1338,12 @@ final class CommercialStage2Store
         }
         $db = $this->requireWpdb();
         $table = $this->resultTable();
-        $rows = $db->get_results($db->prepare(
-            "SELECT pareto_layer, COUNT(*) AS n FROM `$table` WHERE pareto_layer IS NOT NULL GROUP BY pareto_layer ORDER BY pareto_layer ASC"), ARRAY_A);
+        // No placeholders to bind: the $table identifier is already
+        // regex-validated by resultTable(), so the SQL goes to
+        // get_results() directly (wpdb::query() returns a row count,
+        // not a result set, so it cannot replace get_results() here).
+        $rows = $db->get_results(
+            "SELECT pareto_layer, COUNT(*) AS n FROM `$table` WHERE pareto_layer IS NOT NULL GROUP BY pareto_layer ORDER BY pareto_layer ASC", ARRAY_A);
         if (!is_array($rows) || $db->last_error !== '') {
             throw new \RuntimeException('Stage-2 layer count read failed.');
         }
@@ -1194,8 +1357,9 @@ final class CommercialStage2Store
 
     /**
      * Keyset page over the evaluated apto queue, ordered layer asc,
-     * opportunity desc, confidence desc, risk asc, identity asc, with
-     * NULLs last in every numeric key (methodology order).
+     * opportunity desc, confidence desc, risk asc, store asc,
+     * external_id asc, identity asc, with NULLs last in every numeric
+     * key (the OpportunityScore::queueOrder methodology order).
      *
      * $categoryKey/$providerKey are the stage-1 key derivations stored
      * in each record (category_key = sha256 of normalized joined
@@ -1204,9 +1368,25 @@ final class CommercialStage2Store
      * of the previous page); a plain identity of the last seen row is
      * also accepted. Malformed cursors throw InvalidArgumentException.
      *
+     * Production paging (honest approach): filtering and ordering run
+     * in SQL over a payload-free projection — record_payload (the
+     * LONGTEXT column) is NOT selected; category_key/provider_key/
+     * store/external_id are extracted from it in SQL instead, and the
+     * PHP recheck filter is retained on those extracted values. The
+     * cursor token is a tuple (layer/O/C/R/store/external_id/
+     * identity), not an offset count, so no SQL LIMIT pushdown is
+     * applied: the SQL-ordered, payload-free filtered set is fetched
+     * and the tuple cursor + limit slicing happen in PHP. That keeps
+     * the cost at O(filtered payload-free rows) rather than
+     * O(full payloads), but it is not O(limit). The seam path keeps
+     * the same filter/order/cursor semantics over seam rows.
+     *
      * @return list<array> Result-table rows (table column shape;
-     *                     gates/profitability/record_payload remain
-     *                     JSON strings).
+     *                     gates/profitability remain JSON strings;
+     *                     record_payload is null on the production
+     *                     payload-free path — use getResult() for the
+     *                     full record) plus the resolved queue keys
+     *                     category_key/provider_key/store/external_id.
      */
     public function listQueue(
         ?int $layer = null,
@@ -1220,7 +1400,7 @@ final class CommercialStage2Store
         }
         $limit = max(1, min(500, $limit));
         if ($this->resultRowsSeam !== null) {
-            $rows = array_map(static fn(array $row): array => self::normalizeResultRow($row), $this->seamResultRows());
+            $rows = array_map(static fn(array $row): array => self::normalizeQueueRow($row), $this->seamResultRows());
             $rows = self::filterQueueRows($rows, $layer, $categoryKey, $providerKey);
             usort($rows, static fn(array $a, array $b): int => self::queueCompare($a, $b));
             $rows = self::applyQueueCursor($rows, $cursor);
@@ -1231,7 +1411,13 @@ final class CommercialStage2Store
         }
         $db = $this->requireWpdb();
         $table = $this->resultTable();
-        $sql = 'SELECT ' . implode(',', self::COLUMNS) . " FROM `$table` WHERE 1 = 1";
+        $columns = array_values(array_diff(self::COLUMNS, ['record_payload']));
+        $sql = 'SELECT ' . implode(',', $columns)
+            . ", JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.category_key')) AS category_key"
+            . ", JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.provider_key')) AS provider_key"
+            . ", JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.store')) AS store"
+            . ", JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.external_id')) AS external_id"
+            . " FROM `$table` WHERE 1 = 1";
         $args = [];
         if ($layer !== null) {
             $sql .= ' AND pareto_layer = %d';
@@ -1248,14 +1434,18 @@ final class CommercialStage2Store
         $sql .= ' ORDER BY (pareto_layer IS NULL) ASC, pareto_layer ASC,'
             . ' (opportunity IS NULL) ASC, opportunity DESC,'
             . ' (confidence IS NULL) ASC, confidence DESC,'
-            . ' (risk IS NULL) ASC, risk ASC, identity ASC';
+            . ' (risk IS NULL) ASC, risk ASC,'
+            . " COALESCE(JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.store')), '') ASC,"
+            . " COALESCE(JSON_UNQUOTE(JSON_EXTRACT(record_payload, '$.external_id')), '') ASC,"
+            . ' identity ASC';
         $rows = $db->get_results($args === [] ? $sql : $db->prepare($sql, ...$args), ARRAY_A);
         if (!is_array($rows) || $db->last_error !== '') {
             throw new \RuntimeException('Stage-2 queue read failed.');
         }
-        $rows = array_map(static fn(array $row): array => self::normalizeResultRow($row), $rows);
-        // Belt-and-braces PHP filter with the same criteria: guards
-        // against JSON_EXTRACT null/coercion quirks on stored text.
+        $rows = array_map(static fn(array $row): array => self::normalizeQueueRow($row), $rows);
+        // Belt-and-braces PHP filter with the same criteria over the
+        // extracted queue keys: guards against JSON_EXTRACT
+        // null/coercion quirks on stored text.
         $rows = self::filterQueueRows($rows, $layer, $categoryKey, $providerKey);
         $rows = self::applyQueueCursor($rows, $cursor);
         return array_slice($rows, 0, $limit);
@@ -1276,6 +1466,8 @@ final class CommercialStage2Store
             'opportunity' => self::decimalString(self::queueIndexOf($row, 'O')),
             'confidence' => self::decimalString(self::queueIndexOf($row, 'C')),
             'risk' => self::decimalString(self::queueIndexOf($row, 'R')),
+            'store' => self::queueStringOf($row, 'store'),
+            'external_id' => self::queueStringOf($row, 'external_id'),
             'identity' => $identity,
         ];
         $json = json_encode($tuple, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
@@ -1340,8 +1532,10 @@ final class CommercialStage2Store
         }
         $db = $this->requireWpdb();
         $table = $this->resultTable();
+        // identity is selected so the decodedRecord() identity check
+        // in the gates/profitability fallback can pass.
         $rows = $db->get_results(
-            "SELECT opportunity,confidence,risk,pareto_layer,gates,profitability,record_payload FROM `$table`", ARRAY_A);
+            "SELECT identity,opportunity,confidence,risk,pareto_layer,gates,profitability,record_payload FROM `$table`", ARRAY_A);
         if (!is_array($rows) || $db->last_error !== '') {
             throw new \RuntimeException('Stage-2 summary read failed.');
         }
@@ -1431,6 +1625,47 @@ final class CommercialStage2Store
         return $record;
     }
 
+    /**
+     * Normalizes a row for listQueue(): the table columns plus the
+     * resolved queue keys. Each queue key comes from the decoded
+     * record_payload when it carries a usable value there, falling
+     * back to the row's top-level key (hand-built seam rows may carry
+     * category_key/provider_key/store/external_id as plain extra
+     * fields; the production payload-free SELECT carries them as
+     * extracted top-level aliases with no record_payload at all).
+     */
+    private static function normalizeQueueRow(array $row): array
+    {
+        $out = self::normalizeResultRow($row);
+        $record = self::decodedRecord($out);
+        $out['category_key'] = self::resolvedQueueKey($row, $record, 'category_key');
+        $out['provider_key'] = self::resolvedQueueKey($row, $record, 'provider_key');
+        $out['store'] = self::resolvedQueueKey($row, $record, 'store') ?? '';
+        $out['external_id'] = self::resolvedQueueKey($row, $record, 'external_id') ?? '';
+        return $out;
+    }
+
+    private static function resolvedQueueKey(array $row, ?array $record, string $key): ?string
+    {
+        if (is_array($record) && array_key_exists($key, $record)) {
+            $recordValue = $record[$key];
+            if (is_string($recordValue) && $recordValue !== '') {
+                return $recordValue;
+            }
+            if (is_int($recordValue)) {
+                return (string) $recordValue;
+            }
+        }
+        $topValue = $row[$key] ?? null;
+        if (is_string($topValue)) {
+            return $topValue;
+        }
+        if (is_int($topValue)) {
+            return (string) $topValue;
+        }
+        return null;
+    }
+
     // Queue ordering / filtering / cursor plumbing (shared by the seam
     // and production paths so both honour the same contract).
 
@@ -1485,6 +1720,14 @@ final class CommercialStage2Store
         return $ascending ? ($a <=> $b) : ($b <=> $a);
     }
 
+    /**
+     * Queue order aligned with OpportunityScore::queueOrder(): layer
+     * asc (nulls last), O desc, C desc, R asc (nulls last in each),
+     * then store asc, external_id asc, and identity asc as the final
+     * tie-break. store/external_id come from the row top level when
+     * present (normalized queue rows and cursor tuples carry them
+     * there), else from the decoded record_payload, else ''.
+     */
     private static function queueCompare(array $a, array $b): int
     {
         $cmp = self::cmpNullsLast(self::queueLayerOf($a), self::queueLayerOf($b), true);
@@ -1503,7 +1746,29 @@ final class CommercialStage2Store
         if ($cmp !== 0) {
             return $cmp;
         }
+        $cmp = strcmp(self::queueStringOf($a, 'store'), self::queueStringOf($b, 'store'));
+        if ($cmp !== 0) {
+            return $cmp;
+        }
+        $cmp = strcmp(self::queueStringOf($a, 'external_id'), self::queueStringOf($b, 'external_id'));
+        if ($cmp !== 0) {
+            return $cmp;
+        }
         return strcmp((string) ($a['identity'] ?? ''), (string) ($b['identity'] ?? ''));
+    }
+
+    private static function queueStringOf(array $row, string $key): string
+    {
+        $value = $row[$key] ?? null;
+        if (is_string($value) || is_int($value)) {
+            return (string) $value;
+        }
+        $record = self::decodedRecord($row);
+        $recordValue = is_array($record) ? ($record[$key] ?? null) : null;
+        if (is_string($recordValue) || is_int($recordValue)) {
+            return (string) $recordValue;
+        }
+        return '';
     }
 
     private static function queueKeyOfRow(array $row, string $key): ?string
@@ -1520,8 +1785,11 @@ final class CommercialStage2Store
             }
             if ($categoryKey !== null || $providerKey !== null) {
                 $record = self::decodedRecord($row);
-                // Keys live in the stored record; a hand-built seam row
-                // may also carry them as plain extra fields.
+                // Normalized queue rows carry the resolved keys at the
+                // top level (record_payload value when present, else
+                // the top-level key — see normalizeQueueRow()); the
+                // decoded-record read remains as a fallback for any
+                // row that bypassed normalization.
                 $rowCategoryKey = self::queueKeyOfRow($row, 'category_key')
                     ?? (is_array($record) && is_string($record['category_key'] ?? null) ? $record['category_key'] : null);
                 $rowProviderKey = self::queueKeyOfRow($row, 'provider_key')
@@ -1562,7 +1830,9 @@ final class CommercialStage2Store
             || !(($tuple['layer'] ?? null) === null || is_int($tuple['layer'] ?? null))
             || !(($tuple['opportunity'] ?? null) === null || is_string($tuple['opportunity'] ?? null))
             || !(($tuple['confidence'] ?? null) === null || is_string($tuple['confidence'] ?? null))
-            || !(($tuple['risk'] ?? null) === null || is_string($tuple['risk'] ?? null))) {
+            || !(($tuple['risk'] ?? null) === null || is_string($tuple['risk'] ?? null))
+            || !(($tuple['store'] ?? null) === null || is_string($tuple['store'] ?? null))
+            || !(($tuple['external_id'] ?? null) === null || is_string($tuple['external_id'] ?? null))) {
             throw new \InvalidArgumentException('Invalid stage-2 queue cursor.');
         }
         $tupleRow = [
@@ -1571,6 +1841,10 @@ final class CommercialStage2Store
             'opportunity' => ($tuple['opportunity'] ?? null) === null ? null : (float) $tuple['opportunity'],
             'confidence' => ($tuple['confidence'] ?? null) === null ? null : (float) $tuple['confidence'],
             'risk' => ($tuple['risk'] ?? null) === null ? null : (float) $tuple['risk'],
+            // Older tokens carry no store/external_id: they default to
+            // '' here, matching queueStringOf()'s missing-value rule.
+            'store' => is_string($tuple['store'] ?? null) ? $tuple['store'] : '',
+            'external_id' => is_string($tuple['external_id'] ?? null) ? $tuple['external_id'] : '',
         ];
         $out = [];
         foreach ($rows as $row) {
@@ -1756,8 +2030,11 @@ final class CommercialStage2Store
         }
         $db = $this->requireWpdb();
         $placeholders = implode(',', array_fill(0, count($identities), '%s'));
+        // The computed-value columns are selected so matchesExisting()
+        // can compare BOS indexes / layer / gates / profitability (the
+        // clock-aware skip key) on the production path too.
         $rows = $db->get_results($db->prepare(
-            "SELECT identity,prequal_evaluation_id,prequal_config_sha256,population_sha256,stage2_config_sha256,bos_version,evaluated_at "
+            "SELECT identity,prequal_evaluation_id,prequal_config_sha256,population_sha256,stage2_config_sha256,bos_version,opportunity,confidence,risk,pareto_layer,gates,profitability,evaluated_at "
             . "FROM `$table` WHERE identity IN ($placeholders)",
             ...$identities), ARRAY_A);
         if (!is_array($rows) || $db->last_error !== '') {
@@ -1780,8 +2057,11 @@ final class CommercialStage2Store
     }
 
     /**
-     * Production upsert, chunked at 100 rows per INSERT statement to
-     * bound statement size (packet/placeholder limits) for full runs.
+     * Production upsert, chunked per INSERT statement by both row
+     * count (at most 100 rows) and approximate payload bytes (flush
+     * when the accumulated record_payload length would exceed
+     * 512 KiB; a single oversized row still goes out alone) to bound
+     * statement size (packet/placeholder limits) for full runs.
      * Uses the VALUES() update syntax for MariaDB compatibility; the
      * identity primary key is excluded from the update list. On
      * failure the thrown RuntimeException surfaces that chunk's
@@ -1791,45 +2071,132 @@ final class CommercialStage2Store
      */
     private function prodUpsert(array $rows): void
     {
+        $chunkRows = [];
+        $chunkBytes = 0;
+        foreach ($rows as $row) {
+            $payloadBytes = strlen((string) ($row['record_payload'] ?? ''));
+            if ($chunkRows !== [] && (count($chunkRows) >= 100 || $chunkBytes + $payloadBytes > 524288)) {
+                $this->prodUpsertChunk($chunkRows);
+                $chunkRows = [];
+                $chunkBytes = 0;
+            }
+            $chunkRows[] = $row;
+            $chunkBytes += $payloadBytes;
+        }
+        if ($chunkRows !== []) {
+            $this->prodUpsertChunk($chunkRows);
+        }
+    }
+
+    private function prodUpsertChunk(array $chunkRows): void
+    {
         $db = $this->requireWpdb();
         $table = $this->resultTable();
         $columns = self::COLUMNS;
         $updates = implode(',', array_map(
             static fn(string $c): string => "`$c`=VALUES(`$c`)", array_slice($columns, 1)));
-        foreach (array_chunk($rows, 100) as $chunkRows) {
-            $valueRows = [];
-            $args = [];
-            foreach ($chunkRows as $row) {
-                $cells = [];
-                foreach ($columns as $column) {
-                    $value = $row[$column] ?? null;
-                    if ($value === null) {
-                        $cells[] = 'NULL';
-                    } elseif ($column === 'pareto_layer' || $column === 'evaluated_at') {
-                        $cells[] = '%d';
-                        $args[] = (int) $value;
-                    } elseif ($column === 'opportunity' || $column === 'confidence' || $column === 'risk') {
-                        $cells[] = '%s';
-                        $args[] = self::decimalString($value) ?? '';
-                    } else {
-                        $cells[] = '%s';
-                        $args[] = (string) $value;
-                    }
+        $valueRows = [];
+        $args = [];
+        foreach ($chunkRows as $row) {
+            $cells = [];
+            foreach ($columns as $column) {
+                $value = $row[$column] ?? null;
+                if ($value === null) {
+                    $cells[] = 'NULL';
+                } elseif ($column === 'pareto_layer' || $column === 'evaluated_at') {
+                    $cells[] = '%d';
+                    $args[] = (int) $value;
+                } elseif ($column === 'opportunity' || $column === 'confidence' || $column === 'risk') {
+                    $cells[] = '%s';
+                    $args[] = self::decimalString($value) ?? '';
+                } else {
+                    $cells[] = '%s';
+                    $args[] = (string) $value;
                 }
-                $valueRows[] = '(' . implode(',', $cells) . ')';
             }
-            $sql = "INSERT INTO `$table` (`" . implode('`,`', $columns) . '`) VALUES '
-                . implode(',', $valueRows) . " ON DUPLICATE KEY UPDATE $updates";
-            if ($args === []) {
-                $result = $db->query($sql);
-            } else {
-                $result = $db->query($db->prepare($sql, ...$args));
-            }
+            $valueRows[] = '(' . implode(',', $cells) . ')';
+        }
+        $sql = "INSERT INTO `$table` (`" . implode('`,`', $columns) . '`) VALUES '
+            . implode(',', $valueRows) . " ON DUPLICATE KEY UPDATE $updates";
+        if ($args === []) {
+            $result = $db->query($sql);
+        } else {
+            $result = $db->query($db->prepare($sql, ...$args));
+        }
+        if ($result === false || $db->last_error !== '') {
+            throw new \RuntimeException(
+                'Stage-2 result write failed: ' . self::sanitizedDbError($db));
+        }
+    }
+
+    private static function sanitizedDbError(object $db): string
+    {
+        $detail = self::truncate(
+            (string) preg_replace('/[\x00-\x1F\x7F]/', '', (string) ($db->last_error ?? '')), 300);
+        return $detail === '' ? 'unknown' : $detail;
+    }
+
+    /**
+     * Snapshot prune dispatch: the seam (tests) deletes every stored
+     * row outside $keepIdentities; production falls back to
+     * prodDeleteStale(). Any failure propagates so runAll() throws
+     * before the checkpoint is saved.
+     */
+    private function callDeleteStale(array $keepIdentities): void
+    {
+        if ($this->deleteStaleSeam !== null) {
+            ($this->deleteStaleSeam)($keepIdentities);
+            return;
+        }
+        $this->prodDeleteStale($keepIdentities);
+    }
+
+    /**
+     * Production snapshot prune: reads only the stored identity list,
+     * computes the complement of $keepIdentities, and deletes it in
+     * chunks of 500 identities per DELETE ... WHERE identity IN (...).
+     * An empty keep set deletes every row. A missing result table is
+     * a no-op (there is nothing stored to prune).
+     */
+    private function prodDeleteStale(array $keepIdentities): void
+    {
+        $table = $this->resultTable();
+        if (!$this->prodResultTableExists()) {
+            return;
+        }
+        $db = $this->requireWpdb();
+        if ($keepIdentities === []) {
+            $result = $db->query("DELETE FROM `$table`");
             if ($result === false || $db->last_error !== '') {
-                $detail = self::truncate(
-                    (string) preg_replace('/[\x00-\x1F\x7F]/', '', (string) ($db->last_error ?? '')), 300);
                 throw new \RuntimeException(
-                    'Stage-2 result write failed: ' . ($detail === '' ? 'unknown' : $detail));
+                    'Stage-2 stale-result delete failed: ' . self::sanitizedDbError($db));
+            }
+            return;
+        }
+        $rows = $db->get_results("SELECT identity FROM `$table`", ARRAY_A);
+        if (!is_array($rows) || $db->last_error !== '') {
+            throw new \RuntimeException('Stage-2 stale-result read failed.');
+        }
+        $keepSet = [];
+        foreach ($keepIdentities as $identity) {
+            if (is_string($identity)) {
+                $keepSet[$identity] = true;
+            }
+        }
+        $stale = [];
+        foreach ($rows as $row) {
+            $identity = is_array($row) ? ($row['identity'] ?? null) : null;
+            if (is_string($identity) && $identity !== '' && !isset($keepSet[$identity])) {
+                $stale[] = $identity;
+            }
+        }
+        foreach (array_chunk($stale, 500) as $chunkIdentities) {
+            $placeholders = implode(',', array_fill(0, count($chunkIdentities), '%s'));
+            $result = $db->query($db->prepare(
+                "DELETE FROM `$table` WHERE identity IN ($placeholders)", ...$chunkIdentities));
+            if ($result === false || $db->last_error !== '') {
+                throw new \RuntimeException(
+                    'Stage-2 stale-result delete failed: ' . self::sanitizedDbError($db));
             }
         }
     }
@@ -1850,34 +2217,9 @@ final class CommercialStage2Store
         return $out;
     }
 
-    private function loadCheckpoint(): ?array
-    {
-        if ($this->checkpointLoadSeam !== null) {
-            $checkpoint = ($this->checkpointLoadSeam)();
-            return self::validateCheckpoint($checkpoint);
-        }
-        return self::validateCheckpoint($this->prodLoadCheckpoint());
-    }
-
-    private function prodLoadCheckpoint(): mixed
-    {
-        if (!function_exists('get_option')) {
-            return null;
-        }
-        try {
-            $raw = get_option(self::CHECKPOINT_OPTION, false);
-        } catch (\Throwable) {
-            return null;
-        }
-        if (is_array($raw)) {
-            return $raw;
-        }
-        if (!is_string($raw) || $raw === '') {
-            return null;
-        }
-        $decoded = json_decode($raw, true, 12);
-        return is_array($decoded) ? $decoded : null;
-    }
+    // No checkpoint load path exists: the checkpoint is written as a
+    // completion record only and is never read back (runAll always
+    // recomputes the full pass; see the class docblock).
 
     private function saveCheckpoint(array $checkpoint): void
     {
@@ -1907,28 +2249,6 @@ final class CommercialStage2Store
         } catch (\Throwable) {
             return false;
         }
-    }
-
-    private static function validateCheckpoint(mixed $checkpoint): ?array
-    {
-        if (!is_array($checkpoint)
-            || !is_bool($checkpoint['done'] ?? null)
-            || !(($checkpoint['cursor_identity'] ?? null) === null
-                || (is_string($checkpoint['cursor_identity'] ?? null) && preg_match('/\A[a-f0-9]{64}\z/D', $checkpoint['cursor_identity']) === 1))
-            || !is_string($checkpoint['population_sha256'] ?? null)
-            || preg_match('/\A[a-f0-9]{64}\z/D', $checkpoint['population_sha256']) !== 1
-            || !is_string($checkpoint['config_sha256'] ?? null)
-            || preg_match('/\A[a-f0-9]{64}\z/D', $checkpoint['config_sha256']) !== 1
-            || !is_int($checkpoint['evaluated_at'] ?? null) || $checkpoint['evaluated_at'] < 0) {
-            return null;
-        }
-        return [
-            'done' => $checkpoint['done'],
-            'cursor_identity' => $checkpoint['cursor_identity'] ?? null,
-            'population_sha256' => $checkpoint['population_sha256'],
-            'config_sha256' => $checkpoint['config_sha256'],
-            'evaluated_at' => $checkpoint['evaluated_at'],
-        ];
     }
 
     private static function normalizeResultRow(array $row): array

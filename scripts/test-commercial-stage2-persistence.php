@@ -187,6 +187,8 @@ final class Stage2FakeResults
     public ?array $checkpoint = null;
     public int $upsertCalls = 0;
     public int $checkpointSaves = 0;
+    public int $deleteCalls = 0;
+    public int $deletedRows = 0;
     public int $now = STAGE2_T0;
 }
 
@@ -257,6 +259,7 @@ function makeStore(
     ?array $stage2Config = null,
     bool $omitConfigSeam = false,
     ?Closure $upsertOverride = null,
+    ?Closure $deleteOverride = null,
 ): Store {
     $seams = [
         'latestChunk' => static fn(?string $cursor, int $limit): array => $catalog->latestChunk($cursor, $limit),
@@ -284,7 +287,16 @@ function makeStore(
                 $results->rows[$row['identity']] = $row;
             }
         },
-        'checkpointLoad' => static fn(): ?array => $results->checkpoint,
+        'deleteStale' => $deleteOverride ?? static function (array $keepIdentities) use ($results): void {
+            ++$results->deleteCalls;
+            $keep = array_flip($keepIdentities);
+            foreach (array_keys($results->rows) as $identity) {
+                if (!isset($keep[$identity])) {
+                    unset($results->rows[$identity]);
+                    ++$results->deletedRows;
+                }
+            }
+        },
         'checkpointSave' => static function (array $checkpoint) use ($results): bool {
             $results->checkpoint = $checkpoint;
             ++$results->checkpointSaves;
@@ -329,9 +341,10 @@ ck($GLOBALS['__stage2_hooks'] === [
     ['admin_post_bakata_stage2_save_config', [Store::class, 'saveConfigAdminPost'], 10],
 ], 'register() wires ajax + admin-post hooks only');
 ck(Store::TABLE_SUFFIX === 'bakata_stage2_result_v1' && Store::CHECKPOINT_OPTION === 'bakata_stage2_checkpoint_v1');
-ck(Store::CONFIG_OPTION === 'bakata_stage2_config_v1' && Store::OPTION === 'bakata_stage2_config_v1');
+ck(Store::CONFIG_OPTION === 'bakata_stage2_config_v1');
 ck(Store::AJAX_ACTION === 'bakata_stage2_batch' && Store::ADMIN_POST_ACTION === 'bakata_stage2_save_config');
 ck(Store::BOS_VERSION === 'bos-1.0.0');
+ck(Store::BOS_VERSION === \Bakata\Core\Intelligence\OpportunityScore::VERSION, 'store BOS version ties to OpportunityScore::VERSION');
 
 $runnerSource = (string) file_get_contents(__DIR__ . '/run-bakata-stage2-eval.php');
 ck(str_contains($runnerSource, "CommercialStage2Store(\$GLOBALS['wpdb'])"), 'runner passes $GLOBALS[wpdb] to the store');
@@ -341,6 +354,13 @@ ck(str_contains($storeSource, "'Commercial stage-2 evaluation failed: ' . get_cl
 ck(str_contains($storeSource, "preg_replace('/[\\x00-\\x1F\\x7F]/', '', \$e->getMessage())") && str_contains($storeSource, 'substr($message, 0, 300)'), 'WP-CLI catch sanitizes and truncates the exception message');
 ck(!str_contains($storeSource, 'check_current_query'), 'store source never assigns the wpdb current-query flag');
 ck(!str_contains($storeSource, 'baeval_new'), 'store source contains no MySQL-only row alias');
+ck(str_contains($storeSource, 'Stage-2 BOS version mismatch'), 'BOS version tie failure carries its distinct message');
+ck(str_contains($storeSource, "function_exists('set_time_limit')") && str_contains($storeSource, 'set_time_limit(120)'), 'ajaxBatch raises a guarded set_time_limit(120) before runAll');
+ck(str_contains($storeSource, 'SELECT identity,opportunity,confidence,risk,pareto_layer,gates,profitability,record_payload'), 'summarize SELECT includes identity for the decodedRecord fallback');
+ck(str_contains($storeSource, "array_diff(self::COLUMNS, ['record_payload'])"), 'listQueue production SELECT is payload-free');
+ck(!str_contains($storeSource, "'checkpointLoad'"), 'checkpointLoad seam/load path removed (checkpoint is write-only completion record)');
+ck(!str_contains($storeSource, 'cursor_identity'), 'checkpoint cursor_identity field removed');
+ck(!str_contains($storeSource, 'const OPTION'), 'unused OPTION constant removed');
 
 $schema = Store::schemaSql('wp_bakata_stage2_result_v1', 'DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
 foreach ([
@@ -503,11 +523,18 @@ ck(recordOf($results->rows[$idB])['profitability']['base']['components']['acquis
 ck(recordOf($results->rows[$idD])['profitability']['base']['components']['cod_fee_cop'] === 6500, 'D COD: 3000 + bps(50000,300)=1500 + 2000');
 ck($results->checkpoint === [
     'done' => true,
-    'cursor_identity' => $sortedAptos[2],
     'population_sha256' => $popSha,
     'config_sha256' => $stage2Sha,
+    'prequal_rules_version' => 'prequal-1.1.0',
     'evaluated_at' => STAGE2_T0,
-], 'checkpoint records completion after the full pass');
+], 'checkpoint records completion after the full pass (no cursor field; stage-2 config sha + prequal rules version)');
+$removedSeam = false;
+try {
+    new Store(null, ['checkpointLoad' => static fn(): ?array => null]);
+} catch (InvalidArgumentException) {
+    $removedSeam = true;
+}
+ck($removedSeam, 'removed checkpointLoad seam is rejected as unknown');
 echo "first run PASS\n";
 
 // --- aggregates / listQueue / getResult --------------------------------------
@@ -596,6 +623,200 @@ $simInvalid = $store->simulateCandidate(['bogus' => 1], STAGE2_T0);
 ck($simInvalid['valid'] === false && $simInvalid['stage2_config_sha256'] === null && $simInvalid['queue_identities'] === [] && $simInvalid['apto_count'] === 0, 'invalid candidate fails closed');
 ck($results->rows === $snapshot && $results->checkpoint === $checkpointSnapshot, 'invalid simulation also writes nothing');
 echo "simulate PASS\n";
+
+// --- snapshot prune: apto->non-apto removes the stored row -----------------------
+// Isolated world so the main flow below keeps its 3 aptos.
+[$pruneCatalog, $prunePrequal] = makeToyWorld();
+$pruneResults = new Stage2FakeResults();
+$pruneStore = makeStore($pruneCatalog, $prunePrequal, $pruneResults, $declaredCfg);
+$pruneRun1 = $pruneStore->runAll();
+ck($pruneRun1['scanned'] === 3 && count($pruneResults->rows) === 3, 'prune fixture first run stores 3 aptos');
+// B is demoted: a newer stock-0 observation becomes B's latest catalog
+// row and the stage-1 fake re-evaluates it as non-apto.
+$payloadB0 = toyPayload('b');
+$payloadB0['display_stock'] = 0;
+$payloadB0['observed_ts'] = STAGE2_T0 + 3600;
+$obsB0 = obsAt(STAGE2_T0 + 3600);
+unset($payloadB0['observed_ts']);
+$encodedB0 = (string) json_encode($payloadB0, JSON_UNESCAPED_UNICODE);
+$rowB0 = ['identity' => $idB, 'observed_at' => $obsB0, 'digest' => hash('sha256', $encodedB0), 'payload' => $encodedB0];
+$pruneCatalog->add($rowB0);
+$prunePrequal->addFromCatalogRow($rowB0);
+ck($prunePrequal->rows[$idB]['status'] !== 'apto', 'B stage-1 row demoted from apto');
+ck($pruneStore->getResult($idB) !== null, 'reads still serve the previous snapshot row for B between runs');
+$pruneResults->now = STAGE2_T0 + 7200;
+$deletedBefore = $pruneResults->deletedRows;
+$deleteCallsBefore = $pruneResults->deleteCalls;
+$pruneRun2 = $pruneStore->runAll();
+ck($pruneRun2['scanned'] === 2 && $pruneRun2['changed'] === 2 && $pruneRun2['skipped'] === 0, 'demotion rerun evaluates the remaining aptos (population changed)');
+ck(count($pruneResults->rows) === 2 && isset($pruneResults->rows[$idA], $pruneResults->rows[$idD]) && !isset($pruneResults->rows[$idB]), 'stale B row pruned from the store');
+ck($pruneResults->deletedRows === $deletedBefore + 1 && $pruneResults->deleteCalls === $deleteCallsBefore + 1, 'prune seam deleted exactly the stale row');
+ck($pruneStore->getResult($idB) === null, 'getResult no longer returns demoted B');
+ck(array_sum($pruneStore->countsByLayer()) === 2 && $pruneStore->summarize()['total_aptos_evaluated'] === 2, 'aggregates serve the pruned snapshot');
+$remainingQueue = queueIdentities($pruneStore->listQueue());
+sort($remainingQueue, SORT_STRING);
+$expectedRemaining = [$idA, $idD];
+sort($expectedRemaining, SORT_STRING);
+ck($remainingQueue === $expectedRemaining, 'listQueue no longer returns demoted B');
+// Prune failure propagates and does not advance the checkpoint.
+$checkpointBeforePruneFail = $pruneResults->checkpoint;
+$savesBeforePruneFail = $pruneResults->checkpointSaves;
+$throwingDelete = static function (array $keepIdentities): void {
+    throw new RuntimeException('Simulated prune failure');
+};
+$pruneFailed = false;
+try {
+    makeStore($pruneCatalog, $prunePrequal, $pruneResults, $declaredCfg, false, null, $throwingDelete)->runAll();
+} catch (RuntimeException $e) {
+    $pruneFailed = $e->getMessage() === 'Simulated prune failure';
+}
+ck($pruneFailed, 'prune failure propagates out of runAll');
+ck($pruneResults->checkpoint === $checkpointBeforePruneFail && $pruneResults->checkpointSaves === $savesBeforePruneFail, 'prune failure leaves the checkpoint untouched (not advanced)');
+ck(count($pruneResults->rows) === 2, 'prune failure deletes nothing');
+// Empty apto set prunes every stored row.
+$prunePrequal->rows[$idA]['status'] = 'en_observacion';
+$prunePrequal->rows[$idD]['status'] = 'en_observacion';
+$emptyRun = $pruneStore->runAll();
+ck($emptyRun['scanned'] === 0 && $emptyRun['changed'] === 0 && $emptyRun['skipped'] === 0, 'empty apto rerun scans nothing');
+ck($pruneResults->rows === [] && $pruneStore->getResult($idA) === null && $pruneStore->listQueue() === [] && $pruneStore->countsByLayer() === [] && $pruneStore->summarize()['total_aptos_evaluated'] === 0, 'empty apto set prunes every stored row');
+ck(($pruneResults->checkpoint['done'] ?? null) === true, 'empty apto run still records completion');
+echo "snapshot prune PASS\n";
+
+// --- clock-aware skip key: C1 day-boundary crossing re-evaluates one row --------
+// Population ages at T0 are T=0d (apto, singleton), N=1d (stock-0
+// non-apto), P=5d, Q=10d (aptos). Stage-1 rows are seeded as apto
+// evaluations taken at each row's observation instant (the fake's
+// addFromCatalogRow evaluates at T0, whose freshness window would
+// downgrade P/Q; stage-2 only consumes the apto snapshot). At
+// T0+23h only T crosses a day boundary (0d->1d, joining N's age
+// group): T's C1 percentile moves 87.5->75 so its confidence drops
+// 96.88->93.75, while P/Q percentiles and every other computed value
+// stay put, so they skip and keep their stored evaluated_at.
+$clockRow = static function (string $label, string $externalId, string $sku, string $title, int $stock, int $observedTs): array {
+    $identity = hash('sha256', 'stage2-clock-' . $label);
+    $payload = [
+        'store' => 'Tienda uno', 'supplier_store_id' => '1', 'external_id' => $externalId,
+        'sku' => $sku, 'title' => $title, 'display_price' => 60000, 'suggested_price' => 90000,
+        'display_stock' => $stock, 'category' => 'Hogar', 'warehouse' => 'Bodega norte',
+    ];
+    $encoded = (string) json_encode($payload, JSON_UNESCAPED_UNICODE);
+    return [['identity' => $identity, 'observed_at' => obsAt($observedTs), 'digest' => hash('sha256', $encoded), 'payload' => $encoded], $identity];
+};
+$clockCatalog = new Stage2FakeCatalog();
+$clockPrequal = new Stage2FakePrequal();
+$clockResults = new Stage2FakeResults();
+$clockIds = [];
+foreach ([
+    ['t', '201', 'SCLK-T', 'Reloj uno', 100, STAGE2_T0 - 3600, true],
+    ['n', '202', 'SCLK-N', 'Reloj dos', 0, STAGE2_T0 - 86400, false],
+    ['p', '203', 'SCLK-P', 'Reloj tres', 100, STAGE2_T0 - 432000, true],
+    ['q', '204', 'SCLK-Q', 'Reloj cuatro', 100, STAGE2_T0 - 864000, true],
+] as [$label, $ext, $sku, $title, $stock, $obsTs, $expectApto]) {
+    [$crow, $cid] = $clockRow($label, $ext, $sku, $title, $stock, $obsTs);
+    $clockIds[$label] = $cid;
+    $clockCatalog->add($crow);
+    $record = Prequal::evaluate(Prequal::normalize($crow), Prequal::defaultConfig(), $obsTs, ['sku_duplicate_count' => 0]);
+    ck(($record['status'] === 'apto') === $expectApto, 'clock fixture stage-1 status for row ' . $label);
+    $clockPrequal->rows[$cid] = PrequalStore::rowFromRecord($record);
+}
+$clockStore = makeStore($clockCatalog, $clockPrequal, $clockResults);
+$clockRun1 = $clockStore->runAll();
+ck($clockRun1['scanned'] === 3 && $clockRun1['changed'] === 3 && $clockRun1['skipped'] === 0, 'clock fixture first run evaluates the 3 aptos');
+ck(!isset($clockResults->rows[$clockIds['n']]), 'stock-0 age-group mate N is never stored');
+ck($clockResults->rows[$clockIds['t']]['confidence'] === '96.88' && $clockResults->rows[$clockIds['p']]['confidence'] === '84.38' && $clockResults->rows[$clockIds['q']]['confidence'] === '78.13', 'clock fixture hand-checked confidences at T0');
+$clockSnapshot = $clockResults->rows;
+$clockResults->now = STAGE2_T0 + 82800;
+$clockRun2 = $clockStore->runAll();
+ck($clockRun2['scanned'] === 3 && $clockRun2['changed'] === 1 && $clockRun2['skipped'] === 2, 'only the day-boundary-crossing row re-evaluates');
+ck($clockResults->rows[$clockIds['t']]['confidence'] === '93.75' && $clockResults->rows[$clockIds['t']]['evaluated_at'] === STAGE2_T0 + 82800, 'crossing row confidence drops with C1 and its evaluated_at advances');
+ck($clockResults->rows[$clockIds['p']] === $clockSnapshot[$clockIds['p']] && $clockResults->rows[$clockIds['q']] === $clockSnapshot[$clockIds['q']], 'unchanged rows skip byte-identical and keep their stored evaluated_at');
+echo "clock-aware skip PASS\n";
+
+// --- queue tie-breaks (store/external_id), seam key fallback, layer-0 bucket ------
+[$tieCatalog, $tiePrequal] = makeToyWorld();
+$tieResults = new Stage2FakeResults();
+$tieRow = static function (string $identity, string $store, string $externalId, ?string $categoryKey = null, ?string $providerKey = null): array {
+    return Store::rowFromRecord([
+        'schema' => 'bakata-stage2-result-v1',
+        'identity' => $identity,
+        'prequal_evaluation_id' => hash('sha256', 'tie-eval'),
+        'prequal_config_sha256' => hash('sha256', 'tie-prequal-cfg'),
+        'prequal_rules_version' => 'prequal-1.1.0',
+        'population_sha256' => hash('sha256', 'tie-population'),
+        'stage2_config_sha256' => hash('sha256', 'tie-stage2-cfg'),
+        'bos_version' => 'bos-1.0.0',
+        'stage1_status' => 'apto',
+        'indexes' => ['O' => 50.0, 'C' => 50.0, 'R' => 50.0],
+        'opportunity' => 50.0, 'confidence' => 50.0, 'risk' => 50.0,
+        'pareto_layer' => 1, 'pareto_stratum' => 'hogar', 'pareto_track' => 'stock_known',
+        'pareto' => ['layer' => 1, 'stratum' => 'hogar', 'track' => 'stock_known'],
+        'gates' => ['G0' => true, 'G1' => 'fail', 'G2' => 'pass'],
+        'profitability' => ['base' => ['status' => 'computed', 'E_CM_ship_cop' => 123]],
+        'category_key' => $categoryKey,
+        'provider_key' => $providerKey,
+        'store' => $store,
+        'external_id' => $externalId,
+        'evaluated_at' => STAGE2_T0,
+        'commercial_authorized' => false,
+    ]);
+};
+// Numeric keys all tie; identity order alone would be a,b,c,f. Queue
+// order must be store asc, then external_id asc, before identity.
+$tieIdAlpha100 = str_repeat('f', 64);
+$tieIdAlpha200 = str_repeat('a', 64);
+$tieIdBeta100 = str_repeat('c', 64);
+$tieIdBeta200 = str_repeat('b', 64);
+$tieExpected = [$tieIdAlpha100, $tieIdAlpha200, $tieIdBeta100, $tieIdBeta200];
+foreach ([
+    [$tieIdBeta200, 'Beta', '200'],
+    [$tieIdAlpha200, 'Alpha', '200'],
+    [$tieIdBeta100, 'Beta', '100'],
+    [$tieIdAlpha100, 'Alpha', '100'],
+] as [$tid, $tstore, $textId]) {
+    $tieResults->rows[$tid] = $tieRow($tid, $tstore, $textId);
+}
+$tieStore = makeStore($tieCatalog, $tiePrequal, $tieResults);
+ck(queueIdentities($tieStore->listQueue(null, null, null, null, 10)) === $tieExpected, 'queue ties break by store asc then external_id asc before identity');
+$bosQueue = \Bakata\Core\Intelligence\OpportunityScore::queueOrder([
+    ['identity' => $tieIdBeta200, 'store' => 'Beta', 'external_id' => '200', 'pareto_layer' => 1, 'indexes' => ['O' => 50.0, 'C' => 50.0, 'R' => 50.0]],
+    ['identity' => $tieIdAlpha200, 'store' => 'Alpha', 'external_id' => '200', 'pareto_layer' => 1, 'indexes' => ['O' => 50.0, 'C' => 50.0, 'R' => 50.0]],
+    ['identity' => $tieIdBeta100, 'store' => 'Beta', 'external_id' => '100', 'pareto_layer' => 1, 'indexes' => ['O' => 50.0, 'C' => 50.0, 'R' => 50.0]],
+    ['identity' => $tieIdAlpha100, 'store' => 'Alpha', 'external_id' => '100', 'pareto_layer' => 1, 'indexes' => ['O' => 50.0, 'C' => 50.0, 'R' => 50.0]],
+]);
+ck($bosQueue['ordered_identities'] === $tieExpected, 'store queue order matches OpportunityScore::queueOrder on tied rows');
+$tiePage1 = $tieStore->listQueue(null, null, null, null, 2);
+$tiePage2 = $tieStore->listQueue(null, null, null, Store::queueCursorForRow($tiePage1[1]), 2);
+ck(queueIdentities($tiePage1) === array_slice($tieExpected, 0, 2) && queueIdentities($tiePage2) === array_slice($tieExpected, 2), 'tuple cursor carries store/external_id across tied pages');
+// Seam key fallback: top-level category_key/provider_key win when the
+// record_payload carries no usable value for them.
+$lowId = str_repeat('d', 64);
+$lowRow = $tieRow($lowId, 'Gamma', '300');
+$lowRow['category_key'] = hash('sha256', 'hogar');
+$lowRow['provider_key'] = '77';
+$tieResults->rows[$lowId] = $lowRow;
+ck(queueIdentities($tieStore->listQueue(null, hash('sha256', 'hogar'))) === [$lowId], 'top-level category_key fallback matches when record_payload lacks it');
+ck(queueIdentities($tieStore->listQueue(null, null, '77')) === [$lowId], 'top-level provider_key fallback matches when record_payload lacks it');
+$zeroId = str_repeat('e', 64);
+$zeroRow = $tieRow($zeroId, 'Gamma', '301');
+$zeroRow['pareto_layer'] = 0;
+$tieResults->rows[$zeroId] = $zeroRow;
+ck($tieStore->countsByLayer() === [0 => 1, 1 => 5], 'countsByLayer seam branch includes layer 0 like the SQL branch');
+// summarize fallback: invalid JSON columns fall back to the decoded
+// record gates/profitability (identity present for the record check).
+$fbResults = new Stage2FakeResults();
+$fbRow = $tieRow(hash('sha256', 'stage2-summarize-fallback'), 'Delta', '400');
+$fbRow['gates'] = 'not-json{';
+$fbRow['profitability'] = 'not-json{';
+$fbResults->rows[$fbRow['identity']] = $fbRow;
+$fbStore = makeStore($tieCatalog, $tiePrequal, $fbResults);
+ck($fbStore->summarize() === [
+    'total_aptos_evaluated' => 1,
+    'layers' => [1 => 1],
+    'gates' => ['G1_fail' => 1, 'G2_fail' => 0, 'not_configured' => 0],
+    'index_availability' => ['O' => 1, 'C' => 1, 'R' => 1],
+    'profitability_availability' => ['computed' => 1, 'insufficient_cost_data' => 0],
+], 'summarize falls back to record_payload gates/profitability when the JSON columns are invalid');
+echo "queue ties + seam keys + summarize fallback PASS\n";
 
 // --- crash mid-run: checkpoint untouched, rerun idempotent redo ------------------
 [$crashCatalog, $crashPrequal] = makeToyWorld();
@@ -732,6 +953,8 @@ final class Stage2FakeWpdb
     public ?array $columnDefinitions = null;
     /** Override for the SHOW CREATE TABLE sql; null means the exact MariaDB shape. */
     public ?string $createTableSql = null;
+    /** @var list<string> Stored identities returned for the prune identity scan. */
+    public array $existingIdentities = [];
 
     public function __get(string $name): mixed
     {
@@ -954,6 +1177,10 @@ final class Stage2FakeWpdb
             $this->last_error = '';
             return $this->indexRows;
         }
+        if (str_contains($query, 'SELECT identity FROM')) {
+            $this->last_error = '';
+            return array_map(static fn(string $id): array => ['identity' => $id], $this->existingIdentities);
+        }
         $this->last_error = '';
         return null;
     }
@@ -1022,6 +1249,13 @@ $jsonDb->createTableSql = "CREATE TABLE `wp_bakata_stage2_result_v1` (\n"
     . "  `profitability` longtext NOT NULL\n"
     . ") ENGINE=InnoDB";
 ck(installFailureMessage($jsonDb) === 'Incompatible stage-2 schema: JSON definition mismatch.', 'missing profitability json_valid CHECK fails with the distinct JSON message');
+
+$unquotedDb = new Stage2FakeWpdb(true);
+$unquotedDb->createTableSql = "CREATE TABLE `wp_bakata_stage2_result_v1` (\n"
+    . "  `gates` longtext NOT NULL CHECK (json_valid(gates)),\n"
+    . "  `profitability` longtext NOT NULL CHECK (json_valid(`profitability`))\n"
+    . ") ENGINE=InnoDB";
+ck(installFailureMessage($unquotedDb) === 'Incompatible stage-2 schema: JSON definition mismatch.', 'unquoted json_valid(gates) CHECK fails closed (the column must be backtick-quoted)');
 
 $typeDb = new Stage2FakeWpdb(true);
 $typeDefs = Stage2FakeWpdb::exactColumnDefinitions();
@@ -1137,6 +1371,24 @@ function prodUpsertViaReflection(Stage2FakeWpdb $db, array $rows): ?string
     return null;
 }
 
+function prodDeleteViaReflection(Stage2FakeWpdb $db, array $keepIdentities): ?string
+{
+    try {
+        $method = new ReflectionMethod(Store::class, 'prodDeleteStale');
+        $method->invoke(new Store($db), $keepIdentities);
+    } catch (RuntimeException $e) {
+        return $e->getMessage();
+    }
+    return null;
+}
+
+function deleteStatements(Stage2FakeWpdb $db): array
+{
+    return array_values(array_filter(
+        $db->queries,
+        static fn(string $q): bool => str_contains($q, 'DELETE FROM')));
+}
+
 $prodRows = [];
 $prodIds = [];
 for ($i = 0; $i < 250; ++$i) {
@@ -1165,6 +1417,18 @@ foreach ($upsertStmts as $stmt) {
     $chunkSizes[] = $inStmt;
 }
 ck($chunkSizes === [100, 100, 50], 'prod upsert chunks 250 rows as 100/100/50');
+
+// Byte cap: two 300 KiB payloads would exceed 512 KiB accumulated, so
+// each oversized row flushes alone well before the 100-row cap.
+$bigRows = [];
+for ($i = 0; $i < 3; ++$i) {
+    $bigRow = fabricatedStage2DbRow(8000 + $i);
+    $bigRow['record_payload'] = str_repeat('x', 307200);
+    $bigRows[] = $bigRow;
+}
+$bigDb = new Stage2FakeWpdb(true);
+ck(prodUpsertViaReflection($bigDb, $bigRows) === null, 'prod upsert of oversized-payload rows succeeds');
+ck(count($bigDb->upsertQueries()) === 3, 'prod upsert flushes when accumulated record_payload bytes exceed 512 KiB');
 ck($prodDb->checkCurrentQueryInQuery === [true, true, true], 'prod upsert never lowers the current-query check during INSERTs');
 ck($prodDb->check_current_query === true && $prodDb->checkCurrentQuerySets === [], 'prod upsert assigns the current-query flag zero times');
 
@@ -1200,5 +1464,45 @@ $emptyRow = array_map(static fn(mixed $v): mixed => null, fabricatedStage2DbRow(
 ck(prodUpsertViaReflection($emptyArgsDb, [$emptyRow]) === null);
 ck(count($emptyArgsDb->upsertQueries()) === 1 && $emptyArgsDb->checkCurrentQueryInQuery === [true] && $emptyArgsDb->checkCurrentQuerySets === [], 'args-empty path also never touches the flag');
 echo "prod upsert PASS\n";
+
+// --- prodDeleteStale() against the fake $wpdb (complement, chunking, failures) ----
+$keepOnlyId = hash('sha256', 'stage2-prod-keep');
+$staleId1 = hash('sha256', 'stage2-prod-stale-1');
+$staleId2 = hash('sha256', 'stage2-prod-stale-2');
+$deleteDb = new Stage2FakeWpdb(true);
+$deleteDb->existingIdentities = [$keepOnlyId, $staleId1, $staleId2];
+ck(prodDeleteViaReflection($deleteDb, [$keepOnlyId]) === null, 'prod prune with one kept identity succeeds');
+$deleteStmts = deleteStatements($deleteDb);
+ck(count($deleteStmts) === 1, 'prod prune issues one DELETE for a small complement');
+ck(str_contains($deleteStmts[0], "DELETE FROM `wp_bakata_stage2_result_v1` WHERE identity IN ("), 'prod prune deletes by identity complement');
+ck(str_contains($deleteStmts[0], "'" . $staleId1 . "'") && str_contains($deleteStmts[0], "'" . $staleId2 . "'"), 'prod prune complement contains both stale identities');
+ck(!str_contains($deleteStmts[0], "'" . $keepOnlyId . "'"), 'prod prune complement excludes the kept identity');
+
+$emptyKeepDb = new Stage2FakeWpdb(true);
+$emptyKeepDb->existingIdentities = [$keepOnlyId];
+ck(prodDeleteViaReflection($emptyKeepDb, []) === null, 'prod prune with an empty keep set succeeds');
+$emptyKeepStmts = deleteStatements($emptyKeepDb);
+ck(count($emptyKeepStmts) === 1 && str_contains($emptyKeepStmts[0], 'DELETE FROM `wp_bakata_stage2_result_v1`') && !str_contains($emptyKeepStmts[0], 'WHERE'), 'empty keep set deletes every row');
+
+$allKeptDb = new Stage2FakeWpdb(true);
+$allKeptDb->existingIdentities = [$keepOnlyId, $staleId1];
+ck(prodDeleteViaReflection($allKeptDb, [$keepOnlyId, $staleId1]) === null, 'prod prune with everything kept succeeds');
+ck(deleteStatements($allKeptDb) === [], 'nothing stale means no DELETE statements');
+
+$manyStaleDb = new Stage2FakeWpdb(true);
+$manyStaleDb->existingIdentities = [$keepOnlyId];
+for ($i = 0; $i < 600; ++$i) {
+    $manyStaleDb->existingIdentities[] = hash('sha256', 'stage2-prod-stale-many-' . $i);
+}
+ck(prodDeleteViaReflection($manyStaleDb, [$keepOnlyId]) === null, 'prod prune of 600 stale rows succeeds');
+ck(count(deleteStatements($manyStaleDb)) === 2, 'prod prune chunks stale deletes at 500 identities');
+
+$failDeleteDb = new Stage2FakeWpdb(true);
+$failDeleteDb->existingIdentities = [$staleId1];
+$failDeleteDb->failOnQueryNumber = 1;
+$failDeleteDb->forcedLastError = "1406 Data too long for column 'identity' at row 1";
+ck(prodDeleteViaReflection($failDeleteDb, [$keepOnlyId])
+    === "Stage-2 stale-result delete failed: 1406 Data too long for column 'identity' at row 1", 'prod prune surfaces the sanitized last_error');
+echo "prod prune PASS\n";
 
 echo "Commercial stage-2 persistence PASS (" . $GLOBALS['ck_count'] . " assertions)\n";

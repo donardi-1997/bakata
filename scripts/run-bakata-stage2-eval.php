@@ -1,5 +1,8 @@
 <?php
 declare(strict_types=1);
+// BOS compute over the full ~10k population peaks above a 128M limit
+// (measured 152MB on the bench workstation); raise it for this CLI run.
+ini_set('memory_limit', '512M');
 /*
  * One-shot runner for the stage-2 commercial evaluation (BOS indexes,
  * Pareto layers and per-scenario profitability over stage-1 aptos).
