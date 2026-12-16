@@ -4,8 +4,13 @@
 in Pareto order, under an explicit call policy. It never captures: there
 is no network, no clock and no randomness here, and the resulting plan
 carries ``external_queries_allowed`` / ``commercial_authorized`` /
-``dispatch_authorized`` as literal ``False``. ``query_ref`` is an opaque
-reference to a query held elsewhere, never query text, a URL or a token.
+``dispatch_authorized`` as literal ``False``. ``query_ref`` must be
+exactly 64 lowercase hex characters -- the same opaque-reference policy
+as ``identity`` -- referring to a query held elsewhere, never query
+text, a URL, a token or PII. The looser ``references.ref`` policy
+(``[A-Za-z0-9._-]{1,128}``) is intentionally NOT used for ``query_ref``:
+it would happily admit exactly those strings and copy them into the
+plan, so it cannot guarantee opacity.
 
 Source declarations are validated (and normalized) exclusively through
 ``evidence_connector.declare``; ``today`` is caller-supplied and forwarded
@@ -14,7 +19,6 @@ verbatim, so a declaration verified after ``today`` is rejected there.
 import re
 
 from . import evidence_connector as connectors
-from .references import ref
 
 SCHEMA = "bakata-stage3-capture-plan-v1"
 
@@ -28,9 +32,17 @@ _POLICY_BOUNDS = {
     "max_calls_total": (1, 100000),
     "window_days": (1, 30),
 }
-_IDENTITY = re.compile(r"[0-9a-f]{64}")
+# One opaque-reference policy for identity and query_ref alike: exactly
+# 64 lowercase hex characters. Query text, tokens, URLs, PII and
+# uppercase, short, long or non-hex values are all rejected before they
+# can enter the plan.
+_OPAQUE_HEX64 = re.compile(r"[0-9a-f]{64}")
 # Same literals as the non-authorized AUTHORIZATION_STATES: a blocked
 # operation is kept in the plan and says why, never silently omitted.
+# Fallback (see ``.get(state, "unavailable")`` in ``plan``): if
+# AUTHORIZATION_STATES later gains a non-authorized state with no entry
+# here, its blocked_reason is explicitly "unavailable" -- never a
+# KeyError, and never silently omitted from the plan.
 _BLOCKED_REASONS = {
     "requires_approval": "requires_approval",
     "human_only": "human_only",
@@ -61,7 +73,7 @@ def _validate_products(products):
         if not isinstance(entry, dict) or set(entry) != set(_PRODUCT_FIELDS):
             raise ValueError("Unexpected product entry")
         identity = entry["identity"]
-        if not isinstance(identity, str) or _IDENTITY.fullmatch(identity) is None:
+        if not isinstance(identity, str) or _OPAQUE_HEX64.fullmatch(identity) is None:
             raise ValueError("Invalid product identity")
         if identity in seen:
             raise ValueError("Duplicate product identity")
@@ -69,12 +81,17 @@ def _validate_products(products):
         layer = entry["pareto_layer"]
         if type(layer) is not int or layer < 1:
             raise ValueError("Invalid Pareto layer")
-        # references.ref rejects spaces, "://" and anything outside
-        # [A-Za-z0-9._-] (1..128 chars), so a URL can never pass as a ref.
+        # Really opaque: exactly hex-64 lowercase, same policy as
+        # identity. Unlike references.ref ([A-Za-z0-9._-]{1,128}), this
+        # rejects free text, tokens, URLs and PII instead of copying
+        # them into the plan as if they were opaque references.
+        query_ref = entry["query_ref"]
+        if not isinstance(query_ref, str) or _OPAQUE_HEX64.fullmatch(query_ref) is None:
+            raise ValueError("Invalid query reference")
         validated.append({
             "identity": identity,
             "pareto_layer": layer,
-            "query_ref": ref(entry["query_ref"]),
+            "query_ref": query_ref,
         })
     validated.sort(key=lambda product: (product["pareto_layer"], product["identity"]))
     return validated
@@ -100,7 +117,8 @@ def plan(products, sources, *, policy, today):
     """Build a deterministic capture plan for ``products`` x ``sources``.
 
     ``products`` is a list of 1..10000 ``{"identity", "pareto_layer",
-    "query_ref"}`` entries (unique hex-64 identities, layers >= 1);
+    "query_ref"}`` entries (unique hex-64 identities, layers >= 1, each
+    ``query_ref`` exactly 64 lowercase hex characters);
     ``sources`` a list of 1..20 declarations valid for
     ``evidence_connector.declare`` (unique ``source_kind``); ``policy`` an
     exact ``{"max_calls_per_source", "max_calls_total", "window_days"}``
@@ -125,12 +143,13 @@ def plan(products, sources, *, policy, today):
     for product in validated_products:
         for declaration in declarations:
             executable = connectors.capture_allowed(declaration)
+            state = declaration["authorization_state"]
             operation = {
                 "identity": product["identity"],
                 "pareto_layer": product["pareto_layer"],
                 "source_kind": declaration["source_kind"],
                 "access_mode": declaration["access_mode"],
-                "authorization_state": declaration["authorization_state"],
+                "authorization_state": state,
                 "query_ref": product["query_ref"],
                 "ttl_seconds": declaration["ttl_seconds"],
                 "dedupe_fields": list(declaration["dedupe_fields"]),
@@ -141,12 +160,13 @@ def plan(products, sources, *, policy, today):
             if executable:
                 executable_count += 1
             else:
-                operation["blocked_reason"] = _BLOCKED_REASONS[
-                    declaration["authorization_state"]]
+                # Explicit fallback: a future non-authorized state with
+                # no mapped reason is blocked as "unavailable", never
+                # a KeyError from _BLOCKED_REASONS[state].
+                operation["blocked_reason"] = _BLOCKED_REASONS.get(state, "unavailable")
             operations.append(operation)
             kind = declaration["source_kind"]
             by_source[kind] = by_source.get(kind, 0) + 1
-            state = declaration["authorization_state"]
             by_authorization_state[state] = by_authorization_state.get(state, 0) + 1
 
     return {

@@ -2,31 +2,50 @@
 
 ``E_CM_ship_cop``, ``CAC_max_cop`` and ``r_star_bps`` are computed by the
 existing CommercialProfitability engine; this module only classifies those
-outputs. Scenarios are hypotheses approved for simulation, never confirmed
-costs, and classification never authorizes commerce. Pure function: no
-network, clock, randomness or I/O. Validation follows the strict
-``fullmatch`` / ``type is int`` idiom of ``commercial_experiment`` and
-``references`` (so bools are never accepted as ints).
+outputs into the A-D categories of
+``docs/intelligence-economic-evaluation-procedure.md`` section 5. Scenarios
+are hypotheses approved for simulation, never confirmed costs, and
+classification never authorizes commerce. Pure function: no network, clock,
+randomness or I/O. Validation follows the strict ``fullmatch`` /
+``type is int`` idiom of ``commercial_experiment`` and ``references`` (so
+bools are never accepted as ints).
 
-An ``insufficient_data`` verdict requires the row layer to reach
-``policy["min_layer"]``. Below that threshold a missing value simply fails
-its own condition (positive contribution / CAC headroom / refusal headroom)
-instead of producing ``insufficient_data``.
+Rule order per row:
+
+- C ``pending_data``: any scenario is not ``computed``, any of
+  ``E_CM_ship_cop`` / ``CAC_max_cop`` / ``r_star_bps`` is ``None``, or
+  ``missing_codes`` is non-empty.
+- D ``economic_discard``: all three scenarios computed and
+  ``E_CM_ship_cop == 0`` in all three.
+- A ``priority_review``: all three computed, ``E_CM_ship_cop > 0`` in
+  conservative and base, positive CAC and refusal headrooms in conservative
+  and base (exact ties are borderline, so they are not A), and no
+  ``cac_max_nonpositive`` / ``r_star_negative`` flag in those two scenarios.
+- B ``border_review``: every other fully computed case, including exact
+  ties, sign changes between scenarios, flags, and negative contribution
+  in every scenario (never discarded except by D).
 """
 import re
 
 SCHEMA = "bakata-portfolio-robustness-v1"
 SCENARIOS = ("conservative", "base", "favorable")
-CLASSIFICATIONS = ("robust_favorable", "base_only", "not_favorable",
-                   "insufficient_data")
-ROW_FIELDS = ("identity", "pareto_layer", "scenarios")
+DETAILED_SCENARIOS = ("conservative", "base")
+CLASSIFICATIONS = ("A", "B", "C", "D")
+CATEGORIES = {
+    "A": "priority_review",
+    "B": "border_review",
+    "C": "pending_data",
+    "D": "economic_discard",
+}
+ROW_FIELDS = ("identity", "pareto_layer", "missing_codes", "scenarios")
 SCENARIO_FIELDS = ("status", "E_CM_ship_cop", "CAC_max_cop", "r_star_bps",
                    "refusal_bps", "planned_cac_cop")
-POLICY_FIELDS = ("min_layer", "require_positive_contribution",
-                 "require_cac_headroom", "require_refusal_headroom")
-REQUIRE_FIELDS = POLICY_FIELDS[1:]
 STATUSES = ("computed", "insufficient_cost_data")
 MAX_ROWS = 10000
+MAX_MISSING_CODES = 20
+MAX_CODE_LEN = 64
+COP_BOUND = 10**13
+R_STAR_BOUND = 10**6
 _IDENTITY = re.compile(r"[0-9a-f]{64}")
 
 
@@ -39,30 +58,29 @@ def _bounded_int(value, low, high=None):
     return type(value) is int and value >= low and (high is None or value <= high)
 
 
-def _int_or_none(value):
-    return value is None or type(value) is int
-
-
-def _policy(policy):
-    _exact(policy, POLICY_FIELDS, "Invalid portfolio robustness policy")
-    if not _bounded_int(policy["min_layer"], 1, 1000):
-        raise ValueError("Invalid portfolio robustness policy")
-    # The policy may only be hardened; the conservative requirements are
-    # the minimum acceptable, so relaxing any of them is rejected.
-    if any(policy[field] is not True for field in REQUIRE_FIELDS):
-        raise ValueError("Portfolio robustness policy may only be hardened")
-    return {field: policy[field] for field in POLICY_FIELDS}
+def _int_or_none(value, low, high):
+    return value is None or _bounded_int(value, low, high)
 
 
 def _scenario(value):
     _exact(value, SCENARIO_FIELDS, "Invalid portfolio robustness scenario")
     if (not isinstance(value["status"], str) or value["status"] not in STATUSES
-            or not all(_int_or_none(value[field]) for field in
-                       ("E_CM_ship_cop", "CAC_max_cop", "r_star_bps"))
+            or not _int_or_none(value["E_CM_ship_cop"], -COP_BOUND, COP_BOUND)
+            or not _int_or_none(value["CAC_max_cop"], -COP_BOUND, COP_BOUND)
+            or not _int_or_none(value["r_star_bps"], -R_STAR_BOUND, R_STAR_BOUND)
             or not _bounded_int(value["refusal_bps"], 0, 10000)
-            or not _bounded_int(value["planned_cac_cop"], 0)):
+            or not _bounded_int(value["planned_cac_cop"], 0, COP_BOUND)):
         raise ValueError("Invalid portfolio robustness scenario")
     return {field: value[field] for field in SCENARIO_FIELDS}
+
+
+def _missing_codes(value):
+    if (not isinstance(value, list) or len(value) > MAX_MISSING_CODES
+            or any(not isinstance(code, str) or not code
+                   or len(code) > MAX_CODE_LEN for code in value)
+            or len(set(value)) != len(value)):
+        raise ValueError("Invalid portfolio robustness missing codes")
+    return list(value)
 
 
 def _row(value):
@@ -71,43 +89,73 @@ def _row(value):
             or _IDENTITY.fullmatch(value["identity"]) is None
             or not _bounded_int(value["pareto_layer"], 1)):
         raise ValueError("Invalid portfolio robustness row")
-    _exact(value["scenarios"], SCENARIOS, "Invalid portfolio robustness scenarios")
+    _exact(value["scenarios"], SCENARIOS,
+           "Invalid portfolio robustness scenarios")
     return {
         "identity": value["identity"],
         "pareto_layer": value["pareto_layer"],
+        "missing_codes": _missing_codes(value["missing_codes"]),
         "scenarios": {name: _scenario(value["scenarios"][name]) for name in SCENARIOS},
     }
 
 
-def _positive(scenario):
-    contribution = scenario["E_CM_ship_cop"]
-    return contribution is not None and contribution > 0
+def _suffix(value):
+    if value is None:
+        return "unknown"
+    if value > 0:
+        return "positive"
+    if value == 0:
+        return "zero"
+    return "negative"
 
 
-def _cac_headroom_ok(scenario):
+def _headroom(value, baseline):
+    return None if value is None else value - baseline
+
+
+def _triple(scenario, detailed):
+    if not detailed:
+        return {
+            "E_CM_ship_cop": scenario["E_CM_ship_cop"],
+            "CAC_max_cop": scenario["CAC_max_cop"],
+            "r_star_bps": scenario["r_star_bps"],
+        }
     cac_max = scenario["CAC_max_cop"]
-    return cac_max is not None and cac_max >= scenario["planned_cac_cop"]
-
-
-def _refusal_headroom_ok(scenario):
     r_star = scenario["r_star_bps"]
-    return r_star is not None and r_star > scenario["refusal_bps"]
+    return {
+        "E_CM_ship_cop": scenario["E_CM_ship_cop"],
+        "CAC_max_cop": cac_max,
+        "r_star_bps": r_star,
+        "refusal_bps": scenario["refusal_bps"],
+        "planned_cac_cop": scenario["planned_cac_cop"],
+        "cac_headroom_cop": _headroom(cac_max, scenario["planned_cac_cop"]),
+        "refusal_headroom_bps": _headroom(r_star, scenario["refusal_bps"]),
+        "cac_max_nonpositive": cac_max is not None and cac_max <= 0,
+        "r_star_negative": r_star is not None and r_star < 0,
+    }
 
 
-def _kept(scenario):
-    return (_positive(scenario) and _cac_headroom_ok(scenario)
-            and _refusal_headroom_ok(scenario))
-
-
-def _conservative_reasons(scenario):
-    return [
-        "conservative-positive-contribution" if _positive(scenario)
-        else "conservative-negative-contribution",
-        "conservative-cac-headroom" if _cac_headroom_ok(scenario)
-        else "conservative-cac-exceeded",
-        "conservative-refusal-headroom" if _refusal_headroom_ok(scenario)
-        else "conservative-refusal-exceeded",
-    ]
+def _reasons(row):
+    reasons = set()
+    if row["missing_codes"]:
+        reasons.add("missing-codes-present")
+    for name in SCENARIOS:
+        if row["scenarios"][name]["status"] != "computed":
+            reasons.add(f"scenario-not-computed:{name}")
+    for name in DETAILED_SCENARIOS:
+        scenario = row["scenarios"][name]
+        cac_headroom = _headroom(
+            scenario["CAC_max_cop"], scenario["planned_cac_cop"])
+        refusal_headroom = _headroom(
+            scenario["r_star_bps"], scenario["refusal_bps"])
+        reasons.add(f"{name}-contribution-{_suffix(scenario['E_CM_ship_cop'])}")
+        reasons.add(f"{name}-cac-headroom-{_suffix(cac_headroom)}")
+        if scenario["CAC_max_cop"] is not None and scenario["CAC_max_cop"] <= 0:
+            reasons.add(f"{name}-cac-max-nonpositive")
+        reasons.add(f"{name}-refusal-headroom-{_suffix(refusal_headroom)}")
+        if scenario["r_star_bps"] is not None and scenario["r_star_bps"] < 0:
+            reasons.add(f"{name}-r-star-negative")
+    return sorted(reasons)
 
 
 def _incomplete(scenarios):
@@ -118,9 +166,44 @@ def _incomplete(scenarios):
                for scenario in scenarios.values())
 
 
-def classify(rows, *, policy):
-    """Classify portfolio rows by conservative/base scenario robustness."""
-    checked_policy = _policy(policy)
+def _passes_priority(scenario):
+    cac_max = scenario["CAC_max_cop"]
+    r_star = scenario["r_star_bps"]
+    return (
+        scenario["E_CM_ship_cop"] > 0
+        and cac_max - scenario["planned_cac_cop"] > 0
+        and r_star - scenario["refusal_bps"] > 0
+        and cac_max > 0
+        and r_star >= 0
+    )
+
+
+def _classify_row(row):
+    scenarios = row["scenarios"]
+    if row["missing_codes"] or _incomplete(scenarios):
+        classification = "C"
+    elif all(scenarios[name]["E_CM_ship_cop"] == 0 for name in SCENARIOS):
+        classification = "D"
+    elif all(_passes_priority(scenarios[name]) for name in DETAILED_SCENARIOS):
+        classification = "A"
+    else:
+        classification = "B"
+    return {
+        "identity": row["identity"],
+        "pareto_layer": row["pareto_layer"],
+        "classification": classification,
+        "category": CATEGORIES[classification],
+        "reasons": _reasons(row),
+        "triples": {
+            "conservative": _triple(scenarios["conservative"], True),
+            "base": _triple(scenarios["base"], True),
+            "favorable": _triple(scenarios["favorable"], False),
+        },
+    }
+
+
+def classify(rows):
+    """Classify portfolio rows into categories A-D. Scenarios are hypotheses."""
     if not isinstance(rows, list) or len(rows) > MAX_ROWS:
         raise ValueError("Invalid portfolio robustness rows")
     validated = []
@@ -137,52 +220,19 @@ def classify(rows, *, policy):
     by_layer_counts = {}
     out_rows = []
     for row in validated:
-        conservative = row["scenarios"]["conservative"]
-        base = row["scenarios"]["base"]
-        if (row["pareto_layer"] >= checked_policy["min_layer"]
-                and _incomplete(row["scenarios"])):
-            classification = "insufficient_data"
-            reasons = ["missing_cost_data"]
-        elif _kept(conservative):
-            classification = "robust_favorable"
-            reasons = _conservative_reasons(conservative)
-        else:
-            classification = "base_only" if _kept(base) else "not_favorable"
-            reasons = _conservative_reasons(conservative)
-            reasons.append("base-positive-contribution" if _positive(base)
-                           else "base-negative-contribution")
+        out_row = _classify_row(row)
+        classification = out_row["classification"]
         counts[classification] += 1
-        layer_counts = by_layer_counts.setdefault(row["pareto_layer"], {})
-        layer_counts[classification] = layer_counts.get(classification, 0) + 1
-        cac_max = conservative["CAC_max_cop"]
-        r_star = conservative["r_star_bps"]
-        out_rows.append({
-            "identity": row["identity"],
-            "pareto_layer": row["pareto_layer"],
-            "classification": classification,
-            "reasons": reasons,
-            "kept": classification == "robust_favorable",
-            "conservative": {
-                "E_CM_ship_cop": conservative["E_CM_ship_cop"],
-                "CAC_max_cop": cac_max,
-                "r_star_bps": r_star,
-                "refusal_bps": conservative["refusal_bps"],
-                "planned_cac_cop": conservative["planned_cac_cop"],
-                "cac_headroom_cop": (cac_max - conservative["planned_cac_cop"]
-                                     if cac_max is not None else None),
-                "refusal_headroom_bps": (r_star - conservative["refusal_bps"]
-                                         if r_star is not None else None),
-            },
-        })
+        layer_counts = by_layer_counts.setdefault(
+            row["pareto_layer"], {name: 0 for name in CLASSIFICATIONS})
+        layer_counts[classification] += 1
+        out_rows.append(out_row)
 
     by_layer = {
-        layer: {name: by_layer_counts[layer][name] for name in CLASSIFICATIONS
-                if name in by_layer_counts[layer]}
-        for layer in sorted(by_layer_counts)
+        layer: by_layer_counts[layer] for layer in sorted(by_layer_counts)
     }
     return {
         "schema": SCHEMA,
-        "policy": checked_policy,
         "rows": out_rows,
         "counts": counts,
         "by_layer": by_layer,
