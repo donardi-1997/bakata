@@ -330,6 +330,77 @@ class CensusReleaseTests(unittest.TestCase):
         print(json.dumps({"state": "CENSUS_ARCHIVE_CUT_RESUME_FIXTURES_PASS",
                           "activation": False}), flush=True)
 
+    def test_controller_partial_inspect_and_quarantine(self):
+        # CORTE-4: partial namespace is diagnosed by step and quarantined
+        # explicitly (rename + receipt) before any fresh prepare; a
+        # complete namespace is never quarantined into a reissue.
+        from research_catalog_controller_pki import (
+            prepare, inspect_partial, quarantine_partial,
+            ISSUER, IDENTITY, STAGING)
+        now = datetime.now(timezone.utc)
+        approval = {"approval_ref": "synthetic-fixture-only"}
+
+        class Interrupted(Exception):
+            pass
+
+        for phase, expected_state in (("reserved", "reserved"),
+                                      ("staged", "staged"),
+                                      ("issuer-published", "issuer-published"),
+                                      ("client-published", "client-published-no-receipt")):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temp:
+                base = Path(temp).resolve()
+                empty = inspect_partial(base)
+                self.assertEqual(empty["state"], "namespace-empty")
+                with self.assertRaises(ValueError):
+                    quarantine_partial(base, "op-quar-empty", "approval-quar")
+                def fault(at):
+                    if at == phase:
+                        raise Interrupted()
+                with self.assertRaises(Interrupted):
+                    prepare(base, approval, now, fault=fault)
+                diag = inspect_partial(base)
+                self.assertEqual(diag["state"], expected_state, diag)
+                with self.assertRaisesRegex(ValueError, "quarantine"):
+                    prepare(base, approval, now)
+                preserved = {}
+                for rel in (Path(ISSUER)/"ca.pem",):
+                    p = base/rel
+                    if p.is_file():
+                        preserved[rel] = p.read_bytes()
+                    sp = base/STAGING/rel
+                    if sp.is_file():
+                        preserved[rel] = sp.read_bytes()
+                receipt = quarantine_partial(base, "op-quar-1", "approval-quar")
+                self.assertEqual(receipt["state"],
+                                 "CENSUS_CONTROLLER_PKI_PARTIAL_QUARANTINED")
+                self.assertEqual(receipt["diagnosis_state"], expected_state)
+                self.assertTrue(receipt["moved"])
+                for name in (STAGING, ISSUER, IDENTITY):
+                    self.assertFalse((base/name).exists(), name)
+                quar = base/".quarantine-op-quar-1-receipt.json"
+                self.assertTrue(quar.is_file())
+                self.assertEqual(json.loads(quar.read_text()), receipt)
+                for rel, raw in preserved.items():
+                    found = [p for n in (STAGING, ISSUER, IDENTITY)
+                             for p in (base/f".quarantine-op-quar-1-{n}").rglob(rel.name)
+                             if p.is_file() and p.read_bytes() == raw]
+                    self.assertTrue(found, rel)
+                fresh = prepare(base, approval, now)
+                self.assertEqual(fresh["state"], "CENSUS_CONTROLLER_PKI_LOCAL_PASS")
+        # Complete namespace: inspect says complete; quarantine refuses.
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            prepare(base, approval, now)
+            diag = inspect_partial(base)
+            self.assertEqual(diag["state"], "complete")
+            self.assertTrue(diag["installed_verified"])
+            with self.assertRaisesRegex(ValueError, "complete"):
+                quarantine_partial(base, "op-quar-complete", "approval-quar")
+            with self.assertRaises(ValueError):
+                prepare(base, approval, now)
+        print(json.dumps({"state": "CENSUS_CONTROLLER_QUARANTINE_FIXTURES_PASS",
+                          "activation": False}), flush=True)
+
     def test_controller_pki_isolated_issuance(self):
         from research_catalog_controller_pki import prepare, verify_on_disk, ISSUER, IDENTITY, STAGING
         now = datetime.now(timezone.utc)
