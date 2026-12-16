@@ -431,7 +431,8 @@ final class FunnelPanel
         foreach (['G0','G1','G2'] as $gate) {
             if (array_key_exists($gate,$gates)) {
                 $gv=$gates[$gate];
-                $text=is_bool($gv)?($gv?'Pasa':'No pasa'):(string)$gv;
+                $gateLabels=['pass'=>'Pasa','fail'=>'No pasa','not_configured'=>'Sin configurar'];
+                $text=is_bool($gv)?($gv?'Pasa':'No pasa'):($gateLabels[(string)$gv]??(string)$gv);
                 echo '<tr><th scope="row">Compuerta '.$gate.'</th><td>'.esc_html($text).'</td></tr>';
             }
         }
@@ -472,7 +473,7 @@ final class FunnelPanel
                 echo '<p class="bk-muted">BOS: '.esc_html((string)($bosDetail['primary_class']??'')).' · Componentes faltantes: '.esc_html(implode(', ',array_map('strval',is_array($bosDetail['missing_components']??null)?$bosDetail['missing_components']:[]))).'</p>';
             }
         }
-        echo '<p class="bk-muted">Referencia de datos: etapa 2 sobre precalificación · Autorización comercial: '.esc_html(($record['commercial_authorized']??true)===true?'sí':'no').'.</p>';
+        echo '<p class="bk-muted">Referencia de datos: etapa 2 sobre precalificación · Autorización comercial: '.esc_html(($record['commercial_authorized']??false)===true?'sí':'no').'.</p>';
     }
 
     /** Read-only observed ranking publication; never a coverage or sale claim. */
