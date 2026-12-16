@@ -14,6 +14,9 @@ final class VisibleCatalogPanel
     private const CATALOG_REFERENCE=9999;
     private const ACTION='bakata_visible_catalog_save';
     private const MAX_ROWS=100000;
+    // Hard latest-identities ceiling already enforced fail-closed by
+    // VisibleCatalogQuality::LIMIT and VisibleCatalogExport::LIMIT (10000).
+    private const MAX_LATEST=10000;
     private const FIELDS=['external_id','sku','title','display_price','suggested_price','display_stock','category','warehouse','store'];
     private const V2_FIELDS=['external_id','sku','title','display_price','suggested_price','display_stock','category','warehouse','store','supplier_store_id'];
     public static function register(): void
@@ -83,6 +86,36 @@ final class VisibleCatalogPanel
         global $wpdb;
         return $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s',$wpdb->esc_like($table)))===$table;
     }
+    /**
+     * Plane of one decoded/stored payload: 'v1' (session shape, nine fields),
+     * 'v2' (host shape, ten fields with a pattern-valid supplier_store_id), or
+     * null when provenance is indeterminate (shape, digest or identity incoherent).
+     */
+    private static function planeOfPayload(mixed $payload,mixed $digest,mixed $identity): ?string
+    {
+        if (!is_string($payload)||!is_string($digest)||!is_string($identity)) return null;
+        if (!hash_equals(hash('sha256',$payload),$digest)) return null;
+        try {$data=json_decode($payload,true,12,JSON_THROW_ON_ERROR);}catch (\JsonException) {return null;}
+        if (!is_array($data)) return null;
+        $keys=array_keys($data);sort($keys);
+        $v1=self::FIELDS;$v2=self::V2_FIELDS;sort($v1);sort($v2);
+        $externalId=$data['external_id']??null;$store=$data['store']??null;
+        if (!is_string($externalId)||preg_match('/\A[1-9][0-9]{0,29}\z/D',$externalId)!==1
+            ||!is_string($store)||trim($store)==='') return null;
+        if (!hash_equals(hash('sha256',json_encode([$store,$externalId],JSON_THROW_ON_ERROR)),$identity)) return null;
+        if ($keys===$v1) return 'v1';
+        if ($keys===$v2) return is_string($data['supplier_store_id']??null)&&preg_match('/\A[1-9][0-9]{0,9}\z/D',$data['supplier_store_id'])===1?'v2':null;
+        return null;
+    }
+    /** Pattern-valid supplier_store_id of a v2 payload, or null when undeterminable. */
+    private static function supplierOfPayload(mixed $payload): ?string
+    {
+        if (!is_string($payload)) return null;
+        try {$data=json_decode($payload,true,12,JSON_THROW_ON_ERROR);}catch (\JsonException) {return null;}
+        if (!is_array($data)) return null;
+        $supplier=$data['supplier_store_id']??null;
+        return is_string($supplier)&&preg_match('/\A[1-9][0-9]{0,9}\z/D',$supplier)===1?$supplier:null;
+    }
     public static function persist(array $rows,int $operator): array
     {
         global $wpdb;
@@ -103,6 +136,55 @@ final class VisibleCatalogPanel
             $tx=true;
             $count=$wpdb->get_var("SELECT COUNT(*) FROM `$table`");
             if ($count===null) throw new \RuntimeException('Count');
+            // D9 barrier (P4) + latest capacity gate (P5), inside the GET_LOCK
+            // and transaction above; nothing is compared outside this lock.
+            // Reject the whole batch (rollback in finally, zero inserts) when
+            // provenance is indeterminate, the batch mixes planes, or any
+            // existing row for a batch identity is of the other/indeterminate
+            // plane (hence a latest of the other plane always rejects).
+            // Invariant: every identity keeps all its rows in one plane (v1 or
+            // v2) and, when v2, a single supplier_store_id fixed by its first
+            // write; a batch mixing planes or suppliers on an identity rejects.
+            // P5: COUNT(DISTINCT identity) is the current latest count; the
+            // table is append-only so host sweep removals never free quota.
+            // Only growth beyond MAX_LATEST rejects: replay/update of existing
+            // identities contributes zero new latest and never counts double.
+            if ($rows!==[]) {
+                $batchPlane=null;$batchIdentities=[];$batchSupplier=[];
+                foreach ($rows as $r) {
+                    $plane=is_array($r)?self::planeOfPayload($r['payload']??null,$r['digest']??null,$r['identity']??null):null;
+                    if ($plane===null) throw new \InvalidArgumentException('D9-PLANE-MIX');
+                    if ($batchPlane===null) $batchPlane=$plane;
+                    elseif ($plane!==$batchPlane) throw new \InvalidArgumentException('D9-PLANE-MIX');
+                    if ($plane==='v2') {
+                        $supplier=is_array($r)?self::supplierOfPayload($r['payload']??null):null;
+                        if ($supplier===null) throw new \InvalidArgumentException('D9-PLANE-MIX');
+                        if (isset($batchSupplier[$r['identity']])&&$batchSupplier[$r['identity']]!==$supplier)
+                            throw new \InvalidArgumentException('D9-PLANE-MIX');
+                        $batchSupplier[$r['identity']]=$supplier;
+                    }
+                    $batchIdentities[$r['identity']]=true;
+                }
+                $latest=$wpdb->get_var("SELECT COUNT(DISTINCT identity) FROM `$table`");
+                if ($latest===null||$wpdb->last_error!=='') throw new \RuntimeException('Count');
+                $newIdentities=0;
+                foreach (array_keys($batchIdentities) as $identity) {
+                    $existing=$wpdb->get_results($wpdb->prepare("SELECT payload,digest FROM `$table` WHERE identity=%s",$identity),ARRAY_A);
+                    if (!is_array($existing)||$wpdb->last_error!=='') throw new \RuntimeException('Read');
+                    if ($existing===[]) {++$newIdentities;continue;}
+                    foreach ($existing as $stored) {
+                        $storedPlane=is_array($stored)?self::planeOfPayload($stored['payload']??null,$stored['digest']??null,$identity):null;
+                        if ($storedPlane===null||$storedPlane!==$batchPlane) throw new \InvalidArgumentException('D9-PLANE-MIX');
+                        if ($batchPlane==='v2') {
+                            $storedSupplier=is_array($stored)?self::supplierOfPayload($stored['payload']??null):null;
+                            if ($storedSupplier===null||$storedSupplier!==($batchSupplier[$identity]??null))
+                                throw new \InvalidArgumentException('D9-PLANE-MIX');
+                        }
+                    }
+                }
+                if ($newIdentities>0&&(int)$latest+$newIdentities>self::MAX_LATEST)
+                    throw new \InvalidArgumentException('CAPACITY-WP-LATEST');
+            }
             $inserted=0;$replayed=0;
             foreach ($rows as $r) {
                 $digest=$wpdb->get_var($wpdb->prepare("SELECT digest FROM `$table` WHERE identity=%s AND observed_at=%s",$r['identity'],$r['observed_at']));

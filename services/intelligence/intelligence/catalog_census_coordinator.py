@@ -14,11 +14,12 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+import subprocess
 import time
 
 from .dropify_capture import durable, policy, read_record
 from .dropify_catalog import MAX_BYTES
-from .dropify_bridge import decode
+from .dropify_bridge import APP_ID as BRIDGE_APP_ID, decode
 from .dropify_census import audit
 from .research_local_autocensus import _lock
 from .research_local_history import changed
@@ -34,6 +35,7 @@ MAX_WINDOW = 10
 MAX_SEED_BYTES = 32 * 1024 * 1024
 REFERENCE_TOTAL = 9999
 STATUS_SCHEMA = "bakata-catalog-capture-status-v1"
+PRISTINE_SCHEMA = "bakata-census-pristine-v1"
 MAX_HISTORY = 20
 STATUS_AWS_SERVICES = ("sts", "rolesanywhere", "scheduler", "secretsmanager")
 
@@ -77,6 +79,195 @@ def initialize(root, *, name, archive, now):
                   "authorized_goal": None}
         r._txn(r._put(KEY, None, state))
     return status(root, now=now)
+
+
+def verify_empty_bridge(archive, *, state=None):
+    """SHA-256 of a native bridge proven empty and intact; else ValueError.
+
+    PRISTINE bootstrap only: private regular file, pinned dev/inode when a
+    checkpoint state is given, SQLite integrity ok, native application_id/
+    user_version, and zero pages/observations (and their dependent rows).
+    """
+    archive = Path(archive)
+    try:
+        info = archive.lstat()
+    except OSError as error:
+        raise ValueError("Pristine bridge archive required") from error
+    if (archive.is_symlink() or not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1):
+        raise ValueError("Pristine bridge archive required")
+    if state is not None and (info.st_dev, info.st_ino) != (
+            state.get("archive_device"), state.get("archive_inode")):
+        raise ValueError("Archive identity changed")
+    try:
+        with closing(sqlite3.connect(archive.as_uri()+"?mode=ro", uri=True)) as db:
+            if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise ValueError("Archive integrity failure")
+            if (db.execute("PRAGMA application_id").fetchone()[0] != BRIDGE_APP_ID
+                    or db.execute("PRAGMA user_version").fetchone()[0] != 1):
+                raise ValueError("Native bridge archive required")
+            tables = {row[0] for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"pages", "observations", "page_rows", "score_links"} <= tables:
+                raise ValueError("Native bridge archive required")
+            for table in ("pages", "observations", "page_rows", "score_links"):
+                if db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] != 0:
+                    raise ValueError("Pristine bridge must be empty")
+    except sqlite3.Error as error:
+        raise ValueError("Pristine bridge archive required") from error
+    digest = hashlib.sha256()
+    with archive.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def pristine_source_ref(*, checkpoint_name, archive_sha256, source_commit):
+    """Canonical 64-hex source_ref for page 1 (PilotLedger _plan format).
+
+    sha256 over storage.encode() (sorted keys, fixed separators) of
+    {schema, checkpoint_name, archive_sha256, source_commit}, where
+    archive_sha256 is the verified empty-bridge digest above and
+    source_commit is the executing census release SHA. The 40-hex commit
+    itself is not the digest; no WP request provenance is invented here
+    (the WP request is a separate tick gate, not an input to this digest).
+    Deterministic for a given checkpoint/bridge/release, so an allowed
+    retry after abandon-before-provider derives the same source_ref.
+    """
+    if (not isinstance(checkpoint_name, str)
+            or not re.fullmatch(r"catalog-[a-z0-9-]{1,40}", checkpoint_name)
+            or not re.fullmatch(r"[0-9a-f]{64}", archive_sha256 or "")
+            or not re.fullmatch(r"[0-9a-f]{40}", source_commit or "")):
+        raise ValueError("Pristine source evidence required")
+    canonical = {"schema": PRISTINE_SCHEMA, "checkpoint_name": checkpoint_name,
+                 "archive_sha256": archive_sha256, "source_commit": source_commit}
+    return hashlib.sha256(encode(canonical).encode()).hexdigest()
+
+
+def _git_file_head(root):
+    """HEAD commit read from .git files (linked worktrees included), or None."""
+    dotgit = root/".git"
+    gitdirs = []
+    try:
+        if dotgit.is_file():
+            for line in dotgit.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("gitdir:"):
+                    raw = line.split(":", 1)[1].strip()
+                    candidate = Path(raw)
+                    if not candidate.is_absolute():
+                        candidate = (root/candidate).resolve()
+                    gitdirs.append(candidate)
+                    drive = re.match(r"([A-Za-z]):/(.*)\Z", raw, re.DOTALL)
+                    if drive:  # Windows worktree gitdir seen from WSL/Linux
+                        gitdirs.append(Path("/mnt")/drive.group(1).lower()
+                                       /drive.group(2))
+                    break
+        elif dotgit.is_dir():
+            gitdirs.append(dotgit)
+    except OSError:
+        return None
+    for gitdir in gitdirs:
+        bases = [gitdir]
+        try:
+            common = (gitdir/"commondir").read_text(
+                encoding="utf-8", errors="ignore").strip()
+            if common:
+                common_path = Path(common)
+                bases.append(common_path if common_path.is_absolute()
+                             else (gitdir/common_path).resolve())
+        except OSError:
+            pass
+        for base in bases:
+            try:
+                head = (base/"HEAD").read_text(
+                    encoding="utf-8", errors="ignore").strip()
+            except OSError:
+                continue
+            if re.fullmatch(r"[0-9a-f]{40}", head):
+                return head
+            if not head.startswith("ref:"):
+                continue
+            ref = head[4:].strip()
+            for reference_base in bases:
+                loose = reference_base/ref
+                try:
+                    value = loose.read_text(encoding="utf-8", errors="ignore").strip()
+                except OSError:
+                    value = ""
+                if re.fullmatch(r"[0-9a-f]{40}", value):
+                    return value
+                try:
+                    packed = (reference_base/"packed-refs").read_text(
+                        encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                for packed_line in packed.splitlines():
+                    fields = packed_line.split()
+                    if len(fields) == 2 and fields[1] == ref \
+                            and re.fullmatch(r"[0-9a-f]{40}", fields[0]):
+                        return fields[0]
+            break
+    return None
+
+
+def _executing_source_commit(injected=None):
+    """Executing census release SHA: release-dir name, else git HEAD of tree.
+
+    ``injected`` is the test-only seam: callers that explicitly construct
+    the coordinator/tick with a 40-hex commit (the Docker fixture, which
+    ships no ``.git``) supply it; production callers never pass it and
+    keep the fail-closed filesystem/git resolution below. An injected
+    value that is not exactly 40-hex is rejected like a missing source.
+    """
+    if injected is not None:
+        if not isinstance(injected, str) \
+                or not re.fullmatch(r"[0-9a-f]{40}", injected):
+            raise ValueError("Verified executing source commit required")
+        return injected
+    path = Path(__file__).resolve()
+    for parent in path.parents:
+        if re.fullmatch(r"[0-9a-f]{40}", parent.name):
+            return parent.name
+    for parent in path.parents:
+        if (parent/".git").exists() or (parent/"infra"/"research-worker").is_dir():
+            commit = _git_file_head(parent)
+            if commit:
+                return commit
+            try:
+                result = subprocess.run(
+                    ["git", "-C", str(parent), "rev-parse", "HEAD"],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    timeout=10, check=False)
+            except (OSError, subprocess.SubprocessError):
+                result = None
+            if result is not None:
+                commit = result.stdout.decode("ascii", "ignore").strip()
+                if result.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", commit):
+                    return commit
+            break
+    raise ValueError("Verified executing source commit required")
+
+
+def verify_pristine_claim(active, *, executing_source_commit=None):
+    """Re-verify an initial (predecessorless) runtime claim; no side effects."""
+    plan = active.get("plan") if isinstance(active, dict) else None
+    initial = active.get("initial") if isinstance(active, dict) else None
+    if (not isinstance(active, dict) or active.get("kind") != "runtime"
+            or active.get("predecessor_ledger") is not None
+            or not isinstance(plan, dict) or not isinstance(initial, dict)
+            or plan.get("first") != 1 or plan.get("store") != "1"
+            or type(plan.get("last")) is not int or not 1 <= plan["last"] <= MAX_WINDOW
+            or initial.get("schema") != PRISTINE_SCHEMA
+            or initial.get("source_ref") != plan.get("source_ref")):
+        raise ValueError("Pristine claim required for predecessorless window")
+    digest = verify_empty_bridge(initial.get("archive") or "")
+    expected = pristine_source_ref(
+        checkpoint_name=initial.get("checkpoint_name"),
+        archive_sha256=digest,
+        source_commit=_executing_source_commit(executing_source_commit))
+    if digest != initial.get("archive_sha256") or expected != initial.get("source_ref"):
+        raise ValueError("Pristine claim evidence changed")
+    return digest
 
 
 def window_key(number):
@@ -798,9 +989,66 @@ def reconcile_active(root, *, adapter, now):
     return status(root, now=now)
 
 
+def _pristine_claim(root, r, state, *, approved, count, until, now, days, goal, digest,
+                    request_check, executing_source_commit=None):
+    """Explicit initial claim for page 1; every failed gate keeps the old motive.
+
+    Caller (tick) has already returned awaiting-* for a missing/rejected WP
+    request or unapproved policy, so this branch only runs for a current
+    approved policy whose request_check passed. request_check=None here
+    means no WP request was verified at all, which PRISTINE never accepts.
+    """
+    import uuid
+    motive = "Adopt the verified predecessor before recurring continuation"
+    try:
+        if (state.get("windows") != 0 or state.get("next_page") != 1
+                or state.get("active") is not None
+                or approved.get("mode") != "initial" or request_check is None
+                or any(state.get(name) != 0 for name in
+                       ("pages_completed", "unique_products",
+                        "requests_observed", "requests_new"))
+                or os.path.lexists(root/"window-0001")):
+            raise ValueError(motive)
+        target = r._read(window_key(1))
+        if target is not None and not (
+                isinstance(target, dict) and target.get("state") == "abandoned"
+                and target.get("reason") == "aborted-before-provider"
+                and target.get("pages") == 0 and target.get("page_hashes") == []):
+            raise ValueError(motive)
+        archive_sha256 = verify_empty_bridge(Path(state["archive"]), state=state)
+        source_ref = pristine_source_ref(
+            checkpoint_name=state.get("name"), archive_sha256=archive_sha256,
+            source_commit=_executing_source_commit(executing_source_commit))
+    except ValueError as error:
+        if str(error) == motive:
+            raise
+        raise ValueError(motive) from error
+    except (KeyError, TypeError, OSError, sqlite3.Error) as error:
+        raise ValueError(motive) from error
+    plan = policy("pilot-"+uuid.uuid4().hex[:16], "1", 1, count, until,
+                  approved["approval_ref"], source_ref)
+    active = {"kind": "runtime", "plan": plan, "directory": "window-0001",
+              "reserved": count, "charged_days": days, "started_at": now,
+              "interval_seconds": approved["interval_seconds"],
+              "goal_target": goal, "policy_digest": digest,
+              "predecessor_ledger": None,
+              "initial": {"schema": PRISTINE_SCHEMA,
+                          "checkpoint_name": state["name"],
+                          "archive": str(state["archive"]),
+                          "archive_sha256": archive_sha256,
+                          "source_ref": source_ref}}
+    return active
+
+
 def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_check=None,
-         control_check=None):
-    """One durable bounded tick; no implicit deployment/identity/transport."""
+         control_check=None, executing_source_commit=None):
+    """One durable bounded tick; no implicit deployment/identity/transport.
+
+    ``executing_source_commit`` is the test-only injection seam forwarded
+    to the pristine claim (see ``_executing_source_commit``); production
+    entry points never pass it, so page 1 stays fail-closed on the
+    executing release/git source there.
+    """
     root = private_root(root)
     clock = (lambda: now) if clock is None else clock
     with _lock(root), ledger(root) as r:
@@ -852,19 +1100,25 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
             return {**result, "tick_state": "authorization-budget-or-deadline-limit",
                     "next_update": None}
         if not state["windows"]:
-            raise ValueError("Adopt the verified predecessor before recurring continuation")
-        previous = r._read(window_key(state["windows"]))
-        if not previous.get("pilot_ledger"):
-            raise ValueError("Exact closed predecessor ledger required")
-        import uuid
-        prior_plan = json.loads(read_record(root/previous["directory"]/"run.json", 8192))
-        plan = policy("pilot-"+uuid.uuid4().hex[:16], "1", state["next_page"],
-                      state["next_page"]+count-1, until, approved["approval_ref"], prior_plan["source_ref"])
-        active = {"kind": "runtime", "plan": plan, "directory": f"window-{state['windows']+1:04d}",
-                  "reserved": count, "charged_days": days, "started_at": now,
-                  "interval_seconds": approved["interval_seconds"],
-                  "goal_target": goal, "policy_digest": digest,
-                  "predecessor_ledger": previous["pilot_ledger"]}
+            # PRISTINE page 1 only via _pristine_claim gates; any failure
+            # rejects before reserving with the pre-existing motive.
+            active = _pristine_claim(root, r, state, approved=approved, count=count,
+                                     until=until, now=now, days=days, goal=goal,
+                                     digest=digest, request_check=request_check,
+                                     executing_source_commit=executing_source_commit)
+        else:
+            previous = r._read(window_key(state["windows"]))
+            if not previous.get("pilot_ledger"):
+                raise ValueError("Exact closed predecessor ledger required")
+            import uuid
+            prior_plan = json.loads(read_record(root/previous["directory"]/"run.json", 8192))
+            plan = policy("pilot-"+uuid.uuid4().hex[:16], "1", state["next_page"],
+                          state["next_page"]+count-1, until, approved["approval_ref"], prior_plan["source_ref"])
+            active = {"kind": "runtime", "plan": plan, "directory": f"window-{state['windows']+1:04d}",
+                      "reserved": count, "charged_days": days, "started_at": now,
+                      "interval_seconds": approved["interval_seconds"],
+                      "goal_target": goal, "policy_digest": digest,
+                      "predecessor_ledger": previous["pilot_ledger"]}
         charges = dict(state["budget_days"])
         for day in days:
             charges[day] = charges.get(day, 0)+count
