@@ -137,8 +137,42 @@ def historical_tables():
     return tables
 
 
-def select_commerce(rows):
-    """Pure: exact legacy pair or the verified composite runtime; never a mix."""
+def release_from_admission(admission):
+    """Release directory bound to an already-verified reader admission.
+
+    The caller obtains ``admission`` from ``reader_admission.verify()``
+    (services/intelligence/intelligence/reader_admission.py:116-120), which
+    pin-checks the manifest bytes through ``composite_runtime.verify()``
+    (composite_runtime.py:87-93) before this pure selector receives the
+    resulting release path. Keeping that verification in the caller is what
+    lets ``select_commerce`` stay a pure function of synthetic rows/objects.
+    """
+    try:
+        manifest=Path(admission["composite_runtime"]["manifest"])
+    except (AttributeError,KeyError,TypeError):
+        raise ValueError("Admitted composite release outside custody") from None
+    require(manifest.name==upstream.MANIFEST and manifest.parent.parent==RELEASES
+            and upstream.RELEASE_NAME.fullmatch(manifest.parent.name),
+            "Admitted composite release outside custody")
+    return manifest.parent
+
+
+def _require_admitted_release(value):
+    require(isinstance(value,(str,Path)),"Admitted composite release outside custody")
+    release=Path(value)
+    require(release.is_absolute() and release.parent==RELEASES
+            and upstream.RELEASE_NAME.fullmatch(release.name),
+            "Admitted composite release outside custody")
+    return release
+
+
+def select_commerce(rows,networks=None,admitted_release=None):
+    """Pure: exact legacy pair or the verified composite runtime; never a mix.
+
+    Composite selection additionally requires the inspected network objects
+    (``networks`` by name) and the admitted release directory verified by
+    the caller; legacy precedence is unchanged and ignores both.
+    """
     require(isinstance(rows,list) and rows,"Commercial runtime unavailable")
     named={row["Name"].lstrip("/"):row for row in rows}
     legacy={name:named[name] for name in COMMERCIAL if name in named}
@@ -150,11 +184,15 @@ def select_commerce(rows):
                     "Commercial health not confirmed")
         return {"mode":"legacy","containers":{name:{"id":legacy[name]["Id"],
                 "started_at":legacy[name]["State"]["StartedAt"]} for name in COMMERCIAL}}
-    # D1: the composite consumer is identified by its mounts, not by the
-    # bakata.purpose label, which the deployed cutover runtime does not carry.
-    # Every structural check below (unique WP/DB, running, no published
-    # ports, RW data volume, RO code bind from one release, Control
-    # primary/C1 network profile) remains mandatory.
+    # D1 efectiva: the composite consumer is identified by its mounts, not
+    # by the bakata.purpose label, which the deployed cutover runtime does
+    # not carry. Unlike the earlier D1, generic binds and network names no
+    # longer suffice: the caller must supply the inspected network objects
+    # and the release directory of the already-verified composite manifest.
+    # Every earlier structural check (unique WP/DB, running, no published
+    # ports, RW data volumes, RO code binds, DB only on the primary) remains.
+    require(isinstance(networks,dict),"Composite runtime network objects required")
+    admitted=_require_admitted_release(admitted_release)
     wp=[row for row in rows
         if any(mount["Destination"]=="/var/www/html" for mount in row.get("Mounts") or [])]
     require(len(wp)==1,"Ambiguous composite WordPress runtime")
@@ -166,21 +204,8 @@ def select_commerce(rows):
     data=[row for row in mounts if row["Destination"]=="/var/www/html"]
     require(len(data)==1 and data[0]["Type"]=="volume" and data[0]["RW"] is True,
             "Composite WordPress data volume mismatch")
-    code=[row for row in mounts if row["Destination"].startswith("/var/www/html/")]
-    require(code and all(row["Type"]=="bind" and row["RW"] is False for row in code),
-            "Composite WordPress code mount mismatch")
-    roots=set()
-    for row in code:
-        source=Path(row["Source"])
-        try:
-            parts=source.relative_to(RELEASES).parts
-        except ValueError:
-            raise ValueError("Composite WordPress release outside custody")
-        # A bind whose source is exactly the releases root has no release
-        # component; reject it explicitly instead of indexing an empty tuple.
-        require(parts,"Composite WordPress release outside custody")
-        roots.add(parts[0])
-    require(len(roots)==1,"Composite WordPress mixes releases")
+    # Exact code mounts are verified below, once the commerce (C1)
+    # attachment is known, because the PKI mount is only allowed then.
     db=[row for row in rows if any(mount["Destination"]=="/var/lib/mysql"
                                    for mount in row.get("Mounts") or [])]
     require(len(db)==1 and db[0]["State"]["Running"] is True,
@@ -188,27 +213,84 @@ def select_commerce(rows):
     db=db[0]
     require(not (db.get("HostConfig") or {}).get("PortBindings"),
             "Composite database publishes ports")
+    db_data=[row for row in (db.get("Mounts") or []) if row["Destination"]=="/var/lib/mysql"]
+    require(len(db_data)==1 and db_data[0]["Type"]=="volume" and db_data[0]["RW"] is True,
+            "Composite database data volume mismatch")
     require(wp["Id"]!=db["Id"],"Composite WordPress and database are the same container")
-    # Control 4 GB network profile, identified from container inspect with
-    # the exact constants and pure verifier of bakata_prod_upstream: the
-    # database sits only on the primary network, WordPress sits only there
-    # or there plus the exact C1 commerce endpoint, and both share that
-    # primary by NetworkID (not merely by equal network-name keys).
+    # Control 4 GB network profile: the database sits only on the primary
+    # network, WordPress sits only there or there plus the exact C1 commerce
+    # endpoint. Endpoint names alone never suffice: the inspected network
+    # objects must be the internal primary (by canonical NetworkID, exact
+    # members/subnet/IPAMs) and, when attached, the exact internal C1 object,
+    # reconciled through the pure verifiers of bakata_prod_upstream.
     wp_networks=(wp.get("NetworkSettings") or {}).get("Networks") or {}
     db_networks=(db.get("NetworkSettings") or {}).get("Networks") or {}
     require(isinstance(wp_networks,dict) and isinstance(db_networks,dict)
             and len(db_networks)==1,"Composite runtime network mismatch")
-    primary,db_endpoint=next(iter(db_networks.items()))
-    wp_endpoint=wp_networks.get(primary) if isinstance(wp_networks,dict) else None
-    require(primary==upstream.NETWORK and isinstance(db_endpoint,dict)
-            and bool(db_endpoint.get("NetworkID")) and isinstance(wp_endpoint,dict)
-            and wp_endpoint.get("NetworkID")==db_endpoint.get("NetworkID"),
-            "Composite runtime network mismatch")
     try:
-        upstream.require_network_profile(wp_networks)
-    except (ValueError,AttributeError,TypeError):
-        raise ValueError("Composite runtime network mismatch")
-    return {"mode":"composite","release":next(iter(roots)),
+        attached=upstream.require_network_profile(wp_networks)
+        require(not upstream.require_network_profile(db_networks),
+                "Composite runtime network mismatch")
+        require(set(networks)<={upstream.NETWORK,upstream.COMMERCE.network}
+                and upstream.NETWORK in networks
+                and (upstream.COMMERCE.network in networks)==attached,
+                "Composite runtime network mismatch")
+        primary_obj=networks[upstream.NETWORK]
+        addresses=upstream.require_primary_network(primary_obj,{
+            wp["Id"]:(str(wp["Name"]).lstrip("/"),wp_networks.get(upstream.NETWORK)),
+            db["Id"]:(str(db["Name"]).lstrip("/"),db_networks.get(upstream.NETWORK)),
+        })
+        commerce_obj=None
+        if attached:
+            commerce_obj=networks[upstream.COMMERCE.network]
+            upstream.require_commerce_network(commerce_obj)
+            upstream.require_commerce_endpoint(
+                commerce_obj,wp["Id"],wp_networks[upstream.COMMERCE.network])
+            require(set((commerce_obj.get("Containers") or {}).keys())=={wp["Id"]},
+                    "Composite runtime network mismatch")
+    except (ValueError,AttributeError,TypeError,KeyError):
+        raise ValueError("Composite runtime network mismatch") from None
+    # Exact WordPress mounts, mirroring upstream.resolve(): the RW data
+    # volume plus RO binds of themes and bakata-core (and optionally
+    # woocommerce-mercadopago) from the admitted release, and the C1 PKI
+    # mount only when attached to C1. Any other submount, a themes-only or
+    # unrelated bind, a bind from another release/root, the releases root
+    # itself, or a volume where a RO bind belongs is rejected. Source
+    # equality is exact, so ".."/symlink-style spellings cannot pass.
+    by_dest={}
+    for row in mounts:
+        require(row["Destination"] not in by_dest,"Composite WordPress code mount mismatch")
+        by_dest[row["Destination"]]=row
+    allowed={"/var/www/html"}
+    for relative in (*upstream.CODE_MOUNTS,*upstream.OPTIONAL_MOUNTS):
+        destination="/var/www/html/"+relative
+        if destination not in by_dest:
+            require(relative not in upstream.CODE_MOUNTS,
+                    "Composite WordPress code mount mismatch")
+            continue
+        allowed.add(destination)
+        row=by_dest[destination]
+        if isinstance(row.get("Source"),str) and Path(row["Source"])==RELEASES:
+            raise ValueError("Composite WordPress release outside custody")
+        require(row["Type"]=="bind" and row["RW"] is False
+                and row.get("Source")==str(admitted/relative),
+                "Composite WordPress code mount mismatch")
+    require((upstream.COMMERCE.mount_target in by_dest)==attached,
+            "Composite WordPress code mount mismatch")
+    if attached:
+        allowed.add(upstream.COMMERCE.mount_target)
+        try:
+            upstream.require_commerce_mount(by_dest[upstream.COMMERCE.mount_target])
+        except (ValueError,AttributeError,TypeError):
+            raise ValueError("Composite WordPress code mount mismatch") from None
+    require(set(by_dest)==allowed,"Composite WordPress code mount mismatch")
+    endpoints={upstream.NETWORK:{"wp":str(addresses[0]),"db":str(addresses[1])}}
+    if attached:
+        endpoints[upstream.COMMERCE.network]={"wp":upstream.COMMERCE.address}
+    return {"mode":"composite","release":admitted.name,"release_root":str(admitted),
+            "network_id":primary_obj["Id"],
+            "commerce_network_id":commerce_obj["Id"] if attached else None,
+            "endpoints":endpoints,
             "wp":{"id":wp["Id"],"name":wp["Name"],"started_at":wp["State"]["StartedAt"]},
             "db":{"id":db["Id"],"name":db["Name"],"started_at":db["State"]["StartedAt"]}}
 
@@ -292,7 +374,20 @@ def daemon():
     return data
 
 
-def commerce():
+def commerce(*,admitted_release=None):
+    """Fresh complete commerce reading: containers, network objects, release.
+
+    Legacy precedence is preserved before any admission/network reading.
+    For the composite runtime the inspected primary network object (and the
+    C1 object when a candidate references it) are fetched by name, and the
+    admitted release is the one bound to the manifest verified through
+    ``reader_admission.verify()`` unless the caller already verified it in
+    this same reading (``inspect_production``). The release must also be
+    the target of the ``/srv/bakata/current`` pointer
+    (``upstream.resolve_release()``); divergence is drift, never a choice.
+    Nothing is cached between calls, so a B5 post-install reading cannot
+    reuse a B4 observation as its snapshot.
+    """
     ids=command(*DOCKER,"container","ls","-q","--no-trunc").split()
     require(ids,"Commercial runtime unavailable")
     rows=[]
@@ -300,7 +395,26 @@ def commerce():
         obj=json.loads(command(*DOCKER,"container","inspect",ident))
         require(len(obj)==1,"Commercial identity mismatch")
         rows.append(obj[0])
-    return select_commerce(rows)
+    # Legacy precedence, exactly as in select_commerce: any legacy name
+    # routes to the legacy/partial-legacy decision without admission reads.
+    if any(str(row.get("Name","")).lstrip("/") in COMMERCIAL for row in rows):
+        return select_commerce(rows)
+    if admitted_release is None:
+        from intelligence.reader_admission import verify as verify_reader_admission
+        admitted_release=release_from_admission(verify_reader_admission())
+    admitted=_require_admitted_release(admitted_release)
+    require(upstream.resolve_release()==admitted,
+            "Admitted composite release differs from current pointer")
+    candidates={upstream.NETWORK}
+    if any(upstream.COMMERCE.network in ((row.get("NetworkSettings") or {}).get("Networks") or {})
+           for row in rows):
+        candidates.add(upstream.COMMERCE.network)
+    networks={}
+    for name in sorted(candidates):
+        obj=json.loads(command(*DOCKER,"network","inspect",name))
+        require(len(obj)==1,"Ambiguous commercial network")
+        networks[name]=obj[0]
+    return select_commerce(rows,networks=networks,admitted_release=admitted)
 
 
 def no_pilot():
@@ -312,7 +426,9 @@ def inspect_production():
     require(os.geteuid()==0,"Exact production host required")
     verify_production_host()
     from intelligence.reader_admission import verify as verify_reader_admission
-    verify_reader_admission()
+    # The verified admission is consumed here (not discarded): its manifest
+    # release binds both commerce readings below. See release_from_admission.
+    admitted=release_from_admission(verify_reader_admission())
     _directory(BASE,0,0,0o700)
     require(absent(BASE/"live-egress"),"Unexpected live egress state")
     require(absent(Path("/opt/bakata/research-boot")),"Release root already exists; review separately")
@@ -323,7 +439,7 @@ def inspect_production():
                 "Research creator not inactive")
     mode=research_state()
     initial_daemon=daemon()
-    initial_commerce=commerce()
+    initial_commerce=commerce(admitted_release=admitted)
     with ExitStack() as locks:
         first=second=None
         if mode=="reconcile":
@@ -338,7 +454,7 @@ def inspect_production():
             historical=historical_tables()
             require(research_state()=="first-install","Research state changed during preflight")
         no_pilot()
-        require(daemon()==initial_daemon and commerce()==initial_commerce,"Commercial runtime changed")
+        require(daemon()==initial_daemon and commerce(admitted_release=admitted)==initial_commerce,"Commercial runtime changed")
         require(absent(BASE/"live-egress"),"Live egress state changed")
         return {"state":"PRODUCTION_BOOT_MIGRATION_PREFLIGHT_PASS","mode":mode,
                 "guarded":first,"staged":second,"historical_tables":historical,

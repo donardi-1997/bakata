@@ -188,13 +188,25 @@ def docker_identity(run=subprocess.check_output):
 
 
 def commerce_identity(receipt, run=subprocess.check_output):
-    """Verify the receipt containers and the read-only composite release mount."""
+    """Verify the receipt containers and the read-only composite release mount.
+
+    Beyond IDs/StartedAt, the WordPress container must mount the exact
+    read-only bakata-core bind from the receipt's admitted release (a
+    themes-only or otherwise unrelated bind under the same root no longer
+    suffices). Receipts issued by the D1-efectiva preflight also bind the
+    primary network ID and endpoint IPs; when present they are re-checked
+    against the inspected containers.
+    """
     commerce = receipt["commerce"]
     if (not isinstance(commerce, dict) or commerce.get("mode") != "composite"
             or not isinstance(commerce.get("release"), str)
             or not isinstance(commerce.get("wp"), dict) or not isinstance(commerce.get("db"), dict)):
         raise ValueError("Unexpected commercial identity")
-    inspected = {}
+    releases = Path("/srv/bakata/releases")
+    release_root = Path(commerce["release_root"]) if commerce.get("release_root") else releases/commerce["release"]
+    if release_root.parent != releases or release_root.name != commerce["release"]:
+        raise ValueError("Commercial release changed")
+    inspected, rows = {}, {}
     for role in ("wp", "db"):
         expected = commerce[role]
         value = json.loads(run(["/usr/bin/docker", "inspect", expected["id"]],
@@ -205,11 +217,10 @@ def commerce_identity(receipt, run=subprocess.check_output):
             raise ValueError("Commercial container identity changed")
         inspected[role] = {"id": expected["id"], "name": expected["name"],
                            "started_at": expected["started_at"]}
-    wp = json.loads(run(["/usr/bin/docker", "inspect", commerce["wp"]["id"]],
-                        stderr=subprocess.DEVNULL, timeout=15))[0]
+        rows[role] = value
+    wp = rows["wp"]
     code = [mount for mount in wp.get("Mounts") or []
             if str(mount.get("Destination", "")).startswith("/var/www/html/")]
-    releases = Path("/srv/bakata/releases")
     roots = set()
     if not code or any(mount.get("Type") != "bind" or mount.get("RW") is not False
                       for mount in code):
@@ -221,6 +232,22 @@ def commerce_identity(receipt, run=subprocess.check_output):
             raise ValueError("Commercial release outside custody") from None
     if roots != {commerce["release"]}:
         raise ValueError("Commercial release changed")
+    core = [mount for mount in code
+            if mount.get("Destination") == WORDPRESS_PLUGIN_MOUNT]
+    if (len(core) != 1 or core[0].get("Source") != str(release_root/"wp-content/plugins/bakata-core")):
+        raise ValueError("Commercial bakata-core mount changed")
+    if commerce.get("network_id") is not None:
+        endpoints_receipt = commerce.get("endpoints") or {}
+        primary_name = next((name for name, ips in endpoints_receipt.items()
+                             if isinstance(ips, dict) and "db" in ips), None)
+        for role in ("wp", "db"):
+            nets = (rows[role].get("NetworkSettings") or {}).get("Networks") or {}
+            if primary_name is None or not isinstance(nets.get(primary_name), dict) \
+                    or nets[primary_name].get("NetworkID") != commerce["network_id"]:
+                raise ValueError("Commercial network identity changed")
+            receipt_ip = (endpoints_receipt.get(primary_name) or {}).get(role)
+            if receipt_ip is not None and nets[primary_name].get("IPAddress") != receipt_ip:
+                raise ValueError("Commercial network identity changed")
     return {"mode": "composite", "release": commerce["release"], **inspected}
 
 
@@ -436,7 +463,7 @@ class LiveCensusRuntime:
         return source.removeprefix("<?php\n")
 
     def _invoke_publisher(self, mode, payload):
-        container = wordpress_container()
+        container = wordpress_container(expected_id=_receipt_wp_id())
         result = subprocess.run(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "exec", "--user", "33:33", "-i", container,
             "php", "-d", "display_errors=0", "-d", "log_errors=0", "-d", "zend.exception_ignore_args=1",
             "-r", self._publisher_source(), "--", mode],
@@ -654,8 +681,37 @@ def valid_admin_request(request, approved, now):
             and now < approved["valid_until"] <= request["expires_at"])
 
 
-def wordpress_container():
-    """Resolve WordPress by mount, bound to the admitted composite runtime."""
+def _receipt_wp_id():
+    """WordPress container ID bound in the verified boot receipt.
+
+    Re-verified at the point of use (before any ``docker exec``): the boot
+    receipt must verify, and its commerce release must be the release of
+    the admitted composite manifest.
+    """
+    receipt = verify_boot_receipt()
+    commerce = receipt.get("commerce") if isinstance(receipt, dict) else None
+    wp = commerce.get("wp") if isinstance(commerce, dict) else None
+    ident = wp.get("id") if isinstance(wp, dict) else None
+    if not isinstance(ident, str) or not ident or not isinstance(commerce, dict) \
+            or not isinstance(commerce.get("release"), str):
+        raise ValueError("Boot receipt does not bind a WordPress container")
+    from .reader_admission import read as read_admission
+    admitted = Path(read_admission()["composite_runtime"]["manifest"]).parent
+    releases = Path("/srv/bakata/releases")
+    release_root = Path(commerce["release_root"]) if commerce.get("release_root") \
+        else releases/commerce["release"]
+    if release_root != admitted:
+        raise ValueError("Boot receipt release differs from admitted manifest release")
+    return ident
+
+
+def wordpress_container(expected_id=None):
+    """Resolve WordPress by mount, bound to the admitted composite runtime.
+
+    Callers that exec into the container must pass ``expected_id`` from the
+    verified boot receipt (see ``_receipt_wp_id``) so the container that
+    receives ``docker exec`` is exactly the admitted one.
+    """
     from .reader_admission import read as read_admission
     release = Path(read_admission()["composite_runtime"]["manifest"]).parent
     docker = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
@@ -673,7 +729,7 @@ def wordpress_container():
         if not isinstance(value, list):
             raise ValueError("Invalid mount inventory")
         mounts[ident] = value
-    return select_wordpress_container(mounts, release)
+    return select_wordpress_container(mounts, release, expected_id=expected_id)
 
 
 def require_admin_request(approved, now):
@@ -687,7 +743,7 @@ $_SERVER['HTTP_HOST']='bakata.store';$_SERVER['HTTPS']='on';$_SERVER['REQUEST_ME
 require '/var/www/html/wp-load.php';wp_set_current_user(1);
 echo json_encode(\Bakata\Core\Intelligence\VisibleCatalogPanel::censusRequest(time()),JSON_THROW_ON_ERROR);"""
     try:
-        container = wordpress_container()
+        container = wordpress_container(expected_id=_receipt_wp_id())
         result = subprocess.run(["/usr/bin/docker","--host","unix:///var/run/docker.sock",
             "exec","--user","33:33","-i",container,"php",
             "-d","display_errors=0","-d","log_errors=0","-r",php],

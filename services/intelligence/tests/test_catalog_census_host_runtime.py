@@ -255,6 +255,96 @@ class HostRuntimeTests(unittest.TestCase):
         client.assert_not_called()
         self.assertFalse((self.root/"ledger.sqlite").exists())
 
+    def _boot_receipt(self, release_root):
+        return {"commerce": {"mode": "composite",
+                             "release": Path(release_root).name,
+                             "release_root": release_root,
+                             "wp": {"id": "c" * 64}}}
+
+    def _commerce_rows(self, wp_mounts, wp_network_id="primary-id",
+                       wp_ip="172.19.0.3"):
+        release_root = "/srv/bakata/releases/" + "a" * 40 + "-" + "b" * 64
+        rows = {
+            "w" * 64: {"Id": "w" * 64, "Name": "/bakata-cutover-wp",
+                       "State": {"Running": True, "StartedAt": "t-wp"},
+                       "Mounts": wp_mounts,
+                       "NetworkSettings": {"Networks": {
+                           "bakata-cutover-net-v1":
+                           {"NetworkID": wp_network_id, "IPAddress": wp_ip}}}},
+            "d" * 64: {"Id": "d" * 64, "Name": "/bakata-cutover-db",
+                       "State": {"Running": True, "StartedAt": "t-db"},
+                       "Mounts": [{"Destination": "/var/lib/mysql", "Type": "volume",
+                                   "Name": "dbvol", "RW": True}],
+                       "NetworkSettings": {"Networks": {
+                           "bakata-cutover-net-v1":
+                           {"NetworkID": "primary-id", "IPAddress": "172.19.0.2"}}}},
+        }
+        return rows, release_root
+
+    def test_commerce_identity_requires_exact_bakata_core_bind(self):
+        rows, release_root = self._commerce_rows([])
+        core = {"Destination": "/var/www/html/wp-content/plugins/bakata-core",
+                "Type": "bind", "RW": False,
+                "Source": release_root + "/wp-content/plugins/bakata-core"}
+        themes = {"Destination": "/var/www/html/wp-content/themes/bakata",
+                  "Type": "bind", "RW": False,
+                  "Source": release_root + "/wp-content/themes/bakata"}
+        receipt = {"commerce": {
+            "mode": "composite", "release": Path(release_root).name,
+            "release_root": release_root, "network_id": "primary-id",
+            "endpoints": {"bakata-cutover-net-v1": {"wp": "172.19.0.3", "db": "172.19.0.2"}},
+            "wp": {"id": "w" * 64, "name": "/bakata-cutover-wp", "started_at": "t-wp"},
+            "db": {"id": "d" * 64, "name": "/bakata-cutover-db", "started_at": "t-db"}}}
+
+        def run_factory(wp_mounts, **kw):
+            local, _ = self._commerce_rows(wp_mounts, **kw)
+            return lambda args, **kwargs: json.dumps([local[args[-1]]]).encode()
+
+        accepted = runtime.commerce_identity(
+            receipt, run=run_factory([themes, core]))
+        self.assertEqual(accepted["wp"]["id"], "w" * 64)
+        for mounts, reason in (
+                ([themes], "bakata-core"),
+                ([{**core, "Source": release_root + "/wp-content/plugins/../plugins/bakata-core"}],
+                 "bakata-core"),
+                ([{**core, "Type": "volume"}], "code mount"),
+                ([{**core, "RW": True}], "code mount")):
+            with self.subTest(reason=reason, mounts=mounts):
+                with self.assertRaisesRegex(ValueError, reason):
+                    runtime.commerce_identity(receipt, run=run_factory(mounts))
+        with self.assertRaisesRegex(ValueError, "network identity"):
+            runtime.commerce_identity(
+                receipt, run=run_factory([themes, core], wp_network_id="other-id"))
+        # Legacy receipt shape (no release_root/network fields) still binds
+        # the exact core mount by deriving the root from the release name.
+        legacy = {"commerce": {k: v for k, v in receipt["commerce"].items()
+                               if k not in ("release_root", "network_id", "endpoints")}}
+        self.assertEqual(runtime.commerce_identity(
+            legacy, run=run_factory([themes, core]))["release"], Path(release_root).name)
+
+    def test_wordpress_container_expected_id_binds_receipt_container(self):
+        release = "/srv/bakata/releases/" + "a" * 40 + "-" + "b" * 64
+        manifest = release + "/runtime-manifest.json"
+
+        def fake(command, **kwargs):
+            if "ps" in command:
+                return SimpleNamespace(stdout=b"aaa\nbbb\n", returncode=0)
+            if "inspect" in command:
+                ident = command[-1]
+                mounts = ([{"Type": "bind",
+                            "Source": release + "/wp-content/plugins/bakata-core",
+                            "Destination": "/var/www/html/wp-content/plugins/bakata-core",
+                            "RW": False}] if ident == "aaa" else [])
+                return SimpleNamespace(stdout=json.dumps(mounts).encode(), returncode=0)
+            raise AssertionError(command)
+
+        with patch.object(runtime.subprocess, "run", side_effect=fake), \
+             patch("intelligence.reader_admission.read",
+                   return_value={"composite_runtime": {"manifest": manifest}}):
+            self.assertEqual(runtime.wordpress_container(expected_id="aaa"), "aaa")
+            with self.assertRaisesRegex(ValueError, "admitted receipt"):
+                runtime.wordpress_container(expected_id="bbb")
+
     def test_publication_projects_exact_page_and_readonly_mode(self):
         fixture = LivePilotTests(methodName="test_partial_stop_archive_and_no_replay")
         fixture.now = 1795748400
@@ -277,12 +367,23 @@ class HostRuntimeTests(unittest.TestCase):
             if path != adapter.publisher:
                 return info
             return SimpleNamespace(st_uid=0, st_mode=info.st_mode)
+        release_root = "/srv/bakata/releases/" + "a" * 40 + "-" + "b" * 64
         with patch.object(Path, "lstat", metadata), \
-             patch.object(runtime, "wordpress_container", return_value="c"*64), \
+             patch.object(runtime, "wordpress_container", return_value="c"*64) as container, \
+             patch.object(runtime, "verify_boot_receipt",
+                          return_value=self._boot_receipt(release_root)), \
+             patch("intelligence.reader_admission.read", return_value={
+                 "composite_runtime": {"manifest": release_root + "/runtime-manifest.json"}}), \
              patch.object(runtime.subprocess, "run", side_effect=invoke):
             self.assertEqual(adapter.publish(directory, [digest])["products"], 10)
             self.assertEqual(adapter.verify_publication(directory, [digest])["state"], "intelligence-verified")
+        # Point of use: docker exec targets the exact receipt-bound ID.
+        self.assertEqual(container.call_count, 2)
+        for call in container.call_args_list:
+            self.assertEqual(call.kwargs["expected_id"], "c" * 64)
         self.assertEqual([a[0][-1] for a in answers], ["publish", "verify"])
+        self.assertIn("c" * 64, answers[0][0])
+        self.assertEqual(answers[0][0][answers[0][0].index("c" * 64) - 1], "-i")
         payload = json.loads(answers[1][1]["input"])
         self.assertEqual(payload["pageHashes"], [digest])
         self.assertEqual(len(payload["pages"]), 1)
@@ -307,10 +408,16 @@ class HostRuntimeTests(unittest.TestCase):
             if path != adapter.publisher:
                 return info
             return SimpleNamespace(st_uid=0, st_mode=info.st_mode)
+        release_root = "/srv/bakata/releases/" + "a" * 40 + "-" + "b" * 64
         with patch.object(Path, "lstat", metadata), \
-             patch.object(runtime, "wordpress_container", return_value="c"*64), \
+             patch.object(runtime, "wordpress_container", return_value="c"*64) as container, \
+             patch.object(runtime, "verify_boot_receipt",
+                          return_value=self._boot_receipt(release_root)), \
+             patch("intelligence.reader_admission.read", return_value={
+                 "composite_runtime": {"manifest": release_root + "/runtime-manifest.json"}}), \
              patch.object(runtime.subprocess, "run", side_effect=invoke):
             self.assertEqual(adapter.publish_status(status)["state"], "status-recorded")
+        self.assertEqual(container.call_args.kwargs["expected_id"], "c" * 64)
         self.assertEqual(answers[0][0][-1], "status")
         self.assertEqual(json.loads(answers[0][1]["input"]), status)
         def stale(command, **kwargs):
@@ -318,6 +425,10 @@ class HostRuntimeTests(unittest.TestCase):
                 stdout=json.dumps({"state":"status-recorded","published_at":1}).encode())
         with patch.object(Path, "lstat", metadata), \
              patch.object(runtime, "wordpress_container", return_value="c"*64), \
+             patch.object(runtime, "verify_boot_receipt",
+                          return_value=self._boot_receipt(release_root)), \
+             patch("intelligence.reader_admission.read", return_value={
+                 "composite_runtime": {"manifest": release_root + "/runtime-manifest.json"}}), \
              patch.object(runtime.subprocess, "run", side_effect=stale):
             with self.assertRaisesRegex(ValueError, "readback"):
                 adapter.publish_status(status)
