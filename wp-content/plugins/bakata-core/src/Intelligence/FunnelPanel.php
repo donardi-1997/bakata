@@ -637,6 +637,50 @@ final class FunnelPanel
         echo '<p class="bk-muted">Config SHA: '.esc_html((string)($sim['stage2_config_sha256']??'')).' · población SHA: '.esc_html((string)($sim['population_sha256']??'')).' · sin filas escritas ni checkpoint.</p></div>';
     }
 
+    /**
+     * Read-only version/status header for the structured cost form.
+     * Presentation only: version, SHA-256 values, BOS version, gate
+     * floors and per-group counters all come from the already loaded
+     * config/provenance and the existing engine getters. Nothing here
+     * edits config_version or any persisted value; non-integer floors
+     * and non-string versions are never echoed raw.
+     */
+    private static function stage2CostStatusHeader(array $cfg,array $provenance=[]): string
+    {
+        $profit=is_array($cfg['profitability']??null)?$cfg['profitability']:[];
+        $bos=is_array($cfg['bos']??null)?$cfg['bos']:[];
+        $version=is_string($profit['config_version']??null)&&(string)$profit['config_version']!==''?(string)$profit['config_version']:'sin configurar';
+        $bosVersion=is_string($bos['version']??null)&&(string)$bos['version']!==''?(string)$bos['version']:'sin configurar';
+        $floorLabel=static fn(mixed $value): string => is_int($value)?(string)$value:'sin configurar';
+        $profitSha=$profit!==[]&&class_exists(CommercialProfitability::class)?CommercialProfitability::configSha256($profit):'';
+        $stage2Sha=$cfg!==[]&&class_exists(CommercialStage2Store::class)?CommercialStage2Store::configSha256($cfg):'';
+        $provisional=($profit['provisional']??true)===true;
+        $html='<div class="bk-stage2-cost-status" id="bk-stage2-cost-status"><p><strong>Versión y estado de la configuración (solo lectura)</strong></p><ul>';
+        $html.='<li>config_version: <code class="bk-id">'.esc_html($version).'</code></li>';
+        $html.='<li>SHA-256 de rentabilidad: <code class="bk-id">'.esc_html($profitSha!==''?$profitSha:'sin configurar').'</code></li>';
+        $html.='<li>SHA-256 de etapa 2: <code class="bk-id">'.esc_html($stage2Sha!==''?$stage2Sha:'sin configurar').'</code></li>';
+        $html.='<li>BOS: '.esc_html($bosVersion).' · Confianza mínima G1: '.esc_html($floorLabel($bos['floor_confidence']??null)).' · Riesgo máximo G2: '.esc_html($floorLabel($bos['ceiling_risk']??null)).'</li>';
+        $html.='<li>Estado: '.(class_exists(AdminCharts::class)?AdminCharts::badge($provisional?'Provisional':'No provisional',$provisional?'warning':'muted'):'<span>'.esc_html($provisional?'Provisional':'No provisional').'</span>').'</li>';
+        $html.='</ul>';
+        $hasShape=array_key_exists('gateway',$profit)&&array_key_exists('acquisition',$profit)&&array_key_exists('logistics',$profit)&&array_key_exists('handling',$profit)&&array_key_exists('scenarios',$profit)&&array_key_exists('prepaid_mix_bps',$profit);
+        if ($hasShape&&class_exists(CommercialCostDeclaration::class)&&method_exists(CommercialCostDeclaration::class,'summarize')) {
+            try {
+                $summary=CommercialCostDeclaration::summarize($profit,$provenance);
+                $labels=[];
+                foreach (CommercialCostDeclaration::groups() as $group) $labels[(string)($group['key']??'')]=(string)($group['label']??($group['key']??''));
+                $html.='<p>Declarados por grupo: '.esc_html((string)($summary['groups_complete']??0)).'/'.esc_html((string)($summary['groups_total']??0)).' grupos completos</p><ul>';
+                foreach ((array)($summary['groups']??[]) as $key=>$group) {
+                    $html.='<li>'.esc_html($labels[(string)$key]??(string)$key).': '.esc_html((string)($group['declared']??0)).'/'.esc_html((string)($group['total']??0)).' declarados</li>';
+                }
+                $html.='</ul>';
+            } catch (\Throwable) {
+                // Coverage is presentation only; omit it rather than break the form.
+            }
+        }
+        $html.='<p class="bk-muted">Encabezado de solo lectura: no modifica config_version ni la configuración guardada.</p></div>';
+        return $html;
+    }
+
     private static function stage2CostDeclarationForm(CommercialStage2Store $store): void
     {
         if (!current_user_can('manage_options')) return;
@@ -656,8 +700,15 @@ final class FunnelPanel
         }
         $status=CommercialStage2Store::costProvenanceStatus();
         if ($status==='stale') echo AdminCharts::notice('warning','La procedencia almacenada no corresponde a la configuración vigente (cambió por la vía JSON). Se conserva como histórica, no se aplica.');
-        $input=static function(string $name,string $label,mixed $value,string $unit=''): void {
-            echo '<label>'.esc_html($label).' <input type="number" min="0" step="1" name="'.esc_attr($name).'" value="'.esc_attr($value===null?'':(string)$value).'">'.($unit!==''?' <span class="bk-muted">'.esc_html($unit).'</span>':'').'</label> ';
+        // Uniform presentation hints only. Ceilings mirror the engine
+        // ranges: bps 0..10000 (CommercialProfitability::optBps(), which
+        // exports no bps constant) and money 0..MAX_MONEY_COP (the
+        // exported engine constant). Server validation is unchanged.
+        $input=static function(string $name,string $label,mixed $value,string $kind=''): void {
+            $isBps=$kind==='bps';
+            $max=$isBps?'10000':(string)CommercialProfitability::MAX_MONEY_COP;
+            $hint=$isBps?'bps; 250 bps = 2,50 %; vacío = pendiente (no cero)':'COP; vacío = pendiente (no cero)';
+            echo '<label>'.esc_html($label).' <input type="number" min="0" max="'.esc_attr($max).'" step="1" name="'.esc_attr($name).'" value="'.esc_attr($value===null?'':(string)$value).'"> <span class="bk-muted">'.esc_html($hint).'</span></label> ';
         };
         $provInput=static function(string $name,string $label,mixed $value,string $type='text'): void {
             echo '<label>'.esc_html($label).' <input type="'.esc_attr($type).'" name="'.esc_attr($name).'" maxlength="160" value="'.esc_attr(is_string($value)?$value:'').'"></label> ';
@@ -665,30 +716,31 @@ final class FunnelPanel
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'" class="bk-card bk-product-filters" id="bk-stage2-cost-declaration">';
         echo '<input type="hidden" name="action" value="'.esc_attr(CommercialStage2Store::COST_ADMIN_POST_ACTION).'">';
         wp_nonce_field(CommercialStage2Store::COST_NONCE_ACTION);
-        echo '<h4>Declaración estructurada de costes</h4><p class="bk-muted">Cada valor debe ser declarado por el operador. Las tarifas verificadas requieren referencia y fecha; las estimaciones y supuestos se conservan etiquetados. Un campo vacío permanece pendiente y no se transforma en cero.</p>';
+        echo '<h4>Declaración estructurada de costes</h4><p class="bk-muted">Cada valor debe ser declarado por el operador. Las tarifas verificadas requieren referencia y fecha; las estimaciones y supuestos se conservan etiquetados. Todo campo numérico vacío = pendiente (no cero) y no se transforma en cero.</p>';
+        echo self::stage2CostStatusHeader($cfg,$provenance);
         echo '<fieldset><legend>Adquisición y plataforma</legend><label>Modo <select name="bk_costs[acquisition][mode]"><option value="unknown"'.selected($profit['acquisition']['mode']??'unknown','unknown',false).'>Desconocido</option><option value="sale_price_payable"'.selected($profit['acquisition']['mode']??'unknown','sale_price_payable',false).'>Sale price pagadero</option></select></label> ';
-        $input('bk_costs[acquisition][platform_fee_pct_bps]','Fee plataforma',''.($profit['acquisition']['platform_fee_pct_bps']??''),'bps; 250 = 2,50%');
-        $input('bk_costs[acquisition][platform_fee_fixed_cop]','Fee plataforma fijo',$profit['acquisition']['platform_fee_fixed_cop']??null,'COP');
+        $input('bk_costs[acquisition][platform_fee_pct_bps]','Fee plataforma',''.($profit['acquisition']['platform_fee_pct_bps']??''),'bps');
+        $input('bk_costs[acquisition][platform_fee_fixed_cop]','Fee plataforma fijo',$profit['acquisition']['platform_fee_fixed_cop']??null,'money');
         echo '</fieldset>';
         echo '<fieldset><legend>Mensajería por defecto</legend>';
         foreach (['outbound_cop'=>'Flete salida','return_freight_cop'=>'Flete devolución','cod_fixed_cop'=>'Recaudo COD fijo','insurance_cop'=>'Seguro'] as $field=>$label) {
-            $input('bk_costs[logistics][default]['.$field.']',$label,$profit['logistics']['default'][$field]??null,'COP');
+            $input('bk_costs[logistics][default]['.$field.']',$label,$profit['logistics']['default'][$field]??null,'money');
         }
-        $input('bk_costs[logistics][default][cod_pct_bps]','Recaudo COD (%)',$profit['logistics']['default']['cod_pct_bps']??null,'bps; 250 = 2,50%');
+        $input('bk_costs[logistics][default][cod_pct_bps]','Recaudo COD (%)',$profit['logistics']['default']['cod_pct_bps']??null,'bps');
         echo '</fieldset>';
         echo '<fieldset><legend>Embalaje, prepago y gateway</legend>';
-        $input('bk_costs[handling][packaging_cop]','Embalaje',$profit['handling']['packaging_cop']??null,'COP');
-        $input('bk_costs[handling][handling_cop]','Manipulación',$profit['handling']['handling_cop']??null,'COP');
-        $input('bk_costs[prepaid_mix_bps]','Mezcla prepago',$profit['prepaid_mix_bps']??null,'bps; 10000 = 100%');
+        $input('bk_costs[handling][packaging_cop]','Embalaje',$profit['handling']['packaging_cop']??null,'money');
+        $input('bk_costs[handling][handling_cop]','Manipulación',$profit['handling']['handling_cop']??null,'money');
+        $input('bk_costs[prepaid_mix_bps]','Mezcla prepago',$profit['prepaid_mix_bps']??null,'bps');
         $gateway=$profit['gateway']??null;
         $input('bk_costs[gateway][pct_bps]','Gateway (%)',is_array($gateway)?($gateway['pct_bps']??null):null,'bps');
-        $input('bk_costs[gateway][fixed_cop]','Gateway fijo',is_array($gateway)?($gateway['fixed_cop']??null):null,'COP');
+        $input('bk_costs[gateway][fixed_cop]','Gateway fijo',is_array($gateway)?($gateway['fixed_cop']??null):null,'money');
         echo '</fieldset>';
         foreach (['conservative'=>'Conservador','base'=>'Base','favorable'=>'Favorable'] as $scenario=>$label) {
             echo '<fieldset><legend>Escenario '.esc_html($label).' <span class="bk-muted">(supuesto, no medición)</span></legend>';
             $input('bk_costs[scenarios]['.$scenario.'][refusal_bps]','Rechazo r',$profit['scenarios'][$scenario]['refusal_bps']??null,'bps');
             $input('bk_costs[scenarios]['.$scenario.'][return_bps]','Devolución q',$profit['scenarios'][$scenario]['return_bps']??null,'bps');
-            $input('bk_costs[scenarios]['.$scenario.'][cac_cop_per_dispatched]','CAC por despachado',$profit['scenarios'][$scenario]['cac_cop_per_dispatched']??null,'COP');
+            $input('bk_costs[scenarios]['.$scenario.'][cac_cop_per_dispatched]','CAC por despachado',$profit['scenarios'][$scenario]['cac_cop_per_dispatched']??null,'money');
             $input('bk_costs[scenarios]['.$scenario.'][recovery_pct_bps]','Recuperación',$profit['scenarios'][$scenario]['recovery_pct_bps']??null,'bps');
             echo '</fieldset>';
         }
@@ -1025,6 +1077,10 @@ final class FunnelPanel
 #bk-stage2 .bk-provenance{display:grid;grid-template-columns:max-content 1fr;gap:.25rem .75rem}
 #bk-stage2 .bk-provenance dt{font-weight:700}
 #bk-stage2 .bk-provenance dd{margin:0;overflow-wrap:anywhere}
+#bk-stage2 .bk-stage2-cost-status{border:1px solid var(--bk-border);border-radius:var(--bk-radius);padding:.75rem 1rem;margin:.75rem 0}
+#bk-stage2 .bk-stage2-cost-status ul{margin:.35rem 0 .35rem 1.1rem}
+#bk-stage2 .bk-stage2-cost-status li{overflow-wrap:anywhere}
+#bk-stage2 .bk-stage2-cost-status code{overflow-wrap:anywhere;word-break:break-word}
 #bk-stage2 .bk-compare-table th,#bk-stage2 .bk-compare-table td{overflow-wrap:anywhere}
 #bk-stage2 .bk-product-figure{display:grid;gap:.4rem;min-width:0;max-width:100%;margin:0}
 #bk-stage2 .bk-product-figure img{display:block;max-width:100%;border-radius:.6rem;background:var(--bk-muted-soft);object-fit:cover}
