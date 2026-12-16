@@ -145,7 +145,10 @@ def _reader_window(*, policy_path, sts, roles, scheduler, close_egress,
     # same captured targets are used for watchdog, enable and finally-disable
     # until shutdown; a later trust-file change cannot retarget closure.
     captured = validate_binding(binding) if binding is not None else load_binding()
-    local = verify_local(captured, expected_ca_pin=expected_ca_pin, now=now)
+    # REC-2: the A3-attested AWS CRL readback is part of this same
+    # pre-arming fence; a missing/mismatched receipt blocks the window.
+    local = verify_local(captured, expected_ca_pin=expected_ca_pin, now=now,
+                         require_crl_readback=True)
     captured_digest = binding_digest(captured)
     entry_serial = local.get("leaf_serial") if isinstance(local, dict) else None
     entry_ca = local.get("ca_sha256") if isinstance(local, dict) else None
@@ -188,7 +191,8 @@ def _reader_window(*, policy_path, sts, roles, scheduler, close_egress,
                 or hashlib.sha256(encode(current_policy).encode()).hexdigest() != approved_digest
                 or reader_state(roles, captured) != (True, True)):
             raise ValueError("Reader window revoked, expired or changed")
-        current_local = verify_local(captured, expected_ca_pin=expected_ca_pin, now=current)
+        current_local = verify_local(captured, expected_ca_pin=expected_ca_pin,
+                                     now=current, require_crl_readback=True)
         if (isinstance(current_local, dict)
                 and (current_local.get("leaf_serial") != entry_serial
                      or current_local.get("ca_sha256") != captured["ca_sha256"])):
