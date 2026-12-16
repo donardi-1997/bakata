@@ -273,6 +273,12 @@ objeto JSON tipo `credential-process` (`AccessKeyId`,
 aceptan también las claves snake_case). Este incremento no inventa ese
 binario ni crea anchor/perfiles/certificados: aprovisionarlos (PKI
 propia, CN por rol de §1) sigue siendo trabajo A3 bajo autorización.
+Procedimiento ejecutable paso a paso (PKI, anchor, roles, perfiles,
+helper oficial y configs por rol): `docs/host-agent-signer-accreditation.md`
+§1. Ojo al mapearlo al contrato de arriba: `{trust_anchor}` se expande a la
+*ruta* del bundle local, así que `--trust-anchor-arn` y `--role-arn` del
+helper oficial van como ARN literales por rol en `signer_args` (fijado por
+`test_official_signing_helper_argv_shape`).
 
 El helper valida la salida (no vacía, no caducada más allá del margen,
 no más longeva que el TTL aprovisionado) y la escribe como fichero de
@@ -506,10 +512,13 @@ fichero al segundo UID y reabre `LocalState` como ese UID tras cada fase.
    aportar el binario signer real (signing helper oficial o wrapper
    revisado, fijado por hash en la configuración aprovisionada de §2.5),
    la PKI/anchor/perfiles por rol y su instalación; sin eso no hay
-   acreditación viva de la identidad propia.
+   acreditación viva de la identidad propia. Procedimiento listo para
+   autorización: `docs/host-agent-signer-accreditation.md` §1.
 3. Aplicación real de roles/anchor/perfiles/Deny de bucket: requiere
    autorización y readback en vivo; la propuesta validada offline no prueba
-   autorización efectiva.
+   autorización efectiva. La acreditación viva A-12 (SSM parado >900 s sin
+   credenciales SSM, conteo CloudTrail == 0, rollback) tiene procedimiento
+   exacto y medible en ese mismo documento, §2.
 4. Escritor del slot/aprobaciones en Control y autenticación del propietario:
    fuera de alcance aquí (contrato Ed25519 en `docs/host-agent-ed25519-contract.md`).
 5. `release.stage` en vivo: condicionado a que cierre su revisión
