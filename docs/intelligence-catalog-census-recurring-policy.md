@@ -170,7 +170,8 @@ persistida sin sustitución ni reinicio desde WordPress. «Pausar nuevas
 ventanas» revoca la señal de solicitud; no cancela una ventana ya reservada.
 La reactivación/otra ronda queda fuera de este cambio y requiere reconciliación.
 
-El runtime consulta la señal mediante CLI local fija, solo para modo initial,
+El runtime consulta la señal mediante CLI local fija, para modo initial
+**y** maintenance (P2/REC-1: sin bypass por modo; ver § siguiente),
 antes de reservar una nueva ventana bajo el lock existente. La política root
 aprobada debe vincular approval_ref a la referencia del botón y expirar a más
 tardar con ella. Ausencia, pausa, actor sin capacidad, CLI inválida o
@@ -220,6 +221,66 @@ credenciales ni ejecutó los módulos instalados, no verificó todavía el
 runtime recurrente sobre el host, no modificó unidades o firewall, no
 consumió consultas ni generó identidad. Aún se requiere Full CI del SHA,
 revisión del paquete y una admisión de instalación separada.
+
+
+## Barridos recurrentes: auditoría por sweep, snapshots y delta (P2/P3)
+
+La auditoría del bridge (`dropify_census.audit`) valida **por barrido**:
+cada barrido empieza en la página 1 tras el terminal observado del
+anterior. Se conservan las reglas intra-barrido (secuencia de páginas,
+recibos/`attempt`, cierres sellados, sin intentos inciertos para cerrar,
+IDs estrictamente crecientes y sin repetidos *dentro* del barrido); un
+segundo barrido puede repetir identidades ya vistas. Un barrido parcial o
+incierto no cierra, no se puede saltar con otro barrido y no declara
+bajas. `pages_archived` es acumulado; `unique_products_observed` y los
+contadores de stock describen el último barrido, y cada descriptor de
+barrido lleva los hashes de sus propias páginas en orden.
+
+Al observarse el terminal, el coordinador **congela** el snapshot de ese
+barrido (`snapshots[]` en el checkpoint: esquema, número de barrido,
+páginas, únicos, `page_hashes`, primera/última captura). El congelamiento
+se liga a las páginas/recibos de ese barrido (join por hash), nunca al
+latest histórico del bridge; `verified()` re-audita y exige que cada
+snapshot congelado coincida con su barrido. Un `goal-reached` o un techo
+de presupuesto **antes** del terminal no congelan snapshot ni producen
+cobertura: siguen siendo paradas del avance, sin S0/S1 válido.
+
+**Renovación de política.** Un digest de política distinto es una
+renovación (nueva `approval_ref` y/o `valid_until` vigente), no un reset:
+se conservan cargos acumulados, `budget_days` y contadores. La primera
+adopción de un digest mantiene el tope de vida completo (`budget_baseline=0`:
+los cargos del seed cuentan); al renovar, el tope se re-basa en el total
+verificado ya cargado (`budget_baseline=budget_charged` en ese tick), de
+modo que los cargos previos quedan verificables y nunca se cargan dos
+veces (la liberación de la reserva no usada sigue en el cierre de
+ventana). Sin renovación —mismo digest tras un terminal, política
+ausente/no aprobada/expirada, pausa o solicitud WP ausente— el tick hace
+pausa sin cargar nada. Tras un barrido completo, solo una renovación
+inicia el barrido siguiente desde la página 1 (claim `sweep_start`
+predecessorless ligado al digest del snapshot anterior, re-verificado por
+`verify_sweep_claim` antes de cualquier efecto en `prepare_window`); en
+mitad de barrido, la renovación continúa el mismo barrido desde
+`next_page`. Semántica elegida para la solicitud WP: `require_admin_request`
+exige solicitud vigente enlazada a la política en **ambos** modos (initial
+y maintenance); pausa/cancelación WP devuelve `null` y bloquea la reserva.
+
+**Comparador por snapshots (P3).** `compare_snapshots(S0, S1)` compara el
+latest de cada snapshot **por identidad** (`external_id`), nunca por
+posición de página ni offset: los duplicados exactos colapsan por
+`(identity, observed_at, digest normalizado)`; el mismo
+`(identity, observed_at)` con digest distinto es un error explícito de
+conflicto (nunca latest arbitrario ni dedup silencioso); ante varias
+observaciones por identidad manda el mayor `observed_at`. Clasifica
+nuevos, eliminados (solo si **ambos** barridos están completos y
+congelados; si no, quedan como ausencias no evaluadas) y modificados, con
+desglose por los 9 campos reales del bridge: precio (`base_price`/
+`suggested_price`, igualdad Decimal vía `changed()`: `"7000.00" ≡ "7000"`)
+y stock (`simple_stock`) viejo→nuevo, más el resto de campos que difieran.
+Sin cambio de digest normalizado no hay cambio. El artefacto delta
+(`last_delta`, también en el recibo de la ventana que congela S1) vive en
+el coordinador, sin escrituras comerciales. La barrera D9 manda aguas
+abajo: el delta exacto solo incluye observaciones del plano host v2
+(filas de otros planos quedan excluidas y contadas, nunca mezcladas).
 
 
 ## Ensayo de instalación y recuperación inactiva

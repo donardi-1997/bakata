@@ -20,9 +20,9 @@ import time
 from types import ModuleType
 
 from .catalog_census_coordinator import (
-    ROOT, POLICY, KEY, adopt_windows, ledger as coordinator_ledger,
-    materialize_window, reconcile_active, tick, verify_pristine_claim,
-    _plan_from_ledger,
+    ROOT, POLICY, KEY, SWEEP_START_SCHEMA, adopt_windows,
+    ledger as coordinator_ledger, materialize_window, reconcile_active, tick,
+    verify_pristine_claim, verify_sweep_claim, _plan_from_ledger,
 )
 from .dropify_bridge import BridgeArchive, decode
 from .dropify_capture import durable, read_record
@@ -485,10 +485,16 @@ def prepare_window(window):
     from research_live_guarded_service import verify_host
     production_admission()
     require_capacity(COMPACT_LAB)
-    # Predecessorless page 1: re-verify pristine gates before any effect
-    # (directory, egress preparation or PKI materialization).
+    # Predecessorless page 1: re-verify before any effect (directory,
+    # egress preparation or PKI materialization). Two disjoint claims:
+    # PRISTINE first window (empty bridge) or a sweep start (page 1 of a
+    # new sweep bound to the frozen previous snapshot, P2).
     if window.claim.get("predecessor_ledger") is None:
-        verify_pristine_claim(window.claim)
+        if isinstance(window.claim.get("sweep_start"), dict):
+            verify_sweep_claim(window.directory.parent, window.claim,
+                               now=int(time.time()))
+        else:
+            verify_pristine_claim(window.claim)
     window.directory.mkdir(mode=0o700)
     durable(window.directory/"run.json", encode(window.claim["plan"]).encode())
     for path in (window.state, window.state/"runs", window.root):
@@ -552,7 +558,7 @@ def _close_active(root, config_path):
         return {"state": "no-active-window", "provider_calls_this_action": 0}
     plan = active.get("plan") or {}
     first, last = plan.get("first"), plan.get("last")
-    # First-window membership is the only exception to the generic range:
+    # First-window membership is one exception to the generic range:
     # checkpoint still at windows==0, runtime kind, no predecessor, the
     # window-0001 directory and a bounded initial last. No range extension.
     initial_membership = (
@@ -560,8 +566,25 @@ def _close_active(root, config_path):
         and active.get("predecessor_ledger") is None
         and active.get("directory") == "window-0001"
         and type(last) is int and 1 <= last <= 10)
+    # Sweep-start membership (P2): page 1 of a new sweep, predecessorless,
+    # next window directory, sweep_start bound to a frozen previous
+    # snapshot recorded in checkpoint state. A bare page-1 claim without
+    # that binding is still unknown and never closed here.
+    marker = active.get("sweep_start") if isinstance(active.get("sweep_start"), dict) else {}
+    frozen = [item for item in (state.get("snapshots") or [])
+              if isinstance(item, dict) and item.get("sweep") == marker.get("previous_sweep")]
+    sweep_membership = (
+        first == 1 and active.get("predecessor_ledger") is None
+        and "initial" not in active
+        and marker.get("schema") == SWEEP_START_SCHEMA
+        and type(marker.get("sweep")) is int
+        and type(marker.get("previous_sweep")) is int
+        and marker.get("sweep") == marker.get("previous_sweep") + 1
+        and len(frozen) == 1
+        and active.get("directory") == f"window-{state.get('windows', -1) + 1:04d}"
+        and type(last) is int and 1 <= last <= 10)
     if active.get("kind") != "runtime" or not (
-            initial_membership
+            initial_membership or sweep_membership
             or (type(first) is int and type(last) is int and 4 <= first <= last)):
         raise ValueError("Unknown active claim; do not recreate or skip")
     window = HostWindow(root=root, claim=active, config=controller_config(config_path))
@@ -698,9 +721,16 @@ def wordpress_container():
 
 
 def require_admin_request(approved, now):
-    # Initial traversal only. Maintenance remains a separately approved policy.
-    if approved.get("mode") != "initial":
-        return True
+    """WP request/pause gate for BOTH initial and maintenance modes (REC-1).
+
+    Chosen semantics (P2): there is no mode bypass. Every tick, including
+    maintenance sweeps, requires a current WP census request bound to this
+    policy (approval_ref == request_id, valid_until within the request
+    window); a WP pause/cancel makes censusRequest() return null and thus
+    fails closed here. v1 policies without a mode are gated the same way.
+    The host policy remains the authority for amounts; WP is only the
+    request/pause signal, read through the fixed local CLI below.
+    """
     # Fixed local application CLI, read only. No command, path, limit, actor or
     # provider endpoint supplied by WP. No credentials cross this boundary.
     php = r"""define('WP_USE_THEMES',false);define('DOING_CRON',true);
