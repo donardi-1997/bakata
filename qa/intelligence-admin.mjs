@@ -531,7 +531,7 @@ try {
   await page.goto(funnelUrl+'&bk_stage2_provider=991');
   assert.equal(await pfBoxes.count(),2);
   for(const box of await pfBoxes.all()) await box.check();
-  await Promise.all([page.waitForURL(u=>u.searchParams.getAll('bk_stage2_compare').length===2,{waitUntil:'domcontentloaded'}),pfStage2.getByRole('button',{name:'Comparar seleccionados',exact:true}).click()]);
+  await Promise.all([page.waitForURL(u=>[...u.searchParams.keys()].filter(k=>k.startsWith('bk_stage2_compare[')).length===2,{waitUntil:'domcontentloaded'}),pfStage2.getByRole('button',{name:'Comparar seleccionados',exact:true}).click()]);
   const pfCompare=pfStage2.locator('.bk-compare');
   await pfCompare.getByRole('heading',{name:'Comparación de productos'}).waitFor();
   const pfCompareText=await pfCompare.innerText();
