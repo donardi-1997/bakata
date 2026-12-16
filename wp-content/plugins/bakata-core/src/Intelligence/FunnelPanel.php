@@ -687,6 +687,19 @@ final class FunnelPanel
         $cfg=CommercialStage2Store::loadConfig()??CommercialStage2Store::defaultConfig();
         $profit=is_array($cfg['profitability']??null)?$cfg['profitability']:CommercialProfitability::defaultConfig();
         $provenance=CommercialStage2Store::loadCostProvenance();
+        $draftProvenance=[];
+        $draft=false;
+        if (isset($_GET['bk_stage2_notice'])&&$_GET['bk_stage2_notice']==='invalid'&&function_exists('get_transient')) {
+            $draft=get_transient('bakata_stage2_cost_draft_'.get_current_user_id());
+            if (is_array($draft)) {
+                delete_transient('bakata_stage2_cost_draft_'.get_current_user_id());
+                if (is_array($draft['values']??null)) $profit=array_replace_recursive($profit,$draft['values']);
+                $draftProvenance=is_array($draft['provenance']??null)?$draft['provenance']:[];
+                echo AdminCharts::notice('warning','No se guardó la declaración: se repoblaron los valores enviados. Corrige lo indicado y vuelve a validar.');
+            }
+        }
+        $status=CommercialStage2Store::costProvenanceStatus();
+        if ($status==='stale') echo AdminCharts::notice('warning','La procedencia almacenada no corresponde a la configuración vigente (cambió por la vía JSON). Se conserva como histórica, no se aplica.');
         // Uniform presentation hints only. Ceilings mirror the engine
         // ranges: bps 0..10000 (CommercialProfitability::optBps(), which
         // exports no bps constant) and money 0..MAX_MONEY_COP (the
@@ -699,10 +712,6 @@ final class FunnelPanel
         };
         $provInput=static function(string $name,string $label,mixed $value,string $type='text'): void {
             echo '<label>'.esc_html($label).' <input type="'.esc_attr($type).'" name="'.esc_attr($name).'" maxlength="160" value="'.esc_attr(is_string($value)?$value:'').'"></label> ';
-        };
-        $provValue=static function(string $key,array $provenance,string $field): string {
-            $value=$provenance[$key][$field]??'';
-            return is_string($value)?$value:'';
         };
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'" class="bk-card bk-product-filters" id="bk-stage2-cost-declaration">';
         echo '<input type="hidden" name="action" value="'.esc_attr(CommercialStage2Store::COST_ADMIN_POST_ACTION).'">';
@@ -735,25 +744,27 @@ final class FunnelPanel
             $input('bk_costs[scenarios]['.$scenario.'][recovery_pct_bps]','Recuperación',$profit['scenarios'][$scenario]['recovery_pct_bps']??null,'bps');
             echo '</fieldset>';
         }
-        $warehouses=json_encode($profit['logistics']['by_warehouse']??[],JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE|JSON_FORCE_OBJECT);
-        $unitCosts=json_encode($profit['acquisition_unit_costs_cop']??[],JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE|JSON_FORCE_OBJECT);
+        $warehouses=is_array($draft)&&is_string($draft['warehouses']??null)?$draft['warehouses']:json_encode($profit['logistics']['by_warehouse']??[],JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE|JSON_FORCE_OBJECT);
+        $unitCosts=is_array($draft)&&is_string($draft['unit_costs']??null)?$draft['unit_costs']:json_encode($profit['acquisition_unit_costs_cop']??[],JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE|JSON_FORCE_OBJECT);
         echo '<label>Bodegas con tabla completa (JSON avanzado)<textarea class="widefat" rows="4" name="bk_cost_warehouses_json">'.esc_textarea(is_string($warehouses)?$warehouses:'{}').'</textarea></label>';
         echo '<label>Costes de adquisición por identity/external_id (JSON avanzado)<textarea class="widefat" rows="4" name="bk_cost_unit_costs_json">'.esc_textarea(is_string($unitCosts)?$unitCosts:'{}').'</textarea></label>';
         echo '<h4>Procedencia por grupo</h4><p class="bk-muted">Use <code>Tarifa verificada</code> solo con una referencia privada opaca (documento, carpeta o ticket; sin URL, espacios ni datos personales) y fecha de captura. Esto etiqueta evidencia; no la autentica ni consulta la fuente.</p>';
         foreach (CommercialCostDeclaration::groups() as $group) {
             $key=$group['key'];
             $formKey=str_replace('.','_',$key);
-            $currentClass=$provenance[$key]['class']??'';
+            $entry=$draftProvenance[$formKey]??$provenance[$key]??[];
+            $entryValue=static fn(string $field): string => is_array($entry)&&is_string($entry[$field]??null)?$entry[$field]:'';
+            $currentClass=$entryValue('class');
             echo '<fieldset><legend>'.esc_html($group['label']).'</legend><p class="bk-muted">'.esc_html($group['help']).'</p>';
             echo '<label>Clase <select name="bk_cost_provenance['.esc_attr($formKey).'][class]"><option value="">No declarada</option>';
             foreach (CommercialCostDeclaration::CLASSES as $class) echo '<option value="'.esc_attr($class).'"'.selected($currentClass,$class,false).'>'.esc_html(CommercialCostDeclaration::CLASS_LABELS[$class]).'</option>';
             echo '</select></label> ';
-            $provInput('bk_cost_provenance['.$formKey.'][source_ref]','Referencia',$provValue($key,$provenance,'source_ref'));
-            $provInput('bk_cost_provenance['.$formKey.'][captured_on]','Fecha captura',$provValue($key,$provenance,'captured_on'),'date');
-            $provInput('bk_cost_provenance['.$formKey.'][note]','Nota',$provValue($key,$provenance,'note'));
+            $provInput('bk_cost_provenance['.$formKey.'][source_ref]','Referencia',$entryValue('source_ref'));
+            $provInput('bk_cost_provenance['.$formKey.'][captured_on]','Fecha captura',$entryValue('captured_on'),'date');
+            $provInput('bk_cost_provenance['.$formKey.'][note]','Nota',$entryValue('note'));
             echo '</fieldset>';
         }
-        $checked=($profit['provisional']??true)===true?' checked':'';
+        $checked=($draft['provisional']??$profit['provisional']??true)===true?' checked':'';
         echo '<input type="hidden" name="bk_cost_provisional" value="0">';
         echo '<label><input type="checkbox" name="bk_cost_provisional" value="1"'.$checked.'> Mantener declaración provisional hasta revisión del operador</label> ';
         submit_button('Validar y guardar declaración','primary','bk_stage2_cost_save',false);
