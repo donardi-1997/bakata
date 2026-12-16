@@ -75,7 +75,7 @@ call also uses TLS/SigV4 and the regional endpoint.
 | One canonical manifest per epoch | adapter | `s3:PutObject` on `manifest.json`; `s3:GetObjectVersion` to verify it | Manifest digest pinned into the closeout |
 | The failed generation closes without a success record | adapter | `s3:PutObject` on the exact closeout key, `If-None-Match: *`, AES256 | Failure closeout `VersionId`; `execution_authorized=false`; never in the ledger |
 | A distinct verifier validates the case | verifier | version-pinned reads of receipt/closeout/dossier; exact-prefix version listings | Signed verifier statement distinct from requester and owner |
-| The owner approves the exact manifest | (human identity; recorded fields) | no extra IAM action | `owner_id`/`owner_signature` over manifest digest, `L15`, epoch |
+| The owner approves the exact manifest | (human identity; recorded fields) | no extra IAM action | `owner_id`/`owner_attestation` over manifest digest, `L15`, epoch |
 | A successor is admitted only after the closeout | dispatcher (separate run) | existing `CompareAndSwapLatch`: `If-Match` of `L15` ETag, non-wildcard; create-only history | Gen16 `reserved` row; Gen15 preserved as a historical version |
 | The host sees one operation | host poller | `s3:GetObject` on the exact slot | Slot version/ETag/sequence observed locally |
 | The host executes on demand | host execution | versioned approval/artifact reads; create-only claim and receipt | Claim confirmed by its own CAS; sanitized receipt |
@@ -122,8 +122,8 @@ the sanitized S3 receipt channel remains the preferred long-term path.
 
 ## 5. Signatures of the failure closeout (A4)
 
-Today `verifier_signature` and `owner_signature` are only checked against
-`release_dispatch_latch.SIGNATURE` (`[0-9a-f]{64}`). They are **opaque
+Today `verifier_attestation` and `owner_attestation` are only checked against
+`release_dispatch_latch.ATTESTATION` (`[0-9a-f]{64}`). They are **opaque
 attestations**, not verified cryptographic signatures: any 64 hex characters
 validate, no key is involved and nothing proves that the named verifier or
 owner approved the closeout payload. The adapter proposal declares this
@@ -139,7 +139,7 @@ in the same proposal:
   the closeout validator, with `kms:MessageType=DIGEST` and
   `kms:SigningAlgorithm=ECDSA_SHA_384`;
 - the signed message is the SHA-256 digest of the canonical closeout row with
-  both signature fields removed;
+  both attestation fields removed;
 - `verifier_id != owner_id`, distinct key ARNs, and the key ARN plus signing
   time recorded as evidence outside the signed payload.
 
@@ -221,10 +221,11 @@ opaque with no `kms:` action in any current policy.
 - `ssm:GetCommandInvocation` cannot be scoped below `Resource: "*"` plus
   `aws:RequestedRegion`; the observer session can read unrelated invocations
   in the region while it lives. Owner authorization is required.
-- Closeout signatures are opaque 64-hex attestations; the KMS verification
+- Closeout attestations are opaque 64-hex values; the KMS verification
   contract is proposed only.
-- The recovery coordinator (claim/fence/approval/apply orchestration) is not
-  implemented; this increment is the IAM adapter contract only.
+- The recovery coordinator (claim/fence/approval/apply orchestration) is
+  implemented offline in BCO-13c; this increment is the IAM adapter contract
+  only, and no IAM resource is created here.
 - The interpretation of CAS succession ("not overwriting" vs changing the
   current version) remains an explicit owner decision recorded in the Gen15
   design.

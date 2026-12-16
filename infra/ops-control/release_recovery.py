@@ -43,6 +43,21 @@ EVENT_FIELDS = frozenset((
     "schema", "correlation_id", "ordinal", "previous_ordinal",
     "previous_version_id", "previous_sha256", "state", "reason", "detail",
     "evidence", "created_at", "execution_authorized"))
+# The coordinator extends the event with the exclusion epoch and the exact
+# operation (if any) granted by the durable decision. v1 events remain valid
+# and readable; only the coordinator writes v2.
+EVENT_SCHEMA_V2 = "bakata-control-dispatch-recovery-event-v2"
+EVENT_FIELDS_V2 = EVENT_FIELDS | frozenset((
+    "epoch", "grant", "manifest_sha256", "approval_sha256", "closeout_sha256"))
+GRANTS = {
+    "recovery-claimed": "none",
+    "recovery-fenced": "none",
+    "recovery-evidence-verified": "none",
+    "released-after-verified-no-effect": "successor-reservation",
+    "recovery-blocked": "none",
+}
+GRANT = frozenset(GRANTS.values())
+MAX_EVENTS = 1000
 BLOB_FIELDS = frozenset(("schema", "sha256", "length", "content_b64"))
 MANIFEST_FIELDS = frozenset((
     "schema", "correlation_id", "epoch", "entries", "created_at",
@@ -158,7 +173,7 @@ def build_claim(latch_claim, *, exclusion_epoch, reason, now):
     if type(latch_claim) is not dict or set(latch_claim) != {"row", "etag", "version_id"}:
         raise ValueError("invalid-claim")
     row = latch._validate(latch_claim["row"])
-    if (row["phase"] != "command-recorded"
+    if (row["phase"] not in ("command-recorded", "reconciliation-required")
             or not requests._matches(row["command_id"], latch.COMMAND)):
         raise ValueError("invalid-claim-phase")
     version = latch._version(latch_claim["version_id"])
@@ -183,7 +198,8 @@ def validate_claim(row):
             or row.get("execution_authorized") is not False
             or not requests._matches(row.get("correlation_id"), requests.CID)
             or not requests._positive(row.get("old_generation"))
-            or row.get("old_phase") != "command-recorded"
+            or row.get("old_phase") not in ("command-recorded",
+                                            "reconciliation-required")
             or not requests._matches(row.get("old_command_id"), latch.COMMAND)
             or not requests._matches(row.get("latch_etag"), latch.ETAG)
             or not requests._matches(row.get("latch_sha256"), requests.CID)
@@ -199,12 +215,17 @@ def validate_claim(row):
 
 # --- events ----------------------------------------------------------------
 
-def build_event(*, claim, previous, state, reason, detail, evidence, now):
+def build_event(*, claim, previous, state, reason, detail, evidence, now,
+                epoch=None, manifest_sha256=None, approval_sha256=None,
+                closeout_sha256=None):
     """Chain the next event to the last confirmed one (or to the claim).
 
     ``previous`` is the pinned predecessor:
     ``{"ordinal", "version_id", "sha256", "state"}``; for the first event it
     is the written claim with ordinal 0 and state ``None``.
+
+    Supplying any coordinator field writes the v2 event (closed extension);
+    omitting all of them keeps the v1 bytes for existing callers.
     """
     claim = validate_claim(claim)
     if type(previous) is not dict or set(previous) != {
@@ -240,9 +261,25 @@ def build_event(*, claim, previous, state, reason, detail, evidence, now):
         "execution_authorized": False})
 
 
+def build_coordinator_event(*, claim, previous, state, reason, detail, evidence,
+                            now, epoch, manifest_sha256=None,
+                            approval_sha256=None, closeout_sha256=None):
+    """Explicit v2 event carrying the epoch and the granted operation."""
+    if type(epoch) is not int or not 0 < epoch < 10**16:
+        raise ValueError("invalid-epoch")
+    base = build_event(claim=claim, previous=previous, state=state, reason=reason,
+                       detail=detail, evidence=evidence, now=now)
+    return validate_event(dict(
+        base, schema=EVENT_SCHEMA_V2, epoch=epoch, grant=GRANTS[state],
+        manifest_sha256=manifest_sha256, approval_sha256=approval_sha256,
+        closeout_sha256=closeout_sha256))
+
+
 def validate_event(row):
-    if (type(row) is not dict or set(row) != EVENT_FIELDS
-            or row.get("schema") != EVENT_SCHEMA
+    if (type(row) is not dict
+            or row.get("schema") not in (EVENT_SCHEMA, EVENT_SCHEMA_V2)
+            or set(row) != (EVENT_FIELDS if row.get("schema") == EVENT_SCHEMA
+                            else EVENT_FIELDS_V2)
             or row.get("execution_authorized") is not False
             or not requests._matches(row.get("correlation_id"), requests.CID)
             or type(row.get("ordinal")) is not int or not 0 < row.get("ordinal", 0) < 10**8
@@ -257,6 +294,24 @@ def validate_event(row):
             or not all(requests._matches(item, requests.CID)
                        for item in row.get("evidence") or [])):
         raise ValueError("invalid-event")
+    if row["schema"] == EVENT_SCHEMA_V2:
+        if (type(row.get("epoch")) is not int or not 0 < row["epoch"] < 10**16
+                or row.get("grant") != GRANTS[row["state"]]):
+            raise ValueError("invalid-event")
+        for key in ("manifest_sha256", "approval_sha256", "closeout_sha256"):
+            if row.get(key) is not None and not requests._matches(row[key], requests.CID):
+                raise ValueError("invalid-event")
+        manifest = row.get("manifest_sha256")
+        approval = row.get("approval_sha256")
+        closeout = row.get("closeout_sha256")
+        if row["state"] == "recovery-evidence-verified":
+            if manifest is None or approval is not None or closeout is not None:
+                raise ValueError("invalid-event")
+        elif row["state"] == "released-after-verified-no-effect":
+            if manifest is None or approval is None or closeout is None:
+                raise ValueError("invalid-event")
+        elif any(value is not None for value in (manifest, approval, closeout)):
+            raise ValueError("invalid-event")
     latch._version(row.get("previous_version_id"))
     if _time(row.get("created_at")) != row.get("created_at"):
         raise ValueError("invalid-event")
@@ -379,9 +434,11 @@ LATCH_FIELDS = frozenset((
     "generation_current", "clock_regressed"))
 SSM_FIELDS = frozenset((
     "readable", "status", "response_code", "command_id", "instance_id",
-    "document", "document_version", "plugin"))
+    "document", "document_version", "plugin", "sha"))
 HOST_FIELDS = frozenset((
-    "state", "baseline_candidates", "staging_count", "staging_verified",
+    "state", "baseline_candidates", "baseline_admission_version_id",
+    "baseline_admission_sha256", "baseline_sha", "baseline_node",
+    "staging_count", "staging_verified",
     "current_target", "baseline_current_target", "policy_sha256",
     "baseline_policy_sha256", "journal_state", "journal_target",
     "baseline_journal_state", "baseline_journal_target", "receipt_present",
@@ -396,6 +453,10 @@ SSM_STATUS = frozenset(tuple(SSM_ACTIVE) + (
 JOURNAL_STATE = frozenset((
     "absent", "succeeded", "switching", "verifying", "reconciliation-required",
     "rolled-back"))
+# A journal in any of these states can never be a baseline and never proves
+# absence of a host transaction, even when it equals the baseline byte-wise.
+JOURNAL_BLOCKING = frozenset(("switching", "verifying", "reconciliation-required"))
+MAX_BASELINES = 16
 REASONS = {
     "no-effect-verified": frozenset((None,)),
     "recovery-active": frozenset(SSM_ACTIVE.values()),
@@ -408,7 +469,7 @@ REASONS = {
         "journal-transaction", "receipt-present", "ssm-terminal-uncertain")),
     "recovery-conflict": frozenset((
         "ssm-success", "ssm-identity-mismatch", "command-id-mismatch",
-        "closeout-present", "ledger-success", "two-baselines")),
+        "closeout-present", "ledger-success", "two-baselines", "alert-active")),
     "recovery-stale": frozenset((
         "latch-etag-changed", "generation-not-current", "clock-regressed")),
     "recovery-invalid": frozenset(("evidence-invalid", "record-invalid")),
@@ -452,20 +513,27 @@ def _validate_evidence(evidence):
             or not requests._matches(ssm["command_id"], latch.COMMAND)
             or ssm["instance_id"] != ledger.PROD_NODE
             or ssm["document"] != ledger.PROD_DOCUMENT
+            or not requests._matches(ssm["sha"], latch.RELEASE_SHA)
             or not isinstance(ssm["document_version"], str)
             or not isinstance(ssm["plugin"], str)):
         raise ValueError("evidence-invalid")
     host = _closed(row["host"], HOST_FIELDS, "evidence-invalid")
     if (host["state"] not in ("observed", "timeout", "unreadable", "unobserved")
             or type(host["baseline_candidates"]) is not list
+            or len(host["baseline_candidates"]) > MAX_BASELINES
             or not all(requests._matches(item, requests.CID)
                        for item in host["baseline_candidates"])
+            or not requests._matches(host["baseline_admission_sha256"], requests.CID)
+            or not requests._matches(host["baseline_sha"], latch.RELEASE_SHA)
+            or not _check_string(host["baseline_node"], "evidence-invalid", 64)
             or type(host["staging_count"]) is not int or host["staging_count"] < 0
             or type(host["staging_verified"]) is not bool
             or not _check_string(host["current_target"], "evidence-invalid", 300)
             or not _check_string(host["baseline_current_target"], "evidence-invalid", 300)
             or not _check_string(host["journal_state"], "evidence-invalid", 40)
+            or host["journal_state"] not in JOURNAL_STATE
             or not _check_string(host["baseline_journal_state"], "evidence-invalid", 40)
+            or host["baseline_journal_state"] not in JOURNAL_STATE
             or host["journal_target"] is not None
             and not _check_string(host["journal_target"], "evidence-invalid", 300)
             or host["baseline_journal_target"] is not None
@@ -473,6 +541,7 @@ def _validate_evidence(evidence):
             or type(host["receipt_present"]) is not bool
             or type(host["closeout_present"]) is not bool):
         raise ValueError("evidence-invalid")
+    latch._version(host["baseline_admission_version_id"])
     for key in ("policy_sha256", "baseline_policy_sha256"):
         if host[key] is not None and not requests._matches(host[key], requests.CID):
             raise ValueError("evidence-invalid")
@@ -518,9 +587,13 @@ def evaluate(evidence):
     """
     try:
         row = _validate_evidence(evidence)
-    except (ValueError, TypeError, KeyError):
+    except (ValueError, TypeError, KeyError, RecursionError):
         return _decision("block", "recovery-invalid", "evidence-invalid", "0" * 64)
-    digest = _sha(_raw(row))
+    try:
+        digest = _sha(_raw(row))
+    except (ValueError, TypeError, RecursionError):
+        # Oversized or non-serializable evidence is a block, never an exception.
+        return _decision("block", "recovery-invalid", "evidence-invalid", "0" * 64)
     latch_row, ssm, host = row["latch"], row["ssm"], row["host"]
     if latch_row["clock_regressed"]:
         return _decision("block", "recovery-stale", "clock-regressed", digest)
@@ -538,6 +611,8 @@ def evaluate(evidence):
         return _decision("block", "recovery-conflict", "ssm-success", digest)
     if ssm["command_id"] != latch_row["command_id"]:
         return _decision("block", "recovery-conflict", "ssm-identity-mismatch", digest)
+    if (ssm["document_version"] != "2" or ssm["plugin"] != "installProdRelease"):
+        return _decision("block", "recovery-conflict", "ssm-identity-mismatch", digest)
     if ssm["status"] not in ("failed", "timedout", "cancelled"):
         return _decision("block", "recovery-unavailable", "ssm-read-failed", digest)
     if ssm["status"] != "failed" or ssm["response_code"] != 2:
@@ -551,6 +626,11 @@ def evaluate(evidence):
         return _decision("block", "recovery-uncertain", "baseline-missing", digest)
     if len(baselines) > 1:
         return _decision("block", "recovery-conflict", "two-baselines", digest)
+    if (host["baseline_node"] != ssm["instance_id"]
+            or host["baseline_sha"] != ssm["sha"]):
+        # The baseline must be the pre-send admission of this exact release
+        # and node, not merely a well-formed digest.
+        return _decision("block", "recovery-uncertain", "baseline-missing", digest)
     if host["staging_count"] == 1 and host["staging_verified"]:
         return _decision("block", "recovery-uncertain", "release-present", digest)
     if host["staging_count"] == 1:
@@ -559,8 +639,12 @@ def evaluate(evidence):
         return _decision("block", "recovery-uncertain", "release-ambiguous", digest)
     if host["current_target"] != host["baseline_current_target"]:
         return _decision("block", "recovery-uncertain", "current-changed", digest)
-    if host["policy_sha256"] != host["baseline_policy_sha256"]:
+    if (host["policy_sha256"] is None or host["baseline_policy_sha256"] is None
+            or host["policy_sha256"] != host["baseline_policy_sha256"]):
         return _decision("block", "recovery-uncertain", "policy-changed", digest)
+    if (host["journal_state"] in JOURNAL_BLOCKING
+            or host["baseline_journal_state"] in JOURNAL_BLOCKING):
+        return _decision("block", "recovery-uncertain", "journal-transaction", digest)
     if ((host["journal_state"], host["journal_target"])
             != (host["baseline_journal_state"], host["baseline_journal_target"])):
         return _decision("block", "recovery-uncertain", "journal-transaction", digest)
@@ -601,6 +685,9 @@ class RecoveryDossier:
         self.client = client
 
     def read_pinned(self, key, *, version_id, sha256):
+        # _pinned_key subsumes the prefix/length/".." checks and additionally
+        # restricts reads to this dossier's own claim/event/evidence/manifest
+        # keys for one validated correlation id.
         key = _pinned_key(key)
         version = latch._version(version_id)
         if not requests._matches(sha256, requests.CID):
@@ -648,8 +735,13 @@ class RecoveryDossier:
             raise Blocked("recovery-write-reconciliation-required")
         return {"version_id": version, "sha256": _sha(raw), "raw": raw}
 
-    def _current(self, key):
-        """Dedupe-only read of a slot that already existed; never authority."""
+    def read_slot(self, key):
+        """Read the unique current version of an existing create-only slot.
+
+        Resume-only: the content is never authority by itself; the caller
+        must verify it against a pinned chain root. ``None`` is returned only
+        for an explicit ``NoSuchKey``; every other failure blocks.
+        """
         body = None
         try:
             obj = self.client.get_object(
@@ -668,11 +760,32 @@ class RecoveryDossier:
                     or obj.get("ChecksumSHA256") != requests._checksum(raw)):
                 raise ValueError("invalid-object")
             return {"version_id": version, "sha256": _sha(raw), "raw": raw}
-        except Exception:
+        except Exception as exc:
+            if body is None and requests._error_code(exc) == "NoSuchKey":
+                return None
             raise Blocked("recovery-slot-unverified") from None
         finally:
             if body is not None:
                 body.close()
+
+    def _current(self, key):
+        """Dedupe-only read of a slot that already existed; never authority."""
+        current = self.read_slot(key)
+        if current is None:
+            raise Blocked("recovery-slot-unverified")
+        return current
+
+    def read_evidence(self, correlation_id, sha256):
+        """Read a content-addressed evidence envelope by its envelope digest."""
+        cid = _cid(correlation_id)
+        if not requests._matches(sha256, requests.CID):
+            raise ValueError("invalid-evidence-digest")
+        slot = self.read_slot(evidence_key(cid, sha256))
+        if slot is None or slot["sha256"] != sha256:
+            raise Blocked("recovery-evidence-unavailable")
+        row = parse_evidence(slot["raw"])
+        return {"version_id": slot["version_id"], "sha256": sha256,
+                "row": row, "content_sha256": row["sha256"]}
 
     def create_claim(self, claim):
         row = validate_claim(claim)
@@ -686,14 +799,20 @@ class RecoveryDossier:
                 return current
             raise Blocked("recovery-claim-conflict") from None
 
-    def append_event(self, claim, event):
+    def append_event(self, claim, event, *, claim_version_id):
         claim = validate_claim(claim)
         row = validate_event(event)
         if row["correlation_id"] != claim["correlation_id"]:
             raise ValueError("invalid-event-chain")
         if row["previous_ordinal"] == 0:
-            # The first event must pin the exact written claim version and
-            # bytes, not merely a digest supplied beside it.
+            # The first event must pin the exact written claim: the local
+            # claim digest and the caller-supplied written version must match
+            # the pinned predecessor, and the stored claim bytes read back by
+            # version/digest must be exactly this claim -- not merely a digest
+            # or version supplied beside it.
+            if (claim_pins(claim)["sha256"] != row["previous_sha256"]
+                    or latch._version(claim_version_id) != row["previous_version_id"]):
+                raise Blocked("recovery-event-chain-unverified")
             try:
                 pinned = self.read_pinned(
                     claim_key(claim["correlation_id"]),

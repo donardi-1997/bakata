@@ -163,8 +163,8 @@
   "signature_contract": {
     "current_state": "opaque-attestation",
     "verified_cryptographically": false,
-    "fields": ["verifier_signature", "owner_signature"],
-    "current_validation": "release_dispatch_latch.SIGNATURE accepts any 64 lowercase hex characters; no key, message or verification is involved",
+    "fields": ["verifier_attestation", "owner_attestation"],
+    "current_validation": "release_dispatch_latch.ATTESTATION accepts any 64 lowercase hex characters; no key, message or verification is involved",
     "gap": "A 64-hex value is not proof of key possession and not proof that the named verifier or owner approved this closeout payload. Two arbitrary hex strings validate today.",
     "proposed_future_verification": {
       "mode": "kms-asymmetric-sign-verify",
@@ -176,7 +176,7 @@
         "The key ARNs and the signing time are recorded as evidence outside the signed payload; a signature is accepted only with the pinned ARN.",
         "Rotation keeps the key ARN; revocation is by disabling the key and must be recorded before the next closeout."
       ],
-      "message": "SHA-256 digest of the canonical failure-closeout row with verifier_signature and owner_signature removed",
+      "message": "SHA-256 digest of the canonical failure-closeout row with verifier_attestation and owner_attestation removed",
       "message_type": "DIGEST",
       "signing_algorithm": "ECDSA_SHA_384",
       "verifier_key_arn_template": "arn:aws:kms:us-east-1:765761474007:key/<verifier-key-id>",

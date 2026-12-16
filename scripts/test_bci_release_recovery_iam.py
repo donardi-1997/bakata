@@ -80,10 +80,12 @@ def failure_closeout():
                 "observability/releases/production/dispatch-closeout/recovery/"
                 + CID + "/manifest.json",
             "manifest_version_id": "m1", "manifest_sha256": "f" * 64,
+            "decision_sha256": "c" * 64, "evidence_sha256": "d" * 64,
+            "ssm_status": "failed", "ssm_response_code": 2,
             "verifier_id": "11111111-1111-4111-8111-111111111111",
-            "verifier_signature": "a" * 64,
+            "verifier_attestation": "a" * 64,
             "owner_id": "22222222-2222-4222-8222-222222222222",
-            "owner_signature": "b" * 64, "exclusion_epoch": 1,
+            "owner_attestation": "b" * 64, "exclusion_epoch": 1,
             "interval_start": "2026-12-16T10:00:00+00:00",
             "interval_end": "2026-12-16T11:00:00+00:00",
             "failure_reason": "install-not-reached",
@@ -635,7 +637,7 @@ class SignatureContractTests(unittest.TestCase):
         self.assertEqual(contract["current_state"], "opaque-attestation")
         self.assertIs(contract["verified_cryptographically"], False)
         self.assertEqual(contract["fields"],
-                         ["verifier_signature", "owner_signature"])
+                         ["verifier_attestation", "owner_attestation"])
         self.assertIn("64", contract["current_validation"])
         self.assertIn("not proof", contract["gap"])
 
@@ -646,13 +648,13 @@ class SignatureContractTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(
                     latch._validate_failure_closeout(
-                        dict(row, verifier_signature=value))["verifier_signature"],
+                        dict(row, verifier_attestation=value))["verifier_attestation"],
                     value)
         for value in ("g" * 64, "a" * 63, "A" * 64, "a" * 65):
             with self.subTest(value=value):
                 with self.assertRaises(latch.Blocked):
                     latch._validate_failure_closeout(
-                        dict(row, verifier_signature=value))
+                        dict(row, verifier_attestation=value))
 
     def test_future_contract_pins_keys_outside_the_signed_data(self):
         future = self.contract()["proposed_future_verification"]
