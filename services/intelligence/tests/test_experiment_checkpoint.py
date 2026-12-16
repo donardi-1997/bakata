@@ -121,6 +121,8 @@ class ExperimentCheckpointTests(unittest.TestCase):
             {**real, "reasons": ["loss-cap-exceeded", "whatever"]},
             {**real, "reasons": []},
             {**real, "experiment_ref": "exp 001"},
+            {**real, "metrics": {}},
+            {**real, "metrics": {**real["metrics"], "orders": True}},
         ]
         for value in forged:
             with self.assertRaises(ValueError):
@@ -132,6 +134,15 @@ class ExperimentCheckpointTests(unittest.TestCase):
         incoherent = {**real, "decision": "success"}
         with self.assertRaises(ValueError):
             checkpoint.label(incoherent, checkpoint_kind="final")
+        keep = decided(retained=3)
+        self.assertEqual(keep["decision"], "continue")
+        with self.assertRaises(ValueError):
+            checkpoint.label({**keep, "reasons": ["no-stop-condition", "window-exceeded"]},
+                             checkpoint_kind="interim")
+        success = decided()
+        with self.assertRaises(ValueError):
+            checkpoint.label({**success, "reasons": ["success-metric-reached", "no-stop-condition"]},
+                             checkpoint_kind="final")
 
     def test_stop_requires_rollback_reference(self):
         real = decided(contribution_minor=-200000)

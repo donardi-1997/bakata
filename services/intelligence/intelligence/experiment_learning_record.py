@@ -47,10 +47,13 @@ COHERENCE = {
     "success-review": (("success-metric-reached",),
                        ("loss-cap-exceeded", "spend-cap-exceeded", "window-exceeded",
                         "learning-loss-breach", "learning-advertising-overrun",
-                        "learning-net-error")),
+                        "learning-net-error", "samples-below-minimum",
+                        "no-stop-condition")),
     "stopped-loss": (("loss-cap-exceeded", "learning-loss-breach"), ()),
-    "stopped-spend": (("spend-cap-exceeded",), ()),
-    "stopped-window": (("window-exceeded",), ()),
+    # decide() gives stop-loss precedence over spend and window.
+    "stopped-spend": (("spend-cap-exceeded",), ("loss-cap-exceeded", "learning-loss-breach")),
+    "stopped-window": (("window-exceeded",),
+                       ("loss-cap-exceeded", "learning-loss-breach", "spend-cap-exceeded")),
 }
 # Input signal vocabulary consumed by commercial_experiment._learning(); it is
 # deliberately different from decide()'s output reasons. The mapping below is
@@ -117,7 +120,10 @@ def _note(value):
     # Free text is the only PII channel left in the record: keep it to
     # non-identifying prose (no e-mail, site or phone-like digit runs).
     lowered = value.casefold()
-    if "@" in lowered or "www." in lowered or re.search(r"\d{7,}", value):
+    # Separator-insensitive digit runs catch "300 123 4567" style numbers.
+    compact = re.sub(r"[\s.\-()]", "", value)
+    if ("@" in lowered or "www." in lowered or "://" in lowered
+            or re.search(r"\d{7,}", compact)):
         raise ValueError("Learning record note must not carry personal data")
     return value
 
@@ -195,21 +201,21 @@ def report(data: dict, *, today: str) -> dict:
     return {**document, DIGEST_FIELD: _document_digest(document)}
 
 
-def to_profile(data, *, today=None) -> dict:
+def to_profile(data, *, today) -> dict:
     """Return the record's reasons as a consumable learning profile.
 
     Accepts a raw record or the output of :func:`report`; when a
     ``learning_sha256`` digest is present it is rechecked against the
-    validated document. ``today`` is optional: supplied, it re-enforces
-    ``decided_on <= today``; omitted, the date must still be canonical
-    (a reported record already enforced it against its own ``today``).
+    validated document. ``today`` is required: a raw record has not been
+    checked against any date yet, and the profile feeds ``decide()``, so a
+    future-dated record must not become consumable.
 
     The result is exactly the shape ``commercial_experiment._learning()``
     accepts. Signals are the decision reasons translated to the INPUT
     vocabulary that ``decide()`` understands (see ``REASON_TO_SIGNAL``);
     no weights or policies are ever changed and commerce stays unauthorized.
     """
-    reference = day(today) if today is not None else None
+    reference = day(today)
     candidate = data
     reported_digest = None
     if isinstance(data, dict) and DIGEST_FIELD in data:
