@@ -373,6 +373,72 @@ class ReaderPkiTests(unittest.TestCase):
             self.assertEqual(len(none_alerts), 1)
             self.assertEqual(rec, 1)
 
+    def test_rec4_host_missing_crl_expired_not_rejected(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-rec4-host-") as td:
+            root = Path(td)
+            # Host fixture with valid CA/leaf but no crl.pem: the CRL row
+            # reports expired with crl_number=None (the host has no
+            # ledger to supply a number) instead of rejecting the check.
+            dest, check = self._host_expiry_dest(root, "missing", 300, 200, 200)
+            (dest / "crl.pem").unlink()
+            out = host.check_expiry(dest, now=check)
+            self.assertEqual(out["state"], "READER_HOST_EXPIRY_CHECK")
+            self.assertEqual({i["identity_kind"] for i in out["identities"]},
+                             {"ca", "leaf", "crl"})
+            crl_rows = self._identities(out, "crl")
+            self.assertEqual(len(crl_rows), 1)
+            self.assertEqual(crl_rows[0]["alert_bucket"], "expired")
+            self.assertTrue(crl_rows[0]["expired"])
+            self.assertIsNone(crl_rows[0]["crl_number"])
+            self.assertIsNone(crl_rows[0]["next_update_utc"])
+            self.assertIsNone(crl_rows[0]["expires_at_utc"])
+            self.assertIsNone(crl_rows[0]["days_remaining"])
+            crl_alerts = [a for a in out["alerts"]
+                          if a["identity_kind"] == "crl"]
+            self.assertEqual(len(crl_alerts), 1)
+            self.assertEqual(crl_alerts[0]["alert_bucket"], "expired")
+            self.assertIsNone(crl_alerts[0]["crl_number"])
+            self.assertIsNone(crl_alerts[0]["next_update_utc"])
+            self.assertEqual(out["alert_exit_recommended"], 1)
+            # Legacy CRL fields mirror the missing file; CA/leaf intact.
+            self.assertIsNone(out["crl_number"])
+            self.assertIsNone(out["crl_next_update_utc"])
+            self.assertIsNone(out["crl_days_remaining"])
+            for kind in ("ca", "leaf"):
+                rows = self._identities(out, kind)
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["alert_bucket"], "none")
+                self.assertIsNotNone(rows[0]["expires_at_utc"])
+            self.assertEqual(out["leaf_serial"], "1eaf01")
+            # CLI: actionable exit 1 with the JSON report, no traceback.
+            script = str(SCRIPTS / "research_reader_pki_install.py")
+            r = run_cli([script, "check-expiry", "--dest", str(dest),
+                         "--now", issuer_pki.iso_z(check)], cwd=str(root))
+            self.assertEqual(r.returncode, 1, r.stderr + r.stdout)
+            self.assertNotIn("Traceback", r.stderr + r.stdout)
+            cli_out = json.loads(r.stdout)
+            self.assertEqual(cli_out["state"], "READER_HOST_EXPIRY_CHECK")
+            self.assertEqual(cli_out["alert_exit_recommended"], 1)
+            cli_crl = self._identities(cli_out, "crl")
+            self.assertEqual(len(cli_crl), 1)
+            self.assertEqual(cli_crl[0]["alert_bucket"], "expired")
+            self.assertIsNone(cli_crl[0]["crl_number"])
+            self.assertIsNone(cli_crl[0]["next_update_utc"])
+            # CRL present: previous behaviour intact (no regression).
+            dest_ok, _ = self._host_expiry_dest(root, "present", 300, 200, 200)
+            ok = host.check_expiry(dest_ok, now=check)
+            self.assertEqual(ok["alert_exit_recommended"], 0)
+            self.assertEqual(ok["alert_count"], 0)
+            ok_crl = self._identities(ok, "crl")[0]
+            self.assertEqual(ok_crl["crl_number"], 7)
+            self.assertEqual(ok_crl["alert_bucket"], "none")
+            self.assertFalse(ok_crl["expired"])
+            self.assertEqual(ok_crl["next_update_utc"],
+                             issuer_pki.iso_z(check + timedelta(days=200)))
+            self.assertEqual(ok["crl_number"], 7)
+            self.assertEqual(ok["crl_next_update_utc"],
+                             ok_crl["next_update_utc"])
+
     def test_rec4_vault_buckets_crl_missing_and_dedupe(self):
         with temp_guard.exclusive_temp_dir(prefix="bk-reader-rec4-vault-") as td:
             root = Path(td)

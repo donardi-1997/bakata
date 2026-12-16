@@ -969,7 +969,9 @@ def check_expiry(dest, now=None, warn_days=30):
     ``client/client.key`` and never the network -- so the daily local
     agenda runs with no unlock. The CRL row is always present (with
     crl_number/next_update_utc), even when no CRL alert fires; a CRL
-    without a future nextUpdate reports as expired. Generation comes
+    without a future nextUpdate (or a missing CRL file, reported with
+    ``crl_number=None`` because the host carries no ledger) reports as
+    expired instead of rejecting the check. Generation comes
     from the public CA CN suffix (``-gNN``), the only generation marker
     the installed tree carries. All pre-REC-4 fields keep their
     names/meaning; ``identities``/``alert_exit_recommended``/
@@ -984,12 +986,19 @@ def check_expiry(dest, now=None, warn_days=30):
     ca = x509.load_pem_x509_certificate(issuer.read_bounded(dest / "ca.pem"))
     leaf = x509.load_pem_x509_certificate(
         issuer.read_bounded(dest / "client/client.pem"))
-    crl = x509.load_pem_x509_crl(issuer.read_bounded(dest / "crl.pem"))
+    # Only an absent crl.pem degrades to an expired row (crl_number and
+    # next_update both None); a present-but-unreadable/corrupt CRL still
+    # rejects exactly as before, as do missing ca.pem/client.pem above.
+    crl_next = None
+    crl_number = None
+    crl_path = dest / "crl.pem"
+    if os.path.lexists(crl_path):
+        crl = x509.load_pem_x509_crl(issuer.read_bounded(crl_path))
+        crl_next = issuer.crl_next_update(crl)
+        crl_number = issuer.crl_number_of(crl)
     ca_fp = issuer.fingerprint(ca)
     _, ca_end = issuer.validity(ca)
     _, leaf_end = issuer.validity(leaf)
-    crl_next = issuer.crl_next_update(crl)
-    crl_number = issuer.crl_number_of(crl)
     try:
         generation = issuer.ca_generation_from_cn(issuer.subject_cn(ca))
     except Exception:
