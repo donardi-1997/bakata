@@ -532,6 +532,10 @@ class PristineCoordinatorTests(unittest.TestCase):
     """P1: page-1 PRISTINE bootstrap, failures and first-window close."""
 
     TICK_NOW = 1795748600
+    # Fixture executing source: injected through tick's test-only seam so
+    # the Docker fixture (no .git, no release dir) exercises P1 exactly
+    # like a checked-out tree, without weakening production fail-closed.
+    SOURCE_COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
     def setUp(self):
         import tempfile
@@ -587,11 +591,13 @@ class PristineCoordinatorTests(unittest.TestCase):
             metadata.start()
             self.addCleanup(metadata.stop)
 
-    def tick_pristine(self, runtime, root=None, policy=None, now=None, request_check=True):
+    def tick_pristine(self, runtime, root=None, policy=None, now=None, request_check=True,
+                      source_commit=SOURCE_COMMIT):
         return tick(root or self.root, policy_path=policy or self.policy,
                     now=self.TICK_NOW if now is None else now, adapter=runtime,
                     request_check=(lambda approved, at: True) if request_check is True else request_check,
-                    clock=lambda: runtime.now)
+                    clock=lambda: runtime.now,
+                    executing_source_commit=source_commit)
 
     def test_first_claim_page1_then_continuity_with_real_ledger(self):
         from intelligence import catalog_census_coordinator as coordinator
@@ -607,7 +613,7 @@ class PristineCoordinatorTests(unittest.TestCase):
         plan = json.loads((self.root/"window-0001"/"run.json").read_text())
         expected_ref = coordinator.pristine_source_ref(
             checkpoint_name="catalog-pristine-ci", archive_sha256=empty_sha,
-            source_commit=coordinator._executing_source_commit())
+            source_commit=self.SOURCE_COMMIT)
         self.assertEqual((plan["first"], plan["store"]), (1, "1"))
         self.assertEqual(plan["source_ref"], expected_ref)
         self.assertRegex(plan["source_ref"], r"\A[0-9a-f]{64}\Z")
@@ -642,6 +648,17 @@ class PristineCoordinatorTests(unittest.TestCase):
         result = self.tick_pristine(runtime)
         self.assertEqual((result["tick_state"], result["next_page"]), ("window-reconciled", 11))
         self.assertEqual(runtime.executions, 1)
+
+    def test_invalid_injected_source_commit_rejected_before_reserve(self):
+        runtime = OfflineRuntime()
+        for bad in ("not-hex", "A" * 40, "a" * 64, 123):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, "Adopt the verified predecessor"):
+                    self.tick_pristine(runtime, source_commit=bad)
+        state = status(self.root, now=self.TICK_NOW)
+        self.assertEqual((state["budget_charged"], state["active"], state["windows"]),
+                         (0, None, 0))
+        self.assertEqual(runtime.executions, 0)
 
     def test_rejects_nonempty_bridge_tampered_state_and_residue(self):
         from intelligence.catalog_census_coordinator import KEY, ledger

@@ -210,8 +210,20 @@ def _git_file_head(root):
     return None
 
 
-def _executing_source_commit():
-    """Executing census release SHA: release-dir name, else git HEAD of tree."""
+def _executing_source_commit(injected=None):
+    """Executing census release SHA: release-dir name, else git HEAD of tree.
+
+    ``injected`` is the test-only seam: callers that explicitly construct
+    the coordinator/tick with a 40-hex commit (the Docker fixture, which
+    ships no ``.git``) supply it; production callers never pass it and
+    keep the fail-closed filesystem/git resolution below. An injected
+    value that is not exactly 40-hex is rejected like a missing source.
+    """
+    if injected is not None:
+        if not isinstance(injected, str) \
+                or not re.fullmatch(r"[0-9a-f]{40}", injected):
+            raise ValueError("Verified executing source commit required")
+        return injected
     path = Path(__file__).resolve()
     for parent in path.parents:
         if re.fullmatch(r"[0-9a-f]{40}", parent.name):
@@ -236,7 +248,7 @@ def _executing_source_commit():
     raise ValueError("Verified executing source commit required")
 
 
-def verify_pristine_claim(active):
+def verify_pristine_claim(active, *, executing_source_commit=None):
     """Re-verify an initial (predecessorless) runtime claim; no side effects."""
     plan = active.get("plan") if isinstance(active, dict) else None
     initial = active.get("initial") if isinstance(active, dict) else None
@@ -252,7 +264,7 @@ def verify_pristine_claim(active):
     expected = pristine_source_ref(
         checkpoint_name=initial.get("checkpoint_name"),
         archive_sha256=digest,
-        source_commit=_executing_source_commit())
+        source_commit=_executing_source_commit(executing_source_commit))
     if digest != initial.get("archive_sha256") or expected != initial.get("source_ref"):
         raise ValueError("Pristine claim evidence changed")
     return digest
@@ -978,7 +990,7 @@ def reconcile_active(root, *, adapter, now):
 
 
 def _pristine_claim(root, r, state, *, approved, count, until, now, days, goal, digest,
-                    request_check):
+                    request_check, executing_source_commit=None):
     """Explicit initial claim for page 1; every failed gate keeps the old motive.
 
     Caller (tick) has already returned awaiting-* for a missing/rejected WP
@@ -1006,7 +1018,7 @@ def _pristine_claim(root, r, state, *, approved, count, until, now, days, goal, 
         archive_sha256 = verify_empty_bridge(Path(state["archive"]), state=state)
         source_ref = pristine_source_ref(
             checkpoint_name=state.get("name"), archive_sha256=archive_sha256,
-            source_commit=_executing_source_commit())
+            source_commit=_executing_source_commit(executing_source_commit))
     except ValueError as error:
         if str(error) == motive:
             raise
@@ -1029,8 +1041,14 @@ def _pristine_claim(root, r, state, *, approved, count, until, now, days, goal, 
 
 
 def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_check=None,
-         control_check=None):
-    """One durable bounded tick; no implicit deployment/identity/transport."""
+         control_check=None, executing_source_commit=None):
+    """One durable bounded tick; no implicit deployment/identity/transport.
+
+    ``executing_source_commit`` is the test-only injection seam forwarded
+    to the pristine claim (see ``_executing_source_commit``); production
+    entry points never pass it, so page 1 stays fail-closed on the
+    executing release/git source there.
+    """
     root = private_root(root)
     clock = (lambda: now) if clock is None else clock
     with _lock(root), ledger(root) as r:
@@ -1086,7 +1104,8 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
             # rejects before reserving with the pre-existing motive.
             active = _pristine_claim(root, r, state, approved=approved, count=count,
                                      until=until, now=now, days=days, goal=goal,
-                                     digest=digest, request_check=request_check)
+                                     digest=digest, request_check=request_check,
+                                     executing_source_commit=executing_source_commit)
         else:
             previous = r._read(window_key(state["windows"]))
             if not previous.get("pilot_ledger"):
