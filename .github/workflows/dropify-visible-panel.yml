@@ -72,7 +72,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Decode contracts
-        run: php scripts/test-visible-catalog-panel.php
+        run: |
+          php scripts/test-visible-catalog-panel.php
+          php scripts/test-visible-catalog-d9-barrier.php
       - name: Private catalog export and local retrieval contracts
         env:
           PYTHONPATH: services/intelligence

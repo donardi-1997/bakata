@@ -21,7 +21,8 @@ from types import ModuleType
 
 from .catalog_census_coordinator import (
     ROOT, POLICY, KEY, adopt_windows, ledger as coordinator_ledger,
-    materialize_window, reconcile_active, tick, _plan_from_ledger,
+    materialize_window, reconcile_active, tick, verify_pristine_claim,
+    _plan_from_ledger,
 )
 from .dropify_bridge import BridgeArchive, decode
 from .dropify_capture import durable, read_record
@@ -484,6 +485,10 @@ def prepare_window(window):
     from research_live_guarded_service import verify_host
     production_admission()
     require_capacity(COMPACT_LAB)
+    # Predecessorless page 1: re-verify pristine gates before any effect
+    # (directory, egress preparation or PKI materialization).
+    if window.claim.get("predecessor_ledger") is None:
+        verify_pristine_claim(window.claim)
     window.directory.mkdir(mode=0o700)
     durable(window.directory/"run.json", encode(window.claim["plan"]).encode())
     for path in (window.state, window.state/"runs", window.root):
@@ -496,9 +501,13 @@ def prepare_window(window):
                                     intent_state=window.state/"egress")
     window.egress.prepare()
     pki = window.stack.enter_context(packages(window.root, window.run, window.until))
-    with closing(PilotLedger(Path(window.claim["predecessor_ledger"]).resolve())) as predecessor:
+    if window.claim.get("predecessor_ledger") is None:
         ledger = PilotLedger.initialize(window.root/"ledger.sqlite", window.claim["plan"],
-                                        now=int(time.time()), predecessor=predecessor)
+                                        now=int(time.time()), predecessor=None)
+    else:
+        with closing(PilotLedger(Path(window.claim["predecessor_ledger"]).resolve())) as predecessor:
+            ledger = PilotLedger.initialize(window.root/"ledger.sqlite", window.claim["plan"],
+                                            now=int(time.time()), predecessor=predecessor)
     window.stack.callback(ledger.close)
     os.chown(ledger.path, 0, 33)
     ledger.path.chmod(0o640)
@@ -541,7 +550,19 @@ def _close_active(root, config_path):
     active = state["active"]
     if active is None:
         return {"state": "no-active-window", "provider_calls_this_action": 0}
-    if active.get("kind") != "runtime" or not 4 <= active["plan"]["first"] <= active["plan"]["last"]:
+    plan = active.get("plan") or {}
+    first, last = plan.get("first"), plan.get("last")
+    # First-window membership is the only exception to the generic range:
+    # checkpoint still at windows==0, runtime kind, no predecessor, the
+    # window-0001 directory and a bounded initial last. No range extension.
+    initial_membership = (
+        state.get("windows") == 0 and first == 1
+        and active.get("predecessor_ledger") is None
+        and active.get("directory") == "window-0001"
+        and type(last) is int and 1 <= last <= 10)
+    if active.get("kind") != "runtime" or not (
+            initial_membership
+            or (type(first) is int and type(last) is int and 4 <= first <= last)):
         raise ValueError("Unknown active claim; do not recreate or skip")
     window = HostWindow(root=root, claim=active, config=controller_config(config_path))
     try:

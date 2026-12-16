@@ -7,7 +7,9 @@ from unittest.mock import patch
 import tempfile
 import unittest
 
-from intelligence.catalog_census_coordinator import initialize, adopt_pilot, status, tick
+from intelligence.catalog_census_coordinator import (
+    initialize, adopt_pilot, pristine_source_ref, status, tick, verify_empty_bridge,
+)
 from intelligence.research_live_pilot import run
 import test_research_live_pilot as fixtures
 
@@ -157,6 +159,41 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual((windows[2]/"page-013.json").read_bytes(),original)
         with self.assertRaises(ValueError):
             coordinator.adopt_windows(root,windows,final,now=self.now)
+
+    def test_pristine_helpers_empty_only_and_canonical_source_ref(self):
+        import hashlib
+        from datetime import datetime, timezone
+        from intelligence.dropify_bridge import BridgeArchive
+        archive_path = self.root/"empty-bridge.sqlite"
+        with closing(sqlite3.connect(archive_path)) as db:
+            BridgeArchive(db)
+        archive_path.chmod(0o600)
+        digest = verify_empty_bridge(archive_path)
+        self.assertEqual(digest, hashlib.sha256(archive_path.read_bytes()).hexdigest())
+        commit = "a"*40
+        ref = pristine_source_ref(checkpoint_name="catalog-ci",
+                                  archive_sha256=digest, source_commit=commit)
+        self.assertRegex(ref, r"\A[0-9a-f]{64}\Z")
+        self.assertNotEqual(ref, commit)
+        self.assertEqual(ref, pristine_source_ref(
+            checkpoint_name="catalog-ci", archive_sha256=digest, source_commit=commit))
+        self.assertNotEqual(ref, pristine_source_ref(
+            checkpoint_name="catalog-ci", archive_sha256=digest, source_commit="b"*40))
+        self.assertNotEqual(ref, pristine_source_ref(
+            checkpoint_name="catalog-other", archive_sha256=digest, source_commit=commit))
+        for bad in ({"archive_sha256": commit}, {"archive_sha256": "A"*64},
+                    {"source_commit": "a"*64}, {"checkpoint_name": "other"}):
+            kwargs = {"checkpoint_name": "catalog-ci", "archive_sha256": digest,
+                      "source_commit": commit}
+            kwargs.update(bad)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                pristine_source_ref(**kwargs)
+        # One archived page makes the bridge non-pristine.
+        with closing(sqlite3.connect(archive_path)) as db:
+            BridgeArchive(db).ingest(self.raw({"run": "pilot-ci", "store": "1", "page": 1}),
+                                     "ci", datetime.fromtimestamp(self.now, timezone.utc))
+        with self.assertRaisesRegex(ValueError, "must be empty"):
+            verify_empty_bridge(archive_path)
 
     def test_historical_read_only_refuses_sidecars(self):
         from intelligence.research_live_pilot import PilotLedger
