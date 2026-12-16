@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "85dee982c37829114b66b61f342308ca55ae8a668953aca1becbabbc8babf5ba",
+  "ci_workflow_sha256": "b91aa7fa31a933f54ed2e40c834992f7dd8fcc7df2b6f6d919cd4c503e3721a1",
   "required_steps": [
     "Provision pinned CI test cryptography",
     "Installed runtime wrapper — native isolated transaction and rollback",
