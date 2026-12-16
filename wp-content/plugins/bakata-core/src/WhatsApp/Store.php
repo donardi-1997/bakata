@@ -478,10 +478,33 @@ final class Store
         return $this->db->one('SELECT * FROM ' . $this->t('conversations') . ' WHERE id=?', [$id]);
     }
 
+    /** Open human conversations only; no message body or customer identity.
+     * Age is since latest inbound message, not a response SLA.
+     * @return list<array{id:int,assigned_to:?int,last_inbound_at:?int,age_seconds:?int}>
+     */
+    public function humanQueue(int $limit=50): array
+    {
+        $rows=$this->db->all('SELECT c.id,c.assigned_to,'
+            .'(SELECT MAX(m.created_at) FROM '.$this->t('messages').' m WHERE m.conversation_id=c.id AND m.direction=?) AS last_inbound_at'
+            .' FROM '.$this->t('conversations').' c WHERE c.status=? AND c.mode=?'
+            .' ORDER BY CASE WHEN c.assigned_to IS NULL OR c.assigned_to=0 THEN 0 ELSE 1 END,'
+            .' CASE WHEN last_inbound_at IS NULL THEN 1 ELSE 0 END, last_inbound_at ASC,c.id ASC LIMIT '.max(1,min(100,$limit)),
+            ['in','open','human']);
+        $now=$this->now();
+        return array_map(static function(array $row)use($now):array{
+            $at=$row['last_inbound_at']===null?null:(int)$row['last_inbound_at'];
+            return ['id'=>(int)$row['id'],'assigned_to'=>empty($row['assigned_to'])?null:(int)$row['assigned_to'],
+                'last_inbound_at'=>$at,'age_seconds'=>$at!==null&&$at>0&&$at<=$now?$now-$at:null];
+        },$rows);
+    }
+
     public function closeConversation(int $id, string $actor): void
     {
-        $this->db->exec('UPDATE ' . $this->t('conversations') . ' SET status=?, open_key=NULL, updated_at=? WHERE id=?', ['closed', $this->now(), $id]);
-        $this->audit($actor, 'conversation.close', 'conversation', (string) $id);
+        $this->db->transaction(function()use($id,$actor):void{
+            $this->db->exec('UPDATE ' . $this->t('conversations') . ' SET status=?, open_key=NULL, updated_at=? WHERE id=?', ['closed', $this->now(), $id]);
+            $this->cancelQueuedAgentReplies($id);
+            $this->audit($actor, 'conversation.close', 'conversation', (string) $id);
+        });
     }
 
     public function setMode(int $conversationId, string $mode, ?int $assignee, string $actor): void
@@ -489,8 +512,27 @@ final class Store
         if (!in_array($mode, ['ai', 'human', 'paused'], true)) {
             throw new \InvalidArgumentException('Invalid conversation mode.');
         }
-        $this->db->update('conversations', ['mode' => $mode, 'assigned_to' => $assignee, 'updated_at' => $this->now()], ['id' => $conversationId]);
-        $this->audit($actor, 'conversation.mode', 'conversation', (string) $conversationId, ['mode' => $mode, 'assigned_to' => $assignee]);
+        $this->db->transaction(function()use($conversationId,$mode,$assignee,$actor):void{
+            $this->db->update('conversations', ['mode' => $mode, 'assigned_to' => $assignee, 'updated_at' => $this->now()], ['id' => $conversationId]);
+            if($mode!=='ai')$this->cancelQueuedAgentReplies($conversationId);
+            $this->audit($actor, 'conversation.mode', 'conversation', (string) $conversationId, ['mode' => $mode, 'assigned_to' => $assignee]);
+        });
+    }
+
+    /** Cancel only unclaimed automatic service replies; sending is never assumed cancelled. */
+    private function cancelQueuedAgentReplies(int $id): void
+    {
+        $now=$this->now();
+        $this->db->exec('UPDATE '.$this->t('outbox').' SET status=?,error=?,updated_at=? WHERE conversation_id=? AND source=? AND purpose=? AND status IN (?,?)',
+            ['cancelled','conversation_taken_over',$now,$id,'agent','service','queued','retry']);
+        $this->db->exec('UPDATE '.$this->t('messages').' SET status=?,updated_at=? WHERE conversation_id=? AND outbox_id IN (SELECT id FROM '.$this->t('outbox').' WHERE conversation_id=? AND source=? AND status=?)',
+            ['cancelled',$now,$id,$id,'agent','cancelled']);
+    }
+
+    /** Lock the conversation row before committing an AI answer; caller must hold a transaction. */
+    public function lockConversation(int $id): ?array
+    {
+        return $this->db->one('SELECT * FROM '.$this->t('conversations').' WHERE id=?'.($this->db->driver()==='mysql'?' FOR UPDATE':''),[$id]);
     }
 
     /** Store a message; returns 0 when the wamid was already recorded (duplicate delivery). */
@@ -610,8 +652,12 @@ final class Store
         $set['updated_at'] = $this->now();
         $set['locked_until'] = 0;
         $cols = array_keys($set);
-        return $this->db->exec('UPDATE ' . $this->t('outbox') . ' SET ' . implode(',', array_map(static fn($c) => $c . '=?', $cols))
-            . ' WHERE id=? AND lock_token=?', [...array_values($set), (int) $job['id'], $job['lock_token']]) === 1;
+        return $this->db->transaction(function()use($job,$set,$cols):bool{
+            $ok=$this->db->exec('UPDATE ' . $this->t('outbox') . ' SET ' . implode(',', array_map(static fn($c) => $c . '=?', $cols))
+                . ' WHERE id=? AND lock_token=? AND status=?', [...array_values($set), (int) $job['id'], $job['lock_token'],'sending'])===1;
+            if($ok&&isset($set['status']))$this->db->exec('UPDATE '.$this->t('messages').' SET status=?,updated_at=? WHERE outbox_id=?',[$set['status'],$this->now(),(int)$job['id']]);
+            return $ok;
+        });
     }
 
     /** Apply a delivery status webhook; states only move forward (sent < delivered < read; failed is terminal). */

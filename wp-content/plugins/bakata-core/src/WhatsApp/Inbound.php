@@ -40,6 +40,16 @@ final class InboundProcessor
         $this->store->inboxDone($job);
     }
 
+    /** Conservative text-only routing: unknown financial cases stay with an operator. */
+    private static function financialHandoff(string $text): ?string
+    {
+        $fold=mb_strtolower(strip_tags($text),'UTF-8');
+        if(preg_match('/\b(?:reembols\p{L}*|reinteg\p{L}*|devoluci[oó]n|devoluciones|retract\p{L}*|devolver|devolv\p{L}*|contracargo\p{L}*)\b/u',$fold)===1)return 'refund_review';
+        if(preg_match('/\b(?:cancel\p{L}*|anul\p{L}*)\b/u',$fold)===1
+            &&preg_match('/\b(?:pedido\p{L}*|orden(?:es)?|compra\p{L}*|pago\p{L}*)\b/u',$fold)===1)return 'cancellation_review';
+        return null;
+    }
+
     /**
      * Persists the agent answer as a suggested draft. An outbox intent is
      * created only when auto_reply is explicitly enabled; sending still
@@ -47,8 +57,18 @@ final class InboundProcessor
      */
     private function maybeReply(array $conversation,array $contact,array $event,array $job,string $text,?string $preference): void
     {
-        if($this->agent===null||($conversation['mode']??'ai')!=='ai'||$text===''||$preference!==null
+        if(($conversation['mode']??'ai')!=='ai'||$text===''||$preference!==null
             ||$this->policy->isSuppressed($contact,'all'))return;
+        // Financial actions belong to an operator; do not let a FAQ or external
+        // model promise a cancellation/refund or call a commercial tool.
+        $reason=self::financialHandoff($text);
+        if($reason!==null){
+            $id=(int)$conversation['id'];
+            $this->store->setMode($id,'human',null,'system');
+            $this->store->audit('system','handoff.billing','conversation',(string)$id,['reason'=>$reason,'priority'=>'high']);
+            return;
+        }
+        if($this->agent===null)return;
         try{
             // Contact stays in-process for identity checks; it is never persisted by the agent.
             $reply=$this->agent->respond(['conversation_id'=>(int)$conversation['id'],'contact'=>$contact],$text,[]);
@@ -56,12 +76,17 @@ final class InboundProcessor
             if($body==='')return;
             // Synthetic receipt: reprocessing the same inbound event cannot duplicate the draft.
             $receipt=hash('sha256','reply:'.(string)($event['wamid']??$job['event_key']));
-            $this->store->addMessage($conversation,'out','text',$body,'agent','suggested.'.$receipt,null,null,'suggested');
-            if($this->config->get('auto_reply')===true){
-                $this->store->enqueue('reply:'.$receipt,(int)$contact['id'],'service','text',
-                    ['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'text',
-                        'text'=>['preview_url'=>false,'body'=>$body]],'agent',null,(int)$conversation['id']);
-            }
+            $this->store->db->transaction(function()use($conversation,$contact,$body,$receipt):void{
+                $current=$this->store->lockConversation((int)$conversation['id']);
+                if($current===null||$current['status']!=='open'||$current['mode']!=='ai')return;
+                $messageId=$this->store->addMessage($current,'out','text',$body,'agent','suggested.'.$receipt,null,null,'suggested');
+                if($messageId>0&&$this->config->get('auto_reply')===true){
+                    $row=$this->store->enqueue('reply:'.$receipt,(int)$contact['id'],'service','text',
+                        ['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'text',
+                            'text'=>['preview_url'=>false,'body'=>$body]],'agent',null,(int)$conversation['id']);
+                    $this->store->db->update('messages',['outbox_id'=>(int)$row['id'],'status'=>(string)$row['status']],['id'=>$messageId]);
+                }
+            });
         }catch(\Throwable $e){
             $this->store->audit('system','agent.error','conversation',(string)$conversation['id'],
                 ['reason'=>$e instanceof \LogicException?'provider_disabled_or_unconfigured':'provider_error']);

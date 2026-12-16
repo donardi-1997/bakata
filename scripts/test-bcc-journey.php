@@ -61,7 +61,7 @@ function lastOut(Store $store): ?array
 // 1. FAQ answer becomes a supervised draft and one queued service intent.
 deliver($inbound,$store,'msg:1','wamid.1','Hola, ¿cuánto tarda el envío?');
 $draft=lastOut($store);
-co($draft!==null&&$draft['status']==='suggested'&&str_contains((string)$draft['body'],'3 a 5 días'),'FAQ draft');
+co($draft!==null&&$draft['status']==='queued'&&str_contains((string)$draft['body'],'3 a 5 días'),'FAQ draft');
 $outbox=$db->all('SELECT * FROM '.$db->table('outbox'));
 co(count($outbox)===1&&$outbox[0]['purpose']==='service'&&$outbox[0]['status']==='queued','one queued service intent');
 
@@ -72,6 +72,7 @@ $run=$dispatcher->run();
 co($run['sent']===1&&count($sender->sent)===1,'simulated dispatch');
 $sent=$store->outbox((int)$outbox[0]['id']);
 co($sent['status']==='sent'&&$sent['wamid']!==null,'outbox sent with provider id');
+co(lastOut($store)['status']==='sent','linked history tracks dispatch');
 $applied=$store->applyStatus(['wamid'=>$sent['wamid'],'status'=>'delivered','opaque'=>null,'errors'=>[]]);
 co(($applied['status']??'')==='delivered','delivery receipt applied');
 $applied=$store->applyStatus(['wamid'=>$sent['wamid'],'status'=>'sent','opaque'=>null,'errors'=>[]]);
@@ -82,7 +83,8 @@ deliver($inbound,$store,'msg:2','wamid.2','pedido 9');
 co(str_contains((string)lastOut($store)['body'],'correo usado en la compra')&&!str_contains((string)lastOut($store)['body'],'TRK-9'),'order data withheld without identity');
 deliver($inbound,$store,'msg:3','wamid.3','pedido 9 correo cliente@example.com');
 $orderDraft=(string)lastOut($store)['body'];
-co(str_contains($orderDraft,'processing')&&str_contains($orderDraft,'TRK-9')&&str_contains($orderDraft,'$45.900'),'verified order facts');
+co(str_contains($orderDraft,'en procesamiento')&&str_contains($orderDraft,'TRK-9')&&str_contains($orderDraft,'$45.900'),'verified order facts');
+co(str_contains($orderDraft,'no confirma despacho ni entrega')&&str_contains($orderDraft,'no confirma que el dinero haya sido recibido'),'order status and guide never prove payment or delivery');
 co(!str_contains($orderDraft,'cliente@example.com')&&!str_contains($orderDraft,'Calle 1'),'no private identity fields');
 
 // 4. A complaint escalates to human attention and stops AI drafts.
@@ -102,7 +104,7 @@ deliver($inbound,$store,'msg:5','wamid.5','sigo esperando');
 co(count($store->history(1))===$before+1,'paused adds no AI draft');
 $store->setMode(1,'ai',null,'operator');
 deliver($inbound,$store,'msg:6','wamid.6','¿cuánto tarda el envío?');
-co(lastOut($store)['status']==='suggested','resumed drafts again');
+co(lastOut($store)['status']==='queued','resumed replies queue again');
 
 // 5b. A pending satisfaction survey consumes the rating without an AI reply.
 $csat->request(1);

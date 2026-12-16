@@ -47,26 +47,27 @@ co(SecureOrderLookup::claims('pedido 9')===[],'no claims are guessed');
 // Unverified: request missing claims and reveal nothing about the order.
 $result=$lookup->answer(9,$ana,'pedido 9');
 co($result['verified']===false&&str_contains($result['text'],'correo usado en la compra'),'asks for identity without order data');
-foreach(['processing','TRK-9','45.900','4590000'] as $private)co(!str_contains($result['text'],$private),'withholds '.$private);
+foreach(['en procesamiento','processing','TRK-9','45.900','4590000'] as $private)co(!str_contains($result['text'],$private),'withholds '.$private);
 
 // Wrong claims: the denial is identical for an existing and a missing order.
 $wrong=$lookup->answer(9,$ana,'pedido 9 correo otra@example.com apellido: Gómez');
 $missing=$lookup->answer(999,$ana,'pedido 999 correo otra@example.com apellido: Gómez');
 co($wrong['verified']===false&&$missing['verified']===false,'both denied');
 co($wrong['text']===$missing['text'],'denial does not reveal whether the order exists');
-foreach(['processing','TRK-9','45.900'] as $private)co(!str_contains($wrong['text'],$private),'denial withholds '.$private);
+foreach(['en procesamiento','processing','TRK-9','45.900'] as $private)co(!str_contains($wrong['text'],$private),'denial withholds '.$private);
 
 // Verified: phone on file plus the purchase email.
 $result=$lookup->answer(9,$ana,'pedido 9 correo cliente@example.com');
 co($result['verified']===true,'phone plus email verifies');
-co(str_contains($result['text'],'processing')&&str_contains($result['text'],'TRK-9')&&str_contains($result['text'],'$45.900'),'verified facts rendered');
+co(str_contains($result['text'],'en procesamiento')&&str_contains($result['text'],'TRK-9')&&str_contains($result['text'],'$45.900'),'verified facts rendered');
+co(str_contains($result['text'],'no confirma despacho ni entrega')&&str_contains($result['text'],'no confirma que el dinero haya sido recibido'),'verified identity does not imply verified payment or delivery');
 co(!str_contains($result['text'],'cliente@example.com')&&!str_contains($result['text'],'573001112233'),'claims and phone are not echoed');
 
 // Repeated failures lock the contact; the lock expires with its window.
 for($i=0;$i<IdentityVerifier::MAX_FAILURES;$i++)$lookup->answer(9,$ana,'pedido 9 correo x@y.co apellido: Nope');
 $locked=$lookup->answer(9,$ana,'pedido 9 correo cliente@example.com apellido: Pérez');
 co($locked['verified']===false&&$locked['reason']==='too_many_attempts'&&str_contains($locked['text'],'15 minutos'),'rate limited after repeated failures');
-co(!str_contains($locked['text'],'processing'),'locked response reveals nothing');
+co(!str_contains($locked['text'],'processing')&&!str_contains($locked['text'],'en procesamiento')&&!str_contains($locked['text'],'TRK-9'),'locked response reveals nothing');
 $clock->advance(IdentityVerifier::LOCK_SECONDS+1);
 co($lookup->answer(9,$ana,'pedido 9 correo cliente@example.com apellido: Pérez')['verified']===true,'lock expires');
 
@@ -81,7 +82,7 @@ co(($answer['tool']??'')==='order'&&($answer['verified']??true)===false&&str_con
 $answer=$agent->answer(['contact'=>$ana],'estado de mi pedido',[]);
 co(($answer['tool']??'')==='order'&&str_contains($answer['text'],'número de pedido'),'missing reference asks for it');
 $answer=$agent->answer(['contact'=>$ana],'reclamo del pedido 9',[]);
-co(($answer['verified']??false)===false&&!str_contains($answer['text'],'processing'),'complaints do not reveal order data');
+co(($answer['verified']??false)===false&&!str_contains($answer['text'],'processing')&&!str_contains($answer['text'],'en procesamiento'),'complaints do not reveal order data');
 $noOrders=new CommerceAgent(new IntentEngine(),
     new CatalogResponder(new EmptyCatalog(),new GroundedRecommender($cfg)),
     new FaqResponder([]),new RuleBasedAgent());

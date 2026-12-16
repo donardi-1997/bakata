@@ -4,7 +4,7 @@ require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Config.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Commerce.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Assist.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Catalog.php';
-use Bakata\Core\WhatsApp\{CatalogGateway,CatalogResponder,CheckoutLinks,CommerceAgent,CompositeCatalogGateway,Config,FaqResponder,FixedClock,GroundedRecommender,IntelligenceCatalogSource,IntentEngine,RuleBasedAgent,WooCatalogGateway};
+use Bakata\Core\WhatsApp\{CatalogGateway,CatalogResponder,CheckoutLinks,CommerceAgent,CompositeCatalogGateway,Config,FaqResponder,FixedClock,GroundedRecommender,IntelligenceCatalogSource,IntentEngine,RuleBasedAgent,SalesContext,WooCatalogGateway};
 
 function co(bool $ok,string $label):void{if(!$ok)throw new RuntimeException('BCC catalog: '.$label);}
 
@@ -73,6 +73,32 @@ co((new CheckoutLinks(new Config([])))->product('https://shop.example.co/x')===n
 $woo=new WooCatalogGateway($config);
 co($woo->product(1)===null&&$woo->search('camisa')===[],'Woo adapter fails closed outside WooCommerce');
 
+// A direct ID lookup and search results must never disclose unpublished products.
+final class FakeWooCatalogProduct
+{
+    public function __construct(private string $status) {}
+    public function get_status():string{return $this->status;}
+    public function get_id():int{return 1;}
+    public function get_name():string{return 'Producto de prueba';}
+    public function get_price():string{return '10000';}
+    public function get_permalink():string{return 'https://shop.example.co/producto/prueba';}
+    public function get_stock_quantity():int{return 2;}
+    public function get_sku():string{return 'TEST-1';}
+    public function is_in_stock():bool{return true;}
+    public function get_type():string{return 'simple';}
+}
+if(!function_exists('wc_get_product')){
+    function wc_get_product($id){return new FakeWooCatalogProduct($GLOBALS['bcc_test_status']);}
+    function wc_get_products($args){return [new FakeWooCatalogProduct($GLOBALS['bcc_test_status'])];}
+    foreach(['draft','private','pending','trash'] as $status){
+        $GLOBALS['bcc_test_status']=$status;
+        co($woo->product(1)===null&&$woo->search('producto')===[],'unpublished product rejected: '.$status);
+    }
+    $GLOBALS['bcc_test_status']='publish';
+    co($woo->product(1)!==null&&count($woo->search('producto'))===1,'published product remains accessible');
+    unset($GLOBALS['bcc_test_status']);
+}
+
 // Commerce agent: FAQ first, verified catalog for product intents, rules otherwise.
 $faq=new FaqResponder([['id'=>'envio','keywords'=>['envío'],'answer'=>'Llega en 3 días']]);
 $agent=new CommerceAgent(new IntentEngine(),$verified,$faq,new RuleBasedAgent());
@@ -125,5 +151,15 @@ co((new CompositeCatalogGateway($emptyPrimary,$intSource))->product(1)===null,'p
 $observedResponder=new CatalogResponder(new CompositeCatalogGateway($emptyPrimary,$intSource),new GroundedRecommender($config));
 co(str_contains($observedResponder->search('x')['text'],'observado'),'observed source is labelled in the answer');
 co(str_contains($verified->search('ropa')['text'],'verificados'),'Woo source keeps the verified wording');
+
+// Checkout requires a verified, published catalog match, not observed supplier facts.
+foreach([[$verified,true],[$responder,false],[$unverified,false],[$observedResponder,false]] as [$source,$allowed]){
+    $readyAgent=new CommerceAgent(new IntentEngine(),$source,new FaqResponder([]),new RuleBasedAgent(),null,new SalesContext(),$links);
+    $ready=$readyAgent->answer([],'busco una camisa, lo quiero',[]);
+    co(($ready['stage']??'')==='ready','purchase stage recognized');
+    co(str_contains($ready['text'],'https://shop.example.co/checkout')===$allowed,'checkout eligibility follows verified catalog evidence');
+}
+$budgetAgent=new CommerceAgent(new IntentEngine(),$verified,new FaqResponder([]),new RuleBasedAgent(),null,new SalesContext(),$links);
+co(!str_contains($budgetAgent->answer([],'busco una camisa, lo quiero, hasta $10.000',[])['text'],'https://shop.example.co/checkout'),'no checkout on budget mismatch');
 
 echo "BCC catalog: OK\n";
