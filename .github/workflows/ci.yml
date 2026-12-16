@@ -267,6 +267,8 @@ jobs:
           python3 -m unittest discover -s services/intelligence/tests -p 'test_experiment_checkpoint.py' -v
           python3 -m unittest discover -s services/intelligence/tests -p 'test_experiment_learning_record.py' -v
           python3 -m unittest discover -s services/intelligence/tests -p 'test_experiment_ops.py' -v
+          python3 -m unittest discover -s services/intelligence/tests -p 'test_portfolio_robustness.py' -v
+          python3 -m unittest discover -s services/intelligence/tests -p 'test_stage3_capture_plan.py' -v
           python3 -m unittest discover -s services/intelligence/tests -p 'test_experiment_authorization.py' -v
       - name: Operational intelligence center — Python/PHP contract
         env:
@@ -1258,6 +1260,8 @@ jobs:
           python3 -m unittest discover -s services/intelligence/tests -p 'test_experiment_checkpoint.py' -v
           python3 -m unittest discover -s services/intelligence/tests -p 'test_experiment_learning_record.py' -v
           python3 -m unittest discover -s services/intelligence/tests -p 'test_experiment_ops.py' -v
+          python3 -m unittest discover -s services/intelligence/tests -p 'test_portfolio_robustness.py' -v
+          python3 -m unittest discover -s services/intelligence/tests -p 'test_stage3_capture_plan.py' -v
           python3 -m unittest discover -s services/intelligence/tests -p 'test_experiment_authorization.py' -v
       - name: Operational intelligence center — Python/PHP contract
         env:
