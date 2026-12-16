@@ -7,6 +7,10 @@ on:
     paths:
       - 'wp-content/plugins/bakata-core/src/Intelligence/VisibleCatalogPanel.php'
       - 'wp-content/plugins/bakata-core/src/Intelligence/VisibleCatalogExport.php'
+      - 'wp-content/plugins/bakata-core/src/Intelligence/VisibleCatalogMedia.php'
+      - 'services/intelligence/intelligence/media_references.py'
+      - 'services/intelligence/intelligence/media_detail_budget.py'
+      - 'services/intelligence/tests/test_media_references.py'
       - 'services/intelligence/intelligence/catalog_export_input.py'
       - 'services/intelligence/intelligence/international_product_match.py'
       - 'services/intelligence/intelligence/international_semantic_match.py'
@@ -75,6 +79,7 @@ jobs:
         run: |
           php scripts/test-visible-catalog-panel.php
           php scripts/test-visible-catalog-d9-barrier.php
+          php scripts/test-visible-catalog-media.php
       - name: Private catalog export and local retrieval contracts
         env:
           PYTHONPATH: services/intelligence
@@ -86,7 +91,7 @@ jobs:
             php "services/commerce-proxy/$fixture"
           done
           python3 -m unittest discover -s services/intelligence/tests -p 'test_international_ad*.py' -v
-          for pattern in test_catalog_export_input.py test_semantic_vector_cache.py test_international_semantic_match.py test_local_onnx_e5.py test_international_product_match.py; do
+          for pattern in test_catalog_export_input.py test_semantic_vector_cache.py test_international_semantic_match.py test_local_onnx_e5.py test_international_product_match.py test_media_references.py; do
             python3 -m unittest discover -s services/intelligence/tests -p "$pattern" -v
           done
           php scripts/test-visible-catalog-export.php fixture | python3 -c 'import json,sys,datetime; from intelligence.catalog_export_input import combine; raw=sys.stdin.buffer.read(); now=int(datetime.datetime(2026,12,11,18,tzinfo=datetime.timezone.utc).timestamp()); q=json.dumps([{"query_ref":"fixture","title":"Bomba de vacío portátil","aliases":[]}]).encode(); result=json.loads(combine(raw,q,now=now)); assert len(result["rows"])==2 and len(result["queries"])==1; print("PRIVATE_EXPORT_PHP_PYTHON_PASS")'

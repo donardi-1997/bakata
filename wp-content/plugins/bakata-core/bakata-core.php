@@ -153,6 +153,8 @@ require_once __DIR__ . '/src/Intelligence/RecommendationPolicyPublishedView.php'
 require_once __DIR__ . '/src/Intelligence/CommercialFunnelPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/CustomerServiceCatalogReader.php';
 Intelligence\VisibleCatalogPanel::register();
+require_once __DIR__ . '/src/Intelligence/VisibleCatalogMedia.php';
+add_action('plugins_loaded', [\Bakata\Core\Intelligence\VisibleCatalogMedia::class, 'register'], 30);
 require_once __DIR__ . '/src/Intelligence/SessionCatalogRelease.php';
 Intelligence\SessionCatalogRelease::register();
 require_once __DIR__ . '/src/Intelligence/DropiCredentialPanel.php';
