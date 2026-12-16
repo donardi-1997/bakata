@@ -6,8 +6,9 @@
 #   being processed. It re-reads the current slot and the pinned approval
 #   itself; a poller signal is never proof.
 # - Triggers are local only: `systemctl start bakata-host-agent-executor@%i`
-#   from a future signal-only poller mode, or the operator inside an
-#   accredited sandbox window. There is no network listener and no timer, so
+#   from the poller signal once the automatic local trigger exists
+#   (pending, runbook §4), or the operator inside an accredited sandbox
+#   window. There is no network listener and no timer, so
 #   an idle host holds no executor session.
 # - --no-stage: no stage executor is wired in this unprivileged unit, so a
 #   release.stage delivery is refused before any claim. Staging belongs to

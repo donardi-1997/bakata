@@ -238,7 +238,7 @@ def parse_signer_output(raw, *, now, ttl_seconds, margin_seconds):
             raise CredentialsError("signer-output-invalid")
     if expiry <= now + dt.timedelta(seconds=margin_seconds):
         raise CredentialsError("signer-output-expired")
-    if expiry > now + dt.timedelta(seconds=ttl_seconds + 60):
+    if expiry > now + dt.timedelta(seconds=ttl_seconds):
         raise CredentialsError("signer-output-invalid")
     return access, secret, token, expiry
 
@@ -322,6 +322,7 @@ def ensure(config_or_path, *, role=None, now=None, runner=None,
         config = validate_config(config_or_path)
     if role is not None and role != config["role"]:
         raise CredentialsError("invalid-provisioned-config")
+    now_injected = now is not None
     wall = now or dt.datetime.now(dt.timezone.utc)
     if not isinstance(wall, dt.datetime) or wall.tzinfo is None:
         raise CredentialsError("invalid-provisioned-config")
@@ -347,6 +348,13 @@ def ensure(config_or_path, *, role=None, now=None, runner=None,
     if returncode != 0:
         _revoke(config, fsync_dir)
         raise CredentialsError("signer-failed")
+    if not now_injected:
+        # B-2 (a): expiry is bounded by the provisioned TTL measured at
+        # validation time. The signer issues its own 900 s session when
+        # it runs, after the pre-invoke timestamp above, so with no
+        # injected clock the validation instant is taken now (on signer
+        # return); an injected ``now`` stays authoritative for tests.
+        wall = dt.datetime.now(dt.timezone.utc)
     try:
         access, secret, token, expiry = parse_signer_output(
             stdout, now=wall, ttl_seconds=config["ttl_seconds"],

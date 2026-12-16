@@ -57,6 +57,17 @@ class ProposalShapeTests(unittest.TestCase):
         self.assertEqual(self.doc["bucket"], slot.BUCKET)
         self.assertEqual(self.doc["host_id"], "bakata-prod-4gb")
 
+    def test_blocked_by_states_poll_signal_implemented_offline(self):
+        # B-1: poll-signal is implemented offline; only live
+        # accreditation (A-2/A-5/A-12) remains pending.
+        blocked = "\n".join(self.doc["blocked_by"])
+        self.assertIn("implemented offline (`poll-signal`)", blocked)
+        self.assertIn("live accreditation (A-2/A-5/A-12) pending", blocked)
+        self.assertIn("split units remain templates, not an accredited "
+                      "install", blocked)
+        self.assertNotIn("separately reviewed code change", blocked)
+        self.assertNotIn("future", blocked)
+
     def test_slot_constant_matches_runtime_reader(self):
         self.assertEqual(iam.SLOT_KEY, slot.slot_key("bakata-prod-4gb"))
         self.assertEqual(iam.PREFIX, "observability/host-agent/bakata-prod-4gb/")
@@ -348,6 +359,12 @@ class UnitTemplateTests(unittest.TestCase):
 
     def test_executor_unit_is_oneshot_without_timer(self):
         text = self._text("bakata-host-agent-executor@.service")
+        # B-1: the automatic local trigger from the poller signal is
+        # pending (runbook §4); poll-signal itself exists offline.
+        self.assertIn("from the poller signal once the automatic local "
+                      "trigger exists", text)
+        self.assertIn("(pending, runbook §4)", text)
+        self.assertNotIn("future signal-only poller mode", text)
         self.assertIn("Type=oneshot", text)
         self.assertIn("poll --cycles 1", text)
         # m3: --no-stage wires no stage executor, so a writable releases

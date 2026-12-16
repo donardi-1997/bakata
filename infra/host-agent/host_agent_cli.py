@@ -38,6 +38,25 @@ import host_agent_state as state
 
 CREDENTIALS_CONFIG_ENV = "BAKATA_HOST_AGENT_CREDENTIALS_CONFIG"
 
+# Environment credential sources that must never win over the
+# helper-maintained shared credentials file (M-1): boto3's default chain
+# consults explicit environment credentials, container credential
+# endpoints and web-identity token files before the shared file, and a
+# selected profile can redirect it elsewhere, so all of them are removed
+# centrally here -- the only place that points the session at the helper
+# file -- before any boto3 session is built. IMDS is disabled outright:
+# with no file, profile or endpoint left, the helper file is the sole
+# credential source and there is no fallback.
+_ENV_CREDENTIALS_TO_REMOVE = (
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "AWS_PROFILE",
+)
+
 
 def _provisioned_credentials():
     """Ensure the provisioned signer helper; return its metadata or None."""
@@ -46,7 +65,9 @@ def _provisioned_credentials():
         return None
     meta = credentials_helper.ensure(config_path)
     os.environ["AWS_SHARED_CREDENTIALS_FILE"] = meta["credentials_file"]
-    os.environ.pop("AWS_PROFILE", None)
+    os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
+    for name in _ENV_CREDENTIALS_TO_REMOVE:
+        os.environ.pop(name, None)
     return meta
 
 

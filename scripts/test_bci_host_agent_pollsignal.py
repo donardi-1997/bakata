@@ -610,6 +610,99 @@ class CredentialsHelperTests(unittest.TestCase):
         self.assertEqual(json.loads(stdout.getvalue()),
                          {"error": "signer-failed"})
 
+    def test_signer_expiry_limit_is_exactly_the_provisioned_ttl(self):
+        # B-2 option (a): no slack beyond ttl_seconds (900) is accepted.
+        # The fake signer fixtures expire at exactly +900 s, so they need
+        # no change under this stricter limit.
+        def runner(expiry):
+            def run(argv, timeout):
+                row = {"AccessKeyId": "AKIAX", "SecretAccessKey": "s",
+                       "SessionToken": "t",
+                       "Expiration": expiry.isoformat()}
+                return 0, json.dumps(row).encode(), b""
+            return run
+
+        with self.assertRaises(creds.CredentialsError) as caught:
+            creds.ensure(self.config,
+                         runner=runner(NOW + dt.timedelta(seconds=901)),
+                         now=NOW)
+        self.assertEqual(caught.exception.code, "signer-output-invalid")
+        self.assertFalse(self.cred_file.exists())
+        meta = creds.ensure(self.config,
+                            runner=runner(NOW + dt.timedelta(seconds=900)),
+                            now=NOW)
+        self.assertEqual(meta["expires_at"],
+                         (NOW + dt.timedelta(seconds=900)).isoformat())
+
+    def test_cli_provisioned_credentials_neutralize_contaminated_env(self):
+        # M-1: a contaminated process environment must not be able to
+        # redirect boto3 away from the helper-maintained file. The
+        # client is built only after _provisioned_credentials removes
+        # every environment/container/web-identity credential source,
+        # drops AWS_PROFILE and disables IMDS.
+        contaminants = {
+            "AWS_ACCESS_KEY_ID": "AKIA-ENV-CONTAMINANT",
+            "AWS_SECRET_ACCESS_KEY": "env-contaminant-secret",
+            "AWS_SESSION_TOKEN": "env-contaminant-token",
+            "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI":
+                "/v2/credentials/env-contaminant",
+            "AWS_CONTAINER_CREDENTIALS_FULL_URI":
+                "http://169.254.170.2/env-contaminant",
+            "AWS_WEB_IDENTITY_TOKEN_FILE": "/tmp/env-contaminant-token",
+            "AWS_PROFILE": "contaminant-profile",
+            "AWS_SHARED_CREDENTIALS_FILE": str(self.root / "missing-creds"),
+            "AWS_EC2_METADATA_DISABLED": "false",
+        }
+        services = []
+        snapshots = []
+        watched = tuple(contaminants) + cli._ENV_CREDENTIALS_TO_REMOVE
+
+        class RecordingSession:
+            def __init__(self, *args, **kwargs):
+                snapshots.append(
+                    {name: os.environ[name] for name in watched
+                     if name in os.environ})
+
+            def client(self, service, **kwargs):
+                services.append(service)
+                return FakeS3()
+
+        fake_boto3 = types.ModuleType("boto3")
+        fake_boto3.Session = RecordingSession
+        fake_config_module = types.ModuleType("botocore.config")
+
+        class FakeConfig:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        fake_config_module.Config = FakeConfig
+        fake_botocore = types.ModuleType("botocore")
+        fake_botocore.config = fake_config_module
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("AWS_")}
+        env.update(contaminants)
+        env[cli.CREDENTIALS_CONFIG_ENV] = str(self.config_path)
+        with patch.dict(sys.modules, {"boto3": fake_boto3,
+                                      "botocore": fake_botocore,
+                                      "botocore.config": fake_config_module}), \
+                patch.dict(os.environ, env, clear=True):
+            cli._client()
+            self.assertEqual(set(services), {"s3"})
+            self.assertEqual(len(snapshots), 1)
+            snapshot = snapshots[0]
+            self.assertEqual(snapshot["AWS_SHARED_CREDENTIALS_FILE"],
+                             self.config["credentials_file"])
+            self.assertEqual(snapshot["AWS_EC2_METADATA_DISABLED"], "true")
+            for name in cli._ENV_CREDENTIALS_TO_REMOVE:
+                self.assertNotIn(name, snapshot)
+                self.assertNotIn(name, os.environ)
+            for value in contaminants.values():
+                self.assertNotIn(value, snapshot.values())
+            self.assertEqual(os.environ["AWS_SHARED_CREDENTIALS_FILE"],
+                             self.config["credentials_file"])
+            self.assertEqual(os.environ["AWS_EC2_METADATA_DISABLED"], "true")
+        self.assertEqual(signer_count(self.root, "poller"), 1)
+
     def test_helper_module_never_imports_aws_sdks(self):
         text = (AGENT_DIR / "host_agent_credentials.py").read_text(
             encoding="utf-8")
