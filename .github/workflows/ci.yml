@@ -262,6 +262,7 @@ jobs:
           python3 -m unittest discover -s services/intelligence/tests -p 'test_trends_rss_adapter.py' -v
           python3 -m unittest discover -s services/intelligence/tests -p 'test_mercadolibre_api_adapter.py' -v
           python3 -m unittest discover -s services/intelligence/tests -p 'test_experiment_observation.py' -v
+          python3 -m unittest discover -s services/intelligence/tests -p 'test_experiment_checkpoint.py' -v
       - name: Operational intelligence center — Python/PHP contract
         env:
           PYTHONPATH: services/intelligence
@@ -1247,6 +1248,7 @@ jobs:
           python3 -m unittest discover -s services/intelligence/tests -p 'test_trends_rss_adapter.py' -v
           python3 -m unittest discover -s services/intelligence/tests -p 'test_mercadolibre_api_adapter.py' -v
           python3 -m unittest discover -s services/intelligence/tests -p 'test_experiment_observation.py' -v
+          python3 -m unittest discover -s services/intelligence/tests -p 'test_experiment_checkpoint.py' -v
       - name: Operational intelligence center — Python/PHP contract
         env:
           PYTHONPATH: services/intelligence
