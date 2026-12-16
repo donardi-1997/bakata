@@ -38,9 +38,33 @@ function apply_filters(string $tag,mixed $value,mixed ...$args): mixed
     return $value;
 }
 
+function current_user_can(string $capability): bool { return true; }
+function get_option(string $option,mixed $default=false): mixed { return $GLOBALS['bk_test_options'][$option]??$default; }
+function wp_nonce_field(string $action='-1',string $name='_wpnonce'): string
+{
+    $html='<input type="hidden" name="'.esc_attr($name).'" value="'.esc_attr($action).'">';
+    echo $html;
+    return $html;
+}
+function selected(mixed $selected,mixed $current,bool $display=true): string
+{
+    $result=($selected==$current)?' selected="selected"':'';
+    if ($display) { echo $result; return ''; }
+    return $result;
+}
+function submit_button(string $text='',string $type='primary',string $name='submit',bool $wrap=true): string
+{
+    $html='<input type="submit" name="'.esc_attr($name).'" class="'.esc_attr($type).'" value="'.esc_attr($text).'">';
+    echo $html;
+    return $html;
+}
+function esc_textarea(string $value): string { return esc_html($value); }
+
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/VisibleCatalogPanel.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/AdminCharts.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/ObservedMarketEvidence.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CommercialProfitability.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CommercialCostDeclaration.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CommercialStage2Store.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/FunnelPanel.php';
 
@@ -268,5 +292,61 @@ echo "Return URL filter preservation PASS\n";
 $args=priv('stage2QueryArgs')->invoke(null,['layer'=>2,'provider'=>'P','cursor'=>'cur','identity'=>$id1,'compare'=>[$id1,$id2]],false);
 check($args===['bk_stage2_layer'=>2,'bk_stage2_provider'=>'P','bk_stage2_cursor'=>'cur','bk_stage2_compare'=>[$id1,$id2]],'compare preserved across pagination links');
 echo "Stage-2 link context PASS\n";
+
+// Structured cost form: read-only status header + uniform field hints.
+// Presentation only: POST names, nonce, capability and validation are
+// untouched; the header must show the loaded config SHAs and escape
+// hostile values instead of echoing them raw.
+$storeClass=\Bakata\Core\Intelligence\CommercialStage2Store::class;
+$profitClass=\Bakata\Core\Intelligence\CommercialProfitability::class;
+$GLOBALS['bk_test_options']=[];
+$cfg=$storeClass::defaultConfig();
+$cfg['profitability']['acquisition']['platform_fee_pct_bps']=250;
+$cfg['profitability']['acquisition']['platform_fee_fixed_cop']=1000;
+$cfg['profitability']['logistics']['default']['cod_pct_bps']=300;
+$cfg['bos']['floor_confidence']=60;
+$cfg['bos']['ceiling_risk']=80;
+$GLOBALS['bk_test_options'][$storeClass::CONFIG_OPTION]=json_encode($cfg,JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE);
+ob_start();priv('stage2CostDeclarationForm')->invoke(null,new $storeClass(null));$costForm=ob_get_clean();
+check(str_contains($costForm,'id="bk-stage2-cost-declaration"'),'cost form keeps its id');
+check(str_contains($costForm,'name="action" value="bakata_stage2_save_cost_declaration"'),'cost form keeps its admin-post action');
+check(str_contains($costForm,'name="_wpnonce" value="bakata_stage2_save_cost_declaration"'),'cost form keeps its nonce field');
+check(str_contains($costForm,'name="bk_costs[acquisition][mode]"'),'acquisition mode name preserved');
+check(str_contains($costForm,'name="bk_cost_warehouses_json"')&&str_contains($costForm,'name="bk_cost_unit_costs_json"'),'advanced JSON names preserved');
+check(str_contains($costForm,'name="bk_cost_provenance[')&&str_contains($costForm,'name="bk_cost_provisional"'),'provenance/provisional names preserved');
+check(str_contains($costForm,'id="bk-stage2-cost-status"'),'status header rendered in the cost form');
+check(strpos($costForm,'id="bk-stage2-cost-status"')<strpos($costForm,'bk_costs[acquisition][platform_fee_pct_bps]'),'status header sits above the cost fields');
+check(str_contains($costForm,'config_version: <code class="bk-id">profitability-1.0.0</code>'),'header shows current config_version read-only');
+check(str_contains($costForm,'>'.$profitClass::configSha256($cfg['profitability']).'</code>'),'header shows profitability SHA-256 in copyable code');
+check(str_contains($costForm,'>'.$storeClass::configSha256($cfg).'</code>'),'header shows stage-2 config SHA-256 in copyable code');
+check(str_contains($costForm,'BOS: bos-1.0.0'),'header shows BOS version read-only');
+check(str_contains($costForm,'Confianza mínima G1: 60')&&str_contains($costForm,'Riesgo máximo G2: 80'),'header shows gate floors read-only');
+check(str_contains($costForm,'>Provisional</span>'),'header shows provisional badge');
+check(str_contains($costForm,'0/9 grupos completos'),'header shows summarize groups_complete/groups_total');
+check(str_contains($costForm,'Adquisición y plataforma: 2/3 declarados'),'header shows per-group declared/total from summarize()');
+check(str_contains($costForm,'Mensajería (tarifa por defecto): 1/5 declarados'),'header shows logistics declared/total from summarize()');
+check(substr_count($costForm,'max="10000"')===13,'every bps input carries max="10000"');
+check(substr_count($costForm,'max="'.$profitClass::MAX_MONEY_COP.'"')===11,'every money input carries the engine money max');
+check($profitClass::MAX_MONEY_COP===10000000000,'money max mirrors CommercialProfitability::MAX_MONEY_COP');
+check(substr_count($costForm,'bps; 250 bps = 2,50 %; vacío = pendiente (no cero)')===13,'every bps input shows the bps example and pending hint');
+check(substr_count($costForm,'COP; vacío = pendiente (no cero)')===11,'every money input shows COP and the pending hint');
+check(substr_count($costForm,'<input type="number"')===24,'all 24 numeric cost inputs render');
+echo "Structured cost form header and hints PASS\n";
+
+// Hostile header values: escaped strings, non-int floors never raw,
+// SHAs still come from the existing engine getters.
+$hostileCfg=$storeClass::defaultConfig();
+$hostileCfg['profitability']['config_version']='"><script>alert(1)</script>';
+$hostileCfg['bos']['version']='<script>bos</script>';
+$hostileCfg['bos']['floor_confidence']='"><script>alert(2)</script>';
+$hostileCfg['bos']['ceiling_risk']=['x'=>'<script>alert(3)</script>'];
+$header=priv('stage2CostStatusHeader')->invoke(null,$hostileCfg,[]);
+check(!str_contains($header,'<script>alert'),'hostile header values never inject markup');
+check(str_contains($header,'&lt;script&gt;alert(1)&lt;/script&gt;'),'hostile config_version stays escaped');
+check(str_contains($header,'&lt;script&gt;bos&lt;/script&gt;'),'hostile BOS version stays escaped');
+check(substr_count($header,'sin configurar')>=2,'non-integer gate floors fall back to sin configurar, never raw');
+check(str_contains($header,'>'.$profitClass::configSha256($hostileCfg['profitability']).'</code>'),'hostile header still shows the profitability SHA from the engine getter');
+check(str_contains($header,'>'.$storeClass::configSha256($hostileCfg).'</code>'),'hostile header still shows the stage-2 SHA from the store getter');
+echo "Cost status header hostile escaping PASS\n";
 
 echo "Funnel product-first presentation PASS\n";
