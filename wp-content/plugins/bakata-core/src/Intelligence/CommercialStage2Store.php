@@ -291,19 +291,34 @@ final class CommercialStage2Store
             wp_die('Acceso no autorizado.', '', ['response' => 403]);
         }
         check_admin_referer(self::NONCE_ACTION);
-        $ok = false;
+        $notice = 'invalid';
+        $simulate = isset($_POST['bk_stage2_simulate']);
         $raw = $_POST['config'] ?? null;
         if (is_string($raw) && strlen($raw) <= 262144 && function_exists('wp_unslash')) {
             $decoded = json_decode(wp_unslash($raw), true, 12);
             if (is_array($decoded)) {
-                $ok = (new CommercialStage2Store($GLOBALS['wpdb'] ?? null))->saveConfig($decoded);
+                if ($simulate) {
+                    // Read-only: the summary travels in a short-lived
+                    // per-user transient; nothing is saved.
+                    try {
+                        $summary = (new CommercialStage2Store($GLOBALS['wpdb'] ?? null))->simulateCandidate($decoded, time());
+                        if (function_exists('set_transient')) {
+                            set_transient('bakata_stage2_sim_' . get_current_user_id(), $summary, 120);
+                            $notice = 'simulated';
+                        }
+                    } catch (\Throwable) {
+                        $notice = 'invalid';
+                    }
+                } elseif ((new CommercialStage2Store($GLOBALS['wpdb'] ?? null))->saveConfig($decoded)) {
+                    $notice = 'saved';
+                }
             }
         }
         $target = function_exists('wp_get_referer') ? wp_get_referer() : false;
         if (!is_string($target) || $target === '') {
             $target = admin_url('admin.php?page=bakata-visible-catalog');
         }
-        wp_safe_redirect(add_query_arg('bk_stage2_notice', $ok ? 'saved' : 'invalid', $target), 303);
+        wp_safe_redirect(add_query_arg('bk_stage2_notice', $notice, $target), 303);
         exit;
     }
 
