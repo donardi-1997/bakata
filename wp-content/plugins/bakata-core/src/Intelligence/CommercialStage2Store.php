@@ -119,6 +119,8 @@ final class CommercialStage2Store
     private readonly mixed $prequalConfigSeam;
     private readonly bool $hasPrequalConfigSeam;
     private readonly ?\Closure $nowSeam;
+    /** @var array<string,string>|null Per-run latest identity snapshot (P1-3). */
+    private ?array $latestIdentitySnapshot = null;
 
     /**
      * @param mixed $wpdb WPDB handle for production defaults, or null when
@@ -2277,19 +2279,76 @@ final class CommercialStage2Store
         return $this->prodLatestChunk($cursor, $limit);
     }
 
-    private function prodLatestChunk(?string $cursor, int $limit): array
+    /**
+     * Latest observation timestamp per identity, materialized once per
+     * instance (one run) instead of re-running the GROUP BY for every
+     * 500-row batch. Identities are few (~10k) and each entry is two
+     * short strings; payloads are never retained here. A mid-run catalog
+     * write therefore no longer shifts later chunks: the run sees one
+     * consistent identity snapshot (the chunk ORDER BY is unchanged).
+     *
+     * @return array<string,string> identity => latest observed_at, sorted by identity
+     */
+    private function latestIdentitySnapshot(): array
     {
+        if ($this->latestIdentitySnapshot !== null) {
+            return $this->latestIdentitySnapshot;
+        }
         $table = $this->catalogTable();
         if (!$this->prodTableExists($table)) {
-            return [];
+            return $this->latestIdentitySnapshot = [];
         }
         $db = $this->requireWpdb();
-        $sql = "WITH latest AS (
-                SELECT t.identity,t.observed_at,t.digest,t.payload FROM `$table` t
-                JOIN (SELECT identity,MAX(observed_at) latest_at FROM `$table` GROUP BY identity) l
-                ON l.identity=t.identity AND l.latest_at=t.observed_at
-            ) SELECT identity,observed_at,digest,payload FROM latest WHERE identity > %s ORDER BY identity ASC LIMIT %d";
-        $rows = $db->get_results($db->prepare($sql, $cursor ?? '', $limit), ARRAY_A);
+        $rows = $db->get_results(
+            "SELECT identity,MAX(observed_at) AS latest_at FROM `$table` GROUP BY identity ORDER BY identity ASC", ARRAY_A);
+        if (!is_array($rows) || $db->last_error !== '') {
+            throw new \RuntimeException('Stage-2 catalog read failed.');
+        }
+        $map = [];
+        foreach ($rows as $row) {
+            $identity = is_string($row['identity'] ?? null) ? $row['identity'] : '';
+            $latestAt = is_string($row['latest_at'] ?? null) ? $row['latest_at'] : '';
+            if ($identity !== '' && $latestAt !== '') {
+                $map[$identity] = $latestAt;
+            }
+        }
+        return $this->latestIdentitySnapshot = $map;
+    }
+
+    private function prodLatestChunk(?string $cursor, int $limit): array
+    {
+        $snapshot = $this->latestIdentitySnapshot();
+        $ids = [];
+        foreach ($snapshot as $identity => $latestAt) {
+            if ($cursor !== null && strcmp((string) $identity, $cursor) <= 0) {
+                continue;
+            }
+            $ids[$identity] = $latestAt;
+            if (count($ids) >= $limit) {
+                break;
+            }
+        }
+        if ($ids === []) {
+            return [];
+        }
+        $table = $this->catalogTable();
+        $db = $this->requireWpdb();
+        $clauses = [];
+        $args = [];
+        foreach ($ids as $identity => $latestAt) {
+            $clauses[] = '(identity = %s AND observed_at = %s)';
+            $args[] = $identity;
+            $args[] = $latestAt;
+        }
+        // No LIMIT: every row of a selected identity travels in the same
+        // chunk, so a duplicated latest observation is returned (and
+        // counted as an anomaly by the caller) instead of being silently
+        // split away by the identity cursor.
+        $rows = $db->get_results(
+            $db->prepare(
+                "SELECT identity,observed_at,digest,payload FROM `$table` WHERE " . implode(' OR ', $clauses) . ' ORDER BY identity ASC',
+                ...$args),
+            ARRAY_A);
         if (!is_array($rows) || $db->last_error !== '') {
             throw new \RuntimeException('Stage-2 catalog read failed.');
         }
