@@ -33,6 +33,7 @@ import host_agent_observe as observe  # noqa: E402
 import host_agent_poll_signal as poll_signal  # noqa: E402
 import host_agent_receipt as receipt  # noqa: E402
 import host_agent_runtime as runtime  # noqa: E402
+import host_agent_session_policy as session_policy  # noqa: E402
 import host_agent_slot as slot  # noqa: E402
 import host_agent_ssm_meter as meter  # noqa: E402
 import host_agent_state as state  # noqa: E402
@@ -797,6 +798,16 @@ class SandboxSsmDisabledTests(unittest.TestCase):
             self.assertEqual(session_cred_files[-1],
                              executor_cfg["credentials_file"])
             executor_local = make_local(state_root)
+            # Fake narrowed-session provider: records the exact policy
+            # requested for the operation read from the slot, then returns
+            # the same fake store (no AWS). Agent must ask exactly once.
+            narrowed_policies = []
+
+            def narrowed_client(operation):
+                narrowed_policies.append(session_policy.build_session_policy(
+                    operation, host_id=HOST))
+                return executor_client
+
             agent = runtime.Agent(
                 identity.HostIdentity(HOST, 1),
                 slot.SlotReader(executor_client, HOST),
@@ -804,11 +815,23 @@ class SandboxSsmDisabledTests(unittest.TestCase):
                 claim.ClaimStore(executor_client, HOST),
                 executor_local,
                 receipt.ReceiptStore(executor_client, HOST),
-                counting_observe, now=clock.now, monotonic=clock.monotonic)
+                counting_observe, now=clock.now, monotonic=clock.monotonic,
+                session_policy_client_factory=narrowed_client)
             delivery_row = agent.slot.read()
             result = agent.process(delivery_row)
             self.assertEqual(result["state"], "succeeded")
             self.assertEqual(executions, [OP])
+            self.assertEqual(len(narrowed_policies), 1)
+            expected_policy = session_policy.build_session_policy(
+                delivery_row.operation, host_id=HOST)
+            self.assertEqual(narrowed_policies[0], expected_policy)
+            flat = json.dumps(narrowed_policies[0])
+            self.assertNotIn(OTHER_OP, flat)
+            self.assertIn(slot.claim_key(HOST, OP), flat)
+            self.assertIn(slot.receipt_key(HOST, OP), flat)
+            for row in narrowed_policies[0]["Statement"]:
+                for resource in row["Resource"]:
+                    self.assertNotIn("*", resource)
             self.assertIn(slot.claim_key(HOST, OP), s3.objects)
             self.assertIn(slot.receipt_key(HOST, OP), s3.objects)
 
@@ -819,6 +842,7 @@ class SandboxSsmDisabledTests(unittest.TestCase):
             replay = agent.process(delivery_row)
             self.assertEqual(replay["state"], "quarantined")
             self.assertEqual(executions, [OP])
+            self.assertEqual(len(narrowed_policies), 1)
             self.assertEqual(len(s3.objects[slot.claim_key(HOST, OP)]), 1)
             self.assertEqual(len(s3.objects[slot.receipt_key(HOST, OP)]), 1)
 

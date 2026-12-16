@@ -67,6 +67,12 @@ class ProposalShapeTests(unittest.TestCase):
                       "install", blocked)
         self.assertNotIn("separately reviewed code change", blocked)
         self.assertNotIn("future", blocked)
+        # Session narrowing: offline builder exists; live STS/Roles
+        # Anywhere enforcement is still the accreditation gate.
+        self.assertIn("session narrowing por operation_id implementado "
+                      "offline", blocked)
+        self.assertIn("host_agent_session_policy.py", blocked)
+        self.assertIn("gate de acreditacion viva", blocked)
 
     def test_slot_constant_matches_runtime_reader(self):
         self.assertEqual(iam.SLOT_KEY, slot.slot_key("bakata-prod-4gb"))
@@ -138,9 +144,19 @@ class ExecutorPolicyTests(unittest.TestCase):
         writes = [r for r in resources if "/claims/" in r or "/receipts/" in r]
         for written in writes:
             self.assertTrue(written.endswith(OP + ".json"), written)
-        # Pinned reads stay prefix-wide (the app pins VersionId/SHA-256).
-        self.assertTrue(any("/approvals/*" in r for r in resources))
-        self.assertTrue(any("/artifacts/*" in r for r in resources))
+        # Pinned reads are exact keys too (no artifact is pinned without
+        # an explicit digest; the runtime builder derives it from the
+        # release.stage parameters and passes it here).
+        self.assertTrue(any(r.endswith("/approvals/" + OP + ".json")
+                            for r in resources))
+        self.assertFalse(any(r.endswith("/artifacts/*") for r in resources))
+        self.assertFalse(any("*" in r for r in resources))
+        with_artifact = iam.render_executor_session(
+            OP, artifact_digests=("3" * 64,))
+        self.assertTrue(any(r.endswith("/artifacts/" + "3" * 64 + ".zip")
+                            for r in resources_of(with_artifact)))
+        with self.assertRaises(iam.InvalidPolicy):
+            iam.render_executor_session(OP, artifact_digests=("not-hex",))
 
     def test_executor_session_rejects_bad_operation_ids(self):
         for bad in ("", "A" * 64, "a" * 63, OTHER_OP + "/x", None, 42):
@@ -443,6 +459,17 @@ class RunbookTests(unittest.TestCase):
             self.assertIn(needle, self.runbook)
         self.assertNotIn("Modo `poll-signal` del poller y disparo local "
                          "del ejecutor: no implementados", self.runbook)
+
+    def test_runbook_states_session_narrowing_offline_live_gate_pending(self):
+        for needle in ("host_agent_session_policy.py",
+                       "Session narrowing por\n   `operation_id`: "
+                       "**implementado offline**",
+                       "session-policy-unavailable",
+                       "imposición efectiva en vivo por Roles Anywhere/STS",
+                       "gate de\n   acreditación viva (A-2/A-5/A-12)"):
+            self.assertIn(needle, self.runbook)
+        self.assertNotIn("el CLI\n   actual usa un único cliente sin "
+                         "narrowing", self.runbook)
 
     def test_ed25519_contract_separates_purposes_and_defers_decisions(self):
         for needle in ("owner-authorization", "verifier-attestation",

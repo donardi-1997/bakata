@@ -11,6 +11,7 @@ Artefactos:
 |---|---|
 | Propuesta IAM propia (poller/ejecutor) | `infra/iam/bakata-host-agent-identity.proposed.json` |
 | Validador offline de esa propuesta | `infra/host-agent/host_agent_iam.py` |
+| Session policy del ejecutor por operación (implementada offline) | `infra/host-agent/host_agent_session_policy.py` |
 | Modo signal-only del poller (implementado offline) | `infra/host-agent/host_agent_poll_signal.py` + subcomando `poll-signal` en `host_agent_cli.py` |
 | Helper de credenciales propio (implementado offline, signer fake en tests) | `infra/host-agent/host_agent_credentials.py` |
 | Arnés offline de conteo SSM 7/30 d | `infra/host-agent/host_agent_ssm_meter.py` |
@@ -26,7 +27,7 @@ región `us-east-1`, bucket de Control existente.
 | Rol | Sesión | Permiso máximo (identidad) | Sesión estrechada |
 |---|---|---|---|
 | `BakataHostAgentPoller` | continua, 900 s, renovable | `s3:GetObject` **solo** `slot.json` exacto | igual (1 sentencia) |
-| `BakataHostAgentExecutor` | a demanda por operación, 900 s máximo | `GetObject` slot/claims/receipts del prefijo; `GetObjectVersion` approvals/artifacts; `PutObject` create-only (`If-None-Match: *`, AES256) claims/receipts | claim/recibo de **una** `operation_id` exacta (`host_agent_iam.render_executor_session`) |
+| `BakataHostAgentExecutor` | a demanda por operación, 900 s máximo | `GetObject` slot/claims/receipts del prefijo; `GetObjectVersion` approvals/artifacts; `PutObject` create-only (`If-None-Match: *`, AES256) claims/receipts | sesión estrechada a **una** `operation_id` exacta — slot exacto, approvals/artifacts solo por claves fijadas, claim/recibo exactos create-only (`host_agent_session_policy.build_session_policy`; implementado offline, imposición viva pendiente) |
 
 Confianza: **solo** Roles Anywhere con trust anchor propio del Host Agent;
 CN por rol (`bakata-host-agent-poller-bakata-prod-4gb` /
@@ -73,6 +74,7 @@ El código reutiliza módulos de `scripts/` y el fallback de `stage`
 ```
 /opt/bakata-host-agent/                 (root:root, 0755; agente solo lee)
   infra/host-agent/host_agent_*.py      (+ README.md)
+  infra/iam/bakata-host-agent-identity.proposed.json  (validación de subconjunto en runtime; sin él, fail-closed)
   scripts/backup_status.py
   scripts/bakata_ops_ssm.py             (solo build_observe_script; sin cliente SSM)
   scripts/bakata_ops_targets.py
@@ -313,7 +315,15 @@ systemd-analyze verify /etc/systemd/system/bakata-host-agent-executor@.service
 - Ejecutor: `Type=oneshot`, sin timer, con `--no-stage`; se arranca localmente
   (`systemctl start bakata-host-agent-executor@sandbox.service`) solo
   dentro de la ventana de acreditación, o desde el futuro poller por señal
-  local. Cada arranque = una sesión de ejecutor nueva y estrechada. Sin
+  local. Cada arranque = una sesión de ejecutor nueva y estrechada: tras
+  leer la operación del slot, el runtime pide el cliente con la session
+  policy exacta de esa operación (`host_agent_session_policy.py`,
+  implementado offline) y solo ese cliente lee approval/artifact y
+  reclama/recibe; si el proveedor real no puede imponerla, bloquea
+  `session-policy-unavailable` sin reclamar ni ejecutar (fail-closed, sin
+  fallback al cliente base amplio, que solo lee el slot exacto). La
+  imposición efectiva por Roles Anywhere/STS sigue siendo gate de
+  acreditación viva (A-2/A-5). Sin
   executor de stage cableado, una entrega `release.stage` se rechaza antes
   de reclamarla: nunca quema una operación que no puede ejecutar.
 - Staging root (`bakata-host-agent-stage@.service`, propuesta no instalada
@@ -369,7 +379,7 @@ revisión independiente cierre (§3.8). Acreditar `observe` no acredita
 | Paso | Acción | PASS | FAIL |
 |---|---|---|---|
 | A-4 humo offline + identidad legible | `host_agent_cli.py status` sin red ni credenciales: imprime high-water local (ninguno al inicio); identidad legible por el agente y entorno no legible: `sudo -u bakata-agent test -r /etc/bakata/host-agent/identity.json` (exit 0) y `sudo -u bakata-agent test ! -r /etc/bakata/host-agent/<instancia>.env` (exit 0; `.env` sigue `0600` root bajo directorio `0750 root:bakata-agent`); gates `stat -c '%n %U %a'` de §2.3 en PASS | exit 0 en los tres, sin llamada AWS (log de red del sandbox vacío) | cualquier intento de red/SSO, identity no legible por el agente, `.env` legible por el agente o modo/propietario distinto del esperado |
-| A-5 negativos IAM en vivo | con sesión poller: `PutObject` de claim, `GetObjectVersion` de approval, `GetObject` de claim ajeno → deben dar denegado; con sesión ejecutor: `GetObject` slot de **otro host**, `PutObject` slot, `ListBucket`, `DeleteObject`, `ssm:SendCommand` → denegado. Registrar código de error + `eventID` de CloudTrail por intento y conteo de versiones antes/después | 100 % denegados y 0 objetos/versiones nuevos | cualquier permitido o creado |
+| A-5 negativos IAM en vivo | con sesión poller: `PutObject` de claim, `GetObjectVersion` de approval, `GetObject` de claim ajeno → deben dar denegado; con sesión ejecutor: `GetObject` slot de **otro host**, `PutObject` slot, `ListBucket`, `DeleteObject`, `ssm:SendCommand` → denegado; con la sesión estrechada por `operation_id` de §4 (gap 1), `PutObject`/`GetObject` de claim/recibo de **otra** `operation_id`, `GetObjectVersion` de approval/artifact ajenos y cualquier otro prefijo/host → denegado. Registrar código de error + `eventID` de CloudTrail por intento y conteo de versiones antes/después | 100 % denegados y 0 objetos/versiones nuevos | cualquier permitido o creado |
 | A-6 observe feliz | publicar en el slot del sandbox una operación `observe/host-health` aprobada (aprobación fijada por VersionId+SHA); esperar al ejecutor; leer recibo | recibo `succeeded`, `deployment_verified=false`, `execution_authorized=false`, perfil y pins correctos; ready→claim p95 ≤180 s en la ventana | recibo ausente/otro estado/misma operación ejecutada 2× |
 | A-7 ventana | 7 días en piloto productivo (sandbox largo: mínimo 24 h y ≥360 ciclos) sin detener al agente | ≥99 % ventanas válidas; alerta por ausencia ≤5 min demostrada (matar el poller 6 min y comprobar alerta); p95 ready→claim ≤180 s | cualquier umbral incumplido o ventana sin datos contada como éxito |
 | A-8 replay/reinicio | reinyectar la misma entrega 3×; reiniciar el ejecutor entre claim y efecto (crash inyectado tras la marca local); reiniciar el poller | ejecuciones=1, claims=1 versión, recibos=1 versión; tras crash solo recibo `blocked/entry-already-consumed` o reconciliación, nunca 2ª ejecución | cualquier 2ª ejecución o recibo duplicado distinto |
@@ -495,11 +505,23 @@ fichero al segundo UID y reabre `LocalState` como ese UID tras cada fase.
    `ready` nueva y bloquea local sin escrituras ante slot inválido/no
    disponible). Pendiente: el disparo local automático del ejecutor desde
    la señal (p. ej. path/timer de systemd que haga `systemctl start` de la
-   unit ejecutora) y la acreditación viva de A-2. El ejecutor además debe
-   presentar la session policy estrechada por `operation_id`
-   (`host_agent_iam.render_executor_session`) al crear su sesión; el CLI
-   actual usa un único cliente sin narrowing, así que sin ese cambio la
-   identidad es cota de prefijo, no de operación exacta.
+   unit ejecutora) y la acreditación viva de A-2. Session narrowing por
+   `operation_id`: **implementado offline**
+   (`host_agent_session_policy.py` genera y valida la policy exacta —
+   slot exacto en lectura, approvals/artifacts solo por las claves
+   fijadas de la operación, `claims/<operation_id>.json` y
+   `receipts/<operation_id>.json` create-only con `If-None-Match`/AES256,
+   sin `List`/`Delete` ni otros hosts/prefijos — como subconjunto de la
+   identity policy propuesta, sin ningún `Allow` nuevo; el runtime pide
+   el cliente estrechado tras leer el slot y, si el proveedor no puede
+   imponer la policy, bloquea `session-policy-unavailable` sin reclamar
+   ni ejecutar; tests con fake STS/boto3 que registran la policy pedida
+   en `scripts/test_bci_host_agent_session_policy.py`). Pendiente: la
+   imposición efectiva en vivo por Roles Anywhere/STS (signer/trust/broker
+   reales de A3 más acreditación en sandbox) sigue siendo gate de
+   acreditación viva (A-2/A-5/A-12), igual que la instalación de units;
+   hasta acreditarla, el ejecutor falla cerrado en vez de asumir el rol
+   amplio en silencio.
 2. Helper de credenciales Roles Anywhere en el host: **implementado
    offline** (`host_agent_credentials.py`, renovación 900 s/120 s, sin
    fallback, tests con signer fake/script temporal). Pendiente de A3:

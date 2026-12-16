@@ -9,7 +9,10 @@ negative tests in ``docs/host-agent-operations-runbook.md``.
 Layering mirrors the other Control proposals: the role inline policy is the
 maximum prefix bound for one host; an executor session policy, when the
 runtime supplies one, narrows claim/receipt access to a single operation.
-The poller has no session narrowing to do: it may read the one slot key.
+The runtime builder is ``host_agent_session_policy.build_session_policy``
+(exact approval/artifact keys pinned by the operation); the renderer below
+renders the proposal template to the same exact shape offline. The poller
+has no session narrowing to do: it may read the one slot key.
 No trust here is derived from the SSM agent session or its managed-node
 role; both roles trust only their own Roles Anywhere profile/certificate.
 """
@@ -210,8 +213,24 @@ def _validate_executor_policy(policy, *, operation_id=None):
                 raise InvalidPolicy("unauthorized-read")
             _equals(row)
         elif actions == ["s3:GetObjectVersion"]:
-            if not set(keys) <= allowed_versioned:
-                raise InvalidPolicy("unauthorized-versioned-read")
+            if operation_id is None:
+                if not set(keys) <= allowed_versioned:
+                    raise InvalidPolicy("unauthorized-versioned-read")
+            else:
+                # Session form: exact pinned keys only, never /* prefixes.
+                # The digest is validated in depth by
+                # host_agent_session_policy against the operation pins.
+                approval_exact = PREFIX + "approvals/" + operation_id + ".json"
+                artifact_prefix = PREFIX + "artifacts/"
+                for key in keys:
+                    if key == approval_exact:
+                        continue
+                    if (key.startswith(artifact_prefix)
+                            and key.endswith(".zip")
+                            and HEX64.fullmatch(
+                                key[len(artifact_prefix):-4])):
+                        continue
+                    raise InvalidPolicy("unauthorized-versioned-read")
             _equals(row)
         elif actions == ["s3:PutObject"]:
             if not set(keys) <= allowed_writes:
@@ -271,6 +290,11 @@ def validate_proposal(document=None):
     _validate_poller_policy(contracts["poller"].get("inline_policy_template"))
     rendered = render_executor_session("0" * 64, doc)
     _validate_executor_policy(rendered, operation_id="0" * 64)
+    # The artifact statement is dropped when no digest is pinned; render
+    # once with a dummy digest too so its exact shape is validated here.
+    rendered = render_executor_session(
+        "0" * 64, doc, artifact_digests=("1" * 64,))
+    _validate_executor_policy(rendered, operation_id="0" * 64)
     return doc
 
 
@@ -294,11 +318,85 @@ def render_poller_session(document=None):
     return _validate_poller_policy(json.loads(json.dumps(policy)))
 
 
-def render_executor_session(operation_id, document=None):
-    """Narrow the executor to one operation's claim and receipt keys."""
+_CONSOLIDATED_SIDS = {
+    "s3:GetObject": "ReadExactObjects",
+    "s3:GetObjectVersion": "ReadPinnedObjectVersions",
+    "s3:PutObject": "CreateExactClaimReceipt",
+}
+
+
+def _consolidate(rows):
+    """Group by (action, condition): same grants, STS-size session policy."""
+    grouped = {}
+    order = []
+    for row in rows:
+        actions = _actions(row)
+        key = (tuple(actions),
+               json.dumps(row.get("Condition", {}), sort_keys=True))
+        if key not in grouped:
+            grouped[key] = {
+                "Sid": _CONSOLIDATED_SIDS.get(actions[0], row["Sid"]),
+                "Effect": "Allow",
+                "Action": actions[0] if len(actions) == 1 else actions,
+                "Resource": [],
+                "Condition": json.loads(json.dumps(
+                    row.get("Condition", {}))),
+            }
+            order.append(key)
+        grouped[key]["Resource"].extend(_resources(row))
+    return [grouped[key] for key in order]
+
+
+def render_executor_session(operation_id, document=None, artifact_digests=()):
+    """Narrow the executor session to exact keys for one operation.
+
+    Claim/receipt keys are pinned by ``operation_id``; the approval key is
+    pinned by the same id; artifact keys appear only for each explicitly
+    pinned ``artifact_digests`` entry (the runtime derives at most one,
+    from the ``release.stage`` parameters). A template still carrying
+    ``approvals/*``/``artifacts/*`` or ``${artifact_digest}`` placeholders
+    is rendered to the same exact keys, never to a prefix grant.
+    """
     if not isinstance(operation_id, str) or HEX64.fullmatch(operation_id) is None:
         raise InvalidPolicy("invalid-operation-id")
+    digests = tuple(artifact_digests or ())
+    for digest in digests:
+        if not isinstance(digest, str) or HEX64.fullmatch(digest) is None:
+            raise InvalidPolicy("invalid-artifact-digest")
+    if len(set(digests)) != len(digests):
+        raise InvalidPolicy("invalid-artifact-digest")
     doc = document if document is not None else load_proposal()
     template = doc["session_contracts"]["executor"]["inline_policy_template"]
-    policy = _substitute(template, {"operation_id": operation_id})
+    rows = []
+    for row in template["Statement"]:
+        resources = _resources(row)
+        is_artifact = any("${artifact_digest}" in resource
+                          or resource.endswith("/artifacts/*")
+                          for resource in resources)
+        if is_artifact:
+            if not digests:
+                continue
+            for index, digest in enumerate(digests):
+                expanded = dict(row)
+                expanded["Resource"] = [
+                    resource.replace("${artifact_digest}", digest).replace(
+                        "artifacts/*", "artifacts/" + digest + ".zip")
+                    for resource in resources]
+                if index:
+                    expanded["Sid"] = row["Sid"] + str(index + 1)
+                rows.append(_substitute(
+                    expanded, {"operation_id": operation_id}))
+            continue
+        rendered = _substitute(row, {"operation_id": operation_id})
+        rendered_resources = []
+        for resource in _resources(rendered):
+            if resource.endswith("/approvals/*"):
+                resource = (resource[:-len("/*")] + "/" + operation_id
+                            + ".json")
+            rendered_resources.append(resource)
+        rendered["Resource"] = (rendered_resources[0]
+                                if isinstance(row["Resource"], str)
+                                else rendered_resources)
+        rows.append(rendered)
+    policy = {"Version": POLICY_VERSION, "Statement": _consolidate(rows)}
     return _validate_executor_policy(policy, operation_id=operation_id)

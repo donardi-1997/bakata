@@ -8,7 +8,17 @@ poller and the executor can be run as separate units with separate sessions.
 ``poll-signal`` is the poller half of the split: it reads only the slot with
 the poller session and writes a local signal. It never builds an executor
 Agent, so no claim, receipt, approval/artifact read or execution can happen
-in the poller process. When the unit provisions
+in the poller process. On the executor path (``poll``/``run``) the base
+client serves only the exact slot reads; after an operation is read from
+the slot, the runtime asks the configured session-policy client factory
+for a client narrowed to that operation (``host_agent_session_policy``)
+and uses it for every approval/claim/receipt/artifact access. The default
+factory lazily builds that session through an STS provider; if the
+provider in the real environment cannot impose the policy (the live
+Roles Anywhere/STS trust/broker is still an accreditation gate), the
+factory fails and the runtime blocks the delivery without claiming or
+executing -- it never falls back to the wider base client for executor
+access. When the unit provisions
 ``BAKATA_HOST_AGENT_CREDENTIALS_CONFIG`` (an absolute, operator-fixed
 credentials config; see ``host_agent_credentials.py``), the provisioned
 signer helper is ensured before any S3 client is built and the session is
@@ -32,6 +42,7 @@ import host_agent_observe as observe
 import host_agent_poll_signal as poll_signal
 import host_agent_receipt as receipt
 import host_agent_runtime as runtime
+import host_agent_session_policy as session_policy
 import host_agent_slot as slot
 import host_agent_stage as stage
 import host_agent_state as state
@@ -87,8 +98,59 @@ def _client(profile=None):
                       retries={"total_max_attempts": 1}))
 
 
-def _agent(args, client, now):
+def _default_session_policy_client_factory(host_id, profile=None):
+    """Lazy boto3-backed factory for the per-operation narrowed session.
+
+    Nothing here runs until the runtime asks for a narrowed client for a
+    concrete operation read from the slot. The provisioned-credentials
+    helper is re-ensured exactly as for the base client, an STS client is
+    built from that base session, and
+    ``host_agent_session_policy.narrowed_s3_client`` asks it to impose the
+    exact policy JSON. Any provider failure propagates as
+    ``SessionPolicyUnavailable`` and the runtime blocks (fail closed).
+    Effective enforcement also requires live STS/broker trust that the
+    current Roles Anywhere signer-only provisioning does not yet supply;
+    that remains a live-accreditation gate (runbook A-2/A-5), not a silent
+    fallback to the base client.
+    """
+    def factory(operation):
+        import boto3
+        from botocore.config import Config
+        meta = _provisioned_credentials()
+        if meta is not None or not profile:
+            base_session = boto3.Session()
+        else:
+            base_session = boto3.Session(profile_name=profile)
+        config = Config(connect_timeout=5, read_timeout=10,
+                        retries={"total_max_attempts": 1})
+
+        def sts_client_factory():
+            return base_session.client(
+                "sts", region_name=slot.REGION, config=config)
+
+        def s3_client_factory(credentials):
+            session = boto3.Session(
+                aws_access_key_id=credentials["AccessKeyId"],
+                aws_secret_access_key=credentials["SecretAccessKey"],
+                aws_session_token=credentials["SessionToken"],
+                region_name=slot.REGION)
+            return session.client(
+                "s3", region_name=slot.REGION, config=config)
+
+        return session_policy.narrowed_s3_client(
+            operation, host_id=host_id,
+            sts_client_factory=sts_client_factory,
+            s3_client_factory=s3_client_factory)
+
+    return factory
+
+
+def _agent(args, client, now, *, session_policy_client_factory=None):
     host = identity.HostIdentity.load(args.registry)
+    if session_policy_client_factory is None:
+        session_policy_client_factory = (
+            _default_session_policy_client_factory(
+                host.host_id, getattr(args, "profile", None)))
     local = state.LocalState(args.state_dir)
     # Shared state root<->agent: in root mode LocalState delivers every
     # file it creates/replaces to the owner fixed by provisioning on the
@@ -126,7 +188,8 @@ def _agent(args, client, now):
                                             backup_evidence_root=args.backup_evidence),
             now=now()),
         now=now, monotonic=time.monotonic, stage_executor=stage_executor,
-        stage_only=getattr(args, "stage_only", False))
+        stage_only=getattr(args, "stage_only", False),
+        session_policy_client_factory=session_policy_client_factory)
 
 
 def _utcnow():
