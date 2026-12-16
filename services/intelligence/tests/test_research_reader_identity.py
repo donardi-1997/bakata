@@ -100,6 +100,25 @@ class ReaderIdentityTests(unittest.TestCase):
             self.assertIn(BINDING["anchor_arn"],run.call_args.args[0])
             client.close.assert_called_once()
 
+    def test_rec2_probe_requires_readback_before_helper(self):
+        seen=[]
+        def demanding(*args,**kwargs):
+            seen.append(kwargs.get("require_crl_readback"))
+            raise ValueError("Reader CRL readback receipt required")
+        with patch.object(reader,"verify_local",side_effect=demanding) as verify,patch.object(reader.subprocess,"run") as run,patch.object(reader,"_sts") as sts:
+            with self.assertRaisesRegex(ValueError,"no retry"):
+                reader.probe_identity(admit=lambda:True,binding=BINDING,clock=lambda:NOW)
+            verify.assert_called_once()
+            self.assertEqual(seen,[True])
+            run.assert_not_called()
+            sts.assert_not_called()
+
+    def test_rec2_readback_schema_constants(self):
+        self.assertEqual(reader.READBACK_SCHEMA,"bakata-reader-crl-readback-v1")
+        self.assertEqual(reader.READBACK_NAME,"reader-crl-readback.json")
+        self.assertEqual(reader.readback_path(dest="/etc/bakata/research/reader-identity"),
+                         reader.Path("/etc/bakata/research/reader-crl-readback.json"))
+
     def test_helper_error_no_retry_or_leak(self):
         with patch.object(reader,"verify_local",return_value={"leaf_serial":"abc","ca_sha256":"a"*64}),patch.object(reader.subprocess,"run",side_effect=RuntimeError("synthetic-sensitive")) as run,patch.object(reader,"_sts") as sts:
             with self.assertRaisesRegex(ValueError,"no retry") as exc:

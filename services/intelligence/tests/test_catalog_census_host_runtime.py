@@ -245,6 +245,94 @@ class HostRuntimeTests(unittest.TestCase):
         self.assertEqual(admission["reader_leaf_serial"], "abc")
         self.assertEqual(reader_window.call_args.kwargs["binding"], binding)
 
+    def _rec2_binding(self):
+        return {"schema": runtime.reader.TRUST_SCHEMA, "generation": 2,
+                "account": runtime.reader.ACCOUNT, "region": runtime.reader.REGION,
+                "role_arn": runtime.reader.ROLE_ARN,
+                "anchor_arn": f"arn:aws:rolesanywhere:{runtime.reader.REGION}:{runtime.reader.ACCOUNT}:trust-anchor/11111111-1111-4111-8111-111111111111",
+                "profile_arn": f"arn:aws:rolesanywhere:{runtime.reader.REGION}:{runtime.reader.ACCOUNT}:profile/22222222-2222-4222-8222-222222222222",
+                "ca_sha256": "a" * 64, "expected_crl_number": 1}
+
+    @staticmethod
+    def _demanding_verify(seen):
+        def verify(*args, **kwargs):
+            seen.append(kwargs.get("require_crl_readback"))
+            if kwargs.get("require_crl_readback") is not True:
+                raise AssertionError("readback fence not demanded")
+            raise ValueError("Reader CRL readback receipt required")
+        return verify
+
+    def test_rec2_execute_blocks_on_missing_readback_before_prepare(self):
+        binding = self._rec2_binding()
+        seen = []
+        with patch.object(runtime.reader, "load_binding", return_value=binding), \
+             patch.object(runtime.reader, "verify_local",
+                          side_effect=self._demanding_verify(seen)), \
+             patch.object(runtime, "prepare_window") as prepare, \
+             patch.object(runtime, "x509_session") as session, \
+             patch.object(runtime.subprocess, "Popen") as popen:
+            adapter = runtime.LiveCensusRuntime(config_path=self.root/"config.json")
+            with self.assertRaisesRegex(ValueError, "readback"):
+                adapter.execute(root=self.root, claim=self.claim,
+                                archive=self.root/"bridge.sqlite",
+                                policy_path=self.root/"policy.json")
+        self.assertEqual(seen, [True])
+        prepare.assert_not_called()
+        session.assert_not_called()
+        popen.assert_not_called()
+
+    def test_rec2_prepare_window_blocks_before_provisioning(self):
+        seen = []
+        window = SimpleNamespace()
+        with patch.object(runtime.reader, "load_binding",
+                          return_value=self._rec2_binding()), \
+             patch.object(runtime.reader, "verify_local",
+                          side_effect=self._demanding_verify(seen)), \
+             patch.object(runtime, "production_admission") as admission:
+            with self.assertRaisesRegex(ValueError, "readback"):
+                runtime.prepare_window(window)
+        self.assertEqual(seen, [True])
+        admission.assert_not_called()
+
+    def test_rec2_capture_worker_blocks_before_any_session(self):
+        binding = self._rec2_binding()
+        directory = self.root / "window"
+        directory.mkdir()
+        plan = {"until": 4102444800, "first": 4, "last": 13}
+        admission = {"schema": "bakata-census-window-admission-v2",
+                     "policy_digest": "a" * 64,
+                     "watchdog_run": "reader-" + "b" * 16,
+                     "watchdog_at": "2026-12-08T01:06:00+00:00",
+                     "deadline": plan["until"], "plan": plan,
+                     "reader_binding_sha256": runtime.reader.binding_digest(binding),
+                     "reader_generation": binding["generation"],
+                     "reader_ca_sha256": binding["ca_sha256"],
+                     "reader_anchor_arn": binding["anchor_arn"],
+                     "reader_profile_arn": binding["profile_arn"],
+                     "reader_leaf_serial": "abc"}
+        (directory / "window-admission.json").write_text(json.dumps(admission))
+        (directory / "run.json").write_text(json.dumps(plan))
+        seen = []
+        fake_ledger = SimpleNamespace(close=lambda: None)
+        argv = ["capture_worker", str(directory), str(self.root/"bridge.sqlite"),
+                str(self.root/"policy.json"), str(self.root/"config.json")]
+        with patch.object(runtime, "load_binding",
+                          return_value=SimpleNamespace(root=self.root)), \
+             patch.object(runtime, "controller_config", return_value={}), \
+             patch.object(runtime, "PilotLedger", return_value=fake_ledger), \
+             patch.object(runtime, "_plan_from_ledger", return_value=plan), \
+             patch.object(runtime.reader, "load_binding", return_value=binding), \
+             patch.object(runtime.reader, "verify_local",
+                          side_effect=self._demanding_verify(seen)), \
+             patch.object(runtime, "x509_session") as session, \
+             patch.object(runtime, "service_client") as client, \
+             patch.object(sys, "argv", argv):
+            with self.assertRaisesRegex(ValueError, "readback"):
+                runtime.capture_worker()
+        self.assertEqual(seen, [True])
+        session.assert_not_called()
+        client.assert_not_called()
+
     def test_unopened_window_close_is_idempotent_without_credentials(self):
         window = runtime.HostWindow(root=self.root, claim=self.claim, config=self.config)
         with patch.object(runtime, "production_admission", return_value=True) as gate, \
