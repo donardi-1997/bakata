@@ -22,7 +22,9 @@ import time
 from intelligence.dropify_bridge import BridgeArchive
 from intelligence.dropify_capture import policy
 from intelligence.research_credentials import SecretBinding
-from intelligence.research_live_credential_delivery import binding_ref, delivery
+from intelligence.research_live_credential_delivery import (
+    ADMISSION_SCHEMA, binding_ref, delivery,
+)
 from intelligence.research_live_launcher import (
     RuntimeBinding, create_arguments, verify_created_worker, DOCKER, ENV, MAX_OUTPUT,
 )
@@ -123,8 +125,15 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
         def labels(role):
             return ["--label","bakata.pilot.run="+RUN,"--label","bakata.pilot.role="+role,
                     "--label","bakata.pilot.until="+str(until)]
+        # Two distinct commitments, exactly as the production admission: the
+        # ledger plan carries sweep provenance, the admission carries the
+        # exact synthetic secret binding and provider store.
+        plan=policy(RUN,STORE,1,3,until,"ci",
+                    hashlib.sha256(b"bakata-live-capture-lab-provenance-v1").hexdigest())
+        admission={"schema":ADMISSION_SCHEMA,"plan":plan,
+                   "credential_ref":binding_ref(secret),"credential_store":STORE}
         with packages(root,RUN,until) as pki, closing(PilotLedger.initialize(
-                root/"ledger.sqlite",policy(RUN,STORE,1,3,until,"ci",binding_ref(secret)),now=now)) as ledger:
+                root/"ledger.sqlite",plan,now=now)) as ledger:
             os.chown(ledger.path,0,33)
             ledger.path.chmod(0o640)
             db=proxy=None
@@ -291,7 +300,7 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
                             runtime._remove(ident,"worker")
                 with closing(sqlite3.connect(root/"archive.sqlite")) as archive_db:
                     archive=BridgeArchive(archive_db)
-                    launch=delivery(ledger,secret,client,invoke)
+                    launch=delivery(ledger,secret,client,invoke,admission=admission)
                     try:
                         summary=run(ledger,archive,launch)
                     except Exception:
