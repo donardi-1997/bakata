@@ -251,3 +251,34 @@ run 49671690177 contra `c804c684` exacto (BPR 49671216050, artefacto
   (publisher a stderr, pin `53447059…` reconfirmado por A2 al despachar);
   cierre Gen6 + ledger a cargo de A2. Con esto, los Bloques UX 1–14
   están desplegados y acreditados end-to-end en PROD.
+
+## Acreditación etapas 1–2: Gen7–Gen13 (2026-12-16, A3)
+
+- **Etapa 1 persistida y acreditada end-to-end:** tras tres fallos
+  discriminados en `prodUpsert` (aborto wpdb por charset `ascii` de tabla
+  mixta, bypass `check_current_query` no-op por `wpdb::__set`, y alias de
+  fila rechazado por MariaDB 11.4 — `VALUES()` inocente), la tabla se
+  migró a utf8mb4 homogéneo con ALTER reversible en vacía (GO expreso
+  A2) y la corrida única completó 9.988/9.988 filas: aptos 372,
+  en observación 8.876, descartados temporales 740
+  (`prequal-1.1.0`, umbrales provisionales). Browser Gen11/Gen12 PASS:
+  KPIs y colas exactos, detalle con motivos verificables (fix
+  `array_map('strval',…)` del PR #753), paginación, filtro negativo y
+  móvil sin overflow; sin regresiones en el resto del embudo.
+- **Etapa 2 poblada y auditada (Gen13):** store de A4 (#757) + UI de
+  presentación (#755, solo lectura de outputs del store, sin recálculo)
+  desplegados; corrida única sobre los 372 aptos: 13 capas Pareto
+  (74/87/72/53/37/24/12/4/2/2/1/2/2), BOS disponible 372/372/372,
+  gates sin configurar honestos y rentabilidad 0 calculadas / 372 con
+  datos insuficientes (sin costes del operador declarados: la UI
+  muestra «Pendiente», nunca cifras inventadas). Auditoría Browser
+  poblada PASS (KPIs, colas, detalle por escenarios, desglose, calidad
+  de datos, consola limpia). La verificación previa en sandbox aislado
+  con fixtures sintéticos etiquetados también fue PASS.
+- **Portafolio:** sin cambios por estas etapas; sigue en su estado
+  deshabilitado verificado en vivo (la lane de publicación no está
+  instalada en PROD). Su población requiere la publicación de A2 y,
+  para rentabilidad numérica, los parámetros de coste del operador.
+- **Fase A:** sigue NO-GO antes de A6.2, con HOLD vigente; la
+  acreditación de su ventana queda para la secuencia del bundle
+  revisado (transición inerte + corte PKI) cuando A1/A2 la abran.
