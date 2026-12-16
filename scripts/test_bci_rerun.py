@@ -343,7 +343,7 @@ class RerunClassificationTest(unittest.TestCase):
         self.assertEqual(decision["reason"], "no_failed_jobs_identified")
         self.assertEqual(client.rerun_calls, [])
         for bad_id in (0, "abc"):
-            decision, exit_code = rerun_run(bad_id or "abc", apply_rerun=True,
+            decision, exit_code = rerun_run(bad_id, apply_rerun=True,
                                             client=FakeGhClient(
                                                 [run_payload(external_jobs())],
                                                 EXTERNAL_LOGS))
