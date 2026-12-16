@@ -351,8 +351,15 @@ class ExtraordinaryHarness(unittest.TestCase):
                      "evidence_sha256": "d" * 64}}
 
     def _fence_row(self, domain, session_arn, epoch=1):
+        # MEDIO-1: closed_by/policy_fingerprint are inside the signed
+        # payload, matching the fence row built below from the same values.
+        policy_fp = hashlib.sha256(requests._canonical({
+            "domain": domain, "epoch": epoch,
+            "session_arn": session_arn})).hexdigest()
         payload = {"domain": domain, "epoch": epoch,
-                   "closed": True, "drained": True}
+                   "closed": True, "drained": True,
+                   "closed_by": self.observer_signer.signer_id,
+                   "policy_fingerprint": policy_fp}
         unsigned = observer.build_observation(
             session_arn=session_arn, request_id="req-%s-fence-1" % domain,
             captured_at=NOW, payload=payload,
@@ -375,9 +382,7 @@ class ExtraordinaryHarness(unittest.TestCase):
             domain=domain, epoch=epoch,
             closed_by=self.observer_signer.signer_id,
             session_arn=session_arn,
-            policy_fingerprint=hashlib.sha256(requests._canonical({
-                "domain": domain, "epoch": epoch,
-                "session_arn": session_arn})).hexdigest(),
+            policy_fingerprint=policy_fp,
             evidence_sha256=blob["sha256"], now=NOW)
 
     def current_evidence(self, **changes):

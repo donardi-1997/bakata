@@ -106,19 +106,21 @@ $receiptKey = "observability/releases/production/receipts/$CorrelationId.json"
 $closeoutKey = "observability/releases/production/dispatch-closeout/$CorrelationId.json"
 
 Invoke-AwsRead -Name 'sts-caller-identity' -AwsArgs @(
-    'sts', 'get-caller-identity', '--account', $AccountId)
+    'sts', 'get-caller-identity')
 
 Invoke-AwsRead -Name 's3-head-latch' -AwsArgs @(
     's3api', 'head-object', '--bucket', $Bucket, '--key', $latchKey)
 
 Invoke-AwsRead -Name 's3-get-latch-current' -AwsArgs @(
     's3api', 'get-object', '--bucket', $Bucket, '--key', $latchKey,
+    '--expected-bucket-owner', $AccountId,
     (Join-Path $restrictedDir 'latch-current.body.json'))
 
 if (-not [string]::IsNullOrWhiteSpace($LatchVersionId)) {
     Invoke-AwsRead -Name 's3-get-latch-version' -AwsArgs @(
         's3api', 'get-object', '--bucket', $Bucket, '--key', $latchKey,
         '--version-id', $LatchVersionId,
+        '--expected-bucket-owner', $AccountId,
         (Join-Path $restrictedDir 'latch-version.body.json'))
 }
 
@@ -144,7 +146,7 @@ Invoke-AwsRead -Name 'ssm-get-command-invocation' -AwsArgs @(
 
 Invoke-AwsRead -Name 'ssm-describe-instance' -AwsArgs @(
     'ssm', 'describe-instance-information',
-    '--filters', "Name=InstanceIds,Values=$InstanceId")
+    '--filters', "Key=InstanceIds,Values=$InstanceId")
 
 # CloudTrail: paginated lookup for the two fixed event names only. The
 # event-name strings below are lookup filters for a read call, nothing else.

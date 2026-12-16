@@ -113,9 +113,18 @@ def signed_authorization(signer, latch_claim, epoch=1, now=NOW, coi=None,
 
 
 def fence_row(dossier, cid, domain, epoch, signer, session_arn, now=NOW):
-    """Put a signed observer envelope, then build its v2 fence row."""
+    """Put a signed observer envelope, then build its v2 fence row.
+
+    MEDIO-1: ``closed_by``/``policy_fingerprint`` live inside the signed
+    payload (and therefore inside the signature), not only on the row.
+    """
+    policy_fp = hashlib.sha256(requests._canonical({
+        "domain": domain, "epoch": epoch,
+        "session_arn": session_arn})).hexdigest()
     payload = {"domain": domain, "epoch": epoch,
-               "closed": True, "drained": True}
+               "closed": True, "drained": True,
+               "closed_by": signer.signer_id,
+               "policy_fingerprint": policy_fp}
     unsigned = observer.build_observation(
         session_arn=session_arn, request_id="req-%s-fence-1" % domain,
         captured_at=now, payload=payload, subject=signer.signer_id,
@@ -130,9 +139,6 @@ def fence_row(dossier, cid, domain, epoch, signer, session_arn, now=NOW):
         key_id=signer.key_id, fingerprint=signer.fingerprint,
         signature_b64=signer.sign(message))
     blob = dossier.put_evidence(cid, requests._canonical(signed))
-    policy_fp = hashlib.sha256(requests._canonical({
-        "domain": domain, "epoch": epoch,
-        "session_arn": session_arn})).hexdigest()
     return coordinator.build_fence(
         domain=domain, epoch=epoch, closed_by=signer.signer_id,
         session_arn=session_arn, policy_fingerprint=policy_fp,

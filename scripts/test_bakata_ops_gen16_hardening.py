@@ -244,6 +244,69 @@ class ClaimHardeningTests(Harness, unittest.TestCase):
                 control=forged, host=rows[1], now=NOW)
         self.assertEqual(self.coord.state()["state"], "recovery-claimed")
 
+    def test_manipulated_closed_by_with_valid_envelope_blocks(self):
+        # MEDIO-1: the envelope stays validly signed, but the fence row's
+        # closed_by no longer equals subject/payload closed_by.
+        pin = self.claim_case()
+        rows = self.fence_rows(epoch=1)
+        forged = dict(rows[0], closed_by=OWNER)
+        with self.assertRaisesRegex(coordinator.RecoveryBlocked,
+                                    "evidence-invalid"):
+            self.coord.fence(
+                pin, command={"command_id": self.old["row"]["command_id"],
+                              "status": "failed"},
+                control=forged, host=rows[1], now=NOW)
+        self.assertEqual(self.coord.state()["state"], "recovery-claimed")
+
+    def test_manipulated_policy_fingerprint_with_valid_envelope_blocks(self):
+        # MEDIO-1: same signed envelope, fingerprint on the row tampered.
+        pin = self.claim_case()
+        rows = self.fence_rows(epoch=1)
+        forged = dict(rows[0], policy_fingerprint="f" * 64)
+        with self.assertRaisesRegex(coordinator.RecoveryBlocked,
+                                    "evidence-invalid"):
+            self.coord.fence(
+                pin, command={"command_id": self.old["row"]["command_id"],
+                              "status": "failed"},
+                control=forged, host=rows[1], now=NOW)
+        self.assertEqual(self.coord.state()["state"], "recovery-claimed")
+
+    def test_generic_payload_without_signed_fence_fields_blocks(self):
+        # MEDIO-1 absence path: a validly signed generic observation whose
+        # payload lacks closed_by/policy_fingerprint must block the fence
+        # with evidence-invalid (via .get), never a KeyError.
+        pin = self.claim_case()
+        signer = self.obs_control_signer
+        payload = {"domain": "control", "epoch": 1,
+                   "closed": True, "drained": True}
+        unsigned = observer.build_observation(
+            session_arn=SESSION_CONTROL_ARN, request_id="req-control-fence-1",
+            captured_at=NOW, payload=payload, subject=signer.signer_id,
+            key_id=signer.key_id, fingerprint=signer.fingerprint,
+            signature_b64="")
+        message = dual.signing_message(
+            role="observer", purpose=observer.PURPOSE,
+            payload_sha256=observer.payload_sha256(unsigned))
+        signed = observer.build_observation(
+            session_arn=SESSION_CONTROL_ARN, request_id="req-control-fence-1",
+            captured_at=NOW, payload=payload, subject=signer.signer_id,
+            key_id=signer.key_id, fingerprint=signer.fingerprint,
+            signature_b64=signer.sign(message))
+        blob = self.dossier.put_evidence(
+            OLD_CID, requests._canonical(signed))
+        generic = coordinator.build_fence(
+            domain="control", epoch=1, closed_by=OBS_CONTROL,
+            session_arn=SESSION_CONTROL_ARN, policy_fingerprint="a" * 64,
+            evidence_sha256=blob["sha256"], now=NOW)
+        rows = self.fence_rows(epoch=1)
+        with self.assertRaisesRegex(coordinator.RecoveryBlocked,
+                                    "evidence-invalid"):
+            self.coord.fence(
+                pin, command={"command_id": self.old["row"]["command_id"],
+                              "status": "failed"},
+                control=generic, host=rows[1], now=NOW)
+        self.assertEqual(self.coord.state()["state"], "recovery-claimed")
+
     def test_second_claim_cannot_supersede_the_first(self):
         # F6 accepted DoS: the create-only claim slot is immutable in this
         # increment; a higher-epoch second claim blocks and the first pin
@@ -348,6 +411,12 @@ class VerifierSeparationTests(unittest.TestCase):
         self.assertIn("s3:PutObject", boundary[0]["Action"])
         self.assertIn("ssm:SendCommand", boundary[0]["Action"])
         self.assertIs(doc["separation"]["session_policy_is_load_bearing"], False)
+        # BAJO-2: the identity grants no write; the boundary additionally
+        # denies the enumerated writes (never an absolute "every write").
+        boundary_text = doc["separation"]["effective_without_session_policy"]
+        self.assertIn("no write action at all", boundary_text)
+        self.assertIn("enumerated write actions", boundary_text)
+        self.assertNotIn("denies every write", boundary_text)
 
     def test_trust_requires_mfa_and_github_gap_is_documented(self):
         for name in ("adapter", "verifier", "succession"):
@@ -442,6 +511,63 @@ class ExtraordinaryCliTests(ExtraordinaryHarness):
             self.assertEqual(released["state"],
                              "released-after-insufficient-evidence")
 
+    def test_c15_ref_non_null_pins_block_verify_and_direct_latch(self):
+        # BAJO-3: both pins must be null at verify (C15 does not exist yet);
+        # a direct latch call with non-null pins must match the exact
+        # closeout key and the canonical result SHA-256 before any write.
+        pin = self.claim_and_fence()
+        baseline = copy.deepcopy(self.baseline_decision())
+        baseline["owner_decision"]["c15_ref"] = {
+            "key": latch.CLOSEOUT_PREFIX + OLD_CID + ".json",
+            "version_id": "v-foreign", "sha256": "f" * 64}
+        with self.assertRaisesRegex(coordinator.RecoveryBlocked,
+                                    "evidence-invalid"):
+            self.coord.verify_current_state(
+                pin, baseline_decision=baseline,
+                current_evidence=self.current_evidence(),
+                entries=self.cut_entries(), verifier_id=VERIFIER, now=NOW)
+        self.assertEqual(self.coord.state()["state"], "recovery-fenced")
+        verified = self.verify_current(pin)
+        message = dual.signing_message(
+            role="verifier", purpose=recovery.BASELINE_VERIFIER_PURPOSE,
+            payload_sha256=recovery.baseline_verifier_payload_sha256(baseline))
+        baseline = dict(baseline, verifier=dict(
+            baseline["verifier"],
+            signature_b64=base64.b64encode(
+                self.verifier_signer.private.sign(message)).decode()))
+        baseline = recovery.validate_baseline_decision_v2(baseline)
+        evidence = self.current_evidence()
+        decision = recovery.evaluate_current_state(evidence)
+        key = recovery.extra_manifest_key(OLD_CID,
+                                          verified["manifest_sha256"])
+        slot = self.dossier.read_slot(key)
+        payload = self.closeout_payload(
+            manifest_key=key, manifest_version=slot["version_id"],
+            manifest_sha=verified["manifest_sha256"], baseline=baseline,
+            evidence=evidence)
+        digest = dual.payload_sha256(
+            latch.extraordinary_closeout_payload(payload))
+        owner_approval = self.owner_signer.approve(
+            payload, dual.PURPOSE_CLOSEOUT_OWNER, payload_sha256=digest)
+        verifier_approval = self.verifier_signer.approve(
+            payload, dual.PURPOSE_CLOSEOUT_VERIFIER, payload_sha256=digest)
+        with self.assertRaisesRegex(latch.Blocked, "closeout-invalid"):
+            self.store.closeout_failed_insufficient_evidence(
+                self.store.inspect(), manifest_key=key,
+                manifest_version_id=slot["version_id"],
+                manifest_sha256=verified["manifest_sha256"],
+                baseline_decision=baseline, current_evidence=evidence,
+                current_decision=decision,
+                verifier_approval=verifier_approval,
+                owner_approval=owner_approval, pinned_keys=self.pinned,
+                expected_owner_id=OWNER, exclusion_epoch=1,
+                t_corte=evidence["t_corte"],
+                failure_reason="baseline-irreconstructible", now=NOW)
+        self.assertIsNone(self.store.read_closeout(OLD_CID))
+        self.assertEqual(
+            self.client.versions.get(
+                latch.CLOSEOUT_PREFIX + OLD_CID + ".json", []), [])
+
     def test_cli_prepare_and_require_extraordinary(self):
         import bakata_ops_recovery as cli
         pin, _closed, _granted, _row, _intake, _pins = self.full_granted_case()
@@ -491,10 +617,105 @@ class ExtraordinaryCliTests(ExtraordinaryHarness):
 
 
 class PowerShellEvidenceScriptTests(unittest.TestCase):
+    """MEDIO-2: parse (never execute) every Invoke-AwsRead argument array
+    and validate it against a per-operation allowlist."""
+
     @classmethod
     def setUpClass(cls):
         cls.text = (ROOT / "scripts/gen16-owner-evidence.ps1").read_text(
             encoding="utf-8")
+
+    # -- tiny PowerShell array-literal parser (offline only) -------------
+    @staticmethod
+    def _read_balanced(text, start):
+        depth = 0
+        quote = None
+        index = start
+        while index < len(text):
+            char = text[index]
+            if quote is not None:
+                if char == quote:
+                    quote = None
+            elif char in ("'", '"'):
+                quote = char
+            elif char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    return text[start + 1:index], index + 1
+            index += 1
+        raise AssertionError("unbalanced parentheses in PowerShell script")
+
+    @classmethod
+    def _tokens(cls, inner):
+        tokens = []
+        index = 0
+        while index < len(inner):
+            char = inner[index]
+            if char.isspace() or char == ",":
+                index += 1
+                continue
+            if char in ("'", '"'):
+                end = inner.find(char, index + 1)
+                if end == -1:
+                    raise AssertionError("unterminated string in script")
+                tokens.append(inner[index + 1:end])
+                index = end + 1
+                continue
+            if char == "(":
+                raw, index = cls._read_balanced(inner, index)
+                tokens.append("(" + " ".join(raw.split()) + ")")
+                continue
+            end = index
+            while end < len(inner) and not inner[end].isspace() \
+                    and inner[end] != ",":
+                end += 1
+            tokens.append(inner[index:end])
+            index = end
+        return tokens
+
+    def _array_tokens_at(self, text, marker):
+        match = re.search(re.escape(marker), text)
+        self.assertIsNotNone(match, marker)
+        start = text.index("(", match.start())
+        inner, _end = self._read_balanced(text, start)
+        return self._tokens(inner)
+
+    def _invocations(self):
+        text = self.text
+        starts = [match.start() for match in
+                  re.finditer(r"Invoke-AwsRead\s+-Name\b", text)]
+        self.assertTrue(starts)
+        cloudtrail_tokens = None
+        calls = []
+        for position, start in enumerate(starts):
+            end = starts[position + 1] if position + 1 < len(starts) \
+                else len(text)
+            segment = text[start:end]
+            args_match = re.search(r"-AwsArgs\s+", segment)
+            self.assertIsNotNone(args_match)
+            tail = segment[args_match.end():]
+            if tail.startswith("@("):
+                inner, _used = self._read_balanced(tail, 1)
+                tokens = self._tokens(inner)
+            elif tail.startswith("$cloudTrailArgs"):
+                if cloudtrail_tokens is None:
+                    cloudtrail_tokens = self._array_tokens_at(
+                        text, "$cloudTrailArgs = @(")
+                    for append in re.finditer(
+                            r"\$cloudTrailArgs \+= @\(", text):
+                        paren = text.index("(", append.start())
+                        inner, _used = self._read_balanced(text, paren)
+                        cloudtrail_tokens += self._tokens(inner)
+                tokens = list(cloudtrail_tokens)
+            else:
+                self.fail("unsupported -AwsArgs form: %r" % tail[:40])
+            calls.append({
+                "segment": segment,
+                "paginated": "-Paginated" in segment.split("-AwsArgs")[0],
+                "tokens": tokens})
+        return calls
 
     def test_read_only_shape_and_guards(self):
         text = self.text
@@ -510,12 +731,107 @@ class PowerShellEvidenceScriptTests(unittest.TestCase):
         self.assertIn("Get-FileHash", text)
         self.assertIn("'--max-keys', '1'", text.replace('"', "'"))
 
+    def test_aws_invocations_match_operation_allowlist(self):
+        # operation -> (required flags, additionally allowed flags)
+        allowlist = {
+            ("sts", "get-caller-identity"): (set(), set()),
+            ("s3api", "head-object"): (
+                {"--bucket", "--key"}, {"--expected-bucket-owner"}),
+            ("s3api", "get-object"): (
+                {"--bucket", "--key", "--expected-bucket-owner"},
+                {"--version-id"}),
+            ("s3api", "list-object-versions"): (
+                {"--bucket", "--prefix", "--max-keys",
+                 "--expected-bucket-owner"}, set()),
+            ("ssm", "get-command-invocation"): (
+                {"--command-id", "--instance-id"}, set()),
+            ("ssm", "describe-instance-information"): (
+                {"--filters"}, set()),
+            ("cloudtrail", "lookup-events"): (
+                {"--lookup-attributes"}, {"--start-time", "--end-time"}),
+        }
+        # The wrapper adds --no-paginate to every non-paginated call.
+        self.assertIn("if (-not $Paginated)", self.text)
+        self.assertIn("'--no-paginate'", self.text)
+        calls = self._invocations()
+        self.assertEqual(len(calls), 11)
+        seen = {}
+        for call in calls:
+            tokens = call["tokens"]
+            self.assertGreaterEqual(len(tokens), 2)
+            operation = (tokens[0], tokens[1])
+            self.assertIn(operation, allowlist, operation)
+            seen[operation] = seen.get(operation, 0) + 1
+            required, allowed = allowlist[operation]
+            flags = {token for token in tokens if token.startswith("--")}
+            with self.subTest(operation=operation):
+                self.assertLessEqual(flags, required | allowed)
+                self.assertLessEqual(required, flags)
+                # Every flag in this script takes exactly one value; what
+                # remains after consuming flag/value pairs is positional.
+                # Only get-object carries one (the local outfile).
+                positionals = []
+                rest = tokens[2:]
+                index = 0
+                while index < len(rest):
+                    if rest[index].startswith("--"):
+                        self.assertLess(index + 1, len(rest), rest[index])
+                        index += 2
+                    else:
+                        positionals.append(rest[index])
+                        index += 1
+                if operation == ("s3api", "get-object"):
+                    self.assertEqual(len(positionals), 1)
+                    self.assertTrue(positionals[0].startswith("(Join-Path"))
+                else:
+                    self.assertEqual(positionals, [])
+                effective = set(flags)
+                if not call["paginated"]:
+                    effective.add("--no-paginate")
+                if operation == ("sts", "get-caller-identity"):
+                    self.assertNotIn("--account", tokens)
+                    self.assertNotIn("--account", call["segment"])
+                if operation == ("s3api", "list-object-versions"):
+                    at = tokens.index("--max-keys")
+                    self.assertEqual(tokens[at + 1], "1")
+                    self.assertIn("--expected-bucket-owner", effective)
+                if operation == ("s3api", "get-object"):
+                    self.assertIn("--no-paginate", effective)
+                    self.assertIn("--expected-bucket-owner", effective)
+                if operation == ("ssm", "describe-instance-information"):
+                    at = tokens.index("--filters")
+                    self.assertEqual(
+                        tokens[at + 1],
+                        "Key=InstanceIds,Values=$InstanceId")
+                if operation == ("ssm", "get-command-invocation"):
+                    at = tokens.index("--instance-id")
+                    self.assertEqual(tokens[at + 1], "$InstanceId")
+                if operation == ("cloudtrail", "lookup-events"):
+                    self.assertTrue(call["paginated"])
+                    self.assertNotIn("--no-paginate", effective)
+                    self.assertTrue(any(
+                        "AttributeKey=EventName" in token
+                        for token in tokens))
+                else:
+                    self.assertFalse(call["paginated"], operation)
+                    self.assertIn("--no-paginate", effective)
+        self.assertEqual(set(seen), set(allowlist))
+        self.assertEqual(seen[("sts", "get-caller-identity")], 1)
+        self.assertEqual(seen[("s3api", "head-object")], 3)
+        self.assertEqual(seen[("s3api", "get-object")], 2)
+        self.assertEqual(seen[("s3api", "list-object-versions")], 2)
+        self.assertEqual(seen[("ssm", "get-command-invocation")], 1)
+        self.assertEqual(
+            seen[("ssm", "describe-instance-information")], 1)
+        self.assertEqual(seen[("cloudtrail", "lookup-events")], 1)
+
     def test_no_mutating_invocation_is_present(self):
         forbidden = [
-            r"ssm\s+send-command", r"ssm\s+start-session",
-            r"s3api\s+put-object", r"put-object", r"delete-object",
-            r"--force", r"--overwrite", r"--delete", r"--replace",
-            r"s3\s+(cp|sync|mv|rm)\b", r"aws\s+s3\s+cp",
+            r"send-command", r"start-session", r"cancel-command",
+            r"\bput-object\b", r"\bdelete-object", r"\bput-[a-z]",
+            r"\bdelete-[a-z]", r"\bcancel-[a-z]",
+            r"--force\b", r"--overwrite\b", r"--delete\b", r"--replace\b",
+            r"s3\s+(cp|sync|mv|rm)\b", r"aws\s+s3\s+(cp|sync|mv|rm)\b",
         ]
         for pattern in forbidden:
             with self.subTest(pattern=pattern):
@@ -530,9 +846,10 @@ class DesignAnnexTests(unittest.TestCase):
                      "sol-latch-recovery-design.md", "subq-test-plan.md"):
             self.assertIn(name, text)
         for digest in (
-                "7274033f3c587ae4a8ea5d2653b3e2dda2b9667f52107fa7659d5d6c711",
+                "7274033f3c587ae4a8ea5d2653b3e2dda2b9667f52107fa7659d5d6da3d6c711",
                 "d148d8b2b3511bd55243c274afa3de117a70b2b226a735f4494d3e53a63140a7",
                 "e4933a00dd4eb2f2505e27712a7b4f6996e8b7e75e7b326ca7c465bf5b56b342"):
+            self.assertEqual(len(digest), 64)
             self.assertIn(digest, text)
         self.assertIn("no están versionados en este repositorio", text)
 

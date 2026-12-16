@@ -21,7 +21,7 @@
     "writer_role": "arn:aws:iam::765761474007:role/BakataControlProductionCloseout",
     "shared_role": false,
     "session_policy_is_load_bearing": false,
-    "effective_without_session_policy": "the identity policy above contains no write action at all, and the permissions boundary below denies every write even if a caller omits or widens the session policy; the session policy only narrows reads to one case",
+    "effective_without_session_policy": "the identity policy contains no write action at all (it grants no write whatsoever), and the permissions boundary below additionally denies the enumerated write actions even if a caller omits or widens the session policy; the boundary is not a blanket deny of every conceivable write, and the session policy only narrows reads to one case",
     "permissions_boundary": {
       "Version": "2012-10-17",
       "Statement": [

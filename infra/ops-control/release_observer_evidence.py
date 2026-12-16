@@ -7,6 +7,17 @@ payload digest, and signs the canonical envelope with an Ed25519 key pinned
 ``cryptography`` when present and fails closed otherwise; a trusted adapter
 may inject its own ``(public_key, message, signature) -> bool`` callable.
 This module never generates keys, never signs, and never calls AWS.
+
+Signed-payload contract (MEDIO-1): the Ed25519 signature covers the whole
+canonical envelope with ``signature_b64`` blanked -- including ``subject``,
+``session_arn`` and the entire ``payload`` dict. A *generic* observation may
+carry any payload shape. But an observation that backs a v2 fence row must
+carry ``closed_by`` and ``policy_fingerprint`` inside that signed payload,
+and the fence consumer (``release_recovery_coordinator.fence``) requires
+``subject == closed_by`` plus exact equality of both payload fields with
+the fence row. Absence of either field is an invalid fence observation
+(rejected by ``.get``, never a crash): the generic envelope stays usable
+elsewhere, it just cannot back a fence.
 """
 import base64
 import binascii
@@ -28,6 +39,10 @@ SESSION_ARN = re.compile(
     r"(?:role/[A-Za-z0-9+=,.@_-]{1,64}"
     r"|assumed-role/[A-Za-z0-9+=,.@_-]{1,64}/[A-Za-z0-9+=,.@_-]{1,64})")
 REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{7,127}")
+# Payload fields a fence-backing observation must carry *inside* the signed
+# payload (see module docstring). Generic observations need not carry them;
+# ``fence()`` rejects their absence with evidence-invalid.
+FENCE_PAYLOAD_FIELDS = frozenset(("closed_by", "policy_fingerprint"))
 
 
 class ObservationBlocked(ValueError):

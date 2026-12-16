@@ -1005,6 +1005,15 @@ class DispatchLatch:
         attestations, one signer, or two signatures of one person/key all
         block. This never rewrites the latch, never enters the success
         ledger and never by itself grants a successor.
+
+        BAJO-3 (chosen branch, documented): the coordinator path requires
+        both ``c15_ref`` pins null at verify time (C15 does not exist yet).
+        If a direct call arrives with non-null pins anyway, this method
+        requires the exact closeout key and the SHA-256 of the canonical
+        closeout result being written (or already stored, sans
+        ``version_id``) to match ``c15_ref.sha256`` before any PUT; the
+        ``version_id`` pin is deliberately not checked before the PUT
+        because S3 assigns it at write time.
         """
         import release_recovery as recovery
         if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
@@ -1146,13 +1155,32 @@ class DispatchLatch:
             manifest, manifest_version_id, manifest_sha256,
             correlation_id=row["correlation_id"], epoch=exclusion_epoch)
         existing = self.read_closeout(row["correlation_id"])
+        # BAJO-3: non-null c15_ref pins (direct calls only; the coordinator
+        # path pins both null at verify) must name this exact closeout slot
+        # and the canonical result digest -- checked before any write, and
+        # against the stored row on the idempotent path. version_id is not
+        # checked here: S3 assigns it at PUT time.
+        c15_ref = baseline["owner_decision"]["c15_ref"]
         if existing is not None:
             if existing.get("schema") != EXTRA_CLOSEOUT_SCHEMA:
                 raise Blocked("closeout-conflict")
             if any(existing[key] != result[key]
                    for key in EXTRA_CLOSEOUT_FIELDS - {"closed_at"}):
                 raise Blocked("closeout-conflict")
+            if c15_ref.get("sha256") is not None and (
+                    c15_ref.get("key") != self._closeout_key(
+                        row["correlation_id"])
+                    or c15_ref.get("sha256") != hashlib.sha256(
+                        requests._canonical(
+                            {key: value for key, value in existing.items()
+                             if key != "version_id"})).hexdigest()):
+                raise Blocked("closeout-invalid")
             return existing
+        if c15_ref.get("sha256") is not None and (
+                c15_ref.get("key") != self._closeout_key(row["correlation_id"])
+                or c15_ref.get("sha256") != hashlib.sha256(
+                    requests._canonical(result)).hexdigest()):
+            raise Blocked("closeout-invalid")
         raw = requests._canonical(result)
         checksum = requests._checksum(raw)
         try:

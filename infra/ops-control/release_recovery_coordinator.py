@@ -1066,7 +1066,11 @@ class RecoveryCoordinator:
                 raise RecoveryBlocked("recovery-invalid", "record-invalid")
             # F2: the fence evidence digest is validated against the signed
             # observer envelope pinned in the dossier -- never a free digest
-            # or boolean. The envelope's session must be the fence session.
+            # or boolean. The envelope's session must be the fence session,
+            # its subject must be the fence row's closed_by, and its signed
+            # payload must carry closed_by/policy_fingerprint equal to the
+            # fence row (MEDIO-1). A generic payload lacking them blocks by
+            # absence (.get), not by KeyError.
             try:
                 slot = self.dossier.read_evidence(
                     claim["correlation_id"], checked["evidence_sha256"])
@@ -1079,8 +1083,12 @@ class RecoveryCoordinator:
                                       "evidence-invalid") from None
             payload = observation["payload"]
             if (observation["session_arn"] != checked["session_arn"]
+                    or observation.get("subject") != checked.get("closed_by")
                     or payload.get("domain") != name
                     or payload.get("epoch") != epoch
+                    or payload.get("closed_by") != checked.get("closed_by")
+                    or payload.get("policy_fingerprint")
+                    != checked.get("policy_fingerprint")
                     or dt.datetime.fromisoformat(observation["captured_at"])
                     > dt.datetime.fromisoformat(checked["captured_at"])):
                 raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
@@ -1431,6 +1439,13 @@ class RecoveryCoordinator:
         Requires a decided irreconstructible baseline (never a current
         snapshot presented as history, never a filled v1 admission) and a
         complete current-state PASS at/after the fence. This grants nothing.
+
+        BAJO-3 (chosen branch, documented): at this instant C15 does not
+        exist yet, so both pins of ``owner_decision.c15_ref``
+        (``version_id``/``sha256``) must be null here. A direct latch call
+        carrying non-null pins is handled in
+        ``closeout_failed_insufficient_evidence`` (exact closeout key +
+        canonical-result SHA-256 before writing, no pre-PUT version check).
         """
         case = self._case_after(pin)
         if case["state"] == "extraordinary-evidence-verified":
@@ -1460,6 +1475,10 @@ class RecoveryCoordinator:
                     or evidence != artifacts["current_evidence"]
                     or decision != artifacts["current_decision"]
                     or rebuilt != manifest
+                    or baseline["owner_decision"]["c15_ref"].get("version_id")
+                    is not None
+                    or baseline["owner_decision"]["c15_ref"].get("sha256")
+                    is not None
                     or verifier_id
                     != artifacts["baseline_decision"]["verifier"]["subject"]):
                 raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
@@ -1482,8 +1501,15 @@ class RecoveryCoordinator:
             evidence = recovery._validate_current_evidence(current_evidence)
         except (ValueError, TypeError, KeyError):
             raise RecoveryBlocked("recovery-invalid", "evidence-invalid") from None
+        # BAJO-3: C15 does not exist at verify time, so both c15_ref pins
+        # must be null. Non-null pins block here, before any signature or
+        # blob read can be mistaken for proof of a future closeout.
         if (baseline["verifier"]["subject"] != verifier_id
                 or baseline["owner_decision"]["subject"] != owner["owner_id"]
+                or baseline["owner_decision"]["c15_ref"].get("version_id")
+                is not None
+                or baseline["owner_decision"]["c15_ref"].get("sha256")
+                is not None
                 or baseline["correlation_id"] != claim["correlation_id"]
                 or baseline["generation"] != claim["old_generation"]
                 or baseline["latch_version_id"] != claim["latch_version_id"]
