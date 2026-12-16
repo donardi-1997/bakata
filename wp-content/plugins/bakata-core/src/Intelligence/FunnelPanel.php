@@ -324,7 +324,7 @@ final class FunnelPanel
     {
         global $wpdb;
         $p=self::stage2Params();
-        echo '<section class="bk-card" id="bk-stage2"><details class="bk-dossier-disclosure"'.(($p['layer']!==null||$p['identity']!==''||$p['notice']!=='')?' open':'').'><summary><h3>Rentabilidad y oportunidad (etapa 2)</h3></summary><p>Rentabilidad esperada y Opportunity Score deterministas sobre los aptos de la etapa 1, con la configuración comercial registrada. No autoriza compras, publicación ni gasto; ningún resultado se presenta como utilidad neta.</p>';
+        echo '<section class="bk-card" id="bk-stage2"><details class="bk-dossier-disclosure"'.(($p['layer']!==null||$p['identity']!==''||$p['provider']!==''||$p['notice']!=='')?' open':'').'><summary><h3>Rentabilidad y oportunidad (etapa 2)</h3></summary><p>Rentabilidad esperada y Opportunity Score deterministas sobre los aptos de la etapa 1, con la configuración comercial registrada. No autoriza compras, publicación ni gasto; ningún resultado se presenta como utilidad neta.</p>';
         try {
             if (!class_exists(CommercialStage2Store::class)) {
                 echo AdminCharts::emptyState('Etapa 2 no disponible en este release','El motor de rentabilidad aún no está instalado en esta versión.');
@@ -357,6 +357,7 @@ final class FunnelPanel
                             'url'=>add_query_arg(['page'=>self::SLUG,'bk_stage2_layer'=>(int)$layer],admin_url('admin.php')).'#bk-stage2'];
                     }
                     if ($queues) echo AdminCharts::queueLinks('Capas Pareto de etapa 2',$queues);
+                    self::stage2FilterForm($p,$layers);
                     self::stage2List($store,$p);
                 }
                 if ($p['identity']!=='') self::stage2Detail($store,$p['identity']);
@@ -379,9 +380,19 @@ final class FunnelPanel
         echo '</form>';
     }
 
+    private static function stage2FilterForm(array $p,array $layers): void
+    {
+        echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'" class="bk-card bk-product-filters"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><div class="bk-filters">';
+        echo '<label for="bk_stage2_layer">Capa Pareto<select id="bk_stage2_layer" name="bk_stage2_layer"><option value="">Todas</option>';
+        foreach ($layers as $layer=>$n) echo '<option value="'.(int)$layer.'"'.selected($p['layer'],(int)$layer,false).'>Capa Pareto '.(int)$layer.' ('.esc_html(number_format((int)$n,0,',','.')).')</option>';
+        echo '</select></label>';
+        echo '<label for="bk_stage2_provider">Proveedor<input id="bk_stage2_provider" name="bk_stage2_provider" maxlength="64" value="'.esc_attr($p['provider']).'"></label>';
+        echo '</div><button type="submit" name="bk_stage2_filter" value="1" class="button">Filtrar etapa 2</button> <a href="'.esc_url(admin_url('admin.php').'?page='.self::SLUG).'#bk-stage2">Limpiar</a></form>';
+    }
+
     private static function stage2List(CommercialStage2Store $store,array $p): void
     {
-        if ($p['layer']===null) return;
+        if ($p['layer']===null&&$p['provider']==='') return;
         try {
             $rows=$store->listQueue($p['layer'],null,$p['provider']!==''?$p['provider']:null,$p['cursor']!==''?$p['cursor']:null,self::STAGE2_PAGE);
         } catch (\Throwable) { echo '<p role="status">Sin resultados para estos filtros.</p>'; return; }
@@ -395,7 +406,10 @@ final class FunnelPanel
             $badge=$baseStatus==='computed'
                 ?AdminCharts::badge('Calculada','success')
                 :AdminCharts::badge('Datos insuficientes','warning');
-            $detailUrl=add_query_arg(['page'=>self::SLUG,'bk_stage2_layer'=>$p['layer'],'bk_stage2_identity'=>(string)($row['identity']??'')],admin_url('admin.php')).'#bk-stage2';
+            $detailArgs=['page'=>self::SLUG,'bk_stage2_identity'=>(string)($row['identity']??'')];
+            if ($p['layer']!==null) $detailArgs['bk_stage2_layer']=$p['layer'];
+            if ($p['provider']!=='') $detailArgs['bk_stage2_provider']=$p['provider'];
+            $detailUrl=add_query_arg($detailArgs,admin_url('admin.php')).'#bk-stage2';
             echo '<tr><td>'.esc_html((string)($record['sku']??'Sin SKU')).' · '.esc_html((string)($record['store']??'')).'<br><span class="bk-muted">'.esc_html(implode(', ',array_map('strval',is_array($record['categories']??null)?$record['categories']:[]))).'</span></td>'
                 .'<td>'.esc_html(($row['pareto_layer']??null)!==null?(string)(int)$row['pareto_layer']:'—').'</td>'
                 .'<td>'.esc_html(self::stage2Score($row['opportunity']??null)).'</td>'
@@ -408,7 +422,8 @@ final class FunnelPanel
         if (count($rows)===self::STAGE2_PAGE) {
             try {
                 $cursor=CommercialStage2Store::queueCursorForRow($rows[count($rows)-1]);
-                $next=['page'=>self::SLUG,'bk_stage2_layer'=>$p['layer'],'bk_stage2_cursor'=>$cursor];
+                $next=['page'=>self::SLUG,'bk_stage2_cursor'=>$cursor];
+                if ($p['layer']!==null) $next['bk_stage2_layer']=$p['layer'];
                 if ($p['provider']!=='') $next['bk_stage2_provider']=$p['provider'];
                 echo '<p><a class="button" href="'.esc_url(add_query_arg($next,admin_url('admin.php')).'#bk-stage2').'">Siguiente página de etapa 2</a></p>';
             } catch (\Throwable) {}
