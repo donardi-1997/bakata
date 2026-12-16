@@ -49,6 +49,7 @@ CURRENT = Path("/srv/bakata/current")
 MANIFEST = "runtime-manifest.json"
 MAX_MANIFEST = 16 * 1024 * 1024
 RELEASE_NAME = re.compile(r"[0-9a-f]{40}-[0-9a-f]{64}")
+NETWORK_ID = re.compile(r"[0-9a-f]{64}")
 CODE_MOUNTS = ("wp-content/themes/bakata", "wp-content/plugins/bakata-core")
 OPTIONAL_MOUNTS = ("wp-content/plugins/woocommerce-mercadopago",)
 STATE = Path("/run/bakata-wordpress-upstream")
@@ -67,6 +68,11 @@ FORMAT = ('{"id":{{json .Id}},"name":{{json .Name}},'
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
+
+
+def require_network_id(value, reason):
+    """Docker network IDs are canonical: exactly 64 lowercase hex chars."""
+    require(isinstance(value, str) and NETWORK_ID.fullmatch(value), reason)
 
 
 def require_network_profile(networks, profile=COMMERCE, primary=NETWORK,
@@ -107,6 +113,9 @@ def require_commerce_network(net, profile=COMMERCE):
 def require_commerce_endpoint(net, container_id, binding, profile=COMMERCE,
                               live=True):
     endpoint = (net.get("Containers") or {}).get(container_id)
+    require(isinstance(binding, dict), "unexpected-commerce-endpoint")
+    require_network_id(net.get("Id"), "unexpected-commerce-endpoint")
+    require_network_id(binding.get("NetworkID"), "unexpected-commerce-endpoint")
     require(binding.get("NetworkID") == net.get("Id"),
             "unexpected-commerce-endpoint")
     if endpoint is not None and endpoint.get("IPv4Address"):
@@ -121,6 +130,48 @@ def require_commerce_mount(row, profile=COMMERCE):
     require(row.get("Type") == "bind" and row.get("RW") is False
             and row.get("Source") == profile.mount_source,
             "unexpected-commerce-mount")
+
+
+def require_primary_endpoint(net, container_id, container_name, binding):
+    """Reconcile one primary endpoint between network object and container."""
+    require(isinstance(binding, dict), "unexpected-endpoint")
+    require_network_id(net.get("Id"), "unexpected-endpoint")
+    require_network_id(binding.get("NetworkID"), "unexpected-endpoint")
+    require(binding.get("NetworkID") == net.get("Id"), "unexpected-endpoint")
+    try:
+        ip = ipaddress.ip_address(binding["IPAddress"])
+        endpoint = (net.get("Containers") or {}).get(container_id)
+        endpoint_ip = ipaddress.ip_interface(endpoint["IPv4Address"]).ip
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise ValueError("unexpected-endpoint") from None
+    require(ip.version == 4 and ip in SUBNET
+            and ip not in (SUBNET.network_address, SUBNET.broadcast_address)
+            and endpoint is not None and endpoint.get("Name") == container_name
+            and endpoint_ip == ip, "unexpected-endpoint")
+    return ip
+
+
+def require_primary_network(net, endpoints):
+    """Validate the internal primary network object and its exact members.
+
+    ``endpoints`` maps each allowed container ID to ``(name, binding)`` where
+    name has no leading slash. The object itself must be the internal bridge
+    on the exact subnet, hold exactly those members, and reconcile every
+    endpoint name/address/NetworkID with the container binding.
+    """
+    require(isinstance(net, dict) and net.get("Name") == NETWORK
+            and net.get("Internal") is True and net.get("Driver") == "bridge",
+            "unexpected-network")
+    require_network_id(net.get("Id"), "unexpected-network")
+    config = ((net.get("IPAM") or {}).get("Config") or [])
+    require(len(config) == 1 and config[0].get("Subnet") == str(SUBNET),
+            "unexpected-subnet")
+    containers = net.get("Containers") or {}
+    require(set(containers) == set(endpoints), "unexpected-network-members")
+    addresses = [require_primary_endpoint(net, container_id, name, binding)
+                 for container_id, (name, binding) in endpoints.items()]
+    require(len(set(addresses)) == len(addresses), "duplicate-ip")
+    return addresses
 
 
 def resolve_release(current=CURRENT, releases=RELEASES, owner=0):
@@ -164,15 +215,15 @@ def resolve(net, wp, db, release, commerce=None):
     release = PurePosixPath(str(release))
     require(release.is_absolute() and RELEASE_NAME.fullmatch(release.name),
             "invalid-release-identity")
-    require(net["Name"] == NETWORK and net["Internal"] is True
-            and net["Driver"] == "bridge", "unexpected-network")
-    require(len(net["IPAM"]["Config"]) == 1
-            and net["IPAM"]["Config"][0]["Subnet"] == str(SUBNET),
-            "unexpected-subnet")
-    endpoints = net["Containers"]
-    require(wp["id"] != db["id"] and set(endpoints) == {wp["id"], db["id"]},
-            "unexpected-network-members")
-    addresses = []
+    require(wp["id"] != db["id"], "unexpected-network-members")
+
+    def primary_binding(row):
+        return (row.get("networks") or {}).get(NETWORK) or {}
+
+    addresses = require_primary_network(net, {
+        wp["id"]: (WP, primary_binding(wp)),
+        db["id"]: (DB, primary_binding(db)),
+    })
     for row, name, image, volume, dest, ports in (
             (wp, WP, WP_IMAGE, WP_VOLUME, "/var/www/html", WP_PORTS),
             (db, DB, DB_IMAGE, DB_VOLUME, "/var/lib/mysql", DB_PORTS)):
@@ -191,15 +242,6 @@ def resolve(net, wp, db, release, commerce=None):
                 require_commerce_endpoint(commerce, row["id"], row["networks"][COMMERCE.network])
         else:
             require(not attached, "unexpected-container")
-        binding = row["networks"][NETWORK]
-        ip = ipaddress.ip_address(binding["IPAddress"])
-        require(ip.version == 4 and ip in SUBNET
-                and ip not in (SUBNET.network_address, SUBNET.broadcast_address)
-                and binding["NetworkID"] == net["Id"]
-                and endpoints[row["id"]]["Name"] == name
-                and ipaddress.ip_interface(endpoints[row["id"]]["IPv4Address"]).ip == ip,
-                "unexpected-endpoint")
-        addresses.append(ip)
         mounts = {m["Destination"]: m for m in row["mounts"]}
         require(len(mounts) == len(row["mounts"]), "duplicate-mount")
         expected = {dest}
@@ -224,7 +266,6 @@ def resolve(net, wp, db, release, commerce=None):
                 require_commerce_mount(mounts[COMMERCE.mount_target])
         require(set(mounts) == expected and mounts[dest]["Type"] == "volume"
                 and mounts[dest]["Name"] == volume, "volume-drift")
-    require(addresses[0] != addresses[1], "duplicate-ip")
     return str(addresses[0]) + ":80"
 
 

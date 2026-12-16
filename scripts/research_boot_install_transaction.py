@@ -301,7 +301,14 @@ class Transaction:
 
 
 def post_install_validate(preflight, before, *, names=package.NAMES):
-    """Raw unit observation; never the migration policy that requires absence."""
+    """Raw unit observation; never the migration policy that requires absence.
+
+    ``before`` is only the comparison target captured by B4 in this same
+    execution. The post-install commerce observation is a fresh complete
+    ``commerce()`` reading (container IDs/StartedAt, inspected network
+    objects and exact mounts against the re-verified admitted release),
+    never the B4 observation reused as a snapshot.
+    """
     states = preflight.unit_states()
     for name in names:
         state = states.get(name) or {}

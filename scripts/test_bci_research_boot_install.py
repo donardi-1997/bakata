@@ -235,6 +235,19 @@ class BootInstallEntrypointTests(unittest.TestCase):
         self.assertFalse(self.transaction().receipt.exists())
         self.assertEqual(self.execute("rollback")["state"], "ROLLED_BACK")
 
+    def test_entrypoint_post_install_rejects_commerce_drift_without_receipt(self):
+        # B5 must re-read commerce completely after install: a drifted
+        # post-install reading (different ID/StartedAt/networks/mounts in
+        # the commerce dict) aborts validation and no receipt is written.
+        class DriftingPreflight(FakePreflight):
+            def commerce(self):
+                return {"mode": "composite",
+                        "wp": {"id": "f" * 64, "started_at": "changed"}}
+
+        with self.assertRaisesRegex(ValueError, "changed during install"):
+            self.execute("install", preflight=DriftingPreflight())
+        self.assertFalse(self.transaction().receipt.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
