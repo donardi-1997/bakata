@@ -78,6 +78,84 @@ conserva referencias manuales de listados; `MarketSnapshot` valida
 proyecciones locales existentes. No se crea un segundo motor para ninguna de
 esas funciones.
 
+## 3bis. Mecanismos de acceso por fuente (investigación 2026-12-16)
+
+Investigación de solo lectura sobre documentación oficial, sin activar consultas
+ni contratar servicios. Clasificación operativa: **A** automatizable hoy con
+vía autorizada, **G** requiere aprobación/cuenta, **H** intervención humana
+registrada, **X** restringido o descartado. Toda disponibilidad y cuota debe
+revalidarse en la documentación oficial antes de implementar.
+
+| Fuente | A | G | H | X | Límite clave |
+|---|---|---|---|---|---|
+| Google Trends | RSS público de *Trending Now* por geo | API alpha `trends.googleapis.com` (solicitud) | Explore UI/CSV para términos de producto | Automatizar Explore (robots.txt lo excluye) y endpoints internos | Índice relativo 0–100 por solicitud, no volumen; RSS = 10 ítems y cubos de tráfico |
+| TikTok Creative Center | — | Discovery API (TikTok for Business, permiso Discovery) | Creative Center UI por sector/periodo/región | Research API (solo académico), Commercial Content API (solo UE), endpoints internos | Discovery: top 200 hashtags, 1/7/30/120 días, 10 QPS; el resto no tiene API de trends |
+| Meta Ads Library | — | API `ads_archive` (solo políticos/tema mundial y comerciales entregados en UE/RU) | Biblioteca web pública para anuncios comerciales activos en CO | Scraping de la biblioteca; Meta Content Library (solo académicos) | La API NO devuelve comerciales solo-CO; la web no da gasto, alcance ni historial inactivo |
+| Mercado Libre CO | API REST oficial `MCO` con app + OAuth 2.0 | Aprobación de app en DevCenter | Web pública como fallback declarado | Scraping; redistribución; estadísticas derivadas sin autorización | `limit` 100, offset práctico ~1000, 429 por Client ID, cantidades en rangos; frescura 24 h (6 h listas) |
+| Precios/competencia | Catálogo propio WooCommerce | Google Merchant API (solo feed propio) | Páginas públicas de retailers, Google Ads Transparency Center | APIs de precios de terceros; scraping; servicios de pago | No existe API pública de precios de competidores de Google Shopping |
+
+Consecuencias de diseño aceptadas:
+
+1. **Máxima automatización autorizada hoy:** RSS de Trends y, condicionada a
+   cuenta de anunciante, Discovery API de TikTok; precios de competencia vía
+   API oficial de Mercado Libre. Nada de esto se activa en este incremento.
+2. **Los anuncios comerciales colombianos de Meta son necesariamente manuales**
+   con la vía pública: se registra evidencia humana (URL, fecha, captura privada
+   con hash), nunca scraping.
+3. Los revendedores de datos (SerpApi, Apify, DataForSEO, Glimpse) y cualquier
+   servicio de suscripción quedan fuera por la regla de no contratación.
+4. Cuando una fuente no esté disponible, el estado es `unavailable` o
+   `not_observed`; nunca cero ni ausencia de mercado.
+
+### Arquitectura modular de adquisición
+
+```
+conector (local, Host Agent)      ->  normalizador puro  ->  registro de evidencia
+  google_trends_rss                    schema por fuente        (append-only, privado)
+  tiktok_discovery_api                 dedup_key                + caché por dedup_key
+  mercadolibre_api_mco                 ttl / valid_until        + vigencia (stale/not_observed)
+  meta_ads_library_manual              provenance fields        + procedencia (hash, url, api_version)
+  google_trends_explore_manual                                        |
+                                                                       v
+                                                        evaluador offline (contrato etapa 3)
+```
+
+- La **captura** vive fuera de WordPress, en el Host Agent local (pull-based,
+  A2): sin nuevas dependencias de SSM, sin red desde el panel, sin cron en PROD.
+- La **evaluación** es un proceso offline determinista sobre snapshots
+  privados; el manifiesto solo referencia artefactos ya capturados.
+- Cada conector implementa un contrato mínimo (diseño, no código activo):
+  `source_kind`, `fetch()` (solo en el host local y solo si el mecanismo está
+  autorizado), `normalize()`, `dedupeKey()`, `ttlSeconds()`, `provenance()`.
+  Un conector sin autorización vigente devuelve `unavailable` sin red.
+
+### Registro de evidencia (campos mínimos)
+
+| Grupo | Campos | Regla |
+|---|---|---|
+| Identidad | `source`, `source_id`, `country`, `competitor_id` | Clave natural estable; el título nunca es identidad |
+| Contenido | valores observados, `currency`, `creative_hash`, `status` | Solo lo observado, sin estimaciones |
+| Procedencia | `source_url`, `query`, `captured_by`, `captured_at`, `api_version`, `evidence_path`, `payload_sha256` | Artefacto privado inmutable; sin secretos ni PII en Git |
+| Vigencia | `observed_at`, `valid_until`, `stale_flag`, `not_observed_flag`, `supersedes_observation_id` | TTL por fuente: Trends RSS 1 h; ML 24 h (6 h listas); Meta 7 días |
+| Dedup | `natural_key`, `payload_hash`, `first_seen_at`, `last_seen_at` | Append-only; la vista actual es la observación más reciente |
+| Revisión | `match_type`, `confidence`, `reviewed_by`, `notes` | Equivalencia de producto siempre revisada por humano |
+
+Dedup por fuente: Trends RSS `sha256(source|geo|title|pubDate|approx_traffic)`;
+Explore manual `sha256(source|geo|terms|window|granularity)` (nunca por valores:
+Trends reescala cada solicitud); Discovery `sha256(source|geo|hashtag_id|date_range|fecha)`;
+Meta manual `library_id` o `page_id+creative_hash`; Mercado Libre `item_id+seller_id`.
+
+Actualización incremental: append-only con `supersedes`; la lectura vigente
+filtra por TTL y marca `not_observed`/`stale` sin borrar historia; una corrección
+es una observación nueva que referencia la anterior.
+
+### Prioridad inicial
+
+La cola de etapa 2 ordena por capa Pareto y BOS; la capa 1 (74 al acreditar Gen13)
+se investiga primero, pero las capas 2–13 permanecen en la cola y en la hoja de
+trabajo (`queue_filter` registra cualquier filtro aplicado). El número de capa 1
+se lee de `countsByLayer`, nunca se codifica.
+
 ## 4. Contrato de manifiesto
 
 Cada candidato se liga a un resultado Stage 2 exacto:
