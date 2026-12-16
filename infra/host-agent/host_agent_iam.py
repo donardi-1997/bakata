@@ -38,10 +38,17 @@ POLLER_ROLE_ARN = "arn:aws:iam::" + ACCOUNT + ":role/BakataHostAgentPoller"
 EXECUTOR_ROLE_ARN = "arn:aws:iam::" + ACCOUNT + ":role/BakataHostAgentExecutor"
 POLLER_CN = "bakata-host-agent-poller-" + HOST_ID
 EXECUTOR_CN = "bakata-host-agent-executor-" + HOST_ID
+# Effective session TTL: the Roles Anywhere profile duration and the
+# STS session-contract duration are both 900 s.
 SESSION_SECONDS = 900
+# IAM role MaxSessionDuration: IAM's minimum (and default) is 3600 s;
+# a role maximum of 900 s cannot even be created. The 900 s cap above
+# is enforced by the profile/session duration, not by the role max.
+ROLE_MAX_SESSION_SECONDS = 3600
 HEX64 = re.compile(r"[a-f0-9]{64}")
 POLICY_VERSION = "2012-10-17"
-ALLOWED_TRUST_ACTIONS = frozenset(("sts:AssumeRole", "sts:SetSourceIdentity"))
+ALLOWED_TRUST_ACTIONS = frozenset((
+    "sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"))
 EXECUTOR_READ_PREFIXES = (PREFIX + "approvals/", PREFIX + "artifacts/")
 FORBIDDEN_ACTION_PREFIXES = (
     "ssm:", "ssmmessages:", "ec2messages:", "iam:", "kms:", "secretsmanager:",
@@ -155,7 +162,11 @@ def _validate_trust(role, *, cn, anchor_placeholder):
     if row.get("Effect") != "Allow" or row.get("Principal") != {
             "Service": "rolesanywhere.amazonaws.com"}:
         raise InvalidPolicy("invalid-trust-principal")
-    if not set(_actions(row)) <= ALLOWED_TRUST_ACTIONS or not _actions(row):
+    if set(_actions(row)) != ALLOWED_TRUST_ACTIONS:
+        # Exactly AssumeRole + TagSession + SetSourceIdentity, under
+        # the same service principal, CN and anchor conditions: the
+        # tagging/source-identity actions let a reviewed broker
+        # session stay attributable without widening any S3 grant.
         raise InvalidPolicy("invalid-trust-action")
     condition = row.get("Condition", {})
     equals = condition.get("StringEquals", {}) if type(condition) is dict else {}
@@ -268,8 +279,8 @@ def validate_proposal(document=None):
     if POLLER_ROLE_ARN == EXECUTOR_ROLE_ARN:
         raise InvalidPolicy("roles-not-separated")
     for role in (poller, executor):
-        if role.get("max_session_duration_seconds") != SESSION_SECONDS:
-            raise InvalidPolicy("session-too-long")
+        if role.get("max_session_duration_seconds") != ROLE_MAX_SESSION_SECONDS:
+            raise InvalidPolicy("invalid-role-max-session-duration")
     _validate_trust(poller, cn=POLLER_CN,
                     anchor_placeholder="${HostAgentPollerTrustAnchorArn}")
     _validate_trust(executor, cn=EXECUTOR_CN,

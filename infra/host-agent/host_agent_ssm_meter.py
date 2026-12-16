@@ -105,19 +105,24 @@ def normalize_costs(document):
     return rows
 
 
-def _window(events, costs, end, days):
+def _window(events, costs, end, days, *, costs_provided):
     start = end - dt.timedelta(days=days)
     inside = [row for row in events if start < row["time"] <= end]
     ssm = [row for row in inside if row["source"] == SSM_SOURCE]
-    cost = Decimal("0")
-    if costs:
+    if not costs_provided:
+        # No cost sample was supplied: report null, never an
+        # invented USD 0 (which would fabricate a negative delta
+        # against the baseline).
+        cost_text = None
+    else:
         cost = sum((row["cost_usd"] for row in costs
                     if row["ssm"] and start < row["time"] <= end), Decimal("0"))
+        cost_text = str(cost)
     return {"days": days, "start": start.isoformat(), "end": end.isoformat(),
             "ssm_events": len(ssm),
             "send_command": sum(1 for row in ssm if row["name"] == ROUTINE_EVENT),
             "start_session": sum(1 for row in ssm if row["name"] == "StartSession"),
-            "ssm_cost_usd": str(cost)}
+            "ssm_cost_usd": cost_text}
 
 
 def usage_report(events_document, *, as_of, costs_document=None,
@@ -126,13 +131,17 @@ def usage_report(events_document, *, as_of, costs_document=None,
     """Aggregate routine SSM usage for the 7- and 30-day windows ending at ``as_of``."""
     end = _stamp(as_of.isoformat() if isinstance(as_of, dt.datetime) else as_of)
     events = normalize_events(events_document)
-    costs = normalize_costs(costs_document) if costs_document is not None else []
-    windows = {str(days): _window(events, costs, end, days) for days in WINDOWS}
+    costs_provided = costs_document is not None
+    costs = normalize_costs(costs_document) if costs_provided else []
+    windows = {str(days): _window(events, costs, end, days,
+                                  costs_provided=costs_provided)
+               for days in WINDOWS}
     baseline = Decimal(str(baseline_send_command_30d))
     count30 = Decimal(windows["30"]["send_command"])
     baseline_cost = (baseline_cost_usd_30d if isinstance(baseline_cost_usd_30d, Decimal)
                      else Decimal(str(baseline_cost_usd_30d)))
-    cost30 = Decimal(windows["30"]["ssm_cost_usd"])
+    cost30 = (Decimal(windows["30"]["ssm_cost_usd"])
+              if windows["30"]["ssm_cost_usd"] is not None else None)
     return {
         "as_of": end.isoformat(),
         "windows": windows,
@@ -143,7 +152,10 @@ def usage_report(events_document, *, as_of, costs_document=None,
         },
         "delta_30d": {
             "send_command": int(count30 - baseline),
-            "cost_usd": str(cost30 - baseline_cost),
+            # Null without a cost sample: the baseline stays as the
+            # reference above, but no delta is invented from it.
+            "cost_usd": (str(cost30 - baseline_cost)
+                         if cost30 is not None else None),
         },
         "routine_event": ROUTINE_EVENT,
         "source": SSM_SOURCE,

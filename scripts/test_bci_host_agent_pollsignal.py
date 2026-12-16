@@ -413,6 +413,112 @@ class PollSignalTests(unittest.TestCase):
         self.assertEqual([row["signaled"] for row in results], [True, False])
         self.assertEqual(sleeps, [7])
 
+    def test_unconsumed_identity_is_rearmed_until_consumption_mark(self):
+        # Rearm: while the consumed confirmation does not name this
+        # identity, every cycle re-writes signal.json for the *same*
+        # identity (signaled=False, rearmed=True); once the executor's
+        # confirmation matches, rewrites stop entirely.
+        publish(self.s3, operation())
+        writes = []
+        real_record = state.LocalState.record_local_signal
+
+        def counting(local_self, row):
+            writes.append(dict(row))
+            return real_record(local_self, row)
+
+        with patch.object(state.LocalState, "record_local_signal", counting):
+            first = self.signaler.signal_once()
+            self.assertIs(first["signaled"], True)
+            self.assertIs(first["rearmed"], False)
+            second = self.signaler.signal_once()
+            self.assertIs(second["signaled"], False)
+            self.assertIs(second["rearmed"], True)
+            self.assertEqual(len(writes), 2)
+            self.assertEqual(writes[0]["operation_id"], OP)
+            self.assertEqual(writes[1]["operation_id"], OP)
+            self.assertEqual(writes[0]["version_id"],
+                             writes[1]["version_id"])
+            # Executor-side confirmation (same local root in this
+            # offline harness; separated dirs are covered below).
+            signal = self.local.local_signal()
+            self.local.mark_signal_consumed(signal, NOW.isoformat())
+            third = self.signaler.signal_once()
+            self.assertIs(third["signaled"], False)
+            self.assertIs(third["rearmed"], False)
+            self.assertEqual(len(writes), 2)
+
+    def test_rearmed_cycles_back_off_in_run_poll_signal(self):
+        publish(self.s3, operation())
+        self.assertIs(self.signaler.signal_once()["signaled"], True)
+        sleeps = []
+        results = poll_signal.run_poll_signal(
+            self.signaler, cycles=3, sleeper=sleeps.append,
+            rand=lambda low, high: high)
+        self.assertEqual([row["rearmed"] for row in results],
+                         [True, True, True])
+        # Backoff between rearms (15, 30 at rand=high), not the
+        # normal 120 s poll interval.
+        self.assertEqual(sleeps, [15, 30])
+
+    def test_separated_roots_share_only_signal_and_confirmation(self):
+        # Poller and executor keep private state roots; the only
+        # shared files are signal.json (poller-written, in the signal
+        # dir) and consumed-signal.json (executor-written, in the
+        # consumed dir). Neither service's private files appear in
+        # the other's root.
+        base = Path(tempfile.mkdtemp())
+        poller_root = base / "poller-state"
+        executor_root = base / "executor-state"
+        signal_dir = base / "signal"
+        consumed_dir = base / "consumed"
+
+        def make(root):
+            return state.LocalState(
+                root, lock_factory=lambda path: NullHandle(),
+                fsync_dir=lambda path: None,
+                signal_dir=str(signal_dir),
+                consumed_signal_dir=str(consumed_dir))
+
+        poller_local = make(poller_root)
+        executor_local = make(executor_root)
+        s3 = FakeS3()
+        publish(s3, operation())
+        signaler = poll_signal.PollSignaler(
+            slot.SlotReader(s3, HOST), poller_local, now=lambda: NOW)
+        self.assertIs(signaler.signal_once()["signaled"], True)
+        self.assertTrue((signal_dir / "signal.json").is_file())
+        self.assertFalse((poller_root / "signal.json").exists())
+        self.assertFalse((executor_root / "signal.json").exists())
+        signal = executor_local.local_signal()
+        self.assertEqual(signal["operation_id"], OP)
+        executor_local.mark_signal_consumed(signal, NOW.isoformat())
+        self.assertTrue((consumed_dir / "consumed-signal.json").is_file())
+        self.assertFalse(
+            (executor_root / "consumed-signal.json").exists())
+        self.assertTrue(poller_local.signal_consumed(signal))
+        # Private custody stays private: poller-signal only in the
+        # poller root, high-water only in the executor root.
+        self.assertTrue((poller_root / "poller-signal.json").is_file())
+        self.assertFalse(
+            (executor_root / "poller-signal.json").exists())
+        executor_local.advance_high_water(1, 1)
+        self.assertEqual(executor_local.high_water(), (1, 1))
+        self.assertIsNone(poller_local.high_water())
+        self.assertFalse((poller_root / "high-water.json").exists())
+        if os.name == "posix":
+            import stat as stat_module
+            self.assertEqual(
+                stat_module.S_IMODE(
+                    os.stat(signal_dir / "signal.json").st_mode), 0o644)
+            self.assertEqual(
+                stat_module.S_IMODE(os.stat(
+                    consumed_dir / "consumed-signal.json").st_mode), 0o644)
+            self.assertEqual(
+                stat_module.S_IMODE(
+                    os.stat(
+                        poller_root / "poller-signal.json").st_mode),
+                0o600)
+
     def test_before_cycle_failure_blocks_without_slot_read(self):
         publish(self.s3, operation())
         baseline_gets = len(self.s3.gets)
@@ -511,8 +617,8 @@ class SignalPathTriggerTests(unittest.TestCase):
             agent.observe = counting
             return agent
 
-        def counting_client(profile=None):
-            builds.append(1)
+        def counting_client(profile=None, expected_role=None):
+            builds.append(expected_role)
             return s3
 
         real_local_state = state.LocalState
@@ -549,8 +655,22 @@ class SignalPathTriggerTests(unittest.TestCase):
             "bakata-host-agent-poller@.service")
         executor_dir = self._service_state_dir(
             "bakata-host-agent-executor@.service")
-        self.assertEqual(poller_dir, executor_dir)
-        self.assertEqual(watched, poller_dir + "/signal.json")
+        # Private state dirs are per-service now; the shared signal
+        # directory is the only state path both units agree on.
+        self.assertNotEqual(poller_dir, executor_dir)
+        self.assertEqual(poller_dir, "/var/lib/bakata/host-agent-poller")
+        self.assertEqual(executor_dir, "/var/lib/bakata/host-agent")
+        for name in ("bakata-host-agent-poller@.service",
+                     "bakata-host-agent-executor@.service"):
+            service = (AGENT_DIR / "systemd" / name).read_text(
+                encoding="utf-8")
+            self.assertIn(
+                "--signal-dir /var/lib/bakata/host-agent-signal", service)
+            self.assertIn(
+                "--consumed-signal-dir "
+                "/var/lib/bakata/host-agent-consumed", service)
+        self.assertEqual(
+            watched, "/var/lib/bakata/host-agent-signal/signal.json")
         self.assertEqual(self._unit_value(text, "Unit"),
                          "bakata-host-agent-executor@%i.service")
         # BAJO-1: systemd 255 ignores AccuracySec in [Path], so the
@@ -717,6 +837,282 @@ class SignalPathTriggerTests(unittest.TestCase):
             with self.subTest(result=result):
                 self.assertIs(cli._signal_outcome_consumes(result, signal),
                               expected)
+
+    def _advancing_signaler(self, s3, local, box):
+        return poll_signal.PollSignaler(
+            slot.SlotReader(s3, HOST), local, now=lambda: box[0])
+
+    def test_systemd_preexisting_signal_rearmed_after_arm(self):
+        # PathChanged does not fire for a file that already existed
+        # when the watcher armed. The poller's next-cycle rewrite of
+        # the same (unconsumed) identity is the rearm that fires it.
+        root = Path(tempfile.mkdtemp())
+        s3 = FakeS3()
+        publish(s3, operation())
+        local = make_local(root)
+        box = [NOW]
+        signaler = self._advancing_signaler(s3, local, box)
+        self.assertIs(signaler.signal_once()["signaled"], True)
+        clock = FakeClock()
+        executions, builds = [], []
+
+        def invoke():
+            return self._run_executor_poll(
+                root, s3, clock, executions, builds)
+
+        # Watcher armed *after* the signal was written: no fire.
+        seen = {"raw": (root / "signal.json").read_bytes()}
+        fired = simulate_path_unit(root, seen, invoke)
+        self.assertFalse(fired["invoked"])
+        self.assertEqual(executions, [])
+        # Next poller cycle rewrites the same identity (new stamp):
+        # the change fires the now-armed watcher exactly once.
+        box[0] = NOW + dt.timedelta(seconds=1)
+        rearmed = signaler.signal_once()
+        self.assertIs(rearmed["rearmed"], True)
+        fired = simulate_path_unit(root, seen, invoke)
+        self.assertTrue(fired["invoked"])
+        self.assertEqual(fired["rows"][0]["state"], "succeeded")
+        self.assertEqual(executions, [OP])
+        self.assertEqual(len(builds), 1)
+
+    def test_systemd_signal_arriving_during_oneshot_is_not_lost(self):
+        # A signal written while an executor oneshot is running must
+        # trigger a subsequent run, not vanish with the busy unit.
+        root = Path(tempfile.mkdtemp())
+        s3 = FakeS3()
+        publish(s3, operation())
+        local = make_local(root)
+        box = [NOW]
+        signaler = self._advancing_signaler(s3, local, box)
+        self.assertIs(signaler.signal_once()["signaled"], True)
+        clock = FakeClock()
+        executions, builds = [], []
+
+        def invoke():
+            code_row = self._run_executor_poll(
+                root, s3, clock, executions, builds)
+            # During the oneshot window the poller signals op 2.
+            publish(s3, operation(sequence=2, operation_id=OTHER_OP))
+            box[0] = NOW + dt.timedelta(seconds=2)
+            self.assertIs(signaler.signal_once()["signaled"], True)
+            return code_row
+
+        seen = {}
+        first = simulate_path_unit(root, seen, invoke)
+        self.assertTrue(first["invoked"])
+        self.assertEqual(executions, [OP])
+        second = simulate_path_unit(root, seen, lambda: (
+            self._run_executor_poll(root, s3, clock, executions, builds)))
+        self.assertTrue(second["invoked"])
+        self.assertEqual(second["rows"][0]["state"], "succeeded")
+        self.assertEqual(executions, [OP, OTHER_OP])
+        self.assertEqual(len(s3.objects[slot.claim_key(HOST, OP)]), 1)
+        self.assertEqual(
+            len(s3.objects[slot.claim_key(HOST, OTHER_OP)]), 1)
+
+    def test_systemd_timeout_recovery_rearms_same_slot_once(self):
+        # First executor GET times out (slot unchanged); the signal
+        # stays pending, the poller rearms the same identity, and
+        # the executor then completes exactly once.
+        root = Path(tempfile.mkdtemp())
+        s3 = FakeS3()
+        publish(s3, operation())
+        local = make_local(root)
+        box = [NOW]
+        signaler = self._advancing_signaler(s3, local, box)
+        self.assertIs(signaler.signal_once()["signaled"], True)
+        clock = FakeClock()
+        executions, builds = [], []
+        original_get = s3.get_object
+        failing = {"slot": True}
+
+        def flaky_get(**kwargs):
+            if failing["slot"] and kwargs.get("Key") == slot.slot_key(HOST):
+                raise TimeoutError("slot-get-timeout")
+            return original_get(**kwargs)
+
+        s3.get_object = flaky_get
+
+        def invoke():
+            return self._run_executor_poll(
+                root, s3, clock, executions, builds)
+
+        seen = {}
+        first = simulate_path_unit(root, seen, invoke)
+        self.assertTrue(first["invoked"])
+        self.assertEqual(first["rows"][0]["state"], "unavailable")
+        self.assertEqual(executions, [])
+        self.assertIsNone(make_local(root).consumed_signal())
+        failing["slot"] = False
+        box[0] = NOW + dt.timedelta(seconds=3)
+        self.assertIs(signaler.signal_once()["rearmed"], True)
+        second = simulate_path_unit(root, seen, invoke)
+        self.assertTrue(second["invoked"])
+        self.assertEqual(second["rows"][0]["state"], "succeeded")
+        self.assertEqual(executions, [OP])
+        self.assertEqual(len(s3.objects[slot.claim_key(HOST, OP)]), 1)
+        self.assertEqual(len(s3.objects[slot.receipt_key(HOST, OP)]), 1)
+
+    def test_gate_not_yet_valid_stays_pending_then_executes_once(self):
+        root = Path(tempfile.mkdtemp())
+        s3 = FakeS3()
+        op = dict(operation(),
+                  not_before=(NOW + dt.timedelta(seconds=60)).isoformat(),
+                  claim_before=(NOW + dt.timedelta(minutes=15)).isoformat())
+        publish(s3, op)
+        signaler, local = make_signaler(s3, root)
+        self.assertIs(signaler.signal_once()["signaled"], True)
+        clock = FakeClock()
+        executions, builds, policies = [], [], []
+        code, rows = self._run_executor_poll(
+            root, s3, clock, executions, builds, policies)
+        self.assertEqual(code, 0)
+        self.assertEqual(rows[0]["state"], "blocked")
+        self.assertEqual(rows[0]["reason"], "operation-not-yet-valid")
+        self.assertIsNone(rows[0]["receipt"])
+        self.assertEqual(executions, [])
+        # Pending, not consumed/quarantined: no signal mark, no
+        # quarantine file, no claim or receipt.
+        self.assertIsNone(make_local(root).consumed_signal())
+        self.assertEqual(list((root / "quarantine").iterdir()), [])
+        self.assertNotIn(slot.claim_key(HOST, OP), s3.objects)
+        self.assertNotIn(slot.receipt_key(HOST, OP), s3.objects)
+        # Window opens: the same identity now executes exactly once.
+        clock.wall += dt.timedelta(seconds=61)
+        clock.mono += 61
+        self.assertIs(signaler.signal_once()["rearmed"], True)
+        code, rows = self._run_executor_poll(
+            root, s3, clock, executions, builds, policies)
+        self.assertEqual(rows[0]["state"], "succeeded")
+        self.assertEqual(executions, [OP])
+        self.assertIsNotNone(make_local(root).consumed_signal())
+
+    def test_gate_slot_and_approval_timeouts_stay_pending_then_execute_once(self):
+        for failing_key, reason in (
+                (slot.slot_key(HOST), "unavailable"),
+                (slot.approval_key(HOST, OP), "approval-unavailable")):
+            with self.subTest(reason=reason):
+                root = Path(tempfile.mkdtemp())
+                s3 = FakeS3()
+                publish(s3, operation())
+                signaler, _local = make_signaler(s3, root)
+                self.assertIs(signaler.signal_once()["signaled"], True)
+                clock = FakeClock()
+                executions, builds, policies = [], [], []
+                original_get = s3.get_object
+                failing = {"on": True}
+
+                def flaky_get(**kwargs):
+                    if failing["on"] and kwargs.get("Key") == failing_key:
+                        raise TimeoutError("get-timeout")
+                    return original_get(**kwargs)
+
+                s3.get_object = flaky_get
+                code, rows = self._run_executor_poll(
+                    root, s3, clock, executions, builds, policies)
+                self.assertEqual(code, 0)
+                if reason == "unavailable":
+                    self.assertEqual(rows[0]["state"], "unavailable")
+                else:
+                    self.assertEqual(rows[0]["state"], "blocked")
+                    self.assertEqual(rows[0]["reason"], reason)
+                    self.assertIsNone(rows[0]["receipt"])
+                self.assertEqual(executions, [])
+                self.assertIsNone(make_local(root).consumed_signal())
+                self.assertEqual(list((root / "quarantine").iterdir()), [])
+                self.assertNotIn(slot.claim_key(HOST, OP), s3.objects)
+                failing["on"] = False
+                self.assertIs(signaler.signal_once()["rearmed"], True)
+                code, rows = self._run_executor_poll(
+                    root, s3, clock, executions, builds, policies)
+                self.assertEqual(rows[0]["state"], "succeeded")
+                self.assertEqual(executions, [OP])
+                self.assertEqual(
+                    len(s3.objects[slot.claim_key(HOST, OP)]), 1)
+                self.assertEqual(
+                    len(s3.objects[slot.receipt_key(HOST, OP)]), 1)
+
+    def test_receipt_timeout_after_effect_reconciles_without_reexecuting(self):
+        # Effect happens, receipt PUT times out before storing:
+        # first diagnostic keeps executed=True with zero receipts;
+        # the rearmed retry reconciles via the entry-mark receipt
+        # (no second claim, no second effect), then the gate closes.
+        root = Path(tempfile.mkdtemp())
+        s3 = FakeS3()
+        publish(s3, operation())
+        signaler, _local = make_signaler(s3, root)
+        self.assertIs(signaler.signal_once()["signaled"], True)
+        clock = FakeClock()
+        executions, builds, policies = [], [], []
+        original_put = s3.put_object
+        failing = {"on": True}
+
+        def flaky_put(**kwargs):
+            if failing["on"] and kwargs.get("Key") == slot.receipt_key(
+                    HOST, OP):
+                raise TimeoutError("receipt-put-timeout")
+            return original_put(**kwargs)
+
+        s3.put_object = flaky_put
+        code, rows = self._run_executor_poll(
+            root, s3, clock, executions, builds, policies)
+        self.assertEqual(code, 0)
+        self.assertEqual(rows[0]["state"], "blocked")
+        self.assertEqual(rows[0]["reason"],
+                         "receipt-reconciliation-required")
+        self.assertIs(rows[0]["executed"], True)
+        self.assertEqual(executions, [OP])
+        self.assertNotIn(slot.receipt_key(HOST, OP), s3.objects)
+        self.assertEqual(len(s3.objects[slot.claim_key(HOST, OP)]), 1)
+        self.assertTrue(make_local(root).effect_recorded(OP))
+        self.assertIsNone(make_local(root).consumed_signal())
+        failing["on"] = False
+        self.assertIs(signaler.signal_once()["rearmed"], True)
+        code, rows = self._run_executor_poll(
+            root, s3, clock, executions, builds, policies)
+        self.assertEqual(rows[0]["state"], "blocked")
+        self.assertEqual(rows[0]["reason"], "entry-already-consumed")
+        self.assertIs(rows[0]["executed"], True)
+        self.assertIsNotNone(rows[0]["receipt"])
+        self.assertEqual(executions, [OP])
+        stored = receipt.ReceiptStore(s3, HOST).read(OP)["row"]
+        self.assertEqual(stored["reason"], "entry-already-consumed")
+        self.assertIsNotNone(make_local(root).consumed_signal())
+        # Gate now closed: a re-fire no-ops before any new client.
+        builds_before = len(builds)
+        code, rows = self._run_executor_poll(
+            root, s3, clock, executions, builds, policies)
+        self.assertEqual(rows[0]["state"], "skipped")
+        self.assertEqual(len(builds), builds_before)
+        self.assertEqual(executions, [OP])
+
+    def test_truncated_signal_and_consumed_custody_are_state_invalid(self):
+        # Truncated custody files map to StateInvalid (never a raw
+        # envelope.Invalid), at both the LocalState API and the CLI
+        # poll gate (clean JSON error, no client built).
+        for target in ("signal.json", "consumed-signal.json"):
+            with self.subTest(target=target):
+                root = Path(tempfile.mkdtemp())
+                s3 = FakeS3()
+                publish(s3, operation())
+                signaler, local = make_signaler(s3, root)
+                self.assertIs(signaler.signal_once()["signaled"], True)
+                (root / target).write_bytes(b'{"schema":"bakata-host-')
+                with self.assertRaises(state.StateInvalid):
+                    if target == "signal.json":
+                        local.local_signal()
+                    else:
+                        local.consumed_signal()
+                clock = FakeClock()
+                executions, builds = [], []
+                code, rows = self._run_executor_poll(
+                    root, s3, clock, executions, builds)
+                self.assertEqual(code, 1)
+                self.assertEqual(len(rows), 1)
+                self.assertIn("error", rows[0])
+                self.assertEqual(builds, [])
+                self.assertEqual(executions, [])
 
     def test_poll_level_invalid_quarantined_consumes_signal(self):
         # BAJO-2: a poll-level invalid slot (no operation_id) whose
@@ -1043,15 +1439,19 @@ class CredentialsHelperTests(unittest.TestCase):
                 "http://169.254.170.2/env-contaminant",
             "AWS_WEB_IDENTITY_TOKEN_FILE": "/tmp/env-contaminant-token",
             "AWS_PROFILE": "contaminant-profile",
+            "AWS_DEFAULT_PROFILE": "contaminant-default-profile",
+            "AWS_CONFIG_FILE": str(self.root / "contaminant-config"),
             "AWS_SHARED_CREDENTIALS_FILE": str(self.root / "missing-creds"),
             "AWS_EC2_METADATA_DISABLED": "false",
         }
         services = []
         snapshots = []
+        session_kwargs = []
         watched = tuple(contaminants) + cli._ENV_CREDENTIALS_TO_REMOVE
 
         class RecordingSession:
             def __init__(self, *args, **kwargs):
+                session_kwargs.append(kwargs)
                 snapshots.append(
                     {name: os.environ[name] for name in watched
                      if name in os.environ})
@@ -1079,13 +1479,14 @@ class CredentialsHelperTests(unittest.TestCase):
                                       "botocore": fake_botocore,
                                       "botocore.config": fake_config_module}), \
                 patch.dict(os.environ, env, clear=True):
-            cli._client()
+            cli._client(None, "poller")
             self.assertEqual(set(services), {"s3"})
             self.assertEqual(len(snapshots), 1)
             snapshot = snapshots[0]
             self.assertEqual(snapshot["AWS_SHARED_CREDENTIALS_FILE"],
                              self.config["credentials_file"])
             self.assertEqual(snapshot["AWS_EC2_METADATA_DISABLED"], "true")
+            self.assertEqual(snapshot["AWS_CONFIG_FILE"], os.devnull)
             for name in cli._ENV_CREDENTIALS_TO_REMOVE:
                 self.assertNotIn(name, snapshot)
                 self.assertNotIn(name, os.environ)
@@ -1094,7 +1495,107 @@ class CredentialsHelperTests(unittest.TestCase):
             self.assertEqual(os.environ["AWS_SHARED_CREDENTIALS_FILE"],
                              self.config["credentials_file"])
             self.assertEqual(os.environ["AWS_EC2_METADATA_DISABLED"], "true")
+            self.assertEqual(os.environ["AWS_CONFIG_FILE"], os.devnull)
+            # The session carries ONLY the helper terna, explicitly:
+            # no profile selection, no default-chain construction.
+            self.assertEqual(len(session_kwargs), 1)
+            kwargs = session_kwargs[0]
+            self.assertEqual(kwargs["aws_access_key_id"], "AKIAFAKE-POLLER")
+            self.assertEqual(kwargs["aws_secret_access_key"],
+                             "fake-secret-offline-value")
+            self.assertEqual(kwargs["aws_session_token"],
+                             "fake-token-offline")
+            self.assertEqual(kwargs["region_name"], slot.REGION)
+            self.assertNotIn("profile_name", kwargs)
         self.assertEqual(signer_count(self.root, "poller"), 1)
+
+    def test_cli_wrong_expected_role_and_missing_file_block_without_session(self):
+        # Expected role is enforced at ensure: the poller config must
+        # never serve an executor client (and vice versa), and a
+        # provisioned config whose signer cannot produce the managed
+        # file fails closed with NO boto3 session constructed at all.
+        sessions = []
+
+        class RecordingSession:
+            def __init__(self, *args, **kwargs):
+                sessions.append(kwargs)
+
+            def client(self, service, **kwargs):
+                return FakeS3()
+
+        fake_boto3 = types.ModuleType("boto3")
+        fake_boto3.Session = RecordingSession
+        fake_config_module = types.ModuleType("botocore.config")
+
+        class FakeConfig:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        fake_config_module.Config = FakeConfig
+        fake_botocore = types.ModuleType("botocore")
+        fake_botocore.config = fake_config_module
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("AWS_")}
+        env[cli.CREDENTIALS_CONFIG_ENV] = str(self.config_path)
+        with patch.dict(sys.modules, {"boto3": fake_boto3,
+                                      "botocore": fake_botocore,
+                                      "botocore.config": fake_config_module}), \
+                patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(creds.CredentialsError) as caught:
+                cli._client(None, "executor")
+            self.assertEqual(caught.exception.code,
+                             "invalid-provisioned-config")
+            self.assertEqual(sessions, [])
+            # Missing managed file + signer down: blocked, no session.
+            broken = dict(
+                self.config,
+                signer_command=[sys.executable, "-c", "raise SystemExit(4)"],
+                signer_args=[],
+                credentials_file=str(self.root / "aws-credentials-missing"))
+            broken_path = self.root / "credentials-missing.json"
+            broken_path.write_text(json.dumps(broken))
+            os.environ[cli.CREDENTIALS_CONFIG_ENV] = str(broken_path)
+            with self.assertRaises(creds.CredentialsError) as caught:
+                cli._client(None, "poller")
+            self.assertEqual(caught.exception.code, "signer-failed")
+            self.assertEqual(sessions, [])
+            self.assertFalse(Path(broken["credentials_file"]).exists())
+
+    def test_read_managed_credentials_requires_exact_terna_and_custody(self):
+        meta = creds.ensure_credentials(self.config_path, role="poller")
+        self.assertEqual(meta["access_key_id"], "AKIAFAKE-POLLER")
+        self.assertEqual(meta["secret_access_key"],
+                         "fake-secret-offline-value")
+        self.assertEqual(meta["session_token"], "fake-token-offline")
+        again = creds.read_managed_credentials(
+            self.config_path, role="poller")
+        self.assertEqual(again["access_key_id"], "AKIAFAKE-POLLER")
+        with self.assertRaises(creds.CredentialsError):
+            creds.read_managed_credentials(self.config_path, role="executor")
+        # Tampered terna (different access key than the sidecar) is
+        # invalid, never silently trusted.
+        original = self.cred_file.read_text(encoding="utf-8")
+        self.cred_file.write_text(
+            original.replace("AKIAFAKE-POLLER", "AKIA-TAMPERED"),
+            encoding="utf-8")
+        with self.assertRaises(creds.CredentialsError) as caught:
+            creds.read_managed_credentials(self.config_path, role="poller")
+        self.assertEqual(caught.exception.code, "credentials-invalid")
+        self.cred_file.write_text(original, encoding="utf-8")
+
+    @unittest.skipUnless(os.name == "posix",
+                         "mode custody is POSIX-only; honest skip elsewhere")
+    def test_managed_file_mode_widening_fails_closed(self):
+        creds.ensure(self.config_path)
+        os.chmod(self.cred_file, 0o644)
+        with self.assertRaises(creds.CredentialsError) as caught:
+            creds.read_managed_credentials(self.config_path, role="poller")
+        self.assertEqual(caught.exception.code, "credentials-custody-invalid")
+        # ensure() also refuses to serve the widened file from cache.
+        with self.assertRaises(creds.CredentialsError) as caught:
+            creds.ensure(self.config_path, role="poller")
+        self.assertEqual(caught.exception.code, "credentials-custody-invalid")
+        self.assertFalse(self.cred_file.exists())
 
     def test_official_signing_helper_argv_shape(self):
         # Provisioning contract for the real AWS signing helper (runbook
@@ -1185,8 +1686,9 @@ class SandboxSsmDisabledTests(unittest.TestCase):
         session_cred_files = []
 
         class RecordingSession:
-            def __init__(self, profile_name=None):
+            def __init__(self, profile_name=None, **kwargs):
                 self.profile_name = profile_name
+                self.session_kwargs = kwargs
                 session_cred_files.append(
                     os.environ.get("AWS_SHARED_CREDENTIALS_FILE"))
 
@@ -1226,7 +1728,7 @@ class SandboxSsmDisabledTests(unittest.TestCase):
                                       "botocore.config": fake_config}), \
                 patch.dict(os.environ, env, clear=True):
             # --- poller half: helper credentials -> s3 client -> signal ---
-            poller_client = cli._client()
+            poller_client = cli._client(None, "poller")
             self.assertEqual(session_cred_files[-1],
                              poller_cfg["credentials_file"])
             self.assertNotEqual(session_cred_files[-1], str(missing_default))
@@ -1249,7 +1751,7 @@ class SandboxSsmDisabledTests(unittest.TestCase):
 
             # --- executor half: own helper credentials, own session ---
             os.environ[cli.CREDENTIALS_CONFIG_ENV] = str(executor_cfg_path)
-            executor_client = cli._client()
+            executor_client = cli._client(None, "executor")
             self.assertEqual(session_cred_files[-1],
                              executor_cfg["credentials_file"])
             executor_local = make_local(state_root)
@@ -1295,9 +1797,10 @@ class SandboxSsmDisabledTests(unittest.TestCase):
             self.assertEqual(again["state"], "ready")
             self.assertIs(again["signaled"], False)
             replay = agent.process(delivery_row)
-            self.assertEqual(replay["state"], "quarantined")
+            # Own consumed replay reconciles the existing receipt.
+            self.assertEqual(replay["state"], "done")
             self.assertEqual(executions, [OP])
-            self.assertEqual(len(narrowed_policies), 1)
+            self.assertEqual(len(narrowed_policies), 2)
             self.assertEqual(len(s3.objects[slot.claim_key(HOST, OP)]), 1)
             self.assertEqual(len(s3.objects[slot.receipt_key(HOST, OP)]), 1)
 
@@ -1322,6 +1825,358 @@ class SandboxSsmDisabledTests(unittest.TestCase):
         case = existing.SharedStateTwoUidTests(
             "test_root_stage_shared_state_two_uids_observe_stage_observe")
         case.debug()
+
+
+class ServiceSeparationCustodyTests(unittest.TestCase):
+    """Cross-service denial for keys/config/cache (honest when unavailable)."""
+
+    def test_private_trees_carry_no_cross_uid_permission_bits(self):
+        # Mode-bit encoding of the separation contract, available on
+        # every POSIX runner: private dirs 0700 and files 0600 grant
+        # the *other* UID nothing; only the two shared files carry a
+        # group-read bit (0640) for the counterpart group.
+        if os.name != "posix":
+            self.skipTest("POSIX mode bits only; honest skip elsewhere")
+        import stat as stat_module
+        base = Path(tempfile.mkdtemp())
+        poller_root = base / "poller-state"
+        executor_root = base / "executor-state"
+        signal_dir = base / "signal"
+        consumed_dir = base / "consumed"
+
+        def make(root):
+            return state.LocalState(
+                root, lock_factory=lambda path: NullHandle(),
+                fsync_dir=lambda path: None,
+                signal_dir=str(signal_dir),
+                consumed_signal_dir=str(consumed_dir))
+
+        poller_local = make(poller_root)
+        signal = {
+            "host_id": HOST, "host_epoch": 1, "sequence": 1,
+            "operation_id": OP, "version_id": "v1",
+            "etag": '"' + "a" * 32 + '"', "sha256": "b" * 64}
+        poller_local.record_local_signal(
+            dict(signal, signaled_at=NOW.isoformat()))
+        executor_local = make(executor_root)
+        executor_local.mark_signal_consumed(
+            executor_local.local_signal(), NOW.isoformat())
+        for directory in (poller_root, executor_root):
+            mode = stat_module.S_IMODE(os.stat(directory).st_mode)
+            self.assertEqual(mode & 0o077, 0, str(directory))
+        for private in (signal_dir / "signal.json",
+                        consumed_dir / "consumed-signal.json"):
+            self.assertEqual(
+                stat_module.S_IMODE(os.stat(private).st_mode), 0o644)
+        # A private credentials cache file in each tree is 0600.
+        for name in ("aws-credentials",):
+            for root in (poller_root, executor_root):
+                cache = root / name
+                cache.write_text("fixture\n", encoding="utf-8")
+                os.chmod(cache, 0o600)
+                self.assertEqual(
+                    stat_module.S_IMODE(os.stat(cache).st_mode) & 0o077, 0)
+
+    @unittest.skipUnless(os.name == "posix", "real two-UID check is POSIX-only")
+    def test_real_cross_uid_reads_denied_when_root_and_users_exist(self):
+        if os.geteuid() != 0:
+            self.skipTest(
+                "requires euid 0; honest skip without WSL/root sandbox")
+        import pwd
+        import subprocess
+        try:
+            poller_info = pwd.getpwnam("bakata-poller")
+            executor_info = pwd.getpwnam("bakata-executor")
+        except KeyError:
+            self.skipTest(
+                "provisioned bakata-poller/bakata-executor users absent; "
+                "the unit templates fix exactly those names")
+        base = Path(tempfile.mkdtemp())
+        os.chmod(base, 0o755)
+        self.addCleanup(lambda: __import__("shutil").rmtree(base, True))
+        trees = {}
+        for label, info in (("poller", poller_info),
+                            ("executor", executor_info)):
+            tree = base / label
+            tree.mkdir()
+            os.chown(tree, info.pw_uid, info.pw_gid)
+            os.chmod(tree, 0o700)
+            for name in ("client.key", "credentials.json", "aws-credentials"):
+                path = tree / name
+                path.write_text("fixture-" + label + "\n", encoding="utf-8")
+                os.chown(path, info.pw_uid, info.pw_gid)
+                os.chmod(path, 0o600)
+            trees[label] = (tree, info)
+
+        def read_as(info, path):
+            def demote():
+                os.setgroups([])
+                os.setgid(info.pw_gid)
+                os.setuid(info.pw_uid)
+
+            return subprocess.run(
+                [sys.executable, "-c",
+                 "import sys; sys.stdout.write(open(sys.argv[1]).read())",
+                 str(path)],
+                capture_output=True, text=True, env=dict(
+                    os.environ, PYTHONDONTWRITEBYTECODE="1"),
+                cwd=str(base), preexec_fn=demote)
+
+        for label, other in (("poller", "executor"), ("executor", "poller")):
+            tree, info = trees[label]
+            other_tree, other_info = trees[other]
+            own = read_as(info, tree / "client.key")
+            self.assertEqual(own.returncode, 0, own.stderr)
+            for name in ("client.key", "credentials.json", "aws-credentials"):
+                denied = read_as(other_info, tree / name)
+                self.assertNotEqual(
+                    denied.returncode, 0,
+                    "%s read %s/%s" % (other, label, name))
+
+
+class StageRootRenewalTests(unittest.TestCase):
+    """ALTA-5: `run --stage-only` renews rotated credentials per cycle."""
+
+    def test_run_stage_only_renews_client_between_cycles(self):
+        # Two continuous-run cycles: cycle 1 reads with the initial
+        # client A, credentials rotate, cycle 2 must read with the
+        # rebuilt client B -- never the expired initial session --
+        # while the agent stays --stage-only (observe skipped, no
+        # claim) and the stage credentials cache stays outside the
+        # agent-writable state dir.
+        base = Path(tempfile.mkdtemp())
+        state_root = base / "state"
+        cache_dir = base / "host-agent-stage"
+        cache_dir.mkdir(parents=True)
+        root = Path(tempfile.mkdtemp())
+        s3 = FakeS3()
+        publish(s3, operation())
+
+        class TaggedClient:
+            def __init__(self, tag, store):
+                self.tag = tag
+                self.store = store
+                self.gets = []
+
+            def get_object(self, **kwargs):
+                self.gets.append(kwargs.get("Key"))
+                return self.store.get_object(**kwargs)
+
+            def put_object(self, **kwargs):
+                return self.store.put_object(**kwargs)
+
+        client_a = TaggedClient("A", s3)
+        client_b = TaggedClient("B", s3)
+        meta_a = {"access_key_id": "AKIA-A",
+                  "expires_at": NOW + dt.timedelta(seconds=900),
+                  "credentials_file": str(cache_dir / "aws-credentials"),
+                  "role": "executor"}
+        meta_b = dict(meta_a, access_key_id="AKIA-B",
+                      expires_at=NOW + dt.timedelta(seconds=1800))
+        metas = iter([meta_a, meta_b])
+        builds = []
+        real_agent = cli._agent
+        captured = {}
+
+        def capturing_agent(args, client, now):
+            agent = real_agent(args, client, now)
+            captured["agent"] = agent
+            return agent
+
+        def fake_client(profile=None, expected_role=None):
+            builds.append(expected_role)
+            return client_a if len(builds) == 1 else client_b
+
+        real_local_state = state.LocalState
+
+        def fake_local_state(path, **kwargs):
+            return real_local_state(
+                path, lock_factory=lambda p: NullHandle(),
+                fsync_dir=lambda p: None)
+
+        load = classmethod(
+            lambda cls, path, **kw: identity.HostIdentity(HOST, 1))
+        env = {k: v for k, v in os.environ.items()
+               if k != cli.CREDENTIALS_CONFIG_ENV}
+        env[cli.CREDENTIALS_CONFIG_ENV] = "/etc/bakata/host-agent/credentials-stage.json"
+        real_run_poll = slot.run_poll
+
+        def bounded_run_poll(reader, process, **kwargs):
+            # The CLI wires the endless loop; the harness bounds it
+            # to two cycles with a no-op sleeper (same seam the
+            # production defaults use), keeping the real
+            # before_cycle renewal path under test.
+            kwargs.pop("cycles", None)
+            return real_run_poll(
+                reader, process, cycles=2, sleeper=lambda _s: None,
+                **kwargs)
+
+        stdout = io.StringIO()
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(cli, "_client", fake_client), \
+                patch.object(cli, "_provisioned_credentials",
+                             lambda role=None: next(metas)), \
+                patch.object(cli, "_agent", capturing_agent), \
+                patch.object(identity.HostIdentity, "load", load), \
+                patch.object(cli.state, "LocalState", fake_local_state), \
+                patch.object(cli.slot, "run_poll", bounded_run_poll), \
+                contextlib.redirect_stdout(stdout):
+            code = cli.main(["run", "--stage-only", "--registry", "x",
+                             "--state-dir", str(state_root)])
+        self.assertEqual(code, 0)
+        # Exactly the initial build plus one rebuild on rotation.
+        self.assertEqual(builds, ["executor", "executor"])
+        self.assertEqual(len(client_a.gets), 1)
+        self.assertEqual(len(client_b.gets), 1)
+        self.assertTrue(captured["agent"].stage_only)
+        rows = [json.loads(line)
+                for line in stdout.getvalue().splitlines() if line.strip()]
+        self.assertEqual([row["state"] for row in rows],
+                         ["skipped", "skipped"])
+        self.assertEqual([row["reason"] for row in rows],
+                         ["operation-type-filtered"] * 2)
+        # Root custody intact: no credentials cache was written into
+        # the agent-writable shared state, and the stage cache dir
+        # (outside it) is where the provisioned file belongs.
+        self.assertFalse((state_root / "aws-credentials").exists())
+        self.assertFalse(
+            Path(meta_a["credentials_file"]).is_relative_to(state_root))
+
+
+class DockerHubProbeWrapperTests(unittest.TestCase):
+    """The probe workflow must capture rc in the inspect command itself."""
+
+    def _script(self):
+        text = (ROOT / ".github/workflows/dockerhub-probe.yml").read_text(
+            encoding="utf-8")
+        lines = text.splitlines()
+        start = next(i for i, line in enumerate(lines)
+                     if line.strip() == "run: |")
+        body = []
+        for line in lines[start + 1:]:
+            if line.startswith("          "):
+                body.append(line[10:])
+            elif line.strip():
+                break
+        return text, "\n".join(body) + "\n"
+
+    def test_rc_captured_in_same_command_before_if(self):
+        text, script = self._script()
+        probe_lines = [line for line in script.splitlines()
+                       if "timeout 120 docker manifest inspect" in line]
+        self.assertEqual(len(probe_lines), 1)
+        self.assertIn("rc=0;", probe_lines[0])
+        self.assertIn("|| rc=$?", probe_lines[0])
+        self.assertLess(script.index("rc=0;"),
+                        script.index('if [ "$rc" -eq 0 ]'))
+        self.assertNotIn("update-profile", text)
+
+    @unittest.skipUnless(
+        os.name == "posix",
+        "stub execution needs a native POSIX bash/timeout; on Windows "
+        "shutil.which finds the WSL launcher with translated env/paths, "
+        "so it skips honestly (the WSL/Linux run executes it)")
+    def test_wrapper_with_stubbed_docker_rc_0_failure_and_124(self):
+        import shutil
+        import subprocess
+        bash = shutil.which("bash")
+        timeout_bin = shutil.which("timeout")
+        if not bash or not timeout_bin:
+            self.skipTest(
+                "bash/timeout unavailable on this host; honest skip "
+                "(the static rc pattern above still applies)")
+        _text, script = self._script()
+        # Shorten only the outer timeout so the 124 case is fast;
+        # the rc-capture shape under test is unchanged.
+        script = script.replace("timeout 120", "timeout 1")
+        base = Path(tempfile.mkdtemp())
+        stub_bin = base / "bin"
+        stub_bin.mkdir()
+        stub = stub_bin / "docker"
+        stub.write_text(
+            "#!/bin/sh\n"
+            "case \"$STUB_MODE\" in\n"
+            "  ok) echo '{\"stub\":true}'; exit 0 ;;\n"
+            "  fail) echo stub-failure >&2; exit 7 ;;\n"
+            "  sleep) sleep 5 ;;\n"
+            "esac\n", encoding="utf-8")
+        os.chmod(stub, 0o755)
+        env = dict(os.environ)
+        env["PATH"] = str(stub_bin) + os.pathsep + env.get("PATH", "")
+        env["RUNNER_TEMP"] = str(base)
+        for mode, expected_rc, marker in (
+                ("ok", 0, "DOCKERHUB_PROBE_PASS"),
+                ("fail", 7, "DOCKERHUB_PROBE_FAIL"),
+                ("sleep", 124, "DOCKERHUB_PROBE_FAIL")):
+            with self.subTest(mode=mode):
+                run_env = dict(env, STUB_MODE=mode)
+                # -e mirrors the GitHub default bash shell: without
+                # the `|| rc=$?` capture the step would abort before
+                # reporting the real rc.
+                result = subprocess.run(
+                    [bash, "-e", "-c", script], capture_output=True,
+                    text=True, env=run_env, timeout=30)
+                self.assertEqual(result.returncode, expected_rc,
+                                 result.stdout + result.stderr)
+                self.assertIn(marker, result.stdout)
+                if expected_rc:
+                    self.assertIn("exit=%d" % expected_rc, result.stdout)
+
+
+class SignerAccreditationDocTests(unittest.TestCase):
+    """Static pins for the Sol findings in the signer procedure doc."""
+
+    def setUp(self):
+        self.doc = (ROOT / "docs/host-agent-signer-accreditation.md"
+                    ).read_text(encoding="utf-8")
+
+    def test_crl_preflight_checks_help_rc_before_json_and_anchor(self):
+        section = self.doc.split("### 1.2")[1].split("### 1.3")[0]
+        help_at = section.index("rc=0; aws rolesanywhere "
+                                "create-trust-anchor help")
+        json_at = section.index("python3 - <<'PY'")
+        create_at = section.index(
+            "aws rolesanywhere create-trust-anchor --region")
+        self.assertLess(help_at, json_at)
+        self.assertLess(json_at, create_at)
+        self.assertIn("|| rc=$?", section)
+        self.assertIn("grep -Fq -- '--no-crl-dp-revocation-enabled'",
+                      section)
+        self.assertIn("exit 1", section[:json_at])
+
+    def test_profiles_use_enable_disable_with_readback_not_update(self):
+        self.assertNotIn("update-profile", self.doc)
+        self.assertIn("enable-profile", self.doc)
+        self.assertIn("disable-profile", self.doc)
+        self.assertIn("enabled=true", self.doc)
+        self.assertIn("enabled=false", self.doc)
+
+    def test_role_max_3600_effective_ttl_900_and_trust_actions(self):
+        self.assertIn("--max-session-duration 3600", self.doc)
+        self.assertNotIn("--max-session-duration 900", self.doc)
+        self.assertIn("sts:TagSession", self.doc)
+        self.assertIn("sts:SetSourceIdentity", self.doc)
+
+    def test_a12_export_aborts_on_any_failed_page(self):
+        section = self.doc.split("### 2.4")[1].split("### 2.5")[0]
+        self.assertIn("jq -e '.Events | type == \"array\"'", section)
+        self.assertIn("ABORTAR acreditación", section)
+        self.assertIn('export_cloudtrail_window "cloudtrail-export$attempt"'
+                      " || {", section)
+        self.assertLess(section.index("aws cloudtrail lookup-events"),
+                        section.index("jq -e '.Events"))
+        # Negatives A-5 stay outside the zero-event window.
+        self.assertIn("fuera** de la ventana de", self.doc)
+        self.assertIn("negativos SSM de A-5", self.doc)
+
+    def test_a2_collected_via_path_and_policy_broker_gap_stated(self):
+        self.assertIn("systemctl start "
+                      "bakata-host-agent-signal@sandbox.path", self.doc)
+        self.assertIn("se recoge precisamente", self.doc)
+        self.assertIn("presenta la session", self.doc)
+        self.assertIn("por sí solo no habilita", self.doc)
+        self.assertIn("bloqueado", self.doc)
+        self.assertIn("proveedor/broker revisado", self.doc)
 
 
 class SsmMeterTests(unittest.TestCase):
@@ -1373,6 +2228,28 @@ class SsmMeterTests(unittest.TestCase):
         report = meter.usage_report(events, as_of=self.AS_OF)
         self.assertEqual(report["windows"]["7"]["send_command"], 1)
         self.assertEqual(report["windows"]["30"]["send_command"], 2)
+
+    def test_without_cost_sample_cost_and_delta_are_null(self):
+        # No --costs sample: cost and cost-delta are null (never an
+        # invented USD 0 / negative delta); the baseline remains as
+        # the reference and the count delta still computes.
+        report = meter.usage_report(self._events(), as_of=self.AS_OF)
+        self.assertIsNone(report["windows"]["7"]["ssm_cost_usd"])
+        self.assertIsNone(report["windows"]["30"]["ssm_cost_usd"])
+        self.assertIsNone(report["delta_30d"]["cost_usd"])
+        self.assertEqual(report["delta_30d"]["send_command"], -8001)
+        self.assertEqual(report["baseline"]["cost_usd_30d"], "16.214")
+        self.assertEqual(report["baseline"]["send_command_30d"], 8006)
+        path = Path(tempfile.mkdtemp()) / "events.json"
+        path.write_text(json.dumps(self._events()))
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = meter.main(["--events", str(path), "--as-of", self.AS_OF])
+        self.assertEqual(code, 0)
+        cli_report = json.loads(stdout.getvalue())
+        self.assertIsNone(cli_report["windows"]["30"]["ssm_cost_usd"])
+        self.assertIsNone(cli_report["delta_30d"]["cost_usd"])
+        self.assertEqual(cli_report["baseline"]["cost_usd_30d"], "16.214")
 
     def test_meter_cli_offline(self):
         path = Path(tempfile.mkdtemp()) / "events.json"

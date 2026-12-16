@@ -26,13 +26,20 @@ región `us-east-1`, bucket de Control existente.
 
 | Rol | Sesión | Permiso máximo (identidad) | Sesión estrechada |
 |---|---|---|---|
-| `BakataHostAgentPoller` | continua, 900 s, renovable | `s3:GetObject` **solo** `slot.json` exacto | igual (1 sentencia) |
-| `BakataHostAgentExecutor` | a demanda por operación, 900 s máximo | `GetObject` slot/claims/receipts del prefijo; `GetObjectVersion` approvals/artifacts; `PutObject` create-only (`If-None-Match: *`, AES256) claims/receipts | sesión estrechada a **una** `operation_id` exacta — slot exacto, approvals/artifacts solo por claves fijadas, claim/recibo exactos create-only (`host_agent_session_policy.build_session_policy`; implementado offline, imposición viva pendiente) |
+| `BakataHostAgentPoller` | continua, TTL efectivo 900 s (perfil), renovable; máximo IAM del rol 3600 s | `s3:GetObject` **solo** `slot.json` exacto | igual (1 sentencia) |
+| `BakataHostAgentExecutor` | a demanda por operación, TTL efectivo 900 s (perfil/STS); máximo IAM del rol 3600 s | `GetObject` slot/claims/receipts del prefijo; `GetObjectVersion` approvals/artifacts; `PutObject` create-only (`If-None-Match: *`, AES256) claims/receipts | sesión estrechada a **una** `operation_id` exacta — slot exacto, approvals/artifacts solo por claves fijadas, claim/recibo exactos create-only (`host_agent_session_policy.build_session_policy`; implementado offline, imposición viva pendiente) |
+
+El máximo IAM del rol es **3600 s** (mínimo y defecto de IAM: un
+máximo de 900 s no puede crearse); el TTL efectivo de 900 s lo fijan
+la duración del perfil Roles Anywhere y la duración de la sesión STS,
+no ese máximo.
 
 Confianza: **solo** Roles Anywhere con trust anchor propio del Host Agent;
 CN por rol (`bakata-host-agent-poller-bakata-prod-4gb` /
 `bakata-host-agent-executor-bakata-prod-4gb`), `aws:SourceAccount` fijo,
-`aws:SourceArn` = anchor de ese rol. Prohibido: principal, condición o
+`aws:SourceArn` = anchor de ese rol, y acciones exactamente
+`sts:AssumeRole`, `sts:TagSession`, `sts:SetSourceIdentity` (mismo
+servicio/CN/anchor; no amplían ningún permiso S3). Prohibido: principal, condición o
 sesión derivada del agente SSM (`BakataProdSSMRole`, `aws:userid`
 `…:mi-00a0a0f9c8820db5c`, servicio `ssm.amazonaws.com`) y cualquier
 principal SSO/federado. Sin `ssm:*`, `ssmmessages:*`, `ec2messages:*`,
@@ -115,35 +122,73 @@ Instalar = copiar el paquete a un directorio nuevo inmutable y apuntar
 `/opt/bakata-host-agent` a él (rename atómico del enlace/dir), nunca
 sobreescribir in situ: así el rollback (§2.7) es volver al paquete anterior.
 
-### 2.3 Usuario y directorios
+### 2.3 Usuarios y directorios (separación poller/ejecutor)
+
+Poller y ejecutor son **UID distintos** (`bakata-poller`,
+`bakata-executor`), sin grupos suplementarios, cada uno con su estado
+privado, su config de credenciales, su clave de signer y su caché de
+credenciales inalcanzables para el otro. Lo único compartido son dos
+ficheros de identificadores/hashes: `signal.json` (lo escribe el
+poller en su directorio compartido; el ejecutor solo lo lee) y
+`consumed-signal.json` (lo escribe el ejecutor en el suyo; el poller
+solo lo lee). Ningún servicio escribe sobre el estado del otro. La
+unit raíz de staging mantiene su propio caché root (abajo) y comparte
+con el ejecutor únicamente el directorio de estado del ejecutor
+(secuencia dos-UID stage↔ejecutor de §3.7, intacta).
 
 ```bash
-id bakata-agent >/dev/null 2>&1 || useradd --system --no-create-home \
-  --shell /usr/sbin/nologin --user-group bakata-agent
+id bakata-poller >/dev/null 2>&1 || useradd --system --no-create-home \
+  --shell /usr/sbin/nologin --user-group bakata-poller
+id bakata-executor >/dev/null 2>&1 || useradd --system --no-create-home \
+  --shell /usr/sbin/nologin --user-group bakata-executor
 install -d -m 0755 -o root -g root /opt/bakata-host-agent
-# 0750 root:bakata-agent: el agente solo puede atravesar el directorio y
-# leer identity.json (0644 root, §2.4); no puede escribir aquí ni leer los
-# .env, que siguen root:root 0600 (§2.5).
-install -d -m 0750 -o root -g bakata-agent /etc/bakata/host-agent
+# 0751 root:root: ambos servicios solo pueden *atravesar* (x para
+# otros, sin listar) hacia rutas concretas cuya lectura gatea el modo
+# del fichero (identity.json 0644 root, §2.4; configs 0640 de su
+# servicio, §2.5; .env root:root 0600 ilegible para ambos).
+install -d -m 0751 -o root -g root /etc/bakata/host-agent
 # Custodia de políticas: SIEMPRE root:root 0700, con ficheros root
 # 0400/0600, bajo el padre root-owned anterior. Nunca bajo
-# /var/lib/bakata/host-agent: ese estado es escribible por bakata-agent,
-# que podría reemplazar/sustituir la custodia aunque el subdirectorio
-# fuera root:root.
+# /var/lib/bakata/host-agent: ese estado es escribible por
+# bakata-executor, que podría reemplazar/sustituir la custodia aunque
+# el subdirectorio fuera root:root.
 install -d -m 0700 -o root -g root /etc/bakata/host-agent/policy
-install -d -m 0700 -o bakata-agent -g bakata-agent /var/lib/bakata/host-agent
-install -d -m 0700 -o bakata-agent -g bakata-agent /var/lib/bakata/host-agent/claims
-install -d -m 0700 -o bakata-agent -g bakata-agent /var/lib/bakata/host-agent/consumed
-install -d -m 0700 -o bakata-agent -g bakata-agent /var/lib/bakata/host-agent/quarantine
-# Lock del guard local: fichero regular PREEXISTENTE propiedad del agente
-# 0600, no creado al vuelo por ninguna unit. La unit root de staging abre
-# este mismo fichero en sitio y, en modo root, `LocalState` entrega todo
-# lo que crea/reemplaza (high-water, claims, consumed, quarantine, lock si
-# lo creara, directorios) al propietario fijado aquí en el aprovisionamiento
-# (`bakata-agent`, derivado del propio directorio de estado; sin flag CLI).
-# Sin esta preprovisión un stage root dejaría custodia root-owned 0600 que
-# el agente no puede leer (EACCES -> `blocked/local-state-invalid`).
-install -m 0600 -o bakata-agent -g bakata-agent /dev/null \
+# PKI por servicio (claves 0600 de su UID en signer doc §1.1):
+# subdirectorio 0700 del servicio; el padre solo deja atravesar.
+install -d -m 0751 -o root -g root /etc/bakata/host-agent/pki
+install -d -m 0700 -o bakata-poller -g bakata-poller /etc/bakata/host-agent/pki/poller
+install -d -m 0700 -o bakata-executor -g bakata-executor /etc/bakata/host-agent/pki/executor
+install -d -m 0700 -o root -g root /etc/bakata/host-agent/pki/stage
+# Estado privado del EJECUTOR (compartido solo con stage root):
+install -d -m 0700 -o bakata-executor -g bakata-executor /var/lib/bakata/host-agent
+install -d -m 0700 -o bakata-executor -g bakata-executor /var/lib/bakata/host-agent/claims
+install -d -m 0700 -o bakata-executor -g bakata-executor /var/lib/bakata/host-agent/consumed
+install -d -m 0700 -o bakata-executor -g bakata-executor /var/lib/bakata/host-agent/quarantine
+# Estado privado del POLLER:
+install -d -m 0700 -o bakata-poller -g bakata-poller /var/lib/bakata/host-agent-poller
+install -d -m 0700 -o bakata-poller -g bakata-poller /var/lib/bakata/host-agent-poller/claims
+install -d -m 0700 -o bakata-poller -g bakata-poller /var/lib/bakata/host-agent-poller/consumed
+install -d -m 0700 -o bakata-poller -g bakata-poller /var/lib/bakata/host-agent-poller/quarantine
+# Directorios compartidos de señal/confirmación: dueño = el único que
+# escribe; 0751 deja al otro solo atravesar (x) y leer el fichero
+# compartido 0644 de identificadores. Sin escritura cruzada.
+install -d -m 0751 -o bakata-poller -g root /var/lib/bakata/host-agent-signal
+install -d -m 0751 -o bakata-executor -g root /var/lib/bakata/host-agent-consumed
+# Caché de credenciales de stage: root exclusivo, fuera del estado
+# escribible por el agente (la config credentials-stage.json de §2.5
+# apunta aquí; la unit stage lo lleva en ReadWritePaths).
+install -d -m 0700 -o root -g root /var/lib/bakata/host-agent-stage
+# Lock del guard local del ejecutor: fichero regular PREEXISTENTE
+# propiedad de bakata-executor 0600, no creado al vuelo por ninguna
+# unit. La unit root de staging abre este mismo fichero en sitio y,
+# en modo root, `LocalState` entrega todo lo que crea/reemplaza
+# (high-water, claims, consumed, quarantine, lock si lo creara,
+# directorios) al propietario fijado aquí en el aprovisionamiento
+# (`bakata-executor`, derivado del propio directorio de estado; sin
+# flag CLI). Sin esta preprovisión un stage root dejaría custodia
+# root-owned 0600 que el ejecutor no puede leer
+# (EACCES -> `blocked/local-state-invalid`).
+install -m 0600 -o bakata-executor -g bakata-executor /dev/null \
   /var/lib/bakata/host-agent/lock
 # Custodia compartida que la unit root de staging necesita (§2.6): sin estas
 # rutas preexistentes la unit no arranca o stage bloquea fail-closed.
@@ -163,11 +208,15 @@ Gates verificables de propiedad/modo (registrar la salida en el expediente):
 
 ```bash
 stat -c '%n %U %a' /etc/bakata/host-agent
-#   esperado: root 750
+#   esperado: root 751
 stat -c '%n %U %a' /etc/bakata/host-agent/policy
 #   esperado: root 700
 stat -c '%n %U %a' /etc/bakata/host-agent/policy/<manifest-digest>.json
-#   esperado: root 400 (o 600); nunca bakata-agent ni 0644/0664/0666
+#   esperado: root 400 (o 600); nunca un servicio ni 0644/0664/0666
+stat -c '%n %U %a' /etc/bakata/host-agent/pki \
+  /etc/bakata/host-agent/pki/poller /etc/bakata/host-agent/pki/executor \
+  /etc/bakata/host-agent/pki/stage
+#   esperado: root 751 (pki); bakata-poller 700; bakata-executor 700; root 700
 stat -c '%n %U %a' /srv/bakata/releases /var/backups/bakata-prod-candidate \
   /var/lib/bakata/production /run/lock/bakata-candidate-ops.lock
 #   esperado: releases root 755; backups root 750; production root 755;
@@ -175,27 +224,47 @@ stat -c '%n %U %a' /srv/bakata/releases /var/backups/bakata-prod-candidate \
 stat -c '%n %U %a' /var/lib/bakata/host-agent /var/lib/bakata/host-agent/lock \
   /var/lib/bakata/host-agent/claims /var/lib/bakata/host-agent/consumed \
   /var/lib/bakata/host-agent/quarantine
-#   esperado: bakata-agent 700 (directorios) y bakata-agent 600 (lock);
+#   esperado: bakata-executor 700 (directorios) y bakata-executor 600 (lock);
 #   debe seguir igual tras el primer stage root (§3.7)
-sudo -u bakata-agent test -r /etc/bakata/host-agent/identity.json
-sudo -u bakata-agent test ! -r /etc/bakata/host-agent/<instancia>.env
-# Estado compartido usable por AMBOS usuarios antes de habilitar units:
-sudo -u bakata-agent test -r /var/lib/bakata/host-agent/lock
-sudo -u bakata-agent test -w /var/lib/bakata/host-agent/lock
-sudo -u bakata-agent test -w /var/lib/bakata/host-agent/claims
-sudo -u bakata-agent test -w /var/lib/bakata/host-agent/consumed
-sudo -u bakata-agent test -w /var/lib/bakata/host-agent/quarantine
+stat -c '%n %U %a' /var/lib/bakata/host-agent-poller \
+  /var/lib/bakata/host-agent-signal /var/lib/bakata/host-agent-consumed \
+  /var/lib/bakata/host-agent-stage
+#   esperado: bakata-poller 700; bakata-poller 751 (signal);
+#   bakata-executor 751 (consumed); root 700 (stage cache)
+sudo -u bakata-executor test -r /etc/bakata/host-agent/identity.json
+sudo -u bakata-poller test -r /etc/bakata/host-agent/identity.json
+sudo -u bakata-poller test ! -r /etc/bakata/host-agent/<instancia>.env
+sudo -u bakata-executor test ! -r /etc/bakata/host-agent/<instancia>.env
+# Estado del ejecutor usable por bakata-executor Y por root (stage):
+sudo -u bakata-executor test -r /var/lib/bakata/host-agent/lock
+sudo -u bakata-executor test -w /var/lib/bakata/host-agent/lock
+sudo -u bakata-executor test -w /var/lib/bakata/host-agent/claims
+sudo -u bakata-executor test -w /var/lib/bakata/host-agent/consumed
+sudo -u bakata-executor test -w /var/lib/bakata/host-agent/quarantine
 test -r /var/lib/bakata/host-agent/lock
 test -w /var/lib/bakata/host-agent/lock
+# Separación cruzada (ambos sentidos): sin lectura de config/clave/
+# caché ajenos y sin escritura en el directorio compartido ajeno.
+sudo -u bakata-poller test ! -r /etc/bakata/host-agent/credentials-executor.json
+sudo -u bakata-poller test ! -r /etc/bakata/host-agent/pki/executor/executor-client.key
+sudo -u bakata-poller test ! -r /var/lib/bakata/host-agent/aws-credentials-executor
+sudo -u bakata-poller test ! -w /var/lib/bakata/host-agent-consumed
+sudo -u bakata-poller test ! -w /var/lib/bakata/host-agent
+sudo -u bakata-executor test ! -r /etc/bakata/host-agent/credentials-poller.json
+sudo -u bakata-executor test ! -r /etc/bakata/host-agent/pki/poller/poller-client.key
+sudo -u bakata-executor test ! -r /var/lib/bakata/host-agent-poller/aws-credentials
+sudo -u bakata-executor test ! -w /var/lib/bakata/host-agent-signal
+sudo -u bakata-executor test ! -w /var/lib/bakata/host-agent-poller
 ```
 
-Si el directorio de estado no se aprovisionó como `bakata-agent`, un
-`LocalState` root deriva su propietario de sí mismo (root) y el agente
-quedará bloqueado fail-closed (`blocked/local-state-invalid`, sin
-excepción cruda ni crash-loop): el gate anterior debe dar PASS **antes**
-de habilitar cualquier unit. Esta entrega root→agente no toca la custodia
-root de políticas (`/etc/bakata/host-agent/policy` sigue root:root 0700,
-ficheros root 0400/0600, sin flag que la degrade).
+Si el directorio de estado del ejecutor no se aprovisionó como
+`bakata-executor`, un `LocalState` root deriva su propietario de sí
+mismo (root) y el ejecutor quedará bloqueado fail-closed
+(`blocked/local-state-invalid`, sin excepción cruda ni crash-loop):
+el gate anterior debe dar PASS **antes** de habilitar cualquier unit.
+Esta entrega root→ejecutor no toca la custodia root de políticas
+(`/etc/bakata/host-agent/policy` sigue root:root 0700, ficheros root
+0400/0600, sin flag que la degrade).
 
 El marcador de activación (`/etc/bakata/runtime-consumes-current`) y el
 journal (`/var/lib/bakata/production/release-journal.json`) se **verifican**,
@@ -206,11 +275,15 @@ fingiría una activación (`active`) que no ocurrió. El directorio de backups
 vacío también bloquea fail-closed: la acreditación de stage exige además
 un `backup-*` verificado sembrado en el sandbox (§3.7).
 
-`getent passwd bakata-agent` debe mostrar shell `nologin`, sin home útil y
-sin pertenencia a `docker`/grupos privilegiados. El agente nunca escribe
-fuera de `/var/lib/bakata/host-agent`; solo la unit root de staging
-(`--stage-only`) escribe además `/srv/bakata/releases`, su estado y el lock
-compartido, y lee el journal en modo solo lectura. Las unidades
+`getent passwd bakata-poller` y `getent passwd bakata-executor` deben
+mostrar shell `nologin`, sin home útil y sin pertenencia a
+`docker`/grupos privilegiados (ni son miembros el uno del grupo del
+otro). El poller solo escribe su estado privado y el directorio de
+señal; el ejecutor solo escribe su estado privado y el de consumo;
+ninguno escribe sobre el estado del otro. Solo la unit root de
+staging (`--stage-only`) escribe además `/srv/bakata/releases`, el
+estado compartido del ejecutor, su caché root de credenciales y el
+lock compartido, y lee el journal en modo solo lectura. Las unidades
 poller/ejecutor no privilegiadas corren con `--no-stage` (§2.6).
 
 ### 2.4 Registro de identidad (`identity.json`, root-owned)
@@ -236,8 +309,9 @@ PY
 `host_agent_cli.py status` en offline, que no usa AWS ni exige
 `--registry` por diseño — `status` no usa el registro, solo lee el
 high-water local —, más el gate de
-lectura del agente en §3.3 A-4 (directorio `0750 root:bakata-agent` de
-§2.3; el `.env` sigue `0600` root e ilegible para el agente). El registro de
+lectura de ambos servicios en §3.3 A-4 (directorio `0751 root:root` de
+§2.3, solo travesía; el `.env` sigue `0600` root e ilegible para
+ambos). El registro de
 identidad completo (fuera del host, en el expediente) añade: epoch, ARN de
 ambos roles, ARN de anchor/perfiles, CN por rol, huella SHA-256 del anchor,
 SHA del paquete y de cada unit. Ningún secreto en ese registro.
@@ -249,23 +323,32 @@ signer fake en `scripts/test_bci_host_agent_pollsignal.py`);
 **acreditación viva pendiente** (ningún binario real instalado aquí).
 
 Las units fijan `BAKATA_HOST_AGENT_CREDENTIALS_CONFIG` a un fichero de
-configuración aprovisionado por el operador (uno por rol:
-`/etc/bakata/host-agent/credentials-poller.json` y
-`credentials-executor.json`; directorio `0750 root:bakata-agent` de §2.3,
-fichero legible solo por root y el agente). Nunca proviene del payload
-del slot. Campos exactos: `schema`
+configuración aprovisionado por el operador, **uno por servicio** y
+legible solo por su UID (directorio `0751 root:root` de §2.3, sin
+grupos suplementarios): `credentials-poller.json`
+(`root:bakata-poller 0640`, legible solo por `bakata-poller`),
+`credentials-executor.json` (`root:bakata-executor 0640`, solo por
+`bakata-executor`) y `credentials-stage.json` (`root:root 0600`, solo
+root: su `role` es `executor` —mismo perfil/rol IAM— pero con clave
+`pki/stage/stage-client.key` root y caché
+`/var/lib/bakata/host-agent-stage/aws-credentials` en el directorio
+root-only §2.3, fuera del estado escribible por el ejecutor). Los
+cachés de poller/ejecutor viven en sus estados privados
+(`/var/lib/bakata/host-agent-poller/aws-credentials` y
+`/var/lib/bakata/host-agent/aws-credentials-executor`). Nunca
+proviene del payload del slot. Campos exactos: `schema`
 (`bakata-host-agent-credentials-v1`), `role` (`poller`|`executor`),
 `signer_command` (argv, primer elemento ruta absoluta), `signer_args`
 (opcional; placeholders `{certificate}`, `{key}`, `{trust_anchor}`,
 `{profile_arn}`, `{role}`, `{ttl_seconds}`), `certificate`, `key`,
-`trust_anchor`, `profile_arn` (rutas/ARN por rol), `credentials_file`
-(ruta absoluta que el helper mantiene para boto3, p. ej.
-`/var/lib/bakata/host-agent/aws-credentials-<rol>`), `ttl_seconds`
-(900, único valor aceptado) y `refresh_margin_seconds` (120 por
-defecto; el refresco ocurre al quedar ≤120 s). La clave privada del rol
-debe ser legible solo por `bakata-agent` (`0600`): el signer corre como
-el usuario de la unit; certificado y anchor son públicos (legibles por
-el agente). Ningún secreto va en Git ni en esta configuración.
+`trust_anchor`, `profile_arn` (rutas/ARN por servicio),
+`credentials_file` (ruta absoluta que el helper mantiene),
+`ttl_seconds` (900, único valor aceptado) y `refresh_margin_seconds`
+(120 por defecto; el refresco ocurre al quedar ≤120 s). La clave
+privada de cada servicio debe ser legible solo por su UID (`0600`;
+stage: root): el signer corre como el usuario de la unit; certificado
+y anchor son públicos (legibles por su servicio). Ningún secreto va en
+Git ni en esta configuración.
 
 Contrato del signer (lo que A3 debe aprovisionar): un binario real de
 Roles Anywhere — el *signing helper* oficial de AWS o un wrapper revisado
@@ -291,14 +374,28 @@ sidecar de metadatos sin secretos
 (`<credentials_file>.metadata.json`: rol, `access_key_id`, expiración).
 Al invocarlo (`host_agent_credentials.py ensure --config <fichero>`)
 imprime solo metadatos. Dentro del flujo de la unit, `host_agent_cli.py`
-asegura el helper antes de construir el cliente S3, apunta
-`AWS_SHARED_CREDENTIALS_FILE` al fichero mantenido y, en `poll-signal`
-continuo, lo re-asegura antes de cada ciclo reconstruyendo el cliente
-si las credenciales rotaron. **Fail-closed**: signer ausente, caída,
-salida inválida/caducada o configuración inválida ⇒ error, borrado de
-las credenciales gestionadas caducadas y ningún fallback a SSM, IMDS,
-perfil por defecto, variables del operador ni `/root/.aws/credentials`.
-El entorno del hijo signer se sanitiza (sin `AWS_*` heredado).
+neutraliza primero todo el entorno ambiente (`AWS_PROFILE`,
+`AWS_DEFAULT_PROFILE`, claves explícitas, endpoints container/web-
+identity fuera; `AWS_CONFIG_FILE` fijado al fichero vacío del sistema;
+IMDS desactivado), asegura el helper **exigiendo el rol esperado**
+(`poller` para `poll-signal`, `executor` para `poll`/`run`/stage) y
+lee de vuelta la terna del fichero gestionado validando custodia
+(`0600`, propietario el UID del proceso en POSIX, no-symlink,
+access-key coincidente con el sidecar, no caducada). Esa terna se pasa
+**explícitamente** (`aws_access_key_id`/`aws_secret_access_key`/
+`aws_session_token`) a las sesiones boto3 base (S3) y STS de la
+factory estrechada: nunca la cadena por defecto de boto3. En
+`poll-signal` continuo **y** en `run` (`--stage-only` incluido), el CLI
+re-asegura el helper antes de cada ciclo y reconstruye el cliente base
+del slot cuando la credencial rota, sin reutilizar la sesión inicial
+caducada. **Fail-closed**: signer ausente, caída, salida
+inválida/caducada, configuración inválida, rol inesperado o fichero
+gestionado ausente/con custodia inválida ⇒ error (con borrado de las
+credenciales gestionadas cuando el helper las invalida) y ningún
+fallback a SSM, IMDS, perfil por defecto, variables del operador ni
+`/root/.aws/credentials`: con config aprovisionada no se construye
+sesión alguna sin la terna del helper. El entorno del hijo signer se
+sanitiza (sin `AWS_*` heredado).
 
 ### 2.6 Units
 
@@ -315,22 +412,30 @@ systemd-analyze verify /etc/systemd/system/bakata-host-agent-executor@.service
 systemd-analyze verify /etc/systemd/system/bakata-host-agent-signal@.path
 ```
 
-- Poller: `Type=simple`, continuo, con `--no-stage`. El modo `poll-signal`
-  ya está **implementado offline** (lee solo el slot con la sesión del
-  poller, escribe `signal.json`/`poller-signal.json` locales solo ante una
-  versión `ready` nueva y nunca procesa la entrega); la **acreditación
-  viva sigue pendiente** (gate A-2), así que no habilitar la unit hasta
-  acreditarla en sandbox autorizado con la identidad y el signer reales
-  de §§1/2.5 aprovisionados.
-- Ejecutor: `Type=oneshot`, sin timer, con `--no-stage`. El disparo
-  automático ya no es un `systemctl start` manual: la unit
-  `bakata-host-agent-signal@.path` (**implementada offline, no
-  instalada**; su activación en vivo es el gate A-2) vigila
-  `PathChanged=/var/lib/bakata/host-agent/signal.json` —exactamente el
-  `<state-dir>/signal.json` que escribe `PollSignaler`— con
-  `Unit=bakata-host-agent-executor@%i.service`, sin directiva
-  `AccuracySec` (systemd 255 la ignora en `[Path]`, ver §4) y
-  `WantedBy=multi-user.target`. La cadencia la marca el poller
+- Poller: `Type=simple`, continuo, con `--no-stage`, como
+  `bakata-poller` con estado/config/clave/caché privados (§2.3/§2.5).
+  El modo `poll-signal` ya está **implementado offline** (lee solo el
+  slot con la sesión del poller; escribe `signal.json` en el directorio
+  compartido de señal y `poller-signal.json` en su estado privado;
+  nunca procesa la entrega). Ambas units split pasan
+  `--signal-dir /var/lib/bakata/host-agent-signal` y
+  `--consumed-signal-dir /var/lib/bakata/host-agent-consumed` con sus
+  `--state-dir` privados (§2.3); la **acreditación viva sigue pendiente**
+  (gate A-2, recogida en vivo vía `.path` en la ventana A-12 del signer
+  doc §2), así que no habilitar la unit hasta acreditarla en sandbox
+  autorizado con la identidad y el signer reales de §§1/2.5
+  aprovisionados.
+- Ejecutor: `Type=oneshot`, sin timer, con `--no-stage`, como
+  `bakata-executor` con estado/config/clave/caché privados (§2.3/§2.5;
+  su estado `/var/lib/bakata/host-agent` sigue siendo el compartido
+  con stage root). El disparo automático ya no es un `systemctl start`
+  manual: la unit `bakata-host-agent-signal@.path` (**implementada
+  offline, no instalada**; su activación en vivo es el gate A-2)
+  vigila `PathChanged=/var/lib/bakata/host-agent-signal/signal.json`
+  —exactamente el fichero que escribe `PollSignaler` en el directorio
+  compartido de señal— con `Unit=bakata-host-agent-executor@%i.service`,
+  sin directiva `AccuracySec` (systemd 255 la ignora en `[Path]`, ver
+  §4) y `WantedBy=multi-user.target`. La cadencia la marca el poller
   (120 s ±15 s), no la `.path`: `PathChanged` es event-driven sobre
   el fichero local y no hay sondeo periódico que estrechar.
   systemd nunca parsea la señal ni ejecuta shell/payload: solo observa
@@ -352,34 +457,60 @@ systemd-analyze verify /etc/systemd/system/bakata-host-agent-signal@.path
   como acción del operador solo dentro de la ventana de acreditación y
   cuando no hay fichero de señal (poller no instalado); con señal
   presente pasa por el mismo gate de consumo descrito abajo.
-- Anti-bucle del disparo: tras un resultado definitivo, el ejecutor
-  deja la marca durable `consumed-signal.json` (identidad exacta de la
-  señal, `0600`, fsync de fichero y directorio, vía
-  `LocalState.mark_signal_consumed`) además de las barreras existentes
-  (high-water, claim, marca de entrada, cuarentena por versión/hash).
+- Rearme y anti-bucle del disparo: `signal.json` es el registro
+  durable, pero `PathChanged` solo dispara ante cambios
+  *posteriores* al armado del watcher. Por eso, mientras una
+  identidad `ready` siga vigente y la confirmación de consumo
+  (`consumed-signal.json`, en el directorio compartido de consumo)
+  no la nombre, el `PollSignaler` **re-escribe la misma identidad**
+  en el sondeo normal y al arrancar (con backoff entre rearmados),
+  sin depender de que el fichero preexistiera al armar la `.path`
+  ni de que la señal llegara durante un oneshot en curso; el
+  ejecutor, al arrancar, lee además cualquier señal preexistente
+  en su gate. `signaled=true` marca solo la primera escritura de
+  una identidad nueva; los rearmados salen como `rearmed=true`.
+  Tras un resultado definitivo, el ejecutor deja la marca durable
+  `consumed-signal.json` (identidad exacta, `0644` en su directorio
+  compartido, fsync de fichero y directorio, vía
+  `LocalState.mark_signal_consumed`) además de las barreras
+  existentes (high-water, claim, marca de entrada, marca de
+  efecto, cuarentena por versión/hash).
   Si la `.path` vuelve a disparar por la misma señal sin cambios, el
   gate de `poll` responde `skipped/signal-already-consumed` **antes**
   de construir cliente S3, sesión o `Agent`: segunda pasada, cero
-  re-ejecuciones. Resultados transitorios (no disponible, `busy`,
-  bloqueos sin recibo) no marcan consumo y dejan reintento al siguiente
-  arranque. Un slot inválido a nivel poll cuarentenado con éxito
+  re-ejecuciones. El gate **no consume resultados recuperables**:
+  esperas (`operation-not-yet-valid`) y fallos de transporte
+  (relectura de slot, lectura de approval o de recibo, ACK ambiguo
+  de claim o de publicación de recibo) cierran *pendientes* sin
+  recibo ni cuarentena consumible, conservando la identidad exacta
+  para el rearmado; un ACK ambiguo nunca transfiere autoridad. Si
+  ya existe marca de entrada propia, el reintento concilia primero
+  el recibo existente (o sella el recibo `entry-already-consumed`)
+  sin volver a reclamar ni ejecutar, y el diagnóstico conserva
+  `executed=True` cuando la marca de efecto prueba que el efecto
+  ya ocurrió. Un slot inválido a nivel poll cuarentenado con éxito
   (`quarantine_invalid` verdadero, propagado por `run_poll`) también
   consume la señal, análogo a `idle`: la entrega señalada ya no es el
   slot vigente o quedó en cuarentena por versión/hash y nunca se
   re-parsea; si la cuarentena falla, no hay consumo. El gate lee
   `consumed-signal.json` incondicionalmente antes del cortocircuito
-  por ausencia de señal: una marca corrupta falla cerrado (error
-  local, sin tocar S3) incluso sin `signal.json`, mientras que el
-  `poll` manual legítimo sin señal y sin marca sigue funcionando. El
+  por ausencia de señal (custodia truncada/corrupta en cualquiera de
+  los dos ficheros ⇒ `StateInvalid`, error local sin tocar S3),
+  incluso sin `signal.json`, mientras que el `poll` manual legítimo
+  sin señal y sin marca sigue funcionando como entrada explícita. El
   ejecutor **nunca borra ni toca `signal.json`**: borrarlo o
   reemplazarlo es en sí un `PathChanged` que re-dispararía la unit en
-  bucle; lo deja intacto y el `PollSignaler` solo lo reescribe ante una
-  identidad `ready` nueva, que es el siguiente disparo legítimo. La
+  bucle; deja intacto el registro y solo el poller lo re-escribe
+  (identidad nueva o rearmado sin consumo). La
   unit root de stage (`bakata-host-agent-stage@.service`) no se activa
   por esta vía: sigue separada, con su propio `run --stage-only`.
 - Staging root (`bakata-host-agent-stage@.service`, propuesta no instalada
-  en este incremento): `Type=simple` como root con `--stage-only` y
-  `--policy-root /etc/bakata/host-agent/policy`. Ejecuta **solo**
+  en este incremento): `Type=simple` como root con `--stage-only`,
+  `--policy-root /etc/bakata/host-agent/policy` y
+  `BAKATA_HOST_AGENT_CREDENTIALS_CONFIG=/etc/bakata/host-agent/credentials-stage.json`
+  (clave y caché exclusivas de root, §2.5; el CLI renueva la credencial
+  antes de cada ciclo `run` y sustituye el cliente del slot si rota).
+  Ejecuta **solo**
   `release.stage`; cualquier otro tipo (`observe` incluido) se omite sin
   reclamar, sin cuarentenar y sin marcar. Exige aprovisionados antes los
   gates de §2.3 (custodia compartida completa) y las verificaciones de
@@ -393,8 +524,9 @@ systemd-analyze verify /etc/systemd/system/bakata-host-agent-signal@.path
    que no queda sesión de ejecutor (el proceso muere con la unit; las
    credenciales caducan ≤900 s).
 2. Repuntar `/opt/bakata-host-agent` al paquete anterior (o retirar el
-   enlace); `daemon-reload`. No borrar `/var/lib/bakata/host-agent`:
-   high-water, marcas y cuarentena son evidencia y barrera anti-replay.
+   enlace); `daemon-reload`. No borrar `/var/lib/bakata/host-agent` ni
+   `/var/lib/bakata/host-agent-poller`: high-water, marcas, custodia
+   poller/ejecutor y cuarentena son evidencia y barrera anti-replay.
 3. Retirar las units instaladas de este cambio; conservar una copia con hash.
 4. En AWS (solo con autorización): deshabilitar perfiles afectados y/o
    aplicar Deny temporal a los roles; subir epoch en el registro antes de
@@ -425,15 +557,15 @@ revisión independiente cierre (§3.8). Acreditar `observe` no acredita
 |---|---|---|
 | A-0 | IAM + bucket | propuesta aprobada aplicada tal cual (readback de roles/trusts/perfiles y Deny de §1 coincide con el JSON; `activation` sigue siendo decisión separada, no un flag en Git) |
 | A-1 | Paquete | manifiesto SHA-256 del §2.2 verificado en el host; `bci fast` verde del SHA exacto; estado local vacío y high-water ausente al iniciar |
-| A-2 | Split real | modo signal-only del poller **implementado offline** (`poll-signal`; tests `test_bci_host_agent_pollsignal.py`: ready nuevo señala una vez, misma versión no re-señala, idle no señala, inválido bloquea local sin escrituras S3, cero claim/recibo/proceso) y disparo automático **implementado offline** (`bakata-host-agent-signal@.path` + marca `consumed-signal.json`; tests: la `.path` vigila exactamente el `signal.json` de `PollSignaler`, una señal nueva dispara el ejecutor exactamente una vez, el re-disparo con la misma señal no re-ejecuta, sin señal no hay invocación) — **acreditación viva pendiente**: el PASS de este gate exige además ensayarlo en vivo en sandbox autorizado (A-5/A-12; `systemd-analyze verify`/enable de la `.path` y permisos systemd reales incluidos), nunca solo el código offline; un ensayo combinado solo-executor **no** acredita el canal split |
+| A-2 | Split real | modo signal-only del poller **implementado offline** (`poll-signal` como `bakata-poller`; tests `test_bci_host_agent_pollsignal.py`: ready nuevo señala una vez, misma versión sin consumo se rearma (`rearmed`) con backoff, con consumo deja de rearmar, idle no señala, inválido bloquea local sin escrituras S3, cero claim/recibo/proceso, estados privados separados con solo señal/confirmación compartidas) y disparo automático **implementado offline** (`bakata-host-agent-signal@.path` + marca `consumed-signal.json` + gate que no consume lo recuperable; tests con semántica systemd real: señal preexistente al armar, llegada durante un oneshot y recuperación tras timeout del primer GET disparan exactamente una ejecución, el re-disparo con la misma señal no re-ejecuta, sin señal no hay invocación, `poll` manual explícito intacto) — **acreditación viva pendiente**: el PASS en vivo de este gate se recoge *durante* la ventana A-12 autorizada (`systemd-analyze verify`/enable de la `.path`, orden de armado y permisos systemd reales incluidos; signer doc §2), sin exigirlo como prerrequisito de esa misma ventana y nunca solo con código offline; un ensayo combinado solo-executor **no** acredita el canal split |
 | A-3 | Reloj | `chronyc tracking` (o equiv.) con offset ≤5 s y salto cero durante la ventana |
 
 ### 3.3 Procedimiento (registrar inicio/fin UTC y SHA en cada paso)
 
 | Paso | Acción | PASS | FAIL |
 |---|---|---|---|
-| A-4 humo offline + identidad legible | `host_agent_cli.py status` sin red ni credenciales: imprime high-water local (ninguno al inicio); identidad legible por el agente y entorno no legible: `sudo -u bakata-agent test -r /etc/bakata/host-agent/identity.json` (exit 0) y `sudo -u bakata-agent test ! -r /etc/bakata/host-agent/<instancia>.env` (exit 0; `.env` sigue `0600` root bajo directorio `0750 root:bakata-agent`); gates `stat -c '%n %U %a'` de §2.3 en PASS | exit 0 en los tres, sin llamada AWS (log de red del sandbox vacío) | cualquier intento de red/SSO, identity no legible por el agente, `.env` legible por el agente o modo/propietario distinto del esperado |
-| A-5 negativos IAM en vivo | con sesión poller: `PutObject` de claim, `GetObjectVersion` de approval, `GetObject` de claim ajeno → deben dar denegado; con sesión ejecutor: `GetObject` slot de **otro host**, `PutObject` slot, `ListBucket`, `DeleteObject`, `ssm:SendCommand` → denegado; con la sesión estrechada por `operation_id` de §4 (gap 1), `PutObject`/`GetObject` de claim/recibo de **otra** `operation_id`, `GetObjectVersion` de approval/artifact ajenos y cualquier otro prefijo/host → denegado. Registrar código de error + `eventID` de CloudTrail por intento y conteo de versiones antes/después | 100 % denegados y 0 objetos/versiones nuevos | cualquier permitido o creado |
+| A-4 humo offline + identidad legible | `host_agent_cli.py status` sin red ni credenciales: imprime high-water local (ninguno al inicio); identidad legible por ambos servicios y entorno no legible: `sudo -u bakata-poller test -r /etc/bakata/host-agent/identity.json` y `sudo -u bakata-executor test -r /etc/bakata/host-agent/identity.json` (exit 0) y `sudo -u bakata-poller test ! -r /etc/bakata/host-agent/<instancia>.env` / `sudo -u bakata-executor test ! -r /etc/bakata/host-agent/<instancia>.env` (exit 0; `.env` sigue `0600` root bajo directorio `0751 root:root`); gates `stat -c '%n %U %a'` y denial cruzada de §2.3 en PASS | exit 0 en todos, sin llamada AWS (log de red del sandbox vacío) | cualquier intento de red/SSO, identity no legible por algún servicio, `.env` legible por un servicio, cruce config/clave/caché legible o modo/propietario distinto del esperado |
+| A-5 negativos IAM en vivo | con sesión poller: `PutObject` de claim, `GetObjectVersion` de approval, `GetObject` de claim ajeno → deben dar denegado; con sesión ejecutor: `GetObject` slot de **otro host**, `PutObject` slot, `ListBucket`, `DeleteObject`, `ssm:SendCommand` → denegado; con la sesión estrechada por `operation_id` de §4 (gap 1), `PutObject`/`GetObject` de claim/recibo de **otra** `operation_id`, `GetObjectVersion` de approval/artifact ajenos y cualquier otro prefijo/host → denegado. Registrar código de error + `eventID` de CloudTrail por intento y conteo de versiones antes/después. Los intentos SSM (`ssm:SendCommand`) se ejecutan **fuera** de la ventana de cero eventos de A-12 (antes de abrirla o tras cerrarla), nunca dentro | 100 % denegados y 0 objetos/versiones nuevos | cualquier permitido o creado, o negativos SSM dentro de la ventana A-12 |
 | A-6 observe feliz | publicar en el slot del sandbox una operación `observe/host-health` aprobada (aprobación fijada por VersionId+SHA); esperar al ejecutor; leer recibo | recibo `succeeded`, `deployment_verified=false`, `execution_authorized=false`, perfil y pins correctos; ready→claim p95 ≤180 s en la ventana | recibo ausente/otro estado/misma operación ejecutada 2× |
 | A-7 ventana | 7 días en piloto productivo (sandbox largo: mínimo 24 h y ≥360 ciclos) sin detener al agente | ≥99 % ventanas válidas; alerta por ausencia ≤5 min demostrada (matar el poller 6 min y comprobar alerta); p95 ready→claim ≤180 s | cualquier umbral incumplido o ventana sin datos contada como éxito |
 | A-8 replay/reinicio | reinyectar la misma entrega 3×; reiniciar el ejecutor entre claim y efecto (crash inyectado tras la marca local); reiniciar el poller | ejecuciones=1, claims=1 versión, recibos=1 versión; tras crash solo recibo `blocked/entry-already-consumed` o reconciliación, nunca 2ª ejecución | cualquier 2ª ejecución o recibo duplicado distinto |
@@ -447,9 +579,13 @@ En el sandbox desechable (nunca en PROD):
 
 1. `systemctl stop amazon-ssm-agent` y verificar servicio parado.
 2. Mover `/root/.aws/credentials` (y caches SSO del usuario operador) fuera
-   del alcance del agente, p. ej. `mv /root/.aws/credentials /root/.aws/credentials.disabled-by-accreditation`
+   del alcance de ambos servicios, p. ej. `mv /root/.aws/credentials /root/.aws/credentials.disabled-by-accreditation`
    conservando copia sellada para rollback del sandbox; `env -i` con solo
    `PATH`, `PYTHONPATH` y las variables del helper de §2.5 al lanzar la unit.
+   El procedimiento cronometrado completo (apertura, `.path` armada
+   antes del poller, exportación CloudTrail abortiva, negativos SSM
+   de A-5 fuera de la ventana) es `docs/host-agent-signer-accreditation.md`
+   §2; esta sección es su resumen de gate.
 3. Esperar **más de 900 s** (TTL de la sesión Roles Anywhere y, por
    construcción del ensayo, más que cualquier credencial SSM cacheada que
    pudiera seguir viva al parar el agente), y al menos 2 ciclos de sondeo.
@@ -484,10 +620,12 @@ python infra/host-agent/host_agent_ssm_meter.py \
 ```
 
 Baseline ya medido antes de la migración: ~8006 `SendCommand`/30 días y
-USD 16.214/30 días (el arnés trae esos valores y reporta el delta). La
-medición post-migración real (misma consulta, ventana equivalente tras
-la instalación autorizada) queda como **gate posterior a la
-instalación**: no se afirma ninguna reducción hasta ejecutarla con
+USD 16.214/30 días (el arnés trae esos valores como referencia y reporta
+el delta). Sin `--costs` no hay muestra de coste: el arnés devuelve
+coste y delta de coste `null` (nunca un delta negativo inventado desde
+el baseline). La medición post-migración real (misma consulta, ventana
+equivalente tras la instalación autorizada) queda como **gate posterior
+a la instalación**: no se afirma ninguna reducción hasta ejecutarla con
 datos vivos.
 
 ### 3.5 Evidencia esperada (bundle por ensayo, sin secretos ni PII)
@@ -530,18 +668,20 @@ un directorio `<sha>-<manifest>` por SHA; `current` intacto (sin switch,
 sin consumo de CID, sin latch). Hasta entonces `release.stage` en vivo
 es FAIL por gate, aunque el código offline pase sus tests.
 
-Acreditación del estado compartido root↔agente (dos UID reales, obligatoria
+Acreditación del estado compartido root↔ejecutor (dos UID reales, obligatoria
 dentro de §3.7): con el aprovisionamiento de §2.3 (directorios y `lock`
-`bakata-agent`), ejecutar en orden `observe→stage→observe` con secuencias
-crecientes, cada operación exactamente una vez (root solo procesa el
-`release.stage`; el agente, los dos `observe`):
+`bakata-executor`; el poller no interviene en esta secuencia), ejecutar
+en orden `observe→stage→observe` con secuencias crecientes, cada
+operación exactamente una vez (root solo procesa el `release.stage`;
+el ejecutor, los dos `observe`; stage usa además su caché root de
+credenciales de §2.5, también acreditada aquí):
 
-1. `observe` (n) como `bakata-agent`: PASS si ejecuta 1 vez y su recibo es
+1. `observe` (n) como `bakata-executor`: PASS si ejecuta 1 vez y su recibo es
    el único.
 2. `release.stage` (n+1) como root: PASS si promueve 1 vez y ningún fichero
    del estado compartido queda root-owned (repetir aquí los `stat`/`test
    -r`/`-w` por ambos usuarios de §2.3).
-3. `observe` (n+2) como `bakata-agent`: PASS si ejecuta 1 vez.
+3. `observe` (n+2) como `bakata-executor`: PASS si ejecuta 1 vez.
 
 PASS global: cero `EACCES`/`PermissionError`, cero
 `blocked/local-state-invalid` por ownership, conteos 1/1/1. FAIL: cualquier
@@ -555,16 +695,19 @@ fichero al segundo UID y reabre `LocalState` como ese UID tras cada fase.
 ## 4. Gaps abiertos (no resueltos por este incremento)
 
 1. Modo `poll-signal` del poller: **implementado offline**
-   (`host_agent_poll_signal.py`; señala localmente una vez por versión
-   `ready` nueva y bloquea local sin escrituras ante slot inválido/no
-   disponible). El disparo local automático del ejecutor desde la señal
-   también está **implementado offline, sin instalar**:
-   `systemd/bakata-host-agent-signal@.path` (`PathChanged` sobre
-   `<state-dir>/signal.json`, `Unit=bakata-host-agent-executor@%i.service`,
-   sin directiva `AccuracySec`, `WantedBy=multi-user.target`; sin shell ni payload,
-   la señal nunca es autoridad) más la marca durable
+   (`host_agent_poll_signal.py`; primera escritura por versión `ready`
+   nueva y rearmado con backoff de la misma identidad mientras no
+   llegue la confirmación de consumo; bloquea local sin escrituras ante
+   slot inválido/no disponible). El disparo local automático del
+   ejecutor desde la señal también está **implementado offline, sin
+   instalar**: `systemd/bakata-host-agent-signal@.path` (`PathChanged`
+   sobre `/var/lib/bakata/host-agent-signal/signal.json`,
+   `Unit=bakata-host-agent-executor@%i.service`, sin directiva
+   `AccuracySec`, `WantedBy=multi-user.target`; sin shell ni payload, la
+   señal nunca es autoridad) más la marca durable
    `consumed-signal.json` que hace no-op un re-disparo de la misma señal
-   (§2.6). Pendiente: la acreditación viva de A-2 (instalar/verificar/
+   y el gate que no consume esperas/timeouts recuperables (§2.6).
+   Pendiente: la acreditación viva de A-2 (instalar/verificar/
    habilitar la `.path` en sandbox autorizado y probar permisos systemd
    reales) y, como cambio separado de instalación, nada de esto está
    activado en ningún host. La directiva `AccuracySec` se retiró de

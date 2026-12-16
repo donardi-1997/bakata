@@ -9,10 +9,12 @@ never be reused: a restart loses the cache, not the consumption
 ``lock_factory`` and ``fsync_dir`` are injectable only for offline tests; the
 defaults are the real POSIX primitives and fail closed elsewhere.
 
-Shared state root<->agent (runbook §2.3/§3.7): the root staging unit and the
-unprivileged agent units share one state directory. Provisioning fixes that
-directory (and the pre-created ``lock`` file) to the agent user
-(``bakata-agent``). In root mode (euid 0 only) every directory/file this
+Shared state root<->executor (runbook §2.3/§3.7): the root staging unit and
+the unprivileged executor unit share the executor state directory.
+Provisioning fixes that directory (and the pre-created ``lock`` file) to
+the executor user (``bakata-executor``); the poller's state is private
+to ``bakata-poller`` with only the signal/confirmation files shared.
+In root mode (euid 0 only) every directory/file this
 process creates or replaces is handed to that provisioned owner with
 ``chown`` before it is relied on, so root staging can never strand
 root-owned ``0600`` custody the agent cannot read. The delivery uid/gid are
@@ -40,6 +42,7 @@ QUARANTINE_SCHEMA = "bakata-host-agent-quarantine-v1"
 POLLER_SIGNAL_SCHEMA = "bakata-host-agent-poller-signal-v1"
 SIGNAL_SCHEMA = "bakata-host-agent-local-signal-v1"
 CONSUMED_SIGNAL_SCHEMA = "bakata-host-agent-consumed-signal-v1"
+EFFECT_SCHEMA = "bakata-host-agent-effect-mark-v1"
 REASON = re.compile(r"[a-z0-9-]{1,64}")
 _ETAG = re.compile(r'"[0-9a-f]{32}"')
 MAX_LOCAL_BYTES = 8192
@@ -116,8 +119,24 @@ def _reason(value):
 
 class LocalState:
     def __init__(self, root=DEFAULT_ROOT, *, lock_factory=None, fsync_dir=None,
-                 delivery_uid=None, delivery_gid=None, geteuid=None, chown=None):
+                 delivery_uid=None, delivery_gid=None, geteuid=None, chown=None,
+                 signal_dir=None, consumed_signal_dir=None):
         self.root = Path(root)
+        # Poller<->executor separation: the signal and the consumed
+        # confirmation may live in shared directories outside this
+        # service's private state root (provisioned per runbook §2.3:
+        # poller writes only the signal directory, executor writes
+        # only the consumed directory, each reads the other file
+        # group-read-only). Without explicit dirs both files stay in
+        # the private root exactly as before.
+        self._signal_dir = Path(signal_dir) if signal_dir else self.root
+        self._consumed_signal_dir = (
+            Path(consumed_signal_dir) if consumed_signal_dir else self.root)
+        self._signal_shared = signal_dir is not None
+        self._consumed_signal_shared = consumed_signal_dir is not None
+        self.signal_path = self._signal_dir / "signal.json"
+        self.consumed_signal_path = (
+            self._consumed_signal_dir / "consumed-signal.json")
         self._lock_factory = lock_factory or _flock
         self._fsync_dir = fsync_dir or _fsync_dir
         self._chown = chown or getattr(os, "chown", None)
@@ -140,13 +159,17 @@ class LocalState:
             self._ensure(self.root)
             if self._root_delivery:
                 # Provisioning fixed the state directory's owner (runbook
-                # §2.3: bakata-agent); root mode delivers to that owner.
+                # §2.3: bakata-executor); root mode delivers to that owner.
                 info = self.root.stat()
                 self._delivery_uid = info.st_uid
                 if self._delivery_gid is None:
                     self._delivery_gid = info.st_gid
         for name in ("claims", "consumed", "quarantine"):
             self._ensure(self.root / name)
+        if self._signal_shared:
+            self._ensure(self._signal_dir)
+        if self._consumed_signal_shared:
+            self._ensure(self._consumed_signal_dir)
 
     def _validate_delivery_uid(self, uid):
         # With the real chown the delivery uid must be a real account;
@@ -271,7 +294,7 @@ class LocalState:
         except OSError:
             raise StateInvalid("local-custody-failed") from None
 
-    def _durable_replace(self, path, row):
+    def _durable_replace(self, path, row, *, mode=0o600):
         raw = envelope.canonical(row)
         temp = path.with_name("." + path.name + ".new")
         fd = None
@@ -280,7 +303,12 @@ class LocalState:
         for attempt in range(2):
             try:
                 fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
-                             | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                             | getattr(os, "O_NOFOLLOW", 0), mode)
+                if os.name == "posix":
+                    # The unit UMask (0077) would strip the group-read
+                    # bit the shared signal/confirmation files need;
+                    # pin the exact requested mode on the temp file.
+                    os.fchmod(fd, mode)
                 break
             except FileExistsError:
                 if attempt == 1:
@@ -314,10 +342,21 @@ class LocalState:
         raw = self._read(path)
         if raw is None:
             return None
-        row = envelope.json_object(raw)
+        try:
+            row = envelope.json_object(raw)
+        except envelope.Invalid:
+            # Truncated/corrupt custody (signal, consumed-signal,
+            # high-water, ...) is invalid local state, never a raw
+            # envelope.Invalid escaping to callers that only map
+            # StateError to a closed local outcome.
+            raise StateInvalid("invalid-local-object") from None
         if set(row) != set(fields) or row.get("schema") != schema:
             raise StateInvalid("invalid-local-object")
-        if envelope.canonical(row) != raw:
+        try:
+            canonical = envelope.canonical(row)
+        except envelope.Invalid:
+            raise StateInvalid("invalid-local-object") from None
+        if canonical != raw:
             raise StateInvalid("invalid-local-object")
         return row
 
@@ -437,7 +476,7 @@ class LocalState:
         self._durable_replace(self.root / "poller-signal.json", clean)
 
     def local_signal(self):
-        row = self._row(self.root / "signal.json", SIGNAL_SCHEMA,
+        row = self._row(self.signal_path, SIGNAL_SCHEMA,
                         _signal_fields())
         if row is None:
             return None
@@ -450,7 +489,15 @@ class LocalState:
             raise StateInvalid("invalid-local-signal-record")
         clean = dict(row, schema=SIGNAL_SCHEMA)
         _validate_signal_row(clean)
-        self._durable_replace(self.root / "signal.json", clean)
+        # Shared signal file: world-readable (0644) so the executor
+        # UID can read it through the signal directory's other-x bit
+        # without any supplementary-group membership (which would
+        # also have to be denied on private configs). The content is
+        # identifiers/hashes only, never parameters or secrets.
+        # Private layout keeps the usual 0600.
+        self._durable_replace(
+            self.signal_path, clean,
+            mode=0o644 if self._signal_shared else 0o600)
 
     # --- executor-side consumed-signal custody (path-trigger gate) ---
     # ``consumed-signal.json`` mirrors the exact identity of the last
@@ -461,7 +508,7 @@ class LocalState:
     # re-validates the slot from S3 under its own session.
 
     def consumed_signal(self):
-        row = self._row(self.root / "consumed-signal.json",
+        row = self._row(self.consumed_signal_path,
                         CONSUMED_SIGNAL_SCHEMA, _consumed_signal_fields())
         if row is None:
             return None
@@ -487,7 +534,46 @@ class LocalState:
         clean["schema"] = CONSUMED_SIGNAL_SCHEMA
         clean["consumed_at"] = consumed_at
         _validate_consumed_signal_row(clean)
-        self._durable_replace(self.root / "consumed-signal.json", clean)
+        # Shared confirmation: world-readable (0644, identifiers
+        # only) so the poller UID can read it through the consumed
+        # directory's other-x bit, without write access to executor
+        # state and without supplementary-group membership.
+        self._durable_replace(
+            self.consumed_signal_path, clean,
+            mode=0o644 if self._consumed_signal_shared else 0o600)
+
+    # --- post-effect mark (receipt reconciliation diagnostic) ---
+    # Written by the runtime after the observe/stage effect returns
+    # and before the receipt is published. A later invocation that
+    # finds the entry mark can therefore tell "effect already
+    # happened" apart from "marked but never executed" when it
+    # reconciles the receipt, instead of guessing. Create-only and
+    # idempotent: an existing mark is never rewritten.
+
+    def _effect_path(self, operation_id):
+        if not envelope._matches(operation_id, envelope.HEX64):
+            raise StateInvalid("invalid-operation-id")
+        return self.root / "consumed" / ("effect-" + operation_id + ".json")
+
+    def record_effect(self, operation_id, recorded_at):
+        _stamp_string(recorded_at)
+        try:
+            self._durable_create(self._effect_path(operation_id), {
+                "schema": EFFECT_SCHEMA, "operation_id": operation_id,
+                "recorded_at": recorded_at})
+        except AlreadyConsumed:
+            return False
+        return True
+
+    def effect_recorded(self, operation_id):
+        row = self._row(self._effect_path(operation_id), EFFECT_SCHEMA,
+                        ("schema", "operation_id", "recorded_at"))
+        if row is None:
+            return False
+        if row.get("operation_id") != operation_id:
+            raise StateInvalid("invalid-effect-mark")
+        _stamp_string(row.get("recorded_at"))
+        return True
 
 
 def _poller_fields():

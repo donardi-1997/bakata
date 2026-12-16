@@ -1121,8 +1121,9 @@ class AgentRuntimeTests(unittest.TestCase):
         stored = receipt.ReceiptStore(self.s3, HOST).read(OP)["row"]
         self.assertEqual(stored["state"], "succeeded")
         self.assertIs(stored["deployment_verified"], False)
-        # Replay of the same delivery: no second execution.
-        self.assertEqual(agent.process(row)["state"], "quarantined")
+        # Replay of the same delivery: the existing receipt is
+        # reconciled (done), never a second execution.
+        self.assertEqual(agent.process(row)["state"], "done")
         self.assertEqual(len(calls), 1)
 
     def test_run_poll_ready_delivery_executes_once(self):
@@ -1141,7 +1142,7 @@ class AgentRuntimeTests(unittest.TestCase):
         first, _, _, calls = make_agent(self.s3, self.root)
         self.assertEqual(first.process(row)["state"], "succeeded")
         restarted, local, _, more_calls = make_agent(self.s3, self.root)
-        self.assertEqual(restarted.process(row)["state"], "quarantined")
+        self.assertEqual(restarted.process(row)["state"], "done")
         self.assertEqual(len(calls) + len(more_calls), 1)
         self.assertEqual(local.high_water(), (1, 1))
 
@@ -1379,9 +1380,12 @@ class SharedStateTwoUidTests(unittest.TestCase):
                           "WSL/sandbox, honest skip elsewhere")
         import pwd
         try:
-            agent_info = pwd.getpwnam("bakata-agent")
+            agent_info = pwd.getpwnam("bakata-executor")
         except KeyError:
-            agent_info = pwd.getpwnam("nobody")
+            try:
+                agent_info = pwd.getpwnam("bakata-agent")
+            except KeyError:
+                agent_info = pwd.getpwnam("nobody")
         agent_uid, agent_gid = agent_info.pw_uid, agent_info.pw_gid
         base = Path(tempfile.mkdtemp())
         os.chmod(base, 0o755)
@@ -2243,8 +2247,8 @@ class StageRuntimeTests(unittest.TestCase):
         self.assertIs(stored["execution_authorized"], False)
         self.assertIsNone(stored["reason"])
         self.assertTrue(local.consumed(OP))
-        # Replay never re-runs the executor.
-        self.assertEqual(agent.process(delivery(self.h.s3))["state"], "quarantined")
+        # Replay never re-runs the executor; it reconciles the receipt.
+        self.assertEqual(agent.process(delivery(self.h.s3))["state"], "done")
         self.assertEqual(len([p for p in self.h.releases.iterdir()
                               if p.name.startswith(SHA + "-")]), 1)
 
@@ -2261,7 +2265,7 @@ class StageRuntimeTests(unittest.TestCase):
         self.assertIsNone(stored["release_name"])
         restarted, _, _, _ = self._agent()
         self.assertEqual(restarted.process(delivery(self.h.s3))["state"],
-                         "quarantined")
+                         "done")
         self.assertEqual(len(self.h.s3.objects[slot.receipt_key(HOST, OP)]), 1)
         self.assertTrue(local.consumed(OP))
 
@@ -2354,7 +2358,7 @@ class StageRuntimeTests(unittest.TestCase):
         clock = FakeClock()
         real_local_state = state.LocalState
 
-        def fake_local_state(root):
+        def fake_local_state(root, **kwargs):
             return real_local_state(root,
                                     lock_factory=lambda path: NullHandle(),
                                     fsync_dir=lambda path: None)
@@ -2393,7 +2397,7 @@ class StageRuntimeTests(unittest.TestCase):
 
         real_local_state = state.LocalState
 
-        def fake_local_state(root):
+        def fake_local_state(root, **kwargs):
             return real_local_state(root,
                                     lock_factory=lambda path: NullHandle(),
                                     fsync_dir=lambda path: None)

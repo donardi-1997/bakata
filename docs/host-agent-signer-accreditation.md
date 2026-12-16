@@ -27,7 +27,8 @@ runbook §1–§2.5; no negociables en la ventana):
 | Rol IAM | `BakataHostAgentPoller` (`arn:aws:iam::765761474007:role/BakataHostAgentPoller`) | `BakataHostAgentExecutor` (`arn:aws:iam::765761474007:role/BakataHostAgentExecutor`) |
 | CN del certificado | `bakata-host-agent-poller-bakata-prod-4gb` | `bakata-host-agent-executor-bakata-prod-4gb` |
 | Perfil Roles Anywhere | `bakata-host-agent-poller-bakata-prod-4gb` | `bakata-host-agent-executor-bakata-prod-4gb` |
-| Duración de sesión | 900 s | 900 s |
+| Duración de sesión (TTL efectivo perfil/STS) | 900 s | 900 s |
+| Máximo IAM del rol (`MaxSessionDuration`) | 3600 s (mínimo/default IAM) | 3600 s (mínimo/default IAM) |
 | `acceptRoleSessionName` | `false` | `false` |
 
 Cuenta `765761474007`, región `us-east-1`, un único host/prefijo
@@ -64,27 +65,43 @@ chmod 0600 host-agent-ca.key
 openssl x509 -in host-agent-ca.pem -noout -fingerprint -sha256
 ```
 
-En el sandbox/destino, como `bakata-agent` (la clave privada nace y muere en
-el host; nunca viaja). Directorios de §2.3 del runbook ya aprovisionados:
+En el sandbox/destino, **cada servicio genera su clave como su propio
+UID** (la clave privada nace y muere en el host; nunca viaja): el
+poller como `bakata-poller`, el ejecutor como `bakata-executor`, y la
+unit raíz de staging conserva su propio par **root** con el mismo CN
+del ejecutor (el signer de stage se ejecuta como root con custodia
+root exclusiva, fuera del estado escribible por el agente). Directorios
+de §2.3 del runbook ya aprovisionados:
 
 ```bash
-install -d -m 0700 -o bakata-agent -g bakata-agent /etc/bakata/host-agent/pki
-for R in poller executor; do
-  runuser -u bakata-agent -- openssl req -newkey rsa:3072 -nodes -sha256 \
-    -keyout /etc/bakata/host-agent/pki/$R-client.key \
-    -out /etc/bakata/host-agent/pki/$R-client.csr \
-    -subj "/CN=bakata-host-agent-$R-bakata-prod-4gb"
-done
-chmod 0600 /etc/bakata/host-agent/pki/poller-client.key \
-           /etc/bakata/host-agent/pki/executor-client.key
+install -d -m 0751 -o root -g root /etc/bakata/host-agent/pki
+install -d -m 0700 -o bakata-poller -g bakata-poller /etc/bakata/host-agent/pki/poller
+install -d -m 0700 -o bakata-executor -g bakata-executor /etc/bakata/host-agent/pki/executor
+install -d -m 0700 -o root -g root /etc/bakata/host-agent/pki/stage
+runuser -u bakata-poller -- openssl req -newkey rsa:3072 -nodes -sha256 \
+  -keyout /etc/bakata/host-agent/pki/poller/poller-client.key \
+  -out /etc/bakata/host-agent/pki/poller/poller-client.csr \
+  -subj "/CN=bakata-host-agent-poller-bakata-prod-4gb"
+runuser -u bakata-executor -- openssl req -newkey rsa:3072 -nodes -sha256 \
+  -keyout /etc/bakata/host-agent/pki/executor/executor-client.key \
+  -out /etc/bakata/host-agent/pki/executor/executor-client.csr \
+  -subj "/CN=bakata-host-agent-executor-bakata-prod-4gb"
+openssl req -newkey rsa:3072 -nodes -sha256 \
+  -keyout /etc/bakata/host-agent/pki/stage/stage-client.key \
+  -out /etc/bakata/host-agent/pki/stage/stage-client.csr \
+  -subj "/CN=bakata-host-agent-executor-bakata-prod-4gb"
+chmod 0600 /etc/bakata/host-agent/pki/poller/poller-client.key \
+           /etc/bakata/host-agent/pki/executor/executor-client.key \
+           /etc/bakata/host-agent/pki/stage/stage-client.key
 ```
 
-De vuelta en la máquina offline, firmar un certificado por rol (seriales
-únicos del fichero de seriales de la CA, custodiado con ella; anotar cada
-serial emitido):
+De vuelta en la máquina offline, firmar un certificado por par de
+claves (seriales únicos del fichero de seriales de la CA, custodiado
+con ella; anotar cada serial emitido — stage lleva el CN del ejecutor
+con serial distinto):
 
 ```bash
-for R in poller executor; do
+for R in poller executor stage; do
   openssl x509 -req -sha256 \
     -in $R-client.csr -CA host-agent-ca.pem -CAkey host-agent-ca.key \
     -CAcreateserial -days <LEAF_DIAS> -out $R-client.pem
@@ -95,16 +112,20 @@ Instalar solo los certificados públicos en el host (la CSR ya no hace falta;
 destruir las copias temporales de la máquina offline tras verificar):
 
 ```bash
-install -m 0644 -o bakata-agent -g bakata-agent poller-client.pem \
-  /etc/bakata/host-agent/pki/poller-client.pem
-install -m 0644 -o bakata-agent -g bakata-agent executor-client.pem \
-  /etc/bakata/host-agent/pki/executor-client.pem
+install -m 0644 -o bakata-poller -g bakata-poller poller-client.pem \
+  /etc/bakata/host-agent/pki/poller/poller-client.pem
+install -m 0644 -o bakata-executor -g bakata-executor executor-client.pem \
+  /etc/bakata/host-agent/pki/executor/executor-client.pem
+install -m 0644 -o root -g root stage-client.pem \
+  /etc/bakata/host-agent/pki/stage/stage-client.pem
 install -m 0644 -o root -g root host-agent-ca.pem \
   /etc/bakata/host-agent/pki/host-agent-ca.pem
-for R in poller executor; do
-  openssl verify -CAfile /etc/bakata/host-agent/pki/host-agent-ca.pem \
-    /etc/bakata/host-agent/pki/$R-client.pem
-  openssl x509 -in /etc/bakata/host-agent/pki/$R-client.pem -noout \
+openssl verify -CAfile /etc/bakata/host-agent/pki/host-agent-ca.pem \
+  /etc/bakata/host-agent/pki/poller/poller-client.pem \
+  /etc/bakata/host-agent/pki/executor/executor-client.pem \
+  /etc/bakata/host-agent/pki/stage/stage-client.pem
+for F in poller/poller-client.pem executor/executor-client.pem stage/stage-client.pem; do
+  openssl x509 -in /etc/bakata/host-agent/pki/$F -noout \
     -subject -serial -dates -fingerprint -sha256
 done
 ```
@@ -129,16 +150,29 @@ El bundle que se sube a AWS es el PEM público de la CA (más intermedios si
 los hubiera; con la raíz de §1.1 basta la raíz). Se crea **deshabilitado**.
 
 Preflight de versión de AWS CLI (obligatorio, antes de crear el anchor):
-registrar `aws --version` en el expediente y comprobar que la sinopsis de
-`create-trust-anchor` lista `--no-crl-dp-revocation-enabled`. Si el CLI
-instalado no la lista, STOP explícito: actualizar el CLI antes de crear el
-anchor; no seguir con el JSON como sustituto silencioso salvo decisión
-registrada de DP previa, como ya dice el párrafo de la bandera CRL de abajo.
+registrar `aws --version` en el expediente y comprobar **explícitamente**
+las dos cosas, en este orden y antes de preparar ningún JSON: (1) que
+`aws rolesanywhere create-trust-anchor help` termina con éxito
+(`rc == 0` capturado en la misma línea, nunca fiado a un pipeline cuyo
+fallo se pierda), y (2) que su salida lista
+`--no-crl-dp-revocation-enabled`. Si cualquiera de las dos falla, el
+procedimiento sale **no-cero antes de preparar el JSON o crear el
+anchor**; no seguir con el JSON como sustituto silencioso salvo
+decisión registrada de DP previa, como ya dice el párrafo de la
+bandera CRL de abajo.
 
 ```bash
 aws --version  # registrar la versión exacta en el expediente
-aws rolesanywhere create-trust-anchor help | \
-  grep -F -- '--no-crl-dp-revocation-enabled'
+rc=0; aws rolesanywhere create-trust-anchor help \
+  > /tmp/bakata-ta-help.txt 2>&1 || rc=$?
+if [ "$rc" -ne 0 ]; then
+  echo "STOP: create-trust-anchor help falló (rc=$rc); no crear el anchor"
+  exit 1
+fi
+grep -Fq -- '--no-crl-dp-revocation-enabled' /tmp/bakata-ta-help.txt || {
+  echo "STOP: el CLI no lista --no-crl-dp-revocation-enabled; actualizar antes de crear el anchor"
+  exit 1
+}
 python3 - <<'PY'
 import json, pathlib
 pem = pathlib.Path("/etc/bakata/host-agent/pki/host-agent-ca.pem").read_text()
@@ -201,11 +235,11 @@ for role in ("poller", "executor"):
 PY
 aws iam create-role --role-name BakataHostAgentPoller \
   --assume-role-policy-document file:///tmp/bakata-poller-trust.json \
-  --max-session-duration 900 \
+  --max-session-duration 3600 \
   --query 'Role.[RoleName,Arn,MaxSessionDuration]' --output table
 aws iam create-role --role-name BakataHostAgentExecutor \
   --assume-role-policy-document file:///tmp/bakata-executor-trust.json \
-  --max-session-duration 900 \
+  --max-session-duration 3600 \
   --query 'Role.[RoleName,Arn,MaxSessionDuration]' --output table
 aws iam put-role-policy --role-name BakataHostAgentPoller \
   --policy-name bakata-host-agent-poller-v1 \
@@ -224,8 +258,13 @@ aws iam get-role-policy --role-name BakataHostAgentExecutor \
   --policy-name bakata-host-agent-executor-v1 --output json
 ```
 
-PASS de readback: `MaxSessionDuration=900`; trust con principal
-`rolesanywhere.amazonaws.com`, `aws:SourceAccount=765761474007`,
+PASS de readback: `MaxSessionDuration=3600` — es el **máximo IAM del
+rol** (mínimo y valor por defecto de IAM; un máximo de 900 ni siquiera
+puede crearse) y **no** es el TTL efectivo: la duración efectiva de
+sesión es la del perfil de §1.4, 900 s. Trust con principal
+`rolesanywhere.amazonaws.com`, acciones exactamente `sts:AssumeRole`,
+`sts:TagSession` y `sts:SetSourceIdentity` (mismo servicio, CN y
+anchor; no amplían ningún permiso S3), `aws:SourceAccount=765761474007`,
 `aws:PrincipalTag/x509Subject/CN` exacto por rol y `aws:SourceArn` = anchor
 de §1.2 en ambos; policy inline idéntica (JSON canónico) a la de la
 propuesta. Comparar con `host_agent_iam.py` offline antes de crear nada.
@@ -235,74 +274,79 @@ de `pending_bucket_guards_not_applied` en la propuesta:
 `DenyForeignHostAgentWriter`, `DenyNonConditionalHostAgentWrite`,
 `DenyUnencryptedHostAgentWrite`, `DenyHostAgentDeletion`,
 `DenyHostAgentSlotOverwrite`, `DenyForeignHostAgentArtifactWriter`.
-Esqueleto obligatorio `get-bucket-policy` → merge conservando las guardas
-existentes → `put-bucket-policy`, sobre el bucket literal de la propuesta
-(campo `bucket`). Si el JSON aprobado de guardas no está en el expediente,
-STOP explícito: no se aplica ninguna Deny y no se habilita ningún perfil.
-El `merged` se borra antes del merge y el `put-bucket-policy` va encadenado
-al éxito del Python, para que un STOP del merge nunca pueda reaplicar un
-merged rancio de un intento anterior.
+
+**Fallo cerrado ante cualquier error de lectura o validación** (el
+merge nunca puede borrar una guarda): si el JSON aprobado de guardas
+no está en el expediente, STOP explícito sin ningún `put`. Si
+`get-bucket-policy` falla por cualquier motivo (AccessDenied incluido)
+o devuelve salida vacía o inválida, STOP igualmente: **nunca** se
+sustituye la política previa por una vacía. Se exige una política
+previa válida (JSON con `Version` y lista `Statement` no vacía, Sids
+únicos) y las seis Deny aprobadas validadas **por contenido completo**
+de cada statement (`Effect: Deny`, principal/acción/recurso), no solo
+por Sid; un Sid requerido ya presente con contenido distinto es un
+conflicto que aborta sin escribir. La secuencia completa —
+lectura → validación → merge → escritura → readback — va encadenada
+con `&&` dentro de un directorio temporal **exclusivo** recién creado
+(`mktemp -d`, borrado al salir): un `merged` rancio de un intento
+anterior no puede existir ni re-aplicarse. El merge y la verificación
+son la herramienta offline `infra/host-agent/host_agent_bucket_guards.py`
+(tests en `scripts/test_bci_host_agent_bucket_guards.py`: AccessDenied,
+salida vacía y conflicto de Sid producen cero puts).
+
+El fichero de guardas aprobadas del expediente
+(`bucket-guards.approved.json`) es un documento
+`{"Version":"2012-10-17","Statement":[…seis statements completos…]}`
+revisado antes de la ventana desde las descripciones de
+`pending_bucket_guards_not_applied` (la propuesta solo enumera nombres
+y alcance; el contenido completo aprobado vive en ese fichero, fuera
+de Git). Sin ese fichero, STOP: no se aplica ninguna Deny y no se
+habilita ningún perfil.
 
 ```bash
 BUCKET=bakata-control-storage-packagebucket-e2v3ayi3y7c3  # propuesta: "bucket"
 BUCKET_GUARDS_JSON="<EXPEDIENTE>/bucket-guards.approved.json"
-export BUCKET BUCKET_GUARDS_JSON
-if [ ! -f "$BUCKET_GUARDS_JSON" ]; then
-  echo "STOP: $BUCKET_GUARDS_JSON no está en el expediente; no aplicar Deny"
-else
-  aws s3api get-bucket-policy --bucket "$BUCKET" \
-    --query Policy --output text > /tmp/bakata-bucket-before.json || \
-    printf '{"Version":"2012-10-17","Statement":[]}\n' \
-      > /tmp/bakata-bucket-before.json
-  rm -f /tmp/bakata-bucket-merged.json
-  python3 - <<'PY' && aws s3api put-bucket-policy --bucket "$BUCKET" \
-    --policy file:///tmp/bakata-bucket-merged.json
-import json, os, pathlib
-before = json.loads(pathlib.Path(
-    "/tmp/bakata-bucket-before.json").read_text() or "{}")
-guards_doc = json.loads(pathlib.Path(
-    os.environ["BUCKET_GUARDS_JSON"]).read_text())
-guards = guards_doc["Statement"] \
-    if isinstance(guards_doc, dict) and "Statement" in guards_doc \
-    else guards_doc
-required = ["DenyForeignHostAgentWriter",
-            "DenyNonConditionalHostAgentWrite",
-            "DenyUnencryptedHostAgentWrite", "DenyHostAgentDeletion",
-            "DenyHostAgentSlotOverwrite",
-            "DenyForeignHostAgentArtifactWriter"]
-before.setdefault("Version", "2012-10-17")
-statements = before.setdefault("Statement", [])
-by_sid = {stmt.get("Sid"): stmt for stmt in statements}
-for guard in guards:  # merge: nunca sustituir ni borrar guardas previas
-    sid = guard.get("Sid")
-    if sid not in required:
-        raise SystemExit(f"STOP: Sid no previsto en la propuesta: {sid!r}")
-    if sid in by_sid and by_sid[sid] != guard:
-        raise SystemExit(
-            f"STOP: {sid} ya existe con contenido distinto; no sobrescribir")
-    if sid not in by_sid:
-        statements.append(guard)
-        by_sid[sid] = guard
-missing = [sid for sid in required if sid not in by_sid]
-if missing:
-    raise SystemExit(f"STOP: faltan guardas aprobadas: {missing}")
-pathlib.Path("/tmp/bakata-bucket-merged.json").write_text(
-    json.dumps(before))
-PY
-  aws s3api get-bucket-policy --bucket "$BUCKET" \
-    --query Policy --output text > /tmp/bakata-bucket-after.json
-  python3 -m json.tool /tmp/bakata-bucket-after.json \
-    > /tmp/bakata-bucket-after-pretty.json
-  python3 -m json.tool /tmp/bakata-bucket-merged.json \
-    > /tmp/bakata-bucket-merged-pretty.json
-  diff -u /tmp/bakata-bucket-merged-pretty.json \
-          /tmp/bakata-bucket-after-pretty.json
+WORK=$(mktemp -d /tmp/bakata-bucket-guards.XXXXXX) || {
+  echo "STOP: no se pudo crear el directorio temporal exclusivo"; exit 1; }
+trap 'rm -rf "$WORK"' EXIT
+if [ ! -f "$BUCKET_GUARDS_JSON" ] || [ ! -s "$BUCKET_GUARDS_JSON" ]; then
+  echo "STOP: $BUCKET_GUARDS_JSON no está (o está vacío) en el expediente; no aplicar Deny"
+  exit 1
 fi
+aws s3api get-bucket-policy --bucket "$BUCKET" \
+  --query Policy --output text > "$WORK/before.json" || {
+  echo "STOP: get-bucket-policy falló; no sustituir la política previa ni aplicar Deny"
+  exit 1
+}
+[ -s "$WORK/before.json" ] || {
+  echo "STOP: get-bucket-policy devolvió salida vacía; abortar sin put"
+  exit 1
+}
+python3 infra/host-agent/host_agent_bucket_guards.py merge \
+  --before "$WORK/before.json" --guards "$BUCKET_GUARDS_JSON" \
+  --merged "$WORK/merged.json" \
+  && aws s3api put-bucket-policy --bucket "$BUCKET" \
+    --policy "file://$WORK/merged.json" || {
+  echo "STOP: validación/merge/put falló; la política queda intacta"
+  exit 1
+}
+aws s3api get-bucket-policy --bucket "$BUCKET" \
+  --query Policy --output text > "$WORK/after.json" || {
+  echo "STOP: readback get-bucket-policy falló tras el put"
+  exit 1
+}
+python3 infra/host-agent/host_agent_bucket_guards.py verify \
+  --merged "$WORK/merged.json" --readback "$WORK/after.json" || {
+  echo "STOP: el readback no coincide por contenido con el merged"
+  exit 1
+}
+echo "PASS: Deny aplicadas; readback verificado por contenido"
 ```
 
-PASS solo si el diff de readback es vacío y el `after` conserva intactas
-todas las statements previas más las seis Deny. Sin esto, A-0 es FAIL y no
-se habilita ningún perfil.
+PASS solo si la verificación de readback sale 0: el `after` conserva
+intactas todas las statements previas y contiene las seis Deny con el
+contenido aprobado exacto. Sin esto, A-0 es FAIL y no se habilita
+ningún perfil.
 
 **Evidencia §1.3**: readbacks de ambos roles/policies, diffs contra la
 propuesta (vacíos), readback de la bucket policy con las seis Deny.
@@ -324,19 +368,35 @@ aws rolesanywhere get-profile --region us-east-1 --profile-id <POLLER_PROFILE_ID
 aws rolesanywhere get-profile --region us-east-1 --profile-id <EXECUTOR_PROFILE_ID>
 ```
 
-PASS de readback: `durationSeconds=900`, `acceptRoleSessionName=false`,
-`enabled=false`, `roleArns` con exactamente un rol (el suyo). La
-habilitación es por-role y solo en §1.7:
-`aws rolesanywhere update-profile --profile-id <ID> --enabled`.
+PASS de readback: `durationSeconds=900` (TTL efectivo de sesión),
+`acceptRoleSessionName=false`, `enabled=false`, `roleArns` con
+exactamente un rol (el suyo). La habilitación/deshabilitación es
+por-rol, solo en §1.7/§1.8, y usa los comandos dedicados con readback
+inmediato (nunca banderas de update sobre el perfil):
 
-**Evidencia §1.4**: ambos `profileId`/ARN, readback deshabilitado y, cuando
-ocurra, el `update-profile` de habilitación con fecha/hora UTC.
+```bash
+aws rolesanywhere enable-profile --region us-east-1 --profile-id <ID>
+aws rolesanywhere get-profile --region us-east-1 --profile-id <ID>  # enabled=true
+aws rolesanywhere disable-profile --region us-east-1 --profile-id <ID>
+aws rolesanywhere get-profile --region us-east-1 --profile-id <ID>  # enabled=false
+```
 
-Ojo (brecha conocida, runbook §4): el estrechamiento por `operation_id` del
-ejecutor (`render_executor_session`) aún no lo presenta el CLI al crear la
-sesión; la sesión de prueba de §1.7 y, hasta que ese cambio exista, la de
-acreditación son de cota de prefijo, no de operación exacta. No se acredita
-A-0/A-2 en vivo declarando lo contrario.
+**Evidencia §1.4**: ambos `profileId`/ARN, readback deshabilitado y,
+cuando ocurra, cada `enable-profile`/`disable-profile` con su
+readback `enabled` y fecha/hora UTC.
+
+Ojo (brecha conocida, runbook §4): el CLI **sí** presenta la session
+policy exacta por `operation_id` al proveedor (`Policy` en la llamada
+STS de `host_agent_session_policy.narrowed_s3_client`), pero el signer
+de Roles Anywhere **por sí solo no habilita** el `sts:AssumeRole`
+posterior ni garantiza que esa `Policy` se imponga: hace falta un
+proveedor/broker STS revisado que encadene la sesión del signer con
+el AssumeRole estrechado (los trusts de §1.3 ya permiten
+`sts:TagSession`/`sts:SetSourceIdentity` para esa atribución, sin
+ampliar S3). La sesión de prueba de §1.7 acredita identidad y TTL de
+cota de rol/prefijo, **no** el estrechamiento efectivo por operación.
+No se acredita A-0/A-2 en vivo declarando lo contrario, y A-12 queda
+bloqueado hasta que exista ese proveedor revisado (§2).
 
 ### 1.5 Signing helper oficial en el host 🔒 (instalación)
 
@@ -355,8 +415,9 @@ printf '%s  %s\n' "$HELPER_SHA256" "/tmp/aws_signing_helper.$HELPER_VERSION" | s
 install -m 0755 -o root -g root "/tmp/aws_signing_helper.$HELPER_VERSION" \
   /usr/local/lib/bakata-host-agent/aws_signing_helper
 sha256sum /usr/local/lib/bakata-host-agent/aws_signing_helper  # registrar
-runuser -u bakata-agent -- /usr/local/lib/bakata-host-agent/aws_signing_helper credential-process
+runuser -u bakata-poller -- /usr/local/lib/bakata-host-agent/aws_signing_helper credential-process
 # esperado: fallo sin credenciales (uso/error), jamás una sesión; registrar exit != 0
+# (repetir el ensayo sin args como bakata-executor y como root para stage)
 ```
 
 Prohibido `--no-verify-ssl` y prohibido cualquier mirror de este binario
@@ -379,8 +440,17 @@ ARN de anchor y de rol van **literales** en `signer_args` de cada config de
 rol, y el campo `trust_anchor` apunta al bundle público local de custodia
 (§1.1), que no se pasa al helper oficial:
 
-Poller (`/etc/bakata/host-agent/credentials-poller.json`, `root:bakata-agent
-0640`; el ejecutor, con sus rutas/ARN/perfil/rol y fichero `executor`):
+Tres configs, una por servicio, cada una legible solo por su UID
+(sin grupos suplementarios en ninguna unit):
+
+| Config | Propietario/modo | `role` | Clave/certificado | `credentials_file` (caché 0600) |
+|---|---|---|---|---|
+| `credentials-poller.json` | `root:bakata-poller 0640` | `poller` | `pki/poller/poller-client.*` (`bakata-poller 0600`) | `/var/lib/bakata/host-agent-poller/aws-credentials` |
+| `credentials-executor.json` | `root:bakata-executor 0640` | `executor` | `pki/executor/executor-client.*` (`bakata-executor 0600`) | `/var/lib/bakata/host-agent/aws-credentials-executor` |
+| `credentials-stage.json` | `root:root 0600` | `executor` | `pki/stage/stage-client.*` (`root 0600`, CN ejecutor) | `/var/lib/bakata/host-agent-stage/aws-credentials` (directorio `root:root 0700`, fuera del estado del agente) |
+
+La de poller (las otras dos varían solo en las rutas/ARN/perfil/rol
+de la tabla; la de stage usa la ruta y el caché de root de arriba):
 
 ```json
 {
@@ -397,11 +467,11 @@ Poller (`/etc/bakata/host-agent/credentials-poller.json`, `root:bakata-agent
     "--role-arn", "arn:aws:iam::765761474007:role/BakataHostAgentPoller",
     "--session-duration", "{ttl_seconds}"
   ],
-  "certificate": "/etc/bakata/host-agent/pki/poller-client.pem",
-  "key": "/etc/bakata/host-agent/pki/poller-client.key",
+  "certificate": "/etc/bakata/host-agent/pki/poller/poller-client.pem",
+  "key": "/etc/bakata/host-agent/pki/poller/poller-client.key",
   "trust_anchor": "/etc/bakata/host-agent/pki/host-agent-ca.pem",
   "profile_arn": "<POLLER_PROFILE_ARN>",
-  "credentials_file": "/var/lib/bakata/host-agent/aws-credentials-poller",
+  "credentials_file": "/var/lib/bakata/host-agent-poller/aws-credentials",
   "ttl_seconds": 900,
   "refresh_margin_seconds": 120,
   "region": "us-east-1"
@@ -425,8 +495,13 @@ stat -c '%n %U %a' /etc/bakata/host-agent/credentials-*.json \
   /etc/bakata/host-agent/pki/*.key /etc/bakata/host-agent/pki/*.pem
 ```
 
-Esperado: configs `root 640`, claves `bakata-agent 600`, certificados y
-bundle legibles por el agente, directorio `pki` `bakata-agent 700`.
+Esperado: configs poller/executor `root:<servicio> 640` y stage
+`root:root 600`; claves `600` de su servicio (stage: root);
+certificados y bundle legibles por su servicio; subdirectorios
+`pki/<servicio>` `700` de su servicio y `pki` `root 751` (solo
+travesía). Comprobar además la denial cruzada de §2.3 del runbook
+(`bakata-poller` no lee la config/clave/caché del ejecutor ni de
+stage, y viceversa).
 
 ### 1.7 Sesión de prueba y negativos 🔒 (habilita perfiles uno a uno)
 
@@ -434,14 +509,18 @@ Nota: no existe subcomando CLI `get-session`/`create-session` de Roles
 Anywhere (la petición va firmada con X.509); la prueba es helper +
 `sts:GetCallerIdentity` + CloudTrail. Por rol, en este orden:
 
-1. Habilitar solo ese perfil (`update-profile --enabled`, §1.4) y registrar
-   la hora UTC.
+1. Habilitar solo ese perfil (`enable-profile` + readback
+   `enabled=true`, §1.4) y registrar la hora UTC.
 2. Como el usuario de la unit, generar credenciales gestionadas (solo
-   imprime metadatos; jamás redirigir la salida a un fichero del expediente):
+   imprime metadatos; jamás redirigir la salida a un fichero del expediente).
+   El ejemplo es el poller; para el ejecutor, `bakata-executor` y su
+   config/caché. La sesión de stage se prueba como root con
+   `credentials-stage.json` en la ventana de §3.7 del runbook (mismo
+   perfil/rol ejecutor, clave root propia):
 
    ```bash
    date -u +%FT%TZ   # T_ISSUE aprox.
-   runuser -u bakata-agent -- /usr/bin/python3 \
+   runuser -u bakata-poller -- /usr/bin/python3 \
      /opt/bakata-host-agent/infra/host-agent/host_agent_credentials.py \
      ensure --config /etc/bakata/host-agent/credentials-poller.json
    date -u +%FT%TZ
@@ -453,9 +532,9 @@ Anywhere (la petición va firmada con X.509); la prueba es helper +
 
    ```bash
    env -i PATH=/usr/local/bin:/usr/bin:/bin \
-     AWS_SHARED_CREDENTIALS_FILE=/var/lib/bakata/host-agent/aws-credentials-poller \
+     AWS_SHARED_CREDENTIALS_FILE=/var/lib/bakata/host-agent-poller/aws-credentials \
      AWS_CONFIG_FILE=/dev/null \
-     runuser -u bakata-agent -- aws sts get-caller-identity \
+     runuser -u bakata-poller -- aws sts get-caller-identity \
      --region us-east-1 --output json
    ```
 
@@ -469,12 +548,14 @@ Anywhere (la petición va firmada con X.509); la prueba es helper +
    - certificado de este rol con perfil+rol del otro.
 
    Explícitamente **no** es un negativo exigido el de un certificado de CN
-   no fijado: §1.1 no emite ninguno (solo las dos hojas de CN fijado) y no
+   no fijado: §1.1 no emite ninguno (solo las hojas de CN fijado:
+   poller, ejecutor y stage-con-CN-ejecutor) y no
    debe improvisarse emisión alguna en este paso. Si en el futuro se
    quisiera ese ensayo, haría falta procedimiento propio de
    emisión/destrucción del certificado de prueba aprobado antes de la
    ventana; no se da por exigido ni por ejecutado aquí.
-5. Deshabilitar el perfil (`update-profile --no-enabled`), repetir el
+5. Deshabilitar el perfil (`disable-profile` + readback
+   `enabled=false`, §1.4), repetir el
    `ensure` de §1.7.2 tras forzar caducidad del fichero gestionado
    (borrar solo el fichero gestionado y su sidecar, nunca la clave):
    PASS si falla cerrado (`signer-failed`/`signer-unavailable`) y no quedan
@@ -493,7 +574,7 @@ en logs/expediente.
 | Acción | Procedimiento | Evidencia |
 |---|---|---|
 | Rotación rutinaria de hoja | §1.1 emitiendo **nuevo par de claves** en el host con el mismo CN (serial nuevo); instalar `<rol>-client-v2.pem/.key`; cambiar `certificate`/`key` en la config de forma atómica (fichero temporal + `install`/rename por root); `ensure` PASS; destruir la clave antigua en el host y anotar serial retirado + fecha | serial nuevo/antiguo, huellas, `ensure` PASS, fecha de destrucción |
-| Sospecha de compromiso de una hoja | `aws rolesanywhere update-profile --no-enabled` de ese rol **inmediatamente**; `aws rolesanywhere disable-trust-anchor` si el compromiso es de la CA; emitir hoja nueva con CN solo tras nueva autorización; subir `epoch` en `identity.json` antes de reactivar | hora UTC de deshabilitación, epoch nuevo, `eventID` |
+| Sospecha de compromiso de una hoja | `aws rolesanywhere disable-profile` de ese rol **inmediatamente** (+ readback `enabled=false`); `aws rolesanywhere disable-trust-anchor` si el compromiso es de la CA; emitir hoja nueva con CN solo tras nueva autorización; subir `epoch` en `identity.json` antes de reactivar | hora UTC de deshabilitación, epoch nuevo, `eventID` |
 | Revocación por CRL | Solo aplica si §1.1 habilitó DP y §1.2 lo activó en el anchor: publicar CRL nuevo con el serial revocado y comprobar que `CreateSession` falla con la hoja revocada | nº de CRL, serial revocado, ensayo de denegación |
 | Rotación de anchor | Crear anchor nuevo (§1.2) con la CA/bundle nuevos; actualizar trusts de ambos roles (`aws iam update-assume-role-policy` con el nuevo `aws:SourceArn`), el literal `--trust-anchor-arn` de ambas configs y el bundle local; probar §1.7; deshabilitar el anchor viejo | readbacks, configs con hash, ensayo PASS |
 | Sesiones ya emitidas | No son revocables individualmente: caducan en ≤900 s. Registrar la hora de compromiso y la de caducidad máxima; vigilar CloudTrail hasta entonces | ventana de exposición calculada |
@@ -502,15 +583,26 @@ en logs/expediente.
 
 Objetivo medible: con `amazon-ssm-agent` parado **y** enmascarado, sin
 credenciales SSM/SSO alcanzables por el agente, trayectoria
-`poll-signal → ejecutor (observe)` completa, y **cero** eventos SSM
+`poll-signal → .path → ejecutor (observe)` completa, y **cero** eventos SSM
 atribuibles al sandbox durante toda la ventana. Este procedimiento no se
 ejecuta sin autorización; el equivalente offline ya existe
 (`SandboxSsmDisabledTests`, flujo completo con signer fake) y acredita el
-código, no la instalación. Gates A-0…A-11 deben estar en PASS registrado
-antes de abrir esta ventana (A-2 en vivo es precisamente esta ventana unida
-a A-5/A-6); el disparo automático local poller→ejecutor sigue pendiente
-(runbook §4), así que el arranque del ejecutor en la ventana es una acción
-local del operador (`systemctl start`), nunca SSM — registrarlo como tal.
+código, no la instalación.
+
+Prerrequisitos **antes** de abrir la ventana (sin circularidad): A-0
+(roles/trusts/perfiles/Deny con readback), A-1 (paquete/SHA), A-3
+(reloj), el signer de §1 en PASS (identidad y TTL de ambos roles) y
+A-2 **offline**. El PASS **en vivo** de A-2 se recoge precisamente
+*durante* esta ventana, vía la `.path` (§2.3): no se exige antes un
+PASS que depende de la propia ventana. Los negativos SSM de A-5
+(`ssm:SendCommand` y afines) se ejecutan **fuera** de la ventana de
+cero eventos `[T_MASK, T_CLOSE]` —antes de `T_OPEN` o después de
+`T_CLOSE`—, porque dentro contaminarían el conteo que esta ventana
+debe dar exactamente cero. Y A-12 queda **bloqueado** hasta que exista
+un proveedor/broker revisado que imponga la `Policy` del CLI en el
+`sts:AssumeRole` posterior (§1.4): el signer por sí solo no lo
+habilita, y sin ese proveedor el ejecutor falla cerrado
+(`session-policy-unavailable`) sin ejecutar.
 
 ### 2.1 Apertura (registrar hora UTC en cada línea)
 
@@ -532,7 +624,8 @@ sha256sum /opt/bakata-host-agent/infra/host-agent/host_agent_cli.py \
           /etc/systemd/system/bakata-host-agent-poller@.service \
           /etc/systemd/system/bakata-host-agent-executor@.service
 systemctl is-active amazon-ssm-agent; systemctl is-enabled amazon-ssm-agent
-ls -la /root/.aws/ 2>/dev/null; ls -la /home/bakata-agent/.aws/ 2>/dev/null || true
+ls -la /root/.aws/ 2>/dev/null; \
+ls -la /home/bakata-poller/.aws/ /home/bakata-executor/.aws/ 2>/dev/null || true
 ```
 
 Pre-classificar y firmar **antes** de abrir: el `mi-*` del sandbox y los
@@ -550,11 +643,12 @@ printf 'T_MASK=%s\n' "$T_MASK" >> "$A12_MARKS_FILE"
 echo "T_MASK=$T_MASK"
 systemctl is-active amazon-ssm-agent   # esperado: inactive
 systemctl is-enabled amazon-ssm-agent  # esperado: masked
-# Credenciales del operador/root fuera del alcance del agente, en ambos $D:
-# cada copia *.accreditation-disabled se sella root:root 0600 (para rollback
-# del sandbox; no se borra nada en esta ventana). Sin esto, la copia bajo
-# /home/bakata-agent seguiría siendo legible por su propietario.
-for D in /root/.aws /home/bakata-agent/.aws; do
+# Credenciales del operador/root fuera del alcance de ambos servicios,
+# en cada $D: cada copia *.accreditation-disabled se sella root:root
+# 0600 (para rollback del sandbox; no se borra nada en esta ventana).
+# Sin esto, una copia bajo un home de servicio seguiría siendo legible
+# por su propietario.
+for D in /root/.aws /home/bakata-poller/.aws /home/bakata-executor/.aws; do
   [ -d "$D" ] || continue
   for F in credentials sso; do
     [ -e "$D/$F" ] && mv "$D/$F" "$D/$F.accreditation-disabled"
@@ -564,24 +658,20 @@ for D in /root/.aws /home/bakata-agent/.aws; do
     fi
   done
 done
-# Tests explícitos test ! -r para /root Y para /home/bakata-agent, con eco:
-runuser -u bakata-agent -- test ! -r /root/.aws/credentials.accreditation-disabled \
-  && echo "OK: /root/.aws/credentials.accreditation-disabled no legible por bakata-agent" \
-  || echo "FAIL: /root/.aws/credentials.accreditation-disabled legible por bakata-agent"
-runuser -u bakata-agent -- test ! -r /root/.aws/sso.accreditation-disabled \
-  && echo "OK: /root/.aws/sso.accreditation-disabled no legible por bakata-agent" \
-  || echo "FAIL: /root/.aws/sso.accreditation-disabled legible por bakata-agent"
-runuser -u bakata-agent -- test ! -r /home/bakata-agent/.aws/credentials.accreditation-disabled \
-  && echo "OK: /home/bakata-agent/.aws/credentials.accreditation-disabled no legible por bakata-agent" \
-  || echo "FAIL: /home/bakata-agent/.aws/credentials.accreditation-disabled legible por bakata-agent"
-runuser -u bakata-agent -- test ! -r /home/bakata-agent/.aws/sso.accreditation-disabled \
-  && echo "OK: /home/bakata-agent/.aws/sso.accreditation-disabled no legible por bakata-agent" \
-  || echo "FAIL: /home/bakata-agent/.aws/sso.accreditation-disabled legible por bakata-agent"
-# Sin enmascarar el resultado: si sandbox.env es legible, FAIL visible de ventana.
-env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-  runuser -u bakata-agent -- test ! -r /etc/bakata/host-agent/sandbox.env \
-  && echo "OK: sandbox.env no legible por bakata-agent" \
-  || echo "FAIL: sandbox.env legible por bakata-agent (FAIL de ventana)"
+# Tests explícitos test ! -r para AMBOS usuarios de servicio, con eco
+# sin enmascarar: cualquier FAIL impreso es FAIL de ventana.
+for U in bakata-poller bakata-executor; do
+  runuser -u "$U" -- test ! -r /root/.aws/credentials.accreditation-disabled \
+    && echo "OK: credentials.accreditation-disabled no legible por $U" \
+    || echo "FAIL: credentials.accreditation-disabled legible por $U"
+  runuser -u "$U" -- test ! -r /root/.aws/sso.accreditation-disabled \
+    && echo "OK: sso.accreditation-disabled no legible por $U" \
+    || echo "FAIL: sso.accreditation-disabled legible por $U"
+  env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    runuser -u "$U" -- test ! -r /etc/bakata/host-agent/sandbox.env \
+    && echo "OK: sandbox.env no legible por $U" \
+    || echo "FAIL: sandbox.env legible por $U (FAIL de ventana)"
+done
 ```
 
 La retirada de ficheros no sustituye al entorno limpio: las units ya fijan
@@ -593,13 +683,19 @@ necesitase leer `/root/.aws` o un token SSO, es FAIL inmediato (no se
 
 ### 2.3 Espera y flujo (todo dentro de una sola ventana cronometrada)
 
-Todo §2.3 corre en la misma sesión shell que §2.1–§2.2. El poller se arranca
-**antes** del `sleep` y sus ciclos durante la espera quedan registrados en
-el journal antes de publicar; la publicación va **después** de `T_FLOW`.
+Todo §2.3 corre en la misma sesión shell que §2.1–§2.2. La `.path` se
+arma **antes** que el poller (orden de instalación: PathChanged solo
+reporta cambios posteriores al armado; el rearmado del poller cubre
+el resto, pero el orden correcto sigue siendo exigible) y el poller
+se arranca **antes** del `sleep`; sus ciclos durante la espera quedan
+registrados en el journal antes de publicar; la publicación va
+**después** de `T_FLOW`.
 
 ```bash
+systemctl start bakata-host-agent-signal@sandbox.path
+systemctl is-active bakata-host-agent-signal@sandbox.path  # esperado: active (waiting)
 systemctl start bakata-host-agent-poller@sandbox.service
-echo "poller arrancado antes del sleep: $(date -u +%FT%TZ)"
+echo "path armada + poller arrancado antes del sleep: $(date -u +%FT%TZ)"
 # Espera mínima: >900 s desde T_MASK y >= 2 ciclos de sondeo del poller
 # (intervalo por defecto 120 s ±15 s) antes del primer paso del flujo.
 sleep 1171   # 901 + 2*135, holgura sobre el mínimo; registrar inicio/fin reales
@@ -617,23 +713,35 @@ echo "T_FLOW=$T_FLOW"
    fijada por VersionId+SHA-256. Registrar VersionId del slot nuevo y
    `not_before`.
 2. El poller ya está en marcha desde antes del `sleep` (no arrancarlo aquí).
-   Esperar al siguiente ciclo (≤135 s) y leer `signal.json` de §A-2 (solo
-   identificadores/hashes): PASS si `signaled=true` una vez, cero
-   claims/recibos/procesos, y una segunda lectura no re-señala.
-3. Arrancar el ejecutor localmente (acción local registrada, §2 intro):
-   `systemctl start bakata-host-agent-executor@sandbox.service`;
-   esperar a que termine la unit. PASS si: 1 ejecución, 1 versión de claim,
-   1 versión de recibo `succeeded` con `deployment_verified=false` y
-   `execution_authorized=false`, `claimed_at - not_before <= 180 s` (p95 de
-   A-6/A-7 en esta ventana con una sola muestra: registrar el valor).
-4. Segunda pasada sin tocar el slot, disparada así: esperar ≥136 s con el
-   poller en marcha (un intervalo máximo completo 120+15 s más margen) y
-   releer `signal.json` sin cambio (mismo contenido que tras el paso 2);
-   alternativa equivalente, si se registra cuál se usó: reiniciar
-   `bakata-host-agent-poller@sandbox.service`
-   (`systemctl restart bakata-host-agent-poller@sandbox.service`) y releer
-   `signal.json` sin cambio. PASS si no hay re-señal, ni 2ª ejecución, ni
-   versiones nuevas de claim/recibo (replay A-8 reducido a esta ventana).
+   Esperar al siguiente ciclo (≤135 s) y leer `signal.json` (solo
+   identificadores/hashes) en el directorio compartido
+   `/var/lib/bakata/host-agent-signal/`: PASS si `signaled=true` una
+   vez, cero claims/recibos/procesos del poller antes del disparo, y
+   el ejecutor **no** se arranca a mano en este paso. Mientras la
+   confirmación de consumo no llegue, el poller rearma la misma
+   identidad en ciclos siguientes (`rearmed=true`, con backoff):
+   eso es esperado y no cuenta como re-señal de una versión nueva.
+3. La `.path` ya armada dispara el ejecutor al cambiar `signal.json`
+   (esto es la recogida en vivo de A-2): comprobar en el journal que
+   quien activó `bakata-host-agent-executor@sandbox.service` fue la
+   unidad `.path` y esperar a que termine. PASS si: 1 ejecución, 1
+   versión de claim, 1 versión de recibo `succeeded` con
+   `deployment_verified=false` y `execution_authorized=false`,
+   `claimed_at - not_before <= 180 s` (p95 de A-6/A-7 en esta ventana
+   con una sola muestra: registrar el valor). Un `systemctl start`
+   manual del ejecutor solo vale como entrada explícita registrada
+   del operador; si se usa, A-2 en vivo por `.path` es FAIL aunque
+   el observe funcione.
+4. Segunda pasada sin tocar el slot: con el poller en marcha, esperar
+   ≥136 s (un intervalo máximo completo 120+15 s más margen) — tras
+   la confirmación de consumo el poller deja de rearmar (`rearmed`
+   deja de aparecer y `consumed-signal.json` nombra la identidad) —
+   y forzar un re-disparo (`systemctl start
+   bakata-host-agent-executor@sandbox.service` como arranque espurio
+   registrado, o reiniciar el poller y releer). PASS si el gate
+   responde `skipped/signal-already-consumed` antes de construir
+   sesión, sin 2ª ejecución ni versiones nuevas de claim/recibo
+   (replay A-8 reducido a esta ventana).
 5. **Stage solo si procede**: si la revisión independiente de
    `release.stage` está cerrada y §3.7 del runbook está en PASS en sandbox,
    repetir A-12 con la secuencia `observe(n) → stage(n+1) → observe(n+2)`
@@ -643,7 +751,8 @@ echo "T_FLOW=$T_FLOW"
 6. Parar poller/ejecutor y asignar `T_CLOSE` al cerrar:
 
 ```bash
-systemctl stop bakata-host-agent-poller@sandbox.service \
+systemctl stop bakata-host-agent-signal@sandbox.path \
+               bakata-host-agent-poller@sandbox.service \
                bakata-host-agent-executor@sandbox.service
 T_CLOSE=$(date -u +%FT%TZ)
 printf 'T_CLOSE=%s\n' "$T_CLOSE" >> "$A12_MARKS_FILE"
@@ -670,17 +779,43 @@ export_cloudtrail_window() {
     while :; do
       page=$((page+1))
       if [ -z "$TOKEN" ]; then NEXT=(); else NEXT=(--next-token "$TOKEN"); fi
+      # Cada página exige éxito explícito de la llamada Y JSON válido
+      # con .Events antes de tocar el acumulado: una página fallida
+      # aborta la exportación entera (return 1), nunca se omite.
       aws cloudtrail lookup-events --region us-east-1 \
         --lookup-attributes AttributeKey=EventSource,AttributeValue="$SRC" \
         --start-time "$T_MASK" --end-time "$T_CLOSE" \
         --max-results 50 "${NEXT[@]}" --output json \
-        > "$out_prefix-$SRC-page-$page.json"
-      jq -c '.Events[]?' "$out_prefix-$SRC-page-$page.json" \
-        >> "$out_prefix-$SRC-events.jsonl"
+        > "$out_prefix-$SRC-page-$page.json" || {
+        echo "FAIL: lookup-events página $page ($SRC) falló; ABORTAR acreditación"
+        return 1
+      }
+      jq -e '.Events | type == "array"' \
+        "$out_prefix-$SRC-page-$page.json" > /dev/null || {
+        echo "FAIL: página $page ($SRC) sin JSON válido/.Events; ABORTAR acreditación"
+        return 1
+      }
+      jq -c '.Events[]' "$out_prefix-$SRC-page-$page.json" \
+        >> "$out_prefix-$SRC-events.jsonl" || {
+        echo "FAIL: no se pudo acumular la página $page ($SRC); ABORTAR acreditación"
+        return 1
+      }
       TOKEN=$(jq -r '.NextToken // empty' \
-        "$out_prefix-$SRC-page-$page.json")
+        "$out_prefix-$SRC-page-$page.json") || {
+        echo "FAIL: NextToken ilegible en página $page ($SRC); ABORTAR acreditación"
+        return 1
+      }
       [ -z "$TOKEN" ] && break   # NextToken agotado: paginación completa
+      if [ "$page" -ge 10000 ]; then
+        echo "FAIL: paginación sin agotar tras $page páginas ($SRC); ABORTAR acreditación"
+        return 1
+      fi
     done
+    # El acumulado también debe ser JSONL válido línea a línea.
+    jq -c . "$out_prefix-$SRC-events.jsonl" > /dev/null || {
+      echo "FAIL: acumulado $SRC inválido; ABORTAR acreditación"
+      return 1
+    }
     echo "export=$out_prefix src=$SRC pages=$page events=$(wc -l < "$out_prefix-$SRC-events.jsonl")"
   done
 }
@@ -689,17 +824,20 @@ sleep 300   # espera de entrega de CloudTrail tras T_CLOSE antes de exportar
 PREV_HASH=""; attempt=0
 while :; do
   attempt=$((attempt+1))
-  export_cloudtrail_window "cloudtrail-export$attempt"
+  export_cloudtrail_window "cloudtrail-export$attempt" || {
+    echo "FAIL: exportación $attempt incompleta; A-12 ABORTADO, ningún PASS"
+    exit 1
+  }
   CUR_HASH=$(cat cloudtrail-export$attempt-*-events.jsonl \
     | sha256sum | cut -d' ' -f1)
   echo "cloudtrail-export$attempt sha256=$CUR_HASH"
   if [ -n "$PREV_HASH" ] && [ "$CUR_HASH" = "$PREV_HASH" ]; then
-    echo "OK: dos exportaciones consecutivas idénticas"
+    echo "OK: dos exportaciones consecutivas completas e idénticas"
     break
   fi
   if [ "$attempt" -ge 5 ]; then
-    echo "FAIL: exportaciones no estabilizadas; no declarar A12-6 PASS"
-    break
+    echo "FAIL: exportaciones no estabilizadas; A-12 ABORTADO, ningún PASS"
+    exit 1
   fi
   PREV_HASH="$CUR_HASH"
   sleep 300   # espera de entrega antes de repetir la exportación
@@ -713,7 +851,13 @@ PASS exige **0 eventos** con el `mi-*` del sandbox o con las identidades del
 agente en `[T_MASK, T_CLOSE]`, y solo se declara tras paginar
 `lookup-events` hasta agotar `NextToken` en ambas fuentes y obtener dos
 exportaciones consecutivas idénticas tras la espera de entrega (si la
-exportación no estabiliza, A12-6 no es PASS). Los eventos sobre `mi-*`
+exportación no estabiliza, A12-6 no es PASS). Una sola página fallida o
+con JSON inválido **aborta la acreditación entera** (salida no-cero del
+procedimiento): A-12 jamás puede dar PASS con una exportación fallida o
+parcial, porque comparar exportaciones incompletas fabricaría un cero
+falso. Solo se comparan exportaciones completas y estables. Los negativos
+SSM de A-5 se hacen fuera de esta ventana (§2 intro), nunca dentro.
+Los eventos sobre `mi-*`
 pre-clasificados ajenos en §2.1 se listan aparte con su justificación;
 cualquier evento del sandbox, aunque sea de mantenimiento del agente SSM,
 es FAIL porque el agente SSM debía estar parado. Factores a no confundir:
@@ -729,27 +873,29 @@ PASS de A-12 — en A-12 manda el conteo de ventana.
 |---|---|---|---|
 | A12-1 | SSM parado y enmascarado durante toda la ventana | `inactive`+`masked` en apertura, flujo y cierre | cualquier reactivación o intento de arranque |
 | A12-2 | Sin credenciales SSM/SSO alcanzables | tests `! -r` §2.2 en verde; ejecuciones solo con credenciales del helper (sidecars por rol presentes, TTL ≤900) | dependencia de `/root/.aws`, SSO, IMDS o env del operador |
-| A12-3 | Espera cumplida | poller arrancado **antes** del `sleep` de §2.3, ≥2 ciclos de sondeo en el journal de la espera (antes de `T_FLOW`), publicación solo tras `T_FLOW` y `T_FLOW - T_MASK > 900 s` | poller arrancado tras la espera, <2 ciclos, publicación antes de `T_FLOW` o flujo antes de 900 s |
-| A12-4 | Poller→señal | 1 señal por versión `ready`, 0 writes S3 del poller, 0 claims/recibos | re-señal, claim/recibo, ejecución desde el poller |
+| A12-3 | Espera cumplida | `.path` armada y poller arrancado **antes** del `sleep` de §2.3, ≥2 ciclos de sondeo en el journal de la espera (antes de `T_FLOW`), publicación solo tras `T_FLOW` y `T_FLOW - T_MASK > 900 s` | `.path`/poller arrancados tras la espera, <2 ciclos, publicación antes de `T_FLOW` o flujo antes de 900 s |
+| A12-4 | Poller→señal→`.path` (A-2 en vivo) | 1 señal nueva por versión `ready` (`rearmed` solo rearma la misma identidad sin confirmación), 0 writes S3 del poller, y el ejecutor activado por la `.path` sin arranque manual | re-señal de versión nueva, claim/recibo del poller, o ejecutor arrancado a mano para satisfacer el paso |
 | A12-5 | Ejecutor observe | ejecuciones=1, claims=1 versión, recibos=1 versión, estado cerrado correcto, ready→claim ≤180 s | cualquier desviación o 2ª ejecución en §2.3.4 |
-| A12-6 | SSM == 0 en ventana | 0 eventos atribuibles en CloudTrail (§2.4), con `NextToken` agotado en ambas fuentes y dos exportaciones consecutivas idénticas tras espera de entrega | ≥1 evento del sandbox, paginación incompleta o exportaciones sin estabilizar |
+| A12-6 | SSM == 0 en ventana | 0 eventos atribuibles en CloudTrail (§2.4), con `NextToken` agotado en ambas fuentes, cada página con éxito+JSON válido, y dos exportaciones consecutivas completas idénticas tras espera de entrega | ≥1 evento del sandbox, cualquier página fallida/incompleta, exportación abortada o sin estabilizar; negativos SSM de A-5 dentro de la ventana |
 | A12-7 | Reloj | offset ≤5 s, sin saltos en la ventana | skew >5 s en cualquier registro |
 | A12-8 | Stage (si §3.7 cerrado) | secuencia §2.3.5 con conteos 1/1/1 y `current` intacto | cualquier bloqueo por ownership/ejecución extra; si §3.7 no cerrado: FAIL por gate para stage, sin bloquear el PASS de `observe` |
 
 ### 2.6 Rollback de la ventana (ensayado, en orden inverso)
 
 ```bash
-systemctl stop bakata-host-agent-poller@sandbox.service \
+systemctl stop bakata-host-agent-signal@sandbox.path \
+               bakata-host-agent-poller@sandbox.service \
                bakata-host-agent-executor@sandbox.service
-# revocar credenciales gestionadas del host (no las claves PKI):
-runuser -u bakata-agent -- /usr/bin/python3 \
+# revocar credenciales gestionadas del host (no las claves PKI), cada
+# una como su usuario de servicio:
+runuser -u bakata-poller -- /usr/bin/python3 \
   /opt/bakata-host-agent/infra/host-agent/host_agent_credentials.py \
   revoke --config /etc/bakata/host-agent/credentials-poller.json
-runuser -u bakata-agent -- /usr/bin/python3 \
+runuser -u bakata-executor -- /usr/bin/python3 \
   /opt/bakata-host-agent/infra/host-agent/host_agent_credentials.py \
   revoke --config /etc/bakata/host-agent/credentials-executor.json
 # restaurar credenciales del sandbox y SSM solo dentro del sandbox:
-for D in /root/.aws /home/bakata-agent/.aws; do
+for D in /root/.aws /home/bakata-poller/.aws /home/bakata-executor/.aws; do
   [ -d "$D" ] || continue
   for F in credentials sso; do
     [ -e "$D/$F.accreditation-disabled" ] && mv "$D/$F.accreditation-disabled" "$D/$F"
@@ -906,10 +1052,14 @@ Se añade en esta rama `.github/workflows/dockerhub-probe.yml`:
 `docker manifest inspect` (con `timeout 120`) del índice `php@sha256:a59c…`
 ya usado por `ci.yml`, sin checkout, sin secretos y sin ejecutar suites; el
 resultado se imprime como `DOCKERHUB_PROBE_PASS`/`DOCKERHUB_PROBE_FAIL` y la
-conclusión del job es la medición: el workflow captura `rc=$?`
-inmediatamente tras el `timeout 120 docker manifest inspect ...`, antes de
-cualquier `if`; si `rc==0` imprime PASS y sale 0, y si no imprime FAIL con
-el rc real, vuelca el stderr y sale con ese rc (nada de enmascarar).
+conclusión del job es la medición: el workflow usa exactamente
+`rc=0; timeout 120 docker manifest inspect ... || rc=$?` antes de
+cualquier `if` (el shell `bash -e` por defecto abortaría el paso en un
+inspect fallido antes de un `rc=$?` en la línea siguiente, enmascarando
+el código real); si `rc==0` imprime PASS y sale 0, y si no imprime FAIL con
+el rc real (incluido 124 de timeout), vuelca el stderr y sale con ese rc
+(nada de enmascarar). El wrapper está probado offline con stub para
+0, fallo ordinario y 124, sin despachar ningún workflow.
 
 Resultado literal del intento (2026-12-16, único despacho, rama
 `feat/host-agent-signer-accreditation` en `324fcd1b`): **no ejecutable desde

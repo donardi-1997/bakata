@@ -8,7 +8,7 @@
   "bucket": "bakata-control-storage-packagebucket-e2v3ayi3y7c3",
   "host_id": "bakata-prod-4gb",
   "host_prefix": "observability/host-agent/bakata-prod-4gb/",
-  "notes": "Offline proposal only: creates no role, trust anchor, profile, certificate, bucket policy, unit or host change. Supersedes, for the Host Agent, the SSM-session trust of bakata-control-host-evidence and bakata-control-receipt-publisher (see blocked_by). The two roles are deliberately separate: a poller session cannot write a claim or receipt and cannot assume the executor role. Executor sessions are on-demand per operation and narrowed by session policy to that operation_id; the identity policy below is the maximum prefix bound, never a session grant by itself when a session policy is supplied.",
+  "notes": "Offline proposal only: creates no role, trust anchor, profile, certificate, bucket policy, unit or host change. Supersedes, for the Host Agent, the SSM-session trust of bakata-control-host-evidence and bakata-control-receipt-publisher (see blocked_by). The two roles are deliberately separate: a poller session cannot write a claim or receipt and cannot assume the executor role. Executor sessions are on-demand per operation and narrowed by session policy to that operation_id; the identity policy below is the maximum prefix bound, never a session grant by itself when a session policy is supplied. Role MaxSessionDuration is 3600 (the IAM minimum/default; 900 cannot be created): the effective 900 s TTL is the Roles Anywhere profile duration and the session-contract duration, not the role maximum. Trusts allow exactly sts:AssumeRole, sts:TagSession and sts:SetSourceIdentity under the same service/CN/anchor conditions, which widens no S3 permission.",
   "blocked_by": [
     "Owner authorization is required before creating any role, Roles Anywhere trust anchor/profile, certificate, bucket Deny guard or host unit; none is granted by this proposal.",
     "A dedicated Host Agent PKI (its own CA generation, CNs and custody) must be issued under a reviewed ceremony; the Intelligence reader CA/certificate and the SSM agent session are not reusable substitutes.",
@@ -21,7 +21,7 @@
       "role_name": "BakataHostAgentPoller",
       "role_arn": "arn:aws:iam::765761474007:role/BakataHostAgentPoller",
       "purpose": "host-agent-poller",
-      "max_session_duration_seconds": 900,
+      "max_session_duration_seconds": 3600,
       "trust_policy": {
         "Version": "2012-10-17",
         "Statement": [
@@ -32,7 +32,9 @@
               "Service": "rolesanywhere.amazonaws.com"
             },
             "Action": [
-              "sts:AssumeRole"
+              "sts:AssumeRole",
+              "sts:TagSession",
+              "sts:SetSourceIdentity"
             ],
             "Condition": {
               "StringEquals": {
@@ -73,7 +75,7 @@
       "role_name": "BakataHostAgentExecutor",
       "role_arn": "arn:aws:iam::765761474007:role/BakataHostAgentExecutor",
       "purpose": "host-agent-executor",
-      "max_session_duration_seconds": 900,
+      "max_session_duration_seconds": 3600,
       "trust_policy": {
         "Version": "2012-10-17",
         "Statement": [
@@ -84,7 +86,9 @@
               "Service": "rolesanywhere.amazonaws.com"
             },
             "Action": [
-              "sts:AssumeRole"
+              "sts:AssumeRole",
+              "sts:TagSession",
+              "sts:SetSourceIdentity"
             ],
             "Condition": {
               "StringEquals": {

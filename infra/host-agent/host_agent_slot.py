@@ -45,7 +45,16 @@ class SlotInvalid(ValueError):
 
 
 class ApprovalInvalid(ValueError):
-    """Pinned approval is missing, mismatched or unreadable; fail closed."""
+    """Pinned approval is mismatched or unverifiable; fail closed."""
+
+
+class ApprovalUnavailable(RuntimeError):
+    """Approval GET failed in transport; recoverable, never definitive.
+
+    Kept distinct from :class:`ApprovalInvalid` so the runtime can
+    leave the operation pending (no quarantine, no consumption)
+    instead of sealing a definitive outcome over a timeout.
+    """
 
 
 @dataclass(frozen=True)
@@ -189,7 +198,7 @@ class ApprovalReader:
                 Bucket=self.bucket, Key=key, VersionId=pin["version_id"],
                 ExpectedBucketOwner=self.owner, ChecksumMode="ENABLED")
         except Exception:
-            raise ApprovalInvalid("approval-unavailable") from None
+            raise ApprovalUnavailable("approval-unavailable") from None
         body = obj.get("Body")
         try:
             if (obj.get("VersionId") != pin["version_id"]
@@ -236,11 +245,15 @@ def poll_once(reader):
 
 
 def run_poll(reader, process, *, cycles=1, sleeper=time.sleep, rand=random.uniform,
-             stop=lambda: False, invalid=None):
+             stop=lambda: False, invalid=None, before_cycle=None):
     """Bounded or endless poll loop; back off on errors, interval on success.
 
     ``cycles=None`` runs until ``stop()`` (used by the systemd service).
     ``invalid`` receives the closed invalid-slot outcome for quarantine.
+    ``before_cycle`` (the CLI's credential renewal for ``run``) runs
+    before each read so a long-running unit swaps in rotated
+    credentials instead of reusing an expired session; its failure is
+    an ``unavailable`` cycle with backoff and no slot read that cycle.
     """
     attempt = 0
     results = []
@@ -249,6 +262,17 @@ def run_poll(reader, process, *, cycles=1, sleeper=time.sleep, rand=random.unifo
         if stop():
             break
         completed += 1
+        if before_cycle is not None:
+            try:
+                before_cycle()
+            except Exception:
+                results.append({"state": "unavailable",
+                                "reason": "credentials-unavailable"})
+                delay = backoff_delay(attempt, rand)
+                attempt += 1
+                if cycles is None or completed < cycles:
+                    sleeper(delay)
+                continue
         outcome = poll_once(reader)
         if outcome["state"] == "ready":
             attempt = 0

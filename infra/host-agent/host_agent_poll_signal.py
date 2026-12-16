@@ -6,10 +6,16 @@ nothing else. It never processes a delivery, never writes a claim or a
 receipt, never reads approvals or artifacts and never assumes the executor
 role. Its only outputs are two local files under the state directory:
 
-- ``signal.json`` -- written only when a ``ready`` delivery whose
-  (VersionId, ETag, SHA-256, operation, epoch/sequence) has not been
-  signaled before appears. It carries identifiers and hashes only, never
-  operation parameters.
+- ``signal.json`` -- the durable signal record. It is written when a
+  ``ready`` delivery first appears and *re-written* (same identity)
+  on later cycles while that identity is still current and the
+  executor's consumed-signal confirmation does not name it.
+  Rewriting is the rearm: ``PathChanged`` only fires on a change
+  after the watcher is armed, so a signal that pre-existed at arm
+  time, arrived while an executor oneshot was running, or whose
+  executor attempt failed recoverably (transport timeout, waiting
+  for ``not_before``) would otherwise never trigger again. It
+  carries identifiers and hashes only, never operation parameters.
 - ``poller-signal.json`` -- durable last-seen / last-signaled custody,
   written atomically (0600, file fsync, directory fsync) through
   ``host_agent_state.LocalState``.
@@ -60,8 +66,9 @@ class PollSignaler:
         wall = self._now()
         return wall.isoformat()
 
-    def _outcome(self, state_name, *, signaled, reason, seen):
-        row = {"state": state_name, "signaled": signaled, "reason": reason}
+    def _outcome(self, state_name, *, signaled, reason, seen, rearmed=False):
+        row = {"state": state_name, "signaled": signaled,
+               "rearmed": rearmed, "reason": reason}
         row.update(seen)
         return row
 
@@ -139,10 +146,45 @@ class PollSignaler:
                 and preserved["signaled_host_epoch"] == seen["host_epoch"]
                 and preserved["signaled_sequence"] == seen["sequence"]
                 and preserved["signaled_operation_id"] == seen["operation_id"])
-            if already:
+            signal_row = {
+                "host_id": self.host_id,
+                "host_epoch": seen["host_epoch"],
+                "sequence": seen["sequence"],
+                "operation_id": seen["operation_id"],
+                "version_id": current.version_id,
+                "etag": current.etag, "sha256": current.sha256,
+                "signaled_at": stamp}
+            signaled_row = {
+                "signaled_version_id": current.version_id,
+                "signaled_etag": current.etag,
+                "signaled_sha256": current.sha256,
+                "signaled_host_epoch": seen["host_epoch"],
+                "signaled_sequence": seen["sequence"],
+                "signaled_operation_id": seen["operation_id"]}
+            # The executor's durable consumed confirmation is the
+            # only thing that stops the rearm: while it does not name
+            # this exact identity, every cycle re-writes signal.json
+            # (run_poll_signal backs those rewrites off) so a lost
+            # PathChanged -- pre-existing at arm time, fired during
+            # a running oneshot, or a recoverable executor failure
+            # that left the signal pending -- always re-triggers.
+            try:
+                consumed_reader = getattr(
+                    self.local, "consumed_signal", None)
+                consumed = consumed_reader() if callable(
+                    consumed_reader) else None
+            except state_module.StateError:
+                return self._blocked_local(seen)
+            consumed_match = consumed is not None and all(
+                consumed.get(name) == signal_row.get(name) for name in (
+                    "host_id", "host_epoch", "sequence", "operation_id",
+                    "version_id", "etag", "sha256"))
+            if consumed_match:
                 try:
-                    self._persist(state_name="ready", reason=None, seen=seen,
-                                  signaled_row=preserved, stamp=stamp)
+                    self._persist(
+                        state_name="ready", reason=None, seen=seen,
+                        signaled_row=preserved if already else signaled_row,
+                        stamp=stamp)
                 except state_module.StateError:
                     return self._blocked_local(seen)
                 return self._outcome("ready", signaled=False, reason=None,
@@ -151,30 +193,18 @@ class PollSignaler:
             # the signaled identity unmarked, so the next cycle re-writes
             # the same signal file instead of losing the signal.
             try:
-                self.local.record_local_signal({
-                    "host_id": self.host_id,
-                    "host_epoch": seen["host_epoch"],
-                    "sequence": seen["sequence"],
-                    "operation_id": seen["operation_id"],
-                    "version_id": current.version_id,
-                    "etag": current.etag, "sha256": current.sha256,
-                    "signaled_at": stamp})
+                self.local.record_local_signal(signal_row)
             except state_module.StateError:
                 return self._blocked_local(seen)
-            signaled_row = {
-                "signaled_version_id": current.version_id,
-                "signaled_etag": current.etag,
-                "signaled_sha256": current.sha256,
-                "signaled_host_epoch": seen["host_epoch"],
-                "signaled_sequence": seen["sequence"],
-                "signaled_operation_id": seen["operation_id"]}
             try:
-                self._persist(state_name="ready", reason=None, seen=seen,
-                              signaled_row=signaled_row, stamp=stamp)
+                self._persist(
+                    state_name="ready", reason=None, seen=seen,
+                    signaled_row=signaled_row if not already else preserved,
+                    stamp=stamp)
             except state_module.StateError:
                 return self._blocked_local(seen)
-            return self._outcome("ready", signaled=True, reason=None,
-                                 seen=seen)
+            return self._outcome("ready", signaled=not already, reason=None,
+                                 seen=seen, rearmed=already)
 
         if type(current) is dict and current.get("state") in ("idle", "suspended"):
             seen = {"version_id": current.get("version_id"),
@@ -233,6 +263,7 @@ def run_poll_signal(signaler, *, cycles=1, interval=None, sleeper=time.sleep,
                 before_cycle()
             except Exception:
                 outcome = {"state": "blocked", "signaled": False,
+                           "rearmed": False,
                            "reason": "credentials-unavailable",
                            "version_id": None, "etag": None, "sha256": None,
                            "host_epoch": None, "sequence": None,
@@ -243,8 +274,16 @@ def run_poll_signal(signaler, *, cycles=1, interval=None, sleeper=time.sleep,
         if emit is not None:
             emit(outcome)
         if outcome["state"] in ("ready", "idle", "suspended"):
-            attempt = 0
-            delay = slot.poll_interval(rand) if interval is None else interval
+            if outcome.get("rearmed"):
+                # Same identity still pending consumption: rearm
+                # again after backoff, not on the normal cadence, so
+                # a persistently failing executor attempt is retried
+                # with growing spacing instead of hammering.
+                delay = slot.backoff_delay(attempt, rand)
+                attempt += 1
+            else:
+                attempt = 0
+                delay = slot.poll_interval(rand) if interval is None else interval
         else:
             delay = slot.backoff_delay(attempt, rand)
             attempt += 1

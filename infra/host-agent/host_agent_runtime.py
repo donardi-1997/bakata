@@ -61,6 +61,21 @@ def _outcome(state, operation=None, *, reason=None, executed=False, receipt_row=
             "reason": reason, "executed": executed, "receipt": receipt_row}
 
 
+def _not_yet_valid(exc):
+    """True for the recoverable wait reason (``not_before`` in future).
+
+    A future ``not_before`` is a wait, not invalidity: the same slot
+    becomes admissible when the window opens, so it must stay pending
+    (no quarantine, no consumption) instead of being sealed forever.
+    """
+    return str(exc) == "operation-not-yet-valid"
+
+
+def _pending(operation, reason):
+    """Recoverable outcome: no receipt, no quarantine, never consumed."""
+    return _outcome("blocked", operation, reason=reason)
+
+
 class Agent:
     def __init__(self, identity, slot_reader, approval_reader, claim_store,
                  local_state, receipt_store, observe_profile, *, now, monotonic,
@@ -100,11 +115,25 @@ class Agent:
             envelope.valid_at(operation, wall, self.skew)
             mark = self.state.high_water()
         except envelope.Invalid as exc:
+            if _not_yet_valid(exc):
+                return _pending(operation, "operation-not-yet-valid")
             return self._quarantine(str(exc), delivery)
         except state_module.StateError:
             return _outcome("blocked", operation, reason="local-state-invalid")
         if mark is not None and not envelope.newer(operation, *mark):
-            return self._quarantine("replay-or-regression", delivery)
+            # Replay of an operation this host already consumed is
+            # not a fresh replay: fall through to the guard, where
+            # the existing receipt / entry mark is reconciled first
+            # (never a second claim or effect). Only an older
+            # operation with no own entry mark is quarantined here.
+            try:
+                own_consumed = self.state.consumed(
+                    operation["operation_id"])
+            except state_module.StateError:
+                return _outcome("blocked", operation,
+                                reason="local-state-invalid")
+            if not own_consumed:
+                return self._quarantine("replay-or-regression", delivery)
         try:
             with self.state.guard():
                 return self._locked(delivery)
@@ -171,7 +200,10 @@ class Agent:
         operation = delivery.operation
         try:
             fresh = self.slot.read()
-        except (slot.SlotUnavailable, slot.SlotInvalid):
+        except slot.SlotUnavailable:
+            # Transport re-read failure is recoverable: stay pending.
+            return _pending(operation, "slot-unavailable")
+        except slot.SlotInvalid:
             return self._quarantine("slot-unreadable", delivery)
         if (not isinstance(fresh, slot.Delivery)
                 or fresh.version_id != delivery.version_id
@@ -182,8 +214,11 @@ class Agent:
             mark = self.state.high_water()
         except state_module.StateError:
             return _outcome("blocked", operation, reason="local-state-invalid")
-        if mark is not None and not envelope.newer(operation, *mark):
-            return self._quarantine("replay-or-regression", delivery)
+        # The replay check itself is deferred until after the
+        # existing-receipt / entry-mark reconciliation below: an own
+        # consumed operation reconciles its receipt instead of being
+        # quarantined as a replay (the high-water was legitimately
+        # advanced by its own first attempt).
         profile = operation["parameters"].get("profile")
         if operation["type"] == catalog.OBSERVE:
             if not catalog.profile_supported(profile):
@@ -200,22 +235,45 @@ class Agent:
         try:
             existing = self.receipts.read(operation["operation_id"])
         except ValueError:
-            return _outcome("blocked", operation, reason="receipt-unreadable")
+            # Transport or unverifiable receipt: pending, never a
+            # silent miss that proceeds to claim/execute.
+            return _pending(operation, "receipt-unreadable")
         if existing is not None:
-            return _outcome("done", operation, reason="receipt-exists")
+            # Reconcile the existing receipt without claiming or
+            # executing again; the effect mark says whether the
+            # effect already happened before this receipt was sealed.
+            try:
+                already_executed = self._effect_recorded(
+                    operation["operation_id"])
+            except state_module.StateError:
+                return _outcome("blocked", operation,
+                                reason="local-state-invalid")
+            return _outcome("done", operation, reason="receipt-exists",
+                            executed=already_executed, receipt_row=existing)
+        # Backstop for stores/fakes whose read reports a transport
+        # miss as None: the entry mark check below still prevents any
+        # second claim or effect on a later attempt.
         try:
             if self.state.consumed(operation["operation_id"]):
                 return self._blocked_from_mark(operation)
         except state_module.StateError:
             return _outcome("blocked", operation, reason="local-state-invalid")
+        if mark is not None and not envelope.newer(operation, *mark):
+            return self._quarantine("replay-or-regression", delivery)
         try:
             approval = self.approvals.read(operation)
+        except slot.ApprovalUnavailable:
+            # Transport timeout reading the approval: pending, no
+            # claim/quarantine/consumption; a later attempt retries.
+            return _pending(operation, "approval-unavailable")
         except slot.ApprovalInvalid:
             return self._quarantine("approval-unverified", delivery)
         try:
             wall = self.clock.check()
             envelope.valid_at(operation, wall, self.skew)
         except envelope.Invalid as exc:
+            if _not_yet_valid(exc):
+                return _pending(operation, "operation-not-yet-valid")
             return self._quarantine(str(exc), delivery)
         try:
             claim = self.claims.claim(operation, delivery, approval, wall)
@@ -306,9 +364,17 @@ class Agent:
                              release_name=staged.release_name,
                              release_digest=staged.release_digest, executed=True)
 
+    def _effect_recorded(self, operation_id):
+        reader = getattr(self.state, "effect_recorded", None)
+        if not callable(reader):
+            return False
+        return bool(reader(operation_id))
+
     def _blocked_from_mark(self, operation):
         try:
             mark = self.state.read_consumed(operation["operation_id"])
+            already_executed = self._effect_recorded(
+                operation["operation_id"])
         except state_module.StateError:
             return _outcome("blocked", operation, reason="local-state-invalid")
         binding = {
@@ -322,8 +388,12 @@ class Agent:
             "approval_version_id": mark["approval_version_id"],
             "approval_sha256": mark["approval_sha256"],
         }
+        # Reconciliation receipt, never a second claim or effect.
+        # ``executed`` mirrors the durable post-effect mark: True
+        # only when a previous attempt really ran the effect.
         return self._receipt(operation, binding, "blocked",
-                             "entry-already-consumed", mark["marked_at"])
+                             "entry-already-consumed", mark["marked_at"],
+                             executed=already_executed)
 
     def _receipt(self, operation, binding, state, reason, started, *,
                  observation=None, release_name=None, release_digest=None,
@@ -331,7 +401,21 @@ class Agent:
         try:
             now = self.clock.check()
         except envelope.Invalid:
-            return _outcome("blocked", operation, reason="clock-not-synchronized")
+            return _outcome("blocked", operation,
+                            reason="clock-not-synchronized", executed=executed)
+        if executed:
+            # Durable post-effect mark *before* publishing: if the
+            # receipt publish then times out ambiguously, a later
+            # reconciliation can still prove the effect happened
+            # (and must not run it again). Best effort here -- the
+            # in-memory ``executed`` diagnostic below stays True for
+            # this attempt either way.
+            recorder = getattr(self.state, "record_effect", None)
+            if callable(recorder):
+                try:
+                    recorder(operation["operation_id"], now.isoformat())
+                except state_module.StateError:
+                    pass
         if isinstance(started, str):
             started = envelope._stamp(started)
         if started > now:
@@ -343,14 +427,21 @@ class Agent:
                                 release_name=release_name,
                                 release_digest=release_digest)
         except ValueError:
-            return _outcome("blocked", operation, reason="receipt-invalid")
+            return _outcome("blocked", operation, reason="receipt-invalid",
+                            executed=executed)
         try:
             published = self.receipts.publish(row)
         except receipt.ReceiptConflict:
-            return _outcome("blocked", operation, reason="receipt-conflict")
+            return _outcome("blocked", operation, reason="receipt-conflict",
+                            executed=executed)
         except receipt.ReceiptReconciliationRequired:
+            # Ambiguous publish after a real effect: the diagnostic
+            # keeps executed=True; the signal stays pending so the
+            # poller rearms and reconciliation (existing receipt or
+            # entry-mark receipt) closes it without re-executing.
             return _outcome("blocked", operation,
-                            reason="receipt-reconciliation-required")
+                            reason="receipt-reconciliation-required",
+                            executed=executed)
         return _outcome(row["state"], operation, reason=row["reason"],
                         executed=executed, receipt_row=published)
 

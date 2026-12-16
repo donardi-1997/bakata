@@ -1,12 +1,26 @@
 # PROPOSED template for the automatic local executor trigger. NOT installed.
 #
 # What this unit is (docs/host-agent-operations-runbook.md §2.6/§4):
-# - systemd (PID 1) watches exactly one local file, <state-dir>/signal.json,
-#   written atomically by the signal-only poller (host_agent_poll_signal.py
-#   via LocalState.record_local_signal) only when a new ready delivery
-#   appears. PathChanged on that file starts the existing unprivileged
-#   executor unit below. The poller process itself never calls systemctl,
-#   never opens a shell and never starts anything.
+# - systemd (PID 1) watches exactly one local file,
+#   /var/lib/bakata/host-agent-signal/signal.json (the poller-private
+#   signal directory's only shared file), written atomically by the
+#   signal-only poller (host_agent_poll_signal.py via
+#   LocalState.record_local_signal) when a new ready delivery appears
+#   and re-written (same identity, with backoff) on every later cycle
+#   while that identity stays current and unconsumed. PathChanged on
+#   that file starts the existing unprivileged executor unit below.
+#   The poller process itself never calls systemctl, never opens a
+#   shell and never starts anything.
+# - Real systemd semantics are *not* "a pre-existing file fires":
+#   PathChanged only reports changes after the watcher is armed. The
+#   rearm rewrite is what closes that gap -- a signal written before
+#   this unit was armed, written while an executor oneshot was
+#   running, or left pending by a recoverable executor failure is
+#   re-written by the poller's next cycle and fires then. Install
+#   order still matters: arm this .path *before* starting the poller
+#   (runbook §2.6). At startup the executor gate also reads any
+#   pre-existing signal file directly, so its content is found even
+#   if the change event itself was missed.
 # - %i propagates verbatim to the executor instance: %i selects the same
 #   optional environment file (e.g. "sandbox") for both units; it is not a
 #   host identity (host_id/epoch come only from
@@ -30,10 +44,12 @@
 #   (deleting/replacing it is itself a PathChanged event and would
 #   re-trigger this unit). After a definitive outcome the executor
 #   records the consumed identity durably in consumed-signal.json
-#   (0600, file+dir fsync; host_agent_state.mark_signal_consumed), and
+#   (in /var/lib/bakata/host-agent-consumed, group-readable by the
+#   poller, file+dir fsync; host_agent_state.mark_signal_consumed), and
 #   its poll gate then no-ops a re-fire for the same unchanged signal
-#   before building any S3 client. The PollSignaler rewrites signal.json
-#   only for a new ready identity, which is the next legitimate trigger.
+#   before building any S3 client. The PollSignaler stops re-writing
+#   once that confirmation names the identity; while it does not, the
+#   backoff rearm is the next legitimate trigger.
 # - No `AccuracySec` directive in [Path]: systemd 255 ignores that key
 #   there (`systemd-analyze verify` on a temp copy warned "Unknown key
 #   name 'AccuracySec' in section 'Path', ignoring"), so it is absent
@@ -52,7 +68,7 @@ Description=Bakata Host Agent automatic executor trigger (%i) - poller signal pa
 Documentation=file:/opt/bakata-host-agent/README.md
 
 [Path]
-PathChanged=/var/lib/bakata/host-agent/signal.json
+PathChanged=/var/lib/bakata/host-agent-signal/signal.json
 Unit=bakata-host-agent-executor@%i.service
 
 [Install]

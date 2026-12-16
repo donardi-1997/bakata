@@ -706,11 +706,13 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertIs(agent.claims.client, wrapper)
         self.assertIs(agent.receipts.client, wrapper)
         self.assertIs(agent.slot.client, self.s3)
-        # Replay: quarantined before any second policy ask or execution.
+        # Replay: the existing receipt is reconciled through a second
+        # ask for the *same* operation's exact policy; no execution.
         replay = agent.process(slot.SlotReader(self.s3, HOST).read())
-        self.assertEqual(replay["state"], "quarantined")
+        self.assertEqual(replay["state"], "done")
         self.assertEqual(calls, [OP_A])
-        self.assertEqual(len(policies), 1)
+        self.assertEqual(len(policies), 2)
+        self.assertEqual(policies[1], policies[0])
         self.assertTrue(local.consumed(OP_A))
 
     def test_missing_or_failing_factory_blocks_without_claim(self):
@@ -850,7 +852,7 @@ class CliWiringTests(unittest.TestCase):
         clock = FakeClock()
         real_local_state = state.LocalState
 
-        def fake_local_state(path):
+        def fake_local_state(path, **kwargs):
             return real_local_state(
                 path, lock_factory=lambda p: NullHandle(),
                 fsync_dir=lambda p: None)

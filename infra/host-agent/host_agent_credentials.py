@@ -30,11 +30,13 @@ files are removed. Only metadata (role, expiry, access-key id) is ever
 printed. This module imports no AWS SDK.
 """
 import argparse
+import configparser
 import datetime as dt
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 
@@ -283,6 +285,125 @@ def _read_meta(path):
             "expires_at": expiry, "profile_arn": row.get("profile_arn")}
 
 
+def _check_credentials_custody(path):
+    """Require a regular, non-symlink managed file owned by this process.
+
+    On POSIX the mode must carry no group/other permission bit and the
+    owner must be the current effective uid: the poller, the executor
+    and the root stage unit each keep a private credentials cache, so a
+    file with wider mode or another owner is never trusted, let alone
+    fallen back from. Windows has no equivalent mode/owner contract
+    here, so only the regular-file shape is enforced (honest skip).
+    """
+    path = Path(path)
+    try:
+        info = path.lstat()
+    except OSError:
+        raise CredentialsError("credentials-unavailable") from None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise CredentialsError("credentials-custody-invalid")
+    if os.name == "posix":
+        if stat.S_IMODE(info.st_mode) & 0o077:
+            raise CredentialsError("credentials-custody-invalid")
+        geteuid = getattr(os, "geteuid", None)
+        if geteuid is not None and info.st_uid != geteuid():
+            raise CredentialsError("credentials-custody-invalid")
+    return info
+
+
+def _read_ini_terna(path):
+    """Parse the managed shared-credentials INI; require the exact terna."""
+    try:
+        raw = Path(path).read_bytes()
+    except OSError:
+        raise CredentialsError("credentials-unavailable") from None
+    if not raw or len(raw) > MAX_SIGNER_BYTES:
+        raise CredentialsError("credentials-invalid")
+    parser = configparser.RawConfigParser(strict=True)
+    try:
+        parser.read_string(raw.decode("utf-8"))
+    except (UnicodeError, configparser.Error):
+        raise CredentialsError("credentials-invalid") from None
+    if parser.sections() != ["default"]:
+        raise CredentialsError("credentials-invalid")
+    section = parser["default"]
+    values = {}
+    for ini_name, field in (("aws_access_key_id", "access_key_id"),
+                            ("aws_secret_access_key", "secret_access_key"),
+                            ("aws_session_token", "session_token")):
+        value = section.get(ini_name)
+        if (value is None or not value.strip()
+                or "\r" in value or "\n" in value):
+            raise CredentialsError("credentials-invalid")
+        values[field] = value
+    region = section.get("region")
+    if region is not None and (not region.strip() or "\r" in region
+                                or "\n" in region):
+        raise CredentialsError("credentials-invalid")
+    values["region"] = region
+    return values
+
+
+def read_managed_credentials(config_or_path, *, role=None, now=None):
+    """Read back the managed file's terna after full custody validation.
+
+    This is the *only* credential source the CLI may build sessions
+    from when a provisioned config exists: the file must exist, pass
+    the 0600/owner custody check, name the sidecar's access key, and
+    be unexpired. Any failure raises :class:`CredentialsError` --
+    callers must not fall back to any default chain.
+    """
+    if isinstance(config_or_path, (str, Path)):
+        config = load_config(config_or_path)
+    else:
+        config = validate_config(config_or_path)
+    if role is not None and role != config["role"]:
+        raise CredentialsError("invalid-provisioned-config")
+    cred_file = Path(config["credentials_file"])
+    meta = _read_meta(_meta_path(cred_file))
+    if (meta is None or meta["role"] != config["role"]
+            or meta["profile_arn"] != config["profile_arn"]):
+        raise CredentialsError("credentials-unavailable")
+    _check_credentials_custody(cred_file)
+    values = _read_ini_terna(cred_file)
+    if values["access_key_id"] != meta["access_key_id"]:
+        raise CredentialsError("credentials-invalid")
+    wall = now or dt.datetime.now(dt.timezone.utc)
+    if not isinstance(wall, dt.datetime) or wall.tzinfo is None:
+        raise CredentialsError("invalid-provisioned-config")
+    if meta["expires_at"] <= wall.astimezone(dt.timezone.utc):
+        raise CredentialsError("credentials-expired")
+    return {"role": config["role"], "profile_arn": config["profile_arn"],
+            "credentials_file": config["credentials_file"],
+            "access_key_id": values["access_key_id"],
+            "secret_access_key": values["secret_access_key"],
+            "session_token": values["session_token"],
+            "region": values["region"],
+            "expires_at": meta["expires_at"]}
+
+
+def ensure_credentials(config_or_path, *, role=None, now=None, runner=None,
+                       timeout=SIGNER_TIMEOUT_SECONDS, fsync_dir=None):
+    """Ensure fresh credentials and return the validated in-process terna.
+
+    The returned dict carries the secret values for the caller's
+    explicit boto3 ``Session`` arguments only; it must never be
+    printed. ``role`` is the caller's expected role (``poller`` for the
+    signaler, ``executor`` for the executor/stage paths) and is
+    enforced against the provisioned config before anything runs.
+    """
+    meta = ensure(config_or_path, role=role, now=now, runner=runner,
+                  timeout=timeout, fsync_dir=fsync_dir)
+    values = read_managed_credentials(config_or_path, role=role, now=now)
+    if values["access_key_id"] != meta["access_key_id"]:
+        raise CredentialsError("credentials-invalid")
+    merged = dict(meta)
+    merged.update({"secret_access_key": values["secret_access_key"],
+                   "session_token": values["session_token"],
+                   "region": values["region"]})
+    return merged
+
+
 def _revoke(config, fsync_dir):
     for path in (Path(config["credentials_file"]), _meta_path(config["credentials_file"])):
         try:
@@ -334,6 +455,18 @@ def ensure(config_or_path, *, role=None, now=None, runner=None,
             and meta["profile_arn"] == config["profile_arn"]
             and cred_file.is_file() and not cred_file.is_symlink()
             and meta["expires_at"] - wall > margin):
+        # Fail closed on bad custody or a mismatched terna instead of
+        # trusting the sidecar alone: a fresh-looking sidecar next to a
+        # group-readable or foreign-owned credentials file, or one
+        # naming a different access key, is never served.
+        try:
+            _check_credentials_custody(cred_file)
+            if _read_ini_terna(cred_file)["access_key_id"] != (
+                    meta["access_key_id"]):
+                raise CredentialsError("credentials-invalid")
+        except CredentialsError:
+            _revoke(config, fsync_dir)
+            raise
         return _metadata(config, meta["access_key_id"], meta["expires_at"])
 
     argv = _argv(config)

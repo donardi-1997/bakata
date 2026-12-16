@@ -255,8 +255,18 @@ class ReceiptStore:
             obj = self.client.get_object(
                 Bucket=self.bucket, Key=slot.receipt_key(self.host_id, operation_id),
                 ExpectedBucketOwner=self.owner, ChecksumMode="ENABLED")
-        except Exception:
-            return None
+        except Exception as exc:
+            # A definite not-found means "no receipt yet". Anything
+            # else (timeout, transport, 5xx) is recoverable
+            # unavailability, never a silent miss: the caller must
+            # not proceed as if no receipt existed.
+            response = getattr(exc, "response", None)
+            code = None
+            if type(response) is dict and type(response.get("Error")) is dict:
+                code = response["Error"].get("Code")
+            if code in ("NoSuchKey", "404"):
+                return None
+            raise ValueError("receipt-read-unavailable") from None
         body = obj.get("Body")
         try:
             size = obj.get("ContentLength")

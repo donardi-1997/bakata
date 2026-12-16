@@ -28,10 +28,23 @@ falls back to the wider base client for executor access. When the unit
 provisions ``BAKATA_HOST_AGENT_CREDENTIALS_CONFIG`` (an absolute,
 operator-fixed credentials config; see ``host_agent_credentials.py``), the
 provisioned
-signer helper is ensured before any S3 client is built and the session is
-pointed at the helper-maintained 0600 credentials file -- never at a
-default or ``/root/.aws`` file. Without that variable the legacy operator
-session behaviour is unchanged (the accredited units always set it).
+signer helper is ensured before any S3 client is built, with the
+caller's expected role enforced (``poller`` for ``poll-signal``,
+``executor`` for ``poll``/``run``/stage), and the validated terna read
+back from the helper-maintained 0600 file is passed *explicitly* to
+every boto3 ``Session`` (base S3 and STS) -- never the default chain.
+``AWS_DEFAULT_PROFILE``/``AWS_PROFILE`` and the environment/container/
+web-identity credential sources are neutralized and
+``AWS_CONFIG_FILE`` is pinned to the empty device file; IMDS stays
+disabled. A missing or custody-invalid managed file is an error with
+no fallback. Without that variable the legacy operator session
+behaviour is unchanged (the accredited units always set it). In
+``run`` the base slot client is renewed between cycles when the
+provisioned credentials rotate, exactly as ``poll-signal`` already
+did. Poller and executor keep private state/config/credential
+directories per UID; only ``signal.json`` (executor-readable) and
+``consumed-signal.json`` (poller-readable) are shared, in their own
+provisioned directories (``--signal-dir``/``--consumed-signal-dir``).
 """
 import argparse
 import datetime as dt
@@ -73,61 +86,120 @@ _ENV_CREDENTIALS_TO_REMOVE = (
     "AWS_CONTAINER_CREDENTIALS_FULL_URI",
     "AWS_WEB_IDENTITY_TOKEN_FILE",
     "AWS_PROFILE",
+    "AWS_DEFAULT_PROFILE",
 )
 
 
-def _provisioned_credentials():
-    """Ensure the provisioned signer helper; return its metadata or None."""
+def _neutralize_aws_env(credentials_file=None):
+    """Strip every ambient AWS credential source from this process.
+
+    Profile selection (both spellings), explicit keys, container and
+    web-identity endpoints all go; ``AWS_CONFIG_FILE`` is pinned to
+    the empty device file so no ambient config can redirect a
+    session, and IMDS stays disabled. The shared-credentials pointer
+    is defence in depth only: sessions are built with the helper
+    terna passed explicitly (see ``_helper_session``).
+    """
+    for name in _ENV_CREDENTIALS_TO_REMOVE:
+        os.environ.pop(name, None)
+    os.environ["AWS_CONFIG_FILE"] = os.devnull
+    os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
+    if credentials_file is not None:
+        os.environ["AWS_SHARED_CREDENTIALS_FILE"] = credentials_file
+
+
+def _provisioned_credentials(expected_role=None):
+    """Ensure the helper for ``expected_role``; return its terna or None.
+
+    The expected role is enforced against the provisioned config
+    (``poller`` for the signaler, ``executor`` for executor/stage)
+    before the signer runs, and the returned terna is read back from
+    the managed 0600 file with full custody validation. Any failure
+    raises ``CredentialsError``: there is no fallback session.
+    """
     config_path = os.environ.get(CREDENTIALS_CONFIG_ENV)
     if not config_path:
         return None
-    meta = credentials_helper.ensure(config_path)
-    os.environ["AWS_SHARED_CREDENTIALS_FILE"] = meta["credentials_file"]
-    os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
-    for name in _ENV_CREDENTIALS_TO_REMOVE:
-        os.environ.pop(name, None)
+    _neutralize_aws_env()
+    meta = credentials_helper.ensure_credentials(
+        config_path, role=expected_role)
+    _neutralize_aws_env(meta["credentials_file"])
     return meta
 
 
-def _client(profile=None):
+def _helper_session(meta, profile=None):
+    """A boto3 Session from the helper terna, never the default chain."""
     import boto3
-    from botocore.config import Config
-    meta = _provisioned_credentials()
     if meta is not None:
-        session = boto3.Session()
-    elif profile:
-        session = boto3.Session(profile_name=profile)
-    else:
-        session = boto3.Session()
+        return boto3.Session(
+            aws_access_key_id=meta["access_key_id"],
+            aws_secret_access_key=meta["secret_access_key"],
+            aws_session_token=meta["session_token"],
+            region_name=slot.REGION)
+    if profile:
+        return boto3.Session(profile_name=profile)
+    return boto3.Session()
+
+
+def _client(profile=None, expected_role=None):
+    from botocore.config import Config
+    meta = _provisioned_credentials(expected_role)
+    session = _helper_session(meta, profile)
     return session.client(
         "s3", region_name=slot.REGION,
         config=Config(connect_timeout=5, read_timeout=10,
                       retries={"total_max_attempts": 1}))
 
 
-def _default_session_policy_client_factory(host_id, profile=None):
+def _rotation_refresher(expected_role, profile, rebuild):
+    """Before-cycle hook: rebuild the base client when credentials rotate.
+
+    Used by both ``poll-signal`` and the continuous ``run`` loop.
+    The first call only records the current (access key, expiry);
+    a later change rebuilds via ``rebuild()`` so no cycle after a
+    rotation reuses the expired initial session. A missing
+    provisioned config (legacy mode) is a no-op.
+    """
+    seen = {"key": None}
+
+    def before_cycle():
+        meta = _provisioned_credentials(expected_role)
+        if meta is None:
+            return
+        key = (meta["access_key_id"], meta["expires_at"])
+        if seen["key"] is None:
+            seen["key"] = key
+            return
+        if key != seen["key"]:
+            seen["key"] = key
+            rebuild()
+
+    return before_cycle
+
+
+def _default_session_policy_client_factory(host_id, profile=None,
+                                           expected_role="executor"):
     """Lazy boto3-backed factory for the per-operation narrowed session.
 
     Nothing here runs until the runtime asks for a narrowed client for a
     concrete operation read from the slot. The provisioned-credentials
-    helper is re-ensured exactly as for the base client, an STS client is
-    built from that base session, and
-    ``host_agent_session_policy.narrowed_s3_client`` asks it to impose the
-    exact policy JSON. Any provider failure propagates as
-    ``SessionPolicyUnavailable`` and the runtime blocks (fail closed).
-    Effective enforcement also requires live STS/broker trust that the
-    current Roles Anywhere signer-only provisioning does not yet supply;
-    that remains a live-accreditation gate (runbook A-2/A-5), not a silent
-    fallback to the base client.
+    helper is re-ensured (expected role ``executor``) exactly as for the
+    base client, and the STS client is built from a session carrying
+    the helper terna explicitly -- never the default chain. The
+    factory then asks STS to impose the exact policy JSON (``Policy``
+    parameter, recorded by test fakes). That is where this CLI's part
+    ends: the Roles Anywhere signer alone does not enable the
+    subsequent ``sts:AssumeRole`` either to happen or to carry that
+    policy; effective enforcement needs a reviewed STS/broker provider
+    that chains the signer session into the narrowed AssumeRole. That
+    live provider remains an accreditation gate (runbook A-2/A-5,
+    signer doc §2), never a silent fallback to the base client.
     """
     def factory(operation):
         import boto3
         from botocore.config import Config
-        meta = _provisioned_credentials()
-        if meta is not None or not profile:
-            base_session = boto3.Session()
-        else:
-            base_session = boto3.Session(profile_name=profile)
+        meta = _provisioned_credentials(expected_role)
+        base_session = _helper_session(meta, profile)
         config = Config(connect_timeout=5, read_timeout=10,
                         retries={"total_max_attempts": 1})
 
@@ -158,10 +230,13 @@ def _agent(args, client, now, *, session_policy_client_factory=None):
         session_policy_client_factory = (
             _default_session_policy_client_factory(
                 host.host_id, getattr(args, "profile", None)))
-    local = state.LocalState(args.state_dir)
-    # Shared state root<->agent: in root mode LocalState delivers every
+    local = state.LocalState(
+        args.state_dir,
+        signal_dir=getattr(args, "signal_dir", None),
+        consumed_signal_dir=getattr(args, "consumed_signal_dir", None))
+    # Shared state root<->executor: in root mode LocalState delivers every
     # file it creates/replaces to the owner fixed by provisioning on the
-    # state directory itself (runbook §2.3, bakata-agent), so staging can
+    # state directory itself (runbook §2.3, bakata-executor), so staging can
     # never strand root-owned 0600 custody. There is intentionally no CLI
     # flag for that delivery owner either.
     # Custody defaults stay root-only and on the shared production paths;
@@ -214,22 +289,17 @@ def _run_poll_signal(args):
     object is constructed on this path.
     """
     host = identity.HostIdentity.load(args.registry)
-    local = state.LocalState(args.state_dir)
-    reader = slot.SlotReader(_client(args.profile), host.host_id)
+    local = state.LocalState(
+        args.state_dir,
+        signal_dir=getattr(args, "signal_dir", None),
+        consumed_signal_dir=getattr(args, "consumed_signal_dir", None))
+    reader = slot.SlotReader(
+        _client(args.profile, "poller"), host.host_id)
     signaler = poll_signal.PollSignaler(reader, local, now=_utcnow)
-    seen = {"key": None}
-
-    def before_cycle():
-        meta = _provisioned_credentials()
-        if meta is None:
-            return
-        key = (meta["access_key_id"], meta["expires_at"])
-        if seen["key"] is None:
-            seen["key"] = key
-            return
-        if key != seen["key"]:
-            seen["key"] = key
-            reader.client = _client(args.profile)
+    before_cycle = _rotation_refresher(
+        "poller", args.profile,
+        lambda: setattr(reader, "client",
+                        _client(args.profile, "poller")))
 
     poll_signal.run_poll_signal(
         signaler, cycles=args.cycles, interval=args.interval,
@@ -254,7 +324,13 @@ def _signal_outcome_consumes(result, signal):
     claim/local-state/receipt-read blocks without a receipt, ``skipped``
     for another unit's type) leave the signal unconsumed so a later
     start may retry; the Agent high-water/claim/entry invariants still
-    guarantee at-most-once execution either way.
+    guarantee at-most-once execution either way. Recoverable waits and
+    transport failures -- ``operation-not-yet-valid``, slot/approval/
+    receipt re-read timeouts, ambiguous claim/receipt publishes -- are
+    ``blocked`` *without* a receipt by construction in the runtime, so
+    they too leave the exact identity pending here (never quarantined
+    into consumption); a receipt-bearing reconciliation outcome
+    (``done``/``entry-already-consumed`` receipt) is what closes it.
     """
     if not isinstance(result, dict):
         return False
@@ -284,6 +360,13 @@ def _add_common(parser, *, suppress=False):
     # required check cannot see. main() enforces it for poll/run instead.
     parser.add_argument("--registry", default=default(None))
     parser.add_argument("--state-dir", default=default(state.DEFAULT_ROOT))
+    parser.add_argument("--signal-dir", default=default(None),
+                        help="shared signal directory (poller writes, "
+                             "executor reads); default: inside state dir")
+    parser.add_argument("--consumed-signal-dir", default=default(None),
+                        help="shared consumed-confirmation directory "
+                             "(executor writes, poller reads); "
+                             "default: inside state dir")
     parser.add_argument("--status-root",
                         default=default(str(observe.ObservePaths.status_root)))
     parser.add_argument("--backup-evidence", default=default(None))
@@ -381,7 +464,11 @@ def main(argv=None):
     signal_snapshot = None
     if args.command == "poll":
         try:
-            gate_local = state.LocalState(args.state_dir)
+            gate_local = state.LocalState(
+                args.state_dir,
+                signal_dir=getattr(args, "signal_dir", None),
+                consumed_signal_dir=getattr(
+                    args, "consumed_signal_dir", None))
             gate_local.consumed_signal()
             signal_snapshot = gate_local.local_signal()
             if signal_snapshot is not None and gate_local.signal_consumed(
@@ -397,7 +484,7 @@ def main(argv=None):
                 {"error": str(exc) or "local-state-invalid"}, sort_keys=True))
             return 1
     try:
-        client = _client(args.profile)
+        client = _client(args.profile, "executor")
     except credentials_helper.CredentialsError as exc:
         print(json.dumps({"error": exc.code}, sort_keys=True))
         return 1
@@ -412,8 +499,11 @@ def main(argv=None):
         # only on a definitive outcome (see _signal_outcome_consumes).
         # ``signal.json`` is deliberately left untouched: deleting or
         # replacing it would itself fire PathChanged and loop the
-        # ``.path`` unit, while the PollSignaler rewrites it only for a
-        # new ready identity and this mark makes a re-fire a no-op.
+        # ``.path`` unit, while the PollSignaler rewrites it only while
+        # this exact identity stays current and unconsumed (the rearm)
+        # and this mark makes a re-fire a no-op. Recoverable outcomes
+        # write no mark: the identity stays pending and the poller's
+        # next rearm re-triggers this unit.
         if signal_snapshot is not None and gate_local is not None and any(
                 _signal_outcome_consumes(row, signal_snapshot)
                 for row in results):
@@ -432,7 +522,20 @@ def main(argv=None):
         print(json.dumps(row, sort_keys=True), flush=True)
         return row
 
-    slot.run_poll(reader, report, cycles=None, invalid=agent.quarantine_invalid)
+    # Continuous ``run`` (combined agent and the root stage unit):
+    # renew the provisioned credentials before every cycle and swap
+    # the base slot client when they rotate, so a long-running unit
+    # never keeps reading with the expired initial 900 s session.
+    # The narrowed per-operation factory re-ensures on every delivery
+    # as well. ``--stage-only`` stays stage-only throughout.
+    before_cycle = _rotation_refresher(
+        "executor", args.profile,
+        lambda: setattr(reader, "client",
+                        _client(args.profile, "executor")))
+    slot.run_poll(reader, report, cycles=None,
+                  invalid=agent.quarantine_invalid,
+                  before_cycle=before_cycle
+                  if os.environ.get(CREDENTIALS_CONFIG_ENV) else None)
     return 0
 
 
