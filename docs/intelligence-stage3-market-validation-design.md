@@ -157,9 +157,13 @@ etapa 1, hashes de población y configuración, capa), su banda de prioridad y
 las siete dimensiones en `not_started`/`unknown`. La hoja no inventa fuentes
 ni hallazgos: el operador las completa con capturas manuales y
 `manifestFromEntry()` ensambla el manifiesto validado (con
-`suggestManifestId()` determinista). `--out` se rechaza dentro del web root
-y el archivo se escribe con permisos privados; sin `--out` se imprime por
-stdout. Las capas 2–13 se incluyen siempre: la prioridad solo ordena.
+`suggestManifestId()` determinista) solo cuando hay al menos una fuente o una
+dimensión revisada. Sin filtro se incluyen las capas 2–13 (la prioridad solo
+ordena); si se usa `--layer`, el filtro queda registrado en `queue_filter` de
+la hoja y las filas sin capa Pareto se omiten y se cuentan en
+`unrankable_skipped`. `--out` se rechaza dentro del web root y sobre enlaces;
+se escribe por archivo temporal privado + rename. Sin `--out`, el JSON va por
+stdout y el resumen por stderr.
 
 ## 5. Selección, experimentación y aprendizaje
 

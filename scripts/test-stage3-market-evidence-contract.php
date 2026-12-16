@@ -124,9 +124,20 @@ ck($worksheet['entries'][1]['priority_band'] === 'remaining_candidate', 'non-lay
 foreach (Evidence::DIMENSIONS as $dimension) {
     ck($worksheet['entries'][0]['dimensions'][$dimension] === ['status' => 'not_started', 'finding' => 'unknown', 'evidence_refs' => [], 'notes' => ''], 'worksheet invents no finding for ' . $dimension);
 }
-$blankManifest = Evidence::manifestFromEntry($worksheet['entries'][0]);
-ck(is_array($blankManifest) && $blankManifest['automated_queries'] === false, 'blank entry assembles an unauthorized manifest template');
-ck(Evidence::suggestManifestId($worksheet['entries'][0]['stage2_binding'], '2026-12-16', 'operator-a4') === $blankManifest['manifest_id'], 'manifest id is deterministic');
+ck(Evidence::manifestFromEntry($worksheet['entries'][0]) === null, 'blank template never emits a reviewed manifest');
+ck(Evidence::suggestManifestId($worksheet['entries'][0]['stage2_binding'], '2026-12-16', 'operator-a4') === Evidence::suggestManifestId($worksheet['entries'][0]['stage2_binding'], '2026-12-16', 'operator-a4'), 'manifest id is deterministic');
+$filtered = Evidence::worksheet([$queueRow('1', 1)], '2026-12-16', 'operator-a4', 1);
+ck($filtered['queue_filter'] === ['pareto_layer' => 1], 'a filtered export records its queue filter');
+ck(Evidence::worksheet([$queueRow('1', 1)], '2026-12-16', 'operator-a4')['queue_filter'] === null, 'an unfiltered export records no filter');
+$withUnrankable = Evidence::worksheet([$queueRow('1', 1), ['pareto_layer' => null]], '2026-12-16', 'operator-a4');
+ck($withUnrankable['entry_count'] === 1 && $withUnrankable['unrankable_skipped'] === 1, 'unrankable rows are skipped and reported, not fatal');
+$threw = false;
+try {
+    Evidence::worksheet([['identity' => $hash('b'), 'prequal_evaluation_id' => $hash('c'), 'population_sha256' => $hash('d'), 'stage2_config_sha256' => $hash('e'), 'pareto_layer' => '01']], '2026-12-16', 'operator-a4');
+} catch (\InvalidArgumentException) {
+    $threw = true;
+}
+ck($threw, 'non-canonical layer strings are rejected');
 $completed = $worksheet['entries'][0];
 $completed['sources'] = [$manifest['sources'][0]];
 $completed['dimensions']['demand'] = ['status' => 'reviewed', 'finding' => 'rising', 'evidence_refs' => ['gt-query-001'], 'notes' => 'Interés relativo revisado.'];

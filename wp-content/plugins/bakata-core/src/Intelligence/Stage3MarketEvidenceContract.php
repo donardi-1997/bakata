@@ -216,23 +216,32 @@ final class Stage3MarketEvidenceContract
      * @param list<array> $queueRows Rows as returned by CommercialStage2Store::listQueue()
      * @return array{schema:string,captured_on:string,operator_ref:string,entry_count:int,priority:array{pareto_1_first:int,remaining_candidate:int},entries:list<array>}
      */
-    public static function worksheet(array $queueRows, string $capturedOn, string $operatorRef): array
+    public static function worksheet(array $queueRows, string $capturedOn, string $operatorRef, ?int $layerFilter = null): array
     {
-        if (!self::date($capturedOn) || !self::token($operatorRef, 128)) {
+        if (!self::date($capturedOn) || !self::token($operatorRef, 128)
+            || ($layerFilter !== null && $layerFilter < 1)
+        ) {
             throw new \InvalidArgumentException('Invalid worksheet parameters.');
         }
         $entries = [];
         $seen = [];
+        $unrankable = 0;
         foreach ($queueRows as $row) {
             if (!is_array($row)) {
                 throw new \InvalidArgumentException('Invalid worksheet queue row.');
             }
-            $identity = (string) ($row['identity'] ?? '');
-            $prequal = (string) ($row['prequal_evaluation_id'] ?? '');
-            $population = (string) ($row['population_sha256'] ?? '');
-            $config = (string) ($row['stage2_config_sha256'] ?? '');
             $layer = $row['pareto_layer'] ?? null;
-            if (is_string($layer) && preg_match('/\A[0-9]+\z/D', $layer) === 1) {
+            if ($layer === null) {
+                // Unrankable rows are legitimate queue members (no Pareto
+                // layer): skip and report them instead of aborting the export.
+                ++$unrankable;
+                continue;
+            }
+            $identity = is_string($row['identity'] ?? null) ? $row['identity'] : '';
+            $prequal = is_string($row['prequal_evaluation_id'] ?? null) ? $row['prequal_evaluation_id'] : '';
+            $population = is_string($row['population_sha256'] ?? null) ? $row['population_sha256'] : '';
+            $config = is_string($row['stage2_config_sha256'] ?? null) ? $row['stage2_config_sha256'] : '';
+            if (is_string($layer) && preg_match('/\A[1-9][0-9]*\z/D', $layer) === 1) {
                 $layer = (int) $layer;
             }
             if (!self::hash64($identity) || !self::hash64($prequal)
@@ -271,7 +280,11 @@ final class Stage3MarketEvidenceContract
             'schema' => self::WORKSHEET_SCHEMA,
             'captured_on' => $capturedOn,
             'operator_ref' => trim($operatorRef),
+            // A filtered export is recorded so the sheet never looks like
+            // full coverage when it is not.
+            'queue_filter' => $layerFilter === null ? null : ['pareto_layer' => $layerFilter],
             'entry_count' => count($entries),
+            'unrankable_skipped' => $unrankable,
             'priority' => [
                 'pareto_1_first' => $first,
                 'remaining_candidate' => count($entries) - $first,
@@ -308,9 +321,14 @@ final class Stage3MarketEvidenceContract
         if (!is_array($binding) || !is_string($capturedOn) || !is_string($operatorRef)) {
             return null;
         }
-        return self::validate([
+        try {
+            $manifestId = self::suggestManifestId($binding, $capturedOn, $operatorRef);
+        } catch (\JsonException) {
+            return null;
+        }
+        $validated = self::validate([
             'schema' => self::SCHEMA,
-            'manifest_id' => self::suggestManifestId($binding, $capturedOn, $operatorRef),
+            'manifest_id' => $manifestId,
             'stage2_binding' => $binding,
             'captured_on' => $capturedOn,
             'operator_ref' => $operatorRef,
@@ -321,6 +339,22 @@ final class Stage3MarketEvidenceContract
             'dispatch_authorized' => false,
             'publication_authorized' => false,
         ], $capturedOn);
+        if ($validated === null) {
+            return null;
+        }
+        // A blank template is not reviewed evidence: require at least one
+        // bound source or one reviewed dimension before emitting a manifest.
+        $reviewed = false;
+        foreach ($validated['dimensions'] as $dimension) {
+            if ($dimension['status'] === 'reviewed') {
+                $reviewed = true;
+                break;
+            }
+        }
+        if ($validated['sources'] === [] && !$reviewed) {
+            return null;
+        }
+        return $validated;
     }
 
     private static function sources(mixed $value, string $asOf): ?array
