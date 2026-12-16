@@ -35,12 +35,20 @@ def _client(profile=None):
 def _agent(args, client, now):
     host = identity.HostIdentity.load(args.registry)
     local = state.LocalState(args.state_dir)
+    # Custody defaults stay root-only and on the shared production paths;
+    # there is intentionally no flag to downgrade custody_uid. The lock,
+    # journal, activation and backup checks default to the shared executor
+    # custody (bakata_prod_release_executor) inside StageExecutor.
     stage_executor = stage.StageExecutor(
         client, host.host_id,
         releases_root=Path(args.releases_root),
         current=Path(args.current),
         policy_root=Path(args.policy_root or Path(args.state_dir) / "policy"),
         executor_package=Path(args.executor_package),
+        operations_lock_path=Path(args.operations_lock),
+        journal_path=Path(args.journal),
+        activation_path=Path(args.activation),
+        backups_root=Path(args.backups_root),
         monotonic=time.monotonic, utcnow=now)
     return runtime.Agent(
         host, slot.SlotReader(client, host.host_id),
@@ -69,6 +77,10 @@ def main(argv=None):
     parser.add_argument("--current", default=str(stage.CURRENT))
     parser.add_argument("--policy-root", default=None)
     parser.add_argument("--executor-package", default=str(stage.EXECUTOR_PACKAGE))
+    parser.add_argument("--operations-lock", default=str(stage.OPS_LOCK))
+    parser.add_argument("--journal", default=str(stage.JOURNAL))
+    parser.add_argument("--activation", default=str(stage.ACTIVATION))
+    parser.add_argument("--backups-root", default=str(stage.BACKUPS_ROOT))
     commands = parser.add_subparsers(dest="command", required=True)
     poll = commands.add_parser("poll", help="run bounded poll cycles")
     poll.add_argument("--cycles", type=int, default=1)
