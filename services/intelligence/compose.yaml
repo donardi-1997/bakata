@@ -1,7 +1,9 @@
 name: bakata-intelligence
 services:
   fixture:
-    build: .
+    build:
+      context: .
+      target: fixture-ci
     network_mode: none
     read_only: true
     cap_drop: [ALL]

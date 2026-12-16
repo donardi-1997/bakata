@@ -1,7 +1,8 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "6df9ae177378b248d73140d9681b90bf403c43bceb063b337cf0075331b540b9",
+  "ci_workflow_sha256": "2dbaf39bd9f6a6825fb61da4099e743fcbe897bcff3dab98fc503ed22fdcf8a4",
   "required_steps": [
+    "Provision pinned CI test cryptography",
     "Installed runtime wrapper — native isolated transaction and rollback",
     "Intelligence acquisition — offline deterministic DOM fixture",
     "Intelligence foundation — offline adapter and observation tests",

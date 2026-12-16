@@ -88,7 +88,7 @@ class ParallelTest(unittest.TestCase):
     def test_ci_workflow_digest_rejects_unreviewed_command_changes(self):
         validate_workflow_digest(self.ci, self.manifest)
         changed = self.ci.replace(
-            "python3 -m unittest discover -s scripts -p 'test_bci_*.py' -v",
+            "\"$RUNNER_TEMP/bci-test-venv/bin/python\" -m unittest discover -s scripts -p 'test_bci_*.py' -v",
             "echo 'skip CI contracts'",
             1,
         )
