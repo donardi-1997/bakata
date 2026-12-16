@@ -228,9 +228,9 @@ def poll_once(reader):
     except SlotInvalid as exc:
         return {"state": "invalid", "reason": exc.reason,
                 "version_id": exc.version_id, "sha256": exc.sha256}
-    if delivery["operation"] is None:
-        return {"state": delivery["state"]}
-    return {"state": "ready", "delivery": delivery}
+    if isinstance(delivery, Delivery):
+        return {"state": "ready", "delivery": delivery}
+    return {"state": delivery["state"]}
 
 
 def run_poll(reader, process, *, cycles=1, sleeper=time.sleep, rand=random.uniform,

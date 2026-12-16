@@ -39,17 +39,23 @@ def _agent(args, client, now):
     # there is intentionally no flag to downgrade custody_uid. The lock,
     # journal, activation and backup checks default to the shared executor
     # custody (bakata_prod_release_executor) inside StageExecutor.
-    stage_executor = stage.StageExecutor(
-        client, host.host_id,
-        releases_root=Path(args.releases_root),
-        current=Path(args.current),
-        policy_root=Path(args.policy_root or Path(args.state_dir) / "policy"),
-        executor_package=Path(args.executor_package),
-        operations_lock_path=Path(args.operations_lock),
-        journal_path=Path(args.journal),
-        activation_path=Path(args.activation),
-        backups_root=Path(args.backups_root),
-        monotonic=time.monotonic, utcnow=now)
+    # --no-stage (unprivileged poller/executor units) wires no stage
+    # executor at all: release.stage is refused before any claim. The
+    # privileged staging unit uses --stage-only instead (see Agent).
+    if getattr(args, "no_stage", False):
+        stage_executor = None
+    else:
+        stage_executor = stage.StageExecutor(
+            client, host.host_id,
+            releases_root=Path(args.releases_root),
+            current=Path(args.current),
+            policy_root=Path(args.policy_root or stage.DEFAULT_POLICY_ROOT),
+            executor_package=Path(args.executor_package),
+            operations_lock_path=Path(args.operations_lock),
+            journal_path=Path(args.journal),
+            activation_path=Path(args.activation),
+            backups_root=Path(args.backups_root),
+            monotonic=time.monotonic, utcnow=now)
     return runtime.Agent(
         host, slot.SlotReader(client, host.host_id),
         slot.ApprovalReader(client, host.host_id),
@@ -59,34 +65,70 @@ def _agent(args, client, now):
             operation, observe.ObservePaths(status_root=args.status_root,
                                             backup_evidence_root=args.backup_evidence),
             now=now()),
-        now=now, monotonic=time.monotonic, stage_executor=stage_executor)
+        now=now, monotonic=time.monotonic, stage_executor=stage_executor,
+        stage_only=getattr(args, "stage_only", False))
 
 
 def _utcnow():
     return dt.datetime.now(dt.timezone.utc)
 
 
+def _add_common(parser, *, suppress=False):
+    """Shared options, accepted before or after the subcommand.
+
+    The systemd units place them after ``poll``/``run``; operators may put
+    them before. The subcommand copies use SUPPRESS defaults so a value
+    given in either position wins and the other position stays untouched.
+    """
+    def default(value):
+        return argparse.SUPPRESS if suppress else value
+
+    # Not argparse-required: the value may legitimately appear after the
+    # subcommand (as the systemd units pass it), which the main parser's
+    # required check cannot see. main() enforces it for poll/run instead.
+    parser.add_argument("--registry", default=default(None))
+    parser.add_argument("--state-dir", default=default(state.DEFAULT_ROOT))
+    parser.add_argument("--status-root",
+                        default=default(str(observe.ObservePaths.status_root)))
+    parser.add_argument("--backup-evidence", default=default(None))
+    parser.add_argument("--profile", default=default(None))
+    parser.add_argument("--releases-root", default=default(str(stage.RELEASES)))
+    parser.add_argument("--current", default=default(str(stage.CURRENT)))
+    parser.add_argument("--policy-root", default=default(None))
+    parser.add_argument("--executor-package",
+                        default=default(str(stage.EXECUTOR_PACKAGE)))
+    parser.add_argument("--operations-lock", default=default(str(stage.OPS_LOCK)))
+    parser.add_argument("--journal", default=default(str(stage.JOURNAL)))
+    parser.add_argument("--activation", default=default(str(stage.ACTIVATION)))
+    parser.add_argument("--backups-root",
+                        default=default(str(stage.BACKUPS_ROOT)))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--no-stage", action="store_true",
+                      default=default(False),
+                      help="wire no stage executor (unprivileged units)")
+    mode.add_argument("--stage-only", action="store_true",
+                      default=default(False),
+                      help="execute only release.stage; skip other types "
+                           "without claiming or quarantining them")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--registry", required=True)
-    parser.add_argument("--state-dir", default=state.DEFAULT_ROOT)
-    parser.add_argument("--status-root", default=str(observe.ObservePaths.status_root))
-    parser.add_argument("--backup-evidence", default=None)
-    parser.add_argument("--profile")
-    parser.add_argument("--releases-root", default=str(stage.RELEASES))
-    parser.add_argument("--current", default=str(stage.CURRENT))
-    parser.add_argument("--policy-root", default=None)
-    parser.add_argument("--executor-package", default=str(stage.EXECUTOR_PACKAGE))
-    parser.add_argument("--operations-lock", default=str(stage.OPS_LOCK))
-    parser.add_argument("--journal", default=str(stage.JOURNAL))
-    parser.add_argument("--activation", default=str(stage.ACTIVATION))
-    parser.add_argument("--backups-root", default=str(stage.BACKUPS_ROOT))
+    _add_common(parser)
     commands = parser.add_subparsers(dest="command", required=True)
     poll = commands.add_parser("poll", help="run bounded poll cycles")
+    _add_common(poll, suppress=True)
     poll.add_argument("--cycles", type=int, default=1)
-    commands.add_parser("run", help="poll until stopped")
-    commands.add_parser("status", help="print local high-water without AWS")
+    run = commands.add_parser("run", help="poll until stopped")
+    _add_common(run, suppress=True)
+    status = commands.add_parser("status",
+                                  help="print local high-water without AWS")
+    _add_common(status, suppress=True)
     args = parser.parse_args(argv)
+    if getattr(args, "no_stage", False) and getattr(args, "stage_only", False):
+        parser.error("--no-stage and --stage-only are mutually exclusive")
+    if args.command in ("poll", "run") and not args.registry:
+        parser.error("the following arguments are required: --registry")
     if args.command == "status":
         local = state.LocalState(args.state_dir)
         mark = local.high_water()

@@ -290,6 +290,38 @@ class UnitTemplateTests(unittest.TestCase):
         self.assertIn("ReadWritePaths=/var/lib/bakata/host-agent", text)
         self.assertIn("MemoryMax=192M", text)
 
+    def _execstart(self, name):
+        for line in self._text(name).splitlines():
+            if line.startswith("ExecStart="):
+                return line
+        self.fail("no ExecStart in " + name)
+
+    def test_unprivileged_units_wire_no_stage(self):
+        for name in ("bakata-host-agent@.service",
+                     "bakata-host-agent-poller@.service",
+                     "bakata-host-agent-executor@.service"):
+            execstart = self._execstart(name)
+            self.assertIn("--no-stage", execstart, name)
+            self.assertNotIn("--stage-only", execstart, name)
+            self.assertNotIn("User=root", self._text(name), name)
+
+    def test_stage_unit_is_stage_only_with_readonly_journal(self):
+        name = "bakata-host-agent-stage@.service"
+        text = self._text(name)
+        execstart = self._execstart(name)
+        self.assertIn("--stage-only", execstart)
+        self.assertNotIn("--no-stage", execstart)
+        self.assertIn("--policy-root /etc/bakata/host-agent/policy",
+                      execstart)
+        self.assertIn("User=root", text)
+        write_line = next(line for line in text.splitlines()
+                          if line.startswith("ReadWritePaths="))
+        self.assertNotIn("/var/lib/bakata/production", write_line)
+        self.assertIn("/run/lock/bakata-candidate-ops.lock", write_line)
+        read_line = next(line for line in text.splitlines()
+                         if line.startswith("ReadOnlyPaths="))
+        self.assertIn("/var/lib/bakata/production", read_line)
+
     def test_executor_unit_is_oneshot_without_timer(self):
         text = self._text("bakata-host-agent-executor@.service")
         self.assertIn("Type=oneshot", text)
@@ -312,6 +344,30 @@ class RunbookTests(unittest.TestCase):
                        "/var/lib/bakata/host-agent", "identity.json",
                        "PYTHONPATH", "Rollback", "rollback"):
             self.assertIn(needle, self.runbook)
+
+    def test_runbook_provisions_root_custody_and_stat_gates(self):
+        for needle in (
+                "install -d -m 0750 -o root -g bakata-agent "
+                "/etc/bakata/host-agent",
+                "install -d -m 0700 -o root -g root "
+                "/etc/bakata/host-agent/policy",
+                "stat -c '%n %U %a'",
+                "sudo -u bakata-agent test -r "
+                "/etc/bakata/host-agent/identity.json",
+                "sudo -u bakata-agent test ! -r "
+                "/etc/bakata/host-agent/<instancia>.env",
+                "/srv/bakata/releases",
+                "/run/lock/bakata-candidate-ops.lock",
+                "/var/backups/bakata-prod-candidate",
+                "/var/lib/bakata/production/release-journal.json",
+                "/etc/bakata/runtime-consumes-current",
+                "--stage-only", "--no-stage"):
+            self.assertIn(needle, self.runbook)
+        # The policy directory must never live under agent-writable state.
+        self.assertNotIn("/var/lib/bakata/host-agent/policy", self.runbook)
+        self.assertNotIn(
+            "install -d -m 0700 -o root -g root /etc/bakata/host-agent\n",
+            self.runbook)
 
     def test_accreditation_covers_ssm_disabled_and_pass_fail(self):
         for needle in ("PASS", "FAIL", "amazon-ssm-agent", "/root/.aws",

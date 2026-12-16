@@ -24,13 +24,13 @@ the same host lock/marker/journal (`docs/control-operations-runbook.md` §10).
 | Offline `release.stage` | `host_agent_stage.py` | One pinned artifact read by `VersionId`, bounded/validated ZIP, quota, derived manifest, root-custodied policy/executor package, verified predecessor, and promotion under the shared operations lock with journal/activation/fresh-backup gates pinned in the accreditation. Exactly one immutable release. No switch, no WordPress start, no CID consumption, no latch. |
 | Create-only receipt, no SSM fields | `host_agent_receipt.py` | `succeeded`/`blocked`/`failed`, `deployment_verified=false`, `execution_authorized=false`; stage receipts carry the accredited release name/digest. Mirrors the transport discipline of `infra/ops-control/release_receipt_transport.py` because the v1 receipt is SSM-bound. |
 | Single-use runtime | `host_agent_runtime.py` | Re-reads the current slot under the guard, checks clock/window/epoch/sequence, reads the approval pin, claims, marks the entry, executes once, seals the receipt. |
-| CLI | `host_agent_cli.py` | `poll`, `run`, `status`; no role assumption and no SSM client. |
-| systemd template (not installed) | `systemd/bakata-host-agent@.service` | Unprivileged user, hardened unit; `%i` selects an optional environment file. Observe/poller only: `/srv/bakata` is read-only here. |
-| systemd staging proposal (not installed) | `systemd/bakata-host-agent-stage@.service` | Separate privileged (root) unit for `release.stage` only: root custody, shared operations lock, writable releases/state paths. Proposal only; nothing is installed by this increment. |
+| CLI | `host_agent_cli.py` | `poll`, `run`, `status`; no role assumption and no SSM client. `--no-stage` wires no stage executor (unprivileged units); `--stage-only` executes only `release.stage` and skips every other type without claiming, quarantining or marking it. |
+| systemd template (not installed) | `systemd/bakata-host-agent@.service` | Unprivileged user, hardened unit; `%i` selects an optional environment file. Observe/poller only (`--no-stage`): `/srv/bakata` is read-only here. |
+| systemd staging proposal (not installed) | `systemd/bakata-host-agent-stage@.service` | Separate privileged (root) unit running `--stage-only`: `release.stage` only (other types skipped unclaimed), root custody, shared operations lock, writable releases/state paths, read-only production journal. Proposal only; nothing is installed by this increment. |
 | Own IAM identity proposal (not applied) | `infra/iam/bakata-host-agent-identity.proposed.json` + `host_agent_iam.py` | Separate poller (exact-slot `GetObject` only) and executor roles, Roles Anywhere trust of their own, 900 s sessions; validated offline, never created here. |
 | Split unit templates (not installed) | `systemd/bakata-host-agent-poller@.service`, `systemd/bakata-host-agent-executor@.service` | Poller is signal-only (mode pending, see runbook gap); executor is on-demand `oneshot`. |
 | Install + accreditation runbook | `docs/host-agent-operations-runbook.md` | Reproducible sandbox install, rollback, and measurable PASS/FAIL accreditation incl. SSO/SSM-disabled test. |
-| Ed25519 contract (no keys/code) | `docs/host-agent-ed25519-contract.md` | Owner/verifier/host purposes, custody and rotation; decisions D-E1.D-E7 for A1/owner. |
+| Ed25519 contract (no keys/code) | `docs/host-agent-ed25519-contract.md` | Owner/verifier/host purposes, custody and rotation; decisions D-E1…D-E7 for A1/owner. |
 
 ## S3 layout (Control bucket, derived only from the registry)
 
@@ -81,12 +81,16 @@ Custody and promotion gating (M1/M2):
 
 - Custodied documents are **root-only** in production: file and parent owned
   by uid 0, file mode `0400`/`0600`, single link, parent without
-  group/other write bits. Provision the policy directory `root:root 0700`
-  (one file per release digest) and the executor package root-owned
+  group/other write bits. Provision the policy directory
+  `/etc/bakata/host-agent/policy` `root:root 0700` under the `root:bakata-agent`
+  `0750` `/etc/bakata/host-agent` (one file per release digest, files
+  `root` `0400`/`0600`) — never under the agent-writable state directory,
+  whose owner could replace the custody — and the executor package root-owned
   `0400`/`0600` under a root-owned directory. The unprivileged poller unit
-  can never satisfy this custody, so staging belongs in the separate
-  privileged unit proposed in `systemd/bakata-host-agent-stage@.service`
-  (not installed). Offline tests inject the fixture owner uid instead of
+  can never satisfy this custody (`--no-stage` there), so staging belongs in
+  the separate privileged unit proposed in
+  `systemd/bakata-host-agent-stage@.service` (`--stage-only`; not installed).
+  Offline tests inject the fixture owner uid instead of
   root; no CLI flag or operation field can downgrade the production default.
 - Promotion, the operations snapshot and accreditation run under the shared
   production operations lock (`bakata_prod_release_executor.operations_lock`

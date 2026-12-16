@@ -73,7 +73,9 @@ CHUNK = 1024 * 1024
 MANIFEST = "runtime-manifest.json"
 CURRENT = Path("/srv/bakata/current")
 RELEASES = Path("/srv/bakata/releases")
-DEFAULT_POLICY_ROOT = Path("/var/lib/bakata/host-agent/policy")
+# Root-owned custody (runbook §2.3): root:root 0700 under the root-owned
+# /etc/bakata/host-agent, never under the agent-writable state directory.
+DEFAULT_POLICY_ROOT = Path("/etc/bakata/host-agent/policy")
 EXECUTOR_PACKAGE = Path("/usr/local/lib/bakata/control-runtime-package-v1.json")
 # Shared production operations custody; these paths must match
 # scripts/bakata_prod_release_executor.py (LOCK, JOURNAL, ACTIVATION,

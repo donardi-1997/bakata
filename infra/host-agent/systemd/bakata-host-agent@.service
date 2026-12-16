@@ -9,8 +9,9 @@
 # `release.stage` must NOT run in this unit: custodied documents are
 # root-owned and promotion writes /srv/bakata/releases under the shared
 # operations lock. See the separate privileged staging proposal
-# `bakata-host-agent-stage@.service` (not installed). With /srv/bakata
-# read-only here, a wired stage executor in this unit fails closed.
+# `bakata-host-agent-stage@.service` (not installed). --no-stage wires no
+# stage executor here, so a stage delivery is refused before any claim;
+# with /srv/bakata read-only here it could never promote anyway.
 #
 # %i selects an optional environment file (for example "production"), not a
 # host identity: the host id and epoch come only from the root-owned registry.
@@ -28,7 +29,7 @@ User=bakata-agent
 Group=bakata-agent
 Environment=PYTHONPATH=/opt/bakata-host-agent:/opt/bakata-control
 EnvironmentFile=-/etc/bakata/host-agent/%i.env
-ExecStart=/usr/bin/python3 /opt/bakata-host-agent/host_agent_cli.py run --registry /etc/bakata/host-agent/identity.json --state-dir /var/lib/bakata/host-agent
+ExecStart=/usr/bin/python3 /opt/bakata-host-agent/host_agent_cli.py run --no-stage --registry /etc/bakata/host-agent/identity.json --state-dir /var/lib/bakata/host-agent
 Restart=on-failure
 RestartSec=30s
 TimeoutStopSec=60s

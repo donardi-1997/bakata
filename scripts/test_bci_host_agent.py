@@ -12,10 +12,12 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import struct
 import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -30,6 +32,7 @@ import bakata_prod_release_executor as prod_executor  # noqa: E402
 import bakata_ops_targets as targets  # noqa: E402
 import host_agent_catalog as catalog  # noqa: E402
 import host_agent_claim as claim  # noqa: E402
+import host_agent_cli as cli  # noqa: E402
 import host_agent_envelope as envelope  # noqa: E402
 import host_agent_identity as identity  # noqa: E402
 import host_agent_observe as observe  # noqa: E402
@@ -230,7 +233,7 @@ def stub_observation(op, clock):
 
 
 def make_agent(s3, root, *, locks=None, fsync=None, observe_fn=None, clock=None,
-               stage_executor=None):
+               stage_executor=None, stage_only=False):
     clock = clock or FakeClock()
     calls = []
     local = make_state(root, locks, fsync)
@@ -244,7 +247,7 @@ def make_agent(s3, root, *, locks=None, fsync=None, observe_fn=None, clock=None,
         slot.SlotReader(s3, HOST), slot.ApprovalReader(s3, HOST),
         claim.ClaimStore(s3, HOST), local, receipt.ReceiptStore(s3, HOST),
         observe_fn or default_observe, now=clock.now, monotonic=clock.monotonic,
-        stage_executor=stage_executor)
+        stage_executor=stage_executor, stage_only=stage_only)
     return agent, local, clock, calls
 
 
@@ -602,6 +605,23 @@ class EnvelopeTests(unittest.TestCase):
                 {"schema": identity.SCHEMA, "host_id": HOST, "epoch": 1,
                  "path": "/tmp"}))
 
+    @unittest.skipUnless(os.name == "posix", "registry owner uid is POSIX-only")
+    def test_registry_load_requires_root_owner_on_posix(self):
+        path = Path(tempfile.mkdtemp()) / "identity.json"
+        path.write_bytes(envelope.canonical(
+            {"schema": identity.SCHEMA, "host_id": HOST, "epoch": 1}))
+        os.chmod(path, 0o644)
+        actual = os.geteuid()
+        self.assertEqual(
+            identity.HostIdentity.load(path, expected_uid=actual),
+            identity.HostIdentity(HOST, 1))
+        with self.assertRaises(ValueError):
+            identity.HostIdentity.load(path, expected_uid=actual + 1)
+        if actual != 0:
+            # Production default is root-only; no CLI flag downgrades it.
+            with self.assertRaises(ValueError):
+                identity.HostIdentity.load(path)
+
 
 class SlotTests(unittest.TestCase):
     def test_constants_match_target_registry(self):
@@ -681,6 +701,19 @@ class SlotTests(unittest.TestCase):
         self.assertEqual(slot.poll_interval(top), 135)
         self.assertEqual(slot.poll_interval(low), 105)
 
+    def test_poll_once_ready_delivery_and_idle_state(self):
+        s3 = FakeS3()
+        publish(s3, operation())
+        ready = slot.poll_once(slot.SlotReader(s3, HOST))
+        self.assertEqual(ready["state"], "ready")
+        self.assertIsInstance(ready["delivery"], slot.Delivery)
+        idle_s3 = FakeS3()
+        idle_s3.put_raw(slot.slot_key(HOST), envelope.canonical({
+            "schema": envelope.SLOT_SCHEMA, "state": "idle", "host_id": HOST,
+            "host_epoch": 1, "sequence": 4, "updated_at": NOW.isoformat()}))
+        self.assertEqual(slot.poll_once(slot.SlotReader(idle_s3, HOST)),
+                         {"state": "idle"})
+
     def test_poll_backs_off_and_never_processes_unavailable(self):
         s3 = FakeS3()
         sleeps, processed = [], []
@@ -693,8 +726,62 @@ class SlotTests(unittest.TestCase):
         self.assertEqual(sleeps, [15, 30])
         self.assertEqual(processed, [])
 
+    def test_cli_client_only_asks_s3_and_no_module_asks_ssm(self):
+        calls = []
+
+        class FakeSession:
+            def __init__(self, profile_name=None):
+                self.profile_name = profile_name
+
+            def client(self, service, **kwargs):
+                calls.append(service)
+                return object()
+
+        fake_boto3 = types.ModuleType("boto3")
+        fake_boto3.Session = FakeSession
+        fake_config = types.ModuleType("botocore.config")
+
+        class FakeConfig:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        fake_config.Config = FakeConfig
+        fake_botocore = types.ModuleType("botocore")
+        fake_botocore.config = fake_config
+        with patch.dict(sys.modules, {"boto3": fake_boto3,
+                                      "botocore": fake_botocore,
+                                      "botocore.config": fake_config}):
+            self.assertIsNotNone(cli._client())
+        self.assertEqual(calls, ["s3"])
+        self.assertNotIn("ssm", calls)
+        self.assertNotIn("ssmmessages", calls)
+        # Explicit rejection: no agent module may ever ask for an SSM client.
+        forbidden = re.compile(r"\.client\(\s*[\"'](?:ssm|ssmmessages)[\"']")
+        for path in sorted(AGENT_DIR.glob("host_agent_*.py")):
+            text = path.read_text(encoding="utf-8")
+            self.assertIsNone(forbidden.search(text), path.name)
+
+    def test_cli_common_options_accepted_before_and_after_subcommand(self):
+        root = str(Path(tempfile.mkdtemp()))
+        for argv in (["status", "--registry", "x", "--state-dir", root],
+                     ["--registry", "x", "--state-dir", root, "status"],
+                     ["status", "--no-stage", "--registry", "x",
+                      "--state-dir", root]):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(argv), 0)
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                cli.main(["poll", "--state-dir", root])
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                cli.main(["status", "--no-stage", "--stage-only",
+                          "--state-dir", root])
+
     def test_no_list_or_role_assumption_on_the_pull_path(self):
         for name in ("host_agent_slot.py", "host_agent_claim.py",
+                     "host_agent_cli.py",
                      "host_agent_runtime.py", "host_agent_observe.py",
                      "host_agent_receipt.py", "host_agent_state.py",
                      "host_agent_envelope.py", "host_agent_identity.py",
@@ -818,6 +905,27 @@ class StateTests(unittest.TestCase):
         self.local.advance_high_water(2, 1)
         self.assertEqual(self.local.high_water(), (2, 1))
 
+    def test_orphan_high_water_temp_is_replaced_not_raised(self):
+        temp = self.root / ".high-water.json.new"
+        temp.write_bytes(b"orphaned")
+        self.local.advance_high_water(1, 3)
+        self.assertEqual(self.local.high_water(), (1, 3))
+        self.assertFalse(temp.exists())
+
+    def test_durable_write_oserror_maps_to_state_invalid(self):
+        def boom(path):
+            raise OSError("simulated fsync-dir failure")
+
+        local = make_state(Path(tempfile.mkdtemp()), fsync=boom)
+        with self.assertRaises(state.StateInvalid):
+            local.advance_high_water(1, 1)
+        with self.assertRaises(state.StateInvalid):
+            local.record_consumed(OP, self.entry())
+
+    def test_readme_uses_utf8_ellipsis_for_decision_range(self):
+        text = (AGENT_DIR / "README.md").read_text(encoding="utf-8")
+        self.assertIn("D-E1…D-E7", text)
+
     def test_quarantine_dedupes_by_version_hash(self):
         self.assertTrue(self.local.quarantine("replay-or-regression",
                                               version_id="v1", sha256="d" * 64))
@@ -862,6 +970,16 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertIs(stored["deployment_verified"], False)
         # Replay of the same delivery: no second execution.
         self.assertEqual(agent.process(row)["state"], "quarantined")
+        self.assertEqual(len(calls), 1)
+
+    def test_run_poll_ready_delivery_executes_once(self):
+        # A1 regression: a ready Delivery (dataclass, not a dict) must flow
+        # through poll_once/run_poll into exactly one execution.
+        publish(self.s3, operation())
+        agent, _, _, calls = make_agent(self.s3, self.root)
+        results = slot.run_poll(agent.slot, agent.process, cycles=1,
+                                sleeper=lambda s: None)
+        self.assertEqual(results[0]["state"], "succeeded")
         self.assertEqual(len(calls), 1)
 
     def test_restart_never_executes_twice(self):
@@ -1887,14 +2005,51 @@ class StageRuntimeTests(unittest.TestCase):
                 self.assertEqual(receipt.validate(sealed)["reason"], reason)
 
     def test_unwired_stage_never_claims(self):
+        # --no-stage wiring (stage_executor=None): refused before any
+        # claim, entry mark or receipt exists.
         self.h.publish()
         publish(self.h.s3, self.h.operation())
-        agent, _, _, _ = make_agent(self.h.s3, self.state_root)
+        agent, local, _, calls = make_agent(self.h.s3, self.state_root)
         result = agent.process(delivery(self.h.s3))
         self.assertEqual(result["state"], "quarantined")
         self.assertEqual(result["reason"], "operation-declared-not-implemented")
+        self.assertEqual(calls, [])
         self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
         self.assertNotIn(slot.receipt_key(HOST, OP), self.h.s3.objects)
+        self.assertFalse(local.consumed(OP))
+        self.assertEqual(list((self.state_root / "claims").iterdir()), [])
+
+    def test_stage_only_skips_observe_without_claim_quarantine_or_mark(self):
+        publish(self.h.s3, operation())
+        agent, local, _, calls = make_agent(
+            self.h.s3, self.state_root, stage_executor=self.h.executor(),
+            stage_only=True)
+        result = agent.process(delivery(self.h.s3))
+        self.assertEqual(result["state"], "skipped")
+        self.assertEqual(result["reason"], "operation-type-filtered")
+        self.assertFalse(result["executed"])
+        self.assertEqual(calls, [])
+        self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.h.s3.objects)
+        self.assertFalse(local.consumed(OP))
+        self.assertIsNone(local.high_water())
+        self.assertEqual(list((self.state_root / "quarantine").iterdir()), [])
+        self.assertEqual(list((self.state_root / "claims").iterdir()), [])
+
+    def test_stage_only_still_executes_release_stage(self):
+        self.h.publish()
+        publish(self.h.s3, self.h.operation())
+        agent, local, _, calls = make_agent(
+            self.h.s3, self.state_root, stage_executor=self.h.executor(),
+            stage_only=True)
+        result = agent.process(delivery(self.h.s3))
+        self.assertEqual(result["state"], "succeeded")
+        self.assertEqual(calls, [])
+        self.assertTrue(local.consumed(OP))
+        stored = receipt.ReceiptStore(self.h.s3, HOST).read(OP)["row"]
+        self.assertEqual(stored["type"], "release.stage")
+        self.assertEqual(len([p for p in self.h.releases.iterdir()
+                              if p.name.startswith(SHA + "-")]), 1)
 
 
 if __name__ == "__main__":

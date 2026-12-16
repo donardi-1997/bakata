@@ -51,7 +51,8 @@ def _outcome(state, operation=None, *, reason=None, executed=False, receipt_row=
 class Agent:
     def __init__(self, identity, slot_reader, approval_reader, claim_store,
                  local_state, receipt_store, observe_profile, *, now, monotonic,
-                 skew=dt.timedelta(0), max_skew_seconds=5.0, stage_executor=None):
+                 skew=dt.timedelta(0), max_skew_seconds=5.0, stage_executor=None,
+                 stage_only=False):
         self.identity = identity
         self.slot = slot_reader
         self.approvals = approval_reader
@@ -60,6 +61,9 @@ class Agent:
         self.receipts = receipt_store
         self.observe = observe_profile
         self.stage = stage_executor
+        # Privileged staging unit (--stage-only): deliveries of any other
+        # type are skipped before any claim, quarantine or entry mark.
+        self.stage_only = stage_only
         self.clock = ClockGuard(now, monotonic, max_skew_seconds=max_skew_seconds)
         self.skew = skew
 
@@ -67,6 +71,11 @@ class Agent:
         if not isinstance(delivery, slot.Delivery):
             raise TypeError("delivery-required")
         operation = delivery.operation
+        if self.stage_only and operation.get("type") != catalog.RELEASE_STAGE:
+            # Out of scope for this unit: no claim, no quarantine, no mark.
+            # The owning unit re-reads the slot on its own poll.
+            return _outcome("skipped", operation,
+                            reason="operation-type-filtered")
         try:
             wall = self.clock.check()
             envelope.check_identity(operation, self.identity.host_id,

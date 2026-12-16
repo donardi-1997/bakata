@@ -4,7 +4,8 @@
 # poller (`bakata-host-agent@.service`). Staging must run as root because:
 #   - custodied policy/package documents are root-owned (st_uid == 0, file
 #     0400/0600, parent without group/other write bits; policy directory
-#     provisioned root:root 0700) and `read_custodied` refuses any other
+#     /etc/bakata/host-agent/policy provisioned root:root 0700) and
+#     `read_custodied` refuses any other
 #     owner in production;
 #   - promotion writes under /srv/bakata/releases and takes the shared
 #     operations lock /run/lock/bakata-candidate-ops.lock (root-owned 0600),
@@ -15,9 +16,12 @@
 #
 # This unit still performs no installation: no pointer switch, no WordPress
 # start, no CID consumption, no latch change and no SSM. The poller/observe
-# path stays unprivileged; only cycles that may execute release.stage run
-# in this unit, with its own short-lived credentials (GetObject on the slot,
-# approval and pinned artifact keys; create-only claim/receipt writes).
+# path stays unprivileged; --stage-only below makes this unit execute
+# release.stage and nothing else: deliveries of any other type (observe
+# included) are skipped without claiming, quarantining or marking them, so
+# the unprivileged unit remains their sole owner. Credentials here are its
+# own short-lived ones (GetObject on the slot, approval and pinned artifact
+# keys; create-only claim/receipt writes).
 #
 # %i selects an optional environment file (for example "production"), not a
 # host identity: the host id and epoch come only from the root-owned registry.
@@ -35,7 +39,7 @@ User=root
 Group=root
 Environment=PYTHONPATH=/opt/bakata-host-agent:/opt/bakata-control
 EnvironmentFile=-/etc/bakata/host-agent/%i.env
-ExecStart=/usr/bin/python3 /opt/bakata-host-agent/host_agent_cli.py run --registry /etc/bakata/host-agent/identity.json --state-dir /var/lib/bakata/host-agent --policy-root /var/lib/bakata/host-agent/policy
+ExecStart=/usr/bin/python3 /opt/bakata-host-agent/host_agent_cli.py run --stage-only --registry /etc/bakata/host-agent/identity.json --state-dir /var/lib/bakata/host-agent --policy-root /etc/bakata/host-agent/policy
 Restart=on-failure
 RestartSec=30s
 TimeoutStopSec=60s
@@ -50,10 +54,12 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictNamespaces=true
 LockPersonality=true
 SystemCallArchitectures=native
-# Writable only where staging custody lives: agent state (entry marks,
-# policy custody), the releases tree, the shared operations lock file and
-# the production journal directory. Everything else stays read-only.
-ReadWritePaths=/var/lib/bakata/host-agent /srv/bakata/releases /run/lock/bakata-candidate-ops.lock /var/lib/bakata/production
+# Writable only where staging custody lives: agent state (entry marks), the
+# releases tree and the pre-existing shared operations lock file. Policy
+# custody stays read-only under /etc/bakata/host-agent/policy, and the
+# production journal directory is read-only too: staging only reads the
+# journal, it never writes it. Everything else stays read-only.
+ReadWritePaths=/var/lib/bakata/host-agent /srv/bakata/releases /run/lock/bakata-candidate-ops.lock
 ReadOnlyPaths=/var/lib/bakata/status /var/lib/bakata/production /var/backups/bakata-prod-candidate /etc/bakata /usr/local/lib/bakata
 UMask=0077
 

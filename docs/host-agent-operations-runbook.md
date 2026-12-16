@@ -115,24 +115,72 @@ sobreescribir in situ: así el rollback (§2.7) es volver al paquete anterior.
 id bakata-agent >/dev/null 2>&1 || useradd --system --no-create-home \
   --shell /usr/sbin/nologin --user-group bakata-agent
 install -d -m 0755 -o root -g root /opt/bakata-host-agent
-install -d -m 0700 -o root -g root /etc/bakata/host-agent
+# 0750 root:bakata-agent: el agente solo puede atravesar el directorio y
+# leer identity.json (0644 root, §2.4); no puede escribir aquí ni leer los
+# .env, que siguen root:root 0600 (§2.5).
+install -d -m 0750 -o root -g bakata-agent /etc/bakata/host-agent
+# Custodia de políticas: SIEMPRE root:root 0700, con ficheros root
+# 0400/0600, bajo el padre root-owned anterior. Nunca bajo
+# /var/lib/bakata/host-agent: ese estado es escribible por bakata-agent,
+# que podría reemplazar/sustituir la custodia aunque el subdirectorio
+# fuera root:root.
+install -d -m 0700 -o root -g root /etc/bakata/host-agent/policy
 install -d -m 0700 -o bakata-agent -g bakata-agent /var/lib/bakata/host-agent
-install -d -m 0700 -o bakata-agent -g bakata-agent /var/lib/bakata/host-agent/policy
 install -d -m 0700 -o bakata-agent -g bakata-agent /var/lib/bakata/host-agent/claims
 install -d -m 0700 -o bakata-agent -g bakata-agent /var/lib/bakata/host-agent/consumed
 install -d -m 0700 -o bakata-agent -g bakata-agent /var/lib/bakata/host-agent/quarantine
+# Custodia compartida que la unit root de staging necesita (§2.6): sin estas
+# rutas preexistentes la unit no arranca o stage bloquea fail-closed.
+# Son prerrequisito del sandbox acreditado de stage (§3.7), no se crean
+# al vuelo ni se improvisan en la ventana.
+install -d -m 0755 -o root -g root /srv/bakata/releases
+install -d -m 0750 -o root -g root /var/backups/bakata-prod-candidate
+install -d -m 0755 -o root -g root /var/lib/bakata/production
+# Lock compartido de operaciones: fichero regular root 0600 PREEXISTENTE.
+# Bajo ProtectSystem=strict la unit root solo puede escribir esta ruta
+# exacta (ReadWritePaths); si el fichero no existe, no lo crea.
+[ -e /run/lock/bakata-candidate-ops.lock ] \
+  || install -m 0600 -o root -g root /dev/null /run/lock/bakata-candidate-ops.lock
 ```
+
+Gates verificables de propiedad/modo (registrar la salida en el expediente):
+
+```bash
+stat -c '%n %U %a' /etc/bakata/host-agent
+#   esperado: root 750
+stat -c '%n %U %a' /etc/bakata/host-agent/policy
+#   esperado: root 700
+stat -c '%n %U %a' /etc/bakata/host-agent/policy/<manifest-digest>.json
+#   esperado: root 400 (o 600); nunca bakata-agent ni 0644/0664/0666
+stat -c '%n %U %a' /srv/bakata/releases /var/backups/bakata-prod-candidate \
+  /var/lib/bakata/production /run/lock/bakata-candidate-ops.lock
+#   esperado: releases root 755; backups root 750; production root 755;
+#   lock root 600 y fichero regular preexistente
+sudo -u bakata-agent test -r /etc/bakata/host-agent/identity.json
+sudo -u bakata-agent test ! -r /etc/bakata/host-agent/<instancia>.env
+```
+
+El marcador de activación (`/etc/bakata/runtime-consumes-current`) y el
+journal (`/var/lib/bakata/production/release-journal.json`) se **verifican**,
+no se crean en este paso: ausentes son estados pinnables (`pending` /
+`absent`) registrados en la acreditación de stage; si existen deben ser
+fichero regular no-symlink bajo padre root-owned. Crear el marcador a mano
+fingiría una activación (`active`) que no ocurrió. El directorio de backups
+vacío también bloquea fail-closed: la acreditación de stage exige además
+un `backup-*` verificado sembrado en el sandbox (§3.7).
 
 `getent passwd bakata-agent` debe mostrar shell `nologin`, sin home útil y
 sin pertenencia a `docker`/grupos privilegiados. El agente nunca escribe
-fuera de `/var/lib/bakata/host-agent` (y, solo el ejecutor en stage
-acreditado, `/srv/bakata/releases`).
+fuera de `/var/lib/bakata/host-agent`; solo la unit root de staging
+(`--stage-only`) escribe además `/srv/bakata/releases`, su estado y el lock
+compartido, y lee el journal en modo solo lectura. Las unidades
+poller/ejecutor no privilegiadas corren con `--no-stage` (§2.6).
 
 ### 2.4 Registro de identidad (`identity.json`, root-owned)
 
 Único origen de `host_id`/`epoch` que acepta `host_agent_identity.py`:
 JSON canónico, ≤4096 B, campos exactos `schema, host_id, epoch`, sin grupo/
-otros escribible (lo exige el loader en POSIX):
+otros escribible y con `st_uid == 0` en POSIX (lo exige el loader):
 
 ```bash
 EPOCH=<entero-aprovisionado-por-operador>
@@ -148,7 +196,9 @@ PY
 ```
 
 (modo `0644` root:root — nunca `0664/0666` — y verificar con
-`host_agent_cli.py status` en offline, que no usa AWS). El registro de
+`host_agent_cli.py status` en offline, que no usa AWS, más el gate de
+lectura del agente en §3.3 A-4 (directorio `0750 root:bakata-agent` de
+§2.3; el `.env` sigue `0600` root e ilegible para el agente). El registro de
 identidad completo (fuera del host, en el expediente) añade: epoch, ARN de
 ambos roles, ARN de anchor/perfiles, CN por rol, huella SHA-256 del anchor,
 SHA del paquete y de cada unit. Ningún secreto en ese registro.
@@ -177,12 +227,21 @@ systemd-analyze verify /etc/systemd/system/bakata-host-agent-poller@.service
 systemd-analyze verify /etc/systemd/system/bakata-host-agent-executor@.service
 ```
 
-- Poller: `Type=simple`, continuo; **bloqueado** hasta que exista el modo
-  `poll-signal` (gap declarado en la propia unit). No habilitar.
-- Ejecutor: `Type=oneshot`, sin timer; se arranca localmente
+- Poller: `Type=simple`, continuo, con `--no-stage`; **bloqueado** hasta que
+  exista el modo `poll-signal` (gap declarado en la propia unit). No habilitar.
+- Ejecutor: `Type=oneshot`, sin timer, con `--no-stage`; se arranca localmente
   (`systemctl start bakata-host-agent-executor@sandbox.service`) solo
   dentro de la ventana de acreditación, o desde el futuro poller por señal
-  local. Cada arranque = una sesión de ejecutor nueva y estrechada.
+  local. Cada arranque = una sesión de ejecutor nueva y estrechada. Sin
+  executor de stage cableado, una entrega `release.stage` se rechaza antes
+  de reclamarla: nunca quema una operación que no puede ejecutar.
+- Staging root (`bakata-host-agent-stage@.service`, propuesta no instalada
+  en este incremento): `Type=simple` como root con `--stage-only` y
+  `--policy-root /etc/bakata/host-agent/policy`. Ejecuta **solo**
+  `release.stage`; cualquier otro tipo (`observe` incluido) se omite sin
+  reclamar, sin cuarentenar y sin marcar. Exige aprovisionados antes los
+  gates de §2.3 (custodia compartida completa) y las verificaciones de
+  `systemd-analyze verify` equivalentes; el journal queda solo lectura.
 
 ### 2.7 Rollback (ensayado en sandbox antes de acreditar)
 
@@ -228,7 +287,7 @@ revisión independiente cierre (§3.8). Acreditar `observe` no acredita
 
 | Paso | Acción | PASS | FAIL |
 |---|---|---|---|
-| A-4 humo offline | `host_agent_cli.py status` sin red ni credenciales: imprime high-water local (ninguno al inicio) | exit 0, sin llamada AWS (log de red del sandbox vacío) | cualquier intento de red/SSO |
+| A-4 humo offline + identidad legible | `host_agent_cli.py status` sin red ni credenciales: imprime high-water local (ninguno al inicio); identidad legible por el agente y entorno no legible: `sudo -u bakata-agent test -r /etc/bakata/host-agent/identity.json` (exit 0) y `sudo -u bakata-agent test ! -r /etc/bakata/host-agent/<instancia>.env` (exit 0; `.env` sigue `0600` root bajo directorio `0750 root:bakata-agent`); gates `stat -c '%n %U %a'` de §2.3 en PASS | exit 0 en los tres, sin llamada AWS (log de red del sandbox vacío) | cualquier intento de red/SSO, identity no legible por el agente, `.env` legible por el agente o modo/propietario distinto del esperado |
 | A-5 negativos IAM en vivo | con sesión poller: `PutObject` de claim, `GetObjectVersion` de approval, `GetObject` de claim ajeno → deben dar denegado; con sesión ejecutor: `GetObject` slot de **otro host**, `PutObject` slot, `ListBucket`, `DeleteObject`, `ssm:SendCommand` → denegado. Registrar código de error + `eventID` de CloudTrail por intento y conteo de versiones antes/después | 100 % denegados y 0 objetos/versiones nuevos | cualquier permitido o creado |
 | A-6 observe feliz | publicar en el slot del sandbox una operación `observe/host-health` aprobada (aprobación fijada por VersionId+SHA); esperar al ejecutor; leer recibo | recibo `succeeded`, `deployment_verified=false`, `execution_authorized=false`, perfil y pins correctos; ready→claim p95 ≤180 s en la ventana | recibo ausente/otro estado/misma operación ejecutada 2× |
 | A-7 ventana | 7 días en piloto productivo (sandbox largo: mínimo 24 h y ≥360 ciclos) sin detener al agente | ≥99 % ventanas válidas; alerta por ausencia ≤5 min demostrada (matar el poller 6 min y comprobar alerta); p95 ready→claim ≤180 s | cualquier umbral incumplido o ventana sin datos contada como éxito |

@@ -142,27 +142,53 @@ class LocalState:
                          | getattr(os, "O_NOFOLLOW", 0), 0o600)
         except FileExistsError:
             raise AlreadyConsumed(str(path.name)) from None
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(raw)
-            stream.flush()
-            os.fsync(stream.fileno())
-        self._fsync_dir(str(path.parent))
+        except OSError:
+            raise StateInvalid("local-custody-failed") from None
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            self._fsync_dir(str(path.parent))
+        except StateError:
+            raise
+        except OSError:
+            raise StateInvalid("local-custody-failed") from None
 
     def _durable_replace(self, path, row):
         raw = envelope.canonical(row)
         temp = path.with_name("." + path.name + ".new")
+        fd = None
+        # An orphaned temp from an interrupted replace is removed and the
+        # create retried once; it must never escape as a raw FileExistsError.
+        for attempt in range(2):
+            try:
+                fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                             | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                break
+            except FileExistsError:
+                if attempt == 1:
+                    raise StateInvalid("local-custody-failed") from None
+                try:
+                    temp.unlink()
+                except OSError:
+                    raise StateInvalid("local-custody-failed") from None
+            except OSError:
+                raise StateInvalid("local-custody-failed") from None
         try:
-            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
-                         | getattr(os, "O_NOFOLLOW", 0), 0o600)
             with os.fdopen(fd, "wb") as stream:
                 stream.write(raw)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temp, path)
             self._fsync_dir(str(path.parent))
+        except StateError:
+            raise
+        except OSError:
+            raise StateInvalid("local-custody-failed") from None
         finally:
             try:
-                if temp.exists():
+                if os.path.lexists(temp):
                     temp.unlink()
             except OSError:
                 pass

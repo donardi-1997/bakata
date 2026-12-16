@@ -39,7 +39,10 @@ class HostIdentity:
         return cls(host_id=row["host_id"], epoch=row["epoch"])
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, *, expected_uid=0):
+        # expected_uid is injectable only so offline tests can name the
+        # fixture owner; production callers keep the root-only default and
+        # no CLI flag can downgrade it.
         path = Path(path)
         try:
             fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
@@ -49,7 +52,8 @@ class HostIdentity:
             info = os.fstat(stream.fileno())
             if (not stat.S_ISREG(info.st_mode)
                     or not 0 < info.st_size <= MAX_BYTES
-                    or (os.name == "posix" and info.st_mode & 0o022)):
+                    or (os.name == "posix" and info.st_mode & 0o022)
+                    or (os.name == "posix" and info.st_uid != expected_uid)):
                 raise ValueError("unsafe-registry")
             raw = stream.read(MAX_BYTES + 1)
         return cls.from_document(raw)
