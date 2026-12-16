@@ -467,6 +467,10 @@ try {
   await page.getByRole('heading',{name:'Precalificación comercial'}).waitFor();
   if (!(await prequalDetails.evaluate(el=>el.open))) await page.locator('#bk-prequal summary').click();
   assert((await page.locator('#bk-prequal').innerText()).includes('Sin resultados de precalificación'));
+  const stage2Details=page.locator('#bk-stage2 details');
+  await page.getByRole('heading',{name:'Rentabilidad y oportunidad (etapa 2)'}).waitFor();
+  if (!(await stage2Details.evaluate(el=>el.open))) await page.locator('#bk-stage2 summary').click();
+  assert((await page.locator('#bk-stage2').innerText()).includes('Sin resultados de etapa 2'));
   assert.equal(await reasonQueues.getByRole('link').count(),5);
   const zeroQueue=reasonQueues.getByRole('link',{name:/Stock reportado en cero/});
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_reason')==='stock_zero',{waitUntil:'domcontentloaded'}),zeroQueue.click()]);
