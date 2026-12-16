@@ -255,6 +255,9 @@ Reglas por hito de generación (ver `docs/control-operations-runbook.md`,
 - GO único de evaluación, ligado al SHA activo del freeze, a los requisitos
   de A4 (§9 del runbook, fila A4) y a una ventana sin captura. No se transfiere a otro
   SHA y puede revocarse sin afectar el cierre técnico.
+- El agregado BAB que consume Control se refresca con `scripts\bab_aggregate_refresh.ps1`
+  (mutex anti-solape, perfil AWS existente, sin cuerpos ni secretos); sin tarea registrada,
+  republicar en los checkpoints A2 y el portal mostrará el vencimiento real (> 900 s).
 
 ## Reglas de seguridad y ciclo de dependencias
 
