@@ -1,185 +1,368 @@
-import copy
 import unittest
 
-from intelligence import portfolio_robustness as pr
-
-# All rows below are clearly fictitious synthetic fixtures; no real
-# identities, costs or products are used.
-POLICY = {"min_layer": 1, "require_positive_contribution": True,
-          "require_cac_headroom": True, "require_refusal_headroom": True}
+from intelligence.portfolio_robustness import classify
 
 
-def scen(**changes):
-    data = {"status": "computed", "E_CM_ship_cop": 10000, "CAC_max_cop": 5000,
-            "r_star_bps": 8000, "refusal_bps": 2000, "planned_cac_cop": 3000}
-    data.update(changes)
-    return data
+def scenario(**overrides):
+    value = {
+        "status": "computed",
+        "E_CM_ship_cop": 1000,
+        "CAC_max_cop": 5000,
+        "r_star_bps": 8000,
+        "refusal_bps": 5000,
+        "planned_cac_cop": 1000,
+    }
+    value.update(overrides)
+    return value
 
 
-def prod(identity="a" * 64, layer=1, conservative=None, base=None, favorable=None):
-    return {"identity": identity, "pareto_layer": layer,
-            "scenarios": {"conservative": conservative if conservative is not None else scen(),
-                          "base": base if base is not None else scen(),
-                          "favorable": favorable if favorable is not None else scen()}}
+def make_row(number=1, layer=1, missing_codes=None, conservative=None,
+             base=None, favorable=None):
+    return {
+        "identity": f"{number:064x}",
+        "pareto_layer": layer,
+        "missing_codes": [] if missing_codes is None else missing_codes,
+        "scenarios": {
+            "conservative": scenario() if conservative is None else conservative,
+            "base": scenario() if base is None else base,
+            "favorable": scenario() if favorable is None else favorable,
+        },
+    }
+
+
+def classify_one(row):
+    return classify([row])["rows"][0]
 
 
 class PortfolioRobustnessTests(unittest.TestCase):
-    def test_robust_row(self):
-        result = pr.classify([prod()], policy=dict(POLICY))
+    def test_global_shape_and_never_authorizes_commercial_action(self):
+        result = classify([make_row()])
+        self.assertEqual(
+            set(result),
+            {"schema", "rows", "counts", "by_layer",
+             "scenarios_are_hypotheses", "commercial_authorized"})
         self.assertEqual(result["schema"], "bakata-portfolio-robustness-v1")
-        self.assertEqual(result["policy"], POLICY)
-        self.assertTrue(result["scenarios_are_hypotheses"])
-        self.assertEqual(len(result["rows"]), 1)
-        row = result["rows"][0]
-        self.assertEqual(row["identity"], "a" * 64)
-        self.assertEqual(row["pareto_layer"], 1)
-        self.assertEqual(row["classification"], "robust_favorable")
-        self.assertTrue(row["kept"])
-        self.assertEqual(row["reasons"], ["conservative-positive-contribution",
-                                          "conservative-cac-headroom",
-                                          "conservative-refusal-headroom"])
-        self.assertEqual(row["conservative"],
-                         {"E_CM_ship_cop": 10000, "CAC_max_cop": 5000,
-                          "r_star_bps": 8000, "refusal_bps": 2000,
-                          "planned_cac_cop": 3000, "cac_headroom_cop": 2000,
-                          "refusal_headroom_bps": 6000})
-        self.assertEqual(result["counts"], {"robust_favorable": 1, "base_only": 0,
-                                            "not_favorable": 0, "insufficient_data": 0})
-        self.assertEqual(result["by_layer"], {1: {"robust_favorable": 1}})
+        self.assertIs(result["scenarios_are_hypotheses"], True)
+        self.assertIs(result["commercial_authorized"], False)
+        self.assertEqual(result["counts"], {"A": 1, "B": 0, "C": 0, "D": 0})
+        self.assertEqual(
+            result["by_layer"], {1: {"A": 1, "B": 0, "C": 0, "D": 0}})
 
-    def test_base_only_row(self):
-        row = prod(conservative=scen(E_CM_ship_cop=-500))
-        result = pr.classify([row], policy=dict(POLICY))
-        out = result["rows"][0]
-        self.assertEqual(out["classification"], "base_only")
-        self.assertFalse(out["kept"])
-        self.assertEqual(out["reasons"],
-                         ["conservative-negative-contribution",
-                          "conservative-cac-headroom",
-                          "conservative-refusal-headroom",
-                          "base-positive-contribution"])
-        self.assertEqual(result["counts"]["base_only"], 1)
+    def test_empty_portfolio(self):
+        result = classify([])
+        self.assertEqual(result["rows"], [])
+        self.assertEqual(result["counts"], {"A": 0, "B": 0, "C": 0, "D": 0})
+        self.assertEqual(result["by_layer"], {})
+        self.assertIs(result["commercial_authorized"], False)
 
-    def test_not_favorable_row(self):
-        failing = scen(E_CM_ship_cop=0, CAC_max_cop=2999, r_star_bps=2000)
-        result = pr.classify([prod(conservative=failing, base=failing)],
-                             policy=dict(POLICY))
-        out = result["rows"][0]
-        self.assertEqual(out["classification"], "not_favorable")
-        self.assertFalse(out["kept"])
-        self.assertEqual(out["reasons"],
-                         ["conservative-negative-contribution",
-                          "conservative-cac-exceeded",
-                          "conservative-refusal-exceeded",
-                          "base-negative-contribution"])
-        self.assertEqual(out["conservative"]["cac_headroom_cop"], -1)
-        self.assertEqual(out["conservative"]["refusal_headroom_bps"], 0)
-        self.assertEqual(result["by_layer"], {1: {"not_favorable": 1}})
+    def test_a_requires_conservative_and_base(self):
+        row = classify_one(make_row())
+        self.assertEqual(row["classification"], "A")
+        self.assertEqual(row["category"], "priority_review")
+        self.assertFalse(row["triples"]["conservative"]["cac_max_nonpositive"])
+        self.assertFalse(row["triples"]["base"]["r_star_negative"])
+        weak_variants = [
+            {"conservative": scenario(E_CM_ship_cop=-1)},
+            {"base": scenario(E_CM_ship_cop=-1)},
+            {"conservative": scenario(CAC_max_cop=999)},
+            {"base": scenario(CAC_max_cop=999)},
+            {"conservative": scenario(r_star_bps=4999)},
+            {"base": scenario(r_star_bps=4999)},
+            {"conservative": scenario(E_CM_ship_cop=0)},
+            {"base": scenario(E_CM_ship_cop=0)},
+        ]
+        for overrides in weak_variants:
+            with self.subTest(overrides=overrides):
+                result = classify_one(make_row(**overrides))
+                self.assertEqual(result["classification"], "B")
+                self.assertEqual(result["category"], "border_review")
 
-    def test_insufficient_data_row(self):
-        missing = scen(status="insufficient_cost_data", E_CM_ship_cop=None,
-                       CAC_max_cop=None, r_star_bps=None)
-        for kwargs in ({"base": missing}, {"favorable": missing},
-                       {"conservative": missing}):
-            with self.subTest(kwargs=tuple(kwargs)):
-                result = pr.classify([prod(**kwargs)], policy=dict(POLICY))
-                out = result["rows"][0]
-                self.assertEqual(out["classification"], "insufficient_data")
-                self.assertEqual(out["reasons"], ["missing_cost_data"])
-                self.assertFalse(out["kept"])
-                self.assertEqual(result["counts"]["insufficient_data"], 1)
-        out = pr.classify([prod(conservative=missing)], policy=dict(POLICY))["rows"][0]
-        self.assertIsNone(out["conservative"]["E_CM_ship_cop"])
-        self.assertIsNone(out["conservative"]["cac_headroom_cop"])
-        self.assertIsNone(out["conservative"]["refusal_headroom_bps"])
+    def test_a_ignores_favorable_gate_but_not_its_presence(self):
+        weak_favorable = scenario(
+            E_CM_ship_cop=-5000, CAC_max_cop=-1, r_star_bps=-1)
+        row = classify_one(make_row(favorable=weak_favorable))
+        self.assertEqual(row["classification"], "A")
 
-    def test_exact_cac_tie_counts_as_headroom(self):
-        row = prod(conservative=scen(CAC_max_cop=3000))  # planned_cac_cop == 3000
-        result = pr.classify([row], policy=dict(POLICY))
-        out = result["rows"][0]
-        self.assertEqual(out["classification"], "robust_favorable")
-        self.assertTrue(out["kept"])
-        self.assertIn("conservative-cac-headroom", out["reasons"])
-        self.assertEqual(out["conservative"]["cac_headroom_cop"], 0)
+    def test_exact_tie_in_cac_max_is_b_not_a(self):
+        row = classify_one(make_row(
+            conservative=scenario(CAC_max_cop=1000, planned_cac_cop=1000)))
+        self.assertEqual(row["classification"], "B")
+        self.assertIn("conservative-cac-headroom-zero", row["reasons"])
+        self.assertEqual(row["triples"]["conservative"]["cac_headroom_cop"], 0)
 
-    def test_r_star_equal_to_refusal_has_no_headroom(self):
-        row = prod(conservative=scen(r_star_bps=2000))  # refusal_bps == 2000
-        result = pr.classify([row], policy=dict(POLICY))
-        out = result["rows"][0]
-        self.assertEqual(out["classification"], "base_only")
-        self.assertFalse(out["kept"])
-        self.assertIn("conservative-refusal-exceeded", out["reasons"])
-        self.assertEqual(out["conservative"]["refusal_headroom_bps"], 0)
+    def test_exact_tie_in_r_star_is_b_not_a(self):
+        row = classify_one(make_row(
+            base=scenario(r_star_bps=5000, refusal_bps=5000)))
+        self.assertEqual(row["classification"], "B")
+        self.assertIn("base-refusal-headroom-zero", row["reasons"])
+        self.assertEqual(
+            row["triples"]["base"]["refusal_headroom_bps"], 0)
+
+    def test_sign_change_between_scenarios_is_b(self):
+        row = classify_one(make_row(
+            favorable=scenario(E_CM_ship_cop=9000),
+            conservative=scenario(E_CM_ship_cop=-9000)))
+        self.assertEqual(row["classification"], "B")
+
+    def test_not_computed_scenario_is_c_even_with_numbers(self):
+        for name in ("conservative", "base", "favorable"):
+            with self.subTest(name=name):
+                row = classify_one(make_row(**{
+                    name: scenario(status="insufficient_cost_data")}))
+                self.assertEqual(row["classification"], "C")
+                self.assertEqual(row["category"], "pending_data")
+                self.assertIn(f"scenario-not-computed:{name}", row["reasons"])
+
+    def test_none_value_in_any_scenario_is_c(self):
+        row = classify_one(make_row(favorable=scenario(E_CM_ship_cop=None)))
+        self.assertEqual(row["classification"], "C")
+
+    def test_missing_codes_is_c_even_with_strong_numbers(self):
+        row = classify_one(make_row(missing_codes=["supplier-cost"]))
+        self.assertEqual(row["classification"], "C")
+        self.assertEqual(row["category"], "pending_data")
+        self.assertIn("missing-codes-present", row["reasons"])
+        self.assertIn("conservative-contribution-positive", row["reasons"])
+
+    def test_zero_contribution_in_all_three_is_d(self):
+        zero = scenario(E_CM_ship_cop=0, CAC_max_cop=0, r_star_bps=0)
+        row = classify_one(make_row(
+            conservative=dict(zero), base=dict(zero), favorable=dict(zero)))
+        self.assertEqual(row["classification"], "D")
+        self.assertEqual(row["category"], "economic_discard")
+        self.assertIn("conservative-contribution-zero", row["reasons"])
+        self.assertIn("base-contribution-zero", row["reasons"])
+
+    def test_zero_in_conservative_and_base_only_is_b_not_d(self):
+        row = classify_one(make_row(
+            conservative=scenario(E_CM_ship_cop=0),
+            base=scenario(E_CM_ship_cop=0),
+            favorable=scenario(E_CM_ship_cop=1000)))
+        self.assertEqual(row["classification"], "B")
+
+    def test_negative_contribution_in_all_three_is_b_not_d(self):
+        negative = scenario(E_CM_ship_cop=-1000)
+        row = classify_one(make_row(
+            conservative=dict(negative), base=dict(negative),
+            favorable=dict(negative)))
+        self.assertEqual(row["classification"], "B")
+        self.assertEqual(row["category"], "border_review")
+        self.assertIn("conservative-contribution-negative", row["reasons"])
+        self.assertIn("base-contribution-negative", row["reasons"])
+
+    def test_missing_codes_take_precedence_over_d(self):
+        zero = scenario(E_CM_ship_cop=0)
+        row = classify_one(make_row(
+            missing_codes=["missing-cost"],
+            conservative=dict(zero), base=dict(zero), favorable=dict(zero)))
+        self.assertEqual(row["classification"], "C")
+
+    def test_none_values_are_unknown_never_negative(self):
+        row = classify_one(make_row(conservative=scenario(
+            E_CM_ship_cop=None, CAC_max_cop=None, r_star_bps=None)))
+        self.assertEqual(row["classification"], "C")
+        self.assertIn("conservative-contribution-unknown", row["reasons"])
+        self.assertIn("conservative-cac-headroom-unknown", row["reasons"])
+        self.assertIn("conservative-refusal-headroom-unknown", row["reasons"])
+        self.assertFalse(any(
+            reason.startswith("conservative-") and reason.endswith("negative")
+            for reason in row["reasons"]))
+        self.assertNotIn(
+            "conservative-cac-max-nonpositive", row["reasons"])
+        self.assertNotIn("conservative-r-star-negative", row["reasons"])
+        triple = row["triples"]["conservative"]
+        self.assertIsNone(triple["cac_headroom_cop"])
+        self.assertIsNone(triple["refusal_headroom_bps"])
+        self.assertFalse(triple["cac_max_nonpositive"])
+        self.assertFalse(triple["r_star_negative"])
+
+    def test_flags_nonpositive_and_negative_rate(self):
+        row = classify_one(make_row(
+            conservative=scenario(CAC_max_cop=0, planned_cac_cop=0),
+            base=scenario(r_star_bps=-100, refusal_bps=0)))
+        self.assertEqual(row["classification"], "B")
+        self.assertTrue(row["triples"]["conservative"]["cac_max_nonpositive"])
+        self.assertTrue(row["triples"]["base"]["r_star_negative"])
+        self.assertIn("conservative-cac-max-nonpositive", row["reasons"])
+        self.assertIn("base-r-star-negative", row["reasons"])
+        self.assertFalse(row["triples"]["base"]["cac_max_nonpositive"])
+        self.assertFalse(row["triples"]["conservative"]["r_star_negative"])
+
+    def test_triples_shape_and_headrooms(self):
+        row = classify_one(make_row(
+            conservative=scenario(
+                E_CM_ship_cop=2000, CAC_max_cop=7000, r_star_bps=9000,
+                refusal_bps=5000, planned_cac_cop=1000),
+            favorable=scenario(
+                E_CM_ship_cop=3000, CAC_max_cop=8000, r_star_bps=9500)))
+        detailed_keys = {
+            "E_CM_ship_cop", "CAC_max_cop", "r_star_bps", "refusal_bps",
+            "planned_cac_cop", "cac_headroom_cop", "refusal_headroom_bps",
+            "cac_max_nonpositive", "r_star_negative"}
+        self.assertEqual(set(row["triples"]["conservative"]), detailed_keys)
+        self.assertEqual(set(row["triples"]["base"]), detailed_keys)
+        self.assertEqual(
+            set(row["triples"]["favorable"]),
+            {"E_CM_ship_cop", "CAC_max_cop", "r_star_bps"})
+        self.assertEqual(
+            row["triples"]["conservative"]["cac_headroom_cop"], 6000)
+        self.assertEqual(
+            row["triples"]["conservative"]["refusal_headroom_bps"], 4000)
+        self.assertEqual(
+            row["triples"]["favorable"],
+            {"E_CM_ship_cop": 3000, "CAC_max_cop": 8000, "r_star_bps": 9500})
+        self.assertEqual(row["reasons"], sorted(set(row["reasons"])))
+        self.assertEqual(
+            set(row),
+            {"identity", "pareto_layer", "classification", "category",
+             "reasons", "triples"})
+
+    def test_deterministic_order_counts_and_by_layer(self):
+        row_a = make_row(number=1, layer=1)
+        row_b = make_row(
+            number=2, layer=1,
+            conservative=scenario(E_CM_ship_cop=-1))
+        row_c = make_row(number=3, layer=2, missing_codes=["x"])
+        zero = scenario(E_CM_ship_cop=0)
+        row_d = make_row(
+            number=4, layer=2, conservative=dict(zero), base=dict(zero),
+            favorable=dict(zero))
+        rows = [row_d, row_c, row_b, row_a]
+        result = classify(rows)
+        self.assertEqual(
+            [item["identity"] for item in result["rows"]],
+            [f"{number:064x}" for number in (1, 2, 3, 4)])
+        self.assertEqual(
+            [item["classification"] for item in result["rows"]],
+            ["A", "B", "C", "D"])
+        self.assertEqual(result["counts"], {"A": 1, "B": 1, "C": 1, "D": 1})
+        self.assertEqual(result["by_layer"], {
+            1: {"A": 1, "B": 1, "C": 0, "D": 0},
+            2: {"A": 0, "B": 0, "C": 1, "D": 1},
+        })
+        self.assertIs(result["commercial_authorized"], False)
+        self.assertEqual(classify(rows), result)
+        self.assertEqual(
+            [item["identity"] for item in rows],
+            [f"{number:064x}" for number in (4, 3, 2, 1)])
+
+    def test_bool_is_not_an_int(self):
+        variants = [
+            make_row(layer=True),
+            make_row(conservative=scenario(E_CM_ship_cop=True)),
+            make_row(base=scenario(CAC_max_cop=False)),
+            make_row(conservative=scenario(r_star_bps=True)),
+            make_row(base=scenario(refusal_bps=False)),
+            make_row(favorable=scenario(planned_cac_cop=True)),
+        ]
+        for variant in variants:
+            with self.subTest(variant=variant):
+                with self.assertRaises(ValueError):
+                    classify([variant])
 
     def test_duplicate_identity_rejected(self):
-        rows = [prod(), prod(conservative=scen(E_CM_ship_cop=-1))]
         with self.assertRaises(ValueError):
-            pr.classify(rows, policy=dict(POLICY))
-
-    def test_bool_as_int_rejected(self):
-        bad_rows = []
-        for changes in ({"pareto_layer": True},):
-            row = prod()
-            row.update(changes)
-            bad_rows.append(row)
-        for field in ("E_CM_ship_cop", "CAC_max_cop", "r_star_bps",
-                      "refusal_bps", "planned_cac_cop"):
-            bad_rows.append(prod(conservative=scen(**{field: True})))
-        for row in bad_rows:
-            with self.subTest(row=row), self.assertRaises(ValueError):
-                pr.classify([row], policy=dict(POLICY))
-        with self.assertRaises(ValueError):
-            pr.classify([prod()], policy={**POLICY, "min_layer": True})
+            classify([make_row(number=7), make_row(number=7, layer=2)])
 
     def test_layer_zero_rejected(self):
         with self.assertRaises(ValueError):
-            pr.classify([prod(layer=0)], policy=dict(POLICY))
-
-    def test_more_than_max_rows_rejected(self):
-        rows = [prod(identity=f"{i:064x}") for i in range(pr.MAX_ROWS + 1)]
+            classify([make_row(layer=0)])
         with self.assertRaises(ValueError):
-            pr.classify(rows, policy=dict(POLICY))
+            classify([make_row(layer=-3)])
 
-    def test_relaxed_policy_rejected(self):
-        for field in ("require_positive_contribution", "require_cac_headroom",
-                      "require_refusal_headroom"):
-            with self.subTest(field=field), self.assertRaises(ValueError):
-                pr.classify([prod()], policy={**POLICY, field: False})
+    def test_more_than_10000_rows_rejected(self):
+        rows = [make_row(number=index) for index in range(10001)]
         with self.assertRaises(ValueError):
-            pr.classify([prod()], policy={**POLICY, "min_layer": 0})
+            classify(rows)
 
-    def test_deterministic_identity_order(self):
-        rows = [prod(identity="c" * 64, layer=2),
-                prod(identity="a" * 64, layer=1),
-                prod(identity="b" * 64, layer=1,
-                     conservative=scen(E_CM_ship_cop=-1))]
-        forward = pr.classify(copy.deepcopy(rows), policy=dict(POLICY))
-        shuffled = pr.classify(copy.deepcopy(list(reversed(rows))), policy=dict(POLICY))
-        self.assertEqual(forward, shuffled)
-        self.assertEqual([row["identity"] for row in forward["rows"]],
-                         ["a" * 64, "b" * 64, "c" * 64])
-        self.assertEqual(forward["by_layer"],
-                         {1: {"robust_favorable": 1, "base_only": 1},
-                          2: {"robust_favorable": 1}})
-
-    def test_invalid_shapes_rejected(self):
-        bad_rows = [prod(identity="g" * 64), prod(identity="a" * 63),
-                    {**prod(), "extra": 1},
-                    {"identity": "a" * 64, "pareto_layer": 1}]
-        for row in bad_rows:
-            with self.subTest(row=row), self.assertRaises(ValueError):
-                pr.classify([row], policy=dict(POLICY))
-        with self.assertRaises(ValueError):
-            pr.classify([prod()], policy={**POLICY, "extra": True})
-
-    def test_commercial_authorized_is_never_true(self):
-        rows = [prod(),
-                prod(identity="b" * 64,
-                     base=scen(status="insufficient_cost_data",
-                               E_CM_ship_cop=None, CAC_max_cop=None, r_star_bps=None))]
-        result = pr.classify(rows, policy=dict(POLICY))
+    def test_exactly_10000_rows_accepted(self):
+        rows = [make_row(number=index) for index in range(10000)]
+        result = classify(rows)
+        self.assertEqual(result["counts"]["A"], 10000)
         self.assertIs(result["commercial_authorized"], False)
-        self.assertIs(result["scenarios_are_hypotheses"], True)
+
+    def test_invalid_identity_rejected(self):
+        for identity in ("a" * 63, "a" * 65, "g" * 64, "A" * 64, "", 1, None):
+            row = make_row()
+            row["identity"] = identity
+            with self.subTest(identity=identity):
+                with self.assertRaises(ValueError):
+                    classify([row])
+
+    def test_exact_key_sets_enforced(self):
+        extra = make_row()
+        extra["unexpected"] = 1
+        missing = make_row()
+        del missing["pareto_layer"]
+        bad_scenarios = make_row()
+        del bad_scenarios["scenarios"]["base"]
+        bad_scenario = make_row()
+        bad_scenario["scenarios"]["base"]["extra"] = 1
+        missing_scenario_field = make_row()
+        del missing_scenario_field["scenarios"]["base"]["planned_cac_cop"]
+        for variant in (extra, missing, bad_scenarios, bad_scenario,
+                        missing_scenario_field):
+            with self.subTest(variant=variant):
+                with self.assertRaises(ValueError):
+                    classify([variant])
+
+    def test_invalid_missing_codes_rejected(self):
+        variants = [
+            ["dup", "dup"],
+            [""],
+            ["x" * 65],
+            [1],
+            "not-a-list",
+            [f"code-{index}" for index in range(21)],
+        ]
+        for missing_codes in variants:
+            with self.subTest(missing_codes=missing_codes):
+                with self.assertRaises(ValueError):
+                    classify([make_row(missing_codes=missing_codes)])
+
+    def test_invalid_status_and_bounds_rejected(self):
+        variants = [
+            scenario(status="pending"),
+            scenario(E_CM_ship_cop=10**13 + 1),
+            scenario(E_CM_ship_cop=-10**13 - 1),
+            scenario(CAC_max_cop=10**13 + 1),
+            scenario(r_star_bps=10**6 + 1),
+            scenario(r_star_bps=-10**6 - 1),
+            scenario(refusal_bps=10001),
+            scenario(refusal_bps=-1),
+            scenario(planned_cac_cop=-1),
+            scenario(planned_cac_cop=10**13 + 1),
+            scenario(E_CM_ship_cop=1.0),
+            scenario(refusal_bps=None),
+        ]
+        for variant in variants:
+            with self.subTest(variant=variant):
+                with self.assertRaises(ValueError):
+                    classify([make_row(base=variant)])
+
+    def test_boundary_values_accepted(self):
+        strong_boundary = scenario(
+            E_CM_ship_cop=10**13, CAC_max_cop=10**13, r_star_bps=10**6,
+            refusal_bps=10000, planned_cac_cop=0)
+        row = classify_one(make_row(
+            conservative=dict(strong_boundary),
+            base=scenario(
+                E_CM_ship_cop=1, CAC_max_cop=1, r_star_bps=1,
+                refusal_bps=0, planned_cac_cop=0)))
+        self.assertEqual(row["classification"], "A")
+        negative_boundary = classify_one(make_row(base=scenario(
+            E_CM_ship_cop=-10**13, CAC_max_cop=-10**13, r_star_bps=-10**6)))
+        self.assertEqual(negative_boundary["classification"], "B")
+        self.assertTrue(
+            negative_boundary["triples"]["base"]["cac_max_nonpositive"])
+        self.assertTrue(
+            negative_boundary["triples"]["base"]["r_star_negative"])
+
+    def test_rows_must_be_a_list(self):
+        for value in (None, {}, "rows", 1, (make_row(),)):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    classify(value)
 
 
 if __name__ == "__main__":

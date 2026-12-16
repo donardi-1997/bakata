@@ -8,7 +8,7 @@ from intelligence import stage3_capture_plan as capture_plan
 TODAY = "2026-12-16"
 
 
-def product(identity, layer=1, query_ref="query-ref-1"):
+def product(identity, layer=1, query_ref="1" * 64):
     return {"identity": identity, "pareto_layer": layer, "query_ref": query_ref}
 
 
@@ -68,8 +68,8 @@ def policy(**overrides):
 
 def sample_products():
     return [
-        product("b" * 64, layer=2, query_ref="query-b"),
-        product("a" * 64, layer=1, query_ref="query-a"),
+        product("b" * 64, layer=2, query_ref="2" * 64),
+        product("a" * 64, layer=1, query_ref="1" * 64),
     ]
 
 
@@ -120,6 +120,37 @@ class Stage3CapturePlanTests(unittest.TestCase):
         })
         self.assertTrue(all(not op["executable"] for op in result["operations"]))
         self.assertEqual(result["totals"]["blocked"], 2)
+        self.assertEqual(result["totals"]["by_authorization_state"],
+                         {"human_only": 1, "restricted": 1})
+        self.assertEqual(result["totals"], {
+            "operations": 2,
+            "executable": 0,
+            "blocked": 2,
+            "by_source": {"google_trends_rss": 1, "mercado_libre_api": 1},
+            "by_authorization_state": {"human_only": 1, "restricted": 1},
+        })
+
+    def test_unknown_future_authorization_state_falls_back_to_unavailable(self):
+        # Simulates AUTHORIZATION_STATES gaining a new non-authorized
+        # state with no _BLOCKED_REASONS entry: the plan must block it
+        # as "unavailable" (the explicit .get fallback), never KeyError
+        # and never silently omit the operation.
+        original_states = connectors.AUTHORIZATION_STATES
+        connectors.AUTHORIZATION_STATES = original_states + ("pending_review",)
+        try:
+            result = capture_plan.plan(
+                [product("a" * 64)],
+                [declaration("google_trends_rss", "pending_review")],
+                policy=policy(), today=TODAY)
+        finally:
+            connectors.AUTHORIZATION_STATES = original_states
+        self.assertEqual(len(result["operations"]), 1)
+        operation = result["operations"][0]
+        self.assertFalse(operation["executable"])
+        self.assertEqual(operation["authorization_state"], "pending_review")
+        self.assertEqual(operation["blocked_reason"], "unavailable")
+        self.assertEqual(result["totals"]["by_authorization_state"],
+                         {"pending_review": 1})
 
     def test_layer_one_first_and_layers_2_to_13_all_included(self):
         # Identities run counter to the layer order, so only a
@@ -165,6 +196,30 @@ class Stage3CapturePlanTests(unittest.TestCase):
             today=TODAY)
         self.assertEqual(result["totals"]["operations"], 6)
 
+    def test_policy_out_of_range_rejected(self):
+        # Bounds are the existing schema, unchanged: per-source calls
+        # 1..1000, total calls 1..100000, window_days 1..30. Both 0
+        # (below minimum) and maximum+1 (above maximum) are rejected
+        # for every field, window_days included.
+        maxima = {
+            "max_calls_per_source": 1000,
+            "max_calls_total": 100000,
+            "window_days": 30,
+        }
+        for field, maximum in maxima.items():
+            for value in (0, maximum + 1):
+                with self.subTest(field=field, value=value), \
+                        self.assertRaises(ValueError):
+                    capture_plan.plan(sample_products(), [authorized_source()],
+                                      policy=policy(**{field: value}), today=TODAY)
+
+    def test_invalid_today_rejected(self):
+        for today in ("2026-13-01", "2026-02-30", "16/12/2026",
+                      "2026-12-16T00:00:00Z", "", None, 20261216):
+            with self.subTest(today=today), self.assertRaises(ValueError):
+                capture_plan.plan(sample_products(), [authorized_source()],
+                                  policy=policy(), today=today)
+
     def test_duplicate_product_identity_rejected(self):
         with self.assertRaises(ValueError):
             capture_plan.plan(
@@ -190,8 +245,16 @@ class Stage3CapturePlanTests(unittest.TestCase):
                                   policy=policy(**overrides), today=TODAY)
 
     def test_invalid_query_ref_rejected(self):
-        for value in ("https://example.com/search", "has space", "", "a" * 129,
-                      "query/with-slash", 123, None):
+        # query_ref must be really opaque: exactly hex-64 lowercase.
+        # Token-like or free-text values that the looser references.ref
+        # policy ([A-Za-z0-9._-]{1,128}) used to accept, query text, a
+        # URL and PII-like strings must now all be rejected, as must
+        # uppercase/short/long/non-hex values.
+        for value in ("https://example.com/search?token=abc123", "has space",
+                      "comprar zapatillas rojas", "token-abc123",
+                      "query-ref-1", "user@example.com", "", "a" * 63,
+                      "a" * 65, "a" * 129, "A" * 64, "0123456789ABCDEF" * 4,
+                      "g" * 64, "query/with-slash", 123, None):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 capture_plan.plan([product("a" * 64, query_ref=value)],
                                   [authorized_source()], policy=policy(), today=TODAY)
@@ -213,7 +276,7 @@ class Stage3CapturePlanTests(unittest.TestCase):
             self.assertIs(result["dispatch_authorized"], False)
 
     def test_deterministic_order_regardless_of_input_order(self):
-        products = sample_products() + [product("c" * 64, layer=1, query_ref="query-c")]
+        products = sample_products() + [product("c" * 64, layer=1, query_ref="3" * 64)]
         sources = [requires_approval_source(), authorized_source()]
         first = capture_plan.plan(copy.deepcopy(products), copy.deepcopy(sources),
                                   policy=policy(), today=TODAY)
@@ -268,7 +331,22 @@ class Stage3CapturePlanTests(unittest.TestCase):
         self.assertNotIn("authorization_ref", serialized)
         for operation in result["operations"]:
             self.assertNotIn("source_url", operation)
-            self.assertEqual(operation["query_ref"] in ("query-a", "query-b"), True)
+            self.assertIn(operation["query_ref"], ("1" * 64, "2" * 64))
+
+    def test_rate_limit_note_with_url_or_token_not_leaked_into_plan(self):
+        note_token = "leak-token-xyz-123"
+        note_url = "https://example.com/internal/rate-limit?token=" + note_token
+        result = capture_plan.plan(
+            [product("a" * 64)],
+            [declaration("google_trends_rss", "authorized",
+                         rate_limit_note=note_url)],
+            policy=policy(), today=TODAY)
+        serialized = json.dumps(result)
+        self.assertNotIn(note_token, serialized)
+        self.assertNotIn(note_url, serialized)
+        self.assertNotIn("rate_limit_note", serialized)
+        for operation in result["operations"]:
+            self.assertNotIn("rate_limit_note", operation)
 
 
 if __name__ == "__main__":
