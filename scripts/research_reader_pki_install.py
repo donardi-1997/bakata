@@ -104,7 +104,7 @@ def _research_root_mode_ok(path, mode):
     write. Every other path is unconstrained by this helper, so fixture
     destinations are unaffected.
     """
-    if str(path) != "/etc/bakata/research":
+    if Path(path).as_posix() != "/etc/bakata/research":
         return True
     return mode == 0o700
 
