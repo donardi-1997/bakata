@@ -1,0 +1,209 @@
+# Offline MVP: pull-based Host Agent (phase 1, read-only + offline staging)
+
+This directory is the **phase 1 MVP** of the Host Agent described in
+`gen15-recovery-design/sol-host-agent-design.md` and
+`consolidated-operational-architecture.md` §3. It is implemented and tested
+**offline**: no AWS call, no IAM, no installation, no runtime switch and no
+change to SSM, the latch, PROD or the 4 GB host is included here.
+
+The pull protocol replaces only the transport. It keeps the same authority,
+the same latch, the same executor, the same receipt/closeout/ledger chain and
+the same host lock/marker/journal (`docs/control-operations-runbook.md` §10).
+
+## What is implemented
+
+| Contract | Module | Notes |
+| --- | --- | --- |
+| Closed operation envelope, slot states, pinned approval | `host_agent_envelope.py` | Strict canonical JSON, ≤ 8 KiB, no extra fields, no caller-chosen path/bucket/host/command. |
+| Closed catalog v1 | `host_agent_catalog.py` | `observe` profiles plus `release.stage`; `release.install`, `backup.capture`, `backup.publish`, `bcs` and `scheduler-counts` are declared STOPs. |
+| Fixed-key slot and approval readers, backoff/jitter | `host_agent_slot.py` | One key derived from the host id; no `ListBucket`; `403/404/checksum missing` are unavailability, never an empty slot. |
+| Provisioned identity | `host_agent_identity.py` | `host_id` + `epoch` only from the root-owned registry. |
+| Durable local custody | `host_agent_state.py` | Exclusive non-blocking guard, create-only entry mark with `fsync` of file and directory before the effect, monotonic `(epoch, sequence)` high-water, quarantine by version/hash. |
+| Create-only claim with verified CAS | `host_agent_claim.py` | One PUT attempt with `IfNoneMatch: "*"`; conflict/timeout/lost ACK transfer no authority. |
+| Observe profiles | `host_agent_observe.py` | `host-health` reads the documents produced by `infra/prod4gb/bakata-prod-health`; `release-state` reuses `scripts/bakata_ops_ssm.build_observe_script()`; `backup-status` reuses `scripts/backup_status.status()`. |
+| Offline `release.stage` | `host_agent_stage.py` | One pinned artifact read by `VersionId`, bounded/validated ZIP, quota, derived manifest, root-custodied policy/executor package, verified predecessor, and promotion under the shared operations lock with journal/activation/fresh-backup gates pinned in the accreditation. Exactly one immutable release. No switch, no WordPress start, no CID consumption, no latch. |
+| Create-only receipt, no SSM fields | `host_agent_receipt.py` | `succeeded`/`blocked`/`failed`, `deployment_verified=false`, `execution_authorized=false`; stage receipts carry the accredited release name/digest. Mirrors the transport discipline of `infra/ops-control/release_receipt_transport.py` because the v1 receipt is SSM-bound. |
+| Single-use runtime | `host_agent_runtime.py` | Re-reads the current slot under the guard, checks clock/window/epoch/sequence, reads the approval pin, claims, marks the entry, executes once, seals the receipt. |
+| CLI | `host_agent_cli.py` | `poll`, `run`, `status`; no role assumption and no SSM client. `status` does not require `--registry` by design: it reads only local high-water and uses neither the registry nor AWS. `--no-stage` wires no stage executor (unprivileged units); `--stage-only` executes only `release.stage` and skips every other type without claiming, quarantining or marking it. |
+| systemd template (not installed) | `systemd/bakata-host-agent@.service` | Unprivileged user, hardened unit; `%i` selects an optional environment file. Observe/poller only (`--no-stage`): `/srv/bakata` is read-only here. |
+| systemd staging proposal (not installed) | `systemd/bakata-host-agent-stage@.service` | Separate privileged (root) unit running `--stage-only`: `release.stage` only (other types skipped unclaimed), root custody, shared operations lock, writable releases/state paths, read-only production journal. Proposal only; nothing is installed by this increment. |
+| Own IAM identity proposal (not applied) | `infra/iam/bakata-host-agent-identity.proposed.json` + `host_agent_iam.py` | Separate poller (exact-slot `GetObject` only) and executor roles, Roles Anywhere trust of their own, 900 s sessions; validated offline, never created here. |
+| Split unit templates (not installed) | `systemd/bakata-host-agent-poller@.service`, `systemd/bakata-host-agent-executor@.service` | Poller is signal-only (mode pending, see runbook gap); executor is on-demand `oneshot`. |
+| Install + accreditation runbook | `docs/host-agent-operations-runbook.md` | Reproducible sandbox install, rollback, and measurable PASS/FAIL accreditation incl. SSO/SSM-disabled test. |
+| Ed25519 contract (no keys/code) | `docs/host-agent-ed25519-contract.md` | Owner/verifier/host purposes, custody and rotation; decisions D-E1…D-E7 for A1/owner. |
+
+## S3 layout (Control bucket, derived only from the registry)
+
+```
+observability/host-agent/<host-id>/slot.json
+observability/host-agent/<host-id>/approvals/<operation_id>.json
+observability/host-agent/<host-id>/claims/<operation_id>.json
+observability/host-agent/<host-id>/receipts/<operation_id>.json
+observability/host-agent/<host-id>/artifacts/<composite-digest>.zip
+```
+
+The bucket, account, region and key templates are constants in
+`host_agent_slot.py` (they must match `scripts/bakata_ops_targets.py`; a test
+enforces it). Nothing in the payload can change them.
+
+## `release.stage` parameters (closed)
+
+Exactly the Sol §3 pins, no path, bucket, host, command or URL:
+
+```
+sha                     40-hex source commit (must equal manifest.source_commit)
+ci_run_id, ci_run_attempt                 positive integers
+bpr_run_id, bpr_run_attempt,
+bpr_artifact_id                           positive integers
+bpr_artifact_digest      64-hex (manifest.bpr_artifact_sha256)
+composite_digest        64-hex (artifact object SHA-256)
+composite_version       opaque S3 VersionId of that object
+composite_bytes         positive integer size of that object
+manifest_digest         64-hex (SHA-256 of runtime-manifest.json)
+migration_policy_digest 64-hex (exact bytes of the custodied policy)
+executor_package_digest 64-hex (exact bytes of the package manifest)
+correlation_id          64-hex reference to the future release (not consumed)
+operation_id            64-hex, equal to the envelope operation id
+```
+
+`host_agent_stage.py` enforces 64 MiB compressed / 256 MiB expanded / 4096
+files / 10 minutes (checked during extraction and tree verification) / at
+least 2 GiB free; rejects symlinks, traversal, duplicates, encrypted or
+bzip2/lzma members, non-allowlisted names and quota overflow (including a
+member whose declared size understates its expanded bytes); re-derives the
+manifest from the extracted bytes; requires the custodied
+`bakata-migration-policy-v1` policy pinned to that manifest digest and the
+custodied executor package digest; verifies the predecessor runtime; and
+promotes at most one `/srv/bakata/releases/<sha>-<manifest-digest>` by rename.
+Zero or more than one candidate release for the SHA blocks.
+
+Custody and promotion gating (M1/M2):
+
+- Custodied documents are **root-only** in production: file and parent owned
+  by uid 0, file mode `0400`/`0600`, single link, parent without
+  group/other write bits. Provision the policy directory
+  `/etc/bakata/host-agent/policy` `root:root 0700` under the `root:bakata-agent`
+  `0750` `/etc/bakata/host-agent` (one file per release digest, files
+  `root` `0400`/`0600`) — never under the agent-writable state directory,
+  whose owner could replace the custody — and the executor package root-owned
+  `0400`/`0600` under a root-owned directory. The unprivileged poller unit
+  can never satisfy this custody (`--no-stage` there), so staging belongs in
+  the separate privileged unit proposed in
+  `systemd/bakata-host-agent-stage@.service` (`--stage-only`; not installed).
+  Offline tests inject the fixture owner uid instead of
+  root; no CLI flag or operation field can downgrade the production default.
+- Promotion, the operations snapshot and accreditation run under the shared
+  production operations lock (`bakata_prod_release_executor.operations_lock`
+  on `/run/lock/bakata-candidate-ops.lock`, injectable in tests). Inside the
+  lock staging re-verifies the predecessor, refuses a blocking journal
+  (`journal_block`), records the activation marker state
+  (`activation_state`: `active`/`pending` are both pinnable; anything else
+  blocks) and requires a fresh verified backup (`verify_backup` on the
+  newest `/var/backups/bakata-prod-candidate/backup-*` directory). Stale
+  `.incoming-host-*` leftovers from an interrupted run are removed under
+  the lock; promoted releases are never deleted by staging.
+- The accreditation pins that snapshot (`operations`): lock path and held
+  state, journal path/state, activation path/state, backup directory and
+  its database/WordPress digests, and the releases root. A staging
+  accreditation whose lock/journal/activation/backup snapshot no longer
+  matches must not be treated as current by the installer.
+- Executor package destinations must be normalized absolute POSIX paths
+  strictly under `install_root`, with modes limited to `0644`/`0755`.
+
+## Operation envelope (closed)
+
+Exactly these fields, canonical JSON, ≤ 8192 bytes:
+
+```json
+{
+  "approval": {"sha256": "<64 hex>", "version_id": "<opaque S3 VersionId>"},
+  "claim_before": "2026-12-16T12:15:00+00:00",
+  "host_epoch": 1,
+  "host_id": "bakata-prod-4gb",
+  "nonce": "<64 hex>",
+  "not_before": "2026-12-16T12:00:00+00:00",
+  "operation_id": "<64 hex>",
+  "parameters": {"profile": "host-health"},
+  "parameters_sha256": "<64 hex>",
+  "schema": "bakata-host-agent-operation-v1",
+  "sequence": 1,
+  "type": "observe"
+}
+```
+
+The approval object is read only at the pinned `version_id` and must hash to
+the pinned `sha256`; it repeats the operation id, type, parameters hash,
+host/epoch, sequence and window and adds the authenticated-owner subject. The
+owner authentication itself is a Control-side gap (see below).
+
+Idle/suspended slots use `bakata-host-agent-slot-v1` with exactly
+`schema, state, host_id, host_epoch, sequence, updated_at`.
+
+## Consumption invariants
+
+- One visible slot per host; one claim per `operation_id`.
+- Only a caller that verified its own CAS response records claim custody.
+- The entry mark is created with `O_EXCL`, fsynced file **and** directory,
+  under the local guard, before the observe effect.
+- A restart loses cache, not consumption: an existing mark never executes
+  again; it can only seal an honest `blocked` receipt (or reconcile).
+- A `(host_epoch, sequence)` high-water mark rejects replays and regressions.
+- Root↔agent shared state: the state directory and its pre-created `lock`
+  file are provisioned to `bakata-agent` (runbook §2.3); in root mode only,
+  `LocalState` chowns every created/replaced object (high-water, claims,
+  consumed, quarantine, lock, directories) to that provisioned owner — no
+  CLI flag exists for it and root policy custody is unchanged. Unreadable
+  high-water or an unopenable lock maps to `blocked/local-state-invalid`,
+  never a raw `EACCES` escaping `process()`.
+- Invalid, foreign, stale or corrupt objects are quarantined by
+  version/hash with an enumerated reason; they are not moved, deleted or
+  reparsed on every poll.
+
+## Declared but NOT implemented (STOP)
+
+- `release.install`: needs the dispatcher/latch `transport=host-pull` schema,
+  the fixed `/usr/local/sbin/bakata-prod-release` invocation, a successor-latch
+  CAS and a full PROD window. `release.stage` prepares and accredits bytes
+  only; it performs no switch and consumes no installation CID.
+- `backup.publish`, `backup.capture`: need the dedicated backup-publisher
+  session and the approved retention/restore policy.
+- `observe` profiles `bcs`, `scheduler-counts`: need the validated local
+  aggregate to replace `collect_bcs.py`'s SSM reads.
+
+The runtime refuses all of them with `operation-declared-not-implemented`;
+the envelope parser accepts them only as declared catalog entries.
+
+## Tests
+
+```
+python -m unittest discover -s scripts -p "test_bci_host_agent*.py" -v
+python scripts/bci.py fast
+```
+
+POSIX-only behaviour (real `flock`, real directory `fsync`) is skipped on
+Windows with an explicit reason; the surrounding logic is tested with
+injected lock/durability doubles on every platform. Production is Linux.
+
+## Open gaps (not resolved by this increment)
+
+1. **Real IAM/identity**: an own-identity proposal now exists
+   (`infra/iam/bakata-host-agent-identity.proposed.json`: separate poller
+   with exact-slot `GetObject` only and executor with short-lived,
+   per-operation claim/receipt access, both trusting only their own PKI,
+   not the SSM-agent session). It is **not created or applied**: roles,
+   anchor/profiles, certificates, bucket Deny guards and the credential
+   helper all still require owner authorization and live readback.
+2. **Installation**: a reproducible procedure and split unit templates now
+   exist (`docs/host-agent-operations-runbook.md` §2), but nothing is
+   installed; the signal-only poller mode and the Roles Anywhere credential
+   helper are prerequisites still to implement/review.
+3. **Document pin**: `Bakata-Prod-Deploy` version/hash pinning stays with the
+   SSM emergency path; this MVP adds no SSM dependency.
+4. **Host read**: the read-only host inventory (services, mounts, journal) is
+   exercised through injected runners in tests; no readback on the real host
+   was performed.
+5. **Slot writer**: the dispatcher-side projection (`ready`/`idle`/`suspended`
+   CAS, approval publication) is out of scope; this MVP only reads.
+6. **Authenticated owner act**: the approval object is verified as pinned and
+   internally consistent, but the Cognito/owner authentication is a
+   Control-side contract not implemented here.

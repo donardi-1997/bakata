@@ -1,0 +1,312 @@
+"""Single-use pull runtime for the Host Agent.
+
+One delivery is admitted at most once: identity and window are checked, the
+current slot version is re-read under the local guard, the approval is read at
+its pinned VersionId, a create-only claim is won by verified CAS, local claim
+custody and the durable entry mark are written, and only then does the fixed
+observe profile run. A restart, a lost acknowledgement or a second poller can
+never re-execute it (``sol-host-agent-design.md`` §4).
+"""
+import datetime as dt
+
+import host_agent_catalog as catalog
+import host_agent_envelope as envelope
+import host_agent_observe as observe
+import host_agent_receipt as receipt
+import host_agent_slot as slot
+import host_agent_stage as stage
+import host_agent_state as state_module
+
+
+class ClockGuard:
+    """Reject wall-clock jumps or loss of synchrony against a monotonic clock."""
+
+    def __init__(self, now, monotonic, *, max_skew_seconds=5.0):
+        self._now = now
+        self._monotonic = monotonic
+        self._max_skew = max_skew_seconds
+        self._last = None
+
+    def check(self):
+        wall = self._now()
+        if not isinstance(wall, dt.datetime) or wall.tzinfo is None:
+            raise envelope.Invalid("invalid-clock")
+        wall = wall.astimezone(dt.timezone.utc)
+        mono = float(self._monotonic())
+        if self._last is not None:
+            wall_delta = (wall - self._last[0]).total_seconds()
+            mono_delta = mono - self._last[1]
+            if wall_delta < 0 or abs(wall_delta - mono_delta) > self._max_skew:
+                raise envelope.Invalid("clock-not-synchronized")
+        self._last = (wall, mono)
+        return wall
+
+
+def _outcome(state, operation=None, *, reason=None, executed=False, receipt_row=None):
+    return {"state": state,
+            "operation_id": operation["operation_id"] if operation else None,
+            "reason": reason, "executed": executed, "receipt": receipt_row}
+
+
+class Agent:
+    def __init__(self, identity, slot_reader, approval_reader, claim_store,
+                 local_state, receipt_store, observe_profile, *, now, monotonic,
+                 skew=dt.timedelta(0), max_skew_seconds=5.0, stage_executor=None,
+                 stage_only=False):
+        self.identity = identity
+        self.slot = slot_reader
+        self.approvals = approval_reader
+        self.claims = claim_store
+        self.state = local_state
+        self.receipts = receipt_store
+        self.observe = observe_profile
+        self.stage = stage_executor
+        # Privileged staging unit (--stage-only): deliveries of any other
+        # type are skipped before any claim, quarantine or entry mark.
+        self.stage_only = stage_only
+        self.clock = ClockGuard(now, monotonic, max_skew_seconds=max_skew_seconds)
+        self.skew = skew
+
+    def process(self, delivery):
+        if not isinstance(delivery, slot.Delivery):
+            raise TypeError("delivery-required")
+        operation = delivery.operation
+        if self.stage_only and operation.get("type") != catalog.RELEASE_STAGE:
+            # Out of scope for this unit: no claim, no quarantine, no mark.
+            # The owning unit re-reads the slot on its own poll.
+            return _outcome("skipped", operation,
+                            reason="operation-type-filtered")
+        try:
+            wall = self.clock.check()
+            envelope.check_identity(operation, self.identity.host_id,
+                                    self.identity.epoch)
+            envelope.valid_at(operation, wall, self.skew)
+            mark = self.state.high_water()
+        except envelope.Invalid as exc:
+            return self._quarantine(str(exc), delivery)
+        except state_module.StateError:
+            return _outcome("blocked", operation, reason="local-state-invalid")
+        if mark is not None and not envelope.newer(operation, *mark):
+            return self._quarantine("replay-or-regression", delivery)
+        try:
+            with self.state.guard():
+                return self._locked(delivery)
+        except state_module.GuardBusy:
+            return _outcome("busy", operation, reason="guard-busy")
+        except state_module.GuardUnavailable:
+            return _outcome("blocked", operation, reason="guard-unavailable")
+        except state_module.StateInvalid:
+            # Unopenable lock / unreadable custody is blocked local state,
+            # never a raw exception escaping process() (crash-loop).
+            return _outcome("blocked", operation, reason="local-state-invalid")
+
+    def _locked(self, delivery):
+        operation = delivery.operation
+        try:
+            fresh = self.slot.read()
+        except (slot.SlotUnavailable, slot.SlotInvalid):
+            return self._quarantine("slot-unreadable", delivery)
+        if (not isinstance(fresh, slot.Delivery)
+                or fresh.version_id != delivery.version_id
+                or fresh.sha256 != delivery.sha256
+                or fresh.etag != delivery.etag):
+            return self._quarantine("stale-slot", delivery)
+        try:
+            mark = self.state.high_water()
+        except state_module.StateError:
+            return _outcome("blocked", operation, reason="local-state-invalid")
+        if mark is not None and not envelope.newer(operation, *mark):
+            return self._quarantine("replay-or-regression", delivery)
+        profile = operation["parameters"].get("profile")
+        if operation["type"] == catalog.OBSERVE:
+            if not catalog.profile_supported(profile):
+                # bcs and scheduler-counts are declared contracts only.
+                return self._quarantine("operation-declared-not-implemented", delivery)
+        elif (not catalog.operation_supported(operation["type"])
+                or self.stage is None):
+            # release.install, backup.publish and an unwired release.stage:
+            # declared contracts only. Refuse before any claim exists.
+            return self._quarantine("operation-declared-not-implemented", delivery)
+        try:
+            existing = self.receipts.read(operation["operation_id"])
+        except ValueError:
+            return _outcome("blocked", operation, reason="receipt-unreadable")
+        if existing is not None:
+            return _outcome("done", operation, reason="receipt-exists")
+        try:
+            if self.state.consumed(operation["operation_id"]):
+                return self._blocked_from_mark(operation)
+        except state_module.StateError:
+            return _outcome("blocked", operation, reason="local-state-invalid")
+        try:
+            approval = self.approvals.read(operation)
+        except slot.ApprovalInvalid:
+            return self._quarantine("approval-unverified", delivery)
+        try:
+            wall = self.clock.check()
+            envelope.valid_at(operation, wall, self.skew)
+        except envelope.Invalid as exc:
+            return self._quarantine(str(exc), delivery)
+        try:
+            claim = self.claims.claim(operation, delivery, approval, wall)
+        except Exception:
+            # Lost CAS, timeout and lost ACK are identical: no authority.
+            return _outcome("blocked", operation, reason="claim-not-owned")
+        binding = dict(claim["row"], claim_version_id=claim["version_id"],
+                       claim_sha256=claim["sha256"])
+        started = wall
+        try:
+            self.state.record_claim(operation["operation_id"], claim["row"])
+        except state_module.AlreadyConsumed:
+            return _outcome("blocked", operation, reason="claim-custody-conflict")
+        except state_module.StateError:
+            return self._receipt(operation, binding, "blocked",
+                                 "local-custody-failed", started)
+        try:
+            self.state.advance_high_water(operation["host_epoch"],
+                                          operation["sequence"])
+        except state_module.StateError:
+            return self._receipt(operation, binding, "blocked",
+                                 "local-custody-failed", started)
+        marked = wall.isoformat()
+        entry = {
+            "operation_id": operation["operation_id"],
+            "nonce": operation["nonce"],
+            "host_id": operation["host_id"],
+            "host_epoch": operation["host_epoch"],
+            "sequence": operation["sequence"],
+            "slot_version_id": delivery.version_id,
+            "slot_sha256": delivery.sha256,
+            "claim_version_id": claim["version_id"],
+            "claim_sha256": claim["sha256"],
+            "approval_version_id": operation["approval"]["version_id"],
+            "approval_sha256": operation["approval"]["sha256"],
+            "marked_at": marked,
+        }
+        try:
+            self.state.record_consumed(operation["operation_id"], entry)
+        except state_module.AlreadyConsumed:
+            return self._receipt(operation, binding, "blocked",
+                                 "entry-already-consumed", started)
+        except state_module.StateError:
+            return self._receipt(operation, binding, "blocked",
+                                 "local-custody-failed", started)
+        # Final freshness check immediately before the effect.
+        try:
+            wall = self.clock.check()
+            envelope.valid_at(operation, wall, self.skew)
+        except envelope.Invalid:
+            return self._receipt(operation, binding, "blocked",
+                                 "execution-deadline-exceeded", started)
+        if wall > envelope._stamp(claim["row"]["execution_deadline"],
+                                  "execution-deadline"):
+            return self._receipt(operation, binding, "blocked",
+                                 "execution-deadline-exceeded", started)
+        if operation["type"] == catalog.OBSERVE:
+            try:
+                observation = self.observe(operation)
+            except observe.ObserveBlocked as exc:
+                reason = str(exc) if str(exc) in receipt.BLOCKED_REASONS else "observe-blocked"
+                return self._receipt(operation, binding, "blocked", reason, started,
+                                     executed=True)
+            except observe.ObserveFailed as exc:
+                reason = str(exc) if str(exc) in receipt.FAILED_REASONS else "observe-failed"
+                return self._receipt(operation, binding, "failed", reason, started,
+                                     executed=True)
+            except Exception:
+                return self._receipt(operation, binding, "failed", "observe-failed",
+                                     started, executed=True)
+            return self._receipt(operation, binding, "succeeded", None, started,
+                                 observation=observation, executed=True)
+        try:
+            staged = self.stage.run(operation)
+        except stage.StageBlocked as exc:
+            reason = str(exc) if str(exc) in stage.BLOCKED_REASONS else "stage-blocked"
+            return self._receipt(operation, binding, "blocked", reason, started,
+                                 executed=True)
+        except stage.StageFailed as exc:
+            reason = str(exc) if str(exc) in stage.FAILED_REASONS else "stage-failed"
+            return self._receipt(operation, binding, "failed", reason, started,
+                                 executed=True)
+        except Exception:
+            return self._receipt(operation, binding, "failed", "stage-failed",
+                                 started, executed=True)
+        return self._receipt(operation, binding, "succeeded", None, started,
+                             observation=staged.accreditation,
+                             release_name=staged.release_name,
+                             release_digest=staged.release_digest, executed=True)
+
+    def _blocked_from_mark(self, operation):
+        try:
+            mark = self.state.read_consumed(operation["operation_id"])
+        except state_module.StateError:
+            return _outcome("blocked", operation, reason="local-state-invalid")
+        binding = {
+            "operation_id": mark["operation_id"], "nonce": mark["nonce"],
+            "host_id": mark["host_id"], "host_epoch": mark["host_epoch"],
+            "sequence": mark["sequence"],
+            "slot_version_id": mark["slot_version_id"],
+            "slot_sha256": mark["slot_sha256"],
+            "claim_version_id": mark["claim_version_id"],
+            "claim_sha256": mark["claim_sha256"],
+            "approval_version_id": mark["approval_version_id"],
+            "approval_sha256": mark["approval_sha256"],
+        }
+        return self._receipt(operation, binding, "blocked",
+                             "entry-already-consumed", mark["marked_at"])
+
+    def _receipt(self, operation, binding, state, reason, started, *,
+                 observation=None, release_name=None, release_digest=None,
+                 executed=False):
+        try:
+            now = self.clock.check()
+        except envelope.Invalid:
+            return _outcome("blocked", operation, reason="clock-not-synchronized")
+        if isinstance(started, str):
+            started = envelope._stamp(started)
+        if started > now:
+            started = now
+        try:
+            row = receipt.build(operation, binding, state=state, reason=reason,
+                                started_at=started, completed_at=now,
+                                observation=observation,
+                                release_name=release_name,
+                                release_digest=release_digest)
+        except ValueError:
+            return _outcome("blocked", operation, reason="receipt-invalid")
+        try:
+            published = self.receipts.publish(row)
+        except receipt.ReceiptConflict:
+            return _outcome("blocked", operation, reason="receipt-conflict")
+        except receipt.ReceiptReconciliationRequired:
+            return _outcome("blocked", operation,
+                            reason="receipt-reconciliation-required")
+        return _outcome(row["state"], operation, reason=row["reason"],
+                        executed=executed, receipt_row=published)
+
+    def quarantine_invalid(self, outcome):
+        """Record a poller-level invalid slot by version/hash; never reparse it."""
+        try:
+            wall = self.clock.check()
+        except envelope.Invalid:
+            wall = dt.datetime.now(dt.timezone.utc)
+        try:
+            self.state.quarantine(outcome.get("reason") or "invalid-slot",
+                                  version_id=outcome.get("version_id"),
+                                  sha256=outcome.get("sha256"), at=wall)
+        except state_module.StateError:
+            return False
+        return True
+
+    def _quarantine(self, reason, delivery):
+        operation = delivery.operation if isinstance(delivery, slot.Delivery) else None
+        try:
+            wall = self.clock.check()
+        except envelope.Invalid:
+            wall = dt.datetime.now(dt.timezone.utc)
+        try:
+            self.state.quarantine(reason, version_id=delivery.version_id,
+                                  sha256=delivery.sha256, at=wall)
+        except state_module.StateError:
+            return _outcome("blocked", operation, reason="quarantine-unavailable")
+        return _outcome("quarantined", operation, reason=reason)

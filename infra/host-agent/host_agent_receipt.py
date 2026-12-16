@@ -1,0 +1,282 @@
+"""Create-only Host Agent receipt with a closed, non-SSM schema.
+
+The receipt states what this executor observed. It is not a deployment
+verification: ``deployment_verified`` is always false and no SSM field
+(``managed_node``, ``document``, ``command_id``) is ever fabricated. The
+create-only transport mirrors the discipline of
+``infra/ops-control/release_receipt_transport.py`` (single conditional write,
+checksum, VersionId verified, no automatic retry), while the v1 release
+receipt contract does not apply because it is bound to SSM.
+
+``release.stage`` receipts carry the staging accreditation in ``observation``
+and the accredited release name/digest; they still authorize no installation.
+"""
+import datetime as dt
+
+import host_agent_catalog as catalog
+import host_agent_envelope as envelope
+import host_agent_slot as slot
+import host_agent_stage as stage
+
+SCHEMA = "bakata-host-agent-receipt-v1"
+OBSERVATION_SCHEMA = "bakata-host-agent-observation-v1"
+MAX_OBSERVATION_BYTES = 4096
+STATES = ("succeeded", "blocked", "failed")
+BLOCKED_REASONS = frozenset((
+    "entry-already-consumed", "execution-deadline-exceeded",
+    "local-custody-failed", "observe-blocked", "observe-timeout",
+    "observe-unavailable"))
+FAILED_REASONS = frozenset(("observe-failed", "observe-invalid-output"))
+FIELDS = frozenset((
+    "schema", "operation_id", "nonce", "host_id", "host_epoch", "sequence",
+    "type", "profile", "state", "reason", "slot_version_id", "slot_sha256",
+    "claim_version_id", "claim_sha256", "approval_version_id",
+    "approval_sha256", "started_at", "completed_at", "observation",
+    "observation_sha256", "release_name", "release_digest",
+    "deployment_verified", "execution_authorized"))
+
+
+class ReceiptReconciliationRequired(ValueError):
+    """Ambiguous publication; never retried automatically."""
+
+
+class ReceiptConflict(ValueError):
+    """A different receipt already exists for this operation id."""
+
+
+def _stamp(value, name):
+    if isinstance(value, dt.datetime):
+        if value.tzinfo is None:
+            raise ValueError("invalid-clock")
+        value = value.astimezone(dt.timezone.utc).isoformat()
+    return envelope._stamp(value, name).isoformat()
+
+
+def _reason(state, reason, kind):
+    if state == "succeeded":
+        if reason is not None:
+            raise ValueError("invalid-receipt-reason")
+        return None
+    if kind == catalog.OBSERVE:
+        allowed = BLOCKED_REASONS if state == "blocked" else FAILED_REASONS
+    else:
+        # A release.stage run can be blocked before the effect (durable entry
+        # mark already present, local custody failure, execution deadline)
+        # with reasons owned by this module, not by the stage executor. The
+        # union lets those honest recovery receipts seal instead of failing
+        # validation and leaving the operation without any receipt.
+        allowed = ((stage.BLOCKED_REASONS | BLOCKED_REASONS)
+                   if state == "blocked"
+                   else (stage.FAILED_REASONS | FAILED_REASONS))
+    if reason not in allowed:
+        raise ValueError("invalid-receipt-reason")
+    return reason
+
+
+def build(operation, claim, *, state, reason, started_at, completed_at,
+          observation=None, release_name=None, release_digest=None):
+    if (type(operation) is not dict or type(claim) is not dict
+            or operation.get("operation_id") != claim.get("operation_id")
+            or operation.get("nonce") != claim.get("nonce")
+            or operation.get("sequence") != claim.get("sequence")
+            or operation.get("host_epoch") != claim.get("host_epoch")
+            or any(not isinstance(claim.get(key), str) for key in (
+                "slot_version_id", "slot_sha256", "claim_version_id",
+                "claim_sha256", "approval_version_id", "approval_sha256"))):
+        raise ValueError("invalid-receipt-context")
+    if state not in STATES:
+        raise ValueError("invalid-receipt-state")
+    kind = operation.get("type")
+    if kind == catalog.OBSERVE:
+        profile = operation["parameters"]["profile"]
+        release_name = release_digest = None
+    elif kind == catalog.RELEASE_STAGE:
+        profile = None
+    else:
+        raise ValueError("invalid-receipt-context")
+    reason = _reason(state, reason, kind)
+    started = _stamp(started_at, "started-at")
+    completed = _stamp(completed_at, "completed-at")
+    if envelope._stamp(started, "started-at") > envelope._stamp(completed, "completed-at"):
+        raise ValueError("invalid-receipt-window")
+    if state == "succeeded":
+        if kind == catalog.OBSERVE:
+            if type(observation) is not dict or observation.get("schema") != OBSERVATION_SCHEMA \
+                    or observation.get("profile") != profile:
+                raise ValueError("invalid-observation")
+        else:
+            if type(observation) is not dict:
+                raise ValueError("invalid-observation")
+            stage.validate_accreditation(observation)
+            if (observation.get("operation_id") != operation["operation_id"]
+                    or observation.get("release_name") != release_name
+                    or observation.get("release_digest") != release_digest):
+                raise ValueError("invalid-observation")
+        raw = envelope.canonical(observation)
+        if len(raw) > MAX_OBSERVATION_BYTES:
+            raise ValueError("oversized-observation")
+        observation_sha256 = envelope.digest(raw)
+    else:
+        if observation is not None or release_name is not None \
+                or release_digest is not None:
+            raise ValueError("unexpected-observation")
+        observation_sha256 = None
+    row = {
+        "schema": SCHEMA,
+        "operation_id": operation["operation_id"],
+        "nonce": operation["nonce"],
+        "host_id": operation["host_id"],
+        "host_epoch": operation["host_epoch"],
+        "sequence": operation["sequence"],
+        "type": operation["type"],
+        "profile": profile,
+        "state": state,
+        "reason": reason,
+        "slot_version_id": claim["slot_version_id"],
+        "slot_sha256": claim["slot_sha256"],
+        "claim_version_id": claim["claim_version_id"],
+        "claim_sha256": claim["claim_sha256"],
+        "approval_version_id": claim["approval_version_id"],
+        "approval_sha256": claim["approval_sha256"],
+        "started_at": started,
+        "completed_at": completed,
+        "observation": observation,
+        "observation_sha256": observation_sha256,
+        "release_name": release_name,
+        "release_digest": release_digest,
+        "deployment_verified": False,
+        "execution_authorized": False,
+    }
+    return validate(row)
+
+
+def validate(row):
+    if type(row) is not dict or set(row) != FIELDS or row.get("schema") != SCHEMA:
+        raise ValueError("invalid-receipt")
+    for key in ("operation_id", "nonce", "slot_sha256", "claim_sha256",
+                "approval_sha256"):
+        if not envelope._matches(row[key], envelope.HEX64):
+            raise ValueError("invalid-receipt")
+    if (not envelope._matches(row["host_id"], envelope.HOST_ID)
+            or row["deployment_verified"] is not False
+            or row["execution_authorized"] is not False):
+        raise ValueError("invalid-receipt")
+    envelope.positive(row["host_epoch"], "host-epoch")
+    envelope.positive(row["sequence"], "sequence")
+    envelope.opaque_version(row["slot_version_id"])
+    envelope.opaque_version(row["claim_version_id"])
+    envelope.opaque_version(row["approval_version_id"])
+    if row["state"] not in STATES:
+        raise ValueError("invalid-receipt")
+    kind = row["type"]
+    if kind == catalog.OBSERVE:
+        if (row["profile"] not in catalog.IMPLEMENTED_OBSERVE_PROFILES
+                or row["release_name"] is not None
+                or row["release_digest"] is not None):
+            raise ValueError("invalid-receipt")
+    elif kind == catalog.RELEASE_STAGE:
+        if row["profile"] is not None:
+            raise ValueError("invalid-receipt")
+        if row["state"] == "succeeded":
+            if (not isinstance(row["release_name"], str)
+                    or not stage.RELEASE_NAME.fullmatch(row["release_name"])
+                    or not envelope._matches(row["release_digest"], envelope.HEX64)
+                    or not row["release_name"].endswith("-" + row["release_digest"])):
+                raise ValueError("invalid-receipt")
+        elif row["release_name"] is not None or row["release_digest"] is not None:
+            raise ValueError("invalid-receipt")
+    else:
+        raise ValueError("invalid-receipt")
+    _reason(row["state"], row["reason"], kind)
+    _stamp(row["started_at"], "started-at")
+    _stamp(row["completed_at"], "completed-at")
+    if row["state"] == "succeeded":
+        observation = row["observation"]
+        if kind == catalog.OBSERVE:
+            if type(observation) is not dict or observation.get("schema") != OBSERVATION_SCHEMA \
+                    or observation.get("profile") != row["profile"]:
+                raise ValueError("invalid-observation")
+        else:
+            if type(observation) is not dict:
+                raise ValueError("invalid-observation")
+            stage.validate_accreditation(observation)
+            if (observation.get("operation_id") != row["operation_id"]
+                    or observation.get("release_name") != row["release_name"]
+                    or observation.get("release_digest") != row["release_digest"]):
+                raise ValueError("invalid-observation")
+        raw = envelope.canonical(observation)
+        if len(raw) > MAX_OBSERVATION_BYTES or envelope.digest(raw) != row["observation_sha256"]:
+            raise ValueError("invalid-observation")
+    elif row["observation"] is not None or row["observation_sha256"] is not None:
+        raise ValueError("invalid-observation")
+    return row
+
+
+class ReceiptStore:
+    def __init__(self, client, host_id, *, bucket=slot.BUCKET, owner=slot.ACCOUNT):
+        self.client = client
+        self.host_id = host_id
+        self.bucket = bucket
+        self.owner = owner
+
+    def publish(self, receipt):
+        row = validate(receipt)
+        raw = envelope.canonical(row)
+        checksum = envelope.checksum(raw)
+        try:
+            result = self.client.put_object(
+                Bucket=self.bucket, Key=slot.receipt_key(self.host_id, row["operation_id"]),
+                Body=raw, ExpectedBucketOwner=self.owner,
+                ContentType="application/json", ServerSideEncryption="AES256",
+                ChecksumAlgorithm="SHA256", ChecksumSHA256=checksum,
+                IfNoneMatch="*")
+        except Exception:
+            existing = None
+            try:
+                existing = self.read(row["operation_id"])
+            except ValueError:
+                pass
+            if existing is not None and existing["row"] == row:
+                return {"state": "duplicate", "version_id": existing["version_id"],
+                        "receipt_sha256": existing["sha256"]}
+            raise ReceiptReconciliationRequired("receipt-reconciliation-required") from None
+        if (type(result) is not dict or result.get("ChecksumSHA256") != checksum
+                or result.get("ServerSideEncryption") != "AES256"):
+            raise ReceiptReconciliationRequired("receipt-reconciliation-required")
+        try:
+            version = envelope.opaque_version(result.get("VersionId"))
+        except envelope.Invalid:
+            raise ReceiptReconciliationRequired("receipt-reconciliation-required") from None
+        return {"state": "published", "version_id": version,
+                "receipt_sha256": envelope.digest(raw)}
+
+    def read(self, operation_id):
+        try:
+            obj = self.client.get_object(
+                Bucket=self.bucket, Key=slot.receipt_key(self.host_id, operation_id),
+                ExpectedBucketOwner=self.owner, ChecksumMode="ENABLED")
+        except Exception:
+            return None
+        body = obj.get("Body")
+        try:
+            size = obj.get("ContentLength")
+            if (obj.get("ContentType") != "application/json"
+                    or obj.get("ServerSideEncryption") != "AES256"
+                    or obj.get("DeleteMarker") is True
+                    or type(size) is not int or not 0 < size <= envelope.MAX_BYTES):
+                raise ValueError("invalid-receipt-object")
+            raw = body.read(envelope.MAX_BYTES + 1)
+            if (type(raw) is not bytes or len(raw) != size
+                    or obj.get("ChecksumSHA256") != envelope.checksum(raw)):
+                raise ValueError("invalid-receipt-object")
+            row = envelope.json_object(raw)
+            if envelope.canonical(validate(row)) != raw:
+                raise ValueError("invalid-receipt-object")
+            return {"row": row,
+                    "version_id": envelope.opaque_version(obj.get("VersionId")),
+                    "sha256": envelope.digest(raw)}
+        except Exception:
+            raise ValueError("receipt-read-unverified") from None
+        finally:
+            if body is not None:
+                body.close()

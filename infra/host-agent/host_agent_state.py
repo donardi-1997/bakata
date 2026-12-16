@@ -1,0 +1,417 @@
+"""Durable local custody for the Host Agent: guard, entry mark, high-water.
+
+Everything here runs under one exclusive non-blocking local lock. Before the
+first effect the agent creates an entry mark with ``O_EXCL``, fsyncs the file
+and the directory, and only then proceeds. A mark from a previous process can
+never be reused: a restart loses the cache, not the consumption
+(``sol-host-agent-design.md`` §4.4-4.6).
+
+``lock_factory`` and ``fsync_dir`` are injectable only for offline tests; the
+defaults are the real POSIX primitives and fail closed elsewhere.
+
+Shared state root<->agent (runbook §2.3/§3.7): the root staging unit and the
+unprivileged agent units share one state directory. Provisioning fixes that
+directory (and the pre-created ``lock`` file) to the agent user
+(``bakata-agent``). In root mode (euid 0 only) every directory/file this
+process creates or replaces is handed to that provisioned owner with
+``chown`` before it is relied on, so root staging can never strand
+root-owned ``0600`` custody the agent cannot read. The delivery uid/gid are
+injectable only by provisioning/test code (``delivery_uid``/``delivery_gid``)
+or, by default in root mode, derived from the provisioned state directory's
+own ownership; there is intentionally no CLI flag for them, and no flag can
+downgrade root custody of policy documents. In normal agent use (euid != 0)
+nothing is chowned and behaviour is unchanged.
+"""
+import contextlib
+import datetime as dt
+import hashlib
+import os
+from pathlib import Path
+import re
+import stat
+
+import host_agent_envelope as envelope
+
+DEFAULT_ROOT = "/var/lib/bakata/host-agent"
+HIGH_WATER_SCHEMA = "bakata-host-agent-high-water-v1"
+ENTRY_SCHEMA = "bakata-host-agent-entry-mark-v1"
+CLAIM_SCHEMA = "bakata-host-agent-claim-confirmed-v1"
+QUARANTINE_SCHEMA = "bakata-host-agent-quarantine-v1"
+REASON = re.compile(r"[a-z0-9-]{1,64}")
+MAX_LOCAL_BYTES = 8192
+
+
+class StateError(RuntimeError):
+    """Fail closed; the caller must not execute on any local-state error."""
+
+
+class GuardBusy(StateError):
+    """Another poller/executor holds the local guard."""
+
+
+class GuardUnavailable(StateError):
+    """The platform cannot provide the required lock or durability."""
+
+
+class AlreadyConsumed(StateError):
+    """This operation was already marked before a possible effect."""
+
+
+class StateInvalid(StateError):
+    """Corrupt, unsafe or regressive local custody."""
+
+
+def _flock(path):
+    import fcntl
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except OSError:
+        # A symlinked lock (ELOOP under O_NOFOLLOW) or any other open
+        # failure is invalid local state, never a raw OSError escaping.
+        raise StateInvalid("local-state-invalid") from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
+            raise StateInvalid("unsafe-guard-file")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise GuardBusy("guard-busy") from None
+        except OSError:
+            raise StateInvalid("local-state-invalid") from None
+    except BaseException:
+        os.close(fd)
+        raise
+    return _Handle(fd)
+
+
+class _Handle:
+    def __init__(self, fd):
+        self.fd = fd
+
+    def release(self):
+        os.close(self.fd)
+
+
+def _fsync_dir(path):
+    if os.name != "posix":
+        raise GuardUnavailable("directory-fsync-unavailable")
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _reason(value):
+    if not isinstance(value, str) or not REASON.fullmatch(value):
+        raise StateInvalid("invalid-reason")
+    return value
+
+
+class LocalState:
+    def __init__(self, root=DEFAULT_ROOT, *, lock_factory=None, fsync_dir=None,
+                 delivery_uid=None, delivery_gid=None, geteuid=None, chown=None):
+        self.root = Path(root)
+        self._lock_factory = lock_factory or _flock
+        self._fsync_dir = fsync_dir or _fsync_dir
+        self._chown = chown or getattr(os, "chown", None)
+        self._chown_injected = chown is not None
+        # Root-mode delivery only: a non-root agent never chowns anything,
+        # and a root process with no provisioned delivery owner simply
+        # keeps its own ownership (the agent then fails closed, mapped to
+        # StateInvalid, until provisioning fixes the state directory).
+        self._delivery_uid = None
+        self._delivery_gid = delivery_gid
+        self._root_delivery = False
+        euid_fn = geteuid or getattr(os, "geteuid", None)
+        if euid_fn is not None:
+            self._root_delivery = euid_fn() == 0
+        if self._root_delivery and delivery_uid is not None:
+            self._delivery_uid = delivery_uid
+            self._validate_delivery_uid(delivery_uid)
+            self._ensure(self.root)
+        else:
+            self._ensure(self.root)
+            if self._root_delivery:
+                # Provisioning fixed the state directory's owner (runbook
+                # §2.3: bakata-agent); root mode delivers to that owner.
+                info = self.root.stat()
+                self._delivery_uid = info.st_uid
+                if self._delivery_gid is None:
+                    self._delivery_gid = info.st_gid
+        for name in ("claims", "consumed", "quarantine"):
+            self._ensure(self.root / name)
+
+    def _validate_delivery_uid(self, uid):
+        # With the real chown the delivery uid must be a real account;
+        # injected test doubles declare their own (fake) owner instead.
+        if self._chown_injected or os.name != "posix":
+            return
+        import pwd
+        try:
+            info = pwd.getpwuid(uid)
+        except (KeyError, OverflowError):
+            raise StateInvalid("unsafe-state-directory") from None
+        if self._delivery_gid is None:
+            self._delivery_gid = info.pw_gid
+
+    def _deliver(self, path):
+        """Hand ``path`` to the provisioned agent owner in root mode only.
+
+        No-op for the agent's own use (euid != 0), when no delivery owner
+        is fixed, when the object is already correctly owned, or when the
+        object does not exist (injected lock factories may not create it).
+        """
+        if not self._root_delivery or self._delivery_uid is None:
+            return
+        if self._chown is None:
+            raise StateInvalid("unsafe-state-directory")
+        try:
+            info = os.stat(path)
+        except FileNotFoundError:
+            return
+        gid = (self._delivery_gid if self._delivery_gid is not None
+               else info.st_gid)
+        if info.st_uid == self._delivery_uid and info.st_gid == gid:
+            return
+        self._chown(path, self._delivery_uid, gid)
+
+    def _ensure(self, path):
+        if path.is_symlink():
+            raise StateInvalid("unsafe-state-directory")
+        try:
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            info = path.stat()
+        except OSError:
+            raise StateInvalid("unsafe-state-directory") from None
+        if not stat.S_ISDIR(info.st_mode) or (os.name == "posix"
+                                              and stat.S_IMODE(info.st_mode) & 0o022):
+            raise StateInvalid("unsafe-state-directory")
+        # Shared directories must stay usable by both units: in root mode
+        # hand a just-ensured directory to the provisioned agent owner
+        # (mode checks above are unchanged; policy custody lives outside
+        # this state tree and is never relaxed here).
+        try:
+            self._deliver(path)
+        except StateInvalid:
+            raise
+        except OSError:
+            raise StateInvalid("unsafe-state-directory") from None
+
+    @contextlib.contextmanager
+    def guard(self):
+        """Exclusive local guard; busy is a refusal, never a wait."""
+        try:
+            handle = self._lock_factory(str(self.root / "lock"))
+        except BlockingIOError:
+            # Non-blocking flock contention stays busy, never invalid.
+            raise GuardBusy("guard-busy") from None
+        except OSError:
+            # A lock file the caller cannot open (ELOOP from a symlinked
+            # lock under O_NOFOLLOW, EACCES from stranded root-owned 0600
+            # custody, or any other open failure) is invalid local state,
+            # never a raw OSError escaping process(). StateError
+            # subclasses raised by the factory (GuardBusy/StateInvalid)
+            # are not OSError and pass through unchanged.
+            raise StateInvalid("local-state-invalid") from None
+        try:
+            try:
+                self._deliver(self.root / "lock")
+            except StateInvalid:
+                raise
+            except OSError:
+                raise StateInvalid("local-state-invalid") from None
+            yield
+        finally:
+            handle.release()
+
+    def _read(self, path):
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            # Unreadable custody (e.g. root-owned 0600 high-water seen by
+            # the agent) is invalid local state, never a raw EACCES.
+            raise StateInvalid("local-state-invalid") from None
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode)
+                    or not 0 < info.st_size <= MAX_LOCAL_BYTES):
+                raise StateInvalid("invalid-local-object")
+            raw = stream.read(MAX_LOCAL_BYTES + 1)
+            if len(raw) != info.st_size:
+                raise StateInvalid("invalid-local-object")
+        return raw
+
+    def _durable_create(self, path, row):
+        raw = envelope.canonical(row)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                         | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except FileExistsError:
+            raise AlreadyConsumed(str(path.name)) from None
+        except OSError:
+            raise StateInvalid("local-custody-failed") from None
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            self._deliver(path)
+            self._fsync_dir(str(path.parent))
+        except StateError:
+            raise
+        except OSError:
+            raise StateInvalid("local-custody-failed") from None
+
+    def _durable_replace(self, path, row):
+        raw = envelope.canonical(row)
+        temp = path.with_name("." + path.name + ".new")
+        fd = None
+        # An orphaned temp from an interrupted replace is removed and the
+        # create retried once; it must never escape as a raw FileExistsError.
+        for attempt in range(2):
+            try:
+                fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                             | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                break
+            except FileExistsError:
+                if attempt == 1:
+                    raise StateInvalid("local-custody-failed") from None
+                try:
+                    temp.unlink()
+                except OSError:
+                    raise StateInvalid("local-custody-failed") from None
+            except OSError:
+                raise StateInvalid("local-custody-failed") from None
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp, path)
+            self._deliver(path)
+            self._fsync_dir(str(path.parent))
+        except StateError:
+            raise
+        except OSError:
+            raise StateInvalid("local-custody-failed") from None
+        finally:
+            try:
+                if os.path.lexists(temp):
+                    temp.unlink()
+            except OSError:
+                pass
+
+    def _row(self, path, schema, fields):
+        raw = self._read(path)
+        if raw is None:
+            return None
+        row = envelope.json_object(raw)
+        if set(row) != set(fields) or row.get("schema") != schema:
+            raise StateInvalid("invalid-local-object")
+        if envelope.canonical(row) != raw:
+            raise StateInvalid("invalid-local-object")
+        return row
+
+    def high_water(self):
+        row = self._row(self.root / "high-water.json", HIGH_WATER_SCHEMA,
+                        ("schema", "host_epoch", "sequence"))
+        if row is None:
+            return None
+        try:
+            envelope.positive(row["host_epoch"], "host-epoch")
+            envelope.positive(row["sequence"], "sequence")
+        except envelope.Invalid:
+            raise StateInvalid("invalid-local-object") from None
+        return row["host_epoch"], row["sequence"]
+
+    def advance_high_water(self, host_epoch, sequence):
+        try:
+            envelope.positive(host_epoch, "host-epoch")
+            envelope.positive(sequence, "sequence")
+        except envelope.Invalid:
+            raise StateInvalid("invalid-high-water") from None
+        current = self.high_water()
+        if current is not None and (host_epoch, sequence) <= current:
+            raise StateInvalid("high-water-regression")
+        self._durable_replace(self.root / "high-water.json", {
+            "schema": HIGH_WATER_SCHEMA, "host_epoch": host_epoch,
+            "sequence": sequence})
+
+    def _operation_path(self, directory, operation_id):
+        if not envelope._matches(operation_id, envelope.HEX64):
+            raise StateInvalid("invalid-operation-id")
+        return self.root / directory / (operation_id + ".json")
+
+    def record_claim(self, operation_id, row):
+        """Claim-confirmed custody, written only after a verified CAS."""
+        if type(row) is not dict or set(row) not in (
+                _claim_fields() - {"schema"}, _claim_fields()):
+            raise StateInvalid("invalid-claim-record")
+        clean = dict(row, schema=CLAIM_SCHEMA)
+        self._durable_create(self._operation_path("claims", operation_id), clean)
+
+    def read_claim(self, operation_id):
+        return self._row(self._operation_path("claims", operation_id),
+                         CLAIM_SCHEMA, _claim_fields())
+
+    def record_consumed(self, operation_id, row):
+        """Durable entry mark, created before the first effect."""
+        if type(row) is not dict or set(row) not in (
+                _entry_fields() - {"schema"}, _entry_fields()):
+            raise StateInvalid("invalid-entry-record")
+        clean = dict(row, schema=ENTRY_SCHEMA)
+        self._durable_create(self._operation_path("consumed", operation_id), clean)
+
+    def read_consumed(self, operation_id):
+        return self._row(self._operation_path("consumed", operation_id),
+                         ENTRY_SCHEMA, _entry_fields())
+
+    def consumed(self, operation_id):
+        path = self._operation_path("consumed", operation_id)
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            return False
+        except PermissionError:
+            raise StateInvalid("local-state-invalid") from None
+        if not stat.S_ISREG(info.st_mode):
+            raise StateInvalid("invalid-entry-mark")
+        return True
+
+    def quarantine(self, reason, *, version_id=None, sha256=None, at=None):
+        """Create-only, deduplicated by version/hash. Never rewrites or deletes."""
+        _reason(reason)
+        if sha256 is not None and not envelope._matches(sha256, envelope.HEX64):
+            raise StateInvalid("invalid-quarantine-digest")
+        if version_id is not None:
+            envelope.opaque_version(version_id)
+        identity = sha256 or hashlib.sha256(
+            envelope.canonical({"reason": reason, "version_id": version_id})).hexdigest()
+        row = {"schema": QUARANTINE_SCHEMA, "reason": reason,
+               "version_id": version_id, "sha256": sha256,
+               "recorded_at": (at or dt.datetime.now(dt.timezone.utc)).isoformat()}
+        try:
+            self._durable_create(self.root / "quarantine" / (identity + ".json"), row)
+        except AlreadyConsumed:
+            return False
+        return True
+
+
+def _entry_fields():
+    return frozenset((
+        "schema", "operation_id", "nonce", "host_id", "host_epoch", "sequence",
+        "slot_version_id", "slot_sha256", "claim_version_id", "claim_sha256",
+        "approval_version_id", "approval_sha256", "marked_at"))
+
+
+def _claim_fields():
+    return frozenset((
+        "schema", "operation_id", "nonce", "host_id", "host_epoch", "sequence",
+        "type", "parameters_sha256", "slot_version_id", "slot_etag",
+        "slot_sha256", "approval_version_id", "approval_sha256", "claimed_at",
+        "not_before", "claim_before", "execution_deadline", "claimed_by"))
