@@ -2,9 +2,10 @@ name: Docker Hub probe (manual, bounded)
 
 # Manual-only minimal probe: does an anonymous Docker Hub manifest read work
 # from a hosted runner right now? One `docker manifest inspect` of the php
-# index digest already pinned (49x) by ci.yml; no pull of layers, no suites,
-# no checkout, no secrets, no AWS. The job conclusion is the measurement:
-# failure is reported as failure, never masked.
+# index digest already pinned (48 occurrences verified in ci.yml); no pull of
+# layers, no suites, no checkout, no secrets, no AWS. The job conclusion is
+# the measurement: `rc=$?` is captured immediately after the inspect command,
+# before any `if`, and a non-zero rc is reported as failure, never masked.
 on:
   workflow_dispatch:
 
@@ -26,12 +27,13 @@ jobs:
           set -uo pipefail
           ref="php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a"
           echo "DOCKERHUB_PROBE ref=$ref"
-          if timeout 120 docker manifest inspect "$ref" > "$RUNNER_TEMP/manifest.json" 2> "$RUNNER_TEMP/manifest.err"; then
+          timeout 120 docker manifest inspect "$ref" > "$RUNNER_TEMP/manifest.json" 2> "$RUNNER_TEMP/manifest.err"
+          rc=$?
+          if [ "$rc" -eq 0 ]; then
             echo "DOCKERHUB_PROBE_PASS ref=$ref"
             head -c 400 "$RUNNER_TEMP/manifest.json"; echo
             exit 0
           fi
-          rc=$?
           echo "DOCKERHUB_PROBE_FAIL ref=$ref exit=$rc"
           cat "$RUNNER_TEMP/manifest.err"
           exit "$rc"

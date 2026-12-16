@@ -138,13 +138,19 @@ doc = {"name": "bakata-host-agent-prod-4gb", "enabled": False,
 pathlib.Path("/tmp/bakata-ta.json").write_text(json.dumps(doc))
 PY
 aws rolesanywhere create-trust-anchor --region us-east-1 \
+  --no-crl-dp-revocation-enabled \
   --cli-input-json file:///tmp/bakata-ta.json
 rm -f /tmp/bakata-ta.json
 ```
 
-Añadir después `--crl-dp-revocation-enabled`/`--no-crl-dp-revocation-enabled`
-únicamente según la decisión CRL de §1.1 (registrar cuál). Readback y
-habilitación (la habilitación es el paso 🔒, tras §1.3–§1.4 revisados):
+La bandera CRL va fijada **en el propio `create-trust-anchor`**, no añadida
+después: por defecto registrado `--no-crl-dp-revocation-enabled` (equivalente
+a `"crlDpRevocationEnabled": false`), que es el caso de §1.1 cuando la CA no
+publica CRL en un distribution point alcanzable. Solo si §1.1 documenta un DP
+alcanzable y el expediente registra la decisión contraria **antes** de crear
+el anchor se sustituye en esa misma llamada por
+`--crl-dp-revocation-enabled`. Readback y habilitación (la habilitación es el
+paso 🔒, tras §1.3–§1.4 revisados):
 
 ```bash
 aws rolesanywhere get-trust-anchor --region us-east-1 \
@@ -156,7 +162,9 @@ aws rolesanywhere get-trust-anchor --region us-east-1 \
 ```
 
 **Evidencia §1.2**: `TA_ID`, ARN del anchor, huella de la CA cuyo PEM se
-subió (debe coincidir con §1.1), `enabled` antes/después con fecha UTC.
+subió (debe coincidir con §1.1), bandera CRL fijada en el propio
+`create-trust-anchor` (`crlDpRevocationEnabled` en el readback) y `enabled`
+antes/después con fecha UTC.
 
 ### 1.3 Roles IAM y Deny de bucket 🔒
 
@@ -197,9 +205,11 @@ for R in BakataHostAgentPoller BakataHostAgentExecutor; do
   aws iam get-role --role-name $R \
     --query 'Role.[RoleName,Arn,MaxSessionDuration,AssumeRolePolicyDocument]' \
     --output json
-  aws iam get-role-policy --role-name $R \
-    --policy-name bakata-host-agent-<rol>-v1 --output json
 done
+aws iam get-role-policy --role-name BakataHostAgentPoller \
+  --policy-name bakata-host-agent-poller-v1 --output json
+aws iam get-role-policy --role-name BakataHostAgentExecutor \
+  --policy-name bakata-host-agent-executor-v1 --output json
 ```
 
 PASS de readback: `MaxSessionDuration=900`; trust con principal
@@ -208,14 +218,76 @@ PASS de readback: `MaxSessionDuration=900`; trust con principal
 de §1.2 en ambos; policy inline idéntica (JSON canónico) a la de la
 propuesta. Comparar con `host_agent_iam.py` offline antes de crear nada.
 
-Después, y solo con su propia autorización y su JSON revisado aparte,
-aplicar las seis Deny de bucket de `pending_bucket_guards_not_applied` en la
-propuesta: `DenyForeignHostAgentWriter`,
-`DenyNonConditionalHostAgentWrite`, `DenyUnencryptedHostAgentWrite`,
-`DenyHostAgentDeletion`, `DenyHostAgentSlotOverwrite`,
-`DenyForeignHostAgentArtifactWriter`. Readback con
-`aws s3api get-bucket-policy` y diff contra el JSON aprobado. Sin esto, A-0
-es FAIL y no se habilita ningún perfil.
+Después, y solo con su propia autorización, aplicar las seis Deny de bucket
+de `pending_bucket_guards_not_applied` en la propuesta:
+`DenyForeignHostAgentWriter`, `DenyNonConditionalHostAgentWrite`,
+`DenyUnencryptedHostAgentWrite`, `DenyHostAgentDeletion`,
+`DenyHostAgentSlotOverwrite`, `DenyForeignHostAgentArtifactWriter`.
+Esqueleto obligatorio `get-bucket-policy` → merge conservando las guardas
+existentes → `put-bucket-policy`, sobre el bucket literal de la propuesta
+(campo `bucket`). Si el JSON aprobado de guardas no está en el expediente,
+STOP explícito: no se aplica ninguna Deny y no se habilita ningún perfil.
+
+```bash
+BUCKET=bakata-control-storage-packagebucket-e2v3ayi3y7c3  # propuesta: "bucket"
+BUCKET_GUARDS_JSON="<EXPEDIENTE>/bucket-guards.approved.json"
+export BUCKET BUCKET_GUARDS_JSON
+if [ ! -f "$BUCKET_GUARDS_JSON" ]; then
+  echo "STOP: $BUCKET_GUARDS_JSON no está en el expediente; no aplicar Deny"
+else
+  aws s3api get-bucket-policy --bucket "$BUCKET" \
+    --query Policy --output text > /tmp/bakata-bucket-before.json || \
+    printf '{"Version":"2012-10-17","Statement":[]}\n' \
+      > /tmp/bakata-bucket-before.json
+  python3 - <<'PY'
+import json, os, pathlib
+before = json.loads(pathlib.Path(
+    "/tmp/bakata-bucket-before.json").read_text() or "{}")
+guards_doc = json.loads(pathlib.Path(
+    os.environ["BUCKET_GUARDS_JSON"]).read_text())
+guards = guards_doc["Statement"] \
+    if isinstance(guards_doc, dict) and "Statement" in guards_doc \
+    else guards_doc
+required = ["DenyForeignHostAgentWriter",
+            "DenyNonConditionalHostAgentWrite",
+            "DenyUnencryptedHostAgentWrite", "DenyHostAgentDeletion",
+            "DenyHostAgentSlotOverwrite",
+            "DenyForeignHostAgentArtifactWriter"]
+before.setdefault("Version", "2012-10-17")
+statements = before.setdefault("Statement", [])
+by_sid = {stmt.get("Sid"): stmt for stmt in statements}
+for guard in guards:  # merge: nunca sustituir ni borrar guardas previas
+    sid = guard.get("Sid")
+    if sid not in required:
+        raise SystemExit(f"STOP: Sid no previsto en la propuesta: {sid!r}")
+    if sid in by_sid and by_sid[sid] != guard:
+        raise SystemExit(
+            f"STOP: {sid} ya existe con contenido distinto; no sobrescribir")
+    if sid not in by_sid:
+        statements.append(guard)
+        by_sid[sid] = guard
+missing = [sid for sid in required if sid not in by_sid]
+if missing:
+    raise SystemExit(f"STOP: faltan guardas aprobadas: {missing}")
+pathlib.Path("/tmp/bakata-bucket-merged.json").write_text(
+    json.dumps(before))
+PY
+  aws s3api put-bucket-policy --bucket "$BUCKET" \
+    --policy file:///tmp/bakata-bucket-merged.json
+  aws s3api get-bucket-policy --bucket "$BUCKET" \
+    --query Policy --output text > /tmp/bakata-bucket-after.json
+  python3 -m json.tool /tmp/bakata-bucket-after.json \
+    > /tmp/bakata-bucket-after-pretty.json
+  python3 -m json.tool /tmp/bakata-bucket-merged.json \
+    > /tmp/bakata-bucket-merged-pretty.json
+  diff -u /tmp/bakata-bucket-merged-pretty.json \
+          /tmp/bakata-bucket-after-pretty.json
+fi
+```
+
+PASS solo si el diff de readback es vacío y el `after` conserva intactas
+todas las statements previas más las seis Deny. Sin esto, A-0 es FAIL y no
+se habilita ningún perfil.
 
 **Evidencia §1.3**: readbacks de ambos roles/policies, diffs contra la
 propuesta (vacíos), readback de la bucket policy con las seis Deny.
@@ -379,9 +451,14 @@ Anywhere (la petición va firmada con X.509); la prueba es helper +
 4. Negativos (cada uno debe fallar **sin** emitir sesión útil; registrar
    clase de error y `eventID`):
    - certificado/clave del otro rol con este perfil y este rol;
-   - certificado de este rol con perfil+rol del otro;
-   - cualquier combinación con un certificado de CN no fijado (si se emitió
-     uno de prueba en §1.1, destruirlo tras el ensayo).
+   - certificado de este rol con perfil+rol del otro.
+
+   Explícitamente **no** es un negativo exigido el de un certificado de CN
+   no fijado: §1.1 no emite ninguno (solo las dos hojas de CN fijado) y no
+   debe improvisarse emisión alguna en este paso. Si en el futuro se
+   quisiera ese ensayo, haría falta procedimiento propio de
+   emisión/destrucción del certificado de prueba aprobado antes de la
+   ventana; no se da por exigido ni por ejecutado aquí.
 5. Deshabilitar el perfil (`update-profile --no-enabled`), repetir el
    `ensure` de §1.7.2 tras forzar caducidad del fichero gestionado
    (borrar solo el fichero gestionado y su sidecar, nunca la clave):
@@ -422,13 +499,23 @@ local del operador (`systemctl start`), nunca SSM — registrarlo como tal.
 
 ### 2.1 Apertura (registrar hora UTC en cada línea)
 
+**Sesión shell única obligatoria:** §2.1–§2.4 deben correr en la **misma
+sesión shell**, porque `T_OPEN`/`T_MASK`/`T_FLOW`/`T_CLOSE` son variables de
+esa sesión. Además, cada marca se persiste en el expediente (fuera de Git)
+al asignarla; si la sesión se perdiera, no se continúa hasta recargarlas
+como hace §2.4, y eso se registra como incidencia de la ventana.
+
 ```bash
-date -u +%FT%TZ; echo "T_OPEN=$T_OPEN"
+A12_MARKS_FILE="${A12_MARKS_FILE:-/root/bakata-a12-marks.env}"
+: > "$A12_MARKS_FILE"
+T_OPEN=$(date -u +%FT%TZ)
+printf 'T_OPEN=%s\n' "$T_OPEN" >> "$A12_MARKS_FILE"
+echo "T_OPEN=$T_OPEN"
 chronyc tracking || timedatectl status      # offset <= 5 s (A-3)
 git rev-parse HEAD                           # SHA exacto instalado
 sha256sum /opt/bakata-host-agent/infra/host-agent/host_agent_cli.py \
-          /etc/systemd/system/bakata-host-agent-poller@sandbox.service \
-          /etc/systemd/system/bakata-host-agent-executor@sandbox.service
+          /etc/systemd/system/bakata-host-agent-poller@.service \
+          /etc/systemd/system/bakata-host-agent-executor@.service
 systemctl is-active amazon-ssm-agent; systemctl is-enabled amazon-ssm-agent
 ls -la /root/.aws/ 2>/dev/null; ls -la /home/bakata-agent/.aws/ 2>/dev/null || true
 ```
@@ -443,23 +530,43 @@ observación, su `sequence` y los VersionId iniciales de slot/claims/receipts.
 ```bash
 systemctl stop amazon-ssm-agent
 systemctl mask amazon-ssm-agent
-date -u +%FT%TZ; echo "T_MASK=$T_MASK"
+T_MASK=$(date -u +%FT%TZ)
+printf 'T_MASK=%s\n' "$T_MASK" >> "$A12_MARKS_FILE"
+echo "T_MASK=$T_MASK"
 systemctl is-active amazon-ssm-agent   # esperado: inactive
 systemctl is-enabled amazon-ssm-agent  # esperado: masked
-# Credenciales del operador/root fuera del alcance del agente (copia sellada
-# 0600 para rollback del sandbox; no se borra nada en esta ventana):
+# Credenciales del operador/root fuera del alcance del agente, en ambos $D:
+# cada copia *.accreditation-disabled se sella root:root 0600 (para rollback
+# del sandbox; no se borra nada en esta ventana). Sin esto, la copia bajo
+# /home/bakata-agent seguiría siendo legible por su propietario.
 for D in /root/.aws /home/bakata-agent/.aws; do
   [ -d "$D" ] || continue
   for F in credentials sso; do
     [ -e "$D/$F" ] && mv "$D/$F" "$D/$F.accreditation-disabled"
+    if [ -e "$D/$F.accreditation-disabled" ]; then
+      chown root:root "$D/$F.accreditation-disabled"
+      chmod 0600 "$D/$F.accreditation-disabled"
+    fi
   done
-  chmod 0600 "$D"/*.accreditation-disabled 2>/dev/null || true
 done
-sudo -u bakata-agent test -r /root/.aws/credentials.accreditation-disabled \
-  && echo "FALLO: legible" || echo "OK: no legible por bakata-agent"
+# Tests explícitos test ! -r para /root Y para /home/bakata-agent, con eco:
+runuser -u bakata-agent -- test ! -r /root/.aws/credentials.accreditation-disabled \
+  && echo "OK: /root/.aws/credentials.accreditation-disabled no legible por bakata-agent" \
+  || echo "FAIL: /root/.aws/credentials.accreditation-disabled legible por bakata-agent"
+runuser -u bakata-agent -- test ! -r /root/.aws/sso.accreditation-disabled \
+  && echo "OK: /root/.aws/sso.accreditation-disabled no legible por bakata-agent" \
+  || echo "FAIL: /root/.aws/sso.accreditation-disabled legible por bakata-agent"
+runuser -u bakata-agent -- test ! -r /home/bakata-agent/.aws/credentials.accreditation-disabled \
+  && echo "OK: /home/bakata-agent/.aws/credentials.accreditation-disabled no legible por bakata-agent" \
+  || echo "FAIL: /home/bakata-agent/.aws/credentials.accreditation-disabled legible por bakata-agent"
+runuser -u bakata-agent -- test ! -r /home/bakata-agent/.aws/sso.accreditation-disabled \
+  && echo "OK: /home/bakata-agent/.aws/sso.accreditation-disabled no legible por bakata-agent" \
+  || echo "FAIL: /home/bakata-agent/.aws/sso.accreditation-disabled legible por bakata-agent"
+# Sin enmascarar el resultado: si sandbox.env es legible, FAIL visible de ventana.
 env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
   runuser -u bakata-agent -- test ! -r /etc/bakata/host-agent/sandbox.env \
-  || true
+  && echo "OK: sandbox.env no legible por bakata-agent" \
+  || echo "FAIL: sandbox.env legible por bakata-agent (FAIL de ventana)"
 ```
 
 La retirada de ficheros no sustituye al entorno limpio: las units ya fijan
@@ -471,58 +578,131 @@ necesitase leer `/root/.aws` o un token SSO, es FAIL inmediato (no se
 
 ### 2.3 Espera y flujo (todo dentro de una sola ventana cronometrada)
 
+Todo §2.3 corre en la misma sesión shell que §2.1–§2.2. El poller se arranca
+**antes** del `sleep` y sus ciclos durante la espera quedan registrados en
+el journal antes de publicar; la publicación va **después** de `T_FLOW`.
+
 ```bash
+systemctl start bakata-host-agent-poller@sandbox.service
+echo "poller arrancado antes del sleep: $(date -u +%FT%TZ)"
 # Espera mínima: >900 s desde T_MASK y >= 2 ciclos de sondeo del poller
 # (intervalo por defecto 120 s ±15 s) antes del primer paso del flujo.
 sleep 1171   # 901 + 2*135, holgura sobre el mínimo; registrar inicio/fin reales
-date -u +%FT%TZ; echo "T_FLOW=$T_FLOW"
+journalctl -u bakata-host-agent-poller@sandbox.service \
+  --since "$T_MASK" --no-pager -o short-iso \
+  > poller-journal-during-wait.txt
+grep -c '"signaled":' poller-journal-during-wait.txt   # debe ser >= 2
+T_FLOW=$(date -u +%FT%TZ)
+printf 'T_FLOW=%s\n' "$T_FLOW" >> "$A12_MARKS_FILE"
+echo "T_FLOW=$T_FLOW"
 ```
 
-1. Publicar (identidad dispatcher del sandbox, fuera del agente) la
-   operación `observe/host-health` de §2.1 con approval fijada por
-   VersionId+SHA-256. Registrar VersionId del slot nuevo y `not_before`.
-2. Arrancar el poller instalado y observar la señal local exactamente una
-   vez para esa versión `ready`:
-   `systemctl start bakata-host-agent-poller@sandbox.service`;
-   leer `signal.json` de §A-2 (solo identificadores/hashes):
-   PASS si `signaled=true` una vez, cero claims/recibos/procesos, y una
-   segunda lectura no re-señala.
+1. Solo después de `T_FLOW`, publicar (identidad dispatcher del sandbox,
+   fuera del agente) la operación `observe/host-health` de §2.1 con approval
+   fijada por VersionId+SHA-256. Registrar VersionId del slot nuevo y
+   `not_before`.
+2. El poller ya está en marcha desde antes del `sleep` (no arrancarlo aquí).
+   Esperar al siguiente ciclo (≤135 s) y leer `signal.json` de §A-2 (solo
+   identificadores/hashes): PASS si `signaled=true` una vez, cero
+   claims/recibos/procesos, y una segunda lectura no re-señala.
 3. Arrancar el ejecutor localmente (acción local registrada, §2 intro):
    `systemctl start bakata-host-agent-executor@sandbox.service`;
    esperar a que termine la unit. PASS si: 1 ejecución, 1 versión de claim,
    1 versión de recibo `succeeded` con `deployment_verified=false` y
    `execution_authorized=false`, `claimed_at - not_before <= 180 s` (p95 de
    A-6/A-7 en esta ventana con una sola muestra: registrar el valor).
-4. Segunda pasada sin tocar el slot: PASS si no hay re-señal, ni 2ª
-   ejecución, ni versiones nuevas de claim/recibo (replay A-8 reducido a
-   esta ventana).
+4. Segunda pasada sin tocar el slot, disparada así: esperar ≥136 s con el
+   poller en marcha (un intervalo máximo completo 120+15 s más margen) y
+   releer `signal.json` sin cambio (mismo contenido que tras el paso 2);
+   alternativa equivalente, si se registra cuál se usó: reiniciar
+   `bakata-host-agent-poller@sandbox.service`
+   (`systemctl restart bakata-host-agent-poller@sandbox.service`) y releer
+   `signal.json` sin cambio. PASS si no hay re-señal, ni 2ª ejecución, ni
+   versiones nuevas de claim/recibo (replay A-8 reducido a esta ventana).
 5. **Stage solo si procede**: si la revisión independiente de
    `release.stage` está cerrada y §3.7 del runbook está en PASS en sandbox,
    repetir A-12 con la secuencia `observe(n) → stage(n+1) → observe(n+2)`
    del runbook §3.7 (conteos 1/1/1, cero `EACCES`, `current` intacto, sin
    switch/CID/latch). Si §3.7 no está cerrado, registrar «stage: FAIL por
    gate, no evaluado» — nunca un PASS parcial de stage.
-6. Parar poller/ejecutor; registrar `T_CLOSE` UTC. La ventana de medición
-   SSM es `[T_MASK, T_CLOSE]`.
+6. Parar poller/ejecutor y asignar `T_CLOSE` al cerrar:
+
+```bash
+systemctl stop bakata-host-agent-poller@sandbox.service \
+               bakata-host-agent-executor@sandbox.service
+T_CLOSE=$(date -u +%FT%TZ)
+printf 'T_CLOSE=%s\n' "$T_CLOSE" >> "$A12_MARKS_FILE"
+echo "T_CLOSE=$T_CLOSE"
+```
+
+La ventana de medición SSM es `[T_MASK, T_CLOSE]`.
 
 ### 2.4 Conteo SSM == 0 (CloudTrail) y coste (meter)
 
 ```bash
-for SRC in ssm.amazonaws.com ssmmessages.amazonaws.com; do
-  aws cloudtrail lookup-events --region us-east-1 \
-    --lookup-attributes AttributeKey=EventSource,AttributeValue=$SRC \
-    --start-time "$T_MASK" --end-time "$T_CLOSE" \
-    --max-results 50 --output json > "cloudtrail-$SRC-window.json"
+# Misma sesión shell que §2.1–§2.3. Si se perdió, recargar las marcas
+# persistidas en el expediente antes de contar:
+A12_MARKS_FILE="${A12_MARKS_FILE:-/root/bakata-a12-marks.env}"
+if [ -z "${T_MASK:-}" ] || [ -z "${T_CLOSE:-}" ]; then
+  set -a; . "$A12_MARKS_FILE"; set +a
+fi
+: "${T_MASK:?T_MASK no asignado}" "${T_CLOSE:?T_CLOSE no asignado}"
+
+export_cloudtrail_window() {
+  local out_prefix="$1" SRC TOKEN page
+  for SRC in ssm.amazonaws.com ssmmessages.amazonaws.com; do
+    TOKEN=""; page=0; : > "$out_prefix-$SRC-events.jsonl"
+    while :; do
+      page=$((page+1))
+      if [ -z "$TOKEN" ]; then NEXT=(); else NEXT=(--next-token "$TOKEN"); fi
+      aws cloudtrail lookup-events --region us-east-1 \
+        --lookup-attributes AttributeKey=EventSource,AttributeValue="$SRC" \
+        --start-time "$T_MASK" --end-time "$T_CLOSE" \
+        --max-results 50 "${NEXT[@]}" --output json \
+        > "$out_prefix-$SRC-page-$page.json"
+      jq -c '.Events[]?' "$out_prefix-$SRC-page-$page.json" \
+        >> "$out_prefix-$SRC-events.jsonl"
+      TOKEN=$(jq -r '.NextToken // empty' \
+        "$out_prefix-$SRC-page-$page.json")
+      [ -z "$TOKEN" ] && break   # NextToken agotado: paginación completa
+    done
+    echo "export=$out_prefix src=$SRC pages=$page events=$(wc -l < "$out_prefix-$SRC-events.jsonl")"
+  done
+}
+
+sleep 300   # espera de entrega de CloudTrail tras T_CLOSE antes de exportar
+PREV_HASH=""; attempt=0
+while :; do
+  attempt=$((attempt+1))
+  export_cloudtrail_window "cloudtrail-export$attempt"
+  CUR_HASH=$(cat cloudtrail-export$attempt-*-events.jsonl \
+    | sha256sum | cut -d' ' -f1)
+  echo "cloudtrail-export$attempt sha256=$CUR_HASH"
+  if [ -n "$PREV_HASH" ] && [ "$CUR_HASH" = "$PREV_HASH" ]; then
+    echo "OK: dos exportaciones consecutivas idénticas"
+    break
+  fi
+  if [ "$attempt" -ge 5 ]; then
+    echo "FAIL: exportaciones no estabilizadas; no declarar A12-6 PASS"
+    break
+  fi
+  PREV_HASH="$CUR_HASH"
+  sleep 300   # espera de entrega antes de repetir la exportación
 done
-jq -r '.Events[] | [.EventTime, .EventName, .Username,
-  (.Resources[]?.ResourceName // "-")] | @tsv' cloudtrail-ssm*.json
+jq -r '[.EventTime, .EventName, .Username,
+  (.Resources[]?.ResourceName // "-")] | @tsv' \
+  cloudtrail-export$attempt-*-events.jsonl
 ```
 
 PASS exige **0 eventos** con el `mi-*` del sandbox o con las identidades del
-agente en `[T_MASK, T_CLOSE]` (los eventos sobre `mi-*` pre-clasificados
-ajenos en §2.1 se listan aparte con su justificación; cualquier evento del
-sandbox, aunque sea de mantenimiento del agente SSM, es FAIL porque el
-agente SSM debía estar parado). Factores a no confundir: la propia consulta
+agente en `[T_MASK, T_CLOSE]`, y solo se declara tras paginar
+`lookup-events` hasta agotar `NextToken` en ambas fuentes y obtener dos
+exportaciones consecutivas idénticas tras la espera de entrega (si la
+exportación no estabiliza, A12-6 no es PASS). Los eventos sobre `mi-*`
+pre-clasificados ajenos en §2.1 se listan aparte con su justificación;
+cualquier evento del sandbox, aunque sea de mantenimiento del agente SSM,
+es FAIL porque el agente SSM debía estar parado. Factores a no confundir:
+la propia consulta
 `lookup-events` es `cloudtrail.amazonaws.com`, no cuenta; el meter offline
 (`host_agent_ssm_meter.py`) sobre exportaciones de 7/30 días es el gate
 longitudinal post-instalación (baseline ~8006 `SendCommand`/30 d), **no** el
@@ -534,10 +714,10 @@ PASS de A-12 — en A-12 manda el conteo de ventana.
 |---|---|---|---|
 | A12-1 | SSM parado y enmascarado durante toda la ventana | `inactive`+`masked` en apertura, flujo y cierre | cualquier reactivación o intento de arranque |
 | A12-2 | Sin credenciales SSM/SSO alcanzables | tests `! -r` §2.2 en verde; ejecuciones solo con credenciales del helper (sidecars por rol presentes, TTL ≤900) | dependencia de `/root/.aws`, SSO, IMDS o env del operador |
-| A12-3 | Espera cumplida | `T_FLOW - T_MASK > 900 s` y ≥2 ciclos de sondeo registrados | flujo antes de 900 s o sin ciclos |
+| A12-3 | Espera cumplida | poller arrancado **antes** del `sleep` de §2.3, ≥2 ciclos de sondeo en el journal de la espera (antes de `T_FLOW`), publicación solo tras `T_FLOW` y `T_FLOW - T_MASK > 900 s` | poller arrancado tras la espera, <2 ciclos, publicación antes de `T_FLOW` o flujo antes de 900 s |
 | A12-4 | Poller→señal | 1 señal por versión `ready`, 0 writes S3 del poller, 0 claims/recibos | re-señal, claim/recibo, ejecución desde el poller |
 | A12-5 | Ejecutor observe | ejecuciones=1, claims=1 versión, recibos=1 versión, estado cerrado correcto, ready→claim ≤180 s | cualquier desviación o 2ª ejecución en §2.3.4 |
-| A12-6 | SSM == 0 en ventana | 0 eventos atribuibles en CloudTrail (§2.4) | ≥1 evento del sandbox |
+| A12-6 | SSM == 0 en ventana | 0 eventos atribuibles en CloudTrail (§2.4), con `NextToken` agotado en ambas fuentes y dos exportaciones consecutivas idénticas tras espera de entrega | ≥1 evento del sandbox, paginación incompleta o exportaciones sin estabilizar |
 | A12-7 | Reloj | offset ≤5 s, sin saltos en la ventana | skew >5 s en cualquier registro |
 | A12-8 | Stage (si §3.7 cerrado) | secuencia §2.3.5 con conteos 1/1/1 y `current` intacto | cualquier bloqueo por ownership/ejecución extra; si §3.7 no cerrado: FAIL por gate para stage, sin bloquear el PASS de `observe` |
 
@@ -594,7 +774,7 @@ Referencias por digest (implícito `docker.io/library/...` salvo ghcr):
 
 | Referencia | Dónde | Destino espejo en el lock |
 |---|---|---|
-| `php@sha256:a59cecda…` (índice) ×49 en `ci.yml`, ×1 en `bqi-qa-validation.yml` | `docker run` directos en lanes php/commerce/intelligence-preview | `bakata/ci-mirror/php@sha256:ce7b2962…` (hoja amd64) |
+| `php@sha256:a59cecda…` (índice) ×48 en `ci.yml` (ocurrencias verificadas), ×1 en `bqi-qa-validation.yml` | `docker run` directos en lanes php/commerce/intelligence-preview | `bakata/ci-mirror/php@sha256:ce7b2962…` (hoja amd64) |
 | `mariadb@sha256:3142de55…`, `wordpress@sha256:5514072b…` (apache), `wordpress@sha256:fc50189a…` (cli) en `compose.yaml` | `bci-store-prepare`/`bootstrap`: `docker compose up -d db wordpress` y bootstrap de la tienda | `…/mariadb@sha256:1e6006c6…`, `…/wordpress@sha256:c0e9307f…`, `…/wordpress@sha256:e20af0d0…` |
 | `python:3.12-slim@sha256:191083cd…` | `services/intelligence/Dockerfile` (lane intelligence build) | `…/python@sha256:4a68d316…` |
 | BuildKit vía `docker/setup-buildx-action@v3.11.1` (sin pin de imagen en el repo) | `ci.yml` lanes con buildx | `…/buildkit@sha256:8733a132…` **no** sustituye por sí solo el pull interno de la action (ver G5) |
@@ -651,7 +831,7 @@ publicación de derivados.
   el build lock reproducible (fuentes, toolchains y paquetes fijados por
   digest) y su política de publicación.
 - **G5 — Consumidores sin reescribir y auth inexistente.** El PR no toca
-  `ci.yml`/`compose.yaml`/Dockerfiles. La reescritura es: los 49 `php@`
+  `ci.yml`/`compose.yaml`/Dockerfiles. La reescritura es: los 48 `php@`
   directos y los 3 `image:` de `compose.yaml` y el `FROM` de intelligence
   pasan de índice `docker.io/...@<índice>` a hoja ECR
   `…/bakata/ci-mirror/<repo>@<hoja>`; pero ECR es privado y hoy Full CI no
@@ -680,8 +860,7 @@ publicación de derivados.
   de aquella base, ausente aquí) y los pines de `compose.yaml` coinciden hoy,
   pero el PR debe rebasarse a la rama destino real y re-ejecutar sus tests
   en el SHA exacto resultante antes de cualquier publicación.
-- **G8 — Publicación no ejecutada ni autorizada.** Repos ECR declarados
-  creados el 2026-12-11 en la doc del PR (no verificado en vivo aquí);
+- **G8 — Publicación no ejecutada ni autorizada.** Repos ECR verificados el 2026-12-11 (no verificado en vivo aquí), según la doc del PR;
   ninguna imagen publicada (job `publish` saltado; el camino local exige
   recibo de aprobación con hash). Sin recibos de publicación no hay
   consumidores que migrar.
@@ -712,7 +891,10 @@ Se añade en esta rama `.github/workflows/dockerhub-probe.yml`:
 `docker manifest inspect` (con `timeout 120`) del índice `php@sha256:a59c…`
 ya usado por `ci.yml`, sin checkout, sin secretos y sin ejecutar suites; el
 resultado se imprime como `DOCKERHUB_PROBE_PASS`/`DOCKERHUB_PROBE_FAIL` y la
-conclusión del job es la medición (el fallo no se enmascara).
+conclusión del job es la medición: el workflow captura `rc=$?`
+inmediatamente tras el `timeout 120 docker manifest inspect ...`, antes de
+cualquier `if`; si `rc==0` imprime PASS y sale 0, y si no imprime FAIL con
+el rc real, vuelca el stderr y sale con ese rc (nada de enmascarar).
 
 Resultado literal del intento (2026-12-16, único despacho, rama
 `feat/host-agent-signer-accreditation` en `324fcd1b`): **no ejecutable desde
