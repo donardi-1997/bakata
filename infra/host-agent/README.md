@@ -24,11 +24,14 @@ the same host lock/marker/journal (`docs/control-operations-runbook.md` §10).
 | Offline `release.stage` | `host_agent_stage.py` | One pinned artifact read by `VersionId`, bounded/validated ZIP, quota, derived manifest, root-custodied policy/executor package, verified predecessor, and promotion under the shared operations lock with journal/activation/fresh-backup gates pinned in the accreditation. Exactly one immutable release. No switch, no WordPress start, no CID consumption, no latch. |
 | Create-only receipt, no SSM fields | `host_agent_receipt.py` | `succeeded`/`blocked`/`failed`, `deployment_verified=false`, `execution_authorized=false`; stage receipts carry the accredited release name/digest. Mirrors the transport discipline of `infra/ops-control/release_receipt_transport.py` because the v1 receipt is SSM-bound. |
 | Single-use runtime | `host_agent_runtime.py` | Re-reads the current slot under the guard, checks clock/window/epoch/sequence, reads the approval pin, claims, marks the entry, executes once, seals the receipt. |
-| CLI | `host_agent_cli.py` | `poll`, `run`, `status`; no role assumption and no SSM client. `status` does not require `--registry` by design: it reads only local high-water and uses neither the registry nor AWS. `--no-stage` wires no stage executor (unprivileged units); `--stage-only` executes only `release.stage` and skips every other type without claiming, quarantining or marking it. |
+| Signal-only poller | `host_agent_poll_signal.py` + CLI `poll-signal` | Poller session reads only the exact slot; writes local `signal.json` (identifiers/hashes only, no parameters) exactly once per new `ready` version, plus durable `poller-signal.json` last-seen/last-signaled custody (0600, file+dir fsync). Invalid/unavailable slot ⇒ local `blocked`, zero S3 writes, no claim/receipt/execution. `--cycles` (default: until stopped) / `--interval` (default 120 s ±15 s) mirror `poll`; blocked cycles back off like `poll`. Implemented offline; live accreditation (runbook gate A-2) still pending. |
+| Own credential helper | `host_agent_credentials.py` | Provisioned config (absolute signer argv, per-role cert/key/anchor/profile ARN, TTL 900 s, refresh margin 120 s) → validated signer JSON → atomic 0600 shared-credentials file + secret-free metadata sidecar. Fail-closed with no SSM/IMDS/default/`/root/.aws` fallback; the managed files are removed when the signer fails. No binary is invented: A3 must provision the real Roles Anywhere signer (see runbook §2.5). Offline tests use a fake signer script/runner. |
+| SSM usage meter (offline harness) | `host_agent_ssm_meter.py` | Counts routine `SendCommand` in 7/30-day windows from already-exported CloudTrail/Cost Explorer fixtures/files; baseline ~8006/30 d, USD 16.214/30 d. Post-migration live measurement is a gate after the authorized install, not claimed here. |
+| CLI | `host_agent_cli.py` | `poll`, `run`, `poll-signal`, `status`; no role assumption and no SSM client. `status` does not require `--registry` by design: it reads only local high-water and uses neither the registry nor AWS. `--no-stage` wires no stage executor (unprivileged units); `--stage-only` executes only `release.stage` and skips every other type without claiming, quarantining or marking it. When `BAKATA_HOST_AGENT_CREDENTIALS_CONFIG` is provisioned, the CLI ensures the credential helper before building the S3 client (and per poll-signal cycle) and points boto3 at the helper-maintained file. |
 | systemd template (not installed) | `systemd/bakata-host-agent@.service` | Unprivileged user, hardened unit; `%i` selects an optional environment file. Observe/poller only (`--no-stage`): `/srv/bakata` is read-only here. |
 | systemd staging proposal (not installed) | `systemd/bakata-host-agent-stage@.service` | Separate privileged (root) unit running `--stage-only`: `release.stage` only (other types skipped unclaimed), root custody, shared operations lock, writable releases/state paths, read-only production journal. Proposal only; nothing is installed by this increment. |
 | Own IAM identity proposal (not applied) | `infra/iam/bakata-host-agent-identity.proposed.json` + `host_agent_iam.py` | Separate poller (exact-slot `GetObject` only) and executor roles, Roles Anywhere trust of their own, 900 s sessions; validated offline, never created here. |
-| Split unit templates (not installed) | `systemd/bakata-host-agent-poller@.service`, `systemd/bakata-host-agent-executor@.service` | Poller is signal-only (mode pending, see runbook gap); executor is on-demand `oneshot`. |
+| Split unit templates (not installed) | `systemd/bakata-host-agent-poller@.service`, `systemd/bakata-host-agent-executor@.service` | Poller is signal-only (`poll-signal` implemented offline; live accreditation A-2 pending); executor is on-demand `oneshot`. Both provision `BAKATA_HOST_AGENT_CREDENTIALS_CONFIG` for their role's credential config. |
 | Install + accreditation runbook | `docs/host-agent-operations-runbook.md` | Reproducible sandbox install, rollback, and measurable PASS/FAIL accreditation incl. SSO/SSM-disabled test. |
 | Ed25519 contract (no keys/code) | `docs/host-agent-ed25519-contract.md` | Owner/verifier/host purposes, custody and rotation; decisions D-E1…D-E7 for A1/owner. |
 
@@ -191,12 +194,17 @@ injected lock/durability doubles on every platform. Production is Linux.
    with exact-slot `GetObject` only and executor with short-lived,
    per-operation claim/receipt access, both trusting only their own PKI,
    not the SSM-agent session). It is **not created or applied**: roles,
-   anchor/profiles, certificates, bucket Deny guards and the credential
-   helper all still require owner authorization and live readback.
+   anchor/profiles, certificates and bucket Deny guards still require
+   owner authorization and live readback; the credential helper code is
+   implemented offline, but its real signer binary and per-role PKI
+   provisioning are not.
 2. **Installation**: a reproducible procedure and split unit templates now
    exist (`docs/host-agent-operations-runbook.md` §2), but nothing is
-   installed; the signal-only poller mode and the Roles Anywhere credential
-   helper are prerequisites still to implement/review.
+   installed. The signal-only poller mode (`poll-signal`) and the Roles
+   Anywhere credential helper are now implemented offline (with fake-signer
+   and SSM-disabled sandbox tests); what remains is A3's real signer
+   binary/PKI provisioning, the automatic local executor trigger, and
+   live sandbox accreditation (gates A-2/A-12) under authorization.
 3. **Document pin**: `Bakata-Prod-Deploy` version/hash pinning stays with the
    SSM emergency path; this MVP adds no SSM dependency.
 4. **Host read**: the read-only host inventory (services, mounts, journal) is

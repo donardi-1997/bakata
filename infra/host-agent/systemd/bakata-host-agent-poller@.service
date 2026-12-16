@@ -7,11 +7,14 @@
 #   or assume BakataHostAgentExecutor. It only signals locally that the
 #   current slot version changed; the executor unit re-reads and re-validates.
 #
-# PREREQUISITE GAP: the signal-only mode named below does not exist yet in
-# host_agent_cli.py (its poll/run both process a delivery in-session). Do not
-# enable this unit until that separately reviewed mode lands; accreditation
-# step A-2 fails closed until then. The combined bakata-host-agent@.service
-# template is not a substitute for the split.
+# IMPLEMENTED OFFLINE: the signal-only mode named below now exists in
+# host_agent_cli.py (`poll-signal`, see host_agent_poll_signal.py) and is
+# covered by offline tests (scripts/test_bci_host_agent_pollsignal.py).
+# Live accreditation is still pending: do not enable/install this unit
+# until gate A-2 is accredited live in an authorized sandbox (own Roles
+# Anywhere identity provisioned, helper signer real, SSM-disabled proof).
+# The combined bakata-host-agent@.service template is not a substitute
+# for the split.
 # %i selects an optional environment file (for example "sandbox"), not a host
 # identity: host_id/epoch come only from /etc/bakata/host-agent/identity.json.
 [Unit]
@@ -27,6 +30,7 @@ Type=simple
 User=bakata-agent
 Group=bakata-agent
 Environment=PYTHONPATH=/opt/bakata-host-agent/infra/host-agent:/opt/bakata-host-agent/scripts
+Environment=BAKATA_HOST_AGENT_CREDENTIALS_CONFIG=/etc/bakata/host-agent/credentials-poller.json
 EnvironmentFile=-/etc/bakata/host-agent/%i.env
 ExecStart=/usr/bin/python3 /opt/bakata-host-agent/infra/host-agent/host_agent_cli.py poll-signal --no-stage --registry /etc/bakata/host-agent/identity.json --state-dir /var/lib/bakata/host-agent
 Restart=on-failure

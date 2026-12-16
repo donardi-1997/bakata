@@ -1,0 +1,411 @@
+"""Own host credentials helper: provisioned signer -> 0600 cred file.
+
+Replaces the host's dependence on the SSM agent's ``/root/.aws`` credentials
+for the Host Agent split. The contract, all fixed by *provisioning* (a
+root-owned config file installed by the operator, never by a slot payload):
+
+- ``signer_command`` / ``signer_args``: the absolute signer argv. No shell.
+  ``{certificate}``, ``{key}``, ``{trust_anchor}``, ``{profile_arn}``,
+  ``{role}`` and ``{ttl_seconds}`` placeholders may be used in args. This
+  module invents no binary: A3 provisions the real Roles Anywhere signing
+  helper (or a reviewed wrapper around it) and records its exact argv here.
+- ``certificate`` / ``key`` / ``trust_anchor`` / ``profile_arn``: per-role
+  Roles Anywhere material (CN per role, 900 s sessions).
+- ``credentials_file``: the absolute path the helper maintains for boto3.
+
+The signer must print one JSON object to stdout (AWS ``credential-process``
+shape): ``AccessKeyId``, ``SecretAccessKey``, ``SessionToken`` and
+``Expiration`` (ISO-8601 or epoch seconds); snake_case spellings are also
+accepted. Output is validated (present, unexpired beyond the refresh
+margin, not longer-lived than the provisioned TTL) and written as a
+standard shared-credentials INI file with mode 0600, atomically (temp
+file, file fsync, rename, directory fsync). A non-secret sidecar
+(``<credentials_file>.metadata.json``) records role, access-key id and
+expiry so freshness can be decided without re-running the signer.
+
+Fail closed: a missing/failing/invalid/expired signer, an invalid config
+or an unwritable target is an error with no fallback to SSM, IMDS, a
+default profile or ``/root/.aws`` anything, and the managed credential
+files are removed. Only metadata (role, expiry, access-key id) is ever
+printed. This module imports no AWS SDK.
+"""
+import argparse
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+SCHEMA = "bakata-host-agent-credentials-v1"
+META_SCHEMA = "bakata-host-agent-credentials-meta-v1"
+TTL_SECONDS = 900
+REFRESH_MARGIN_SECONDS = 120
+MAX_CONFIG_BYTES = 16384
+MAX_SIGNER_BYTES = 65536
+SIGNER_TIMEOUT_SECONDS = 30
+ROLES = frozenset(("poller", "executor"))
+_REGION = re.compile(r"[a-z0-9-]{2,32}")
+_FIELDS = frozenset((
+    "schema", "role", "signer_command", "signer_args", "certificate", "key",
+    "trust_anchor", "profile_arn", "credentials_file", "ttl_seconds",
+    "refresh_margin_seconds", "region"))
+_REQUIRED = frozenset((
+    "schema", "role", "signer_command", "certificate", "key", "trust_anchor",
+    "profile_arn", "credentials_file"))
+_PLACEHOLDERS = ("certificate", "key", "trust_anchor", "profile_arn",
+                 "role", "ttl_seconds")
+
+
+class CredentialsError(RuntimeError):
+    """Fail closed; ``code`` is a stable, secret-free reason string."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def _default_fsync_dir(path):
+    if os.name != "posix":
+        return
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _atomic_write(path, data, fsync_dir):
+    parent = Path(path).parent
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temp = parent / ("." + Path(path).name + ".new")
+    try:
+        temp.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        raise CredentialsError("credentials-write-failed") from None
+    fd = None
+    try:
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            fd = None
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+        fsync_dir(str(parent))
+    except CredentialsError:
+        raise
+    except OSError:
+        raise CredentialsError("credentials-write-failed") from None
+    finally:
+        if fd is not None:
+            os.close(fd)
+        try:
+            if os.path.lexists(temp):
+                temp.unlink()
+        except OSError:
+            pass
+
+
+def _absolute(value):
+    return isinstance(value, str) and bool(value) and Path(value).is_absolute()
+
+
+def validate_config(doc):
+    """Validate one provisioned config document; return a normalized copy."""
+    if type(doc) is not dict or not _REQUIRED <= set(doc) or not set(doc) <= _FIELDS:
+        raise CredentialsError("invalid-provisioned-config")
+    if doc.get("schema") != SCHEMA or doc.get("role") not in ROLES:
+        raise CredentialsError("invalid-provisioned-config")
+    command = doc.get("signer_command")
+    if (type(command) is not list or not command
+            or not all(isinstance(item, str) and item for item in command)
+            or not _absolute(command[0])):
+        raise CredentialsError("invalid-provisioned-config")
+    args = doc.get("signer_args", [])
+    if type(args) is not list or not all(
+            isinstance(item, str) for item in args):
+        raise CredentialsError("invalid-provisioned-config")
+    for item in command + args:
+        for token in re.findall(r"\{([a-z_]+)\}", item):
+            if token not in _PLACEHOLDERS:
+                raise CredentialsError("invalid-provisioned-config")
+    for name in ("certificate", "key", "trust_anchor", "credentials_file"):
+        if not _absolute(doc.get(name)):
+            raise CredentialsError("invalid-provisioned-config")
+    profile = doc.get("profile_arn")
+    if (not isinstance(profile, str) or not profile or len(profile) > 512
+            or any(ch.isspace() for ch in profile)):
+        raise CredentialsError("invalid-provisioned-config")
+    ttl = doc.get("ttl_seconds", TTL_SECONDS)
+    margin = doc.get("refresh_margin_seconds", REFRESH_MARGIN_SECONDS)
+    if (type(ttl) is not int or ttl != TTL_SECONDS
+            or type(margin) is not int or not 0 <= margin < ttl):
+        raise CredentialsError("invalid-provisioned-config")
+    region = doc.get("region", "us-east-1")
+    if not isinstance(region, str) or _REGION.fullmatch(region) is None:
+        raise CredentialsError("invalid-provisioned-config")
+    clean = {"schema": SCHEMA, "role": doc["role"],
+             "signer_command": list(command), "signer_args": list(args),
+             "certificate": doc["certificate"], "key": doc["key"],
+             "trust_anchor": doc["trust_anchor"], "profile_arn": profile,
+             "credentials_file": doc["credentials_file"],
+             "ttl_seconds": ttl, "refresh_margin_seconds": margin,
+             "region": region}
+    return clean
+
+
+def load_config(path):
+    path = Path(path)
+    try:
+        if path.is_symlink() or not path.is_file():
+            raise CredentialsError("invalid-provisioned-config")
+        if path.stat().st_size > MAX_CONFIG_BYTES or path.stat().st_size == 0:
+            raise CredentialsError("invalid-provisioned-config")
+        raw = path.read_bytes()
+    except CredentialsError:
+        raise
+    except OSError:
+        raise CredentialsError("invalid-provisioned-config") from None
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        raise CredentialsError("invalid-provisioned-config") from None
+    return validate_config(doc)
+
+
+def _argv(config):
+    mapping = {"certificate": config["certificate"], "key": config["key"],
+               "trust_anchor": config["trust_anchor"],
+               "profile_arn": config["profile_arn"], "role": config["role"],
+               "ttl_seconds": str(config["ttl_seconds"])}
+    argv = []
+    for item in config["signer_command"] + config["signer_args"]:
+        for name, value in mapping.items():
+            item = item.replace("{" + name + "}", value)
+        if "{" in item or "}" in item:
+            raise CredentialsError("invalid-provisioned-config")
+        argv.append(item)
+    return argv
+
+
+def _parse_expiry(value):
+    if type(value) in (int, float) and not isinstance(value, bool):
+        try:
+            return dt.datetime.fromtimestamp(value, dt.timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            raise CredentialsError("signer-output-invalid") from None
+    if isinstance(value, str):
+        try:
+            parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            raise CredentialsError("signer-output-invalid") from None
+        if parsed.tzinfo is None:
+            raise CredentialsError("signer-output-invalid")
+        return parsed.astimezone(dt.timezone.utc)
+    raise CredentialsError("signer-output-invalid")
+
+
+def _field(row, *names):
+    for name in names:
+        if name in row:
+            return row[name]
+    return None
+
+
+def parse_signer_output(raw, *, now, ttl_seconds, margin_seconds):
+    """Validate signer JSON; return (access_key, secret, token, expiry)."""
+    if type(raw) is not bytes or not 0 < len(raw) <= MAX_SIGNER_BYTES:
+        raise CredentialsError("signer-output-invalid")
+    try:
+        row = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        raise CredentialsError("signer-output-invalid") from None
+    if type(row) is not dict:
+        raise CredentialsError("signer-output-invalid")
+    access = _field(row, "AccessKeyId", "access_key_id")
+    secret = _field(row, "SecretAccessKey", "secret_access_key")
+    token = _field(row, "SessionToken", "session_token")
+    expiry = _parse_expiry(_field(row, "Expiration", "expiration",
+                                   "expires_at"))
+    for value in (access, secret, token):
+        if (not isinstance(value, str) or not value.strip()
+                or "\r" in value or "\n" in value):
+            raise CredentialsError("signer-output-invalid")
+    if expiry <= now + dt.timedelta(seconds=margin_seconds):
+        raise CredentialsError("signer-output-expired")
+    if expiry > now + dt.timedelta(seconds=ttl_seconds + 60):
+        raise CredentialsError("signer-output-invalid")
+    return access, secret, token, expiry
+
+
+def _default_runner(argv, timeout):
+    # Sanitized child environment: no AWS_* variable (let alone a shared
+    # credentials file or profile) ever reaches the signer. Only PATH and
+    # the host-OS essentials a signer interpreter needs (SystemRoot on
+    # Windows, locale on POSIX) are passed through.
+    env = {"PATH": os.environ.get("PATH", "")}
+    for name in ("SystemRoot", "windir", "WINDIR", "TEMP", "TMP", "LANG",
+                 "LC_ALL"):
+        if os.environ.get(name):
+            env[name] = os.environ[name]
+    result = subprocess.run(
+        argv, shell=False, stdin=subprocess.DEVNULL, capture_output=True,
+        timeout=timeout, env=env, check=False)
+    return result.returncode, result.stdout, result.stderr
+
+
+def _meta_path(credentials_file):
+    return Path(str(credentials_file) + ".metadata.json")
+
+
+def _read_meta(path):
+    try:
+        row = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if type(row) is not dict or set(row) != {
+            "schema", "role", "access_key_id", "expires_at", "profile_arn"}:
+        return None
+    if row.get("schema") != META_SCHEMA or row.get("role") not in ROLES:
+        return None
+    try:
+        expiry = _parse_expiry(row.get("expires_at"))
+    except CredentialsError:
+        return None
+    if not isinstance(row.get("access_key_id"), str) or not row["access_key_id"]:
+        return None
+    return {"role": row["role"], "access_key_id": row["access_key_id"],
+            "expires_at": expiry, "profile_arn": row.get("profile_arn")}
+
+
+def _revoke(config, fsync_dir):
+    for path in (Path(config["credentials_file"]), _meta_path(config["credentials_file"])):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
+    try:
+        fsync_dir(str(Path(config["credentials_file"]).parent))
+    except Exception:
+        pass
+
+
+def _metadata(config, access_key_id, expiry):
+    return {"role": config["role"], "access_key_id": access_key_id,
+            "expires_at": expiry.astimezone(dt.timezone.utc).isoformat(),
+            "credentials_file": config["credentials_file"],
+            "profile_arn": config["profile_arn"]}
+
+
+def ensure(config_or_path, *, role=None, now=None, runner=None,
+           timeout=SIGNER_TIMEOUT_SECONDS, fsync_dir=None):
+    """Return fresh-credential metadata, invoking the signer when needed.
+
+    ``config_or_path`` is a provisioned config path or an already-parsed
+    document (validated identically). ``runner(argv, timeout)`` must
+    return ``(returncode, stdout, stderr)``; the default runs the
+    provisioned signer without a shell and with a sanitized environment.
+    Raises :class:`CredentialsError` fail-closed; never falls back.
+    """
+    fsync_dir = fsync_dir or _default_fsync_dir
+    runner = runner or _default_runner
+    if isinstance(config_or_path, (str, Path)):
+        config = load_config(config_or_path)
+    else:
+        config = validate_config(config_or_path)
+    if role is not None and role != config["role"]:
+        raise CredentialsError("invalid-provisioned-config")
+    wall = now or dt.datetime.now(dt.timezone.utc)
+    if not isinstance(wall, dt.datetime) or wall.tzinfo is None:
+        raise CredentialsError("invalid-provisioned-config")
+    wall = wall.astimezone(dt.timezone.utc)
+    margin = dt.timedelta(seconds=config["refresh_margin_seconds"])
+    cred_file = Path(config["credentials_file"])
+    meta = _read_meta(_meta_path(cred_file))
+    if (meta is not None and meta["role"] == config["role"]
+            and meta["profile_arn"] == config["profile_arn"]
+            and cred_file.is_file() and not cred_file.is_symlink()
+            and meta["expires_at"] - wall > margin):
+        return _metadata(config, meta["access_key_id"], meta["expires_at"])
+
+    argv = _argv(config)
+    if not Path(argv[0]).is_file():
+        _revoke(config, fsync_dir)
+        raise CredentialsError("signer-unavailable")
+    try:
+        returncode, stdout, _stderr = runner(argv, timeout)
+    except Exception:
+        _revoke(config, fsync_dir)
+        raise CredentialsError("signer-unavailable") from None
+    if returncode != 0:
+        _revoke(config, fsync_dir)
+        raise CredentialsError("signer-failed")
+    try:
+        access, secret, token, expiry = parse_signer_output(
+            stdout, now=wall, ttl_seconds=config["ttl_seconds"],
+            margin_seconds=config["refresh_margin_seconds"])
+    except CredentialsError:
+        _revoke(config, fsync_dir)
+        raise
+    ini = ("[default]\n"
+           "aws_access_key_id = %s\n"
+           "aws_secret_access_key = %s\n"
+           "aws_session_token = %s\n"
+           "region = %s\n") % (access, secret, token, config["region"])
+    meta_row = {"schema": META_SCHEMA, "role": config["role"],
+                "access_key_id": access,
+                "expires_at": expiry.astimezone(dt.timezone.utc).isoformat(),
+                "profile_arn": config["profile_arn"]}
+    try:
+        _atomic_write(cred_file, ini.encode("utf-8"), fsync_dir)
+        _atomic_write(_meta_path(cred_file),
+                      json.dumps(meta_row, sort_keys=True,
+                                 separators=(",", ":")).encode(),
+                      fsync_dir)
+    except CredentialsError:
+        _revoke(config, fsync_dir)
+        raise
+    return _metadata(config, access, expiry)
+
+
+def revoke(config_or_path, *, fsync_dir=None):
+    """Remove the managed credential files for one provisioned config."""
+    fsync_dir = fsync_dir or _default_fsync_dir
+    if isinstance(config_or_path, (str, Path)):
+        config = load_config(config_or_path)
+    else:
+        config = validate_config(config_or_path)
+    _revoke(config, fsync_dir)
+    return {"role": config["role"], "revoked": True,
+            "credentials_file": config["credentials_file"]}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("ensure", "revoke"):
+        sub = commands.add_parser(name)
+        sub.add_argument("--config", required=True)
+        sub.add_argument("--role", default=None)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "ensure":
+            row = ensure(args.config, role=args.role)
+        else:
+            row = revoke(args.config)
+    except CredentialsError as exc:
+        print(json.dumps({"error": exc.code}, sort_keys=True))
+        return 1
+    print(json.dumps(row, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

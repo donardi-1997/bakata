@@ -11,6 +11,9 @@ Artefactos:
 |---|---|
 | Propuesta IAM propia (poller/ejecutor) | `infra/iam/bakata-host-agent-identity.proposed.json` |
 | Validador offline de esa propuesta | `infra/host-agent/host_agent_iam.py` |
+| Modo signal-only del poller (implementado offline) | `infra/host-agent/host_agent_poll_signal.py` + subcomando `poll-signal` en `host_agent_cli.py` |
+| Helper de credenciales propio (implementado offline, signer fake en tests) | `infra/host-agent/host_agent_credentials.py` |
+| Arnés offline de conteo SSM 7/30 d | `infra/host-agent/host_agent_ssm_meter.py` |
 | Units propuestas (no instaladas) | `infra/host-agent/systemd/bakata-host-agent-poller@.service`, `bakata-host-agent-executor@.service`, `bakata-host-agent@.service` (combinada), `bakata-host-agent-stage@.service` (stage root) |
 | Contrato Ed25519 (sin claves) | `docs/host-agent-ed25519-contract.md` |
 
@@ -238,15 +241,55 @@ SHA del paquete y de cada unit. Ningún secreto en ese registro.
 
 ### 2.5 Credenciales de sesión (sin claves largas en el host)
 
-Las units leen `/etc/bakata/host-agent/<instancia>.env` (root:root `0600`).
-Ese fichero **no** contiene claves AWS de larga duración: contiene solo
-nombres de variables que consume el helper de credenciales revisado y
-fijado por hash (p. ej. rutas a certificado/clave del rol y ARN del perfil
-Roles Anywhere). El helper crea sesiones de 900 s (renovadas con margen de
-120 s) y las entrega al proceso hijo; prohíbe fallback a
-`/root/.aws/credentials`, variables del entorno del operador o IMDS.
-Diseñar/approved ese helper es prerrequisito A3 (gap abierto: no se
-implementa en este incremento offline).
+Estado: **implementado offline** (`host_agent_credentials.py`, tests con
+signer fake en `scripts/test_bci_host_agent_pollsignal.py`);
+**acreditación viva pendiente** (ningún binario real instalado aquí).
+
+Las units fijan `BAKATA_HOST_AGENT_CREDENTIALS_CONFIG` a un fichero de
+configuración aprovisionado por el operador (uno por rol:
+`/etc/bakata/host-agent/credentials-poller.json` y
+`credentials-executor.json`; directorio `0750 root:bakata-agent` de §2.3,
+fichero legible solo por root y el agente). Nunca proviene del payload
+del slot. Campos exactos: `schema`
+(`bakata-host-agent-credentials-v1`), `role` (`poller`|`executor`),
+`signer_command` (argv, primer elemento ruta absoluta), `signer_args`
+(opcional; placeholders `{certificate}`, `{key}`, `{trust_anchor}`,
+`{profile_arn}`, `{role}`, `{ttl_seconds}`), `certificate`, `key`,
+`trust_anchor`, `profile_arn` (rutas/ARN por rol), `credentials_file`
+(ruta absoluta que el helper mantiene para boto3, p. ej.
+`/var/lib/bakata/host-agent/aws-credentials-<rol>`), `ttl_seconds`
+(900, único valor aceptado) y `refresh_margin_seconds` (120 por
+defecto; el refresco ocurre al quedar ≤120 s). La clave privada del rol
+debe ser legible solo por `bakata-agent` (`0600`): el signer corre como
+el usuario de la unit; certificado y anchor son públicos (legibles por
+el agente). Ningún secreto va en Git ni en esta configuración.
+
+Contrato del signer (lo que A3 debe aprovisionar): un binario real de
+Roles Anywhere — el *signing helper* oficial de AWS o un wrapper revisado
+y fijado por hash, instalado en una ruta absoluta — invocado **sin
+shell** con el argv aprovisionado. Debe imprimir por stdout un único
+objeto JSON tipo `credential-process` (`AccessKeyId`,
+`SecretAccessKey`, `SessionToken`, `Expiration` ISO-8601 o epoch; se
+aceptan también las claves snake_case). Este incremento no inventa ese
+binario ni crea anchor/perfiles/certificados: aprovisionarlos (PKI
+propia, CN por rol de §1) sigue siendo trabajo A3 bajo autorización.
+
+El helper valida la salida (no vacía, no caducada más allá del margen,
+no más longeva que el TTL aprovisionado) y la escribe como fichero de
+credenciales compartidas INI `[default]` `0600` atómico (temp en el
+mismo directorio, fsync de fichero, rename, fsync de directorio), más un
+sidecar de metadatos sin secretos
+(`<credentials_file>.metadata.json`: rol, `access_key_id`, expiración).
+Al invocarlo (`host_agent_credentials.py ensure --config <fichero>`)
+imprime solo metadatos. Dentro del flujo de la unit, `host_agent_cli.py`
+asegura el helper antes de construir el cliente S3, apunta
+`AWS_SHARED_CREDENTIALS_FILE` al fichero mantenido y, en `poll-signal`
+continuo, lo re-asegura antes de cada ciclo reconstruyendo el cliente
+si las credenciales rotaron. **Fail-closed**: signer ausente, caída,
+salida inválida/caducada o configuración inválida ⇒ error, borrado de
+las credenciales gestionadas caducadas y ningún fallback a SSM, IMDS,
+perfil por defecto, variables del operador ni `/root/.aws/credentials`.
+El entorno del hijo signer se sanitiza (sin `AWS_*` heredado).
 
 ### 2.6 Units
 
@@ -260,8 +303,13 @@ systemd-analyze verify /etc/systemd/system/bakata-host-agent-poller@.service
 systemd-analyze verify /etc/systemd/system/bakata-host-agent-executor@.service
 ```
 
-- Poller: `Type=simple`, continuo, con `--no-stage`; **bloqueado** hasta que
-  exista el modo `poll-signal` (gap declarado en la propia unit). No habilitar.
+- Poller: `Type=simple`, continuo, con `--no-stage`. El modo `poll-signal`
+  ya está **implementado offline** (lee solo el slot con la sesión del
+  poller, escribe `signal.json`/`poller-signal.json` locales solo ante una
+  versión `ready` nueva y nunca procesa la entrega); la **acreditación
+  viva sigue pendiente** (gate A-2), así que no habilitar la unit hasta
+  acreditarla en sandbox autorizado con la identidad y el signer reales
+  de §§1/2.5 aprovisionados.
 - Ejecutor: `Type=oneshot`, sin timer, con `--no-stage`; se arranca localmente
   (`systemctl start bakata-host-agent-executor@sandbox.service`) solo
   dentro de la ventana de acreditación, o desde el futuro poller por señal
@@ -313,7 +361,7 @@ revisión independiente cierre (§3.8). Acreditar `observe` no acredita
 |---|---|---|
 | A-0 | IAM + bucket | propuesta aprobada aplicada tal cual (readback de roles/trusts/perfiles y Deny de §1 coincide con el JSON; `activation` sigue siendo decisión separada, no un flag en Git) |
 | A-1 | Paquete | manifiesto SHA-256 del §2.2 verificado en el host; `bci fast` verde del SHA exacto; estado local vacío y high-water ausente al iniciar |
-| A-2 | Split real | existe modo signal-only del poller; sin él, FAIL automático del modelo split (puede seguir un ensayo combinado solo-executor, que **no** acredita el canal split) |
+| A-2 | Split real | modo signal-only del poller **implementado offline** (`poll-signal`; tests `test_bci_host_agent_pollsignal.py`: ready nuevo señala una vez, misma versión no re-señala, idle no señala, inválido bloquea local sin escrituras S3, cero claim/recibo/proceso) — **acreditación viva pendiente**: el PASS de este gate exige además ensayarlo en vivo en sandbox autorizado (A-5/A-12), nunca solo el código offline; un ensayo combinado solo-executor **no** acredita el canal split |
 | A-3 | Reloj | `chronyc tracking` (o equiv.) con offset ≤5 s y salto cero durante la ventana |
 
 ### 3.3 Procedimiento (registrar inicio/fin UTC y SHA en cada paso)
@@ -350,6 +398,33 @@ En el sandbox desechable (nunca en PROD):
 6. PASS solo si A-6 pasa **y** no hay ningún evento SSM atribuido. Si el
    agente depende de `/root/.aws/credentials` o de un token SSO, FAIL y el
    canal no es acreditables hasta arreglar la identidad.
+
+El equivalente offline de este ensayo ya existe y pasa sin AWS
+(`SandboxSsmDisabledTests` en `scripts/test_bci_host_agent_pollsignal.py`:
+fichero de credenciales por defecto inexistente, `boto3.Session.client`
+registrador que falla ante `ssm`/`ssmmessages`, credenciales solo vía
+helper fake; flujo publicar → `poll-signal` señala sin claim → el
+ejecutor reclama/marca/recibo → segunda pasada no re-señala ni
+re-ejecuta). Eso acredita el **código**, no la instalación: el PASS
+anterior exige el sandbox vivo descrito arriba.
+
+**Medición de uso rutinario SSM (arnés offline, post-instalación).**
+`host_agent_ssm_meter.py` cuenta `SendCommand` (y eventos SSM totales)
+en ventanas `(fin-7d, fin]` y `(fin-30d, fin]` a partir de exportaciones
+ya obtenidas de CloudTrail/Cost Explorer — sin llamadas AWS propias:
+
+```bash
+python infra/host-agent/host_agent_ssm_meter.py \
+  --events cloudtrail-ssm-export.json --costs cost-explorer-ssm.json \
+  --as-of 2026-12-16T12:00:00+00:00
+```
+
+Baseline ya medido antes de la migración: ~8006 `SendCommand`/30 días y
+USD 16.214/30 días (el arnés trae esos valores y reporta el delta). La
+medición post-migración real (misma consulta, ventana equivalente tras
+la instalación autorizada) queda como **gate posterior a la
+instalación**: no se afirma ninguna reducción hasta ejecutarla con
+datos vivos.
 
 ### 3.5 Evidencia esperada (bundle por ensayo, sin secretos ni PII)
 
@@ -415,13 +490,23 @@ fichero al segundo UID y reabre `LocalState` como ese UID tras cada fase.
 
 ## 4. Gaps abiertos (no resueltos por este incremento)
 
-1. Modo `poll-signal` del poller y disparo local del ejecutor: no implementados.
-   El ejecutor además debe presentar la session policy estrechada por
-   `operation_id` (`host_agent_iam.render_executor_session`) al crear su
-   sesión; el CLI actual usa un único cliente sin narrowing, así que sin ese
-   cambio la identidad es cota de prefijo, no de operación exacta.
-2. Helper de credenciales Roles Anywhere en el host (fijado por hash, con
-   renovación 900 s/120 s y sin fallback): diseño y código pendientes de A3.
+1. Modo `poll-signal` del poller: **implementado offline**
+   (`host_agent_poll_signal.py`; señala localmente una vez por versión
+   `ready` nueva y bloquea local sin escrituras ante slot inválido/no
+   disponible). Pendiente: el disparo local automático del ejecutor desde
+   la señal (p. ej. path/timer de systemd que haga `systemctl start` de la
+   unit ejecutora) y la acreditación viva de A-2. El ejecutor además debe
+   presentar la session policy estrechada por `operation_id`
+   (`host_agent_iam.render_executor_session`) al crear su sesión; el CLI
+   actual usa un único cliente sin narrowing, así que sin ese cambio la
+   identidad es cota de prefijo, no de operación exacta.
+2. Helper de credenciales Roles Anywhere en el host: **implementado
+   offline** (`host_agent_credentials.py`, renovación 900 s/120 s, sin
+   fallback, tests con signer fake/script temporal). Pendiente de A3:
+   aportar el binario signer real (signing helper oficial o wrapper
+   revisado, fijado por hash en la configuración aprovisionada de §2.5),
+   la PKI/anchor/perfiles por rol y su instalación; sin eso no hay
+   acreditación viva de la identidad propia.
 3. Aplicación real de roles/anchor/perfiles/Deny de bucket: requiere
    autorización y readback en vivo; la propuesta validada offline no prueba
    autorización efectiva.

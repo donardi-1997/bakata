@@ -37,7 +37,10 @@ HIGH_WATER_SCHEMA = "bakata-host-agent-high-water-v1"
 ENTRY_SCHEMA = "bakata-host-agent-entry-mark-v1"
 CLAIM_SCHEMA = "bakata-host-agent-claim-confirmed-v1"
 QUARANTINE_SCHEMA = "bakata-host-agent-quarantine-v1"
+POLLER_SIGNAL_SCHEMA = "bakata-host-agent-poller-signal-v1"
+SIGNAL_SCHEMA = "bakata-host-agent-local-signal-v1"
 REASON = re.compile(r"[a-z0-9-]{1,64}")
+_ETAG = re.compile(r'"[0-9a-f]{32}"')
 MAX_LOCAL_BYTES = 8192
 
 
@@ -400,6 +403,141 @@ class LocalState:
         except AlreadyConsumed:
             return False
         return True
+
+    # --- signal-only poller custody (host_agent_poll_signal.py) ---
+    # The poller writes only these two local files. ``poller-signal.json``
+    # is its durable last-seen / last-signaled record; ``signal.json`` is
+    # the local signal the future executor trigger consumes. Neither
+    # carries operation parameters. Both use the same atomic replace
+    # (0600 create, file fsync, directory fsync) as the high-water mark.
+
+    def poller_signal(self):
+        row = self._row(self.root / "poller-signal.json", POLLER_SIGNAL_SCHEMA,
+                        _poller_fields())
+        if row is None:
+            return None
+        _validate_poller_row(row)
+        return row
+
+    def record_poller_signal(self, row):
+        if type(row) is not dict or set(row) not in (
+                _poller_fields() - {"schema"}, _poller_fields()):
+            raise StateInvalid("invalid-poller-signal-record")
+        clean = dict(row, schema=POLLER_SIGNAL_SCHEMA)
+        _validate_poller_row(clean)
+        self._durable_replace(self.root / "poller-signal.json", clean)
+
+    def local_signal(self):
+        row = self._row(self.root / "signal.json", SIGNAL_SCHEMA,
+                        _signal_fields())
+        if row is None:
+            return None
+        _validate_signal_row(row)
+        return row
+
+    def record_local_signal(self, row):
+        if type(row) is not dict or set(row) not in (
+                _signal_fields() - {"schema"}, _signal_fields()):
+            raise StateInvalid("invalid-local-signal-record")
+        clean = dict(row, schema=SIGNAL_SCHEMA)
+        _validate_signal_row(clean)
+        self._durable_replace(self.root / "signal.json", clean)
+
+
+def _poller_fields():
+    return frozenset((
+        "schema", "host_id", "state", "reason", "version_id", "etag",
+        "sha256", "host_epoch", "sequence", "operation_id",
+        "signaled_version_id", "signaled_etag", "signaled_sha256",
+        "signaled_host_epoch", "signaled_sequence", "signaled_operation_id",
+        "updated_at"))
+
+
+def _signal_fields():
+    return frozenset((
+        "schema", "host_id", "host_epoch", "sequence", "operation_id",
+        "version_id", "etag", "sha256", "signaled_at"))
+
+
+def _nullable_positive(value):
+    if value is None:
+        return None
+    try:
+        return envelope.positive(value, "value")
+    except envelope.Invalid:
+        raise StateInvalid("invalid-poller-signal-record") from None
+
+
+def _nullable_version(value):
+    if value is None:
+        return None
+    try:
+        return envelope.opaque_version(value)
+    except envelope.Invalid:
+        raise StateInvalid("invalid-poller-signal-record") from None
+
+
+def _nullable_hex64(value):
+    if value is None:
+        return None
+    if not envelope._matches(value, envelope.HEX64):
+        raise StateInvalid("invalid-poller-signal-record")
+    return value
+
+
+def _nullable_etag(value):
+    if value is None:
+        return None
+    if not isinstance(value, str) or _ETAG.fullmatch(value) is None:
+        raise StateInvalid("invalid-poller-signal-record")
+    return value
+
+
+def _stamp_string(value):
+    try:
+        envelope._stamp(value, "time")
+    except envelope.Invalid:
+        raise StateInvalid("invalid-poller-signal-record") from None
+    return value
+
+
+def _validate_poller_row(row):
+    if row.get("state") not in ("ready", "idle", "suspended", "blocked"):
+        raise StateInvalid("invalid-poller-signal-record")
+    if not envelope._matches(row.get("host_id"), envelope.HOST_ID):
+        raise StateInvalid("invalid-poller-signal-record")
+    reason = row.get("reason")
+    if reason is not None:
+        _reason(reason)
+    for name in ("version_id", "signaled_version_id"):
+        _nullable_version(row.get(name))
+    for name in ("etag", "signaled_etag"):
+        _nullable_etag(row.get(name))
+    for name in ("sha256", "operation_id", "signaled_sha256",
+                 "signaled_operation_id"):
+        _nullable_hex64(row.get(name))
+    for name in ("host_epoch", "sequence", "signaled_host_epoch",
+                 "signaled_sequence"):
+        _nullable_positive(row.get(name))
+    _stamp_string(row.get("updated_at"))
+
+
+def _validate_signal_row(row):
+    if not envelope._matches(row.get("host_id"), envelope.HOST_ID):
+        raise StateInvalid("invalid-local-signal-record")
+    if not envelope._matches(row.get("operation_id"), envelope.HEX64):
+        raise StateInvalid("invalid-local-signal-record")
+    if not envelope._matches(row.get("sha256"), envelope.HEX64):
+        raise StateInvalid("invalid-local-signal-record")
+    if not isinstance(row.get("etag"), str) or _ETAG.fullmatch(row["etag"]) is None:
+        raise StateInvalid("invalid-local-signal-record")
+    try:
+        envelope.opaque_version(row.get("version_id"))
+        envelope.positive(row.get("host_epoch"), "host-epoch")
+        envelope.positive(row.get("sequence"), "sequence")
+        envelope._stamp(row.get("signaled_at"), "time")
+    except envelope.Invalid:
+        raise StateInvalid("invalid-local-signal-record") from None
 
 
 def _entry_fields():

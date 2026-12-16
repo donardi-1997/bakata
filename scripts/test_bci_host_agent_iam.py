@@ -286,7 +286,11 @@ class UnitTemplateTests(unittest.TestCase):
     def test_poller_unit_is_signal_only_and_gap_is_stated(self):
         text = self._text("bakata-host-agent-poller@.service")
         self.assertIn("poll-signal", text)
-        self.assertIn("PREREQUISITE GAP", text)
+        # Implemented offline; live accreditation (gate A-2) still pending.
+        self.assertIn("IMPLEMENTED OFFLINE", text)
+        self.assertIn("Live accreditation is still pending", text)
+        self.assertNotIn("does not exist yet", text)
+        self.assertIn("credentials-poller.json", text)
         self.assertIn("ReadWritePaths=/var/lib/bakata/host-agent", text)
         self.assertIn("MemoryMax=192M", text)
 
@@ -413,6 +417,15 @@ class RunbookTests(unittest.TestCase):
         for needle in ("PASS", "FAIL", "amazon-ssm-agent", "/root/.aws",
                        "900", "CloudTrail", "stage"):
             self.assertIn(needle, self.runbook)
+
+    def test_runbook_states_poll_signal_and_helper_offline_status(self):
+        for needle in ("poll-signal", "implementado offline",
+                       "acreditación viva pendiente",
+                       "host_agent_credentials.py", "host_agent_poll_signal.py",
+                       "host_agent_ssm_meter.py", "8006", "16.214"):
+            self.assertIn(needle, self.runbook)
+        self.assertNotIn("Modo `poll-signal` del poller y disparo local "
+                         "del ejecutor: no implementados", self.runbook)
 
     def test_ed25519_contract_separates_purposes_and_defers_decisions(self):
         for needle in ("owner-authorization", "verifier-attestation",

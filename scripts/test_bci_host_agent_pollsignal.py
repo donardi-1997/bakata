@@ -1,0 +1,821 @@
+"""Offline tests: poll-signal mode, own credential helper, SSM-free sandbox.
+
+No AWS, no network, no real host, no ``/root/.aws`` access. S3 is a fake
+in-memory store, the credential signer is a fake script/runner driven by a
+provisioned temp config, and directory fsync uses injected doubles. The
+two-UID variant only runs on POSIX root (WSL/sandbox); elsewhere it skips
+honestly and never claims a POSIX pass.
+"""
+import base64
+import configparser
+import contextlib
+import datetime as dt
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "infra/host-agent"))
+
+import host_agent_credentials as creds  # noqa: E402
+import host_agent_cli as cli  # noqa: E402
+import host_agent_envelope as envelope  # noqa: E402
+import host_agent_identity as identity  # noqa: E402
+import host_agent_observe as observe  # noqa: E402
+import host_agent_poll_signal as poll_signal  # noqa: E402
+import host_agent_receipt as receipt  # noqa: E402
+import host_agent_runtime as runtime  # noqa: E402
+import host_agent_slot as slot  # noqa: E402
+import host_agent_ssm_meter as meter  # noqa: E402
+import host_agent_state as state  # noqa: E402
+import host_agent_claim as claim  # noqa: E402
+
+NOW = dt.datetime(2026, 12, 16, 12, 0, tzinfo=dt.timezone.utc)
+HOST = "bakata-prod-4gb"
+OWNER = "12345678-1234-1234-1234-123456789abc"
+OP = "a" * 64
+OTHER_OP = "d" * 64
+NONCE = "b" * 64
+APPROVAL_SHA = "c" * 64
+AGENT_DIR = ROOT / "infra/host-agent"
+
+
+class FakeError(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.response = {"Error": {"Code": code}}
+
+
+class FakeS3:
+    def __init__(self):
+        self.objects = {}
+        self.puts = []
+        self.gets = []
+        self._counter = 0
+
+    def put_object(self, **kwargs):
+        self.puts.append(dict(kwargs))
+        key = kwargs["Key"]
+        if kwargs.get("IfNoneMatch") == "*" and key in self.objects:
+            raise FakeError("PreconditionFailed")
+        body = kwargs["Body"]
+        if isinstance(body, str):
+            body = body.encode()
+        body = bytes(body)
+        self._counter += 1
+        record = {
+            "Body": body, "VersionId": "version-%04d" % self._counter,
+            "ETag": '"' + hashlib.md5(body).hexdigest() + '"',
+            "ChecksumSHA256": base64.b64encode(
+                hashlib.sha256(body).digest()).decode(),
+            "ServerSideEncryption": kwargs.get("ServerSideEncryption"),
+            "ContentType": kwargs.get("ContentType"),
+        }
+        self.objects.setdefault(key, []).append(record)
+        return {name: record[name] for name in (
+            "VersionId", "ETag", "ChecksumSHA256", "ServerSideEncryption")}
+
+    def get_object(self, **kwargs):
+        self.gets.append(dict(kwargs))
+        versions = self.objects.get(kwargs["Key"], [])
+        if kwargs.get("VersionId") is not None:
+            versions = [row for row in versions
+                        if row["VersionId"] == kwargs["VersionId"]]
+        if not versions:
+            raise FakeError("NoSuchKey")
+        record = versions[-1]
+        return {
+            "Body": io.BytesIO(record["Body"]),
+            "ContentLength": len(record["Body"]),
+            "VersionId": record["VersionId"], "ETag": record["ETag"],
+            "ChecksumSHA256": record["ChecksumSHA256"],
+            "ServerSideEncryption": record["ServerSideEncryption"],
+            "ContentType": record["ContentType"],
+        }
+
+    def put_raw(self, key, body, **extra):
+        return self.put_object(
+            Bucket=slot.BUCKET, Key=key, Body=body,
+            ContentType="application/json", ServerSideEncryption="AES256",
+            ChecksumAlgorithm="SHA256", **extra)
+
+
+class NullHandle:
+    def release(self):
+        pass
+
+
+class FakeClock:
+    def __init__(self, start=NOW):
+        self.wall = start
+        self.mono = 1000.0
+
+    def now(self):
+        return self.wall
+
+    def monotonic(self):
+        return self.mono
+
+
+def make_local(root):
+    return state.LocalState(
+        root, lock_factory=lambda path: NullHandle(),
+        fsync_dir=lambda path: None)
+
+
+def operation(*, sequence=1, operation_id=OP):
+    params = {"profile": "host-health"}
+    return {
+        "schema": envelope.SCHEMA,
+        "operation_id": operation_id,
+        "nonce": NONCE,
+        "host_id": HOST,
+        "host_epoch": 1,
+        "sequence": sequence,
+        "type": "observe",
+        "parameters": params,
+        "parameters_sha256": hashlib.sha256(
+            envelope.canonical(params)).hexdigest(),
+        "not_before": NOW.isoformat(),
+        "claim_before": (NOW + dt.timedelta(minutes=15)).isoformat(),
+        "approval": {"version_id": "approval-v1", "sha256": APPROVAL_SHA},
+    }
+
+
+def approval_for(op, owner=OWNER):
+    return {
+        "schema": envelope.APPROVAL_SCHEMA,
+        "operation_id": op["operation_id"],
+        "type": op["type"],
+        "parameters_sha256": op["parameters_sha256"],
+        "host_id": op["host_id"],
+        "host_epoch": op["host_epoch"],
+        "sequence": op["sequence"],
+        "owner_sub": owner,
+        "not_before": op["not_before"],
+        "claim_before": op["claim_before"],
+        "approved_at": op["not_before"],
+    }
+
+
+def publish(s3, op, approval=None):
+    row = approval or approval_for(op)
+    raw = envelope.canonical(row)
+    result = s3.put_raw(slot.approval_key(HOST, op["operation_id"]), raw)
+    op = dict(op, approval={"version_id": result["VersionId"],
+                            "sha256": envelope.digest(raw)})
+    s3.put_raw(slot.slot_key(HOST), envelope.canonical(op))
+    return op
+
+
+def publish_idle(s3, sequence=4, state_name="idle"):
+    return s3.put_raw(slot.slot_key(HOST), envelope.canonical({
+        "schema": envelope.SLOT_SCHEMA, "state": state_name,
+        "host_id": HOST, "host_epoch": 1, "sequence": sequence,
+        "updated_at": NOW.isoformat()}))
+
+
+def make_signaler(s3, root):
+    local = make_local(root)
+    signaler = poll_signal.PollSignaler(
+        slot.SlotReader(s3, HOST), local, now=lambda: NOW)
+    return signaler, local
+
+
+FAKE_SIGNER = (
+    "import datetime as dt, json, sys\n"
+    "role = sys.argv[1] if len(sys.argv) > 1 else 'poller'\n"
+    "count_path = sys.argv[2] if len(sys.argv) > 2 else ''\n"
+    "if count_path:\n"
+    "    open(count_path, 'a', encoding='utf-8').write(role + '\\n')\n"
+    "exp = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=900)\n"
+    "print(json.dumps({'AccessKeyId': 'AKIAFAKE-' + role.upper(),\n"
+    " 'SecretAccessKey': 'fake-secret-offline-value',\n"
+    " 'SessionToken': 'fake-token-offline', 'Expiration': exp.isoformat()}))\n"
+)
+
+
+def write_credentials_config(root, role):
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    signer = root / ("fake-signer-%s.py" % role)
+    signer.write_text(FAKE_SIGNER, encoding="utf-8")
+    for name in ("cert.pem", "key.pem", "anchor.pem"):
+        (root / name).write_text("offline-fixture\n", encoding="utf-8")
+    cred_file = root / ("aws-credentials-%s" % role)
+    config = {
+        "schema": creds.SCHEMA,
+        "role": role,
+        "signer_command": [sys.executable, str(signer)],
+        "signer_args": ["{role}", str(root / ("signer-count-%s.txt" % role))],
+        "certificate": str(root / "cert.pem"),
+        "key": str(root / "key.pem"),
+        "trust_anchor": str(root / "anchor.pem"),
+        "profile_arn": ("arn:aws:rolesanywhere:us-east-1:765761474007:"
+                        "profile/bakata-host-agent-%s-fixture" % role),
+        "credentials_file": str(cred_file),
+        "ttl_seconds": 900,
+        "refresh_margin_seconds": 120,
+        "region": "us-east-1",
+    }
+    path = root / ("credentials-%s.json" % role)
+    path.write_text(json.dumps(config, sort_keys=True), encoding="utf-8")
+    return path, config
+
+
+def signer_count(root, role):
+    path = Path(root) / ("signer-count-%s.txt" % role)
+    if not path.exists():
+        return 0
+    return len([line for line in path.read_text(encoding="utf-8").splitlines()
+                if line.strip()])
+
+
+class PollSignalTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.s3 = FakeS3()
+        self.signaler, self.local = make_signaler(self.s3, self.root)
+
+    def test_ready_new_signals_exactly_once_without_s3_writes(self):
+        publish(self.s3, operation())
+        baseline_puts = len(self.s3.puts)
+        first = self.signaler.signal_once()
+        self.assertEqual(first["state"], "ready")
+        self.assertIs(first["signaled"], True)
+        self.assertEqual(first["operation_id"], OP)
+        self.assertEqual(first["sequence"], 1)
+        self.assertEqual(first["host_epoch"], 1)
+        self.assertTrue(first["version_id"])
+        self.assertEqual(first["etag"].startswith('"'), True)
+        self.assertEqual(len(self.s3.puts), baseline_puts)
+        self.assertEqual([g["Key"] for g in self.s3.gets],
+                         [slot.slot_key(HOST)])
+        signal = json.loads((self.root / "signal.json").read_text())
+        self.assertEqual(set(signal), {
+            "schema", "host_id", "host_epoch", "sequence", "operation_id",
+            "version_id", "etag", "sha256", "signaled_at"})
+        self.assertEqual(signal["operation_id"], OP)
+        self.assertNotIn("parameters", signal)
+        custody = self.local.poller_signal()
+        self.assertEqual(custody["state"], "ready")
+        self.assertEqual(custody["signaled_version_id"], first["version_id"])
+        self.assertEqual(custody["signaled_operation_id"], OP)
+        # Same seq/version: no re-signal, signal file untouched.
+        before = (self.root / "signal.json").read_bytes()
+        second = self.signaler.signal_once()
+        self.assertEqual(second["state"], "ready")
+        self.assertIs(second["signaled"], False)
+        self.assertEqual((self.root / "signal.json").read_bytes(), before)
+        self.assertEqual(len(self.s3.puts), baseline_puts)
+
+    def test_new_version_signals_again(self):
+        publish(self.s3, operation())
+        self.assertIs(self.signaler.signal_once()["signaled"], True)
+        publish(self.s3, operation(sequence=2, operation_id=OTHER_OP))
+        out = self.signaler.signal_once()
+        self.assertIs(out["signaled"], True)
+        self.assertEqual(out["operation_id"], OTHER_OP)
+        signal = self.local.local_signal()
+        self.assertEqual(signal["operation_id"], OTHER_OP)
+        self.assertEqual(signal["sequence"], 2)
+
+    def test_idle_and_suspended_update_last_seen_without_signal(self):
+        for state_name in ("idle", "suspended"):
+            with self.subTest(state=state_name):
+                root = Path(tempfile.mkdtemp())
+                s3 = FakeS3()
+                signaler, local = make_signaler(s3, root)
+                publish_idle(s3, sequence=4, state_name=state_name)
+                baseline_puts = len(s3.puts)
+                out = signaler.signal_once()
+                self.assertEqual(out["state"], state_name)
+                self.assertIs(out["signaled"], False)
+                self.assertEqual(out["sequence"], 4)
+                self.assertFalse((root / "signal.json").exists())
+                custody = local.poller_signal()
+                self.assertEqual(custody["state"], state_name)
+                self.assertEqual(custody["sequence"], 4)
+                self.assertEqual(custody["version_id"], out["version_id"])
+                self.assertEqual(len(s3.puts), baseline_puts)
+
+    def test_invalid_slot_blocks_locally_without_writes_or_signal(self):
+        publish(self.s3, operation())
+        record = self.s3.objects[slot.slot_key(HOST)][-1]
+        record["Body"] = record["Body"].replace(b"host-health", b"host-healtH")
+        baseline_puts = len(self.s3.puts)
+        out = self.signaler.signal_once()
+        self.assertEqual(out["state"], "blocked")
+        self.assertEqual(out["reason"], "invalid-slot-integrity")
+        self.assertIs(out["signaled"], False)
+        self.assertEqual(len(self.s3.puts), baseline_puts)
+        self.assertFalse((self.root / "signal.json").exists())
+        self.assertNotIn(slot.claim_key(HOST, OP), self.s3.objects)
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
+        custody = self.local.poller_signal()
+        self.assertEqual(custody["state"], "blocked")
+        self.assertEqual(custody["reason"], "invalid-slot-integrity")
+        self.assertEqual(custody["version_id"], record["VersionId"])
+
+    def test_unavailable_blocks_and_preserves_signaled_identity(self):
+        out = self.signaler.signal_once()
+        self.assertEqual(out["state"], "blocked")
+        self.assertEqual(out["reason"], "slot-unavailable")
+        self.assertFalse((self.root / "signal.json").exists())
+        publish(self.s3, operation())
+        self.assertIs(self.signaler.signal_once()["signaled"], True)
+        baseline_puts = len(self.s3.puts)
+        self.s3.objects.pop(slot.slot_key(HOST))
+        out = self.signaler.signal_once()
+        self.assertEqual(out["state"], "blocked")
+        self.assertIs(out["signaled"], False)
+        self.assertEqual(len(self.s3.puts), baseline_puts)
+        custody = self.local.poller_signal()
+        self.assertEqual(custody["signaled_operation_id"], OP)
+        self.assertEqual(custody["reason"], "slot-unavailable")
+
+    def test_poller_never_processes_claims_or_receipts(self):
+        # Behavioral proof: the poller holds only a slot reader; after a
+        # ready signal there is no claim, receipt or execution anywhere.
+        publish(self.s3, operation())
+        baseline_puts = len(self.s3.puts)
+        out = self.signaler.signal_once()
+        self.assertIs(out["signaled"], True)
+        self.assertEqual(len(self.s3.puts), baseline_puts)
+        self.assertNotIn(slot.claim_key(HOST, OP), self.s3.objects)
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
+        self.assertFalse(self.local.consumed(OP))
+        self.assertIsNone(self.local.high_water())
+        text = (AGENT_DIR / "host_agent_poll_signal.py").read_text(
+            encoding="utf-8")
+        for forbidden_import in ("host_agent_runtime", "host_agent_claim",
+                                 "host_agent_receipt", "host_agent_stage"):
+            self.assertNotIn(forbidden_import, text)
+
+    def test_corrupt_poller_state_blocks_before_any_read(self):
+        (self.root / "claims").mkdir(exist_ok=True)
+        (self.root / "poller-signal.json").write_text('{"schema":"wrong"}')
+        publish(self.s3, operation())
+        baseline_gets = len(self.s3.gets)
+        out = self.signaler.signal_once()
+        self.assertEqual(out["state"], "blocked")
+        self.assertEqual(out["reason"], "local-state-invalid")
+        self.assertEqual(len(self.s3.gets), baseline_gets)
+        self.assertFalse((self.root / "signal.json").exists())
+
+    def test_run_poll_signal_backoff_interval_and_cycles(self):
+        sleeps = []
+        results = poll_signal.run_poll_signal(
+            self.signaler, cycles=3, sleeper=sleeps.append,
+            rand=lambda low, high: high)
+        self.assertEqual([row["state"] for row in results], ["blocked"] * 3)
+        self.assertEqual([row["reason"] for row in results],
+                         ["slot-unavailable"] * 3)
+        self.assertEqual(sleeps, [15, 30])
+        publish(self.s3, operation())
+        sleeps.clear()
+        results = poll_signal.run_poll_signal(
+            self.signaler, cycles=2, interval=7, sleeper=sleeps.append,
+            rand=lambda low, high: high)
+        self.assertEqual([row["signaled"] for row in results], [True, False])
+        self.assertEqual(sleeps, [7])
+
+    def test_before_cycle_failure_blocks_without_slot_read(self):
+        publish(self.s3, operation())
+        baseline_gets = len(self.s3.gets)
+
+        def boom():
+            raise creds.CredentialsError("signer-failed")
+
+        results = poll_signal.run_poll_signal(
+            self.signaler, cycles=1, before_cycle=boom,
+            sleeper=lambda s: None)
+        self.assertEqual(results[0]["state"], "blocked")
+        self.assertEqual(results[0]["reason"], "credentials-unavailable")
+        self.assertEqual(len(self.s3.gets), baseline_gets)
+        self.assertFalse((self.root / "signal.json").exists())
+
+    def test_cli_poll_signal_never_builds_agent(self):
+        publish(self.s3, operation())
+        root = Path(tempfile.mkdtemp())
+        stdout = io.StringIO()
+        env = {k: v for k, v in os.environ.items()
+               if k != cli.CREDENTIALS_CONFIG_ENV}
+        load = classmethod(
+            lambda cls, path, **kw: identity.HostIdentity(HOST, 1))
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(cli, "_client", return_value=self.s3), \
+                patch.object(cli, "_agent",
+                             side_effect=AssertionError("agent built")), \
+                patch.object(identity.HostIdentity, "load", load), \
+                patch.object(state, "_fsync_dir", lambda path: None), \
+                contextlib.redirect_stdout(stdout):
+            code = cli.main(["poll-signal", "--no-stage", "--cycles", "2",
+                             "--interval", "0.01", "--registry", "x",
+                             "--state-dir", str(root)])
+        self.assertEqual(code, 0)
+        rows = [json.loads(line) for line in stdout.getvalue().splitlines()]
+        self.assertEqual([row["signaled"] for row in rows], [True, False])
+        signal = (root / "signal.json").read_text()
+        self.assertIn(OP, signal)
+
+    def test_cli_poll_signal_requires_registry_and_rejects_stage_only(self):
+        root = str(Path(tempfile.mkdtemp()))
+        for argv in (["poll-signal", "--state-dir", root],
+                     ["poll-signal", "--stage-only", "--registry", "x",
+                      "--state-dir", root],
+                     ["poll-signal", "--cycles", "0", "--registry", "x",
+                      "--state-dir", root]):
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit, msg=str(argv)):
+                    cli.main(argv)
+
+
+class CredentialsHelperTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.config_path, self.config = write_credentials_config(
+            self.root, "poller")
+        self.cred_file = Path(self.config["credentials_file"])
+
+    def test_ensure_with_fake_signer_script_writes_0600_and_metadata_only(self):
+        meta = creds.ensure(self.config_path)
+        self.assertEqual(set(meta), {"role", "access_key_id", "expires_at",
+                                     "credentials_file", "profile_arn"})
+        self.assertEqual(meta["role"], "poller")
+        self.assertEqual(meta["access_key_id"], "AKIAFAKE-POLLER")
+        blob = json.dumps(meta)
+        self.assertNotIn("fake-secret-offline-value", blob)
+        self.assertNotIn("fake-token-offline", blob)
+        if os.name == "posix":
+            self.assertEqual(os.stat(self.cred_file).st_mode & 0o777, 0o600)
+        sidecar = json.loads(
+            (self.cred_file.with_name(self.cred_file.name + ".metadata.json")
+             ).read_text())
+        self.assertNotIn("fake-secret", json.dumps(sidecar))
+        self.assertNotIn("fake-token", json.dumps(sidecar))
+        parsed = configparser.ConfigParser()
+        parsed.read(self.cred_file, encoding="utf-8")
+        self.assertEqual(parsed["default"]["aws_secret_access_key"],
+                         "fake-secret-offline-value")
+        self.assertEqual(signer_count(self.root, "poller"), 1)
+        # Fresh within the margin: no second signer invocation.
+        again = creds.ensure(self.config_path)
+        self.assertEqual(again["expires_at"], meta["expires_at"])
+        self.assertEqual(signer_count(self.root, "poller"), 1)
+
+    def test_refresh_with_margin_using_runner(self):
+        calls = []
+
+        def runner(argv, timeout):
+            calls.append(argv)
+            row = {"AccessKeyId": "AKIA%d" % len(calls),
+                   "SecretAccessKey": "s3cr3t-%d" % len(calls),
+                   "SessionToken": "tok-%d" % len(calls),
+                   "Expiration": (runner.now
+                                  + dt.timedelta(seconds=900)).isoformat()}
+            return 0, json.dumps(row).encode(), b""
+
+        runner.now = NOW
+        meta = creds.ensure(self.config, runner=runner, now=NOW)
+        self.assertEqual(meta["access_key_id"], "AKIA1")
+        # 779 s later: 121 s remain (> margin) -> cached.
+        runner.now = NOW + dt.timedelta(seconds=779)
+        meta = creds.ensure(self.config, runner=runner, now=runner.now)
+        self.assertEqual(meta["access_key_id"], "AKIA1")
+        self.assertEqual(len(calls), 1)
+        # 781 s later: 119 s remain (<= margin) -> refresh.
+        runner.now = NOW + dt.timedelta(seconds=781)
+        meta = creds.ensure(self.config, runner=runner, now=runner.now)
+        self.assertEqual(meta["access_key_id"], "AKIA2")
+        self.assertEqual(len(calls), 2)
+        # A different provisioned profile must not reuse the cached file.
+        moved = dict(self.config, profile_arn=self.config["profile_arn"] + "-v2")
+        meta = creds.ensure(moved, runner=runner, now=runner.now)
+        self.assertEqual(meta["access_key_id"], "AKIA3")
+        self.assertEqual(len(calls), 3)
+        for argv in calls:
+            self.assertEqual(argv[2], "poller")
+            self.assertNotIn("{role}", argv[2])
+
+    def test_signer_down_deletes_expired_managed_credentials(self):
+        self.cred_file.write_text("[default]\naws_access_key_id = OLD\n")
+        meta_path = self.cred_file.with_name(
+            self.cred_file.name + ".metadata.json")
+        meta_path.write_text(json.dumps({
+            "schema": creds.META_SCHEMA, "role": "poller",
+            "access_key_id": "OLD",
+            "expires_at": (NOW - dt.timedelta(seconds=1)).isoformat(),
+            "profile_arn": self.config["profile_arn"]}))
+        sessions = []
+
+        class ExplodingSession:
+            def __init__(self, *a, **kw):
+                sessions.append(1)
+                raise AssertionError("boto3 session constructed by helper")
+
+        fake_boto3 = types.ModuleType("boto3")
+        fake_boto3.Session = ExplodingSession
+
+        def runner(argv, timeout):
+            return 3, b"", b"signer down"
+
+        with patch.dict(sys.modules, {"boto3": fake_boto3}):
+            with self.assertRaises(creds.CredentialsError) as caught:
+                creds.ensure(self.config, runner=runner, now=NOW)
+        self.assertEqual(caught.exception.code, "signer-failed")
+        self.assertFalse(self.cred_file.exists())
+        self.assertFalse(meta_path.exists())
+        self.assertEqual(sessions, [])
+
+    def test_missing_signer_invalid_and_expired_outputs_fail_closed(self):
+        missing = dict(self.config,
+                       signer_command=[str(self.root / "no-signer-here")])
+        with self.assertRaises(creds.CredentialsError) as caught:
+            creds.ensure(missing, now=NOW,
+                         runner=lambda a, t: (0, b"{}", b""))
+        self.assertEqual(caught.exception.code, "signer-unavailable")
+
+        def bad_json(argv, timeout):
+            return 0, b"not-json", b""
+
+        with self.assertRaises(creds.CredentialsError) as caught:
+            creds.ensure(self.config, runner=bad_json, now=NOW)
+        self.assertEqual(caught.exception.code, "signer-output-invalid")
+
+        def expired(argv, timeout):
+            row = {"AccessKeyId": "AKIAX", "SecretAccessKey": "s",
+                   "SessionToken": "t",
+                   "Expiration": (NOW - dt.timedelta(seconds=5)).isoformat()}
+            return 0, json.dumps(row).encode(), b""
+
+        with self.assertRaises(creds.CredentialsError) as caught:
+            creds.ensure(self.config, runner=expired, now=NOW)
+        self.assertEqual(caught.exception.code, "signer-output-expired")
+
+        def too_long(argv, timeout):
+            row = {"AccessKeyId": "AKIAX", "SecretAccessKey": "s",
+                   "SessionToken": "t",
+                   "Expiration": (NOW + dt.timedelta(hours=2)).isoformat()}
+            return 0, json.dumps(row).encode(), b""
+
+        with self.assertRaises(creds.CredentialsError) as caught:
+            creds.ensure(self.config, runner=too_long, now=NOW)
+        self.assertEqual(caught.exception.code, "signer-output-invalid")
+        self.assertFalse(self.cred_file.exists())
+
+    def test_config_validation_rejects_payload_style_inputs(self):
+        for mutate in (
+                dict(self.config, signer_command=["relative/signer"]),
+                dict(self.config, signer_args=["{bucket}"]),
+                dict(self.config, ttl_seconds=3600),
+                dict(self.config, unexpected="x"),
+                dict(self.config, credentials_file="relative/creds")):
+            with self.assertRaises(creds.CredentialsError) as caught:
+                creds.ensure(mutate, now=NOW)
+            self.assertEqual(caught.exception.code,
+                             "invalid-provisioned-config")
+        with self.assertRaises(creds.CredentialsError):
+            creds.ensure(self.config, role="executor", now=NOW)
+
+    def test_helper_cli_prints_only_metadata(self):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = creds.main(["ensure", "--config", str(self.config_path)])
+        self.assertEqual(code, 0)
+        row = json.loads(stdout.getvalue())
+        self.assertEqual(row["access_key_id"], "AKIAFAKE-POLLER")
+        self.assertNotIn("fake-secret", stdout.getvalue())
+        self.assertNotIn("fake-token", stdout.getvalue())
+        # A separate credentials_file: the fresh file above would otherwise
+        # be served from the sidecar cache without invoking this signer.
+        failing = dict(self.config,
+                       signer_command=[sys.executable, "-c", "raise SystemExit(4)"],
+                       signer_args=[],
+                       credentials_file=str(self.root / "aws-credentials-bad"))
+        path = Path(tempfile.mkdtemp()) / "bad.json"
+        path.write_text(json.dumps(failing))
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = creds.main(["ensure", "--config", str(path)])
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(stdout.getvalue()),
+                         {"error": "signer-failed"})
+
+    def test_helper_module_never_imports_aws_sdks(self):
+        text = (AGENT_DIR / "host_agent_credentials.py").read_text(
+            encoding="utf-8")
+        self.assertNotIn("import boto3", text)
+        self.assertNotIn("botocore", text)
+        self.assertNotIn("/root/.aws", text.replace(
+            "``/root/.aws`` credentials", "").replace(
+            "or ``/root/.aws`` anything", ""))
+
+
+class SandboxSsmDisabledTests(unittest.TestCase):
+    def test_full_flow_with_ssm_disabled_and_only_helper_credentials(self):
+        base = Path(tempfile.mkdtemp())
+        state_root = base / "state"
+        poller_cfg_path, poller_cfg = write_credentials_config(
+            base / "poller", "poller")
+        executor_cfg_path, executor_cfg = write_credentials_config(
+            base / "executor", "executor")
+        s3 = FakeS3()
+        publish(s3, operation())
+        baseline_puts = len(s3.puts)
+
+        session_services = []
+        session_cred_files = []
+
+        class RecordingSession:
+            def __init__(self, profile_name=None):
+                self.profile_name = profile_name
+                session_cred_files.append(
+                    os.environ.get("AWS_SHARED_CREDENTIALS_FILE"))
+
+            def client(self, service, **kwargs):
+                session_services.append(service)
+                if service in ("ssm", "ssmmessages"):
+                    raise AssertionError("SSM client requested: " + service)
+                self.assert_s3 = service
+                return s3
+
+        fake_boto3 = types.ModuleType("boto3")
+        fake_boto3.Session = RecordingSession
+        fake_config = types.ModuleType("botocore.config")
+
+        class FakeConfig:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        fake_config.Config = FakeConfig
+        fake_botocore = types.ModuleType("botocore")
+        fake_botocore.config = fake_config
+        missing_default = base / "nonexistent-shared-credentials"
+        clock = FakeClock()
+        executions = []
+
+        def counting_observe(op):
+            executions.append(op["operation_id"])
+            return {"schema": observe.OBSERVATION_SCHEMA,
+                    "profile": op["parameters"]["profile"],
+                    "captured": clock.now().isoformat()}
+
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AWS_")}
+        env["AWS_SHARED_CREDENTIALS_FILE"] = str(missing_default)
+        env[cli.CREDENTIALS_CONFIG_ENV] = str(poller_cfg_path)
+        with patch.dict(sys.modules, {"boto3": fake_boto3,
+                                      "botocore": fake_botocore,
+                                      "botocore.config": fake_config}), \
+                patch.dict(os.environ, env, clear=True):
+            # --- poller half: helper credentials -> s3 client -> signal ---
+            poller_client = cli._client()
+            self.assertEqual(session_cred_files[-1],
+                             poller_cfg["credentials_file"])
+            self.assertNotEqual(session_cred_files[-1], str(missing_default))
+            poller_local = make_local(state_root)
+            signaler = poll_signal.PollSignaler(
+                slot.SlotReader(poller_client, HOST), poller_local,
+                now=clock.now)
+            out = signaler.signal_once()
+            self.assertEqual(out["state"], "ready")
+            self.assertIs(out["signaled"], True)
+            self.assertEqual(len(s3.puts), baseline_puts)
+            self.assertEqual(executions, [])
+            self.assertNotIn(slot.claim_key(HOST, OP), s3.objects)
+            self.assertNotIn(slot.receipt_key(HOST, OP), s3.objects)
+            signal = poller_local.local_signal()
+            self.assertEqual(signal["operation_id"], OP)
+            self.assertEqual(signal["version_id"], out["version_id"])
+            self.assertEqual({g["Key"] for g in s3.gets},
+                             {slot.slot_key(HOST)})
+
+            # --- executor half: own helper credentials, own session ---
+            os.environ[cli.CREDENTIALS_CONFIG_ENV] = str(executor_cfg_path)
+            executor_client = cli._client()
+            self.assertEqual(session_cred_files[-1],
+                             executor_cfg["credentials_file"])
+            executor_local = make_local(state_root)
+            agent = runtime.Agent(
+                identity.HostIdentity(HOST, 1),
+                slot.SlotReader(executor_client, HOST),
+                slot.ApprovalReader(executor_client, HOST),
+                claim.ClaimStore(executor_client, HOST),
+                executor_local,
+                receipt.ReceiptStore(executor_client, HOST),
+                counting_observe, now=clock.now, monotonic=clock.monotonic)
+            delivery_row = agent.slot.read()
+            result = agent.process(delivery_row)
+            self.assertEqual(result["state"], "succeeded")
+            self.assertEqual(executions, [OP])
+            self.assertIn(slot.claim_key(HOST, OP), s3.objects)
+            self.assertIn(slot.receipt_key(HOST, OP), s3.objects)
+
+            # --- second pass, unchanged slot: no re-signal, no re-run ---
+            again = signaler.signal_once()
+            self.assertEqual(again["state"], "ready")
+            self.assertIs(again["signaled"], False)
+            replay = agent.process(delivery_row)
+            self.assertEqual(replay["state"], "quarantined")
+            self.assertEqual(executions, [OP])
+            self.assertEqual(len(s3.objects[slot.claim_key(HOST, OP)]), 1)
+            self.assertEqual(len(s3.objects[slot.receipt_key(HOST, OP)]), 1)
+
+        self.assertEqual(set(session_services), {"s3"})
+        self.assertNotIn("ssm", session_services)
+        self.assertNotIn("ssmmessages", session_services)
+        self.assertEqual(session_services.count("ssm"), 0)
+        self.assertFalse(missing_default.exists())
+        self.assertEqual(signer_count(base / "poller", "poller"), 1)
+        self.assertEqual(signer_count(base / "executor", "executor"), 1)
+
+    @unittest.skipUnless(os.name == "posix",
+                         "two-UID shared-state variant is POSIX-only; "
+                         "existing SharedStateTwoUidTests skips honestly "
+                         "on Windows")
+    def test_two_uid_variant_when_posix_root_available(self):
+        if os.geteuid() != 0:
+            self.skipTest(
+                "requires WSL/root euid 0; existing two-UID test "
+                "test_bci_host_agent.SharedStateTwoUidTests is the variant")
+        import test_bci_host_agent as existing
+        case = existing.SharedStateTwoUidTests(
+            "test_root_stage_shared_state_two_uids_observe_stage_observe")
+        case.debug()
+
+
+class SsmMeterTests(unittest.TestCase):
+    AS_OF = "2026-12-16T12:00:00+00:00"
+
+    def _events(self):
+        def at(days_ago, name="SendCommand", source="ssm.amazonaws.com"):
+            when = NOW - dt.timedelta(days=days_ago)
+            return {"eventTime": when.isoformat(), "eventSource": source,
+                    "eventName": name}
+        return {"Records": [
+            at(1), at(2), at(6), at(10), at(29), at(31),
+            at(1, name="StartSession"),
+            at(1, source="ec2.amazonaws.com"),
+        ]}
+
+    def test_windows_baseline_and_cost_delta(self):
+        costs = [
+            {"date": (NOW - dt.timedelta(days=1)).isoformat(),
+             "service": "Amazon Simple Systems Manager", "cost_usd": "1.5"},
+            {"date": (NOW - dt.timedelta(days=20)).isoformat(),
+             "service": "ssm.amazonaws.com", "cost_amount": "2.25"},
+            {"date": (NOW - dt.timedelta(days=40)).isoformat(),
+             "service": "Amazon Simple Systems Manager", "cost_usd": "100"},
+            {"date": (NOW - dt.timedelta(days=1)).isoformat(),
+             "service": "Amazon EC2", "cost_usd": "50"},
+        ]
+        report = meter.usage_report(self._events(), as_of=self.AS_OF,
+                                    costs_document=costs)
+        self.assertEqual(report["windows"]["7"]["send_command"], 3)
+        self.assertEqual(report["windows"]["7"]["ssm_events"], 4)
+        self.assertEqual(report["windows"]["7"]["start_session"], 1)
+        self.assertEqual(report["windows"]["7"]["ssm_cost_usd"], "1.5")
+        self.assertEqual(report["windows"]["30"]["send_command"], 5)
+        self.assertEqual(report["windows"]["30"]["ssm_events"], 6)
+        self.assertEqual(report["windows"]["30"]["ssm_cost_usd"], "3.75")
+        self.assertEqual(report["baseline"]["send_command_30d"], 8006)
+        self.assertEqual(report["baseline"]["cost_usd_30d"], "16.214")
+        self.assertEqual(report["delta_30d"],
+                         {"send_command": -8001, "cost_usd": "-12.464"})
+
+    def test_window_boundaries_end_inclusive_start_exclusive(self):
+        def ev(when):
+            return {"eventTime": when.isoformat(),
+                    "eventSource": "ssm.amazonaws.com",
+                    "eventName": "SendCommand"}
+        events = [ev(NOW), ev(NOW - dt.timedelta(days=7)),
+                  ev(NOW - dt.timedelta(days=30))]
+        report = meter.usage_report(events, as_of=self.AS_OF)
+        self.assertEqual(report["windows"]["7"]["send_command"], 1)
+        self.assertEqual(report["windows"]["30"]["send_command"], 2)
+
+    def test_meter_cli_offline(self):
+        path = Path(tempfile.mkdtemp()) / "events.json"
+        path.write_text(json.dumps(self._events()))
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = meter.main(["--events", str(path), "--as-of", self.AS_OF])
+        self.assertEqual(code, 0)
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(report["windows"]["30"]["send_command"], 5)
+        text = (AGENT_DIR / "host_agent_ssm_meter.py").read_text(
+            encoding="utf-8")
+        self.assertNotIn("import boto3", text)
+        self.assertNotIn(".client(", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
