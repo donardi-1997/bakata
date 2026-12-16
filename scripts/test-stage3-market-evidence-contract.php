@@ -1,0 +1,90 @@
+<?php
+declare(strict_types=1);
+
+require __DIR__ . '/../wp-content/plugins/bakata-core/src/Intelligence/Stage3MarketEvidenceContract.php';
+
+use Bakata\Core\Intelligence\Stage3MarketEvidenceContract as Evidence;
+
+$GLOBALS['ck_count'] = 0;
+function ck(bool $ok, string $message): void
+{
+    ++$GLOBALS['ck_count'];
+    if (!$ok) {
+        throw new RuntimeException('Assertion failed: ' . $message);
+    }
+}
+
+$hash = static fn(string $hex): string => str_repeat($hex, 64);
+$manifest = [
+    'schema' => Evidence::SCHEMA,
+    'manifest_id' => $hash('a'),
+    'stage2_binding' => [
+        'identity' => $hash('b'),
+        'prequal_evaluation_id' => $hash('c'),
+        'population_sha256' => $hash('d'),
+        'stage2_config_sha256' => $hash('e'),
+        'pareto_layer' => 1,
+    ],
+    'captured_on' => '2026-12-16',
+    'operator_ref' => 'operator-a4',
+    'sources' => [
+        [
+            'kind' => 'google_trends_ui',
+            'source_ref' => 'gt-query-001',
+            'raw_sha256' => $hash('f'),
+            'captured_on' => '2026-12-16',
+            'query_ref' => 'terms-colombia-001',
+            'geo' => 'CO',
+            'window_start' => '2025-12-16',
+            'window_end' => '2026-12-16',
+        ],
+        [
+            'kind' => 'meta_ads_library',
+            'source_ref' => 'meta-sample-001',
+            'raw_sha256' => $hash('1'),
+            'captured_on' => '2026-12-16',
+            'query_ref' => 'meta-product-001',
+            'geo' => 'CO',
+            'window_start' => null,
+            'window_end' => null,
+        ],
+    ],
+    'dimensions' => [],
+    'automated_queries' => false,
+    'commercial_authorized' => false,
+    'dispatch_authorized' => false,
+    'publication_authorized' => false,
+];
+foreach (Evidence::DIMENSIONS as $dimension) {
+    $manifest['dimensions'][$dimension] = [
+        'status' => $dimension === 'demand' ? 'reviewed' : 'not_started',
+        'finding' => $dimension === 'demand' ? 'rising' : 'unknown',
+        'evidence_refs' => $dimension === 'demand' ? ['gt-query-001'] : [],
+        'notes' => '',
+    ];
+}
+$valid = Evidence::validate($manifest, '2026-12-16');
+ck(is_array($valid), 'manual manifest validates');
+ck(Evidence::priorityBand(1) === 'pareto_1_first', 'layer 1 is first priority');
+ck(Evidence::priorityBand(13) === 'remaining_candidate', 'other layers remain candidates');
+ck(Evidence::queueMetadata(2)['excluded'] === false, 'non-layer-1 candidates are not excluded');
+ck(strlen(Evidence::digest($valid)) === 64, 'validated manifest has stable digest');
+ck(count(Evidence::sourceCatalog()) === 6, 'authorized source catalog is explicit and bounded');
+
+$bad = $manifest;
+$bad['automated_queries'] = true;
+ck(Evidence::validate($bad, '2026-12-16') === null, 'automated queries are rejected');
+$bad = $manifest;
+$bad['dimensions']['demand']['evidence_refs'] = [];
+ck(Evidence::validate($bad, '2026-12-16') === null, 'reviewed dimension requires evidence reference');
+$bad = $manifest;
+$bad['sources'][0]['captured_on'] = '2026-12-17';
+ck(Evidence::validate($bad, '2026-12-16') === null, 'future source snapshot is rejected');
+$bad = $manifest;
+$bad['sources'][1]['kind'] = 'unknown_source';
+ck(Evidence::validate($bad, '2026-12-16') === null, 'unapproved source is rejected');
+$bad = $manifest;
+$bad['dimensions']['demand']['evidence_refs'] = ['unknown-ref'];
+ck(Evidence::validate($bad, '2026-12-16') === null, 'dimension cannot cite an unbound artifact');
+
+echo 'Stage-3 market evidence contract PASS (' . $GLOBALS['ck_count'] . " assertions)\n";

@@ -78,11 +78,14 @@ final class CommercialStage2Store
     public const CATALOG_TABLE_SUFFIX = 'bakata_visible_catalog';
     public const CHECKPOINT_OPTION = 'bakata_stage2_checkpoint_v1';
     public const CONFIG_OPTION = 'bakata_stage2_config_v1';
+    public const COST_PROVENANCE_OPTION = 'bakata_stage2_cost_provenance_v1';
     public const CONFIG_SCHEMA = 'bakata-stage2-config-v1';
     public const BOS_VERSION = 'bos-1.0.0';
     public const AJAX_ACTION = 'bakata_stage2_batch';
     public const ADMIN_POST_ACTION = 'bakata_stage2_save_config';
     public const NONCE_ACTION = 'bakata_stage2_save_config';
+    public const COST_ADMIN_POST_ACTION = 'bakata_stage2_save_cost_declaration';
+    public const COST_NONCE_ACTION = 'bakata_stage2_save_cost_declaration';
 
     private const COLUMNS = [
         'identity', 'prequal_evaluation_id', 'prequal_config_sha256',
@@ -163,6 +166,7 @@ final class CommercialStage2Store
     {
         add_action('wp_ajax_' . self::AJAX_ACTION, [self::class, 'ajaxBatch']);
         add_action('admin_post_' . self::ADMIN_POST_ACTION, [self::class, 'saveConfigAdminPost']);
+        add_action('admin_post_' . self::COST_ADMIN_POST_ACTION, [self::class, 'saveCostDeclarationAdminPost']);
 
         // Precedent CommercialPrequalificationStore WP_CLI gate. CLI-only:
         // the WP-CLI user context (--user=<manage_options user>) is the
@@ -294,6 +298,56 @@ final class CommercialStage2Store
         $target = function_exists('wp_get_referer') ? wp_get_referer() : false;
         if (!is_string($target) || $target === '') {
             $target = admin_url('admin.php?page=bakata-visible-catalog');
+        }
+        wp_safe_redirect(add_query_arg('bk_stage2_notice', $ok ? 'saved' : 'invalid', $target), 303);
+        exit;
+    }
+
+    /**
+     * Structured operator cost declaration. The existing JSON endpoint
+     * remains available as an advanced compatibility path; this handler
+     * builds the same engine config through CommercialCostDeclaration and
+     * stores provenance in a separate option so provenance never changes
+     * the profitability engine hash.
+     */
+    public static function saveCostDeclarationAdminPost(): void
+    {
+        if (!function_exists('current_user_can') || !current_user_can('manage_options')
+            || (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST')) {
+            wp_die('Acceso no autorizado.', '', ['response' => 403]);
+        }
+        check_admin_referer(self::COST_NONCE_ACTION);
+        $ok = false;
+        try {
+            $rawValues = $_POST['bk_costs'] ?? [];
+            $rawWarehouses = $_POST['bk_cost_warehouses_json'] ?? '';
+            $rawUnitCosts = $_POST['bk_cost_unit_costs_json'] ?? '';
+            $rawProvenance = $_POST['bk_cost_provenance'] ?? [];
+            if (function_exists('wp_unslash')) {
+                $rawValues = wp_unslash($rawValues);
+                $rawWarehouses = wp_unslash($rawWarehouses);
+                $rawUnitCosts = wp_unslash($rawUnitCosts);
+                $rawProvenance = wp_unslash($rawProvenance);
+            }
+            if (!is_array($rawValues) || !is_array($rawProvenance)
+                || !is_string($rawWarehouses) || !is_string($rawUnitCosts)) {
+                throw new \InvalidArgumentException('Invalid cost declaration input.');
+            }
+            $rawProvenance = self::normalizeCostProvenanceInput($rawProvenance);
+            $warehouses = self::decodeOptionalMap($rawWarehouses);
+            $unitCosts = self::decodeOptionalMap($rawUnitCosts);
+            if ($warehouses === null || $unitCosts === null) {
+                throw new \InvalidArgumentException('Invalid cost declaration JSON.');
+            }
+            $provisional = !isset($_POST['bk_cost_provisional'])
+                || (string) (function_exists('wp_unslash') ? wp_unslash($_POST['bk_cost_provisional']) : $_POST['bk_cost_provisional']) !== '0';
+            $ok = self::saveCostDeclaration($rawValues, $warehouses, $unitCosts, $rawProvenance, $provisional);
+        } catch (\Throwable) {
+            $ok = false;
+        }
+        $target = function_exists('wp_get_referer') ? wp_get_referer() : false;
+        if (!is_string($target) || $target === '') {
+            $target = admin_url('admin.php?page=bakata-funnel');
         }
         wp_safe_redirect(add_query_arg('bk_stage2_notice', $ok ? 'saved' : 'invalid', $target), 303);
         exit;
@@ -644,6 +698,39 @@ final class CommercialStage2Store
         return is_array($decoded) ? self::validateConfig($decoded) : null;
     }
 
+    /** Reads the separately stored operator provenance; invalid data fails closed. */
+    public static function loadCostProvenance(): array
+    {
+        $envelope = self::loadCostProvenanceEnvelope();
+        $config = self::loadConfig();
+        if ($envelope === null || $config === null
+            || !hash_equals(
+                (string) $envelope['profitability_config_sha256'],
+                CommercialProfitability::configSha256($config['profitability'])
+            )
+        ) {
+            return [];
+        }
+        return $envelope['groups'];
+    }
+
+    /** @return array{schema:string,profitability_config_sha256:string,groups:array}|null */
+    public static function loadCostProvenanceEnvelope(): ?array
+    {
+        if (!function_exists('get_option')) {
+            return null;
+        }
+        try {
+            $raw = get_option(self::COST_PROVENANCE_OPTION);
+        } catch (\Throwable) {
+            return null;
+        }
+        if (is_string($raw)) {
+            $raw = json_decode($raw, true, 12);
+        }
+        return CommercialCostDeclaration::validateProvenanceEnvelope($raw);
+    }
+
     public static function configSha256(array $config): string
     {
         return hash('sha256', self::canonicalJson($config));
@@ -670,6 +757,122 @@ final class CommercialStage2Store
             return get_option(self::CONFIG_OPTION) === $json;
         } catch (\Throwable) {
             return false;
+        }
+    }
+
+    /**
+     * Validates and persists the structured operator declaration and its
+     * provenance. Both payloads are validated before either option is
+     * changed. A failed readback restores the previous option values.
+     *
+     * @param array<string,mixed> $values Sparse profitability fields.
+     * @param array<string,mixed> $byWarehouse Exact warehouse => bundle map.
+     * @param array<string,mixed> $unitCosts Identity/external_id => COP map.
+     * @param array<string,mixed> $provenance Per-group provenance map.
+     */
+    public static function saveCostDeclaration(
+        array $values,
+        array $byWarehouse,
+        array $unitCosts,
+        array $provenance,
+        bool $provisional = true
+    ): bool {
+        if (!function_exists('update_option') || !function_exists('get_option')) {
+            return false;
+        }
+        $profitability = CommercialCostDeclaration::buildConfig(
+            $values,
+            $byWarehouse,
+            $unitCosts,
+            null,
+            $provisional
+        );
+        $cleanProvenance = CommercialCostDeclaration::validateProvenance($provenance);
+        if ($profitability === null || $cleanProvenance === null) {
+            return false;
+        }
+        $priorConfig = get_option(self::CONFIG_OPTION, false);
+        $priorProvenance = get_option(self::COST_PROVENANCE_OPTION, false);
+        $current = self::loadConfig() ?? self::defaultConfig();
+        $full = self::validateConfig([
+            'schema' => self::CONFIG_SCHEMA,
+            'profitability' => $profitability,
+            'bos' => $current['bos'],
+        ]);
+        if ($full === null) {
+            return false;
+        }
+        $configJson = json_encode($full, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $provenanceJson = json_encode([
+            'schema' => CommercialCostDeclaration::SCHEMA,
+            'profitability_config_sha256' => CommercialProfitability::configSha256($profitability),
+            'groups' => $cleanProvenance,
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if (!is_string($configJson) || !is_string($provenanceJson)) {
+            return false;
+        }
+        try {
+            update_option(self::CONFIG_OPTION, $configJson, false);
+            update_option(self::COST_PROVENANCE_OPTION, $provenanceJson, false);
+            $saved = get_option(self::CONFIG_OPTION) === $configJson
+                && get_option(self::COST_PROVENANCE_OPTION) === $provenanceJson;
+            if ($saved) {
+                return true;
+            }
+        } catch (\Throwable) {
+            // Restore below; no partial declaration is accepted as success.
+        }
+        self::restoreOption(self::CONFIG_OPTION, $priorConfig);
+        self::restoreOption(self::COST_PROVENANCE_OPTION, $priorProvenance);
+        return false;
+    }
+
+    /** @return array<string,mixed>|null */
+    private static function decodeOptionalMap(string $raw): ?array
+    {
+        if (trim($raw) === '') {
+            return [];
+        }
+        $decoded = json_decode($raw, true, 12);
+        return is_array($decoded) && !array_is_list($decoded) ? $decoded : null;
+    }
+
+    /** Converts HTML-safe scenario group names back to contract keys. */
+    private static function normalizeCostProvenanceInput(array $input): array
+    {
+        $map = [
+            'scenarios_conservative' => 'scenarios.conservative',
+            'scenarios_base' => 'scenarios.base',
+            'scenarios_favorable' => 'scenarios.favorable',
+        ];
+        $out = [];
+        foreach ($input as $key => $value) {
+            $canonical = is_string($key) && isset($map[$key]) ? $map[$key] : $key;
+            if (isset($out[$canonical])) {
+                throw new \InvalidArgumentException('Duplicate cost provenance group.');
+            }
+            if (is_array($value) && ($value['class'] ?? '') === ''
+                && trim((string) ($value['source_ref'] ?? '')) === ''
+                && trim((string) ($value['captured_on'] ?? '')) === ''
+                && trim((string) ($value['note'] ?? '')) === ''
+            ) {
+                continue;
+            }
+            $out[$canonical] = $value;
+        }
+        return $out;
+    }
+
+    private static function restoreOption(string $key, mixed $prior): void
+    {
+        try {
+            if ($prior === false && function_exists('delete_option')) {
+                delete_option($key);
+            } elseif (function_exists('update_option')) {
+                update_option($key, $prior, false);
+            }
+        } catch (\Throwable) {
+            // The caller already failed closed; do not expose a partial error.
         }
     }
 

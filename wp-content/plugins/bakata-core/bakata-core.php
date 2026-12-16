@@ -179,6 +179,7 @@ require_once __DIR__ . '/src/Intelligence/CommercialProfitability.php';
 require_once __DIR__ . '/src/Intelligence/OpportunityScore.php';
 require_once __DIR__ . '/src/Intelligence/CommercialStage2Store.php';
 Intelligence\CommercialStage2Store::register();
+require_once __DIR__ . '/src/Intelligence/Stage3MarketEvidenceContract.php';
 require_once __DIR__ . '/src/Intelligence/ObservedMarketEvidence.php';
 Intelligence\ObservedMarketEvidence::register();
 require_once __DIR__ . '/src/Intelligence/ObservedResearchRequest.php';

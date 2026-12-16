@@ -1,0 +1,367 @@
+<?php
+declare(strict_types=1);
+namespace Bakata\Core\Intelligence;
+
+/**
+ * Stage-3 evidence manifest contract.
+ *
+ * This is deliberately not a market engine: it binds manually captured,
+ * operator-reviewed artifacts to one Stage-2 identity and keeps the seven
+ * research dimensions explicit without producing a score or a commercial
+ * decision. Existing VisibleTrendRadar, MarketSnapshot and
+ * ObservedMarketEvidence remain the source-specific/manual flows.
+ *
+ * No method performs I/O, network access, scraping, persistence, model
+ * inference or WooCommerce mutation. A raw_sha256 proves which private
+ * artifact was reviewed; it does not authenticate the source.
+ */
+final class Stage3MarketEvidenceContract
+{
+    public const SCHEMA = 'bakata-stage3-market-evidence-v1';
+
+    public const DIMENSIONS = [
+        'demand',
+        'trends',
+        'competition',
+        'ad_saturation',
+        'differentiation',
+        'seasonality',
+        'product_risk',
+    ];
+
+    public const STATUSES = [
+        'not_started',
+        'insufficient_evidence',
+        'reviewed',
+        'blocked',
+    ];
+
+    public const SOURCES = [
+        'google_trends_ui' => [
+            'label' => 'Google Trends web UI',
+            'mode' => 'manual_snapshot',
+            'url' => 'https://trends.google.com/',
+            'limitations' => 'Índice relativo por solicitud; no volumen absoluto ni ventas.',
+        ],
+        'meta_ads_library' => [
+            'label' => 'Meta Ads Library',
+            'mode' => 'manual_snapshot',
+            'url' => 'https://www.facebook.com/ads/library/',
+            'limitations' => 'Actividad publicitaria visible; no gasto, impresiones, CAC ni conversiones.',
+        ],
+        'tiktok_creative_center' => [
+            'label' => 'TikTok Creative Center',
+            'mode' => 'manual_snapshot',
+            'url' => 'https://ads.tiktok.com/business/creativecenter/',
+            'limitations' => 'Ranking/creativos de ventana móvil; no demanda, ventas ni margen.',
+        ],
+        'mercado_libre_web' => [
+            'label' => 'Mercado Libre web',
+            'mode' => 'manual_snapshot',
+            'url' => 'https://www.mercadolibre.com.co/',
+            'limitations' => 'Listados y precios visibles; no ventas ni conversión.',
+        ],
+        'stored_catalog' => [
+            'label' => 'Catálogo local almacenado',
+            'mode' => 'internal_snapshot',
+            'url' => null,
+            'limitations' => 'Estructura interna; no acredita demanda externa ni competencia total.',
+        ],
+        'operator_review' => [
+            'label' => 'Revisión manual del operador',
+            'mode' => 'manual_review',
+            'url' => null,
+            'limitations' => 'Juicio documentado; requiere referencia al expediente revisado.',
+        ],
+    ];
+
+    private const FINDINGS = [
+        'demand' => ['rising', 'stable', 'falling', 'mixed', 'unknown'],
+        'trends' => ['rising', 'stable', 'falling', 'mixed', 'unknown'],
+        'competition' => ['low', 'medium', 'high', 'unknown'],
+        'ad_saturation' => ['low', 'medium', 'high', 'unknown'],
+        'differentiation' => ['present', 'unclear', 'absent', 'unknown'],
+        'seasonality' => ['seasonal', 'non_seasonal', 'unclear', 'unknown'],
+        'product_risk' => ['low_observed', 'review_required', 'high_observed', 'unknown'],
+    ];
+
+    /**
+     * Deterministic priority only. Layer 1 is investigated first; layers
+     * 2..N remain in the same queue and are never excluded.
+     */
+    public static function priorityBand(int $paretoLayer): string
+    {
+        if ($paretoLayer < 1) {
+            throw new \InvalidArgumentException('Pareto layer must be positive.');
+        }
+        return $paretoLayer === 1 ? 'pareto_1_first' : 'remaining_candidate';
+    }
+
+    /** @return array<string,array{label:string,mode:string,url:?string,limitations:string}> */
+    public static function sourceCatalog(): array
+    {
+        return self::SOURCES;
+    }
+
+    /**
+     * Validate and canonicalize a manifest against an explicit UTC date.
+     * The returned array is suitable for hashing; invalid input returns null.
+     */
+    public static function validate(mixed $manifest, string $asOf): ?array
+    {
+        if (!self::date($asOf) || !is_array($manifest)
+            || !self::exactKeys($manifest, [
+                'schema', 'manifest_id', 'stage2_binding', 'captured_on',
+                'operator_ref', 'sources', 'dimensions',
+                'automated_queries', 'commercial_authorized',
+                'dispatch_authorized', 'publication_authorized',
+            ])
+            || ($manifest['schema'] ?? null) !== self::SCHEMA
+            || !self::hash64($manifest['manifest_id'] ?? null)
+            || !self::date($manifest['captured_on'] ?? null)
+            || (string) $manifest['captured_on'] > $asOf
+            || !self::token($manifest['operator_ref'] ?? null, 128)
+            || $manifest['automated_queries'] !== false
+            || $manifest['commercial_authorized'] !== false
+            || $manifest['dispatch_authorized'] !== false
+            || $manifest['publication_authorized'] !== false
+        ) {
+            return null;
+        }
+
+        $binding = $manifest['stage2_binding'] ?? null;
+        if (!is_array($binding) || !self::exactKeys($binding, [
+            'identity', 'prequal_evaluation_id', 'population_sha256',
+            'stage2_config_sha256', 'pareto_layer',
+        ]) || !self::hash64($binding['identity'] ?? null)
+            || !self::hash64($binding['prequal_evaluation_id'] ?? null)
+            || !self::hash64($binding['population_sha256'] ?? null)
+            || !self::hash64($binding['stage2_config_sha256'] ?? null)
+            || !is_int($binding['pareto_layer']) || $binding['pareto_layer'] < 1
+        ) {
+            return null;
+        }
+
+        $sources = self::sources($manifest['sources'] ?? null, $asOf);
+        if ($sources === null) {
+            return null;
+        }
+        $dimensions = self::dimensions($manifest['dimensions'] ?? null, $sources);
+        if ($dimensions === null) {
+            return null;
+        }
+
+        return [
+            'schema' => self::SCHEMA,
+            'manifest_id' => strtolower((string) $manifest['manifest_id']),
+            'stage2_binding' => [
+                'identity' => strtolower((string) $binding['identity']),
+                'prequal_evaluation_id' => strtolower((string) $binding['prequal_evaluation_id']),
+                'population_sha256' => strtolower((string) $binding['population_sha256']),
+                'stage2_config_sha256' => strtolower((string) $binding['stage2_config_sha256']),
+                'pareto_layer' => $binding['pareto_layer'],
+            ],
+            'captured_on' => $manifest['captured_on'],
+            'operator_ref' => trim((string) $manifest['operator_ref']),
+            'sources' => $sources,
+            'dimensions' => $dimensions,
+            'automated_queries' => false,
+            'commercial_authorized' => false,
+            'dispatch_authorized' => false,
+            'publication_authorized' => false,
+        ];
+    }
+
+    /**
+     * Stable digest of a validated manifest. The caller supplies the
+     * validated result so this method cannot hash malformed input as
+     * accredited evidence.
+     */
+    public static function digest(array $validatedManifest): string
+    {
+        $normalized = self::validate(
+            $validatedManifest,
+            (string) ($validatedManifest['captured_on'] ?? '')
+        );
+        if ($normalized === null) {
+            throw new \InvalidArgumentException('Invalid stage-3 manifest.');
+        }
+        return hash('sha256', self::canonicalJson($normalized));
+    }
+
+    /** @return array{priority_band:string,pareto_layer:int,excluded:false} */
+    public static function queueMetadata(int $paretoLayer): array
+    {
+        return [
+            'priority_band' => self::priorityBand($paretoLayer),
+            'pareto_layer' => $paretoLayer,
+            'excluded' => false,
+        ];
+    }
+
+    private static function sources(mixed $value, string $asOf): ?array
+    {
+        if (!is_array($value) || !array_is_list($value) || count($value) > 20) {
+            return null;
+        }
+        $out = [];
+        $seen = [];
+        foreach ($value as $source) {
+            if (!is_array($source) || !self::exactKeys($source, [
+                'kind', 'source_ref', 'raw_sha256', 'captured_on',
+                'query_ref', 'geo', 'window_start', 'window_end',
+            ]) || !is_string($source['kind'] ?? null)
+                || !array_key_exists($source['kind'], self::SOURCES)
+                || !self::token($source['source_ref'] ?? null, 160)
+                || !self::hash64($source['raw_sha256'] ?? null)
+                || !self::date($source['captured_on'] ?? null)
+                || (string) $source['captured_on'] > $asOf
+        ) {
+            return null;
+        }
+        $kind = $source['kind'];
+        $key = $kind . ':' . strtolower((string) $source['source_ref']);
+        if (isset($seen[$key])) {
+            return null;
+        }
+        $seen[$key] = true;
+        $queryRef = $source['query_ref'];
+        $geo = $source['geo'];
+        $start = $source['window_start'];
+        $end = $source['window_end'];
+        if ($queryRef !== null && !self::token($queryRef, 160)) {
+            return null;
+        }
+        if ($geo !== null && !self::token($geo, 32)) {
+            return null;
+        }
+        if ($start !== null && !self::date($start)) {
+            return null;
+        }
+        if ($end !== null && !self::date($end)) {
+            return null;
+        }
+        if ($start !== null && $end !== null && (string) $start > (string) $end) {
+            return null;
+        }
+        if (in_array($kind, ['google_trends_ui', 'meta_ads_library', 'tiktok_creative_center', 'mercado_libre_web'], true)
+            && $queryRef === null
+        ) {
+            return null;
+        }
+        $out[] = [
+            'kind' => $kind,
+            'source_ref' => trim((string) $source['source_ref']),
+            'raw_sha256' => strtolower((string) $source['raw_sha256']),
+            'captured_on' => $source['captured_on'],
+            'query_ref' => $queryRef === null ? null : trim((string) $queryRef),
+            'geo' => $geo === null ? null : trim((string) $geo),
+            'window_start' => $start,
+            'window_end' => $end,
+        ];
+        }
+        return $out;
+    }
+
+    private static function dimensions(mixed $value, array $sources): ?array
+    {
+        if (!is_array($value) || !self::exactKeys($value, self::DIMENSIONS)) {
+            return null;
+        }
+        $sourceRefs = [];
+        foreach ($sources as $source) {
+            $sourceRefs[$source['source_ref']] = true;
+        }
+        $out = [];
+        foreach (self::DIMENSIONS as $dimension) {
+            $entry = $value[$dimension];
+            if (!is_array($entry) || !self::exactKeys($entry, [
+                'status', 'finding', 'evidence_refs', 'notes',
+            ]) || !in_array($entry['status'] ?? null, self::STATUSES, true)
+                || !is_string($entry['finding'] ?? null)
+                || !in_array($entry['finding'], self::FINDINGS[$dimension], true)
+                || !is_array($entry['evidence_refs']) || !array_is_list($entry['evidence_refs'])
+                || count($entry['evidence_refs']) > 20
+                || !self::notes($entry['notes'] ?? null)
+            ) {
+                return null;
+            }
+            $refs = [];
+            foreach ($entry['evidence_refs'] as $ref) {
+                if (!self::token($ref, 160) || !isset($sourceRefs[$ref]) || isset($refs[$ref])) {
+                    return null;
+                }
+                $refs[$ref] = true;
+            }
+            if ($entry['status'] === 'reviewed' && $refs === []) {
+                return null;
+            }
+            if ($entry['status'] === 'not_started' && ($refs !== [] || $entry['finding'] !== 'unknown')) {
+                return null;
+            }
+            $out[$dimension] = [
+                'status' => $entry['status'],
+                'finding' => $entry['finding'],
+                'evidence_refs' => array_keys($refs),
+                'notes' => trim($entry['notes']),
+            ];
+        }
+        return $out;
+    }
+
+    private static function exactKeys(array $value, array $expected): bool
+    {
+        $actual = array_keys($value);
+        sort($actual, SORT_STRING);
+        $wanted = $expected;
+        sort($wanted, SORT_STRING);
+        return $actual === $wanted;
+    }
+
+    private static function hash64(mixed $value): bool
+    {
+        return is_string($value) && preg_match('/\A[a-f0-9]{64}\z/D', $value) === 1;
+    }
+
+    private static function token(mixed $value, int $max): bool
+    {
+        return is_string($value) && $value !== '' && strlen($value) <= $max
+            && preg_match('/\A[A-Za-z0-9._:-]+\z/D', $value) === 1;
+    }
+
+    private static function date(mixed $value): bool
+    {
+        if (!is_string($value) || preg_match('/\A\d{4}-\d{2}-\d{2}\z/D', $value) !== 1) {
+            return false;
+        }
+        [$year, $month, $day] = array_map('intval', explode('-', $value));
+        return checkdate($month, $day, $year);
+    }
+
+    private static function notes(mixed $value): bool
+    {
+        return is_string($value) && strlen($value) <= 2000
+            && preg_match('/[\x00-\x1F\x7F]/', $value) !== 1;
+    }
+
+    private static function canonicalJson(array $value): string
+    {
+        $normalize = static function (mixed $item) use (&$normalize): mixed {
+            if (!is_array($item)) {
+                return $item;
+            }
+            if (array_is_list($item)) {
+                return array_map($normalize, $item);
+            }
+            $keys = array_keys($item);
+            sort($keys, SORT_STRING);
+            $out = [];
+            foreach ($keys as $key) {
+                $out[$key] = $normalize($item[$key]);
+            }
+            return $out;
+        };
+        $json = json_encode($normalize($value), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        return is_string($json) ? $json : '';
+    }
+}
