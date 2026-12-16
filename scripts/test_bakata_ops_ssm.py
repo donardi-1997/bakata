@@ -213,6 +213,7 @@ class FollowTests(unittest.TestCase):
         result = ssm.follow(fake, CMD, timeout_seconds=10, interval_seconds=5,
                             sleeper=clock.sleep, monotonic=clock.monotonic)
         self.assertEqual(result["state"], "blocked")
+        self.assertTrue(result["identity_mismatch"])
         self.assertEqual(result["stdout"], "")
 
     def test_polling_caps_are_enforced(self):
@@ -318,6 +319,17 @@ class ObserveTests(unittest.TestCase):
 
 
 class TransportPinTests(unittest.TestCase):
+    def test_ssm_client_is_pinned_to_one_attempt(self):
+        session = Mock()
+        session.client.return_value = "ssm-client"
+        self.assertEqual(ssm.ssm_client(session), "ssm-client")
+        args, kwargs = session.client.call_args
+        self.assertEqual(args, ("ssm",))
+        self.assertEqual(kwargs["retries"] if "retries" in kwargs else
+                         kwargs["config"].retries,
+                         {"total_max_attempts": 1, "mode": "standard"})
+        session.client.assert_called_once()
+
     def test_dispatch_ssm_client_is_pinned_to_one_attempt(self):
         session = Mock()
         session.client.return_value = "ssm-client"

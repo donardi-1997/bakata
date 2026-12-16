@@ -22,11 +22,13 @@ HISTORY_SCHEMA_V2 = "bakata-control-dispatch-admission-v2"
 HISTORY_FIELDS = frozenset(("schema", "claim", "request_version"))
 HISTORY_FIELDS_V2 = HISTORY_FIELDS | {"preflight"}
 # The pre-send baseline admitted with the history record. The schema name is
-# the runner contract from scripts/bakata_ops_preflight.py; a test enforces
-# both sides agree. This module validates structure, size and self-digest only.
+# the runner contract from scripts/bakata_ops_preflight.py; this module
+# validates the observation with that same closed-schema parser (imported
+# lazily so a runtime without scripts/ fails closed) plus size and self-digest.
 PREFLIGHT_SCHEMA = "bakata-prod-staging-observation-v1"
 PREFLIGHT_FIELDS = frozenset(("schema", "observation", "preflight_sha256"))
-PREFLIGHT_MAX_BYTES = 6144
+# Must equal scripts/bakata_ops_preflight.MAX_BYTES; a test enforces it.
+PREFLIGHT_MAX_BYTES = 8192
 CLOSEOUT_SCHEMA = "bakata-control-dispatch-closeout-v1"
 FAILURE_CLOSEOUT_SCHEMA = "bakata-control-dispatch-closeout-failed-no-effect-v1"
 FAILURE_OUTCOME = "failed-verified-no-effect"
@@ -194,7 +196,7 @@ def _validate_failure_closeout(row):
 
 
 def _validate_preflight(preflight, *, sha=None):
-    """Structural baseline admission; the runner validates its semantics."""
+    """Baseline admission through the runner's own closed observation schema."""
     if (type(preflight) is not dict or set(preflight) != PREFLIGHT_FIELDS
             or preflight.get("schema") != PREFLIGHT_SCHEMA
             or not _hex(preflight.get("preflight_sha256"))):
@@ -206,6 +208,15 @@ def _validate_preflight(preflight, *, sha=None):
             or not requests._matches(observation.get("sha"), RELEASE_SHA)
             or (sha is not None and observation.get("sha") != sha)):
         raise Blocked("preflight-invalid")
+    try:
+        import bakata_ops_preflight as staging
+        if staging.SCHEMA != PREFLIGHT_SCHEMA:
+            raise ValueError("schema")
+        staging._validate_observed(observation)
+    except Exception:
+        # Missing runtime, incompatible schema or any malformed field: the
+        # minimal observation a caller could hand-write is never enough.
+        raise Blocked("preflight-invalid") from None
     raw = requests._canonical(observation)
     if (len(raw) > PREFLIGHT_MAX_BYTES
             or hashlib.sha256(raw).hexdigest() != preflight["preflight_sha256"]):

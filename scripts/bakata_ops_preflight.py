@@ -26,6 +26,9 @@ DOCUMENT = "Bakata-Prod-Staging-Observe"
 DOCUMENT_PATH = ROOT / "infra/ssm/Bakata-Prod-Staging-Observe.json"
 BINDING_PATH = ROOT / "infra/ops-control/prod-staging-observe-binding.json"
 BINDING_SCHEMA = "bakata-prod-staging-observe-binding-v1"
+# Single shared byte limit for the canonical observation: the latch admission
+# (infra/ops-control/release_dispatch_latch.PREFLIGHT_MAX_BYTES) validates the
+# same evidence and a test enforces both sides agree.
 MAX_BYTES = 8192
 MAX_ENTRIES = 64
 MAX_PATH = 300
@@ -37,6 +40,7 @@ HEX64 = re.compile(r"[a-f0-9]{64}")
 ENTRY = re.compile(r"[A-Za-z0-9._-]{1,200}")
 REASON = re.compile(r"[a-z0-9-]{1,48}")
 POLICIES = ("no-data-change", "backward-compatible")
+TRANSPORTS = ("ssm",)
 COMPOSITE_SCHEMA = "bakata-composite-runtime-v1"
 JOURNAL_BLOCKING = frozenset(("switching", "verifying", "reconciliation-required"))
 JOURNAL_TERMINAL = frozenset(("succeeded", "rolled-back"))
@@ -46,7 +50,7 @@ REASONS = frozenset((
     "staging-in-progress", "pointer-staging-present", "staging-verify-failed",
     "staging-identity-mismatch", "staging-source-mismatch",
     "staging-artifact-mismatch", "staging-not-composite", "current-unverified",
-    "current-not-symlink", "current-equals-candidate", "base-layers-divergent",
+    "current-not-symlink", "current-equals-candidate",
     "migration-policy-unverified", "backup-missing", "backup-stale",
     "journal-blocking", "journal-current-divergence",
     "installation-marker-present", "operations-lock-busy",
@@ -147,11 +151,12 @@ def _host(row, fields):
 
 def _validate_observed(row):
     _exact(row, ("schema", "state", "transport", "sha", "host", "releases_root",
-                 "selection", "release", "current", "base_coherence", "journal",
+                 "selection", "release", "current", "journal",
                  "marker_present", "pointer_staging_present",
                  "journal_staging_present", "incoming_present", "lock",
                  "migration_policy", "backup", "observe_command", "observed_at"))
-    if row["schema"] != SCHEMA or row["state"] != "observed" or row["transport"] != "ssm":
+    if (row["schema"] != SCHEMA or row["state"] != "observed"
+            or row["transport"] not in TRANSPORTS):
         raise ValueError("state")
     _text(row["sha"], SHA40, maximum=40)
     _host(row["host"], ("managed_node", "hostname", "private_ipv4", "euid",
@@ -184,10 +189,6 @@ def _validate_observed(row):
     _text(current["source_commit"], SHA40, maximum=40)
     _bool(current["verified"])
     _bool(current["distinct_from_release"])
-    base = _exact(row["base_coherence"], ("auxiliary_equal", "fonts_equal",
-                                          "vendor_equal", "staging_receipt_present"))
-    for value in base.values():
-        _bool(value)
     journal = _exact(row["journal"], ("present", "state", "target", "previous", "sha256"))
     _bool(journal["present"])
     if journal["present"]:
@@ -221,7 +222,9 @@ def _validate_observed(row):
     if backup["candidates"]:
         _text(backup["latest"], ENTRY)
         _bool(backup["latest_manifest_present"])
-        _time(backup["latest_captured"])
+        # A present directory with unverifiable contents reports no capture
+        # time; compare() then blocks as backup-missing, never a crash.
+        _time(backup["latest_captured"], optional=True)
     elif (backup["latest"] is not None or backup["latest_captured"] is not None
           or backup["latest_manifest_present"] is not False):
         raise ValueError("backup")
@@ -352,14 +355,21 @@ def validate_offline_binding(root=ROOT, *, plan=None):
         document = json.loads(raw)
         steps = document["mainSteps"]
         parameters = document["parameters"]
-        if (document.get("schemaVersion") != "2.2" or type(steps) is not list
-                or len(steps) != 1 or steps[0].get("action") != "aws:runShellScript"
+        if (type(document) is not dict
+                or document.get("schemaVersion") != "2.2" or type(steps) is not list
+                or len(steps) != 1 or type(steps[0]) is not dict
+                or steps[0].get("action") != "aws:runShellScript"
                 or steps[0].get("name") != "observeStaging"
-                or set(parameters) != {"Sha"}
+                or type(parameters) is not dict or set(parameters) != {"Sha"}
+                or type(parameters["Sha"]) is not dict
                 or parameters["Sha"].get("allowedPattern") != "^[0-9a-f]{40}$"
                 or parameters["Sha"].get("interpolationType") != "ENV_VAR"):
             raise ValueError("document")
-        commands = steps[0]["inputs"]["runCommand"]
+        inputs = steps[0].get("inputs")
+        commands = inputs.get("runCommand") if type(inputs) is dict else None
+        if (type(commands) is not list or not commands
+                or not all(isinstance(command, str) for command in commands)):
+            raise ValueError("document")
         text = "\n".join(commands)
         if ("{{" in text or "}}" in text
                 or any(token in text for token in (
@@ -426,10 +436,6 @@ def compare(observation, *, plan, binding, auxiliary_manifest_sha256, now,
         raise Blocked("staging-artifact-mismatch")
     if release["auxiliary_manifest_sha256"] != auxiliary_manifest_sha256:
         raise Blocked("staging-identity-mismatch")
-    if not all((row["base_coherence"]["auxiliary_equal"],
-                row["base_coherence"]["fonts_equal"],
-                row["base_coherence"]["vendor_equal"])):
-        raise Blocked("base-layers-divergent")
     if not current["is_symlink"]:
         raise Blocked("current-not-symlink")
     if not current["verified"]:
@@ -526,6 +532,10 @@ def observe(client, *, sha, document_version, document_hash,
                         interval_seconds=interval_seconds, **options)
     if result["state"] in ("timeout", "blocked"):
         raise Blocked("observation-unavailable")
+    # The invocation must be the fixed observation document, not merely a
+    # host line that claims transport "ssm".
+    if result.get("document") != DOCUMENT:
+        raise Blocked("observation-invalid")
     try:
         row = parse_observation(result["stdout"])
     except Blocked:

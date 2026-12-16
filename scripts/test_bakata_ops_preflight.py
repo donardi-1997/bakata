@@ -1,10 +1,14 @@
 import copy
 import datetime as dt
+import io
 import json
+import os
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -64,8 +68,6 @@ def observation(**changes):
                     "target": "/srv/bakata/releases/" + PREV_SHA + "-" + PREV_MANIFEST,
                     "manifest_sha256": PREV_MANIFEST, "source_commit": PREV_SHA,
                     "verified": True, "distinct_from_release": True},
-        "base_coherence": {"auxiliary_equal": True, "fonts_equal": True,
-                           "vendor_equal": True, "staging_receipt_present": False},
         "journal": {"present": True, "state": "succeeded",
                     "target": "/srv/bakata/releases/" + PREV_SHA + "-" + PREV_MANIFEST,
                     "previous": "/srv/bakata/releases/" + "7" * 40 + "-" + "c" * 64,
@@ -149,6 +151,12 @@ class ObservationParserTests(unittest.TestCase):
             "backup": lambda r: r["backup"].update(candidates=2.5),
             "time": lambda r: r.update(observed_at="2026-12-16T12:00:00Z"),
             "host": lambda r: r["host"].update(managed_node="mi-other"),
+            "base-coherence-extra": lambda r: r.update(
+                base_coherence={"auxiliary_equal": True, "fonts_equal": True,
+                                "vendor_equal": True, "staging_receipt_present": False}),
+            "transport": lambda r: r.update(transport="s3"),
+            "document-name": lambda r: r["observe_command"].update(
+                document_name="AWS-RunShellScript"),
         }
         for name, mutate in mutations.items():
             with self.subTest(name=name):
@@ -196,8 +204,6 @@ class CompareTests(unittest.TestCase):
                 bpr_artifact_sha256=EXTERNAL), "staging-artifact-mismatch"),
             "aux": (lambda r: r["release"].update(auxiliary_manifest_sha256="9" * 64),
                     "staging-identity-mismatch"),
-            "base": (lambda r: r["base_coherence"].update(fonts_equal=False),
-                     "base-layers-divergent"),
             "current-not-symlink": (lambda r: r["current"].update(is_symlink=False),
                                     "current-not-symlink"),
             "current-unverified": (lambda r: r["current"].update(verified=False),
@@ -227,6 +233,8 @@ class CompareTests(unittest.TestCase):
                                                              latest_captured=None,
                                                              latest_manifest_present=False),
                                "backup-missing"),
+            "backup-unverified": (lambda r: r["backup"].update(
+                latest_manifest_present=False, latest_captured=None), "backup-missing"),
             "backup-stale": (lambda r: r["backup"].update(
                 latest_captured=(NOW - dt.timedelta(days=8)).isoformat()), "backup-stale"),
             "observed-future": (lambda r: r.update(
@@ -326,6 +334,12 @@ class ObserveTransportTests(unittest.TestCase):
             self.run_observe(fake)
         self.assertEqual(len(fake.sent), 1)
 
+    def test_wrong_invocation_document_never_passes(self):
+        fake = FakeSSM(document="AWS-RunShellScript", stdout=text(observation()))
+        with self.assertRaisesRegex(preflight.Blocked, "observation-invalid"):
+            self.run_observe(fake)
+        self.assertEqual(len(fake.sent), 1)
+
     def test_timeout_and_garbled_output_block_without_resend(self):
         fake = FakeSSM(status="InProgress", code=None)
         with self.assertRaisesRegex(preflight.Blocked, "observation-unavailable"):
@@ -355,6 +369,21 @@ class DocumentBindingTests(unittest.TestCase):
             source = ROOT / "infra/ssm/Bakata-Prod-Staging-Observe.json"
             document = json.loads(source.read_text())
             document["mainSteps"][0]["inputs"]["runCommand"].append("curl example")
+            (root / "infra/ssm/Bakata-Prod-Staging-Observe.json").write_text(
+                json.dumps(document))
+            (root / "infra/ops-control/prod-staging-observe-binding.json").write_text(
+                (ROOT / "infra/ops-control/prod-staging-observe-binding.json").read_text())
+            with self.assertRaisesRegex(preflight.Blocked, "observation-invalid"):
+                preflight.validate_offline_binding(root)
+
+    def test_empty_run_command_blocks_instead_of_raising_index_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "infra/ops-control").mkdir(parents=True)
+            (root / "infra/ssm").mkdir(parents=True)
+            document = json.loads(
+                (ROOT / "infra/ssm/Bakata-Prod-Staging-Observe.json").read_text())
+            document["mainSteps"][0]["inputs"]["runCommand"] = []
             (root / "infra/ssm/Bakata-Prod-Staging-Observe.json").write_text(
                 json.dumps(document))
             (root / "infra/ops-control/prod-staging-observe-binding.json").write_text(
@@ -413,10 +442,164 @@ class HostObserverContractTests(unittest.TestCase):
             self.observer.observed({"schema": self.observer.SCHEMA,
                                     "state": "observed"})
 
+    def _host_files(self, root):
+        hostname = root / "hostname"
+        hostname.write_text("ip-172-26-7-217\n", encoding="utf-8")
+        return hostname
+
+    def test_backup_uses_the_real_layout_without_manifest_json(self):
+        import hashlib
+        observer = self.observer
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "backup-20261215T000000Z"
+            folder.mkdir()
+            for name, content in (("database.sql.gz", b"dump"),
+                                  ("wordpress.tar.gz", b"archive")):
+                (folder / name).write_bytes(content)
+            (folder / "receipt.json").write_text("{}")
+            (folder / "SHA256SUMS").write_text("".join(
+                hashlib.sha256((folder / name).read_bytes()).hexdigest() + "  " + name + "\n"
+                for name in ("database.sql.gz", "wordpress.tar.gz")), encoding="ascii")
+            with patch.object(observer, "BACKUP_ROOT", root):
+                row = observer._backup()
+            self.assertEqual(row["latest"], folder.name)
+            self.assertTrue(row["latest_manifest_present"])
+            self.assertEqual(row["latest_captured"], "2026-12-15T00:00:00+00:00")
+            (folder / "database.sql.gz").write_bytes(b"tampered")
+            with patch.object(observer, "BACKUP_ROOT", root):
+                row = observer._backup()
+            self.assertFalse(row["latest_manifest_present"])
+            self.assertEqual(row["latest_captured"], "2026-12-15T00:00:00+00:00")
+
+    def test_lock_is_held_before_reads_and_closed_after_print(self):
+        observer = self.observer
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hostname = self._host_files(root)
+            read_fd, write_fd = os.pipe()
+            lock = {"present": True, "mode": "0600", "uid": 0, "device": 0,
+                    "inode": 0, "shared_lock_acquired": True}
+            events = []
+
+            def fake_print(*args, **kwargs):
+                os.fstat(read_fd)  # still open while the row is printed
+                events.append("print")
+                return None
+            try:
+                with patch.object(observer, "HOSTNAME", hostname), \
+                        patch.object(observer, "RELEASES", root / "missing"), \
+                        patch.object(observer, "_managed_node",
+                                     return_value=targets.PRODUCTION.managed_instance), \
+                        patch.object(observer, "_primary_ipv4",
+                                     return_value=targets.PRODUCTION.private_ip), \
+                        patch.object(observer, "_lock", return_value=(lock, read_fd)), \
+                        patch.object(observer.os, "geteuid", return_value=0,
+                                     create=True), \
+                        patch("builtins.print", side_effect=fake_print):
+                    self.assertEqual(observer.observe(SHA), 2)
+                self.assertEqual(events, ["print"])
+                with self.assertRaises(OSError):
+                    os.fstat(read_fd)
+            finally:
+                os.close(write_fd)
+
+    def test_busy_lock_blocks_before_any_read(self):
+        observer = self.observer
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hostname = self._host_files(root)
+            busy = {"present": True, "mode": "0600", "uid": 0, "device": 0,
+                    "inode": 0, "shared_lock_acquired": False}
+            with patch.object(observer, "HOSTNAME", hostname), \
+                    patch.object(observer, "_managed_node",
+                                 return_value=targets.PRODUCTION.managed_instance), \
+                    patch.object(observer, "_primary_ipv4",
+                                 return_value=targets.PRODUCTION.private_ip), \
+                    patch.object(observer, "_lock", return_value=(busy, None)), \
+                    patch.object(observer, "RELEASES", Mock(
+                        lstat=Mock(side_effect=AssertionError("read before lock")))), \
+                    patch.object(observer.os, "geteuid", return_value=0, create=True), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(observer.observe(SHA), 2)
+
+    def test_default_route_parser_never_guesses(self):
+        header = ("Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\t"
+                  "Mask\tMTU\tWindow\tIRTT\n")
+        rows = ("eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
+                "eth1\t00000000\t0101A8C0\t0003\t0\t0\t10\t00000000\t0\t0\t0\n"
+                "docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n")
+        self.assertEqual(self.observer._default_interface(header + rows), "eth1")
+        with self.assertRaises(ValueError):
+            self.observer._default_interface(header)
+
+    def test_managed_node_comes_from_the_agent_registration(self):
+        observer = self.observer
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "registration"
+            path.write_text(json.dumps({"ManagedInstanceID": "mi-" + "a" * 17}))
+            self.assertEqual(observer._managed_node(path), "mi-" + "a" * 17)
+            # A different real identity is returned as-is: no expected fallback.
+            path.write_text(json.dumps({"ManagedInstanceID": "mi-" + "b" * 17}))
+            self.assertEqual(observer._managed_node(path), "mi-" + "b" * 17)
+            path.write_text(json.dumps({"ManagedInstanceID": "mi-expected"}))
+            with self.assertRaises(ValueError):
+                observer._managed_node(path)
+            with self.assertRaises(OSError):
+                observer._managed_node(Path(tmp) / "missing")
+
+    def test_policy_custody_matches_the_release_executor(self):
+        observer = self.observer
+        digest = "a" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "migration-policy.json"
+            path.write_text(json.dumps({"schema": observer.POLICY_SCHEMA,
+                                        "release_digest": digest,
+                                        "policy": "backward-compatible",
+                                        "evidence": "reviewed"}))
+            if os.name == "posix":
+                path.chmod(0o600)
+            with patch.object(observer, "POLICY", path):
+                self.assertEqual(observer._policy(digest)["custody"], "pass")
+            with patch.object(observer, "POLICY", path):
+                self.assertEqual(observer._policy("b" * 64)["custody"], "fail")
+            path.write_text(json.dumps({"schema": "other",
+                                        "release_digest": digest,
+                                        "policy": "backward-compatible",
+                                        "evidence": "reviewed"}))
+            with patch.object(observer, "POLICY", path):
+                self.assertEqual(observer._policy(digest)["custody"], "fail")
+
     @unittest.skipIf(sys.platform.startswith("win"), "POSIX host observer")
     def test_posix_entrypoint_refuses_non_root(self):
         # Never executed on Windows; the real observation needs root on the host.
         self.assertEqual(self.observer.main([SHA]), 2)
+
+
+class SharedContractTests(unittest.TestCase):
+    def test_latch_and_parser_share_the_byte_limit(self):
+        import hashlib
+        import release_dispatch_latch as latch
+        self.assertEqual(latch.PREFLIGHT_MAX_BYTES, preflight.MAX_BYTES)
+        row = observation()
+        row["selection"].update(
+            match_count=64,
+            matching_entries=sorted(SHA + "-" + "%03d" % index + "x" * 150
+                                    for index in range(64)))
+        raw = preflight._canonical(row)
+        self.assertGreater(len(raw), preflight.MAX_BYTES)
+        with self.assertRaisesRegex(preflight.Blocked, "observation-invalid"):
+            preflight.parse_observation(raw.decode())
+        checked = {"schema": latch.PREFLIGHT_SCHEMA, "observation": row,
+                   "preflight_sha256": hashlib.sha256(raw).hexdigest()}
+        with self.assertRaisesRegex(latch.Blocked, "preflight-invalid"):
+            latch._validate_preflight(checked)
+
+    def test_workflows_execute_this_suite(self):
+        for name in ("ops-deploy.yml", "ops-control-validation.yml"):
+            with self.subTest(workflow=name):
+                text = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+                self.assertIn("scripts/test_bakata_ops_preflight.py", text)
 
 
 if __name__ == "__main__":

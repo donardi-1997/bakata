@@ -189,10 +189,18 @@ def _command(followed):
     row = {"state": state, "deployment_verified": False,
            "status": followed.get("status"),
            "response_code": followed.get("response_code")}
-    if followed.get("state") == "timeout":
+    # A blocked follow is never progress: a Pending invocation would otherwise
+    # classify as running and make the run green. Identity mismatch keeps its
+    # own reason instead of being flattened into a generic block.
+    if followed.get("identity_mismatch") is True:
+        row.update(state="blocked", identity_mismatch=True,
+                   reason="identity-mismatch")
+    elif followed.get("state") == "blocked" or followed.get("error") is not None:
+        row.update(state="blocked", reason="follow-blocked")
+    elif followed.get("state") == "failed":
+        row.update(state="failed", reason="follow-failed")
+    elif followed.get("state") == "timeout":
         row["reason"] = "follow-timeout"
-    elif followed.get("state") == "blocked":
-        row["reason"] = "follow-blocked"
     return row
 
 

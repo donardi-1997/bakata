@@ -93,12 +93,14 @@ def _invocation(response):
 
 
 def _result(state, command_id, node, target, status, code, stdout, stderr, polls,
-            error=None, invocation=None):
+            error=None, invocation=None, identity_mismatch=False):
     row = {"schema": SCHEMA_FOLLOW, "state": state, "status": status,
            "response_code": code, "command_id": command_id,
            "instance_id": node, "target": target, "stdout": stdout,
            "stderr": stderr, "polls": polls, "deployment_verified": False,
            "execution_authorized": False}
+    if identity_mismatch:
+        row["identity_mismatch"] = True
     for key, source in (("document", "DocumentName"),
                         ("document_version", "DocumentVersion"),
                         ("plugin_name", "PluginName")):
@@ -146,7 +148,8 @@ def follow(client, command_id, *, target="production",
         if (invocation.get("CommandId") != command_id
                 or invocation.get("InstanceId") != node):
             return _result("blocked", command_id, node, target, status, None,
-                           "", "", polls, invocation=invocation)
+                           "", "", polls, invocation=invocation,
+                           identity_mismatch=True)
         code = invocation.get("ResponseCode")
         code = code if type(code) is int else None
         stdout = _channel(invocation.get("StandardOutputContent"))
@@ -346,7 +349,8 @@ def ssm_client(session=None):
         import boto3
         session = boto3.Session(region_name=REGION)
     return session.client("ssm", region_name=REGION,
-                          config=Config(retries={"max_attempts": 1}))
+                          config=Config(retries={"total_max_attempts": 1,
+                                                 "mode": "standard"}))
 
 
 def _parse_grep_check(text):

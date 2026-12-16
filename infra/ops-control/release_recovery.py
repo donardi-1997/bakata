@@ -106,6 +106,27 @@ def manifest_key(correlation_id):
     return prefix(correlation_id) + "manifest.json"
 
 
+def _pinned_key(key):
+    """Only this dossier's own claim/event/evidence/manifest keys are readable."""
+    if (not isinstance(key, str) or not 0 < len(key) <= 512
+            or not key.startswith(PREFIX) or ".." in key.split("/")
+            or any(not 33 <= ord(c) <= 126 for c in key)):
+        raise ValueError("invalid-recovery-key")
+    correlation_id, _, tail = key[len(PREFIX):].partition("/")
+    _cid(correlation_id)
+    if key in (claim_key(correlation_id), manifest_key(correlation_id)):
+        return key
+    parts = tail.split("/")
+    if len(parts) == 2 and parts[0] == "evidence" and parts[1].endswith(".json"):
+        if evidence_key(correlation_id, parts[1][:-5]) == key:
+            return key
+    if (len(parts) == 2 and parts[0] == "events" and parts[1].endswith(".json")
+            and len(parts[1]) == 13 and parts[1][:-5].isdigit()):
+        if event_key(correlation_id, int(parts[1][:-5])) == key:
+            return key
+    raise ValueError("invalid-recovery-key")
+
+
 def _time(value):
     if isinstance(value, dt.datetime):
         if value.tzinfo is None:
@@ -580,6 +601,7 @@ class RecoveryDossier:
         self.client = client
 
     def read_pinned(self, key, *, version_id, sha256):
+        key = _pinned_key(key)
         version = latch._version(version_id)
         if not requests._matches(sha256, requests.CID):
             raise ValueError("invalid-evidence-digest")
@@ -670,7 +692,16 @@ class RecoveryDossier:
         if row["correlation_id"] != claim["correlation_id"]:
             raise ValueError("invalid-event-chain")
         if row["previous_ordinal"] == 0:
-            if claim_pins(claim)["sha256"] != row["previous_sha256"]:
+            # The first event must pin the exact written claim version and
+            # bytes, not merely a digest supplied beside it.
+            try:
+                pinned = self.read_pinned(
+                    claim_key(claim["correlation_id"]),
+                    version_id=row["previous_version_id"],
+                    sha256=row["previous_sha256"])
+            except Blocked:
+                raise Blocked("recovery-event-chain-unverified") from None
+            if pinned["raw"] != _raw(claim):
                 raise Blocked("recovery-event-chain-unverified")
             previous_state = None
         else:
