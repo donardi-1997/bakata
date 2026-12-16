@@ -485,6 +485,7 @@ $d9Expect=static function(callable $fn,string $message,string $label) use ($ck):
     try {$fn();} catch(InvalidArgumentException $e) {$ck($e->getMessage()===$message,$label);return;}
     throw new RuntimeException($label.': rejection missing');
 };
+$d9BaseDistinct=(int)$wpdb->get_var("SELECT COUNT(DISTINCT identity) FROM $table");
 $d9At=static fn(int $offset):string=>gmdate('Y-m-d\TH:i:s',$now+$offset).'.000Z';
 $ck($panel::persist($d9Decode('98201',$d9At(20),'v1'),1)===['inserted'=>1,'replayed'=>0],'D9 v1 seed');
 $d9Expect(static fn()=>$panel::persist($d9Decode('98201',$d9At(21),'v2'),1),'D9-PLANE-MIX','D9 v1->v2 rejected on MariaDB');
@@ -509,9 +510,12 @@ $seedPayload=static function(string $id) use ($d9Row):array {
     $row['display_price']=1000;$row['suggested_price']=2000;$row['display_stock']=5;
     return $row;
 };
+$seedIdentities=[];
 for($i=0;$i<9999-$d9Distinct;$i++){
     $payload=json_encode($seedPayload((string)(990000+$i)),JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);
-    $ck($wpdb->insert($table,['identity'=>$d9Id((string)(990000+$i)),'observed_at'=>$d9At(15),'digest'=>hash('sha256',$payload),'payload'=>$payload,'operator_id'=>1])===1,'P5 seed row');
+    $seedIdentity=$d9Id((string)(990000+$i));
+    $seedIdentities[]=$seedIdentity;
+    $ck($wpdb->insert($table,['identity'=>$seedIdentity,'observed_at'=>$d9At(15),'digest'=>hash('sha256',$payload),'payload'=>$payload,'operator_id'=>1])===1,'P5 seed row');
 }
 $ck((int)$wpdb->get_var("SELECT COUNT(DISTINCT identity) FROM $table")===9999,'P5 seeded to 9999 latest');
 $twoNew=array_merge($d9Decode('98301',$d9At(22),'v1'),$d9Decode('98302',$d9At(22),'v1'));
@@ -521,3 +525,17 @@ $ck($panel::persist($d9Decode('98301',$d9At(22),'v1'),1)===['inserted'=>1,'repla
 $ck((int)$wpdb->get_var("SELECT COUNT(DISTINCT identity) FROM $table")===10000,'P5 now at 10000 latest');
 $ck($panel::persist($d9Decode('98301',$d9At(22),'v1'),1)===['inserted'=>0,'replayed'=>1],'P5 replay at capacity is idempotent');
 echo "P5 latest capacity gate on MariaDB PASS\n";
+
+/* Fixture cleanup (disposable DB only): delete exactly the identities this
+ * D9/P5 section inserted (98201, 98202, 98301 and the 990000+ seeds, one
+ * row each) so later workflow steps see the pre-section table. Without
+ * this, ~10k newest review rows starve the pilotPlan pages 1-2 scan in
+ * the market-return export step, which then finds no pending snapshot. */
+$d9CleanupIdentities=array_merge([$d9Id('98201'),$d9Id('98202'),$d9Id('98301')],$seedIdentities);
+foreach(array_chunk($d9CleanupIdentities,1000) as $chunk){
+    $placeholders=implode(',',array_fill(0,count($chunk),'%s'));
+    $deleted=$wpdb->query($wpdb->prepare("DELETE FROM $table WHERE identity IN ($placeholders)",...$chunk));
+    $ck($deleted===count($chunk),'D9/P5 fixture cleanup chunk');
+}
+$ck((int)$wpdb->get_var("SELECT COUNT(DISTINCT identity) FROM $table")===$d9BaseDistinct,'D9/P5 cleanup restores pre-section latest count');
+echo "D9/P5 fixture identities cleanup PASS\n";
