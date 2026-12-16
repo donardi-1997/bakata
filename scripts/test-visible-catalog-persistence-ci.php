@@ -473,13 +473,13 @@ echo "Isolated dossier receipt presentation and production fence PASS\n";
 /* D9 plane barrier (P4) + latest capacity gate (P5) on real MariaDB.
  * Appended last: earlier sections assert exact table counts. v1/v2 rows here
  * use the shared bakata.store identity namespace of session vs host census. */
-$d9Row=static function(string $id,string $plane):array {
+$d9Row=static function(string $id,string $plane,string $supplier='1'):array {
     $row=['external_id'=>$id,'sku'=>'S-'.$id,'title'=>'D9 fixture '.$id,'display_price'=>'1.000','suggested_price'=>'2.000','display_stock'=>'5','category'=>'Cocina','warehouse'=>'Sur','store'=>'bakata.store'];
-    if($plane==='v2') $row['supplier_store_id']='1';
+    if($plane==='v2') $row['supplier_store_id']=$supplier;
     return $row;
 };
-$d9Decode=static function(string $id,string $at,string $plane) use ($d9Row,$decode) {
-    return $decode(['schema'=>$plane==='v2'?'bakata-dropify-visible-v2':'bakata-dropify-visible-v1','captured_at'=>$at,'rows'=>[$d9Row($id,$plane)]]);
+$d9Decode=static function(string $id,string $at,string $plane,string $supplier='1') use ($d9Row,$decode) {
+    return $decode(['schema'=>$plane==='v2'?'bakata-dropify-visible-v2':'bakata-dropify-visible-v1','captured_at'=>$at,'rows'=>[$d9Row($id,$plane,$supplier)]]);
 };
 $d9Expect=static function(callable $fn,string $message,string $label) use ($ck):void {
     try {$fn();} catch(InvalidArgumentException $e) {$ck($e->getMessage()===$message,$label);return;}
@@ -499,6 +499,23 @@ $ck((int)$wpdb->get_var("SELECT COUNT(*) FROM $table WHERE identity=".$wpdb->pre
 $ck($panel::observedLatest($d9Id('98201'))['observed_at']===$d9At(20),'D9 v1 latest not substituted');
 $ck($panel::observedLatest($d9Id('98202'))['observed_at']===$d9At(20),'D9 v2 latest not substituted');
 echo "D9 plane barrier on MariaDB (both directions, mixed batch) PASS\n";
+
+/* Supplier-per-identity (SubQ option B): v2 supplier 91 fixes identity 98205;
+ * the same identity with supplier 1 must reject with zero new rows (identity,
+ * total observations and distinct latest all unchanged), and an exact replay
+ * of supplier 91 stays idempotent. */
+$d9TotalBefore=(int)$wpdb->get_var("SELECT COUNT(*) FROM $table");
+$d9DistinctBefore=(int)$wpdb->get_var("SELECT COUNT(DISTINCT identity) FROM $table");
+$ck($panel::persist($d9Decode('98205',$d9At(20),'v2','91'),1)===['inserted'=>1,'replayed'=>0],'D9 v2 supplier 91 seed');
+$ck((int)$wpdb->get_var("SELECT COUNT(*) FROM $table WHERE identity=".$wpdb->prepare('%s',$d9Id('98205')))===1,'D9 supplier seed wrote one row');
+$d9Expect(static fn()=>$panel::persist($d9Decode('98205',$d9At(21),'v2','1'),1),'D9-PLANE-MIX','D9 same identity 91->1 rejected on MariaDB');
+$ck((int)$wpdb->get_var("SELECT COUNT(*) FROM $table WHERE identity=".$wpdb->prepare('%s',$d9Id('98205')))===1,'D9 91->1 wrote no new row for identity');
+$ck((int)$wpdb->get_var("SELECT COUNT(*) FROM $table")===$d9TotalBefore+1,'D9 91->1 total observations unchanged');
+$ck((int)$wpdb->get_var("SELECT COUNT(DISTINCT identity) FROM $table")===$d9DistinctBefore+1,'D9 91->1 distinct latest unchanged');
+$ck($panel::observedLatest($d9Id('98205'))['observed_at']===$d9At(20),'D9 91->1 latest not substituted');
+$ck($panel::persist($d9Decode('98205',$d9At(20),'v2','91'),1)===['inserted'=>0,'replayed'=>1],'D9 same supplier 91 replay idempotent on MariaDB');
+$ck((int)$wpdb->get_var("SELECT COUNT(*) FROM $table")===$d9TotalBefore+1,'D9 replay wrote no new observation');
+echo "D9 supplier-per-identity barrier on MariaDB (91 seed, 91->1 rejection, replay) PASS\n";
 
 /* P5: seed direct rows to 9999 distinct latest, then 2 new must reject whole
  * batch and 1 new must pass; replay at capacity inserts nothing. Direct
@@ -527,11 +544,11 @@ $ck($panel::persist($d9Decode('98301',$d9At(22),'v1'),1)===['inserted'=>0,'repla
 echo "P5 latest capacity gate on MariaDB PASS\n";
 
 /* Fixture cleanup (disposable DB only): delete exactly the identities this
- * D9/P5 section inserted (98201, 98202, 98301 and the 990000+ seeds, one
+ * D9/P5 section inserted (98201, 98202, 98205, 98301 and the 990000+ seeds, one
  * row each) so later workflow steps see the pre-section table. Without
  * this, ~10k newest review rows starve the pilotPlan pages 1-2 scan in
  * the market-return export step, which then finds no pending snapshot. */
-$d9CleanupIdentities=array_merge([$d9Id('98201'),$d9Id('98202'),$d9Id('98301')],$seedIdentities);
+$d9CleanupIdentities=array_merge([$d9Id('98201'),$d9Id('98202'),$d9Id('98205'),$d9Id('98301')],$seedIdentities);
 foreach(array_chunk($d9CleanupIdentities,1000) as $chunk){
     $placeholders=implode(',',array_fill(0,count($chunk),'%s'));
     $deleted=$wpdb->query($wpdb->prepare("DELETE FROM $table WHERE identity IN ($placeholders)",...$chunk));

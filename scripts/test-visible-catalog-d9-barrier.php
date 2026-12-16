@@ -183,12 +183,12 @@ function freshDb(): D9FakeWpdb
     $GLOBALS['wpdb'] = $db;
     return $db;
 }
-function payloadRow(int $id, string $plane): array
+function payloadRow(int $id, string $plane, string $supplierStoreId = '1'): array
 {
     $row = ['external_id' => (string)$id, 'sku' => 'S-'.$id, 'title' => 'Fixture '.$id,
         'display_price' => '1.000', 'suggested_price' => '2.000', 'display_stock' => '5',
         'category' => 'Cocina', 'warehouse' => 'Norte', 'store' => 'bakata.store'];
-    if ($plane === 'v2') $row['supplier_store_id'] = '1';
+    if ($plane === 'v2') $row['supplier_store_id'] = $supplierStoreId;
     return $row;
 }
 function decodedRows(array $rows, string $at, string $plane, int $now): array
@@ -253,6 +253,48 @@ ck($latest['observed_at'] === $t1 && $latest['payload'] === $secondV2[0]['payloa
     'v2 exact readback of latest');
 echo "D9 v2->v1 rejection and same-plane v2 PASS\n";
 
+// --- Supplier consistency per identity (SubQ option B): v2 is schema-classified,
+// so any pattern-valid supplier_store_id opens a new identity; the first write
+// then fixes that identity's supplier and later writes for it must match.
+$db = freshDb();
+$identity602 = hash('sha256', json_encode(['bakata.store', '602'], JSON_THROW_ON_ERROR));
+$seed91 = decodedRows([payloadRow(602, 'v2', '91')], $t0, 'v2', $now);
+ck(Panel::persist($seed91, 1) === ['inserted' => 1, 'replayed' => 0], 'v2 supplier 91 first insert');
+$latest = Panel::observedLatest($identity602);
+ck($latest !== null && $latest['observed_at'] === $t0 && $latest['payload'] === $seed91[0]['payload']
+    && $latest['digest'] === $seed91[0]['digest'], 'v2 supplier 91 exact readback');
+$attempt1 = decodedRows([payloadRow(602, 'v2', '1')], $t1, 'v2', $now);
+expectThrow(static fn() => Panel::persist($attempt1, 1),
+    \InvalidArgumentException::class, 'D9-PLANE-MIX', 'same identity 91 then 1 rejected');
+ck(count($db->store) === 1, '91->1 wrote nothing');
+$latest = Panel::observedLatest($identity602);
+ck($latest['observed_at'] === $t0 && $latest['payload'] === $seed91[0]['payload'],
+    '91->1 latest intact (supplier 91)');
+ck(Panel::persist($seed91, 1) === ['inserted' => 0, 'replayed' => 1], 'same supplier 91 replay idempotent');
+ck(count($db->store) === 1, 'same supplier replay wrote nothing new');
+echo "D9 supplier-per-identity 91 seed, 91->1 rejection and same-supplier replay PASS\n";
+
+$db = freshDb();
+$mixedSupplier = array_merge(decodedRows([payloadRow(603, 'v2', '91')], $t0, 'v2', $now),
+    decodedRows([payloadRow(603, 'v2', '1')], $t1, 'v2', $now));
+expectThrow(static fn() => Panel::persist($mixedSupplier, 1),
+    \InvalidArgumentException::class, 'D9-PLANE-MIX', 'mixed supplier same-identity batch rejected');
+ck(count($db->store) === 0, 'mixed supplier batch wrote nothing');
+$sameSupplierBatch = array_merge(decodedRows([payloadRow(606, 'v2', '91')], $t0, 'v2', $now),
+    decodedRows([payloadRow(606, 'v2', '91')], $t1, 'v2', $now));
+ck(Panel::persist($sameSupplierBatch, 1) === ['inserted' => 2, 'replayed' => 0],
+    'same identity same supplier batch accepted');
+ck(count($db->store) === 2, 'same supplier batch rows persisted');
+echo "D9 mixed-supplier batch rejection and same-supplier batch PASS\n";
+
+$db = freshDb();
+$twoIdentities = array_merge(decodedRows([payloadRow(604, 'v2', '91')], $t0, 'v2', $now),
+    decodedRows([payloadRow(605, 'v2', '1')], $t0, 'v2', $now));
+ck(Panel::persist($twoIdentities, 1) === ['inserted' => 2, 'replayed' => 0],
+    'distinct identities with suppliers 91 and 1 accepted');
+ck(count($db->store) === 2, 'two-identity supplier batch persisted');
+echo "D9 distinct identities with different suppliers PASS\n";
+
 // --- Mixed batch (disjoint identities and same identity) rejects atomically.
 $db = freshDb();
 $mixed = array_merge(decodedRows([payloadRow(201, 'v1')], $t0, 'v1', $now),
@@ -267,14 +309,24 @@ expectThrow(static fn() => Panel::persist($mixedSame, 1),
 ck(count($db->store) === 0, 'mixed same-identity batch wrote nothing');
 echo "D9 mixed batch rejection PASS\n";
 
-// --- Indeterminate provenance: foreign supplier store, extra field, bad digest.
+// --- Indeterminate provenance: malformed supplier store, extra field, bad digest.
 $db = freshDb();
-$foreign = payloadRow(301, 'v2'); $foreign['supplier_store_id'] = '2';
-$foreignPayload = json_encode($foreign, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
-$foreignRow = ['identity' => hash('sha256', json_encode(['bakata.store', '301'], JSON_THROW_ON_ERROR)),
-    'observed_at' => $t0, 'payload' => $foreignPayload, 'digest' => hash('sha256', $foreignPayload)];
-expectThrow(static fn() => Panel::persist([$foreignRow], 1),
-    \InvalidArgumentException::class, 'D9-PLANE-MIX', 'non-host supplier store rejected');
+$malformedSuppliers = ['0', '01', '', ' 91', '91 '];
+foreach ($malformedSuppliers as $i => $badSupplier) {
+    $badId = 701 + $i;
+    $bad = payloadRow($badId, 'v2'); $bad['supplier_store_id'] = $badSupplier;
+    $badPayload = json_encode($bad, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+    $badRow = ['identity' => hash('sha256', json_encode(['bakata.store', (string)$badId], JSON_THROW_ON_ERROR)),
+        'observed_at' => $t0, 'payload' => $badPayload, 'digest' => hash('sha256', $badPayload)];
+    expectThrow(static fn() => Panel::persist([$badRow], 1),
+        \InvalidArgumentException::class, 'D9-PLANE-MIX', 'malformed supplier store rejected: '.json_encode($badSupplier));
+}
+$badInt = payloadRow(710, 'v2'); $badInt['supplier_store_id'] = 91;
+$badIntPayload = json_encode($badInt, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+$badIntRow = ['identity' => hash('sha256', json_encode(['bakata.store', '710'], JSON_THROW_ON_ERROR)),
+    'observed_at' => $t0, 'payload' => $badIntPayload, 'digest' => hash('sha256', $badIntPayload)];
+expectThrow(static fn() => Panel::persist([$badIntRow], 1),
+    \InvalidArgumentException::class, 'D9-PLANE-MIX', 'non-string supplier store rejected');
 $extra = payloadRow(302, 'v1'); $extra['unexpected'] = 'x';
 $extraPayload = json_encode($extra, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
 $extraRow = ['identity' => hash('sha256', json_encode(['bakata.store', '302'], JSON_THROW_ON_ERROR)),
@@ -301,8 +353,11 @@ $db2 = freshDb();
 $foreignExisting = payloadRow(402, 'v2'); $foreignExisting['supplier_store_id'] = '2';
 $db2->seedRaw($foreignExisting, $t0);
 expectThrow(static fn() => Panel::persist(decodedRows([payloadRow(402, 'v2')], $t1, 'v2', $now), 1),
-    \InvalidArgumentException::class, 'D9-PLANE-MIX', 'indeterminate existing row rejected');
-ck(count($db2->store) === 1, 'indeterminate existing wrote nothing');
+    \InvalidArgumentException::class, 'D9-PLANE-MIX', 'supplier-mismatched existing row rejected');
+ck(count($db2->store) === 1, 'supplier-mismatched existing wrote nothing');
+ck(Panel::persist(decodedRows([payloadRow(402, 'v2', '2')], $t1, 'v2', $now), 1)
+    === ['inserted' => 1, 'replayed' => 0], 'same-supplier continuation over existing row accepted');
+ck(count($db2->store) === 2, 'same-supplier continuation persisted');
 echo "D9 existing-history barrier PASS\n";
 
 // --- P5 capacity: 9999 latest + 2 new rejects all; +1 passes; replay is free.
