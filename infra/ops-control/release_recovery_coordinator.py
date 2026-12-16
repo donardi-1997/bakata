@@ -33,11 +33,13 @@ import datetime as dt
 import hashlib
 
 import release_dispatch_latch as latch
+import release_dual_approval as dual
 import release_recovery as recovery
 import release_request_api as requests
 
 GRANT_NONE = "none"
 GRANT_SUCCESSOR = "successor-reservation"
+GRANT_EXTRAORDINARY = "extraordinary-successor-reservation"
 COMMAND_STATES = frozenset(("failed", "timedout", "cancelled"))
 FENCE_DOMAINS = frozenset(("control", "host"))
 REQUIRED_SOURCES = frozenset((
@@ -268,9 +270,15 @@ def validate_revalidation(row):
 class RecoveryCoordinator:
     """One serialized recovery case; state comes only from the durable chain."""
 
-    def __init__(self, *, store, dossier):
+    def __init__(self, *, store, dossier, approval_verifier=None,
+                 pinned_keys=None):
         self.store = store
         self.dossier = dossier
+        # External Ed25519 trust: pinned public keys and the verifier live
+        # outside the dossier. The ordinary PNE path never consults them;
+        # every extraordinary approval path fails closed without them.
+        self.approval_verifier = approval_verifier
+        self.pinned_keys = pinned_keys
         self._case = None
 
     # -- durable state -----------------------------------------------------
@@ -355,12 +363,38 @@ class RecoveryCoordinator:
                 if row.get("manifest_sha256") != events[-1].get("manifest_sha256"):
                     raise latch.Blocked("recovery-chain-unverified")
                 closeout = self._verify_closeout(claim, row)
+            elif row["state"] == "released-after-insufficient-evidence":
+                if row.get("manifest_sha256") != events[-1].get("manifest_sha256"):
+                    raise latch.Blocked("recovery-chain-unverified")
+                closeout = self._verify_extraordinary_closeout(claim, row)
+            elif row["state"] in ("extraordinary-reservation-committed",
+                                  "extraordinary-reserve-attempted",
+                                  "extraordinary-reserved"):
+                if closeout is None or closeout.get("schema") != latch.EXTRA_CLOSEOUT_SCHEMA:
+                    raise latch.Blocked("recovery-chain-unverified")
+                if row.get("closeout_sha256") != _sha(_raw(
+                        {key: value for key, value in closeout.items()
+                         if key != "version_id"})):
+                    raise latch.Blocked("recovery-chain-unverified")
+                if row["state"] != "extraordinary-reservation-committed":
+                    committed = next(
+                        (item for item in reversed(events)
+                         if item["state"] == "extraordinary-reservation-committed"),
+                        None)
+                    if (committed is None
+                            or row.get("reservation_sha256")
+                            != committed.get("reservation_sha256")
+                            or row.get("manifest_sha256")
+                            != committed.get("manifest_sha256")):
+                        raise latch.Blocked("recovery-chain-unverified")
             previous = {"ordinal": ordinal, "version_id": slot["version_id"],
                         "sha256": slot["sha256"], "state": row["state"]}
             events.append(row)
         else:
             raise latch.Blocked("recovery-chain-too-long")
         grant = (GRANT_SUCCESSOR if previous["state"] == "released-after-verified-no-effect"
+                 else GRANT_EXTRAORDINARY
+                 if previous["state"] == "extraordinary-reservation-committed"
                  else GRANT_NONE)
         return {"claim": claim, "claim_slot": claim_slot, "epoch": epoch,
                 "state": previous["state"], "ordinal": previous["ordinal"],
@@ -438,6 +472,172 @@ class RecoveryCoordinator:
         if manifest_sha256 is not None:
             result["manifest_sha256"] = manifest_sha256
         return result
+
+    def _append_extraordinary(self, case, *, state, reason, detail, evidence,
+                              now, epoch, manifest_sha256=None,
+                              approval_sha256=None, closeout_sha256=None,
+                              reservation_sha256=None,
+                              admission_version_id=None, admission_sha256=None):
+        text = self._require_clock(case, now)
+        event = recovery.build_extraordinary_event(
+            claim=case["claim"], previous=case["last"], state=state,
+            reason=reason, detail=detail, evidence=evidence, now=text,
+            epoch=epoch, manifest_sha256=manifest_sha256,
+            approval_sha256=approval_sha256, closeout_sha256=closeout_sha256,
+            reservation_sha256=reservation_sha256,
+            admission_version_id=admission_version_id,
+            admission_sha256=admission_sha256)
+        written = self.dossier.append_event(
+            case["claim"], event,
+            claim_version_id=case["claim_slot"]["version_id"])
+        key = recovery.event_key(case["claim"]["correlation_id"], event["ordinal"])
+        checked = self.dossier.read_pinned(key, version_id=written["version_id"],
+                                           sha256=written["sha256"])
+        if checked["raw"] != recovery._raw(event):
+            raise latch.Blocked("recovery-event-unverified")
+        pin = case_pin(correlation_id=case["claim"]["correlation_id"],
+                       claim_version_id=case["claim_slot"]["version_id"],
+                       claim_sha256=case["claim_slot"]["sha256"])
+        self.open_case(pin)
+        result = {"ordinal": event["ordinal"], "version_id": written["version_id"],
+                  "sha256": written["sha256"], "state": state, "epoch": epoch,
+                  "pin": pin}
+        if manifest_sha256 is not None:
+            result["manifest_sha256"] = manifest_sha256
+        if reservation_sha256 is not None:
+            result["reservation_sha256"] = reservation_sha256
+        return result
+
+    # -- extraordinary helpers ----------------------------------------------
+
+    def _read_extraordinary_manifest(self, case, sha256, kind):
+        cid = case["claim"]["correlation_id"]
+        slot = self.dossier.read_slot(recovery.extra_manifest_key(cid, sha256))
+        if slot is None or slot["sha256"] != sha256:
+            raise latch.Blocked("recovery-manifest-unverified")
+        manifest, pinned = self.dossier.read_extraordinary_manifest(
+            cid, version_id=slot["version_id"], sha256=sha256)
+        if (manifest["kind"] != kind
+                or manifest["correlation_id"] != cid
+                or manifest["epoch"] != case["epoch"]):
+            raise latch.Blocked("recovery-manifest-unverified")
+        return manifest, pinned
+
+    def _read_cut_artifacts(self, case):
+        last = case["events"][-1]
+        found = {}
+        for digest in last.get("evidence") or []:
+            slot = self.dossier.read_evidence(
+                case["claim"]["correlation_id"], digest)
+            row = requests._json(_content(slot))
+            schema = row.get("schema") if type(row) is dict else None
+            if schema == recovery.BASELINE_DECISION_SCHEMA:
+                found["baseline_decision"] = recovery.validate_baseline_decision(row)
+            elif schema == recovery.CURRENT_EVIDENCE_SCHEMA:
+                found["current_evidence"] = recovery._validate_current_evidence(row)
+            elif schema == recovery.CURRENT_DECISION_SCHEMA:
+                found["current_decision"] = recovery.validate_current_decision(row)
+            else:
+                raise latch.Blocked("recovery-evidence-unverified")
+        if set(found) != {"baseline_decision", "current_evidence",
+                          "current_decision"}:
+            raise latch.Blocked("recovery-evidence-unverified")
+        return found
+
+    def _read_approval_pair(self, event):
+        found = {}
+        for digest in event.get("evidence") or []:
+            slot = self.dossier.read_evidence(event["correlation_id"], digest)
+            row = requests._json(_content(slot))
+            if type(row) is not dict or row.get("schema") != dual.SCHEMA:
+                continue
+            role = row.get("role")
+            if role in found:
+                raise latch.Blocked("recovery-approval-unverified")
+            found[role] = row
+        if set(found) != {"owner", "verifier"}:
+            raise latch.Blocked("recovery-approval-unverified")
+        return found["owner"], found["verifier"]
+
+    def _verify_reserve_approvals(self, owner_approval, verifier_approval,
+                                  reservation, now):
+        try:
+            checked = dual.verify_dual(
+                owner_approval, verifier_approval,
+                expected_payload_sha256=dual.payload_sha256(reservation),
+                owner_purpose=dual.RESERVE_PURPOSES["owner"],
+                verifier_purpose=dual.RESERVE_PURPOSES["verifier"],
+                pinned_keys=self.pinned_keys,
+                verifier=self.approval_verifier, now=now)
+        except dual.ApprovalBlocked:
+            raise RecoveryBlocked("recovery-unauthorized",
+                                  "authorization-mismatch") from None
+        start = dt.datetime.fromisoformat(reservation["window_start"])
+        end = dt.datetime.fromisoformat(reservation["window_end"])
+        for row in checked:
+            if not start <= dt.datetime.fromisoformat(row["signed_at"]) <= end:
+                raise RecoveryBlocked("recovery-unauthorized",
+                                      "authorization-mismatch")
+        return checked
+
+    def _require_reservation_binds(self, reservation, case, closed):
+        claim = case["claim"]
+        current_sha = _sha(_raw({key: value for key, value in closed.items()
+                                 if key != "version_id"}))
+        if (type(reservation) is not dict
+                or reservation.get("predecessor_correlation_id")
+                != claim["correlation_id"]
+                or reservation.get("predecessor_generation")
+                != claim["old_generation"]
+                or reservation.get("predecessor_command_id")
+                != claim["old_command_id"]
+                or reservation.get("predecessor_latch_version_id")
+                != claim["latch_version_id"]
+                or reservation.get("predecessor_latch_etag")
+                != claim["latch_etag"]
+                or reservation.get("predecessor_latch_sha256")
+                != claim["latch_sha256"]
+                or reservation.get("closeout_version_id")
+                != closed.get("version_id")
+                or reservation.get("closeout_sha256") != current_sha
+                or reservation.get("baseline_decision_sha256")
+                != closed.get("baseline_decision_sha256")
+                or reservation.get("cut_manifest_sha256")
+                != closed.get("manifest_sha256")
+                or reservation.get("current_evidence_sha256")
+                != closed.get("current_evidence_sha256")
+                or reservation.get("current_decision_sha256")
+                != closed.get("current_decision_sha256")
+                or reservation.get("exclusion_epoch") != case["epoch"]):
+            raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
+
+    def _require_revalidation(self, case, manifest, reservation):
+        if (manifest["kind"] != "revalidation"
+                or set(recovery.STAGING_DELTA_SOURCES)
+                - {entry["source"] for entry in manifest["entries"]}):
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+        for entry in manifest["entries"]:
+            if (entry["evaluation"] != "pass"
+                    or entry["challenge"] != reservation["challenge"]):
+                raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+            pinned = self.dossier.read_pinned(
+                entry["key"], version_id=entry["version_id"],
+                sha256=entry["sha256"])
+            if len(pinned["raw"]) != entry["size"]:
+                raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+            recovery.parse_evidence(pinned["raw"])
+
+    def _slot_reservation(self, case, expected_sha256=None):
+        cid = case["claim"]["correlation_id"]
+        slot = self.dossier.read_slot(
+            recovery.extraordinary_reservation_key(cid))
+        if slot is None:
+            raise latch.Blocked("recovery-reservation-unverified")
+        row, pinned = self.dossier.read_extraordinary_reservation(
+            cid, version_id=slot["version_id"], sha256=slot["sha256"])
+        if expected_sha256 is not None and slot["sha256"] != expected_sha256:
+            raise latch.Blocked("recovery-reservation-unverified")
+        return row, pinned
 
     # -- transitions -------------------------------------------------------
 
@@ -696,6 +896,25 @@ class RecoveryCoordinator:
             raise latch.Blocked("recovery-closeout-mismatch")
         return closed
 
+    def _verify_extraordinary_closeout(self, claim, event):
+        closed = self.store.read_closeout(claim["correlation_id"])
+        if closed is None:
+            raise latch.Blocked("recovery-closeout-missing")
+        if closed.get("schema") != latch.EXTRA_CLOSEOUT_SCHEMA:
+            raise latch.Blocked("recovery-closeout-conflict")
+        row = {key: value for key, value in closed.items() if key != "version_id"}
+        if (_sha(_raw(row)) != event.get("closeout_sha256")
+                or row.get("correlation_id") != claim["correlation_id"]
+                or row.get("generation") != claim["old_generation"]
+                or row.get("command_id") != claim["old_command_id"]
+                or row.get("latch_version_id") != claim["latch_version_id"]
+                or row.get("latch_etag") != claim["latch_etag"]
+                or row.get("latch_sha256") != claim["latch_sha256"]
+                or row.get("manifest_sha256") != event.get("manifest_sha256")
+                or row.get("exclusion_epoch") != event.get("epoch")):
+            raise latch.Blocked("recovery-closeout-mismatch")
+        return closed
+
     def release(self, pin, *, approval, revalidation, decision, evidence,
                 interval_start, interval_end, failure_reason, now):
         """evidence-verified -> released after the create-only closeout CAS.
@@ -793,6 +1012,430 @@ class RecoveryCoordinator:
                             manifest_sha256=approval["manifest_sha256"],
                             approval_sha256=approval_blob["sha256"],
                             closeout_sha256=_sha(_raw(row)))
+
+    def verify_current_state(self, pin, *, baseline_decision, current_evidence,
+                             entries, verifier_id, now):
+        """recovery-fenced -> extraordinary-evidence-verified.
+
+        Requires a decided irreconstructible baseline (never a current
+        snapshot presented as history, never a filled v1 admission) and a
+        complete current-state PASS at/after the fence. This grants nothing.
+        """
+        case = self._case_after(pin)
+        if case["state"] == "extraordinary-evidence-verified":
+            return {"state": "extraordinary-evidence-verified",
+                    "ordinal": case["ordinal"], "epoch": case["epoch"],
+                    "idempotent": True,
+                    "manifest_sha256": case["events"][-1].get("manifest_sha256")}
+        self._require_state(case, "recovery-fenced")
+        current = self._require_latch(case)
+        claim = case["claim"]
+        owner = self._read_claim_authorization(case)
+        if (not _sub(verifier_id) or verifier_id == owner["owner_id"]):
+            raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
+        try:
+            baseline = recovery.validate_baseline_decision(baseline_decision)
+            evidence = recovery._validate_current_evidence(current_evidence)
+        except (ValueError, TypeError, KeyError):
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid") from None
+        if (baseline["verifier_id"] != verifier_id
+                or baseline["correlation_id"] != claim["correlation_id"]
+                or baseline["generation"] != claim["old_generation"]
+                or baseline["latch_version_id"] != claim["latch_version_id"]
+                or baseline["latch_etag"] != claim["latch_etag"]
+                or baseline["latch_sha256"] != claim["latch_sha256"]):
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+        decision = recovery.evaluate_current_state(evidence)
+        if decision["decision"] != "current-state-verified":
+            raise RecoveryBlocked(decision["reason"], decision["detail"])
+        if (evidence["latch"]["correlation_id"] != claim["correlation_id"]
+                or evidence["latch"]["command_id"] != claim["old_command_id"]
+                or evidence["challenge"] != claim["correlation_id"]):
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+        fence_event = next(
+            (item for item in reversed(case["events"])
+             if item["state"] == "recovery-fenced"), None)
+        if fence_event is None:
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+        if not (dt.datetime.fromisoformat(fence_event["created_at"])
+                <= dt.datetime.fromisoformat(evidence["t_corte"])
+                <= dt.datetime.fromisoformat(_time(now))
+                and dt.datetime.fromisoformat(current["row"]["updated_at"])
+                <= dt.datetime.fromisoformat(evidence["t_corte"])):
+            raise RecoveryBlocked("recovery-stale", "clock-regressed")
+        if (type(entries) not in (list, tuple) or not entries
+                or len(entries) > recovery.MAX_MANIFEST_ENTRIES):
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+        # The cut manifest carries current-state PASS entries only; the
+        # baseline disposition lives in the signed baseline-decision blob
+        # stored beside it. A historical source marked PASS here would
+        # contradict that decision and blocks.
+        passed = {entry.get("source") for entry in entries
+                  if type(entry) is dict and entry.get("evaluation") == "pass"}
+        if (not recovery.CURRENT_SOURCES <= passed
+                or recovery.BASELINE_SOURCES & passed
+                or any(type(entry) is not dict
+                       or entry.get("challenge") != claim["correlation_id"]
+                       for entry in entries)):
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+        epoch = case["epoch"]
+        manifest = recovery.build_extraordinary_manifest(
+            claim["correlation_id"], epoch=epoch, kind="cut",
+            entries=entries, now=now)
+        for entry in manifest["entries"]:
+            pinned = self.dossier.read_pinned(
+                entry["key"], version_id=entry["version_id"],
+                sha256=entry["sha256"])
+            if len(pinned["raw"]) != entry["size"]:
+                raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+            recovery.parse_evidence(pinned["raw"])
+        written = self.dossier.put_extraordinary_manifest(manifest)
+        checked = self.dossier.read_pinned(
+            written["key"], version_id=written["version_id"],
+            sha256=written["sha256"])
+        if checked["raw"] != _raw(manifest):
+            raise latch.Blocked("recovery-manifest-unverified")
+        blobs = []
+        for row in (baseline, evidence, decision):
+            blob = self.dossier.put_evidence(claim["correlation_id"], _raw(row))
+            blobs.append(blob["sha256"])
+        return self._append_extraordinary(
+            case, state="extraordinary-evidence-verified",
+            reason="current-state-verified", detail=None,
+            evidence=blobs, now=now, epoch=epoch,
+            manifest_sha256=written["sha256"])
+
+    def close_insufficient_evidence(self, pin, *, owner_approval,
+                                    verifier_approval, failure_reason, now):
+        """extraordinary-evidence-verified -> released-after-insufficient-evidence.
+
+        The create-only C15 closeout is the commitment; this event alone
+        grants no successor reservation. Both approvals are Ed25519 records
+        verified by the latch against keys pinned outside the dossier.
+        """
+        case = self._case_after(pin)
+        if case["state"] == "released-after-insufficient-evidence":
+            stored_owner, stored_verifier = self._read_approval_pair(
+                case["events"][-1])
+            if stored_owner != owner_approval or stored_verifier != verifier_approval:
+                raise RecoveryBlocked("recovery-conflict", "closeout-present")
+            return {"state": "released-after-insufficient-evidence",
+                    "ordinal": case["ordinal"], "epoch": case["epoch"],
+                    "idempotent": True}
+        self._require_state(case, "extraordinary-evidence-verified")
+        self._require_clock(case, now)
+        claim = case["claim"]
+        artifacts = self._read_cut_artifacts(case)
+        manifest, manifest_slot = self._read_extraordinary_manifest(
+            case, case["events"][-1]["manifest_sha256"], "cut")
+        owner_blob = self.dossier.put_evidence(
+            claim["correlation_id"], _raw(owner_approval)) \
+            if type(owner_approval) is dict else None
+        verifier_blob = self.dossier.put_evidence(
+            claim["correlation_id"], _raw(verifier_approval)) \
+            if type(verifier_approval) is dict else None
+        if owner_blob is None or verifier_blob is None:
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+        current = self._require_latch(case)
+        try:
+            closed = self.store.closeout_failed_insufficient_evidence(
+                current,
+                manifest_key=recovery.extra_manifest_key(
+                    claim["correlation_id"], manifest_slot["sha256"]),
+                manifest_version_id=manifest_slot["version_id"],
+                manifest_sha256=manifest_slot["sha256"],
+                baseline_decision=artifacts["baseline_decision"],
+                current_evidence=artifacts["current_evidence"],
+                current_decision=artifacts["current_decision"],
+                verifier_approval=verifier_approval,
+                owner_approval=owner_approval,
+                approval_verifier=self.approval_verifier,
+                pinned_keys=self.pinned_keys,
+                exclusion_epoch=case["epoch"],
+                t_corte=artifacts["current_evidence"]["t_corte"],
+                failure_reason=failure_reason, now=now)
+        except latch.Blocked as exc:
+            if str(exc) == "closeout-conflict":
+                raise RecoveryBlocked("recovery-conflict",
+                                      "closeout-present") from None
+            raise latch.Blocked("recovery-closeout-unverified") from None
+        row = {key: value for key, value in closed.items() if key != "version_id"}
+        result = self._append_extraordinary(
+            case, state="released-after-insufficient-evidence",
+            reason="insufficient-evidence-closed", detail=None,
+            evidence=[owner_blob["sha256"], verifier_blob["sha256"]],
+            now=now, epoch=case["epoch"],
+            manifest_sha256=manifest_slot["sha256"],
+            approval_sha256=owner_blob["sha256"],
+            closeout_sha256=_sha(_raw(row)))
+        result["closeout_version_id"] = closed["version_id"]
+        result["closeout_sha256"] = _sha(_raw(row))
+        return result
+
+    def grant_extraordinary_reservation(self, pin, *, reservation,
+                                         owner_approval, verifier_approval,
+                                         revalidation_manifest, now):
+        """released-after-insufficient-evidence -> reservation-committed.
+
+        The one typed create-only reservation for one concrete Gen16 plan,
+        dual-approved over its canonical payload. No TTL: an expired window
+        only prevents use. This event is the only extraordinary grant.
+        """
+        case = self._case_after(pin)
+        claim = case["claim"]
+        if case["state"] == "extraordinary-reservation-committed":
+            stored, _slot = self._slot_reservation(case)
+            stored_owner, stored_verifier = self._read_approval_pair(
+                case["events"][-1])
+            if (type(reservation) is not dict or stored != reservation
+                    or stored_owner != owner_approval
+                    or stored_verifier != verifier_approval):
+                raise RecoveryBlocked("recovery-conflict", "closeout-present")
+            return {"state": "extraordinary-reservation-committed",
+                    "ordinal": case["ordinal"], "epoch": case["epoch"],
+                    "idempotent": True,
+                    "reservation_sha256": case["events"][-1]["reservation_sha256"]}
+        self._require_state(case, "released-after-insufficient-evidence")
+        closed = case["closeout"]
+        if closed is None:
+            raise latch.Blocked("recovery-closeout-missing")
+        current_latch = self._require_latch(case)
+        try:
+            reservation = recovery.validate_reservation(reservation)
+            revalidation = recovery.validate_extraordinary_manifest(
+                revalidation_manifest)
+        except (ValueError, TypeError, KeyError):
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid") from None
+        self._require_reservation_binds(reservation, case, closed)
+        if (reservation["successor_nonce"] == current_latch["row"]["nonce"]
+                or reservation["successor_run_id"]
+                == current_latch["row"]["run_id"]
+                or reservation["successor_correlation_id"]
+                == claim["correlation_id"]):
+            raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
+        if (revalidation["correlation_id"] != claim["correlation_id"]
+                or revalidation["epoch"] != case["epoch"]
+                or _sha(_raw(revalidation))
+                != reservation["revalidation_manifest_sha256"]):
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+        self._require_revalidation(case, revalidation, reservation)
+        now_text = _time(now)
+        if not (dt.datetime.fromisoformat(reservation["window_start"])
+                <= dt.datetime.fromisoformat(now_text)
+                <= dt.datetime.fromisoformat(reservation["window_end"])):
+            raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
+        self._verify_reserve_approvals(owner_approval, verifier_approval,
+                                       reservation, now_text)
+        written_manifest = self.dossier.put_extraordinary_manifest(revalidation)
+        if written_manifest["sha256"] != reservation["revalidation_manifest_sha256"]:
+            raise latch.Blocked("recovery-manifest-unverified")
+        written = self.dossier.put_extraordinary_reservation(reservation)
+        owner_blob = self.dossier.put_evidence(claim["correlation_id"],
+                                               _raw(owner_approval))
+        verifier_blob = self.dossier.put_evidence(claim["correlation_id"],
+                                                  _raw(verifier_approval))
+        row = {key: value for key, value in closed.items() if key != "version_id"}
+        result = self._append_extraordinary(
+            case, state="extraordinary-reservation-committed",
+            reason="extraordinary-reservation-granted", detail=None,
+            evidence=[owner_blob["sha256"], verifier_blob["sha256"]],
+            now=now, epoch=case["epoch"],
+            manifest_sha256=written_manifest["sha256"],
+            approval_sha256=owner_blob["sha256"],
+            closeout_sha256=_sha(_raw(row)),
+            reservation_sha256=written["sha256"])
+        result["reservation_pin"] = {"version_id": written["version_id"],
+                                     "sha256": written["sha256"]}
+        result["reservation_key"] = written["key"]
+        return result
+
+    def require_extraordinary_successor(self, pin, *, predecessor, closeout,
+                                        reservation_pin,
+                                        successor_correlation_id, run_id,
+                                        run_attempt, intake_version_id,
+                                        intake_request_sha256, preflight, now):
+        """Re-verify the committed reservation under the live exclusion."""
+        case = self._case_after(pin)
+        if case["grant"] != GRANT_EXTRAORDINARY or case["closeout"] != closeout:
+            raise RecoveryBlocked("recovery-unauthorized", "authorization-missing")
+        self._check_latch(case, predecessor)
+        last = case["events"][-1]
+        if (type(reservation_pin) is not dict
+                or set(reservation_pin) != {"version_id", "sha256"}
+                or reservation_pin.get("sha256") != last.get("reservation_sha256")):
+            raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
+        reservation, _pinned = self.dossier.read_extraordinary_reservation(
+            case["claim"]["correlation_id"],
+            version_id=reservation_pin["version_id"],
+            sha256=reservation_pin["sha256"])
+        self._require_reservation_binds(reservation, case, closeout)
+        if (reservation["successor_correlation_id"] != successor_correlation_id
+                or reservation["successor_run_id"] != run_id
+                or reservation["successor_run_attempt"] != run_attempt
+                or reservation["intake_version_id"] != intake_version_id
+                or reservation["intake_request_sha256"]
+                != intake_request_sha256
+                or reservation["successor_nonce"]
+                == predecessor["row"]["nonce"]):
+            raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
+        now_text = _time(now)
+        if not (dt.datetime.fromisoformat(reservation["window_start"])
+                <= dt.datetime.fromisoformat(now_text)
+                <= dt.datetime.fromisoformat(reservation["window_end"])):
+            raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
+        try:
+            checked_preflight = latch._validate_preflight(preflight)
+        except Exception:
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid") from None
+        if checked_preflight.get("preflight_sha256") \
+                != reservation["preflight_sha256"]:
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+        manifest, _slot = self._read_extraordinary_manifest(
+            case, last["manifest_sha256"], "revalidation")
+        if _sha(_raw(manifest)) != reservation["revalidation_manifest_sha256"]:
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+        self._require_revalidation(case, manifest, reservation)
+        owner_approval, verifier_approval = self._read_approval_pair(last)
+        self._verify_reserve_approvals(owner_approval, verifier_approval,
+                                       reservation, now_text)
+        return dict(reservation)
+
+    def consume_extraordinary_reservation(self, pin, *, reservation_pin,
+                                          admission_version_id,
+                                          admission_sha256,
+                                          successor_correlation_id, now):
+        """Commit the single attempt event consuming the reservation grant.
+
+        Called by ``DispatchLatch.reserve`` after the create-only v2
+        admission of CID16 and before the single latch CAS. Once durable,
+        no second reserve can consume this grant.
+        """
+        case = self._case_after(pin)
+        if case["grant"] != GRANT_EXTRAORDINARY:
+            raise RecoveryBlocked("recovery-unauthorized", "authorization-missing")
+        last = case["events"][-1]
+        if (type(reservation_pin) is not dict
+                or reservation_pin.get("sha256") != last.get("reservation_sha256")):
+            raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
+        reservation, _pinned = self.dossier.read_extraordinary_reservation(
+            case["claim"]["correlation_id"],
+            version_id=reservation_pin["version_id"],
+            sha256=reservation_pin["sha256"])
+        if reservation["successor_correlation_id"] != successor_correlation_id:
+            raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
+        return self._append_extraordinary(
+            case, state="extraordinary-reserve-attempted",
+            reason="extraordinary-reserve-attempted", detail=None,
+            evidence=list(last.get("evidence") or []), now=now,
+            epoch=case["epoch"], manifest_sha256=last["manifest_sha256"],
+            approval_sha256=last["approval_sha256"],
+            closeout_sha256=last["closeout_sha256"],
+            reservation_sha256=last["reservation_sha256"],
+            admission_version_id=latch._version(admission_version_id),
+            admission_sha256=admission_sha256)
+
+    def _append_reserved_event(self, case, now):
+        last = case["events"][-1]
+        return self._append_extraordinary(
+            case, state="extraordinary-reserved",
+            reason="extraordinary-reserved", detail=None,
+            evidence=list(last.get("evidence") or []), now=now,
+            epoch=case["epoch"], manifest_sha256=last["manifest_sha256"],
+            approval_sha256=last["approval_sha256"],
+            closeout_sha256=last["closeout_sha256"],
+            reservation_sha256=last["reservation_sha256"],
+            admission_version_id=last.get("admission_version_id"),
+            admission_sha256=last.get("admission_sha256"))
+
+    def _successor_summary(self, successor, reservation):
+        row = successor["row"]
+        return {"state": "successor-reserved", "generation": row["generation"],
+                "correlation_id": row["correlation_id"], "nonce": row["nonce"],
+                "etag": successor["etag"], "version_id": successor["version_id"],
+                "deployment_verified": False, "execution_authorized": False,
+                "reservation_sha256": _sha(_raw(reservation))}
+
+    def deliver_extraordinary_successor(self, pin, *, dispatcher,
+                                        correlation_id, version_id,
+                                        request_sha256, run_id, run_attempt,
+                                        now, alert, preflight):
+        """Deliver reserved(16) through the one extraordinary latch CAS.
+
+        A lost CAS acknowledgement leaves the grant consumed in the
+        attempted state; a later call may only confirm that exact reserved
+        row (reconciliation), never run the CAS again.
+        """
+        case = self._case_after(pin)
+        if case["state"] in ("extraordinary-reserve-attempted",
+                             "extraordinary-reserved"):
+            last = case["events"][-1]
+            reservation, _pinned = self._slot_reservation(
+                case, expected_sha256=last["reservation_sha256"])
+            try:
+                successor = dispatcher.inspect()
+            except Exception:
+                raise latch.Blocked("successor-reservation-unverified") from None
+            if successor is None:
+                raise latch.Blocked("successor-reservation-unverified")
+            row = successor["row"]
+            if (row["generation"] != 16 or row["phase"] != "reserved"
+                    or row["command_id"] is not None
+                    or row["correlation_id"] != reservation["successor_correlation_id"]
+                    or row["run_id"] != reservation["successor_run_id"]
+                    or row["nonce"] != reservation["successor_nonce"]):
+                raise latch.Blocked("successor-reservation-unverified")
+            dispatcher.read_history(
+                row["correlation_id"],
+                version_id=last["admission_version_id"],
+                sha256=last["admission_sha256"])
+            if case["state"] == "extraordinary-reserved":
+                return self._successor_summary(successor, reservation)
+            self._append_reserved_event(case, now)
+            return self._successor_summary(successor, reservation)
+        if case["grant"] != GRANT_EXTRAORDINARY:
+            raise RecoveryBlocked("recovery-unauthorized", "authorization-missing")
+        if alert != "none":
+            raise RecoveryBlocked("recovery-conflict", "alert-active")
+        current_latch = self._require_latch(case)
+        claim = case["claim"]
+        if (not _hex(correlation_id) or correlation_id == claim["correlation_id"]
+                or run_id == current_latch["row"]["run_id"]):
+            raise RecoveryBlocked("recovery-invalid", "record-invalid")
+        reservation, reservation_slot = self._slot_reservation(
+            case, expected_sha256=case["events"][-1]["reservation_sha256"])
+        try:
+            successor = dispatcher.reserve(
+                correlation_id, version_id=version_id,
+                request_sha256=request_sha256, run_id=run_id,
+                run_attempt=run_attempt, now=now, preflight=preflight,
+                extraordinary_reservation={
+                    "case_pin": pin,
+                    "reservation_pin": {
+                        "version_id": reservation_slot["version_id"],
+                        "sha256": reservation_slot["sha256"]}},
+                extraordinary_dossier=self.dossier,
+                extraordinary_approval_verifier=self.approval_verifier,
+                extraordinary_pinned_keys=self.pinned_keys)
+        except Exception:
+            raise latch.Blocked("successor-reservation-blocked") from None
+        try:
+            current = dispatcher.inspect()
+        except Exception:
+            raise latch.Blocked("successor-reservation-unverified") from None
+        if current != successor:
+            raise latch.Blocked("successor-reservation-unverified")
+        row = successor["row"]
+        if (row["generation"] != 16 or row["phase"] != "reserved"
+                or row["command_id"] is not None
+                or row["correlation_id"] != correlation_id
+                or row["run_id"] != run_id
+                or row["nonce"] != reservation["successor_nonce"]):
+            raise latch.Blocked("successor-reservation-unverified")
+        case = self._case_after(pin)
+        if case["state"] != "extraordinary-reserve-attempted":
+            raise latch.Blocked("successor-reservation-unverified")
+        self._append_reserved_event(case, now)
+        return self._successor_summary(successor, reservation)
 
     def require_successor(self, pin, *, predecessor, closeout):
         """Require the durable grant for the exact row that reserve will CAS."""
