@@ -482,7 +482,9 @@ final class FunnelPanel
             if ($p['layer']!==null) $detailArgs['bk_stage2_layer']=$p['layer'];
             if ($p['provider']!=='') $detailArgs['bk_stage2_provider']=$p['provider'];
             $detailUrl=add_query_arg($detailArgs,admin_url('admin.php')).'#bk-stage2';
-            echo '<tr><td>'.esc_html((string)($record['sku']??'Sin SKU')).' · '.esc_html((string)($record['store']??'')).'<br><span class="bk-muted">'.esc_html(implode(', ',array_map('strval',is_array($record['categories']??null)?$record['categories']:[]))).'</span></td>'
+            $sku=(string)($row['sku']??($record['sku']??''));
+            $storeLabel=(string)($row['store']??($record['store']??''));
+            echo '<tr><td>'.esc_html($sku!==''?$sku:'Sin SKU').' · '.esc_html($storeLabel).'<br><span class="bk-muted">'.esc_html(implode(', ',array_map('strval',is_array($record['categories']??null)?$record['categories']:[]))).'</span></td>'
                 .'<td>'.esc_html(($row['pareto_layer']??null)!==null?(string)(int)$row['pareto_layer']:'—').'</td>'
                 .'<td>'.esc_html(self::stage2Score($row['opportunity']??null)).'</td>'
                 .'<td>'.esc_html(self::stage2Score($row['confidence']??null)).'</td>'
