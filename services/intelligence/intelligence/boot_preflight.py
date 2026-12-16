@@ -2,7 +2,11 @@
 
 No filesystem mutation, no systemd control and no authorization. Callers
 observe state and pass it here; the CLI owns the unavoidable side reads.
+The six permanent stops are reported per phase by exact table name and
+intent SHA (expected where custodied), never as a bare boolean.
 """
+import hashlib
+import json
 from pathlib import Path
 import re
 
@@ -16,6 +20,61 @@ UNITS = ("bakata-guarded-boot-stop.service", "bakata-live-egress-stop.service",
          "bakata-guarded-boot-recovery.service")
 STOPS = ("live-egress", "live-egress-pages-4-13", "live-egress-pages-5-13")
 SCHEMA = "bakata-boot-readmission-preflight-v1"
+# The six permanent stops, in report order: (report name, state directory
+# relative to BASE). The first three live directly under BASE; the two
+# historical audit stops and the corrective stock stop keep their
+# custodied locations. EXPECTED_SHA256 pins the custodied intents;
+# mirroring research_live_historical_stop.ENTRIES and
+# catalog_census_runtime.STOCK_STOP_SHA is guarded by tests.
+PERMANENT_STOPS = (
+    ("live-egress", Path("live-egress")),
+    ("live-egress-pages-4-13", Path("live-egress-pages-4-13")),
+    ("live-egress-pages-5-13", Path("live-egress-pages-5-13")),
+    ("guarded-boot-audit-c8c018e", Path("guarded-boot-audit-c8c018e/state/stop")),
+    ("guarded-rehearsal-kill-audit", Path("guarded-rehearsal-kill-audit/stop")),
+    ("live-egress-stock-pilot-069c6f9", Path("live-egress-stock-pilot-069c6f9")),
+)
+EXPECTED_SHA256 = {
+    "guarded-boot-audit-c8c018e":
+        "9fc6f0c7ddbd084172147180d8723db94ff44964fa7df88708a8959861d34a30",
+    "guarded-rehearsal-kill-audit":
+        "fca91e3cce231b03dd7859d4a7345bc22fcd4c9689bb8a1824234d95f4dada0f",
+    "live-egress-stock-pilot-069c6f9":
+        "93fa9b92649614d7dab6bb54fdb2d486400801326cd585f32cd5c92e5c23804c",
+}
+
+
+def _stop_report(base, name, relative):
+    """Per-stop report: exact table name and intent SHA, never a boolean."""
+    expected = EXPECTED_SHA256.get(name)
+    report = {"name": name, "state": "missing", "table": None,
+              "intent_sha256": None, "expected_sha256": expected}
+    path = Path(base)/relative/"current.json"
+    if not path.is_file():
+        return report, "permanent-stop-missing:"+name
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        report["state"] = "invalid"
+        return report, "permanent-stop-intent-invalid:"+name
+    report["intent_sha256"] = hashlib.sha256(raw).hexdigest()
+    try:
+        record = json.loads(raw)
+        if (not isinstance(record, dict) or set(record) != {"schema", "binding"}
+                or record["schema"] != "bakata-live-stop-intent-v1"
+                or not isinstance(record["binding"], dict)
+                or not isinstance(record["binding"].get("run"), str)
+                or len(record["binding"]["run"]) < 16):
+            raise ValueError("Unexpected permanent stop intent")
+    except (ValueError, TypeError, KeyError):
+        report["state"] = "invalid"
+        return report, "permanent-stop-intent-invalid:"+name
+    report["table"] = "bk_stop_"+record["binding"]["run"][-16:]
+    if expected is not None and report["intent_sha256"] != expected:
+        report["state"] = "sha-drift"
+        return report, "permanent-stop-sha-drift:"+name
+    report["state"] = "present"
+    return report, None
 
 
 def database_container(mounts):
@@ -61,9 +120,17 @@ def evaluate(*, hostname, admission, engine, mounts, units, base, boot_root, pol
             blocked.append("boot-unit-missing:"+name)
         elif state.get("active") != "inactive":
             blocked.append("boot-unit-active:"+name)
-    for name in STOPS:
-        if not (Path(base)/name/"current.json").is_file():
-            blocked.append("permanent-stop-missing:"+name)
+    stop_reports = []
+    seen_tables = set()
+    for name, relative in PERMANENT_STOPS:
+        report, reason = _stop_report(base, name, relative)
+        if reason is not None:
+            blocked.append(reason)
+        if report["table"] is not None:
+            if report["table"] in seen_tables:
+                blocked.append("permanent-stop-table-duplicate:"+report["table"])
+            seen_tables.add(report["table"])
+        stop_reports.append(report)
     if not isinstance(policy, dict):
         blocked.append("policy-missing")
     elif policy.get("approved") is not False:
@@ -72,6 +139,7 @@ def evaluate(*, hostname, admission, engine, mounts, units, base, boot_root, pol
     return {"schema": SCHEMA, "host": hostname,
             "runtime": admission["composite_runtime"]["sha256"],
             "wordpress": wordpress, "database": database, "engine": engine,
-            "units": units, "blocked": blocked, "ready": blocked == [],
+            "units": units, "stops": stop_reports,
+            "blocked": blocked, "ready": blocked == [],
             "legacy_preflight_compatible": not egress_installed,
             "installation_authorized": False, "activation": False}

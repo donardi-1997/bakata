@@ -46,6 +46,7 @@ from . import research_reader_identity as reader
 from .research_reader_window import _reader_window, control_identity, verify_active_window
 from .storage import encode
 from .boot_receipt import verify as verify_boot_receipt
+from .boot_identity_observations import resolve as resolve_boot_identity
 from .wordpress_runtime import WORDPRESS_PLUGIN_MOUNT, select_wordpress_container
 from .research_live_census_boot import (stops as recurring_stops, verify_installation as verify_boot_stop,
                                         protected_file)
@@ -244,11 +245,14 @@ def verify_stock_stop():
 
 
 def production_admission(*, require_empty=True, active_run=None):
-    """Validate installed barriers and unchanged commerce; never restart either."""
+    """Validate installed barriers and receipt-anchored commerce; never restart either."""
     receipt = verify_boot_receipt()
-    if docker_identity() != receipt["docker"]:
+    # Re-anchor through the append-only observation chain; the B5 receipt
+    # itself is never rewritten. Unaccredited drift still fails closed.
+    docker, commerce = resolve_boot_identity(receipt)
+    if docker_identity() != docker:
         raise ValueError("Docker identity changed")
-    commerce_identity(receipt)
+    commerce_identity({**receipt, "commerce": commerce})
     if require_empty:
         no_pilot()
     EmergencyStop(load_intent(RESEARCH_STATE/"live-egress")).verify()

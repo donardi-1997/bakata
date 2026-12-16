@@ -3,8 +3,8 @@
 
 Root only. Reads a root-only admission record, verifies the exact host record,
 the bakata-composite-runtime-v1 manifest and the inactive census release
-receipt, then publishes idempotently. A migration archives the previous
-admission once; it never overwrites it.
+receipt, then publishes idempotently. A migration appends the previous
+admission to the versioned history; it never overwrites a revision.
 """
 import argparse
 import json

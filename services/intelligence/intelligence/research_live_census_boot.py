@@ -1,7 +1,12 @@
 """Restore only recorded recurrent emergency stops before Docker starts.
 
 Uses the existing stop primitive; never opens egress, reads credentials,
-creates Docker resources or advances the coordinator.
+creates Docker resources or advances the coordinator. In addition to the
+recurrent ``window-*`` stops, the two custodied permanent pages stops
+(``live-egress-pages-4-13`` and ``live-egress-pages-5-13``) are restored
+and verified in this same boot path, through the existing drop-in 30.
+Restoring these deny tables never authorizes capture: this module creates
+no admission, enables no profile and opens no window.
 """
 import json
 import os
@@ -15,6 +20,10 @@ ROOT = Path("/var/lib/bakata-research/catalog-census")
 HOOK = Path("/opt/bakata/research-census/boot/research_live_census_boot.py")
 DROPIN = Path("/etc/systemd/system/bakata-live-egress-stop.service.d/30-catalog-census.conf")
 UNIT = "[Service]\nExecStartPost=/usr/bin/python3 " + str(HOOK) + "\n"
+PAGE_STOPS = (
+    Path("/var/lib/bakata-research/live-egress-pages-4-13"),
+    Path("/var/lib/bakata-research/live-egress-pages-5-13"),
+)
 
 
 def private_directory(path):
@@ -45,7 +54,43 @@ def verify_installation():
         raise ValueError("Recurrent boot stop is not installed at reviewed source")
 
 
-def stops(root=ROOT, *, restore=False, active_run=None):
+def _page_stops(page_states, *, restore, names):
+    """The two fixed permanent pages stops; exact custodied intents only.
+
+    Mirrors the historical restore-only exception: when neither intent has
+    been placed yet, the restore path alone passes as not-provisioned and
+    touches nothing; verify-only callers require both intents. Exactly one
+    present intent fails closed in both modes. Permanent stops are never
+    excluded by ``active_run``: they are not recurrent windows.
+    """
+    if not page_states:
+        return []
+    present = []
+    for state in page_states:
+        try:
+            state.lstat()
+        except FileNotFoundError:
+            present.append(False)
+        else:
+            present.append(True)
+    if not any(present):
+        if restore:
+            return []
+        raise ValueError("Permanent pages stop intents absent")
+    if not all(present):
+        raise ValueError("Partial permanent pages stop intents")
+    found = []
+    for state in page_states:
+        private_directory(state)
+        stop = EmergencyStop(load_intent(state))
+        if stop.table in names:
+            raise ValueError("Duplicate recurrent stop")
+        names.add(stop.table)
+        found.append(stop)
+    return found
+
+
+def stops(root=ROOT, *, restore=False, active_run=None, page_states=PAGE_STOPS):
     if type(restore) is not bool or (restore and active_run is not None):
         raise ValueError("Boot recovery cannot exclude a run")
     private_directory(root)
@@ -80,6 +125,7 @@ def stops(root=ROOT, *, restore=False, active_run=None):
         names.add(stop.table)
         if binding.run != active_run:
             found.append(stop)
+    found.extend(_page_stops(page_states, restore=restore, names=names))
     for stop in found:
         if restore:
             stop.close()
