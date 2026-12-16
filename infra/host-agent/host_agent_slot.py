@@ -162,7 +162,9 @@ class SlotReader:
                     raise SlotInvalid("foreign-host", version_id=version,
                                       sha256=sha256)
                 return {"state": state["state"], "operation": None,
-                        "version_id": version, "etag": obj["ETag"], "sha256": sha256}
+                        "version_id": version, "etag": obj["ETag"],
+                        "sha256": sha256, "host_epoch": state["host_epoch"],
+                        "sequence": state["sequence"]}
             operation = envelope.parse_operation(raw)
         except envelope.Invalid as exc:
             raise SlotInvalid(str(exc), version_id=version, sha256=sha256) from None

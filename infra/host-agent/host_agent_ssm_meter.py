@@ -1,0 +1,183 @@
+"""Offline harness: routine SSM usage per 7/30-day window.
+
+Counts habitual SSM invocations from already-exported CloudTrail and
+Cost Explorer records. This module makes no AWS call and reads no secret;
+it only aggregates fixture/file input so the post-migration measurement
+(baseline, before the split Host Agent: ~8006 ``SendCommand``/30 days,
+USD 16.214/30 days) can be repeated after an authorized installation.
+
+Event window: ``(end - days, end]`` -- an event exactly at the window end
+counts, one exactly at the start does not. Accepted event shapes are the
+CloudTrail lookup envelope (``{"Records": [...]}``) or a bare list; each
+record needs a timestamp, an event source and an event name (camelCase or
+snake_case). Cost shapes accepted: ``{"date"|"timestamp", "service"|
+"service_name", "cost_usd"|"cost_amount"}`` rows.
+"""
+import argparse
+import datetime as dt
+from decimal import Decimal, InvalidOperation
+import json
+from pathlib import Path
+
+BASELINE_SEND_COMMAND_30D = 8006
+# Baseline already measured before this increment (USD 16,214 in es
+# decimal-comma notation).
+BASELINE_COST_USD_30D = Decimal("16.214")
+SSM_SOURCE = "ssm.amazonaws.com"
+ROUTINE_EVENT = "SendCommand"
+WINDOWS = (7, 30)
+
+
+class MeterError(ValueError):
+    """Malformed offline input; never carries record payloads."""
+
+
+def _stamp(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            return dt.datetime.fromtimestamp(value, dt.timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            raise MeterError("invalid-timestamp") from None
+    if not isinstance(value, str):
+        raise MeterError("invalid-timestamp")
+    try:
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise MeterError("invalid-timestamp") from None
+    if parsed.tzinfo is None:
+        raise MeterError("invalid-timestamp")
+    return parsed.astimezone(dt.timezone.utc)
+
+
+def _field(row, *names):
+    for name in names:
+        if name in row and row[name] is not None:
+            return row[name]
+    raise MeterError("missing-field")
+
+
+def _records(document):
+    if type(document) is list:
+        return document
+    if type(document) is dict and type(document.get("Records")) is list:
+        return document["Records"]
+    raise MeterError("invalid-events-document")
+
+
+def normalize_events(document):
+    rows = []
+    for raw in _records(document):
+        if type(raw) is not dict:
+            raise MeterError("invalid-event")
+        rows.append({
+            "time": _stamp(_field(raw, "eventTime", "event_time", "timestamp",
+                                  "time", "date")),
+            "source": _field(raw, "eventSource", "event_source", "source"),
+            "name": _field(raw, "eventName", "event_name", "name"),
+        })
+    return rows
+
+
+def _cost_rows(document):
+    if type(document) is list:
+        return document
+    if type(document) is dict and type(document.get("records")) is list:
+        return document["records"]
+    raise MeterError("invalid-costs-document")
+
+
+def normalize_costs(document):
+    rows = []
+    for raw in _cost_rows(document):
+        if type(raw) is not dict:
+            raise MeterError("invalid-cost-record")
+        service = str(_field(raw, "service", "service_name", "ServiceName"))
+        lowered = service.lower()
+        is_ssm = ("ssm" in lowered or "simple systems manager" in lowered
+                  or lowered == SSM_SOURCE)
+        amount = _field(raw, "cost_usd", "cost_amount", "cost", "amount")
+        try:
+            value = amount if isinstance(amount, Decimal) else Decimal(str(amount))
+        except InvalidOperation:
+            raise MeterError("invalid-cost-amount") from None
+        rows.append({"time": _stamp(_field(raw, "date", "timestamp", "time")),
+                     "ssm": is_ssm, "cost_usd": value})
+    return rows
+
+
+def _window(events, costs, end, days):
+    start = end - dt.timedelta(days=days)
+    inside = [row for row in events if start < row["time"] <= end]
+    ssm = [row for row in inside if row["source"] == SSM_SOURCE]
+    cost = Decimal("0")
+    if costs:
+        cost = sum((row["cost_usd"] for row in costs
+                    if row["ssm"] and start < row["time"] <= end), Decimal("0"))
+    return {"days": days, "start": start.isoformat(), "end": end.isoformat(),
+            "ssm_events": len(ssm),
+            "send_command": sum(1 for row in ssm if row["name"] == ROUTINE_EVENT),
+            "start_session": sum(1 for row in ssm if row["name"] == "StartSession"),
+            "ssm_cost_usd": str(cost)}
+
+
+def usage_report(events_document, *, as_of, costs_document=None,
+                 baseline_send_command_30d=BASELINE_SEND_COMMAND_30D,
+                 baseline_cost_usd_30d=BASELINE_COST_USD_30D):
+    """Aggregate routine SSM usage for the 7- and 30-day windows ending at ``as_of``."""
+    end = _stamp(as_of.isoformat() if isinstance(as_of, dt.datetime) else as_of)
+    events = normalize_events(events_document)
+    costs = normalize_costs(costs_document) if costs_document is not None else []
+    windows = {str(days): _window(events, costs, end, days) for days in WINDOWS}
+    baseline = Decimal(str(baseline_send_command_30d))
+    count30 = Decimal(windows["30"]["send_command"])
+    baseline_cost = (baseline_cost_usd_30d if isinstance(baseline_cost_usd_30d, Decimal)
+                     else Decimal(str(baseline_cost_usd_30d)))
+    cost30 = Decimal(windows["30"]["ssm_cost_usd"])
+    return {
+        "as_of": end.isoformat(),
+        "windows": windows,
+        "baseline": {
+            "send_command_30d": int(baseline),
+            "cost_usd_30d": str(baseline_cost),
+            "send_command_per_day": str(baseline / Decimal(30)),
+        },
+        "delta_30d": {
+            "send_command": int(count30 - baseline),
+            "cost_usd": str(cost30 - baseline_cost),
+        },
+        "routine_event": ROUTINE_EVENT,
+        "source": SSM_SOURCE,
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--events", required=True,
+                        help="JSON file: CloudTrail Records list or bare list")
+    parser.add_argument("--costs", default=None,
+                        help="optional JSON file: Cost Explorer rows")
+    parser.add_argument("--as-of", default=None,
+                        help="ISO-8601 window end (default: latest event time)")
+    args = parser.parse_args(argv)
+    try:
+        events = json.loads(Path(args.events).read_text(encoding="utf-8"))
+        costs = (json.loads(Path(args.costs).read_text(encoding="utf-8"))
+                 if args.costs else None)
+        if args.as_of:
+            as_of = args.as_of
+        else:
+            rows = normalize_events(events)
+            if not rows:
+                raise MeterError("invalid-events-document")
+            as_of = max(row["time"] for row in rows)
+        report = usage_report(events, as_of=as_of, costs_document=costs)
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"error": str(exc) if isinstance(exc, MeterError)
+                          else "meter-input-invalid"}, sort_keys=True))
+        return 1
+    print(json.dumps(report, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

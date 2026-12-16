@@ -4,28 +4,83 @@
 No role assumption, no ListBucket and no SSM client live on this path. The
 credentials come from the host identity configured by the operator; the
 poller and the executor can be run as separate units with separate sessions.
+
+``poll-signal`` is the poller half of the split: it reads only the slot with
+the poller session and writes a local signal. It never builds an executor
+Agent, so no claim, receipt, approval/artifact read or execution can happen
+in the poller process. When the unit provisions
+``BAKATA_HOST_AGENT_CREDENTIALS_CONFIG`` (an absolute, operator-fixed
+credentials config; see ``host_agent_credentials.py``), the provisioned
+signer helper is ensured before any S3 client is built and the session is
+pointed at the helper-maintained 0600 credentials file -- never at a
+default or ``/root/.aws`` file. Without that variable the legacy operator
+session behaviour is unchanged (the accredited units always set it).
 """
 import argparse
 import datetime as dt
 import json
+import math
+import os
 from pathlib import Path
 import sys
 import time
 
 import host_agent_claim as claim
+import host_agent_credentials as credentials_helper
 import host_agent_identity as identity
 import host_agent_observe as observe
+import host_agent_poll_signal as poll_signal
 import host_agent_receipt as receipt
 import host_agent_runtime as runtime
 import host_agent_slot as slot
 import host_agent_stage as stage
 import host_agent_state as state
 
+CREDENTIALS_CONFIG_ENV = "BAKATA_HOST_AGENT_CREDENTIALS_CONFIG"
+
+# Environment credential sources that must never win over the
+# helper-maintained shared credentials file (M-1): boto3's default chain
+# consults explicit environment credentials, container credential
+# endpoints and web-identity token files before the shared file, and a
+# selected profile can redirect it elsewhere, so all of them are removed
+# centrally here -- the only place that points the session at the helper
+# file -- before any boto3 session is built. IMDS is disabled outright:
+# with no file, profile or endpoint left, the helper file is the sole
+# credential source and there is no fallback.
+_ENV_CREDENTIALS_TO_REMOVE = (
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "AWS_PROFILE",
+)
+
+
+def _provisioned_credentials():
+    """Ensure the provisioned signer helper; return its metadata or None."""
+    config_path = os.environ.get(CREDENTIALS_CONFIG_ENV)
+    if not config_path:
+        return None
+    meta = credentials_helper.ensure(config_path)
+    os.environ["AWS_SHARED_CREDENTIALS_FILE"] = meta["credentials_file"]
+    os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
+    for name in _ENV_CREDENTIALS_TO_REMOVE:
+        os.environ.pop(name, None)
+    return meta
+
 
 def _client(profile=None):
     import boto3
     from botocore.config import Config
-    session = boto3.Session(profile_name=profile) if profile else boto3.Session()
+    meta = _provisioned_credentials()
+    if meta is not None:
+        session = boto3.Session()
+    elif profile:
+        session = boto3.Session(profile_name=profile)
+    else:
+        session = boto3.Session()
     return session.client(
         "s3", region_name=slot.REGION,
         config=Config(connect_timeout=5, read_timeout=10,
@@ -78,6 +133,41 @@ def _utcnow():
     return dt.datetime.now(dt.timezone.utc)
 
 
+def _run_poll_signal(args):
+    """Signal-only mode: slot reader + local state, never an Agent.
+
+    The S3 client is built once through ``_client`` (which ensures the
+    provisioned credentials helper when configured). Before each cycle
+    the helper is re-ensured; when the rotated credentials differ, the
+    reader's client is rebuilt so a long-running poller never keeps
+    using an expired 900 s session. No approval, claim, receipt or stage
+    object is constructed on this path.
+    """
+    host = identity.HostIdentity.load(args.registry)
+    local = state.LocalState(args.state_dir)
+    reader = slot.SlotReader(_client(args.profile), host.host_id)
+    signaler = poll_signal.PollSignaler(reader, local, now=_utcnow)
+    seen = {"key": None}
+
+    def before_cycle():
+        meta = _provisioned_credentials()
+        if meta is None:
+            return
+        key = (meta["access_key_id"], meta["expires_at"])
+        if seen["key"] is None:
+            seen["key"] = key
+            return
+        if key != seen["key"]:
+            seen["key"] = key
+            reader.client = _client(args.profile)
+
+    poll_signal.run_poll_signal(
+        signaler, cycles=args.cycles, interval=args.interval,
+        before_cycle=before_cycle if os.environ.get(CREDENTIALS_CONFIG_ENV) else None,
+        emit=lambda row: print(json.dumps(row, sort_keys=True), flush=True))
+    return 0
+
+
 def _add_common(parser, *, suppress=False):
     """Shared options, accepted before or after the subcommand.
 
@@ -126,6 +216,16 @@ def main(argv=None):
     poll.add_argument("--cycles", type=int, default=1)
     run = commands.add_parser("run", help="poll until stopped")
     _add_common(run, suppress=True)
+    poll_signal_parser = commands.add_parser(
+        "poll-signal",
+        help="signal-only poller: read the slot, signal locally, never process")
+    _add_common(poll_signal_parser, suppress=True)
+    poll_signal_parser.add_argument(
+        "--cycles", type=int, default=None,
+        help="bounded cycles (default: until stopped, like run)")
+    poll_signal_parser.add_argument(
+        "--interval", type=float, default=None,
+        help="seconds between successful cycles (default: 120 +/- 15)")
     status = commands.add_parser(
         "status",
         help="print local high-water without AWS (no --registry required)")
@@ -133,8 +233,16 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if getattr(args, "no_stage", False) and getattr(args, "stage_only", False):
         parser.error("--no-stage and --stage-only are mutually exclusive")
-    if args.command in ("poll", "run") and not args.registry:
+    if args.command in ("poll", "run", "poll-signal") and not args.registry:
         parser.error("the following arguments are required: --registry")
+    if args.command == "poll-signal":
+        if getattr(args, "stage_only", False):
+            parser.error("poll-signal cannot be combined with --stage-only")
+        if args.cycles is not None and args.cycles < 1:
+            parser.error("--cycles must be a positive integer")
+        if args.interval is not None and not (
+                math.isfinite(args.interval) and args.interval > 0):
+            parser.error("--interval must be positive")
     if args.command == "status":
         # By design status needs no --registry (main() only enforces it
         # for poll/run): it reads only local high-water, uses neither the
@@ -150,7 +258,17 @@ def main(argv=None):
         print(json.dumps({"high_water": None if mark is None else {
             "host_epoch": mark[0], "sequence": mark[1]}}, sort_keys=True))
         return 0
-    client = _client(args.profile)
+    if args.command == "poll-signal":
+        try:
+            return _run_poll_signal(args)
+        except credentials_helper.CredentialsError as exc:
+            print(json.dumps({"error": exc.code}, sort_keys=True))
+            return 1
+    try:
+        client = _client(args.profile)
+    except credentials_helper.CredentialsError as exc:
+        print(json.dumps({"error": exc.code}, sort_keys=True))
+        return 1
     agent = _agent(args, client, _utcnow)
     reader = agent.slot
     if args.command == "poll":

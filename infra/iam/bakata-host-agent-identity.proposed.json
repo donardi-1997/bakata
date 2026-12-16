@@ -13,7 +13,7 @@
     "Owner authorization is required before creating any role, Roles Anywhere trust anchor/profile, certificate, bucket Deny guard or host unit; none is granted by this proposal.",
     "A dedicated Host Agent PKI (its own CA generation, CNs and custody) must be issued under a reviewed ceremony; the Intelligence reader CA/certificate and the SSM agent session are not reusable substitutes.",
     "The bucket-policy Deny guards for observability/host-agent/bakata-prod-4gb/* listed in pending_bucket_guards_not_applied must be applied by a separately authorized change before live use.",
-    "A signal-only poll mode (poller reads the slot and signals locally; the executor re-reads under its own session) is a separately reviewed code change; the current CLI processes a delivery in whichever session it is given, so the split units in infra/host-agent/systemd/ are templates, not an accredited install."
+    "implemented offline (`poll-signal`); live accreditation (A-2/A-5/A-12) pending, so the split units remain templates, not an accredited install."
   ],
   "roles": {
     "poller": {
