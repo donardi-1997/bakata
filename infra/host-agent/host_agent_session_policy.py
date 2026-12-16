@@ -48,7 +48,9 @@ EXECUTOR_ROLE_ARN = iam.EXECUTOR_ROLE_ARN
 ROLE_SESSION_NAME = "bakata-host-agent-executor"
 SESSION_DURATION_SECONDS = 900
 # sts:AssumeRole Policy parameter limit; a policy that cannot be imposed
-# by a provider must fail closed here rather than be truncated.
+# by a provider must fail closed here rather than be truncated. The bound
+# is exclusive: a compact policy of exactly 2048 bytes is rejected too
+# (the legitimate observe/stage policies are 1608/1793 bytes).
 MAX_POLICY_BYTES = 2048
 
 
@@ -106,7 +108,9 @@ def _policy(operation_id, host_id, artifact_digests):
 
 
 def _check_host(host_id):
-    if not envelope._matches(host_id, envelope.HOST_ID):
+    # Monohost proposal: only the host pinned by the executor identity
+    # proposal may ever be narrowed to, never any well-formed host id.
+    if host_id != iam.HOST_ID:
         raise SessionPolicyError("invalid-host-id")
     return host_id
 
@@ -228,6 +232,14 @@ def _identity_policy(identity_policy):
                 "identity-policy-unavailable") from None
     if (type(identity_policy) is dict
             and set(identity_policy) == {"Version", "Statement"}):
+        # A raw inline policy is accepted only if it is itself a valid
+        # executor identity policy; a manipulated one (e.g. an added
+        # ListBucket Allow) must never widen the coverage check below.
+        try:
+            iam._validate_executor_policy(identity_policy)
+        except Exception:
+            raise SessionPolicyError(
+                "identity-policy-unavailable") from None
         return identity_policy
     raise SessionPolicyError("identity-policy-unavailable")
 
@@ -304,7 +316,7 @@ validate_against_identity_policy = assert_policy_within_identity
 def _build(operation_id, host_id, artifact_digests, identity_policy):
     policy = _policy(operation_id, host_id, artifact_digests)
     raw = json.dumps(policy, sort_keys=True, separators=(",", ":")).encode()
-    if len(raw) > MAX_POLICY_BYTES:
+    if len(raw) >= MAX_POLICY_BYTES:
         raise SessionPolicyError("session-policy-too-large")
     assert_policy_within_identity(policy, identity_policy)
     return policy

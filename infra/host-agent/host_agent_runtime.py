@@ -14,10 +14,11 @@ session was imposed with the exact session policy for that operation
 the slot re-read and the supported-operation checks, before the receipt
 read, approval read, claim, artifact read or receipt write. When the
 factory is missing, returns ``None`` or fails, the delivery is ``blocked``
-with reason ``session-policy-unavailable`` and nothing is claimed or
-executed -- the wider base client used for the exact slot read is never
-silently reused for executor inputs/outputs. The poller signal path never
-builds an Agent, so it never invokes the factory.
+with reason ``session-policy-unavailable``, every executor store is
+cleared of any previous delivery's narrowed client, and nothing is
+claimed or executed -- the wider base client used for the exact slot
+read is never silently reused for executor inputs/outputs. The poller
+signal path never builds an Agent, so it never invokes the factory.
 """
 import datetime as dt
 
@@ -116,30 +117,53 @@ class Agent:
             # never a raw exception escaping process() (crash-loop).
             return _outcome("blocked", operation, reason="local-state-invalid")
 
+    def _executor_stores(self):
+        stores = [self.approvals, self.claims, self.receipts]
+        if self.stage is not None and hasattr(self.stage, "client"):
+            stores.append(self.stage)
+        return stores
+
+    def _clear_narrowed_clients(self):
+        """Drop any previously narrowed client from every executor store.
+
+        Best effort per store: a store that refuses the assignment cannot
+        be pointed anywhere, and the delivery is blocked regardless.
+        """
+        for store in self._executor_stores():
+            try:
+                store.client = None
+            except Exception:
+                pass
+
     def _narrowed_client(self, operation):
         """Swap executor stores to the per-operation narrowed client.
 
         Returns the client, or ``None`` (fail closed) when no factory is
         configured, the factory fails/returns ``None``, or a store cannot
-        be pointed at the narrowed client. The slot reader is deliberately
-        not swapped: it serves only the exact slot reads already done.
+        be pointed at the narrowed client. On every failure path the
+        executor stores (and the stage executor, when it has a client)
+        are cleared first, so no later use can touch the previous
+        delivery's narrowed client by accident. The slot reader is
+        deliberately not swapped: it serves only the exact slot reads
+        already done.
         """
         factory = self.session_policy_client_factory
         if factory is None:
+            self._clear_narrowed_clients()
             return None
         try:
             client = factory(operation)
         except Exception:
+            self._clear_narrowed_clients()
             return None
         if client is None:
+            self._clear_narrowed_clients()
             return None
-        stores = [self.approvals, self.claims, self.receipts]
-        if self.stage is not None and hasattr(self.stage, "client"):
-            stores.append(self.stage)
         try:
-            for store in stores:
+            for store in self._executor_stores():
                 store.client = client
         except Exception:
+            self._clear_narrowed_clients()
             return None
         return client
 

@@ -157,7 +157,7 @@ class BuildExactPolicyTests(unittest.TestCase):
                 self.assertEqual(
                     equals["s3:x-amz-server-side-encryption"], "AES256")
         raw = sp.session_policy_json(observe_operation())
-        self.assertLessEqual(len(raw.encode()), sp.MAX_POLICY_BYTES)
+        self.assertLess(len(raw.encode()), sp.MAX_POLICY_BYTES)
         self.assertEqual(json.loads(raw), policy)
 
     def test_stage_policy_pins_only_the_pinned_artifact(self):
@@ -175,9 +175,49 @@ class BuildExactPolicyTests(unittest.TestCase):
             self.assertNotIn("*", resource)
             self.assertNotIn(OTHER_DIGEST, resource)
             self.assertNotIn(OP_B, resource)
-        self.assertLessEqual(
+        self.assertLess(
             len(sp.session_policy_json(stage_operation()).encode()),
             sp.MAX_POLICY_BYTES)
+
+    def test_policy_size_bound_is_exclusive(self):
+        # Legitimate policies are 1608 (observe) / 1793 (stage) bytes, so
+        # the bound was hardened to >=: exactly MAX_POLICY_BYTES bytes is
+        # rejected as too large, not only strictly larger policies.
+        observe_size = len(
+            sp.session_policy_json(observe_operation()).encode())
+        self.assertLess(observe_size, 2048)
+        with patch.object(sp, "MAX_POLICY_BYTES", observe_size):
+            with self.assertRaises(sp.SessionPolicyError) as caught:
+                sp.build_session_policy(observe_operation())
+        self.assertEqual(caught.exception.code, "session-policy-too-large")
+
+    def test_non_proposal_host_rejected_even_with_exact_invented_policy(self):
+        invented = "other-host"
+        op_bad = dict(observe_operation(), host_id=invented)
+        # A policy that is exact for the invented host (only the host
+        # differs from the legitimate exact policy) is still rejected:
+        # _operation_parts pins host_id to iam.HOST_ID (monohost).
+        invented_policy = copy.deepcopy(
+            sp.build_session_policy(observe_operation()))
+        for row in invented_policy["Statement"]:
+            row["Resource"] = [
+                resource.replace(HOST, invented)
+                for resource in row["Resource"]]
+        scenarios = [
+            lambda: sp.validate_session_policy(invented_policy, op_bad),
+            lambda: sp.build_session_policy(op_bad),
+            lambda: sp.build_session_policy(
+                observe_operation(), host_id=invented),
+            lambda: sp.build_session_policy_for_operation_id(
+                OP_A, host_id=invented),
+            lambda: sp.session_policy_resources(op_bad),
+        ]
+        for index, scenario in enumerate(scenarios):
+            with self.subTest(scenario=index):
+                with self.assertRaises(
+                        sp.SessionPolicyError) as caught:
+                    scenario()
+                self.assertEqual(caught.exception.code, "invalid-host-id")
 
     def test_policy_for_op_a_does_not_validate_for_op_b(self):
         policy_a = sp.build_session_policy(observe_operation(OP_A))
@@ -385,6 +425,35 @@ class IdentityIntersectionTests(unittest.TestCase):
                     arn("observability/host-agent/other-host/slot.json")]
         with self.assertRaises(sp.SessionPolicyError):
             sp.assert_policy_within_identity(widened, self.doc)
+
+    def test_manipulated_raw_identity_is_rejected(self):
+        # M-1: a raw {Version, Statement} identity is validated with
+        # iam._validate_executor_policy before any coverage check, so an
+        # identity manipulated to add ListBucket can never make an exact
+        # session policy validate as "within identity".
+        policy = sp.build_session_policy(observe_operation())
+        manipulated = copy.deepcopy(self.identity)
+        manipulated["Statement"].append({
+            "Sid": "ListAll", "Effect": "Allow",
+            "Action": "s3:ListBucket",
+            "Resource": "arn:aws:s3:::" + slot.BUCKET,
+            "Condition": {"StringEquals": {
+                "s3:ResourceAccount": slot.ACCOUNT}}})
+        with self.assertRaises(sp.SessionPolicyError) as caught:
+            sp.assert_policy_within_identity(policy, manipulated)
+        self.assertEqual(caught.exception.code,
+                         "identity-policy-unavailable")
+        with self.assertRaises(sp.SessionPolicyError) as caught:
+            sp.validate_session_policy(
+                policy, observe_operation(), identity_policy=manipulated)
+        self.assertEqual(caught.exception.code,
+                         "identity-policy-unavailable")
+        with self.assertRaises(sp.SessionPolicyError) as caught:
+            sp.build_session_policy(
+                observe_operation(), identity_policy=manipulated)
+        self.assertEqual(caught.exception.code,
+                         "identity-policy-unavailable")
+        self.assertNotIn("ListBucket", str(caught.exception))
 
     def test_iam_template_render_matches_runtime_builder(self):
         self.assertEqual(
@@ -670,6 +739,72 @@ class RuntimeIntegrationTests(unittest.TestCase):
                 self.assertNotIn(slot.receipt_key(HOST, OP_A), s3.objects)
                 self.assertFalse(local.consumed(OP_A))
                 self.assertIsNone(local.high_water())
+
+    def test_failed_factory_clears_previous_narrowed_clients(self):
+        # O-1: delivery 1 narrows ok; delivery 2's factory fails (raises,
+        # then -- after a fresh ok delivery -- returns None). Each
+        # blocked delivery must clear every executor store (and the
+        # stage client's) so nothing can reuse delivery 1/3's client.
+        publish(self.s3, observe_operation())
+        wrapper = DelegatingClient(self.s3)
+        mode = {"behavior": "ok"}
+
+        def factory(operation):
+            if mode["behavior"] == "raise":
+                raise RuntimeError(SECRET_SENTINEL)
+            if mode["behavior"] == "none":
+                return None
+            return wrapper
+
+        agent, _local, calls = make_agent(self.s3, self.root, factory)
+        stage_stub = types.SimpleNamespace(client=self.s3)
+        agent.stage = stage_stub
+        op_c = "e" * 64
+        op_d = "f" * 64
+
+        def assert_cleared():
+            self.assertIsNone(agent.approvals.client)
+            self.assertIsNone(agent.claims.client)
+            self.assertIsNone(agent.receipts.client)
+            self.assertIsNone(stage_stub.client)
+            self.assertIsNot(agent.approvals.client, wrapper)
+
+        def assert_narrowed():
+            self.assertIs(agent.approvals.client, wrapper)
+            self.assertIs(agent.claims.client, wrapper)
+            self.assertIs(agent.receipts.client, wrapper)
+            self.assertIs(stage_stub.client, wrapper)
+
+        first = agent.process(slot.SlotReader(self.s3, HOST).read())
+        self.assertEqual(first["state"], "succeeded")
+        assert_narrowed()
+
+        publish(self.s3, observe_operation(OP_B, sequence=2))
+        mode["behavior"] = "raise"
+        second = agent.process(slot.SlotReader(self.s3, HOST).read())
+        self.assertEqual(second["state"], "blocked")
+        self.assertEqual(second["reason"], "session-policy-unavailable")
+        self.assertFalse(second["executed"])
+        assert_cleared()
+        self.assertNotIn(slot.claim_key(HOST, OP_B), self.s3.objects)
+        self.assertNotIn(slot.receipt_key(HOST, OP_B), self.s3.objects)
+
+        publish(self.s3, observe_operation(op_c, sequence=3))
+        mode["behavior"] = "ok"
+        third = agent.process(slot.SlotReader(self.s3, HOST).read())
+        self.assertEqual(third["state"], "succeeded")
+        assert_narrowed()
+
+        publish(self.s3, observe_operation(op_d, sequence=4))
+        mode["behavior"] = "none"
+        fourth = agent.process(slot.SlotReader(self.s3, HOST).read())
+        self.assertEqual(fourth["state"], "blocked")
+        self.assertEqual(fourth["reason"], "session-policy-unavailable")
+        self.assertFalse(fourth["executed"])
+        assert_cleared()
+        self.assertNotIn(slot.claim_key(HOST, op_d), self.s3.objects)
+        self.assertNotIn(slot.receipt_key(HOST, op_d), self.s3.objects)
+        self.assertEqual(calls, [OP_A, op_c])
 
     def test_poll_signal_then_executor_exactly_once(self):
         publish(self.s3, observe_operation())
