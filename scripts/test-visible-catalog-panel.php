@@ -346,3 +346,52 @@ try {$funnelDecode($bad);throw new RuntimeException('accepted invalid candidate'
 $bad=$funnel;$bad['policy']['counts']['states']['blocked']=-1;
 try {$funnelDecode($bad);throw new RuntimeException('accepted invalid counts');} catch(InvalidArgumentException) {}
 echo "Commercial funnel view validation PASS\n";
+
+// FunnelPanel render hardening: bounded option lists, per-row isolation and long cursors.
+if (!function_exists('sanitize_text_field')) { function sanitize_text_field(string $text): string { return trim(strip_tags($text)); } }
+if (!function_exists('wp_unslash')) { function wp_unslash(mixed $value): mixed { return $value; } }
+if (!function_exists('sanitize_key')) { function sanitize_key(string $key): string { return strtolower((string)preg_replace('/[^a-z0-9_\-]/i','',$key)); } }
+$funnel=\Bakata\Core\Intelligence\FunnelPanel::class;
+$optionSlice=new ReflectionMethod($funnel,'optionSlice');
+$layers=[];
+for ($i=1;$i<=120;$i++) $layers[$i]=$i*10;
+$_GET=[];
+$capped=$optionSlice->invoke(null,$layers);
+ck(count($capped)===50 && array_key_first($capped)===1 && array_key_last($capped)===50);
+ck(count($layers)===120 && array_sum($layers)===array_sum(array_map(static fn(int $i): int=>$i*10,range(1,120))), 'cap must not change source counts');
+$_GET=['bk_options_all'=>'1'];
+ck($optionSlice->invoke(null,$layers)===$layers);
+$_GET=[];
+echo "Funnel option lists bounded without changing counts PASS\n";
+
+$payload=json_encode(['external_id'=>'96','sku'=>'025216','title'=>'Producto','display_price'=>7000,
+    'suggested_price'=>17000,'display_stock'=>3,'category'=>'Hogar','warehouse'=>'Bodega','store'=>'Tienda'],JSON_THROW_ON_ERROR);
+$validRow=['identity'=>hash('sha256',json_encode(['Tienda','96'],JSON_THROW_ON_ERROR)),
+    'observed_at'=>gmdate('Y-m-d\TH:i:s',$now).'.000Z','digest'=>hash('sha256',$payload),'payload'=>$payload];
+$isolate=new ReflectionMethod($funnel,'observedRowOrUnavailable');
+$ok=$isolate->invoke(null,$validRow,$now);
+ck(!isset($ok['unavailable']) && $ok['status']==='review' && $ok['title']==='Producto' && $ok['stock']===3);
+$badDigest=$validRow;$badDigest['digest']=str_repeat('c',64);
+$bad=$isolate->invoke(null,$badDigest,$now);
+ck(($bad['unavailable']??false)===true && $bad['identity']===$validRow['identity']
+    && $bad['reason']==='Digest de observación no coincide');
+$sparsePayload=json_encode(['external_id'=>'96','store'=>'Tienda'],JSON_THROW_ON_ERROR);
+$sparseRow=['identity'=>hash('sha256',json_encode(['Tienda','96'],JSON_THROW_ON_ERROR)),
+    'observed_at'=>gmdate('Y-m-d\TH:i:s',$now).'.000Z','digest'=>hash('sha256',$sparsePayload),'payload'=>$sparsePayload];
+set_error_handler(static function(int $severity,string $message): bool { throw new ErrorException($message,0,$severity); });
+try { $sparse=$isolate->invoke(null,$sparseRow,$now); } finally { restore_error_handler(); }
+ck(($sparse['unavailable']??false)===false && $sparse['stock']===null && $sparse['display_price']===null
+    && in_array('stock-unknown',$sparse['flags'],true) && in_array('category-missing',$sparse['flags'],true));
+echo "Funnel observed row isolation and missing-key defaults PASS\n";
+
+$stage2Params=new ReflectionMethod($funnel,'stage2Params');
+$tuple=['layer'=>4,'opportunity'=>'0.123456','confidence'=>'0.654321','risk'=>'0.111111',
+    'store'=>str_repeat('😀',512),'external_id'=>str_repeat('9',30),'identity'=>str_repeat('a',64)];
+$longCursor=rtrim(strtr(base64_encode(json_encode($tuple,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)),'+/','-_'),'=');
+ck(strlen($longCursor)>1024 && strlen($longCursor)<=4096);
+$_GET=['bk_stage2_cursor'=>$longCursor];
+ck($stage2Params->invoke(null)['cursor']===$longCursor);
+$_GET=['bk_stage2_cursor'=>str_repeat('a',4097)];
+ck($stage2Params->invoke(null)['cursor']==='');
+$_GET=[];
+echo "Funnel long stage-2 cursor preserved within bound PASS\n";
