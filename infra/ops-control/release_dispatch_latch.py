@@ -9,6 +9,7 @@ import hashlib
 import re
 import secrets
 
+import release_dual_approval as dual
 import release_ledger as ledger
 import release_receipt_transport as transport
 import release_request_api as requests
@@ -36,6 +37,17 @@ PREFLIGHT_MAX_BYTES = 8192
 CLOSEOUT_SCHEMA = "bakata-control-dispatch-closeout-v1"
 FAILURE_CLOSEOUT_SCHEMA = "bakata-control-dispatch-closeout-failed-no-effect-v1"
 FAILURE_OUTCOME = "failed-verified-no-effect"
+# Third terminal outcome in the same create-only slot, for the one case
+# where the pre-send baseline is irreconstructible. It proves failure of the
+# attempt and insufficiency of the historical evidence only; it carries no
+# receipt/success fields and no proven historical interval, never enters
+# the success ledger and never by itself grants a successor.
+EXTRA_CLOSEOUT_SCHEMA = (
+    "bakata-control-dispatch-closeout-failed-insufficient-evidence-v1")
+EXTRA_OUTCOME = "failed-insufficient-evidence"
+EXTRA_ATTEMPT_STATUS = "FAILED"
+EXTRA_EVIDENCE_STATUS = "INSUFFICIENT"
+EXTRA_HISTORICAL_NO_EFFECT = "not-established"
 SCHEMA = "bakata-control-prod-dispatch-latch-v1"
 COMMAND = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 ETAG = re.compile(r'"[0-9a-f]{32}"')
@@ -61,6 +73,19 @@ FAILURE_CLOSEOUT_FIELDS = frozenset((
     "verifier_id", "verifier_attestation", "owner_id", "owner_attestation",
     "exclusion_epoch", "interval_start", "interval_end", "failure_reason",
     "closed_at", "execution_authorized"))
+EXTRA_CLOSEOUT_FIELDS = frozenset((
+    "schema", "outcome", "attempt_status", "evidence_status",
+    "historical_no_effect", "correlation_id", "generation", "command_id",
+    "latch_version_id", "latch_etag", "latch_sha256",
+    "manifest_key", "manifest_version_id", "manifest_sha256",
+    "baseline_decision_sha256", "current_evidence_sha256",
+    "current_decision_sha256", "ssm_status", "ssm_response_code",
+    "verifier_id", "verifier_key_id", "verifier_fingerprint",
+    "verifier_signature_b64", "owner_id", "owner_key_id",
+    "owner_fingerprint", "owner_signature_b64",
+    "exclusion_epoch", "t_corte", "failure_reason", "closed_at",
+    "execution_authorized"))
+EXTRA_SIGNATURE_FIELDS = ("verifier_signature_b64", "owner_signature_b64")
 FAILURE_REASON = re.compile(r"[a-z0-9-]{1,40}")
 # An attestation is a 64-hex binding to an external signature check. This
 # module cannot verify a cryptographic signature (no keys are pinned here):
@@ -77,6 +102,23 @@ class Blocked(RuntimeError):
 
 def _hex(value):
     return requests._matches(value, requests.CID)
+
+
+def generate_successor_nonce():
+    """Mint a successor nonce with a CSPRNG on the dispatcher side.
+
+    The extraordinary reservation is dual-signed over its canonical payload,
+    so the nonce must be minted *before* signing and bound into that payload;
+    minting a fresh nonce at CAS time (as the ordinary path does) would
+    invalidate both signatures. The coordinator's
+    ``prepare_extraordinary_reservation`` calls this generator, records a
+    content-addressed mint blob in the dossier, and only then may the
+    approvers sign. Approvers therefore sign the nonce but never choose it.
+    """
+    nonce = secrets.token_hex(32)
+    if not _hex(nonce):
+        raise Blocked("latch-invalid")
+    return nonce
 
 
 def _stamp(now):
@@ -217,6 +259,82 @@ def _validate_failure_closeout(row):
     if not started <= ended <= closed:
         raise Blocked("closeout-invalid")
     return row
+
+
+def _signature_shape(value):
+    import base64
+    if (not isinstance(value, str) or requests._matches(value, ATTESTATION)):
+        raise Blocked("closeout-invalid")
+    try:
+        decoded = base64.b64decode(value, validate=True)
+    except Exception:
+        raise Blocked("closeout-invalid") from None
+    if len(decoded) != 64 or base64.b64encode(decoded).decode() != value:
+        raise Blocked("closeout-invalid")
+    return value
+
+
+def _validate_extraordinary_closeout(row):
+    """Third outcome: failed attempt, insufficient historical evidence.
+
+    Closed schema with no receipt/success fields and no proven interval.
+    Signatures are shape-checked here; cryptographic verification against
+    keys pinned outside the dossier happens in
+    ``closeout_failed_insufficient_evidence`` and in the coordinator, never
+    through an opaque 64-hex attestation.
+    """
+    if (type(row) is not dict or set(row) != EXTRA_CLOSEOUT_FIELDS
+            or row.get("schema") != EXTRA_CLOSEOUT_SCHEMA
+            or row.get("outcome") != EXTRA_OUTCOME
+            or row.get("attempt_status") != EXTRA_ATTEMPT_STATUS
+            or row.get("evidence_status") != EXTRA_EVIDENCE_STATUS
+            or row.get("historical_no_effect") != EXTRA_HISTORICAL_NO_EFFECT
+            or row.get("execution_authorized") is not False
+            or not _hex(row.get("correlation_id"))
+            or not _hex(row.get("latch_sha256"))
+            or not _hex(row.get("manifest_sha256"))
+            or not _hex(row.get("baseline_decision_sha256"))
+            or not _hex(row.get("current_evidence_sha256"))
+            or not _hex(row.get("current_decision_sha256"))
+            or row.get("ssm_status") != "failed"
+            or type(row.get("ssm_response_code")) is not int
+            or row.get("ssm_response_code") != 2
+            or row.get("generation") != 15
+            or not requests._positive(row.get("exclusion_epoch"))
+            or not requests._matches(row.get("command_id"), COMMAND)
+            or not requests._matches(row.get("latch_etag"), ETAG)
+            or not requests._matches(row.get("verifier_id"), requests.SUB)
+            or not requests._matches(row.get("owner_id"), requests.SUB)
+            or row.get("verifier_id") == row.get("owner_id")
+            or not requests._matches(row.get("verifier_key_id"), dual.KEY_ID)
+            or not requests._matches(row.get("owner_key_id"), dual.KEY_ID)
+            or not _hex(row.get("verifier_fingerprint"))
+            or not _hex(row.get("owner_fingerprint"))
+            or row.get("verifier_fingerprint") == row.get("owner_fingerprint")
+            or not requests._matches(row.get("failure_reason"), FAILURE_REASON)):
+        raise Blocked("closeout-invalid")
+    _signature_shape(row.get("verifier_signature_b64"))
+    _signature_shape(row.get("owner_signature_b64"))
+    _version(row.get("latch_version_id"))
+    _version(row.get("manifest_version_id"))
+    _recovery_key(row.get("manifest_key"), row["correlation_id"])
+    expected_key = (RECOVERY_PREFIX + row["correlation_id"] + "/manifests/"
+                    + row["manifest_sha256"] + ".json")
+    if row["manifest_key"] != expected_key:
+        raise Blocked("closeout-invalid")
+    corte = _canonical_time(row.get("t_corte"))
+    closed = _canonical_time(row.get("closed_at"))
+    if corte > closed:
+        raise Blocked("closeout-invalid")
+    return row
+
+
+def extraordinary_closeout_payload(row):
+    """Canonical payload both signers sign: the row minus its signatures."""
+    if type(row) is not dict:
+        raise Blocked("closeout-invalid")
+    return {key: value for key, value in row.items()
+            if key not in EXTRA_SIGNATURE_FIELDS}
 
 
 def _validate_preflight(preflight, *, sha=None, now=None, updated_at=None):
@@ -521,9 +639,11 @@ class DispatchLatch:
                 raise Blocked("closeout-invalid")
             parsed = requests._json(raw)
             # Discriminate only by schema. The success reader stays exactly
-            # v1; a legacy reader rejects the failure schema as invalid.
+            # v1; a legacy reader rejects both failure schemas as invalid.
             if type(parsed) is dict and parsed.get("schema") == FAILURE_CLOSEOUT_SCHEMA:
                 row = _validate_failure_closeout(parsed)
+            elif type(parsed) is dict and parsed.get("schema") == EXTRA_CLOSEOUT_SCHEMA:
+                row = _validate_extraordinary_closeout(parsed)
             else:
                 row = _validate_closeout(parsed)
             if requests._canonical(row) != raw:
@@ -796,12 +916,240 @@ class DispatchLatch:
             raise Blocked("closeout-reconciliation-required") from None
         return dict(result, version_id=version)
 
+    def _read_extraordinary_manifest_pin(self, manifest_key, manifest_version,
+                                         manifest_sha256, *,
+                                         correlation_id, epoch):
+        """Verify a pinned content-addressed cut manifest (never manifest.json)."""
+        import release_recovery as recovery
+        version = _version(manifest_version)
+        if not _hex(manifest_sha256):
+            raise Blocked("closeout-invalid")
+        manifest = _recovery_key(manifest_key, correlation_id)
+        if manifest != recovery.extra_manifest_key(correlation_id,
+                                                   manifest_sha256):
+            raise Blocked("closeout-invalid")
+        body = None
+        try:
+            obj = self.client.get_object(Bucket=requests.BUCKET, Key=manifest,
+                        VersionId=version, ExpectedBucketOwner=requests.ACCOUNT,
+                        ChecksumMode="ENABLED")
+            body = obj["Body"]
+            size = obj.get("ContentLength")
+            if (obj.get("VersionId") != version or obj.get("DeleteMarker") is True
+                    or obj.get("ContentType") != "application/json"
+                    or obj.get("ServerSideEncryption") != "AES256"
+                    or type(size) is not int or not 0 < size <= requests.MAX_BYTES):
+                raise ValueError("invalid-manifest")
+            raw = body.read(requests.MAX_BYTES + 1)
+            if (type(raw) is not bytes or len(raw) != size
+                    or obj.get("ChecksumSHA256") != requests._checksum(raw)
+                    or hashlib.sha256(raw).hexdigest() != manifest_sha256):
+                raise ValueError("invalid-manifest")
+            parsed = recovery.validate_extraordinary_manifest(requests._json(raw))
+            if (recovery._raw(parsed) != raw or parsed["kind"] != "cut"
+                    or parsed["correlation_id"] != correlation_id
+                    or parsed["epoch"] != epoch):
+                raise ValueError("invalid-manifest")
+            return parsed
+        except Blocked:
+            raise
+        except Exception:
+            raise Blocked("recovery-manifest-unverified") from None
+        finally:
+            if body is not None:
+                body.close()
+
+    def closeout_failed_insufficient_evidence(
+            self, claim, *, manifest_key, manifest_version_id, manifest_sha256,
+            baseline_decision, current_evidence, current_decision,
+            verifier_approval, owner_approval, approval_verifier=None,
+            pinned_keys=None, expected_owner_id=None, exclusion_epoch,
+            t_corte, failure_reason, now):
+        """Record the third terminal outcome in the shared create-only slot.
+
+        Only for the exact Gen15 ``command-recorded`` claim. The baseline
+        decision must pin this latch and conclude irreconstructible; the
+        current evidence must evaluate to ``current-state-verified`` over
+        the same digest and share ``t_corte``; the cut manifest is read
+        pinned by version/digest. Owner and verifier approvals are real
+        Ed25519 records verified against keys pinned outside the dossier
+        (``pinned_keys`` / injectable ``approval_verifier``); opaque hex
+        attestations, one signer, or two signatures of one person/key all
+        block. This never rewrites the latch, never enters the success
+        ledger and never by itself grants a successor.
+        """
+        import release_recovery as recovery
+        if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
+            raise Blocked("invalid-claim")
+        row = _validate(claim["row"])
+        current = self.inspect()
+        if current != claim:
+            raise Blocked("stale-claim")
+        if (row["generation"] != 15 or row["phase"] != "command-recorded"
+                or not requests._matches(row["command_id"], COMMAND)):
+            raise Blocked("invalid-closeout-phase")
+        if (not requests._positive(exclusion_epoch)
+                or not requests._matches(failure_reason, FAILURE_REASON)
+                or pinned_keys is None
+                or (expected_owner_id is not None
+                    and not requests._matches(expected_owner_id,
+                                              requests.SUB))):
+            raise Blocked("closeout-invalid")
+        try:
+            baseline = recovery.validate_baseline_decision(baseline_decision)
+            evidence = recovery._validate_current_evidence(current_evidence)
+            decision = recovery.validate_current_decision(current_decision)
+        except (ValueError, TypeError, KeyError):
+            raise Blocked("closeout-invalid") from None
+        if decision != recovery.evaluate_current_state(evidence) \
+                or decision["decision"] != "current-state-verified":
+            raise Blocked("closeout-invalid")
+        if (baseline["correlation_id"] != row["correlation_id"]
+                or baseline["generation"] != row["generation"]
+                or baseline["latch_version_id"] != claim["version_id"]
+                or baseline["latch_etag"] != claim["etag"]
+                or baseline["latch_sha256"] != hashlib.sha256(
+                    requests._canonical(row)).hexdigest()
+                or evidence["latch"]["generation"] != row["generation"]
+                or evidence["latch"]["correlation_id"] != row["correlation_id"]
+                or evidence["latch"]["command_id"] != row["command_id"]
+                or evidence["latch"]["phase"] != row["phase"]
+                or evidence["latch"]["etag_pinned"] is not True
+                or evidence["latch"]["generation_current"] is not True
+                or evidence["latch"]["clock_regressed"] is not False
+                or evidence["receipt_absence"]["present"] is not False
+                or evidence["closeout_absence"]["present"] is not False):
+            raise Blocked("closeout-invalid")
+        now_text = _stamp(now)
+        corte_text = _time_text(t_corte)
+        if evidence["t_corte"] != corte_text:
+            raise Blocked("closeout-invalid")
+        if not (dt.datetime.fromisoformat(row["updated_at"])
+                <= dt.datetime.fromisoformat(corte_text)
+                <= dt.datetime.fromisoformat(now_text)):
+            raise Blocked("closeout-invalid")
+        manifest = _recovery_key(manifest_key, row["correlation_id"])
+        result = {"schema": EXTRA_CLOSEOUT_SCHEMA, "outcome": EXTRA_OUTCOME,
+                  "attempt_status": EXTRA_ATTEMPT_STATUS,
+                  "evidence_status": EXTRA_EVIDENCE_STATUS,
+                  "historical_no_effect": EXTRA_HISTORICAL_NO_EFFECT,
+                  "correlation_id": row["correlation_id"],
+                  "generation": row["generation"],
+                  "command_id": row["command_id"],
+                  "latch_version_id": claim["version_id"],
+                  "latch_etag": claim["etag"],
+                  "latch_sha256": hashlib.sha256(
+                      requests._canonical(row)).hexdigest(),
+                  "manifest_key": manifest,
+                  "manifest_version_id": _version(manifest_version_id),
+                  "manifest_sha256": manifest_sha256,
+                  "baseline_decision_sha256": hashlib.sha256(
+                      requests._canonical(baseline)).hexdigest(),
+                  "current_evidence_sha256": decision["evidence_sha256"],
+                  "current_decision_sha256": hashlib.sha256(
+                      requests._canonical(decision)).hexdigest(),
+                  "ssm_status": evidence["ssm"]["status"],
+                  "ssm_response_code": evidence["ssm"]["response_code"],
+                  # Identity/key fields are bound into the signed payload;
+                  # they are copied from the approval records themselves.
+                  "verifier_id": verifier_approval.get("signer_id")
+                  if type(verifier_approval) is dict else None,
+                  "verifier_key_id": verifier_approval.get("key_id")
+                  if type(verifier_approval) is dict else None,
+                  "verifier_fingerprint": verifier_approval.get("fingerprint")
+                  if type(verifier_approval) is dict else None,
+                  "verifier_signature_b64": "",
+                  "owner_id": owner_approval.get("signer_id")
+                  if type(owner_approval) is dict else None,
+                  "owner_key_id": owner_approval.get("key_id")
+                  if type(owner_approval) is dict else None,
+                  "owner_fingerprint": owner_approval.get("fingerprint")
+                  if type(owner_approval) is dict else None,
+                  "owner_signature_b64": "",
+                  "exclusion_epoch": exclusion_epoch,
+                  "t_corte": corte_text, "failure_reason": failure_reason,
+                  "closed_at": now_text, "execution_authorized": False}
+        try:
+            owner_checked, verifier_checked = dual.verify_dual(
+                owner_approval, verifier_approval,
+                expected_payload_sha256=dual.payload_sha256(
+                    extraordinary_closeout_payload(result)),
+                owner_purpose=dual.PURPOSE_CLOSEOUT_OWNER,
+                verifier_purpose=dual.PURPOSE_CLOSEOUT_VERIFIER,
+                pinned_keys=pinned_keys, verifier=approval_verifier,
+                now=now_text)
+        except dual.ApprovalBlocked:
+            raise Blocked("closeout-invalid") from None
+        if verifier_checked["signer_id"] != baseline["verifier_id"]:
+            raise Blocked("closeout-invalid")
+        # The signing owner must be the owner identity bound into the
+        # recovery claim authorization, never an arbitrary pinned owner key.
+        if (expected_owner_id is not None
+                and owner_checked["signer_id"] != expected_owner_id):
+            raise Blocked("closeout-invalid")
+        for checked in (owner_checked, verifier_checked):
+            if not (dt.datetime.fromisoformat(corte_text)
+                    <= dt.datetime.fromisoformat(checked["signed_at"])
+                    <= dt.datetime.fromisoformat(now_text)):
+                raise Blocked("closeout-invalid")
+        result.update({
+            "verifier_id": verifier_checked["signer_id"],
+            "verifier_key_id": verifier_checked["key_id"],
+            "verifier_fingerprint": verifier_checked["fingerprint"],
+            "verifier_signature_b64": verifier_checked["signature_b64"],
+            "owner_id": owner_checked["signer_id"],
+            "owner_key_id": owner_checked["key_id"],
+            "owner_fingerprint": owner_checked["fingerprint"],
+            "owner_signature_b64": owner_checked["signature_b64"]})
+        _validate_extraordinary_closeout(result)
+        self._read_extraordinary_manifest_pin(
+            manifest, manifest_version_id, manifest_sha256,
+            correlation_id=row["correlation_id"], epoch=exclusion_epoch)
+        existing = self.read_closeout(row["correlation_id"])
+        if existing is not None:
+            if existing.get("schema") != EXTRA_CLOSEOUT_SCHEMA:
+                raise Blocked("closeout-conflict")
+            if any(existing[key] != result[key]
+                   for key in EXTRA_CLOSEOUT_FIELDS - {"closed_at"}):
+                raise Blocked("closeout-conflict")
+            return existing
+        raw = requests._canonical(result)
+        checksum = requests._checksum(raw)
+        try:
+            written = self.client.put_object(
+                Bucket=requests.BUCKET, Key=self._closeout_key(row["correlation_id"]),
+                Body=raw, ExpectedBucketOwner=requests.ACCOUNT,
+                ContentType="application/json", ServerSideEncryption="AES256",
+                ChecksumAlgorithm="SHA256", ChecksumSHA256=checksum,
+                IfNoneMatch="*")
+            version = _version(written.get("VersionId"))
+            if (written.get("ChecksumSHA256") != checksum
+                    or written.get("ServerSideEncryption") != "AES256"):
+                raise ValueError("invalid-closeout")
+        except Exception:
+            raise Blocked("closeout-reconciliation-required") from None
+        return dict(result, version_id=version)
+
     def reserve(self, correlation_id, *, version_id, request_sha256,
                 run_id, run_attempt, now, preflight=None,
-                recovery_pin=None, recovery_dossier=None):
+                recovery_pin=None, recovery_dossier=None,
+                extraordinary_reservation=None, extraordinary_dossier=None,
+                extraordinary_approval_verifier=None,
+                extraordinary_pinned_keys=None):
         # No caller-supplied reservation bytes or latest-version substitution.
         if not all(requests._positive(x) for x in (run_id, run_attempt)):
             raise Blocked("invalid-run")
+        extraordinary = (extraordinary_reservation is not None
+                         or extraordinary_dossier is not None
+                         or extraordinary_approval_verifier is not None
+                         or extraordinary_pinned_keys is not None)
+        if extraordinary and (recovery_pin is not None
+                              or recovery_dossier is not None):
+            raise Blocked("target-held")
+        if extraordinary and (extraordinary_reservation is None
+                              or extraordinary_dossier is None
+                              or extraordinary_pinned_keys is None):
+            raise Blocked("target-held")
         reservation = self.read_reservation(correlation_id, version_id=version_id,
                                             request_sha256=request_sha256)
         previous = self.inspect()
@@ -809,6 +1157,12 @@ class DispatchLatch:
         if recovering and (previous is None or previous["row"]["phase"] not in (
                 "command-recorded", "reconciliation-required")):
             raise Blocked("target-held")
+        if extraordinary and (previous is None
+                              or previous["row"]["phase"] != "command-recorded"
+                              or previous["row"]["generation"] != 15):
+            raise Blocked("target-held")
+        extra_contract = None
+        extra_coordinator = None
         if previous is not None:
             old = previous["row"]
             if old["phase"] != "cancelled-before-send":
@@ -817,6 +1171,8 @@ class DispatchLatch:
                         or closed["command_id"] != old["command_id"]):
                     raise Blocked("target-held")
                 if closed.get("schema") == FAILURE_CLOSEOUT_SCHEMA:
+                    if extraordinary:
+                        raise Blocked("target-held")
                     # The failed attempt stays preserved as a historical
                     # version. Succession is allowed only from the exact
                     # predecessor that the committed recovery decision binds.
@@ -835,22 +1191,82 @@ class DispatchLatch:
                     from release_recovery_coordinator import RecoveryCoordinator
                     coordinator = RecoveryCoordinator(store=self, dossier=recovery_dossier)
                     coordinator.require_successor(recovery_pin, predecessor=previous, closeout=closed)
-                elif recovering:
+                elif closed.get("schema") == EXTRA_CLOSEOUT_SCHEMA:
+                    # Third rule, only for this exact L15: terminal failure,
+                    # a decided irreconstructible baseline, complete current
+                    # reconciliation (verified by the coordinator chain) and
+                    # dual Ed25519 approval of this one successor. The
+                    # ordinary recovery pin is never an alternative here.
+                    if not extraordinary:
+                        raise Blocked("target-held")
+                    if (old["generation"] != 15
+                            or old["phase"] != "command-recorded"
+                            or run_attempt != 1
+                            or closed["latch_version_id"] != previous["version_id"]
+                            or closed["latch_etag"] != previous["etag"]
+                            or closed["latch_sha256"] != hashlib.sha256(
+                                requests._canonical(old)).hexdigest()):
+                        raise Blocked("target-held")
+                    if preflight is None:
+                        raise Blocked("preflight-required")
+                    if (type(extraordinary_reservation) is not dict
+                            or set(extraordinary_reservation) != {
+                                "case_pin", "reservation_pin"}):
+                        raise Blocked("target-held")
+                    from release_recovery_coordinator import RecoveryCoordinator
+                    extra_coordinator = RecoveryCoordinator(
+                        store=self, dossier=extraordinary_dossier,
+                        approval_verifier=extraordinary_approval_verifier,
+                        pinned_keys=extraordinary_pinned_keys)
+                    extra_contract = extra_coordinator.require_extraordinary_successor(
+                        extraordinary_reservation["case_pin"],
+                        predecessor=previous, closeout=closed,
+                        reservation_pin=extraordinary_reservation["reservation_pin"],
+                        successor_correlation_id=correlation_id,
+                        run_id=run_id, run_attempt=run_attempt,
+                        intake_version_id=version_id,
+                        intake_request_sha256=request_sha256,
+                        preflight=preflight, now=now)
+                elif recovering or extraordinary:
                     raise Blocked("target-held")
             if (old["correlation_id"] == reservation["correlation_id"]
                     or old["run_id"] == run_id):
                 raise Blocked("request-already-seen")
+        if extraordinary and extra_contract is None:
+            raise Blocked("target-held")
+        # Extraordinary nonce: minted dispatcher-side by
+        # ``generate_successor_nonce`` *before* dual signing and recorded in
+        # the dossier mint blob (see the coordinator), so the signed
+        # reservation payload already binds it. It is deliberately not
+        # re-minted here: that would break both signatures. Non-reuse
+        # against the predecessor row is enforced below.
         row = {"schema": SCHEMA, "target": "production",
                "correlation_id": reservation["correlation_id"],
                "request_sha256": hashlib.sha256(requests._canonical(reservation)).hexdigest(),
                "generation": 1 if previous is None else previous["row"]["generation"]+1,
-               "nonce": secrets.token_hex(32), "run_id": run_id, "run_attempt": run_attempt,
+               "nonce": (extra_contract["successor_nonce"] if extraordinary
+                         else secrets.token_hex(32)),
+               "run_id": run_id, "run_attempt": run_attempt,
                "phase": "reserved", "command_id": None, "updated_at": _stamp(now),
                "execution_authorized": False}
-        # Persist the one-time admission before the target CAS. Both writes
-        # are independently conditional; a loser cannot claim the target.
-        self._admit_once(row, version_id, preflight=preflight,
-                         sha=reservation["sha"], now=now)
+        _validate(row)
+        if extraordinary and (row["generation"] != 16
+                              or row["nonce"] == previous["row"]["nonce"]):
+            raise Blocked("target-held")
+        # Persist the one-time admission (v2 with preflight) before any
+        # target CAS, then consume the extraordinary grant in the dossier
+        # chain, and only then perform the single If-Match CAS on the exact
+        # current L15 ETag. No If-None-Match is ever used on the latch here,
+        # no stale ETag is refreshed and a lost CAS response never retries.
+        admission = self._admit_once(row, version_id, preflight=preflight,
+                                     sha=reservation["sha"], now=now)
+        if extraordinary:
+            extra_coordinator.consume_extraordinary_reservation(
+                extraordinary_reservation["case_pin"],
+                reservation_pin=extraordinary_reservation["reservation_pin"],
+                admission_version_id=admission["version_id"],
+                admission_sha256=admission["sha256"],
+                successor_correlation_id=correlation_id, now=now)
         return self._write(row, previous)
 
     def advance(self, claim, phase, *, now, command_id=None):

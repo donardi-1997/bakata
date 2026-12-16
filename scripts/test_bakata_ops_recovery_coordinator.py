@@ -132,9 +132,20 @@ class FakeS3:
         if self.list_fail:
             raise TimeoutError("list")
         prefix = kw["Prefix"]
-        rows = [dict(row, Key=key) for key, versions in self.versions.items()
-                if key.startswith(prefix) for row in versions]
-        return {"Prefix": prefix, "IsTruncated": False, "Versions": rows}
+        versions = []
+        markers = []
+        for key, rows in self.versions.items():
+            if not key.startswith(prefix):
+                continue
+            for row in rows:
+                entry = dict(row, Key=key)
+                if row.get("DeleteMarker") is True:
+                    markers.append(entry)
+                else:
+                    versions.append(entry)
+        return {"Prefix": prefix, "IsTruncated": False,
+                "Versions": versions, "DeleteMarkers": markers,
+                "CommonPrefixes": []}
 
 
 class Harness:

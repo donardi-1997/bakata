@@ -183,3 +183,38 @@ The coordinator suite covers interruption at claim, the attestation event CAS
 and closeout. After a crash at the attestation CAS, the same event is recovered
 with no grant and no additional write. The ledger suite exercises the storage
 crash matrix, including admission and latch CAS at succession.
+
+## BCO-13d — Extraordinary Gen15 → Gen16 succession (offline, not activated)
+
+When the pre-send baseline is decided irreconstructible, the same
+create-only closeout slot admits a third terminal outcome,
+`failed-insufficient-evidence` (schema
+`bakata-control-dispatch-closeout-failed-insufficient-evidence-v1`):
+`attempt_status=FAILED`, `evidence_status=INSUFFICIENT`,
+`historical_no_effect=not-established`, `execution_authorized=false`, no
+receipt/success fields and no proven historical interval. It never enters
+the success ledger and by itself grants nothing. Readers discriminate by
+schema; a success-only reader rejects it. The PNE outcome, its evaluator
+and `_require_baseline` are unchanged: a current snapshot is never a
+historical baseline and a v1 admission is never filled.
+
+Succession is a separate typed, create-only grant,
+`extraordinary-successor-reservation`, bound to one concrete Gen16 plan
+(exact `L15` and `C15` by version/digest, cut and revalidation manifests,
+epoch/challenge, window, single transport, new CID/nonce/run/attempt/
+artifact and v2 admission). `reserve()` accepts it only for that exact
+Gen15 `command-recorded` row, after a consumed attempt event and with
+`If-Match` on the exact L15 ETag; Gen15 stays byte-for-byte readable by
+its `VersionId`. The successor nonce is minted dispatcher-side with a
+CSPRNG before dual signing and recorded as a dossier mint blob; the grant
+rejects any nonce without that blob, and `reserve()` uses the signed
+nonce rather than re-minting at CAS time. Owner and verifier approvals
+are real Ed25519 records verified against public keys pinned outside the
+dossier (distinct purposes per act and role), and the signing owner must
+equal the claim authorization `owner_id` in both acts; opaque hex
+attestations, one signer, or two signatures of one person/key fail
+closed. See
+`docs/bakata-gen16-extraordinary-succession.md` for the A1 coordination
+contract, the fencing inventory (document only, not executed) and the
+declared gaps. No AWS, SSM send, PROD host, latch CAS or Deny change was
+executed by this increment.
