@@ -75,7 +75,8 @@ try {
     $ck($rowA['category']==='Hogar áéí 🎪, Camping','accented/emoji category round-trips through VARCHAR(512)');
     $ck($rowA['provider_key']==='1','provider_key prefers supplier_store_id');
     $recordA=json_decode((string)$rowA['record_payload'],true,12,JSON_THROW_ON_ERROR);
-    $ck($recordA['title']==='Lámpara áéí 😀'&&$recordA['store']==='Tienda áéí 🚀'&&$recordA['commercial_authorized']===false,'accented/emoji title and provider/store round-trip through record_payload');
+    $payloadA=json_decode($bySku['PREQUAL-A1']['payload'],true,12,JSON_THROW_ON_ERROR);
+    $ck($payloadA['title']==='Lámpara áéí 😀'&&$recordA['store']==='Tienda áéí 🚀'&&$recordA['commercial_authorized']===false,'accented/emoji title (catalog payload) and store round-trip (record_payload)');
     $ck($store->getResult($idB)['status']==='descartado_temporal'&&$store->getResult($idB)['primary_reason']==='stock_cero','stock-zero row discarded');
     $ck($store->getResult($idC)['status']==='en_observacion'&&$store->getResult($idC)['primary_reason']==='stock_bajo','low-stock row observed');
     $ck($store->getResult($idD)['status']==='en_observacion'&&$store->getResult($idD)['primary_reason']==='precio_mostrado_ausente','missing-price row observed');
