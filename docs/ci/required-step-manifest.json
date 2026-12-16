@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "6df9ae177378b248d73140d9681b90bf403c43bceb063b337cf0075331b540b9",
+  "ci_workflow_sha256": "288288dcd23ae79c00116cb095717d5f6156be65ab1e82e9dc91889b88f405bb",
   "required_steps": [
     "Installed runtime wrapper — native isolated transaction and rollback",
     "Intelligence acquisition — offline deterministic DOM fixture",
@@ -76,6 +76,7 @@
     "Experiment sales — isolated WooCommerce read-only export",
     "Webhook receipts — isolated MariaDB uniqueness tests",
     "Mercado Pago webhook inbox - isolated MariaDB dedupe, lease and retry tests",
+    "Commercial prequalification — isolated MariaDB persistence tests",
     "Mercado Pago reconciler — pinned plugin runtime correlation contract",
     "Dropify offline tools — syntax and quarantine callbacks",
     "Dropify credential vault — authenticated encryption",

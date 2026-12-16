@@ -539,6 +539,12 @@ jobs:
         run: |
           php -l scripts/test-mp-webhook-queue-ci.php
           docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-mp-webhook-queue-ci.php)"
+      - name: Commercial prequalification — isolated MariaDB persistence tests
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-commercial-prequalification-persistence-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-commercial-prequalification-persistence-ci.php)"
       - name: Dropify reservation — concurrent isolated MariaDB claimants
         run: |
           docker compose run --rm -T --no-deps -e BAKATA_CI_FIXTURES=1 -v "$PWD:/bakata-ci:ro" --entrypoint sh cli /bakata-ci/scripts/test-dropify-reservation-ci.sh
@@ -1500,6 +1506,12 @@ jobs:
         run: |
           php -l scripts/test-mp-webhook-queue-ci.php
           docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-mp-webhook-queue-ci.php)"
+      - name: Commercial prequalification — isolated MariaDB persistence tests
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-commercial-prequalification-persistence-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-commercial-prequalification-persistence-ci.php)"
       - name: Dropify reservation — concurrent isolated MariaDB claimants
         run: |
           docker compose run --rm -T --no-deps -e BAKATA_CI_FIXTURES=1 -v "$PWD:/bakata-ci:ro" --entrypoint sh cli /bakata-ci/scripts/test-dropify-reservation-ci.sh
