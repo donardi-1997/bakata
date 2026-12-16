@@ -306,6 +306,473 @@ def dispatch_and_watch(workflow, ref, request_id=None):
     watch_run(workflow, ref, expected_sha, selected["id"], request_id)
 
 
+# --- Bounded failed-jobs rerun (`bci.py rerun`) ---
+# Exit codes: 0 = eligible dry-run, rerun dispatched, or watched attempt succeeded;
+# 3 = refused by fail-closed classification/policy; 4 = rerun dispatch/watch unconfirmed.
+RERUN_REFUSED_EXIT = 3
+RERUN_NOT_CONFIRMED_EXIT = 4
+RERUN_GH_TIMEOUT = 60
+RERUN_LOG_TIMEOUT = 120
+RERUN_WORKFLOWS = frozenset({
+    "Foundation checks", "BCI nightly extended validation", "ci.yml", "bci-nightly.yml",
+})
+GATE_JOB_NAMES = frozenset({"checks", "serial_control_gate"})
+FAILED_CONCLUSIONS = frozenset({
+    "failure", "timed_out", "cancelled", "startup_failure", "action_required", "stale",
+})
+EXTERNAL_STEP_PATTERNS = (
+    r"\binstall(?:s|ing|ation)?\b",
+    r"\bsetup\b",
+    r"\bprovision(?:s|ed|ing)?\b",
+    r"\bdownload(?:s|ed|ing)?\b",
+    r"\bcheckout\b",
+    r"\bapt-get\b",
+)
+CODE_STEP_PATTERNS = (
+    r"\btests?\b",
+    r"\btesting\b",
+    r"\bbuild(?:s|ing)?\b",
+    r"\blint(?:er|ing|s)?\b",
+    r"\bcompil(?:e|es|ed|ing|ation)\b",
+    r"\bpytest\b",
+    r"\bphpunit\b",
+    r"\beslint\b",
+    r"\bpylint\b",
+    r"\bplaywright\b",
+    r"\bbrowser\s+qa\b",
+    r"\bqa\b",
+    r"\bverify\b",
+    r"\bverification\b",
+    r"\bvalidat(?:e|es|ed|ion)\b",
+    r"\bchecks?\b",
+    r"\bassert(?:s|ed|ion|ions)?\b",
+    r"\btype-?checks?\b",
+)
+EXTERNAL_LOG_PATTERNS = (
+    r"HTTP/\d+(?:\.\d+)?\s+5\d\d\b",
+    r"\bHTTP\s+5\d\d\b",
+    r"\b5\d\d\s+(?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\b",
+    r"\b(?:502|503|504)\b",
+    r"\b5\d\d\s+error\b",
+    r"no plugins installed",
+    r"failed to (?:download|fetch)",
+    r"could not fetch",
+    r"no matching distribution",
+    r"temporary failure in name resolution",
+    r"name resolution[^\n]{0,40}\bfailed\b",
+    r"network is unreachable",
+    r"connection (?:reset|refused|timed out)",
+    r"timed out[^\n]{0,40}\bconnect",
+    r"\bETIMEDOUT\b|\bECONNRESET\b|\bECONNREFUSED\b|\bENOTFOUND\b|\bEAI_AGAIN\b",
+    r"upstream connect error",
+    r"curl:\s*\(\d+\)",
+    r"\bnpm ERR!\s+(?:network|code\s+E[A-Z]+)",
+)
+CODE_LOG_PATTERNS = (
+    r"AssertionError",
+    r"assert(?:ion)?\b[^\n]{0,60}\bfail(?:ed|ure)?\b",
+    r"\bfail(?:ed|ure)?\b[^\n]{0,40}\bassert",
+    r"\btests?\s+failed\b",
+    r"\bFAILED\b(?=[^\n]*\btest)",
+    r"FAILURES!!!",
+    r"\b\d+\s+(?:tests?|assertions?)\s+failed\b",
+    r"\blint(?:er|ing)?\b[^\n]{0,40}\berrors?\b",
+    r"\bSyntaxError\b",
+    r"\bParseError\b",
+    r"\bFatal error\b",
+    r"\bParse error\b",
+    r"\bUncaught (?:Error|Exception)\b",
+    r"\bImportError\b|\bModuleNotFoundError\b",
+    r"\bFAILED \(failures=",
+)
+_EXTERNAL_STEP_RE = re.compile("|".join(f"(?:{p})" for p in EXTERNAL_STEP_PATTERNS), re.IGNORECASE)
+_CODE_STEP_RE = re.compile("|".join(f"(?:{p})" for p in CODE_STEP_PATTERNS), re.IGNORECASE)
+_EXTERNAL_LOG_RE = re.compile("|".join(f"(?:{p})" for p in EXTERNAL_LOG_PATTERNS), re.IGNORECASE)
+_CODE_LOG_RE = re.compile("|".join(f"(?:{p})" for p in CODE_LOG_PATTERNS), re.IGNORECASE)
+_NONTERMINAL_STATUSES = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
+
+
+class RerunUnavailable(RuntimeError):
+    """Sanitized gh failure; stderr and raw logs are never surfaced."""
+
+
+class GhRunClient:
+    """Production gh client for rerun reads/dispatch; every call is time-bounded."""
+
+    def view_run(self, run_id):
+        command = [
+            "gh", "run", "view", str(run_id), "-R", REPOSITORY, "--json",
+            "attempt,conclusion,databaseId,headSha,jobs,status,workflowName",
+        ]
+        try:
+            result = subprocess.run(
+                command, cwd=ROOT, capture_output=True, text=True,
+                encoding="utf-8", timeout=RERUN_GH_TIMEOUT,
+            )
+        except (OSError, subprocess.SubprocessError):
+            raise RerunUnavailable("GitHub run unavailable") from None
+        if getattr(result, "returncode", 0) != 0:
+            raise RerunUnavailable("GitHub run unavailable")
+        try:
+            payload = json.loads(result.stdout or "")
+        except ValueError:
+            raise RerunUnavailable("GitHub run unavailable") from None
+        if not isinstance(payload, dict):
+            raise RerunUnavailable("GitHub run unavailable")
+        return payload
+
+    def view_failed_logs(self, run_id, job_id):
+        """Return failed-step logs for one job, or None when unavailable."""
+        if type(job_id) is not int or job_id < 1:
+            return None
+        command = [
+            "gh", "run", "view", str(run_id), "--job", str(job_id),
+            "-R", REPOSITORY, "--log-failed",
+        ]
+        try:
+            result = subprocess.run(
+                command, cwd=ROOT, capture_output=True, text=True,
+                encoding="utf-8", timeout=RERUN_LOG_TIMEOUT,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if getattr(result, "returncode", 0) != 0:
+            return None
+        return result.stdout if isinstance(result.stdout, str) else None
+
+    def rerun_failed(self, run_id):
+        command = _rerun_command(run_id)
+        try:
+            result = subprocess.run(
+                command, cwd=ROOT, capture_output=True, text=True,
+                encoding="utf-8", timeout=RERUN_GH_TIMEOUT,
+            )
+        except (OSError, subprocess.SubprocessError):
+            raise RerunUnavailable("rerun dispatch failed") from None
+        if getattr(result, "returncode", 0) != 0:
+            raise RerunUnavailable("rerun dispatch failed")
+
+
+def _valid_int(value, minimum=1):
+    return type(value) is int and value >= minimum
+
+
+def _sanitize_text(value, limit=200):
+    if not isinstance(value, str):
+        return None
+    cleaned = "".join(" " if ord(char) < 32 or ord(char) == 127 else char for char in value)
+    cleaned = re.sub(r"ghp_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|Bearer\s+\S+",
+                     "[redacted]", cleaned, flags=re.IGNORECASE)
+    cleaned = " ".join(cleaned.split())[:limit].strip()
+    return cleaned or None
+
+
+def _sanitize_token(value):
+    text = _sanitize_text(value, 64)
+    return text if text and re.fullmatch(r"[A-Za-z0-9_-]+", text) else None
+
+
+def _rerun_command(run_id):
+    return ["gh", "run", "rerun", str(run_id), "--failed", "-R", REPOSITORY]
+
+
+def _step_category(step_name):
+    """Classify a step name by its earliest verb; conjunction of both stays mixed."""
+    external = _EXTERNAL_STEP_RE.search(step_name)
+    code = _CODE_STEP_RE.search(step_name)
+    if external and code:
+        if external.start() == code.start():
+            return "mixed-or-unknown"
+        first, second = (external, code) if external.start() < code.start() else (code, external)
+        if re.search(r"\b(?:and|then)\b|&&|;", step_name[first.end():second.start()], re.IGNORECASE):
+            return "mixed-or-unknown"
+        return "external-infra" if external.start() < code.start() else "code-failure"
+    if external:
+        return "external-infra"
+    if code:
+        return "code-failure"
+    return None
+
+
+def _log_signals(log_text):
+    if not isinstance(log_text, str):
+        return False, False
+    return bool(_EXTERNAL_LOG_RE.search(log_text)), bool(_CODE_LOG_RE.search(log_text))
+
+
+def _classify_failed_job(step_name, log_text):
+    if step_name is None:
+        return "mixed-or-unknown"
+    category = _step_category(step_name)
+    external_log, code_log = _log_signals(log_text)
+    if category == "mixed-or-unknown":
+        return category
+    if category == "external-infra":
+        # Positive external evidence required: step name alone (or mixed
+        # signals, or no log at all) never suffices to call it external.
+        return "external-infra" if external_log and not code_log else "mixed-or-unknown"
+    if category == "code-failure":
+        return "code-failure"
+    if external_log and not code_log:
+        return "external-infra"
+    if code_log and not external_log:
+        return "code-failure"
+    return "mixed-or-unknown"
+
+
+def _failed_step_name(job):
+    # First failed step is the assumed root cause: GitHub skips later steps
+    # unless they declare if: always(), whose failures stay invisible here.
+    steps = job.get("steps")
+    if not isinstance(steps, list):
+        return None
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        if _sanitize_token(step.get("conclusion")) in FAILED_CONCLUSIONS:
+            name = _sanitize_text(step.get("name"))
+            return None if name is not None and name.lower() == "unknown step" else name
+    return None
+
+
+def _job_log(job, run_id, job_id, client):
+    for key in ("log", "logs", "log_text", "logText"):
+        if key in job:
+            return job[key] if isinstance(job[key], str) else None
+    fetch = getattr(client, "view_failed_logs", None)
+    if not callable(fetch):
+        return None
+    try:
+        text = fetch(run_id, job_id)
+    except Exception:
+        return None
+    return text if isinstance(text, str) else None
+
+
+def _watch_rerun(run_id, expected_attempt, client):
+    result = {"attempt": None, "conclusion": None, "status": "unknown"}
+    last_marker = None
+    for index in range(MAX_POLLS):
+        try:
+            payload = client.view_run(run_id)
+        except Exception:
+            break
+        if not isinstance(payload, dict):
+            break
+        database_id = payload.get("databaseId", payload.get("id"))
+        if type(database_id) is not int or database_id != run_id:
+            break
+        attempt = payload.get("attempt", payload.get("run_attempt"))
+        if not _valid_int(attempt):
+            attempt = None
+        status = _sanitize_token(payload.get("status"))
+        conclusion = _sanitize_token(payload.get("conclusion"))
+        result["attempt"], result["conclusion"] = attempt, conclusion
+        if attempt is not None and attempt > expected_attempt:
+            result["status"] = "unexpected-attempt"
+            return result
+        if attempt == expected_attempt:
+            if status == "completed":
+                result["status"] = "success" if conclusion == "success" else "failure"
+                return result
+            if status is not None and status not in _NONTERMINAL_STATUSES:
+                break
+        marker = (attempt, status)
+        if marker != last_marker and attempt == expected_attempt:
+            print(f"BCI rerun {run_id} attempt {attempt}: {status or 'unknown'}",
+                  file=sys.stderr, flush=True)
+            last_marker = marker
+        if index + 1 < MAX_POLLS:
+            time.sleep(POLL_INTERVAL)
+    return result
+
+
+def rerun_run(run_id, *, apply_rerun=False, watch=False, client=None):
+    """Classify a run and, only for a single external-infra failure, rerun failed jobs.
+
+    Returns ``(decision, exit_code)``; the decision is safe to print as JSON
+    (no raw logs, stderr, or secrets). Never chains a second rerun.
+    """
+    decision = {
+        "action_taken": "refused",
+        "attempt": None,
+        "classification": "mixed-or-unknown",
+        "command": _rerun_command(run_id) if _valid_int(run_id) else None,
+        "conclusion": None,
+        "eligible": False,
+        "error": None,
+        "executed": False,
+        "exit_code": RERUN_REFUSED_EXIT,
+        "failed_jobs": [],
+        "head_sha": None,
+        "reason": "invalid_run_id",
+        "run_id": run_id if _valid_int(run_id) else None,
+        "status": None,
+        "watch": None,
+        "workflow": None,
+    }
+    if not _valid_int(run_id):
+        return decision, RERUN_REFUSED_EXIT
+    client = client if client is not None else GhRunClient()
+    try:
+        payload = client.view_run(run_id)
+    except Exception:
+        decision["reason"] = "run_unavailable"
+        return decision, RERUN_REFUSED_EXIT
+    if not isinstance(payload, dict):
+        decision["reason"] = "invalid_run_payload"
+        return decision, RERUN_REFUSED_EXIT
+    database_id = payload.get("databaseId", payload.get("id"))
+    if database_id is None:
+        decision["reason"] = "run_identity_incomplete"
+        return decision, RERUN_REFUSED_EXIT
+    if type(database_id) is not int or database_id != run_id:
+        decision["reason"] = "run_identity_mismatch"
+        return decision, RERUN_REFUSED_EXIT
+    # Repository attestation is the `-R REPOSITORY` scoping on every gh call
+    # (view/log/rerun): a foreign run id 404s there. `gh run view --json`
+    # exposes no repository field, so no payload check is made here; the
+    # databaseId equality above is the identity gate.
+    workflow = payload.get("workflowName", payload.get("workflow"))
+    if workflow is None and isinstance(payload.get("path"), str):
+        workflow = payload["path"].split("@", 1)[0].rsplit("/", 1)[-1]
+    if workflow is None:
+        workflow = payload.get("name")
+    decision["workflow"] = _sanitize_text(workflow)
+    if decision["workflow"] is None:
+        decision["reason"] = "workflow_unavailable"
+        return decision, RERUN_REFUSED_EXIT
+    if decision["workflow"] not in RERUN_WORKFLOWS:
+        decision["reason"] = "workflow_not_allowed"
+        return decision, RERUN_REFUSED_EXIT
+    head_sha = payload.get("headSha", payload.get("head_sha"))
+    if not isinstance(head_sha, str) or not SHA.fullmatch(head_sha):
+        decision["reason"] = "head_sha_unavailable"
+        return decision, RERUN_REFUSED_EXIT
+    decision["head_sha"] = head_sha.lower()
+    attempt = payload.get("attempt", payload.get("run_attempt"))
+    if not _valid_int(attempt):
+        decision["reason"] = "attempt_unavailable"
+        return decision, RERUN_REFUSED_EXIT
+    decision["attempt"] = attempt
+    decision["status"] = _sanitize_token(payload.get("status"))
+    decision["conclusion"] = _sanitize_token(payload.get("conclusion"))
+    if decision["status"] != "completed":
+        decision["reason"] = "run_not_completed"
+        return decision, RERUN_REFUSED_EXIT
+    if decision["conclusion"] == "success":
+        decision["reason"] = "run_not_failed"
+        return decision, RERUN_REFUSED_EXIT
+    if decision["conclusion"] != "failure":
+        decision["reason"] = "run_conclusion_not_failure"
+        return decision, RERUN_REFUSED_EXIT
+    jobs = payload.get("jobs")
+    if not isinstance(jobs, list) or not jobs:
+        decision["reason"] = "failed_jobs_unavailable"
+        return decision, RERUN_REFUSED_EXIT
+    failed_jobs = []
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        conclusion = _sanitize_token(job.get("conclusion"))
+        if conclusion not in FAILED_CONCLUSIONS:
+            continue
+        name = _sanitize_text(job.get("name"))
+        job_id = job.get("databaseId", job.get("id"))
+        failed_jobs.append({
+            "name": name,
+            "conclusion": conclusion,
+            "failed_step": _failed_step_name(job),
+            "database_id": job_id if _valid_int(job_id) else None,
+            "job": job,
+        })
+    if not failed_jobs:
+        decision["reason"] = "no_failed_jobs_identified"
+        return decision, RERUN_REFUSED_EXIT
+    base_jobs = [
+        item for item in failed_jobs
+        if not (item["name"] is not None and item["name"].lower() in GATE_JOB_NAMES)
+    ]
+    public_jobs = []
+    for item in failed_jobs:
+        is_gate = item["name"] is not None and item["name"].lower() in GATE_JOB_NAMES
+        log_text = None if is_gate else _job_log(
+            item["job"], run_id, item["database_id"], client)
+        category = "gate" if is_gate else _classify_failed_job(
+            item["failed_step"], log_text)
+        item["category"] = category
+        public_jobs.append({
+            "category": category,
+            "conclusion": item["conclusion"],
+            "failed_step": item["failed_step"],
+            "log_available": log_text is not None,
+            "name": item["name"],
+        })
+    decision["failed_jobs"] = public_jobs
+    if not base_jobs:
+        decision["reason"] = "gate_only_failure"
+        return decision, RERUN_REFUSED_EXIT
+    categories = {item["category"] for item in base_jobs}
+    if "mixed-or-unknown" in categories:
+        decision["reason"] = "failed_job_unclassifiable"
+        return decision, RERUN_REFUSED_EXIT
+    if categories == {"code-failure"}:
+        decision["classification"] = "code-failure"
+        decision["reason"] = "code_failure_in_failed_jobs"
+        return decision, RERUN_REFUSED_EXIT
+    if categories != {"external-infra"}:
+        decision["reason"] = "mixed_failed_jobs"
+        return decision, RERUN_REFUSED_EXIT
+    decision["classification"] = "external-infra"
+    if attempt >= 2:
+        decision["reason"] = "attempt_limit_reached"
+        return decision, RERUN_REFUSED_EXIT
+    decision["eligible"] = True
+    decision["reason"] = "external_infra_failed_jobs_only"
+    if not apply_rerun:
+        decision["action_taken"] = "dry-run"
+        decision["exit_code"] = 0
+        return decision, 0
+    # Revalidate identity immediately before the single dispatch: the
+    # classification above was computed on an earlier view (logs can take
+    # minutes), and gh offers no --attempt pin for the rerun itself.
+    try:
+        current = client.view_run(run_id)
+    except Exception:
+        current = None
+    current_sha = (current.get("headSha", current.get("head_sha"))
+                   if isinstance(current, dict) else None)
+    if (not isinstance(current, dict)
+            or current.get("databaseId", current.get("id")) != run_id
+            or current.get("attempt", current.get("run_attempt")) != attempt
+            or _sanitize_token(current.get("status")) != "completed"
+            or _sanitize_token(current.get("conclusion")) != "failure"
+            or _sanitize_text(current.get("workflowName", current.get("workflow")))
+            != decision["workflow"]
+            or not isinstance(current_sha, str)
+            or current_sha.lower() != decision["head_sha"]):
+        decision["eligible"] = False
+        decision["reason"] = "run_changed_before_dispatch"
+        return decision, RERUN_REFUSED_EXIT
+    try:
+        client.rerun_failed(run_id)
+    except Exception:
+        decision["action_taken"] = "rerun-failed"
+        decision["error"] = "rerun_dispatch_failed"
+        decision["exit_code"] = RERUN_NOT_CONFIRMED_EXIT
+        return decision, RERUN_NOT_CONFIRMED_EXIT
+    decision["action_taken"] = "rerun-failed-jobs"
+    decision["executed"] = True
+    decision["exit_code"] = 0
+    if watch:
+        outcome = _watch_rerun(run_id, attempt + 1, client)
+        decision["watch"] = outcome
+        if outcome["status"] != "success":
+            decision["exit_code"] = RERUN_NOT_CONFIRMED_EXIT
+            return decision, RERUN_NOT_CONFIRMED_EXIT
+    return decision, 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -329,6 +796,23 @@ def main():
     resume_parser.add_argument("--sha", required=True)
     resume_parser.add_argument("--request-id", required=True)
     resume_parser.add_argument("--attempt", type=int, default=1)
+    rerun_parser = subparsers.add_parser(
+        "rerun",
+        help="classify a failed BCI run; rerun only failed jobs for one external-infra failure",
+        epilog="Exit codes: 0 eligible dry-run / rerun dispatched (watched success when "
+               "--watch); 3 refused by fail-closed classification or policy; 4 rerun "
+               "dispatch or watched attempt not confirmed successful. Dry-run is the "
+               "default; --watch only applies with --apply and never chains a rerun.",
+    )
+    rerun_parser.add_argument("run_id")
+    rerun_parser.add_argument(
+        "--apply", action="store_true",
+        help="dispatch gh run rerun --failed (without it, classify only and print the command)",
+    )
+    rerun_parser.add_argument(
+        "--watch", action="store_true",
+        help="with --apply, poll the new attempt to a terminal conclusion",
+    )
     doctor_parser = subparsers.add_parser("doctor", help="diagnose the local environment (Developer Toolkit)")
     doctor_parser.add_argument("arguments", nargs=argparse.REMAINDER)
     preflight_parser = subparsers.add_parser("preflight", help="intelligent local preflight before heavy suites")
@@ -419,6 +903,14 @@ def main():
             dispatch_and_watch("bci-nightly.yml", args.ref)
         elif args.command == "resume":
             watch_run(args.workflow, args.ref, args.sha, args.run_id, args.request_id, args.attempt)
+        elif args.command == "rerun":
+            run_id = (int(args.run_id)
+                      if re.fullmatch(r"[0-9]+", args.run_id or "") else args.run_id)
+            decision, rerun_exit = rerun_run(
+                run_id, apply_rerun=args.apply, watch=args.watch,
+            )
+            print(json.dumps(decision, ensure_ascii=True, indent=2, sort_keys=True))
+            return rerun_exit
         elif args.command == "doctor":
             return toolkit("dev_doctor", args.arguments)
         elif args.command == "preflight":
