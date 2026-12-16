@@ -43,7 +43,7 @@ class MercadoLibreApiAdapterTests(unittest.TestCase):
     def normalize(self, data=None):
         return mercadolibre.normalize_search(
             payload() if data is None else data,
-            query_ref="query-001", captured_at=CAPTURED, api_version=API_VERSION)
+            query_ref="query-001", captured_at=CAPTURED, api_version=API_VERSION, today=CAPTURED[:10])
 
     def test_valid_capture_normalizes_records(self):
         result = self.normalize()
@@ -121,13 +121,22 @@ class MercadoLibreApiAdapterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.normalize(payload(paging={"total": True, "offset": 0, "limit": 50}))
 
+    def test_historical_capture_replays_with_the_current_reference_day(self):
+        old = "2026-12-01T10:00:00Z"
+        result = mercadolibre.normalize_search(
+            payload(), query_ref="query-001", captured_at=old, api_version=API_VERSION, today="2026-12-20")
+        self.assertEqual(result["captured_at"], old)
+        with self.assertRaises(ValueError):
+            mercadolibre.normalize_search(
+                payload(), query_ref="query-001", captured_at=old, api_version=API_VERSION, today="2026-12-15")
+
     def test_query_and_api_version_are_strict(self):
         for query in ("", "has space", "https://example.com", "a" * 129):
             with self.assertRaises(ValueError):
-                mercadolibre.normalize_search(payload(), query_ref=query, captured_at=CAPTURED, api_version=API_VERSION)
+                mercadolibre.normalize_search(payload(), query_ref=query, captured_at=CAPTURED, api_version=API_VERSION, today=CAPTURED[:10])
         for version in ("", "v 1", 1, None):
             with self.assertRaises(ValueError):
-                mercadolibre.normalize_search(payload(), query_ref="query-001", captured_at=CAPTURED, api_version=version)
+                mercadolibre.normalize_search(payload(), query_ref="query-001", captured_at=CAPTURED, api_version=version, today=CAPTURED[:10])
 
     def test_duplicate_items_are_deduplicated(self):
         data = payload()

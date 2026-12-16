@@ -61,7 +61,6 @@ class TikTokDiscoveryAdapterTests(unittest.TestCase):
         self.assertEqual(result["filters"]["country_code"], "CO")
         self.assertEqual(result["advertiser_ref"], ADVERTISER_REF)
         self.assertEqual(result["received"], 1)
-        self.assertEqual(result["deduplicated"], 0)
         record = result["records"][0]
         self.assertEqual(record["rank_position"], 12)
         self.assertEqual(record["rank_change"], 3)
@@ -150,11 +149,16 @@ class TikTokDiscoveryAdapterTests(unittest.TestCase):
         empty = self.with_list([hashtag(top_country_list=[])])["records"][0]
         self.assertFalse(empty["top_countries_observed"])
 
-    def test_deduplicates_same_hashtag_and_reports_counts(self):
-        result = self.with_list([hashtag(rank_position="1"), hashtag(rank_position="2")])
-        self.assertEqual(result["received"], 2)
-        self.assertEqual(result["deduplicated"], 1)
-        self.assertEqual(len(result["records"]), 1)
+    def test_duplicate_hashtag_is_rejected_not_silently_dropped(self):
+        with self.assertRaises(ValueError):
+            self.with_list([hashtag(rank_position="1"), hashtag(rank_position="2")])
+        result = self.normalize()
+        self.assertEqual(result["received"], 1)
+
+    def test_rank_change_magnitude_is_bounded(self):
+        for value in ("201", "-201", 10**6):
+            with self.assertRaises(ValueError):
+                self.with_list([hashtag(rank_change=value)])
 
     def test_dedupe_key_distinguishes_industry_and_capture(self):
         first = self.normalize()

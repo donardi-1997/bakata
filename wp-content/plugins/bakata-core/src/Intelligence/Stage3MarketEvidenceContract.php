@@ -172,10 +172,12 @@ final class Stage3MarketEvidenceContract
         if ($dimensions === null) {
             return null;
         }
-        $relevance = self::relevance($manifest['relevance'] ?? null, (string) $manifest['captured_on']);
+        $relevance = self::relevance($manifest['relevance'] ?? null, (string) $manifest['captured_on'], $sources);
         if ($relevance === null) {
             return null;
         }
+        // Canonical source order: the digest must not depend on input order.
+        usort($sources, static fn(array $a, array $b): int => strcmp($a['source_ref'], $b['source_ref']));
 
         return [
             'schema' => self::SCHEMA,
@@ -285,13 +287,19 @@ final class Stage3MarketEvidenceContract
         foreach ($validatedManifest['sources'] as $source) {
             $sources[$source['source_ref']] = $source;
         }
+        // A reviewed dimension is only shown as "con evidencia" when the
+        // evidence was reviewed as relevant to this product.
+        $relevanceConfirmed = in_array($validatedManifest['relevance']['match'], ['exact', 'probable'], true);
         $dimensions = [];
         foreach (self::DIMENSIONS as $dimension) {
             $entry = $validatedManifest['dimensions'][$dimension];
             $state = self::UI_STATES[$entry['status']];
+            if ($entry['status'] === 'reviewed' && !$relevanceConfirmed) {
+                $state = ['state' => 'pendiente', 'label' => 'Pendiente de relevancia'];
+            }
             $sourceLabels = [];
             $sourceDates = [];
-            $ctas = [];
+            $cta = ['mecanismo' => 'ninguno', 'url' => null];
             foreach ($entry['evidence_refs'] as $ref) {
                 $source = $sources[$ref] ?? null;
                 if ($source === null) {
@@ -299,7 +307,14 @@ final class Stage3MarketEvidenceContract
                 }
                 $sourceLabels[] = self::SOURCES[$source['kind']]['label'];
                 $sourceDates[] = $source['captured_on'];
-                $ctas[$source['kind']] = self::ctaForSource($source['kind']);
+                $candidate = self::ctaForSource($source['kind']);
+                // Prefer a source the operator can actually open: a human CTA
+                // with a URL beats any CTA without one.
+                if ($candidate['url'] !== null
+                    && ($cta['url'] === null || $cta['mecanismo'] !== 'humano')
+                ) {
+                    $cta = $candidate;
+                }
             }
             $dimensions[$dimension] = [
                 'code' => $dimension,
@@ -310,7 +325,7 @@ final class Stage3MarketEvidenceContract
                 'source_labels' => array_values(array_unique($sourceLabels)),
                 'source_dates' => array_values(array_unique($sourceDates)),
                 'provenance_ref' => $digest,
-                'cta' => $ctas === [] ? ['mecanismo' => 'ninguno', 'url' => null] : array_values($ctas)[0],
+                'cta' => $cta,
             ];
         }
         $binding = $validatedManifest['stage2_binding'];
@@ -336,34 +351,63 @@ final class Stage3MarketEvidenceContract
      * validation are reported as rejected: nothing is dropped silently and
      * nothing is fabricated.
      *
+     * ``$asOf`` is the reference date: an entry dated after it is rejected,
+     * so this read path cannot bless future evidence.
+     *
      * @return array{manifests:array<string,array>,pending:list<string>,rejected:list<string>}
      */
-    public static function manifestsFromWorksheet(array $worksheet): array
+    public static function manifestsFromWorksheet(array $worksheet, string $asOf): array
     {
-        if (($worksheet['schema'] ?? null) !== self::WORKSHEET_SCHEMA
+        if (!self::date($asOf)
+            || ($worksheet['schema'] ?? null) !== self::WORKSHEET_SCHEMA
+            || !self::date($worksheet['captured_on'] ?? null)
+            || (string) $worksheet['captured_on'] > $asOf
             || !is_array($worksheet['entries'] ?? null)
             || !array_is_list($worksheet['entries'])
             || count($worksheet['entries']) > 10000
         ) {
             throw new \InvalidArgumentException('Invalid stage-3 worksheet.');
         }
+        $rootCaptured = (string) ($worksheet['captured_on'] ?? '');
+        $rootOperator = (string) ($worksheet['operator_ref'] ?? '');
         $manifests = [];
         $pending = [];
         $rejected = [];
+        $classify = [];
         foreach ($worksheet['entries'] as $entry) {
-            if (!is_array($entry) || !self::hash64($entry['stage2_binding']['identity'] ?? null)) {
+            if (!is_array($entry)
+                || !is_array($entry['stage2_binding'] ?? null)
+                || !self::hash64($entry['stage2_binding']['identity'] ?? null)
+            ) {
                 throw new \InvalidArgumentException('Invalid stage-3 worksheet entry.');
             }
             $identity = (string) $entry['stage2_binding']['identity'];
-            if (isset($manifests[$identity]) || in_array($identity, $pending, true) || in_array($identity, $rejected, true)) {
+            if (isset($classify[$identity])) {
                 throw new \InvalidArgumentException('Duplicate identity in stage-3 worksheet.');
             }
-            $manifest = self::manifestFromEntry($entry);
-            if ($manifest !== null) {
-                $manifests[$identity] = $manifest;
+            // The sheet's own header must match its entries (structural).
+            $entryCaptured = $entry['captured_on'] ?? null;
+            $entryOperator = $entry['operator_ref'] ?? null;
+            if (!is_string($entryCaptured) || !is_string($entryOperator)
+                || $entryCaptured !== $rootCaptured || $entryOperator !== $rootOperator
+            ) {
+                throw new \InvalidArgumentException('Worksheet header does not match its entries.');
+            }
+            if (!is_array($entry['dimensions'] ?? null)) {
+                // A structurally broken entry is rejected visibly instead of
+                // aborting the whole batch.
+                $rejected[] = $identity;
+                $classify[$identity] = 'rejected';
                 continue;
             }
-            $claimsEvidence = ($entry['sources'] ?? []) !== [];
+            $manifest = self::manifestFromEntry($entry, $asOf);
+            if ($manifest !== null) {
+                $manifests[$identity] = $manifest;
+                $classify[$identity] = 'manifest';
+                continue;
+            }
+            $claimsEvidence = ($entry['sources'] ?? []) !== []
+                || (($entry['relevance']['match'] ?? 'unreviewed') !== 'unreviewed');
             foreach (self::DIMENSIONS as $dimension) {
                 if (($entry['dimensions'][$dimension]['status'] ?? 'not_started') !== 'not_started') {
                     $claimsEvidence = true;
@@ -371,8 +415,10 @@ final class Stage3MarketEvidenceContract
             }
             if ($claimsEvidence) {
                 $rejected[] = $identity;
+                $classify[$identity] = 'rejected';
             } else {
                 $pending[] = $identity;
+                $classify[$identity] = 'pending';
             }
         }
         ksort($manifests, SORT_STRING);
@@ -443,6 +489,9 @@ final class Stage3MarketEvidenceContract
             if (!self::hash64($identity) || !self::hash64($prequal)
                 || !self::hash64($population) || !self::hash64($config)
                 || !is_int($layer) || $layer < 1 || isset($seen[$identity])
+                // A filtered worksheet must not claim a filter its rows
+                // do not honour.
+                || ($layerFilter !== null && $layer !== $layerFilter)
             ) {
                 throw new \InvalidArgumentException('Invalid worksheet queue row.');
             }
@@ -510,12 +559,17 @@ final class Stage3MarketEvidenceContract
      * manifest (same shape as validate()) or null. Manifest flags are
      * always false: this contract never authorizes commerce.
      */
-    public static function manifestFromEntry(array $entry): ?array
+    public static function manifestFromEntry(array $entry, ?string $asOf = null): ?array
     {
         $binding = $entry['stage2_binding'] ?? null;
         $capturedOn = $entry['captured_on'] ?? null;
         $operatorRef = $entry['operator_ref'] ?? null;
         if (!is_array($binding) || !is_string($capturedOn) || !is_string($operatorRef)) {
+            return null;
+        }
+        // The caller's reference date bounds the entry: future evidence is
+        // never assembled into a manifest.
+        if ($asOf !== null && (!self::date($asOf) || $capturedOn > $asOf)) {
             return null;
         }
         try {
@@ -634,8 +688,12 @@ final class Stage3MarketEvidenceContract
             return null;
         }
         $sourceRefs = [];
+        $sourceKinds = [];
         foreach ($sources as $source) {
-            $sourceRefs[$source['source_ref']] = true;
+            // String keys: PHP would turn a numeric reference key into int
+            // and validate() would stop accepting its own output.
+            $sourceRefs[(string) $source['source_ref']] = true;
+            $sourceKinds[(string) $source['source_ref']] = $source['kind'];
         }
         $out = [];
         foreach (self::DIMENSIONS as $dimension) {
@@ -652,22 +710,42 @@ final class Stage3MarketEvidenceContract
                 return null;
             }
             $refs = [];
+            $refList = [];
             foreach ($entry['evidence_refs'] as $ref) {
-                if (!self::token($ref, 160) || !isset($sourceRefs[$ref]) || isset($refs[$ref])) {
+                if (!is_string($ref) || !self::token($ref, 160) || !isset($sourceRefs[$ref]) || isset($refs[$ref])) {
                     return null;
                 }
                 $refs[$ref] = true;
+                $refList[] = $ref;
             }
-            if ($entry['status'] === 'reviewed' && $refs === []) {
+            if ($entry['status'] === 'reviewed' && $refList === []) {
                 return null;
             }
-            if ($entry['status'] === 'not_started' && ($refs !== [] || $entry['finding'] !== 'unknown')) {
+            if ($entry['status'] === 'not_started' && ($refList !== [] || $entry['finding'] !== 'unknown')) {
                 return null;
+            }
+            // A reviewed external dimension cannot rest only on internal
+            // sources: the stored catalog and an operator note do not
+            // evidence external demand or competition.
+            if ($entry['status'] === 'reviewed'
+                && in_array($dimension, ['demand', 'trends', 'competition', 'ad_saturation', 'seasonality'], true)
+            ) {
+                $external = false;
+                foreach ($refList as $ref) {
+                    if (!in_array($sourceKinds[$ref], ['stored_catalog', 'operator_review'], true)) {
+                        $external = true;
+                        break;
+                    }
+                }
+                if (!$external) {
+                    return null;
+                }
             }
             $out[$dimension] = [
                 'status' => $entry['status'],
                 'finding' => $entry['finding'],
-                'evidence_refs' => array_keys($refs),
+                // String list: array_keys() would cast numeric refs to int.
+                'evidence_refs' => array_map('strval', array_keys($refs)),
                 'notes' => trim($entry['notes']),
             ];
         }
@@ -679,7 +757,7 @@ final class Stage3MarketEvidenceContract
      * 'unreviewed' is the honest default and carries no reviewer; any other
      * match requires the reviewer and a review date not after the capture.
      */
-    private static function relevance(mixed $value, string $capturedOn): ?array
+    private static function relevance(mixed $value, string $capturedOn, array $sources): ?array
     {
         if (!is_array($value) || !self::exactKeys($value, ['match', 'reviewed_by', 'reviewed_on'])
             || !is_string($value['match'] ?? null)
@@ -698,6 +776,12 @@ final class Stage3MarketEvidenceContract
             || (string) $value['reviewed_on'] > $capturedOn
         ) {
             return null;
+        }
+        // A review cannot predate the artifacts it claims to have reviewed.
+        foreach ($sources as $source) {
+            if ((string) $value['reviewed_on'] < (string) $source['captured_on']) {
+                return null;
+            }
         }
         return [
             'match' => $value['match'],
@@ -737,7 +821,10 @@ final class Stage3MarketEvidenceContract
 
     private static function notes(mixed $value): bool
     {
+        // Valid UTF-8 is required: the digest encodes with JSON_THROW_ON_ERROR
+        // and an invalid byte would make a validated manifest unhashable.
         return is_string($value) && strlen($value) <= 2000
+            && preg_match('//u', $value) === 1
             && preg_match('/[\x00-\x1F\x7F]/', $value) !== 1;
     }
 
