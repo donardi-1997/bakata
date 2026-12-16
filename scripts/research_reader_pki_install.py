@@ -963,23 +963,73 @@ def retire(dest, op_id, journal=None, now=None, expected_dest=PROD_DEST):
 
 
 def check_expiry(dest, now=None, warn_days=30):
+    """Read-only REC-4 expiry report over the installed public tree.
+
+    Reads only ``ca.pem``, ``client/client.pem`` and ``crl.pem`` -- never
+    ``client/client.key`` and never the network -- so the daily local
+    agenda runs with no unlock. The CRL row is always present (with
+    crl_number/next_update_utc), even when no CRL alert fires; a CRL
+    without a future nextUpdate (or a missing CRL file, reported with
+    ``crl_number=None`` because the host carries no ledger) reports as
+    expired instead of rejecting the check. Generation comes
+    from the public CA CN suffix (``-gNN``), the only generation marker
+    the installed tree carries. All pre-REC-4 fields keep their
+    names/meaning; ``identities``/``alert_exit_recommended``/
+    ``checked_at_utc``/summary fields are additive. CLI exit semantics:
+    0 = completed, nothing actionable; 1 = completed with an actionable
+    alert (bucket expired or at/below D-30; JSON still printed);
+    2 = rejected. ``warn_days`` is a legacy widening window on top of
+    the REC-4 constants in the issuer module.
+    """
     dest = Path(dest)
     now = issuer.trunc(now or now_utc())
     ca = x509.load_pem_x509_certificate(issuer.read_bounded(dest / "ca.pem"))
     leaf = x509.load_pem_x509_certificate(
         issuer.read_bounded(dest / "client/client.pem"))
-    crl = x509.load_pem_x509_crl(issuer.read_bounded(dest / "crl.pem"))
+    # Only an absent crl.pem degrades to an expired row (crl_number and
+    # next_update both None); a present-but-unreadable/corrupt CRL still
+    # rejects exactly as before, as do missing ca.pem/client.pem above.
+    crl_next = None
+    crl_number = None
+    crl_path = dest / "crl.pem"
+    if os.path.lexists(crl_path):
+        crl = x509.load_pem_x509_crl(issuer.read_bounded(crl_path))
+        crl_next = issuer.crl_next_update(crl)
+        crl_number = issuer.crl_number_of(crl)
+    ca_fp = issuer.fingerprint(ca)
     _, ca_end = issuer.validity(ca)
     _, leaf_end = issuer.validity(leaf)
-    _, crl_next = issuer.crl_validity(crl)
-    alerts = []
-    for subject, end in (("ca", ca_end), ("leaf", leaf_end), ("crl", crl_next)):
-        if end - now <= issuer.timedelta(days=int(warn_days)):
-            alerts.append({"subject": subject, "not_after": end.isoformat(),
-                           "days_remaining": (end - now).days})
+    try:
+        generation = issuer.ca_generation_from_cn(issuer.subject_cn(ca))
+    except Exception:
+        generation = None
+    identities = [
+        issuer.expiry_identity(
+            "ca", generation=generation, serial=None,
+            ca_fingerprint=ca_fp, expires_at=ca_end, now=now),
+        issuer.expiry_identity(
+            "leaf", generation=generation,
+            serial=issuer.serial_hex(leaf.serial_number),
+            ca_fingerprint=ca_fp, expires_at=leaf_end, now=now),
+        issuer.expiry_identity(
+            "crl", generation=generation, serial=None,
+            ca_fingerprint=ca_fp, expires_at=crl_next, now=now,
+            crl_number=crl_number),
+    ]
+    identities, alerts, recommended = issuer.finalize_expiry_identities(
+        identities, now, warn_days=warn_days)
     return {"state": "READER_HOST_EXPIRY_CHECK", "alert_count": len(alerts),
-            "alerts": alerts, "ca_sha256": issuer.fingerprint(ca),
+            "alert_exit_recommended": recommended,
+            "alerts": alerts, "identities": identities,
+            "checked_at_utc": issuer.iso_z(now),
+            "ca_sha256": ca_fp,
+            "ca_days_remaining": (ca_end - now).days,
             "leaf_serial": issuer.serial_hex(leaf.serial_number),
+            "leaf_days_remaining": (leaf_end - now).days,
+            "crl_number": crl_number,
+            "crl_next_update_utc": issuer.iso_z(crl_next),
+            "crl_days_remaining": ((crl_next - now).days
+                                   if crl_next is not None else None),
             "activation": False, "aws_calls": 0, "provider_calls": 0}
 
 
@@ -1253,6 +1303,10 @@ def build_parser():
     sp = sub.add_parser("check-expiry")
     sp.add_argument("--dest", type=Path, default=PROD_DEST)
     sp.add_argument("--warn-days", type=int, default=30)
+    sp.add_argument("--now", type=issuer.parse_now_arg, default=None,
+                    help="read-only injected clock (ISO-8601 with offset, "
+                         "e.g. 2027-01-01T00:00:00Z); default is real UTC "
+                         "now. Actionable alerts exit 1, clean checks 0")
     return p
 
 
@@ -1294,7 +1348,8 @@ def main(argv=None):
         elif args.cmd == "retire":
             out = retire(args.dest, args.operation)
         elif args.cmd == "check-expiry":
-            out = check_expiry(args.dest, warn_days=args.warn_days)
+            out = check_expiry(args.dest, now=args.now,
+                               warn_days=args.warn_days)
         else:
             raise ValueError("unknown command")
     except ValueError as e:
@@ -1307,6 +1362,8 @@ def main(argv=None):
                          sort_keys=True))
         return 2
     print(json.dumps(out, sort_keys=True))
+    if args.cmd == "check-expiry" and out.get("alert_exit_recommended"):
+        return 1
     return 0
 
 

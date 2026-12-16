@@ -70,6 +70,28 @@ INIT_JOURNAL_SCHEMA = "bakata-reader-pki-init-journal-v1"
 INIT_STEPS = ("ca-generated", "envelope-sealed", "envelope-published",
               "envelope-copy2-sealed", "crl-published", "ca-published",
               "inventory-published", "receipt-published")
+# REC-4 expiry watchdog thresholds (Sol integral 07609B50..., section 6
+# "Vigilancia y coste" and section 7 REC-4 row): leaf D-30/D-14/D-7/D-1,
+# CA D-120/D-90/D-30, CRL by nextUpdate D-30/D-14/D-7, plus expired. These
+# constants are the single source for both check-expiry surfaces (vault
+# here, host in research_reader_pki_install.py).
+REC4_CA_ALERT_DAYS = (120, 90, 30)
+REC4_LEAF_ALERT_DAYS = (30, 14, 7, 1)
+REC4_CRL_ALERT_DAYS = (30, 14, 7)
+EXPIRY_ALERT_THRESHOLDS_DAYS = {"ca": REC4_CA_ALERT_DAYS,
+                                "leaf": REC4_LEAF_ALERT_DAYS,
+                                "crl": REC4_CRL_ALERT_DAYS}
+# Most-urgent-first rank per bucket; "none" identities are always reported
+# in `identities` but never alert (unless a legacy warn_days widens).
+EXPIRY_BUCKET_RANK = {"expired": 0, "D-1": 1, "D-7": 2, "D-14": 3,
+                      "D-30": 4, "D-90": 5, "D-120": 6, "none": 7}
+EXPIRY_KIND_ORDER = {"ca": 0, "leaf": 1, "crl": 2}
+# Actionable for the CLI exit code (REC-4): bucket at or below D-30, or
+# expired. D-90/D-120-only CA alerts stay exit 0 (documented semantics:
+# 0 = completed check, nothing actionable; 1 = completed check with an
+# actionable alert, JSON still printed; 2 = the check itself rejected).
+EXPIRY_ACTIONABLE_BUCKETS = frozenset(
+    b for b, rank in EXPIRY_BUCKET_RANK.items() if rank <= 4)
 
 
 def require(ok, message="Rejected"):
@@ -97,6 +119,157 @@ def crl_validity(crl):
         return crl.last_update_utc, crl.next_update_utc
     return (crl.last_update.replace(tzinfo=timezone.utc),
             crl.next_update.replace(tzinfo=timezone.utc))
+
+
+def _aware_utc(dt):
+    """Normalize a datetime to aware UTC; naive values read as UTC."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def iso_z(dt):
+    """Public UTC timestamp with a trailing Z (None stays None)."""
+    if dt is None:
+        return None
+    return trunc(_aware_utc(dt)).isoformat().replace("+00:00", "Z")
+
+
+def parse_now_arg(value):
+    """argparse type for the read-only --now option (tests/agenda).
+
+    Accepts an ISO-8601 timestamp with an explicit offset (``Z`` or
+    ``+HH:MM``); a naive value is rejected rather than guessed, so an
+    injected clock can never silently shift the report.
+    """
+    try:
+        parsed = datetime.fromisoformat(
+            value[:-1] + "+00:00" if value.endswith("Z") else value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError("--now must be ISO-8601: %r" % value)
+    if parsed.tzinfo is None:
+        raise argparse.ArgumentTypeError(
+            "--now must include a UTC offset (e.g. ...Z or +00:00)")
+    return trunc(parsed)
+
+
+def crl_number_of(crl):
+    try:
+        return int(crl.extensions.get_extension_for_class(
+            x509.CRLNumber).value.crl_number)
+    except x509.ExtensionNotFound:
+        return None
+
+
+def crl_next_update(crl):
+    """CRL nextUpdate as aware UTC, or None when the CRL carries none."""
+    try:
+        _, nxt = crl_validity(crl)
+    except Exception:
+        return None
+    return _aware_utc(nxt) if nxt is not None else None
+
+
+def ca_generation_from_cn(cn):
+    """Vault generation encoded in the public CA CN suffix (``-gNN``)."""
+    match = re.search(r"-g(\d{2})$", cn or "")
+    return int(match.group(1)) if match else None
+
+
+def expiry_alert_bucket(kind, expires_at, now):
+    """REC-4 bucket for one identity: (bucket, expired, delta|None).
+
+    The most urgent (smallest) crossed threshold wins; an expiry at or
+    before ``now`` -- or no expiry at all (a CRL without a future
+    nextUpdate) -- is ``expired``.
+    """
+    require(kind in EXPIRY_ALERT_THRESHOLDS_DAYS, "Unknown expiry kind")
+    now = trunc(_aware_utc(now))
+    if expires_at is None:
+        return "expired", True, None
+    delta = _aware_utc(expires_at) - now
+    if delta <= timedelta(0):
+        return "expired", True, delta
+    for days in sorted(EXPIRY_ALERT_THRESHOLDS_DAYS[kind]):
+        if delta <= timedelta(days=days):
+            return "D-%d" % days, False, delta
+    return "none", False, delta
+
+
+def expiry_identity(kind, *, generation, serial, ca_fingerprint,
+                    expires_at, now, crl_number=None, extra=None):
+    """One public identity report row (REC-4); no secret/payload fields."""
+    bucket, expired, delta = expiry_alert_bucket(kind, expires_at, now)
+    row = {"identity_kind": kind,
+           "generation": int(generation) if generation is not None else None,
+           "serial": serial,
+           "ca_fingerprint": ca_fingerprint,
+           "expires_at_utc": iso_z(expires_at),
+           "days_remaining": delta.days if delta is not None else None,
+           "alert_bucket": bucket, "expired": expired}
+    if kind == "crl":
+        row["crl_number"] = (int(crl_number)
+                             if crl_number is not None else None)
+        row["next_update_utc"] = iso_z(expires_at)
+    if extra:
+        row.update(extra)
+    return row
+
+
+def _expiry_sort_key(row):
+    days = row["days_remaining"]
+    return (days if days is not None else -10 ** 9,
+            EXPIRY_BUCKET_RANK[row["alert_bucket"]],
+            EXPIRY_KIND_ORDER[row["identity_kind"]],
+            row["serial"] or "",
+            row["generation"] if row["generation"] is not None else -1,
+            row.get("crl_number") or 0)
+
+
+def finalize_expiry_identities(identities, now, warn_days=30):
+    """Dedupe identities, derive sorted alerts, recommend the exit code.
+
+    Dedupe key is (identity_kind, generation, serial): the most urgent
+    row wins, so a repeated serial never alerts twice. The output order
+    is stable and most-urgent first (days_remaining, then bucket rank,
+    then kind, then serial). An alert is emitted for every REC-4 bucket
+    != "none"; the legacy ``warn_days`` window is kept as a widening
+    union so pre-REC-4 callers passing a larger window still alert --
+    a legacy-only alert carries bucket "none" and does not by itself
+    make the exit actionable. Returns (identities, alerts, recommended),
+    where recommended is 1 exactly when some deduped identity sits in
+    an actionable bucket (expired or at/below D-30).
+    """
+    require(int(warn_days) >= 0, "warn_days must be >= 0")
+    now = trunc(_aware_utc(now))
+    best = {}
+    for row in identities:
+        key = (row["identity_kind"], row["generation"], row["serial"])
+        if key not in best or _expiry_sort_key(row) < _expiry_sort_key(
+                best[key]):
+            best[key] = row
+    deduped = sorted(best.values(), key=_expiry_sort_key)
+    alerts = []
+    for row in deduped:
+        if row["expires_at_utc"] is None:
+            legacy = True
+        else:
+            end = _aware_utc(datetime.fromisoformat(
+                row["expires_at_utc"].replace("Z", "+00:00")))
+            # Exact pre-REC-4 comparison against the report clock.
+            legacy = end - now <= timedelta(days=int(warn_days))
+        if row["alert_bucket"] == "none" and not legacy:
+            continue
+        alert = dict(row)
+        alert["subject"] = row["identity_kind"]
+        alert["not_after"] = row["expires_at_utc"]
+        if row["identity_kind"] == "ca":
+            alert["ca_sha256"] = row["ca_fingerprint"]
+        alerts.append(alert)
+    recommended = 1 if any(
+        row["alert_bucket"] in EXPIRY_ACTIONABLE_BUCKETS
+        for row in deduped) else 0
+    return deduped, alerts, recommended
 
 
 def name(cn):
@@ -1791,29 +1964,69 @@ def op_plan(vault, now=None):
 
 
 def op_check_expiry(vault, now=None, warn_days=30):
+    """Read-only REC-4 expiry report over sealed public metadata.
+
+    Reads only the inventory and the public CA/CRL certificates: it
+    never unseals the CA envelope and never opens a private key, so the
+    daily local agenda needs no unlock and no network. The CRL row is
+    always present (with crl_number/next_update_utc), even when no CRL
+    alert fires; a CRL without a future nextUpdate (or a missing CRL
+    file, whose ledger number is still in the inventory) reports as
+    expired instead of masking the check. All pre-REC-4 fields keep
+    their names/meaning; ``identities``/``alert_exit_recommended``/
+    ``checked_at_utc``/CRL summary fields are additive. CLI exit
+    semantics for this command: 0 = completed, nothing actionable;
+    1 = completed with an actionable alert (bucket expired or at/below
+    D-30; the JSON report is still printed); 2 = rejected. ``warn_days``
+    is a legacy widening window on top of the REC-4 constants (see
+    ``finalize_expiry_identities``).
+    """
     now = trunc(now or utcnow())
     vault = Path(vault)
     inv = load_inventory(vault)
     require(inv, "Vault not initialized")
     ca = load_ca(vault)
     _, ca_end = validity(ca)
-    alerts = []
-    if ca_end - now <= timedelta(days=int(warn_days)):
-        alerts.append({"subject": "ca", "ca_sha256": fingerprint(ca),
-                       "not_after": ca_end.isoformat(),
-                       "days_remaining": (ca_end - now).days})
+    ca_fp = fingerprint(ca)
+    generation = inv["generation"]
+    identities = [expiry_identity(
+        "ca", generation=generation, serial=None,
+        ca_fingerprint=ca_fp, expires_at=ca_end, now=now)]
     for e in inv["entries"]:
         if e["state"] in ("issued", "installed") and e.get("not_after"):
-            end = datetime.fromisoformat(e["not_after"])
-            if end - now <= timedelta(days=int(warn_days)):
-                alerts.append({"subject": "leaf", "serial": e["serial"],
-                               "op_id": e["op_id"], "not_after": e["not_after"],
-                               "days_remaining": (end - now).days})
+            end = datetime.fromisoformat(
+                str(e["not_after"]).replace("Z", "+00:00"))
+            identities.append(expiry_identity(
+                "leaf", generation=generation, serial=e.get("serial"),
+                ca_fingerprint=ca_fp, expires_at=_aware_utc(end), now=now,
+                extra={"op_id": e.get("op_id")}))
+    crl_number = int(inv["crl_number"])
+    crl_next = None
+    crl_path = vault / "crl.pem"
+    if os.path.lexists(crl_path):
+        crl = x509.load_pem_x509_crl(read_bounded(crl_path))
+        number = crl_number_of(crl)
+        if number is not None:
+            crl_number = number
+        crl_next = crl_next_update(crl)
+    identities.append(expiry_identity(
+        "crl", generation=generation, serial=None,
+        ca_fingerprint=ca_fp, expires_at=crl_next, now=now,
+        crl_number=crl_number))
+    identities, alerts, recommended = finalize_expiry_identities(
+        identities, now, warn_days=warn_days)
     return add_ledger_fields(
         public_receipt(state="READER_EXPIRY_CHECK", alerts=alerts,
                        alert_count=len(alerts),
-                       ca_sha256=fingerprint(ca),
-                       ca_days_remaining=(ca_end - now).days), inv)
+                       alert_exit_recommended=recommended,
+                       identities=identities,
+                       checked_at_utc=iso_z(now),
+                       ca_sha256=ca_fp,
+                       ca_days_remaining=(ca_end - now).days,
+                       crl_next_update_utc=iso_z(crl_next),
+                       crl_days_remaining=(
+                           (crl_next - now).days
+                           if crl_next is not None else None)), inv)
 
 
 def op_station_preflight(vault=None, now=None):
@@ -1890,7 +2103,12 @@ def build_parser():
     sp.add_argument("--expected-ledger-sha256"); common(sp)
     sp = sub.add_parser("check-expiry")
     sp.add_argument("--vault", type=Path, required=True)
-    sp.add_argument("--warn-days", type=int, default=30); common(sp)
+    sp.add_argument("--warn-days", type=int, default=30)
+    sp.add_argument("--now", type=parse_now_arg, default=None,
+                    help="read-only injected clock (ISO-8601 with offset, "
+                         "e.g. 2027-01-01T00:00:00Z); default is real UTC "
+                         "now. Actionable alerts exit 1, clean checks 0")
+    common(sp)
     sp = sub.add_parser("init-ca")
     sp.add_argument("--vault", type=Path, required=True)
     sp.add_argument("--recipient", type=Path, required=True)
@@ -1965,7 +2183,8 @@ def main(argv=None):
                             expected_crl_number=args.expected_crl_number,
                             expected_ledger_sha256=args.expected_ledger_sha256)
         elif args.cmd == "check-expiry":
-            out = op_check_expiry(args.vault, warn_days=args.warn_days)
+            out = op_check_expiry(args.vault, now=args.now,
+                                  warn_days=args.warn_days)
         elif args.cmd == "init-ca":
             require(args.op_id, "--op-id required")
             out = op_init_ca(args.vault, args.recipient, args.recipient_pin,
@@ -2031,6 +2250,8 @@ def main(argv=None):
     print(json.dumps(out, sort_keys=True))
     if args.cmd == "station-preflight" and not out.get("ok"):
         return 2
+    if args.cmd == "check-expiry" and out.get("alert_exit_recommended"):
+        return 1
     return 0
 
 
