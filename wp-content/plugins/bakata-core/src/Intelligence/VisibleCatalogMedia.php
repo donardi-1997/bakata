@@ -36,6 +36,12 @@ final class VisibleCatalogMedia
 
     /** Hosts evidenced by the connector audit. api.dropi.co is archived, never downloaded. */
     public const HOSTS=['d39ru7awumhhs2.cloudfront.net'=>'dropi-cdn','api.dropi.co'=>'dropi-api'];
+    /** The only host the local attachment resolver will look up or ever read. */
+    public const LOCAL_HOST='d39ru7awumhhs2.cloudfront.net';
+    /** Attachment mime types the binary phase can legitimately produce. */
+    public const LOCAL_MIMES=['image/jpeg','image/png','image/webp'];
+    /** Bounded IN() width of the single batched postmeta lookup (chunks beyond it). */
+    public const LOCAL_LOOKUP_CHUNK=100;
     public const STATES=['pendiente','reservado','disponible','no_disponible','obsoleto','error_transitorio'];
     public const TRUNCATION_REASONS=['reference_cap','byte_budget','download_cap','source_cut'];
     public const SOURCES=['gallery','photos'];
@@ -45,6 +51,10 @@ final class VisibleCatalogMedia
     private const CAMPAIGN_FIELDS=['campaign_schema','media_schema','campaign_id','identity','external_id','plane','supplier_store_id','state','request_digest','detail_digest','detail_at','source_observed_at','attempts','next_attempt_at','parked','last_error_code','refs_count','bytes','truncated','truncation_reason','ignored','updated_at'];
     private const V1_FIELDS=['external_id','sku','title','display_price','suggested_price','display_stock','category','warehouse','store'];
     private const V2_FIELDS=['external_id','sku','title','display_price','suggested_price','display_stock','category','warehouse','store','supplier_store_id'];
+
+    /** Counters of the last localAttachments() call. It holds no URLs, ids or customer data. */
+    private static array $localAudit=['urls'=>0,'hashes'=>0,'queries'=>0,'matched'=>0,'ambiguous'=>0,
+        'rejected_urls'=>0,'rejected_rows'=>0,'error'=>false];
 
     private static function referencesTable(): string
     {
@@ -827,15 +837,100 @@ final class VisibleCatalogMedia
         return null;
     }
 
+    /** Counters of the last localAttachments() call; never contains URLs, ids or customer data. */
+    public static function localAudit(): array
+    {
+        return self::$localAudit;
+    }
+
+    /**
+     * Default WordPress-only local resolver for funnelImages(): maps canonical
+     * CDN URLs to already existing attachment ids whose
+     * `_bakata_dropi_photo_key` equals sha256(url).
+     *
+     * One batched postmeta query per bounded chunk of hashes (never one query
+     * per card), and only the evidenced CDN host is looked up. It never
+     * downloads, creates attachments or writes binaries; a URL without an
+     * unambiguous local attachment simply stays out of the map (pending).
+     * A hash with more than one valid attachment is dropped fail-closed and
+     * counted in localAudit()['ambiguous'].
+     *
+     * @param list<string> $urls
+     * @return array<string,int> url sha256 => positive attachment id
+     */
+    public static function localAttachments(array $urls): array
+    {
+        self::$localAudit=['urls'=>0,'hashes'=>0,'queries'=>0,'matched'=>0,'ambiguous'=>0,
+            'rejected_urls'=>0,'rejected_rows'=>0,'error'=>false];
+        if (!self::enabled()) return [];
+        global $wpdb;
+        if (!is_object($wpdb)||!method_exists($wpdb,'prepare')||!method_exists($wpdb,'get_results')) return [];
+        $postmeta=$wpdb->postmeta??null;$posts=$wpdb->posts??null;
+        if (!is_string($postmeta)||!is_string($posts)
+            ||preg_match('/\A[A-Za-z0-9_]{1,64}\z/D',$postmeta)!==1
+            ||preg_match('/\A[A-Za-z0-9_]{1,64}\z/D',$posts)!==1) return [];
+        $hashes=[];
+        foreach ($urls as $url) {
+            ++self::$localAudit['urls'];
+            if (!is_string($url)) {++self::$localAudit['rejected_urls'];continue;}
+            try {$host=self::validateUrl($url);} catch (\InvalidArgumentException) {++self::$localAudit['rejected_urls'];continue;}
+            if ($host!==self::LOCAL_HOST) {++self::$localAudit['rejected_urls'];continue;}
+            $hashes[hash('sha256',$url)]=true;
+        }
+        $hashes=array_keys($hashes);
+        self::$localAudit['hashes']=count($hashes);
+        if ($hashes===[]) return [];
+        $candidates=[];
+        foreach (array_chunk($hashes,self::LOCAL_LOOKUP_CHUNK) as $chunk) {
+            $allowed=array_fill_keys($chunk,true);
+            $placeholders=implode(',',array_fill(0,count($chunk),'%s'));
+            $sql="SELECT pm.meta_value photo_key,p.ID attachment_id,p.post_type,p.post_status,p.post_mime_type
+                FROM `$postmeta` pm INNER JOIN `$posts` p ON p.ID=pm.post_id
+                WHERE pm.meta_key=%s AND pm.meta_value IN ($placeholders)
+                ORDER BY p.ID ASC";
+            $rows=$wpdb->get_results($wpdb->prepare($sql,'_bakata_dropi_photo_key',...$chunk),ARRAY_A);
+            ++self::$localAudit['queries'];
+            if (!is_array($rows)||$wpdb->last_error!=='') {
+                // Fail closed: a partial or failed lookup never yields a mapping.
+                self::$localAudit['error']=true;
+                return [];
+            }
+            foreach ($rows as $row) {
+                if (!is_array($row)) {++self::$localAudit['rejected_rows'];continue;}
+                $hash=$row['photo_key']??null;$id=$row['attachment_id']??null;
+                if (!self::hex($hash)||!isset($allowed[$hash])) {++self::$localAudit['rejected_rows'];continue;}
+                if (!is_int($id)&&!is_string($id)) {++self::$localAudit['rejected_rows'];continue;}
+                $id=(string)$id;
+                if (preg_match('/\A[1-9][0-9]{0,17}\z/D',$id)!==1||(string)(int)$id!==$id) {
+                    ++self::$localAudit['rejected_rows'];continue;
+                }
+                if (($row['post_type']??null)!=='attachment'||($row['post_status']??null)!=='inherit'
+                    ||!in_array($row['post_mime_type']??null,self::LOCAL_MIMES,true)) {
+                    ++self::$localAudit['rejected_rows'];continue;
+                }
+                $candidates[$hash][(int)$id]=true;
+            }
+        }
+        $map=[];
+        foreach ($candidates as $hash=>$ids) {
+            if (count($ids)!==1) {++self::$localAudit['ambiguous'];continue;}
+            $map[$hash]=(int)array_key_first($ids);
+            ++self::$localAudit['matched'];
+        }
+        return $map;
+    }
+
     /**
      * Data shape consumed by the FunnelPanel seam (no UI): one batched read for
      * the whole page, keyed by canonical identity:
      * ['status'=>'available'|'pending'|'unavailable','main'=>?string,
      *  'gallery'=>list<string>,'alt'=>string].
      * Canonical provider URLs are never returned here: the seam accepts only
-     * local attachment refs, so references stay pending until a local resolver
-     * (binary media phase) maps them. `$localResolver` is an optional
-     * callable(string $url): mixed returning such a ref.
+     * local attachment refs. Without an explicit resolver the default
+     * WordPress resolver (localAttachments) maps every URL of the page in one
+     * batched lookup; `$localResolver`, when given, is an optional
+     * callable(string $url): mixed returning such a ref per URL (tests or a
+     * custom caller) and takes precedence over the default.
      */
     public static function funnelImages(array $identities,int $now,?callable $localResolver=null): array
     {
@@ -845,6 +940,7 @@ final class VisibleCatalogMedia
                 $out[$identity]=['status'=>'pending','main'=>null,'gallery'=>[],'alt'=>''];
         if ($out===[]) return [];
         $page=self::readPage(array_keys($out),$now);
+        $eligible=[];
         foreach ($out as $identity=>$default) {
             $media=$page['products'][$identity]??null;
             if (!is_array($media)) continue; // no campaign row: honest pending default
@@ -856,10 +952,25 @@ final class VisibleCatalogMedia
                 $out[$identity]=['status'=>'unavailable','main'=>null,'gallery'=>[],'alt'=>''];
                 continue;
             }
-            if (!in_array($media['state'],['disponible','obsoleto'],true)||$localResolver===null) continue;
+            if (!in_array($media['state'],['disponible','obsoleto'],true)) continue;
+            $urls=[];
+            foreach ($media['refs'] as $ref)
+                if (is_string($ref['url']??null)) $urls[]=$ref['url'];
+            if ($urls!==[]) $eligible[$identity]=$urls;
+        }
+        if ($eligible===[]) return $out;
+        $batch=[];
+        if ($localResolver===null) {
+            $unique=[];
+            foreach ($eligible as $urls) foreach ($urls as $url) $unique[$url]=true;
+            $batch=self::localAttachments(array_keys($unique));
+        }
+        foreach ($eligible as $identity=>$urls) {
             $resolved=[];
-            foreach ($media['refs'] as $ref) {
-                $local=self::localRef($localResolver($ref['url']));
+            foreach ($urls as $url) {
+                $local=$localResolver===null
+                    ? self::localRef($batch[hash('sha256',$url)]??null)
+                    : self::localRef($localResolver($url));
                 if ($local!==null&&!in_array($local,$resolved,true)) $resolved[]=$local;
             }
             if ($resolved===[]) continue;
