@@ -50,6 +50,7 @@ $manifest = [
         ],
     ],
     'dimensions' => [],
+    'relevance' => ['match' => 'unreviewed', 'reviewed_by' => null, 'reviewed_on' => null],
     'automated_queries' => false,
     'commercial_authorized' => false,
     'dispatch_authorized' => false,
@@ -92,7 +93,10 @@ try {
     $threw = true;
 }
 ck($threw, 'unknown source has no CTA');
-ck(count(Evidence::sourceCatalog()) === 6, 'authorized source catalog is explicit and bounded');
+ck(count(Evidence::sourceCatalog()) === 9, 'authorized source catalog is explicit and bounded');
+ck(Evidence::sourceCatalog()['google_trends_rss']['mode'] === 'official_public_feed', 'Trends RSS is an official public feed');
+ck(Evidence::sourceCatalog()['mercado_libre_api']['mode'] === 'official_api', 'Mercado Libre API is an official API source');
+ck(Evidence::sourceCatalog()['tiktok_discovery_api']['mode'] === 'official_api', 'TikTok Discovery is an official API source');
 
 // digest() must be total over anything validate() accepted: the manifest
 // date bounds its sources, even when the caller passed a later asOf.
@@ -115,6 +119,19 @@ ck(Evidence::validate($bad, '2026-12-16') === null, 'window ending after capture
 $bad = $manifest;
 $bad['sources'][1]['source_ref'] = $manifest['sources'][0]['source_ref'];
 ck(Evidence::validate($bad, '2026-12-16') === null, 'source_ref is unique across source kinds');
+$bad = $manifest;
+$bad['relevance'] = ['match' => 'exact', 'reviewed_by' => null, 'reviewed_on' => null];
+ck(Evidence::validate($bad, '2026-12-16') === null, 'a reviewed relevance requires its reviewer');
+$bad = $manifest;
+$bad['relevance'] = ['match' => 'probable', 'reviewed_by' => 'operator-a4', 'reviewed_on' => '2026-12-17'];
+ck(Evidence::validate($bad, '2026-12-17') === null, 'relevance review cannot postdate the capture');
+$bad = $manifest;
+$bad['relevance'] = ['match' => 'unreviewed', 'reviewed_by' => 'operator-a4', 'reviewed_on' => null];
+ck(Evidence::validate($bad, '2026-12-16') === null, 'unreviewed relevance carries no reviewer');
+$reviewed = $manifest;
+$reviewed['relevance'] = ['match' => 'exact', 'reviewed_by' => 'operator-a4', 'reviewed_on' => '2026-12-16'];
+ck(Evidence::validate($reviewed, '2026-12-16')['relevance']['match'] === 'exact', 'reviewed relevance is accepted');
+ck(Evidence::project(Evidence::validate($reviewed, '2026-12-16'))['relevance']['match'] === 'exact', 'projection exposes the relevance state');
 $bad = $manifest;
 $bad['automated_queries'] = true;
 ck(Evidence::validate($bad, '2026-12-16') === null, 'automated queries are rejected');

@@ -120,14 +120,16 @@ disponible/vacío/ausente → `not_observed` o `unavailable`. **Nunca cero.**
 
 ## 5. Criterios de aceptación
 
-Definiciones: **producto revisado** = manifiesto validado con ≥1 fuente o ≥1
-dimensión `reviewed`; **parcial** = artefacto válido con dimensiones
+Definiciones: **producto revisado** = manifiesto validado con ≥1 dimensión
+`reviewed` (evidencia comercial, no solo un artefacto) **y** `relevance.match`
+en `exact|probable` con revisor y fecha; `unreviewed`/`unrelated` no cuenta
+aunque el manifiesto valide. **Parcial** = artefacto válido con dimensiones
 `insufficient_evidence`/`blocked`; **fallido** = captura rechazada, manifiesto
 que afirma evidencia y no valida, o sin artefacto válido al cierre.
 
 | ID | Criterio | Verificación |
 |---|---|---|
-| AC1 | Cobertura capa 1: cada una de `N1` identidades con ≥1 manifiesto validado | Hoja `--layer=1` contra el mismo SHA Stage 2; faltantes vacío; 74 no se codifica |
+| AC1 | Cobertura capa 1 **con evidencia relevante**: cada una de `N1` identidades con ≥1 manifiesto validado, ≥1 dimensión `reviewed` y `relevance.match` en `exact|probable` revisada | Hoja `--layer=1` contra el mismo SHA Stage 2; `unreviewed`/`unrelated` se listan como faltantes; 74 no se codifica |
 | AC2 | Cero consultas no autorizadas: toda captura con declaración `authorized` y `capture_allowed`; sin scraping/endpoints internos/pytrends | Bitácora con `authorization_ref`; no autorizadas = 0 |
 | AC3 | Cero PII en Git: solo tokens, fechas y hashes | Revisión del diff; 0 hallazgos |
 | AC4 | 100 % de manifiestos afirmados pasa `validate(asOf=corrida)`; digest reproducible; flags false; sin fechas futuras | Revalidación local; `rejected` = 0 para evidencia afirmada |
