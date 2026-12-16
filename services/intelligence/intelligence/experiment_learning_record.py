@@ -1,0 +1,188 @@
+"""Learning record for one decided commercial experiment.
+
+Pure validation and normalization of the closing record (pre-registration
+and observation digests, checkpoint disposition, decision reasons and the
+operator who decided). No I/O, clock, network or randomness: ``report``
+takes its reference date from the caller as ``today``.
+
+``commercial_experiment.decide()`` emits its reason literals inline and
+exports no vocabulary constant to import, so ``REASONS`` below is a
+deliberate mirror of exactly that vocabulary; its order is this record's
+canonical ordering for reasons and profile signals. Only the vocabulary
+is mirrored, no decision logic is duplicated here.
+
+The record never changes weights or policies and never authorizes
+commerce. ``to_profile()`` returns the exact shape already accepted by
+``commercial_experiment._learning()``, with every no-change flag false.
+"""
+import hashlib
+import json
+import re
+
+from .experiment_checkpoint import DISPOSITIONS
+from .experiment_learning import day
+from .references import ref
+
+SCHEMA = "bakata-experiment-learning-record-v1"
+PROFILE_SCHEMA = "bakata-learning-profile-v1"
+DIGEST_FIELD = "learning_sha256"
+RECORD_FIELDS = (
+    "schema", "experiment_ref", "pre_registration_sha256", "observation_sha256",
+    "disposition", "decided_on", "operator_ref", "reasons", "note",
+    "commercial_authorized",
+)
+OUTPUT_FIELDS = RECORD_FIELDS + (DIGEST_FIELD,)
+# Mirror of the reason literals emitted by commercial_experiment.decide();
+# see the module docstring for why this vocabulary is defined here.
+REASONS = (
+    "loss-cap-exceeded", "spend-cap-exceeded", "window-exceeded",
+    "samples-below-minimum", "success-metric-reached", "no-stop-condition",
+    "learning-loss-breach", "learning-advertising-overrun", "learning-net-error",
+)
+DENIED_KEYS = frozenset((
+    "campaign", "account", "credential", "secret", "token", "url", "pixel",
+    "checkout", "order_id", "customer", "email", "phone", "address",
+))
+MAX_DOCUMENT_BYTES = 65536
+MAX_REASONS = 20
+MAX_NOTE_CHARS = 1000
+_HASH64 = re.compile(r"[0-9a-f]{64}")
+
+
+def _scan(value):
+    """Recursively reject denylisted keys and any URL-looking string."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError("JSON object keys must be strings")
+            if key.casefold() in DENIED_KEYS:
+                raise ValueError("Denied commercial, provider or personal field")
+            _scan(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _scan(item)
+    elif isinstance(value, str):
+        lowered = value.casefold()
+        if "http://" in lowered or "https://" in lowered:
+            raise ValueError("URLs are not allowed in a learning record")
+
+
+def _hash64(value):
+    if not isinstance(value, str) or _HASH64.fullmatch(value) is None:
+        raise ValueError("Expected lowercase SHA-256")
+    return value
+
+
+def _reasons(value):
+    if (not isinstance(value, list) or not 1 <= len(value) <= MAX_REASONS
+            or any(not isinstance(reason, str) or reason not in REASONS
+                   for reason in value)
+            or len(set(value)) != len(value)):
+        raise ValueError("Invalid decision reasons")
+    # Canonical vocabulary order, independent of the caller's ordering.
+    return [reason for reason in REASONS if reason in set(value)]
+
+
+def _note(value):
+    if (not isinstance(value, str) or len(value) > MAX_NOTE_CHARS
+            or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value)):
+        raise ValueError("Invalid learning record note")
+    return value
+
+
+def _validated_document(data, *, reference):
+    if not isinstance(data, dict):
+        raise ValueError("Unexpected learning record")
+    try:
+        _scan(data)
+    except RecursionError:
+        raise ValueError("Learning record input is too deeply nested") from None
+    if set(data) != set(RECORD_FIELDS):
+        raise ValueError("Unexpected learning record")
+    if data["schema"] != SCHEMA:
+        raise ValueError("Unsupported learning record schema")
+    experiment_ref = ref(data["experiment_ref"])
+    operator_ref = ref(data["operator_ref"])
+    pre_registration_sha256 = _hash64(data["pre_registration_sha256"])
+    observation_sha256 = _hash64(data["observation_sha256"])
+    disposition = data["disposition"]
+    if not isinstance(disposition, str) or disposition not in DISPOSITIONS:
+        raise ValueError("Unknown experiment disposition")
+    decided_on = day(data["decided_on"])
+    if reference is not None and decided_on > reference:
+        raise ValueError("Decision date cannot be in the future")
+    reasons = _reasons(data["reasons"])
+    note = _note(data["note"])
+    if data["commercial_authorized"] is not False:
+        raise ValueError("A learning record never authorizes commerce")
+    return {
+        "schema": SCHEMA,
+        "experiment_ref": experiment_ref,
+        "pre_registration_sha256": pre_registration_sha256,
+        "observation_sha256": observation_sha256,
+        "disposition": disposition,
+        "decided_on": decided_on.isoformat(),
+        "operator_ref": operator_ref,
+        "reasons": reasons,
+        "note": note,
+        "commercial_authorized": False,
+    }
+
+
+def _canonical(document):
+    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"),
+                           ensure_ascii=True, allow_nan=False)
+    if len(canonical.encode("ascii")) > MAX_DOCUMENT_BYTES:
+        raise ValueError("Learning record document exceeds the size limit")
+    return canonical
+
+
+def _document_digest(document):
+    return hashlib.sha256(_canonical(document).encode("ascii")).hexdigest()
+
+
+def report(data: dict, *, today: str) -> dict:
+    """Validate and normalize one learning record; return it with its digest.
+
+    ``today`` is the caller-supplied canonical date and ``decided_on`` must
+    not be after it. The digest is a consistency reference over the
+    canonical document (sorted keys, compact separators, ASCII), not a
+    signature or a trusted timestamp. The input is never mutated.
+    """
+    reference = day(today)
+    document = _validated_document(data, reference=reference)
+    return {**document, DIGEST_FIELD: _document_digest(document)}
+
+
+def to_profile(data, *, today=None) -> dict:
+    """Return the record's reasons as a consumable learning profile.
+
+    Accepts a raw record or the output of :func:`report`; when a
+    ``learning_sha256`` digest is present it is rechecked against the
+    validated document. ``today`` is optional: supplied, it re-enforces
+    ``decided_on <= today``; omitted, the date must still be canonical
+    (a reported record already enforced it against its own ``today``).
+
+    The result is exactly the shape ``commercial_experiment._learning()``
+    accepts. Signals are the reasons in canonical vocabulary order; no
+    weights or policies are ever changed and commerce stays unauthorized.
+    """
+    reference = day(today) if today is not None else None
+    candidate = data
+    reported_digest = None
+    if isinstance(data, dict) and DIGEST_FIELD in data:
+        reported_digest = data[DIGEST_FIELD]
+        candidate = {key: value for key, value in data.items() if key != DIGEST_FIELD}
+    document = _validated_document(candidate, reference=reference)
+    digest = _document_digest(document)
+    if reported_digest is not None and reported_digest != digest:
+        raise ValueError("Learning record digest mismatch")
+    chosen = set(document["reasons"])
+    signals = [reason for reason in REASONS if reason in chosen]
+    return {
+        "schema": PROFILE_SCHEMA,
+        "signals": signals,
+        "auto_policy_change": False,
+        "weights_changed": False,
+        "commercial_authorized": False,
+    }
