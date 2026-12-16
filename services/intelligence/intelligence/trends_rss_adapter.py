@@ -14,7 +14,7 @@ import hashlib
 import json
 import re
 from email.utils import parsedate_to_datetime
-from datetime import timezone
+from datetime import datetime, timezone
 from xml.etree import ElementTree
 
 SCHEMA = "bakata-trends-rss-evidence-v1"
@@ -31,6 +31,12 @@ _UTC = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 
 def _captured(value):
     if not isinstance(value, str) or _UTC.fullmatch(value) is None:
+        raise ValueError("captured_at must be an explicit UTC timestamp")
+    try:
+        parsed = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        raise ValueError("captured_at must be an explicit UTC timestamp") from None
+    if parsed.strftime("%Y-%m-%dT%H:%M:%SZ") != value:
         raise ValueError("captured_at must be an explicit UTC timestamp")
     return value
 
@@ -86,7 +92,9 @@ def parse(raw, *, geo, captured_at):
     source_url = SOURCE_URL + geo
     records = []
     seen = set()
+    received = 0
     for item in channel.findall("item")[:MAX_ITEMS]:
+        received += 1
         title_el = item.find("title")
         pub_el = item.find("pubDate")
         traffic_el = item.find("{https://trends.google.com/trending/rss}approx_traffic")
@@ -100,6 +108,8 @@ def parse(raw, *, geo, captured_at):
         if published is None or published.tzinfo is None:
             raise ValueError("Invalid item publication date")
         published_at = published.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if published_at > captured:
+            raise ValueError("Item published after the capture")
         traffic = None
         if traffic_el is not None and (traffic_el.text or "").strip():
             traffic = traffic_el.text.strip()
@@ -135,6 +145,8 @@ def parse(raw, *, geo, captured_at):
         "captured_at": captured,
         "source_url": source_url,
         "payload_sha256": payload_sha,
+        "received": received,
+        "deduplicated": received - len(records),
         "status": "ok" if records else "empty",
         "records": records,
     }

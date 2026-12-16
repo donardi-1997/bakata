@@ -94,8 +94,9 @@ def normalize_trending_list(payload, *, captured_at, api_version, advertiser_ref
     ``advertiser_ref`` is an opaque reference to the authorized advertiser,
     never the raw id. Returns ``{"schema", "source", "endpoint_ref",
     "api_version", "captured_at", "advertiser_ref", "filters",
-    "payload_sha256", "received", "deduplicated", "status", "records"}``.
-    ``status`` is "ok" or "empty"; an empty list is not zero activity.
+    "payload_sha256", "received", "status", "records"}``. ``status`` is "ok"
+    or "empty"; an empty list is not zero activity. Duplicate hashtags are
+    rejected as a source anomaly, never silently dropped.
     """
     captured = _captured(captured_at)
     if api_version not in API_VERSIONS:
@@ -156,6 +157,8 @@ def normalize_trending_list(payload, *, captured_at, api_version, advertiser_ref
             rank_change_value = "NEW"
         else:
             rank_change_value = _number(rank_change, signed=True, minimum=-MAX_HASHTAGS)
+            if abs(rank_change_value) > MAX_HASHTAGS:
+                raise ValueError("Invalid rank change")
         counts = {}
         for key in ("views", "posts", "views_global_lifetime", "posts_global_lifetime"):
             counts[key] = _number(hashtag[key])
@@ -188,7 +191,9 @@ def normalize_trending_list(payload, *, captured_at, api_version, advertiser_ref
         ])
         dedupe = hashlib.sha256(canonical.encode("ascii")).hexdigest()
         if dedupe in seen:
-            continue
+            # A repeated hashtag for the same snapshot is a source anomaly,
+            # never silently dropped.
+            raise ValueError("Duplicate hashtag entry")
         seen.add(dedupe)
         records.append({
             "schema": SCHEMA,
@@ -240,7 +245,6 @@ def normalize_trending_list(payload, *, captured_at, api_version, advertiser_ref
         },
         "payload_sha256": payload_sha,
         "received": len(hashtags),
-        "deduplicated": len(hashtags) - len(records),
         "status": "ok" if records else "empty",
         "records": records,
     }
