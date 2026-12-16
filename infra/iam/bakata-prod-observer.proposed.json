@@ -26,13 +26,13 @@
         "Resource": "arn:aws:ssm:us-east-1:765761474007:managed-instance/mi-00a0a0f9c8820db5c"
       },
       {
-        "Sid": "ReadOwnInvocation",
+        "Sid": "ReadInvocationStatus",
         "Effect": "Allow",
         "Action": "ssm:GetCommandInvocation",
         "Resource": "*",
         "Condition": {
           "StringEquals": {
-            "ssm:resourceTag/bakata-role": "prod-staging-observe"
+            "aws:RequestedRegion": "us-east-1"
           }
         }
       }
@@ -44,8 +44,19 @@
     "ssm:SendCommand on AWS-RunShellScript",
     "ssm:SendCommand on Bakata-Prod-Deploy",
     "ssm:StartSession",
+    "ssm:ListCommands",
+    "ssm:ListCommandInvocations",
+    "ssm:CancelCommand",
     "iam:*",
     "kms:Decrypt"
   ],
-  "notes": "Proposal only. No role, trust policy, document or permission is created by this file. The GetCommandInvocation condition is a design intent that must be validated against effective IAM in an authorized environment; IAM cannot fully scope that action by command id."
+  "get_command_invocation_scope": {
+    "resource_level_scoping": "not-supported",
+    "service_condition_keys": "not-supported",
+    "source": "AWS Service Authorization Reference for Systems Manager: GetCommandInvocation lists no resource types and no condition keys (checked 2026-12-16)",
+    "minimum_scope_used": "Resource \"*\" with aws:RequestedRegion=us-east-1",
+    "rejected_condition": "ssm:resourceTag/bakata-role is not a supported condition key for GetCommandInvocation; keeping it would deny the call instead of narrowing it",
+    "risk": "The session can read any command invocation in us-east-1 while it lives (900 s), including stdout/stderr of unrelated commands. Compensating controls: the role is assumed only inside the protected workflow, the session policy grants no list/send/cancel, the application queries only the CommandId it just sent and validates CommandId+InstanceId, and output is not persisted in Git. Owner authorization is required before live use; prefer the sanitized S3 receipt channel when it exists."
+  },
+  "notes": "Proposal only. No role, trust policy, document or permission is created by this file. GetCommandInvocation cannot be scoped by command id, instance, document or tag; the region condition is the only supported narrowing. This must be validated against effective IAM in an authorized environment."
 }
