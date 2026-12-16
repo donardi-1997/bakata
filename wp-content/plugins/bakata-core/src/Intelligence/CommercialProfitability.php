@@ -849,12 +849,6 @@ final class CommercialProfitability
                     $raw = $map[$key];
                     break;
                 }
-                // PHP turns numeric-string keys into ints; check that form too.
-                if ($key !== '' && is_numeric($key) && array_key_exists((int) $key, $map)) {
-                    $present = true;
-                    $raw = $map[(int) $key];
-                    break;
-                }
             }
         }
         if (!$present || $raw === null) {

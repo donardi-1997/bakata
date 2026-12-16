@@ -43,10 +43,15 @@ if (!function_exists('get_option')) {
 if (!function_exists('update_option')) {
     function update_option(string $option, mixed $value, mixed $autoload = null): bool
     {
+        if (($GLOBALS['__stage2_fail_update_for'] ?? null) === $option) {
+            $GLOBALS['__stage2_fail_update_for'] = null;
+            return false;
+        }
         $GLOBALS['__stage2_options'][$option] = $value;
         return true;
     }
 }
+$GLOBALS['__stage2_fail_update_for'] = null;
 if (!function_exists('add_action')) {
     function add_action(string $hook, mixed $callback, int $priority = 10): void
     {
@@ -57,6 +62,7 @@ require __DIR__ . '/../wp-content/plugins/bakata-core/src/Intelligence/Commercia
 require __DIR__ . '/../wp-content/plugins/bakata-core/src/Intelligence/CommercialPrequalificationStore.php';
 require __DIR__ . '/../wp-content/plugins/bakata-core/src/Intelligence/CommercialProfitability.php';
 require __DIR__ . '/../wp-content/plugins/bakata-core/src/Intelligence/OpportunityScore.php';
+require __DIR__ . '/../wp-content/plugins/bakata-core/src/Intelligence/CommercialCostDeclaration.php';
 require __DIR__ . '/../wp-content/plugins/bakata-core/src/Intelligence/CommercialStage2Store.php';
 
 use Bakata\Core\Intelligence\CommercialPrequalification as Prequal;
@@ -339,10 +345,13 @@ Store::register();
 ck($GLOBALS['__stage2_hooks'] === [
     ['wp_ajax_bakata_stage2_batch', [Store::class, 'ajaxBatch'], 10],
     ['admin_post_bakata_stage2_save_config', [Store::class, 'saveConfigAdminPost'], 10],
-], 'register() wires ajax + admin-post hooks only');
+    ['admin_post_bakata_stage2_save_cost_declaration', [Store::class, 'saveCostDeclarationAdminPost'], 10],
+], 'register() wires batch + both config admin-post hooks');
 ck(Store::TABLE_SUFFIX === 'bakata_stage2_result_v1' && Store::CHECKPOINT_OPTION === 'bakata_stage2_checkpoint_v1');
 ck(Store::CONFIG_OPTION === 'bakata_stage2_config_v1');
 ck(Store::AJAX_ACTION === 'bakata_stage2_batch' && Store::ADMIN_POST_ACTION === 'bakata_stage2_save_config');
+ck(Store::COST_PROVENANCE_OPTION === 'bakata_stage2_cost_provenance_v1');
+ck(Store::COST_ADMIN_POST_ACTION === 'bakata_stage2_save_cost_declaration');
 ck(Store::BOS_VERSION === 'bos-1.0.0');
 ck(Store::BOS_VERSION === \Bakata\Core\Intelligence\OpportunityScore::VERSION, 'store BOS version ties to OpportunityScore::VERSION');
 
@@ -910,6 +919,59 @@ ck(Store::loadConfig() === null, 'corrupt option loads as null');
 $GLOBALS['__stage2_options'] = [];
 ck($plain->saveConfig(['bogus' => 1]) === false && !array_key_exists(Store::CONFIG_OPTION, $GLOBALS['__stage2_options']), 'invalid save with no prior option writes nothing');
 echo "saveConfig PASS\n";
+
+// --- structured cost declaration: both options are atomic --------------------------
+$GLOBALS['__stage2_options'] = [];
+$declaredValues = [
+    'acquisition' => ['mode' => 'sale_price_payable', 'platform_fee_pct_bps' => 250, 'platform_fee_fixed_cop' => 1000],
+    'logistics' => ['default' => ['outbound_cop' => 12000, 'return_freight_cop' => 10000, 'cod_fixed_cop' => 3000, 'cod_pct_bps' => 300, 'insurance_cop' => 2000]],
+    'handling' => ['packaging_cop' => 2000, 'handling_cop' => 1500],
+    'prepaid_mix_bps' => 1000,
+    'gateway' => ['pct_bps' => 285, 'fixed_cop' => 800],
+    'scenarios' => [
+        'conservative' => ['refusal_bps' => 3000, 'return_bps' => 1000, 'cac_cop_per_dispatched' => 30000, 'recovery_pct_bps' => 4000],
+        'base' => ['refusal_bps' => 2000, 'return_bps' => 500, 'cac_cop_per_dispatched' => 5000, 'recovery_pct_bps' => 5000],
+        'favorable' => ['refusal_bps' => 1500, 'return_bps' => 250, 'cac_cop_per_dispatched' => 2000, 'recovery_pct_bps' => 6000],
+    ],
+];
+$declaredProvenance = [
+    'acquisition' => ['class' => 'verified_tariff', 'source_ref' => 'agreement-2026', 'captured_on' => '2026-12-16'],
+    'logistics_default' => ['class' => 'verified_tariff', 'source_ref' => 'carrier-2026', 'captured_on' => '2026-12-16'],
+    'handling' => ['class' => 'estimate'],
+    'scenarios.base' => ['class' => 'assumption'],
+];
+ck(Store::saveCostDeclaration($declaredValues, [], [], $declaredProvenance) === true, 'structured cost declaration saves config + provenance');
+$savedConfig = Store::loadConfig();
+ck(is_array($savedConfig) && $savedConfig['profitability']['handling']['packaging_cop'] === 2000, 'cost declaration round-trips through the engine validator');
+$envelope = Store::loadCostProvenanceEnvelope();
+ck(is_array($envelope) && $envelope['groups']['acquisition']['class'] === 'verified_tariff', 'provenance envelope persists separately');
+ck($envelope['profitability_config_sha256'] === \Bakata\Core\Intelligence\CommercialProfitability::configSha256($savedConfig['profitability']), 'provenance binds the exact profitability config hash');
+ck(Store::loadCostProvenance()['scenarios.base']['class'] === 'assumption', 'loadCostProvenance returns validated groups for the current config');
+$configBefore = $GLOBALS['__stage2_options'][Store::CONFIG_OPTION];
+$provenanceBefore = $GLOBALS['__stage2_options'][Store::COST_PROVENANCE_OPTION];
+ck(Store::saveCostDeclaration($declaredValues, [], [], ['acquisition' => ['class' => 'verified_tariff']]) === false, 'verified tariff without source fails closed');
+ck($GLOBALS['__stage2_options'][Store::CONFIG_OPTION] === $configBefore && $GLOBALS['__stage2_options'][Store::COST_PROVENANCE_OPTION] === $provenanceBefore, 'failed declaration leaves both options untouched');
+$GLOBALS['__stage2_options'][Store::COST_PROVENANCE_OPTION] = json_encode(['schema' => 'bakata-stage2-cost-declaration-v1', 'profitability_config_sha256' => str_repeat('0', 64), 'groups' => ['acquisition' => ['class' => 'estimate']]]);
+ck(Store::loadCostProvenance() === [], 'provenance for a different config hash is discarded');
+
+// Choosing "No declarada" clears the group even with prefilled fields.
+ck(Store::saveCostDeclaration($declaredValues, [], [], ['handling' => ['class' => '', 'source_ref' => 'stale', 'captured_on' => '2026-01-01', 'note' => 'old']]) === true, 'empty class clears the group instead of invalidating the save');
+ck(!array_key_exists('handling', Store::loadCostProvenance()), 'cleared group is absent from stored provenance');
+
+// Unreadable prior config must never be replaced by the skeleton.
+$GLOBALS['__stage2_options'][Store::CONFIG_OPTION] = 'not-json{';
+ck(Store::saveCostDeclaration($declaredValues, [], [], []) === false, 'save refuses to overwrite an unreadable prior config');
+ck($GLOBALS['__stage2_options'][Store::CONFIG_OPTION] === 'not-json{', 'unreadable prior config is left untouched');
+
+// A failed write restores exactly the prior values (compare-and-restore).
+$GLOBALS['__stage2_options'] = [];
+Store::saveCostDeclaration($declaredValues, [], [], $declaredProvenance);
+$stableConfig = $GLOBALS['__stage2_options'][Store::CONFIG_OPTION];
+$stableProvenance = $GLOBALS['__stage2_options'][Store::COST_PROVENANCE_OPTION];
+$GLOBALS['__stage2_fail_update_for'] = Store::COST_PROVENANCE_OPTION;
+ck(Store::saveCostDeclaration($declaredValues, [], [], []) === false, 'failed provenance write fails the declaration');
+ck($GLOBALS['__stage2_options'][Store::CONFIG_OPTION] === $stableConfig && $GLOBALS['__stage2_options'][Store::COST_PROVENANCE_OPTION] === $stableProvenance, 'failed write restores both prior options');
+echo "cost declaration PASS\n";
 
 // --- install() against a fake $wpdb (CREATE only when absent) ---------------------
 if (!defined('ARRAY_A')) {

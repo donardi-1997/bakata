@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "da06495aae6bb1aa6a7dafee710a831085dda82b66a6cab78a22aaf7c6c6acac",
+  "ci_workflow_sha256": "85dee982c37829114b66b61f342308ca55ae8a668953aca1becbabbc8babf5ba",
   "required_steps": [
     "Provision pinned CI test cryptography",
     "Installed runtime wrapper — native isolated transaction and rollback",
@@ -20,6 +20,7 @@
     "Analytics adapters - official payload contracts and shared event IDs",
     "Analytics retention - bounded automatic deletion contract",
     "Pricing preview — isolated unit economics tests",
+    "Intelligence stage 2 costs and stage 3 evidence contracts",
     "Inventory preview — isolated reconciliation tests",
     "Inventory import — offline integration tests",
     "Order preview — isolated eligibility and grouping tests",

@@ -142,6 +142,12 @@ jobs:
         run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-analytics-retention.php
       - name: Pricing preview — isolated unit economics tests
         run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-pricing-preview.php
+      - name: Intelligence stage 2 costs and stage 3 evidence contracts
+        run: |
+          php -l scripts/test-commercial-cost-declaration.php
+          php -l scripts/test-stage3-market-evidence-contract.php
+          php scripts/test-commercial-cost-declaration.php
+          php scripts/test-stage3-market-evidence-contract.php
       - name: Inventory preview — isolated reconciliation tests
         run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-inventory-preview.php
       - name: Inventory import — offline integration tests
@@ -1115,6 +1121,12 @@ jobs:
         run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-analytics-retention.php
       - name: Pricing preview — isolated unit economics tests
         run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-pricing-preview.php
+      - name: Intelligence stage 2 costs and stage 3 evidence contracts
+        run: |
+          php -l scripts/test-commercial-cost-declaration.php
+          php -l scripts/test-stage3-market-evidence-contract.php
+          php scripts/test-commercial-cost-declaration.php
+          php scripts/test-stage3-market-evidence-contract.php
       - name: Inventory preview — isolated reconciliation tests
         run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-inventory-preview.php
       - name: Inventory import — offline integration tests
