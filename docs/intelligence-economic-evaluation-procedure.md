@@ -12,7 +12,7 @@ motor ya implementado. No introduce un segundo motor ni un score nuevo.
 | Código | Archivo |
 |---|---|
 | Rentabilidad por escenario | `wp-content/plugins/bakata-core/src/Intelligence/CommercialProfitability.php` (`SCHEMA = bakata-commercial-profitability-v1`) |
-| Persistencia, CLI y cola | `wp-content/plugins/bakata-core/src/Intelligence/CommercialStage2Store.php` (tabla `{prefix}bakata_stage2_result_v1`, `schema = bakata-stage2-config-v1`, BOS `bos-1.0.0`) |
+| Persistencia, CLI y cola | `wp-content/plugins/bakata-core/src/Intelligence/CommercialStage2Store.php` (tabla `{prefix}bakata_stage2_result_v1`; esquema de configuración `bakata-stage2-config-v1` y registro persistido `bakata-stage2-result-v1`, BOS `bos-1.0.0`) |
 | Runner sin WP-CLI | `scripts/run-bakata-stage2-eval.php` |
 | Autoridad metodológica | `INTELLIGENCE-PRODUCT-SELECTION-METHODOLOGY.md` §3 (economía unitaria COD) y §8 (sensibilidad) |
 | Contexto de la cola | `docs/intelligence-stage3-pilot-plan.md` §1 (cola persistida de etapa 2 sobre los 372 `apto`) |
@@ -41,18 +41,25 @@ la propia salida persistida, nunca con memoria del operador.
 
 - La población económica es el conjunto `stage1_status = apto` de etapa 1 a la
   `rules_version` vigente. El contexto de esta primera evaluación es **372
-  aptos**; ese número se **verifica**, no se asume: debe coincidir con
+  aptos**; ese número se **verifica**, no se asume: se compara con
   `total_aptos_evaluated` de `summarize()` (§2.1) y con el `apto_count` de la
-  simulación. Si difiere, se registra la cifra real y la discrepancia; ningún
-  conteo de este procedimiento codifica 372 como constante.
+  simulación, y se explica cualquier diferencia, porque no tienen por qué
+  coincidir en todo momento: `summarize()` sirve la instantánea del último
+  `runAll()` exitoso y la simulación usa los aptos vivos al ejecutarse. Si
+  difiere, se anota en qué momento se leyó cada cifra, se registra la cifra
+  real de cada lectura y la discrepancia; ningún conteo de este
+  procedimiento codifica 372 como constante.
 - Cada fila persistida trae `prequal_evaluation_id` y `prequal_config_sha256`
   (64 hex, etapa 1) y su fila normalizada alineada con la población por
   `identity + observed_at + digest`. Una fila desalineada cuenta como
   anomalía en el resumen de corrida (`anomalies`, §2.2): con anomalías > 0 la
   lectura económica se detiene hasta explicarlas.
-- Etapa 2 nunca resucita excluidos: Pareto y BOS se calculan **solo sobre
-  aptos**. Un producto no `apto` no entra en esta evaluación por ningún orden
-  económico.
+- Etapa 2 nunca resucita excluidos: la capa Pareto se calcula **solo sobre
+  aptos**, pero los índices BOS (O/C/R) se calculan sobre **toda la población
+  vigente del catálogo** (última observación por identidad) y de ese cálculo
+  solo se retienen las filas apto. Un producto no `apto` no se persiste ni
+  entra en la cola; únicamente forma parte de la base de cálculo BOS de la
+  población completa.
 
 ### 1.2 Etapa 2 ya evaluada y persistida
 
@@ -66,6 +73,11 @@ la propia salida persistida, nunca con memoria del operador.
   corrida exitosa lo pode. Por eso toda cifra citada debe ir acompañada de
   `population_sha256`, `stage2_config_sha256` y `evaluated_at`
   (§4, §8): sin esa tripleta, el número no es atribuible a ninguna población.
+  Ojo: `runAll()` **no es atómico ante un fallo** — hace upsert de los bloques
+  cambiados antes de podar y de avanzar el checkpoint, así que una corrida
+  interrumpida puede dejar filas ya actualizadas conviviendo con las
+  anteriores, y las lecturas no distinguen una corrida fallida de una
+  exitosa.
 - El checkpoint (opción `bakata_stage2_checkpoint_v1`) es **solo un registro
   de finalización** `{done, population_sha256, config_sha256,
   prequal_rules_version, evaluated_at}`: **no** es una puerta de salto. Cada
@@ -131,7 +143,7 @@ store (superficie de administración / código):
 | Operación | Qué devuelve | Uso en esta evaluación |
 |---|---|---|
 | `summarize()` | `total_aptos_evaluated`, `layers`, `gates {G1_fail, G2_fail, not_configured}`, `index_availability {O, C, R}`, `profitability_availability {computed, insufficient_cost_data}` | Verificar población y disponibilidad antes de interpretar (§1). Ojo: «computed» del resumen cuenta el escenario **base**; el detalle por producto (§3) manda para conservador y favorable. |
-| `listQueue(capa?, categoría?, proveedor?, cursor?, límite 1–500)` | Página en orden de cola: capa ↑, `O` ↓, `C` ↓, `R` ↑ (nulos al final en cada clave numérica), `store` ↑, `external_id` ↑, `identity` ↑ | Orden de revisión (§4). Es orden de trabajo, no veredicto económico. |
+| `listQueue(capa?, categoryKey?, proveedor?, cursor?, límite 1–500)` | Página en orden de cola: capa ↑, `O` ↓, `C` ↓, `R` ↑ (nulos al final en cada clave numérica), `store` ↑, `external_id` ↑, `identity` ↑. El segundo parámetro es `categoryKey` (SHA-256 de las categorías normalizadas), no una etiqueta; el límite se recorta con `max(1, min(500, límite))`, no se rechaza | Orden de revisión (§4). Es orden de trabajo, no veredicto económico. |
 | `getResult(identity)` | Registro completo de una identidad (identity de 64 hex; otra forma se rechaza) | Detalle por producto: componentes, `missing_codes`, flags y triple de escenarios (§3). |
 
 Esta lectura es la **línea base**: se captura (con sus SHA) antes de cualquier
@@ -144,8 +156,9 @@ corrida con escritura, porque una escritura exitosa reemplaza la instantánea
 wp bakata-stage2 eval --simulate --user=<usuario_administrador>
 ```
 
-- Calcula en memoria la misma pasada completa (BOS sobre la población
-  vigente más reciente, Pareto sobre aptos, rentabilidad por escenario) con
+- Calcula en memoria la misma pasada completa (BOS sobre **toda** la población
+  vigente —última observación por identidad— reteniendo solo las filas apto,
+  Pareto solo sobre aptos, rentabilidad por escenario) con
   la configuración **almacenada** — o el esqueleto por defecto si no hay
   configuración válida — y **no escribe** filas ni checkpoint. No instala la
   tabla. No acepta argumentos posicionales ni valores en flags: cualquier
@@ -177,9 +190,15 @@ wp bakata-stage2 eval --user=<usuario_administrador>
 - Instala la tabla si falta y ejecuta `runAll()` hasta completar: pasada
   completa, upsert **solo de filas cambiadas** (en bloques), poda de filas
   fuera del conjunto apto validado de esta corrida y, solo tras el éxito
-  total, avance del checkpoint. Imprime el mismo resumen JSON más
-  `scanned`, `changed`, `skipped`, `done: true` y el mensaje
-  `Commercial stage-2 evaluation completed.`
+  total, avance del checkpoint. Imprime una sola línea JSON con las claves
+  reales de `runAll()`: `scanned`, `changed`, `skipped`, `anomalies`,
+  `done`, `evaluated_at`, `population`, `population_sha256`,
+  `stage2_config_sha256`, `bos_version`, `counts_by_gate`,
+  `counts_by_layer`, más el mensaje
+  `Commercial stage-2 evaluation completed.` No incluye `valid`,
+  `apto_count`, `queue_identities`, `index_availability` ni
+  `profitability_availability`: esas claves son de `simulateCandidate()`
+  (§2.2).
 - **Solo en ventana autorizada**: la escritura reemplaza la instantánea que
   leen §2.1 y las decisiones anteriores. Antes de lanzarla se captura la
   línea base (§2.1); después se relee y se compara población/SHA (§8). Si
@@ -358,7 +377,7 @@ de lectura obligatoria (toda cita en §5/§8 usa esta semántica):
 |---|---|---|---|
 | **`CM_kept_cop`** — margen por pedido conservado | Contribución de un pedido **entregado y no devuelto tras la entrega**, ya restando el `CAC_d` del escenario y el cobro esperado ponderado: `P − C_acq − F_out − collection_expected − K_pack − CAC_d − K_handle`. Es la pieza `CM_kept` de `A`, no un resultado por despacho. | Positivo y grande = cada conservado subsidia rechazos y devoluciones. Su signo manda sobre el de `E` junto a las pérdidas (si `CM_kept ≤ 0` con pérdidas ≥ 0, `E ≤ 0`). Se cita con sus componentes (§3.2) y el `CAC_d` del escenario. | No es «el margen del producto»: omite `r` y `q` completos. No se promedia entre escenarios. |
 | **`E_CM_ship_cop`** — valor esperado por despacho | Esperanza de contribución **por pedido despachado** bajo las tasas declaradas: `(1−r)·A − r·Loss_RTO` con `A = (1−q)·CM_kept − q·Loss_postdel` (doble redondeo, §3.1). Componente espejo: `expected_cm_ship_cop`. | `> 0`: bajo esos supuestos declarados, el despacho esperado no destruye valor. `≤ 0`: lo destruye. **Es un escenario calculado, no una medición** (§7). Siempre va acompañado de `r`, `q`, `CAC_d` y `recovery` del escenario y de los SHA. | Nunca un solo número como verdad; nunca el favorable como titular; nunca promediado con otros escenarios. |
-| **`CAC_max_cop`** — gasto publicitario máximo por despacho | CAC por despacho que lleva `E` exactamente a cero con `r/q` del escenario: `E0 / [(1-r)(1-q)+r]`. Mismo denominador por despacho que el `CAC_d` declarado. | Se decide comparándolo con el `cac_cop_per_dispatched` **del mismo escenario** (§4): `CAC_d ≤ CAC_max` deja `E ≥ 0` por construcción. Negativo (o flag `cac_max_nonpositive`) = ni regalando la publicidad el escenario equilibra. Numerador: `expected_cm_at_zero_cac_cop`; denominador: el coeficiente (§4.3). | No es el `E` a CAC cero (ese es `E0`, el numerador). No se compara contra otro escenario ni contra CAC por conservado. |
+| **`CAC_max_cop`** — gasto publicitario máximo por despacho | CAC por despacho que lleva `E` a cero con `r/q` del escenario: `E0 / [(1-r)(1-q)+r]`. Mismo denominador por despacho que el `CAC_d` declarado. | Se decide comparándolo con el `cac_cop_per_dispatched` **del mismo escenario** (§4): `CAC_d ≤ CAC_max` deja `E ≥ 0` en el modelo sin redondear, pero esa garantía es **aproximada en el borde por redondeo, no exacta**, porque `CAC_max`, `A` y `E` se redondean por separado. Negativo (o flag `cac_max_nonpositive`) = ni regalando la publicidad el escenario equilibra. Numerador: `expected_cm_at_zero_cac_cop`; denominador: el coeficiente (§4.3). | No es el `E` a CAC cero (ese es `E0`, el numerador). No se compara contra otro escenario ni contra CAC por conservado. |
 | **`r_star_bps`** — tasa de rechazo de equilibrio | Rechazo por despacho que lleva `E` a cero en el modelo completo: `A / (A + Loss_RTO)`, en bps. `r_star_simplified_bps` = `CM_kept/(CM_kept+Loss_RTO)` es diagnóstico del caso `q=0`. | Se decide comparándolo con el `refusal_bps` **del mismo escenario**, en bps contra bps (§4): `r < r_star` equilibra por el lado del rechazo. Negativo = sin tasa factible (flag). Numerador: `A`; denominador: `A + Loss_RTO`. | No usar la versión simplificada como primaria si `q > 0`. No comparar contra `q` (devolución post-entrega): son tasas distintas con denominadores distintos. |
 | **`missing_codes`** | Lista determinista de datos declarados que faltan o son inválidos **en ese escenario** (costes compartidos + tasas propias). Vacía ⇔ `computed`. | Es un parte de trabajo: cada código se traduce a su declaración de cierre (§3.3) y la fila queda **pendiente de datos** (§5), con sus componentes parciales visibles como diagnóstico. Puede diferir entre escenarios de un mismo producto (tasas por escenario). | Nunca tratar `null` como 0, nunca ordenar una fila insuficiente como si fuera la última económica, nunca «completar» un coste a ojo. |
 
@@ -406,10 +425,12 @@ plantilla, ninguna conclusión económica de esta evaluación es válida.
   El `computed` de `summarize()` es el del escenario base: para afirmar
   disponibilidad conservadora/favorable se cuentan los `status` por
   escenario del detalle, no se extrapola el titular.
-- Comparaciones entre warehouses: el bundle aplicable (default u override)
-  forma parte del número. Se muestra siempre `warehouse` y qué bundle
-  aplicó; una diferencia económica entre dos productos de distinto bundle
-  puede ser una diferencia de tarifa declarada, y se dice así.
+- Comparaciones entre warehouses: `warehouse` **no se persiste en etapa 2**;
+  se obtiene de etapa 1/catálogo por `identity` al citar el producto. El
+  bundle aplicable (default u override) forma parte del número. Se muestra
+  siempre ese `warehouse` (desde etapa 1) y qué bundle aplicó; una
+  diferencia económica entre dos productos de distinto bundle puede ser una
+  diferencia de tarifa declarada, y se dice así.
 
 ### 4.3 Mostrar siempre numerador y denominador
 
@@ -418,7 +439,7 @@ Ninguna métrica de §3.4 se cita desnuda. Formato de cita obligatorio:
 | Cita | Numerador | Denominador | Presentación |
 |---|---|---|---|
 | `E_CM_ship_cop` | `(10000−r)·A − r·Loss_RTO` (con `A` ya redondeado) | `10000` (por despacho; `r`, `q` en bps) | `E = … COP/despacho` + tupla `(r, q, CAC_d, recovery)` del escenario |
-| `CAC_max_cop` | `E0 = expected_cm_at_zero_cac_cop` | `[(10000−r)(10000−q) + r·10000] / 10^8` | `CAC_max = E0 / coef = … COP` + `CAC_d` del escenario al lado |
+| `CAC_max_cop` | `E0 = expected_cm_at_zero_cac_cop` | `[(10000−r)(10000−q) + r·10000] / 10^8` | `CAC_max = E0 / coef = … COP` + `CAC_d` del escenario al lado; `A`, `E0`/`E` y `CAC_max` se redondean por separado, así que `CAC_d ≤ CAC_max ⇒ E ≥ 0` es aproximada en el borde por redondeo, no exacta |
 | `r_star_bps` | `A` (valor por entregado) | `A + Loss_RTO` | `r* = A/(A+Loss_RTO)·10000 = … bps (… %)` + `refusal_bps` del escenario |
 | `cac_per_kept_cop` | `CAC_d` | `(1−r)(1−q)` | `CAC/conservado = CAC_d / ((1−r)(1−q)) = …` |
 | Disponibilidad y conteos | Casos (`computed`, por capa, por decisión) | `total_aptos_evaluated` (o `apto_count`) | Siempre `n / N` con la población y su SHA |

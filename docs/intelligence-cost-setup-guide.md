@@ -43,7 +43,7 @@ Bakatá puede recuperarlo solo o lo debe aportar el propietario del dato.
 | Precio sugerido de la ficha | Ficha del producto en la app de Dropi | Se almacena en etapa 1 como `suggested_price` | Es posicionamiento frente a la sugerencia del proveedor, **no margen**. El motor etapa 2 ni siquiera lo lee (§6). |
 | Stock y bodega | Ficha del producto / catálogo del proveedor | `display_stock` y `warehouse` (etapa 1, ya almacenados) | El stock desconocido no es cero (§6). La etiqueta exacta de bodega es la clave de `logistics.by_warehouse`. |
 | Flete y recaudo de referencia | Calculadora de envíos de la app, por transportadora, zona, peso y valor | Insumo para decidir `logistics.default.*` y/o paquetes por bodega | La calculadora da valores por ruta/peso; el contrato WP no tiene dimensión de zona: el operador debe definir la política para colapsarlo a un único `outbound_cop` por paquete (§5, §6). |
-| Comisión de plataforma por pedido (% y/o fijo) y condiciones | Acuerdo/plan vigente con Dropi — **Términos §8.1** | `acquisition.platform_fee_pct_bps` y `acquisition.platform_fee_fixed_cop` | **Pendiente contractual**: la propuesta (2026-12-16) no encontró tarifa pública de comisión por pedido; varía según plan/acuerdo. |
+| Comisión de plataforma por pedido (% y/o fijo) y condiciones | Acuerdo/plan vigente con Dropi — **Términos §8.1** (**referencia no verificada con las fuentes del repo; a confirmar con el acuerdo**) | `acquisition.platform_fee_pct_bps` y `acquisition.platform_fee_fixed_cop` | **Pendiente contractual**: la propuesta (2026-12-16) no encontró tarifa pública de comisión por pedido; varía según plan/acuerdo. |
 | Inscripción y mensualidad | Página pública de la solución para dropshippers | Contexto, **no** es el fee por pedido | Verificado el 2026-12-16: registro gratis y sin mensualidad (COP 0) según `dropi.co/soluciones-para-dropshippers`. Esto **no** implica comisión por pedido de cero. |
 
 Lectura práctica:
@@ -132,8 +132,8 @@ Conversión rápida: **250 bps = 2,50 % · 500 bps = 5,00 % · 329 bps = 3,29 % 
 | Ruta exacta | Significado | Unidad | Dónde se obtiene | Clase de procedencia | ¿Automático o propietario? |
 |---|---|---|---|---|---|
 | `acquisition.mode` | Declara si el coste unitario es el precio de venta pagadero. Solo `sale_price_payable` habilita el cálculo de adquisición; `unknown` es el esqueleto «no declarado» | Enum: `sale_price_payable` \| `unknown` | Acuerdo/plan con Dropi y lectura de la ficha (§1.1) | Tarifa verificada (grupo) | **Propietario.** Bakatá no lo infiere de campos almacenados. |
-| `acquisition.platform_fee_pct_bps` | Porcentaje de comisión de plataforma sobre el coste unitario | bps (ej. 250 = 2,50 %) | Acuerdo/plan (Términos §8.1). **Pendiente contractual** | Tarifa verificada (grupo) | **Propietario.** Un cero genuino se declara `0`; nunca se infiere. |
-| `acquisition.platform_fee_fixed_cop` | Comisión fija de plataforma por unidad | COP entero | Acuerdo/plan (Términos §8.1). **Pendiente contractual** | Tarifa verificada (grupo) | **Propietario.** Ambos fees deben declararse para computar `C_acq = unidad + bpsAmount(unidad, pct) + fijo`. |
+| `acquisition.platform_fee_pct_bps` | Porcentaje de comisión de plataforma sobre el coste unitario | bps (ej. 250 = 2,50 %) | Acuerdo/plan (Términos §8.1, **referencia no verificada con las fuentes del repo; a confirmar con el acuerdo**). **Pendiente contractual** | Tarifa verificada (grupo) | **Propietario.** Un cero genuino se declara `0`; nunca se infiere. |
+| `acquisition.platform_fee_fixed_cop` | Comisión fija de plataforma por unidad | COP entero | Acuerdo/plan (Términos §8.1, **referencia no verificada con las fuentes del repo; a confirmar con el acuerdo**). **Pendiente contractual** | Tarifa verificada (grupo) | **Propietario.** Ambos fees deben declararse para computar `C_acq = unidad + bpsAmount(unidad, pct) + fijo`. |
 | `acquisition_unit_costs_cop` | Mapa `identity`/`external_id` → coste unitario declarado por SKU/producto | COP entero por entrada (mapa JSON) | Ficha Dropi: precio pagadero por unidad (§1.1) | Tarifa verificada (grupo `acquisition`) | **Propietario** en el valor. La clave (`identity`/`external_id`) sí sale del catálogo ya almacenado. |
 
 ### 2.2 Logística por defecto (grupo `logistics_default`, clase sugerida: `verified_tariff`)
@@ -186,7 +186,7 @@ No hay escenario «mezclado»: el motor reporta `conservative`, `base` y
 
 | Ruta exacta | Significado | Unidad | Dónde se obtiene | Clase de procedencia | ¿Automático o propietario? |
 |---|---|---|---|---|---|
-| `provisional` | Marca si la configuración es provisional. La propuesta inicial nace con `true`; el panel muestra «Provisional hasta declarar costes reales» | Booleano | Decisión del operador al guardar la declaración | — (raíz, no grupo de procedencia) | **Propietario.** Mantener en `true` hasta revisión/aprobación expresa; pasar a no provisional exige la configuración completa que valida el motor. |
+| `provisional` | Marca si la configuración es provisional. La propuesta inicial nace con `true`; el panel muestra «Provisional hasta declarar costes reales» | Booleano | Decisión del operador al guardar la declaración | — (raíz, no grupo de procedencia) | **Propietario.** Mantener en `true` hasta revisión/aprobación expresa; pasar a no provisional por la vía estructurada exige la configuración completa que impone `CommercialCostDeclaration::buildConfig()` — la vía JSON solo ejecuta `validateConfig()` y no comprueba completitud. |
 
 Notas de validación que afectan al operador:
 
@@ -234,21 +234,29 @@ Consecuencias prácticas:
 La simulación sirve para **leer sensibilidad**, no para confirmar costes.
 Flujo en el panel (`#bk-stage2`):
 
-1. **Cargar propuesta inicial (hipótesis).** El enlace precarga en el
-   formulario (sin guardar) la propuesta de
+1. **Cargar propuesta inicial (hipótesis).** El enlace —que vive en el
+   formulario JSON— precarga (sin guardar) únicamente la parte de
+   rentabilidad del JSON (el campo `profitability` de la configuración
+   completa que muestra ese formulario) con la propuesta de
    `CommercialCostDeclaration::initialProposal()` y avisa: *«mezcla tarifas
    verificadas (Interrapidísimo 5 % COD; Mercado Pago 329 bps + 800 COP) con
    HIPÓTESIS de escenario. Simula y revisa; no la guardes como coste
    confirmado sin aprobación»*. Todo lo demás viene en `null` (adquisición,
    fletes, fijos, seguro, devoluciones, embalaje, mezcla prepaga y la mitad
    de los escenarios).
-2. **Revisar/ajustar valores** en el JSON o en la **Declaración estructurada
-   de costes**, sabiendo que vacío (`null`) = pendiente. Completa solo lo que
-   puedas sostener con la fuente correspondiente (§§1–2, §5.2).
-3. **Simular escenarios (no guarda).** El botón ejecuta la simulación sobre
-   la población vigente **sin escribir filas ni checkpoint**: al volver, el
-   panel muestra el resumen «Simulación de escenarios (sin guardar)» con la
-   huella `Config SHA` y `población SHA` de lo simulado.
+2. **Revisar/ajustar valores donde vayas a simular.** Para la simulación,
+   ajusta el textarea `config` del **formulario JSON**, sabiendo que vacío
+   (`null`) = pendiente; completa solo lo que puedas sostener con la fuente
+   correspondiente (§§1–2, §5.2). La **Declaración estructurada de costes**
+   es un formulario separado y solo ofrece «Validar y guardar declaración»:
+   lo que escribas ahí no se simula tal cual — sin guardarlo, la simulación
+   no lo lee.
+3. **Simular escenarios (no guarda).** El botón vive en el **formulario
+   JSON** y publica solo el textarea `config`: simula ese JSON sobre la
+   población vigente **sin escribir filas ni checkpoint** (y sin leer los
+   campos de la declaración estructurada): al volver, el panel muestra el
+   resumen «Simulación de escenarios (sin guardar)» con la huella
+   `Config SHA` y `población SHA` de lo simulado.
 4. **Leer el resumen simulado:**
 
    | Cifra de la simulación | Qué significa |
@@ -302,7 +310,7 @@ no la autentica ni consulta la fuente por ti.
 
 | Grupo / clase sugerida | Ayuda del contrato | Ejemplos públicos declarables (2026-12-16) |
 |---|---|---|
-| `acquisition` — `verified_tariff` | «Modo declarado y fees de plataforma según acuerdo/plan vigente» | Solo con acuerdo/plan en mano (§8.1 de Términos); la inscripción/mensualidad 0 es pública, pero no es la comisión por pedido. |
+| `acquisition` — `verified_tariff` | «Modo declarado y fees de plataforma según acuerdo/plan vigente» | Solo con acuerdo/plan en mano (§8.1 de Términos, **referencia no verificada con las fuentes del repo; a confirmar con el acuerdo**); la inscripción/mensualidad 0 es pública, pero no es la comisión por pedido. |
 | `logistics_default` — `verified_tariff` | «Tarifa de transportador con fecha de captura: flete, devolución, recaudo COD y seguro» | Interrapidísimo COD 5 % (500 bps); fletes por tramo publicados como insumo de política. |
 | `logistics_by_warehouse` — `verified_tariff` | «Sobrescribe el paquete completo por bodega exacta; null dentro del paquete = pendiente» | Tarifas por bodega que el operador adopte por acuerdo/calculadora. |
 | `gateway` — `verified_tariff` | «Tarifa publicada del proveedor de pagos con fecha de captura» | Mercado Pago por velocidad de liquidación: 329/299/279 bps + 800 COP (+ IVA fuera del contrato). |
@@ -341,7 +349,7 @@ escenarios son juicio etiquetado del operador.**
 
 | Error | Por qué está mal | Qué hacer en su lugar |
 |---|---|---|
-| Tomar `suggested_price − display_price` como margen | Esa diferencia es **posicionamiento** frente a la sugerencia del proveedor, no margen (metodología §3.1). El motor etapa 2 acepta `suggested_price` en la entrada pero **nunca lo lee** para computar. | El margen solo sale de `C_acq` declarado por el operador (modo + coste unitario + fees de plataforma). |
+| Tomar `suggested_price − display_price` como margen | Esa diferencia es **posicionamiento** frente a la sugerencia del proveedor, no margen (metodología §3.1). El motor etapa 2 acepta `suggested_price` en la entrada pero **nunca lo lee** para computar. | El margen no sale solo de `C_acq` declarado por el operador (modo + coste unitario + fees de plataforma): también exige el precio mostrado (`display_price`), el cobro esperado, el flete, el manejo y el CAC del escenario. |
 | Tomar `display_price` como coste de adquisición | `display_price` es el monto pagado en la puerta (`P`) y **ya incorpora** el incremento del plan de Dropi: contarlo otra vez duplica. La metodología advierte además que retro-derivar el coste desde el precio mostrado es aproximado (± redondeo). | Declara el coste unitario pagadero en `acquisition_unit_costs_cop` con `acquisition.mode = sale_price_payable`; deja que `display_price` actúe solo como `P`. |
 | Escribir el porcentaje como «5», «0,05» o «50000» en un campo bps | Los bps son enteros 0–10.000: **5 % = 500 bps; 250 bps = 2,50 %** (§2, §3). | Convierte siempre: `% × 100 = bps` (5 % → 500; 3,29 % → 329). |
 | Tratar stock desconocido como cero (o como disponible) | Desconocido y cero son estados distintos: el catálogo puede no traer stock. Además el stock no entra en la fórmula etapa 2. | Deja el desconocido como desconocido; un cero solo si la fuente dice cero. |
@@ -396,7 +404,8 @@ Oficiales citadas por la propuesta (consultadas el **2026-12-16**; las
 tarifas cambian sin aviso: re-verificar antes de contratar):
 
 - Dropi: página de soluciones para dropshippers (inscripción/mensualidad) y
-  Términos §8.1 (comisión/condiciones por acuerdo o plan).
+  Términos §8.1 (comisión/condiciones por acuerdo o plan; **referencia no
+  verificada con las fuentes del repo, a confirmar con el acuerdo**).
 - Mercado Pago Colombia: página oficial de check-out y ayuda 33392
   (comisiones por velocidad de liquidación, «+ IVA»); contrastar en la
   cuenta.
