@@ -1096,6 +1096,69 @@ class CredentialsHelperTests(unittest.TestCase):
             self.assertEqual(os.environ["AWS_EC2_METADATA_DISABLED"], "true")
         self.assertEqual(signer_count(self.root, "poller"), 1)
 
+    def test_official_signing_helper_argv_shape(self):
+        # Provisioning contract for the real AWS signing helper (runbook
+        # §2.5 / docs/host-agent-signer-accreditation.md §1): the helper
+        # takes ARNs, not bundle paths. There is no {role_arn} or
+        # {trust_anchor_arn} placeholder, and {trust_anchor} expands to
+        # the local anchor *file path*, so --trust-anchor-arn and
+        # --role-arn must be literal ARNs in the per-role config while
+        # {certificate}/{key}/{profile_arn}/{ttl_seconds} expand.
+        anchor_arn = ("arn:aws:rolesanywhere:us-east-1:765761474007:"
+                      "trust-anchor/00000000-0000-4000-8000-000000000000")
+        role_arn = "arn:aws:iam::765761474007:role/BakataHostAgentPoller"
+        calls = []
+
+        def runner(argv, timeout):
+            calls.append(list(argv))
+            row = {"AccessKeyId": "AKIAX", "SecretAccessKey": "s",
+                   "SessionToken": "t",
+                   "Expiration": (NOW + dt.timedelta(seconds=900)).isoformat()}
+            return 0, json.dumps(row).encode(), b""
+
+        config = dict(
+            self.config,
+            signer_command=[sys.executable],
+            signer_args=[
+                "credential-process",
+                "--certificate", "{certificate}",
+                "--private-key", "{key}",
+                "--region", "us-east-1",
+                "--trust-anchor-arn", anchor_arn,
+                "--profile-arn", "{profile_arn}",
+                "--role-arn", role_arn,
+                "--session-duration", "{ttl_seconds}",
+            ],
+            credentials_file=str(self.root / "aws-credentials-official"))
+        creds.ensure(config, runner=runner, now=NOW)
+        self.assertEqual(len(calls), 1)
+        argv = calls[0]
+        self.assertEqual(argv[1:], [
+            "credential-process",
+            "--certificate", self.config["certificate"],
+            "--private-key", self.config["key"],
+            "--region", "us-east-1",
+            "--trust-anchor-arn", anchor_arn,
+            "--profile-arn", self.config["profile_arn"],
+            "--role-arn", role_arn,
+            "--session-duration", "900",
+        ])
+        self.assertNotIn("--role-session-name", argv)
+        self.assertFalse(any("{" in item or "}" in item for item in argv))
+        # The trap this pins: {trust_anchor} is a path, never the ARN the
+        # official helper expects after --trust-anchor-arn.
+        self.assertTrue(Path(self.config["trust_anchor"]).is_absolute())
+        self.assertNotEqual(argv[argv.index("--trust-anchor-arn") + 1],
+                            self.config["trust_anchor"])
+        for placeholder in ("{role_arn}", "{trust_anchor_arn}"):
+            bad = dict(config, signer_args=[placeholder],
+                       credentials_file=str(self.root / "aws-credentials-x"))
+            with self.assertRaises(creds.CredentialsError) as caught:
+                creds.ensure(bad, runner=runner, now=NOW)
+            self.assertEqual(caught.exception.code,
+                             "invalid-provisioned-config")
+        self.assertEqual(len(calls), 1)
+
     def test_helper_module_never_imports_aws_sdks(self):
         text = (AGENT_DIR / "host_agent_credentials.py").read_text(
             encoding="utf-8")
