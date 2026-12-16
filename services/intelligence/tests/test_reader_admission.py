@@ -205,7 +205,7 @@ class ReaderAdmissionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.verify(self.admission(valid_until=NOW+31*86400))
 
-    def test_install_idempotent_and_readmission_archives_once(self):
+    def test_install_idempotent_and_two_readmissions_keep_both_revisions(self):
         with owned(self.overrides):
             options = {"now": NOW, "host_path": self.host_path,
                        "receipt_path": self.receipt_path,
@@ -224,12 +224,100 @@ class ReaderAdmissionTests(unittest.TestCase):
                 replace=True, **options)["state"], "installed")
             self.assertEqual(reader_admission.read(self.record_path)["composite_runtime"]["source_commit"],
                              "b"*40)
-            archived = self.record_path.with_name(reader_admission.ARCHIVE)
-            self.assertEqual(reader_admission.read(archived)["composite_runtime"]["source_commit"],
+            history = reader_admission.read_history(self.record_path)
+            self.assertEqual([item["composite_runtime"]["source_commit"] for item in history],
+                             ["a"*40])
+            # Second successive replacement: both revisions are conserved.
+            self.assertEqual(reader_admission.install(self.admission(),
+                path=self.record_path, replace=True, **options)["state"], "installed")
+            self.assertEqual(reader_admission.read(self.record_path)["composite_runtime"]["source_commit"],
                              "a"*40)
-            with self.assertRaisesRegex(ValueError, "already archived"):
-                reader_admission.install(self.admission(), path=self.record_path,
-                    replace=True, **options)
+            history = reader_admission.read_history(self.record_path)
+            self.assertEqual([item["composite_runtime"]["source_commit"] for item in history],
+                             ["a"*40, "b"*40])
+            directory = self.record_path.parent/reader_admission.HISTORY_DIRNAME
+            names = sorted(child.name for child in directory.iterdir())
+            self.assertEqual(len(names), 2)
+            for name in names:
+                raw = (directory/name).read_bytes()
+                self.assertIn(hashlib.sha256(raw).hexdigest(), name)
+            self.assertFalse(self.record_path.with_name(reader_admission.ARCHIVE).exists())
+            # The current revision verifies with its history intact.
+            self.assertEqual(reader_admission.verify(self.record_path, **options)["composite_runtime"]["source_commit"],
+                             "a"*40)
+
+    def test_expired_admission_blocks_then_readmits_with_history(self):
+        with owned(self.overrides):
+            options = {"now": NOW, "host_path": self.host_path,
+                       "receipt_path": self.receipt_path,
+                       "release_root": self.release_root}
+            reader_admission.install(self.admission(valid_until=NOW+3600),
+                path=self.record_path, **options)
+            later = NOW+7200
+            with self.assertRaisesRegex(ValueError, "expired"):
+                reader_admission.verify(self.record_path, **{**options, "now": later})
+            renewed = self.admission(approved_at=later-60, valid_until=later+3600,
+                                     approval_ref="census-reader-renewal-2026-12-10")
+            self.assertEqual(reader_admission.install(
+                renewed, path=self.record_path, replace=True,
+                **{**options, "now": later})["state"], "installed")
+            self.assertEqual(reader_admission.verify(
+                self.record_path, **{**options, "now": later})["approval_ref"],
+                "census-reader-renewal-2026-12-10")
+            history = reader_admission.read_history(self.record_path)
+            self.assertEqual(len(history), 1)
+            self.assertEqual(history[0]["valid_until"], NOW+3600)
+
+    def test_legacy_single_archive_migrates_into_history(self):
+        with owned(self.overrides):
+            options = {"now": NOW, "host_path": self.host_path,
+                       "receipt_path": self.receipt_path,
+                       "release_root": self.release_root}
+            first = self.admission(approval_ref="census-reader-first-2026-12-09")
+            reader_admission.install(first, path=self.record_path, **options)
+            # Simulate the pre-history layout: current plus previous.json.
+            second_path = self.release_root/"release-b/runtime-manifest.json"
+            self.write_manifest(second_path, runtime_manifest(commit="b"*40))
+            second = self.admission(manifest_path=second_path,
+                                    approval_ref="census-reader-second-2026-12-09")
+            reader_admission.install(second, path=self.record_path, replace=True, **options)
+            legacy = self.record_path.with_name(reader_admission.ARCHIVE)
+            legacy.write_bytes(production_host.canonical(first))
+            legacy.chmod(0o600)
+            self.assertEqual([item["approval_ref"] for item in
+                              reader_admission.read_history(self.record_path)],
+                             ["census-reader-first-2026-12-09"])
+            third_path = self.release_root/"release-c/runtime-manifest.json"
+            self.write_manifest(third_path, runtime_manifest(commit="c"*40))
+            third = self.admission(manifest_path=third_path,
+                                   approval_ref="census-reader-third-2026-12-09")
+            reader_admission.install(third, path=self.record_path, replace=True, **options)
+            self.assertEqual([item["approval_ref"] for item in
+                              reader_admission.read_history(self.record_path)],
+                             ["census-reader-first-2026-12-09",
+                              "census-reader-second-2026-12-09"])
+            self.assertFalse(legacy.exists())
+            self.assertEqual(reader_admission.verify(
+                self.record_path, **options)["approval_ref"],
+                "census-reader-third-2026-12-09")
+
+    def test_history_tamper_fails_verification(self):
+        with owned(self.overrides):
+            options = {"now": NOW, "host_path": self.host_path,
+                       "receipt_path": self.receipt_path,
+                       "release_root": self.release_root}
+            reader_admission.install(self.admission(), path=self.record_path, **options)
+            second_path = self.release_root/"release-b/runtime-manifest.json"
+            self.write_manifest(second_path, runtime_manifest(commit="b"*40))
+            reader_admission.install(self.admission(manifest_path=second_path),
+                path=self.record_path, replace=True, **options)
+            directory = self.record_path.parent/reader_admission.HISTORY_DIRNAME
+            archived = next(directory.iterdir())
+            raw = bytearray(archived.read_bytes())
+            raw[20] ^= 1
+            archived.write_bytes(bytes(raw))
+            with self.assertRaises(ValueError):
+                reader_admission.verify(self.record_path, **options)
 
     def test_commercial_rollback_requires_reconciled_readmission(self):
         with owned(self.overrides):
