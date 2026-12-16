@@ -63,10 +63,14 @@ final class CommercialPrequalification
      * positive stock (29; median 99, p75 223), the suggested bounds are
      * p25/p75 of positive suggested prices (32700/90000), and
      * min_spread_cop is the p50 spread where both prices are positive
-     * (23000; p25 11000, p75 39900). Still provisional: the joint APTO
-     * rate on the real catalog is not yet measured and awaits operator
-     * review of the first evaluation run. MINOR bump to 1.1.0: threshold
-     * values changed, semantics unchanged.
+     * (23000; p25 11000, p75 39900). Joint APTO rate measured on the
+     * first live evaluation (2026-12-16, n=9988: apto 372 = 3.7%,
+     * en_observacion 8876, descartado_temporal 740): the engine's
+     * technical validity is accredited (deterministic rules, persisted
+     * idempotent evaluation, live counts verified), while these four
+     * observation-tier thresholds REMAIN provisional pending operator
+     * review of the stale-observation wave and the spread cut impact.
+     * MINOR bump to 1.1.0: threshold values changed, semantics unchanged.
      */
     public static function defaultConfig(): array
     {
@@ -86,7 +90,7 @@ final class CommercialPrequalification
             ],
             'duplicates' => ['min_sku_count' => 2],
             'outliers' => ['enabled' => false],
-            // Percentile-calibrated from bk_catalog_stats (see above); still provisional pending joint APTO-rate measurement.
+            // Percentile-calibrated from bk_catalog_stats (see above); observation-tier thresholds remain provisional pending operator review (joint APTO rate measured 2026-12-16: 372/9988).
             'provisional' => [
                 'min_stock' => true,
                 'min_suggested_cop' => true,
