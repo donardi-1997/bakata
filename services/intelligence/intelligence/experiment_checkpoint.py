@@ -1,15 +1,16 @@
 """Checkpoint labeling and final disposition of a commercial experiment.
 
 This is a thin, pure policy layer over commercial_experiment.decide():
-the decision itself is never recomputed here. Its only job is to keep
-the anti-peeking rule explicit (a favorable interim is never a success)
-and to classify the closing disposition of an experiment from already
-validated facts.
+the decision itself is never recomputed here, but the decision object is
+validated strictly (exact shape, reason vocabulary and decision/reason
+coherence) so a forged dict cannot be blessed as a real decision.
 
-It never launches campaigns, never authorizes commerce and never
+It keeps the anti-peeking rule explicit (a favorable interim is never a
+success) and classifies the closing disposition from already validated
+facts. It never launches campaigns, never authorizes commerce and never
 extends a window after results were seen.
 """
-from .commercial_experiment import DECISION_SCHEMA
+from .commercial_experiment import DECISION_SCHEMA, MAX_MINOR, REF
 
 CHECKPOINT_KINDS = ("safety", "interim", "final")
 
@@ -20,23 +21,71 @@ DISPOSITIONS = ("success-review", "inconclusive", "stopped-loss",
                 "stopped-spend", "stopped-window", "stopped-operator",
                 "invalid-evidence")
 
+# Exact decision object emitted by commercial_experiment.decide().
+DECISION_FIELDS = ("schema", "experiment_ref", "as_of", "decision", "reasons",
+                   "metrics", "rollback_ref", "auto_action", "commercial_authorized")
+
+# Exact reason vocabulary emitted by decide().
+REASONS = ("window-exceeded", "loss-cap-exceeded", "spend-cap-exceeded",
+           "learning-loss-breach", "learning-advertising-overrun",
+           "learning-net-error", "samples-below-minimum",
+           "success-metric-reached", "no-stop-condition")
+
 _STOP_DISPOSITION = {
     "stop-loss": "stopped-loss",
     "stop-spend": "stopped-spend",
     "stop-window": "stopped-window",
 }
 
+# Minimum reason each terminal decision must carry, and reasons it must not.
+_REQUIRED_REASON = {
+    "stop-loss": ("loss-cap-exceeded", "learning-loss-breach"),
+    "stop-spend": ("spend-cap-exceeded",),
+    "stop-window": ("window-exceeded",),
+    "insufficient-data": ("samples-below-minimum",),
+    "success": ("success-metric-reached",),
+    "review": ("learning-loss-breach", "learning-advertising-overrun", "learning-net-error"),
+    "continue": ("no-stop-condition",),
+}
+_FORBIDDEN_REASONS = {
+    "success": ("loss-cap-exceeded", "spend-cap-exceeded", "window-exceeded",
+                "learning-loss-breach", "learning-advertising-overrun",
+                "learning-net-error", "samples-below-minimum"),
+}
+
 
 def _decision(value):
-    if not isinstance(value, dict) or value.get("schema") != DECISION_SCHEMA:
+    if not isinstance(value, dict) or set(value) != set(DECISION_FIELDS):
         raise ValueError("Unexpected experiment decision")
-    if value.get("decision") not in DECISIONS:
+    if value["schema"] != DECISION_SCHEMA:
+        raise ValueError("Unexpected experiment decision")
+    if value["decision"] not in DECISIONS:
         raise ValueError("Unknown experiment decision")
-    reasons = value.get("reasons")
-    if not isinstance(reasons, list) or not reasons or any(not isinstance(reason, str) for reason in reasons):
+    experiment_ref = value["experiment_ref"]
+    if not isinstance(experiment_ref, str) or REF.fullmatch(experiment_ref) is None:
+        raise ValueError("Invalid experiment reference")
+    if type(value["as_of"]) is not int or not 0 < value["as_of"] < 4102444800:
+        raise ValueError("Invalid decision date")
+    reasons = value["reasons"]
+    if (not isinstance(reasons, list) or not 1 <= len(reasons) <= len(REASONS)
+            or any(not isinstance(reason, str) or reason not in REASONS for reason in reasons)
+            or len(set(reasons)) != len(reasons)):
         raise ValueError("Invalid decision reasons")
-    if value.get("auto_action") is not False or value.get("commercial_authorized") is not False:
+    if not isinstance(value["metrics"], dict):
+        raise ValueError("Invalid decision metrics")
+    rollback = value["rollback_ref"]
+    if value["decision"].startswith("stop"):
+        if not isinstance(rollback, str) or REF.fullmatch(rollback) is None:
+            raise ValueError("A stop decision must carry its rollback reference")
+    elif rollback is not None:
+        raise ValueError("A non-stop decision carries no rollback reference")
+    if value["auto_action"] is not False or value["commercial_authorized"] is not False:
         raise ValueError("A decision never authorizes commerce")
+    required = _REQUIRED_REASON[value["decision"]]
+    if not any(reason in reasons for reason in required):
+        raise ValueError("Decision and reasons are incoherent")
+    if any(reason in reasons for reason in _FORBIDDEN_REASONS.get(value["decision"], ())):
+        raise ValueError("Decision and reasons are incoherent")
     return value
 
 
@@ -79,12 +128,13 @@ def label(decision_value, *, checkpoint_kind):
 
 
 def disposition(decision_value, *, checkpoint_kind, matured, reconciled,
-                evidence_valid=True, operator_closed=False):
+                evidence_valid, operator_closed=False):
     """Classify the closing disposition; never authorizes escalation.
 
     ``matured``/``reconciled``/``evidence_valid`` are facts already verified
-    by the observation contract. A favorable interim never becomes a success
-    and a missing/invalid evidence set always wins over any other reading.
+    by the observation contract, so they are required (no permissive
+    default). A favorable interim never becomes a success and invalid
+    evidence always wins over any other reading.
     """
     if not isinstance(matured, bool) or not isinstance(reconciled, bool):
         raise ValueError("Maturity and reconciliation must be explicit booleans")
