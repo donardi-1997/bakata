@@ -267,6 +267,216 @@ final class FunnelPanel
         echo '<p class="bk-muted">Referencia de datos: '.esc_html((string)($payload['data_ref']['source']??'')).' · Observación '.esc_html((string)($payload['data_ref']['observed_at']??'')).'.</p>';
     }
 
+    // ------------------------------------------------------------------
+    // Stage 2 (profitability + opportunity): presentation only. Every
+    // figure comes from CommercialStage2Store records (A4 engines);
+    // this panel never recomputes economics. Unknown monetary inputs
+    // stay null upstream and render as "Pendiente", never invented.
+    // ------------------------------------------------------------------
+
+    private const STAGE2_PAGE=20;
+    private const STAGE2_SCENARIOS=['conservative'=>'Conservador','base'=>'Base','favorable'=>'Favorable'];
+    private const STAGE2_COMPONENT_LABELS=[
+        'display_price_cop'=>'Precio mostrado','acquisition_unit_cop'=>'Costo unitario de adquisición',
+        'platform_fee_cop'=>'Tarifa de plataforma','acquisition_cop'=>'Adquisición total',
+        'outbound_cop'=>'Transporte de ida','return_freight_cop'=>'Flete de devolución',
+        'insurance_cop'=>'Seguro','cod_fee_cop'=>'Recaudo COD','gateway_tariff_cop'=>'Tarifa gateway',
+        'gateway_fee_cop'=>'Comisión gateway','cod_fee_expected_cop'=>'Recaudo COD esperado',
+        'collection_fee_expected_cop'=>'Recaudo total esperado','packaging_cop'=>'Empaque',
+        'handling_cop'=>'Manipulación','recovery_value_cop'=>'Valor recuperado',
+        'refund_cop'=>'Reembolso','CM_kept_cop'=>'Margen de contribución por pedido entregado',
+        'Loss_RTO_cop'=>'Pérdida por rechazo (RTO)','Loss_postdel_cop'=>'Pérdida postentrega',
+        'expected_cm_ship_cop'=>'Margen esperado por envío','expected_cm_at_zero_cac_cop'=>'Margen esperado con CAC cero',
+        'cac_per_kept_cop'=>'CAC por pedido entregado','r_star_simplified_bps'=>'Tasa de rechazo rentable (simplificada)',
+    ];
+
+    private static function stage2Params(): array
+    {
+        $get=static fn(string $k): string => isset($_GET[$k])&&is_string($_GET[$k])?sanitize_text_field(wp_unslash($_GET[$k])):'';
+        $layerRaw=$get('bk_stage2_layer');
+        $layer=preg_match('/\A[0-9]+\z/D',$layerRaw)===1&&(int)$layerRaw>=1?(int)$layerRaw:null;
+        $identity=$get('bk_stage2_identity');
+        $identity=preg_match('/\A[a-f0-9]{64}\z/D',$identity)===1?$identity:'';
+        $provider=$get('bk_stage2_provider');
+        $cursor=$get('bk_stage2_cursor');
+        return ['layer'=>$layer,'identity'=>$identity,
+            'provider'=>strlen($provider)<=64?$provider:'',
+            'cursor'=>strlen($cursor)<=1024?$cursor:'',
+            'notice'=>sanitize_key($get('bk_stage2_notice'))];
+    }
+
+    private static function stage2Money(mixed $v): string
+    {
+        return is_int($v)?'COP '.number_format($v,0,',','.'):($v===null?'Pendiente':'—');
+    }
+
+    private static function stage2Score(mixed $v): string
+    {
+        return is_int($v)||is_float($v)?number_format((float)$v,2,',','.'):($v===null?'—':'—');
+    }
+
+    private static function stage2Bps(mixed $v): string
+    {
+        return is_int($v)?number_format($v/100,2,',','.').'%':'Pendiente';
+    }
+
+    private static function renderStage2(): void
+    {
+        global $wpdb;
+        $p=self::stage2Params();
+        echo '<section class="bk-card" id="bk-stage2"><details class="bk-dossier-disclosure"'.(($p['layer']!==null||$p['identity']!==''||$p['notice']!=='')?' open':'').'><summary><h3>Rentabilidad y oportunidad (etapa 2)</h3></summary><p>Rentabilidad esperada y Opportunity Score deterministas sobre los aptos de la etapa 1, con la configuración comercial registrada. No autoriza compras, publicación ni gasto; ningún resultado se presenta como utilidad neta.</p>';
+        try {
+            if (!class_exists(CommercialStage2Store::class)) {
+                echo AdminCharts::emptyState('Etapa 2 no disponible en este release','El motor de rentabilidad aún no está instalado en esta versión.');
+            } else {
+                $store=new CommercialStage2Store($wpdb);
+                if ($p['notice']==='saved') echo AdminCharts::notice('success','Configuración comercial guardada.');
+                elseif ($p['notice']==='invalid') echo AdminCharts::notice('error','Configuración inválida: no se guardó ningún cambio.');
+                self::stage2ConfigForm($store);
+                $summary=$store->summarize();
+                $total=(int)($summary['total_aptos_evaluated']??0);
+                $cfg=method_exists($store,'loadConfig')?$store->loadConfig():null;
+                $version=is_array($cfg)&&is_array($cfg['profitability']??null)?(string)($cfg['profitability']['config_version']??''):'';
+                $provisional=is_array($cfg)&&is_array($cfg['profitability']??null)&&($cfg['profitability']['provisional']??null)===true;
+                echo '<p class="bk-muted">Configuración: '.esc_html($version!==''?$version:'sin configurar').($provisional?' · Provisional hasta declarar costes reales.':'').'</p>';
+                if ($total===0) {
+                    echo AdminCharts::emptyState('Sin resultados de etapa 2','La primera evaluación de rentabilidad aún no produjo resultados almacenados.');
+                } else {
+                    $avail=is_array($summary['profitability_availability']??null)?$summary['profitability_availability']:[];
+                    echo AdminCharts::kpis([
+                        ['label'=>'Aptos evaluados','value'=>number_format($total,0,',','.'),'hint'=>'Resultados almacenados','tone'=>'primary'],
+                        ['label'=>'Rentabilidad calculada','value'=>number_format((int)($avail['computed']??0),0,',','.'),'hint'=>'Escenario base','tone'=>'success'],
+                        ['label'=>'Datos insuficientes','value'=>number_format((int)($avail['insufficient_cost_data']??0),0,',','.'),'hint'=>'Costes pendientes','tone'=>'warning'],
+                    ]);
+                    $layers=is_array($summary['layers']??null)?$summary['layers']:[];
+                    $ranked=array_sum(array_map('intval',array_values($layers)));
+                    echo '<p class="bk-muted">Sin capa Pareto (no rankeables): '.esc_html(number_format(max(0,$total-$ranked),0,',','.')).'</p>';
+                    $queues=[];
+                    foreach ($layers as $layer=>$n) {
+                        $queues[]=['label'=>'Capa Pareto '.(int)$layer,'value'=>number_format((int)$n,0,',','.'),'hint'=>'Ver identidades','tone'=>(int)$layer===1?'success':'primary',
+                            'url'=>add_query_arg(['page'=>self::SLUG,'bk_stage2_layer'=>(int)$layer],admin_url('admin.php')).'#bk-stage2'];
+                    }
+                    if ($queues) echo AdminCharts::queueLinks('Capas Pareto de etapa 2',$queues);
+                    self::stage2List($store,$p);
+                }
+                if ($p['identity']!=='') self::stage2Detail($store,$p['identity']);
+            }
+        } catch (\Throwable) { echo '<p role="status">Rentabilidad etapa 2 no disponible.</p>'; }
+        echo '</details></section>';
+    }
+
+    private static function stage2ConfigForm(CommercialStage2Store $store): void
+    {
+        if (!current_user_can('manage_options')) return;
+        $cfg=method_exists($store,'loadConfig')?$store->loadConfig():null;
+        if (!is_array($cfg)) $cfg=method_exists($store,'defaultConfig')?$store->defaultConfig():[];
+        $json=json_encode($cfg,JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE);
+        echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'" class="bk-card bk-product-filters"><input type="hidden" name="action" value="bakata_stage2_save_config">';
+        wp_nonce_field('bakata_stage2_save_config');
+        echo '<div class="bk-filters"><label for="bk_stage2_config">Configuración comercial (JSON)<textarea id="bk_stage2_config" name="config" class="widefat" rows="10">'.esc_textarea(is_string($json)?$json:'{}').'</textarea></label></div>';
+        echo '<p class="bk-muted">Valores null = pendiente de configuración. La validación formal la aplica el motor; si es inválida no se guarda ningún cambio.</p>';
+        submit_button('Guardar configuración comercial','secondary','bk_stage2_save',false);
+        echo '</form>';
+    }
+
+    private static function stage2List(CommercialStage2Store $store,array $p): void
+    {
+        if ($p['layer']===null) return;
+        try {
+            $rows=$store->listQueue($p['layer'],null,$p['provider']!==''?$p['provider']:null,$p['cursor']!==''?$p['cursor']:null,self::STAGE2_PAGE);
+        } catch (\Throwable) { echo '<p role="status">Sin resultados para estos filtros.</p>'; return; }
+        if (!$rows) { echo '<p role="status">Sin resultados para estos filtros.</p>'; return; }
+        echo '<div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">Resultados de etapa 2</caption><thead><tr><th scope="col">Producto</th><th scope="col">Capa Pareto</th><th scope="col">Oportunidad</th><th scope="col">Confianza</th><th scope="col">Riesgo</th><th scope="col">Rentabilidad (base)</th><th scope="col">Detalle</th></tr></thead><tbody>';
+        foreach ($rows as $row) {
+            $record=is_array($row['record_payload']??null)?$row['record_payload']:(is_string($row['record_payload']??null)?json_decode($row['record_payload'],true):[]);
+            $record=is_array($record)?$record:[];
+            $profit=is_array($row['profitability']??null)?$row['profitability']:(is_string($row['profitability']??null)?json_decode($row['profitability'],true):[]);
+            $baseStatus=is_array($profit)&&is_array($profit['base']??null)?(string)($profit['base']['status']??''):'';
+            $badge=$baseStatus==='computed'
+                ?AdminCharts::badge('Calculada','success')
+                :AdminCharts::badge('Datos insuficientes','warning');
+            $detailUrl=add_query_arg(['page'=>self::SLUG,'bk_stage2_layer'=>$p['layer'],'bk_stage2_identity'=>(string)($row['identity']??'')],admin_url('admin.php')).'#bk-stage2';
+            echo '<tr><td>'.esc_html((string)($record['sku']??'Sin SKU')).' · '.esc_html((string)($record['store']??'')).'<br><span class="bk-muted">'.esc_html(implode(', ',array_map('strval',is_array($record['categories']??null)?$record['categories']:[]))).'</span></td>'
+                .'<td>'.esc_html(($row['pareto_layer']??null)!==null?(string)(int)$row['pareto_layer']:'—').'</td>'
+                .'<td>'.esc_html(self::stage2Score($row['opportunity']??null)).'</td>'
+                .'<td>'.esc_html(self::stage2Score($row['confidence']??null)).'</td>'
+                .'<td>'.esc_html(self::stage2Score($row['risk']??null)).'</td>'
+                .'<td>'.$badge.'</td>'
+                .'<td><a href="'.esc_url($detailUrl).'">Ver detalle</a></td></tr>';
+        }
+        echo '</tbody></table></div>';
+        if (count($rows)===self::STAGE2_PAGE) {
+            try {
+                $cursor=CommercialStage2Store::queueCursorForRow($rows[count($rows)-1]);
+                $next=['page'=>self::SLUG,'bk_stage2_layer'=>$p['layer'],'bk_stage2_cursor'=>$cursor];
+                if ($p['provider']!=='') $next['bk_stage2_provider']=$p['provider'];
+                echo '<p><a class="button" href="'.esc_url(add_query_arg($next,admin_url('admin.php')).'#bk-stage2').'">Siguiente página de etapa 2</a></p>';
+            } catch (\Throwable) {}
+        }
+    }
+
+    private static function stage2Detail(CommercialStage2Store $store,string $identity): void
+    {
+        $record=$store->getResult($identity);
+        if ($record===null) { echo '<p class="bk-muted">Sin resultado de etapa 2 almacenado para esta identidad.</p>'; return; }
+        $indexes=is_array($record['indexes']??null)?$record['indexes']:[];
+        $bos=is_array($record['bos']??null)?$record['bos']:[];
+        $gates=is_array($record['gates']??null)?$record['gates']:[];
+        echo '<div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">Detalle de etapa 2</caption><thead><tr><th scope="col">Campo</th><th scope="col">Valor</th></tr></thead><tbody>';
+        echo '<tr><th scope="row">Producto</th><td>'.esc_html((string)($record['sku']??'Sin SKU')).' · '.esc_html((string)($record['store']??'')).' · '.esc_html(implode(', ',array_map('strval',is_array($record['categories']??null)?$record['categories']:[]))).'</td></tr>';
+        echo '<tr><th scope="row">Oportunidad (BOS)</th><td>'.esc_html(self::stage2Score($record['opportunity']??$indexes['O']??null)).'</td></tr>';
+        echo '<tr><th scope="row">Confianza (BOS)</th><td>'.esc_html(self::stage2Score($record['confidence']??$indexes['C']??null)).'</td></tr>';
+        echo '<tr><th scope="row">Riesgo (BOS)</th><td>'.esc_html(self::stage2Score($record['risk']??$indexes['R']??null)).'</td></tr>';
+        echo '<tr><th scope="row">Capa Pareto</th><td>'.esc_html(($record['pareto_layer']??null)!==null?(string)(int)$record['pareto_layer']:'—').' · '.esc_html((string)($record['pareto_stratum']??'')).' · '.esc_html((string)($record['pareto_track']??'')).'</td></tr>';
+        foreach (['G0','G1','G2'] as $gate) {
+            if (array_key_exists($gate,$gates)) {
+                $gv=$gates[$gate];
+                $gateLabels=['pass'=>'Pasa','fail'=>'No pasa','not_configured'=>'Sin configurar'];
+                $text=is_bool($gv)?($gv?'Pasa':'No pasa'):($gateLabels[(string)$gv]??(string)$gv);
+                echo '<tr><th scope="row">Compuerta '.$gate.'</th><td>'.esc_html($text).'</td></tr>';
+            }
+        }
+        echo '<tr><th scope="row">Evaluado</th><td>'.esc_html(gmdate('Y-m-d H:i:s',(int)($record['evaluated_at']??0))).' UTC</td></tr>';
+        echo '</tbody></table></div>';
+        $profitability=is_array($record['profitability']??null)?$record['profitability']:[];
+        if ($profitability) {
+            echo '<h4>Rentabilidad por escenario</h4><div class="bk-scroll"><table class="widefat striped"><thead><tr><th scope="col">Escenario</th><th scope="col">Estado</th><th scope="col">Margen por entregado</th><th scope="col">Margen esperado</th><th scope="col">CAC máximo</th><th scope="col">Rechazo máx. rentable</th></tr></thead><tbody>';
+            foreach (self::STAGE2_SCENARIOS as $key=>$label) {
+                $sc=is_array($profitability[$key]??null)?$profitability[$key]:null;
+                if ($sc===null) continue;
+                $comp=is_array($sc['components']??null)?$sc['components']:[];
+                $computed=($sc['status']??'')==='computed';
+                echo '<tr><th scope="row">'.esc_html($label).'</th><td>'.esc_html($computed?'Calculada':'Datos insuficientes').'</td>'
+                    .'<td>'.esc_html(self::stage2Money($comp['CM_kept_cop']??null)).'</td>'
+                    .'<td>'.esc_html(self::stage2Money($sc['E_CM_ship_cop']??$comp['expected_cm_ship_cop']??null)).'</td>'
+                    .'<td>'.esc_html(self::stage2Money($sc['CAC_max_cop']??null)).'</td>'
+                    .'<td>'.esc_html(self::stage2Bps($sc['r_star_bps']??null)).'</td></tr>';
+            }
+            echo '</tbody></table></div>';
+            $base=is_array($profitability['base']??null)?$profitability['base']:[];
+            $comp=is_array($base['components']??null)?$base['components']:[];
+            if ($comp) {
+                echo '<h4>Desglose de costes (escenario base)</h4><ul>';
+                foreach (self::STAGE2_COMPONENT_LABELS as $key=>$label) {
+                    if (!array_key_exists($key,$comp)) continue;
+                    $value=$comp[$key];
+                    $text=str_ends_with($key,'_bps')?self::stage2Bps(is_int($value)?$value:null):self::stage2Money(is_int($value)?$value:null);
+                    echo '<li>'.esc_html($label).': '.esc_html($text).'</li>';
+                }
+                echo '</ul>';
+            }
+            $missing=is_array($base['missing_codes']??null)?$base['missing_codes']:[];
+            echo '<h4>Calidad de datos</h4>';
+            echo '<p class="bk-muted">Rentabilidad base: '.esc_html(($base['status']??'')==='computed'?'Calculada':'Datos insuficientes').($missing?' · Faltantes: '.esc_html(implode(', ',array_map('strval',$missing))):' · Sin códigos faltantes.').'</p>';
+            $bosDetail=is_array($bos['status_detail']??null)?$bos['status_detail']:[];
+            $bosMissing=is_array($bosDetail['missing_components']??null)?$bosDetail['missing_components']:[];
+            if (($bosDetail['primary_class']??'')!==''||$bosMissing) {
+                echo '<p class="bk-muted">BOS: '.esc_html((string)($bosDetail['primary_class']??'')).' · Componentes faltantes: '.esc_html(implode(', ',array_map('strval',$bosMissing))).'</p>';
+            }
+        }
+        echo '<p class="bk-muted">Referencia de datos: etapa 2 sobre precalificación · Autorización comercial: '.esc_html(($record['commercial_authorized']??false)===true?'sí':'no').'.</p>';
+    }
+
     /** Read-only observed ranking publication; never a coverage or sale claim. */
     /** Observed commercial funnel publication; candidates only, never a sale. */
     private static function renderCommercialFunnel(int $now): void
@@ -384,6 +594,7 @@ final class FunnelPanel
             $now=time();
             self::renderObservedOverview($now);
             self::renderPrequalification();
+            self::renderStage2();
             self::renderObservedRanking($now);
             self::renderRecommendationPolicy($now);
             self::renderCommercialFunnel($now);
