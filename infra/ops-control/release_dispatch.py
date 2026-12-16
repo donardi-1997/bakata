@@ -15,7 +15,15 @@ def _outcome(state, *, command_id=None, dispatched=False, claim=None, reason=Non
     row = {"schema": SCHEMA, "state": state, "command_id": command_id,
            "dispatched": dispatched, "deployment_verified": False}
     if claim is not None:
-        row["latch"] = {"etag": claim["etag"], "version_id": claim["version_id"]}
+        latch_row = claim.get("row") if type(claim.get("row")) is dict else {}
+        row["latch"] = {"etag": claim.get("etag"),
+                        "version_id": claim.get("version_id"),
+                        "generation": latch_row.get("generation"),
+                        "phase": latch_row.get("phase"),
+                        "command_id": latch_row.get("command_id")}
+        # Internal only: the exact claim a same-invocation follow-up CAS may
+        # use. It is never persisted as a replayed concession.
+        row["latch_claim"] = claim
     if reason is not None:
         row["reason"] = reason
     return row

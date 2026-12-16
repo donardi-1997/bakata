@@ -74,19 +74,30 @@ foreach ($decoded as $row) {
     $allLatest[$row['identity']] = $stored;
 }
 $summary = $class::summary();
-$html = ''; $renderHashes = [];
-for ($page = 1; $page <= max(1, (int)ceil($summary['products']/50)); $page++) {
-    $_GET = ['page' => 'bakata-visible-catalog', 'bk_view' => 'cards', 'bk_page' => (string)$page];
+// Bounded UI check (Sol C-2): the exact per-batch readback above is the
+// publication proof; render only each batch identity's filtered cards view
+// instead of the whole catalog, so window time does not scale with ~10k rows.
+$renderHashes = [];
+$byIdentity = [];
+foreach ($decoded as $row) {
+    $byIdentity[$row['identity']][] = $row;
+}
+foreach ($byIdentity as $identity => $rows) {
+    $storedProduct = json_decode($allLatest[$identity]['payload'], true, 8, JSON_THROW_ON_ERROR);
+    $externalId = $storedProduct['external_id'] ?? null;
+    if (!is_string($externalId) || $externalId === '') {
+        throw new RuntimeException('Product missing from actual Intelligence renderer.');
+    }
+    $_GET = ['page' => 'bakata-visible-catalog', 'bk_view' => 'cards', 'bk_q' => $externalId, 'bk_page' => '1'];
     ob_start();
     $class::render();
     $fragment = ob_get_clean();
     $renderHashes[] = hash('sha256', $fragment);
-    $html .= $fragment;
-}
-foreach ($decoded as $row) {
-    $product = json_decode($row['payload'], true, 8, JSON_THROW_ON_ERROR);
-    if (!str_contains($html, esc_html($product['title'])) || !str_contains($html, $row['identity'])) {
-        throw new RuntimeException('Product missing from actual Intelligence renderer.');
+    foreach ($rows as $row) {
+        $product = json_decode($row['payload'], true, 8, JSON_THROW_ON_ERROR);
+        if (!str_contains($fragment, esc_html($product['title'])) || !str_contains($fragment, $row['identity'])) {
+            throw new RuntimeException('Product missing from actual Intelligence renderer.');
+        }
     }
 }
 echo json_encode([

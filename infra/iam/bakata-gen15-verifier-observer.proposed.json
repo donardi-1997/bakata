@@ -1,0 +1,165 @@
+{
+  "schema": "bakata-gen15-verifier-observer-identity-v1",
+  "mode": "offline-candidate",
+  "activation": false,
+  "execution_authority": false,
+  "role_arn": "arn:aws:iam::765761474007:role/BakataControlProductionCloseout",
+  "trust_policy": null,
+  "reuses": [
+    "BakataControlProductionCloseout (existing role; read-only session, never the writer session)",
+    "ReadPinnedReceipt and ProveCloseoutAbsence statements already proposed for that role",
+    "VersionId/SHA-256 pinned read pattern from release_receipt_transport.read"
+  ],
+  "identity_policy_additions": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "ReadPinnedCloseout",
+        "Effect": "Allow",
+        "Action": "s3:GetObjectVersion",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/*.json",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007"
+          }
+        }
+      },
+      {
+        "Sid": "ProveReceiptAbsence",
+        "Effect": "Allow",
+        "Action": "s3:ListBucketVersions",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007"
+          },
+          "StringLike": {
+            "s3:prefix": "observability/releases/production/receipts/*.json"
+          },
+          "NumericLessThanEquals": {
+            "s3:max-keys": "1"
+          }
+        }
+      },
+      {
+        "Sid": "ReadRecoveryDossierVersion",
+        "Effect": "Allow",
+        "Action": "s3:GetObjectVersion",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/recovery/*",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007"
+          }
+        }
+      }
+    ]
+  },
+  "session_contracts": {
+    "verifier": {
+      "principal_arn": "arn:aws:iam::765761474007:role/BakataControlProductionCloseout",
+      "action": "sts:AssumeRole",
+      "resource": "arn:aws:iam::765761474007:role/BakataControlProductionCloseout",
+      "session_name_pattern": "bakata-gen15-verifier-${correlation_id}",
+      "max_session_duration_seconds": 900,
+      "mfa_required": true,
+      "parameter": "correlation_id",
+      "required_caller": "security verifier subject (UUID) distinct from the recovery requester and from the approving owner; both signatures are recorded in the failure closeout",
+      "inline_policy_template": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "ReadPinnedPredecessorLatch",
+            "Effect": "Allow",
+            "Action": "s3:GetObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              }
+            }
+          },
+          {
+            "Sid": "ListExactReceiptVersions",
+            "Effect": "Allow",
+            "Action": "s3:ListBucketVersions",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007",
+                "s3:prefix": "observability/releases/production/receipts/${correlation_id}.json"
+              },
+              "NumericLessThanEquals": {
+                "s3:max-keys": "1"
+              }
+            }
+          },
+          {
+            "Sid": "ListExactCloseoutVersions",
+            "Effect": "Allow",
+            "Action": "s3:ListBucketVersions",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007",
+                "s3:prefix": "observability/releases/production/dispatch-closeout/${correlation_id}.json"
+              },
+              "NumericLessThanEquals": {
+                "s3:max-keys": "1"
+              }
+            }
+          },
+          {
+            "Sid": "ReadExactReceiptVersion",
+            "Effect": "Allow",
+            "Action": "s3:GetObjectVersion",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/receipts/${correlation_id}.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              },
+              "Null": {
+                "s3:VersionId": "false"
+              }
+            }
+          },
+          {
+            "Sid": "ReadExactCloseoutVersion",
+            "Effect": "Allow",
+            "Action": "s3:GetObjectVersion",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/${correlation_id}.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              },
+              "Null": {
+                "s3:VersionId": "false"
+              }
+            }
+          },
+          {
+            "Sid": "ReadCaseDossierVersion",
+            "Effect": "Allow",
+            "Action": "s3:GetObjectVersion",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/recovery/${correlation_id}/*",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "explicitly_absent": [
+    "s3:PutObject (any key)",
+    "s3:DeleteObject",
+    "s3:DeleteObjectVersion",
+    "s3:ListBucket (unversioned, general)",
+    "s3:PutObject on the latch or the ledger",
+    "ssm:*",
+    "iam:*",
+    "any latch, closeout or ledger write"
+  ],
+  "notes": "Offline proposal only. The verifier reads exact versions and proves absence with a single-prefix, MaxKeys=1 version listing. Prefix matching is not key equality: the application must reject a suffix key, tombstone, truncation, unexpected Prefix echo or continuation marker. A 403/404 on GetObject is never absence. This session cannot write, so it cannot repair or suppress a contradiction."
+}
