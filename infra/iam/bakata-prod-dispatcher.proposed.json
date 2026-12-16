@@ -70,6 +70,45 @@
         }
       },
       {
+        "Sid": "ReadPinnedDispatchHistory",
+        "Effect": "Allow",
+        "Action": "s3:GetObjectVersion",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-history/*",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007"
+          }
+        }
+      },
+      {
+        "Sid": "ReadRecoveryDossierVersion",
+        "Effect": "Allow",
+        "Action": "s3:GetObjectVersion",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/recovery/*",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007"
+          }
+        }
+      },
+      {
+        "Sid": "ProveCloseoutAbsence",
+        "Effect": "Allow",
+        "Action": "s3:ListBucketVersions",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007"
+          },
+          "StringLike": {
+            "s3:prefix": "observability/releases/production/dispatch-closeout/*.json"
+          },
+          "NumericLessThanEquals": {
+            "s3:max-keys": "1"
+          }
+        }
+      },
+      {
         "Sid": "CreateLatch",
         "Effect": "Allow",
         "Action": "s3:PutObject",

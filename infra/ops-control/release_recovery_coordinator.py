@@ -31,6 +31,7 @@ evidence rows.
 """
 import datetime as dt
 import hashlib
+import secrets
 
 import release_dispatch_latch as latch
 import release_dual_approval as dual
@@ -58,6 +59,25 @@ FENCE_SCHEMA = "bakata-control-recovery-fence-v1"
 FENCE_FIELDS = frozenset((
     "schema", "domain", "epoch", "closed", "drained", "evidence_sha256",
     "captured_at", "execution_authorized"))
+
+# Fresh per-case challenge minted by the fence itself (CSPRNG) and recorded
+# as an evidence blob referenced by the recovery-fenced event. The
+# extraordinary current-state evidence and its cut manifest must carry
+# exactly this challenge; the legacy challenge equal to the correlation id
+# is predictable and is rejected on that path.
+FENCE_CHALLENGE_SCHEMA = "bakata-control-recovery-fence-challenge-v1"
+FENCE_CHALLENGE_FIELDS = frozenset((
+    "schema", "correlation_id", "epoch", "challenge", "created_at",
+    "execution_authorized"))
+
+# Dispatcher-side nonce mint record. Content is deterministic (no
+# timestamp) so the grant can recompute the content-addressed blob digest
+# from the reserved nonce alone and prove a dispatcher prepare minted it
+# before the approvers signed the reservation payload containing it.
+NONCE_MINT_SCHEMA = "bakata-control-extraordinary-successor-nonce-mint-v1"
+NONCE_MINT_FIELDS = frozenset((
+    "schema", "correlation_id", "exclusion_epoch", "successor_nonce",
+    "execution_authorized"))
 
 REASSIGNMENT_SCHEMA = "bakata-control-recovery-reassignment-v1"
 REASSIGNMENT_FIELDS = frozenset((
@@ -182,6 +202,45 @@ def validate_fence(row):
             or row.get("execution_authorized") is not False
             or _time(row.get("captured_at")) != row.get("captured_at")):
         raise ValueError("invalid-fence")
+    return row
+
+
+def build_fence_challenge(*, correlation_id, epoch, challenge, now):
+    return validate_fence_challenge({
+        "schema": FENCE_CHALLENGE_SCHEMA, "correlation_id": correlation_id,
+        "epoch": epoch, "challenge": challenge,
+        "created_at": _time(now), "execution_authorized": False})
+
+
+def validate_fence_challenge(row):
+    if (type(row) is not dict or set(row) != FENCE_CHALLENGE_FIELDS
+            or row.get("schema") != FENCE_CHALLENGE_SCHEMA
+            or not _hex(row.get("correlation_id"))
+            or type(row.get("epoch")) is not int or not 0 < row["epoch"] < 10**16
+            or not _hex(row.get("challenge"))
+            or row.get("challenge") == row.get("correlation_id")
+            or row.get("execution_authorized") is not False
+            or _time(row.get("created_at")) != row.get("created_at")):
+        raise ValueError("invalid-fence-challenge")
+    return row
+
+
+def build_nonce_mint(*, correlation_id, exclusion_epoch, successor_nonce):
+    return validate_nonce_mint({
+        "schema": NONCE_MINT_SCHEMA, "correlation_id": correlation_id,
+        "exclusion_epoch": exclusion_epoch,
+        "successor_nonce": successor_nonce, "execution_authorized": False})
+
+
+def validate_nonce_mint(row):
+    if (type(row) is not dict or set(row) != NONCE_MINT_FIELDS
+            or row.get("schema") != NONCE_MINT_SCHEMA
+            or not _hex(row.get("correlation_id"))
+            or type(row.get("exclusion_epoch")) is not int
+            or not 0 < row["exclusion_epoch"] < 10**16
+            or not _hex(row.get("successor_nonce"))
+            or row.get("execution_authorized") is not False):
+        raise ValueError("invalid-nonce-mint")
     return row
 
 
@@ -559,8 +618,49 @@ class RecoveryCoordinator:
             raise latch.Blocked("recovery-approval-unverified")
         return found["owner"], found["verifier"]
 
+    def _read_fence_challenge(self, case, fence_event):
+        """The single fresh challenge recorded by this case's fence event."""
+        cid = case["claim"]["correlation_id"]
+        found = []
+        for digest in fence_event.get("evidence") or []:
+            try:
+                slot = self.dossier.read_evidence(cid, digest)
+                row = requests._json(_content(slot))
+            except Exception:
+                continue
+            if type(row) is not dict \
+                    or row.get("schema") != FENCE_CHALLENGE_SCHEMA:
+                continue
+            try:
+                found.append(validate_fence_challenge(row))
+            except ValueError:
+                raise RecoveryBlocked("recovery-invalid",
+                                      "evidence-invalid") from None
+        if (len(found) != 1
+                or found[0]["correlation_id"] != cid
+                or found[0]["epoch"] != fence_event.get("epoch")):
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+        return found[0]["challenge"]
+
+    def _require_nonce_minted(self, case, reservation):
+        """Prove the dispatcher minted this nonce before dual signing."""
+        cid = case["claim"]["correlation_id"]
+        try:
+            mint = build_nonce_mint(
+                correlation_id=cid, exclusion_epoch=case["epoch"],
+                successor_nonce=reservation["successor_nonce"])
+            digest = recovery.build_evidence(_raw(mint))["sha256"]
+            slot = self.dossier.read_evidence(cid, digest)
+            parsed = validate_nonce_mint(requests._json(_content(slot)))
+        except Exception:
+            raise RecoveryBlocked("recovery-unauthorized",
+                                  "authorization-mismatch") from None
+        if parsed != mint:
+            raise RecoveryBlocked("recovery-unauthorized",
+                                  "authorization-mismatch")
+
     def _verify_reserve_approvals(self, owner_approval, verifier_approval,
-                                  reservation, now):
+                                  reservation, now, case=None):
         try:
             checked = dual.verify_dual(
                 owner_approval, verifier_approval,
@@ -572,6 +672,13 @@ class RecoveryCoordinator:
         except dual.ApprovalBlocked:
             raise RecoveryBlocked("recovery-unauthorized",
                                   "authorization-mismatch") from None
+        # The signing owner must be the owner identity bound into the
+        # recovery claim authorization, never an arbitrary pinned owner key.
+        if case is not None:
+            authorization = self._read_claim_authorization(case)
+            if checked[0]["signer_id"] != authorization["owner_id"]:
+                raise RecoveryBlocked("recovery-unauthorized",
+                                      "authorization-mismatch")
         start = dt.datetime.fromisoformat(reservation["window_start"])
         end = dt.datetime.fromisoformat(reservation["window_end"])
         for row in checked:
@@ -677,11 +784,22 @@ class RecoveryCoordinator:
         return self._case
 
     def fence(self, pin, *, command, control, host, now, reassignment=None):
-        """recovery-claimed -> recovery-fenced with both barriers closed."""
+        """recovery-claimed -> recovery-fenced with both barriers closed.
+
+        Mints a fresh CSPRNG challenge and records it as an evidence blob
+        referenced by the fenced event; the extraordinary current-state
+        evidence and cut manifest must carry exactly this challenge.
+        """
         case = self._case_after(pin)
         if case["state"] == "recovery-fenced":
+            challenge = None
+            try:
+                challenge = self._read_fence_challenge(case, case["events"][-1])
+            except Exception:
+                challenge = None
             return {"state": "recovery-fenced", "ordinal": case["ordinal"],
-                    "epoch": case["epoch"], "idempotent": True}
+                    "epoch": case["epoch"], "idempotent": True,
+                    "challenge": challenge}
         self._require_state(case, "recovery-claimed")
         self._require_latch(case)
         claim = case["claim"]
@@ -715,9 +833,20 @@ class RecoveryCoordinator:
             blob = self.dossier.put_evidence(claim["correlation_id"],
                                              _raw(reassignment_row))
             evidence.append(blob["sha256"])
-        return self._append(case, state="recovery-fenced",
-                            reason="exclusion-proven", detail=None,
-                            evidence=sorted(evidence), now=now, epoch=epoch)
+        challenge = secrets.token_hex(32)
+        while challenge == claim["correlation_id"]:
+            challenge = secrets.token_hex(32)
+        challenge_row = build_fence_challenge(
+            correlation_id=claim["correlation_id"], epoch=epoch,
+            challenge=challenge, now=now)
+        blob = self.dossier.put_evidence(claim["correlation_id"],
+                                         _raw(challenge_row))
+        evidence.append(blob["sha256"])
+        result = self._append(case, state="recovery-fenced",
+                              reason="exclusion-proven", detail=None,
+                              evidence=sorted(evidence), now=now, epoch=epoch)
+        result["challenge"] = challenge
+        return result
 
     def block(self, pin, *, reason, detail, evidence, now):
         case = self._case_after(pin)
@@ -1023,6 +1152,35 @@ class RecoveryCoordinator:
         """
         case = self._case_after(pin)
         if case["state"] == "extraordinary-evidence-verified":
+            # Idempotent only for the exact inputs already pinned: the
+            # supplied baseline, evidence, decision and entries must equal
+            # the stored blobs and cut manifest. Any difference blocks
+            # instead of silently returning the earlier verification.
+            claim = case["claim"]
+            try:
+                artifacts = self._read_cut_artifacts(case)
+                manifest, _slot = self._read_extraordinary_manifest(
+                    case, case["events"][-1]["manifest_sha256"], "cut")
+                baseline = recovery.validate_baseline_decision(
+                    baseline_decision)
+                evidence = recovery._validate_current_evidence(
+                    current_evidence)
+                decision = recovery.evaluate_current_state(evidence)
+                rebuilt = recovery.build_extraordinary_manifest(
+                    claim["correlation_id"], epoch=case["epoch"], kind="cut",
+                    entries=entries, now=manifest["created_at"])
+            except RecoveryBlocked:
+                raise
+            except Exception:
+                raise RecoveryBlocked("recovery-invalid",
+                                      "evidence-invalid") from None
+            if (baseline != artifacts["baseline_decision"]
+                    or evidence != artifacts["current_evidence"]
+                    or decision != artifacts["current_decision"]
+                    or rebuilt != manifest
+                    or verifier_id
+                    != artifacts["baseline_decision"]["verifier_id"]):
+                raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
             return {"state": "extraordinary-evidence-verified",
                     "ordinal": case["ordinal"], "epoch": case["epoch"],
                     "idempotent": True,
@@ -1048,14 +1206,16 @@ class RecoveryCoordinator:
         decision = recovery.evaluate_current_state(evidence)
         if decision["decision"] != "current-state-verified":
             raise RecoveryBlocked(decision["reason"], decision["detail"])
-        if (evidence["latch"]["correlation_id"] != claim["correlation_id"]
-                or evidence["latch"]["command_id"] != claim["old_command_id"]
-                or evidence["challenge"] != claim["correlation_id"]):
-            raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
         fence_event = next(
             (item for item in reversed(case["events"])
              if item["state"] == "recovery-fenced"), None)
         if fence_event is None:
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+        fence_challenge = self._read_fence_challenge(case, fence_event)
+        if (evidence["latch"]["correlation_id"] != claim["correlation_id"]
+                or evidence["latch"]["command_id"] != claim["old_command_id"]
+                or evidence["challenge"] != fence_challenge
+                or evidence["challenge"] == claim["correlation_id"]):
             raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
         if not (dt.datetime.fromisoformat(fence_event["created_at"])
                 <= dt.datetime.fromisoformat(evidence["t_corte"])
@@ -1075,7 +1235,7 @@ class RecoveryCoordinator:
         if (not recovery.CURRENT_SOURCES <= passed
                 or recovery.BASELINE_SOURCES & passed
                 or any(type(entry) is not dict
-                       or entry.get("challenge") != claim["correlation_id"]
+                       or entry.get("challenge") != fence_challenge
                        for entry in entries)):
             raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
         epoch = case["epoch"]
@@ -1125,6 +1285,14 @@ class RecoveryCoordinator:
         self._require_state(case, "extraordinary-evidence-verified")
         self._require_clock(case, now)
         claim = case["claim"]
+        # The signing owner must be the owner bound into the claim
+        # authorization, checked before any approval blob or closeout put.
+        authorization = self._read_claim_authorization(case)
+        if (type(owner_approval) is not dict
+                or owner_approval.get("signer_id")
+                != authorization["owner_id"]):
+            raise RecoveryBlocked("recovery-unauthorized",
+                                  "authorization-mismatch")
         artifacts = self._read_cut_artifacts(case)
         manifest, manifest_slot = self._read_extraordinary_manifest(
             case, case["events"][-1]["manifest_sha256"], "cut")
@@ -1151,6 +1319,7 @@ class RecoveryCoordinator:
                 owner_approval=owner_approval,
                 approval_verifier=self.approval_verifier,
                 pinned_keys=self.pinned_keys,
+                expected_owner_id=authorization["owner_id"],
                 exclusion_epoch=case["epoch"],
                 t_corte=artifacts["current_evidence"]["t_corte"],
                 failure_reason=failure_reason, now=now)
@@ -1171,6 +1340,41 @@ class RecoveryCoordinator:
         result["closeout_version_id"] = closed["version_id"]
         result["closeout_sha256"] = _sha(_raw(row))
         return result
+
+    def prepare_extraordinary_reservation(self, pin, *, reservation, now):
+        """Mint the successor nonce dispatcher-side before dual signing.
+
+        Returns a validated reservation copy whose ``successor_nonce`` was
+        generated here with a CSPRNG (``secrets.token_hex``) and recorded
+        as a content-addressed mint blob in the dossier. The approvers
+        must sign exactly this returned payload; ``grant`` and
+        ``require_extraordinary_successor`` reject any nonce without the
+        matching mint blob, so an approver-chosen nonce cannot be granted
+        even if both signatures are otherwise valid. Any nonce in the
+        supplied template is replaced, never trusted. ``now`` is accepted
+        for symmetry with the other transitions; the mint record itself
+        is deliberately deterministic (see ``NONCE_MINT_SCHEMA``).
+        """
+        case = self._case_after(pin)
+        self._require_state(case, "released-after-insufficient-evidence")
+        current = self._require_latch(case)
+        if type(reservation) is not dict:
+            raise RecoveryBlocked("recovery-invalid", "evidence-invalid")
+        nonce = latch.generate_successor_nonce()
+        while nonce == current["row"]["nonce"]:
+            nonce = latch.generate_successor_nonce()
+        candidate = dict(reservation, successor_nonce=nonce)
+        try:
+            candidate = recovery.validate_reservation(candidate)
+        except (ValueError, TypeError, KeyError):
+            raise RecoveryBlocked("recovery-invalid",
+                                  "evidence-invalid") from None
+        mint = build_nonce_mint(
+            correlation_id=case["claim"]["correlation_id"],
+            exclusion_epoch=case["epoch"], successor_nonce=nonce)
+        self.dossier.put_evidence(case["claim"]["correlation_id"],
+                                  _raw(mint))
+        return candidate
 
     def grant_extraordinary_reservation(self, pin, *, reservation,
                                          owner_approval, verifier_approval,
@@ -1225,7 +1429,8 @@ class RecoveryCoordinator:
                 <= dt.datetime.fromisoformat(reservation["window_end"])):
             raise RecoveryBlocked("recovery-unauthorized", "authorization-mismatch")
         self._verify_reserve_approvals(owner_approval, verifier_approval,
-                                       reservation, now_text)
+                                       reservation, now_text, case=case)
+        self._require_nonce_minted(case, reservation)
         written_manifest = self.dossier.put_extraordinary_manifest(revalidation)
         if written_manifest["sha256"] != reservation["revalidation_manifest_sha256"]:
             raise latch.Blocked("recovery-manifest-unverified")
@@ -1297,7 +1502,8 @@ class RecoveryCoordinator:
         self._require_revalidation(case, manifest, reservation)
         owner_approval, verifier_approval = self._read_approval_pair(last)
         self._verify_reserve_approvals(owner_approval, verifier_approval,
-                                       reservation, now_text)
+                                       reservation, now_text, case=case)
+        self._require_nonce_minted(case, reservation)
         return dict(reservation)
 
     def consume_extraordinary_reservation(self, pin, *, reservation_pin,

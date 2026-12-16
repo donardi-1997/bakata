@@ -8,12 +8,15 @@ code contains no key generation and no signing.
 import base64
 import copy
 import datetime as dt
+import fnmatch
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "infra/ops-control"))
@@ -35,6 +38,7 @@ OLD_NONCE = "a" * 64
 OLD_SHA = "a" * 40
 NEW_SHA = "5" * 40
 OWNER = "11111111-1111-4111-8111-111111111111"
+OTHER_OWNER = "44444444-4444-4444-8444-444444444444"
 VERIFIER = "22222222-2222-4222-8222-222222222222"
 CHALLENGE16 = "8" * 64
 NONCE16 = "9" * 64
@@ -179,6 +183,47 @@ class DualApprovalTests(unittest.TestCase):
             self.verify(bad_sig, verifier)
 
 
+class DispatcherPolicyTests(unittest.TestCase):
+    """Offline IAM contract for the dispatcher identity (no AWS calls)."""
+
+    def test_pinned_version_reads_and_bounded_closeout_absence(self):
+        doc = json.loads((ROOT / "infra/iam/bakata-prod-dispatcher.proposed.json")
+                         .read_text())
+        statements = doc["inline_policy"]["Statement"]
+        # This file only widens Allow reads; no Deny statement is touched.
+        self.assertTrue(all(row["Effect"] == "Allow" for row in statements))
+        by_sid = {row["Sid"]: row for row in statements}
+        bucket = "arn:aws:s3:::" + requests.BUCKET
+        account = {"s3:ResourceAccount": requests.ACCOUNT}
+        history = by_sid["ReadPinnedDispatchHistory"]
+        self.assertEqual(history["Action"], "s3:GetObjectVersion")
+        self.assertEqual(
+            history["Resource"],
+            bucket + "/observability/releases/production/dispatch-history/*")
+        self.assertEqual(history["Condition"], {"StringEquals": account})
+        dossier = by_sid["ReadRecoveryDossierVersion"]
+        self.assertEqual(dossier["Action"], "s3:GetObjectVersion")
+        self.assertEqual(
+            dossier["Resource"],
+            bucket + "/observability/releases/production/dispatch-closeout/recovery/*")
+        self.assertEqual(dossier["Condition"], {"StringEquals": account})
+        absence = by_sid["ProveCloseoutAbsence"]
+        self.assertEqual(absence["Action"], "s3:ListBucketVersions")
+        self.assertEqual(absence["Resource"], bucket)
+        self.assertEqual(absence["Condition"]["StringEquals"], account)
+        pattern = absence["Condition"]["StringLike"]["s3:prefix"]
+        self.assertEqual(
+            pattern,
+            "observability/releases/production/dispatch-closeout/*.json")
+        self.assertEqual(absence["Condition"]["NumericLessThanEquals"],
+                         {"s3:max-keys": "1"})
+        exact_key = ("observability/releases/production/dispatch-closeout/"
+                     + "1" * 64 + ".json")
+        self.assertTrue(fnmatch.fnmatchcase(exact_key, pattern))
+        self.assertNotIn("s3:ListBucket",
+                         {row["Action"] for row in statements})
+
+
 @unittest.skipUnless(HAS_CRYPTO, "cryptography is required for synthetic Ed25519 tests")
 class ExtraordinaryHarness(unittest.TestCase):
     def setUp(self):
@@ -195,6 +240,7 @@ class ExtraordinaryHarness(unittest.TestCase):
         self.dispatcher = latch.DispatchLatch(self.client)
         self.old = self.seed_failed_generation()
         self._entry_seq = 0
+        self._fence_challenge = None
 
     def seed_failed_generation(self):
         row = {"schema": latch.SCHEMA, "target": "production",
@@ -263,7 +309,8 @@ class ExtraordinaryHarness(unittest.TestCase):
             "receipt_absence": {"present": False, "proven": True},
             "closeout_absence": {"present": False, "proven": True},
             "ledger": "gen14-last-success-verified",
-            "t_corte": NOW.isoformat(), "challenge": OLD_CID}
+            "t_corte": NOW.isoformat(),
+            "challenge": self._fence_challenge or OLD_CID}
         for key, value in changes.items():
             if type(value) is dict and type(row.get(key)) is dict \
                     and key in ("host", "ssm", "latch", "fence",
@@ -273,7 +320,9 @@ class ExtraordinaryHarness(unittest.TestCase):
                 row[key] = value
         return row
 
-    def manifest_entry(self, source, evaluation, challenge=OLD_CID):
+    def manifest_entry(self, source, evaluation, challenge=None):
+        if challenge is None:
+            challenge = self._fence_challenge or OLD_CID
         self._entry_seq += 1
         blob = self.dossier.put_evidence(
             OLD_CID, requests._canonical(
@@ -313,16 +362,19 @@ class ExtraordinaryHarness(unittest.TestCase):
                                         evidence_sha256="c" * 64, now=NOW),
                 coordinator.build_fence(domain="host", epoch=1,
                                         evidence_sha256="d" * 64, now=NOW))
-        self.coord.fence(pin, command={"command_id": OLD_CMD, "status": "failed"},
-                         control=rows[0], host=rows[1], now=NOW)
+        fenced = self.coord.fence(
+            pin, command={"command_id": OLD_CMD, "status": "failed"},
+            control=rows[0], host=rows[1], now=NOW)
+        self._fence_challenge = fenced["challenge"]
         return pin
 
-    def verify_current(self, pin, *, evidence=None, baseline=None, entries=None):
+    def verify_current(self, pin, *, evidence=None, baseline=None, entries=None,
+                       verifier_id=VERIFIER):
         return self.coord.verify_current_state(
             pin, baseline_decision=baseline or self.baseline_decision(),
             current_evidence=evidence or self.current_evidence(),
             entries=entries if entries is not None else self.cut_entries(),
-            verifier_id=VERIFIER, now=NOW)
+            verifier_id=verifier_id, now=NOW)
 
     def closeout_payload(self, *, manifest_key, manifest_version, manifest_sha,
                          baseline=None, evidence=None):
@@ -438,6 +490,10 @@ class ExtraordinaryHarness(unittest.TestCase):
         if row is None:
             self._revalidation = revalidation or self.revalidation_manifest()
             row, intake, pins = self.reservation(closed)
+            # Dispatcher-side CSPRNG mint before signing: the template
+            # nonce is replaced and a mint blob is recorded in the dossier.
+            row = self.coord.prepare_extraordinary_reservation(
+                pin, reservation=row, now=NOW)
         else:
             # The caller built ``row`` against ``self._revalidation`` (via
             # reservation()); keep that exact manifest unless overridden.
@@ -494,7 +550,8 @@ class ExtraordinaryFlowTests(ExtraordinaryHarness):
         self.assertEqual(result["state"], "successor-reserved")
         self.assertEqual(result["generation"], 16)
         self.assertEqual(result["correlation_id"], intake["correlation_id"])
-        self.assertEqual(result["nonce"], NONCE16)
+        self.assertEqual(result["nonce"], row["successor_nonce"])
+        self.assertNotEqual(result["nonce"], NONCE16)  # minted, not templated
         self.assertFalse(result["execution_authorized"])
         successor = self.store.inspect()
         self.assertEqual(successor["row"]["phase"], "reserved")
@@ -508,7 +565,7 @@ class ExtraordinaryFlowTests(ExtraordinaryHarness):
         self.assertNotIn("IfNoneMatch", puts[0])
         body = json.loads(puts[0]["Body"])
         self.assertEqual(body["generation"], 16)
-        self.assertEqual(body["nonce"], NONCE16)
+        self.assertEqual(body["nonce"], row["successor_nonce"])
         # Gen15 remains byte-for-byte readable by its VersionId; its
         # admission history is untouched and no success ledger exists.
         l15_after = self.client.get_object(
@@ -545,6 +602,8 @@ class ExtraordinaryFlowTests(ExtraordinaryHarness):
         pin, _v, _r, closed = self.full_closed_case()
         self._revalidation = self.revalidation_manifest()
         row, intake, pins = self.reservation(closed, sha=OLD_SHA, artifact_id=11)
+        row = self.coord.prepare_extraordinary_reservation(
+            pin, reservation=row, now=NOW)
         granted = self.coord.grant_extraordinary_reservation(
             pin, reservation=row,
             owner_approval=self.reserve_approvals(row)[0],
@@ -582,10 +641,11 @@ class ExtraordinaryFlowTests(ExtraordinaryHarness):
                         {"verifier_signature_b64": "a" * 64},
                         {"attempt_status": "SUCCEEDED"}):
             with self.subTest(changes=changes):
-                with self.assertRaises(latch.Blocked):
+                with self.assertRaisesRegex(
+                        latch.Blocked, re.escape("closeout-invalid")):
                     latch._validate_extraordinary_closeout(dict(row, **changes))
         # A reader that only knows succeeded-verified v1 rejects by schema.
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(latch.Blocked, re.escape("closeout-invalid")):
             latch._validate_closeout(row)
         with self.assertRaises(ValueError):
             ledger.closeout_entry(
@@ -659,27 +719,30 @@ class ExtraordinaryNegativeTests(ExtraordinaryHarness):
         pin = self.claim_and_fence()
         ordinal = self.coord.state()["ordinal"]
         bad = self.current_evidence(host={"restore_pending": True})
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(
+                latch.Blocked, re.escape("recovery-uncertain:restore-pending")):
             self.verify_current(pin, evidence=bad)
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(
+                latch.Blocked, re.escape("recovery-invalid:evidence-invalid")):
             self.verify_current(
                 pin, baseline=self.baseline_decision(
                     reviewed_sources=[
                         {"source": "historical-admission", "outcome": "missing"}]))
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(
+                latch.Blocked, re.escape("recovery-invalid:evidence-invalid")):
             self.verify_current(pin, entries=self.cut_entries()[:-1])
         self.assertEqual(self.coord.state()["ordinal"], ordinal)
 
     def test_pne_pin_and_ordinary_reserve_do_not_unlock_extraordinary(self):
         pin, _closed, _granted, _row, intake, pins = self.full_granted_case()
         puts_before = self.put_count()
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(latch.Blocked, re.escape("target-held")):
             self.dispatcher.reserve(
                 intake["correlation_id"], version_id=pins["version_id"],
                 request_sha256=pins["request_sha256"], run_id=202,
                 run_attempt=1, now=NOW, preflight=admission_preflight(NEW_SHA, NOW),
                 recovery_pin=pin, recovery_dossier=self.dossier)
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(latch.Blocked, re.escape("target-held")):
             self.dispatcher.reserve(
                 intake["correlation_id"], version_id=pins["version_id"],
                 request_sha256=pins["request_sha256"], run_id=202,
@@ -698,33 +761,46 @@ class ExtraordinaryNegativeTests(ExtraordinaryHarness):
         ]
         for name, candidate, owner_approval, verifier_approval in attempts:
             with self.subTest(name=name):
-                with self.assertRaises(latch.Blocked):
+                with self.assertRaisesRegex(
+                        latch.Blocked,
+                        re.escape("recovery-unauthorized:authorization-mismatch")):
                     self.grant(pin, closed, row=candidate, owner=owner_approval,
                                verifier=verifier_approval)
         tampered = dict(row, successor_correlation_id="7" * 64)
         with self.subTest(name="altered-cid-after-signing"):
-            with self.assertRaises(latch.Blocked):
+            with self.assertRaisesRegex(
+                    latch.Blocked,
+                    re.escape("recovery-unauthorized:authorization-mismatch")):
                 self.grant(pin, closed, row=tampered, owner=owner_row,
                            verifier=verifier_row)
-        for name, changes in {
-            "altered-host": {"host_node": "i-0123456789abcdef0"},
-            "altered-epoch": {"exclusion_epoch": 2},
-            "altered-challenge": {"challenge": "f" * 64},
-            "same-artifact": {"successor_artifact_id": 9},
-            "old-nonce": {"successor_nonce": OLD_NONCE},
-            "generation-skip": {"predecessor_generation": 14},
-        }.items():
+        changed_cases = {
+            "altered-host": ({"host_node": "i-0123456789abcdef0"},
+                             "recovery-invalid:evidence-invalid"),
+            "altered-epoch": ({"exclusion_epoch": 2},
+                              "recovery-unauthorized:authorization-mismatch"),
+            "altered-challenge": ({"challenge": "f" * 64},
+                                  "recovery-invalid:evidence-invalid"),
+            "same-artifact": ({"successor_artifact_id": 9},
+                              "recovery-invalid:evidence-invalid"),
+            "old-nonce": ({"successor_nonce": OLD_NONCE},
+                          "recovery-unauthorized:authorization-mismatch"),
+            "generation-skip": ({"predecessor_generation": 14},
+                                "recovery-invalid:evidence-invalid"),
+        }
+        for name, (changes, reason) in changed_cases.items():
             with self.subTest(name=name):
                 candidate = dict(row, **changes)
                 approvals = self.reserve_approvals(candidate)
-                with self.assertRaises(latch.Blocked):
+                with self.assertRaisesRegex(latch.Blocked, re.escape(reason)):
                     self.grant(pin, closed, row=candidate, owner=approvals[0],
                                verifier=approvals[1])
         with self.subTest(name="approval-signed-before-window"):
             stale_owner = self.owner_signer.approve(
                 row, dual.PURPOSE_RESERVE_OWNER,
                 signed_at=NOW - dt.timedelta(hours=2))
-            with self.assertRaises(latch.Blocked):
+            with self.assertRaisesRegex(
+                    latch.Blocked,
+                    re.escape("recovery-unauthorized:authorization-mismatch")):
                 self.grant(pin, closed, row=row, owner=stale_owner,
                            verifier=verifier_row)
         # Nothing was granted by any failed attempt.
@@ -743,7 +819,8 @@ class ExtraordinaryNegativeTests(ExtraordinaryHarness):
             "closed_at": NOW.isoformat(), "execution_authorized": False}
         self.client.seed(latch.CLOSEOUT_PREFIX + OLD_CID + ".json",
                          requests._canonical(success_row))
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(
+                latch.Blocked, re.escape("recovery-conflict:closeout-present")):
             self.close_case(pin, verified)
         self.assertEqual(self.store.inspect()["row"]["generation"], 15)
 
@@ -759,7 +836,8 @@ class ExtraordinaryNegativeTests(ExtraordinaryHarness):
         stale_owner = self.owner_signer.approve(
             payload, dual.PURPOSE_CLOSEOUT_OWNER, payload_sha256=digest,
             signed_at=NOW - dt.timedelta(hours=1))
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(
+                latch.Blocked, re.escape("recovery-closeout-unverified")):
             self.close_case(pin, verified, owner_approval=stale_owner)
         self.assertEqual(self.coord.state()["state"],
                          "extraordinary-evidence-verified")
@@ -769,13 +847,15 @@ class ExtraordinaryNegativeTests(ExtraordinaryHarness):
 
     def test_read_closeout_absence_requires_complete_listing(self):
         self.client.list_fail = True
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(
+                latch.Blocked, re.escape("closeout-unverified")):
             self.store.read_closeout("3" * 64)
         self.client.list_fail = False
         original = self.client.list_object_versions
         self.client.list_object_versions = lambda **kw: dict(
             original(**kw), IsTruncated=True)
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(
+                latch.Blocked, re.escape("closeout-unverified")):
             self.store.read_closeout("3" * 64)
         self.client.list_object_versions = original
         self.assertIsNone(self.store.read_closeout("3" * 64))
@@ -790,7 +870,8 @@ class ExtraordinaryNegativeTests(ExtraordinaryHarness):
         self.assertEqual(self.coord.state()["ordinal"], ordinal)
         other = dict(row, successor_nonce="7" * 64)
         approvals = self.reserve_approvals(other)
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(
+                latch.Blocked, re.escape("recovery-conflict:closeout-present")):
             self.grant(pin, closed, row=other, owner=approvals[0],
                        verifier=approvals[1])
         # Double delivery never creates a second latch version.
@@ -800,7 +881,7 @@ class ExtraordinaryNegativeTests(ExtraordinaryHarness):
         self.assertEqual(second["version_id"], first["version_id"])
         self.assertEqual(len(self.latch_puts()), latch_puts)
         # Replay of the consumed successor / Gen15 identity is blocked.
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(latch.Blocked, re.escape("target-held")):
             self.dispatcher.reserve(
                 intake["correlation_id"], version_id=pins["version_id"],
                 request_sha256=pins["request_sha256"], run_id=303,
@@ -812,7 +893,9 @@ class ExtraordinaryNegativeTests(ExtraordinaryHarness):
         self.coord.block(pin, reason="stop-signalled", detail="operator-stop",
                          evidence=["a" * 64], now=NOW)
         puts_before = self.put_count()
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(
+                latch.Blocked,
+                re.escape("recovery-unauthorized:authorization-missing")):
             self.deliver(pin, (intake, pins))
         self.assertEqual(self.put_count(), puts_before)
         self.assertEqual(self.store.inspect()["row"]["generation"], 15)
@@ -820,7 +903,9 @@ class ExtraordinaryNegativeTests(ExtraordinaryHarness):
     def test_stale_etag_and_wrong_run_never_admit(self):
         pin, closed, _granted, row, intake, pins = self.full_granted_case()
         stale = dict(self.old, etag='"' + "0" * 32 + '"')
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(
+                latch.Blocked,
+                re.escape("recovery-stale:latch-etag-changed")):
             self.coord.require_extraordinary_successor(
                 pin, predecessor=stale, closeout=closed,
                 reservation_pin={"version_id": "x", "sha256": "a" * 64},
@@ -829,9 +914,11 @@ class ExtraordinaryNegativeTests(ExtraordinaryHarness):
                 intake_version_id=pins["version_id"],
                 intake_request_sha256=pins["request_sha256"],
                 preflight=admission_preflight(NEW_SHA, NOW), now=NOW)
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(
+                latch.Blocked, re.escape("successor-reservation-blocked")):
             self.deliver(pin, (intake, pins), run_attempt=2)
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(
+                latch.Blocked, re.escape("successor-reservation-blocked")):
             self.deliver(pin, (intake, {"version_id": "tampered",
                                         "request_sha256": pins["request_sha256"]}))
         # Failed deliveries before admission leave the grant unconsumed.
@@ -843,12 +930,233 @@ class ExtraordinaryNegativeTests(ExtraordinaryHarness):
     def test_window_expiry_prevents_use_without_freeing(self):
         pin, _closed, _granted, _row, intake, pins = self.full_granted_case()
         late = NOW + dt.timedelta(hours=2)
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(
+                latch.Blocked, re.escape("successor-reservation-blocked")):
             self.deliver(pin, (intake, pins), now=late,
                          preflight=admission_preflight(NEW_SHA, late))
         self.assertEqual(self.coord.state()["grant"],
                          coordinator.GRANT_EXTRAORDINARY)
         self.assertEqual(self.store.inspect()["row"]["generation"], 15)
+
+
+    # -- review negatives: tombstone, inverse exclusion, challenge, nonce, owner
+
+    def _reserve_extraordinary(self, pin, intake, pins):
+        return self.dispatcher.reserve(
+            intake["correlation_id"], version_id=pins["version_id"],
+            request_sha256=pins["request_sha256"], run_id=202,
+            run_attempt=1, now=NOW,
+            preflight=admission_preflight(NEW_SHA, NOW),
+            extraordinary_reservation={
+                "case_pin": pin,
+                "reservation_pin": {"version_id": "v-extraordinary",
+                                    "sha256": "a" * 64}},
+            extraordinary_dossier=self.dossier,
+            extraordinary_pinned_keys=self.pinned)
+
+    def _success_closeout_row(self):
+        return {
+            "schema": latch.CLOSEOUT_SCHEMA, "correlation_id": OLD_CID,
+            "generation": 15, "command_id": OLD_CMD,
+            "receipt_version": "receipt-v1", "receipt_sha256": "e" * 64,
+            "admission_sha256": "f" * 64, "outcome": "succeeded-verified",
+            "closed_at": NOW.isoformat(), "execution_authorized": False}
+
+    def test_closeout_tombstone_blocks_closeout_unverified(self):
+        pin = self.claim_and_fence()
+        verified = self.verify_current(pin)
+        key = latch.CLOSEOUT_PREFIX + OLD_CID + ".json"
+        marker = self.client.seed(key, b"{}")
+        marker["DeleteMarker"] = True
+        with self.assertRaisesRegex(
+                latch.Blocked, re.escape("closeout-unverified")):
+            self.close_case(pin, verified)
+        self.assertEqual(self.coord.state()["state"],
+                         "extraordinary-evidence-verified")
+        self.assertEqual(self.store.inspect()["row"]["generation"], 15)
+
+    def test_closeout_suffix_key_blocks_closeout_unverified(self):
+        pin = self.claim_and_fence()
+        verified = self.verify_current(pin)
+        key = latch.CLOSEOUT_PREFIX + OLD_CID + ".json"
+        self.client.seed(key + ".suffix",
+                         requests._canonical(self._success_closeout_row()))
+        with self.assertRaisesRegex(
+                latch.Blocked, re.escape("closeout-unverified")):
+            self.close_case(pin, verified)
+        self.assertEqual(self.coord.state()["state"],
+                         "extraordinary-evidence-verified")
+        self.assertNotIn(key, self.client.versions)
+        self.assertEqual(self.store.inspect()["row"]["generation"], 15)
+
+    def test_extraordinary_reserve_rejects_success_closeout(self):
+        pin = self.claim_and_fence()
+        self.client.seed(latch.CLOSEOUT_PREFIX + OLD_CID + ".json",
+                         requests._canonical(self._success_closeout_row()))
+        intake, pins = self.successor_intake()
+        puts_before = self.put_count()
+        with self.assertRaisesRegex(latch.Blocked, re.escape("target-held")):
+            self._reserve_extraordinary(pin, intake, pins)
+        self.assertEqual(self.put_count(), puts_before)
+        self.assertEqual(self.store.inspect()["row"]["generation"], 15)
+
+    def test_extraordinary_reserve_rejects_pne_closeout(self):
+        pin = self.claim_and_fence()
+        failure_row = {
+            "schema": latch.FAILURE_CLOSEOUT_SCHEMA,
+            "outcome": latch.FAILURE_OUTCOME,
+            "correlation_id": OLD_CID, "generation": 15,
+            "command_id": OLD_CMD,
+            "latch_version_id": self.old["version_id"],
+            "latch_etag": self.old["etag"],
+            "latch_sha256": hashlib.sha256(
+                requests._canonical(self.old["row"])).hexdigest(),
+            "manifest_key": (latch.RECOVERY_PREFIX + OLD_CID
+                             + "/manifests/" + "a" * 64 + ".json"),
+            "manifest_version_id": "v-pne-manifest",
+            "manifest_sha256": "a" * 64, "decision_sha256": "b" * 64,
+            "evidence_sha256": "c" * 64, "ssm_status": "failed",
+            "ssm_response_code": 2, "verifier_id": VERIFIER,
+            "verifier_attestation": "d" * 64, "owner_id": OWNER,
+            "owner_attestation": "e" * 64, "exclusion_epoch": 1,
+            "interval_start": (NOW - dt.timedelta(hours=1)).isoformat(),
+            "interval_end": (NOW - dt.timedelta(minutes=30)).isoformat(),
+            "failure_reason": "verified-no-effect",
+            "closed_at": NOW.isoformat(), "execution_authorized": False}
+        self.client.seed(latch.CLOSEOUT_PREFIX + OLD_CID + ".json",
+                         requests._canonical(failure_row))
+        intake, pins = self.successor_intake()
+        puts_before = self.put_count()
+        with self.assertRaisesRegex(latch.Blocked, re.escape("target-held")):
+            self._reserve_extraordinary(pin, intake, pins)
+        self.assertEqual(self.put_count(), puts_before)
+        self.assertEqual(self.store.inspect()["row"]["generation"], 15)
+
+    def test_verify_current_requires_fence_challenge(self):
+        pin = self.claim_and_fence()
+        self.assertIsNotNone(self._fence_challenge)
+        self.assertNotEqual(self._fence_challenge, OLD_CID)
+        self.assertTrue(requests._matches(self._fence_challenge, requests.CID))
+        for name, kwargs in {
+            "legacy-cid-evidence": {"evidence": self.current_evidence(
+                challenge=OLD_CID)},
+            "other-evidence": {"evidence": self.current_evidence(
+                challenge="f" * 64)},
+            "legacy-cid-entries": {"entries": [
+                self.manifest_entry(source, "pass", challenge=OLD_CID)
+                for source in sorted(recovery.CURRENT_SOURCES)]},
+        }.items():
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(
+                        latch.Blocked,
+                        re.escape("recovery-invalid:evidence-invalid")):
+                    self.verify_current(pin, **kwargs)
+        verified = self.verify_current(pin)
+        self.assertEqual(verified["state"], "extraordinary-evidence-verified")
+
+    def test_verify_current_idempotent_rejects_different_inputs(self):
+        pin = self.claim_and_fence()
+        baseline = self.baseline_decision()
+        evidence = self.current_evidence()
+        entries = self.cut_entries()
+        verified = self.verify_current(
+            pin, baseline=baseline, evidence=evidence, entries=entries)
+        ordinal = self.coord.state()["ordinal"]
+        again = self.verify_current(
+            pin, baseline=baseline, evidence=evidence, entries=entries)
+        self.assertTrue(again.get("idempotent"))
+        self.assertEqual(again["manifest_sha256"],
+                         verified["manifest_sha256"])
+        self.assertEqual(self.coord.state()["ordinal"], ordinal)
+        tampered = [
+            {"evidence": self.current_evidence(
+                host={"backup_verified": False})},
+            {"entries": entries[:-1]},
+            {"baseline": self.baseline_decision(
+                verifier_id="33333333-3333-4333-8333-333333333333")},
+            {"verifier_id": "33333333-3333-4333-8333-333333333333"},
+        ]
+        for kwargs in tampered:
+            call = {"baseline": baseline, "evidence": evidence,
+                    "entries": entries}
+            call.update(kwargs)
+            with self.assertRaisesRegex(
+                    latch.Blocked,
+                    re.escape("recovery-invalid:evidence-invalid")):
+                self.verify_current(pin, **call)
+        self.assertEqual(self.coord.state()["ordinal"], ordinal)
+
+    def test_successor_nonce_is_minted_by_dispatcher_before_signing(self):
+        pin, _v, _r, closed = self.full_closed_case()
+        self._revalidation = self.revalidation_manifest()
+        row, _intake, _pins = self.reservation(closed)
+        with patch.object(latch.secrets, "token_hex",
+                          return_value="e" * 64) as mint:
+            prepared = self.coord.prepare_extraordinary_reservation(
+                pin, reservation=row, now=NOW)
+        mint.assert_called_once_with(32)
+        self.assertEqual(prepared["successor_nonce"], "e" * 64)
+        self.assertNotEqual(prepared["successor_nonce"],
+                            row["successor_nonce"])
+        # A validly dual-signed but approver-chosen nonce has no mint blob.
+        rogue = dict(prepared, successor_nonce="d" * 64)
+        rogue_owner, rogue_verifier = self.reserve_approvals(rogue)
+        with self.assertRaisesRegex(
+                latch.Blocked,
+                re.escape("recovery-unauthorized:authorization-mismatch")):
+            self.coord.grant_extraordinary_reservation(
+                pin, reservation=rogue, owner_approval=rogue_owner,
+                verifier_approval=rogue_verifier,
+                revalidation_manifest=self._revalidation, now=NOW)
+        owner_row, verifier_row = self.reserve_approvals(prepared)
+        granted = self.coord.grant_extraordinary_reservation(
+            pin, reservation=prepared, owner_approval=owner_row,
+            verifier_approval=verifier_row,
+            revalidation_manifest=self._revalidation, now=NOW)
+        self.assertEqual(granted["state"],
+                         "extraordinary-reservation-committed")
+
+    def test_closeout_owner_must_match_claim_authorization(self):
+        pin = self.claim_and_fence()
+        verified = self.verify_current(pin)
+        other = Signer("owner", OTHER_OWNER, "owner-test-2")
+        self.pinned["owner"]["owner-test-2"] = other.pinned_entry()
+        key = recovery.extra_manifest_key(OLD_CID, verified["manifest_sha256"])
+        slot = self.dossier.read_slot(key)
+        payload = self.closeout_payload(
+            manifest_key=key, manifest_version=slot["version_id"],
+            manifest_sha=verified["manifest_sha256"])
+        digest = dual.payload_sha256(latch.extraordinary_closeout_payload(payload))
+        rogue_owner = other.approve(
+            payload, dual.PURPOSE_CLOSEOUT_OWNER, payload_sha256=digest)
+        with self.assertRaisesRegex(
+                latch.Blocked,
+                re.escape("recovery-unauthorized:authorization-mismatch")):
+            self.close_case(pin, verified, owner_approval=rogue_owner)
+        self.assertEqual(self.coord.state()["state"],
+                         "extraordinary-evidence-verified")
+        self.assertNotIn(latch.CLOSEOUT_PREFIX + OLD_CID + ".json",
+                         self.client.versions)
+
+    def test_reserve_owner_must_match_claim_authorization(self):
+        pin, _v, _r, closed = self.full_closed_case()
+        self._revalidation = self.revalidation_manifest()
+        row, _intake, _pins = self.reservation(closed)
+        prepared = self.coord.prepare_extraordinary_reservation(
+            pin, reservation=row, now=NOW)
+        other = Signer("owner", OTHER_OWNER, "owner-test-2")
+        self.pinned["owner"]["owner-test-2"] = other.pinned_entry()
+        rogue_owner = other.approve(prepared, dual.PURPOSE_RESERVE_OWNER)
+        _owner_row, verifier_row = self.reserve_approvals(prepared)
+        with self.assertRaisesRegex(
+                latch.Blocked,
+                re.escape("recovery-unauthorized:authorization-mismatch")):
+            self.coord.grant_extraordinary_reservation(
+                pin, reservation=prepared, owner_approval=rogue_owner,
+                verifier_approval=verifier_row,
+                revalidation_manifest=self._revalidation, now=NOW)
+        self.assertEqual(self.coord.state()["state"],
+                         "released-after-insufficient-evidence")
 
 
 class ExtraordinaryCrashTests(ExtraordinaryHarness):
@@ -857,7 +1165,8 @@ class ExtraordinaryCrashTests(ExtraordinaryHarness):
         verified = self.verify_current(pin)
         # Upcoming puts: owner blob, verifier blob, C15 closeout.
         self.client.lose_next = ("put_object", self.put_count() + 3)
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(
+                latch.Blocked, re.escape("recovery-closeout-unverified")):
             self.close_case(pin, verified)
         self.client.lose_next = None
         self.assertEqual(self.coord.state()["state"],
@@ -871,14 +1180,16 @@ class ExtraordinaryCrashTests(ExtraordinaryHarness):
         pin, _closed, _granted, _row, intake, pins = self.full_granted_case()
         # First upcoming put in reserve is the CID16 admission.
         self.client.lose_next = ("put_object", self.put_count() + 1)
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(
+                latch.Blocked, re.escape("successor-reservation-blocked")):
             self.deliver(pin, (intake, pins))
         self.client.lose_next = None
         self.assertEqual(self.store.inspect()["row"]["generation"], 15)
         self.assertEqual(self.coord.state()["grant"],
                          coordinator.GRANT_EXTRAORDINARY)
         self.assertEqual(self.latch_puts(), [])
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(
+                latch.Blocked, re.escape("successor-reservation-blocked")):
             self.deliver(pin, (intake, pins))
         self.assertEqual(self.latch_puts(), [])
 
@@ -886,7 +1197,8 @@ class ExtraordinaryCrashTests(ExtraordinaryHarness):
         pin, _closed, _granted, _row, intake, pins = self.full_granted_case()
         # Upcoming puts: admission, attempt event, latch CAS.
         self.client.lose_next = ("put_object", self.put_count() + 3)
-        with self.assertRaises(latch.Blocked):
+        with self.assertRaisesRegex(
+                latch.Blocked, re.escape("successor-reservation-blocked")):
             self.deliver(pin, (intake, pins))
         self.client.lose_next = None
         self.assertEqual(self.store.inspect()["row"]["generation"], 16)
@@ -907,9 +1219,11 @@ class ExtraordinaryCrashTests(ExtraordinaryHarness):
                                         evidence_sha256="c" * 64, now=NOW),
                 coordinator.build_fence(domain="host", epoch=1,
                                         evidence_sha256="d" * 64, now=NOW))
-        # Upcoming puts: control blob, host blob, fence event.
-        self.client.lose_next = ("put_object", self.put_count() + 3)
-        with self.assertRaises((latch.Blocked, recovery.Blocked)):
+        # Upcoming puts: control blob, host blob, challenge blob, fence event.
+        self.client.lose_next = ("put_object", self.put_count() + 4)
+        with self.assertRaisesRegex(
+                (latch.Blocked, recovery.Blocked),
+                re.escape("recovery-write-reconciliation-required")):
             self.coord.fence(pin, command={"command_id": OLD_CMD,
                                            "status": "failed"},
                              control=rows[0], host=rows[1], now=NOW)

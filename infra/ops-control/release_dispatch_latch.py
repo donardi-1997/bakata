@@ -104,6 +104,23 @@ def _hex(value):
     return requests._matches(value, requests.CID)
 
 
+def generate_successor_nonce():
+    """Mint a successor nonce with a CSPRNG on the dispatcher side.
+
+    The extraordinary reservation is dual-signed over its canonical payload,
+    so the nonce must be minted *before* signing and bound into that payload;
+    minting a fresh nonce at CAS time (as the ordinary path does) would
+    invalidate both signatures. The coordinator's
+    ``prepare_extraordinary_reservation`` calls this generator, records a
+    content-addressed mint blob in the dossier, and only then may the
+    approvers sign. Approvers therefore sign the nonce but never choose it.
+    """
+    nonce = secrets.token_hex(32)
+    if not _hex(nonce):
+        raise Blocked("latch-invalid")
+    return nonce
+
+
 def _stamp(now):
     if not isinstance(now, dt.datetime) or now.tzinfo is None:
         raise Blocked("latch-invalid-clock")
@@ -946,7 +963,8 @@ class DispatchLatch:
             self, claim, *, manifest_key, manifest_version_id, manifest_sha256,
             baseline_decision, current_evidence, current_decision,
             verifier_approval, owner_approval, approval_verifier=None,
-            pinned_keys=None, exclusion_epoch, t_corte, failure_reason, now):
+            pinned_keys=None, expected_owner_id=None, exclusion_epoch,
+            t_corte, failure_reason, now):
         """Record the third terminal outcome in the shared create-only slot.
 
         Only for the exact Gen15 ``command-recorded`` claim. The baseline
@@ -972,7 +990,10 @@ class DispatchLatch:
             raise Blocked("invalid-closeout-phase")
         if (not requests._positive(exclusion_epoch)
                 or not requests._matches(failure_reason, FAILURE_REASON)
-                or pinned_keys is None):
+                or pinned_keys is None
+                or (expected_owner_id is not None
+                    and not requests._matches(expected_owner_id,
+                                              requests.SUB))):
             raise Blocked("closeout-invalid")
         try:
             baseline = recovery.validate_baseline_decision(baseline_decision)
@@ -1060,6 +1081,11 @@ class DispatchLatch:
         except dual.ApprovalBlocked:
             raise Blocked("closeout-invalid") from None
         if verifier_checked["signer_id"] != baseline["verifier_id"]:
+            raise Blocked("closeout-invalid")
+        # The signing owner must be the owner identity bound into the
+        # recovery claim authorization, never an arbitrary pinned owner key.
+        if (expected_owner_id is not None
+                and owner_checked["signer_id"] != expected_owner_id):
             raise Blocked("closeout-invalid")
         for checked in (owner_checked, verifier_checked):
             if not (dt.datetime.fromisoformat(corte_text)
@@ -1208,6 +1234,12 @@ class DispatchLatch:
                 raise Blocked("request-already-seen")
         if extraordinary and extra_contract is None:
             raise Blocked("target-held")
+        # Extraordinary nonce: minted dispatcher-side by
+        # ``generate_successor_nonce`` *before* dual signing and recorded in
+        # the dossier mint blob (see the coordinator), so the signed
+        # reservation payload already binds it. It is deliberately not
+        # re-minted here: that would break both signatures. Non-reuse
+        # against the predecessor row is enforced below.
         row = {"schema": SCHEMA, "target": "production",
                "correlation_id": reservation["correlation_id"],
                "request_sha256": hashlib.sha256(requests._canonical(reservation)).hexdigest(),

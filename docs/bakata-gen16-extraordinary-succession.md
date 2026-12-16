@@ -30,6 +30,11 @@ datos» ni «Gen14 permaneció intacta durante todo el intervalo».
 | Concesión | `extraordinary-successor-reservation`, objeto único create-only `recovery/<CID15>/extraordinary-reservation.json`, distinto del `recovery_pin` de la PNE y sin TTL: el vencimiento de la ventana solo impide usarla, nunca libera el recurso. Liga `L15` exacto, `C15` por versión/digest, decisión de base, manifiestos de corte y revalidación, epoch/desafío, ventana, transporte único y el plan completo de Gen16 (run/attempt, CID, nonce, intake por versión/hash, pines CI/BPR/artefacto, preflight). |
 | `reserve()` tercera regla | Solo para esa `L15` (generación 15, `command-recorded`, comando conocido): fallo terminal + base irreconstruible decidida + reconciliación actual completa + doble aprobación Ed25519 del mismo payload. Exige preflight (admisión v2 create-only de CID16), evento de intento que consume la concesión **antes** de la única escritura, y CAS `If-Match` con el ETag exacto de `L15` (sin `If-None-Match`, sin comodín, sin refrescar un ETag obsoleto, sin reutilizar el intento fallido). Generación resultante exactamente 16, `phase=reserved`, `command_id=null`, `execution_authorized=false`, nonce/CID/run/attempt/artefacto nuevos y distintos. |
 | Cadena del coordinador | `...-claimed → ...-fenced → extraordinary-evidence-verified → released-after-insufficient-evidence → extraordinary-reservation-committed → extraordinary-reserve-attempted → extraordinary-reserved`. El cierre C15 solo no concede nada; el único grant es el evento de reserva; el evento de intento lo consume antes del CAS. Un ACK perdido tras el CAS solo permite confirmar (reconciliar) esa fila reservada, nunca reejecutar el CAS. |
+| Nonce del sucesor | Emitido en el lado del dispatcher **antes** de la doble firma: `prepare_extraordinary_reservation` lo genera con CSPRNG (`secrets.token_hex(32)`), lo registra como blob *mint* direccionado por contenido en el expediente y devuelve la reserva ya validada para firmar. Los aprobadores firman ese nonce dentro del payload, pero no lo eligen: `grant` y `require_extraordinary_successor` rechazan cualquier nonce sin su blob *mint* coincidente, aunque ambas firmas sean válidas, y rechazan reutilizar el nonce del predecesor. `reserve()` usa el nonce firmado de la reserva comprometida (no lo reemite en el CAS, porque eso invalidaría ambas firmas; desviación deliberada frente a la vía ordinaria, donde el nonce sí se emite en el CAS). |
+| Desafío fresco de cercado | El evento `recovery-fenced` registra un desafío CSPRNG por caso como blob de evidencia referenciado por el evento (`bakata-control-recovery-fence-challenge-v1`). La evidencia actual extraordinaria y las entradas del manifiesto de corte deben llevar exactamente ese desafío; el desafío heredado igual al `correlation_id` (predecible) se rechaza en esta vía. |
+| Propietario firmante | En cierre y en reserva se exige `owner.signer_id == authorization.owner_id` de la autorización del *claim*: el coordinador lo comprueba antes de cualquier PUT de cierre, el latch recibe `expected_owner_id` en `closeout_failed_insufficient_evidence` y `_verify_reserve_approvals` lo cruza en la concesión y en la re-verificación previa al CAS. Una clave de propietario fijada pero ajena a la autorización del caso bloquea aunque su firma sea válida. |
+| Idempotencia de `verify_current_state` | Reejecutar con las mismas entradas devuelve el resultado idempotente; cualquier diferencia frente a los blobs fijados (decisión de base, evidencia/decisión actual o manifiesto de corte reconstruido) bloquea con `recovery-invalid:evidence-invalid` en lugar de ignorar las entradas. |
+| IAM del dispatcher | `bakata-prod-dispatcher.proposed.json` concede además `s3:GetObjectVersion` sobre `dispatch-closeout/recovery/*` (lecturas fijadas del expediente) y `dispatch-history/*` (admisiones fijadas), y `ProveCloseoutAbsence` con `s3:ListBucketVersions`, `s3:max-keys=1` y prefijo `dispatch-closeout/*.json` (`StringLike`, porque el CID es dinámico). Sin cambios a ningún Deny. |
 
 Sucesión y entrega posterior siguen siendo actos separados: reservar
 Gen16 no autoriza su envío. La emisión requiere otra autorización, otro
@@ -75,6 +80,11 @@ ventana:
   se rechaza siempre, incluso para aprobaciones firmadas antes de revocar,
   y un CAS posterior a la revocación exige aprobaciones frescas. La
   vigencia se comprueba en `signed_at` y en el momento de verificar.
+- Nonce del sucesor: lo emite el dispatcher con CSPRNG en
+  `prepare_extraordinary_reservation` antes de recoger firmas y queda
+  ligado al payload firmado; la concesión exige el blob *mint*
+  coincidente en el expediente (§1). El adaptador productivo debe usar
+  ese paso y no aceptar un nonce propuesto por los aprobadores.
 - A1 debe confirmar: nomenclatura de `key_id`, custodia de las claves privadas,
   canal de publicación de revocaciones al adaptador que fija los pins, y
   solape de rotación. Nada de eso existe aún en provisionamiento real.
@@ -152,8 +162,13 @@ drena y se reconcilia como posible ejecución.
 5. Doble aprobación Ed25519 de C15 (payload fijado) y, después del
    staging separado de Gen16, doble aprobación de la **misma** reserva
    concreta, con claves fijadas fuera del expediente y propósitos
-   separados. Sin staging atribuible y drenado, e intake de Gen16
-   create-only fijado por versión/hash, no hay reserva.
+   separados. En ambos actos, `owner.signer_id` debe ser exactamente el
+   `authorization.owner_id` del *claim*, y el nonce de la reserva debe
+   ser el emitido por el dispatcher (`prepare_extraordinary_reservation`)
+   antes de firmar (§1). La evidencia actual y el manifiesto de corte
+   deben llevar el desafío fresco registrado por el cercado. Sin staging
+   atribuible y drenado, e intake de Gen16 create-only fijado por
+   versión/hash, no hay reserva.
 6. CAS: un solo intento HTTP por escritura condicional
    (`total_max_attempts=1`), evento de intento que consume la concesión
    tras la admisión v2 y antes del PUT, `If-Match` del ETag exacto de

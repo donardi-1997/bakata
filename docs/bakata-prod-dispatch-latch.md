@@ -205,10 +205,15 @@ epoch/challenge, window, single transport, new CID/nonce/run/attempt/
 artifact and v2 admission). `reserve()` accepts it only for that exact
 Gen15 `command-recorded` row, after a consumed attempt event and with
 `If-Match` on the exact L15 ETag; Gen15 stays byte-for-byte readable by
-its `VersionId`. Owner and verifier approvals are real Ed25519 records
-verified against public keys pinned outside the dossier (distinct
-purposes per act and role); opaque hex attestations, one signer, or two
-signatures of one person/key fail closed. See
+its `VersionId`. The successor nonce is minted dispatcher-side with a
+CSPRNG before dual signing and recorded as a dossier mint blob; the grant
+rejects any nonce without that blob, and `reserve()` uses the signed
+nonce rather than re-minting at CAS time. Owner and verifier approvals
+are real Ed25519 records verified against public keys pinned outside the
+dossier (distinct purposes per act and role), and the signing owner must
+equal the claim authorization `owner_id` in both acts; opaque hex
+attestations, one signer, or two signatures of one person/key fail
+closed. See
 `docs/bakata-gen16-extraordinary-succession.md` for the A1 coordination
 contract, the fencing inventory (document only, not executed) and the
 declared gaps. No AWS, SSM send, PROD host, latch CAS or Deny change was
