@@ -24,9 +24,9 @@ class CensusTests(unittest.TestCase):
     def pause(self,n):
         self.now+=n
 
-    def window(self,first,last,total=9999,overlap=False):
+    def window(self,first,last,total=9999,overlap=False,label=""):
         self.db.execute("PRAGMA query_only=OFF")
-        run=f"fixture-{first}"
+        run=f"fixture-{first}{label}"
         directory=self.root/run
         plan=policy(run,"7",first,last,self.now+1800,"fixture","fixture-files")
         def fetch(run,store,page):
@@ -66,6 +66,44 @@ class CensusTests(unittest.TestCase):
         second=self.window(2,2,overlap=True)
         with self.assertRaisesRegex(ValueError,"Cross-window"):
             self.audit([first,second])
+
+    def test_second_sweep_repeats_identities_with_different_offsets(self):
+        first=self.window(1,3,total=25)
+        result=self.audit([first])
+        self.assertEqual((result["state"],result["unique_products_observed"],result["sweep_count"]),
+                         ("terminal-page-observed",25,1))
+        # Second sweep from page 1 repeats identities from sweep 1; catalog
+        # shrank to 23, so offsets/pages differ on the last page.
+        second=self.window(1,3,total=23,label="-s2")
+        result=self.audit([first,second])
+        self.assertEqual(result["state"],"terminal-page-observed")
+        self.assertEqual((result["pages_archived"],result["unique_products_observed"]),(6,23))
+        self.assertEqual(result["sweep_count"],2)
+        self.assertEqual([s["unique_products"] for s in result["sweeps"]],[25,23])
+        self.assertTrue(all(s["terminal"] for s in result["sweeps"]))
+        self.assertNotEqual(result["sweeps"][0]["page_hashes"],result["sweeps"][1]["page_hashes"])
+        expected=[hashlib.sha256((second/f"page-{p:03d}.json").read_bytes()).hexdigest()
+                  for p in (1,2,3)]
+        self.assertEqual(result["sweeps"][1]["page_hashes"],expected)
+
+    def test_partial_second_sweep_does_not_close_or_bypass(self):
+        first=self.window(1,3,total=25)
+        second=self.window(1,2,total=25,label="-partial")
+        result=self.audit([first,second])
+        self.assertEqual(result["state"],"incomplete")
+        self.assertEqual(result["next_page"],3)
+        self.assertFalse(result["sweep_complete"])
+        self.assertEqual([s["terminal"] for s in result["sweeps"]],[True,False])
+        self.assertEqual(result["unique_products_observed"],20)
+        third=self.window(1,1,total=25,label="-bypass")
+        with self.assertRaisesRegex(ValueError,"continuity|Incomplete non-final"):
+            self.audit([first,second,third])
+
+    def test_window_after_terminal_must_start_at_page1(self):
+        first=self.window(1,3,total=25)
+        extra=self.window(4,4,total=35,label="-extra")
+        with self.assertRaisesRegex(ValueError,"after terminal"):
+            self.audit([first,extra])
 
     def test_gap(self):
         first=self.window(1,1)
