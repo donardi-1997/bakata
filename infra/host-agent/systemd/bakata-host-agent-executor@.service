@@ -5,11 +5,18 @@
 #   session (900 s maximum), narrowed by session policy to the one operation
 #   being processed. It re-reads the current slot and the pinned approval
 #   itself; a poller signal is never proof.
-# - Triggers are local only: `systemctl start bakata-host-agent-executor@%i`
-#   from the poller signal once the automatic local trigger exists
-#   (pending, runbook §4), or the operator inside an accredited sandbox
-#   window. There is no network listener and no timer, so
-#   an idle host holds no executor session.
+# - Triggers are local only: the automatic local trigger now exists
+#   offline as bakata-host-agent-signal@%i.path (PathChanged on
+#   <state-dir>/signal.json, Unit= this executor; NOT installed, live
+#   accreditation pending per runbook §2.6/§4), or the operator inside an
+#   accredited sandbox window via `systemctl start
+#   bakata-host-agent-executor@%i`. There is no network listener and no
+#   timer, so an idle host holds no executor session. The poll gate
+#   (host_agent_cli.py) no-ops a re-fire whose signal identity is already
+#   in consumed-signal.json, before any session is built; a consuming
+#   poll still re-reads and re-validates the slot under its own session
+#   -- the local signal is a wake-up, never authority. This unit never
+#   deletes or rewrites signal.json (that would re-fire the .path).
 # - --no-stage: no stage executor is wired in this unprivileged unit, so a
 #   release.stage delivery is refused before any claim. Staging belongs to
 #   the separate root unit (bakata-host-agent-stage@.service).

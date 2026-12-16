@@ -15,7 +15,7 @@ Artefactos:
 | Modo signal-only del poller (implementado offline) | `infra/host-agent/host_agent_poll_signal.py` + subcomando `poll-signal` en `host_agent_cli.py` |
 | Helper de credenciales propio (implementado offline, signer fake en tests) | `infra/host-agent/host_agent_credentials.py` |
 | Arnés offline de conteo SSM 7/30 d | `infra/host-agent/host_agent_ssm_meter.py` |
-| Units propuestas (no instaladas) | `infra/host-agent/systemd/bakata-host-agent-poller@.service`, `bakata-host-agent-executor@.service`, `bakata-host-agent@.service` (combinada), `bakata-host-agent-stage@.service` (stage root) |
+| Units propuestas (no instaladas) | `infra/host-agent/systemd/bakata-host-agent-poller@.service`, `bakata-host-agent-executor@.service`, `bakata-host-agent-signal@.path` (disparo automático offline del ejecutor, ver §2.6/§4), `bakata-host-agent@.service` (combinada), `bakata-host-agent-stage@.service` (stage root) |
 | Contrato Ed25519 (sin claves) | `docs/host-agent-ed25519-contract.md` |
 
 ## 1. Identidad IAM propia (resumen)
@@ -89,7 +89,8 @@ la que resulte de revisar los imports del SHA fijado, registrada en el
 manifiesto del paso 2.2 (no improvisar ficheros extra).
 
 `PYTHONPATH=/opt/bakata-host-agent/infra/host-agent:/opt/bakata-host-agent/scripts`
-(fijado en las cuatro units propuestas).
+(fijado en las units de servicio propuestas; la `.path` no lleva
+`PYTHONPATH` porque no ejecuta código).
 
 ### 2.2 Generar y verificar el paquete (en el host de construcción, no en el target)
 
@@ -300,9 +301,12 @@ install -m 0644 infra/host-agent/systemd/bakata-host-agent-poller@.service \
   /etc/systemd/system/
 install -m 0644 infra/host-agent/systemd/bakata-host-agent-executor@.service \
   /etc/systemd/system/
+install -m 0644 infra/host-agent/systemd/bakata-host-agent-signal@.path \
+  /etc/systemd/system/
 systemctl daemon-reload
 systemd-analyze verify /etc/systemd/system/bakata-host-agent-poller@.service
 systemd-analyze verify /etc/systemd/system/bakata-host-agent-executor@.service
+systemd-analyze verify /etc/systemd/system/bakata-host-agent-signal@.path
 ```
 
 - Poller: `Type=simple`, continuo, con `--no-stage`. El modo `poll-signal`
@@ -312,20 +316,61 @@ systemd-analyze verify /etc/systemd/system/bakata-host-agent-executor@.service
   viva sigue pendiente** (gate A-2), así que no habilitar la unit hasta
   acreditarla en sandbox autorizado con la identidad y el signer reales
   de §§1/2.5 aprovisionados.
-- Ejecutor: `Type=oneshot`, sin timer, con `--no-stage`; se arranca localmente
-  (`systemctl start bakata-host-agent-executor@sandbox.service`) solo
-  dentro de la ventana de acreditación, o desde el futuro poller por señal
-  local. Cada arranque = una sesión de ejecutor nueva y estrechada: tras
-  leer la operación del slot, el runtime pide el cliente con la session
-  policy exacta de esa operación (`host_agent_session_policy.py`,
-  implementado offline) y solo ese cliente lee approval/artifact y
-  reclama/recibe; si el proveedor real no puede imponerla, bloquea
-  `session-policy-unavailable` sin reclamar ni ejecutar (fail-closed, sin
-  fallback al cliente base amplio, que solo lee el slot exacto). La
-  imposición efectiva por Roles Anywhere/STS sigue siendo gate de
-  acreditación viva (A-2/A-5). Sin
-  executor de stage cableado, una entrega `release.stage` se rechaza antes
-  de reclamarla: nunca quema una operación que no puede ejecutar.
+- Ejecutor: `Type=oneshot`, sin timer, con `--no-stage`. El disparo
+  automático ya no es un `systemctl start` manual: la unit
+  `bakata-host-agent-signal@.path` (**implementada offline, no
+  instalada**; su activación en vivo es el gate A-2) vigila
+  `PathChanged=/var/lib/bakata/host-agent/signal.json` —exactamente el
+  `<state-dir>/signal.json` que escribe `PollSignaler`— con
+  `Unit=bakata-host-agent-executor@%i.service`, sin directiva
+  `AccuracySec` (systemd 255 la ignora en `[Path]`, ver §4) y
+  `WantedBy=multi-user.target`. La cadencia la marca el poller
+  (120 s ±15 s), no la `.path`: `PathChanged` es event-driven sobre
+  el fichero local y no hay sondeo periódico que estrechar.
+  systemd nunca parsea la señal ni ejecuta shell/payload: solo observa
+  el cambio del fichero; el ejecutor sigue reclamando desde S3 con su
+  sesión propia y revalidando slot/aprobación —la señal local nunca es
+  autoridad—. Cada arranque que consume = una sesión de ejecutor nueva
+  y estrechada: tras leer la operación del slot, el runtime pide el
+  cliente con la session policy exacta de esa operación
+  (`host_agent_session_policy.py`, implementado offline) y solo ese
+  cliente lee approval/artifact y reclama/recibe; si el proveedor real
+  no puede imponerla, bloquea `session-policy-unavailable` sin reclamar
+  ni ejecutar (fail-closed, sin fallback al cliente base amplio, que
+  solo lee el slot exacto). La imposición efectiva por Roles
+  Anywhere/STS sigue siendo gate de acreditación viva (A-2/A-5).
+  Sin executor de stage cableado, una entrega
+  `release.stage` se rechaza antes de reclamarla: nunca quema una
+  operación que no puede ejecutar. El arranque manual
+  (`systemctl start bakata-host-agent-executor@sandbox.service`) queda
+  como acción del operador solo dentro de la ventana de acreditación y
+  cuando no hay fichero de señal (poller no instalado); con señal
+  presente pasa por el mismo gate de consumo descrito abajo.
+- Anti-bucle del disparo: tras un resultado definitivo, el ejecutor
+  deja la marca durable `consumed-signal.json` (identidad exacta de la
+  señal, `0600`, fsync de fichero y directorio, vía
+  `LocalState.mark_signal_consumed`) además de las barreras existentes
+  (high-water, claim, marca de entrada, cuarentena por versión/hash).
+  Si la `.path` vuelve a disparar por la misma señal sin cambios, el
+  gate de `poll` responde `skipped/signal-already-consumed` **antes**
+  de construir cliente S3, sesión o `Agent`: segunda pasada, cero
+  re-ejecuciones. Resultados transitorios (no disponible, `busy`,
+  bloqueos sin recibo) no marcan consumo y dejan reintento al siguiente
+  arranque. Un slot inválido a nivel poll cuarentenado con éxito
+  (`quarantine_invalid` verdadero, propagado por `run_poll`) también
+  consume la señal, análogo a `idle`: la entrega señalada ya no es el
+  slot vigente o quedó en cuarentena por versión/hash y nunca se
+  re-parsea; si la cuarentena falla, no hay consumo. El gate lee
+  `consumed-signal.json` incondicionalmente antes del cortocircuito
+  por ausencia de señal: una marca corrupta falla cerrado (error
+  local, sin tocar S3) incluso sin `signal.json`, mientras que el
+  `poll` manual legítimo sin señal y sin marca sigue funcionando. El
+  ejecutor **nunca borra ni toca `signal.json`**: borrarlo o
+  reemplazarlo es en sí un `PathChanged` que re-dispararía la unit en
+  bucle; lo deja intacto y el `PollSignaler` solo lo reescribe ante una
+  identidad `ready` nueva, que es el siguiente disparo legítimo. La
+  unit root de stage (`bakata-host-agent-stage@.service`) no se activa
+  por esta vía: sigue separada, con su propio `run --stage-only`.
 - Staging root (`bakata-host-agent-stage@.service`, propuesta no instalada
   en este incremento): `Type=simple` como root con `--stage-only` y
   `--policy-root /etc/bakata/host-agent/policy`. Ejecuta **solo**
@@ -336,8 +381,11 @@ systemd-analyze verify /etc/systemd/system/bakata-host-agent-executor@.service
 
 ### 2.7 Rollback (ensayado en sandbox antes de acreditar)
 
-1. `systemctl stop`/disable de ambas units; verificar que no queda sesión
-   de ejecutor (el proceso muere con la unit; las credenciales caducan ≤900 s).
+1. `systemctl stop`/disable de poller, ejecutor y path unit
+   (`bakata-host-agent-signal@<instancia>.path`: parar primero el
+   watcher para que ninguna señal nueva rearme el ejecutor); verificar
+   que no queda sesión de ejecutor (el proceso muere con la unit; las
+   credenciales caducan ≤900 s).
 2. Repuntar `/opt/bakata-host-agent` al paquete anterior (o retirar el
    enlace); `daemon-reload`. No borrar `/var/lib/bakata/host-agent`:
    high-water, marcas y cuarentena son evidencia y barrera anti-replay.
@@ -371,7 +419,7 @@ revisión independiente cierre (§3.8). Acreditar `observe` no acredita
 |---|---|---|
 | A-0 | IAM + bucket | propuesta aprobada aplicada tal cual (readback de roles/trusts/perfiles y Deny de §1 coincide con el JSON; `activation` sigue siendo decisión separada, no un flag en Git) |
 | A-1 | Paquete | manifiesto SHA-256 del §2.2 verificado en el host; `bci fast` verde del SHA exacto; estado local vacío y high-water ausente al iniciar |
-| A-2 | Split real | modo signal-only del poller **implementado offline** (`poll-signal`; tests `test_bci_host_agent_pollsignal.py`: ready nuevo señala una vez, misma versión no re-señala, idle no señala, inválido bloquea local sin escrituras S3, cero claim/recibo/proceso) — **acreditación viva pendiente**: el PASS de este gate exige además ensayarlo en vivo en sandbox autorizado (A-5/A-12), nunca solo el código offline; un ensayo combinado solo-executor **no** acredita el canal split |
+| A-2 | Split real | modo signal-only del poller **implementado offline** (`poll-signal`; tests `test_bci_host_agent_pollsignal.py`: ready nuevo señala una vez, misma versión no re-señala, idle no señala, inválido bloquea local sin escrituras S3, cero claim/recibo/proceso) y disparo automático **implementado offline** (`bakata-host-agent-signal@.path` + marca `consumed-signal.json`; tests: la `.path` vigila exactamente el `signal.json` de `PollSignaler`, una señal nueva dispara el ejecutor exactamente una vez, el re-disparo con la misma señal no re-ejecuta, sin señal no hay invocación) — **acreditación viva pendiente**: el PASS de este gate exige además ensayarlo en vivo en sandbox autorizado (A-5/A-12; `systemd-analyze verify`/enable de la `.path` y permisos systemd reales incluidos), nunca solo el código offline; un ensayo combinado solo-executor **no** acredita el canal split |
 | A-3 | Reloj | `chronyc tracking` (o equiv.) con offset ≤5 s y salto cero durante la ventana |
 
 ### 3.3 Procedimiento (registrar inicio/fin UTC y SHA en cada paso)
@@ -503,9 +551,23 @@ fichero al segundo UID y reabre `LocalState` como ese UID tras cada fase.
 1. Modo `poll-signal` del poller: **implementado offline**
    (`host_agent_poll_signal.py`; señala localmente una vez por versión
    `ready` nueva y bloquea local sin escrituras ante slot inválido/no
-   disponible). Pendiente: el disparo local automático del ejecutor desde
-   la señal (p. ej. path/timer de systemd que haga `systemctl start` de la
-   unit ejecutora) y la acreditación viva de A-2. Session narrowing por
+   disponible). El disparo local automático del ejecutor desde la señal
+   también está **implementado offline, sin instalar**:
+   `systemd/bakata-host-agent-signal@.path` (`PathChanged` sobre
+   `<state-dir>/signal.json`, `Unit=bakata-host-agent-executor@%i.service`,
+   sin directiva `AccuracySec`, `WantedBy=multi-user.target`; sin shell ni payload,
+   la señal nunca es autoridad) más la marca durable
+   `consumed-signal.json` que hace no-op un re-disparo de la misma señal
+   (§2.6). Pendiente: la acreditación viva de A-2 (instalar/verificar/
+   habilitar la `.path` en sandbox autorizado y probar permisos systemd
+   reales) y, como cambio separado de instalación, nada de esto está
+   activado en ningún host. La directiva `AccuracySec` se retiró de
+   la unit: systemd 255 la ignora en `[Path]` (`systemd-analyze verify`
+   sobre copia temporal avisaba `Unknown key name 'AccuracySec' in
+   section 'Path', ignoring`, con salida 0) —`PathChanged` es
+   event-driven y no hay sondeo periódico que estrechar—; la cadencia
+   la marca el poller (120 s ±15 s), no la `.path`. El verify de la
+   instalación autorizada sigue siendo obligatorio (§2.6). Session narrowing por
    `operation_id`: **implementado offline**
    (`host_agent_session_policy.py` genera y valida la policy exacta —
    slot exacto en lectura, approvals/artifacts solo por las claves

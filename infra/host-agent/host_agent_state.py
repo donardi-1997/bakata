@@ -39,6 +39,7 @@ CLAIM_SCHEMA = "bakata-host-agent-claim-confirmed-v1"
 QUARANTINE_SCHEMA = "bakata-host-agent-quarantine-v1"
 POLLER_SIGNAL_SCHEMA = "bakata-host-agent-poller-signal-v1"
 SIGNAL_SCHEMA = "bakata-host-agent-local-signal-v1"
+CONSUMED_SIGNAL_SCHEMA = "bakata-host-agent-consumed-signal-v1"
 REASON = re.compile(r"[a-z0-9-]{1,64}")
 _ETAG = re.compile(r'"[0-9a-f]{32}"')
 MAX_LOCAL_BYTES = 8192
@@ -407,9 +408,17 @@ class LocalState:
     # --- signal-only poller custody (host_agent_poll_signal.py) ---
     # The poller writes only these two local files. ``poller-signal.json``
     # is its durable last-seen / last-signaled record; ``signal.json`` is
-    # the local signal the future executor trigger consumes. Neither
-    # carries operation parameters. Both use the same atomic replace
-    # (0600 create, file fsync, directory fsync) as the high-water mark.
+    # the local signal the systemd ``.path`` unit watches to start the
+    # executor unit. Neither carries operation parameters. Both use the
+    # same atomic replace (0600 create, file fsync, directory fsync) as
+    # the high-water mark. The executor side adds ``consumed-signal.json``
+    # below: the durable mark that one exact signal identity has already
+    # been consumed by a definitive poll outcome, so a re-fired path
+    # trigger for the same unchanged signal is a no-op before any S3
+    # session is built. ``signal.json`` itself is never deleted or touched
+    # by the executor: replacing/deleting it is itself a PathChanged event
+    # and would re-trigger the path unit in a loop; the PollSignaler only
+    # rewrites it for a new ready identity.
 
     def poller_signal(self):
         row = self._row(self.root / "poller-signal.json", POLLER_SIGNAL_SCHEMA,
@@ -443,6 +452,43 @@ class LocalState:
         _validate_signal_row(clean)
         self._durable_replace(self.root / "signal.json", clean)
 
+    # --- executor-side consumed-signal custody (path-trigger gate) ---
+    # ``consumed-signal.json`` mirrors the exact identity of the last
+    # signal the executor definitively consumed. It reuses the same
+    # atomic replace (0600, file fsync, directory fsync) and the same
+    # identity fields as ``signal.json``; it carries no parameters and
+    # is never proof of delivery -- the executor still re-reads and
+    # re-validates the slot from S3 under its own session.
+
+    def consumed_signal(self):
+        row = self._row(self.root / "consumed-signal.json",
+                        CONSUMED_SIGNAL_SCHEMA, _consumed_signal_fields())
+        if row is None:
+            return None
+        _validate_consumed_signal_row(row)
+        return row
+
+    def signal_consumed(self, signal):
+        """True only when the durable mark names this exact signal."""
+        if type(signal) is not dict:
+            return False
+        row = self.consumed_signal()
+        if row is None:
+            return False
+        return all(row.get(name) == signal.get(name)
+                   for name in _signal_identity_fields())
+
+    def mark_signal_consumed(self, signal, consumed_at):
+        """Durably record consumption of one validated local signal."""
+        if type(signal) is not dict or set(signal) != set(_signal_fields()):
+            raise StateInvalid("invalid-local-signal-record")
+        _validate_signal_row(signal)
+        clean = {name: signal[name] for name in _signal_identity_fields()}
+        clean["schema"] = CONSUMED_SIGNAL_SCHEMA
+        clean["consumed_at"] = consumed_at
+        _validate_consumed_signal_row(clean)
+        self._durable_replace(self.root / "consumed-signal.json", clean)
+
 
 def _poller_fields():
     return frozenset((
@@ -453,10 +499,21 @@ def _poller_fields():
         "updated_at"))
 
 
+def _signal_identity_fields():
+    return ("host_id", "host_epoch", "sequence", "operation_id",
+            "version_id", "etag", "sha256")
+
+
 def _signal_fields():
     return frozenset((
         "schema", "host_id", "host_epoch", "sequence", "operation_id",
         "version_id", "etag", "sha256", "signaled_at"))
+
+
+def _consumed_signal_fields():
+    return frozenset((
+        "schema", "host_id", "host_epoch", "sequence", "operation_id",
+        "version_id", "etag", "sha256", "consumed_at"))
 
 
 def _nullable_positive(value):
@@ -538,6 +595,24 @@ def _validate_signal_row(row):
         envelope._stamp(row.get("signaled_at"), "time")
     except envelope.Invalid:
         raise StateInvalid("invalid-local-signal-record") from None
+
+
+def _validate_consumed_signal_row(row):
+    if not envelope._matches(row.get("host_id"), envelope.HOST_ID):
+        raise StateInvalid("invalid-consumed-signal-record")
+    if not envelope._matches(row.get("operation_id"), envelope.HEX64):
+        raise StateInvalid("invalid-consumed-signal-record")
+    if not envelope._matches(row.get("sha256"), envelope.HEX64):
+        raise StateInvalid("invalid-consumed-signal-record")
+    if not isinstance(row.get("etag"), str) or _ETAG.fullmatch(row["etag"]) is None:
+        raise StateInvalid("invalid-consumed-signal-record")
+    try:
+        envelope.opaque_version(row.get("version_id"))
+        envelope.positive(row.get("host_epoch"), "host-epoch")
+        envelope.positive(row.get("sequence"), "sequence")
+        envelope._stamp(row.get("consumed_at"), "time")
+    except envelope.Invalid:
+        raise StateInvalid("invalid-consumed-signal-record") from None
 
 
 def _entry_fields():

@@ -6,6 +6,9 @@
 # - It must never claim, execute, write a receipt, read approvals/artifacts
 #   or assume BakataHostAgentExecutor. It only signals locally that the
 #   current slot version changed; the executor unit re-reads and re-validates.
+#   This process starts nothing itself (no shell, no systemctl): systemd's
+#   bakata-host-agent-signal@%i.path watches signal.json and activates the
+#   executor unit on change (proposed, NOT installed; runbook §2.6).
 #
 # IMPLEMENTED OFFLINE: the signal-only mode named below now exists in
 # host_agent_cli.py (`poll-signal`, see host_agent_poll_signal.py) and is
