@@ -272,9 +272,11 @@ def verify_anchor(local_head, anchor_record, *, anchor_public_keys, now: int,
         return False, STOP_ANCHOR_UNAVAILABLE
     key_id = anchor_record["key_id"]
     if not isinstance(anchor_public_keys, dict) \
-            or key_id not in anchor_public_keys:
+            and not isinstance(anchor_public_keys, auth.PublicKeyRegistry):
         return False, STOP_ANCHOR_UNAVAILABLE
-    raw_key = _decode_anchor_key(anchor_public_keys[key_id])
+    raw_key = auth.lookup_public_key(anchor_public_keys, key_id, now)
+    if raw_key is None:
+        return False, STOP_ANCHOR_UNAVAILABLE
     try:
         raw_signature = base64.b64decode(anchor_record["value_b64"],
                                          validate=True)
@@ -298,14 +300,3 @@ def verify_anchor(local_head, anchor_record, *, anchor_public_keys, now: int,
                                         str(local_head["scope_digest"])):
         return False, STOP_ANCHOR_MISMATCH
     return True, "OK"
-
-
-def _decode_anchor_key(value):
-    if not isinstance(value, str):
-        return b""
-    try:
-        if _SHA256.fullmatch(value):
-            return bytes.fromhex(value)
-        return base64.b64decode(value, validate=True)
-    except (ValueError, TypeError):
-        return b""

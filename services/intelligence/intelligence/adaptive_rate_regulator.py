@@ -11,6 +11,11 @@ Regulation model
   only rises) after a sustained streak of successful responses, and it is
   multiplied on 429 / 5xx / timeout. The absence of a 429 never raises the
   rate above the conservative ceiling.
+* Adaptive concurrency bounded by ``[1, max_concurrency]``: it starts at the
+  grant's ``initial_concurrency`` (never above the cap), rises additively by
+  one only after a sustained success streak, and halves on 429 / 5xx /
+  timeout. The cap itself is fixed by the grant and by local policy; no
+  header, 200 response or absence of 429 can raise it.
 * Provider ``RateLimit-*`` / ``X-RateLimit-*`` headers (limit, remaining,
   reset) are a hard ceiling/budget when present. They can only tighten the
   regulator relative to the conservative ceiling, never loosen it.
@@ -248,11 +253,18 @@ class AdaptiveRateRegulator:
                  monotonic_clock: Callable[[], float] = time.monotonic,
                  wall_clock: Callable[[], float] = time.time,
                  rng: Callable[[], float] = random.random,
-                 already_captured: Callable[[str], bool] | None = None):
+                 already_captured: Callable[[str], bool] | None = None,
+                 initial_concurrency: int | None = None):
         if config is None:
             config = RegulatorConfig()
         if not isinstance(config, RegulatorConfig):
             raise TypeError("config must be a RegulatorConfig")
+        if initial_concurrency is None:
+            initial_concurrency = config.max_concurrency
+        if type(initial_concurrency) is not int \
+                or not 1 <= initial_concurrency <= config.max_concurrency:
+            raise ValueError(
+                "initial_concurrency must be an integer in [1, max_concurrency]")
         for name, clock in (("monotonic_clock", monotonic_clock),
                             ("wall_clock", wall_clock), ("rng", rng)):
             if not callable(clock):
@@ -269,6 +281,9 @@ class AdaptiveRateRegulator:
         now_wall = self._read_wall()
         self._last_wall_seen = now_wall
         self._interval = config.initial_interval_seconds
+        # Adaptive concurrency: bounded by [1, config.max_concurrency].
+        self._concurrency_limit = initial_concurrency
+        self._concurrency_success_streak = 0
         self._next_available_mono = now_mono
         self._retry_after_until_mono: float | None = None
         self._retry_after_source: str | None = None
@@ -563,7 +578,7 @@ class AdaptiveRateRegulator:
             return StopReason.RETRY_AFTER.value
         if self._budget_exhausted():
             return StopReason.PROVIDER_BUDGET_EXHAUSTED.value
-        if self._inflight_total() >= self._config.max_concurrency:
+        if self._inflight_total() >= self._concurrency_limit:
             return StopReason.CONCURRENCY_LIMIT.value
         if now_mono < self._next_available_mono:
             return StopReason.CADENCE_INTERVAL.value
@@ -585,7 +600,7 @@ class AdaptiveRateRegulator:
             now_mono, now_wall = self._refresh_locked()
             if self._blocking_reason_locked(now_mono, now_wall) is None:
                 return 0.0
-            if self._inflight_total() >= self._config.max_concurrency and \
+            if self._inflight_total() >= self._concurrency_limit and \
                     self._breaker != BreakerState.HALF_OPEN:
                 return None
             return self._wait_hint_locked(now_mono, now_wall)
@@ -605,6 +620,13 @@ class AdaptiveRateRegulator:
     @property
     def config(self):
         return self._config
+
+    @property
+    def concurrency_limit(self):
+        """Current adaptive concurrency limit in [1, max_concurrency]."""
+        with self._lock:
+            self._refresh_locked()
+            return self._concurrency_limit
 
     def backoff_delay(self, attempt):
         """Full-jitter exponential backoff in [0, bounded ceiling]."""
@@ -778,6 +800,14 @@ class AdaptiveRateRegulator:
                         self._interval = max(
                             self._effective_floor(),
                             self._interval * self._config.increase_factor)
+                    # Slow additive rise of the adaptive concurrency, only
+                    # after a sustained success streak and never above cap.
+                    if self._concurrency_limit < self._config.max_concurrency:
+                        self._concurrency_success_streak += 1
+                        if self._concurrency_success_streak >= \
+                                self._config.success_threshold:
+                            self._concurrency_success_streak = 0
+                            self._concurrency_limit += 1
                 else:
                     self._success_streak = 0
                 if effective_digest is not None:
@@ -785,6 +815,9 @@ class AdaptiveRateRegulator:
             else:
                 self._consecutive_failures += 1
                 self._success_streak = 0
+                # 429 / 5xx / timeout: multiplicative decrease, floor 1.
+                self._concurrency_success_streak = 0
+                self._concurrency_limit = max(1, self._concurrency_limit // 2)
                 self._interval = min(self._interval_cap(),
                                      self._interval
                                      * self._config.multiplicative_decrease_factor)
@@ -859,6 +892,9 @@ class AdaptiveRateRegulator:
                 "stop_reason": self.stop_reason(),
                 "interval_seconds": self._interval,
                 "effective_min_interval_seconds": self._effective_floor(),
+                "concurrency_limit": self._concurrency_limit,
+                "concurrency_max": self._config.max_concurrency,
+                "concurrency_success_streak": self._concurrency_success_streak,
                 "in_flight": self._inflight_total(),
                 "issued": self._per_kind(self._issued),
                 "total_issued": sum(self._issued.values()),
@@ -890,6 +926,8 @@ class AdaptiveRateRegulator:
                 "saved_wall_seconds": now_wall,
                 "last_wall_seen_seconds": self._last_wall_seen,
                 "interval_seconds": self._interval,
+                "concurrency_limit": self._concurrency_limit,
+                "concurrency_success_streak": self._concurrency_success_streak,
                 "next_available_in_seconds": max(
                     0.0, self._next_available_mono - now_mono),
                 "retry_after_in_seconds": remaining(self._retry_after_until_mono),
@@ -930,6 +968,7 @@ class AdaptiveRateRegulator:
     _SNAPSHOT_FIELDS = frozenset({
         "schema", "version", "config", "saved_monotonic_seconds",
         "saved_wall_seconds", "last_wall_seen_seconds", "interval_seconds",
+        "concurrency_limit", "concurrency_success_streak",
         "next_available_in_seconds", "retry_after_in_seconds",
         "retry_after_source", "provider_limit", "provider_remaining",
         "provider_effective_remaining", "provider_reset_wall_seconds",
@@ -993,6 +1032,16 @@ class AdaptiveRateRegulator:
         if state["last_wall"] < state["saved_wall"]:
             raise ValueError("Wall readings in snapshot are incoherent")
         state["interval"] = seconds("interval_seconds")
+        limit = data["concurrency_limit"]
+        if type(limit) is not int or not 1 <= limit <= config.max_concurrency:
+            raise ValueError("concurrency_limit is incoherent")
+        state["concurrency_limit"] = limit
+        streak = data["concurrency_success_streak"]
+        if type(streak) is not int or not 0 <= streak < config.success_threshold:
+            raise ValueError("concurrency_success_streak is incoherent")
+        if limit == config.max_concurrency and streak:
+            raise ValueError("Concurrency streak at the cap is incoherent")
+        state["concurrency_streak"] = streak
         state["next_in"] = seconds("next_available_in_seconds")
         state["retry_in"] = seconds("retry_after_in_seconds", allow_none=True)
         source = data["retry_after_source"]
@@ -1152,6 +1201,8 @@ class AdaptiveRateRegulator:
             now_mono, now_wall = self._refresh_locked()
             self._last_wall_seen = max(state["last_wall"], now_wall)
             self._interval = state["interval"]
+            self._concurrency_limit = state["concurrency_limit"]
+            self._concurrency_success_streak = state["concurrency_streak"]
             # Re-arm remaining monotonic waits; never shorten them by the
             # time elapsed between snapshot and restore.
             self._next_available_mono = now_mono + state["next_in"]
