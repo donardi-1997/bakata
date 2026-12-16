@@ -235,7 +235,7 @@ def execute(*, store, pins, dispatch_receipt, receipt_version, receipt_sha256,
     store's own closeout-role client).
     """
     if (type(dispatch_receipt) is not dict
-            or dispatch_receipt.get("schema") != dispatch.SCHEMA
+            or dispatch_receipt.get("schema") not in dispatch.SCHEMAS
             or dispatch_receipt.get("state") != "dispatched"
             or dispatch_receipt.get("deployment_verified") is not False):
         raise Blocked("invalid-dispatch-receipt")

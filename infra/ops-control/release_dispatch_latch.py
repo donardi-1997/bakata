@@ -16,8 +16,20 @@ import release_request_api as requests
 KEY = "observability/releases/production/dispatch-latch.json"
 HISTORY_PREFIX = "observability/releases/production/dispatch-history/"
 CLOSEOUT_PREFIX = "observability/releases/production/dispatch-closeout/"
+RECOVERY_PREFIX = CLOSEOUT_PREFIX + "recovery/"
 HISTORY_SCHEMA = "bakata-control-dispatch-admission-v1"
+HISTORY_SCHEMA_V2 = "bakata-control-dispatch-admission-v2"
+HISTORY_FIELDS = frozenset(("schema", "claim", "request_version"))
+HISTORY_FIELDS_V2 = HISTORY_FIELDS | {"preflight"}
+# The pre-send baseline admitted with the history record. The schema name is
+# the runner contract from scripts/bakata_ops_preflight.py; a test enforces
+# both sides agree. This module validates structure, size and self-digest only.
+PREFLIGHT_SCHEMA = "bakata-prod-staging-observation-v1"
+PREFLIGHT_FIELDS = frozenset(("schema", "observation", "preflight_sha256"))
+PREFLIGHT_MAX_BYTES = 6144
 CLOSEOUT_SCHEMA = "bakata-control-dispatch-closeout-v1"
+FAILURE_CLOSEOUT_SCHEMA = "bakata-control-dispatch-closeout-failed-no-effect-v1"
+FAILURE_OUTCOME = "failed-verified-no-effect"
 SCHEMA = "bakata-control-prod-dispatch-latch-v1"
 COMMAND = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 ETAG = re.compile(r'"[0-9a-f]{32}"')
@@ -31,6 +43,21 @@ NEXT = {"reserved": {"send-intent", "cancelled-before-send"},
 CLOSEOUT_FIELDS = frozenset(("schema", "correlation_id", "generation", "command_id",
                              "receipt_version", "receipt_sha256", "admission_sha256",
                              "outcome", "closed_at", "execution_authorized"))
+# Second terminal post-send outcome in the same create-only closeout slot.
+# It never carries receipt or success fields, never unlocks by itself and is
+# never projected into the success ledger. It preserves the failed generation
+# as a historical version; only an exact pinned successor may pass reserve().
+FAILURE_CLOSEOUT_FIELDS = frozenset((
+    "schema", "outcome", "correlation_id", "generation", "command_id",
+    "latch_version_id", "latch_etag", "latch_sha256",
+    "manifest_key", "manifest_version_id", "manifest_sha256",
+    "verifier_id", "verifier_signature", "owner_id", "owner_signature",
+    "exclusion_epoch", "interval_start", "interval_end", "failure_reason",
+    "closed_at", "execution_authorized"))
+FAILURE_REASON = re.compile(r"[a-z0-9-]{1,40}")
+SIGNATURE = re.compile(r"[0-9a-f]{64}")
+RELEASE_SHA = re.compile(r"[0-9a-f]{40}")
+MAX_RECOVERY_KEY = 512
 
 
 class Blocked(RuntimeError):
@@ -108,6 +135,101 @@ def _version(value):
             or any(not 33 <= ord(c) <= 126 for c in value)):
         raise Blocked("latch-version-unverified")
     return value
+
+
+def _canonical_time(value):
+    try:
+        stamp = dt.datetime.fromisoformat(value)
+        if _stamp(stamp) != value:
+            raise ValueError("noncanonical")
+        return stamp
+    except (TypeError, ValueError, OverflowError):
+        raise Blocked("closeout-invalid") from None
+
+
+def _recovery_key(value, correlation_id):
+    if (not isinstance(value, str) or not 0 < len(value) <= MAX_RECOVERY_KEY
+            or not value.startswith(RECOVERY_PREFIX + correlation_id + "/")
+            or ".." in value.split("/") or any(not 33 <= ord(c) <= 126 for c in value)):
+        raise Blocked("closeout-invalid")
+    return value
+
+
+def _validate_failure_closeout(row):
+    """Second terminal outcome: verified absence of effect, never a success.
+
+    Closed schema with no receipt/success fields. It binds the exact failed
+    latch version by VersionId, ETag and row digest, the append-only dossier
+    manifest by version and digest, two distinct human identities with
+    signatures, one exclusion epoch and the proven interval. A reader that
+    only knows the success schema rejects it by schema.
+    """
+    if (type(row) is not dict or set(row) != FAILURE_CLOSEOUT_FIELDS
+            or row.get("schema") != FAILURE_CLOSEOUT_SCHEMA
+            or row.get("outcome") != FAILURE_OUTCOME
+            or row.get("execution_authorized") is not False
+            or not _hex(row.get("correlation_id"))
+            or not _hex(row.get("latch_sha256"))
+            or not _hex(row.get("manifest_sha256"))
+            or not requests._positive(row.get("generation"))
+            or not requests._positive(row.get("exclusion_epoch"))
+            or not requests._matches(row.get("command_id"), COMMAND)
+            or not requests._matches(row.get("latch_etag"), ETAG)
+            or not requests._matches(row.get("verifier_id"), requests.SUB)
+            or not requests._matches(row.get("owner_id"), requests.SUB)
+            or row.get("verifier_id") == row.get("owner_id")
+            or not requests._matches(row.get("verifier_signature"), SIGNATURE)
+            or not requests._matches(row.get("owner_signature"), SIGNATURE)
+            or not requests._matches(row.get("failure_reason"), FAILURE_REASON)):
+        raise Blocked("closeout-invalid")
+    _version(row.get("latch_version_id"))
+    _version(row.get("manifest_version_id"))
+    _recovery_key(row.get("manifest_key"), row["correlation_id"])
+    started = _canonical_time(row.get("interval_start"))
+    ended = _canonical_time(row.get("interval_end"))
+    closed = _canonical_time(row.get("closed_at"))
+    if not started <= ended <= closed:
+        raise Blocked("closeout-invalid")
+    return row
+
+
+def _validate_preflight(preflight, *, sha=None):
+    """Structural baseline admission; the runner validates its semantics."""
+    if (type(preflight) is not dict or set(preflight) != PREFLIGHT_FIELDS
+            or preflight.get("schema") != PREFLIGHT_SCHEMA
+            or not _hex(preflight.get("preflight_sha256"))):
+        raise Blocked("preflight-invalid")
+    observation = preflight.get("observation")
+    if (type(observation) is not dict
+            or observation.get("schema") != PREFLIGHT_SCHEMA
+            or observation.get("state") != "observed"
+            or not requests._matches(observation.get("sha"), RELEASE_SHA)
+            or (sha is not None and observation.get("sha") != sha)):
+        raise Blocked("preflight-invalid")
+    raw = requests._canonical(observation)
+    if (len(raw) > PREFLIGHT_MAX_BYTES
+            or hashlib.sha256(raw).hexdigest() != preflight["preflight_sha256"]):
+        raise Blocked("preflight-invalid")
+    return preflight
+
+
+def _validate_history(record):
+    """Accept v1 and the baseline-bearing v2; reject anything else."""
+    if type(record) is not dict:
+        raise Blocked("history-invalid")
+    schema = record.get("schema")
+    if schema == HISTORY_SCHEMA:
+        if set(record) != HISTORY_FIELDS:
+            raise Blocked("history-invalid")
+    elif schema == HISTORY_SCHEMA_V2:
+        if set(record) != HISTORY_FIELDS_V2:
+            raise Blocked("history-invalid")
+        _validate_preflight(record.get("preflight"))
+    else:
+        raise Blocked("history-invalid")
+    _validate(record.get("claim"))
+    _version(record.get("request_version"))
+    return record
 
 
 class DispatchLatch:
@@ -239,15 +361,24 @@ class DispatchLatch:
             if body is not None:
                 body.close()
 
-    def _admit_once(self, row, request_version):
+    def _admit_once(self, row, request_version, preflight=None, sha=None):
         """Consume this correlation permanently before attempting target CAS.
 
         A crash after admission but before the target write burns the request.
         Reconciliation is required; neither an exact replay nor a newer run
         may acquire the target on the basis of an ambiguous admission.
+
+        When a live preflight was performed, its canonical observation is
+        admitted in the same create-only object (schema v2) before the latch
+        CAS. Readers accept v1 and v2; a reader that only knows v1 rejects v2
+        by schema, never by interpreting its fields.
         """
         record = {"schema": HISTORY_SCHEMA, "claim": _validate(row),
                   "request_version": _version(request_version)}
+        if preflight is not None:
+            record = {"schema": HISTORY_SCHEMA_V2, "claim": record["claim"],
+                      "request_version": record["request_version"],
+                      "preflight": _validate_preflight(preflight, sha=sha)}
         raw = requests._canonical(record)
         checksum = requests._checksum(raw)
         try:
@@ -265,6 +396,39 @@ class DispatchLatch:
             if requests._error_code(exc) == "PreconditionFailed":
                 raise Blocked("request-already-seen") from None
             raise Blocked("admission-reconciliation-required") from None
+        return {"version_id": result["VersionId"], "sha256": hashlib.sha256(raw).hexdigest()}
+
+    def read_history(self, correlation_id, *, version_id, sha256):
+        """Read one pinned admission (v1 or v2); never the current version."""
+        if not _hex(correlation_id) or not _hex(sha256):
+            raise Blocked("invalid-reservation-pin")
+        version = _version(version_id)
+        body = None
+        try:
+            obj = self.client.get_object(Bucket=requests.BUCKET,
+                        Key=HISTORY_PREFIX+correlation_id+".json", VersionId=version,
+                        ExpectedBucketOwner=requests.ACCOUNT, ChecksumMode="ENABLED")
+            body = obj["Body"]
+            size = obj.get("ContentLength")
+            if (obj.get("VersionId") != version or obj.get("DeleteMarker") is True
+                    or obj.get("ContentType") != "application/json"
+                    or obj.get("ServerSideEncryption") != "AES256"
+                    or type(size) is not int or not 0 < size <= requests.MAX_BYTES):
+                raise ValueError("invalid-object")
+            raw = body.read(requests.MAX_BYTES+1)
+            if (type(raw) is not bytes or len(raw) != size
+                    or obj.get("ChecksumSHA256") != requests._checksum(raw)
+                    or hashlib.sha256(raw).hexdigest() != sha256):
+                raise ValueError("invalid-object")
+            record = _validate_history(requests._json(raw))
+            if requests._canonical(record) != raw:
+                raise ValueError("invalid-object")
+            return record
+        except Exception:
+            raise Blocked("history-pin-unverified") from None
+        finally:
+            if body is not None:
+                body.close()
 
     def _closeout_key(self, correlation_id):
         return CLOSEOUT_PREFIX + correlation_id + ".json"
@@ -289,7 +453,13 @@ class DispatchLatch:
             if (type(raw) is not bytes or len(raw) != size
                     or obj.get("ChecksumSHA256") != requests._checksum(raw)):
                 raise Blocked("closeout-invalid")
-            row = _validate_closeout(requests._json(raw))
+            parsed = requests._json(raw)
+            # Discriminate only by schema. The success reader stays exactly
+            # v1; a legacy reader rejects the failure schema as invalid.
+            if type(parsed) is dict and parsed.get("schema") == FAILURE_CLOSEOUT_SCHEMA:
+                row = _validate_failure_closeout(parsed)
+            else:
+                row = _validate_closeout(parsed)
             if requests._canonical(row) != raw:
                 raise Blocked("closeout-invalid")
             return dict(row, version_id=_version(obj.get("VersionId")))
@@ -346,6 +516,10 @@ class DispatchLatch:
         _validate_closeout(result)
         existing = self.read_closeout(row["correlation_id"])
         if existing is not None:
+            if existing.get("schema") != CLOSEOUT_SCHEMA:
+                # The one create-only closeout slot already holds the other
+                # terminal outcome; success and failure never coexist.
+                raise Blocked("closeout-conflict")
             if any(existing[key] != result[key] for key in CLOSEOUT_FIELDS - {"closed_at"}):
                 raise Blocked("closeout-conflict")
             return existing
@@ -365,8 +539,115 @@ class DispatchLatch:
             raise Blocked("closeout-reconciliation-required") from None
         return dict(result, version_id=version)
 
+    def _read_manifest_pin(self, manifest_key, manifest_version_id, manifest_sha256):
+        """Verify the exact pinned dossier manifest bytes before closing."""
+        version = _version(manifest_version_id)
+        if not _hex(manifest_sha256):
+            raise Blocked("closeout-invalid")
+        body = None
+        try:
+            obj = self.client.get_object(Bucket=requests.BUCKET, Key=manifest_key,
+                        VersionId=version, ExpectedBucketOwner=requests.ACCOUNT,
+                        ChecksumMode="ENABLED")
+            body = obj["Body"]
+            size = obj.get("ContentLength")
+            if (obj.get("VersionId") != version or obj.get("DeleteMarker") is True
+                    or obj.get("ContentType") != "application/json"
+                    or obj.get("ServerSideEncryption") != "AES256"
+                    or type(size) is not int or not 0 < size <= requests.MAX_BYTES):
+                raise ValueError("invalid-manifest")
+            raw = body.read(requests.MAX_BYTES + 1)
+            if (type(raw) is not bytes or len(raw) != size
+                    or obj.get("ChecksumSHA256") != requests._checksum(raw)
+                    or hashlib.sha256(raw).hexdigest() != manifest_sha256):
+                raise ValueError("invalid-manifest")
+        except Exception:
+            raise Blocked("recovery-manifest-unverified") from None
+        finally:
+            if body is not None:
+                body.close()
+
+    def closeout_failed_no_effect(self, claim, *, manifest_key, manifest_version_id,
+                                  manifest_sha256, verifier_id, verifier_signature,
+                                  owner_id, owner_signature, exclusion_epoch,
+                                  interval_start, interval_end, failure_reason, now):
+        """Record the second terminal outcome in the shared create-only slot.
+
+        This never rewrites the latch row, never carries a success receipt and
+        never authorizes execution. The exact claim must still be current, so
+        the row digest/VersionId/ETag bound here are the ones a successor CAS
+        must later match. An identical rerun returns the stored closeout; any
+        divergence or a success closeout in the slot is a conflict.
+        """
+        if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
+            raise Blocked("invalid-claim")
+        row = _validate(claim["row"])
+        current = self.inspect()
+        if current != claim:
+            raise Blocked("stale-claim")
+        if (row["phase"] != "command-recorded"
+                or not requests._matches(row["command_id"], COMMAND)):
+            raise Blocked("invalid-closeout-phase")
+        if (not requests._matches(verifier_id, requests.SUB)
+                or not requests._matches(owner_id, requests.SUB)
+                or verifier_id == owner_id
+                or not requests._matches(verifier_signature, SIGNATURE)
+                or not requests._matches(owner_signature, SIGNATURE)
+                or not requests._positive(exclusion_epoch)
+                or not requests._matches(failure_reason, FAILURE_REASON)):
+            raise Blocked("closeout-invalid")
+        raw_reason = str(failure_reason)
+        manifest = _recovery_key(manifest_key, row["correlation_id"])
+        now_text = _stamp(now)
+        started_text = _time_text(interval_start)
+        ended_text = _time_text(interval_end)
+        if not (dt.datetime.fromisoformat(started_text)
+                <= dt.datetime.fromisoformat(ended_text)
+                <= dt.datetime.fromisoformat(now_text)):
+            raise Blocked("closeout-invalid")
+        existing = self.read_closeout(row["correlation_id"])
+        result = {"schema": FAILURE_CLOSEOUT_SCHEMA, "outcome": FAILURE_OUTCOME,
+                  "correlation_id": row["correlation_id"],
+                  "generation": row["generation"], "command_id": row["command_id"],
+                  "latch_version_id": claim["version_id"], "latch_etag": claim["etag"],
+                  "latch_sha256": hashlib.sha256(
+                      requests._canonical(row)).hexdigest(),
+                  "manifest_key": manifest, "manifest_version_id":
+                      _version(manifest_version_id),
+                  "manifest_sha256": manifest_sha256,
+                  "verifier_id": verifier_id, "verifier_signature": verifier_signature,
+                  "owner_id": owner_id, "owner_signature": owner_signature,
+                  "exclusion_epoch": exclusion_epoch,
+                  "interval_start": started_text, "interval_end": ended_text,
+                  "failure_reason": raw_reason, "closed_at": now_text,
+                  "execution_authorized": False}
+        _validate_failure_closeout(result)
+        if existing is not None:
+            if existing.get("schema") != FAILURE_CLOSEOUT_SCHEMA:
+                raise Blocked("closeout-conflict")
+            if any(existing[key] != result[key]
+                   for key in FAILURE_CLOSEOUT_FIELDS - {"closed_at"}):
+                raise Blocked("closeout-conflict")
+            return existing
+        self._read_manifest_pin(manifest, manifest_version_id, manifest_sha256)
+        raw = requests._canonical(result)
+        checksum = requests._checksum(raw)
+        try:
+            written = self.client.put_object(
+                Bucket=requests.BUCKET, Key=self._closeout_key(row["correlation_id"]),
+                Body=raw, ExpectedBucketOwner=requests.ACCOUNT,
+                ContentType="application/json", ServerSideEncryption="AES256",
+                ChecksumAlgorithm="SHA256", ChecksumSHA256=checksum, IfNoneMatch="*")
+            version = _version(written.get("VersionId"))
+            if (written.get("ChecksumSHA256") != checksum
+                    or written.get("ServerSideEncryption") != "AES256"):
+                raise ValueError("invalid-closeout")
+        except Exception:
+            raise Blocked("closeout-reconciliation-required") from None
+        return dict(result, version_id=version)
+
     def reserve(self, correlation_id, *, version_id, request_sha256,
-                run_id, run_attempt, now):
+                run_id, run_attempt, now, preflight=None):
         # No caller-supplied reservation bytes or latest-version substitution.
         if not all(requests._positive(x) for x in (run_id, run_attempt)):
             raise Blocked("invalid-run")
@@ -380,6 +661,19 @@ class DispatchLatch:
                 if (closed is None or closed["generation"] != old["generation"]
                         or closed["command_id"] != old["command_id"]):
                     raise Blocked("target-held")
+                if closed.get("schema") == FAILURE_CLOSEOUT_SCHEMA:
+                    # The failed attempt stays preserved as a historical
+                    # version. Succession is allowed only from the exact
+                    # command-recorded predecessor that the closeout binds by
+                    # VersionId, ETag and row digest; the CAS below then uses
+                    # that same ETag, so a stale or replaced row cannot win.
+                    if old["phase"] != "command-recorded":
+                        raise Blocked("target-held")
+                    if (closed["latch_version_id"] != previous["version_id"]
+                            or closed["latch_etag"] != previous["etag"]
+                            or closed["latch_sha256"] != hashlib.sha256(
+                                requests._canonical(old)).hexdigest()):
+                        raise Blocked("target-held")
             if (old["correlation_id"] == reservation["correlation_id"]
                     or old["run_id"] == run_id):
                 raise Blocked("request-already-seen")
@@ -392,7 +686,8 @@ class DispatchLatch:
                "execution_authorized": False}
         # Persist the one-time admission before the target CAS. Both writes
         # are independently conditional; a loser cannot claim the target.
-        self._admit_once(row, version_id)
+        self._admit_once(row, version_id, preflight=preflight,
+                         sha=reservation["sha"])
         return self._write(row, previous)
 
     def advance(self, claim, phase, *, now, command_id=None):

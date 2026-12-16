@@ -93,12 +93,17 @@ def _invocation(response):
 
 
 def _result(state, command_id, node, target, status, code, stdout, stderr, polls,
-            error=None):
+            error=None, invocation=None):
     row = {"schema": SCHEMA_FOLLOW, "state": state, "status": status,
            "response_code": code, "command_id": command_id,
            "instance_id": node, "target": target, "stdout": stdout,
            "stderr": stderr, "polls": polls, "deployment_verified": False,
            "execution_authorized": False}
+    for key, source in (("document", "DocumentName"),
+                        ("document_version", "DocumentVersion"),
+                        ("plugin_name", "PluginName")):
+        value = invocation.get(source) if type(invocation) is dict else None
+        row[key] = value if isinstance(value, str) and 0 < len(value) <= 64 else None
     if error is not None:
         row["error"] = error
     return row
@@ -141,24 +146,24 @@ def follow(client, command_id, *, target="production",
         if (invocation.get("CommandId") != command_id
                 or invocation.get("InstanceId") != node):
             return _result("blocked", command_id, node, target, status, None,
-                           "", "", polls)
+                           "", "", polls, invocation=invocation)
         code = invocation.get("ResponseCode")
         code = code if type(code) is int else None
         stdout = _channel(invocation.get("StandardOutputContent"))
         stderr = _channel(invocation.get("StandardErrorContent"))
         if status == "Success" and code == 0:
             return _result("succeeded", command_id, node, target, status, code,
-                           stdout, stderr, polls)
+                           stdout, stderr, polls, invocation=invocation)
         if status in TERMINAL_FAILED or status == "Success":
             return _result("failed", command_id, node, target, status, code,
-                           stdout, stderr, polls)
+                           stdout, stderr, polls, invocation=invocation)
         if status not in NON_TERMINAL:
             return _result("blocked", command_id, node, target, status, code,
-                           stdout, stderr, polls)
+                           stdout, stderr, polls, invocation=invocation)
         remaining = deadline - monotonic()
         if polls >= max_polls or remaining <= 0:
             return _result("timeout", command_id, node, target, status, code,
-                           stdout, stderr, polls)
+                           stdout, stderr, polls, invocation=invocation)
         sleeper(min(interval_seconds, remaining))
 
 

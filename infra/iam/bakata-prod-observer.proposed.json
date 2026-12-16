@@ -1,0 +1,51 @@
+{
+  "schema": "bakata-prod-observer-proposal-v1",
+  "name": "BakataReleaseProductionObserver",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "trust_policy": null,
+  "activation": false,
+  "execution_authority": false,
+  "required_trust": {
+    "principal_role": "arn:aws:iam::765761474007:role/BakataReleaseProductionDeploy",
+    "purpose": "assume the read-only observer only inside the protected dispatch job"
+  },
+  "inline_policy": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "ObserveStagingDocument",
+        "Effect": "Allow",
+        "Action": "ssm:SendCommand",
+        "Resource": "arn:aws:ssm:us-east-1::document/Bakata-Prod-Staging-Observe"
+      },
+      {
+        "Sid": "ObserveStagingNode",
+        "Effect": "Allow",
+        "Action": "ssm:SendCommand",
+        "Resource": "arn:aws:ssm:us-east-1:765761474007:managed-instance/mi-00a0a0f9c8820db5c"
+      },
+      {
+        "Sid": "ReadOwnInvocation",
+        "Effect": "Allow",
+        "Action": "ssm:GetCommandInvocation",
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "ssm:resourceTag/bakata-role": "prod-staging-observe"
+          }
+        }
+      }
+    ]
+  },
+  "explicitly_absent": [
+    "s3:*",
+    "secretsmanager:*",
+    "ssm:SendCommand on AWS-RunShellScript",
+    "ssm:SendCommand on Bakata-Prod-Deploy",
+    "ssm:StartSession",
+    "iam:*",
+    "kms:Decrypt"
+  ],
+  "notes": "Proposal only. No role, trust policy, document or permission is created by this file. The GetCommandInvocation condition is a design intent that must be validated against effective IAM in an authorized environment; IAM cannot fully scope that action by command id."
+}
