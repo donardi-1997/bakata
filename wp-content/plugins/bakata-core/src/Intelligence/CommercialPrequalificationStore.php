@@ -41,6 +41,11 @@ namespace Bakata\Core\Intelligence;
  * cursor=null/done=true so the next runAll rescans and skips unchanged
  * rows instead of stalling past the cursor. A checkpoint tied to a
  * different config_sha256/rules_version is ignored (restart from null).
+ * Chunks within a batch commit sequentially: if a later chunk fails,
+ * earlier chunks stay written while the checkpoint is not advanced, so
+ * replay remains idempotent. Callers must invoke install() before
+ * runBatch()/runAll() (every in-repo entry point does); the evaluators
+ * themselves do not enforce it.
  *
  * commercial_authorized stays false in every stored engine record; this
  * store publishes no products, sends no orders and calls no provider.
@@ -274,13 +279,24 @@ final class CommercialPrequalificationStore
     // Schema: pure SQL factory (testable without a DB) + gated install.
     // ------------------------------------------------------------------
 
+    /**
+     * Pure DDL factory. The table default is pinned explicitly to
+     * utf8mb4 / utf8mb4_unicode_ci on every call: depending on the
+     * $wpdb-supplied collate (which follows DB_CHARSET, e.g. ascii on
+     * legacy installs) produced the mixed-charset table that mangled
+     * UTF-8 writes. Hash columns additionally carry
+     * COLLATE utf8mb4_bin (binary comparison, no per-column
+     * CHARACTER SET, so their charset follows the collate).
+     *
+     * @deprecated $charsetCollate is ignored (kept only for backward
+     *             compatibility with existing callers/tests); the
+     *             pinned suffix above always wins.
+     */
     public static function schemaSql(string $table, string $charsetCollate = ''): string
     {
         if (preg_match('/\A[A-Za-z0-9_]{1,64}\z/D', $table) !== 1) {
             throw new \InvalidArgumentException('Invalid prequalification table identifier.');
         }
-        $collate = trim($charsetCollate);
-        $suffix = $collate === '' ? '' : ' ' . $collate;
         return "CREATE TABLE IF NOT EXISTS `$table` ("
             . "identity CHAR(64) COLLATE utf8mb4_bin NOT NULL, "
             . "observed_at CHAR(24) COLLATE utf8mb4_bin NOT NULL, "
@@ -300,8 +316,35 @@ final class CommercialPrequalificationStore
             . "KEY status_category (status, category_key), "
             . "KEY status_provider (status, provider_key), "
             . "KEY status_primary_reason (status, primary_reason)"
-            . ") ENGINE=InnoDB" . $suffix;
+            . ") ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci";
     }
+
+    /**
+     * Expected information_schema column definitions for verification v2:
+     * COLUMN_TYPE (lowercase), IS_NULLABLE, CHARACTER_SET_NAME,
+     * COLLATION_NAME. `reasons` is special-cased (see install()): MySQL
+     * reports a JSON type, MariaDB reports longtext + a json_valid()
+     * CHECK, so its COLUMN_TYPE/DATA_TYPE are validated separately.
+     * evaluated_at is numeric (no charset/collation); its display
+     * width varies by engine/version and is not pinned.
+     *
+     * @return array<string,array{0:string,1:string,2:?string,3:?string}>
+     */
+    private const EXPECTED_COLUMNS = [
+        'identity' => ['char(64)', 'NO', 'utf8mb4', 'utf8mb4_bin'],
+        'observed_at' => ['char(24)', 'NO', 'utf8mb4', 'utf8mb4_bin'],
+        'digest' => ['char(64)', 'NO', 'utf8mb4', 'utf8mb4_bin'],
+        'config_sha256' => ['char(64)', 'NO', 'utf8mb4', 'utf8mb4_bin'],
+        'status' => ['varchar(24)', 'NO', 'utf8mb4', 'utf8mb4_unicode_ci'],
+        'reasons' => ['', 'NO', 'utf8mb4', 'utf8mb4_bin'],
+        'primary_reason' => ['varchar(32)', 'YES', 'utf8mb4', 'utf8mb4_unicode_ci'],
+        'category' => ['varchar(512)', 'YES', 'utf8mb4', 'utf8mb4_unicode_ci'],
+        'category_key' => ['char(64)', 'YES', 'utf8mb4', 'utf8mb4_bin'],
+        'provider_key' => ['varchar(64)', 'YES', 'utf8mb4', 'utf8mb4_unicode_ci'],
+        'rules_version' => ['varchar(32)', 'NO', 'utf8mb4', 'utf8mb4_unicode_ci'],
+        'evaluated_at' => ['bigint unsigned', 'NO', null, null],
+        'record_payload' => ['longtext', 'NO', 'utf8mb4', 'utf8mb4_unicode_ci'],
+    ];
 
     /**
      * Capability-gated DDL; fails closed on incompatible pre-existing schema.
@@ -309,7 +352,32 @@ final class CommercialPrequalificationStore
      * The runtime user needs no CREATE privilege when the table has been
      * pre-created by a DBA with schemaSql(): an existing table skips CREATE
      * entirely and proceeds directly to verification. CREATE is attempted
-     * only when the table is absent (privileged contexts).
+     * only when the table is absent (privileged contexts), and always uses
+     * the pinned utf8mb4 suffix (the $charsetCollate parameter of
+     * schemaSql() is deprecated/ignored; install() passes none).
+     *
+     * Verification v2 (fail-closed, distinct messages):
+     *  - metadata query failure (no result + $db->last_error, or a null
+     *    result) => 'Prequalification schema metadata read failed.',
+     *    never conflated with an incompatible schema;
+     *  - engine / column names+order / index columns, uniqueness
+     *    (Non_unique) or prefix lengths (Sub_part must be null) =>
+     *    'Incompatible prequalification schema.';
+     *  - COLUMN_TYPE / IS_NULLABLE mismatch =>
+     *    'Incompatible prequalification schema: column definition mismatch.';
+     *  - CHARACTER_SET_NAME / COLLATION_NAME mismatch =>
+     *    'Incompatible prequalification schema: charset mismatch.';
+     *  - reasons JSON definition mismatch =>
+     *    'Incompatible prequalification schema: reasons JSON definition mismatch.'
+     *    MariaDB represents JSON as LONGTEXT (utf8mb4_bin) plus a
+     *    json_valid(`reasons`) CHECK, verified through SHOW CREATE TABLE;
+     *    MySQL reports the json type directly in information_schema.
+     *
+     * By design a legacy mixed-charset table (created with a
+     * $wpdb-supplied ascii default before the utf8mb4 pin) now FAILS
+     * verification with the charset-mismatch message. Migrating such a
+     * table to homogeneous utf8mb4 is a separate DBA/A2 operation;
+     * install() must not silently accept it.
      */
     public function install(): void
     {
@@ -318,28 +386,41 @@ final class CommercialPrequalificationStore
         }
         $db = $this->requireWpdb();
         $table = $this->resultTable();
-        $collate = method_exists($db, 'get_charset_collate') ? (string) $db->get_charset_collate() : '';
         $exists = method_exists($db, 'get_var') && method_exists($db, 'prepare') && method_exists($db, 'esc_like')
             && $db->get_var($db->prepare('SHOW TABLES LIKE %s', $db->esc_like($table))) === $table;
-        if (!$exists && $db->query(self::schemaSql($table, $collate)) === false) {
+        if (!$exists && $db->query(self::schemaSql($table)) === false) {
             throw new \RuntimeException('Prequalification schema setup failed.');
         }
         $status = $db->get_row($db->prepare('SHOW TABLE STATUS WHERE Name = %s', $table), ARRAY_A);
-        if (!is_array($status) || strcasecmp((string) ($status['Engine'] ?? ''), 'InnoDB') !== 0) {
+        if (!is_array($status)) {
+            throw new \RuntimeException(((string) ($db->last_error ?? '')) !== ''
+                ? 'Prequalification schema metadata read failed.'
+                : 'Incompatible prequalification schema.');
+        }
+        if (strcasecmp((string) ($status['Engine'] ?? ''), 'InnoDB') !== 0) {
             throw new \RuntimeException('Incompatible prequalification schema.');
         }
         $columns = $db->get_results("SHOW COLUMNS FROM `$table`", ARRAY_A);
-        $fields = is_array($columns) ? array_map(static fn($row): string => (string) ($row['Field'] ?? ''), $columns) : [];
+        if (!is_array($columns)) {
+            throw new \RuntimeException(((string) ($db->last_error ?? '')) !== ''
+                ? 'Prequalification schema metadata read failed.'
+                : 'Incompatible prequalification schema.');
+        }
+        $fields = array_map(static fn($row): string => (string) ($row['Field'] ?? ''), $columns);
         if ($fields !== self::COLUMNS) {
             throw new \RuntimeException('Incompatible prequalification schema.');
         }
+        $this->verifyColumnDefinitions($db, $table);
         $indexRows = $db->get_results("SHOW INDEX FROM `$table`", ARRAY_A);
-        if (!is_array($indexRows)) {
-            throw new \RuntimeException('Incompatible prequalification schema.');
+        if (!is_array($indexRows) || (string) ($db->last_error ?? '') !== '') {
+            throw new \RuntimeException('Prequalification schema metadata read failed.');
         }
         $grouped = [];
         foreach ($indexRows as $row) {
-            $grouped[(string) ($row['Key_name'] ?? '')][] = [(int) ($row['Seq_in_index'] ?? 0), (string) ($row['Column_name'] ?? '')];
+            $grouped[(string) ($row['Key_name'] ?? '')][] = [
+                (int) ($row['Seq_in_index'] ?? 0), (string) ($row['Column_name'] ?? ''),
+                (int) ($row['Non_unique'] ?? -1), $row['Sub_part'] ?? null,
+            ];
         }
         foreach ($grouped as &$seq) {
             usort($seq, static fn(array $a, array $b): int => $a[0] <=> $b[0]);
@@ -349,6 +430,93 @@ final class CommercialPrequalificationStore
             $actual = isset($grouped[$name]) ? array_column($grouped[$name], 1) : null;
             if ($actual !== $cols) {
                 throw new \RuntimeException('Incompatible prequalification schema.');
+            }
+            $expectedNonUnique = $name === 'PRIMARY' ? 0 : 1;
+            foreach ($grouped[$name] as $entry) {
+                if ($entry[2] !== $expectedNonUnique || $entry[3] !== null) {
+                    throw new \RuntimeException('Incompatible prequalification schema.');
+                }
+            }
+        }
+        // Unexpected UNIQUE indexes are rejected: prodUpsert relies on
+        // ON DUPLICATE KEY UPDATE firing on the identity primary key, and
+        // an accidental extra unique key could update another identity's
+        // row (identity is excluded from the update list). Extra
+        // non-unique indexes remain tolerated.
+        foreach ($grouped as $name => $entries) {
+            if (!isset(self::INDEXES[$name]) && ($entries[0][2] ?? -1) === 0) {
+                throw new \RuntimeException('Incompatible prequalification schema: unexpected unique index.');
+            }
+        }
+    }
+
+    /**
+     * information_schema.COLUMNS comparison + SHOW CREATE TABLE check
+     * for the MariaDB JSON representation of `reasons`. MariaDB 11.x is
+     * the supported target; the native-`json` type branch below is
+     * retained for MySQL portability but is unverified there (this
+     * repo runs MariaDB only).
+     */
+    private function verifyColumnDefinitions(object $db, string $table): void
+    {
+        $rows = $db->get_results($db->prepare(
+            'SELECT COLUMN_NAME, ORDINAL_POSITION, COLUMN_TYPE, DATA_TYPE, IS_NULLABLE, '
+            . 'CHARACTER_SET_NAME, COLLATION_NAME FROM information_schema.COLUMNS '
+            . 'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s ORDER BY ORDINAL_POSITION ASC',
+            $table), ARRAY_A);
+        if (!is_array($rows) || (string) ($db->last_error ?? '') !== '') {
+            throw new \RuntimeException('Prequalification schema metadata read failed.');
+        }
+        $names = array_map(static fn($row): string => (string) ($row['COLUMN_NAME'] ?? ''), $rows);
+        if ($names !== self::COLUMNS) {
+            throw new \RuntimeException('Incompatible prequalification schema.');
+        }
+        $reasonsIsLongtext = false;
+        foreach ($rows as $row) {
+            $name = (string) ($row['COLUMN_NAME'] ?? '');
+            [$type, $nullable, $charset, $collation] = self::EXPECTED_COLUMNS[$name];
+            $actualType = strtolower((string) ($row['COLUMN_TYPE'] ?? ''));
+            $actualDataType = strtolower((string) ($row['DATA_TYPE'] ?? ''));
+            if ($name === 'reasons' && ($actualType === 'json' || $actualDataType === 'json')) {
+                // Native JSON type (MySQL): charset/collation are reported
+                // null there, so accept before the charset comparison.
+                continue;
+            }
+            $actualCharset = ($row['CHARACTER_SET_NAME'] ?? null) === null ? null : strtolower((string) $row['CHARACTER_SET_NAME']);
+            $actualCollation = ($row['COLLATION_NAME'] ?? null) === null ? null : strtolower((string) $row['COLLATION_NAME']);
+            if ($actualCharset !== $charset || $actualCollation !== $collation) {
+                throw new \RuntimeException('Incompatible prequalification schema: charset mismatch.');
+            }
+            if (strtoupper((string) ($row['IS_NULLABLE'] ?? '')) !== $nullable) {
+                throw new \RuntimeException('Incompatible prequalification schema: column definition mismatch.');
+            }
+            if ($name === 'reasons') {
+                if ($actualType === 'longtext' || $actualDataType === 'longtext') {
+                    $reasonsIsLongtext = true;
+                    continue;
+                }
+                throw new \RuntimeException('Incompatible prequalification schema: reasons JSON definition mismatch.');
+            }
+            if ($name === 'evaluated_at') {
+                // Display width varies (MariaDB keeps bigint(20) unsigned,
+                // MySQL 8 reports bigint unsigned); pin only the type.
+                if (preg_match('/\Abigint(\(\d+\))? unsigned\z/D', $actualType) !== 1) {
+                    throw new \RuntimeException('Incompatible prequalification schema: column definition mismatch.');
+                }
+                continue;
+            }
+            if ($actualType !== $type) {
+                throw new \RuntimeException('Incompatible prequalification schema: column definition mismatch.');
+            }
+        }
+        if ($reasonsIsLongtext) {
+            $create = $db->get_row("SHOW CREATE TABLE `$table`", ARRAY_A);
+            if (!is_array($create) || (string) ($db->last_error ?? '') !== '') {
+                throw new \RuntimeException('Prequalification schema metadata read failed.');
+            }
+            $createSql = (string) ($create['Create Table'] ?? '');
+            if (preg_match('/json_valid\s*\(\s*`?reasons`?\s*\)/i', $createSql) !== 1) {
+                throw new \RuntimeException('Incompatible prequalification schema: reasons JSON definition mismatch.');
             }
         }
     }
@@ -1075,15 +1243,18 @@ final class CommercialPrequalificationStore
 
     /**
      * Production upsert, chunked at 100 rows per INSERT statement to bound
-     * statement size (packet/placeholder limits) for full batches. Uses the
-     * row-alias form (`VALUES (...) AS `baeval_new` ON DUPLICATE KEY UPDATE
-     * `col`=`baeval_new`.`col``) instead of the VALUES() update function,
-     * whose availability/compatibility varies across MariaDB/MySQL versions
-     * (alias form: MariaDB >= 10.6 / MySQL >= 8.0.20); the identity primary
-     * key is excluded from the update list, as before. On failure the thrown
+     * statement size (packet/placeholder limits) for full batches. Uses
+     * the `` `col`=VALUES(`col`) `` update syntax: MariaDB rejects the
+     * INSERT ... AS row-alias form, which is MySQL-only syntax,
+     * and wpdb exposes no supported way to toggle its current-query
+     * charset check around the INSERT. The identity primary key is
+     * excluded from the update list. On failure the thrown
      * RuntimeException surfaces that chunk's sanitized $db->last_error
-     * (control characters stripped, capped at 300 characters) so operators
-     * can discriminate write failures without leaking row data.
+     * (control characters stripped, capped at 300 characters, 'unknown'
+     * when empty) so operators can discriminate write failures. DB error
+     * text may include offending value bytes (hashes/catalog text, no
+     * customer data) and is only surfaced to authenticated operators
+     * (the ajax path returns an empty 503).
      */
     private function prodUpsert(array $rows): void
     {
@@ -1091,7 +1262,7 @@ final class CommercialPrequalificationStore
         $table = $this->resultTable();
         $columns = self::COLUMNS;
         $updates = implode(',', array_map(
-            static fn(string $c): string => "`$c`=`baeval_new`.`$c`", array_slice($columns, 1)));
+            static fn(string $c): string => "`$c`=VALUES(`$c`)", array_slice($columns, 1)));
         foreach (array_chunk($rows, 100) as $chunkRows) {
             $valueRows = [];
             $args = [];
@@ -1112,27 +1283,17 @@ final class CommercialPrequalificationStore
                 $valueRows[] = '(' . implode(',', $cells) . ')';
             }
             $sql = "INSERT INTO `$table` (`" . implode('`,`', $columns) . '`) VALUES '
-                . implode(',', $valueRows) . " AS `baeval_new` ON DUPLICATE KEY UPDATE $updates";
-            // Mixed-charset table (existing installs): wpdb resolves 'ascii'
-            // and would mangle/reject valid UTF-8 in this statement, which
-            // this store builds via prepare(); MariaDB still validates
-            // per-column charsets server-side. Bypass only around this INSERT.
-            $previousCheckCurrentQuery = $db->check_current_query ?? true;
-            $db->check_current_query = false;
-            try {
-                if ($args === []) {
-                    $result = $db->query($sql);
-                } else {
-                    $result = $db->query($db->prepare($sql, ...$args));
-                }
-                if ($result === false || $db->last_error !== '') {
-                    $detail = self::truncate(
-                        (string) preg_replace('/[\x00-\x1F\x7F]/', '', (string) ($db->last_error ?? '')), 300);
-                    throw new \RuntimeException(
-                        'Prequalification result write failed: ' . ($detail === '' ? 'unknown' : $detail));
-                }
-            } finally {
-                $db->check_current_query = $previousCheckCurrentQuery;
+                . implode(',', $valueRows) . " ON DUPLICATE KEY UPDATE $updates";
+            if ($args === []) {
+                $result = $db->query($sql);
+            } else {
+                $result = $db->query($db->prepare($sql, ...$args));
+            }
+            if ($result === false || $db->last_error !== '') {
+                $detail = self::truncate(
+                    (string) preg_replace('/[\x00-\x1F\x7F]/', '', (string) ($db->last_error ?? '')), 300);
+                throw new \RuntimeException(
+                    'Prequalification result write failed: ' . ($detail === '' ? 'unknown' : $detail));
             }
         }
     }

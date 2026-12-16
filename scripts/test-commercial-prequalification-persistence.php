@@ -262,6 +262,11 @@ foreach ([
 }
 ck(!str_contains($schema, 'CHARACTER SET ascii'), 'schemaSql contains no CHARACTER SET ascii (pure table-default charset)');
 ck(substr_count($schema, 'COLLATE utf8mb4_bin') === 5, 'schemaSql hash columns carry COLLATE utf8mb4_bin');
+ck(substr_count($schema, 'CHARACTER SET') === 1, 'schemaSql pins CHARACTER SET only in the table-default suffix (no per-column CHARACTER SET)');
+// $charsetCollate is deprecated/ignored: the pinned utf8mb4 suffix always wins.
+ck(Store::schemaSql('wp_bakata_prequal_result_v1') === $schema, 'schemaSql() without collate pins the same utf8mb4 suffix');
+ck(Store::schemaSql('wp_bakata_prequal_result_v1', 'DEFAULT CHARACTER SET ascii COLLATE ascii_general_ci') === $schema, 'schemaSql ignores a legacy/ascii $charsetCollate argument');
+ck(Store::schemaSql('wp_bakata_prequal_result_v1', 'nonsense value') === $schema, 'schemaSql ignores any $charsetCollate argument');
 $badTable = false;
 try {
     Store::schemaSql('bad;table');
@@ -535,9 +540,45 @@ final class PrequalFakeWpdb
 {
     public string $prefix = 'wp_';
     public string $last_error = '';
-    public bool $check_current_query = true;
+    // check_current_query is intentionally NOT a declared property:
+    // accesses route through __get/__set. This fake RECORDS AND APPLIES
+    // writes (needed for test setup/assertions) — unlike real wpdb,
+    // whose __set ignores writes to this flag. Assertions below prove
+    // production code never assigns it at all.
+    private bool $checkCurrentQueryValue = true;
+    /** @var list<mixed> every value assigned to check_current_query via __set. */
+    public array $checkCurrentQuerySets = [];
     /** @var list<bool> check_current_query observed at each query() call. */
     public array $checkCurrentQueryInQuery = [];
+
+    public function __get(string $name): mixed
+    {
+        if ($name === 'check_current_query') {
+            return $this->checkCurrentQueryValue;
+        }
+        return null;
+    }
+
+    public function __set(string $name, mixed $value): void
+    {
+        if ($name === 'check_current_query') {
+            $this->checkCurrentQuerySets[] = $value;
+            $this->checkCurrentQueryValue = (bool) $value;
+            return;
+        }
+        $this->$name = $value;
+    }
+
+    public function __isset(string $name): bool
+    {
+        return $name === 'check_current_query';
+    }
+
+    /** Clears the assignment recorder (for test-side setup writes). */
+    public function resetCheckCurrentQuerySets(): void
+    {
+        $this->checkCurrentQuerySets = [];
+    }
     /** When true, query() throws instead of returning. */
     public bool $throwOnQuery = false;
     /** When > 0, the Nth query() call (1-based) fails with $forcedLastError. */
@@ -547,8 +588,14 @@ final class PrequalFakeWpdb
     public array $queries = [];
     /** @var list<string> */
     public array $columns;
-    /** @var list<array{Key_name:string,Seq_in_index:int,Column_name:string}> */
+    /** @var list<array{Key_name:string,Seq_in_index:int,Column_name:string,Non_unique:int,Sub_part:?int}> */
     public array $indexRows;
+    /** When true, metadata reads (information_schema / SHOW CREATE) fail. */
+    public bool $metadataFails = false;
+    /** @var list<array>|null Override for information_schema.COLUMNS rows. */
+    public ?array $columnDefinitions = null;
+    /** Override for the SHOW CREATE TABLE sql; null means the exact MariaDB shape. */
+    public ?string $createTableSql = null;
 
     public function __construct(
         public bool $tableExists,
@@ -570,7 +617,7 @@ final class PrequalFakeWpdb
         ];
     }
 
-    /** @return list<array{Key_name:string,Seq_in_index:int,Column_name:string}> */
+    /** @return list<array{Key_name:string,Seq_in_index:int,Column_name:string,Non_unique:int,Sub_part:?int}> */
     public static function exactIndexRows(): array
     {
         $rows = [];
@@ -582,10 +629,57 @@ final class PrequalFakeWpdb
             'status_primary_reason' => ['status', 'primary_reason'],
         ] as $name => $cols) {
             foreach ($cols as $i => $col) {
-                $rows[] = ['Key_name' => $name, 'Seq_in_index' => $i + 1, 'Column_name' => $col];
+                $rows[] = [
+                    'Key_name' => $name, 'Seq_in_index' => $i + 1, 'Column_name' => $col,
+                    'Non_unique' => $name === 'PRIMARY' ? 0 : 1, 'Sub_part' => null,
+                ];
             }
         }
         return $rows;
+    }
+
+    /**
+     * Exact information_schema.COLUMNS rows for the pinned schema, in
+     * the MariaDB representation (reasons = longtext + json_valid CHECK).
+     *
+     * @return list<array{COLUMN_NAME:string,ORDINAL_POSITION:int,COLUMN_TYPE:string,DATA_TYPE:string,IS_NULLABLE:string,CHARACTER_SET_NAME:?string,COLLATION_NAME:?string}>
+     */
+    public static function exactColumnDefinitions(): array
+    {
+        $defs = [
+            // name, COLUMN_TYPE, DATA_TYPE, IS_NULLABLE, CHARACTER_SET_NAME, COLLATION_NAME
+            ['identity', 'char(64)', 'char', 'NO', 'utf8mb4', 'utf8mb4_bin'],
+            ['observed_at', 'char(24)', 'char', 'NO', 'utf8mb4', 'utf8mb4_bin'],
+            ['digest', 'char(64)', 'char', 'NO', 'utf8mb4', 'utf8mb4_bin'],
+            ['config_sha256', 'char(64)', 'char', 'NO', 'utf8mb4', 'utf8mb4_bin'],
+            ['status', 'varchar(24)', 'varchar', 'NO', 'utf8mb4', 'utf8mb4_unicode_ci'],
+            ['reasons', 'longtext', 'longtext', 'NO', 'utf8mb4', 'utf8mb4_bin'],
+            ['primary_reason', 'varchar(32)', 'varchar', 'YES', 'utf8mb4', 'utf8mb4_unicode_ci'],
+            ['category', 'varchar(512)', 'varchar', 'YES', 'utf8mb4', 'utf8mb4_unicode_ci'],
+            ['category_key', 'char(64)', 'char', 'YES', 'utf8mb4', 'utf8mb4_bin'],
+            ['provider_key', 'varchar(64)', 'varchar', 'YES', 'utf8mb4', 'utf8mb4_unicode_ci'],
+            ['rules_version', 'varchar(32)', 'varchar', 'NO', 'utf8mb4', 'utf8mb4_unicode_ci'],
+            ['evaluated_at', 'bigint unsigned', 'bigint', 'NO', null, null],
+            ['record_payload', 'longtext', 'longtext', 'NO', 'utf8mb4', 'utf8mb4_unicode_ci'],
+        ];
+        $rows = [];
+        foreach ($defs as $i => [$name, $type, $dataType, $nullable, $charset, $collation]) {
+            $rows[] = [
+                'COLUMN_NAME' => $name, 'ORDINAL_POSITION' => $i + 1, 'COLUMN_TYPE' => $type,
+                'DATA_TYPE' => $dataType, 'IS_NULLABLE' => $nullable,
+                'CHARACTER_SET_NAME' => $charset, 'COLLATION_NAME' => $collation,
+            ];
+        }
+        return $rows;
+    }
+
+    public static function exactCreateTableSql(): string
+    {
+        return "CREATE TABLE `wp_bakata_prequal_result_v1` (\n"
+            . "  `identity` char(64) COLLATE utf8mb4_bin NOT NULL,\n"
+            . "  `reasons` longtext NOT NULL CHECK (json_valid(`reasons`)),\n"
+            . "  `record_payload` longtext NOT NULL\n"
+            . ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci";
     }
 
     public function get_charset_collate(): string
@@ -647,6 +741,7 @@ final class PrequalFakeWpdb
 
     public function get_var(string $query): ?string
     {
+        $this->last_error = '';
         if (str_contains($query, 'SHOW TABLES LIKE')) {
             return $this->tableExists ? $this->resultTable() : null;
         }
@@ -655,20 +750,41 @@ final class PrequalFakeWpdb
 
     public function get_row(string $query, mixed $output = null): ?array
     {
+        if (str_contains($query, 'SHOW CREATE TABLE')) {
+            if ($this->metadataFails) {
+                $this->last_error = 'Simulated metadata failure';
+                return null;
+            }
+            $this->last_error = '';
+            return ['Table' => $this->resultTable(), 'Create Table' => $this->createTableSql ?? self::exactCreateTableSql()];
+        }
         if (str_contains($query, 'SHOW TABLE STATUS')) {
+            $this->last_error = '';
             return ['Name' => $this->resultTable(), 'Engine' => $this->engine];
         }
+        $this->last_error = '';
         return null;
     }
 
     public function get_results(string $query, mixed $output = null): ?array
     {
+        if (stripos($query, 'information_schema.COLUMNS') !== false) {
+            if ($this->metadataFails) {
+                $this->last_error = 'Simulated metadata failure';
+                return null;
+            }
+            $this->last_error = '';
+            return $this->columnDefinitions ?? self::exactColumnDefinitions();
+        }
         if (str_contains($query, 'SHOW COLUMNS FROM')) {
+            $this->last_error = '';
             return array_map(static fn(string $field): array => ['Field' => $field], $this->columns);
         }
         if (str_contains($query, 'SHOW INDEX FROM')) {
+            $this->last_error = '';
             return $this->indexRows;
         }
+        $this->last_error = '';
         return null;
     }
 
@@ -703,8 +819,135 @@ $absentDb = new PrequalFakeWpdb(false);
 (new Store($absentDb))->install();
 ck($absentDb->createCount() === 1, 'install() issues CREATE exactly once when the table is absent');
 ck(str_contains($absentDb->queries[0] ?? '', 'CREATE TABLE IF NOT EXISTS `wp_bakata_prequal_result_v1`'), 'absent-table CREATE targets the result table');
+ck(str_contains($absentDb->queries[0] ?? '', ') ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci'), 'absent-table CREATE pins the utf8mb4 table default (no $wpdb collate)');
 ck($absentDb->checkCurrentQueryInQuery === [true], 'install() CREATE stays checked (no check_current_query bypass)');
-ck($absentDb->check_current_query === true, 'install() leaves check_current_query unchanged');
+ck($absentDb->check_current_query === true && $absentDb->checkCurrentQuerySets === [], 'install() never assigns check_current_query');
+
+// --- install() verification v2: charset mismatch (legacy mixed table) -------
+$charsetDb = new PrequalFakeWpdb(true);
+$charsetDefs = PrequalFakeWpdb::exactColumnDefinitions();
+foreach ($charsetDefs as &$def) {
+    if ($def['COLUMN_NAME'] === 'status') {
+        $def['CHARACTER_SET_NAME'] = 'ascii';
+        $def['COLLATION_NAME'] = 'ascii_general_ci';
+    }
+}
+unset($def);
+$charsetDb->columnDefinitions = $charsetDefs;
+$charsetMessage = null;
+try {
+    (new Store($charsetDb))->install();
+} catch (RuntimeException $e) {
+    $charsetMessage = $e->getMessage();
+}
+ck($charsetMessage === 'Incompatible prequalification schema: charset mismatch.', 'legacy mixed-charset table fails verification with the distinct charset message');
+ck($charsetDb->createCount() === 0, 'charset mismatch issues no CREATE');
+
+// --- install() verification v2: metadata failure is a distinct message ------
+$metadataDb = new PrequalFakeWpdb(true);
+$metadataDb->metadataFails = true;
+$metadataMessage = null;
+try {
+    (new Store($metadataDb))->install();
+} catch (RuntimeException $e) {
+    $metadataMessage = $e->getMessage();
+}
+ck($metadataMessage === 'Prequalification schema metadata read failed.', 'metadata query failure throws the distinct metadata message');
+ck($metadataMessage !== 'Incompatible prequalification schema.', 'metadata failure is not conflated with an incompatible schema');
+
+// --- install() verification v2: reasons JSON definition ---------------------
+$reasonsDb = new PrequalFakeWpdb(true);
+$reasonsDb->createTableSql = "CREATE TABLE `wp_bakata_prequal_result_v1` (`reasons` longtext NOT NULL) ENGINE=InnoDB";
+$reasonsMessage = null;
+try {
+    (new Store($reasonsDb))->install();
+} catch (RuntimeException $e) {
+    $reasonsMessage = $e->getMessage();
+}
+ck($reasonsMessage === 'Incompatible prequalification schema: reasons JSON definition mismatch.', 'longtext reasons without json_valid CHECK fails with the distinct reasons message');
+
+// --- install() verification v2: index uniqueness / prefix length ------------
+$indexDb = new PrequalFakeWpdb(true);
+$badIndexRows = PrequalFakeWpdb::exactIndexRows();
+$badIndexRows[1]['Sub_part'] = 24;
+$indexDb->indexRows = $badIndexRows;
+$indexMessage = null;
+try {
+    (new Store($indexDb))->install();
+} catch (RuntimeException $e) {
+    $indexMessage = $e->getMessage();
+}
+ck($indexMessage === 'Incompatible prequalification schema.', 'index prefix length (Sub_part not null) fails closed as incompatible');
+
+// --- install() verification v2: unexpected UNIQUE index rejected ------------
+// prodUpsert relies on ON DUPLICATE KEY UPDATE firing on the identity PK;
+// an accidental extra UNIQUE key could update another identity's row.
+$uniqueDb = new PrequalFakeWpdb(true);
+$uniqueIndexRows = PrequalFakeWpdb::exactIndexRows();
+$uniqueIndexRows[] = ['Key_name' => 'bogus_unique', 'Seq_in_index' => 1, 'Column_name' => 'sku', 'Non_unique' => 0, 'Sub_part' => null];
+$uniqueDb->indexRows = $uniqueIndexRows;
+$uniqueMessage = null;
+try {
+    (new Store($uniqueDb))->install();
+} catch (RuntimeException $e) {
+    $uniqueMessage = $e->getMessage();
+}
+ck($uniqueMessage === 'Incompatible prequalification schema: unexpected unique index.', 'unexpected UNIQUE index fails closed with its distinct message');
+ck($uniqueDb->createCount() === 0, 'unexpected unique index issues no CREATE');
+
+// --- install() verification v2: expected index with wrong uniqueness --------
+$nonUniqueDb = new PrequalFakeWpdb(true);
+$wrongUniqueRows = PrequalFakeWpdb::exactIndexRows();
+foreach ($wrongUniqueRows as &$idxRow) {
+    if (($idxRow['Key_name'] ?? '') === 'status_category') {
+        $idxRow['Non_unique'] = 0;
+    }
+}
+unset($idxRow);
+$nonUniqueDb->indexRows = $wrongUniqueRows;
+$nonUniqueMessage = null;
+try {
+    (new Store($nonUniqueDb))->install();
+} catch (RuntimeException $e) {
+    $nonUniqueMessage = $e->getMessage();
+}
+ck($nonUniqueMessage === 'Incompatible prequalification schema.', 'expected index with wrong uniqueness fails closed as incompatible');
+
+// --- install() verification v2: extra NON-unique index tolerated ------------
+$extraDb = new PrequalFakeWpdb(true);
+$extraIndexRows = PrequalFakeWpdb::exactIndexRows();
+$extraIndexRows[] = ['Key_name' => 'extra_lookup', 'Seq_in_index' => 1, 'Column_name' => 'status', 'Non_unique' => 1, 'Sub_part' => null];
+$extraDb->indexRows = $extraIndexRows;
+$extraThrew = false;
+try {
+    (new Store($extraDb))->install();
+} catch (RuntimeException) {
+    $extraThrew = true;
+}
+ck(!$extraThrew && $extraDb->createCount() === 0, 'extra non-unique index tolerated, no CREATE');
+
+// --- install() verification v2: native json reasons type accepted -----------
+// (MySQL reports NULL charset/collation for json columns; the branch must
+// accept before the charset comparison. MariaDB target uses longtext.)
+$jsonDb = new PrequalFakeWpdb(true);
+$jsonDefs = PrequalFakeWpdb::exactColumnDefinitions();
+foreach ($jsonDefs as &$jdef) {
+    if ($jdef['COLUMN_NAME'] === 'reasons') {
+        $jdef['COLUMN_TYPE'] = 'json';
+        $jdef['DATA_TYPE'] = 'json';
+        $jdef['CHARACTER_SET_NAME'] = null;
+        $jdef['COLLATION_NAME'] = null;
+    }
+}
+unset($jdef);
+$jsonDb->columnDefinitions = $jsonDefs;
+$jsonThrew = false;
+try {
+    (new Store($jsonDb))->install();
+} catch (RuntimeException) {
+    $jsonThrew = true;
+}
+ck(!$jsonThrew && $jsonDb->createCount() === 0, 'native json reasons type accepted without CREATE');
 echo "install PASS\n";
 
 // --- prodUpsert() against the fake $wpdb (upsert seam omitted) --------------
@@ -791,11 +1034,11 @@ $upsertStmts = $prodDb->upsertQueries();
 ck(count($upsertStmts) === 3, '250-row prod upsert produces 3 INSERT statements');
 $chunkSizes = [];
 foreach ($upsertStmts as $stmt) {
-    ck(str_contains($stmt, ' AS `baeval_new` ON DUPLICATE KEY UPDATE '), 'prod upsert uses the row-alias form');
-    ck(!str_contains($stmt, 'VALUES('), 'prod upsert uses no VALUES() update function');
-    ck(str_contains($stmt, '`observed_at`=`baeval_new`.`observed_at`'), 'alias form updates observed_at');
-    ck(str_contains($stmt, '`record_payload`=`baeval_new`.`record_payload`'), 'alias form updates record_payload');
-    ck(!str_contains($stmt, '`identity`=`baeval_new`'), 'alias form leaves the identity PK out of the update list');
+    ck(str_contains($stmt, '=VALUES('), 'prod upsert uses VALUES() update syntax (MariaDB-compatible)');
+    ck(!str_contains($stmt, 'baeval_new'), 'prod upsert uses no MySQL-only row alias');
+    ck(str_contains($stmt, '`observed_at`=VALUES(`observed_at`)'), 'VALUES() form updates observed_at');
+    ck(str_contains($stmt, '`record_payload`=VALUES(`record_payload`)'), 'VALUES() form updates record_payload');
+    ck(!str_contains($stmt, '`identity`=VALUES('), 'VALUES() form leaves the identity PK out of the update list');
     $inStmt = 0;
     foreach ($upsertIds as $uid) {
         if (str_contains($stmt, "'" . $uid . "'")) {
@@ -805,9 +1048,10 @@ foreach ($upsertStmts as $stmt) {
     $chunkSizes[] = $inStmt;
 }
 ck($chunkSizes === [100, 100, 50], 'prod upsert chunks 250 rows as 100/100/50');
-ck($prodDb->checkCurrentQueryInQuery === [false, false, false], 'prod upsert sets check_current_query=false during each chunk INSERT');
-ck($prodDb->check_current_query === true, 'prod upsert restores prior check_current_query=true after success');
-echo "prod upsert chunking + alias shape PASS\n";
+ck($prodDb->checkCurrentQueryInQuery === [true, true, true], 'prod upsert never lowers check_current_query during chunk INSERTs');
+ck($prodDb->check_current_query === true && $prodDb->checkCurrentQuerySets === [], 'prod upsert assigns check_current_query zero times (wpdb __set ignores it)');
+ck(!str_contains($storeSource, 'check_current_query') && !str_contains($storeSource, 'baeval_new'), 'store source contains no flag assignment and no row alias');
+echo "prod upsert chunking + VALUES() shape PASS\n";
 
 $failDb = new PrequalFakeWpdb(true);
 $failDb->failOnQueryNumber = 1;
@@ -818,8 +1062,8 @@ ck(prodUpsertFailure($failDb, prodUpsertSingleRowCatalog('data-too-long'), $fail
     'prod upsert surfaces the sanitized last_error');
 ck($failResults->checkpointSaves === 0 && $failResults->checkpoint === null, 'failed prod upsert saves no checkpoint');
 ck(count($failDb->upsertQueries()) === 1);
-ck($failDb->checkCurrentQueryInQuery === [false], 'failed prod upsert ran with check_current_query=false');
-ck($failDb->check_current_query === true, 'failed prod upsert restores prior check_current_query=true after failure');
+ck($failDb->checkCurrentQueryInQuery === [true], 'failed prod upsert ran with the initial check_current_query value');
+ck($failDb->check_current_query === true && $failDb->checkCurrentQuerySets === [], 'failed prod upsert assigns check_current_query zero times');
 
 $controlDb = new PrequalFakeWpdb(true);
 $controlDb->failOnQueryNumber = 1;
@@ -852,20 +1096,24 @@ ck(count($chunkFailDb->upsertQueries()) === 2, 'chunk failure stops after the fa
 ck($chunkFailResults->checkpointSaves === 0 && $chunkFailResults->checkpoint === null, 'chunk failure saves no checkpoint');
 echo "prod upsert failure surfacing PASS\n";
 
-// --- prodUpsert check_current_query scoped bypass ---------------------------
+// --- prodUpsert never touches check_current_query ---------------------------
+// Real wpdb::__set explicitly ignores writes to this property, so the
+// #748 bypass was a no-op in WordPress. Production code must assign it
+// zero times, whatever the prior value is.
 $bypassDb = new PrequalFakeWpdb(true);
 $bypassDb->check_current_query = false;
-makeProdUpsertStore($bypassDb, prodUpsertSingleRowCatalog('bypass-prior-false'), new PrequalFakeResults())->runAll();
-ck($bypassDb->checkCurrentQueryInQuery === [false], 'prod upsert sets check_current_query=false during INSERT (prior false)');
-ck($bypassDb->check_current_query === false, 'prod upsert restores prior check_current_query=false after success');
+$bypassDb->resetCheckCurrentQuerySets(); // discard the test-side setup write
+makeProdUpsertStore($bypassDb, prodUpsertSingleRowCatalog('prior-false'), new PrequalFakeResults())->runAll();
+ck($bypassDb->checkCurrentQueryInQuery === [false], 'prior-false value is observed untouched during INSERT (no assignment)');
+ck($bypassDb->check_current_query === false && $bypassDb->checkCurrentQuerySets === [], 'prod upsert leaves a prior-false check_current_query exactly as found');
 
 $throwDb = new PrequalFakeWpdb(true);
 $throwDb->throwOnQuery = true;
 $throwResults = new PrequalFakeResults();
-ck(prodUpsertFailure($throwDb, prodUpsertSingleRowCatalog('bypass-throw'), $throwResults)
+ck(prodUpsertFailure($throwDb, prodUpsertSingleRowCatalog('throw'), $throwResults)
     === 'Simulated query exception', 'query exception propagates from prod upsert');
-ck($throwDb->checkCurrentQueryInQuery === [false], 'throwing query ran with check_current_query=false');
-ck($throwDb->check_current_query === true, 'prod upsert restores check_current_query=true even when query() throws');
+ck($throwDb->checkCurrentQueryInQuery === [true], 'throwing query ran with the initial check_current_query value');
+ck($throwDb->check_current_query === true && $throwDb->checkCurrentQuerySets === [], 'prod upsert assigns check_current_query zero times even when query() throws');
 ck($throwResults->checkpointSaves === 0 && $throwResults->checkpoint === null, 'throwing prod upsert saves no checkpoint');
 
 // Args-empty branch (all columns NULL -> no prepare args) via reflection.
@@ -873,8 +1121,8 @@ $emptyArgsDb = new PrequalFakeWpdb(true);
 $emptyRow = array_map(static fn(mixed $v): mixed => null, Store::rowFromRecord([]));
 $prodUpsertMethod = new ReflectionMethod(Store::class, 'prodUpsert');
 $prodUpsertMethod->invoke(new Store($emptyArgsDb), [$emptyRow]);
-ck($emptyArgsDb->checkCurrentQueryInQuery === [false], 'args-empty prod upsert sets check_current_query=false during INSERT');
-ck($emptyArgsDb->check_current_query === true, 'args-empty prod upsert restores check_current_query=true after success');
-echo "prod upsert check_current_query bypass PASS\n";
+ck($emptyArgsDb->checkCurrentQueryInQuery === [true], 'args-empty prod upsert runs with the initial check_current_query value');
+ck($emptyArgsDb->check_current_query === true && $emptyArgsDb->checkCurrentQuerySets === [], 'args-empty prod upsert assigns check_current_query zero times');
+echo "prod upsert never touches check_current_query PASS\n";
 
 echo "Commercial prequalification persistence PASS (" . $GLOBALS['ck_count'] . " assertions)\n";
