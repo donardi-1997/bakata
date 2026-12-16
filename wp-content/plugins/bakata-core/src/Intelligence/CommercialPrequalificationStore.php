@@ -282,15 +282,15 @@ final class CommercialPrequalificationStore
         $collate = trim($charsetCollate);
         $suffix = $collate === '' ? '' : ' ' . $collate;
         return "CREATE TABLE IF NOT EXISTS `$table` ("
-            . "identity CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, "
-            . "observed_at CHAR(24) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, "
-            . "digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, "
-            . "config_sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, "
+            . "identity CHAR(64) COLLATE utf8mb4_bin NOT NULL, "
+            . "observed_at CHAR(24) COLLATE utf8mb4_bin NOT NULL, "
+            . "digest CHAR(64) COLLATE utf8mb4_bin NOT NULL, "
+            . "config_sha256 CHAR(64) COLLATE utf8mb4_bin NOT NULL, "
             . "status VARCHAR(24) NOT NULL, "
             . "reasons JSON NOT NULL, "
             . "primary_reason VARCHAR(32) NULL, "
             . "category VARCHAR(512) NULL, "
-            . "category_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL, "
+            . "category_key CHAR(64) COLLATE utf8mb4_bin NULL, "
             . "provider_key VARCHAR(64) NULL, "
             . "rules_version VARCHAR(32) NOT NULL, "
             . "evaluated_at BIGINT UNSIGNED NOT NULL, "
@@ -1113,16 +1113,26 @@ final class CommercialPrequalificationStore
             }
             $sql = "INSERT INTO `$table` (`" . implode('`,`', $columns) . '`) VALUES '
                 . implode(',', $valueRows) . " AS `baeval_new` ON DUPLICATE KEY UPDATE $updates";
-            if ($args === []) {
-                $result = $db->query($sql);
-            } else {
-                $result = $db->query($db->prepare($sql, ...$args));
-            }
-            if ($result === false || $db->last_error !== '') {
-                $detail = self::truncate(
-                    (string) preg_replace('/[\x00-\x1F\x7F]/', '', (string) ($db->last_error ?? '')), 300);
-                throw new \RuntimeException(
-                    'Prequalification result write failed: ' . ($detail === '' ? 'unknown' : $detail));
+            // Mixed-charset table (existing installs): wpdb resolves 'ascii'
+            // and would mangle/reject valid UTF-8 in this statement, which
+            // this store builds via prepare(); MariaDB still validates
+            // per-column charsets server-side. Bypass only around this INSERT.
+            $previousCheckCurrentQuery = $db->check_current_query ?? true;
+            $db->check_current_query = false;
+            try {
+                if ($args === []) {
+                    $result = $db->query($sql);
+                } else {
+                    $result = $db->query($db->prepare($sql, ...$args));
+                }
+                if ($result === false || $db->last_error !== '') {
+                    $detail = self::truncate(
+                        (string) preg_replace('/[\x00-\x1F\x7F]/', '', (string) ($db->last_error ?? '')), 300);
+                    throw new \RuntimeException(
+                        'Prequalification result write failed: ' . ($detail === '' ? 'unknown' : $detail));
+                }
+            } finally {
+                $db->check_current_query = $previousCheckCurrentQuery;
             }
         }
     }

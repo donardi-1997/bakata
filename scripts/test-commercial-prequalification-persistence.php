@@ -238,15 +238,15 @@ ck(str_contains($storeSource, "preg_replace('/[\\x00-\\x1F\\x7F]/', '', \$e->get
 
 $schema = Store::schemaSql('wp_bakata_prequal_result_v1', 'DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
 foreach ([
-    'identity CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
-    'observed_at CHAR(24) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
-    'digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
-    'config_sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+    'identity CHAR(64) COLLATE utf8mb4_bin NOT NULL',
+    'observed_at CHAR(24) COLLATE utf8mb4_bin NOT NULL',
+    'digest CHAR(64) COLLATE utf8mb4_bin NOT NULL',
+    'config_sha256 CHAR(64) COLLATE utf8mb4_bin NOT NULL',
     'status VARCHAR(24) NOT NULL',
     'reasons JSON NOT NULL',
     'primary_reason VARCHAR(32) NULL',
     'category VARCHAR(512) NULL',
-    'category_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL',
+    'category_key CHAR(64) COLLATE utf8mb4_bin NULL',
     'provider_key VARCHAR(64) NULL',
     'rules_version VARCHAR(32) NOT NULL',
     'evaluated_at BIGINT UNSIGNED NOT NULL',
@@ -260,6 +260,8 @@ foreach ([
 ] as $needle) {
     ck(str_contains($schema, $needle), 'schema contains: ' . $needle);
 }
+ck(!str_contains($schema, 'CHARACTER SET ascii'), 'schemaSql contains no CHARACTER SET ascii (pure table-default charset)');
+ck(substr_count($schema, 'COLLATE utf8mb4_bin') === 5, 'schemaSql hash columns carry COLLATE utf8mb4_bin');
 $badTable = false;
 try {
     Store::schemaSql('bad;table');
@@ -533,6 +535,11 @@ final class PrequalFakeWpdb
 {
     public string $prefix = 'wp_';
     public string $last_error = '';
+    public bool $check_current_query = true;
+    /** @var list<bool> check_current_query observed at each query() call. */
+    public array $checkCurrentQueryInQuery = [];
+    /** When true, query() throws instead of returning. */
+    public bool $throwOnQuery = false;
     /** When > 0, the Nth query() call (1-based) fails with $forcedLastError. */
     public int $failOnQueryNumber = 0;
     public string $forcedLastError = '';
@@ -614,7 +621,11 @@ final class PrequalFakeWpdb
 
     public function query(string $query): int|false
     {
+        $this->checkCurrentQueryInQuery[] = $this->check_current_query;
         $this->queries[] = $query;
+        if ($this->throwOnQuery) {
+            throw new RuntimeException('Simulated query exception');
+        }
         if ($this->failOnQueryNumber > 0 && count($this->queries) === $this->failOnQueryNumber) {
             $this->last_error = $this->forcedLastError;
             return false;
@@ -692,6 +703,8 @@ $absentDb = new PrequalFakeWpdb(false);
 (new Store($absentDb))->install();
 ck($absentDb->createCount() === 1, 'install() issues CREATE exactly once when the table is absent');
 ck(str_contains($absentDb->queries[0] ?? '', 'CREATE TABLE IF NOT EXISTS `wp_bakata_prequal_result_v1`'), 'absent-table CREATE targets the result table');
+ck($absentDb->checkCurrentQueryInQuery === [true], 'install() CREATE stays checked (no check_current_query bypass)');
+ck($absentDb->check_current_query === true, 'install() leaves check_current_query unchanged');
 echo "install PASS\n";
 
 // --- prodUpsert() against the fake $wpdb (upsert seam omitted) --------------
@@ -792,6 +805,8 @@ foreach ($upsertStmts as $stmt) {
     $chunkSizes[] = $inStmt;
 }
 ck($chunkSizes === [100, 100, 50], 'prod upsert chunks 250 rows as 100/100/50');
+ck($prodDb->checkCurrentQueryInQuery === [false, false, false], 'prod upsert sets check_current_query=false during each chunk INSERT');
+ck($prodDb->check_current_query === true, 'prod upsert restores prior check_current_query=true after success');
 echo "prod upsert chunking + alias shape PASS\n";
 
 $failDb = new PrequalFakeWpdb(true);
@@ -803,6 +818,8 @@ ck(prodUpsertFailure($failDb, prodUpsertSingleRowCatalog('data-too-long'), $fail
     'prod upsert surfaces the sanitized last_error');
 ck($failResults->checkpointSaves === 0 && $failResults->checkpoint === null, 'failed prod upsert saves no checkpoint');
 ck(count($failDb->upsertQueries()) === 1);
+ck($failDb->checkCurrentQueryInQuery === [false], 'failed prod upsert ran with check_current_query=false');
+ck($failDb->check_current_query === true, 'failed prod upsert restores prior check_current_query=true after failure');
 
 $controlDb = new PrequalFakeWpdb(true);
 $controlDb->failOnQueryNumber = 1;
@@ -834,5 +851,30 @@ ck(prodUpsertFailure($chunkFailDb, $upsertCatalog, $chunkFailResults)
 ck(count($chunkFailDb->upsertQueries()) === 2, 'chunk failure stops after the failing statement');
 ck($chunkFailResults->checkpointSaves === 0 && $chunkFailResults->checkpoint === null, 'chunk failure saves no checkpoint');
 echo "prod upsert failure surfacing PASS\n";
+
+// --- prodUpsert check_current_query scoped bypass ---------------------------
+$bypassDb = new PrequalFakeWpdb(true);
+$bypassDb->check_current_query = false;
+makeProdUpsertStore($bypassDb, prodUpsertSingleRowCatalog('bypass-prior-false'), new PrequalFakeResults())->runAll();
+ck($bypassDb->checkCurrentQueryInQuery === [false], 'prod upsert sets check_current_query=false during INSERT (prior false)');
+ck($bypassDb->check_current_query === false, 'prod upsert restores prior check_current_query=false after success');
+
+$throwDb = new PrequalFakeWpdb(true);
+$throwDb->throwOnQuery = true;
+$throwResults = new PrequalFakeResults();
+ck(prodUpsertFailure($throwDb, prodUpsertSingleRowCatalog('bypass-throw'), $throwResults)
+    === 'Simulated query exception', 'query exception propagates from prod upsert');
+ck($throwDb->checkCurrentQueryInQuery === [false], 'throwing query ran with check_current_query=false');
+ck($throwDb->check_current_query === true, 'prod upsert restores check_current_query=true even when query() throws');
+ck($throwResults->checkpointSaves === 0 && $throwResults->checkpoint === null, 'throwing prod upsert saves no checkpoint');
+
+// Args-empty branch (all columns NULL -> no prepare args) via reflection.
+$emptyArgsDb = new PrequalFakeWpdb(true);
+$emptyRow = array_map(static fn(mixed $v): mixed => null, Store::rowFromRecord([]));
+$prodUpsertMethod = new ReflectionMethod(Store::class, 'prodUpsert');
+$prodUpsertMethod->invoke(new Store($emptyArgsDb), [$emptyRow]);
+ck($emptyArgsDb->checkCurrentQueryInQuery === [false], 'args-empty prod upsert sets check_current_query=false during INSERT');
+ck($emptyArgsDb->check_current_query === true, 'args-empty prod upsert restores check_current_query=true after success');
+echo "prod upsert check_current_query bypass PASS\n";
 
 echo "Commercial prequalification persistence PASS (" . $GLOBALS['ck_count'] . " assertions)\n";
