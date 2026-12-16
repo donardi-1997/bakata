@@ -4,10 +4,14 @@ require __DIR__.'/../infra/research-worker/live-catalog-credential.php';
 define('DB_NAME','research');define('DB_HOST','127.0.0.1:3306');define('ARRAY_A','ARRAY_A');
 function ck($v){if(!$v)throw new RuntimeException('Credential delivery test failed');}
 function blocked(callable $f){try{$f();}catch(RuntimeException $e){return;}throw new RuntimeException('Expected rejection');}
-$ref=str_repeat('a',64);$token='fixture-token-canary';
-$raw=json_encode(['schema'=>'bakata-dropify-live-page-credential-v1','store_id'=>'7','binding_ref'=>$ref,'token'=>$token],JSON_UNESCAPED_SLASHES);
-ck(bakata_live_credential_frame($raw,'7',$ref)===$token);
-foreach ([$raw.' ',str_replace('"store_id":"7"','"store_id":"8"',$raw),str_replace($ref,str_repeat('b',64),$raw),str_replace($token,'bad token',$raw),str_replace('"token":','"token":"duplicate","token":',$raw),str_repeat('a',4097)] as $bad) blocked(fn()=>bakata_live_credential_frame($bad,'7',$ref));
+$ref=str_repeat('a',64);$prov=str_repeat('c',64);$token='fixture-token-canary';
+$raw=json_encode(['schema'=>'bakata-dropify-live-page-credential-v2','store_id'=>'7','binding_ref'=>$ref,'provenance_ref'=>$prov,'token'=>$token],JSON_UNESCAPED_SLASHES);
+ck(bakata_live_credential_frame($raw,'7',$prov)===$token);
+// Provenance is checked against the ledger; the secret binding is a
+// separate commitment and is never compared with the provenance hash.
+ck(bakata_live_credential_frame(str_replace($ref,str_repeat('b',64),$raw),'7',$prov)===$token);
+foreach ([$raw.' ',str_replace('"store_id":"7"','"store_id":"8"',$raw),str_replace($prov,str_repeat('d',64),$raw),str_replace($ref,'short',$raw),str_replace('"schema":"bakata-dropify-live-page-credential-v2"','"schema":"bakata-dropify-live-page-credential-v1"',$raw),str_replace($token,'bad token',$raw),str_replace('"token":','"token":"duplicate","token":',$raw),str_repeat('a',4097)] as $bad) blocked(fn()=>bakata_live_credential_frame($bad,'7',$prov));
+blocked(fn()=>bakata_live_credential_frame($raw,'7',str_repeat('d',64)));
 class TestDb {
     public $prefix='wp_';public $last_error='';public $rows=[];public $writes=0;public $suppressed=false;
     function suppress_errors($v){$old=$this->suppressed;$this->suppressed=$v;return $old;}

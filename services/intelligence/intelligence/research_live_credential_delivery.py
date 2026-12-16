@@ -3,16 +3,30 @@
 Only the reviewed controller may supply the SDK client and isolated
 invocation. The invocation receives a bounded frame for stdin, never argv,
 environment, a disk exchange, or logging. Do not expose the callback publicly.
+
+Two commitments are checked independently at delivery time and neither hash
+accredits the other:
+
+- provenance: the ledger plan's PRISTINE/sweep ``source_ref`` (the digest
+  re-verified by ``verify_pristine_claim``/``verify_sweep_claim``), linked to
+  the window admission's plan;
+- credential: ``binding_ref(SecretBinding)`` plus the exact provider store,
+  linked to the admission written by the controller.
+
+The admission is the same durable document the worker re-verifies against the
+reserved ledger before any secret is read.
 """
 from dataclasses import asdict
 import hashlib
 import json
+import re
 import time
 
 from .research_credentials import SecretBinding, load_pinned
 from .research_live_pilot import PilotLedger
 
-FRAME_SCHEMA = "bakata-dropify-live-page-credential-v1"
+FRAME_SCHEMA = "bakata-dropify-live-page-credential-v2"
+ADMISSION_SCHEMA = "bakata-census-window-admission-v3"
 
 
 def binding_ref(binding):
@@ -21,21 +35,50 @@ def binding_ref(binding):
     return hashlib.sha256(json.dumps(asdict(binding),sort_keys=True,separators=(",",":")).encode()).hexdigest()
 
 
-def delivery(ledger, binding, client, invoke, *, clock=time.time):
+def provenance_ref(value):
+    """PRISTINE/sweep provenance commitment; never a secret binding."""
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise ValueError("Provenance reference required")
+    return value
+
+
+def _admission(value):
+    """Only the four fields delivery itself consumes, strictly typed."""
+    if (not isinstance(value, dict) or value.get("schema") != ADMISSION_SCHEMA
+            or not isinstance(value.get("plan"), dict)
+            or not isinstance(value.get("credential_ref"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", value["credential_ref"])
+            or not isinstance(value.get("credential_store"), str)
+            or not re.fullmatch(r"[1-9][0-9]{0,9}", value["credential_store"])):
+        raise ValueError("Verified window admission required")
+    return value
+
+
+def delivery(ledger, binding, client, invoke, *, admission, clock=time.time):
     """Return a launch_page callback bound to the authorized ledger and secret.
 
     Client must be regional, no retries or debug logging; invoke must use
     private stdin, a fixed image and independently verified egress/deadline.
-    A secret or invocation failure retains the reservation. No fallback.
+    The admission must be the worker-verified window admission whose plan
+    equals the reserved ledger plan. A secret or invocation failure retains
+    the reservation. No fallback.
     """
     if type(ledger) is not PilotLedger or type(binding) is not SecretBinding:
         raise ValueError("Dedicated pilot ledger and secret binding required")
-    ref = binding_ref(binding)
+    admitted = _admission(admission)
+    plan = admitted["plan"]
+    provenance = provenance_ref(plan.get("source_ref"))
+    credential = binding_ref(binding)
     def reserved(scope):
         with ledger._txn():
             state, page = ledger._reservation(scope,"reserved")
             now = int(clock())
-            if (state["source_ref"] != ref or state["store"] != binding.store
+            if (state["source_ref"] != provenance
+                    or state["store"] != plan.get("store")
+                    or state["store"] != binding.store
+                    or plan.get("store") != binding.store
+                    or admitted["credential_ref"] != credential
+                    or admitted["credential_store"] != binding.store
                     or not page["reserved_at"] <= now < state["until"]
                     or now-page["reserved_at"] > 45):
                 raise ValueError("Credential scope not authorized")
@@ -46,13 +89,14 @@ def delivery(ledger, binding, client, invoke, *, clock=time.time):
                 raise ValueError()
             deadline = clock()+timeout
             reserved_at = reserved(scope)
-            credential = load_pinned(client,binding)
+            credential_value = load_pinned(client,binding)
             reserved(scope)
             remaining = min(deadline,scope["until"],reserved_at+45)-clock()
             if remaining <= 0:
                 raise ValueError()
-            frame = json.dumps({"schema":FRAME_SCHEMA,"store_id":credential.store,
-                 "binding_ref":ref,"token":credential.token},separators=(",",":")).encode("ascii")
+            frame = json.dumps({"schema":FRAME_SCHEMA,"store_id":credential_value.store,
+                 "binding_ref":credential,"provenance_ref":provenance,
+                 "token":credential_value.token},separators=(",",":")).encode("ascii")
             if len(frame)>4096:
                 raise ValueError()
             raw = invoke(scope,stdin=frame,timeout=remaining)

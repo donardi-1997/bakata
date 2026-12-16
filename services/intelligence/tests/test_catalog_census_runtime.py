@@ -18,6 +18,13 @@ from intelligence.storage import encode
 from test_research_live_pilot import LivePilotTests
 
 
+def private_checkpoint(root):
+    """Private checkpoint state: the only place delta identities/values live."""
+    from intelligence.catalog_census_coordinator import KEY, ledger
+    with ledger(root) as receipts:
+        return receipts._read(KEY)
+
+
 class OfflineRuntime:
     """The real durable runtime/archive contracts; only transport/panel are fake."""
     def __init__(self, *, terminal=False, publish_error=False):
@@ -149,6 +156,34 @@ class SavedNotArchivedRuntime(OfflineRuntime):
             scope = ledger.start_page(now=self.now)
             ledger.save(scope, self.raw(scope), now=self.now)
         raise RuntimeError("injected after save before archive")
+
+
+class UncertainAfterSendRuntime(OfflineRuntime):
+    """Counts transport invocations; the second one is uncertain after send."""
+    def __init__(self):
+        super().__init__()
+        self.invocations = 0
+
+    def execute(self, *, root, claim, archive, policy_path):
+        self.executions += 1
+        directory = Path(root)/claim["directory"]
+        directory.mkdir(mode=0o700)
+        if claim.get("predecessor_ledger") is None:
+            ledger = PilotLedger.initialize(directory/"ledger.sqlite", claim["plan"],
+                                            now=self.now, predecessor=None)
+        else:
+            with closing(PilotLedger(claim["predecessor_ledger"])) as predecessor:
+                ledger = PilotLedger.initialize(directory/"ledger.sqlite", claim["plan"],
+                                               now=self.now, predecessor=predecessor)
+        with closing(ledger), closing(sqlite3.connect(archive)) as db:
+            db.execute("PRAGMA synchronous=FULL")
+            def launch(scope, timeout):
+                self.invocations += 1
+                if self.invocations == 2:
+                    raise TimeoutError("uncertain after send")
+                return self.raw(scope)
+            run(ledger, BridgeArchive(db), launch, clock=lambda: self.now,
+                sleep=self.sleep)
 
 
 class PreDirectoryRuntime(OfflineRuntime):
@@ -537,6 +572,71 @@ class RuntimeIntegrationTests(unittest.TestCase):
             "aws": {"sts": "verified", "rolesanywhere": "verified",
                     "scheduler": "verified", "secretsmanager": "unknown"}})
 
+    def test_private_delta_never_reaches_status_cli_or_journal_output(self):
+        import contextlib
+        import io
+        import sys
+        from intelligence import catalog_census_coordinator as coordinator
+        from intelligence.catalog_census_coordinator import KEY, compare_snapshots, encode, ledger
+        runtime = OfflineRuntime()
+        tick(self.root, policy_path=self.policy, now=1795748600,
+             adapter=runtime, clock=lambda: runtime.now)
+        canaries = {"identity": "CANARY-EXTERNAL-ID-424242",
+                    "title": "CANARY-PRIVATE-TITLE",
+                    "sku": "CANARY-PRIVATE-SKU",
+                    "warehouse": "CANARY-PRIVATE-WAREHOUSE",
+                    "price": "CANARY-987654-PRICE"}
+        delta = {"schema": "bakata-census-snapshot-delta-v1",
+                 "previous_complete": True, "current_complete": True,
+                 "absence_assessed": True, "new": [canaries["identity"]],
+                 "removed": [], "unassessed_absences": [],
+                 "modified": [{"external_id": canaries["identity"],
+                               "changed_fields": ["base_price", "sku", "title", "warehouse"],
+                               "fields": {name: {"old": canaries[name], "new": canaries[name]}
+                                          for name in ("title", "sku", "warehouse", "price")},
+                               "price_changes": {"base_price": {"old": canaries["price"],
+                                                                "new": canaries["price"]}}}],
+                 "unchanged": 0,
+                 "counts": {"new": 1, "removed": 0, "modified": 1, "unchanged": 0,
+                            "previous": 1, "current": 2, "duplicates_collapsed": 0,
+                            "excluded_non_host": 0},
+                 "duplicates_collapsed": 0, "excluded_non_host": 0}
+        with ledger(self.root) as r:
+            state = r._read(KEY)
+            r._txn(r._put(KEY, state, dict(
+                state, last_delta=delta,
+                last_history={"new": 1, "updated": 0, "unchanged": 0,
+                              "duplicates": 0, "absence_assessed": False})))
+        public = coordinator.status(self.root, now=runtime.now)
+        self.assertNotIn("last_delta", public)
+        self.assertEqual(public["delta"]["counts"]["modified"], 1)
+        rendered = encode(public)
+        for value in canaries.values():
+            self.assertNotIn(value, rendered)
+        # The unit sends stdout to the journal: capture exactly what the CLI
+        # would print for the status/reconciliation route.
+        output = io.StringIO()
+        with patch.object(sys, "argv", ["catalog_census_coordinator",
+                                       "--root", str(self.root), "status"]), \
+             contextlib.redirect_stdout(output):
+            coordinator.main()
+        self.assertEqual(json.loads(output.getvalue()), public)
+        for value in canaries.values():
+            self.assertNotIn(value, output.getvalue())
+        # A pulse that opens no window returns the same aggregate-only view.
+        pulse = tick(self.root, policy_path=self.policy, now=runtime.now,
+                     adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(pulse["tick_state"], "not-due")
+        self.assertNotIn("last_delta", pulse)
+        for value in canaries.values():
+            self.assertNotIn(value, encode(pulse))
+        # Conflict errors never echo the identity involved.
+        row = dict(catalog_row(1), external_id="424242424242")
+        with self.assertRaises(ValueError) as caught:
+            compare_snapshots([row], [dict(row, title="one"), dict(row, title="two")],
+                              previous_complete=True, current_complete=True)
+        self.assertNotIn("424242424242", str(caught.exception))
+
     def test_pause_cancel_and_invalid_control_never_reserve_or_charge(self):
         runtime = OfflineRuntime()
         before = status(self.root, now=1795748600)
@@ -571,7 +671,8 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(result["budget_charged"], 4)
         self.assertEqual((result["sweep_number"], result["sweep_complete"]), (1, True))
         self.assertEqual(len(result["snapshots"]), 1)
-        self.assertIsNone(result["last_delta"])
+        self.assertIsNone(result["delta"])
+        self.assertIsNone(private_checkpoint(self.root)["last_delta"])
         s0 = result["snapshots"][0]
         self.assertEqual((s0["sweep"], s0["pages"], s0["unique_products"]), (1, 4, 33))
         self.assertEqual(len(s0["page_hashes"]), 4)
@@ -611,7 +712,7 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(len(result["snapshots"]), 2)
         self.assertEqual(result["budget_baseline"], 4)  # preserved, not reset
         self.assertEqual(result["budget_charged"], 8)   # no double charge
-        delta = result["last_delta"]
+        delta = private_checkpoint(self.root)["last_delta"]
         self.assertTrue(delta["absence_assessed"])
         self.assertEqual(delta["new"], ["34", "35"])
         self.assertEqual(delta["removed"], ["11"])
@@ -644,7 +745,8 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(partial.pages, [1, 2])
         self.assertEqual((result["next_page"], result["sweep_complete"]), (3, False))
         self.assertEqual(len(result["snapshots"]), 1)  # partial freezes nothing
-        self.assertIsNone(result["last_delta"])
+        self.assertIsNone(result["delta"])
+        self.assertIsNone(private_checkpoint(self.root)["last_delta"])
         self.assertEqual(result["budget_charged"], 6)
         # Renewal mid-sweep continues the SAME sweep from page 3.
         self.write_policy(total=23, approval_ref="renewal-partial-2")
@@ -657,10 +759,146 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(len(result["snapshots"]), 2)
         self.assertEqual(result["budget_baseline"], 6)
         self.assertEqual(result["budget_charged"], 8)  # 4 + 2 + 2, never recharged
-        delta = result["last_delta"]
+        delta = private_checkpoint(self.root)["last_delta"]
         self.assertEqual(delta["removed"], ["11"])
         self.assertEqual(delta["new"], ["34", "35"])
         self.assertEqual(delta["modified"], [])
+
+    def test_consumed_policy_is_rejected_after_renewal(self):
+        first, _ = self._complete_first_sweep()
+        old = self.policy.read_bytes()
+        self.write_policy(total=23, approval_ref="renewal-anti-replay")
+        renewed_policy = self.policy.read_bytes()
+        second = CatalogRuntime([catalog_row(i) for i in range(1, 34)])
+        second.now = first.now + 21600
+        result = tick(self.root, policy_path=self.policy, now=second.now,
+                      adapter=second, clock=lambda: second.now)
+        self.assertEqual(result["tick_state"], "window-reconciled")
+        self.assertEqual(result["policy_sequence"], 2)
+        charged, baseline = result["budget_charged"], result["budget_baseline"]
+        # Restoring the already consumed policy file is not a new grant.
+        self.policy.write_bytes(old)
+        replay = tick(self.root, policy_path=self.policy, now=second.now+10,
+                      adapter=second, clock=lambda: second.now)
+        self.assertEqual(replay["tick_state"], "awaiting-recurring-policy")
+        self.assertEqual((replay["budget_charged"], replay["budget_baseline"],
+                          replay["policy_sequence"]), (charged, baseline, 2))
+        self.assertEqual(second.executions, 1)
+        # Double pulse under the renewed policy never executes again.
+        self.policy.write_bytes(renewed_policy)
+        again = tick(self.root, policy_path=self.policy, now=second.now+10,
+                     adapter=second, clock=lambda: second.now)
+        self.assertEqual(again["tick_state"], "terminal-page-observed")
+        self.assertEqual(second.executions, 1)
+
+    def test_renewal_requires_new_approval_reference(self):
+        first, _ = self._complete_first_sweep()
+        before = private_checkpoint(self.root)
+        data = json.loads(self.policy.read_text())
+        data["valid_until"] += 60
+        self.policy.write_text(json.dumps(data))
+        runtime = CatalogRuntime([catalog_row(i) for i in range(1, 34)])
+        runtime.now = first.now + 21600
+        result = tick(self.root, policy_path=self.policy, now=runtime.now,
+                      adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(result["tick_state"], "awaiting-recurring-policy")
+        self.assertEqual(runtime.executions, 0)
+        self.assertEqual((result["budget_charged"], result["budget_baseline"],
+                          result["policy_sequence"]),
+                         (before["budget_charged"], before["budget_baseline"],
+                          before["policy_sequence"]))
+        # A genuinely new approval reference is a new authorization.
+        self.write_policy(total=23, approval_ref="renewal-after-rejection")
+        result = tick(self.root, policy_path=self.policy, now=runtime.now,
+                      adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(result["tick_state"], "window-reconciled")
+        self.assertEqual(result["policy_sequence"], 2)
+
+    def test_restored_checkpoint_blocks_before_charging(self):
+        from intelligence.catalog_census_coordinator import KEY, ledger
+        first, _ = self._complete_first_sweep()
+        old = private_checkpoint(self.root)
+        self.write_policy(total=23, approval_ref="renewal-before-restore")
+        second = CatalogRuntime([catalog_row(i) for i in range(1, 34)])
+        second.now = first.now + 21600
+        tick(self.root, policy_path=self.policy, now=second.now,
+             adapter=second, clock=lambda: second.now)
+        current = private_checkpoint(self.root)
+        self.assertEqual(current["policy_sequence"], 2)
+        with ledger(self.root) as r:
+            r._txn(r._put(KEY, current, old))
+        runtime = CatalogRuntime([catalog_row(i) for i in range(1, 34)])
+        runtime.now = second.now + 10
+        restored = tick(self.root, policy_path=self.policy, now=runtime.now,
+                        adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(restored["tick_state"], "blocked-restored-checkpoint")
+        self.assertEqual(runtime.executions, 0)
+        self.assertEqual(restored["budget_charged"], old["budget_charged"])
+        # Even without the floor, adopted receipts beyond the checkpoint block.
+        (self.root/"policy-floor.json").unlink()
+        with ledger(self.root) as r:
+            state = r._read(KEY)
+            r._txn(r._put(KEY, state, old))
+        restored = tick(self.root, policy_path=self.policy, now=runtime.now,
+                        adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(restored["tick_state"], "blocked-restored-checkpoint")
+        self.assertEqual(runtime.executions, 0)
+
+    def test_uncertain_transport_invocations_stay_charged(self):
+        runtime = UncertainAfterSendRuntime()
+        before = status(self.root, now=1795748600)["budget_charged"]
+        with self.assertRaises(TimeoutError):
+            tick(self.root, policy_path=self.policy, now=1795748600,
+                 adapter=runtime, clock=lambda: runtime.now)
+        claim = status(self.root, now=runtime.now)
+        self.assertEqual((runtime.invocations, runtime.executions), (2, 1))
+        # The uncertain invocation remains charged: nothing is refunded.
+        self.assertEqual(claim["budget_charged"],
+                         before + claim["active"]["reserved"])
+        # Replay of the attempt or a second pulse never invokes transport.
+        again = tick(self.root, policy_path=self.policy, now=runtime.now,
+                     adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(again["tick_state"], "blocked-active-claim")
+        self.assertEqual(runtime.invocations, 2)
+        # A renewal cannot release the uncertain page either.
+        self.write_policy(total=23, approval_ref="renewal-uncertain")
+        renewed = tick(self.root, policy_path=self.policy, now=runtime.now+300,
+                       adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(renewed["tick_state"], "blocked-active-claim")
+        self.assertEqual(runtime.invocations, 2)
+        with closing(PilotLedger(self.root/claim["active"]["directory"]/"ledger.sqlite")) as pilot:
+            with self.assertRaises(ValueError):
+                pilot.start_page(now=runtime.now+400)
+
+    def test_regressive_utc_day_and_clock_never_reopen_a_pulse(self):
+        from intelligence import catalog_census_coordinator as coordinator
+        from intelligence.catalog_census_coordinator import KEY, ledger
+        first, _ = self._complete_first_sweep()
+        with ledger(self.root) as r:
+            state = r._read(KEY)
+            charged = max(day for day, count in state["budget_days"].items() if count)
+            earlier = int(datetime.fromisoformat(charged+"T00:00:00+00:00").timestamp())-1
+            self.assertEqual(coordinator._policy_guard(self.root, r, state, now=earlier),
+                             "blocked-clock-regression")
+        # A window that may cross UTC midnight charges both possible days.
+        crossing = datetime(2026, 12, 10, 23, 59, 30, tzinfo=timezone.utc)
+        self.write_policy(total=23, approval_ref="renewal-midnight",
+                          valid_until=int(crossing.timestamp())+3600)
+        runtime = CatalogRuntime([catalog_row(i) for i in range(1, 34)])
+        runtime.now = int(crossing.timestamp())
+        result = tick(self.root, policy_path=self.policy, now=runtime.now,
+                      adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(result["tick_state"], "window-reconciled")
+        days = private_checkpoint(self.root)["budget_days"]
+        self.assertIn("2026-12-10", days)
+        self.assertIn("2026-12-11", days)
+        with ledger(self.root) as r:
+            state = r._read(KEY)
+            before_midnight = int(datetime(2026, 12, 10, 23, 0,
+                                          tzinfo=timezone.utc).timestamp())
+            self.assertEqual(coordinator._policy_guard(self.root, r, state,
+                                                       now=before_midnight),
+                             "blocked-clock-regression")
 
     def test_goal_before_terminal_freezes_no_snapshot(self):
         self.write_policy(total=13, mode="initial", goal=40, approval_ref="goal-approval")
@@ -672,7 +910,8 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertTrue(result["goal_reached"])
         self.assertFalse(result["sweep_complete"])
         self.assertEqual(result["snapshots"], [])
-        self.assertIsNone(result["last_delta"])
+        self.assertIsNone(result["delta"])
+        self.assertIsNone(private_checkpoint(self.root)["last_delta"])
         self.assertIsNotNone(result["next_page"])
         again = tick(self.root, policy_path=self.policy, now=runtime.now + 300,
                      adapter=runtime, clock=lambda: runtime.now)
