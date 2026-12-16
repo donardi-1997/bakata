@@ -115,6 +115,18 @@ class BootIdentityObserveCliTests(unittest.TestCase):
             rendered += ["--full-ci", str(args["full_ci"])]
         return rendered
 
+    def archive_argv(self, **overrides):
+        args = {"receipt": self.receipt_path, "journal": self.journal,
+                "approval_ref": "boot-archive-2026-12-10", "full_ci": 222}
+        args.update(overrides)
+        rendered = ["--archive", "--receipt", str(args["receipt"]),
+                    "--journal", str(args["journal"])]
+        if args.get("approval_ref") is not None:
+            rendered += ["--approval-ref", args["approval_ref"]]
+        if args.get("full_ci") is not None:
+            rendered += ["--full-ci", str(args["full_ci"])]
+        return rendered
+
     def run_cli(self, args):
         out = io.StringIO()
         with owned(), patch.object(os, "geteuid", return_value=0, create=True), \
@@ -122,6 +134,19 @@ class BootIdentityObserveCliTests(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()):
             entry = cli.main(args, now=NOW)
         return entry, out.getvalue()
+
+    def run_cli_rejected(self, args):
+        """Run expecting a sanitized exit 2; return the stderr text."""
+        out = io.StringIO()
+        err = io.StringIO()
+        with owned(), patch.object(os, "geteuid", return_value=0, create=True), \
+                contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as caught:
+                cli.main(args, now=NOW)
+        self.assertEqual(caught.exception.code, 2)
+        self.assertEqual(out.getvalue(), "")
+        return err.getvalue()
 
     def test_missing_approval_or_full_ci_rejected(self):
         for omitted in ("approval_ref", "full_ci"):
@@ -133,14 +158,13 @@ class BootIdentityObserveCliTests(unittest.TestCase):
                     cli.main(self.argv(**{omitted: None}), now=NOW)
             self.assertEqual(caught.exception.code, 2)
             self.assertFalse(self.journal.exists())
-        # Present but invalid admission metadata is rejected by record().
+        # Present but invalid admission metadata exits 2 sanitized:
+        # no traceback and none of the rejected value echoed back.
         for changes in ({"approval_ref": "bad shape!"}, {"full_ci": 0}):
-            with self.subTest(changes=changes), owned(), \
-                    patch.object(os, "geteuid", return_value=0, create=True), \
-                    contextlib.redirect_stdout(io.StringIO()), \
-                    contextlib.redirect_stderr(io.StringIO()):
-                with self.assertRaises(ValueError):
-                    cli.main(self.argv(**changes), now=NOW)
+            with self.subTest(changes=changes):
+                err = self.run_cli_rejected(self.argv(**changes))
+                self.assertNotIn("Traceback", err)
+                self.assertNotIn("bad shape!", err)
             self.assertFalse(self.journal.exists())
         # The identity file must match the declared kind.
         with owned(), patch.object(os, "geteuid", return_value=0, create=True), \
@@ -176,14 +200,45 @@ class BootIdentityObserveCliTests(unittest.TestCase):
             hashlib.sha256(json.dumps(
                 receipt(), sort_keys=True).encode()).hexdigest())
 
+    def test_invalid_admission_and_observed_at_values_exit2_sanitized(self):
+        # Every invalid --approval-ref/--full-ci/--observed-at value is
+        # exit 2 with a sanitized stderr message: no traceback, none of
+        # the rejected value, and the journal byte-for-byte intact.
+        self.run_cli(self.argv())
+        before = self.journal.read_bytes()
+        cases = ({"approval_ref": "bad shape!"}, {"approval_ref": ""},
+                 {"full_ci": 0}, {"full_ci": -7},
+                 {"observed_at": 0}, {"observed_at": -1},
+                 {"observed_at": NOW + 1})
+        # Non-numeric --full-ci/--observed-at values are converted
+        # inside main()'s sanitized wrapper (argparse never echoes
+        # them); exercised as raw argv below.
+        for changes in cases:
+            with self.subTest(changes=changes):
+                err = self.run_cli_rejected(self.argv(**changes))
+                self.assertNotIn("Traceback", err)
+                for value in changes.values():
+                    if str(value):
+                        self.assertNotIn(str(value), err)
+                self.assertEqual(self.journal.read_bytes(), before)
+        for raw in (["--full-ci", "not-a-number"], ["--observed-at", "soon"]):
+            with self.subTest(raw=raw):
+                args = self.argv()
+                for index, token in enumerate(args):
+                    if token == raw[0]:
+                        args[index + 1] = raw[1]
+                err = self.run_cli_rejected(args)
+                self.assertNotIn("Traceback", err)
+                self.assertNotIn("not-a-number", err)
+                self.assertNotIn("soon", err)
+                self.assertEqual(self.journal.read_bytes(), before)
+
     def test_tampered_identity_json_rejected_by_chain_validation(self):
-        daemon_extra = dict(daemon_new(), Injected="x")
+        daemon_extra = dict(daemon_new(), Injected="marker-payload-1")
         self.daemon_path.write_bytes(json.dumps(daemon_extra).encode())
-        with owned(), patch.object(os, "geteuid", return_value=0, create=True), \
-                contextlib.redirect_stdout(io.StringIO()), \
-                contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(ValueError):
-                cli.main(self.argv(), now=NOW)
+        err = self.run_cli_rejected(self.argv())
+        self.assertNotIn("Traceback", err)
+        self.assertNotIn("marker-payload-1", err)
         self.assertFalse(self.journal.exists())
         # A commerce identity whose containers collide is not admitted.
         self.daemon_path.write_bytes(
@@ -191,13 +246,78 @@ class BootIdentityObserveCliTests(unittest.TestCase):
         tampered = commerce_new()
         tampered["db"] = dict(tampered["db"], id=tampered["wp"]["id"])
         self.commerce_path.write_bytes(json.dumps(tampered).encode())
-        with owned(), patch.object(os, "geteuid", return_value=0, create=True), \
-                contextlib.redirect_stdout(io.StringIO()), \
-                contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(ValueError):
-                cli.main(self.argv(kind="commerce", daemon_json=None,
-                                   commerce_json=self.commerce_path), now=NOW)
+        err = self.run_cli_rejected(self.argv(
+            kind="commerce", daemon_json=None,
+            commerce_json=self.commerce_path))
+        self.assertNotIn("Traceback", err)
         self.assertFalse(self.journal.exists())
+
+    def test_archive_via_cli_preserves_chain_and_emits_public_attestation(self):
+        self.run_cli(self.argv())
+        self.run_cli(self.argv(kind="commerce", daemon_json=None,
+                               commerce_json=self.commerce_path))
+        before = self.journal.read_bytes()
+        attestation, stdout = self.run_cli(self.archive_argv())
+        public = json.loads(stdout)
+        anchor = observations.receipt_digest(receipt())
+        archive = self.root/f"identity-observations-{anchor}.jsonl"
+        self.assertEqual(public, attestation)
+        self.assertEqual(set(public), {"receipt_sha256", "archived_journal",
+                                       "entries", "last_entry_sha256",
+                                       "journal_sha256"})
+        self.assertEqual(public["receipt_sha256"], anchor)
+        self.assertEqual(public["archived_journal"], archive.name)
+        self.assertEqual(public["entries"], 2)
+        self.assertEqual(public["journal_sha256"],
+                         hashlib.sha256(before).hexdigest())
+        # Old journal conserved byte-for-byte and still verifiable.
+        self.assertFalse(self.journal.exists())
+        self.assertEqual(archive.read_bytes(), before)
+        with owned():
+            entries = observations.read_entries(
+                archive, receipt_sha256=anchor, now=NOW)
+        self.assertEqual([entry["seq"] for entry in entries], [1, 2])
+        self.assertEqual(public["last_entry_sha256"],
+                         entries[-1]["entry_sha256"])
+        # A fresh journal afterwards is anchored and verifiable again.
+        entry, _ = self.run_cli(self.argv())
+        self.assertEqual(entry["seq"], 1)
+        self.assertEqual(entry["prev_sha256"], anchor)
+        with owned():
+            docker, _ = observations.resolve(
+                receipt(), journal_path=self.journal, now=NOW)
+        self.assertEqual(docker, daemon_new())
+
+    def test_archive_second_on_same_destination_rejected_without_touching(self):
+        self.run_cli(self.argv())
+        before = self.journal.read_bytes()
+        self.run_cli(self.archive_argv())
+        anchor = observations.receipt_digest(receipt())
+        archive = self.root/f"identity-observations-{anchor}.jsonl"
+        self.assertEqual(archive.read_bytes(), before)
+        # Fresh journal for the same receipt archives to the same name.
+        self.run_cli(self.argv(kind="commerce", daemon_json=None,
+                               commerce_json=self.commerce_path))
+        fresh = self.journal.read_bytes()
+        err = self.run_cli_rejected(self.archive_argv())
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(self.journal.read_bytes(), fresh)
+        self.assertEqual(archive.read_bytes(), before)
+
+    def test_archive_without_valid_admission_rejected_without_rename(self):
+        self.run_cli(self.argv())
+        before = self.journal.read_bytes()
+        anchor = observations.receipt_digest(receipt())
+        archive = self.root/f"identity-observations-{anchor}.jsonl"
+        for overrides in ({"approval_ref": "bad shape!"},
+                          {"full_ci": 0}, {"approval_ref": None},
+                          {"full_ci": None}):
+            with self.subTest(overrides=overrides):
+                err = self.run_cli_rejected(self.archive_argv(**overrides))
+                self.assertNotIn("Traceback", err)
+                self.assertNotIn("bad shape!", err)
+                self.assertEqual(self.journal.read_bytes(), before)
+                self.assertFalse(archive.exists())
 
 
 if __name__ == "__main__":

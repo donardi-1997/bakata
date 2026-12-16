@@ -47,10 +47,22 @@ EXPECTED_SHA256 = {
 
 
 # Custody contract for a stop intent, mirroring research_live_stop's
-# loader: a regular root-owned 0600 file with a single link, bounded by
-# the loader's size limit. Checked from lstat before any byte is read,
-# so a symlink (in the file or in a component below the custodied base)
-# or a wrong mode/owner is reported by name and never followed.
+# loader, with this exact division of labour:
+# - research_live_stop._state(state) requires the loader's state
+#   directory -- the directory holding current.json, i.e. path.parent
+#   here -- to resolve to itself (no symlink component), be a real
+#   directory, and be root:root 0700. Only that final state directory
+#   carries the 0700/root custody requirement; intermediate components
+#   below BASE are subject only to the no-symlink/real-directory half
+#   of _state (the resolve()==state half), which _stop_report checks
+#   per component below.
+# - research_live_stop.load_intent requires current.json to be a
+#   regular root-owned 0600 file with a single link, bounded by the
+#   loader's 4096-byte size limit.
+# Checked from lstat before any byte is read, so a symlink (in the
+# file or in a component below the custodied base), a non-private
+# state directory, or a wrong file mode/owner is reported by name
+# and never followed.
 MAX_INTENT_BYTES = 4096
 
 
@@ -63,7 +75,8 @@ def _stop_report(base, name, relative):
     relative = Path(relative)
     path = base/relative/"current.json"
     current = base
-    for part in relative.parts:
+    parts = relative.parts
+    for index, part in enumerate(parts):
         current = current/part
         try:
             info = current.lstat()
@@ -73,6 +86,16 @@ def _stop_report(base, name, relative):
             report["state"] = "invalid"
             return report, "permanent-stop-intent-invalid:"+name
         if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            report["state"] = "invalid"
+            return report, "permanent-stop-intent-invalid:"+name
+        # The final component is path.parent, the loader's state
+        # directory: _state demands root:root 0700 there (see the
+        # contract note above). A 0755 or non-root parent must block
+        # here by name, never report present/ready and fail later in
+        # the real loader.
+        if (index == len(parts) - 1
+                and (info.st_uid != 0 or info.st_gid != 0
+                     or stat.S_IMODE(info.st_mode) != 0o700)):
             report["state"] = "invalid"
             return report, "permanent-stop-intent-invalid:"+name
     try:

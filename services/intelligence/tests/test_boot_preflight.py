@@ -43,13 +43,19 @@ def intent_bytes(run):
 
 
 @contextmanager
-def root_owned():
-    """Present root ownership while preserving the fixtures' real modes."""
+def root_owned(uid_overrides=None):
+    """Present root ownership while preserving the fixtures' real modes.
+
+    ``uid_overrides`` maps an absolute path string to a uid presented
+    instead of 0, for the non-root-parent custody test.
+    """
     original = Path.lstat
+    overrides = uid_overrides or {}
 
     def metadata(path):
         info = original(path)
-        return SimpleNamespace(st_mode=info.st_mode, st_uid=0, st_gid=0,
+        return SimpleNamespace(st_mode=info.st_mode,
+                               st_uid=overrides.get(str(path), 0), st_gid=0,
                                st_nlink=info.st_nlink, st_size=info.st_size,
                                st_dev=info.st_dev, st_ino=info.st_ino,
                                st_mtime_ns=info.st_mtime_ns)
@@ -71,6 +77,12 @@ class BootPreflightTests(unittest.TestCase):
         for name, relative in PERMANENT_STOPS:
             state = self.base/relative
             state.mkdir(parents=True)
+            if os.name == "posix":
+                # path.parent is the loader's state directory and must
+                # carry the _state custody (root:root 0700; ownership is
+                # presented by root_owned()). Intermediate components
+                # keep their default modes on purpose.
+                state.chmod(0o700)
             raw = intent_bytes(RUNS[name])
             self._write_intent(state/"current.json", RUNS[name])
             self.intent_paths[name] = state/"current.json"
@@ -91,7 +103,8 @@ class BootPreflightTests(unittest.TestCase):
                        mounts=inventory(), units=units(), base=self.base,
                        boot_root=self.boot, policy={"approved": False})
         options.update(changes)
-        with root_owned():
+        uid_overrides = options.pop("uid_overrides", None)
+        with root_owned(uid_overrides):
             return evaluate(**options)
 
     def test_ready_when_observations_complete(self):
@@ -212,6 +225,47 @@ class BootPreflightTests(unittest.TestCase):
         self.assertNotIn("permanent-stop-intent-invalid:live-egress",
                          result["blocked"])
         self.assertTrue(result["ready"])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX mode fixture required")
+    def test_non_private_parent_directory_blocks_until_0700(self):
+        # research_live_stop._state demands root:root 0700 on the state
+        # directory (path.parent of current.json); a 0755 parent with a
+        # perfectly valid intent must block by name here instead of
+        # reporting present/ready and failing later in the real loader.
+        cases = (("live-egress", self.base/"live-egress"),
+                 ("guarded-boot-audit-c8c018e",
+                  self.base/"guarded-boot-audit-c8c018e/state/stop"))
+        for name, parent in cases:
+            with self.subTest(name=name):
+                parent.chmod(0o755)
+                if stat.S_IMODE(parent.lstat().st_mode) != 0o755:
+                    self.skipTest("filesystem does not honour POSIX modes")
+                result = self.evaluate()
+                self.assertIn("permanent-stop-intent-invalid:"+name,
+                              result["blocked"])
+                self.assertFalse(result["ready"])
+                report = next(item for item in result["stops"]
+                              if item["name"] == name)
+                self.assertEqual(report["state"], "invalid")
+                self.assertIsNone(report["table"])
+                self.assertIsNone(report["intent_sha256"])
+                parent.chmod(0o700)
+                result = self.evaluate()
+                self.assertNotIn("permanent-stop-intent-invalid:"+name,
+                                 result["blocked"])
+                self.assertTrue(result["ready"])
+
+    def test_non_root_parent_directory_blocks(self):
+        parent = self.base/"live-egress"
+        result = self.evaluate(uid_overrides={str(parent): 1000})
+        self.assertIn("permanent-stop-intent-invalid:live-egress",
+                      result["blocked"])
+        self.assertFalse(result["ready"])
+        report = next(item for item in result["stops"]
+                      if item["name"] == "live-egress")
+        self.assertEqual(report["state"], "invalid")
+        self.assertIsNone(report["table"])
+        self.assertIsNone(report["intent_sha256"])
 
     def test_sha_drift_against_custodied_pin_blocks(self):
         with patch.dict(boot_preflight.EXPECTED_SHA256,
