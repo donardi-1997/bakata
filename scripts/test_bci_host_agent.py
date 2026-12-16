@@ -11,15 +11,18 @@ import io
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "infra/host-agent"))
 
+import bakata_candidate_runtime_layer as layer  # noqa: E402
 import bakata_ops_ssm as ssm  # noqa: E402
 import bakata_ops_targets as targets  # noqa: E402
 import host_agent_catalog as catalog  # noqa: E402
@@ -30,6 +33,7 @@ import host_agent_observe as observe  # noqa: E402
 import host_agent_receipt as receipt  # noqa: E402
 import host_agent_runtime as runtime  # noqa: E402
 import host_agent_slot as slot  # noqa: E402
+import host_agent_stage as stage  # noqa: E402
 import host_agent_state as state  # noqa: E402
 
 NOW = dt.datetime(2026, 12, 16, 12, 0, tzinfo=dt.timezone.utc)
@@ -222,7 +226,8 @@ def stub_observation(op, clock):
             "captured": clock.now().isoformat()}
 
 
-def make_agent(s3, root, *, locks=None, fsync=None, observe_fn=None, clock=None):
+def make_agent(s3, root, *, locks=None, fsync=None, observe_fn=None, clock=None,
+               stage_executor=None):
     clock = clock or FakeClock()
     calls = []
     local = make_state(root, locks, fsync)
@@ -235,8 +240,181 @@ def make_agent(s3, root, *, locks=None, fsync=None, observe_fn=None, clock=None)
         identity.HostIdentity(HOST, 1),
         slot.SlotReader(s3, HOST), slot.ApprovalReader(s3, HOST),
         claim.ClaimStore(s3, HOST), local, receipt.ReceiptStore(s3, HOST),
-        observe_fn or default_observe, now=clock.now, monotonic=clock.monotonic)
+        observe_fn or default_observe, now=clock.now, monotonic=clock.monotonic,
+        stage_executor=stage_executor)
     return agent, local, clock, calls
+
+
+# ---------------------------------------------------------------------------
+# release.stage helpers: fake S3 + real temp filesystem, injected verifier.
+# ---------------------------------------------------------------------------
+
+SHA = "1" * 40
+OTHER_SHA = "9" * 40
+BPR_DIGEST = "2" * 64
+COMPOSITE_SCHEMA = "bakata-composite-runtime-v1"
+
+
+def composite_files():
+    return {
+        "wp-content/themes/bakata/style.css": b"theme",
+        "wp-content/plugins/bakata-core/bakata-core.php": b"core",
+        "wp-content/plugins/woocommerce-mercadopago/woocommerce-mercadopago.php": b"mp",
+        "wp-content/themes/bakata/assets/fonts/inter.woff2": b"font",
+    }
+
+
+def composite_manifest(files, *, sha=SHA, bpr=BPR_DIGEST, aux=None):
+    return {"schema": COMPOSITE_SCHEMA, "source_commit": sha,
+            "bpr_artifact_sha256": bpr,
+            "auxiliary_manifest_sha256": aux or layer.AUX,
+            "files": [{"path": name, "bytes": len(data),
+                       "sha256": hashlib.sha256(data).hexdigest()}
+                      for name, data in sorted(files.items())]}
+
+
+def canonical_json(row):
+    return json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
+
+
+def zip_payload(entries):
+    """Build a ZIP from (name, data[, unix mode]) entries."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
+        for entry in entries:
+            name, data = entry[0], entry[1]
+            mode = entry[2] if len(entry) > 2 else stat.S_IFREG | 0o444
+            info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = mode << 16
+            archive.writestr(info, data)
+    return buffer.getvalue()
+
+
+def stage_parameters(**overrides):
+    row = {"sha": SHA,
+           "ci_run_id": 101, "ci_run_attempt": 1,
+           "bpr_run_id": 202, "bpr_run_attempt": 2, "bpr_artifact_id": 303,
+           "bpr_artifact_digest": BPR_DIGEST,
+           "composite_digest": "3" * 64, "composite_version": "version-0001",
+           "composite_bytes": 1024,
+           "manifest_digest": "4" * 64, "migration_policy_digest": "5" * 64,
+           "executor_package_digest": "6" * 64, "correlation_id": "7" * 64,
+           "operation_id": OP}
+    row.update(overrides)
+    return row
+
+
+PACKAGE_ROW = {
+    "schema": stage.EXECUTOR_PACKAGE_SCHEMA,
+    "source_commit": "c" * 40,
+    "install_root": "/usr/local/lib/bakata",
+    "files": [{"destination": "/usr/local/lib/bakata/release_executor.py",
+               "source": "infra/ops-control/release_executor.py",
+               "mode": "0644", "sha256": "d" * 64, "bytes": 10}],
+    "total_bytes": 10,
+}
+
+
+class StageHarness:
+    """Real temp FS + FakeS3 with every injected boundary explicit."""
+
+    def __init__(self, test, *, limits=None, disk_free=None, monotonic=None):
+        self.test = test
+        self.root = Path(tempfile.mkdtemp())
+        self.releases = self.root / "releases"
+        self.releases.mkdir()
+        self.policy_root = self.root / "policy"
+        self.policy_root.mkdir()
+        self.current = self.root / "current"
+        self.previous_manifest = canonical_json(
+            composite_manifest(composite_files(), sha=OTHER_SHA))
+        self.previous_digest = hashlib.sha256(self.previous_manifest).hexdigest()
+        self.previous = self.releases / (OTHER_SHA + "-" + self.previous_digest)
+        self.previous.mkdir()
+        (self.previous / "runtime-manifest.json").write_bytes(self.previous_manifest)
+        self.package = self.root / "control-runtime-package-v1.json"
+        self.s3 = FakeS3()
+        self.clock = FakeClock()
+        self.limits = limits
+        self.disk_free = disk_free or (lambda path: stage.MIN_FREE)
+        self.monotonic = monotonic or self.clock.monotonic
+        self.params = None
+        self.manifest = None
+        self.manifest_raw = None
+        self.artifact = None
+        self.write_package()
+
+    def verifier(self, path):
+        path = Path(path)
+        raw = (path / "runtime-manifest.json").read_bytes()
+        row = json.loads(raw)
+        return {"manifest_sha256": hashlib.sha256(raw).hexdigest(),
+                "source_commit": row["source_commit"],
+                "files": len(row["files"])}
+
+    def executor(self, **overrides):
+        options = dict(releases_root=self.releases, current=self.current,
+                       policy_root=self.policy_root,
+                       executor_package=self.package,
+                       verify_runtime=self.verifier,
+                       disk_free=self.disk_free, monotonic=self.monotonic,
+                       utcnow=self.clock.now, fsync_dir=lambda path: None,
+                       read_current=lambda: self.previous)
+        if self.limits is not None:
+            options["limits"] = self.limits
+        options.update(overrides)
+        return stage.StageExecutor(self.s3, HOST, **options)
+
+    def write_package(self, row=None):
+        raw = canonical_json(row if row is not None else PACKAGE_ROW)
+        self.package.write_bytes(raw)
+        self.package_digest = hashlib.sha256(raw).hexdigest()
+        return raw
+
+    def write_policy(self, params, *, row=None, pin=None):
+        row = row if row is not None else {
+            "schema": stage.MIGRATION_POLICY_SCHEMA,
+            "release_digest": params["manifest_digest"],
+            "policy": "no-data-change", "evidence": "ci:full"}
+        raw = canonical_json(row)
+        (self.policy_root / (params["manifest_digest"] + ".json")).write_bytes(raw)
+        params["migration_policy_digest"] = (
+            pin if pin is not None else hashlib.sha256(raw).hexdigest())
+        return raw
+
+    def publish(self, *, files=None, manifest=None, raw_manifest=None,
+                entries=None, sha=SHA, bpr=BPR_DIGEST, params=None):
+        files = composite_files() if files is None else files
+        manifest = manifest if manifest is not None else composite_manifest(
+            files, sha=sha, bpr=bpr)
+        manifest_raw = (raw_manifest if raw_manifest is not None
+                        else canonical_json(manifest))
+        if entries is None:
+            entries = [(name, data) for name, data in sorted(files.items())]
+            entries = entries + [("runtime-manifest.json", manifest_raw)]
+        raw = zip_payload(entries)
+        digest = hashlib.sha256(raw).hexdigest()
+        result = self.s3.put_object(
+            Bucket=slot.BUCKET, Key=slot.artifact_key(HOST, digest), Body=raw,
+            ContentType="application/zip", ServerSideEncryption="AES256",
+            ChecksumAlgorithm="SHA256")
+        base = stage_parameters(
+            sha=sha, bpr_artifact_digest=bpr, composite_digest=digest,
+            composite_version=result["VersionId"], composite_bytes=len(raw),
+            manifest_digest=hashlib.sha256(manifest_raw).hexdigest(),
+            executor_package_digest=self.package_digest)
+        if params:
+            base.update(params)
+        self.params, self.manifest = base, manifest
+        self.manifest_raw, self.artifact = manifest_raw, raw
+        self.write_policy(base)
+        return base
+
+    def operation(self, params=None):
+        params = params if params is not None else self.params
+        return operation(kind="release.stage", parameters=params,
+                         operation_id=params["operation_id"])
 
 
 class EnvelopeTests(unittest.TestCase):
@@ -417,7 +595,8 @@ class SlotTests(unittest.TestCase):
         for name in ("host_agent_slot.py", "host_agent_claim.py",
                      "host_agent_runtime.py", "host_agent_observe.py",
                      "host_agent_receipt.py", "host_agent_state.py",
-                     "host_agent_envelope.py", "host_agent_identity.py"):
+                     "host_agent_envelope.py", "host_agent_identity.py",
+                     "host_agent_stage.py"):
             text = (AGENT_DIR / name).read_text(encoding="utf-8")
             for forbidden in ("list_objects", "list_object_versions",
                               "assume_role", "send_command", "ssm_client"):
@@ -890,6 +1069,332 @@ class ObserveProfileTests(unittest.TestCase):
             with self.assertRaises(observe.ObserveBlocked):
                 observe.execute(operation(profile=profile),
                                 observe.ObservePaths(status_root=self.status))
+
+
+class StageEnvelopeTests(unittest.TestCase):
+    def test_stage_parameters_are_closed_pins(self):
+        params = stage_parameters()
+        row = operation(kind="release.stage", parameters=params)
+        self.assertEqual(envelope.parse_operation(envelope.canonical(row)), row)
+        self.assertTrue(catalog.operation_supported(catalog.RELEASE_STAGE))
+        self.assertFalse(catalog.operation_supported("release.install"))
+        for mutate in (
+                dict(params, path="/srv/bakata/releases"),
+                dict(params, bucket=slot.BUCKET),
+                dict(params, command="rm -rf /"),
+                dict(params, sha="A" * 40),
+                dict(params, sha="1" * 39),
+                dict(params, composite_version="null"),
+                dict(params, composite_version="has space"),
+                dict(params, ci_run_id=True),
+                dict(params, bpr_run_attempt=0),
+                dict(params, composite_bytes=10 ** 17),
+                dict(params, manifest_digest="4" * 63),):
+            with self.assertRaises(envelope.Invalid):
+                envelope.parse_operation(envelope.canonical(
+                    operation(kind="release.stage", parameters=mutate)))
+        missing = dict(params)
+        missing.pop("correlation_id")
+        with self.assertRaises(envelope.Invalid):
+            envelope.parse_operation(envelope.canonical(
+                operation(kind="release.stage", parameters=missing)))
+
+    def test_parameter_operation_id_must_match_envelope(self):
+        params = stage_parameters(operation_id=OTHER_OP)
+        with self.assertRaises(envelope.Invalid):
+            envelope.parse_operation(envelope.canonical(
+                operation(kind="release.stage", parameters=params,
+                          operation_id=OP)))
+
+    def test_stage_approval_binds_the_exact_pins(self):
+        row = operation(kind="release.stage", parameters=stage_parameters())
+        self.assertEqual(envelope.parse_approval(
+            envelope.canonical(approval_for(row)), row)["type"], "release.stage")
+        with self.assertRaises(envelope.Invalid):
+            envelope.parse_approval(envelope.canonical(
+                dict(approval_for(row), parameters_sha256="0" * 64)), row)
+
+
+class StageHarnessTests(unittest.TestCase):
+    def setUp(self):
+        self.h = StageHarness(self)
+
+    def run_stage(self, executor=None):
+        if self.h.params is None:
+            self.h.publish()
+        return (executor or self.h.executor()).run(self.h.operation())
+
+    def assert_blocked(self, reason, executor=None):
+        with self.assertRaises(stage.StageBlocked) as caught:
+            self.run_stage(executor)
+        self.assertEqual(caught.exception.reason, reason)
+        self.assertEqual([p for p in self.h.releases.iterdir()
+                          if p.name.startswith(".incoming")], [])
+
+    def test_success_promotes_exactly_one_immutable_release(self):
+        result = self.run_stage()
+        final = self.h.releases / result.release_name
+        self.assertTrue(final.is_dir())
+        self.assertEqual(result.release_name, SHA + "-" + self.h.params["manifest_digest"])
+        self.assertEqual(result.release_digest, self.h.params["manifest_digest"])
+        self.assertEqual(result.accreditation["schema"],
+                         stage.ACCREDITATION_SCHEMA)
+        self.assertIs(result.accreditation["deployment_verified"], False)
+        self.assertIs(result.accreditation["execution_authorized"], False)
+        self.assertEqual(result.accreditation["migration_policy"]["policy"],
+                         "no-data-change")
+        self.assertEqual(result.accreditation["predecessor"]["release_name"],
+                         self.h.previous.name)
+        self.assertEqual(sorted(p.name for p in self.h.releases.iterdir()
+                                if p.name.startswith(SHA + "-")),
+                         [result.release_name])
+        self.assertEqual([p for p in self.h.releases.iterdir()
+                          if p.name.startswith(".incoming")], [])
+        self.assertEqual(self.h.s3.gets[-1]["Key"], slot.artifact_key(
+            HOST, self.h.params["composite_digest"]))
+        self.assertEqual(self.h.s3.gets[-1]["VersionId"],
+                         self.h.params["composite_version"])
+        self.assertEqual(self.h.s3.gets[-1]["ExpectedBucketOwner"], slot.ACCOUNT)
+        self.assertEqual(self.h.s3.gets[-1]["ChecksumMode"], "ENABLED")
+
+    def test_existing_identical_release_is_reused_without_rename(self):
+        self.h.publish()
+        executor = self.h.executor()
+        first = executor.run(self.h.operation())
+        with patch.object(Path, "rename", side_effect=AssertionError("renamed")):
+            second = executor.run(self.h.operation())
+        self.assertEqual(first.release_name, second.release_name)
+        self.assertEqual(len([p for p in self.h.releases.iterdir()
+                              if p.name.startswith(SHA + "-")]), 1)
+
+    def test_artifact_absent(self):
+        self.h.publish()
+        self.h.s3.objects.clear()
+        self.assert_blocked("artifact-unavailable")
+
+    def test_artifact_integrity_and_byte_pins_diverge(self):
+        self.h.publish()
+        key = slot.artifact_key(HOST, self.h.params["composite_digest"])
+        self.h.s3.objects[key][-1]["ChecksumSHA256"] = "AAAA"
+        self.assert_blocked("artifact-integrity-mismatch")
+        self.h = StageHarness(self)
+        self.h.publish()
+        self.h.params["composite_bytes"] += 1
+        self.assert_blocked("artifact-size-mismatch")
+
+    def test_artifact_metadata_is_enforced(self):
+        self.h.publish()
+        key = slot.artifact_key(HOST, self.h.params["composite_digest"])
+        self.h.s3.objects[key][-1]["ContentType"] = "application/json"
+        self.assert_blocked("artifact-metadata-invalid")
+
+    def test_malicious_zip_members_are_rejected(self):
+        files = composite_files()
+        manifest_raw = canonical_json(composite_manifest(files))
+        base = [(name, data) for name, data in sorted(files.items())]
+        base.append(("runtime-manifest.json", manifest_raw))
+        for entry, reason in (
+                (("evil", b"target", stat.S_IFLNK | 0o777), "archive-unsafe-member"),
+                (("../evil", b"x"), "archive-name-invalid"),
+                (("/etc/passwd", b"x"), "archive-name-invalid"),
+                ((".hidden", b"x"), "archive-name-invalid"),
+                (("dir/", b""), "archive-name-invalid")):
+            with self.subTest(entry=entry[0]):
+                harness = StageHarness(self)
+                harness.publish(entries=base + [entry])
+                with self.assertRaises(stage.StageBlocked) as caught:
+                    harness.executor().run(harness.operation())
+                self.assertEqual(caught.exception.reason, reason)
+
+    def test_duplicate_members_and_file_directory_collision(self):
+        files = composite_files()
+        manifest_raw = canonical_json(composite_manifest(files))
+        base = [(name, data) for name, data in sorted(files.items())]
+        base.append(("runtime-manifest.json", manifest_raw))
+        for extra in ([("wp-content/themes/bakata/style.css", b"again")],
+                      [("A.txt", b"a"), ("a.txt", b"b")],
+                      [("collision", b"file"), ("collision/inside", b"x")]):
+            with self.subTest(extra=extra[0][0]):
+                harness = StageHarness(self)
+                harness.publish(entries=base + extra)
+                with self.assertRaises(stage.StageBlocked) as caught:
+                    harness.executor().run(harness.operation())
+                self.assertEqual(caught.exception.reason, "archive-duplicate")
+
+    def test_archive_quotas(self):
+        files = composite_files()
+        manifest_raw = canonical_json(composite_manifest(files))
+        base = [(name, data) for name, data in sorted(files.items())]
+        base.append(("runtime-manifest.json", manifest_raw))
+        harness = StageHarness(self, limits=stage.Limits(files=3))
+        harness.publish(entries=base)
+        with self.assertRaises(stage.StageBlocked) as caught:
+            harness.executor().run(harness.operation())
+        self.assertEqual(caught.exception.reason, "archive-quota-exceeded")
+        harness = StageHarness(self, limits=stage.Limits(expanded=16))
+        harness.publish(entries=base)
+        with self.assertRaises(stage.StageBlocked) as caught:
+            harness.executor().run(harness.operation())
+        self.assertEqual(caught.exception.reason, "archive-quota-exceeded")
+
+    def test_manifest_is_derived_from_extracted_bytes(self):
+        files = composite_files()
+        manifest = composite_manifest(files)
+        altered = dict(files)
+        altered["wp-content/themes/bakata/style.css"] = b"tampered"
+        entries = [(name, data) for name, data in sorted(altered.items())]
+        entries.append(("runtime-manifest.json", canonical_json(manifest)))
+        self.h.publish(files=files, manifest=manifest, entries=entries)
+        self.assert_blocked("manifest-derived-mismatch")
+
+    def test_manifest_digest_source_and_layer_pins(self):
+        self.h.publish(params={"manifest_digest": "0" * 64})
+        self.assert_blocked("manifest-digest-mismatch")
+        self.h = StageHarness(self)
+        self.h.publish(manifest=composite_manifest(composite_files(), sha=OTHER_SHA))
+        self.assert_blocked("source-commit-mismatch")
+        self.h = StageHarness(self)
+        self.h.publish(manifest=composite_manifest(composite_files(), bpr="3" * 64))
+        self.assert_blocked("bpr-pin-mismatch")
+        self.h = StageHarness(self)
+        self.h.publish(manifest=composite_manifest(composite_files(), aux="4" * 64))
+        self.assert_blocked("auxiliary-manifest-mismatch")
+
+    def test_invalid_manifest_is_rejected(self):
+        self.h.publish(raw_manifest=b"{broken")
+        self.assert_blocked("manifest-invalid")
+
+    def test_migration_policy_must_be_custodied_and_pinned(self):
+        self.h.publish()
+        self.h.write_policy(self.h.params, pin="0" * 64)
+        self.assert_blocked("migration-policy-digest-mismatch")
+        self.h = StageHarness(self)
+        self.h.publish()
+        self.h.write_policy(self.h.params, row={
+            "schema": stage.MIGRATION_POLICY_SCHEMA,
+            "release_digest": "0" * 64, "policy": "no-data-change",
+            "evidence": "ci:full"})
+        self.assert_blocked("migration-policy-unverified")
+        self.h = StageHarness(self)
+        self.h.publish()
+        self.assert_blocked("migration-policy-custody",
+                            executor=self.h.executor(policy_root=self.h.package))
+
+    def test_executor_package_must_be_custodied_and_pinned(self):
+        self.h.publish()
+        self.h.params["executor_package_digest"] = "0" * 64
+        self.assert_blocked("executor-package-digest-mismatch")
+        self.h = StageHarness(self)
+        self.h.write_package({"schema": stage.EXECUTOR_PACKAGE_SCHEMA})
+        self.h.publish()
+        self.assert_blocked("executor-package-invalid")
+        self.h = StageHarness(self)
+        self.h.publish()
+        self.assert_blocked(
+            "executor-package-custody",
+            executor=self.h.executor(
+                executor_package=self.h.root / "missing-package.json"))
+
+    def test_predecessor_must_verify(self):
+        self.h.publish()
+        other = self.h.root / "not-a-release"
+        other.mkdir()
+        self.assert_blocked("predecessor-unverified",
+                            executor=self.h.executor(read_current=lambda: other))
+
+        def failing(path):
+            raise ValueError("unverified")
+
+        self.h = StageHarness(self)
+        self.h.publish()
+        self.assert_blocked("predecessor-unverified",
+                            executor=self.h.executor(verify_runtime=failing))
+
+    def test_disk_space_is_checked(self):
+        self.h.publish()
+        self.assert_blocked("disk-space-insufficient",
+                            executor=self.h.executor(
+                                disk_free=lambda path: stage.MIN_FREE - 1))
+
+    def test_time_budget_blocks(self):
+        self.h.publish()
+        ticks = iter([0, 0, stage.MAX_SECONDS + 1])
+        self.assert_blocked("stage-timeout",
+                            executor=self.h.executor(monotonic=lambda: next(ticks)))
+
+    def test_two_candidates_block(self):
+        (self.h.releases / (SHA + "-" + "a" * 64)).mkdir()
+        (self.h.releases / (SHA + "-" + "b" * 64)).mkdir()
+        self.assert_blocked("release-selection-ambiguous")
+
+    def test_conflicting_single_candidate_blocks(self):
+        (self.h.releases / (SHA + "-" + "a" * 64)).mkdir()
+        self.assert_blocked("release-pin-conflict")
+
+    def test_release_root_must_be_a_real_directory(self):
+        self.h.publish()
+        self.assert_blocked("releases-root-unverified",
+                            executor=self.h.executor(
+                                releases_root=self.h.root / "missing"))
+
+
+class StageRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.h = StageHarness(self)
+        self.state_root = Path(tempfile.mkdtemp())
+
+    def _agent(self, **kwargs):
+        return make_agent(self.h.s3, self.state_root,
+                          stage_executor=self.h.executor(), **kwargs)
+
+    def test_stage_receipt_is_create_only_and_never_delegated(self):
+        self.h.publish()
+        publish(self.h.s3, self.h.operation())
+        agent, local, _, calls = self._agent()
+        result = agent.process(delivery(self.h.s3))
+        self.assertEqual(result["state"], "succeeded")
+        self.assertEqual(calls, [])
+        stored = receipt.ReceiptStore(self.h.s3, HOST).read(OP)["row"]
+        self.assertEqual(stored["type"], "release.stage")
+        self.assertIsNone(stored["profile"])
+        self.assertEqual(stored["release_name"],
+                         SHA + "-" + self.h.params["manifest_digest"])
+        self.assertEqual(stored["release_digest"], self.h.params["manifest_digest"])
+        self.assertIs(stored["deployment_verified"], False)
+        self.assertIs(stored["execution_authorized"], False)
+        self.assertIsNone(stored["reason"])
+        self.assertTrue(local.consumed(OP))
+        # Replay never re-runs the executor.
+        self.assertEqual(agent.process(delivery(self.h.s3))["state"], "quarantined")
+        self.assertEqual(len([p for p in self.h.releases.iterdir()
+                              if p.name.startswith(SHA + "-")]), 1)
+
+    def test_blocked_stage_seals_blocked_receipt_and_does_not_retry(self):
+        self.h.publish()
+        self.h.s3.objects.clear()
+        publish(self.h.s3, self.h.operation())
+        agent, local, _, _ = self._agent()
+        result = agent.process(delivery(self.h.s3))
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["reason"], "artifact-unavailable")
+        stored = receipt.ReceiptStore(self.h.s3, HOST).read(OP)["row"]
+        self.assertEqual(stored["state"], "blocked")
+        self.assertIsNone(stored["release_name"])
+        restarted, _, _, _ = self._agent()
+        self.assertEqual(restarted.process(delivery(self.h.s3))["state"],
+                         "quarantined")
+        self.assertEqual(len(self.h.s3.objects[slot.receipt_key(HOST, OP)]), 1)
+        self.assertTrue(local.consumed(OP))
+
+    def test_unwired_stage_never_claims(self):
+        self.h.publish()
+        publish(self.h.s3, self.h.operation())
+        agent, _, _, _ = make_agent(self.h.s3, self.state_root)
+        result = agent.process(delivery(self.h.s3))
+        self.assertEqual(result["state"], "quarantined")
+        self.assertEqual(result["reason"], "operation-declared-not-implemented")
+        self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.h.s3.objects)
 
 
 if __name__ == "__main__":
