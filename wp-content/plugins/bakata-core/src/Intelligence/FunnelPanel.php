@@ -384,9 +384,9 @@ final class FunnelPanel
     {
         echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'" class="bk-card bk-product-filters"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><div class="bk-filters">';
         echo '<label for="bk_stage2_layer">Capa Pareto<select id="bk_stage2_layer" name="bk_stage2_layer"><option value="">Todas</option>';
-        foreach ($layers as $layer=>$n) echo '<option value="'.(int)$layer.'"'.selected($p['layer'],(int)$layer,false).'>Capa Pareto '.(int)$layer.' ('.esc_html(number_format((int)$n,0,',','.')).')</option>';
+        foreach ($layers as $layer=>$n) echo '<option value="'.(int)$layer.'"'.selected($p['layer'],(int)$layer,false).'>Capa Pareto '.(int)$layer.'</option>';
         echo '</select></label>';
-        echo '<label for="bk_stage2_provider">Proveedor<input id="bk_stage2_provider" name="bk_stage2_provider" maxlength="64" value="'.esc_attr($p['provider']).'"></label>';
+        echo '<label for="bk_stage2_provider">Proveedor (exacto)<input id="bk_stage2_provider" name="bk_stage2_provider" maxlength="64" value="'.esc_attr($p['provider']).'"></label>';
         echo '</div><button type="submit" name="bk_stage2_filter" value="1" class="button">Filtrar etapa 2</button> <a href="'.esc_url(admin_url('admin.php').'?page='.self::SLUG).'#bk-stage2">Limpiar</a></form>';
     }
 
