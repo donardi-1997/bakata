@@ -31,6 +31,8 @@ from dataclasses import dataclass
 
 GRANT_SCHEMA = "bakata-media-capture-authorization-v2"
 SCOPE_SCHEMA = "bakata-media-scope-v1"
+KEY_REGISTRY_SCHEMA = "bakata-media-key-registry-v1"
+KEY_STATUSES = ("active", "retired", "revoked")
 LEGACY_POLICY_SCHEMA = "bakata-media-detail-policy-v1"
 SUPPORTED_POLICY_VERSIONS = (1,)
 MAX_SCOPE_VALIDITY_SECONDS = 31_622_400  # 366 days, C-8 §1.1 proposal v1
@@ -46,6 +48,8 @@ _ENVELOPE_FIELDS = {
     "release_ref", "contract_digest", "regulator",
     "supersedes_authorization_id", "signature",
 }
+_KEY_ENTRY_FIELDS = {"public_key", "status", "not_before", "not_after",
+                     "rotated_from"}
 _SCOPE_FIELDS = {
     "schema", "policy_version", "store", "provider", "mode", "operations",
     "executor_identity", "valid_from", "valid_until", "approval_ref",
@@ -114,44 +118,145 @@ class AuthResult:
     grant: dict | None = None
 
 
+class PublicKeyRegistry:
+    """Pinned Ed25519 key registry: pin, rotation and state are verifiable.
+
+    ``pinned_digest`` is an independent deployment input, never derived from
+    the presented registry: the SHA-256 of the canonical registry document.
+    A registry whose content does not hash to the pin is rejected as a whole,
+    so a substituted registry can never authenticate a self-signed grant.
+    Entries carry an explicit state and validity window; rotation is declared
+    by ``rotated_from`` and checked for coherence.
+    """
+
+    def __init__(self, document, pinned_digest):
+        if not isinstance(document, dict) \
+                or set(document) != {"schema", "keys"}:
+            raise ValueError("key registry fields")
+        if document["schema"] != KEY_REGISTRY_SCHEMA:
+            raise ValueError("key registry schema")
+        keys = document["keys"]
+        if not isinstance(keys, dict) or not keys:
+            raise ValueError("key registry keys")
+        for key_id, entry in keys.items():
+            if not isinstance(key_id, str) or not _TOKEN.fullmatch(key_id):
+                raise ValueError("key registry id")
+            if not isinstance(entry, dict) or set(entry) != _KEY_ENTRY_FIELDS:
+                raise ValueError("key registry entry fields")
+            if _decode_public_key(entry["public_key"]) is None:
+                raise ValueError("key registry public key")
+            if entry["status"] not in KEY_STATUSES:
+                raise ValueError("key registry status")
+            if not _is_int(entry["not_before"]) or entry["not_before"] < 0:
+                raise ValueError("key registry not_before")
+            if entry["not_after"] is not None and (
+                    not _is_int(entry["not_after"])
+                    or entry["not_after"] <= entry["not_before"]):
+                raise ValueError("key registry not_after")
+            rotated = entry["rotated_from"]
+            if rotated is not None:
+                if not isinstance(rotated, str) or rotated not in keys \
+                        or rotated == key_id:
+                    raise ValueError("key registry rotation")
+                predecessor = keys[rotated]
+                if predecessor["status"] == "active":
+                    raise ValueError("key registry rotation from active key")
+                if predecessor["not_after"] is not None \
+                        and entry["not_before"] < predecessor["not_after"]:
+                    raise ValueError("key registry rotation overlap")
+        if not isinstance(pinned_digest, str) \
+                or not _SHA256.fullmatch(pinned_digest):
+            raise ValueError("key registry pin")
+        self._document = copy.deepcopy(document)
+        self._pinned_digest = pinned_digest
+        self._digest = hashlib.sha256(canonical_bytes(document)).hexdigest()
+
+    @property
+    def digest(self) -> str:
+        return self._digest
+
+    @property
+    def pinned(self) -> bool:
+        return hmac.compare_digest(self._digest, self._pinned_digest)
+
+    def lookup(self, key_id, now):
+        """Active key bytes for ``key_id`` at ``now``, or None (fail-closed)."""
+        if not self.pinned or type(now) is not int:
+            return None
+        entry = self._document["keys"].get(key_id)
+        if entry is None or entry["status"] != "active":
+            return None
+        if now < entry["not_before"]:
+            return None
+        if entry["not_after"] is not None and now >= entry["not_after"]:
+            return None
+        return _decode_public_key(entry["public_key"])
+
+
+def lookup_public_key(registry, key_id, now):
+    """Key bytes from a pinned registry; a bare dict is only for anchor seams."""
+    if isinstance(registry, PublicKeyRegistry):
+        return registry.lookup(key_id, now)
+    if isinstance(registry, dict):
+        return _decode_public_key(registry.get(key_id))
+    return None
+
+
 @dataclass
 class SequenceWatermark:
-    """Host-persisted monotonic high-water mark for one grant lineage."""
+    """Host-persisted monotonic high-water mark, one entry per lineage."""
 
     authorization_id: str | None = None
     sequence: int = 0
     digest: str | None = None
 
+    def __post_init__(self):
+        self._lineages = {}
+        if self.authorization_id is not None:
+            self._lineages[self.authorization_id] = (self.sequence, self.digest)
+
+    def _sync_primary(self) -> None:
+        if not self._lineages:
+            self.authorization_id, self.sequence, self.digest = None, 0, None
+            return
+        lineage, (sequence, digest) = max(
+            self._lineages.items(), key=lambda row: (row[1][0], str(row[0])))
+        self.authorization_id, self.sequence, self.digest = (
+            lineage, sequence, digest)
+
     def check(self, authorization_id, sequence, digest):
-        if self.authorization_id is None:
+        entry = self._lineages.get(authorization_id)
+        if entry is None:
             return None
-        if authorization_id != self.authorization_id:
-            return None
-        if sequence < self.sequence:
+        seen_sequence, seen_digest = entry
+        if sequence < seen_sequence:
             return STOP_SEQUENCE
-        if sequence == self.sequence and self.digest is not None \
-                and not hmac.compare_digest(str(digest), self.digest):
+        if sequence == seen_sequence and seen_digest is not None \
+                and not hmac.compare_digest(str(digest), seen_digest):
             return STOP_SEQUENCE
         return None
 
     def advance(self, authorization_id, sequence, digest) -> None:
-        lineage_ok = self.authorization_id is None \
-            or authorization_id == self.authorization_id
-        advances = sequence > self.sequence or (
-            sequence == self.sequence and self.digest is None)
-        if lineage_ok and advances:
-            self.authorization_id = authorization_id
-            self.sequence = sequence
-            self.digest = digest
+        entry = self._lineages.get(authorization_id)
+        if entry is not None:
+            seen_sequence, seen_digest = entry
+            if sequence < seen_sequence or (
+                    sequence == seen_sequence and seen_digest is not None):
+                return
+        self._lineages[authorization_id] = (sequence, digest)
+        self._sync_primary()
 
     def to_dict(self) -> dict:
         return {"authorization_id": self.authorization_id,
-                "sequence": self.sequence, "digest": self.digest}
+                "sequence": self.sequence, "digest": self.digest,
+                "lineages": {key: {"sequence": value[0], "digest": value[1]}
+                             for key, value in sorted(self._lineages.items())}}
 
     @classmethod
     def from_dict(cls, value):
+        legacy = {"authorization_id", "sequence", "digest"}
         if not isinstance(value, dict) \
-                or set(value) != {"authorization_id", "sequence", "digest"}:
+                or set(value) not in (legacy, legacy | {"lineages"}):
             raise ValueError("watermark fields")
         if value["authorization_id"] is not None \
                 and not (isinstance(value["authorization_id"], str)
@@ -163,7 +268,24 @@ class SequenceWatermark:
                 and not (isinstance(value["digest"], str)
                          and _SHA256.fullmatch(value["digest"])):
             raise ValueError("watermark digest")
-        return cls(value["authorization_id"], value["sequence"], value["digest"])
+        watermark = cls(value["authorization_id"], value["sequence"],
+                        value["digest"])
+        if "lineages" in value:
+            lineages = value["lineages"]
+            if not isinstance(lineages, dict):
+                raise ValueError("watermark lineages")
+            for key, row in lineages.items():
+                if not isinstance(key, str) or not _TOKEN.fullmatch(key) \
+                        or not isinstance(row, dict) \
+                        or set(row) != {"sequence", "digest"} \
+                        or not _is_int(row["sequence"]) or row["sequence"] < 0 \
+                        or (row["digest"] is not None and not (
+                            isinstance(row["digest"], str)
+                            and _SHA256.fullmatch(row["digest"]))):
+                    raise ValueError("watermark lineage entry")
+                watermark._lineages[key] = (row["sequence"], row["digest"])
+            watermark._sync_primary()
+        return watermark
 
 
 def signed_payload(grant) -> dict:
@@ -356,7 +478,14 @@ def verify_grant(grant, *, public_keys, now: int,
                  supported_policy_versions=SUPPORTED_POLICY_VERSIONS,
                  watermark: SequenceWatermark | None = None,
                  clock_watermark: int | None = None) -> AuthResult:
-    """Verify a durable grant fail-closed, in normative order (C-8 §1.5)."""
+    """Verify a durable grant fail-closed, in normative order (C-8 §1.5).
+
+    ``public_keys`` must be a :class:`PublicKeyRegistry` pinned to an
+    independent digest; a bare mapping is rejected because it could be a
+    substituted registry. Any authenticated grant at or above the lineage
+    watermark advances it *before* status checks, so a revoked/superseded
+    sequence stays consumed even though the grant is rejected.
+    """
     try:
         if not _schema_valid(grant, supported_policy_versions):
             return AuthResult(False, STOP_SCHEMA)
@@ -365,19 +494,19 @@ def verify_grant(grant, *, public_keys, now: int,
         if not hmac.compare_digest(recomputed_scope_digest,
                                    grant["scope_digest"]):
             return AuthResult(False, STOP_SCOPE_DIGEST)
+        if type(now) is not int:
+            return AuthResult(False, STOP_CLOCK)
         digest = grant_digest(grant)
         signature = grant["signature"]
-        if not isinstance(public_keys, dict):
+        if not isinstance(public_keys, PublicKeyRegistry):
             return AuthResult(False, STOP_SIGNATURE)
-        public = _decode_public_key(public_keys.get(scope["key_id"]))
+        public = public_keys.lookup(scope["key_id"], now)
         if public is None:
             return AuthResult(False, STOP_SIGNATURE)
         raw_signature = _decode_signature(signature["value_b64"])
         if raw_signature is None or not verify_ed25519(
                 public, canonical_bytes(signed_payload(grant)), raw_signature):
             return AuthResult(False, STOP_SIGNATURE)
-        if type(now) is not int:
-            return AuthResult(False, STOP_CLOCK)
         if clock_watermark is not None:
             if type(clock_watermark) is not int:
                 return AuthResult(False, STOP_CLOCK)
@@ -389,6 +518,11 @@ def verify_grant(grant, *, public_keys, now: int,
             if code is not None:
                 return AuthResult(False, code, grant["authorization_id"],
                                   grant["sequence"], digest)
+            # Consume the sequence even when the grant is later rejected
+            # (revoked/superseded/expired): re-presenting an older grant
+            # must never reactivate anything.
+            watermark.advance(grant["authorization_id"], grant["sequence"],
+                              digest)
         if grant["status"] == "revoked":
             return AuthResult(False, STOP_REVOKED, grant["authorization_id"],
                               grant["sequence"], digest)

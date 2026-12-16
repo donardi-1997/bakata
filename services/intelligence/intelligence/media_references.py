@@ -662,9 +662,9 @@ def _regulator_wall(regulator) -> float:
 
 
 def _effective_ceiling(regulator) -> int:
-    """F2 resolution: provider Remaining can only lower the grant ceiling."""
+    """F2 resolution: provider Remaining can only lower the adaptive ceiling."""
     remaining = regulator.observability().get("provider_remaining")
-    ceiling = regulator.config.max_concurrency
+    ceiling = regulator.concurrency_limit
     if remaining is not None:
         ceiling = min(ceiling, remaining)
     return ceiling
@@ -692,7 +692,8 @@ def capture_details(products, fetch, *, slice_size: int | None = None,
                     regulator=None, authorize=None, ledger=None,
                     max_attempts_per_product: int = 1,
                     slice_memory_budget_bytes: int | None = None,
-                    burst_deadline_seconds: float | None = None) -> dict:
+                    burst_deadline_seconds: float | None = None,
+                    monotonic_clock=None) -> dict:
     """Calls the injected (simulated) transport at most once per attempt.
 
     `known` is the caller's durable idempotency check (for example an existing
@@ -707,6 +708,10 @@ def capture_details(products, fetch, *, slice_size: int | None = None,
     re-emitted in this burst; 401/403 latch a global stop. Without a
     regulator the legacy single-attempt behaviour is preserved. No real
     transport exists in this module: ``fetch`` is always injected.
+
+    ``burst_deadline_seconds`` is measured as *elapsed monotonic time since
+    the burst started* (never as a single wait): accumulated waits and
+    transport time count against the same budget.
     """
     if type(max_attempts_per_product) is not int \
             or not 1 <= max_attempts_per_product <= 5:
@@ -728,6 +733,23 @@ def capture_details(products, fetch, *, slice_size: int | None = None,
             or not isinstance(burst_deadline_seconds, (int, float))
             or not float(burst_deadline_seconds) > 0):
         raise ValueError("burst deadline")
+    clock = monotonic_clock or time.monotonic
+    deadline = (None if burst_deadline_seconds is None
+                else float(burst_deadline_seconds))
+    burst_started = None
+    if deadline is not None:
+        reading = clock()
+        if isinstance(reading, bool) or not isinstance(reading, (int, float)):
+            raise TypeError("monotonic clock")
+        burst_started = float(reading)
+
+    def elapsed_seconds():
+        if burst_started is None:
+            return None
+        reading = clock()
+        if isinstance(reading, bool) or not isinstance(reading, (int, float)):
+            raise TypeError("monotonic clock")
+        return float(reading) - burst_started
     plan = plan_details(products, slice_size=slice_size,
                         details_per_window=details_per_window,
                         slice_memory_budget_bytes=slice_memory_budget_bytes)
@@ -751,6 +773,14 @@ def capture_details(products, fetch, *, slice_size: int | None = None,
         attempt_no = 0
         last_status = None
         while attempt_no < max_attempts_per_product:
+            elapsed = elapsed_seconds()
+            if elapsed is not None and elapsed >= deadline:
+                plan["counters"]["wait"] += 1
+                results.append({"external_id": external, "state": "wait",
+                                "error": "STOP-RATE-429",
+                                "wait_seconds": 0.0, "attempts": attempt_no})
+                stop_code = "STOP-RATE-429"
+                break
             if authorize is not None:
                 decision = authorize(item)
                 if isinstance(decision, tuple):
@@ -901,9 +931,9 @@ def capture_details(products, fetch, *, slice_size: int | None = None,
                 break
             if status == 429:
                 _ledger_result(ledger, identity, "answered_429", attempt_no)
-                if burst_deadline_seconds is not None \
-                        and recorded.wait_seconds is not None \
-                        and recorded.wait_seconds > float(burst_deadline_seconds):
+                elapsed = elapsed_seconds()
+                if elapsed is not None and recorded.wait_seconds is not None \
+                        and elapsed + recorded.wait_seconds > deadline:
                     plan["counters"]["wait"] += 1
                     results.append({"external_id": external, "state": "wait",
                                     "error": "STOP-RATE-429",
@@ -926,9 +956,10 @@ def capture_details(products, fetch, *, slice_size: int | None = None,
                 # single 5xx never stops the burst by itself: only the
                 # regulator breaker (persistent failures) does.
                 retryable_503 = status == 503 and "Retry-After" in clean_headers
-                if retryable_503 and burst_deadline_seconds is not None \
+                elapsed = elapsed_seconds()
+                if retryable_503 and elapsed is not None \
                         and recorded.wait_seconds is not None \
-                        and recorded.wait_seconds > float(burst_deadline_seconds):
+                        and elapsed + recorded.wait_seconds > deadline:
                     plan["counters"]["wait"] += 1
                     results.append({"external_id": external, "state": "wait",
                                     "error": "STOP-RATE-429",

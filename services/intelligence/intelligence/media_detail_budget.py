@@ -26,6 +26,7 @@ import time
 
 from . import media_authorization as auth
 from . import media_population as population
+from . import media_references as media_refs
 from .adaptive_rate_regulator import RegulatorConfig
 from .media_references import capture_details
 
@@ -43,14 +44,24 @@ _SHA256 = re.compile(r"[a-f0-9]{64}")
 # Explicit local technical policy (C-5, A3 review). These are protection
 # bounds chosen locally — never provider limits and never request quotas:
 # the grant's regulator parameters may only tighten the concurrency cap.
+# C-6 PRE-08 is a *window* precondition (>= 10 s since the last call), so the
+# burst starts at 10 s; the 1 s floor is the intra-burst AIMD minimum after
+# sustained successes, never a window start.
 LOCAL_MIN_INTERVAL_SECONDS = 1.0
-LOCAL_INITIAL_INTERVAL_SECONDS = 5.0
+LOCAL_INITIAL_INTERVAL_SECONDS = 10.0
 LOCAL_MAX_INTERVAL_SECONDS = 120.0
 LOCAL_CONCURRENCY_CEILING = 4
 LOCAL_SUCCESS_THRESHOLD = 8
 LOCAL_BREAKER_FAILURE_THRESHOLD = 3
 LOCAL_MAX_BREAKER_COOLDOWN_SECONDS = 300.0
 LOCAL_BURST_DEADLINE_SECONDS = 900.0
+LOCAL_MAX_CLOCK_STALENESS_SECONDS = 30.0
+
+# Host memory guard (contract v3.4 §1.1, local protection): a 4 GB host with
+# DB+proxy keeps a 576 MiB reserve. MemAvailable itself is a host fact read by
+# the runtime caller; this module never invents or inspects it.
+HOST_MEMORY_RESERVE_BYTES = 576 * 1024 * 1024
+STOP_MEDIA_MEMORY = "STOP-MEDIA-MEMORY"
 
 # D-5 capacity (mirrors VisibleCatalogMedia; STOP at 90%).
 MAX_ROWS = 200000
@@ -61,17 +72,23 @@ CAPACITY_STOP_FRACTION = 0.9
 def build_regulator_from_grant(grant, *, monotonic_clock=time.monotonic,
                                wall_clock=time.time, rng=random.random,
                                already_captured=None):
-    """Regulator from the signed grant params under the local policy caps."""
+    """Regulator from the signed grant params under the local policy caps.
+
+    The grant's ``max_concurrency`` is the cap (only tightened by local
+    policy); ``initial_concurrency`` is the starting point of the adaptive
+    concurrency, which moves inside ``[1, max_concurrency]``.
+    """
     from .adaptive_rate_regulator import AdaptiveRateRegulator
     params = auth.regulator_params(grant)
     cooldown = float(params["breaker_base_seconds"])
+    maximum = min(params["max_concurrency"], LOCAL_CONCURRENCY_CEILING)
+    initial = min(params["initial_concurrency"], maximum)
     config = RegulatorConfig(
         initial_interval_seconds=LOCAL_INITIAL_INTERVAL_SECONDS,
         conservative_min_interval_seconds=LOCAL_MIN_INTERVAL_SECONDS,
         max_interval_seconds=LOCAL_MAX_INTERVAL_SECONDS,
         provider_window_seconds=None,
-        max_concurrency=min(params["initial_concurrency"],
-                            LOCAL_CONCURRENCY_CEILING),
+        max_concurrency=maximum,
         failure_threshold=LOCAL_BREAKER_FAILURE_THRESHOLD,
         breaker_cooldown_seconds=cooldown,
         max_breaker_cooldown_seconds=max(
@@ -82,7 +99,28 @@ def build_regulator_from_grant(grant, *, monotonic_clock=time.monotonic,
     )
     return AdaptiveRateRegulator(
         config, monotonic_clock=monotonic_clock, wall_clock=wall_clock,
-        rng=rng, already_captured=already_captured)
+        rng=rng, already_captured=already_captured,
+        initial_concurrency=initial)
+
+
+def memory_budget_guard(*, available_bytes, requested_bytes,
+                        reserve_bytes=HOST_MEMORY_RESERVE_BYTES):
+    """Fail-closed host-memory guard for one execution slice.
+
+    ``available_bytes`` is the host MemAvailable supplied by the runtime
+    caller; ``reserve_bytes`` is the contract's 576 MiB floor for DB+proxy.
+    The module performs no host I/O, so it enforces the guard only from a
+    caller-supplied reading, never by inventing one; the internal window
+    reserve (1 MiB) bounds the slice independently when no reading exists.
+    """
+    for value in (available_bytes, requested_bytes, reserve_bytes):
+        if type(value) is not int or value < 0:
+            raise ValueError("memory budget counters")
+    if available_bytes < reserve_bytes:
+        return False, STOP_MEDIA_MEMORY
+    if available_bytes - reserve_bytes < requested_bytes:
+        return False, STOP_MEDIA_MEMORY
+    return True, "OK"
 
 
 def within_capacity(*, current_rows, current_bytes, added_rows,
@@ -344,22 +382,26 @@ def capture_authorized(products, fetch, grant, *, public_keys, now: int,
                        anchor_record=None, anchor_public_keys=None,
                        anchor_max_age_seconds=86400,
                        slice_size=None, slice_memory_budget_bytes=None,
+                       host_available_memory_bytes=None,
                        known=None, ledger=None, run_lock=None,
                        grant_refresher=None, capacity_ok=None,
                        checkpoint=None, expected_checkpoint_digest=None,
                        max_attempts_per_product=None,
                        burst_deadline_seconds=LOCAL_BURST_DEADLINE_SECONDS,
+                       now_refresher=None,
+                       max_clock_staleness_seconds=LOCAL_MAX_CLOCK_STALENESS_SECONDS,
                        monotonic_clock=None, wall_clock=None,
                        rng=None) -> dict:
     """Grant-gated capture over a sealed, anchored population.
 
     Zero calls unless the durable grant verifies, the sealed population
-    artifact recomputes, the external anchor (when a population ledger is
-    supplied) agrees with the local head, and the checkpoint (when given)
-    matches the signed scope, the sealed population and the current
-    watermark/ledger/regulator components. The grant is re-verified
-    before every send; ``grant_refresher`` may supply the current signed
-    document (e.g. a revocation issued mid-burst).
+    artifact recomputes, the external anchor agrees with the local head
+    (the anchor is a precondition, never optional), and the checkpoint
+    (when given) is exactly at the head for this grant lineage and matches
+    the signed scope, the sealed population and the current
+    watermark/ledger/regulator components. The grant is re-verified before
+    every send with a bounded-staleness clock reading; ``grant_refresher``
+    may supply the current signed document (e.g. a revocation mid-burst).
     """
     lock_acquired = False
     if run_lock is not None:
@@ -368,51 +410,6 @@ def capture_authorized(products, fetch, grant, *, public_keys, now: int,
             return _zero_result(products, "STOP-RUN-LOCK-HELD")
     try:
         population_ids = None
-        population_sha = None
-        if sealed_population is not None:
-            if not population.verify_population_artifact(sealed_population):
-                return _zero_result(products, population.STOP_LEDGER)
-            population_ids = list(sealed_population["identities"])
-            population_sha = sealed_population["population_sha256"]
-        if population_ledger is not None:
-            anchor_ok, anchor_code = population.verify_anchor(
-                population_ledger.head, anchor_record,
-                anchor_public_keys=anchor_public_keys or {}, now=now,
-                max_anchor_age_seconds=anchor_max_age_seconds)
-            if not anchor_ok:
-                return _zero_result(products, anchor_code)
-        if checkpoint is not None:
-            current_probe = grant_refresher() \
-                if grant_refresher is not None else grant
-            probe = auth.verify_grant(
-                current_probe, public_keys=public_keys, now=now,
-                expected_release_digest=expected_release_digest,
-                expected_contract_digest=expected_contract_digest,
-                expected_priority_binding_digest=expected_priority_binding_digest,
-                expected_scope_digest=expected_scope_digest,
-                expected_executor_id=expected_executor_id,
-                watermark=watermark, clock_watermark=clock_watermark)
-            if probe.ok:
-                if checkpoint.get("scope_digest") is not None \
-                        and not hmac.compare_digest(
-                            checkpoint["scope_digest"],
-                            probe.grant["scope_digest"]):
-                    return _zero_result(
-                        products, auth.STOP_SCOPE_CHECKPOINT, auth_result=probe)
-                if population_sha is not None \
-                        and checkpoint.get("population_sha256") is not None \
-                        and not hmac.compare_digest(
-                            checkpoint["population_sha256"], population_sha):
-                    return _zero_result(
-                        products, auth.STOP_SCOPE_CHECKPOINT, auth_result=probe)
-            if expected_checkpoint_digest is not None and (
-                    not checkpoint_is_head(checkpoint,
-                                           expected_checkpoint_digest)
-                    or not _checkpoint_components_match(
-                        checkpoint, ledger=ledger, regulator=regulator,
-                        watermark=watermark)):
-                return _zero_result(products, "STOP-CHECKPOINT-STALE",
-                                    auth_result=probe)
         current = grant_refresher() if grant_refresher is not None else grant
         allowed, code, auth_result = detail_allowed(
             current, {"supplier_store_id": _grant_store(current),
@@ -428,6 +425,78 @@ def capture_authorized(products, fetch, grant, *, public_keys, now: int,
         if not allowed and code not in (auth.STOP_SCOPE_CHECKPOINT,
                                         auth.STOP_SCOPE):
             return _zero_result(products, code, auth_result=auth_result)
+        if sealed_population is None:
+            return _zero_result(products, auth.STOP_SCOPE_CHECKPOINT)
+        if not population.verify_population_artifact(sealed_population):
+            return _zero_result(products, population.STOP_LEDGER)
+        population_ids = list(sealed_population["identities"])
+        population_sha = sealed_population["population_sha256"]
+        if population_ledger is None:
+            return _zero_result(products, population.STOP_ANCHOR_UNAVAILABLE)
+        anchor_ok, anchor_code = population.verify_anchor(
+            population_ledger.head, anchor_record,
+            anchor_public_keys=anchor_public_keys or {}, now=now,
+            max_anchor_age_seconds=anchor_max_age_seconds)
+        if not anchor_ok:
+            return _zero_result(products, anchor_code)
+        bound = media_refs.derive_slice_bound(
+            slice_memory_budget_bytes=slice_memory_budget_bytes)
+        effective_slice = bound if slice_size is None else min(slice_size, bound)
+        requested_bytes = min(
+            media_refs.MAX_WINDOW_BYTES,
+            effective_slice * (media_refs.MAX_DETAIL_BYTES
+                               + media_refs.ITEM_OVERHEAD_BYTES))
+        memory_status = "internal_window_bound"
+        if host_available_memory_bytes is not None:
+            memory_ok, memory_code = memory_budget_guard(
+                available_bytes=host_available_memory_bytes,
+                requested_bytes=requested_bytes)
+            if not memory_ok:
+                return _zero_result(products, memory_code)
+            memory_status = "host_budget_verified"
+        if checkpoint is not None:
+            if expected_checkpoint_digest is None:
+                return _zero_result(products, "STOP-CHECKPOINT-STALE")
+            current_probe = grant_refresher() \
+                if grant_refresher is not None else grant
+            probe = auth.verify_grant(
+                current_probe, public_keys=public_keys, now=now,
+                expected_release_digest=expected_release_digest,
+                expected_contract_digest=expected_contract_digest,
+                expected_priority_binding_digest=expected_priority_binding_digest,
+                expected_scope_digest=expected_scope_digest,
+                expected_executor_id=expected_executor_id,
+                watermark=watermark, clock_watermark=clock_watermark)
+            if not probe.ok:
+                return _zero_result(products, probe.code, auth_result=probe)
+            lineage_mismatch = (
+                checkpoint.get("scope_digest") is None
+                or checkpoint.get("population_sha256") is None
+                or checkpoint.get("grant_digest") is None
+                or checkpoint.get("authorization_id") is None
+                or checkpoint.get("sequence") is None
+                or not hmac.compare_digest(
+                    str(checkpoint["scope_digest"]),
+                    probe.grant["scope_digest"])
+                or not hmac.compare_digest(
+                    str(checkpoint["population_sha256"]), str(population_sha))
+                or not hmac.compare_digest(
+                    str(checkpoint["grant_digest"]), str(probe.digest))
+                or checkpoint["authorization_id"] != probe.authorization_id
+                or type(checkpoint["sequence"]) is not int
+                or not 1 <= checkpoint["sequence"] <= probe.sequence
+                or (checkpoint.get("cursor_identity") is not None
+                    and checkpoint["cursor_identity"] not in population_ids)
+            )
+            if lineage_mismatch:
+                return _zero_result(products, auth.STOP_SCOPE_CHECKPOINT,
+                                    auth_result=probe)
+            if not checkpoint_is_head(checkpoint, expected_checkpoint_digest) \
+                    or not _checkpoint_components_match(
+                        checkpoint, ledger=ledger, regulator=regulator,
+                        watermark=watermark):
+                return _zero_result(products, "STOP-CHECKPOINT-STALE",
+                                    auth_result=probe)
         if auth_result.ok and watermark is not None:
             watermark.advance(auth_result.authorization_id,
                               auth_result.sequence, auth_result.digest)
@@ -444,11 +513,50 @@ def capture_authorized(products, fetch, grant, *, public_keys, now: int,
                 wall_clock=wall_clock or time.time,
                 rng=rng or random.random)
 
+        if now_refresher is not None and not callable(now_refresher):
+            raise ValueError("now refresher")
+        refresher = now_refresher if now_refresher is not None else wall_clock
+        if refresher is not None and not callable(refresher):
+            raise ValueError("now refresher")
+        if type(max_clock_staleness_seconds) not in (int, float) \
+                or isinstance(max_clock_staleness_seconds, bool) \
+                or not float(max_clock_staleness_seconds) > 0:
+            raise ValueError("clock staleness")
+        monotonic = monotonic_clock or time.monotonic
+        last_now = now
+        last_mono = monotonic()
+
+        def current_now():
+            """Bounded-staleness clock: never frozen across a long burst."""
+            nonlocal last_now, last_mono
+            if refresher is None:
+                return last_now
+            fresh = refresher()
+            mono = monotonic()
+            if isinstance(fresh, bool) \
+                    or not isinstance(fresh, (int, float)) \
+                    or not isinstance(mono, (int, float)) \
+                    or isinstance(mono, bool):
+                return None
+            fresh = int(fresh)
+            if fresh < last_now:
+                return None
+            if fresh == last_now and mono - last_mono > \
+                    float(max_clock_staleness_seconds):
+                return None
+            last_now = fresh
+            last_mono = mono
+            return fresh
+
         def authorize(item):
+            effective_now = current_now()
+            if effective_now is None:
+                return False, auth.STOP_CLOCK
             current_grant = grant_refresher() \
                 if grant_refresher is not None else grant
             ok, item_code, _result = detail_allowed(
-                current_grant, item, public_keys=public_keys, now=now,
+                current_grant, item, public_keys=public_keys,
+                now=effective_now,
                 watermark=watermark, clock_watermark=clock_watermark,
                 expected_release_digest=expected_release_digest,
                 expected_contract_digest=expected_contract_digest,
@@ -467,8 +575,10 @@ def capture_authorized(products, fetch, grant, *, public_keys, now: int,
             regulator=regulator, authorize=authorize, ledger=ledger,
             max_attempts_per_product=attempts,
             slice_memory_budget_bytes=slice_memory_budget_bytes,
-            burst_deadline_seconds=burst_deadline_seconds)
+            burst_deadline_seconds=burst_deadline_seconds,
+            monotonic_clock=monotonic)
         result["kind"] = "detail"
+        result["memory_guard"] = memory_status
         if auth_result.grant is not None:
             result["auth"] = {
                 "authorization_id": auth_result.authorization_id,
