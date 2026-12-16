@@ -135,9 +135,13 @@ async function run(width) {
       const cartNow=await readCart(page);
       const nowQty=cartNow.items.find(i=>i.id===id)?.quantity;
       if (nowQty===2) {
-        await row.locator('.wc-block-components-quantity-selector__button--minus').click();
-        await qtyIsOne();
-        await waitCart(page,c=>c.items.some(i=>i.id===id&&i.quantity===1),'Quantity reduced to one after resync');
+        try {
+          await row.locator('.wc-block-components-quantity-selector__button--minus').click();
+          await qtyIsOne();
+          await waitCart(page,c=>c.items.some(i=>i.id===id&&i.quantity===1),'Quantity reduced to one after resync');
+        } catch (secondError) {
+          throw new Error(secondError.message,{cause:firstError});
+        }
       } else if (nowQty!==1) {
         throw firstError;
       }
