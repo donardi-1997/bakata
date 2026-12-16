@@ -1,11 +1,21 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "Disabled production Dropi reader identity; dedicated CA and one pinned secret version; no writer changes",
+  "Description": "Reader identity V2 (new CA generation): new anchor/profile created DISABLED, existing reader role retargeted to the new anchor only; no enable switch, no fallback to the retired pair",
   "Parameters": {
     "ReaderCaCertificate": {
       "Type": "String",
-      "Description": "Public PEM of a separate reader-only CA; never supply private keys",
+      "Description": "Public PEM of the NEW reader-only CA, supplied by A3 in the cut window from the owner-issued generation; never supply private keys, never the retired CA",
       "AllowedPattern": "(?s)-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\\r\\n]+-----END CERTIFICATE-----[\\r\\n]*"
+    },
+    "ReaderCaPinSha256": {
+      "Type": "String",
+      "Description": "SHA-256 DER pin (64-hex) of ReaderCaCertificate for the new CA, received by A3 over the independent owner channel in the cut window; must match the supplied certificate (read back before any enable)",
+      "AllowedPattern": "[0-9a-f]{64}"
+    },
+    "ReaderGeneration": {
+      "Type": "String",
+      "Description": "New generation tag supplied by A3 in the cut window, matching the new CA CN suffix (for example g02); labels the V2 logical resources",
+      "AllowedPattern": "g[0-9]{2}"
     },
     "SecretArn": {
       "Type": "String",
@@ -14,39 +24,16 @@
     "SecretVersionId": {
       "Type": "String",
       "AllowedPattern": "[A-Za-z0-9-]{32,64}"
-    },
-    "EnableReader": {
-      "Type": "String",
-      "Default": "false",
-      "AllowedValues": [
-        "false",
-        "true"
-      ],
-      "Description": "Enable only after local identity, egress and lifecycle approval; default false"
-    }
-  },
-  "Conditions": {
-    "ReaderEnabled": {
-      "Fn::Equals": [
-        {
-          "Ref": "EnableReader"
-        },
-        "true"
-      ]
     }
   },
   "Resources": {
-    "ReaderAnchor": {
+    "ReaderAnchorV2": {
       "Type": "AWS::RolesAnywhere::TrustAnchor",
       "Properties": {
-        "Name": "bakata-prod-dropi-reader-ca",
-        "Enabled": {
-          "Fn::If": [
-            "ReaderEnabled",
-            true,
-            false
-          ]
+        "Name": {
+          "Fn::Sub": "bakata-prod-dropi-reader-ca-${ReaderGeneration}"
         },
+        "Enabled": false,
         "Source": {
           "SourceType": "CERTIFICATE_BUNDLE",
           "SourceData": {
@@ -63,6 +50,12 @@
           {
             "Key": "Environment",
             "Value": "prod"
+          },
+          {
+            "Key": "Generation",
+            "Value": {
+              "Ref": "ReaderGeneration"
+            }
           }
         ]
       }
@@ -76,7 +69,7 @@
           "Version": "2012-10-17",
           "Statement": [
             {
-              "Sid": "OnlyReaderCertificate",
+              "Sid": "OnlyReaderCertificateV2",
               "Effect": "Allow",
               "Principal": {
                 "Service": "rolesanywhere.amazonaws.com"
@@ -96,7 +89,7 @@
                 "ArnEquals": {
                   "aws:SourceArn": {
                     "Fn::GetAtt": [
-                      "ReaderAnchor",
+                      "ReaderAnchorV2",
                       "TrustAnchorArn"
                     ]
                   }
@@ -143,17 +136,13 @@
         ]
       }
     },
-    "ReaderProfile": {
+    "ReaderProfileV2": {
       "Type": "AWS::RolesAnywhere::Profile",
       "Properties": {
-        "Name": "bakata-prod-dropi-catalog-reader",
-        "Enabled": {
-          "Fn::If": [
-            "ReaderEnabled",
-            true,
-            false
-          ]
+        "Name": {
+          "Fn::Sub": "bakata-prod-dropi-catalog-reader-${ReaderGeneration}"
         },
+        "Enabled": false,
         "DurationSeconds": 900,
         "AcceptRoleSessionName": false,
         "RoleArns": [
@@ -182,7 +171,7 @@
     "ReaderProfileArn": {
       "Value": {
         "Fn::GetAtt": [
-          "ReaderProfile",
+          "ReaderProfileV2",
           "ProfileArn"
         ]
       }
@@ -190,9 +179,19 @@
     "ReaderAnchorArn": {
       "Value": {
         "Fn::GetAtt": [
-          "ReaderAnchor",
+          "ReaderAnchorV2",
           "TrustAnchorArn"
         ]
+      }
+    },
+    "ReaderCaPinSha256": {
+      "Value": {
+        "Ref": "ReaderCaPinSha256"
+      }
+    },
+    "ReaderGeneration": {
+      "Value": {
+        "Ref": "ReaderGeneration"
       }
     }
   }

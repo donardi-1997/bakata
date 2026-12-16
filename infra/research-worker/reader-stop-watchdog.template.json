@@ -4,15 +4,13 @@
   "Parameters": {
     "ReaderProfileArn": {
       "Type": "String",
-      "AllowedValues": [
-        "arn:aws:rolesanywhere:us-east-1:765761474007:profile/e4832a27-3259-44e5-a53d-92bd746fa470"
-      ]
+      "Description": "NEW reader profile ARN (V2) from the reader-identity stack, supplied by A3 in the cut window after readback; the retired value is never supplied (runbook/runtime reject it)",
+      "AllowedPattern": "arn:aws:rolesanywhere:us-east-1:765761474007:profile/[0-9a-f-]{36}"
     },
     "ReaderAnchorArn": {
       "Type": "String",
-      "AllowedValues": [
-        "arn:aws:rolesanywhere:us-east-1:765761474007:trust-anchor/bab496f6-d084-4b2b-903a-4766c7f692f2"
-      ]
+      "Description": "NEW reader trust-anchor ARN (V2) from the reader-identity stack, supplied by A3 in the cut window after readback; the retired value is never supplied (runbook/runtime reject it)",
+      "AllowedPattern": "arn:aws:rolesanywhere:us-east-1:765761474007:trust-anchor/[0-9a-f-]{36}"
     }
   },
   "Resources": {

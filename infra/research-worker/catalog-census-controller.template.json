@@ -6,6 +6,16 @@
       "Type": "String",
       "Description": "Public PEM of dedicated controller-only CA; no private key",
       "AllowedPattern": "(?s)-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\\r\\n]+-----END CERTIFICATE-----[\\r\\n]*"
+    },
+    "ReaderProfileArn": {
+      "Type": "String",
+      "Description": "NEW reader profile ARN (V2) created by the reader-identity stack in the cut window; supplied by A3 after readback. Retired profile values are rejected by runbook readback and runtime binding checks",
+      "AllowedPattern": "arn:aws:rolesanywhere:us-east-1:765761474007:profile/[0-9a-f-]{36}"
+    },
+    "ReaderAnchorArn": {
+      "Type": "String",
+      "Description": "NEW reader trust-anchor ARN (V2) created by the reader-identity stack in the cut window; supplied by A3 after readback. Retired anchor values are rejected by runbook readback and runtime binding checks",
+      "AllowedPattern": "arn:aws:rolesanywhere:us-east-1:765761474007:trust-anchor/[0-9a-f-]{36}"
     }
   },
   "Resources": {
@@ -88,7 +98,9 @@
                     "rolesanywhere:EnableProfile",
                     "rolesanywhere:DisableProfile"
                   ],
-                  "Resource": "arn:aws:rolesanywhere:us-east-1:765761474007:profile/e4832a27-3259-44e5-a53d-92bd746fa470"
+                  "Resource": {
+                    "Ref": "ReaderProfileArn"
+                  }
                 },
                 {
                   "Sid": "ExactReaderAnchor",
@@ -98,7 +110,9 @@
                     "rolesanywhere:EnableTrustAnchor",
                     "rolesanywhere:DisableTrustAnchor"
                   ],
-                  "Resource": "arn:aws:rolesanywhere:us-east-1:765761474007:trust-anchor/bab496f6-d084-4b2b-903a-4766c7f692f2"
+                  "Resource": {
+                    "Ref": "ReaderAnchorArn"
+                  }
                 },
                 {
                   "Sid": "ExactWatchdogScheduleNames",
@@ -165,7 +179,7 @@
             ]
           }
         ],
-        "SessionPolicy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"ExactReaderProfile\",\"Effect\":\"Allow\",\"Action\":[\"rolesanywhere:GetProfile\",\"rolesanywhere:EnableProfile\",\"rolesanywhere:DisableProfile\"],\"Resource\":\"arn:aws:rolesanywhere:us-east-1:765761474007:profile/e4832a27-3259-44e5-a53d-92bd746fa470\"},{\"Sid\":\"ExactReaderAnchor\",\"Effect\":\"Allow\",\"Action\":[\"rolesanywhere:GetTrustAnchor\",\"rolesanywhere:EnableTrustAnchor\",\"rolesanywhere:DisableTrustAnchor\"],\"Resource\":\"arn:aws:rolesanywhere:us-east-1:765761474007:trust-anchor/bab496f6-d084-4b2b-903a-4766c7f692f2\"},{\"Sid\":\"ExactWatchdogScheduleNames\",\"Effect\":\"Allow\",\"Action\":[\"scheduler:CreateSchedule\",\"scheduler:GetSchedule\",\"scheduler:DeleteSchedule\"],\"Resource\":[\"arn:aws:scheduler:us-east-1:765761474007:schedule/bakata-prod-reader-stop/reader-????????????????-profile\",\"arn:aws:scheduler:us-east-1:765761474007:schedule/bakata-prod-reader-stop/reader-????????????????-anchor\"]},{\"Sid\":\"ListScheduleMetadata\",\"Effect\":\"Allow\",\"Action\":\"scheduler:ListSchedules\",\"Resource\":\"*\"},{\"Sid\":\"PassDisableOnlyWatchdog\",\"Effect\":\"Allow\",\"Action\":\"iam:PassRole\",\"Resource\":\"arn:aws:iam::765761474007:role/bakata-prod-reader-stop-watchdog-StopRole-0ypMK9tAkkcX\",\"Condition\":{\"StringEquals\":{\"iam:PassedToService\":\"scheduler.amazonaws.com\"}}}]}",
+        "SessionPolicy": {"Fn::Sub": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"ExactReaderProfile\",\"Effect\":\"Allow\",\"Action\":[\"rolesanywhere:GetProfile\",\"rolesanywhere:EnableProfile\",\"rolesanywhere:DisableProfile\"],\"Resource\":\"${ReaderProfileArn}\"},{\"Sid\":\"ExactReaderAnchor\",\"Effect\":\"Allow\",\"Action\":[\"rolesanywhere:GetTrustAnchor\",\"rolesanywhere:EnableTrustAnchor\",\"rolesanywhere:DisableTrustAnchor\"],\"Resource\":\"${ReaderAnchorArn}\"},{\"Sid\":\"ExactWatchdogScheduleNames\",\"Effect\":\"Allow\",\"Action\":[\"scheduler:CreateSchedule\",\"scheduler:GetSchedule\",\"scheduler:DeleteSchedule\"],\"Resource\":[\"arn:aws:scheduler:us-east-1:765761474007:schedule/bakata-prod-reader-stop/reader-????????????????-profile\",\"arn:aws:scheduler:us-east-1:765761474007:schedule/bakata-prod-reader-stop/reader-????????????????-anchor\"]},{\"Sid\":\"ListScheduleMetadata\",\"Effect\":\"Allow\",\"Action\":\"scheduler:ListSchedules\",\"Resource\":\"*\"},{\"Sid\":\"PassDisableOnlyWatchdog\",\"Effect\":\"Allow\",\"Action\":\"iam:PassRole\",\"Resource\":\"arn:aws:iam::765761474007:role/bakata-prod-reader-stop-watchdog-StopRole-0ypMK9tAkkcX\",\"Condition\":{\"StringEquals\":{\"iam:PassedToService\":\"scheduler.amazonaws.com\"}}}]}"},
         "Tags": [
           {
             "Key": "Project",
@@ -206,6 +220,16 @@
           "ControllerProfile",
           "ProfileArn"
         ]
+      }
+    },
+    "ReaderProfileArn": {
+      "Value": {
+        "Ref": "ReaderProfileArn"
+      }
+    },
+    "ReaderAnchorArn": {
+      "Value": {
+        "Ref": "ReaderAnchorArn"
       }
     }
   }

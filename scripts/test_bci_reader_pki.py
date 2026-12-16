@@ -1655,6 +1655,255 @@ class ReaderPkiTests(unittest.TestCase):
             self.assertFalse(os.path.lexists(sibling))
 
 
+    # 7. Piece 3 binding (runtime) + piece 5 retire note ------------------
+    def _reader_runtime(self):
+        svc = str(SCRIPTS.parent / "services" / "intelligence")
+        if svc not in sys.path:
+            sys.path.insert(0, svc)
+        import intelligence.research_reader_identity as rt
+        return rt
+
+    def _binding_kwargs(self, root):
+        kw = {}
+        if os.name == "posix":
+            kw = {"expected_uid": os.getuid(), "expected_gid": os.getgid(),
+                  "ancestor_root": root}
+        return kw
+
+    def _installed_with_binding(self, root, op="op-piece3"):
+        rt = self._reader_runtime()
+        vault, _p, priv, _c, init_receipt = self._vault(root)
+        pin = init_receipt["ca_sha256"]
+        staging, issued, _csr, receipt = self._issued(root, vault, priv, op_id=op)
+        dest = root / "reader-identity"
+        host.publish_generation(dest, issued, staging, "op-install-piece3",
+                                now=NOW, **dest_kw(root, dest, pin,
+                                                    crl=receipt["crl_number"]))
+        helper = root / "aws_signing_helper"
+        helper.write_bytes(b"fixture-helper\n")
+        if os.name == "posix":
+            helper.chmod(0o755)
+        helper_sha = __import__("hashlib").sha256(helper.read_bytes()).hexdigest()
+        binding = {"schema": rt.TRUST_SCHEMA, "generation": 2,
+                   "account": rt.ACCOUNT, "region": rt.REGION,
+                   "role_arn": rt.ROLE_ARN,
+                   "anchor_arn": f"arn:aws:rolesanywhere:{rt.REGION}:{rt.ACCOUNT}:trust-anchor/11111111-1111-4111-8111-111111111111",
+                   "profile_arn": f"arn:aws:rolesanywhere:{rt.REGION}:{rt.ACCOUNT}:profile/22222222-2222-4222-8222-222222222222",
+                   "ca_sha256": pin, "expected_crl_number": receipt["crl_number"]}
+        trust = dest.parent / "reader-identity-trust.json"
+        trust.write_bytes(json.dumps(binding, sort_keys=True).encode() + b"\n")
+        if os.name == "posix":
+            trust.chmod(0o600)
+        return rt, dest, pin, receipt, binding, helper, helper_sha
+
+    def _verify_kw(self, root, helper, helper_sha):
+        kw = self._binding_kwargs(root)
+        kw.update({"now": NOW, "require_root": False, "helper": helper,
+                   "expected_helper_sha": helper_sha})
+        return kw
+
+    def test_piece3_verify_local_binding_pin_and_pair(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-piece3-") as td:
+            root = Path(td)
+            rt, dest, pin, receipt, binding, helper, helper_sha = \
+                self._installed_with_binding(root)
+            kw = self._verify_kw(root, helper, helper_sha)
+            load_kw = {k: v for k, v in self._binding_kwargs(root).items()
+                       if k in ("expected_uid", "expected_gid")}
+            loaded = rt.load_binding(dest=dest, **load_kw)
+            self.assertEqual(loaded, binding)
+            info = rt.verify_local(binding, expected_ca_pin=pin, dest=dest, **kw)
+            self.assertTrue(info["pair_ok"] and info["chain_ok"])
+            self.assertEqual(info["leaf_serial"], receipt["leaf_serial"])
+            self.assertEqual(info["ca_sha256"], pin)
+            # Pin wrong (independent or in binding) and absent all block.
+            with self.assertRaises(ValueError):
+                rt.verify_local(binding, expected_ca_pin="b" * 64, dest=dest, **kw)
+            with self.assertRaises(ValueError):
+                rt.verify_local(dict(binding, ca_sha256="b" * 64), dest=dest, **kw)
+            no_pin = dict(binding)
+            del no_pin["ca_sha256"]
+            with self.assertRaises(ValueError):
+                rt.verify_local(no_pin, dest=dest, **kw)
+            with self.assertRaises(ValueError):
+                rt.validate_binding(dict(binding, ca_sha256=rt.RETIRED_CA_PIN))
+            # Pair divergence: a different key under the leaf blocks.
+            keyp = dest / "client/client.key"
+            other = ec.generate_private_key(ec.SECP256R1())
+            if os.name == "posix":
+                keyp.chmod(0o600)
+            keyp.write_bytes(issuer_pki.key_pem(other))
+            if os.name == "posix":
+                keyp.chmod(0o400)
+            with self.assertRaisesRegex(ValueError, "pair"):
+                rt.verify_local(binding, dest=dest, **kw)
+            # Restore the genuine key bytes from the staged generation:
+            # republish is the supported path, here rewrite via staging.
+            staging = root / "staging-op-piece3"
+            if os.name == "posix":
+                keyp.chmod(0o600)
+            keyp.write_bytes(host.load_staged_key(staging) and
+                             issuer_pki.key_pem(host.load_staged_key(staging)))
+            if os.name == "posix":
+                keyp.chmod(0o400)
+            self.assertTrue(rt.verify_local(binding, dest=dest, **kw)["pair_ok"])
+            # Non-terminal journal blocks.
+            journal = dest.parent / "reader-pki-journal.json"
+            doc = json.loads(journal.read_text())
+            doc["phase"] = "prepared"
+            journal.write_text(json.dumps(doc, sort_keys=True))
+            with self.assertRaisesRegex(ValueError, "journal"):
+                rt.verify_local(binding, dest=dest, **kw)
+            doc["phase"] = "published"
+            journal.write_text(json.dumps(doc, sort_keys=True))
+            # helper_args: exact new targets, paths only, no secrets.
+            args = rt.helper_args(binding, dest=dest, helper=helper)
+            self.assertIn(binding["anchor_arn"], args)
+            self.assertIn(binding["profile_arn"], args)
+            self.assertNotIn(rt.RETIRED_ANCHOR_ARN, args)
+            self.assertNotIn("PRIVATE", " ".join(args))
+            # Divergence after retire blocks (archive dest + retired journal).
+            host.retire(dest, "op-retire-piece3", now=NOW, expected_dest=dest)
+            with self.assertRaises(ValueError):
+                rt.verify_local(binding, dest=dest, **kw)
+            state = rt.probe_state(binding, dest=dest)
+            self.assertFalse(state["dest_present"])
+            self.assertEqual(state["journal_phase"], "retired")
+
+    def test_piece5_retire_reconciles_prepared_journal(self):
+        with temp_guard.exclusive_temp_dir(prefix="bk-reader-retire5-") as td:
+            root = Path(td)
+            vault, _p, priv, _c, init_receipt = self._vault(root)
+            pin = init_receipt["ca_sha256"]
+            s1, i1, _c1, r1 = self._issued(root, vault, priv, op_id="op-r5-g1")
+            dest = root / "reader-identity"
+            journal = root / "journal.json"
+            host.publish_generation(dest, i1, s1, "op-r5-install1", journal=journal,
+                                    now=NOW, **dest_kw(root, dest, pin, crl=r1["crl_number"]))
+            # Crashed second publish leaves a prepared journal for op2.
+            s2, i2, _c2, r2 = self._issued(root, vault, priv, op_id="op-r5-g2")
+
+            def boom(phase):
+                if phase == "journal-prepared":
+                    raise RuntimeError("injected cut")
+
+            with self.assertRaises(RuntimeError):
+                host.publish_generation(dest, i2, s2, "op-r5-install2", journal=journal,
+                                        now=NOW, fault=boom,
+                                        **dest_kw(root, dest, pin, crl=r2["crl_number"]))
+            self.assertEqual(json.loads(journal.read_text())["phase"], "prepared")
+            self.assertTrue(os.path.lexists(dest))
+            cand = dest.parent / ".candidate-op-r5-install2"
+            cand.mkdir()
+            (cand / "leftover.txt").write_text("candidate-key-fixture")
+            # Retire reconciles first (candidate cleaned, match recorded),
+            # only then tombstones; the live tree is retired whole.
+            out = host.retire(dest, "op-r5-retire", journal=journal, now=NOW,
+                              expected_dest=dest)
+            self.assertEqual(out["state"], "READER_GENERATION_RETIRED")
+            self.assertTrue(out["reconciled_prepared"]["candidate_cleaned"])
+            self.assertFalse(out["reconciled_prepared"]["dest_matched_prepared_journal"])
+            self.assertFalse(os.path.lexists(cand))
+            self.assertFalse(os.path.lexists(dest))
+            doc = json.loads(journal.read_text())
+            self.assertEqual(doc["phase"], "retired")
+            self.assertEqual(doc["previous_phase"], "prepared")
+            self.assertEqual(doc["reconciled_prepared"]["prepared_op_id"], "op-r5-install2")
+            # Malformed prepared journal (no op_id) rejects BEFORE rename.
+            s3, i3, _c3, r3 = self._issued(root, vault, priv, op_id="op-r5-g3")
+            host.publish_generation(dest, i3, s3, "op-r5-install3", journal=journal,
+                                    now=NOW, **dest_kw(root, dest, pin, crl=r3["crl_number"]))
+            journal.write_text(json.dumps(
+                {"schema": host.JOURNAL_SCHEMA, "phase": "prepared"}, sort_keys=True))
+            with self.assertRaises(ValueError):
+                host.retire(dest, "op-r5-retire2", journal=journal, now=NOW,
+                            expected_dest=dest)
+            self.assertTrue(os.path.lexists(dest))
+            self.assertEqual(json.loads(journal.read_text())["phase"], "prepared")
+
+    def test_piece3_templates_retarget_no_old_fallback(self):
+        import re as _re
+        base = SCRIPTS.parent / "infra" / "research-worker"
+        old_ids = ("bab496f6-d084-4b2b-903a-4766c7f692f2",
+                   "e4832a27-3259-44e5-a53d-92bd746fa470",
+                   "5a498627a0991b99575be5f8d67ee23b32a28669c7c8a4bbaf206e42b6cd18a4")
+        new_anchor = "arn:aws:rolesanywhere:us-east-1:765761474007:trust-anchor/11111111-1111-4111-8111-111111111111"
+        new_profile = "arn:aws:rolesanywhere:us-east-1:765761474007:profile/22222222-2222-4222-8222-222222222222"
+        pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+        params = {"ReaderCaCertificate": pem, "ReaderCaPinSha256": "c" * 64,
+                  "ReaderGeneration": "g02",
+                  "SecretArn": "arn:aws:secretsmanager:us-east-1:765761474007:secret:bakata/research/dropify/intelligence-AbC123",
+                  "SecretVersionId": "a" * 32, "ControllerCaCertificate": pem,
+                  "ReaderAnchorArn": new_anchor, "ReaderProfileArn": new_profile,
+                  "AWS::AccountId": "765761474007"}
+        getatt = {"ReaderAnchorV2": new_anchor, "ReaderProfileV2": new_profile,
+                  "ReaderRole": "arn:aws:iam::765761474007:role/BakataIntelligenceDropiCatalogReader",
+                  "ControllerAnchor": "arn:aws:rolesanywhere:us-east-1:765761474007:trust-anchor/33333333-3333-4333-8333-333333333333",
+                  "ControllerProfile": "arn:aws:rolesanywhere:us-east-1:765761474007:profile/44444444-4444-4444-8444-444444444444",
+                  "ControllerRole": "arn:aws:iam::765761474007:role/BakataIntelligenceCatalogCensusController",
+                  "StopGroup": "arn:aws:scheduler:us-east-1:765761474007:schedule-group/bakata-prod-reader-stop",
+                  "StopRole": "arn:aws:iam::765761474007:role/bakata-prod-reader-stop-watchdog-StopRole-0ypMK9tAkkcX"}
+
+        def render(node):
+            if isinstance(node, dict):
+                if set(node) == {"Ref"}:
+                    return params.get(node["Ref"], getatt.get(node["Ref"], node["Ref"]))
+                if set(node) == {"Fn::GetAtt"}:
+                    return getatt[node["Fn::GetAtt"][0]]
+                if set(node) == {"Fn::Sub"}:
+                    return _re.sub(r"\$\{([^}]+)\}",
+                                   lambda m: str(params[m.group(1)]), node["Fn::Sub"])
+                return {k: render(v) for k, v in node.items()}
+            if isinstance(node, list):
+                return [render(v) for v in node]
+            return node
+
+        docs = {}
+        for name in ("reader-identity", "catalog-census-controller", "reader-stop-watchdog"):
+            raw = (base / (name + ".template.json")).read_text()
+            for old in old_ids:
+                self.assertNotIn(old, raw, name)
+            docs[name] = render(json.loads(raw))
+            rendered = json.dumps(docs[name])
+            for old in old_ids:
+                self.assertNotIn(old, rendered, name + " rendered")
+        reader_doc = docs["reader-identity"]
+        self.assertNotIn("EnableReader", json.dumps(reader_doc))
+        self.assertEqual(set(reader_doc["Resources"]),
+                         {"ReaderAnchorV2", "ReaderRole", "ReaderProfileV2"})
+        self.assertIs(reader_doc["Resources"]["ReaderAnchorV2"]["Properties"]["Enabled"], False)
+        self.assertIs(reader_doc["Resources"]["ReaderProfileV2"]["Properties"]["Enabled"], False)
+        self.assertEqual(reader_doc["Resources"]["ReaderProfileV2"]["Properties"]["DurationSeconds"], 900)
+        self.assertEqual(reader_doc["Resources"]["ReaderProfileV2"]["Properties"]["RoleArns"],
+                         ["arn:aws:iam::765761474007:role/BakataIntelligenceDropiCatalogReader"])
+        trust = reader_doc["Resources"]["ReaderRole"]["Properties"]["AssumeRolePolicyDocument"]["Statement"]
+        self.assertEqual(len(trust), 1)
+        self.assertEqual(trust[0]["Condition"]["ArnEquals"]["aws:SourceArn"], new_anchor)
+        self.assertEqual(reader_doc["Outputs"]["ReaderCaPinSha256"]["Value"], "c" * 64)
+        # No AllowedValues pinning any reader ARN param to a literal.
+        for name in ("catalog-census-controller", "reader-stop-watchdog"):
+            for param in ("ReaderAnchorArn", "ReaderProfileArn"):
+                spec = json.loads((base / (name + ".template.json")).read_text())["Parameters"][param]
+                self.assertNotIn("AllowedValues", spec)
+                self.assertIn("AllowedPattern", spec)
+        ctrl = docs["catalog-census-controller"]
+        stmts = {s["Sid"]: s for s in
+                 ctrl["Resources"]["ControllerRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]}
+        self.assertEqual(stmts["ExactReaderProfile"]["Resource"], new_profile)
+        self.assertEqual(stmts["ExactReaderAnchor"]["Resource"], new_anchor)
+        self.assertEqual(sorted(stmts["ExactReaderProfile"]["Action"]),
+                         ["rolesanywhere:DisableProfile", "rolesanywhere:EnableProfile", "rolesanywhere:GetProfile"])
+        session = json.loads(ctrl["Resources"]["ControllerProfile"]["Properties"]["SessionPolicy"])
+        sstmts = {s["Sid"]: s for s in session["Statement"]}
+        self.assertEqual(sstmts["ExactReaderProfile"]["Resource"], new_profile)
+        self.assertEqual(sstmts["ExactReaderAnchor"]["Resource"], new_anchor)
+        wd = docs["reader-stop-watchdog"]
+        wstmts = wd["Resources"]["StopRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+        by_action = {s["Action"]: s["Resource"] for s in wstmts}
+        self.assertEqual(by_action, {"rolesanywhere:DisableProfile": new_profile,
+                                     "rolesanywhere:DisableTrustAnchor": new_anchor})
+
+
 def cls_pub(key):
     return key.public_key().public_bytes(
         serialization.Encoding.PEM,

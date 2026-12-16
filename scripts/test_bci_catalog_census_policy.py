@@ -27,6 +27,25 @@ class PolicyDocumentsTests(unittest.TestCase):
             self.assertFalse(data["approved"])
             self.assertIsNone(data["valid_until"])
             self.assertIsNone(data["approval_ref"])
+        # Piece-3 retarget: reader targets are cut-window parameters only,
+        # in inline policy and session policy; no retired ARN anywhere.
+        raw_controller = (base/"catalog-census-controller.template.json").read_text()
+        for retired in ("bab496f6-d084-4b2b-903a-4766c7f692f2",
+                        "e4832a27-3259-44e5-a53d-92bd746fa470"):
+            self.assertNotIn(retired, raw_controller)
+        params = document["Parameters"]
+        for name in ("ReaderAnchorArn", "ReaderProfileArn"):
+            self.assertIn("AllowedPattern", params[name])
+            self.assertNotIn("AllowedValues", params[name])
+        by_sid = {s["Sid"]: s for s in statements}
+        self.assertEqual(by_sid["ExactReaderProfile"]["Resource"], {"Ref": "ReaderProfileArn"})
+        self.assertEqual(by_sid["ExactReaderAnchor"]["Resource"], {"Ref": "ReaderAnchorArn"})
+        session = document["Resources"]["ControllerProfile"]["Properties"]["SessionPolicy"]
+        self.assertEqual(set(session), {"Fn::Sub"})
+        self.assertIn("${ReaderProfileArn}", session["Fn::Sub"])
+        self.assertIn("${ReaderAnchorArn}", session["Fn::Sub"])
+        self.assertNotIn("bab496f6", session["Fn::Sub"])
+        self.assertNotIn("e4832a27", session["Fn::Sub"])
         timer = (base/"systemd/bakata-catalog-census.timer").read_text()
         self.assertIn("OnUnitInactiveSec=5min", timer)
         self.assertIn("Persistent=false", timer)

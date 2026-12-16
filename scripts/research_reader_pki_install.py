@@ -757,6 +757,16 @@ def retire(dest, op_id, journal=None, now=None, expected_dest=PROD_DEST):
     in ``..._PUBLISHED_BUT_DEST_DIVERGES`` for a legitimate retirement.
     The journal is read before any rename, so a malformed journal
     rejects the retirement with the tree untouched.
+
+    SubQ minor note (prepared journal): a ``prepared`` journal is never
+    tombstoned blindly. Retirement first reconciles it under the same
+    lock -- the exact ``.candidate-<journal_op>`` tree (if any) is
+    removed through the guarded tree removal and whether the live
+    destination still matches the prepared journal's public hashes is
+    recorded -- and only then tombstones, preserving ``previous_phase``
+    plus the reconciliation evidence. Any failure before the rename
+    leaves the destination untouched. An unknown journal phase likewise
+    rejects before any rename.
     """
     require(OP_RE.match(op_id or ""), "op_id")
     dest = Path(dest)
@@ -768,9 +778,25 @@ def retire(dest, op_id, journal=None, now=None, expected_dest=PROD_DEST):
     require(os.path.lexists(dest), "Nothing installed to retire")
     retired_at = issuer.trunc(now or now_utc()).isoformat()
     journal_archived = False
+    reconciled_prepared = None
     with install_lock(dest):
         assert_dest_not_repo_overlapping(dest)
         doc = read_journal(dest, journal)
+        if doc is not None:
+            require(doc.get("phase") in ("published", "prepared", "retired"),
+                    "Journal phase unknown; reconcile before retiring")
+            if doc.get("phase") == "prepared":
+                require(OP_RE.match(doc.get("op_id") or ""), "Journal op_id")
+                cand = dest.parent / (".candidate-" + doc["op_id"])
+                cleaned = False
+                if os.path.lexists(cand):
+                    _remove_tree(cand)
+                    issuer.syncdir(dest.parent)
+                    cleaned = True
+                reconciled_prepared = {
+                    "prepared_op_id": doc["op_id"],
+                    "candidate_cleaned": cleaned,
+                    "dest_matched_prepared_journal": _dest_matches(dest, doc)}
         retired = dest.parent / (".retired-" + op_id)
         require(not os.path.lexists(retired), "Retired tree exists")
         os.rename(dest, retired)
@@ -786,6 +812,8 @@ def retire(dest, op_id, journal=None, now=None, expected_dest=PROD_DEST):
         issuer.syncdir(dest.parent)
         if doc is not None:
             doc["previous_phase"] = doc.get("phase")
+            if reconciled_prepared is not None:
+                doc["reconciled_prepared"] = reconciled_prepared
             doc["phase"] = "retired"
             doc["retire_op_id"] = op_id
             doc["retired_at"] = retired_at
@@ -796,6 +824,7 @@ def retire(dest, op_id, journal=None, now=None, expected_dest=PROD_DEST):
             journal_archived = True
     return {"state": "READER_GENERATION_RETIRED", "op_id": op_id,
             "retired_at": retired_at,
+            "reconciled_prepared": reconciled_prepared,
             "journal_archived": journal_archived,
             "journal_phase": "retired" if journal_archived else None,
             "activation": False, "aws_calls": 0, "provider_calls": 0}

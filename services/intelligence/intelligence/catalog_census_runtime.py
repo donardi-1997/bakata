@@ -128,7 +128,8 @@ def _controller_certificates():
             raise ValueError("Signing helper checksum mismatch")
 
 
-def x509_session(config, *, controller):
+def x509_session(config, *, controller, binding=None, expected_ca_pin=None):
+    """Reader sessions open only with the verified captured binding and pin."""
     if type(config) is not dict or os.geteuid() != 0:
         raise ValueError("Validated production host scope required")
     if controller:
@@ -139,8 +140,9 @@ def x509_session(config, *, controller):
             "--profile-arn", config["controller_profile_arn"],
             "--role-arn", config["controller_role_arn"], "--session-duration", "900"]
     else:
-        reader.verify_local()
-        args = reader.helper_args()
+        checked = reader.validate_binding(binding) if binding is not None else reader.load_binding()
+        reader.verify_local(checked, expected_ca_pin=expected_ca_pin)
+        args = reader.helper_args(checked)
     result = subprocess.run(args, env=reader.ENV, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20, check=True)
     return reader.parse_session(result.stdout, datetime.now(timezone.utc))
@@ -341,6 +343,12 @@ class LiveCensusRuntime:
         self.config_path, self.publisher = Path(config_path), Path(publisher)
 
     def execute(self, *, root, claim, archive, policy_path):
+        # Fail fast on the reader binding before any provisioning: the
+        # session may only open with this verified identity/pin, captured
+        # here and re-checked by the window and the capture worker.
+        binding = reader.validate_binding(reader.load_binding())
+        local = reader.verify_local(binding, expected_ca_pin=binding["ca_sha256"])
+        binding_sha = reader.binding_digest(binding)
         window = HostWindow(root=root, claim=claim, config=controller_config(self.config_path))
         try:
             prepare_window(window)
@@ -352,14 +360,25 @@ class LiveCensusRuntime:
                 with _reader_window(policy_path=policy_path, sts=sts, roles=roles,
                                     scheduler=scheduler, close_egress=window.close,
                                     reserved_until=window.until,
-                                    expected_policy_digest=claim["policy_digest"]) as (admit, receipt):
+                                    expected_policy_digest=claim["policy_digest"],
+                                    binding=binding,
+                                    expected_ca_pin=binding["ca_sha256"]) as (admit, receipt):
+                    if (receipt.get("reader_binding_sha256") not in (None, binding_sha)
+                            or receipt.get("reader_ca_sha256") not in (None, binding["ca_sha256"])):
+                        raise ValueError("Reader window binding differs from captured binding")
                     admit()
                     window.egress.grant(verify_runtime=window.verify_runtime)
                     durable(window.directory/"window-admission.json", encode({
-                        "schema": "bakata-census-window-admission-v1",
+                        "schema": "bakata-census-window-admission-v2",
                         "policy_digest": receipt["policy_digest"],
                         "watchdog_run": receipt["run"], "watchdog_at": receipt["watchdog_at"],
-                        "deadline": receipt["deadline"], "plan": claim["plan"]}).encode())
+                        "deadline": receipt["deadline"], "plan": claim["plan"],
+                        "reader_binding_sha256": binding_sha,
+                        "reader_generation": binding["generation"],
+                        "reader_ca_sha256": binding["ca_sha256"],
+                        "reader_anchor_arn": binding["anchor_arn"],
+                        "reader_profile_arn": binding["profile_arn"],
+                        "reader_leaf_serial": local.get("leaf_serial") if isinstance(local, dict) else None}).encode())
                     source = "from intelligence.catalog_census_runtime import capture_worker; capture_worker()"
                     window.child = subprocess.Popen([sys.executable, "-c", source,
                             str(window.directory), str(archive), str(policy_path), str(self.config_path)],
@@ -550,17 +569,32 @@ def capture_worker():
     admission = json.loads(read_record(directory/"window-admission.json", 16384))
     with closing(PilotLedger(binding.root/"ledger.sqlite")) as ledger:
         plan = json.loads(read_record(directory/"run.json", 8192))
-        if (set(admission) != {"schema", "policy_digest", "watchdog_run", "watchdog_at", "deadline", "plan"}
-                or admission["schema"] != "bakata-census-window-admission-v1"
+        if (set(admission) != {"schema", "policy_digest", "watchdog_run", "watchdog_at", "deadline", "plan",
+                               "reader_binding_sha256", "reader_generation", "reader_ca_sha256",
+                               "reader_anchor_arn", "reader_profile_arn", "reader_leaf_serial"}
+                or admission["schema"] != "bakata-census-window-admission-v2"
                 or admission["plan"] != plan or plan != _plan_from_ledger(ledger)
                 or admission["deadline"] != plan["until"]):
             raise ValueError("Worker admission differs from reserved ledger")
+    # Same captured reader binding as the parent window: digest, pin,
+    # generation/serial must match the admission before any session opens.
+    reader_binding = reader.validate_binding(reader.load_binding())
+    if (reader.binding_digest(reader_binding) != admission["reader_binding_sha256"]
+            or reader_binding["ca_sha256"] != admission["reader_ca_sha256"]
+            or reader_binding["generation"] != admission["reader_generation"]
+            or reader_binding["anchor_arn"] != admission["reader_anchor_arn"]
+            or reader_binding["profile_arn"] != admission["reader_profile_arn"]):
+        raise ValueError("Reader binding differs from window admission")
+    local = reader.verify_local(reader_binding, expected_ca_pin=admission["reader_ca_sha256"])
+    if local.get("leaf_serial") != admission["reader_leaf_serial"]:
+        raise ValueError("Reader leaf differs from window admission")
     credentials = x509_session(config, controller=True)
     with closing(service_client(credentials, "sts")) as sts, \
          closing(service_client(credentials, "rolesanywhere")) as roles, \
          closing(service_client(credentials, "scheduler")) as scheduler:
         control_identity(sts)
-        reader_credentials = x509_session(config, controller=False)
+        reader_credentials = x509_session(config, controller=False, binding=reader_binding,
+                                          expected_ca_pin=admission["reader_ca_sha256"])
         with closing(service_client(reader_credentials, "sts")) as reader_sts:
             reader.validate_identity(reader_sts.get_caller_identity())
         with closing(service_client(reader_credentials, "secretsmanager")) as secret, \
@@ -575,10 +609,20 @@ def capture_worker():
                 wait = max(0, ledger.status()["not_before"]-int(time.time()))
                 if wait:
                     time.sleep(wait)
+                # Per-page local re-verification: retire/divergence blocks
+                # the next page; the parent finally still disables the
+                # captured targets.
+                current_local = reader.verify_local(
+                    reader_binding, expected_ca_pin=admission["reader_ca_sha256"])
+                if current_local.get("leaf_serial") != admission["reader_leaf_serial"]:
+                    raise ValueError("Reader leaf changed during page sequence")
                 verify_active_window(policy_path=policy_path,
                     expected_policy_digest=admission["policy_digest"], roles=roles,
                     scheduler=scheduler, watchdog_run=admission["watchdog_run"],
-                    watchdog_at=admission["watchdog_at"], now=datetime.now(timezone.utc))
+                    watchdog_at=admission["watchdog_at"], now=datetime.now(timezone.utc),
+                    binding=reader_binding,
+                    expected_ca_pin=admission["reader_ca_sha256"],
+                    expected_binding_digest=admission["reader_binding_sha256"])
                 scope = ledger.start_page(now=int(time.time()))
                 remaining = scope["until"]-time.time()
                 if remaining <= 0:

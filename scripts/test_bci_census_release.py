@@ -12,7 +12,7 @@ import zipfile
 
 from research_census_release_package import pack, verify, sha, git, ROOT, SERVICE, TIMER, DROP, CONTROLLER, INITIAL, INFRA, PUBLISHER
 from research_census_install_rehearsal import rehearse
-from research_census_install_transaction import Transaction, package_plan, stage_for, STATE, PRIVATE
+from research_census_install_transaction import Transaction, package_plan, stage_for, STATE, PRIVATE, HISTORY
 
 
 class CensusReleaseTests(unittest.TestCase):
@@ -24,6 +24,17 @@ class CensusReleaseTests(unittest.TestCase):
         manifest = verify(raw, commit, digest)
         with self.assertRaises(ValueError):
             verify(raw+b"x", commit, digest)
+        # Piece-3/4 manifest collection: the runtime binding modules travel
+        # transitively with catalog_census_runtime; the offline issuer and
+        # host installers must NOT travel in the census release package.
+        files = set(manifest["files"])
+        prefix = "release/services/intelligence/intelligence/"
+        for name in ("research_reader_identity.py", "research_reader_window.py",
+                     "research_reader_stop_watchdog.py", "catalog_census_runtime.py"):
+            self.assertIn(prefix + name, files)
+        for name in ("research_reader_pki.py", "research_reader_pki_install.py",
+                     "research_census_install_transaction.py", "safe_temp_guard.py"):
+            self.assertNotIn("release/scripts/" + name, files)
         with tempfile.TemporaryDirectory(prefix="bk-census-package-") as temp:
             root = Path(temp)
             with zipfile.ZipFile(io.BytesIO(raw)) as z:
@@ -146,6 +157,71 @@ class CensusReleaseTests(unittest.TestCase):
         print(json.dumps({"state": "CENSUS_TRANSACTION_FIXTURES_PASS",
                           "fault_cases": len(cases), "activation": False}), flush=True)
 
+
+    def test_archive_rolled_back_and_bounded_resume(self):
+        commit = git("rev-parse", "HEAD").decode().strip()
+        raw = pack(commit)
+        digest = sha(raw)
+        plan = package_plan(raw, commit, digest)
+        # Happy path: archive preserves evidence, bounded resume reinstalls
+        # the exact package, and a second archive under the same op collides.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            tx = Transaction(root, plan, commit, digest, {"fixture": True})
+            tx.install()
+            tx.rollback()
+            archived = tx.archive_rolled_back("op-archive-1")
+            self.assertEqual(archived["state"], "CENSUS_ROLLED_BACK_ARCHIVED")
+            self.assertFalse(archived["activation"])
+            hist = root/HISTORY/(commit+"-op-archive-1")
+            self.assertEqual((hist/"transaction.json").read_bytes(), tx.expected)
+            self.assertEqual((hist/"rolled-back.json").read_bytes(), tx.rolled_back)
+            self.assertEqual((hist/"installed.json").read_bytes(), tx.accepted)
+            self.assertTrue((root/HISTORY/(commit+"-op-archive-1.json")).is_file())
+            self.assertFalse(tx.journal.exists())
+            resumed = tx.install_after_archive("op-archive-1")
+            self.assertEqual(resumed["state"], "CENSUS_INACTIVE_INSTALL_PASS")
+            self.assertTrue(all((root/n).read_bytes() == plan[n][0] for n in plan))
+            # Evidence of the first cycle survives the resumed install.
+            self.assertEqual((hist/"rolled-back.json").read_bytes(), tx.rolled_back)
+            tx.rollback()
+            with self.assertRaises(ValueError):
+                tx.archive_rolled_back("op-archive-1")
+            self.assertEqual((hist/"transaction.json").read_bytes(), tx.expected)
+            self.assertTrue(tx.journal.exists())
+        # Out-of-window rejection: pre-B not accredited -> nothing installed.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            tx = Transaction(root, plan, commit, digest, {"fixture": True})
+            tx.install()
+            tx.rollback()
+            tx.archive_rolled_back("op-preb")
+            def deny_pre_b():
+                raise ValueError("pre-B not accredited")
+            with self.assertRaisesRegex(ValueError, "pre-B not accredited"):
+                tx.install_after_archive("op-preb", pre_validate=deny_pre_b)
+            self.assertFalse(tx.journal.exists())
+            self.assertTrue(all(not os.path.lexists(root/n) for n in plan))
+        # Tampered archived history -> resume refuses, targets stay absent.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            tx = Transaction(root, plan, commit, digest, {"fixture": True})
+            tx.install()
+            tx.rollback()
+            tx.archive_rolled_back("op-tamper")
+            hist = root/HISTORY/(commit+"-op-tamper")
+            (hist/"transaction.json").write_bytes(b"{}")
+            with self.assertRaises(ValueError):
+                tx.install_after_archive("op-tamper")
+            self.assertTrue(all(not os.path.lexists(root/n) for n in plan))
+        # Archive without a rolled-back receipt refuses.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            tx = Transaction(root, plan, commit, digest, {"fixture": True})
+            with self.assertRaises((ValueError, OSError)):
+                tx.archive_rolled_back("op-empty")
+        print(json.dumps({"state": "CENSUS_ARCHIVE_RESUME_FIXTURES_PASS",
+                          "activation": False}), flush=True)
 
     def test_controller_pki_isolated_issuance(self):
         from research_catalog_controller_pki import prepare, verify_on_disk, ISSUER, IDENTITY, STAGING
