@@ -66,12 +66,19 @@ jobs:
         run: |
           sudo install -d -m 0755 /run/lock
           sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" /dev/null /run/lock/bakata-deploy.lock
+      - name: Provision pinned CI test cryptography
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/bci-test-venv"
+          "$RUNNER_TEMP/bci-test-venv/bin/python" -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r services/intelligence/ci-test-requirements.lock
+          "$RUNNER_TEMP/bci-test-venv/bin/python" -c 'import cryptography; print("cryptography", cryptography.__version__)'
       - name: Run synthetic harness only
         env:
           BTH_FIXTURE: '1'
           BTH_REQUEST_MODE: ${{ inputs.mode || 'parallel' }}
         run: |
           set -euo pipefail
+          export PATH="$RUNNER_TEMP/bci-test-venv/bin:$PATH"
           case "$BTH_REQUEST_MODE" in
             parallel|sequential) BTH_MODE="$BTH_REQUEST_MODE" bash scripts/bth-pilot.sh ;;
             compare)

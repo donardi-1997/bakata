@@ -20,7 +20,7 @@ Desde la raíz del repositorio (PowerShell: `python`; Linux/macOS: `python3`):
 | `python scripts/bci.py affected` | Clasifica cambios y sus suites conocidas; es asesoría, no aprobación ni sustituto de Full CI. Si hay rutas compartidas, ambiguas o sin clasificar, despacha Full CI. |
 | `python scripts/bci.py affected --plan-only` | Imprime el plan conservador sin despachar. |
 | `python scripts/bci.py full` | Despacha y espera el workflow autoritativo `ci.yml`; requiere `gh auth login`. Obligatorio antes de integrar o desplegar. |
-| `python scripts/bci.py control` | Medición manual: corre Full CI y luego repite en serie los seis lanes; no sustituye el gate. |
+| `python scripts/bci.py control` | Medición manual: corre Full CI y luego repite en serie los ocho lanes; no sustituye el gate. |
 | `python scripts/bci.py nightly` | Despacha validaciones extendidas y diagnóstico Lighthouse contra `main`. |
 | `python scripts/bci.py preflight` | Preflight local: diagnóstico de entorno, caché y cupos antes de una suite pesada. |
 | `python scripts/bci.py quick [--domain auto]` | `fast` + tests del toolkit dentro de un cupo compartido; `auto` añade dominios según los archivos modificados. |
@@ -61,6 +61,9 @@ ejecuta la misma cobertura serial en el SHA fijado.
   productivos: las aprobaciones del operador y los registros de GitHub siguen
   siendo obligatorios. No guardar secretos, credenciales ni PII.
 - Protocolo y adopción: `docs/agent-bus.md`; skill `.opencode/skills/bakata-agent-bus`.
+- Protocolo liviano por hitos y corte/freeze por generación:
+  `docs/agent-bus.md` («Protocolo liviano por hitos») y
+  `docs/control-operations-runbook.md` (§§7–11).
 - Supervisor de sesiones (dry-run por defecto): `python scripts/dev_supervisor.py status|plan|run`.
   `--apply` consume tokens y requiere autorización; nunca reanuda sesiones detenidas
   por el operador, cuota o autorización externa. Ver `docs/agent-supervisor.md`.

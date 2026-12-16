@@ -76,7 +76,9 @@ ic() {
   docker compose -f services/intelligence/compose.yaml -f infra/bth/compose.intelligence.yaml -p "$prefix-intel" --profile jobs "$@"
 }
 build_intelligence() {
-  docker build --network none --tag "$BTH_INTELLIGENCE_IMAGE" services/intelligence
+  # fixture-ci (not the default runtime target) carries the hash-locked test
+  # wheels the reused fixture image needs; its pip layer requires network.
+  docker build --target fixture-ci --tag "$BTH_INTELLIGENCE_IMAGE" services/intelligence
 }
 reuse_intelligence() {
   ic config --quiet

@@ -250,7 +250,7 @@ final class FunnelPanel
         $detail=is_array($payload['status_detail']??null)?$payload['status_detail']:[];
         foreach (['missing_data'=>'Datos faltantes','confirmed_restriction'=>'Restricción confirmada','unverified_risk'=>'Riesgo sin verificar'] as $class=>$label) {
             $codes=is_array($detail[$class]??null)?$detail[$class]:[];
-            if ($codes) echo '<tr><th scope="row">'.esc_html($label).'</th><td>'.esc_html(implode(', ',array_map(strval,$codes))).'</td></tr>';
+            if ($codes) echo '<tr><th scope="row">'.esc_html($label).'</th><td>'.esc_html(implode(', ',array_map('strval',$codes))).'</td></tr>';
         }
         echo '</tbody></table></div>';
         $reasons=is_array($payload['reasons']??null)?$payload['reasons']:[];
@@ -263,7 +263,7 @@ final class FunnelPanel
             echo '</ul>';
         }
         $reconsider=is_array($payload['reconsider_when']??null)?$payload['reconsider_when']:[];
-        if ($reconsider) echo '<p class="bk-muted">Reconsiderar cuando: '.esc_html(implode(', ',array_map(strval,$reconsider))).'.</p>';
+        if ($reconsider) echo '<p class="bk-muted">Reconsiderar cuando: '.esc_html(implode(', ',array_map('strval',$reconsider))).'.</p>';
         echo '<p class="bk-muted">Referencia de datos: '.esc_html((string)($payload['data_ref']['source']??'')).' · Observación '.esc_html((string)($payload['data_ref']['observed_at']??'')).'.</p>';
     }
 

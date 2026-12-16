@@ -187,7 +187,15 @@ class HostRuntimeTests(unittest.TestCase):
 
     def test_parent_process_budgets_supervises_and_records_closed_runtime(self):
         events = []
+        binding = {"schema": runtime.reader.TRUST_SCHEMA, "generation": 2,
+                   "account": runtime.reader.ACCOUNT, "region": runtime.reader.REGION,
+                   "role_arn": runtime.reader.ROLE_ARN,
+                   "anchor_arn": f"arn:aws:rolesanywhere:{runtime.reader.REGION}:{runtime.reader.ACCOUNT}:trust-anchor/11111111-1111-4111-8111-111111111111",
+                   "profile_arn": f"arn:aws:rolesanywhere:{runtime.reader.REGION}:{runtime.reader.ACCOUNT}:profile/22222222-2222-4222-8222-222222222222",
+                   "ca_sha256": "a" * 64, "expected_crl_number": 1}
         with patch.object(runtime, "controller_config", return_value=self.config), \
+             patch.object(runtime.reader, "load_binding", return_value=binding), \
+             patch.object(runtime.reader, "verify_local", return_value={"leaf_serial": "abc"}) as verify_local, \
              patch.dict(os.environ, {"PYTHONPATH": "/opt/bakata/research/services/intelligence:/opt/bakata/research/scripts"}), \
              patch.object(runtime, "prepare_window") as prepare, \
              patch.object(runtime, "materialize_window") as materialize, \
@@ -210,7 +218,9 @@ class HostRuntimeTests(unittest.TestCase):
             reader_window.return_value.__enter__.return_value = (
                 lambda: True, {"state": "reader-disabled-verified", "policy_digest": "a"*64,
                                "run": "reader-"+"b"*16, "watchdog_at": "2026-12-08T01:06:00+00:00",
-                               "deadline": self.claim["plan"]["until"]})
+                               "deadline": self.claim["plan"]["until"],
+                               "reader_binding_sha256": runtime.reader.binding_digest(binding),
+                               "reader_ca_sha256": binding["ca_sha256"]})
             child = SimpleNamespace(poll=lambda: 0)
             popen.return_value = child
             supervise.side_effect = lambda binding, got_child, until, egress: events.append("supervise") or {"state": "coordinator-exited-zero"}
@@ -227,6 +237,13 @@ class HostRuntimeTests(unittest.TestCase):
         receipt = json.loads((self.root/"window-0002"/"runtime-receipt.json").read_text())
         self.assertEqual(receipt["reader_state"], "reader-disabled-verified")
         self.assertTrue(receipt["egress_closed"])
+        self.assertEqual(verify_local.call_count, 1)
+        admission = json.loads((self.root/"window-0002"/"window-admission.json").read_text())
+        self.assertEqual(admission["schema"], "bakata-census-window-admission-v2")
+        self.assertEqual(admission["reader_binding_sha256"], runtime.reader.binding_digest(binding))
+        self.assertEqual(admission["reader_ca_sha256"], binding["ca_sha256"])
+        self.assertEqual(admission["reader_leaf_serial"], "abc")
+        self.assertEqual(reader_window.call_args.kwargs["binding"], binding)
 
     def test_unopened_window_close_is_idempotent_without_credentials(self):
         window = runtime.HostWindow(root=self.root, claim=self.claim, config=self.config)

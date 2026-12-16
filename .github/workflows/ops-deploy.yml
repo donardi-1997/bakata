@@ -60,6 +60,7 @@ jobs:
           persist-credentials: false
       - run: |
           python3 scripts/test_bakata_ops_deploy.py
+          python3 scripts/test_bakata_ops_ssm.py
           python3 scripts/test_bakata_ops_release_center.py
           python3 scripts/test_bakata_ops_release.py
           python3 scripts/test_bci_release_targets.py

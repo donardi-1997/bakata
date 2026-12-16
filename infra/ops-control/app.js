@@ -1,6 +1,6 @@
 "use strict";
 const $=id=>document.getElementById(id);
-let config=null, access=null, expires=0, generation=0, expiryTimer=null, pollTimer=null, evidence=null;
+let config=null, access=null, expires=0, generation=0, expiryTimer=null, pollTimer=null, evidence=null, overviewLoadedAt=null;
 const STORE="bco-pkce-v1";
 // Silent SSO restore marker (not a credential): set only after a successful
 // token exchange, cleared by clearSession/logout/expiry. On reload the
@@ -19,6 +19,19 @@ function localDate(value){const ms=typeof value==="string"?Date.parse(value):NaN
 function freshEvidence(e,limit){const age=Date.now()-Date.parse(e?.captured||"");return e?.state==="fresh"&&Number.isFinite(age)&&age>=-30000&&age<=limit;}
 function durationAgo(value){const ms=Date.parse(value||"");if(!Number.isFinite(ms))return "Sin verificar";let age=Date.now()-ms;if(age<-30000)return "Sin verificar";if(age<0)age=0;const days=Math.floor(age/86400000);if(days>0)return days+" d "+Math.floor(age%86400000/3600000)+" h";return Math.floor(age/3600000)+" h "+Math.floor(age%3600000/60000)+" min";}
 function envelopeLabel(e,limit){if(e?.state==="missing")return "sin publicar";if(freshEvidence(e,limit))return "fresca";if(Number.isFinite(Date.parse(e?.captured||"")))return "obsoleta · capturada hace "+durationAgo(e.captured);return "sin verificar";}
+// Three clocks, kept apart: portal consultation (last successful /api/overview
+// load on this client), collector capture (payload captured per section) and
+// backup age (latest complete copy vs the 24 h threshold, gated by the P1
+// collector clock at 1 h). A stale collector never presents old values as
+// current, even when the backup itself is younger than 24 h.
+function portalQueryLabel(){return overviewLoadedAt?localDate(new Date(overviewLoadedAt).toISOString()):"Sin verificar";}
+function backupAgeExpired(b){const age=Date.now()-Date.parse(b?.latest_complete||b?.latest||"");return Number.isFinite(age)&&age>86400000;}
+function backupFreshnessLabel(b,envelopeStale){
+  if(!b)return "Sin verificar";
+  if(envelopeStale)return "captura del colector vencida";
+  if(backupAgeExpired(b))return "Vencido";
+  return b.freshness==="fresh"?"Reciente":b.freshness==="stale"?"Vencido":"Sin verificar: sin salida del colector";
+}
 function heading(text,id){const h=element("h3",text);h.id=id;return h;}
 function metric(label,value,detail){const card=element("article",null,"metric");card.append(element("div",label,"label"),element("strong",value),element("div",detail,"note"));return card;}
 function renderSummary(data){
@@ -33,14 +46,14 @@ function renderSummary(data){
   const money=new Intl.NumberFormat("es-CO",{style:"currency",currency:"USD",currencyDisplay:"code",maximumFractionDigits:4});
   panel.append(metric("Salud de producción",p0?healthy+" / 4":"Sin verificar",p0?failed+" con incidencia · "+(4-known)+" sin verificar":"P0 sin evidencia reciente"),
     metric("Evidencias P0–P2",[p0,p1,p2].filter(Boolean).length+" / 3","Capturas recientes, no certificación integral"),
-    metric("Respaldos",b?.state==="missing"?"Sin copias encontradas":b?.freshness==="stale"||(b?.state==="missing"!==true&&b&&!p1&&b.freshness!=="missing")?"Vencido":b?.state==="inventory-complete"?"Inventario completo":b?"Incompleto":"Sin verificar",b?(b.source?"Fuente "+b.source.bucket+(b.source.prefix?"/"+b.source.prefix:""):"Fuente sin declarar")+(b.restore==="verified-disposable"?" · restauración verificada en ensayo desechable":" · restauración sin verificar")+(b.latest_complete?" · última completa "+localDate(b.latest_complete):b.state==="missing"?" · sin copias en el inventario":""):"Sin inventario reciente"),
+    metric("Respaldos",b?.state==="missing"?"Sin copias encontradas":b&&!p1&&b.freshness!=="missing"?"Captura vencida":b&&backupAgeExpired(b)?"Vencido":b?.freshness==="stale"?"Vencido":b?.state==="inventory-complete"?"Inventario completo":b?"Incompleto":"Sin verificar",b?(b.source?"Fuente "+b.source.bucket+(b.source.prefix?"/"+b.source.prefix:""):"Fuente sin declarar")+(b.restore==="verified-disposable"?" · restauración verificada en ensayo desechable":" · restauración sin verificar")+(b.latest_complete?" · última completa "+localDate(b.latest_complete)+" · antigüedad "+backupAgeLabel(b.latest_complete):b.state==="missing"?" · sin copias en el inventario":""):"Sin inventario reciente"),
     metric("Costos AWS",Number.isSafeInteger(cost?.usd_micros)?money.format(cost.usd_micros/1000000):"Sin verificar",cost?cost.start+" a "+cost.end_exclusive+" (fin exclusivo)"+(cost.estimated?" · estimado":""):"Cuenta completa"),
     metric("Agentes BBA · TEST",a?.provisioned===false?"No aprovisionado":a?.schedule==="ENABLED"?"Habilitada":a?.schedule==="DISABLED"?"Deshabilitada":"Sin verificar",a?.provisioned===false?"Sin host TEST; solo datos históricos":"Programación diaria, no resultados comerciales"));
   const github=data.github,githubState=github?.state==="available"
     ? ({app:"App autenticada",public:"pública",injected:"verificada"}[github.auth]||"sin verificar")
     : github?.auth==="failed"?"fallo de autenticación":"no disponible";
   const freshness=element("p",["P0 "+envelopeLabel(data.p0,300000),"P1 "+envelopeLabel(data.p1,3600000),
-    "P2 "+envelopeLabel(data.p2,300000),"GitHub "+githubState].join(" · "),"note");
+    "P2 "+envelopeLabel(data.p2,300000),"GitHub "+githubState,"Consulta del portal "+portalQueryLabel()].join(" · "),"note");
   freshness.id="freshness";
   panel.append(freshness);
 }
@@ -63,7 +76,7 @@ function toggleTheme(){
 function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
 function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
-function clearSession(){requestState={busy:false,pins:null,eligibility:null,cid:null,cidQuery:"",row:null,message:"",confirmation:"",uncertain:false};planningBudget="";selectedRelease=null;selectedArtifact=null;releasePage=1;alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;try{sessionStorage.removeItem(SESSION_RESTORE);}catch{}access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("action-scheduler").replaceChildren();$("agents").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
+function clearSession(){requestState={busy:false,pins:null,eligibility:null,cid:null,cidQuery:"",row:null,message:"",confirmation:"",uncertain:false};planningBudget="";selectedRelease=null;selectedArtifact=null;releasePage=1;alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;overviewLoadedAt=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;try{sessionStorage.removeItem(SESSION_RESTORE);}catch{}access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("action-scheduler").replaceChildren();$("agents").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
 function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId)&&(c.loginLanguage===undefined||c.loginLanguage==="es")&&(c.releaseRequests===undefined||typeof c.releaseRequests==="boolean");}
 async function login(){
   if(!config)return;
@@ -767,12 +780,12 @@ function renderBackup(container,b,envelopeStale){
   }
   const attempt=b.latest_attempt||b.latest;
   const dl=element("dl");
-  for(const [label,value] of [["Conjuntos encontrados",b.count],["Última captura",localDate(b.latest)],["Antigüedad",backupAgeLabel(b.latest)],["Último intento",attempt?localDate(attempt)+" · "+backupAgeLabel(attempt):"Sin verificar"],["Última copia completa",b.latest_complete?localDate(b.latest_complete)+" · "+backupAgeLabel(b.latest_complete):"Sin copia completa en el inventario"],["Frescura",b.freshness==="fresh"?"Reciente":b.freshness==="stale"||envelopeStale?"Vencido":"Sin verificar: sin salida del colector"],["Fuente",b.source?b.source.bucket+(b.source.prefix?"/"+b.source.prefix:""):"Sin declarar"],["Archivos esperados",b.files+" / "+(Number.isSafeInteger(b.expected)?b.expected:6)],["Tamaño",Number.isSafeInteger(b.bytes)?(b.bytes/1000000).toFixed(2)+" MB":"Sin verificar"],["Inventario",b.state==="inventory-complete"?"Completo":"Incompleto"],["Disponibilidad del recibo",backupAvailabilityLabel(b)],["Integridad (recibo remoto)",backupIntegrityLabel(b)],["Restauración (ensayo desechable)",backupRestoreLabel(b)],["Commit fuente del respaldo",backupSourceCommitLabel(b)]])dl.append(element("dt",label),element("dd",value));
+  for(const [label,value] of [["Conjuntos encontrados",b.count],["Última captura",localDate(b.latest)],["Antigüedad",backupAgeLabel(b.latest)],["Último intento",attempt?localDate(attempt)+" · "+backupAgeLabel(attempt):"Sin verificar"],["Última copia completa",b.latest_complete?localDate(b.latest_complete)+" · "+backupAgeLabel(b.latest_complete):"Sin copia completa en el inventario"],["Frescura",backupFreshnessLabel(b,envelopeStale)],["Fuente",b.source?b.source.bucket+(b.source.prefix?"/"+b.source.prefix:""):"Sin declarar"],["Archivos esperados",b.files+" / "+(Number.isSafeInteger(b.expected)?b.expected:6)],["Tamaño",Number.isSafeInteger(b.bytes)?(b.bytes/1000000).toFixed(2)+" MB":"Sin verificar"],["Inventario",b.state==="inventory-complete"?"Completo":"Incompleto"],["Disponibilidad del recibo",backupAvailabilityLabel(b)],["Integridad (recibo remoto)",backupIntegrityLabel(b)],["Restauración (ensayo desechable)",backupRestoreLabel(b)],["Commit fuente del respaldo",backupSourceCommitLabel(b)]])dl.append(element("dt",label),element("dd",value));
   container.append(dl);
   if(b.state!=="missing"&&!b.verification)container.append(element("p","Sin salida de verificación del colector en esta captura: el inventario no acredita integridad ni restauración.","note"));
   if(attempt&&b.latest_complete&&attempt===b.latest_complete)container.append(element("p","El último intento y la última copia completa son el mismo grupo: el intento más reciente está completo.","note"));
   if(b.freshness==="stale")container.append(element("p","La última copia remota observada está vencida; no se presenta como respaldo actual. La reconciliación con A3 está pendiente.","note"));
-  if(envelopeStale)container.append(element("p","Respaldos: valores de la última captura P1 obsoleta (vencidos); no se presentan como actuales.","note"));
+  if(envelopeStale)container.append(element("p","Respaldos: captura del colector vencida (última captura P1 obsoleta); los valores son de esa captura y no se presentan como actuales, aunque la copia sea menor de 24 h.","note"));
 }
 function renderP1(data){
   const container=$("p1");container.replaceChildren();
@@ -952,7 +965,7 @@ function alertRows(data){
   else if(p1&&backupAlert?.state!=="inventory-complete")add("warning","Operaciones","Respaldos: inventario incompleto o no verificado.","#p1");
   else if(p1&&(!Number.isFinite(backupAge)||backupAge < -30000))add("unknown","Operaciones","Respaldos: antigüedad sin verificar.","#p1");
   else if(p1&&backupAge>86400000)add("warning","Operaciones","Respaldos: última copia completa mayor de 24 horas.","#p1");
-  else if(!p1&&backupAlert)add("unknown","Operaciones","Respaldos: última captura P1 obsoleta; valores vencidos.","#p1");
+  else if(!p1&&backupAlert)add("unknown","Operaciones","Respaldos: captura del colector vencida (última captura P1 obsoleta); valores vencidos.","#p1");
   if(!p2)add("unknown","BBA QA","P2: "+envelopeLabel(data.p2,300000)+".","#p2");
   else {
     const a=data.p2.agents;
@@ -1177,7 +1190,7 @@ function renderAgents(data){
 
 function render(data){
   const environments=$("environments");environments.replaceChildren();
-  $("capture").textContent="Captura: "+localDate(data.captured)+" · Instancias en la región: "+data.instance_count;
+  $("capture").textContent="Consulta del portal: "+portalQueryLabel()+" · Captura del inventario: "+localDate(data.captured)+" · Instancias en la región: "+data.instance_count;
   const states={running:"Encendida",stopped:"Detenida",pending:"Pendiente",stopping:"Deteniéndose",unknown:"Sin verificar","not-provisioned":"No aprovisionado"};
   const availability={available:"Disponible",degraded:"Degradado",stopped:"Detenido",unknown:"Desconocido","not-provisioned":"No aprovisionado"};
   for(const item of data.environments){
@@ -1227,8 +1240,8 @@ async function refresh(){
     if(g!==generation)return;
     if(!access||Date.now()>=expires){expireIfNeeded();return;}
     if(!validInventory(data))throw Error("data");
-    evidence=data;render(data);
-  }catch{if(g===generation){evidence=null;selectedRelease="";selectedArtifact=null;releasePage=1;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("action-scheduler").replaceChildren();$("agents").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
+    evidence=data;overviewLoadedAt=Date.now();render(data);
+  }catch{if(g===generation){evidence=null;overviewLoadedAt=null;selectedRelease="";selectedArtifact=null;releasePage=1;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("action-scheduler").replaceChildren();$("agents").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
   finally{$("refresh").disabled=false;}
 }
 // Poll cadence is the client consultation cadence only: refresh() re-fetches

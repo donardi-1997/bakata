@@ -87,3 +87,45 @@ sustituyen las redirecciones HTTP interceptadas por navegación explícita
 desde un documento fixture y se añaden contadores de diagnóstico y captura
 de fallo. No se modifican los gates reales de autenticación. Se exige
 confirmación del nuevo head antes de fusionar.
+
+## Frescura BAB/portal: tres relojes y refresco del agregado
+
+El portal separa tres relojes que no deben confundirse (`app.js`):
+
+1. **Consulta del portal**: hora de la última carga exitosa de
+   `/api/overview` en este cliente. Se muestra como «Consulta del portal»
+   junto a la captura del inventario; se actualiza en cada `refresh()`
+   exitoso (poll de 60 s con la pestaña visible) y se limpia al cerrar la
+   sesión o fallar la carga. Que este reloj avance no prueba que el
+   colector haya capturado datos nuevos.
+2. **Captura del colector**: `captured` de cada sección del payload
+   (P0/P1/P2, inventario y BAB). Cada sobre se juzga con su propio umbral
+   ya existente: P0/P2 5 min, P1 1 h y BAB 900 s del consumidor
+   (`bab_aggregate.MAX_AGE_SECONDS`, sin cambios en PR5). Un agregado BAB
+   con más de 900 s (hasta 24 h) se clasifica `stale` («Vencido»); con más
+   de 24 h pasa a `unknown` («No disponible»).
+3. **Respaldo**: antigüedad de la última copia completa
+   (`latest_complete`) contra el umbral de 24 h, con compuerta de frescura
+   P1 (1 h). Si la captura P1 está vencida, la sección de respaldos muestra
+   «captura del colector vencida» aunque la copia tenga menos de 24 h; si
+   P1 está fresca y la copia tiene 16 h, se muestra su antigüedad
+   («16 h …», `Reciente`/`Inventario completo`) sin alarma de vencido. Solo
+   una copia de más de 24 h se marca «Vencido» por antigüedad propia.
+
+Refresco del agregado BAB: `scripts/bab_aggregate_refresh.ps1` toma un
+mutex de instancia única (una corrida solapada sale con código 75 sin
+publicar), invoca el publicador existente
+(`python scripts\publish_bab_aggregate.py --publish --profile bakata`)
+resolviendo la raíz del repo desde su propia ruta y sin credenciales
+nuevas (usa el perfil AWS ya configurado), y deja una línea JSON saneada
+por corrida (timestamp, exit, `state`/`published_version` si parsean) en
+`%LOCALAPPDATA%\Temp\opencode\bab-aggregate-refresh.log`. Las guardas
+CAS/monotónicas del publicador y el TTL de 900 s quedan intactos. El
+operador registra la tarea con el `schtasks` exacto del encabezado del
+script (cada 10 min, `/IT` interactivo sin contraseña almacenada); este PR
+no registra tareas ni publica a S3. `-DryRun` valida en local sin AWS.
+
+Fallback manual: si solo hay sesión interactiva (sin tarea registrada),
+republicar con el mismo script en cada checkpoint A2. Entre tanto el
+portal muestra el vencimiento real (BAB > 900 s, captura P1 > 1 h): una
+captura vencida nunca se presenta como fresca.

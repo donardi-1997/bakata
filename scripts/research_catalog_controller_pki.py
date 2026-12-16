@@ -3,7 +3,9 @@
 
 CLI requires a separate reviewed issuance approval, fixed production host,
 root custody and a fresh namespace. Never log keys, CSR or sessions.
-Interrupted issuance is retained privately and blocks retries.
+Interrupted issuance is retained privately and blocks retries; the
+supervised recovery is inspect_partial + explicit quarantine_partial
+(CORTE-4), never silent reissue over partial state.
 """
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -28,6 +30,10 @@ BASE = Path("/etc/bakata/research")
 STAGING = ".catalog-controller-pki-issuance"
 ISSUER = "catalog-controller-ca"
 IDENTITY = "catalog-controller-identity"
+QUARANTINE_PREFIX = ".quarantine-"
+QUARANTINE_SCHEMA = "bakata-controller-pki-quarantine-v1"
+OP_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+APPROVAL_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 HELPER = Path("/opt/bakata/credential-broker/aws_signing_helper")
 HELPER_SHA = "3553fdc515e5682541a9ebdd37031ec7f461169aa13ccbb6fbd5b7259644113d"
 
@@ -147,10 +153,131 @@ def verify_on_disk(issuer, identity):
     return verify_material(ca_key, ca, key, cert)
 
 
+def inspect_partial(base):
+    """Read-only diagnosis of the issuance namespace (CORTE-4).
+
+    Never writes, renames or deletes. Returns the exact step reached
+    (``namespace-empty`` / ``reserved`` / ``staged`` / ``issuer-published``
+    / ``client-published-no-receipt`` / ``complete`` /
+    ``partial-divergent`` / ``base-untrusted``), which namespace elements
+    are present, and whether the staged/installed material verifies.
+    Verification failures are reported in ``errors``, not raised, so a
+    damaged partial namespace stays diagnosable by a supervisor.
+    """
+    base = Path(base)
+    diag = {"base": str(base), "state": "namespace-empty", "present": {},
+            "stage_verified": False, "installed_verified": False,
+            "receipt_present": False, "evidence": None, "errors": []}
+    try:
+        trusted_dir(base, private=True)
+    except Exception as exc:
+        diag["state"] = "base-untrusted"
+        diag["errors"].append(str(exc))
+        return diag
+    stage, issuer, identity = (base/n for n in (STAGING, ISSUER, IDENTITY))
+    present = {"staging": exists(stage), "staging_issuer": exists(stage/ISSUER),
+               "staging_identity": exists(stage/IDENTITY),
+               "issuer": exists(issuer), "identity": exists(identity),
+               "receipt": exists(stage/"receipt.json")}
+    diag["present"] = present
+    diag["receipt_present"] = present["receipt"]
+
+    def _try_verify(iss, ident):
+        try:
+            return verify_on_disk(iss, ident)
+        except Exception as exc:
+            diag["errors"].append(str(exc))
+            return None
+
+    if present["staging_issuer"] and present["staging_identity"]:
+        evidence = _try_verify(stage/ISSUER, stage/IDENTITY)
+        diag["stage_verified"] = evidence is not None
+        if evidence is not None:
+            diag["evidence"] = evidence
+    if present["issuer"] and present["identity"]:
+        evidence = _try_verify(issuer, identity)
+        diag["installed_verified"] = evidence is not None
+        if evidence is not None:
+            diag["evidence"] = evidence
+    if not any(present.values()):
+        diag["state"] = "namespace-empty"
+    elif present["issuer"] and present["identity"] and diag["installed_verified"] \
+            and present["receipt"]:
+        diag["state"] = "complete"
+    elif present["issuer"] and present["identity"]:
+        diag["state"] = "client-published-no-receipt"
+    elif present["issuer"]:
+        diag["state"] = "issuer-published"
+    elif present["staging"] and present["staging_issuer"] \
+            and present["staging_identity"]:
+        diag["state"] = "staged" if diag["stage_verified"] else "partial-divergent"
+    elif present["staging"]:
+        diag["state"] = "reserved"
+    else:
+        diag["state"] = "partial-divergent"
+    return diag
+
+
+def quarantine_partial(base, op_id, approval_ref, now=None):
+    """Explicit supervised quarantine of a partial namespace (CORTE-4).
+
+    Renames each present namespace element (staging, issuer, identity)
+    to ``.quarantine-<op_id>-<name>`` beside the base and writes a
+    public-evidence receipt; nothing is deleted and no key bytes are
+    logged. Only a partial (non-empty, non-complete) namespace may be
+    quarantined: an empty namespace has nothing to move and a complete
+    one requires supervised retirement, never quarantine-as-reissue.
+    A fresh ``prepare`` is allowed only afterwards.
+    """
+    require(OP_RE.match(op_id or ""), "quarantine op_id")
+    require(APPROVAL_RE.match(approval_ref or ""), "quarantine approval_ref")
+    base = Path(base)
+    diag = inspect_partial(base)
+    require(diag["state"] not in ("namespace-empty", "complete",
+                                  "base-untrusted"),
+            "Quarantine refused for namespace state %s" % diag["state"])
+    trusted_dir(base, private=True)
+    moved = []
+    for name in (STAGING, ISSUER, IDENTITY):
+        src = base/name
+        if not exists(src):
+            continue
+        dst = base/(QUARANTINE_PREFIX + op_id + "-" + name)
+        require(not exists(dst), "Quarantine destination exists: %s" % dst)
+        rename_new(src, dst)
+        syncdir(base)
+        moved.append({"from": name, "to": dst.name})
+    require(moved, "Nothing to quarantine")
+    stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc) \
+        .replace(microsecond=0).isoformat()
+    receipt = {"schema": QUARANTINE_SCHEMA,
+               "state": "CENSUS_CONTROLLER_PKI_PARTIAL_QUARANTINED",
+               "op_id": op_id, "approval_ref": approval_ref,
+               "quarantined_at": stamp,
+               "diagnosis_state": diag["state"],
+               "diagnosis_present": diag["present"],
+               "stage_verified": diag["stage_verified"],
+               "installed_verified": diag["installed_verified"],
+               "evidence": diag["evidence"],
+               "errors": diag["errors"], "moved": moved,
+               "activation": False, "provider_calls": 0,
+               "aws_resources_created": False}
+    write_new(base/(QUARANTINE_PREFIX + op_id + "-receipt.json"),
+              json.dumps(receipt, sort_keys=True).encode()+b"\n", 0o600)
+    return receipt
+
+
 def prepare(base, approval, now, *, fault=lambda phase: None):
+    # CORTE-4: the research root is private-exact 0700 for issuance.
     trusted_dir(base, private=True)
     stage, issuer, identity = (base/n for n in (STAGING, ISSUER, IDENTITY))
-    require(not any(exists(p) for p in (stage, issuer, identity)), "Existing issuance namespace")
+    if any(exists(p) for p in (stage, issuer, identity)):
+        diag = inspect_partial(base)
+        raise ValueError(
+            "Existing issuance namespace (state=%s); inspect it and "
+            "quarantine explicitly (quarantine_partial) before a fresh "
+            "prepare; refusing silent reissue over partial state"
+            % diag["state"])
     # mkdir is an exclusive, persistent reservation; do not retry or delete
     # uncertain material. Separate final paths, both root-only.
     private_dir(stage)
@@ -186,10 +313,27 @@ def prepare(base, approval, now, *, fault=lambda phase: None):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--approval", type=Path, required=True)
+    p.add_argument("--approval", type=Path)
+    p.add_argument("--inspect", action="store_true",
+                   help="read-only partial-namespace diagnosis (CORTE-4)")
+    p.add_argument("--quarantine", metavar="OP_ID",
+                   help="supervised quarantine of a partial namespace")
+    p.add_argument("--quarantine-approval-ref")
     a = p.parse_args()
     require(os.geteuid() == os.getegid() == 0,
             "Exact root production host required")
+    if a.inspect:
+        diag = inspect_partial(BASE)
+        print(json.dumps(diag, sort_keys=True))
+        return 0 if diag["state"] in ("namespace-empty", "complete") else 2
+    if a.quarantine:
+        require(a.quarantine_approval_ref,
+                "--quarantine-approval-ref required for quarantine")
+        result = quarantine_partial(BASE, a.quarantine,
+                                    a.quarantine_approval_ref)
+        print(json.dumps(result, sort_keys=True))
+        return 0
+    require(a.approval, "--approval required unless --inspect/--quarantine")
     require(a.approval.is_absolute(), "Absolute approval required")
     parents(Path("/"), a.approval)
     approval = json.loads(read_exact(a.approval, 0o600, 8192))

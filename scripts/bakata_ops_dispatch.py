@@ -169,6 +169,17 @@ def _assume(sts, role, session):
     return credentials
 
 
+def ssm_client(session):
+    """Execution SSM client pinned to exactly one SendCommand attempt.
+
+    A lost response must stay ambiguous (the latch reconciles it); the
+    transport must never silently retry the send. The pin applies only
+    to this SSM client, never to the STS/S3 clients built alongside it.
+    """
+    from botocore.config import Config
+    return session.client("ssm", config=Config(retries={"max_attempts": 1}))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", type=Path, required=True)
@@ -194,7 +205,7 @@ def main(argv=None):
                                  aws_session_token=c["SessionToken"])
         intake = session(INTAKE_ROLE, "bco-intake").client("s3")
         dispatcher = session(DISPATCHER_ROLE, "bco-latch").client("s3")
-        execution = session(EXECUTION_ROLE, "bco-send").client("ssm")
+        execution = ssm_client(session(EXECUTION_ROLE, "bco-send"))
         def send(payload):
             response = execution.send_command(**{key: payload[key] for key in PAYLOAD_FIELDS
                                                  if key in payload})

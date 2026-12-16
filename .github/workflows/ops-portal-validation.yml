@@ -13,6 +13,9 @@ on:
       - 'scripts/test_bakata_github_app.py'
       - 'scripts/verify_control_portal_publication.py'
       - 'scripts/test_verify_control_portal_publication.py'
+      - 'scripts/bab_aggregate_refresh.ps1'
+      - 'scripts/test_bakata_ops_bab_refresh.py'
+      - 'scripts/publish_bab_aggregate.py'
       - 'qa/ops-control-portal.mjs'
       - 'qa/package.json'
       - 'qa/package-lock.json'
@@ -31,6 +34,9 @@ on:
       - 'scripts/test_bakata_github_app.py'
       - 'scripts/verify_control_portal_publication.py'
       - 'scripts/test_verify_control_portal_publication.py'
+      - 'scripts/bab_aggregate_refresh.ps1'
+      - 'scripts/test_bakata_ops_bab_refresh.py'
+      - 'scripts/publish_bab_aggregate.py'
       - 'qa/ops-control-portal.mjs'
       - 'qa/package.json'
       - 'qa/package-lock.json'
@@ -52,6 +58,7 @@ jobs:
           python3 scripts/test_bakata_control_portal.py
           python3 scripts/test_bakata_github_app.py
           python3 scripts/test_verify_control_portal_publication.py
+          python3 scripts/test_bakata_ops_bab_refresh.py
           node --check infra/ops-control/app.js
           python3 scripts/package_bakata_control_portal.py --output "$RUNNER_TEMP/portal.zip"
   browser:
