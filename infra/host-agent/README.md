@@ -21,15 +21,16 @@ the same host lock/marker/journal (`docs/control-operations-runbook.md` §10).
 | Durable local custody | `host_agent_state.py` | Exclusive non-blocking guard, create-only entry mark with `fsync` of file and directory before the effect, monotonic `(epoch, sequence)` high-water, quarantine by version/hash. |
 | Create-only claim with verified CAS | `host_agent_claim.py` | One PUT attempt with `IfNoneMatch: "*"`; conflict/timeout/lost ACK transfer no authority. |
 | Observe profiles | `host_agent_observe.py` | `host-health` reads the documents produced by `infra/prod4gb/bakata-prod-health`; `release-state` reuses `scripts/bakata_ops_ssm.build_observe_script()`; `backup-status` reuses `scripts/backup_status.status()`. |
-| Offline `release.stage` | `host_agent_stage.py` | One pinned artifact read by `VersionId`, bounded/validated ZIP, quota, derived manifest, custodied policy/executor package, verified predecessor, exactly one immutable release. No switch, no WordPress start, no CID consumption, no latch. |
+| Offline `release.stage` | `host_agent_stage.py` | One pinned artifact read by `VersionId`, bounded/validated ZIP, quota, derived manifest, root-custodied policy/executor package, verified predecessor, and promotion under the shared operations lock with journal/activation/fresh-backup gates pinned in the accreditation. Exactly one immutable release. No switch, no WordPress start, no CID consumption, no latch. |
 | Create-only receipt, no SSM fields | `host_agent_receipt.py` | `succeeded`/`blocked`/`failed`, `deployment_verified=false`, `execution_authorized=false`; stage receipts carry the accredited release name/digest. Mirrors the transport discipline of `infra/ops-control/release_receipt_transport.py` because the v1 receipt is SSM-bound. |
 | Single-use runtime | `host_agent_runtime.py` | Re-reads the current slot under the guard, checks clock/window/epoch/sequence, reads the approval pin, claims, marks the entry, executes once, seals the receipt. |
 | CLI | `host_agent_cli.py` | `poll`, `run`, `status`; no role assumption and no SSM client. |
-| systemd template (not installed) | `systemd/bakata-host-agent@.service` | Unprivileged user, hardened unit; `%i` selects an optional environment file. |
+| systemd template (not installed) | `systemd/bakata-host-agent@.service` | Unprivileged user, hardened unit; `%i` selects an optional environment file. Observe/poller only: `/srv/bakata` is read-only here. |
+| systemd staging proposal (not installed) | `systemd/bakata-host-agent-stage@.service` | Separate privileged (root) unit for `release.stage` only: root custody, shared operations lock, writable releases/state paths. Proposal only; nothing is installed by this increment. |
 | Own IAM identity proposal (not applied) | `infra/iam/bakata-host-agent-identity.proposed.json` + `host_agent_iam.py` | Separate poller (exact-slot `GetObject` only) and executor roles, Roles Anywhere trust of their own, 900 s sessions; validated offline, never created here. |
 | Split unit templates (not installed) | `systemd/bakata-host-agent-poller@.service`, `systemd/bakata-host-agent-executor@.service` | Poller is signal-only (mode pending, see runbook gap); executor is on-demand `oneshot`. |
 | Install + accreditation runbook | `docs/host-agent-operations-runbook.md` | Reproducible sandbox install, rollback, and measurable PASS/FAIL accreditation incl. SSO/SSM-disabled test. |
-| Ed25519 contract (no keys/code) | `docs/host-agent-ed25519-contract.md` | Owner/verifier/host purposes, custody and rotation; decisions D-E1…D-E7 for A1/owner. |
+| Ed25519 contract (no keys/code) | `docs/host-agent-ed25519-contract.md` | Owner/verifier/host purposes, custody and rotation; decisions D-E1.D-E7 for A1/owner. |
 
 ## S3 layout (Control bucket, derived only from the registry)
 
@@ -66,13 +67,44 @@ operation_id            64-hex, equal to the envelope operation id
 ```
 
 `host_agent_stage.py` enforces 64 MiB compressed / 256 MiB expanded / 4096
-files / 10 minutes / at least 2 GiB free; rejects symlinks, traversal,
-duplicates, non-allowlisted names and quota overflow; re-derives the manifest
-from the extracted bytes; requires the custodied `bakata-migration-policy-v1`
-policy pinned to that manifest digest and the custodied executor package
-digest; verifies the predecessor runtime; and promotes at most one
-`/srv/bakata/releases/<sha>-<manifest-digest>` by rename without replacement.
+files / 10 minutes (checked during extraction and tree verification) / at
+least 2 GiB free; rejects symlinks, traversal, duplicates, encrypted or
+bzip2/lzma members, non-allowlisted names and quota overflow (including a
+member whose declared size understates its expanded bytes); re-derives the
+manifest from the extracted bytes; requires the custodied
+`bakata-migration-policy-v1` policy pinned to that manifest digest and the
+custodied executor package digest; verifies the predecessor runtime; and
+promotes at most one `/srv/bakata/releases/<sha>-<manifest-digest>` by rename.
 Zero or more than one candidate release for the SHA blocks.
+
+Custody and promotion gating (M1/M2):
+
+- Custodied documents are **root-only** in production: file and parent owned
+  by uid 0, file mode `0400`/`0600`, single link, parent without
+  group/other write bits. Provision the policy directory `root:root 0700`
+  (one file per release digest) and the executor package root-owned
+  `0400`/`0600` under a root-owned directory. The unprivileged poller unit
+  can never satisfy this custody, so staging belongs in the separate
+  privileged unit proposed in `systemd/bakata-host-agent-stage@.service`
+  (not installed). Offline tests inject the fixture owner uid instead of
+  root; no CLI flag or operation field can downgrade the production default.
+- Promotion, the operations snapshot and accreditation run under the shared
+  production operations lock (`bakata_prod_release_executor.operations_lock`
+  on `/run/lock/bakata-candidate-ops.lock`, injectable in tests). Inside the
+  lock staging re-verifies the predecessor, refuses a blocking journal
+  (`journal_block`), records the activation marker state
+  (`activation_state`: `active`/`pending` are both pinnable; anything else
+  blocks) and requires a fresh verified backup (`verify_backup` on the
+  newest `/var/backups/bakata-prod-candidate/backup-*` directory). Stale
+  `.incoming-host-*` leftovers from an interrupted run are removed under
+  the lock; promoted releases are never deleted by staging.
+- The accreditation pins that snapshot (`operations`): lock path and held
+  state, journal path/state, activation path/state, backup directory and
+  its database/WordPress digests, and the releases root. A staging
+  accreditation whose lock/journal/activation/backup snapshot no longer
+  matches must not be treated as current by the installer.
+- Executor package destinations must be normalized absolute POSIX paths
+  strictly under `install_root`, with modes limited to `0644`/`0755`.
 
 ## Operation envelope (closed)
 

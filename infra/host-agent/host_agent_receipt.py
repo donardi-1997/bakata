@@ -60,7 +60,14 @@ def _reason(state, reason, kind):
     if kind == catalog.OBSERVE:
         allowed = BLOCKED_REASONS if state == "blocked" else FAILED_REASONS
     else:
-        allowed = stage.BLOCKED_REASONS if state == "blocked" else stage.FAILED_REASONS
+        # A release.stage run can be blocked before the effect (durable entry
+        # mark already present, local custody failure, execution deadline)
+        # with reasons owned by this module, not by the stage executor. The
+        # union lets those honest recovery receipts seal instead of failing
+        # validation and leaving the operation without any receipt.
+        allowed = ((stage.BLOCKED_REASONS | BLOCKED_REASONS)
+                   if state == "blocked"
+                   else (stage.FAILED_REASONS | FAILED_REASONS))
     if reason not in allowed:
         raise ValueError("invalid-receipt-reason")
     return reason

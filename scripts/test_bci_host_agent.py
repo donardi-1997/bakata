@@ -5,6 +5,7 @@ local lock and directory-fsync doubles; POSIX-only behaviour is skipped on
 Windows with an explicit reason.
 """
 import base64
+import contextlib
 import datetime as dt
 import hashlib
 import io
@@ -12,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import struct
 import sys
 import tempfile
 import unittest
@@ -24,6 +26,7 @@ sys.path.insert(0, str(ROOT / "infra/host-agent"))
 
 import bakata_candidate_runtime_layer as layer  # noqa: E402
 import bakata_ops_ssm as ssm  # noqa: E402
+import bakata_prod_release_executor as prod_executor  # noqa: E402
 import bakata_ops_targets as targets  # noqa: E402
 import host_agent_catalog as catalog  # noqa: E402
 import host_agent_claim as claim  # noqa: E402
@@ -278,7 +281,7 @@ def canonical_json(row):
 
 
 def zip_payload(entries):
-    """Build a ZIP from (name, data[, unix mode]) entries."""
+    """Build a ZIP from (name, data[, unix mode[, compress_type]]) entries."""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
         for entry in entries:
@@ -287,8 +290,62 @@ def zip_payload(entries):
             info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
             info.create_system = 3
             info.external_attr = mode << 16
+            if len(entry) > 3:
+                info.compress_type = entry[3]
             archive.writestr(info, data)
     return buffer.getvalue()
+
+
+def _zip_patch_member(raw, name, *, flag_bits=None, declared_size=None):
+    """Patch flag/size fields of one member in local+central ZIP headers."""
+    raw = bytearray(raw)
+    wanted = name.encode() if isinstance(name, str) else name
+    index = 0
+    patched = 0
+    while True:
+        local = raw.find(b"PK\x03\x04", index)
+        central = raw.find(b"PK\x01\x02", index)
+        candidates = [pos for pos in (local, central) if pos >= 0]
+        if not candidates:
+            break
+        pos = min(candidates)
+        if raw[pos:pos + 4] == b"PK\x03\x04":
+            name_len = struct.unpack_from("<H", raw, pos + 26)[0]
+            member = bytes(raw[pos + 30:pos + 30 + name_len])
+            if member == wanted:
+                if flag_bits is not None:
+                    raw[pos + 6] |= flag_bits
+                if declared_size is not None:
+                    struct.pack_into("<I", raw, pos + 22, declared_size)
+                patched += 1
+            index = pos + 4
+        else:
+            name_len = struct.unpack_from("<H", raw, pos + 28)[0]
+            member = bytes(raw[pos + 46:pos + 46 + name_len])
+            if member == wanted:
+                if flag_bits is not None:
+                    raw[pos + 8] |= flag_bits
+                if declared_size is not None:
+                    struct.pack_into("<I", raw, pos + 24, declared_size)
+                patched += 1
+            index = pos + 4
+    if patched != 2:
+        raise AssertionError("zip member patch missed: %r" % (wanted,))
+    return bytes(raw)
+
+
+def _posix_mkdir(path, mode=0o700):
+    path.mkdir(mode=mode, parents=True, exist_ok=True)
+    if os.name == "posix":
+        os.chmod(path, mode)
+    return path
+
+
+def _posix_write(path, data, mode=0o600):
+    path.write_bytes(data)
+    if os.name == "posix":
+        os.chmod(path, mode)
+    return path
 
 
 def stage_parameters(**overrides):
@@ -322,30 +379,61 @@ class StageHarness:
     def __init__(self, test, *, limits=None, disk_free=None, monotonic=None):
         self.test = test
         self.root = Path(tempfile.mkdtemp())
-        self.releases = self.root / "releases"
-        self.releases.mkdir()
-        self.policy_root = self.root / "policy"
-        self.policy_root.mkdir()
+        if os.name == "posix":
+            os.chmod(self.root, 0o700)
+        self.releases = _posix_mkdir(self.root / "releases")
+        self.policy_root = _posix_mkdir(self.root / "policy")
         self.current = self.root / "current"
         self.previous_manifest = canonical_json(
             composite_manifest(composite_files(), sha=OTHER_SHA))
         self.previous_digest = hashlib.sha256(self.previous_manifest).hexdigest()
         self.previous = self.releases / (OTHER_SHA + "-" + self.previous_digest)
-        self.previous.mkdir()
+        _posix_mkdir(self.previous)
         (self.previous / "runtime-manifest.json").write_bytes(self.previous_manifest)
         self.package = self.root / "control-runtime-package-v1.json"
+        # Shared operations custody fixtures (fake lock, real journal and
+        # activation readers on temp paths, injected fresh-backup verifier).
+        self.journal = self.root / "journal.json"
+        self.activation = self.root / "runtime-consumes-current"
+        self.ops_lock_path = self.root / "ops.lock"
+        _posix_write(self.ops_lock_path, b"")
+        self.backups_root = _posix_mkdir(self.root / "backups")
+        self.backup_dir = _posix_mkdir(
+            self.backups_root / "backup-20261216T110000Z")
+        self.backup_receipt = {
+            "captured": "2026-12-16T11:00:00+00:00",
+            "database_sha256": "f" * 64, "wordpress_sha256": "e" * 64}
+        self.lock_held = False
+        self.lock_events = []
+        self.verifier_lock_states = []
         self.s3 = FakeS3()
         self.clock = FakeClock()
         self.limits = limits
         self.disk_free = disk_free or (lambda path: stage.MIN_FREE)
         self.monotonic = monotonic or self.clock.monotonic
+        # Production custody is root-only; offline tests inject the uid
+        # that owns the temp fixtures (the CLI default stays 0).
+        self.custody_uid = os.geteuid() if os.name == "posix" else 0
         self.params = None
         self.manifest = None
         self.manifest_raw = None
         self.artifact = None
         self.write_package()
 
+    @contextlib.contextmanager
+    def fake_operations_lock(self):
+        if self.lock_held:
+            raise ValueError("operations-lock-busy")
+        self.lock_held = True
+        self.lock_events.append("acquired")
+        try:
+            yield
+        finally:
+            self.lock_held = False
+            self.lock_events.append("released")
+
     def verifier(self, path):
+        self.verifier_lock_states.append(self.lock_held)
         path = Path(path)
         raw = (path / "runtime-manifest.json").read_bytes()
         row = json.loads(raw)
@@ -360,7 +448,14 @@ class StageHarness:
                        verify_runtime=self.verifier,
                        disk_free=self.disk_free, monotonic=self.monotonic,
                        utcnow=self.clock.now, fsync_dir=lambda path: None,
-                       read_current=lambda: self.previous)
+                       read_current=lambda: self.previous,
+                       custody_uid=self.custody_uid,
+                       operations_lock=self.fake_operations_lock,
+                       operations_lock_path=self.ops_lock_path,
+                       journal_path=self.journal,
+                       activation_path=self.activation,
+                       backups_root=self.backups_root,
+                       verify_backup=lambda path, now: dict(self.backup_receipt))
         if self.limits is not None:
             options["limits"] = self.limits
         options.update(overrides)
@@ -368,23 +463,25 @@ class StageHarness:
 
     def write_package(self, row=None):
         raw = canonical_json(row if row is not None else PACKAGE_ROW)
-        self.package.write_bytes(raw)
+        _posix_write(self.package, raw)
         self.package_digest = hashlib.sha256(raw).hexdigest()
         return raw
 
-    def write_policy(self, params, *, row=None, pin=None):
-        row = row if row is not None else {
-            "schema": stage.MIGRATION_POLICY_SCHEMA,
-            "release_digest": params["manifest_digest"],
-            "policy": "no-data-change", "evidence": "ci:full"}
-        raw = canonical_json(row)
-        (self.policy_root / (params["manifest_digest"] + ".json")).write_bytes(raw)
+    def write_policy(self, params, *, row=None, pin=None, raw=None):
+        if raw is None:
+            row = row if row is not None else {
+                "schema": stage.MIGRATION_POLICY_SCHEMA,
+                "release_digest": params["manifest_digest"],
+                "policy": "no-data-change", "evidence": "ci:full"}
+            raw = canonical_json(row)
+        _posix_write(self.policy_root / (params["manifest_digest"] + ".json"), raw)
         params["migration_policy_digest"] = (
             pin if pin is not None else hashlib.sha256(raw).hexdigest())
         return raw
 
     def publish(self, *, files=None, manifest=None, raw_manifest=None,
-                entries=None, sha=SHA, bpr=BPR_DIGEST, params=None):
+                entries=None, sha=SHA, bpr=BPR_DIGEST, params=None,
+                raw_artifact=None):
         files = composite_files() if files is None else files
         manifest = manifest if manifest is not None else composite_manifest(
             files, sha=sha, bpr=bpr)
@@ -393,7 +490,7 @@ class StageHarness:
         if entries is None:
             entries = [(name, data) for name, data in sorted(files.items())]
             entries = entries + [("runtime-manifest.json", manifest_raw)]
-        raw = zip_payload(entries)
+        raw = raw_artifact if raw_artifact is not None else zip_payload(entries)
         digest = hashlib.sha256(raw).hexdigest()
         result = self.s3.put_object(
             Bucket=slot.BUCKET, Key=slot.artifact_key(HOST, digest), Body=raw,
@@ -511,6 +608,11 @@ class SlotTests(unittest.TestCase):
         self.assertEqual(slot.ACCOUNT, targets.ACCOUNT)
         self.assertEqual(slot.REGION, targets.REGION)
         self.assertEqual(slot.BUCKET, targets.CONTROL_BUCKET)
+        # M1: staging custody paths must stay the shared executor paths.
+        self.assertEqual(stage.OPS_LOCK, prod_executor.LOCK)
+        self.assertEqual(stage.JOURNAL, prod_executor.JOURNAL)
+        self.assertEqual(stage.ACTIVATION, prod_executor.ACTIVATION)
+        self.assertEqual(stage.BACKUPS_ROOT, prod_executor.BACKUP_ROOT)
 
     def test_fixed_key_and_exact_get(self):
         s3 = FakeS3()
@@ -1156,6 +1258,23 @@ class StageHarnessTests(unittest.TestCase):
                          self.h.params["composite_version"])
         self.assertEqual(self.h.s3.gets[-1]["ExpectedBucketOwner"], slot.ACCOUNT)
         self.assertEqual(self.h.s3.gets[-1]["ChecksumMode"], "ENABLED")
+        # M1: the accreditation pins the shared operations custody taken
+        # under the lock during promotion.
+        operations = result.accreditation["operations"]
+        self.assertIs(operations["lock_held"], True)
+        self.assertEqual(operations["lock_path"], str(self.h.ops_lock_path))
+        self.assertEqual(operations["journal_path"], str(self.h.journal))
+        self.assertEqual(operations["journal_state"], "absent")
+        self.assertEqual(operations["activation_path"], str(self.h.activation))
+        self.assertEqual(operations["activation_state"], "pending")
+        self.assertEqual(operations["backup"]["directory"],
+                         "backup-20261216T110000Z")
+        self.assertEqual(operations["backup"]["database_sha256"], "f" * 64)
+        self.assertEqual(operations["backup"]["wordpress_sha256"], "e" * 64)
+        self.assertEqual(operations["releases_root"], str(self.h.releases))
+        self.assertEqual(self.h.lock_events, ["acquired", "released"])
+        # The final release verification ran while the lock was held.
+        self.assertIn(True, self.h.verifier_lock_states)
 
     def test_existing_identical_release_is_reused_without_rename(self):
         self.h.publish()
@@ -1188,6 +1307,47 @@ class StageHarnessTests(unittest.TestCase):
         self.h.s3.objects[key][-1]["ContentType"] = "application/json"
         self.assert_blocked("artifact-metadata-invalid")
 
+    def test_artifact_version_delete_marker_sse_and_checksum(self):
+        # A different VersionId returned for the pinned read is a mismatch.
+        harness = StageHarness(self)
+        harness.publish()
+        original = harness.s3.get_object
+
+        def wrong_version(**kwargs):
+            row = original(**kwargs)
+            row["VersionId"] = "version-9999"
+            return row
+
+        harness.s3.get_object = wrong_version
+        with self.assertRaises(stage.StageBlocked) as caught:
+            harness.executor().run(harness.operation())
+        self.assertEqual(caught.exception.reason, "artifact-version-mismatch")
+        # DeleteMarker on the pinned object is a mismatch, never bytes.
+        harness = StageHarness(self)
+        harness.publish()
+        original = harness.s3.get_object
+
+        def delete_marker(**kwargs):
+            row = original(**kwargs)
+            row["DeleteMarker"] = True
+            return row
+
+        harness.s3.get_object = delete_marker
+        with self.assertRaises(stage.StageBlocked) as caught:
+            harness.executor().run(harness.operation())
+        self.assertEqual(caught.exception.reason, "artifact-version-mismatch")
+        # Missing SSE metadata and missing checksum both fail closed.
+        for field, reason in (("ServerSideEncryption", "artifact-metadata-invalid"),
+                              ("ChecksumSHA256", "artifact-integrity-mismatch")):
+            with self.subTest(field=field):
+                harness = StageHarness(self)
+                harness.publish()
+                key = slot.artifact_key(HOST, harness.params["composite_digest"])
+                harness.s3.objects[key][-1][field] = None
+                with self.assertRaises(stage.StageBlocked) as caught:
+                    harness.executor().run(harness.operation())
+                self.assertEqual(caught.exception.reason, reason)
+
     def test_malicious_zip_members_are_rejected(self):
         files = composite_files()
         manifest_raw = canonical_json(composite_manifest(files))
@@ -1205,6 +1365,78 @@ class StageHarnessTests(unittest.TestCase):
                 with self.assertRaises(stage.StageBlocked) as caught:
                     harness.executor().run(harness.operation())
                 self.assertEqual(caught.exception.reason, reason)
+
+    def _patched_zip_harness(self, mutate):
+        files = composite_files()
+        manifest_raw = canonical_json(composite_manifest(files))
+        entries = [(name, data) for name, data in sorted(files.items())]
+        entries.append(("runtime-manifest.json", manifest_raw))
+        entries.append(("evildir/evil.txt", b"evil"))
+        raw = mutate(zip_payload(entries))
+        harness = StageHarness(self)
+        harness.publish(entries=entries, raw_artifact=raw)
+        return harness
+
+    def _run_blocked(self, harness, reason):
+        with self.assertRaises(stage.StageBlocked) as caught:
+            harness.executor().run(harness.operation())
+        self.assertEqual(caught.exception.reason, reason)
+        self.assertEqual([p for p in harness.releases.iterdir()
+                          if p.name.startswith(".incoming")], [])
+
+    def test_backslash_nul_and_encrypted_members_are_rejected(self):
+        for label, mutate, reason in (
+                ("backslash",
+                 lambda raw: raw.replace(b"evildir/evil.txt",
+                                         b"evildir\\evil.txt"),
+                 "archive-name-invalid"),
+                ("nul",
+                 lambda raw: raw.replace(b"evildir/evil.txt",
+                                         b"evildir\x00evil.txt"),
+                 "archive-name-invalid"),
+                ("encrypted",
+                 lambda raw: _zip_patch_member(raw, "evildir/evil.txt",
+                                               flag_bits=0x1),
+                 "archive-unsafe-member")):
+            with self.subTest(member=label):
+                self._run_blocked(self._patched_zip_harness(mutate), reason)
+
+    def test_bzip2_and_lzma_members_are_rejected(self):
+        files = composite_files()
+        manifest_raw = canonical_json(composite_manifest(files))
+        base = [(name, data) for name, data in sorted(files.items())]
+        base.append(("runtime-manifest.json", manifest_raw))
+        for compress_type in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+            with self.subTest(compress_type=compress_type):
+                harness = StageHarness(self)
+                harness.publish(entries=base + [
+                    ("extra.txt", b"extra", stat.S_IFREG | 0o444, compress_type)])
+                with self.assertRaises(stage.StageBlocked) as caught:
+                    harness.executor().run(harness.operation())
+                self.assertEqual(caught.exception.reason, "archive-unsafe-member")
+
+    def test_zip_without_runtime_manifest_is_rejected(self):
+        files = composite_files()
+        harness = StageHarness(self)
+        harness.publish(entries=[(name, data) for name, data in sorted(files.items())])
+        self._run_blocked(harness, "manifest-invalid")
+
+    def test_declared_size_bomb_is_rejected_during_extraction(self):
+        files = composite_files()
+        files["big.bin"] = b"A" * (1024 * 1024 + 16)
+        manifest_raw = canonical_json(composite_manifest(files))
+        entries = [(name, data) for name, data in sorted(files.items())]
+        entries.append(("runtime-manifest.json", manifest_raw))
+        raw = _zip_patch_member(zip_payload(entries), "big.bin",
+                                declared_size=10)
+        harness = StageHarness(self)
+        harness.publish(entries=entries, raw_artifact=raw)
+        with self.assertRaises(stage.StageBlocked) as caught:
+            harness.executor().run(harness.operation())
+        self.assertIn(caught.exception.reason,
+                      ("archive-quota-exceeded", "archive-invalid"))
+        self.assertEqual([p for p in harness.releases.iterdir()
+                          if p.name.startswith(SHA + "-")], [])
 
     def test_duplicate_members_and_file_directory_collision(self):
         files = composite_files()
@@ -1338,6 +1570,213 @@ class StageHarnessTests(unittest.TestCase):
                                 releases_root=self.h.root / "missing"))
 
 
+    def test_altered_existing_release_blocks_reuse(self):
+        self.h.publish()
+        result = self.run_stage()
+        final = self.h.releases / result.release_name
+        victim = final / "wp-content/themes/bakata/style.css"
+        os.chmod(victim, 0o644)
+        victim.write_bytes(b"tampered")
+        self.assert_blocked("release-tree-mismatch")
+
+    def test_rename_failure_is_promotion_failed_and_cleans_up(self):
+        self.h.publish()
+        with patch.object(Path, "rename", side_effect=OSError("simulated")):
+            with self.assertRaises(stage.StageFailed) as caught:
+                self.run_stage()
+        self.assertEqual(caught.exception.reason, "promotion-failed")
+        self.assertEqual([p for p in self.h.releases.iterdir()
+                          if p.name.startswith(SHA + "-")], [])
+        self.assertEqual([p for p in self.h.releases.iterdir()
+                          if p.name.startswith(".incoming")], [])
+
+    def test_package_destination_and_mode_hardening(self):
+        def mutated(**changes):
+            row = json.loads(json.dumps(PACKAGE_ROW))
+            for key, value in changes.items():
+                if key == "file":
+                    row["files"][0].update(value)
+                else:
+                    row[key] = value
+            return row
+
+        cases = [
+            mutated(file={"destination": "/usr/local/lib/other/evil.py"}),
+            mutated(file={"destination": "/usr/local/lib/bakata/../evil.py"}),
+            mutated(file={"destination": "//usr/local/lib/bakata/evil.py"}),
+            mutated(file={"destination": "usr/local/lib/bakata/evil.py"}),
+            mutated(file={"destination": "/usr/local/lib/bakata/"}),
+            mutated(file={"destination": "/usr/local/lib/bakata//evil.py"}),
+            mutated(install_root="/usr/local/lib/bakata/"),
+            mutated(install_root="usr/local/lib/bakata"),
+            mutated(install_root="/"),
+            mutated(file={"mode": "0600"}),
+            mutated(file={"mode": "0777"}),
+            mutated(file={"mode": "4755"}),
+        ]
+        for row in cases:
+            with self.subTest(row=row.get("install_root"),
+                              dest=row["files"][0]["destination"],
+                              mode=row["files"][0]["mode"]):
+                harness = StageHarness(self)
+                harness.write_package(row)
+                harness.publish()
+                with self.assertRaises(stage.StageBlocked) as caught:
+                    harness.executor().run(harness.operation())
+                self.assertEqual(caught.exception.reason,
+                                 "executor-package-invalid")
+
+    def test_operations_gates_block_promotion(self):
+        # Lock busy: no snapshot, no promotion, incoming cleaned up.
+        harness = StageHarness(self)
+        harness.publish()
+
+        @contextlib.contextmanager
+        def busy_lock():
+            raise ValueError("operations-lock-busy")
+            yield  # pragma: no cover
+
+        with self.assertRaises(stage.StageBlocked) as caught:
+            harness.executor(operations_lock=busy_lock).run(harness.operation())
+        self.assertEqual(caught.exception.reason, "operations-lock-busy")
+        self.assertEqual([p for p in harness.releases.iterdir()
+                          if p.name.startswith(SHA + "-")], [])
+        # Blocking journal (real reader on the temp journal path).
+        harness = StageHarness(self)
+        harness.publish()
+        _posix_write(harness.journal, canonical_json({
+            "schema": prod_executor.RECEIPT_SCHEMA, "state": "switching"}))
+        self._run_blocked(harness, "journal-blocked")
+        self.assertEqual(harness.lock_events, ["acquired", "released"])
+        # Invalid activation state.
+        harness = StageHarness(self)
+        harness.publish()
+        with self.assertRaises(stage.StageBlocked) as caught:
+            harness.executor(
+                activation_state=lambda path: "bogus").run(harness.operation())
+        self.assertEqual(caught.exception.reason, "activation-unverified")
+        # Unverified/stale backup and missing backup candidate.
+        harness = StageHarness(self)
+        harness.publish()
+
+        def stale_backup(path, now):
+            raise ValueError("backup-too-old")
+
+        with self.assertRaises(stage.StageBlocked) as caught:
+            harness.executor(verify_backup=stale_backup).run(harness.operation())
+        self.assertEqual(caught.exception.reason, "backup-unverified")
+        harness = StageHarness(self)
+        harness.publish()
+        empty = _posix_mkdir(harness.root / "no-backups")
+        with self.assertRaises(stage.StageBlocked) as caught:
+            harness.executor(backups_root=empty).run(harness.operation())
+        self.assertEqual(caught.exception.reason, "backup-unverified")
+
+    def test_predecessor_is_reverified_under_lock_before_promotion(self):
+        self.h.publish()
+        bad = _posix_mkdir(self.h.root / "bad-current")
+        reads = iter([self.h.previous, bad])
+        with self.assertRaises(stage.StageBlocked) as caught:
+            self.h.executor(
+                read_current=lambda: next(reads)).run(self.h.operation())
+        self.assertEqual(caught.exception.reason, "predecessor-unverified")
+        self.assertEqual([p for p in self.h.releases.iterdir()
+                          if p.name.startswith(SHA + "-")], [])
+        self.assertEqual([p for p in self.h.releases.iterdir()
+                          if p.name.startswith(".incoming")], [])
+
+    def test_stale_incoming_leftovers_are_reconciled_under_lock(self):
+        stale = _posix_mkdir(self.h.releases / ".incoming-host-stale")
+        (stale / "junk.txt").write_bytes(b"junk")
+        result = self.run_stage()
+        self.assertTrue((self.h.releases / result.release_name).is_dir())
+        self.assertFalse(stale.exists())
+        # Promoted releases are retained; only staging leftovers went away.
+        self.assertTrue(self.h.previous.is_dir())
+
+    def test_time_budget_is_enforced_during_extraction(self):
+        self.h.publish()
+        state = {"now": 0.0}
+
+        def ticking():
+            state["now"] += 180.0
+            return state["now"]
+
+        self.assert_blocked("stage-timeout",
+                            executor=self.h.executor(monotonic=ticking))
+
+    def test_duplicate_json_keys_are_rejected(self):
+        self.h.publish()
+        self.h.write_policy(self.h.params, raw=(
+            b'{"evidence":"one","evidence":"two",'
+            b'"policy":"no-data-change","release_digest":"'
+            + self.h.params["manifest_digest"].encode()
+            + b'","schema":"bakata-migration-policy-v1"}'))
+        self.assert_blocked("migration-policy-unverified")
+        harness = StageHarness(self)
+        harness.publish(raw_manifest=(
+            b'{"schema":"bakata-composite-runtime-v1",'
+            b'"schema":"bakata-composite-runtime-v1"}'))
+        self._run_blocked(harness, "manifest-invalid")
+
+
+class StageCustodyPosixTests(unittest.TestCase):
+    """POSIX custody modes: root-only default, 0400/0600 files, 0700 dirs."""
+
+    def setUp(self):
+        self.h = StageHarness(self)
+
+    def _blocked(self, reason):
+        with self.assertRaises(stage.StageBlocked) as caught:
+            self.h.executor().run(self.h.operation())
+        self.assertEqual(caught.exception.reason, reason)
+
+    @unittest.skipUnless(os.name == "posix", "custody modes are POSIX-only")
+    def test_policy_and_package_files_must_not_be_group_readable(self):
+        self.h.publish()
+        policy = self.h.policy_root / (self.h.params["manifest_digest"] + ".json")
+        os.chmod(policy, 0o644)
+        self._blocked("migration-policy-custody")
+        harness = StageHarness(self)
+        harness.publish()
+        os.chmod(harness.package, 0o644)
+        with self.assertRaises(stage.StageBlocked) as caught:
+            harness.executor().run(harness.operation())
+        self.assertEqual(caught.exception.reason, "executor-package-custody")
+
+    @unittest.skipUnless(os.name == "posix", "custody modes are POSIX-only")
+    def test_group_writable_policy_directory_is_rejected(self):
+        # 0755 alone passes the no-group/other-write rule, but any 0o022 bit
+        # in the custodied parent must refuse custody.
+        self.h.publish()
+        os.chmod(self.h.policy_root, 0o775)
+        self._blocked("migration-policy-custody")
+
+    @unittest.skipUnless(os.name == "posix", "custody modes are POSIX-only")
+    def test_policy_symlink_is_rejected(self):
+        self.h.publish()
+        policy = self.h.policy_root / (self.h.params["manifest_digest"] + ".json")
+        policy.unlink()
+        os.symlink(str(self.h.package), str(policy))
+        self._blocked("migration-policy-custody")
+
+    @unittest.skipUnless(os.name == "posix", "custody modes are POSIX-only")
+    def test_custody_default_is_root_only(self):
+        if os.geteuid() == 0:
+            self.skipTest("already running as root")
+        self.h.publish()
+        policy = self.h.policy_root / (self.h.params["manifest_digest"] + ".json")
+        # Default expected_uid=0 refuses files owned by the test user; the
+        # production CLI has no way to downgrade this.
+        with self.assertRaises(stage.CustodyError):
+            stage.read_custodied(policy, stage.MAX_POLICY_BYTES)
+        # The injected test uid (owner of the fixtures) reads fine and the
+        # 0600 fixture mode is accepted.
+        raw = stage.read_custodied(policy, stage.MAX_POLICY_BYTES,
+                                   os.geteuid())
+        self.assertTrue(raw)
+
+
 class StageRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.h = StageHarness(self)
@@ -1385,6 +1824,67 @@ class StageRuntimeTests(unittest.TestCase):
                          "quarantined")
         self.assertEqual(len(self.h.s3.objects[slot.receipt_key(HOST, OP)]), 1)
         self.assertTrue(local.consumed(OP))
+
+    def test_stage_crash_after_mark_seals_entry_already_consumed_receipt(self):
+        # A2 regression: crash after the durable entry mark (and lost
+        # high-water) must seal an honest blocked receipt on restart,
+        # not fail receipt validation and lose the outcome entirely.
+        self.h.publish()
+        publish(self.h.s3, self.h.operation())
+        row = delivery(self.h.s3)
+        crash_calls = []
+
+        class CrashingStage:
+            def run(self, operation):
+                crash_calls.append(operation)
+                raise SystemExit("simulated crash")
+
+        agent, local, _, _ = make_agent(
+            self.h.s3, self.state_root, stage_executor=CrashingStage())
+        with self.assertRaises(SystemExit):
+            agent.process(row)
+        (self.state_root / "high-water.json").unlink()
+        restart_calls = []
+
+        class CountingStage:
+            def run(self, operation):
+                restart_calls.append(operation)
+                raise AssertionError("stage must never re-execute")
+
+        restarted, _, _, _ = make_agent(
+            self.h.s3, self.state_root, stage_executor=CountingStage())
+        result = restarted.process(row)
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["reason"], "entry-already-consumed")
+        self.assertEqual(len(crash_calls), 1)
+        self.assertEqual(restart_calls, [])
+        stored = receipt.ReceiptStore(self.h.s3, HOST).read(OP)["row"]
+        self.assertEqual(stored["type"], "release.stage")
+        self.assertEqual(stored["state"], "blocked")
+        self.assertEqual(stored["reason"], "entry-already-consumed")
+        self.assertIsNone(stored["release_name"])
+        self.assertEqual([p for p in self.h.releases.iterdir()
+                          if p.name.startswith(SHA + "-")], [])
+        self.assertTrue(local.consumed(OP))
+
+    def test_stage_recovery_reasons_seal_valid_receipts(self):
+        self.h.publish()
+        op = self.h.operation()
+        binding = {
+            "operation_id": op["operation_id"], "nonce": op["nonce"],
+            "sequence": op["sequence"], "host_epoch": op["host_epoch"],
+            "slot_version_id": "slot-v1", "slot_sha256": "a" * 64,
+            "claim_version_id": "claim-v1", "claim_sha256": "b" * 64,
+            "approval_version_id": "approval-v1",
+            "approval_sha256": "c" * 64}
+        for reason in ("entry-already-consumed", "local-custody-failed",
+                       "execution-deadline-exceeded"):
+            with self.subTest(reason=reason):
+                sealed = receipt.build(
+                    op, binding, state="blocked", reason=reason,
+                    started_at=NOW, completed_at=NOW)
+                self.assertEqual(sealed["reason"], reason)
+                self.assertEqual(receipt.validate(sealed)["reason"], reason)
 
     def test_unwired_stage_never_claims(self):
         self.h.publish()

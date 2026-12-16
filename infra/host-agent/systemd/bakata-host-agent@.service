@@ -6,6 +6,12 @@
 # phase may split the poller (GetObject only) and the executor (short-lived
 # claim/receipt writes) into separate units with separate credentials.
 #
+# `release.stage` must NOT run in this unit: custodied documents are
+# root-owned and promotion writes /srv/bakata/releases under the shared
+# operations lock. See the separate privileged staging proposal
+# `bakata-host-agent-stage@.service` (not installed). With /srv/bakata
+# read-only here, a wired stage executor in this unit fails closed.
+#
 # %i selects an optional environment file (for example "production"), not a
 # host identity: the host id and epoch come only from the root-owned registry.
 [Unit]

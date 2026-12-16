@@ -10,23 +10,38 @@ promoted under ``/srv/bakata/releases/<sha>-<manifest-digest>``.
 This module never switches the runtime, starts WordPress, consumes the
 installation CID, touches the dispatch latch or asks SSM for anything
 (``sol-host-agent-design.md`` §3 ``release.stage`` and §4 protocol).
-Staging primitives are reused from ``scripts/bakata_release_mounts.py`` and the
-composite grammar from ``scripts/bakata_candidate_runtime_layer.py``; the
-migration-policy custody mirrors ``infra/ops-control/release_executor.py``.
-The predecessor check follows ``scripts/bakata_composite_rollforward.py``
-(``stage_rollforward`` verifies the previous runtime and its pinned manifest
-digest) and promotion follows the rename-without-replacement used by
-``scripts/build_technical_window_release.py`` and
-``scripts/bakata_candidate_runtime_layer.py::stage_mp_layer``.
+
+Reused primitives (no parallel reimplementation):
+
+- composite manifest grammar and full-tree verification:
+  ``services/intelligence/intelligence/composite_runtime.py`` via
+  ``scripts/bakata_candidate_runtime_layer.py`` (``_valid``/``canonical``,
+  ``AUX``, ``verify_runtime_release``);
+- the shared production operations lock, journal block, activation marker
+  and fresh-backup verification: ``scripts/bakata_prod_release_executor.py``
+  (``operations_lock``, ``journal_block``, ``activation_state``,
+  ``verify_backup``);
+- strict JSON (duplicate-key rejection) and timestamp validation:
+  ``host_agent_envelope``.
+
+Promotion happens under the production operations lock: inside the lock the
+predecessor is re-verified, a blocking journal refuses staging, activation
+state and a freshly verified backup are checked and pinned, stale
+``.incoming-host-*`` staging leftovers from an interrupted run are removed,
+and the rename is serialized against the installer. The rename also re-checks
+that the destination does not exist immediately beforehand; retention of old
+releases stays an operator/installer decision, staging never deletes a
+promoted release to manufacture uniqueness.
 """
 import base64
+import contextlib
 import datetime as dt
 from dataclasses import dataclass
 import hashlib
 import io
-import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import stat
@@ -60,10 +75,19 @@ CURRENT = Path("/srv/bakata/current")
 RELEASES = Path("/srv/bakata/releases")
 DEFAULT_POLICY_ROOT = Path("/var/lib/bakata/host-agent/policy")
 EXECUTOR_PACKAGE = Path("/usr/local/lib/bakata/control-runtime-package-v1.json")
+# Shared production operations custody; these paths must match
+# scripts/bakata_prod_release_executor.py (LOCK, JOURNAL, ACTIVATION,
+# BACKUP_ROOT), guarded by a test.
+OPS_LOCK = Path("/run/lock/bakata-candidate-ops.lock")
+JOURNAL = Path("/var/lib/bakata/production/release-journal.json")
+ACTIVATION = Path("/etc/bakata/runtime-consumes-current")
+BACKUPS_ROOT = Path("/var/backups/bakata-prod-candidate")
 
 RELEASE_NAME = re.compile(r"[0-9a-f]{40}-[0-9a-f]{64}")
+BACKUP_ID = re.compile(r"backup-[0-9]{8}T[0-9]{6}Z")
+JOURNAL_STATE = re.compile(r"[a-z0-9-]{1,64}")
+BLOCKING_JOURNAL_STATES = ("switching", "verifying", "reconciliation-required")
 MEMBER = re.compile(r"[A-Za-z0-9_+@-][A-Za-z0-9._+@-]{0,239}")
-MODE = re.compile(r"0[0-7]{3}")
 SAFE_SOURCE = re.compile(
     r"(?!/)(?!.*(?:^|/)\.\.?(?:/|$))[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)*")
 
@@ -78,9 +102,12 @@ BLOCKED_REASONS = frozenset((
     "executor-package-custody", "executor-package-digest-mismatch",
     "executor-package-invalid", "manifest-derived-mismatch",
     "manifest-digest-mismatch", "manifest-invalid",
+    "activation-unverified", "backup-unverified", "journal-blocked",
     "migration-policy-custody", "migration-policy-digest-mismatch",
     "migration-policy-unverified", "operation-id-mismatch",
-    "operation-mismatch", "parameters-invalid", "predecessor-unverified",
+    "operation-mismatch", "operations-lock-busy",
+    "operations-lock-unavailable", "parameters-invalid",
+    "predecessor-unverified",
     "release-pin-conflict", "release-selection-ambiguous",
     "release-tree-mismatch", "release-verify-failed",
     "releases-root-unverified", "source-commit-mismatch", "stage-blocked",
@@ -130,25 +157,6 @@ def _hex(value):
 
 def _sha40(value):
     return envelope._matches(value, envelope.SHA40)
-
-
-def _stamp(value, name="time"):
-    if isinstance(value, dt.datetime):
-        if value.tzinfo is None:
-            raise envelope.Invalid("invalid-" + name)
-        value = value.astimezone(dt.timezone.utc).isoformat()
-    return envelope._stamp(value, name).isoformat()
-
-
-def _strict_json(raw):
-    def unique(pairs):
-        row = {}
-        for key, item in pairs:
-            if key in row:
-                raise ValueError("duplicate-json-key")
-            row[key] = item
-        return row
-    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
 
 
 def _composite():
@@ -204,12 +212,20 @@ def _read_current(path=CURRENT):
     return target
 
 
-def read_custodied(path, limit):
+def read_custodied(path, limit, expected_uid=0):
     """Root-pinned, non-symlink, single-link document read.
 
     Mirrors ``release_executor.release_policy``: the file and its parent are
     checked before and after opening by inode/device/size so a replacement
     between ``lstat`` and ``read`` is rejected.
+
+    Custody is root-only in production (``expected_uid=0`` for the file and
+    its parent, file mode ``0400``/``0600``, parent without group/other write
+    bits). Staging therefore runs in a separate privileged unit (see
+    ``systemd/bakata-host-agent-stage@.service``, not installed); the
+    unprivileged poller can never satisfy this custody. Offline tests inject
+    the test process uid instead of root; no CLI flag or operation field can
+    downgrade the production default.
     """
     path = Path(path)
     if path.is_symlink():
@@ -223,8 +239,8 @@ def read_custodied(path, limit):
             or path.parent.is_symlink()):
         raise CustodyError("custody-shape")
     if os.name == "posix":
-        owner = os.geteuid()
-        if (info.st_uid != owner or parent.st_uid != owner or info.st_nlink != 1
+        if (info.st_uid != expected_uid or parent.st_uid != expected_uid
+                or info.st_nlink != 1
                 or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)
                 or parent.st_mode & 0o022):
             raise CustodyError("custody-permissions")
@@ -258,7 +274,7 @@ def validate_accreditation(row):
         "release_digest", "composite", "bpr", "migration_policy",
         "executor_package_sha256", "predecessor", "file_count",
         "content_bytes", "staged_at", "deployment_verified",
-        "execution_authorized"))
+        "execution_authorized", "operations"))
     if type(row) is not dict or set(row) != fields or row.get("schema") != ACCREDITATION_SCHEMA:
         raise ValueError("invalid-accreditation")
     if not all(_hex(row.get(key)) for key in (
@@ -308,7 +324,36 @@ def validate_accreditation(row):
             or type(row.get("content_bytes")) is not int
             or not 0 <= row["content_bytes"] <= MAX_EXPANDED):
         raise ValueError("invalid-accreditation")
-    _stamp(row.get("staged_at"), "staged-at")
+    operations = row.get("operations")
+    if (type(operations) is not dict
+            or set(operations) != {"lock_path", "lock_held", "journal_path",
+                                   "journal_state", "activation_path",
+                                   "activation_state", "backup",
+                                   "releases_root"}
+            or operations.get("lock_held") is not True):
+        raise ValueError("invalid-accreditation")
+    for key in ("lock_path", "journal_path", "activation_path",
+                "releases_root"):
+        value = operations.get(key)
+        if (not isinstance(value, str) or not 0 < len(value) <= 1024
+                or "\x00" in value):
+            raise ValueError("invalid-accreditation")
+    if (not isinstance(operations.get("journal_state"), str)
+            or not JOURNAL_STATE.fullmatch(operations["journal_state"])
+            or operations["journal_state"] in BLOCKING_JOURNAL_STATES
+            or operations.get("activation_state") not in ("active", "pending")):
+        raise ValueError("invalid-accreditation")
+    backup = operations.get("backup")
+    if (type(backup) is not dict
+            or set(backup) != {"directory", "captured", "database_sha256",
+                               "wordpress_sha256"}
+            or not isinstance(backup.get("directory"), str)
+            or not BACKUP_ID.fullmatch(backup["directory"])
+            or not _hex(backup.get("database_sha256"))
+            or not _hex(backup.get("wordpress_sha256"))):
+        raise ValueError("invalid-accreditation")
+    envelope._stamp(backup.get("captured"), "backup-captured")
+    envelope._stamp(row.get("staged_at"), "staged-at")
     if row.get("deployment_verified") is not False \
             or row.get("execution_authorized") is not False:
         raise ValueError("invalid-accreditation")
@@ -323,7 +368,14 @@ class StageExecutor:
                  executor_package=EXECUTOR_PACKAGE, bucket=slot.BUCKET,
                  owner=slot.ACCOUNT, limits=Limits(), verify_runtime=None,
                  disk_free=None, monotonic=time.monotonic, utcnow=_utcnow,
-                 fsync_dir=None, read_current=None):
+                 fsync_dir=None, read_current=None, custody_uid=0,
+                 operations_lock=None, operations_lock_path=OPS_LOCK,
+                 journal_path=JOURNAL, activation_path=ACTIVATION,
+                 backups_root=BACKUPS_ROOT, journal_block=None,
+                 activation_state=None, verify_backup=None):
+        """Production defaults are the shared executor custody in
+        ``bakata_prod_release_executor``; the callables are injectable only
+        for offline tests and are never chosen by the operation payload."""
         if not envelope._matches(host_id, envelope.HOST_ID):
             raise ValueError("invalid-host-id")
         self.client = client
@@ -341,6 +393,15 @@ class StageExecutor:
         self.utcnow = utcnow
         self.fsync_dir = fsync_dir or _fsync_directory
         self.read_current = read_current or (lambda: _read_current(self.current))
+        self.custody_uid = custody_uid
+        self._operations_lock_fn = operations_lock
+        self.operations_lock_path = Path(operations_lock_path)
+        self.journal_path = Path(journal_path)
+        self.activation_path = Path(activation_path)
+        self.backups_root = Path(backups_root)
+        self._journal_block_fn = journal_block
+        self._activation_state_fn = activation_state
+        self._verify_backup_fn = verify_backup
 
     # -- entry -------------------------------------------------------------
 
@@ -370,14 +431,22 @@ class StageExecutor:
         self._check(started)
         incoming = None
         try:
-            incoming, manifest_raw, manifest = self._unpack(raw, params)
+            incoming, manifest_raw, manifest = self._unpack(raw, params,
+                                                            started)
             self._check(started)
-            final, promoted = self._promote(incoming, params, manifest_raw,
-                                           manifest, started)
-            if promoted:
-                incoming = None
-            accreditation = self._accredit(params, policy, predecessor, final,
-                                           manifest)
+            with self._operations_guard():
+                operations = self._operations_snapshot()
+                # Re-read and re-verify the predecessor under the shared
+                # lock, immediately before promotion (B3): a pointer switch
+                # racing the download must not be accredited as predecessor.
+                predecessor = self._predecessor()
+                final, promoted = self._promote(incoming, params,
+                                                manifest_raw, manifest,
+                                                started)
+                if promoted:
+                    incoming = None
+                accreditation = self._accredit(params, policy, predecessor,
+                                               final, manifest, operations)
             return Staged(release_name=final.name,
                           release_digest=params["manifest_digest"],
                           accreditation=accreditation)
@@ -389,6 +458,131 @@ class StageExecutor:
         if self.monotonic() - started > self.limits.seconds:
             raise StageBlocked("stage-timeout")
 
+    # -- shared production operations custody (lock/journal/activation) ----
+
+    @contextlib.contextmanager
+    def _operations_guard(self):
+        """Hold the shared operations lock for snapshot + promotion.
+
+        Production uses ``bakata_prod_release_executor.operations_lock`` on
+        the shared persistent lock path; tests inject a fake factory. The
+        installer takes the same lock for its transaction, so journal state
+        and the release directory cannot change between snapshot and rename.
+        """
+        try:
+            if self._operations_lock_fn is not None:
+                guard = self._operations_lock_fn()
+            else:
+                from bakata_prod_release_executor import operations_lock
+                guard = operations_lock(self.operations_lock_path)
+            guard.__enter__()
+        except StageBlocked:
+            raise
+        except ValueError as exc:
+            reason = ("operations-lock-busy" if "busy" in str(exc)
+                      else "operations-lock-unavailable")
+            raise StageBlocked(reason) from None
+        except Exception:
+            raise StageBlocked("operations-lock-unavailable") from None
+        try:
+            yield
+        finally:
+            try:
+                guard.__exit__(None, None, None)
+            except Exception:
+                pass
+
+    def _operations_snapshot(self):
+        """Journal/activation/backup gates, checked under the lock."""
+        try:
+            blocked_fn = self._journal_block_fn
+            if blocked_fn is None:
+                from bakata_prod_release_executor import journal_block as blocked_fn
+            blocked = blocked_fn(self.journal_path)
+        except StageBlocked:
+            raise
+        except Exception:
+            raise StageBlocked("journal-blocked") from None
+        if blocked:
+            raise StageBlocked("journal-blocked")
+        journal_state = self._journal_state()
+        try:
+            state_fn = self._activation_state_fn
+            if state_fn is None:
+                from bakata_prod_release_executor import activation_state as state_fn
+            activation_state = state_fn(self.activation_path)
+        except StageBlocked:
+            raise
+        except Exception:
+            raise StageBlocked("activation-unverified") from None
+        if activation_state not in ("active", "pending"):
+            raise StageBlocked("activation-unverified")
+        return {
+            "lock_path": str(self.operations_lock_path),
+            "lock_held": True,
+            "journal_path": str(self.journal_path),
+            "journal_state": journal_state,
+            "activation_path": str(self.activation_path),
+            "activation_state": activation_state,
+            "backup": self._backup_snapshot(),
+            "releases_root": str(self.releases_root),
+        }
+
+    def _journal_state(self):
+        try:
+            from bakata_prod_release_executor import read_journal
+            row = read_journal(self.journal_path)
+        except Exception:
+            raise StageBlocked("journal-blocked") from None
+        if row is None:
+            return "absent"
+        state = row.get("state") if type(row) is dict else None
+        if (not isinstance(state, str) or not JOURNAL_STATE.fullmatch(state)
+                or state in BLOCKING_JOURNAL_STATES):
+            raise StageBlocked("journal-blocked")
+        return state
+
+    def _backup_snapshot(self):
+        try:
+            candidates = sorted(
+                (path for path in self.backups_root.glob("backup-*")
+                 if path.is_dir() and not path.is_symlink()),
+                reverse=True)
+        except OSError:
+            raise StageBlocked("backup-unverified") from None
+        if not candidates or not BACKUP_ID.fullmatch(candidates[0].name):
+            raise StageBlocked("backup-unverified")
+        try:
+            verify_fn = self._verify_backup_fn
+            if verify_fn is None:
+                from bakata_prod_release_executor import verify_backup as verify_fn
+            now = self.utcnow()
+            if isinstance(now, dt.datetime) and now.tzinfo is None:
+                raise ValueError("naive-clock")
+            result = verify_fn(candidates[0], now)
+        except StageBlocked:
+            raise
+        except Exception:
+            raise StageBlocked("backup-unverified") from None
+        if (type(result) is not dict
+                or set(result) != {"captured", "database_sha256",
+                                   "wordpress_sha256"}
+                or not _hex(result.get("database_sha256"))
+                or not _hex(result.get("wordpress_sha256"))):
+            raise StageBlocked("backup-unverified")
+        captured = result["captured"]
+        if isinstance(captured, dt.datetime):
+            if captured.tzinfo is None:
+                raise StageBlocked("backup-unverified")
+            captured = captured.astimezone(dt.timezone.utc).isoformat()
+        try:
+            envelope._stamp(captured, "backup-captured")
+        except ValueError:
+            raise StageBlocked("backup-unverified") from None
+        return {"directory": candidates[0].name, "captured": captured,
+                "database_sha256": result["database_sha256"],
+                "wordpress_sha256": result["wordpress_sha256"]}
+
     def _root(self):
         root = self.releases_root
         if not root.is_absolute() or root.is_symlink() or not root.is_dir():
@@ -399,13 +593,13 @@ class StageExecutor:
     def _policy(self, params):
         path = self.policy_root / (params["manifest_digest"] + ".json")
         try:
-            raw = read_custodied(path, MAX_POLICY_BYTES)
+            raw = read_custodied(path, MAX_POLICY_BYTES, self.custody_uid)
         except CustodyError:
             raise StageBlocked("migration-policy-custody") from None
         if hashlib.sha256(raw).hexdigest() != params["migration_policy_digest"]:
             raise StageBlocked("migration-policy-digest-mismatch")
         try:
-            row = _strict_json(raw)
+            row = envelope.json_object(raw)
         except (UnicodeError, ValueError, RecursionError):
             raise StageBlocked("migration-policy-unverified") from None
         if (type(row) is not dict or row.get("schema") != MIGRATION_POLICY_SCHEMA
@@ -418,13 +612,14 @@ class StageExecutor:
 
     def _executor_package(self, params):
         try:
-            raw = read_custodied(self.executor_package, MAX_PACKAGE_BYTES)
+            raw = read_custodied(self.executor_package, MAX_PACKAGE_BYTES,
+                                 self.custody_uid)
         except CustodyError:
             raise StageBlocked("executor-package-custody") from None
         if hashlib.sha256(raw).hexdigest() != params["executor_package_digest"]:
             raise StageBlocked("executor-package-digest-mismatch")
         try:
-            row = _strict_json(raw)
+            row = envelope.json_object(raw)
         except (UnicodeError, ValueError, RecursionError):
             raise StageBlocked("executor-package-invalid") from None
         if not _valid_package(row):
@@ -490,7 +685,7 @@ class StageExecutor:
 
     # -- archive -----------------------------------------------------------
 
-    def _unpack(self, raw, params):
+    def _unpack(self, raw, params, started):
         try:
             archive = zipfile.ZipFile(io.BytesIO(raw))
         except (zipfile.BadZipFile, OSError):
@@ -504,7 +699,8 @@ class StageExecutor:
                                             dir=self.releases_root))
             try:
                 os.chmod(incoming, 0o700)
-                entries, manifest_raw = self._extract(archive, infos, incoming)
+                entries, manifest_raw = self._extract(archive, infos, incoming,
+                                                      started)
                 self._harden(incoming)
                 manifest = self._manifest(entries, manifest_raw, params)
             except BaseException:
@@ -544,11 +740,12 @@ class StageExecutor:
         if MANIFEST not in names:
             raise StageBlocked("manifest-invalid")
 
-    def _extract(self, archive, infos, incoming):
+    def _extract(self, archive, infos, incoming, started):
         entries = []
         manifest_raw = None
         expanded = 0
         for info in infos:
+            self._check(started)
             target = incoming / info.filename
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             hasher = hashlib.sha256()
@@ -570,6 +767,7 @@ class StageExecutor:
                             raise StageBlocked("archive-invalid") from None
                         if not chunk:
                             break
+                        self._check(started)
                         written += len(chunk)
                         expanded += len(chunk)
                         if (written > info.file_size
@@ -603,7 +801,7 @@ class StageExecutor:
             raise StageBlocked("manifest-invalid")
         try:
             valid, canonical = _composite()
-            manifest = valid(_strict_json(manifest_raw))
+            manifest = valid(envelope.json_object(manifest_raw))
         except StageBlocked:
             raise
         except Exception:
@@ -638,10 +836,35 @@ class StageExecutor:
                       if path.name.startswith(sha + "-")
                       and not path.is_symlink() and path.is_dir())
 
+    def _purge_stale_incoming(self, keep):
+        """Remove interrupted ``.incoming-host-*`` leftovers under the lock.
+
+        Only staging directories created by this executor are removed, never
+        a promoted release; the current incoming tree is kept. Old releases
+        are retained: retention/reconciliation of promoted releases is an
+        operator/installer decision, not staging's.
+        """
+        removed = False
+        try:
+            entries = list(self.releases_root.iterdir())
+        except OSError:
+            return
+        for path in entries:
+            if (path.name.startswith(".incoming-host-") and path != Path(keep)
+                    and not path.is_symlink() and path.is_dir()):
+                _remove_tree(path)
+                removed = removed or not path.exists()
+        if removed:
+            try:
+                self.fsync_dir(str(self.releases_root))
+            except Exception:
+                pass
+
     def _promote(self, incoming, params, manifest_raw, manifest, started):
         sha, digest = params["sha"], params["manifest_digest"]
         name = sha + "-" + digest
         final = self.releases_root / name
+        self._purge_stale_incoming(incoming)
         candidates = self._candidates(sha)
         if len(candidates) > 1:
             raise StageBlocked("release-selection-ambiguous")
@@ -649,10 +872,15 @@ class StageExecutor:
             if candidates[0].name != name:
                 raise StageBlocked("release-pin-conflict")
             self._verify_release(final, digest)
-            self._verify_tree(final, manifest, manifest_raw)
+            self._verify_tree(final, manifest, manifest_raw, started)
             return final, False
         self._check(started)
-        self._verify_tree(incoming, manifest, manifest_raw)
+        self._verify_tree(incoming, manifest, manifest_raw, started)
+        # The rename is serialized by the shared operations lock (the
+        # installer cooperates on the same lock); re-check the destination
+        # immediately before renaming so no replacement can slip in.
+        if final.exists() or final.is_symlink():
+            raise StageBlocked("release-pin-conflict")
         try:
             incoming.rename(final)
         except OSError:
@@ -672,7 +900,7 @@ class StageExecutor:
         if type(result) is not dict or result.get("manifest_sha256") != expected:
             raise StageBlocked("release-verify-failed")
 
-    def _verify_tree(self, root, manifest, manifest_raw):
+    def _verify_tree(self, root, manifest, manifest_raw, started=None):
         expected = {row["path"]: row for row in manifest["files"]}
         if len(expected) != len(manifest["files"]):
             raise StageBlocked("manifest-invalid")
@@ -680,6 +908,8 @@ class StageExecutor:
         try:
             paths = [root, *root.rglob("*")]
             for path in paths:
+                if started is not None:
+                    self._check(started)
                 info = path.lstat()
                 relative = path.relative_to(root)
                 if os.name == "posix" and info.st_uid != os.geteuid():
@@ -707,6 +937,8 @@ class StageExecutor:
                         chunk = stream.read(CHUNK)
                         if not chunk:
                             break
+                        if started is not None:
+                            self._check(started)
                         hasher.update(chunk)
                 if hasher.hexdigest() != row["sha256"]:
                     raise StageBlocked("release-tree-mismatch")
@@ -720,9 +952,12 @@ class StageExecutor:
 
     # -- accreditation -----------------------------------------------------
 
-    def _accredit(self, params, policy, predecessor, final, manifest):
+    def _accredit(self, params, policy, predecessor, final, manifest,
+                  operations):
         try:
-            staged_at = _stamp(self.utcnow(), "staged-at")
+            now = self.utcnow()
+            value = now.isoformat() if isinstance(now, dt.datetime) else now
+            staged_at = envelope._stamp(value, "staged-at").isoformat()
         except ValueError:
             raise StageFailed("stage-failed") from None
         row = {
@@ -750,6 +985,7 @@ class StageExecutor:
             "staged_at": staged_at,
             "deployment_verified": False,
             "execution_authorized": False,
+            "operations": operations,
         }
         try:
             return validate_accreditation(row)
@@ -757,33 +993,47 @@ class StageExecutor:
             raise StageFailed("stage-failed") from None
 
 
+def _normalized_posix_absolute(value):
+    """Absolute POSIX path in normalized form: no ``//``, ``.``/``..``, no
+    trailing slash, no backslash/NUL, and never the bare root."""
+    if (not isinstance(value, str) or len(value) <= 1
+            or not value.startswith("/") or "\\" in value or "\x00" in value
+            or posixpath.normpath(value) != value):
+        return False
+    return all(part not in ("", ".", "..") for part in value[1:].split("/"))
+
+
 def _valid_package(row):
-    """Closed check of the control runtime package manifest pins."""
+    """Closed check of the control runtime package manifest pins.
+
+    Every destination must be a normalized absolute POSIX path strictly
+    under ``install_root`` and every mode must be one of the two reviewed
+    package modes (``0644``/``0755``); anything else is unverified custody.
+    """
     if (type(row) is not dict
             or set(row) != {"schema", "source_commit", "install_root", "files",
                             "total_bytes"}
             or row.get("schema") != EXECUTOR_PACKAGE_SCHEMA
             or not _sha40(row.get("source_commit"))
-            or not isinstance(row.get("install_root"), str)
-            or not row["install_root"].startswith("/")
+            or not _normalized_posix_absolute(row.get("install_root"))
             or type(row.get("files")) is not list or not row["files"]
             or type(row.get("total_bytes")) is not int or row["total_bytes"] < 0):
         return False
+    install_root = row["install_root"]
     total = 0
     destinations = set()
     sources = set()
     for entry in row["files"]:
         if (type(entry) is not dict
                 or set(entry) != {"bytes", "destination", "mode", "sha256", "source"}
-                or not isinstance(entry.get("destination"), str)
-                or not entry["destination"].startswith("/")
+                or not _normalized_posix_absolute(entry.get("destination"))
+                or not entry["destination"].startswith(install_root + "/")
                 or entry["destination"] in destinations
                 or not isinstance(entry.get("source"), str)
                 or not SAFE_SOURCE.fullmatch(entry["source"])
                 or entry["source"] in sources
                 or not _hex(entry.get("sha256"))
-                or not isinstance(entry.get("mode"), str)
-                or not MODE.fullmatch(entry["mode"])
+                or entry.get("mode") not in ("0644", "0755")
                 or type(entry.get("bytes")) is not int or entry["bytes"] < 0):
             return False
         destinations.add(entry["destination"])
