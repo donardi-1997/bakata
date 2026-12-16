@@ -7,6 +7,7 @@ Windows with an explicit reason.
 import base64
 import contextlib
 import datetime as dt
+import errno
 import hashlib
 import io
 import json
@@ -784,6 +785,24 @@ class SlotTests(unittest.TestCase):
                 cli.main(["status", "--no-stage", "--stage-only",
                           "--state-dir", root])
 
+    def test_cli_status_corrupt_high_water_is_clean_json_error(self):
+        # m2/status degraded: a corrupt high-water must surface as exit 1
+        # with a single {"error": ...} JSON object, never a traceback.
+        root = Path(tempfile.mkdtemp())
+        (root / "high-water.json").write_text(
+            '{"schema":"wrong"}', encoding="utf-8")
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), \
+                contextlib.redirect_stderr(stderr):
+            code = cli.main(["status", "--state-dir", str(root)])
+        self.assertEqual(code, 1)
+        self.assertEqual(stderr.getvalue(), "")
+        self.assertNotIn("Traceback", stdout.getvalue())
+        row = json.loads(stdout.getvalue())
+        self.assertEqual(set(row), {"error"})
+        self.assertIsInstance(row["error"], str)
+        self.assertTrue(row["error"])
+
     def test_no_list_or_role_assumption_on_the_pull_path(self):
         for name in ("host_agent_slot.py", "host_agent_claim.py",
                      "host_agent_cli.py",
@@ -994,6 +1013,47 @@ class StateTests(unittest.TestCase):
         local = make_state(Path(tempfile.mkdtemp()), locks=None,
                            fsync=lambda path: None)
         local._lock_factory = denied
+        with self.assertRaises(state.StateInvalid):
+            with local.guard():
+                pass
+
+    def test_guard_lock_open_oserror_maps_to_state_invalid_not_raw(self):
+        # A symlinked lock fails open with ELOOP under O_NOFOLLOW; any
+        # other lock-open OSError must likewise map to StateInvalid
+        # (blocked/local-state-invalid upstream), never escape raw.
+        # BlockingIOError from the non-blocking flock must stay GuardBusy.
+        for error in (OSError(errno.ELOOP, "too many levels of symbolic links"),
+                      PermissionError(errno.EACCES, "denied"),
+                      OSError("simulated open failure")):
+            with self.subTest(error=repr(error)):
+                def denied(path, error=error):
+                    raise error
+
+                local = make_state(Path(tempfile.mkdtemp()), locks=None,
+                                   fsync=lambda path: None)
+                local._lock_factory = denied
+                with self.assertRaises(state.StateInvalid):
+                    with local.guard():
+                        pass
+
+        def busy(path):
+            raise BlockingIOError(errno.EAGAIN, "would block")
+
+        local = make_state(Path(tempfile.mkdtemp()), locks=None,
+                           fsync=lambda path: None)
+        local._lock_factory = busy
+        with self.assertRaises(state.GuardBusy):
+            with local.guard():
+                pass
+
+    @unittest.skipUnless(os.name == "posix",
+                         "lock symlink + O_NOFOLLOW flock are POSIX-only")
+    def test_real_flock_symlinked_lock_maps_to_state_invalid(self):
+        root = Path(tempfile.mkdtemp())
+        target = root / "elsewhere"
+        target.write_bytes(b"")
+        (root / "lock").symlink_to(target)
+        local = state.LocalState(root)
         with self.assertRaises(state.StateInvalid):
             with local.guard():
                 pass
@@ -2296,6 +2356,60 @@ class StageRuntimeTests(unittest.TestCase):
         self.assertFalse(agent.state.consumed(OP))
         self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
         self.assertNotIn(slot.receipt_key(HOST, OP), self.h.s3.objects)
+
+    def test_cli_main_poll_no_stage_parser_wires_stage_none_without_polling(self):
+        # m1 (parser->agent): drive cli.main(["poll", "--no-stage", ...])
+        # end to end and assert the agent it constructs has stage is None.
+        # Seams (no network, no real poll): _client is stubbed to a fresh
+        # FakeS3 so boto3 is never imported; _agent is wrapped around the
+        # real _agent to capture the constructed agent; HostIdentity.load
+        # and LocalState lock/fsync reuse the offline doubles above; and
+        # slot.run_poll is stubbed to return [] so the real poll loop
+        # never touches S3 (gets/puts stay empty).
+        captured = {}
+        real_agent = cli._agent
+
+        def capturing_agent(args, client, now):
+            agent = real_agent(args, client, now)
+            captured["args"] = args
+            captured["client"] = client
+            captured["agent"] = agent
+            return agent
+
+        real_local_state = state.LocalState
+
+        def fake_local_state(root):
+            return real_local_state(root,
+                                    lock_factory=lambda path: NullHandle(),
+                                    fsync_dir=lambda path: None)
+
+        poll_calls = []
+
+        def fake_run_poll(reader, process, *, cycles=None, invalid=None):
+            poll_calls.append({"reader": reader, "process": process,
+                               "cycles": cycles, "invalid": invalid})
+            return []
+
+        fake_s3 = FakeS3()
+        with patch.object(cli, "_client", return_value=fake_s3), \
+                patch.object(cli, "_agent", capturing_agent), \
+                patch.object(cli.identity.HostIdentity, "load",
+                             return_value=identity.HostIdentity(HOST, 1)), \
+                patch.object(cli.state, "LocalState", fake_local_state), \
+                patch.object(cli.slot, "run_poll", fake_run_poll), \
+                contextlib.redirect_stdout(io.StringIO()):
+            code = cli.main(["poll", "--no-stage",
+                             "--registry", "unused-registry",
+                             "--state-dir", str(self.state_root),
+                             "--cycles", "1"])
+        self.assertEqual(code, 0)
+        self.assertTrue(captured["args"].no_stage)
+        self.assertIs(captured["client"], fake_s3)
+        self.assertIsNone(captured["agent"].stage)
+        self.assertEqual(len(poll_calls), 1)
+        self.assertEqual(poll_calls[0]["cycles"], 1)
+        self.assertEqual(fake_s3.gets, [])
+        self.assertEqual(fake_s3.puts, [])
 
     def test_stage_only_skips_observe_without_claim_quarantine_or_mark(self):
         publish(self.h.s3, operation())

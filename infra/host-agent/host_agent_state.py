@@ -63,15 +63,23 @@ class StateInvalid(StateError):
 
 def _flock(path):
     import fcntl
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except OSError:
+        # A symlinked lock (ELOOP under O_NOFOLLOW) or any other open
+        # failure is invalid local state, never a raw OSError escaping.
+        raise StateInvalid("local-state-invalid") from None
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
             raise StateInvalid("unsafe-guard-file")
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        except BlockingIOError:
             raise GuardBusy("guard-busy") from None
+        except OSError:
+            raise StateInvalid("local-state-invalid") from None
     except BaseException:
         os.close(fd)
         raise
@@ -197,10 +205,16 @@ class LocalState:
         """Exclusive local guard; busy is a refusal, never a wait."""
         try:
             handle = self._lock_factory(str(self.root / "lock"))
-        except PermissionError:
-            # A lock file the caller cannot open (e.g. stranded root-owned
-            # 0600 from a staging run) is invalid local state, never a raw
-            # PermissionError escaping process().
+        except BlockingIOError:
+            # Non-blocking flock contention stays busy, never invalid.
+            raise GuardBusy("guard-busy") from None
+        except OSError:
+            # A lock file the caller cannot open (ELOOP from a symlinked
+            # lock under O_NOFOLLOW, EACCES from stranded root-owned 0600
+            # custody, or any other open failure) is invalid local state,
+            # never a raw OSError escaping process(). StateError
+            # subclasses raised by the factory (GuardBusy/StateInvalid)
+            # are not OSError and pass through unchanged.
             raise StateInvalid("local-state-invalid") from None
         try:
             try:

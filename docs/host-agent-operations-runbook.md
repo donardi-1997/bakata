@@ -11,7 +11,7 @@ Artefactos:
 |---|---|
 | Propuesta IAM propia (poller/ejecutor) | `infra/iam/bakata-host-agent-identity.proposed.json` |
 | Validador offline de esa propuesta | `infra/host-agent/host_agent_iam.py` |
-| Units propuestas (no instaladas) | `infra/host-agent/systemd/bakata-host-agent-poller@.service`, `bakata-host-agent-executor@.service` |
+| Units propuestas (no instaladas) | `infra/host-agent/systemd/bakata-host-agent-poller@.service`, `bakata-host-agent-executor@.service`, `bakata-host-agent@.service` (combinada), `bakata-host-agent-stage@.service` (stage root) |
 | Contrato Ed25519 (sin claves) | `docs/host-agent-ed25519-contract.md` |
 
 ## 1. Identidad IAM propia (resumen)
@@ -84,7 +84,7 @@ la que resulte de revisar los imports del SHA fijado, registrada en el
 manifiesto del paso 2.2 (no improvisar ficheros extra).
 
 `PYTHONPATH=/opt/bakata-host-agent/infra/host-agent:/opt/bakata-host-agent/scripts`
-(fijado en ambas units propuestas).
+(fijado en las cuatro units propuestas).
 
 ### 2.2 Generar y verificar el paquete (en el host de construcción, no en el target)
 
