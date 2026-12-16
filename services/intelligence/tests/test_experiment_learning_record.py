@@ -98,10 +98,10 @@ class ExperimentLearningRecordTests(unittest.TestCase):
                     "auto_policy_change": False,
                     "weights_changed": False,
                     "commercial_authorized": False}
-        from_raw = learning_record.to_profile(record())
+        from_raw = learning_record.to_profile(record(), today=TODAY)
         self.assertEqual(from_raw, expected)
         reported = learning_record.report(record(), today=TODAY)
-        self.assertEqual(learning_record.to_profile(reported), expected)
+        self.assertEqual(learning_record.to_profile(reported, today=TODAY), expected)
         for flag in ("auto_policy_change", "weights_changed", "commercial_authorized"):
             self.assertIs(from_raw[flag], False)
         # commercial_experiment._learning()/decide() accepts this exact shape.
@@ -113,7 +113,7 @@ class ExperimentLearningRecordTests(unittest.TestCase):
         # A closed loss experiment must feed decide() with the INPUT vocabulary
         # it understands, so the next experiment can actually stop.
         loss_record = record(disposition="stopped-loss", reasons=LOSS_REASONS)
-        profile = learning_record.to_profile(loss_record)
+        profile = learning_record.to_profile(loss_record, today=TODAY)
         self.assertEqual(profile["signals"], ["loss-cap-breached"])
         decision = ce.decide(plan(), outcome(), profile, now=NOW)
         self.assertEqual(decision["decision"], "stop-loss")
@@ -132,9 +132,9 @@ class ExperimentLearningRecordTests(unittest.TestCase):
         tampered = learning_record.report(record(), today=TODAY)
         tampered["note"] = "nota alterada"
         with self.assertRaises(ValueError):
-            learning_record.to_profile(tampered)
+            learning_record.to_profile(tampered, today=TODAY)
         with self.assertRaises(ValueError):
-            learning_record.to_profile(record(disposition="bogus"))
+            learning_record.to_profile(record(disposition="bogus"), today=TODAY)
         with self.assertRaises(ValueError):
             learning_record.to_profile(record(decided_on="2026-12-17"),
                                        today=TODAY)
@@ -212,7 +212,8 @@ class ExperimentLearningRecordTests(unittest.TestCase):
         for value in ("bad\x01note", "bad\nnote", "bad\tnote", "bad\x7f",
                       "bad\u202enote", "bad\u200bnote",
                       "contacto juan@example.com", "ver www.example.com",
-                      "tel 3001234567", "x" * 1001, 7, None):
+                      "tel 3001234567", "tel 300 123 4567", "cc 1020 4567 89",
+                      "ftp://example.invalid", "x" * 1001, 7, None):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 learning_record.report(record(note=value), today=TODAY)
         # Empty and maximal notes are accepted.
@@ -254,12 +255,36 @@ class ExperimentLearningRecordTests(unittest.TestCase):
     def test_to_profile_does_not_mutate_input(self):
         reported = learning_record.report(record(), today=TODAY)
         snapshot = copy.deepcopy(reported)
-        learning_record.to_profile(reported)
+        learning_record.to_profile(reported, today=TODAY)
         self.assertEqual(reported, snapshot)
 
     def test_today_is_keyword_only(self):
         with self.assertRaises(TypeError):
             learning_record.report(record(), TODAY)
+        with self.assertRaises(TypeError):
+            learning_record.to_profile(record())
+
+    def test_reason_mirror_matches_decide_vocabulary(self):
+        # Both mirrors must equal the reasons decide() can emit; a new reason
+        # in the engine would otherwise pass unnoticed.
+        emitted = set()
+        scenarios = [
+            (plan(), outcome(), None, NOW),
+            (plan(), outcome(contribution_minor=-200000), None, NOW),
+            (plan(), outcome(spend_minor=500001), None, NOW),
+            (plan(), outcome(orders=3, retained=2), None, NOW),
+            (plan(), outcome(retained=2), None, NOW),
+            (plan(), outcome(), {"schema": "bakata-learning-profile-v1",
+                                 "signals": ["advertising-overrun"],
+                                 "auto_policy_change": False,
+                                 "weights_changed": False,
+                                 "commercial_authorized": False}, NOW),
+            (plan(), outcome(), None, NOW + 31 * 86400),
+        ]
+        for plan_value, outcome_value, profile, now in scenarios:
+            emitted.update(ce.decide(plan_value, outcome_value, profile, now=now)["reasons"])
+        self.assertEqual(set(checkpoint.REASONS), set(learning_record.REASONS))
+        self.assertLessEqual(emitted, set(learning_record.REASONS))
 
 
 if __name__ == "__main__":

@@ -19,7 +19,6 @@ from .commercial_experiment import (
 )
 from .commercial_experiment_preregistration import BINDING_FIELDS
 from .experiment_learning import day
-from .references import ref
 
 SCHEMA = "bakata-experiment-observation-v1"
 DIGEST = "observation_sha256"
@@ -53,6 +52,13 @@ _HASH = re.compile(r"[0-9a-f]{64}")
 def _hash(value):
     if not isinstance(value, str) or _HASH.fullmatch(value) is None:
         raise ValueError("Expected lowercase SHA-256")
+    return value
+
+
+def _ref(value):
+    # Same opaque-reference policy as the experiment plan/outcome (colon ok).
+    if not isinstance(value, str) or REF.fullmatch(value) is None:
+        raise ValueError("Invalid opaque reference")
     return value
 
 
@@ -109,7 +115,7 @@ def report(data, *, today):
     for key in ("pre_registration_sha256", "baseline_sha256"):
         _hash(data[key])
     for key in ("product_ref", "attribution_ref", "authorization_ref"):
-        ref(data[key])
+        _ref(data[key])
     window = data["window"]
     if not isinstance(window, dict) or set(window) != {"starts_on", "ends_on"}:
         raise ValueError("Invalid observation window")
@@ -181,13 +187,13 @@ def report(data, *, today):
         raise ValueError("The source is never authenticated by this contract")
     if data["commercial_authorized"] is not False:
         raise ValueError("An observation never authorizes commerce")
-    ref(data["evidence_ref"])
+    _ref(data["evidence_ref"])
     if data["sales_sha256"] is not None:
         _hash(data["sales_sha256"])
     elif data["checkpoint_kind"] == "final":
         raise ValueError("A final observation must bind the reviewed sales digest")
     if data["supersedes_observation_ref"] is not None:
-        ref(data["supersedes_observation_ref"])
+        _ref(data["supersedes_observation_ref"])
 
     expected_outcome = {
         "schema": OUTCOME_SCHEMA,
