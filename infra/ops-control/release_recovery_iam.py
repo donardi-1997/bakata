@@ -210,12 +210,22 @@ def _assert_absence_list(row, *, dossier_pattern=None):
     equals = condition.get("StringEquals")
     if type(equals) is not dict or equals.get("s3:ResourceAccount") != ACCOUNT:
         raise InvalidPolicy("invalid-absence-list")
-    if condition.get("NumericLessThanEquals") != {"s3:max-keys": "1"}:
+    # Exact absence conditions (F9): one key at most, and every pagination
+    # knob provably absent -- a delimiter/marker/start-after anywhere in
+    # the condition, a missing Null guard, or max-keys != 1 all block.
+    if condition.get("NumericEquals") != {"s3:max-keys": "1"}:
+        raise InvalidPolicy("invalid-absence-list")
+    if condition.get("NumericLessThanEquals") is not None \
+            or condition.get("NumericGreaterThanEquals") is not None:
+        raise InvalidPolicy("invalid-absence-list")
+    if condition.get("Null") != {
+            "s3:delimiter": "true", "s3:key-marker": "true",
+            "s3:version-id-marker": "true", "s3:start-after": "true"}:
         raise InvalidPolicy("invalid-absence-list")
     for forbidden in ("s3:delimiter", "s3:start-after", "s3:key-marker",
                       "s3:version-id-marker"):
-        if any(forbidden in values for values in condition.values()
-               if type(values) is dict):
+        if any(forbidden in values for operator, values in condition.items()
+               if operator != "Null" and type(values) is dict):
             raise InvalidPolicy("invalid-absence-list")
     like = condition.get("StringLike")
     if like is not None:
@@ -279,6 +289,11 @@ def validate(policy, *, name, contract, **params):
                 raise InvalidPolicy("bucket-resource-for-object-action")
             _assert_object_condition(
                 row, sse="s3:PutObject" in _actions(row))
+            # F5: a pinned latch read must present a VersionId.
+            if ("s3:GetObjectVersion" in _actions(row)
+                    and _keys(row) == [LATCH_KEY]
+                    and _condition(row).get("Null") != {"s3:VersionId": "false"}):
+                raise InvalidPolicy("missing-version-id")
         if "s3:PutObject" in _actions(row):
             if name == "adapter" and contract == "adapter":
                 _assert_create_only(row)

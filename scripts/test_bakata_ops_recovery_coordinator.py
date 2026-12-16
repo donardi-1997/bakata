@@ -6,6 +6,7 @@ coordinator's claim, verification event and closeout boundaries.
 No AWS, no real latch, no SSM send: a versioned in-memory S3 fake provides
 real IfMatch/IfNoneMatch CAS semantics.
 """
+import base64
 import copy
 import datetime as dt
 import hashlib
@@ -21,7 +22,9 @@ sys.path.insert(0, str(ROOT / "infra/ops-control"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import release_dispatch_latch as latch  # noqa: E402
+import release_dual_approval as dual  # noqa: E402
 import release_ledger as ledger  # noqa: E402
+import release_observer_evidence as observer  # noqa: E402
 import release_recovery as recovery  # noqa: E402
 import release_recovery_coordinator as coordinator  # noqa: E402
 import release_request_api as requests  # noqa: E402
@@ -39,6 +42,101 @@ OWNER = "11111111-1111-4111-8111-111111111111"
 VERIFIER = "22222222-2222-4222-8222-222222222222"
 OTHER_VERIFIER = "33333333-3333-4333-8333-333333333333"
 ATTESTATION = "a" * 64
+OBS_CONTROL = "55555555-5555-4555-8555-555555555555"
+OBS_HOST = "66666666-6666-4666-8666-666666666666"
+COI_CUSTODIAN = "77777777-7777-4777-8777-777777777777"
+COI_IMPLEMENTER = "88888888-8888-4888-8888-888888888888"
+COI_REVIEWER = "99999999-9999-4999-8999-999999999999"
+SESSION_CONTROL_ARN = "arn:aws:iam::765761474007:role/BakataControlProductionCloseout"
+SESSION_HOST_ARN = ("arn:aws:sts::765761474007:assumed-role/"
+                    "bakata-control-host-evidence/bco-host-fence")
+CLOCK_ANCHOR_DIGEST = hashlib.sha256(b"gen16-clock-anchor").hexdigest()
+
+
+class _FakeSigner:
+    """Deterministic test-only signer (no cryptography library needed).
+
+    The matching verifier below recomputes the same digest from the pinned
+    public bytes, so a flipped signature byte is a real negative test.
+    This is test scaffolding only; production code never signs.
+    """
+
+    def __init__(self, role, signer_id, key_id, seed):
+        self.role = role
+        self.signer_id = signer_id
+        self.key_id = key_id
+        self.public_raw = hashlib.sha256(seed.encode()).digest()
+        self.fingerprint = hashlib.sha256(self.public_raw).hexdigest()
+
+    def sign(self, message):
+        return base64.b64encode(
+            hashlib.sha512(self.public_raw + message).digest()).decode()
+
+    def pinned_entry(self):
+        # Wide validity: harnesses run at different fixture instants.
+        return {
+            "public_key_b64": base64.b64encode(self.public_raw).decode(),
+            "fingerprint": self.fingerprint, "revoked": False,
+            "valid_from": "2020-01-01T00:00:00+00:00",
+            "valid_until": "2035-01-01T00:00:00+00:00"}
+
+
+def _fake_verify(public_key, message, signature):
+    return bytes(signature) == hashlib.sha512(
+        bytes(public_key) + message).digest()
+
+
+def signed_authorization(signer, latch_claim, epoch=1, now=NOW, coi=None,
+                         clock_anchor_observed_at=None, **changes):
+    """Build a v2 claim authorization signed over the exact claim payload."""
+    coi = coi or {
+        "requester_id": OWNER, "custodian_ids": [COI_CUSTODIAN],
+        "implementer_ids": [COI_IMPLEMENTER], "reviewer_ids": [COI_REVIEWER]}
+    kwargs = {
+        "owner_id": signer.signer_id, "epoch": epoch, "now": now,
+        "clock_anchor_source": "cloudtrail-sendcommand",
+        "clock_anchor_request_id": "req-clock-anchor-1",
+        "clock_anchor_digest": CLOCK_ANCHOR_DIGEST,
+        "clock_anchor_observed_at": clock_anchor_observed_at
+        or (now - dt.timedelta(hours=1)).isoformat(),
+        "coi": coi, "key_id": signer.key_id,
+        "fingerprint": signer.fingerprint, "signature_b64": "",
+        "signed_at": now}
+    kwargs.update(changes)
+    unsigned = coordinator.build_authorization(**kwargs)
+    digest = coordinator.claim_payload_sha256(unsigned, latch_claim)
+    message = dual.signing_message(
+        role="owner", purpose=coordinator.CLAIM_PURPOSE, payload_sha256=digest)
+    row = dict(unsigned, owner_signature=dict(
+        unsigned["owner_signature"], signature_b64=signer.sign(message)))
+    return coordinator.validate_authorization(row)
+
+
+def fence_row(dossier, cid, domain, epoch, signer, session_arn, now=NOW):
+    """Put a signed observer envelope, then build its v2 fence row."""
+    payload = {"domain": domain, "epoch": epoch,
+               "closed": True, "drained": True}
+    unsigned = observer.build_observation(
+        session_arn=session_arn, request_id="req-%s-fence-1" % domain,
+        captured_at=now, payload=payload, subject=signer.signer_id,
+        key_id=signer.key_id, fingerprint=signer.fingerprint,
+        signature_b64="")
+    message = dual.signing_message(
+        role="observer", purpose=observer.PURPOSE,
+        payload_sha256=observer.payload_sha256(unsigned))
+    signed = observer.build_observation(
+        session_arn=session_arn, request_id="req-%s-fence-1" % domain,
+        captured_at=now, payload=payload, subject=signer.signer_id,
+        key_id=signer.key_id, fingerprint=signer.fingerprint,
+        signature_b64=signer.sign(message))
+    blob = dossier.put_evidence(cid, requests._canonical(signed))
+    policy_fp = hashlib.sha256(requests._canonical({
+        "domain": domain, "epoch": epoch,
+        "session_arn": session_arn})).hexdigest()
+    return coordinator.build_fence(
+        domain=domain, epoch=epoch, closed_by=signer.signer_id,
+        session_arn=session_arn, policy_fingerprint=policy_fp,
+        evidence_sha256=blob["sha256"], now=now)
 
 
 class Crash(BaseException):
@@ -155,8 +253,22 @@ class Harness:
         self.client = FakeS3()
         self.store = latch.DispatchLatch(self.client)
         self.dossier = recovery.RecoveryDossier(self.client)
-        self.coord = coordinator.RecoveryCoordinator(store=self.store,
-                                                     dossier=self.dossier)
+        self.owner_signer = _FakeSigner("owner", OWNER, "owner-test-1", "owner-seed")
+        self.obs_control_signer = _FakeSigner(
+            "observer", OBS_CONTROL, "observer-control-1", "obs-control-seed")
+        self.obs_host_signer = _FakeSigner(
+            "observer", OBS_HOST, "observer-host-1", "obs-host-seed")
+        self.verifier_signer = _FakeSigner(
+            "verifier", VERIFIER, "verifier-test-1", "verifier-seed")
+        self.pinned_all = {
+            "owner": {"owner-test-1": self.owner_signer.pinned_entry()},
+            "verifier": {"verifier-test-1": self.verifier_signer.pinned_entry()},
+            "observer": {
+                "observer-control-1": self.obs_control_signer.pinned_entry(),
+                "observer-host-1": self.obs_host_signer.pinned_entry()}}
+        self.coord = coordinator.RecoveryCoordinator(
+            store=self.store, dossier=self.dossier,
+            approval_verifier=_fake_verify, pinned_keys=self.pinned_all)
         self.dispatcher = latch.DispatchLatch(self.client)
         self.now = NOW
         self.old = self.seed_failed_generation()
@@ -241,24 +353,25 @@ class Harness:
         return row, {"version_id": obj["VersionId"],
                      "request_sha256": hashlib.sha256(raw).hexdigest()}
 
-    def authorization(self, epoch=1):
-        return coordinator.build_authorization(
-            owner_id=OWNER, owner_attestation=ATTESTATION, epoch=epoch, now=NOW)
+    def authorization(self, epoch=1, **changes):
+        return signed_authorization(self.owner_signer, self.old, epoch=epoch,
+                                    **changes)
 
     def claim_case(self, epoch=1):
         return self.coord.claim(self.old, exclusion_epoch=epoch,
                                 reason="owner-requested",
                                 authorization=self.authorization(epoch), now=NOW)
 
-    def fence_rows(self, epoch=1, control="c" * 64, host="d" * 64):
-        return (coordinator.build_fence(domain="control", epoch=epoch,
-                                       evidence_sha256=control, now=NOW),
-                coordinator.build_fence(domain="host", epoch=epoch,
-                                        evidence_sha256=host, now=NOW))
+    def fence_rows(self, epoch=1):
+        cid = self.old["row"]["correlation_id"]
+        return (fence_row(self.dossier, cid, "control", epoch,
+                          self.obs_control_signer, SESSION_CONTROL_ARN),
+                fence_row(self.dossier, cid, "host", epoch,
+                          self.obs_host_signer, SESSION_HOST_ARN))
 
-    def fence_case(self, pin, *, status="failed", epoch=1, control="c" * 64,
-                   host="d" * 64, now=NOW, reassignment=None):
-        rows = self.fence_rows(epoch=epoch, control=control, host=host)
+    def fence_case(self, pin, *, status="failed", epoch=1,
+                   now=NOW, reassignment=None):
+        rows = self.fence_rows(epoch=epoch)
         return self.coord.fence(
             pin, command={"command_id": OLD_CMD, "status": status},
             control=rows[0], host=rows[1], now=now,
@@ -516,7 +629,7 @@ class ConcurrencyTests(Harness, unittest.TestCase):
 
     def test_two_claimers_have_one_winner(self):
         first = self.claim_case(epoch=1)
-        second = coordinator.RecoveryCoordinator(store=self.store,
+        second = coordinator.RecoveryCoordinator(store=self.store, approval_verifier=_fake_verify, pinned_keys=self.pinned_all,
                                                  dossier=self.dossier)
         with self.assertRaisesRegex(recovery.Blocked, "recovery-claim-conflict"):
             second.claim(self.old, exclusion_epoch=2, reason="owner-requested",
@@ -532,19 +645,15 @@ class ConcurrencyTests(Harness, unittest.TestCase):
     def test_two_event_writers_have_one_ordinal(self):
         pin = self.claim_case()
         stale = copy.deepcopy(self.coord._case)
-        other = coordinator.RecoveryCoordinator(store=self.store,
+        other = coordinator.RecoveryCoordinator(store=self.store, approval_verifier=_fake_verify, pinned_keys=self.pinned_all,
                                                 dossier=self.dossier)
-        self.fence_case(pin, control="c" * 64)
+        self.fence_case(pin)
         with patch.object(other, "_case_after", return_value=stale):
             with self.assertRaisesRegex(recovery.Blocked,
                                         "recovery-event-conflict"):
+                rows = self.fence_rows(epoch=1)
                 other.fence(pin, command={"command_id": OLD_CMD, "status": "failed"},
-                            control=coordinator.build_fence(
-                                domain="control", epoch=1,
-                                evidence_sha256="9" * 64, now=NOW),
-                            host=coordinator.build_fence(
-                                domain="host", epoch=1,
-                                evidence_sha256="8" * 64, now=NOW), now=NOW)
+                            control=rows[0], host=rows[1], now=NOW)
         self.assertEqual(len(self.client.versions[
             recovery.event_key(OLD_CID, 2)]), 1)
 
@@ -701,10 +810,8 @@ class ConcurrencyTests(Harness, unittest.TestCase):
         claim = self.coord._case["claim"]
         previous = dict(self.coord._case["last"])
         evidence = []
-        for domain, digest in (("control", "c" * 64), ("host", "d" * 64)):
-            blob = self.dossier.put_evidence(
-                OLD_CID, recovery._raw(coordinator.build_fence(
-                    domain=domain, epoch=2, evidence_sha256=digest, now=NOW)))
+        for row in self.fence_rows(epoch=2):
+            blob = self.dossier.put_evidence(OLD_CID, recovery._raw(row))
             evidence.append(blob["sha256"])
         event = recovery.build_coordinator_event(
             claim=claim, previous=previous, state="recovery-fenced",
@@ -735,7 +842,7 @@ class ConcurrencyTests(Harness, unittest.TestCase):
         pin = self.claim_case()
         self.fence_case(pin)
         stale = copy.deepcopy(self.coord._case)
-        other = coordinator.RecoveryCoordinator(store=self.store,
+        other = coordinator.RecoveryCoordinator(store=self.store, approval_verifier=_fake_verify, pinned_keys=self.pinned_all,
                                                 dossier=self.dossier)
         self.coord.block(pin, reason="owner-revoked", detail=None,
                          evidence=[], now=NOW)
@@ -930,7 +1037,7 @@ class CrashSeamTests(Harness, unittest.TestCase):
         self.assertEqual(self.store.inspect(), self.old)
         self.assertIsNone(self.store.read_closeout(OLD_CID))
 
-        self.coord = coordinator.RecoveryCoordinator(store=self.store, dossier=self.dossier)
+        self.coord = coordinator.RecoveryCoordinator(store=self.store, dossier=self.dossier, approval_verifier=_fake_verify, pinned_keys=self.pinned_all)
         self.assertTrue(self.coord.state()["closed"])
         puts = len(self.client.puts)
         resumed = self.verify_case(pin, entries=entries)
@@ -1085,10 +1192,21 @@ class CliAdapterTests(Harness, unittest.TestCase):
 
     def test_claim_and_status_with_injected_session(self):
         import bakata_ops_recovery as cli
+        auth = self.authorization(1)
+        sig = auth["owner_signature"]
         summary = cli.run(
             self.args(command="claim", epoch=1, reason="owner-requested",
-                      owner_id=OWNER, owner_attestation=ATTESTATION),
-            closeout_client=self.client, now=NOW)
+                      owner_id=OWNER, owner_key_id=sig["key_id"],
+                      owner_fingerprint=sig["fingerprint"],
+                      owner_signature_b64=sig["signature_b64"],
+                      owner_signed_at=sig["signed_at"],
+                      clock_anchor_source=auth["clock_anchor_source"],
+                      clock_anchor_request_id=auth["clock_anchor_request_id"],
+                      clock_anchor_digest=auth["clock_anchor_digest"],
+                      clock_anchor_observed_at=auth["clock_anchor_observed_at"],
+                      coi=auth["coi"]),
+            closeout_client=self.client, now=NOW,
+            pinned_keys=self.pinned_all, approval_verifier=_fake_verify)
         self.assertEqual(summary["state"], "recovery-claimed")
         status = cli.run(self.args(command="status", correlation_id=OLD_CID),
                          closeout_client=self.client, now=NOW)

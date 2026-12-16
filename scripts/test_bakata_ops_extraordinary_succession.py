@@ -29,7 +29,10 @@ import release_recovery as recovery  # noqa: E402
 import release_recovery_coordinator as coordinator  # noqa: E402
 import release_request_api as requests  # noqa: E402
 from test_bakata_ops_preflight import admission_preflight  # noqa: E402
-from test_bakata_ops_recovery_coordinator import FakeS3  # noqa: E402
+from test_bakata_ops_recovery_coordinator import (  # noqa: E402
+    CLOCK_ANCHOR_DIGEST, COI_CUSTODIAN, COI_IMPLEMENTER, COI_REVIEWER,
+    OBS_CONTROL, SESSION_CONTROL_ARN, SESSION_HOST_ARN, FakeS3)
+import release_observer_evidence as observer  # noqa: E402
 
 NOW = dt.datetime(2026, 12, 16, 12, 0, tzinfo=dt.timezone.utc)
 OLD_CID = "1" * 64
@@ -215,8 +218,12 @@ class DispatcherPolicyTests(unittest.TestCase):
         self.assertEqual(
             pattern,
             "observability/releases/production/dispatch-closeout/*.json")
-        self.assertEqual(absence["Condition"]["NumericLessThanEquals"],
+        self.assertEqual(absence["Condition"]["NumericEquals"],
                          {"s3:max-keys": "1"})
+        self.assertEqual(absence["Condition"]["Null"], {
+            "s3:delimiter": "true", "s3:key-marker": "true",
+            "s3:version-id-marker": "true", "s3:start-after": "true"})
+        self.assertNotIn("NumericLessThanEquals", absence["Condition"])
         exact_key = ("observability/releases/production/dispatch-closeout/"
                      + "1" * 64 + ".json")
         self.assertTrue(fnmatch.fnmatchcase(exact_key, pattern))
@@ -232,15 +239,18 @@ class ExtraordinaryHarness(unittest.TestCase):
         self.dossier = recovery.RecoveryDossier(self.client)
         self.owner_signer = Signer("owner", OWNER, "owner-test-1")
         self.verifier_signer = Signer("verifier", VERIFIER, "verifier-test-1")
+        self.observer_signer = Signer("observer", OBS_CONTROL, "observer-test-1")
         self.pinned = {
             "owner": {"owner-test-1": self.owner_signer.pinned_entry()},
-            "verifier": {"verifier-test-1": self.verifier_signer.pinned_entry()}}
+            "verifier": {"verifier-test-1": self.verifier_signer.pinned_entry()},
+            "observer": {"observer-test-1": self.observer_signer.pinned_entry()}}
         self.coord = coordinator.RecoveryCoordinator(
             store=self.store, dossier=self.dossier, pinned_keys=self.pinned)
         self.dispatcher = latch.DispatchLatch(self.client)
         self.old = self.seed_failed_generation()
         self._entry_seq = 0
         self._fence_challenge = None
+        self._fence_rows = None
 
     def seed_failed_generation(self):
         row = {"schema": latch.SCHEMA, "target": "production",
@@ -267,16 +277,108 @@ class ExtraordinaryHarness(unittest.TestCase):
     # -- evidence builders ---------------------------------------------------
 
     def baseline_decision(self, **changes):
-        row = recovery.build_baseline_decision(
+        send_at = self.old["row"]["updated_at"]
+        entries = []
+        for source in sorted(recovery.BASELINE_SOURCES):
+            blob = self.dossier.put_evidence(
+                OLD_CID, requests._canonical(
+                    {"source": source, "outcome": "never-captured",
+                     "synthetic": True}))
+            entries.append({
+                "source": source, "outcome": "never-captured",
+                "evidence_key": blob["key"], "version_id": blob["version_id"],
+                "sha256": blob["sha256"], "identity": VERIFIER,
+                "captured_at": (NOW - dt.timedelta(hours=2)).isoformat(),
+                "interval_start": (NOW - dt.timedelta(hours=3)).isoformat(),
+                "interval_end": (NOW - dt.timedelta(hours=2)).isoformat(),
+                "coverage": "partial", "discard_reason": "never-captured"})
+        verifier = {
+            "subject": VERIFIER, "key_id": "verifier-test-1",
+            "fingerprint": self.verifier_signer.fingerprint,
+            "signed_at": NOW.isoformat(), "signature_b64": ""}
+        unsigned = {
+            "schema": recovery.BASELINE_DECISION_SCHEMA_V2,
+            "correlation_id": OLD_CID, "generation": 15,
+            "latch_version_id": self.old["version_id"],
+            "latch_etag": self.old["etag"],
+            "latch_sha256": hashlib.sha256(
+                requests._canonical(self.old["row"])).hexdigest(),
+            "decision": "irreconstructible",
+            "historical_fields_missing": [
+                "baseline-backup", "baseline-current-target",
+                "baseline-journal"],
+            "source_entries": entries,
+            "source_inventory_sha256":
+                recovery.baseline_source_inventory_sha256(entries),
+            "send_command_at": send_at, "verifier": verifier,
+            "owner_decision": {
+                "subject": OWNER, "decision": "irreconstructible",
+                "decided_at": NOW.isoformat(),
+                "c15_ref": {
+                    "key": latch.CLOSEOUT_PREFIX + OLD_CID + ".json",
+                    "version_id": None, "sha256": None}},
+            "created_at": NOW.isoformat(), "execution_authorized": False}
+        message = dual.signing_message(
+            role="verifier", purpose=recovery.BASELINE_VERIFIER_PURPOSE,
+            payload_sha256=recovery.baseline_verifier_payload_sha256(unsigned))
+        verifier = dict(verifier, signature_b64=base64.b64encode(
+            self.verifier_signer.private.sign(message)).decode())
+        row = recovery.build_baseline_decision_v2(
             claim=self.old,
-            historical_fields_missing=[
-                "baseline-backup", "baseline-current-target", "baseline-journal"],
-            reviewed_sources=[
-                {"source": source, "outcome": "never-captured"}
-                for source in sorted(recovery.BASELINE_SOURCES)],
-            verifier_id=VERIFIER, now=NOW)
+            historical_fields_missing=unsigned["historical_fields_missing"],
+            source_entries=entries, verifier=verifier,
+            owner_decision=unsigned["owner_decision"],
+            send_command_at=send_at, now=NOW)
         row.update(changes)
         return row
+
+    def _current_fence(self):
+        if self._fence_rows:
+            return {
+                domain: {key: row[key] for key in (
+                    "closed_by", "session_arn", "policy_fingerprint",
+                    "evidence_sha256")}
+                for domain, row in (("control", self._fence_rows[0]),
+                                    ("host", self._fence_rows[1]))}
+        return {
+            "control": {"closed_by": OBS_CONTROL,
+                        "session_arn": SESSION_CONTROL_ARN,
+                        "policy_fingerprint": "a" * 64,
+                        "evidence_sha256": "b" * 64},
+            "host": {"closed_by": OBS_CONTROL,
+                     "session_arn": SESSION_HOST_ARN,
+                     "policy_fingerprint": "c" * 64,
+                     "evidence_sha256": "d" * 64}}
+
+    def _fence_row(self, domain, session_arn, epoch=1):
+        payload = {"domain": domain, "epoch": epoch,
+                   "closed": True, "drained": True}
+        unsigned = observer.build_observation(
+            session_arn=session_arn, request_id="req-%s-fence-1" % domain,
+            captured_at=NOW, payload=payload,
+            subject=self.observer_signer.signer_id,
+            key_id=self.observer_signer.key_id,
+            fingerprint=self.observer_signer.fingerprint, signature_b64="")
+        message = dual.signing_message(
+            role="observer", purpose=observer.PURPOSE,
+            payload_sha256=observer.payload_sha256(unsigned))
+        signed = observer.build_observation(
+            session_arn=session_arn, request_id="req-%s-fence-1" % domain,
+            captured_at=NOW, payload=payload,
+            subject=self.observer_signer.signer_id,
+            key_id=self.observer_signer.key_id,
+            fingerprint=self.observer_signer.fingerprint,
+            signature_b64=base64.b64encode(
+                self.observer_signer.private.sign(message)).decode())
+        blob = self.dossier.put_evidence(OLD_CID, requests._canonical(signed))
+        return coordinator.build_fence(
+            domain=domain, epoch=epoch,
+            closed_by=self.observer_signer.signer_id,
+            session_arn=session_arn,
+            policy_fingerprint=hashlib.sha256(requests._canonical({
+                "domain": domain, "epoch": epoch,
+                "session_arn": session_arn})).hexdigest(),
+            evidence_sha256=blob["sha256"], now=NOW)
 
     def current_evidence(self, **changes):
         row = {
@@ -304,8 +406,11 @@ class ExtraordinaryHarness(unittest.TestCase):
                      "backup_verified": True, "restore_pending": False,
                      "timers_clear": True, "mounts_verified": True,
                      "runtime_verified": True},
-            "fence": {"control_closed": True, "control_drained": True,
-                      "host_closed": True, "host_drained": True},
+            "fence": self._current_fence(),
+            "time_anchors": {
+                "latch_updated_at": self.old["row"]["updated_at"],
+                "send_command_at": self.old["row"]["updated_at"],
+                "latch_s3_last_modified_at": self.old["row"]["updated_at"]},
             "receipt_absence": {"present": False, "proven": True},
             "closeout_absence": {"present": False, "proven": True},
             "ledger": "gen14-last-success-verified",
@@ -351,17 +456,34 @@ class ExtraordinaryHarness(unittest.TestCase):
     # -- flow ------------------------------------------------------------------
 
     def authorization(self, epoch=1):
-        return coordinator.build_authorization(
-            owner_id=OWNER, owner_attestation="a" * 64, epoch=epoch, now=NOW)
+        unsigned = coordinator.build_authorization(
+            owner_id=OWNER, epoch=epoch, now=NOW,
+            clock_anchor_source="cloudtrail-sendcommand",
+            clock_anchor_request_id="req-clock-anchor-1",
+            clock_anchor_digest=CLOCK_ANCHOR_DIGEST,
+            clock_anchor_observed_at=(NOW - dt.timedelta(hours=1)).isoformat(),
+            coi={"requester_id": OWNER,
+                 "custodian_ids": [COI_CUSTODIAN],
+                 "implementer_ids": [COI_IMPLEMENTER],
+                 "reviewer_ids": [COI_REVIEWER]},
+            key_id="owner-test-1", fingerprint=self.owner_signer.fingerprint,
+            signature_b64="", signed_at=NOW)
+        message = dual.signing_message(
+            role="owner", purpose=coordinator.CLAIM_PURPOSE,
+            payload_sha256=coordinator.claim_payload_sha256(unsigned, self.old))
+        row = dict(unsigned, owner_signature=dict(
+            unsigned["owner_signature"],
+            signature_b64=base64.b64encode(
+                self.owner_signer.private.sign(message)).decode()))
+        return coordinator.validate_authorization(row)
 
     def claim_and_fence(self):
         pin = self.coord.claim(self.old, exclusion_epoch=1,
                                reason="owner-requested",
                                authorization=self.authorization(1), now=NOW)
-        rows = (coordinator.build_fence(domain="control", epoch=1,
-                                        evidence_sha256="c" * 64, now=NOW),
-                coordinator.build_fence(domain="host", epoch=1,
-                                        evidence_sha256="d" * 64, now=NOW))
+        rows = (self._fence_row("control", SESSION_CONTROL_ARN),
+                self._fence_row("host", SESSION_HOST_ARN))
+        self._fence_rows = rows
         fenced = self.coord.fence(
             pin, command={"command_id": OLD_CMD, "status": "failed"},
             control=rows[0], host=rows[1], now=NOW)
@@ -425,10 +547,13 @@ class ExtraordinaryHarness(unittest.TestCase):
 
     def close_case(self, pin, verified, *, owner_approval=None,
                    verifier_approval=None):
-        made_owner, made_verifier = self.close_approvals(verified)
+        if owner_approval is None or verifier_approval is None:
+            made_owner, made_verifier = self.close_approvals(verified)
+            owner_approval = owner_approval or made_owner
+            verifier_approval = verifier_approval or made_verifier
         return self.coord.close_insufficient_evidence(
-            pin, owner_approval=owner_approval or made_owner,
-            verifier_approval=verifier_approval or made_verifier,
+            pin, owner_approval=owner_approval,
+            verifier_approval=verifier_approval,
             failure_reason="baseline-irreconstructible", now=NOW)
 
     def successor_intake(self, sha=NEW_SHA, artifact_id=10):
@@ -698,7 +823,8 @@ class ExtraordinaryNegativeTests(ExtraordinaryHarness):
                                  "recovery-unavailable", "receipt-read-failed"),
             "ledger-gen15-success": (changed(ledger="gen15-success-present"),
                                      "recovery-conflict", "ledger-success"),
-            "fence-incomplete": (changed(fence={"host_drained": False}),
+            "fence-incomplete": (changed(fence={"host": dict(
+                base["fence"]["host"], evidence_sha256="0" * 64)}),
                                  "recovery-uncertain", "fence-incomplete"),
             "timers-active": (changed(host={"timers_clear": False}),
                               "recovery-uncertain", "timers-active"),
@@ -726,8 +852,7 @@ class ExtraordinaryNegativeTests(ExtraordinaryHarness):
                 latch.Blocked, re.escape("recovery-invalid:evidence-invalid")):
             self.verify_current(
                 pin, baseline=self.baseline_decision(
-                    reviewed_sources=[
-                        {"source": "historical-admission", "outcome": "missing"}]))
+                    source_entries=[]))
         with self.assertRaisesRegex(
                 latch.Blocked, re.escape("recovery-invalid:evidence-invalid")):
             self.verify_current(pin, entries=self.cut_entries()[:-1])
@@ -1163,11 +1288,15 @@ class ExtraordinaryCrashTests(ExtraordinaryHarness):
     def test_ack_lost_after_closeout_put_resumes_once(self):
         pin = self.claim_and_fence()
         verified = self.verify_current(pin)
+        # Build approvals first: baseline blobs are already pinned, and the
+        # lose window below must start at the closeout puts themselves.
+        owner_row, verifier_row = self.close_approvals(verified)
         # Upcoming puts: owner blob, verifier blob, C15 closeout.
         self.client.lose_next = ("put_object", self.put_count() + 3)
         with self.assertRaisesRegex(
                 latch.Blocked, re.escape("recovery-closeout-unverified")):
-            self.close_case(pin, verified)
+            self.close_case(pin, verified, owner_approval=owner_row,
+                            verifier_approval=verifier_row)
         self.client.lose_next = None
         self.assertEqual(self.coord.state()["state"],
                          "extraordinary-evidence-verified")
@@ -1215,10 +1344,9 @@ class ExtraordinaryCrashTests(ExtraordinaryHarness):
         pin = self.coord.claim(self.old, exclusion_epoch=1,
                                reason="owner-requested",
                                authorization=self.authorization(1), now=NOW)
-        rows = (coordinator.build_fence(domain="control", epoch=1,
-                                        evidence_sha256="c" * 64, now=NOW),
-                coordinator.build_fence(domain="host", epoch=1,
-                                        evidence_sha256="d" * 64, now=NOW))
+        rows = (self._fence_row("control", SESSION_CONTROL_ARN),
+                self._fence_row("host", SESSION_HOST_ARN))
+        self._fence_rows = rows
         # Upcoming puts: control blob, host blob, challenge blob, fence event.
         self.client.lose_next = ("put_object", self.put_count() + 4)
         with self.assertRaisesRegex(

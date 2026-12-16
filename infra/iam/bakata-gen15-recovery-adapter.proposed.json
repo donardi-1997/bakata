@@ -75,6 +75,20 @@
             }
           },
           {
+            "Sid": "ReadPinnedPredecessorLatchVersion",
+            "Effect": "Allow",
+            "Action": "s3:GetObjectVersion",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              },
+              "Null": {
+                "s3:VersionId": "false"
+              }
+            }
+          },
+          {
             "Sid": "ReadCaseCloseoutSlot",
             "Effect": "Allow",
             "Action": "s3:GetObject",
@@ -95,8 +109,14 @@
                 "s3:ResourceAccount": "765761474007",
                 "s3:prefix": "observability/releases/production/dispatch-closeout/${correlation_id}.json"
               },
-              "NumericLessThanEquals": {
+              "NumericEquals": {
                 "s3:max-keys": "1"
+              },
+              "Null": {
+                "s3:delimiter": "true",
+                "s3:key-marker": "true",
+                "s3:version-id-marker": "true",
+                "s3:start-after": "true"
               }
             }
           },
@@ -112,8 +132,14 @@
               "StringLike": {
                 "s3:prefix": "observability/releases/production/dispatch-closeout/recovery/${correlation_id}/*"
               },
-              "NumericLessThanEquals": {
+              "NumericEquals": {
                 "s3:max-keys": "1"
+              },
+              "Null": {
+                "s3:delimiter": "true",
+                "s3:key-marker": "true",
+                "s3:version-id-marker": "true",
+                "s3:start-after": "true"
               }
             }
           },
@@ -166,7 +192,13 @@
             }
           }
         ]
-      }
+      },
+      "trust_condition": {
+        "Bool": {
+          "aws:MultiFactorAuthPresent": "true"
+        }
+      },
+      "trust_condition_note": "MFA is required in the role trust itself; mfa_required metadata alone is not an IAM condition. A protected-job broker must additionally pin its workflow ref/environment."
     }
   },
   "succession_boundary": {
@@ -180,7 +212,10 @@
   "signature_contract": {
     "current_state": "opaque-attestation",
     "verified_cryptographically": false,
-    "fields": ["verifier_attestation", "owner_attestation"],
+    "fields": [
+      "verifier_attestation",
+      "owner_attestation"
+    ],
     "current_validation": "release_dispatch_latch.ATTESTATION accepts any 64 lowercase hex characters; no key, message or verification is involved",
     "gap": "A 64-hex value is not proof of key possession and not proof that the named verifier or owner approved this closeout payload. Two arbitrary hex strings validate today.",
     "proposed_future_verification": {
@@ -261,5 +296,5 @@
     "iam:*",
     "sts:* beyond the single AssumeRole on the closeout role"
   ],
-  "notes": "Offline proposal only. The role and its current inline policy already exist; no role, trust policy, session, bucket policy or object is created or changed by this file. The session policy is caller-supplied, so it is a contract the broker must enforce, not a guarantee that the role cannot be used with broader permissions. Splitting the closeout role or adding a permissions boundary is an owner decision."
+  "notes": "Offline proposal only. The role and its current inline policy already exist; no role, trust policy, session, bucket policy or object is created or changed by this file. The verifier no longer shares this writer role: BakataControlGen15VerifierObserver (proposed, not created) carries a read-only identity policy and a deny-write permissions boundary. The adapter session policy is still caller-supplied narrowing on the writer role, so the perimeter/broker must enforce scope for every session; MFA must be present in the role trust itself."
 }

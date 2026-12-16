@@ -19,6 +19,7 @@ import json
 import re
 
 import release_dispatch_latch as latch
+import release_dual_approval as dual
 import release_ledger as ledger
 import release_request_api as requests
 
@@ -696,13 +697,217 @@ def build_baseline_decision(*, claim, historical_fields_missing,
         "execution_authorized": False})
 
 
+# --- baseline decision v2 (signable, pinned per-source inventory) ---------
+# Canonical schema for new extraordinary decisions. The v1 validator above
+# stays readable for legacy blobs, but the extraordinary path (coordinator
+# verify_current_state and the insufficient-evidence closeout) requires v2:
+# every mandatory historical source carries a pinned dossier evidence blob
+# (key/version/digest), its own capture instant and reviewed interval, an
+# explicit coverage label and a discard reason. ``created_at`` of the
+# decision never substitutes a missing ``captured_at``. A capture later than
+# the AWS-side SendCommand instant is admissible only under the explicit
+# ``posterior-non-baseline`` coverage label, and every entry remains
+# non-PASS: a posterior capture is inventory, never a historical baseline.
+
+BASELINE_DECISION_SCHEMA_V2 = (
+    "bakata-control-dispatch-recovery-baseline-decision-v2")
+BASELINE_DECISION_FIELDS_V2 = frozenset((
+    "schema", "correlation_id", "generation", "latch_version_id", "latch_etag",
+    "latch_sha256", "decision", "historical_fields_missing", "source_entries",
+    "source_inventory_sha256", "send_command_at", "verifier", "owner_decision",
+    "created_at", "execution_authorized"))
+BASELINE_SOURCE_ENTRY_FIELDS_V2 = frozenset((
+    "source", "outcome", "evidence_key", "version_id", "sha256", "identity",
+    "captured_at", "interval_start", "interval_end", "coverage",
+    "discard_reason"))
+BASELINE_COVERAGES = frozenset((
+    "complete", "partial", "none", "posterior-non-baseline"))
+BASELINE_VERIFIER_FIELDS = frozenset((
+    "subject", "key_id", "fingerprint", "signed_at", "signature_b64"))
+BASELINE_OWNER_DECISION_FIELDS = frozenset((
+    "subject", "decision", "decided_at", "c15_ref"))
+BASELINE_C15_REF_FIELDS = frozenset(("key", "version_id", "sha256"))
+BASELINE_VERIFIER_PURPOSE = "extraordinary-gen15-baseline-verifier"
+
+
+def _baseline_time(value):
+    try:
+        text = _time(value)
+        stamp = dt.datetime.fromisoformat(text)
+    except (ValueError, TypeError, OverflowError):
+        raise ValueError("baseline-decision-invalid") from None
+    if text != value:
+        raise ValueError("baseline-decision-invalid")
+    return stamp
+
+
+def baseline_source_inventory_sha256(source_entries):
+    return _sha(_raw(source_entries))
+
+
+def baseline_verifier_payload_sha256(row):
+    """Digest the verifier signs: the decision with its signature blanked."""
+    if type(row) is not dict or type(row.get("verifier")) is not dict:
+        raise ValueError("baseline-decision-invalid")
+    unsigned = dict(row)
+    unsigned["verifier"] = dict(row["verifier"], signature_b64="")
+    return _sha(_raw(unsigned))
+
+
+def validate_baseline_decision_v2(row):
+    if (type(row) is not dict or set(row) != BASELINE_DECISION_FIELDS_V2
+            or row.get("schema") != BASELINE_DECISION_SCHEMA_V2
+            or row.get("decision") != "irreconstructible"
+            or row.get("execution_authorized") is not False
+            or not requests._matches(row.get("correlation_id"), requests.CID)
+            or not requests._positive(row.get("generation"))
+            or row.get("generation") != 15
+            or not requests._matches(row.get("latch_etag"), latch.ETAG)
+            or not requests._matches(row.get("latch_sha256"), requests.CID)):
+        raise ValueError("baseline-decision-invalid")
+    latch._version(row.get("latch_version_id"))
+    send_at = _baseline_time(row.get("send_command_at"))
+    if _baseline_time(row.get("created_at")) < send_at:
+        # A review decision cannot precede the send it inventories, and its
+        # own created_at is never a substitute for an entry captured_at.
+        raise ValueError("baseline-decision-invalid")
+    missing = row.get("historical_fields_missing")
+    if (type(missing) is not list or not missing
+            or missing != sorted(set(missing))
+            or not set(missing) <= HISTORICAL_FIELDS):
+        raise ValueError("baseline-decision-invalid")
+    entries = row.get("source_entries")
+    if type(entries) is not list or len(entries) != len(BASELINE_SOURCES):
+        raise ValueError("baseline-decision-invalid")
+    cid = row["correlation_id"]
+    sources = []
+    for entry in entries:
+        if (type(entry) is not dict
+                or set(entry) != BASELINE_SOURCE_ENTRY_FIELDS_V2
+                or entry.get("source") not in BASELINE_SOURCES
+                or entry.get("outcome") not in BASELINE_OUTCOMES
+                or not requests._matches(entry.get("sha256"), requests.CID)
+                or not requests._matches(entry.get("identity"), requests.SUB)
+                or entry.get("coverage") not in BASELINE_COVERAGES
+                or not requests._matches(entry.get("discard_reason"), REASON)):
+            raise ValueError("baseline-decision-invalid")
+        if entry["evidence_key"] != evidence_key(cid, entry["sha256"]):
+            raise ValueError("baseline-decision-invalid")
+        latch._version(entry.get("version_id"))
+        captured = _baseline_time(entry.get("captured_at"))
+        start = _baseline_time(entry.get("interval_start"))
+        end = _baseline_time(entry.get("interval_end"))
+        if end < start:
+            raise ValueError("baseline-decision-invalid")
+        if entry["coverage"] == "posterior-non-baseline":
+            # Explicit posterior label: inventory captured after the send.
+            # It stays non-PASS by the outcome check above.
+            if captured < send_at:
+                raise ValueError("baseline-decision-invalid")
+        elif captured > send_at or end > send_at:
+            raise ValueError("baseline-decision-invalid")
+        sources.append(entry["source"])
+    if sorted(sources) != sources or set(sources) != BASELINE_SOURCES:
+        raise ValueError("baseline-decision-invalid")
+    if row.get("source_inventory_sha256") != baseline_source_inventory_sha256(entries):
+        raise ValueError("baseline-decision-invalid")
+    verifier = row.get("verifier")
+    if (type(verifier) is not dict or set(verifier) != BASELINE_VERIFIER_FIELDS
+            or not requests._matches(verifier.get("subject"), requests.SUB)
+            or not requests._matches(verifier.get("key_id"), dual.KEY_ID)
+            or not requests._matches(verifier.get("fingerprint"), requests.CID)
+            or not isinstance(verifier.get("signature_b64"), str)
+            or _baseline_time(verifier.get("signed_at")) < send_at
+            or _baseline_time(verifier.get("signed_at"))
+            > _baseline_time(row.get("created_at"))):
+        raise ValueError("baseline-decision-invalid")
+    try:
+        signature = base64.b64decode(verifier["signature_b64"], validate=True)
+    except (ValueError, TypeError):
+        raise ValueError("baseline-decision-invalid") from None
+    if (len(signature) != 64
+            or base64.b64encode(signature).decode() != verifier["signature_b64"]):
+        raise ValueError("baseline-decision-invalid")
+    owner = row.get("owner_decision")
+    if (type(owner) is not dict or set(owner) != BASELINE_OWNER_DECISION_FIELDS
+            or not requests._matches(owner.get("subject"), requests.SUB)
+            or owner.get("decision") != "irreconstructible"
+            or owner.get("subject") == verifier["subject"]
+            or _baseline_time(owner.get("decided_at")) < send_at
+            or _baseline_time(owner.get("decided_at"))
+            > _baseline_time(row.get("created_at"))):
+        raise ValueError("baseline-decision-invalid")
+    ref = owner.get("c15_ref")
+    expected_key = latch.CLOSEOUT_PREFIX + cid + ".json"
+    if (type(ref) is not dict or set(ref) != BASELINE_C15_REF_FIELDS
+            or ref.get("key") != expected_key):
+        raise ValueError("baseline-decision-invalid")
+    if (ref.get("version_id") is None) != (ref.get("sha256") is None):
+        # Before C15 exists the ref names its future create-only slot with
+        # both pins null; once pinned, both must be present and valid.
+        raise ValueError("baseline-decision-invalid")
+    if ref.get("sha256") is not None:
+        latch._version(ref["version_id"])
+        if not requests._matches(ref["sha256"], requests.CID):
+            raise ValueError("baseline-decision-invalid")
+    return row
+
+
+def build_baseline_decision_v2(*, claim, historical_fields_missing,
+                               source_entries, verifier, owner_decision,
+                               send_command_at, now):
+    if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
+        raise ValueError("invalid-claim")
+    row = latch._validate(claim["row"])
+    entries = []
+    for entry in source_entries or []:
+        if type(entry) is not dict or set(entry) != BASELINE_SOURCE_ENTRY_FIELDS_V2:
+            raise ValueError("baseline-decision-invalid")
+        entries.append({key: entry[key]
+                        for key in sorted(BASELINE_SOURCE_ENTRY_FIELDS_V2)})
+    entries.sort(key=lambda item: item["source"])
+    return validate_baseline_decision_v2({
+        "schema": BASELINE_DECISION_SCHEMA_V2,
+        "correlation_id": row["correlation_id"],
+        "generation": row["generation"],
+        "latch_version_id": latch._version(claim["version_id"]),
+        "latch_etag": claim["etag"],
+        "latch_sha256": _sha(_raw(row)),
+        "decision": "irreconstructible",
+        "historical_fields_missing": sorted(set(historical_fields_missing)),
+        "source_entries": entries,
+        "source_inventory_sha256": baseline_source_inventory_sha256(entries),
+        "send_command_at": _time(send_command_at),
+        "verifier": verifier, "owner_decision": owner_decision,
+        "created_at": _time(now), "execution_authorized": False})
+
+
+def verify_baseline_decision_signature(row, *, pinned_keys, verifier=None,
+                                       now=None):
+    """Verify the verifier Ed25519 signature pinned outside the dossier."""
+    row = validate_baseline_decision_v2(row)
+    signed = row["verifier"]
+    synthetic = {
+        "schema": dual.SCHEMA, "purpose": BASELINE_VERIFIER_PURPOSE,
+        "role": "verifier", "signer_id": signed["subject"],
+        "key_id": signed["key_id"], "fingerprint": signed["fingerprint"],
+        "payload_sha256": baseline_verifier_payload_sha256(row),
+        "signature_b64": signed["signature_b64"],
+        "signed_at": signed["signed_at"], "execution_authorized": False}
+    return dual.verify_one(
+        synthetic, role="verifier", purpose=BASELINE_VERIFIER_PURPOSE,
+        expected_payload_sha256=synthetic["payload_sha256"],
+        pinned_keys=pinned_keys, verifier=verifier, now=now)
+
+
 # --- current-state evidence (extraordinary, never a baseline) -------------
 # Proves only that the state *now*, after fencing and drain at ``t_corte``,
 # is admissible and that no earlier operation can still produce an effect.
 # It deliberately has no baseline fields: a current snapshot presented as a
 # historical baseline fails the closed schema.
 
-CURRENT_EVIDENCE_SCHEMA = "bakata-control-dispatch-recovery-current-evidence-v1"
+CURRENT_EVIDENCE_SCHEMA = "bakata-control-dispatch-recovery-current-evidence-v2"
+CURRENT_EVIDENCE_SCHEMA_V1 = "bakata-control-dispatch-recovery-current-evidence-v1"
 CURRENT_SSM_FIELDS = frozenset((
     "readable", "status", "response_code", "command_id", "instance_id",
     "document", "document_version", "plugin"))
@@ -716,10 +921,22 @@ CURRENT_HOST_FIELDS = frozenset((
     "timers_clear", "mounts_verified", "runtime_verified"))
 CURRENT_FENCE_FIELDS = frozenset((
     "control_closed", "control_drained", "host_closed", "host_drained"))
+# v2 fence summary: the durable fence rows themselves (closed_by, session,
+# policy fingerprint, pinned evidence digest), never free booleans. Fields
+# may be null in an unproven summary; evaluate_current_state blocks it.
+CURRENT_FENCE_DOMAIN_FIELDS = frozenset((
+    "closed_by", "session_arn", "policy_fingerprint", "evidence_sha256"))
+CURRENT_FENCE_FIELDS_V2 = frozenset(("control", "host"))
+# Time anchors are reconciled as separate instants, never collapsed into
+# one cut: the latch row's runner-written ``updated_at``, the AWS-side
+# SendCommand acceptance instant (CloudTrail/SSM), and the S3 object's
+# LastModified. Any of them may be null only in a blocked summary.
+CURRENT_TIME_ANCHOR_FIELDS = frozenset((
+    "latch_updated_at", "send_command_at", "latch_s3_last_modified_at"))
 CURRENT_ABSENCE_FIELDS = frozenset(("present", "proven"))
 CURRENT_EVIDENCE_FIELDS = frozenset((
     "schema", "latch", "ssm", "host", "fence", "receipt_absence",
-    "closeout_absence", "ledger", "t_corte", "challenge"))
+    "closeout_absence", "ledger", "t_corte", "challenge", "time_anchors"))
 CURRENT_DECISION_SCHEMA = "bakata-control-dispatch-recovery-current-decision-v1"
 CURRENT_DECISION_FIELDS = frozenset((
     "schema", "decision", "reason", "detail", "evidence_sha256",
@@ -792,9 +1009,26 @@ def _validate_current_evidence(evidence):
     for key in ("policy_sha256", "expected_policy_sha256"):
         if host[key] is not None and not requests._matches(host[key], requests.CID):
             raise ValueError("evidence-invalid")
-    fence = _closed(evidence["fence"], CURRENT_FENCE_FIELDS, "evidence-invalid")
-    if not all(type(fence[k]) is bool for k in CURRENT_FENCE_FIELDS):
-        raise ValueError("evidence-invalid")
+    fence = _closed(evidence["fence"], CURRENT_FENCE_FIELDS_V2,
+                    "evidence-invalid")
+    for domain in ("control", "host"):
+        row = _closed(fence[domain], CURRENT_FENCE_DOMAIN_FIELDS,
+                      "evidence-invalid")
+        if (row["closed_by"] is not None
+                and not requests._matches(row["closed_by"], requests.SUB)):
+            raise ValueError("evidence-invalid")
+        if (row["session_arn"] is not None
+                and not isinstance(row["session_arn"], str)):
+            raise ValueError("evidence-invalid")
+        for key in ("policy_fingerprint", "evidence_sha256"):
+            if (row[key] is not None
+                    and not requests._matches(row[key], requests.CID)):
+                raise ValueError("evidence-invalid")
+    anchors = _closed(evidence["time_anchors"], CURRENT_TIME_ANCHOR_FIELDS,
+                      "evidence-invalid")
+    for key in CURRENT_TIME_ANCHOR_FIELDS:
+        if anchors[key] is not None and _time(anchors[key]) != anchors[key]:
+            raise ValueError("evidence-invalid")
     for key in ("receipt_absence", "closeout_absence"):
         absence = _closed(evidence[key], CURRENT_ABSENCE_FIELDS,
                           "evidence-invalid")
@@ -929,7 +1163,20 @@ def evaluate_current_state(evidence):
     if not host["timers_clear"]:
         return _current_decision("block", "recovery-uncertain",
                                  "timers-active", digest)
-    if not all(row["fence"].values()):
+    anchors = row["time_anchors"]
+    if (any(anchors[key] is None for key in CURRENT_TIME_ANCHOR_FIELDS)
+            or dt.datetime.fromisoformat(row["t_corte"])
+            < max(dt.datetime.fromisoformat(anchors[key])
+                  for key in CURRENT_TIME_ANCHOR_FIELDS)):
+        # The three instants stay separate facts; none of them is the cut.
+        # A cut earlier than any anchor cannot cover that source.
+        return _current_decision("block", "recovery-stale",
+                                 "clock-regressed", digest)
+    fence = row["fence"]
+    if any(fence[domain][key] is None
+           or fence[domain][key] == "0" * 64
+           for domain in ("control", "host")
+           for key in CURRENT_FENCE_DOMAIN_FIELDS):
         return _current_decision("block", "recovery-uncertain",
                                  "fence-incomplete", digest)
     if row["receipt_absence"]["present"]:

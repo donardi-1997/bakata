@@ -37,7 +37,7 @@ SCHEMA = "bakata-control-extraordinary-approval-v1"
 APPROVAL_FIELDS = frozenset((
     "schema", "purpose", "role", "signer_id", "key_id", "fingerprint",
     "payload_sha256", "signature_b64", "signed_at", "execution_authorized"))
-ROLES = frozenset(("owner", "verifier"))
+ROLES = frozenset(("owner", "verifier", "observer"))
 KEY_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 

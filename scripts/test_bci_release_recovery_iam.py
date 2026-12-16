@@ -112,7 +112,12 @@ class ProposalJsonTests(unittest.TestCase):
             text = json.dumps(proposal(name))
             referenced.update(re.findall(r"role/([A-Za-z0-9_-]+)", text))
         self.assertTrue(referenced)
-        self.assertLessEqual(referenced, existing)
+        # Gen16 hardening: the separate verifier role is proposed (not yet
+        # created); every other referenced role must already exist.
+        self.assertLessEqual(referenced - existing,
+                             {"BakataControlGen15VerifierObserver"})
+        self.assertEqual(proposal("verifier")["role_status"],
+                         "proposed-not-created")
         for name in iam.PROPOSALS:
             for row in _all_statements(proposal(name)):
                 for action in _row_actions(row):
@@ -159,7 +164,8 @@ class ExactSessionPolicyTests(unittest.TestCase):
     def test_adapter_session_is_exact(self):
         policy = iam.session_policy("adapter", "adapter", correlation_id=CID)
         self.assertEqual([row["Sid"] for row in statements(policy)], [
-            "ReadPinnedPredecessorLatch", "ReadCaseCloseoutSlot",
+            "ReadPinnedPredecessorLatch", "ReadPinnedPredecessorLatchVersion",
+            "ReadCaseCloseoutSlot",
             "ProveCaseCloseoutAbsence", "ProveCaseDossierAbsence",
             "ReadCaseDossierVersion",
             "ReadCaseDossierCurrent", "CreateCaseDossierRecord",
@@ -176,8 +182,12 @@ class ExactSessionPolicyTests(unittest.TestCase):
         self.assertEqual(absence["Resource"], BASE)
         self.assertEqual(absence["Condition"]["StringEquals"]["s3:prefix"],
                          "observability/releases/production/dispatch-closeout/" + CID + ".json")
-        self.assertEqual(absence["Condition"]["NumericLessThanEquals"],
+        self.assertEqual(absence["Condition"]["NumericEquals"],
                          {"s3:max-keys": "1"})
+        self.assertEqual(absence["Condition"]["Null"], {
+            "s3:delimiter": "true", "s3:key-marker": "true",
+            "s3:version-id-marker": "true", "s3:start-after": "true"})
+        self.assertNotIn("NumericLessThanEquals", absence["Condition"])
         dossier_absence = rows["ProveCaseDossierAbsence"]
         self.assertEqual(dossier_absence["Action"], "s3:ListBucketVersions")
         self.assertEqual(dossier_absence["Resource"], BASE)
@@ -186,7 +196,7 @@ class ExactSessionPolicyTests(unittest.TestCase):
         self.assertEqual(dossier_absence["Condition"]["StringLike"], {
             "s3:prefix": "observability/releases/production/"
                          "dispatch-closeout/recovery/" + CID + "/*"})
-        self.assertEqual(dossier_absence["Condition"]["NumericLessThanEquals"],
+        self.assertEqual(dossier_absence["Condition"]["NumericEquals"],
                          {"s3:max-keys": "1"})
         for row in statements(policy):
             if "s3:PutObject" in _row_actions(row):
@@ -222,11 +232,11 @@ class ExactSessionPolicyTests(unittest.TestCase):
         del row["Condition"]["StringLike"]
         mutations.append(as_equals)
         no_limit = copy.deepcopy(policy)
-        del dossier_row(no_limit)["Condition"]["NumericLessThanEquals"]
+        del dossier_row(no_limit)["Condition"]["NumericEquals"]
         mutations.append(no_limit)
         bigger_limit = copy.deepcopy(policy)
         dossier_row(bigger_limit)["Condition"][
-            "NumericLessThanEquals"]["s3:max-keys"] = "2"
+            "NumericEquals"]["s3:max-keys"] = "2"
         mutations.append(bigger_limit)
         other_case = copy.deepcopy(policy)
         dossier_row(other_case)["Condition"]["StringLike"]["s3:prefix"] = (
@@ -240,7 +250,8 @@ class ExactSessionPolicyTests(unittest.TestCase):
     def test_verifier_session_is_read_only_and_exact(self):
         policy = iam.session_policy("verifier", "verifier", correlation_id=CID)
         self.assertEqual([row["Sid"] for row in statements(policy)], [
-            "ReadPinnedPredecessorLatch", "ListExactReceiptVersions",
+            "ReadPinnedPredecessorLatch", "ReadPinnedPredecessorLatchVersion",
+            "ListExactReceiptVersions",
             "ListExactCloseoutVersions", "ReadExactReceiptVersion",
             "ReadExactCloseoutVersion", "ReadCaseDossierVersion"])
         self.assertEqual(actions(policy) & {
@@ -252,8 +263,9 @@ class ExactSessionPolicyTests(unittest.TestCase):
             "observability/releases/production/dispatch-closeout/" + CID + ".json"])
         for row in rows:
             self.assertEqual(row["Resource"], BASE)
-            self.assertEqual(row["Condition"]["NumericLessThanEquals"],
+            self.assertEqual(row["Condition"]["NumericEquals"],
                              {"s3:max-keys": "1"})
+            self.assertEqual(row["Condition"]["Null"]["s3:delimiter"], "true")
         for row in statements(policy):
             if row["Action"] == "s3:GetObjectVersion" and row["Resource"] in (
                     RECEIPT, CLOSEOUT):
@@ -518,7 +530,9 @@ class StorageDenyContractTests(unittest.TestCase):
         self.assertEqual(row["Condition"]["ArnNotEquals"]["aws:PrincipalArn"],
                          self.ROLE)
         self.assertEqual(proposal("adapter")["role_arn"], self.ROLE)
-        self.assertEqual(proposal("verifier")["role_arn"], self.ROLE)
+        self.assertNotEqual(proposal("verifier")["role_arn"], self.ROLE)
+        self.assertEqual(
+            proposal("verifier")["separation"]["writer_role"], self.ROLE)
 
     def test_non_conditional_and_unencrypted_closeout_writes_stay_denied(self):
         rows = self.by_sid()
@@ -646,18 +660,36 @@ class FollowObserverPolicyTests(unittest.TestCase):
         self.assertNotIn("ssm:resourceTag", json.dumps(document["inline_policy"]))
 
     def test_observer_still_cannot_send_the_production_deploy_document(self):
-        rows = [row for row in self.observer()["inline_policy"]["Statement"]
+        # F4: the default follow proposal grants no SendCommand at all.
+        follow = self.observer()
+        self.assertEqual(follow["name"], "BakataReleaseProductionObserverFollow")
+        self.assertIs(follow["granted_by_default"], True)
+        self.assertEqual([row for row in follow["inline_policy"]["Statement"]
+                          if row["Action"] == "ssm:SendCommand"], [])
+        self.assertNotIn("BakataReleaseProductionDeploy",
+                         follow["required_trust"]["principal_role"])
+        self.assertNotIn("BakataReleaseProductionExecution",
+                         follow["required_trust"]["principal_role"])
+        # The send capability lives only in its own proposal, with the
+        # account-pinned document ARN and no default grant.
+        staging = json.loads((ROOT / "infra/iam/bakata-prod-staging-observe."
+                              "proposed.json").read_text())
+        self.assertEqual(staging["name"],
+                         "BakataReleaseProductionStagingObserve")
+        self.assertIs(staging["granted_by_default"], False)
+        rows = [row for row in staging["inline_policy"]["Statement"]
                 if row["Action"] == "ssm:SendCommand"]
         resources = []
         for row in rows:
             resources.extend([row["Resource"]] if isinstance(
                 row["Resource"], str) else row["Resource"])
-        self.assertEqual(len(rows), 2)
         self.assertEqual(sorted(resources), [
-            "arn:aws:ssm:us-east-1:765761474007:managed-instance/mi-00a0a0f9c8820db5c",
-            "arn:aws:ssm:us-east-1::document/Bakata-Prod-Staging-Observe"])
+            "arn:aws:ssm:us-east-1:765761474007:document/Bakata-Prod-Staging-Observe",
+            "arn:aws:ssm:us-east-1:765761474007:managed-instance/mi-00a0a0f9c8820db5c"])
         self.assertFalse(any("Bakata-Prod-Deploy" in item
                              or "AWS-RunShellScript" in item for item in resources))
+        self.assertEqual([row for row in staging["inline_policy"]["Statement"]
+                          if row["Action"] == "ssm:GetCommandInvocation"], [])
 
     def test_sender_and_reader_identities_stay_separate(self):
         execution = json.loads(
