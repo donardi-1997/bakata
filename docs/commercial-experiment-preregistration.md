@@ -177,3 +177,13 @@ P01–P13, strict booleans, uppercase/short hashes, window boundaries, budget
 caps, stopping escalation, evidence pairing, injected URLs and denylisted keys,
 digest determinism under key reordering, non-mutation of the input, and the
 keyword-only `today` argument. No network, clock or Bakatá data is used.
+
+## Learning maturity gate
+
+`services/intelligence/intelligence/learning_readiness.py` decides when the
+learning stage (ABC/XYZ) may begin, reusing the methodology rule: at least 12
+matured monthly buckets plus pre-registered ABC/XYZ conventions (opaque
+reference). It returns `ready`, the month count, first/last month, explicit
+blockers and `bandits_allowed=false` always. A missing month is not a bucket
+and is never read as zero sales; month maturity is declared by the caller and
+cannot be verified by this gate.
