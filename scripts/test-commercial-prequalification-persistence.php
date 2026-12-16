@@ -225,6 +225,17 @@ ck($GLOBALS['__prequal_hooks'] === [
 ck(Store::TABLE_SUFFIX === 'bakata_prequal_result_v1' && Store::CHECKPOINT_OPTION === 'bakata_prequal_checkpoint_v1');
 ck(Store::AJAX_ACTION === 'bakata_prequal_batch' && Store::ADMIN_POST_ACTION === 'bakata_prequal_save_rules');
 
+// Static wiring for the non-WP-CLI runner + WP-CLI catch site: the store
+// constructor does not fall back to global $wpdb, so the runner must pass
+// $GLOBALS['wpdb'] explicitly, and both catch sites must surface the
+// exception class plus a sanitized, truncated message.
+$runnerSource = (string) file_get_contents(__DIR__ . '/run-bakata-prequal-eval.php');
+ck(str_contains($runnerSource, "CommercialPrequalificationStore(\$GLOBALS['wpdb'])"), 'runner passes $GLOBALS[wpdb] to the store');
+ck(str_contains($runnerSource, "preg_replace('/[\\x00-\\x1F\\x7F]/', '', \$e->getMessage())") && str_contains($runnerSource, 'substr($message, 0, 300)'), 'runner catch prints sanitized, truncated exception message');
+$storeSource = (string) file_get_contents(__DIR__ . '/../wp-content/plugins/bakata-core/src/Intelligence/CommercialPrequalificationStore.php');
+ck(str_contains($storeSource, "'Commercial prequalification evaluation failed: ' . get_class(\$e) . ': ' . \$message"), 'WP-CLI catch prints exception class and sanitized message');
+ck(str_contains($storeSource, "preg_replace('/[\\x00-\\x1F\\x7F]/', '', \$e->getMessage())") && str_contains($storeSource, 'substr($message, 0, 300)'), 'WP-CLI catch sanitizes and truncates the exception message');
+
 $schema = Store::schemaSql('wp_bakata_prequal_result_v1', 'DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
 foreach ([
     'identity CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',

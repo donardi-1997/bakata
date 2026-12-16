@@ -185,8 +185,12 @@ final class CommercialPrequalificationStore
                             \WP_CLI::log((string) json_encode($summary, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
                             \WP_CLI::success('Commercial prequalification evaluation completed.');
                         }
-                    } catch (\Throwable) {
-                        \WP_CLI::error('Commercial prequalification evaluation failed.');
+                    } catch (\Throwable $e) {
+                        $message = (string) preg_replace('/[\x00-\x1F\x7F]/', '', $e->getMessage());
+                        if (strlen($message) > 300) {
+                            $message = substr($message, 0, 300);
+                        }
+                        \WP_CLI::error('Commercial prequalification evaluation failed: ' . get_class($e) . ': ' . $message);
                     }
                 },
             );

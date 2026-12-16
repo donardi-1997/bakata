@@ -15,7 +15,8 @@ declare(strict_types=1);
  *
  * Output: single JSON object on stdout with the runAll summary,
  * countsByStatus for the resolved rules version, and wall seconds.
- * Any failure exits non-zero with a generic STDERR label only.
+ * Any failure exits non-zero with a sanitized STDERR label
+ * (exception class + message truncated to 300 chars, control chars stripped).
  */
 
 define('WP_USE_THEMES', false);
@@ -35,7 +36,7 @@ if (!class_exists('Bakata\\Core\\Intelligence\\CommercialPrequalificationStore')
 
 $started = time();
 try {
-    $store = new \Bakata\Core\Intelligence\CommercialPrequalificationStore();
+    $store = new \Bakata\Core\Intelligence\CommercialPrequalificationStore($GLOBALS['wpdb']);
     $store->install();
     $summary = $store->runAll(500);
     $counts = $store->countsByStatus();
@@ -49,6 +50,10 @@ try {
         'wall_seconds' => time() - $started,
     ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
 } catch (\Throwable $e) {
-    fwrite(STDERR, 'evaluation failed: ' . get_class($e) . "\n");
+    $message = (string) preg_replace('/[\x00-\x1F\x7F]/', '', $e->getMessage());
+    if (strlen($message) > 300) {
+        $message = substr($message, 0, 300);
+    }
+    fwrite(STDERR, 'evaluation failed: ' . get_class($e) . ': ' . $message . "\n");
     exit(3);
 }
