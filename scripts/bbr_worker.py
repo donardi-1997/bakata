@@ -14,7 +14,7 @@ import bbr_opencode
 import bbr_publish
 
 
-def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, publish_status=False):
+def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, publish_status=False, publish_reviewed=False):
     root = bab.validate_root(bbr_fs.check_tree(Path(root)))
     if (root / "bbr.stop").exists():
         return {"status": "stopped"}
@@ -54,7 +54,16 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
             if intent.exists():
                 results.append({"request": rid, "reply": reply_id, "export": "existing-intent"})
                 continue
-            reviewed = bbr_publish.preview(root, rid, reply_id, full_text=not publish_status)
+            reviewed = bbr_publish.preview(root, rid, reply_id, full_text=True)
+            approved = False
+            if publish_reviewed:
+                approval = bbr_fs.check_path(root / "bbr-approved" / (reply_id + ".sha256"))
+                if approval.is_file() and approval.stat().st_size <= 66:
+                    approved = approval.read_text(encoding="ascii").strip() == reviewed["sha256"]
+            if publish_status and not approved:
+                results.append({"request": rid, "reply": reply_id, "export": "review-required",
+                                "sha256": reviewed["sha256"]})
+                continue
             if (root / "bbr.stop").exists():
                 break
             result = bbr_publish.publish(
@@ -62,8 +71,8 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
                 author_id=policy["author_id"], publisher_id=policy["publisher_id"],
                 issue_number=item["issue"], request_id=rid, reply_id=reply_id,
                 approved_sha256=reviewed["sha256"], now=datetime.now(timezone.utc),
-                apply=publish_status, full_text=not publish_status)
-            # Automatic publication is restricted to fixed status vocabulary.
+                apply=approved, full_text=True)
+            # Publish only an independently approved exact digest.
             results.append({"request": rid, "reply": reply_id, "export": result["status"],
                             "sha256": reviewed["sha256"]})
     return {"status": "cycle-complete", "scan": scan, "results": results}
@@ -77,13 +86,14 @@ def main():
     p.add_argument("--model", required=True)
     p.add_argument("--apply-import", action="store_true")
     p.add_argument("--enable-dispatch", action="store_true")
-    p.add_argument("--publish-status", action="store_true")
+    p.add_argument("--publish-status", action="store_true", help="deprecated: review only")
+    p.add_argument("--publish-reviewed", action="store_true")
     p.add_argument("--cycles", type=int, default=1)
     p.add_argument("--interval", type=int, default=60)
     a = p.parse_args()
     if not 1 <= a.cycles <= 60 or not 30 <= a.interval <= 3600:
         p.error("bounded cycles and interval required")
-    if a.publish_status and not a.apply_import:
+    if (a.publish_status or a.publish_reviewed) and not a.apply_import:
         p.error("status publication requires explicit apply-import")
     if a.enable_dispatch and (not a.apply_import or a.cycles != 1):
         p.error("dispatch requires explicit import and a single supervised cycle")
@@ -92,7 +102,7 @@ def main():
     try:
         for i in range(a.cycles):
             result = cycle(a.root, cli=a.cli, session=a.session, model=a.model,
-                           apply=a.apply_import, dispatch_enabled=a.enable_dispatch, publish_status=a.publish_status)
+                           apply=a.apply_import, dispatch_enabled=a.enable_dispatch, publish_status=a.publish_status, publish_reviewed=a.publish_reviewed)
             print(json.dumps(result), flush=True)
             if result["status"] == "stopped" or (Path(a.root) / "bbr.stop").exists():
                 break
