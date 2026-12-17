@@ -22,6 +22,21 @@ def bbr_unique(pairs):
     return result
 
 
+def require_idle(cli, session):
+    """Fail closed unless the native API explicitly reports this session idle."""
+    result = subprocess.run(
+        [str(cli), "api", "GET", "/session/status"],
+        capture_output=True, timeout=30, check=True)
+    if len(result.stdout) > 1024 * 1024:
+        raise ValueError("oversized session status")
+    statuses = json.loads(result.stdout, object_pairs_hook=bbr_unique)
+    if not isinstance(statuses, dict):
+        raise ValueError("invalid session status")
+    status = statuses.get(session)
+    if not isinstance(status, dict) or status.get("type") != "idle":
+        raise ValueError("session idle not confirmed")
+
+
 def dispatch(root, request_id, *, cli, session, model, apply=False):
     root = bab.validate_root(bbr_fs.check_tree(Path(root)))
     bbr_identity.load_policy(root)
@@ -75,6 +90,9 @@ def dispatch(root, request_id, *, cli, session, model, apply=False):
             return {"status": "stopped"}
         if intent.exists():
             return {"status": "already-attempted", "id": request_id}
+        require_idle(cli, session)
+        if datetime.now(timezone.utc) >= bab.parse_timestamp(grant["expires_at"]):
+            raise ValueError("model approval expired")
         bab.publish_json(intent, {"id": request_id, "session": session, "model": model})
         prompt = ("Consulta BAB como A2. Procesa exclusivamente la solicitud A0 "
                   + request_id + ". No reanudes otros goals. Responde por BAB con correlacion y referencia.")
