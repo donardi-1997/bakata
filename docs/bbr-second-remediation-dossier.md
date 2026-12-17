@@ -27,3 +27,5 @@ Reevaluate all original fourteen findings and all second-audit discoveries. Insp
 No AWS, PROD, TEST, SSM, live BAB, or real remote messages are authorized. No new paid model is required. See bbr-validation-20261217.md and bbr-mutex-recovery.md for evidence and operational limits.
 
 Post-fix stress evidence: operator ran exact 22d50195c8e325f00f5be477691bafb4724ab616 in Windows TEMP with WSL, five complete cycles, 100 imports and 100 publications, 200/200 PASS, zero failures. Local stress gate satisfied; independent review and consolidated BCI fast remain pending. No proof of underlying DrvFS cause or observed retry count.
+
+Consolidated fast evidence on exact 23cd6aadcd9c1a98e0119865c8e973bdac656cb0: BBR 55 PASS/3 SKIP (10.594s), BCI modules 66 PASS/5 SKIP/0 FAIL (65.02s), static dependency/security checks, 88 required steps and eight lanes, design/header checks passed; both compose config commands returned without visible errors. Explicit final exit code not captured. Legacy security exceptions remain NO-GO for migration. Independent review pending; no Full CI or live activation.
