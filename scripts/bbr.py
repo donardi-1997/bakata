@@ -5,6 +5,7 @@ import json
 import uuid
 
 import bab
+import bbr_fs
 
 SCHEMA = "bakata-bbr-envelope-v1"
 MAX_BYTES = 65536
@@ -76,7 +77,7 @@ def import_envelope(raw, *, root, now, apply=False, transport=None):
     from pathlib import Path
 
     message, digest = validate_envelope(raw, now=now)
-    root = bab.validate_root(Path(root))
+    root = bab.validate_root(bbr_fs.check_tree(Path(root)))
     bab.validate_agent("A0", root)
     bab.validate_agent("A2", root)
     if transport is not None:
