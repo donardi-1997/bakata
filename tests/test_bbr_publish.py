@@ -75,6 +75,47 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self.publish()["status"], "already-published")
         self.assertEqual(self.posts, 1)
 
+    def test_publication_waits_for_another_agent_lock(self):
+        # Another agent holds the shared export lock: this publication must
+        # wait for it instead of writing concurrently.
+        import threading
+        result = {}
+        entered = threading.Event()
+
+        def worker():
+            entered.set()
+            try:
+                result["value"] = self.publish()
+            except BaseException as exc:  # surfaced by the assertions below
+                result["error"] = exc
+
+        with bab.file_lock(self.root / ".bbr-export.lock"):
+            thread = threading.Thread(target=worker)
+            thread.start()
+            self.assertTrue(entered.wait(5))
+            thread.join(0.5)
+            self.assertTrue(thread.is_alive(), "publish must wait while the lock is held")
+        thread.join(30)
+        self.assertFalse(thread.is_alive())
+        self.assertNotIn("error", result)
+        self.assertEqual(result["value"]["status"], "published")
+        self.assertEqual(self.posts, 1)
+
+    def test_conflicting_export_intent_is_rejected(self):
+        # A stale intent for the same reply with a different digest is never
+        # overwritten: the publication stops for custody review.
+        intent_dir = self.root / "bbr-exports"
+        intent_dir.mkdir(exist_ok=True)
+        bab.publish_json(intent_dir / (self.reply["id"] + ".json"), {
+            "repository_id": 123, "issue_number": 1,
+            "request_id": self.request["id"], "reply_id": self.reply["id"],
+            "publisher_id": 456, "sha256": "0" * 64,
+            "started_at": "2026-12-17T12:00:00Z",
+        })
+        with self.assertRaises(ValueError):
+            self.publish()
+        self.assertEqual(self.posts, 0)
+
     def test_expired_request_keeps_reply_custody(self):
         # The A0 envelope expired (2026-12-17T13:00Z) but the reply was still
         # owed: the historical read lets it be published exactly once.
