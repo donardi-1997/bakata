@@ -35,7 +35,7 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
     root = bab.validate_root(Path(root))
     remote = bbr_github.read_request(repository, issue_number,
                                      repository_id=repository_id,
-                                     author_id=author_id, now=now, get=get)
+                                     author_id=author_id, now=now, get=get, historical=True)
     if remote["message"]["id"] != request_id:
         raise ValueError("request identity mismatch")
     receipt = json.loads((root / "bbr-receipts" /
