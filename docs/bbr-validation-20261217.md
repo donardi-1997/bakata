@@ -25,3 +25,7 @@ Operator terminal evidence: 6/6 synthetic checks PASS. Clean tree accepted, junc
 ## Integral custody
 
 Operator terminal evidence: 10/10 checks PASS. Import, export, publish and reconcile rejected a preexisting Windows junction with linked custody path; external and internal file snapshots unchanged, forbidden transport never invoked. Concurrent mutation (TOCTOU) remains open.
+
+## Under-lock regression validation
+
+Exact candidate dcb5c529865968a4dcdf339aada7c48a795abae4: operator Windows 30 PASS, 1 SKIP (symlink creation unavailable), 7.468s; WSL 31 PASS, 3.013s. Both review-change regressions and threaded import passed. Cross-OS stress on this new SHA and import path substitution regression remain pending.
