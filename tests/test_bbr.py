@@ -92,6 +92,36 @@ class BbrTests(unittest.TestCase):
         self.assertEqual(results.count("already-imported"), 3)
         self.assertEqual(len(bab.read_inbox(self.root, "A2")[0]), 1)
 
+    def test_import_custody_changes_under_lock(self):
+        import contextlib
+        import os
+        import bbr_fs
+        original = bab.file_lock
+        with tempfile.TemporaryDirectory() as outside:
+            sentinel = Path(outside) / "sentinel"
+            sentinel.write_bytes(b"unchanged")
+            receipts = self.root / "bbr-receipts"
+            receipts.mkdir()
+            linked = receipts / "synthetic.json"
+
+            @contextlib.contextmanager
+            def substituted(path, *args, **kwargs):
+                with original(path, *args, **kwargs):
+                    if Path(path).name == ".messages.lock":
+                        os.link(sentinel, linked)
+                    yield
+
+            try:
+                with patch.object(bab, "file_lock", substituted):
+                    with self.assertRaises(ValueError):
+                        self.receive()
+                self.assertEqual(sentinel.read_bytes(), b"unchanged")
+                self.assertEqual(list(receipts.iterdir()), [linked])
+                self.assertEqual(bab.read_inbox(self.root, "A2")[0], [])
+            finally:
+                if linked.exists():
+                    linked.unlink()
+
     def test_transport_conflict(self):
         identity = {"repository_id": 123, "issue_number": 1, "author_id": 456}
         bbr.import_envelope(self.raw(), root=self.root, now=self.now,
