@@ -6,8 +6,14 @@ import re
 import bab_system_powershell as system
 import bab_system_signature as signature
 import bbr_fs
+import bab_system_catalog as catalog
 
 def inspect(path, *, approved_sha256, approved_signer_sha256):
+    return _inspect(path, approved_sha256=approved_sha256,
+                    approved_signer_sha256=approved_signer_sha256,
+                    verify_signer=signature.inspect)
+
+def _inspect(path, *, approved_sha256, approved_signer_sha256, verify_signer):
     for value in (approved_sha256,approved_signer_sha256):
         if not isinstance(value,str) or not re.fullmatch(r"[0-9a-f]{64}",value):
             raise ValueError("independently approved digest required")
@@ -34,7 +40,7 @@ def inspect(path, *, approved_sha256, approved_signer_sha256):
             raise ValueError("system binary digest mismatch")
         return digest
     fingerprint()
-    signed=signature.inspect(path,approved_signer_sha256=approved_signer_sha256)
+    signed=verify_signer(path,approved_signer_sha256=approved_signer_sha256)
     if (signed["status"]!="authenticode-trust-verified"
             or signed["publisher_verified"] is not True
             or signed["signer_sha256"]!=approved_signer_sha256
@@ -46,3 +52,20 @@ def inspect(path, *, approved_sha256, approved_signer_sha256):
     return {"status":"system-policy-evidence-verified",
             "sha256":approved_sha256,"signer_sha256":approved_signer_sha256,
             "aliases":aliases["aliases"],"execution_authorized":False}
+
+
+def inspect_catalog(path, *, approved_sha256, approved_signer_sha256):
+    """Use verified catalog membership instead of embedded signature evidence."""
+    return _inspect(path, approved_sha256=approved_sha256,
+                    approved_signer_sha256=approved_signer_sha256,
+                    verify_signer=_catalog_signer)
+
+def _catalog_signer(path, *, approved_signer_sha256):
+    evidence=catalog.inspect(path,verify_signature=True)
+    if (evidence["signature_verified"] is not True
+            or evidence["execution_authorized"] is not False
+            or not hmac.compare_digest(evidence["signer_sha256"],approved_signer_sha256)):
+        raise ValueError("catalog signer evidence mismatch")
+    return {"status":"authenticode-trust-verified",
+            "publisher_verified":True,"signer_sha256":evidence["signer_sha256"],
+            "execution_authorized":False}
