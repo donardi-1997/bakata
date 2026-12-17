@@ -1,0 +1,53 @@
+"""Regression probes for BAB publication custody; synthetic files only."""
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import bab
+
+
+class AtomicPublicationTests(unittest.TestCase):
+    def test_link_failure_never_replaces_existing_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "message.json"
+            target.write_bytes(b"original")
+            with patch.object(bab.os, "link", side_effect=PermissionError("synthetic")), \
+                    patch.object(bab.os, "replace") as replace:
+                with self.assertRaises(PermissionError):
+                    bab.publish_json(target, {"synthetic": True})
+                replace.assert_not_called()
+            self.assertEqual(target.read_bytes(), b"original")
+            self.assertEqual(list(Path(directory).iterdir()), [target])
+
+    def test_link_failure_does_not_create_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "message.json"
+            with patch.object(bab.os, "link", side_effect=OSError("synthetic")):
+                with self.assertRaises(OSError):
+                    bab.publish_json(target, {"synthetic": True})
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_linked_parent_rejected_before_write(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            outside = root / "outside"
+            outside.mkdir()
+            sentinel = outside / "sentinel"
+            sentinel.write_bytes(b"unchanged")
+            custody = root / "custody"
+            try:
+                custody.symlink_to(outside, target_is_directory=True)
+            except OSError as exc:
+                self.skipTest(str(exc))
+            with self.assertRaises((OSError, ValueError)):
+                bab.publish_json(custody / "message.json", {"synthetic": True})
+            self.assertEqual(list(outside.iterdir()), [sentinel])
+            self.assertEqual(sentinel.read_bytes(), b"unchanged")
+
+
+if __name__ == "__main__":
+    unittest.main()
