@@ -33,8 +33,8 @@ def _post(endpoint, body):
          endpoint, "--input", "-"],
         input=json.dumps({"body": body}).encode("utf-8"),
             capture_output=True, check=True, timeout=30)
-    except FileNotFoundError as exc:
-        raise PreSendFailure("gh executable unavailable") from exc
+    except (FileNotFoundError, PermissionError) as exc:
+        raise PreSendFailure("gh process could not be started") from exc
     return json.loads(result.stdout)
 
 
