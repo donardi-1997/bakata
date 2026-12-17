@@ -21,12 +21,19 @@ def preview(root, request_id, reply_id):
     return {"status": "review-required", "body": body, "sha256": hashlib.sha256(body.encode("ascii")).hexdigest()}
 
 
+class PreSendFailure(RuntimeError):
+    """Process creation failed before any HTTP request could be sent."""
+
+
 def _post(endpoint, body):
-    result = subprocess.run(
+    try:
+        result = subprocess.run(
         ["gh", "api", "--hostname", "github.com", "--method", "POST",
          endpoint, "--input", "-"],
         input=json.dumps({"body": body}).encode("utf-8"),
-        capture_output=True, check=True, timeout=30)
+            capture_output=True, check=True, timeout=30)
+    except FileNotFoundError as exc:
+        raise PreSendFailure("gh executable unavailable") from exc
     return json.loads(result.stdout)
 
 
@@ -91,7 +98,16 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
             # Never automatically retry an ambiguous POST.
             return {"status": "reconciliation-required", **record}
         bab.publish_json(intent, record)
-        response = post(endpoint, reviewed["body"])
+        try:
+            response = post(endpoint, reviewed["body"])
+        except PreSendFailure:
+            # Only a proven process creation failure permits a fresh explicit attempt.
+            # Preserve the failed attempt as separate evidence before releasing intent.
+            import uuid
+            evidence = intent.with_name(intent.stem + "." + uuid.uuid4().hex + ".pre-send")
+            bab.publish_json(evidence, {**record, "status": "pre-send-failed"})
+            intent.unlink()
+            return {"status": "pre-send-failed", **record}
         validate_comment(response, body=reviewed["body"], publisher_id=publisher_id,
                          repository=repository, issue_number=issue_number)
         bab.publish_json(intent.with_suffix(".receipt"),
