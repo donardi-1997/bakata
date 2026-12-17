@@ -14,7 +14,7 @@ import bbr_opencode
 import bbr_publish
 
 
-def cycle(root, *, cli, session, model, apply=False):
+def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False):
     root = bab.validate_root(bbr_fs.check_tree(Path(root)))
     if (root / "bbr.stop").exists():
         return {"status": "stopped"}
@@ -23,6 +23,7 @@ def cycle(root, *, cli, session, model, apply=False):
     if scan["status"] != "scan-complete":
         return scan
     results = []
+    launched = False
     if not apply:
         return {"status": "cycle-complete", "scan": scan, "results": results}
     for item in scan["results"]:
@@ -39,10 +40,11 @@ def cycle(root, *, cli, session, model, apply=False):
                    and rid in m["references"]]
         if not replies:
             result = bbr_opencode.dispatch(root, rid, cli=cli, session=session,
-                                          model=model, apply=False)
+                                          model=model, apply=dispatch_enabled and not launched)
             results.append({"request": rid, "dispatch": result["status"]})
-            # A worker must not launch a model until session-idle and free-model
-            # checks are implemented. The explicit adapter remains separate.
+            if dispatch_enabled and result["status"] in ("process-exited", "unconfirmed", "stopped-after-intent"):
+                launched = True
+                break
             continue
         for reply in replies:
             if (root / "bbr.stop").exists():
@@ -72,17 +74,20 @@ def main():
     p.add_argument("--session", required=True)
     p.add_argument("--model", required=True)
     p.add_argument("--apply-import", action="store_true")
+    p.add_argument("--enable-dispatch", action="store_true")
     p.add_argument("--cycles", type=int, default=1)
     p.add_argument("--interval", type=int, default=60)
     a = p.parse_args()
     if not 1 <= a.cycles <= 60 or not 30 <= a.interval <= 3600:
         p.error("bounded cycles and interval required")
+    if a.enable_dispatch and (not a.apply_import or a.cycles != 1):
+        p.error("dispatch requires explicit import and a single supervised cycle")
     if a.apply_import and sys.platform != "win32":
         p.error("native Windows required")
     try:
         for i in range(a.cycles):
             result = cycle(a.root, cli=a.cli, session=a.session, model=a.model,
-                           apply=a.apply_import)
+                           apply=a.apply_import, dispatch_enabled=a.enable_dispatch)
             print(json.dumps(result), flush=True)
             if result["status"] == "stopped" or (Path(a.root) / "bbr.stop").exists():
                 break
