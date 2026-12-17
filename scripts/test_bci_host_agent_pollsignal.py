@@ -980,8 +980,9 @@ class SignalPathTriggerTests(unittest.TestCase):
             cli._signal_outcome_consumes(failed_quarantine, signal), False)
         # Idle whose recorded identity IS the signal's is
         # contradictory (same document cannot be idle): no
-        # consumption; a different valid idle version proves the
-        # signaled delivery is gone (replacement, digest aside).
+        # consumption; a different valid idle version WITH an
+        # accredited digest proves the signaled delivery is gone
+        # (replacement).
         same_idle = {"state": "idle", "version_id": "slot-v1",
                      "sha256": "a" * 64}
         self.assertIs(
@@ -1013,17 +1014,43 @@ class SignalPathTriggerTests(unittest.TestCase):
              "operation_id": OP, "version_id": "slot-v1",
              "etag": '"%s"' % ("e" * 32), "sha256": "a" * 64,
              "receipt": None, "executed": False}, signal), False)
-        # ALTA-3: same version without digest -- and a digest-only
-        # difference on the same version -- keep the rearm; a
-        # different valid version consumes even without a digest.
-        # An invalid version value is insufficient identity.
+        # ALTA-3/MEDIA-3: same version without digest -- and a
+        # digest-only difference on the same version -- keep the
+        # rearm; a different valid version consumes ONLY with an
+        # accredited 64-hex digest riding the outcome (idle,
+        # suspended, replaced and invalid alike -- an absent or
+        # non-hex/non-64 digest is a non-accredited read and keeps
+        # the rearm). An invalid version value is insufficient
+        # identity.
         self.assertIs(cli._signal_outcome_consumes(
             {"state": "idle", "version_id": "slot-v1"}, signal), False)
         self.assertIs(cli._signal_outcome_consumes(
             {"state": "idle", "version_id": "slot-v1",
              "sha256": "b" * 64}, signal), False)
         self.assertIs(cli._signal_outcome_consumes(
-            {"state": "suspended", "version_id": "slot-v2"}, signal), True)
+            {"state": "suspended", "version_id": "slot-v2"}, signal), False)
+        self.assertIs(cli._signal_outcome_consumes(
+            {"state": "idle", "version_id": "slot-v2"}, signal), False)
+        self.assertIs(cli._signal_outcome_consumes(
+            {"state": "idle", "version_id": "slot-v2",
+             "sha256": None}, signal), False)
+        self.assertIs(cli._signal_outcome_consumes(
+            {"state": "idle", "version_id": "slot-v2",
+             "sha256": "z" * 64}, signal), False)
+        self.assertIs(cli._signal_outcome_consumes(
+            {"state": "suspended", "version_id": "slot-v2",
+             "sha256": "abc"}, signal), False)
+        self.assertIs(cli._signal_outcome_consumes(
+            {"state": "replaced", "version_id": "slot-v2"}, signal), False)
+        self.assertIs(cli._signal_outcome_consumes(
+            {"state": "replaced", "version_id": "slot-v2",
+             "sha256": "z" * 64}, signal), False)
+        self.assertIs(cli._signal_outcome_consumes(
+            {"state": "invalid", "version_id": "slot-v2",
+             "quarantined": False}, signal), False)
+        self.assertIs(cli._signal_outcome_consumes(
+            {"state": "suspended", "version_id": "slot-v2",
+             "sha256": "b" * 64}, signal), True)
         for bad_version in ("null", "", "has space", 123, None):
             with self.subTest(bad_version=bad_version):
                 self.assertIs(cli._signal_outcome_consumes(
@@ -3998,10 +4025,16 @@ class SsmMeterTests(unittest.TestCase):
         # for assumed-role/web-identity sessions,
         # ``<accountId>:<name>`` for federated users), accountId is
         # 12 digits, ARNs are coherent for the type (full STS
-        # session ARN), and the role/web-identity proofs are the
-        # LINKED combinations (account+role+session with every
-        # field naming the same role/session/partition;
-        # issuer+subject+account).
+        # session ARN), and the proofs are COMPLETE, never partial:
+        # AssumedRole/WebIdentityUser REQUIRE BOTH the
+        # principal-with-session AND the full session ARN cotejados
+        # entre sí (WebIdentity additionally issuer+subject);
+        # FederatedUser REQUIRES the native principal cotejado
+        # directly against account/ARN; AWSService requires the
+        # numeric principal+ARN+accountId triple, all equal. The
+        # former partial positives (principal-or-ARN, fields-only,
+        # issuer+subject-only, accountId-alone service) moved to
+        # the block list below.
         role_uid = "AROA1234567890ABCDEFG"
         user_uid = "AIDA1234567890ABCDEFG"
         for identity in (
@@ -4013,16 +4046,11 @@ class SsmMeterTests(unittest.TestCase):
                 {"type": "AssumedRole",
                  "principalId": role_uid + ":session-1",
                  "roleId": role_uid, "accountId": "123456789012",
-                 "roleName": "ExecutorRole", "sessionName": "session-1"},
-                {"type": "AssumedRole",
-                 "principalId": role_uid + ":session-1",
-                 "roleId": role_uid, "accountId": "123456789012",
                  "roleName": "ExecutorRole", "sessionName": "session-1",
+                 "arn": ("arn:aws:sts::123456789012:assumed-role/"
+                         "ExecutorRole/session-1"),
                  "roleArn": ("arn:aws:iam::123456789012:"
                              "role/ExecutorRole")},
-                {"type": "AssumedRole", "accountId": "123456789012",
-                 "arn": ("arn:aws:sts::123456789012:assumed-role/"
-                         "ExecutorRole/session-1")},
                 {"type": "Root", "principalId": "123456789012",
                  "accountId": "123456789012",
                  "arn": "arn:aws:iam::123456789012:root"},
@@ -4035,13 +4063,10 @@ class SsmMeterTests(unittest.TestCase):
                  "principalId": "123456789012:someone",
                  "accountId": "123456789012", "userName": "someone"},
                 {"type": "FederatedUser",
+                 "principalId": "123456789012:someone",
                  "arn": ("arn:aws:sts::123456789012:"
                          "federated-user/someone"),
                  "accountId": "123456789012", "userName": "someone"},
-                {"type": "WebIdentityUser",
-                 "issuer": "https://issuer.example.com",
-                 "subjectFromWebIdentityToken": "subject-1",
-                 "accountId": "123456789012"},
                 {"type": "WebIdentityUser",
                  "principalId": role_uid + ":session-1",
                  "issuer": "https://issuer.example.com",
@@ -4051,7 +4076,6 @@ class SsmMeterTests(unittest.TestCase):
                  "arn": ("arn:aws:sts::123456789012:assumed-role/"
                          "ExecutorRole/session-1")},
                 {"type": "AWSAccount", "accountId": "123456789012"},
-                {"type": "AWSService", "accountId": "123456789012"},
                 {"type": "AWSService", "principalId": "123456789012",
                  "accountId": "123456789012",
                  "arn": "arn:aws:iam::123456789012:root"}):
@@ -4252,6 +4276,101 @@ class SsmMeterTests(unittest.TestCase):
             with_identity({"type": "AWSService",
                            "accountId": "123456789012",
                            "arn": "arn:aws:iam::999999999999:root"}),
+            # ALTA-2 (complete attribution, no partial forms):
+            # AssumedRole with ONLY the principal (fields/roleArn
+            # beside it) or ONLY the session ARN never attributes;
+            # a roleArn without a session ARN has no partition/
+            # account to cotejar against.
+            with_identity({"type": "AssumedRole",
+                           "principalId": role_uid + ":session-1",
+                           "roleId": role_uid,
+                           "accountId": "123456789012",
+                           "roleName": "ExecutorRole",
+                           "sessionName": "session-1"}),
+            with_identity({"type": "AssumedRole",
+                           "principalId": role_uid + ":session-1",
+                           "roleId": role_uid,
+                           "accountId": "123456789012",
+                           "roleName": "ExecutorRole",
+                           "sessionName": "session-1",
+                           "roleArn": ("arn:aws:iam::123456789012:"
+                                       "role/ExecutorRole")}),
+            with_identity({"type": "AssumedRole",
+                           "accountId": "123456789012",
+                           "arn": ("arn:aws:sts::123456789012:"
+                                   "assumed-role/ExecutorRole/"
+                                   "session-1")}),
+            with_identity({"type": "AssumedRole",
+                           "principalId": role_uid + ":session-1",
+                           "accountId": "123456789012",
+                           "arn": ("arn:aws:sts::999999999999:"
+                                   "assumed-role/ExecutorRole/"
+                                   "session-1")}),
+            # WebIdentityUser: issuer+subject+account alone, or
+            # either session source alone, never attributes.
+            with_identity({"type": "WebIdentityUser",
+                           "issuer": "https://issuer.example.com",
+                           "subjectFromWebIdentityToken": "subject-1",
+                           "accountId": "123456789012"}),
+            with_identity({"type": "WebIdentityUser",
+                           "principalId": role_uid + ":session-1",
+                           "issuer": "https://issuer.example.com",
+                           "subjectFromWebIdentityToken": "subject-1",
+                           "accountId": "123456789012"}),
+            with_identity({"type": "WebIdentityUser",
+                           "issuer": "https://issuer.example.com",
+                           "subjectFromWebIdentityToken": "subject-1",
+                           "accountId": "123456789012",
+                           "arn": ("arn:aws:sts::123456789012:"
+                                   "assumed-role/ExecutorRole/"
+                                   "session-1")}),
+            # FederatedUser: ARN-only and account+userName-only are
+            # partials; principal<->ARN discordance is cotejado
+            # DIRECTLY (userName matching the principal cannot save
+            # a discordant ARN name, and no userName intermediary
+            # can hide an account discordance).
+            with_identity({"type": "FederatedUser",
+                           "arn": ("arn:aws:sts::123456789012:"
+                                   "federated-user/someone"),
+                           "accountId": "123456789012",
+                           "userName": "someone"}),
+            with_identity({"type": "FederatedUser",
+                           "accountId": "123456789012",
+                           "userName": "someone"}),
+            with_identity({"type": "FederatedUser",
+                           "principalId": "123456789012:someone",
+                           "accountId": "123456789012",
+                           "userName": "someone",
+                           "arn": ("arn:aws:sts::123456789012:"
+                                   "federated-user/otherone")}),
+            with_identity({"type": "FederatedUser",
+                           "principalId": "123456789012:someone",
+                           "accountId": "123456789012",
+                           "arn": ("arn:aws:sts::123456789012:"
+                                   "federated-user/otherone")}),
+            with_identity({"type": "FederatedUser",
+                           "principalId": "123456789012:someone",
+                           "arn": ("arn:aws:sts::999999999999:"
+                                   "federated-user/someone")}),
+            # AWSService: the export triple (numeric principal,
+            # ARN, accountId) must be ALL present and equal -- no
+            # accountId-alone, pair-only, or service-host principal
+            # form silently bypassing the equality.
+            with_identity({"type": "AWSService",
+                           "accountId": "123456789012"}),
+            with_identity({"type": "AWSService",
+                           "principalId": "123456789012",
+                           "accountId": "123456789012"}),
+            with_identity({"type": "AWSService",
+                           "accountId": "123456789012",
+                           "arn": "arn:aws:iam::123456789012:root"}),
+            with_identity({"type": "AWSService",
+                           "principalId": "123456789012",
+                           "arn": "arn:aws:iam::123456789012:root"}),
+            with_identity({"type": "AWSService",
+                           "principalId": "ec2.amazonaws.com",
+                           "accountId": "123456789012",
+                           "arn": "arn:aws:iam::123456789012:root"}),
             # ALTA-4 (scope): the INNER time must be a native string
             # stamp -- a numeric epoch naming the same instant as
             # the outer EventTime still blocks (type checked first).

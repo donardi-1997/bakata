@@ -756,38 +756,43 @@ def _signal_outcome_consumes(result, signal):
             return False
         return True
 
-    def _proven_replacement(*, accredited_digest=False):
-        # ONE replacement notion for invalid/idle/suspended: a
-        # *different valid* VersionId, accredited by the fixed-slot
-        # read that produced this outcome, cotejado against the
-        # signal's VersionId. Same version (with any digest, even a
-        # discordant one, or no digest at all) proves nothing --
-        # the slot may still hold the signaled object -- and any
-        # insufficient identity (missing/invalid version on either
+    def _proven_replacement():
+        # ONE replacement notion for invalid/idle/suspended/
+        # replaced: a *different valid* VersionId PLUS an
+        # accredited digest (64-hex of a complete read), both
+        # accredited by the fixed-slot read that produced this
+        # outcome, cotejado against the signal's VersionId. Same
+        # version (with any digest, even a discordant one, or no
+        # digest at all) proves nothing -- the slot may still
+        # hold the signaled object -- and any insufficient
+        # identity (missing/invalid version or digest on either
         # side) likewise keeps the rearm. Digest-only difference
-        # is never replacement. MEDIA-4: for an INVALID outcome the
-        # replacement is proven only by a COMPLETE read -- an
-        # accredited 64-hex digest must ride the outcome; a
-        # non-accredited read (excess/length-discordant body,
-        # sha256=None) is pending and never closes the signal by
-        # replacement, however distinct its VersionId.
+        # is never replacement. MEDIA-4/MEDIA-3: EVERY outcome
+        # that accredits replacement -- invalid, idle, suspended
+        # or replaced -- is proven only by a COMPLETE read: an
+        # accredited 64-hex digest must ride the outcome (an
+        # absent/invalid/non-hex digest is a non-accredited read,
+        # e.g. an excess/length-discordant body with sha256=None,
+        # and is pending: it never closes the signal by
+        # replacement, however distinct its VersionId).
         outcome_version = result.get("version_id")
         signal_version = signal.get("version_id")
         if not _valid_version(outcome_version) \
                 or not _valid_version(signal_version):
             return False
-        if accredited_digest and not envelope._matches(
-                result.get("sha256"), envelope.HEX64):
+        if not envelope._matches(result.get("sha256"), envelope.HEX64):
             return False
         return outcome_version != signal_version
 
     if result.get("state") in ("idle", "suspended", "replaced"):
         # Withdrawal by proven replacement ONLY (see above): bare
-        # state names, same-version identities and insufficient
-        # identities all keep the rearm. ``replaced`` is the runtime's
-        # guarded/post-prepare re-read verdict naming a different
-        # VALID effective VersionId: it consumes by this same
-        # replacement criterion, never as processing of the signal.
+        # state names, same-version identities, missing/invalid
+        # digests and insufficient identities all keep the rearm.
+        # ``replaced`` is the runtime's guarded/post-prepare
+        # re-read verdict naming a different VALID effective
+        # VersionId with an accredited digest: it consumes by
+        # this same replacement criterion, never as processing
+        # of the signal.
         return _proven_replacement()
     if result.get("state") == "invalid":
         # Confirming processing of THIS signal by invalid demands
@@ -804,7 +809,7 @@ def _signal_outcome_consumes(result, signal):
                 and result.get("version_id") == signal.get("version_id")
                 and result.get("sha256") == signal.get("sha256")):
             return result.get("quarantined") is True
-        return _proven_replacement(accredited_digest=True)
+        return _proven_replacement()
     if ("executed" in result and result.get("executed") is None
             and result.get("receipt") is None):
         # Unknown effect diagnostic with nothing sealed: never a

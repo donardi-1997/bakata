@@ -428,28 +428,63 @@ privado `0700`, creado con `mkdir` sin `-p` antes del primer
 atestación se resuelven y anclan **dentro de un único proceso
 Python** que recibe las rutas por `argv` (bytes exactos: sin
 `$(realpath …)`, que recortaría saltos de línea finales de una ruta
-y la transportaría mal, y sin transmisión por líneas): ese proceso
-valida **antes de crear el expediente** que ningún ancestro anclado
-por descriptor es un worktree/directorio Git (cualquier ancestro
-con `.git`), abortando sin crear nada ni llamar a AWS si lo es; la
-ruta absoluta sola no basta. Los **padres** de ambas rutas se anclan
-componente a componente por descriptor (`O_DIRECTORY|O_NOFOLLOW`
-relativo al descriptor anterior: un padre sustituido por un enlace
-aborta en esa misma apertura) y el expediente se crea y se abre
-**relativamente al padre anclado** (`mkdirat` sin `-p` + apertura
-`O_DIRECTORY|O_NOFOLLOW` en el mismo proceso), acreditando del
-directorio recién creado su identidad (device+inode), el
-propietario esperado (uid efectivo) y el modo `0700`. El origen de
-la atestación se abre igualmente anclado con `O_NOFOLLOW` y su
-identidad (device+inode) capturada se recoteja en cada
-reconfirmación: una sustitución del origen —o de sus padres— entre
-comprobaciones aborta en esa apertura. Por stdout vuelven solo
-números (identidades); el puente `fd 3` del shell se abre tras el
-anclaje y su `fstat(3)` debe reproducir exactamente la identidad
-capturada del directorio creado antes de cualquier uso —una
-sustitución del expediente entre el `mkdirat` y esa apertura coteja
-distinta y aborta con cero puts y ninguna escritura (aún no se ha
-escrito nada por fd 3). Anclado así el expediente a un
+y la transportaría mal, y sin transmisión por líneas). **No hay
+normalización léxica en ninguna parte** (ni `normpath` en el
+anclaje ni en las relecturas del origen): los componentes `..`,
+`.` y vacíos (dobles barras, barra final) se **rechazan**, de modo
+que hay una única interpretación de cada ruta —la ruta exacta
+paseada componente a componente por descriptores es, byte a byte,
+la misma que abre después el puente `fd 3` del shell y la misma
+que releen las reconfirmaciones—, y ningún componente eliminado
+por una normalización puede escapar al paseo `O_NOFOLLOW`. Ese
+proceso ancla y valida **ambas** rutas **antes de crear el
+expediente**: los **padres** de ambas se anclan componente a
+componente por descriptor (`O_DIRECTORY|O_NOFOLLOW` relativo al
+descriptor anterior: un padre sustituido por un enlace aborta en
+esa misma apertura), cada ancestro anclado se comprueba **en su
+descriptor** (`fstat`: directorio, propietario uid efectivo o
+root, no escribible por grupo/otros salvo directorios con sticky
+bit tipo `/tmp` —custodia local verificable del padre de
+creación—) y ninguno puede ser un worktree/directorio Git
+(cualquier ancestro con `.git` aborta sin crear nada ni llamar a
+AWS; la ruta absoluta sola no basta). El origen de la atestación
+se abre entonces anclado con `O_NOFOLLOW` —su primer dato de
+identidad es el `fstat` del descriptor abierto, cotejado contra
+la entrada del padre leída con `getdents` (`scandir` sobre un dup
+del descriptor anclado, sin seguir enlaces)— y su **contenido**
+se valida en ese mismo proceso (claves exactas,
+bucket/propietario/ticket vinculados, freeze confirmado y ventana
+vigente): si el origen no valida, el expediente **no se crea**.
+Solo con ambas rutas validadas el proceso crea el expediente con
+`mkdirat` relativo al padre **anclado** y, **inmediatamente
+después**, lo abre con `O_DIRECTORY|O_NOFOLLOW` relativo a ese
+mismo padre: la identidad acreditada es la del **directorio
+abierto** (`fstat` de ese descriptor como primer dato —nunca un
+`stat` por nombre como primer dato—, cotejada después contra la
+entrada del padre leída vía `getdents` sin seguir enlaces), junto
+al propietario esperado (uid efectivo), el modo `0700` y el
+vacío. Por stdout vuelven solo números (identidades); el puente
+`fd 3` del shell abre la ruta exacta ya validada y su `fstat(3)`
+debe reproducir exactamente la identidad capturada del directorio
+creado antes de cualquier uso —una sustitución del expediente
+entre el anclaje y esa apertura coteja distinta y aborta con cero
+puts y ninguna escritura (aún no se ha escrito nada por fd 3); un
+enlace simbólico al **mismo** directorio acreditado reproduce la
+misma identidad y el descriptor sigue apuntando al objeto
+acreditado—. La identidad capturada del origen se recoteja en
+cada reconfirmación: una sustitución del origen —o de sus
+padres— entre comprobaciones aborta en esa apertura.
+**Ventanas residuales documentadas**: entre el `mkdirat` y la
+apertura inmediata solo puede interponer un escritor del padre
+anclado, cuya custodia (propietario/modo comprobados en el
+descriptor) excluye a terceros —un escritor del **mismo uid**
+con escritura sobre ese padre podría sustituir la entrada en esa
+ventana, y lo acreditado sería en tal caso el directorio abierto
+y cotejado contra `getdents`, vacío, `0700` y del uid esperado,
+nunca un destino ajeno seguido por nombre—; entre la salida del
+proceso de anclaje y la apertura del puente, la sustitución por
+nombre se detecta en el `fstat(3)` de recepción contra la
+identidad capturada, sin escritura alguna. Anclado así el expediente a un
 **descriptor de directorio** (`exec 3<...`, fd 3):
 todas las operaciones de evidencia son nombres relativos a ese
 descriptor (`dir_fd=3`) con `O_NOFOLLOW` en la misma apertura que
@@ -523,18 +558,29 @@ esac
 # ANCLAJE INICIAL (abajo, un único proceso Python): ambas rutas se
 # resuelven dentro de ese proceso desde los argv --bytes exactos,
 # sin $(realpath ...) que recorte saltos de línea finales ni
-# transporte por líneas--, se validan fuera de todo worktree/Git
-# sobre los PADRES ya anclados por descriptor, y el expediente se
-# crea (mkdirat) y se abre (O_DIRECTORY|O_NOFOLLOW) RELATIVO AL
-# PADRE ANCLADO en ese mismo proceso, acreditando identidad
-# (device+inode del recién creado), propietario esperado y modo
-# 0700. El origen de la atestación se ancla igual y su identidad
-# capturada se recoteja en cada reconfirmación. Solo números
-# (identidades) vuelven por stdout; ninguna ruta viaja por líneas.
+# transporte por líneas y SIN normalización léxica alguna
+# (componentes "..", "." o vacíos rechazados: la ruta paseada por
+# descriptor es la única interpretación, la misma que abre el
+# puente fd 3)--, se anclan y validan AMBAS (padres por descriptor
+# con custodia comprobada en el descriptor fuera de todo
+# worktree/Git; origen de la atestación abierto O_NOFOLLOW y con
+# contenido validado) ANTES de crear el expediente --si el origen
+# no valida, el expediente NO se crea--. Solo entonces el
+# expediente se crea (mkdirat) y se abre INMEDIATAMENTE
+# (O_DIRECTORY|O_NOFOLLOW) RELATIVO AL PADRE ANCLADO en ese mismo
+# proceso, acreditando identidad del DIRECTORIO ABIERTO (fstat
+# como primer dato, cotejado contra la entrada del padre leída
+# vía getdents sin seguir enlaces), propietario esperado y modo
+# 0700. La identidad capturada del origen se recoteja en cada
+# reconfirmación. Solo números (identidades) vuelven por stdout;
+# ninguna ruta viaja por líneas.
 anchor_rc=0
 anchor_out=$(python3 - "$DENY_EVIDENCE_DIR" \
-    "$DENY_FREEZE_ATTESTATION_FILE" <<'PY'
-import os, stat, sys
+    "$DENY_FREEZE_ATTESTATION_FILE" "$BUCKET" \
+    "$DENY_WINDOW_OWNER" "$DENY_WINDOW_TICKET" <<'PY'
+import datetime as dt, json, os, stat, sys
+
+expected_uid = os.geteuid()
 
 _FLAGS = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
           | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
@@ -550,87 +596,170 @@ def _no_git(fd):
         sys.exit(1)
     sys.exit(1)
 
+def _custody(fd):
+    # Custodia local verificable del ancestro ANCLADO, comprobada
+    # EN SU DESCRIPTOR (fstat, nunca por nombre): directorio,
+    # propietario uid efectivo o root, y no escribible por
+    # grupo/otros salvo sticky (p. ej. /tmp, donde el sticky
+    # impide a terceros renombrar/borrar entradas ajenas).
+    info = os.fstat(fd)
+    if not stat.S_ISDIR(info.st_mode):
+        sys.exit(1)
+    if info.st_uid not in (0, expected_uid):
+        sys.exit(1)
+    if stat.S_IMODE(info.st_mode) & 0o022 \
+            and not (info.st_mode & stat.S_ISVTX):
+        sys.exit(1)
+    return info
+
+def _no_duplicates(pairs):
+    row = {}
+    for key, value in pairs:
+        if key in row:
+            raise ValueError("duplicate-json-key")
+        row[key] = value
+    return row
+
 def _anchored_parent(path):
     """Padre anclado por descriptor + basename, desde `/`.
 
     Cada componente se abre RELATIVO AL descriptor anterior con
     O_DIRECTORY|O_NOFOLLOW (un padre sustituido por un enlace
-    aborta aquí por ELOOP, sin seguirlo) y cada ancestro anclado
-    se valida fuera de Git. La ruta llega por argv con sus bytes
-    exactos (normpath no recorta saltos de línea de un componente);
-    no se resuelve nada en el shell."""
-    path = os.path.normpath(path)
+    aborta aquí por ELOOP, sin seguirlo), cada ancestro anclado
+    se valida fuera de Git y bajo custodia en su descriptor, y NO
+    hay normalización léxica: la ruta llega por argv con sus
+    bytes exactos y todo componente "..", "." o vacío se rechaza,
+    así que la ruta paseada es la única interpretación (la misma
+    que abre el puente fd 3); no se resuelve nada en el shell."""
     if not os.path.isabs(path):
         sys.exit(1)
-    parts = [part for part in path.split("/") if part not in ("", ".")]
-    if not parts:
+    parts = path.split("/")[1:]
+    if not parts or any(part in ("", ".", "..") for part in parts):
         sys.exit(1)
     current = os.open("/", _FLAGS)
     try:
         _no_git(current)
+        _custody(current)
         for part in parts[:-1]:
             nxt = os.open(part, _FLAGS, dir_fd=current)
             os.close(current)
             current = nxt
             _no_git(current)
+            _custody(current)
         return current, parts[-1]
     except SystemExit:
         raise
     except OSError:
         sys.exit(1)
 
-try:
-    expected_uid = os.geteuid()
-    # Expediente: mkdirat RELATIVO AL PADRE ANCLADO (sin -p: si ya
-    # existe --o el padre es un enlace-- aborta) y apertura
-    # O_DIRECTORY|O_NOFOLLOW del RECIÉN CREADO relativa al mismo
-    # padre anclado, en este único proceso. Se acreditan identidad
-    # (device+inode cotejados fstat/entry), propietario esperado,
-    # modo 0700 y vacío.
-    parent_fd, base = _anchored_parent(sys.argv[1])
+def _entry_inode(parent_fd, base, directory=True):
+    # Entrada del padre leída vía getdents (scandir sobre un DUP
+    # del descriptor anclado, que scandir no cierre el original):
+    # debe ser el tipo esperado real (no enlace) y su inode el
+    # dado: directorio para el expediente, fichero regular para
+    # el origen de la atestación.
+    scan_fd = os.dup(parent_fd)
+    it = os.scandir(scan_fd)
     try:
-        os.mkdir(base, 0o700, dir_fd=parent_fd)
-        entry = os.stat(base, dir_fd=parent_fd, follow_symlinks=False)
-        created_fd = os.open(base, _FLAGS, dir_fd=parent_fd)
-        try:
-            info = os.fstat(created_fd)
-            if (not stat.S_ISDIR(info.st_mode)
-                    or not stat.S_ISDIR(entry.st_mode)
-                    or (info.st_dev, info.st_ino)
-                    != (entry.st_dev, entry.st_ino)
-                    or info.st_uid != expected_uid
-                    or stat.S_IMODE(info.st_mode) != 0o700
-                    or os.listdir(created_fd)):
-                sys.exit(1)
-            created = (info.st_dev, info.st_ino, info.st_uid)
-        finally:
-            os.close(created_fd)
+        for entry in it:
+            if entry.name == base:
+                if entry.is_symlink() \
+                        or (directory
+                            and not entry.is_dir(follow_symlinks=False)) \
+                        or (not directory
+                            and not entry.is_file(follow_symlinks=False)):
+                    sys.exit(1)
+                return entry.inode()
+        sys.exit(1)
     finally:
-        os.close(parent_fd)
-    # Origen de la atestación: padres anclados por descriptor y
-    # apertura O_NOFOLLOW del fichero; se captura su identidad
-    # (device+inode, fichero regular) para recotejarla en cada
-    # reconfirmación posterior.
+        it.close()
+
+try:
+    # PRIMERO ambas rutas, ANTES de crear el expediente: el origen
+    # de la atestación se ancla (padres por descriptor bajo
+    # custodia y fuera de Git), se abre O_NOFOLLOW --primer dato
+    # de identidad: fstat del descriptor abierto, cotejado contra
+    # la entrada del padre vía getdents-- y su CONTENIDO se valida
+    # (claves exactas, bucket/propietario/ticket, freeze, ventana
+    # vigente) capturando su identidad (device+inode) para
+    # recotejarla en cada reconfirmación. Si el origen no valida,
+    # el expediente NO se crea.
     att_parent, att_base = _anchored_parent(sys.argv[2])
     try:
-        att_entry = os.stat(att_base, dir_fd=att_parent,
-                            follow_symlinks=False)
         att_fd = os.open(att_base,
                          os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
                          | getattr(os, "O_CLOEXEC", 0),
                          dir_fd=att_parent)
         try:
             att_info = os.fstat(att_fd)
-            if (not stat.S_ISREG(att_info.st_mode)
-                    or not stat.S_ISREG(att_entry.st_mode)
-                    or (att_info.st_dev, att_info.st_ino)
-                    != (att_entry.st_dev, att_entry.st_ino)):
+            if not stat.S_ISREG(att_info.st_mode):
+                sys.exit(1)
+            if _entry_inode(att_parent, att_base, directory=False) \
+                    != att_info.st_ino \
+                    or att_info.st_dev != _custody(att_parent).st_dev:
                 sys.exit(1)
             attestation = (att_info.st_dev, att_info.st_ino)
+            raw = b""
+            while True:
+                chunk = os.read(att_fd, 65536)
+                if not chunk:
+                    break
+                raw += chunk
         finally:
             os.close(att_fd)
     finally:
         os.close(att_parent)
+    if not raw:
+        sys.exit(1)
+    att_doc = json.loads(raw.decode("utf-8"),
+                         object_pairs_hook=_no_duplicates)
+    if type(att_doc) is not dict or set(att_doc) != {
+            "bucket", "owner", "ticket", "freeze_iac_confirmed",
+            "window_start_utc", "window_end_utc"}:
+        sys.exit(1)
+    if (att_doc["bucket"] != sys.argv[3]
+            or att_doc["owner"] != sys.argv[4]
+            or att_doc["ticket"] != sys.argv[5]
+            or att_doc["freeze_iac_confirmed"] is not True):
+        sys.exit(1)
+    att_start = dt.datetime.fromisoformat(
+        str(att_doc["window_start_utc"]).replace("Z", "+00:00"))
+    att_end = dt.datetime.fromisoformat(
+        str(att_doc["window_end_utc"]).replace("Z", "+00:00"))
+    att_now = dt.datetime.now(dt.timezone.utc)
+    if att_start.tzinfo is None or att_end.tzinfo is None \
+            or not att_start <= att_now <= att_end:
+        sys.exit(1)
+    # Expediente: padre anclado (custodia re-verificada en su
+    # descriptor justo antes de crear), mkdirat RELATIVO AL PADRE
+    # ANCLADO (sin -p: si ya existe --o el padre es un enlace--
+    # aborta) y apertura O_DIRECTORY|O_NOFOLLOW del RECIÉN CREADO
+    # INMEDIATAMENTE después y relativa al mismo padre anclado,
+    # en este único proceso. La identidad acreditada es la del
+    # DIRECTORIO ABIERTO: fstat de ese descriptor como PRIMER dato
+    # (nunca un stat por nombre antes), cotejado después contra
+    # la entrada del padre leída vía getdents sin seguir enlaces,
+    # junto al propietario esperado, el modo 0700 y el vacío.
+    parent_fd, base = _anchored_parent(sys.argv[1])
+    try:
+        _custody(parent_fd)
+        os.mkdir(base, 0o700, dir_fd=parent_fd)
+        created_fd = os.open(base, _FLAGS, dir_fd=parent_fd)
+        try:
+            info = os.fstat(created_fd)
+            if (not stat.S_ISDIR(info.st_mode)
+                    or info.st_uid != expected_uid
+                    or stat.S_IMODE(info.st_mode) != 0o700
+                    or os.listdir(created_fd)):
+                sys.exit(1)
+            if _entry_inode(parent_fd, base) != info.st_ino \
+                    or info.st_dev != os.fstat(parent_fd).st_dev:
+                sys.exit(1)
+            created = (info.st_dev, info.st_ino, info.st_uid)
+        finally:
+            os.close(created_fd)
+    finally:
+        os.close(parent_fd)
     # Solo NÚMEROS por stdout (identidades), jamás rutas por líneas.
     print("%d %d %d %d %d" % (created[0], created[1], created[2],
                               attestation[0], attestation[1]))
@@ -641,7 +770,7 @@ except Exception:
 PY
 ) || anchor_rc=$?
 [ "$anchor_rc" -eq 0 ] || {
-  echo "STOP: el anclaje inicial (padres por descriptor, mkdirat+apertura del expediente recién creado acreditando identidad/propietario/modo, origen de la atestación O_NOFOLLOW) falló: ruta dentro de un worktree/directorio Git, padre sustituido por enlace, expediente ya existente o identidad/modo/propietario discordantes; abortar sin crear el expediente acreditado, cero puts"
+  echo "STOP: el anclaje inicial (ambas rutas ancladas y validadas ANTES de crear: padres por descriptor bajo custodia fuera de todo worktree/Git sin componentes .., origen de la atestación O_NOFOLLOW con contenido validado, mkdirat+apertura inmediata del expediente acreditando la identidad del directorio abierto) falló: ruta dentro de un worktree/directorio Git, componente .. rechazado, padre sustituido por enlace o sin custodia, origen de la atestación inválido, expediente ya existente o identidad/modo/propietario discordantes; abortar sin crear el expediente acreditado (si el origen no validó, ni siquiera se creó), cero puts"
   exit 1
 }
 IFS=' ' read -r DENY_CREATED_DEV DENY_CREATED_INO DENY_CREATED_UID \
@@ -661,14 +790,19 @@ done
 # uno previo (mkdirat sin -p aborta si existe). Los snapshots quedan
 # en ese directorio al terminar (sin trap de borrado).
 WORK="$DENY_EVIDENCE_DIR"
-# CUSTODIA POR DESCRIPTOR: el puente fd 3 del shell se abre sobre
-# el expediente y su fstat(3) debe reproducir EXACTAMENTE la
-# identidad capturada del directorio creado por mkdirat (device+
-# inode, propietario esperado, modo 0700, vacío) ANTES de cualquier
-# uso -- sin ningún stat por nombre posterior que coteje contra la
-# entrada actual: si el expediente fue sustituido entre el mkdirat
-# y esta apertura, la identidad coteja distinta y se aborta con
-# cero puts y ninguna escritura (nada se ha escrito aún por fd 3).
+# CUSTODIA POR DESCRIPTOR: el puente fd 3 del shell abre la RUTA
+# EXACTA ya paseada por el anclaje (sin normalización ni
+# componentes "..": una única interpretación) y su fstat(3) debe
+# reproducir EXACTAMENTE la identidad capturada del DIRECTORIO
+# ABIERTO tras el mkdirat (device+inode, propietario esperado,
+# modo 0700, vacío) ANTES de cualquier uso -- el fstat de
+# recepción contra la identidad capturada es el cotejo del puente,
+# sin ningún stat por nombre que acredite contra la entrada
+# actual: si el expediente fue sustituido por otro directorio
+# entre el anclaje y esta apertura, la identidad coteja distinta
+# y se aborta con cero puts y ninguna escritura (nada se ha
+# escrito aún por fd 3; un enlace al mismo directorio acreditado
+# reproduce la misma identidad).
 # A partir de aquí todo el procedimiento opera sobre nombres
 # RELATIVOS a ese descriptor (dir_fd=3 en los helpers python) --
 # nunca reabre el expediente por nombre --, así que sustituir la
@@ -926,11 +1060,12 @@ def _read_origin(path, dev, ino):
     # O_NOFOLLOW relativos al anterior) y apertura O_NOFOLLOW del
     # fichero recotejando la identidad capturada en el anclaje
     # inicial. Una sustitución del origen o de un padre aborta.
-    path = os.path.normpath(path)
+    # Sin normalización léxica: la ruta exacta del anclaje es la
+    # única interpretación; ".."/"."/componentes vacíos abortan.
     if not os.path.isabs(path):
         sys.exit(1)
-    parts = [part for part in path.split("/") if part not in ("", ".")]
-    if not parts:
+    parts = path.split("/")[1:]
+    if not parts or any(part in ("", ".", "..") for part in parts):
         sys.exit(1)
     flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
              | getattr(os, "O_NOFOLLOW", 0)
@@ -1072,11 +1207,12 @@ def _read_origin(path, dev, ino):
     # fichero recotejando la identidad capturada en el anclaje
     # inicial, en ESTA reconfirmación. Una sustitución del origen
     # o de un padre aborta aquí.
-    path = os.path.normpath(path)
+    # Sin normalización léxica: la ruta exacta del anclaje es la
+    # única interpretación; ".."/"."/componentes vacíos abortan.
     if not os.path.isabs(path):
         sys.exit(1)
-    parts = [part for part in path.split("/") if part not in ("", ".")]
-    if not parts:
+    parts = path.split("/")[1:]
+    if not parts or any(part in ("", ".", "..") for part in parts):
         sys.exit(1)
     flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
              | getattr(os, "O_NOFOLLOW", 0)
@@ -1706,15 +1842,26 @@ atestación de la ventana de escritor exclusivo (propietario, ticket,
 inicio/fin UTC, freeze IaC confirmado) y snapshot inicial + relectura
 pre-put con sus hashes SHA-256 coincidentes, conservados junto al
 readback (y sus tres ficheros `.sha256`) en `DENY_EVIDENCE_DIR` fuera
-de Git — destino y atestación resueltos y anclados dentro de un
-único proceso Python (sin transporte por líneas que recorte saltos
-de línea de las rutas), padres validados fuera de todo worktree Git
-sobre descriptores anclados, expediente creado por `mkdirat`
-relativo al padre anclado y abierto `O_DIRECTORY|O_NOFOLLOW`
-acreditando identidad/propietario/modo `0700` del recién creado
-(el puente fd 3 se coteja contra esa identidad capturada), origen
-de la atestación anclado `O_NOFOLLOW` con su identidad recotejada
-en cada reconfirmación, expediente anclado a un descriptor de
+de Git — destino y atestación anclados y validados **ambos antes
+de crear el expediente** dentro de un único proceso Python (sin
+transporte por líneas que recorte saltos de línea de las rutas y
+sin normalización léxica alguna: componentes `..`/`.`/vacíos
+rechazados, una única interpretación paseada por descriptor, la
+misma que abre el puente fd 3), padres validados fuera de todo
+worktree Git y bajo custodia (propietario/modo en el descriptor)
+sobre descriptores anclados, origen de la atestación abierto
+`O_NOFOLLOW` con contenido validado antes de crear (si no
+valida, el expediente ni siquiera nace) y su identidad recotejada
+en cada reconfirmación, expediente creado por `mkdirat` relativo
+al padre anclado y abierto inmediatamente
+`O_DIRECTORY|O_NOFOLLOW` acreditando la identidad del **directorio
+abierto** (`fstat` como primer dato, cotejado contra la entrada
+del padre vía `getdents` sin seguir enlaces) y
+propietario/modo `0700` (el puente fd 3 abre la ruta exacta
+validada y su `fstat` de recepción se coteja contra esa identidad
+capturada; ventanas residuales mkdirat→apertura y
+anclaje→puente documentadas en la prosa de la ventana),
+expediente anclado a un descriptor de
 directorio (fd 3) con destinos de evidencia y hashes reservados en
 exclusiva por descriptor (`O_CREAT|O_EXCL|O_NOFOLLOW`, identidad
 device+inode registrada y recotejada en cada apertura), merged

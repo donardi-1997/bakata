@@ -796,6 +796,38 @@ class SlotTests(unittest.TestCase):
         self.assertIs(cli._signal_outcome_consumes(accredited, signal),
                       True)
         self.assertTrue(record["VersionId"])
+        # MEDIA-3 (poll): a fabricated poll outcome accrediting
+        # replacement by idle/suspended/replaced with a distinct
+        # valid version but an absent/invalid digest likewise
+        # never consumes; only the complete (64-hex) form does.
+        for outcome in (
+                {"state": "idle", "version_id": "slot-v9",
+                 "sha256": None},
+                {"state": "suspended", "version_id": "slot-v9",
+                 "sha256": "z" * 64},
+                {"state": "replaced", "version_id": "slot-v9",
+                 "sha256": "abc"},
+                {"state": "replaced", "version_id": "slot-v9"}):
+            with self.subTest(outcome=outcome["state"]):
+                self.assertIs(cli._signal_outcome_consumes(
+                    outcome, signal), False)
+        for state_name in ("idle", "suspended", "replaced"):
+            with self.subTest(complete=state_name):
+                self.assertIs(cli._signal_outcome_consumes(
+                    {"state": state_name, "version_id": "slot-v9",
+                     "sha256": "f" * 64}, signal), True)
+
+        class _FabricatedReader:
+            def read(self):
+                return {"state": "idle", "version_id": "slot-v9",
+                        "etag": '"%s"' % ("f" * 32), "sha256": None,
+                        "host_epoch": 1, "sequence": 9}
+
+        poll_outcome = slot.poll_once(_FabricatedReader())
+        self.assertEqual(poll_outcome["state"], "idle")
+        self.assertIsNone(poll_outcome["sha256"])
+        self.assertIs(cli._signal_outcome_consumes(poll_outcome, signal),
+                      False)
 
     def test_noncanonical_and_bad_json_are_invalid(self):
         s3 = FakeS3()
@@ -3221,6 +3253,62 @@ class BodyTimeoutReceipt403ReconciliationTests(unittest.TestCase):
                 self.assertIs(cli._signal_outcome_consumes(
                     result, self._signal_for(row)), False)
 
+    def test_guarded_reread_replacement_without_digest_stays_pending(self):
+        # MEDIA-3 (guarded): replacement-accrediting effective
+        # reads (idle, a valid new delivery) prove replacement
+        # ONLY with an accredited 64-hex digest AND a different
+        # valid version. An absent/invalid digest on a distinct
+        # valid version is pending BEFORE any replacement
+        # evaluation: blocked, no claim, no quarantine, gate
+        # keeps the rearm. (Complete replacements are covered by
+        # test_old_delivery_after_slot_moved_is_stale /
+        # test_guarded_reread_different_valid_version_is_replacement.)
+        def fresh_idle(row, sha256):
+            return {"state": "idle", "version_id": "slot-v9",
+                    "etag": '"%s"' % ("f" * 32), "sha256": sha256,
+                    "host_epoch": 1, "sequence": 9}
+
+        def fresh_delivery(row, sha256):
+            return slot.Delivery(
+                operation=dict(row.operation, operation_id="d" * 64),
+                version_id="slot-v9", etag='"%s"' % ("f" * 32),
+                sha256=sha256)
+
+        cases = [
+            ("idle-no-digest", lambda r: fresh_idle(r, None)),
+            ("idle-bad-digest", lambda r: fresh_idle(r, "z" * 64)),
+            ("idle-short-digest", lambda r: fresh_idle(r, "abc")),
+            ("replaced-no-digest", lambda r: fresh_delivery(r, None)),
+            ("replaced-bad-digest", lambda r: fresh_delivery(r, "z" * 64)),
+        ]
+        for label, make_fresh in cases:
+            with self.subTest(case=label):
+                s3 = FakeS3()
+                root = Path(tempfile.mkdtemp())
+                publish(s3, operation())
+                agent, _local, _clock, calls = make_agent(s3, root)
+                row = delivery(s3)
+                fresh = make_fresh(row)
+                agent.slot.read = lambda _f=fresh: _f
+                result = agent.process(row)
+                self.assertEqual(result["state"], "blocked")
+                self.assertIs(result["executed"], False)
+                self.assertIsNone(result["receipt"])
+                self.assertEqual(calls, [])
+                self.assertNotIn(slot.claim_key(HOST, OP), s3.objects)
+                self.assertNotIn(slot.receipt_key(HOST, OP), s3.objects)
+                self.assertEqual(
+                    list((root / "quarantine").iterdir()), [])
+                self.assertIs(cli._signal_outcome_consumes(
+                    result, self._signal_for(row)), False)
+                # The fabricated outcomes themselves also keep the
+                # rearm at the gate (no accredited digest).
+                self.assertIs(cli._signal_outcome_consumes(
+                    {"state": "idle", "version_id": "slot-v9",
+                     "sha256": fresh["sha256"]
+                     if type(fresh) is dict else fresh.sha256},
+                    self._signal_for(row)), False)
+
     def test_guarded_reread_exact_pair_processing_needs_quarantine(self):
         # ALTA-2: an invalid guarded re-read naming the EXACT
         # version+digest pair is processing ONLY with a confirmed
@@ -4617,6 +4705,82 @@ class StageRuntimeTests(unittest.TestCase):
         self.assertEqual(
             [p.name for p in self.h.releases.iterdir()
              if p.name.startswith(SHA + "-") or ".incoming" in p.name], [])
+
+    def _stage_prepare_then_reread_returns(self, make_fresh):
+        """Like _stage_prepare_then_reread_raises, but the
+        post-prepare re-read RETURNS ``make_fresh(row)`` (an idle
+        dict or a fabricated Delivery) instead of raising."""
+        self.h.publish()
+        executor = self.h.executor()
+        real_prepare = executor.prepare
+        holder = {}
+
+        def prepare_then_swap_read(op):
+            prepared = real_prepare(op)
+            row = holder["row"]
+
+            def read():
+                return make_fresh(row)
+
+            holder["agent"].slot.read = read
+            return prepared
+
+        executor.prepare = prepare_then_swap_read
+        publish(self.h.s3, self.h.operation())
+        agent, local, _, _ = make_agent(
+            self.h.s3, self.state_root, stage_executor=executor)
+        row = delivery(self.h.s3)
+        holder["row"] = row
+        holder["agent"] = agent
+        return agent, local, row
+
+    def test_slot_replacement_without_digest_after_prepare_pending(self):
+        # MEDIA-3 (post-prepare): an idle/replaced effective
+        # re-read after prepare naming a distinct valid version
+        # but carrying NO accredited digest (absent or non-hex)
+        # neither replaces nor processes: pending, preparation
+        # discarded, no claim, no quarantine, gate keeps rearm.
+        # (Complete replacement after prepare is
+        # test_slot_changed_during_prepare_never_claims_or_promotes.)
+        cases = [
+            ("idle-no-digest",
+             lambda r: {"state": "idle", "version_id": "slot-v9",
+                        "etag": '"%s"' % ("f" * 32), "sha256": None,
+                        "host_epoch": 1, "sequence": 9}),
+            ("idle-bad-digest",
+             lambda r: {"state": "suspended", "version_id": "slot-v9",
+                        "etag": '"%s"' % ("f" * 32), "sha256": "z" * 64,
+                        "host_epoch": 1, "sequence": 9}),
+            ("replaced-no-digest",
+             lambda r: slot.Delivery(
+                 operation=r.operation, version_id="slot-v9",
+                 etag='"%s"' % ("f" * 32), sha256=None)),
+        ]
+        for label, make_fresh in cases:
+            with self.subTest(case=label):
+                agent, local, row = \
+                    self._stage_prepare_then_reread_returns(make_fresh)
+                result = agent.process(row)
+                self.assertEqual(result["state"], "blocked")
+                self.assertIs(result["executed"], False)
+                self.assertIsNone(result["receipt"])
+                signal = {"host_id": HOST, "host_epoch": 1,
+                          "sequence": 1, "operation_id": OP,
+                          "version_id": row.version_id,
+                          "etag": row.etag, "sha256": row.sha256}
+                self.assertIs(cli._signal_outcome_consumes(
+                    result, signal), False)
+                self.assertNotIn(slot.claim_key(HOST, OP),
+                                 self.h.s3.objects)
+                self.assertNotIn(slot.receipt_key(HOST, OP),
+                                 self.h.s3.objects)
+                self.assertFalse(local.consumed(OP))
+                self.assertEqual(
+                    list((self.state_root / "quarantine").iterdir()), [])
+                self.assertEqual(
+                    [p.name for p in self.h.releases.iterdir()
+                     if p.name.startswith(SHA + "-")
+                     or ".incoming" in p.name], [])
 
     def test_slot_exact_invalid_after_prepare_needs_quarantine(self):
         # ALTA-2 (post-prepare): an exact-pair invalid re-read after

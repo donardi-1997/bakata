@@ -754,6 +754,34 @@ class BucketGuardMergeTests(unittest.TestCase):
         self.assertIn("MERGED_PASS_SHA256", section)
         self.assertLess(section.index("CONSERVED_AFTER_SHA256"),
                         section.index('echo "PASS'))
+        # ALTA-1 (dictamen fab88039): BOTH paths anchored+validated
+        # BEFORE the expediente is created (the attestation origin
+        # is anchored first in the anchor process, its content
+        # validated there -- an invalid origin means the expediente
+        # is never created); NO lexical normalization anywhere
+        # (".." components rejected, the exact argv path walked by
+        # descriptor is the single interpretation the fd-3 bridge
+        # opens); creation custody is verified ON the anchored
+        # descriptors; and the created identity's FIRST datum is
+        # the fstat of the directory opened immediately after
+        # mkdirat relative to the anchored parent (never a by-name
+        # stat first), cotejado against the parent entry read via
+        # getdents (scandir on a dup of the anchored parent).
+        self.assertNotIn("os.path.normpath", section)
+        self.assertIn('part in ("", ".", "..")', section)
+        self.assertLess(section.index("_anchored_parent(sys.argv[2])"),
+                        section.index("os.mkdir(base, 0o700"))
+        self.assertLess(section.index("_anchored_parent(sys.argv[1])"),
+                        section.index("os.mkdir(base, 0o700"))
+        self.assertIn("_custody(current)", section)
+        self.assertIn("_custody(parent_fd)", section)
+        self.assertIn("os.scandir(scan_fd)", section)
+        self.assertNotIn("os.stat(base", section)
+        self.assertLess(section.index("os.mkdir(base, 0o700"),
+                        section.index("created_fd = os.open(base"))
+        self.assertLess(section.index("info = os.fstat(created_fd)"),
+                        section.index(
+                            "_entry_inode(parent_fd, base) != info.st_ino"))
 
     @unittest.skipUnless(os.name == "posix",
                          "Deny shell procedure needs POSIX bash/aws stub")
@@ -873,7 +901,12 @@ class BucketGuardMergeTests(unittest.TestCase):
                      symlink_target=None, swap_at_get=None,
                      swap_target=None, swap_mode="symlink",
                      evidence_parent_symlink=False,
-                     swap_after_anchor=False):
+                     swap_after_anchor=False,
+                     attestation_symlink=False,
+                     attestation_parent_symlink=False,
+                     evidence_dotdot=False,
+                     attestation_dotdot=False,
+                     evidence_parent_mode=None):
             case = base / label
             case.mkdir()
             evidence = case / "evidence"
@@ -887,6 +920,11 @@ class BucketGuardMergeTests(unittest.TestCase):
                 repo = case / "repo"
                 (repo / ".git").mkdir(parents=True)
                 evidence = repo / "evidence"
+            if evidence_dotdot:
+                (case / "sub").mkdir()
+                evidence = case / "sub" / ".." / "evidence"
+            if evidence_parent_mode is not None:
+                os.chmod(case, evidence_parent_mode)
             if evidence_preexists:
                 evidence.mkdir()
             state = case / "policy.json"
@@ -907,6 +945,25 @@ class BucketGuardMergeTests(unittest.TestCase):
                                      ).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "window_end_utc": end.strftime("%Y-%m-%dT%H:%M:%SZ")}),
                 encoding="utf-8")
+            if attestation_symlink:
+                attestation.rename(case / "freeze-real.json")
+                attestation.symlink_to(case / "freeze-real.json")
+            if attestation_parent_symlink:
+                real_att = case / "real-att"
+                real_att.mkdir()
+                attestation.rename(real_att / "freeze.json")
+                (case / "linked-att").symlink_to(
+                    real_att, target_is_directory=True)
+                attestation = case / "linked-att" / "freeze.json"
+            if attestation_dotdot:
+                (case / "sub2").mkdir(exist_ok=True)
+                attestation = case / "sub2" / ".." / "freeze.json"
+            if evidence_parent_mode is not None:
+                att_dir = base / (label + "-att")
+                att_dir.mkdir()
+                moved = att_dir / "freeze.json"
+                attestation.rename(moved)
+                attestation = moved
             env = dict(os.environ)
             env["PATH"] = str(stub_bin) + os.pathsep + env.get("PATH", "")
             env["DENY_WINDOW_OWNER"] = "window-owner"
@@ -1185,6 +1242,84 @@ class BucketGuardMergeTests(unittest.TestCase):
         self.assertEqual([p.name for p in victim_dir.iterdir()],
                          ["keep.txt"])
         self.assertFalse((evidence.parent / "put-argument.txt").exists())
+        # (16) ALTA-1 (ronda 10): the attestation ORIGIN is invalid
+        # (symlink to an otherwise valid file, or under a symlinked
+        # parent): BOTH routes are anchored+validated BEFORE any
+        # creation -- the expediente is NOT created, zero aws
+        # calls, zero puts, nothing written anywhere.
+        for label, kwargs in (
+                ("attestation-symlinked", {"attestation_symlink": True}),
+                ("attestation-parent-symlink",
+                 {"attestation_parent_symlink": True})):
+            with self.subTest(invalid_origin=label):
+                result, evidence, calls = run_case(
+                    label, expire_before=False, expire_on_reread=False,
+                    **kwargs)
+                self.assertNotEqual(result.returncode, 0,
+                                    result.stdout + result.stderr)
+                self.assertEqual(calls, "")
+                self.assertNotIn("put-bucket-policy", calls)
+                self.assertFalse(evidence.exists())
+                self.assertFalse((evidence.parent / "put-argument.txt"
+                                  ).exists())
+        # (17) ALTA-1 (ronda 10): ".." components are REJECTED in
+        # both routes (no lexical normalization: a component the
+        # old normpath would have eliminated never escapes the
+        # O_NOFOLLOW walk) -- expediente NOT created (for the
+        # evidence route), zero aws calls.
+        result, evidence, calls = run_case(
+            "evidence-dotdot", expire_before=False,
+            expire_on_reread=False, evidence_dotdot=True)
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assertEqual(calls, "")
+        self.assertFalse(evidence.exists())
+        result, evidence, calls = run_case(
+            "attestation-dotdot", expire_before=False,
+            expire_on_reread=False, attestation_dotdot=True)
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assertEqual(calls, "")
+        self.assertFalse(evidence.exists())
+        # (18) ALTA-1 (ronda 10): an evidence parent WITHOUT local
+        # custody (world-writable, non-sticky, created as 0777) is
+        # rejected ON ITS ANCHORED DESCRIPTOR before creation:
+        # expediente NOT created, zero aws calls.
+        result, evidence, calls = run_case(
+            "evidence-parent-custody", expire_before=False,
+            expire_on_reread=False, evidence_parent_mode=0o777)
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assertEqual(calls, "")
+        self.assertNotIn("put-bucket-policy", calls)
+        self.assertFalse(evidence.exists())
+        # (19) ALTA-1 (ronda 10, ventana mkdirat->primera identidad
+        # en la frontera de proceso): the python3 wrapper substitutes
+        # the just-created expediente by a SYMLINK right after the
+        # anchor process returns -- i.e. in the window between the
+        # mkdirat/accreditation inside the anchor and any later
+        # by-name use. The fd-3 bridge reception fstat coteja
+        # against the identity captured from the OPENED directory:
+        # zero aws calls, zero puts, victim dir untouched, no write
+        # through the link. (The in-process mkdirat->openat instant
+        # itself is narrowed to adjacent syscalls relative to the
+        # custody-checked anchored parent; see the documented
+        # residual window in the procedure prose.)
+        result, evidence, calls = run_case(
+            "swapped-in-creation-window", expire_before=False,
+            expire_on_reread=False, swap_after_anchor=True)
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assertEqual(calls, "")
+        self.assertNotIn("put-bucket-policy", calls)
+        self.assertTrue(evidence.is_symlink())
+        self.assertIn("identidad capturada", result.stdout)
+        victim_dir = evidence.parent / "victim-dir"
+        self.assertEqual([p.name for p in victim_dir.iterdir()],
+                         ["keep.txt"])
+        self.assertEqual(
+            (evidence.parent / "victim.txt").read_text(encoding="utf-8"),
+            "victim-content\n")
 
 
 if __name__ == "__main__":
