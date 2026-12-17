@@ -406,48 +406,27 @@ def write_text_atomic(target, text):
 
 @contextlib.contextmanager
 def file_lock(path, timeout=60.0):
+    """Shared filesystem directory mutex, including Windows/WSL DrvFS.
+
+    Never steal a lock on timeout: a crashed owner requires offline recovery.
+    All writers must use this protocol; mixed versions are unsupported.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    handle = open(path, "a+b")
+    guard = path.with_name(path.name + ".mutex")
     deadline = time.monotonic() + timeout
+    while True:
+        try:
+            guard.mkdir()
+            break
+        except FileExistsError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("directory mutex timeout")
+            time.sleep(0.05)
     try:
-        if os.name == "nt":
-            import msvcrt
-
-            if path.stat().st_size == 0:
-                handle.write(b"0")
-                handle.flush()
-            handle.seek(0)
-            while True:
-                try:
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError(f"lock timeout: {path}")
-                    time.sleep(0.05)
-            try:
-                yield
-            finally:
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            while True:
-                try:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except OSError:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError(f"lock timeout: {path}")
-                    time.sleep(0.05)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        yield
     finally:
-        handle.close()
+        guard.rmdir()
 
 
 def message_filename(message):
