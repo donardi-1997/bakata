@@ -1,4 +1,5 @@
 """Manual Windows/WSL synthetic stress probe; never uses operational BAB."""
+import argparse
 import json
 import subprocess
 import sys
@@ -10,6 +11,7 @@ from pathlib import Path
 
 import bab
 import bbr
+import bbr_fs
 
 WORKER = """
 import sys, json, time
@@ -99,9 +101,18 @@ def run_round(folder, mode, scripts, linux_scripts):
 
 def main():
     require(sys.platform=="win32", "run from Windows Python")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--temp-root", type=Path, default=Path.home(),
+                        help="Existing shared Windows directory for synthetic fixtures")
+    args = parser.parse_args()
+    parent = bbr_fs.check_path(args.temp_root)
+    require(parent.is_dir(), "temporary parent must exist")
     scripts = Path(__file__).resolve().parent
     linux_scripts = wslpath(scripts)
-    with tempfile.TemporaryDirectory(prefix="bbr-cross-os-", dir=Path.home()) as tmp:
+    with tempfile.TemporaryDirectory(prefix="bbr-cross-os-", dir=parent) as tmp:
+        bab.validate_root(Path(tmp))
+        subprocess.run(["wsl", "--exec", "test", "-d", wslpath(Path(tmp))],
+                       check=True, timeout=20)
         for mode in ("import", "publish"):
             for i in range(20):
                 run_round(Path(tmp)/f"{mode}-{i}", mode, scripts, linux_scripts)
