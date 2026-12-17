@@ -26,6 +26,15 @@ def validate_export_text(text):
     bab.assert_no_secrets(normalized)
 
 
+# Remote status vocabulary is intentionally independent of local free text.
+EXPORT_STATUS = {
+    "response": ("Response available", "Local response recorded"),
+    "ack": ("Acknowledged", "Local acknowledgement recorded"),
+    "blocker": ("Blocked", "Local blocker recorded"),
+    "handoff": ("Handoff available", "Local handoff recorded"),
+}
+
+
 def prepare_reply(root, *, request_id, reply_id):
     root = bab.validate_root(bbr_fs.check_tree(Path(root)))
     for value in (request_id, reply_id):
@@ -56,11 +65,12 @@ def prepare_reply(root, *, request_id, reply_id):
         "correlation_id": reply["correlation_id"],
         "sender": "A2", "recipient": "A0",
         "type": reply["type"], "timestamp": reply["timestamp"],
-        "subject": reply["subject"], "content": reply["content"],
+        "subject": EXPORT_STATUS[reply["type"]][0],
+        "content": EXPORT_STATUS[reply["type"]][1],
     }
     bab.assert_no_secrets("\n".join(payload.values()))
     for field in ("subject", "content"):
         validate_export_text(payload[field])
-    # This is a preview, not clearance to disclose. Human review is
-    # mandatory because heuristic secret detection cannot detect all PII.
+    # Local free text never enters the remote payload. Review the exact
+    # remaining metadata and fixed status before approving publication.
     return {"status": "review-required", "payload": payload}
