@@ -97,16 +97,16 @@ class ServeTests(unittest.TestCase):
         self.assertEqual(self.launched, [])
         self.assertEqual(self.sleeps, [])
 
-    def test_stop_between_launches_is_immediate(self):
-        checks = []
-
+    def test_stop_prevents_the_next_pass(self):
+        # Concurrent semantics: a stop prevents NEW passes/launches; the
+        # admitted batch of the current pass completes and is reported.
         def stop():
-            checks.append(len(self.launched))
-            return len(self.launched) >= 1
+            return len(self.launched) >= 2
 
         result = self.serve(stop=stop)
         self.assertEqual(result["status"], "stopped")
-        self.assertEqual([item["agent"] for item in result["launched"]], ["A1"])
+        self.assertEqual(result["passes"], 1)
+        self.assertEqual([item["agent"] for item in result["launched"]], ["A1", "A2"])
 
     def test_rejected_launch_is_retried_in_the_next_pass(self):
         attempts = []
@@ -132,7 +132,7 @@ class WorkerIntegrationTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        bab.init_bus(self.root, agents=["A0", "A2", "A4"])
+        bab.init_bus(self.root, agents=["A0", "A2", "A4", "A5"])
 
     def deliver(self, request_id, recipient, mtype="request"):
         message = {
@@ -178,26 +178,26 @@ class WorkerIntegrationTests(unittest.TestCase):
         self.assertEqual(sorted(agent for agent, _ in launches), ["A2", "A4"])
         self.assertEqual(result["launched_count"], 2)
 
-    def test_worker_launcher_uses_the_real_cycle_contract(self):
+    def test_worker_launcher_dispatches_per_request_and_agent(self):
         calls = []
 
-        def cycle(root, **kwargs):
-            calls.append((root, kwargs))
-            return {"status": "cycle-complete"}
+        def dispatch(root, request_id, **kwargs):
+            calls.append((root, request_id, kwargs))
+            return {"status": "process-exited"}
 
         launcher = scheduler.worker_launcher(
-            "root", cli="cli", session="ses", model="model", cycle=cycle)
+            "root", cli="cli", session="ses", model="model", dispatch=dispatch)
         self.assertTrue(launcher("A2", "req-1"))
         self.assertEqual(calls[0][0], "root")
-        self.assertTrue(calls[0][1]["apply"])
-        self.assertTrue(calls[0][1]["dispatch_enabled"])
-        self.assertTrue(calls[0][1]["publish_structured"])
+        self.assertEqual(calls[0][1], "req-1")
+        self.assertEqual(calls[0][2]["agent"], "A2")
+        self.assertTrue(calls[0][2]["apply"])
 
-    def test_worker_launcher_reports_non_complete_cycle(self):
-        for result in ({"status": "stopped"}, {}, None, {"status": 7}):
+    def test_worker_launcher_reports_non_dispatched_status(self):
+        for result in ({"status": "stopped"}, {"status": "already-attempted"}, {}, None, {"status": 7}):
             launcher = scheduler.worker_launcher(
                 "root", cli="cli", session="ses", model="model",
-                cycle=lambda root, **kwargs: result)
+                dispatch=lambda root, request_id, **kwargs: result)
             if not isinstance(result, dict) or not isinstance(result.get("status"), str):
                 with self.assertRaises(ValueError):
                     launcher("A2", "req-1")
@@ -223,7 +223,7 @@ class WorkerIntegrationTests(unittest.TestCase):
                                              "error": "RuntimeError"}])
         self.assertEqual(result["launched_count"], 1)
 
-    def test_stop_wins_mid_cycle_and_launch_never_publishes(self):
+    def test_stop_ends_the_loop_and_launch_never_publishes(self):
         self.deliver(REQ_A2, "A2")
         self.deliver(REQ_A4, "A4")
         launched = []
@@ -237,11 +237,53 @@ class WorkerIntegrationTests(unittest.TestCase):
         result = scheduler.serve_worker(
             self.root, launcher=launcher,
             stop=lambda: (self.root / "bbr.stop").exists(),
-            passes=1, sleep=lambda seconds: None)
-        self.assertEqual(launched, ["A2"])  # A4 never launched after the stop
+            passes=3, sleep=lambda seconds: None)
+        # The admitted batch completes; no further pass starts.
+        self.assertEqual(sorted(launched), ["A2", "A4"])
+        self.assertEqual(result["passes"], 1)
         self.assertEqual(result["status"], "stopped")
         # Dispatch is not publication: export stays independent and untouched.
         self.assertFalse((self.root / "bbr-exports").exists())
+
+    def test_other_agents_are_served_while_a4_keeps_running(self):
+        # The real complaint from A0's review: a long execution for one agent
+        # must not block the others (no batch barrier, no synchronous queue).
+        import threading
+        self.deliver(REQ_A2, "A2")
+        self.deliver(REQ_A4, "A4")
+        self.deliver("55555555-5555-4555-8555-555555555555", "A5")
+        a4_started = threading.Event()
+        release_a4 = threading.Event()
+        others_done = threading.Event()
+        finished = []
+
+        def launcher(agent, request_id):
+            if agent == "A4":
+                a4_started.set()
+                release_a4.wait(10)
+                finished.append("A4")
+                return True
+            if not a4_started.wait(10):
+                raise AssertionError("A4 never started")
+            finished.append(agent)
+            if {"A2", "A5"} <= set(finished):
+                others_done.set()
+            return True
+
+        holder = {}
+        thread = threading.Thread(target=lambda: holder.update(
+            result=scheduler.serve_worker(
+                self.root, launcher=launcher, stop=lambda: False, passes=1,
+                sleep=lambda seconds: None)))
+        thread.start()
+        self.assertTrue(others_done.wait(10), "A2/A5 must finish while A4 is still blocked")
+        self.assertFalse(release_a4.is_set())
+        self.assertNotIn("A4", finished)
+        release_a4.set()
+        thread.join(15)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(sorted(finished), ["A2", "A4", "A5"])
+        self.assertEqual(holder["result"]["launched_count"], 3)
 
     def test_serve_worker_respects_stop(self):
         self.deliver(REQ_A2, "A2")

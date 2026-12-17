@@ -86,6 +86,14 @@ def serve(root, *, state, launch, stop, passes, sleep,
                                  ("stop", stop), ("sleep", sleep)):
         if not callable(callable_value):
             raise ValueError("Scheduler dependency must be callable: " + name)
+    from concurrent.futures import ThreadPoolExecutor
+
+    def guarded(item):
+        try:
+            return item, bool(launch(item["agent"], item["request_id"])), None
+        except Exception as exc:  # one agent must never stop the others
+            return item, False, type(exc).__name__
+
     launched = []
     errors = []
     seen = set()
@@ -97,22 +105,29 @@ def serve(root, *, state, launch, stop, passes, sleep,
             break
         current = state()
         admitted = plan(current, max_per_agent=max_per_agent, max_global=max_global)
+        pending = []
         for item in admitted["launch"]:
             if stop():
                 stopped = True
                 break
             if item["request_id"] in seen:
                 continue
-            try:
-                accepted = launch(item["agent"], item["request_id"])
-            except Exception as exc:  # one agent must never stop the others
-                errors.append({"agent": item["agent"],
-                               "request_id": item["request_id"],
-                               "error": type(exc).__name__})
-                continue
-            if accepted:
-                seen.add(item["request_id"])
-                launched.append(dict(item))
+            pending.append(item)
+        if pending:
+            # Concurrent, bounded by the same global cap: a long execution for
+            # one agent never blocks the others. A stop prevents NEW launches;
+            # already admitted ones finish and are reported.
+            with ThreadPoolExecutor(max_workers=max_global) as pool:
+                futures = [pool.submit(guarded, item) for item in pending]
+                for future in futures:
+                    item, accepted, error = future.result()
+                    if error is not None:
+                        errors.append({"agent": item["agent"],
+                                       "request_id": item["request_id"],
+                                       "error": error})
+                    elif accepted:
+                        seen.add(item["request_id"])
+                        launched.append(dict(item))
         passes_run += 1
         if stopped or index + 1 == passes:
             break
@@ -122,24 +137,24 @@ def serve(root, *, state, launch, stop, passes, sleep,
             "launched_count": len(launched), "errors": errors}
 
 
-def worker_launcher(root, *, cli, session, model, cycle=None):
-    """Adapter that uses the real ``bbr_worker.cycle`` as the launch callable.
+def worker_launcher(root, *, cli, session, model, dispatch=None):
+    """Per-request dispatch adapter: agent and request_id are both honoured.
 
-    The cycle keeps its own custody and one-launch-per-pass rule; this adapter
-    only reports whether the cycle completed. It never publishes by itself
-    (export stays independent) and never replaces the installed Worker.
+    It uses ``bbr_opencode.dispatch`` (one request, one agent) instead of the
+    batch ``bbr_worker.cycle``, so the batch barrier no longer applies. It
+    never publishes by itself (export stays independent) and never replaces
+    the installed Worker.
     """
-    if cycle is None:
-        import bbr_worker
-        cycle = bbr_worker.cycle
+    if dispatch is None:
+        import bbr_opencode
+        dispatch = bbr_opencode.dispatch
 
     def launch(agent, request_id):
-        result = cycle(root, cli=cli, session=session, model=model,
-                       apply=True, dispatch_enabled=True,
-                       publish_structured=True)
+        result = dispatch(root, request_id, cli=cli, session=session,
+                          model=model, apply=True, agent=agent)
         if not isinstance(result, dict) or not isinstance(result.get("status"), str):
-            raise ValueError("Unexpected worker cycle result")
-        return result["status"] == "cycle-complete"
+            raise ValueError("Unexpected dispatch result")
+        return result["status"] == "process-exited"
 
     return launch
 

@@ -195,6 +195,16 @@ class EndToEndCycleTests(unittest.TestCase):
         self.assertEqual(self.publish(reply)["status"], "already-published")
         self.assertEqual(self.posts, 1)
 
+    def test_multiple_replies_per_request_publish_independently(self):
+        first = self.reply()
+        second = self.reply(reply_id="12345678-1234-4234-8234-123456789abf",
+                            content="Second synthetic reply")
+        self.assertEqual(self.publish(first)["status"], "published")
+        self.assertEqual(self.publish(second)["status"], "published")
+        self.assertEqual(self.posts, 2)
+        self.assertEqual(self.publish(first)["status"], "already-published")
+        self.assertEqual(self.posts, 2)
+
     def test_duplicate_remote_comments_require_review(self):
         first = self.reply()
         self.publish(first)
