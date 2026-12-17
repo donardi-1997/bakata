@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "96f8d26c522c789aee678029942572894a4a2984508fedc00b98baf45bfa3eb6",
+  "ci_workflow_sha256": "d6cd168636fc7ac45218900bd1ba89446df62fe415e621120b72b73a23e41726",
   "required_steps": [
     "Provision pinned CI test cryptography",
     "Installed runtime wrapper — native isolated transaction and rollback",
@@ -88,11 +88,12 @@
     "Upload verified inactive catalog census package",
     "Validate CI-only BuildKit cache configuration",
     "Prepare public storefront configuration",
-    "Prepare published shipping-policy fixture"
+    "Prepare published shipping-policy fixture",
+    "BBR offline identity, custody and BAB concurrency"
   ],
   "nightly_steps": [
     "Lighthouse diagnostic report"
   ],
-  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. BAO contracts and offline acceptance fixtures, BSS offline preflight/proposal tests, Mercado Pago signed inbox worker contracts, the disposable MariaDB inbox test, the pinned-plugin WooCommerce reconciliation runtime test, the canonical lock setup for isolated snapshot drills, and Dropi broker CA/bootstrap/renewal plus production-overlay rollback contracts are required. The reconciliation runtime uses only synthetic data with the plugin and gateway inactive, blocks HTTP/mail, and does not accept Blocks or HPOS compatibility. BSS tests make no AWS calls and apply no policies. Dropi PKI tests use ephemeral local keys only; no AWS APIs, production credentials or Dropi calls. Update only with explicit coverage review; nightly diagnostics are not merge gates. Census release export adds a source-bound, inactive ZIP and receipt to both validation lanes without deployment authority or removal of required steps. Eight-lane candidate preserves all required steps and regenerates local scheduler and browser fixtures. Session catalog range validation adds PHP lint, synthetic checkpoint and authorization tests, JavaScript syntax and Playwright checks within existing bridge and visible-catalog steps in both lanes; no required steps removed.",
+  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. BAO contracts and offline acceptance fixtures, BSS offline preflight/proposal tests, Mercado Pago signed inbox worker contracts, the disposable MariaDB inbox test, the pinned-plugin WooCommerce reconciliation runtime test, the canonical lock setup for isolated snapshot drills, and Dropi broker CA/bootstrap/renewal plus production-overlay rollback contracts are required. The reconciliation runtime uses only synthetic data with the plugin and gateway inactive, blocks HTTP/mail, and does not accept Blocks or HPOS compatibility. BSS tests make no AWS calls and apply no policies. Dropi PKI tests use ephemeral local keys only; no AWS APIs, production credentials or Dropi calls. Update only with explicit coverage review; nightly diagnostics are not merge gates. Census release export adds a source-bound, inactive ZIP and receipt to both validation lanes without deployment authority or removal of required steps. Eight-lane candidate preserves all required steps and regenerates local scheduler and browser fixtures. Session catalog range validation adds PHP lint, synthetic checkpoint and authorization tests, JavaScript syntax and Playwright checks within existing bridge and visible-catalog steps in both lanes; no required steps removed. BBR adds one mandatory offline regression step in both parallel and serial offline contracts; all prior steps and topology preserved.",
   "ci_topology": "foundation-eight-v2"
 }
