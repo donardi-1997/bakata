@@ -172,6 +172,27 @@ class MutexTests(unittest.TestCase):
         self.parent.rename(moved)
         moved.rename(self.parent)
 
+    @unittest.skipUnless(os.name == "posix", "POSIX descriptor traversal")
+    def test_linked_ancestor_rejected(self):
+        alias = self.parent.with_name("alias")
+        alias.symlink_to(self.parent, target_is_directory=True)
+        nested = self.parent / "nested"
+        nested.mkdir()
+        lock = alias / "nested" / self.lock.name
+        with self.assertRaises(OSError):
+            with bab.file_lock(lock):
+                self.fail("entered through linked ancestor")
+        self.assertEqual(list(nested.iterdir()), [])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX descriptor traversal")
+    def test_linked_parent_rejected(self):
+        alias = self.parent.with_name("alias")
+        alias.symlink_to(self.parent, target_is_directory=True)
+        with self.assertRaises(OSError):
+            with bab.file_lock(alias / self.lock.name):
+                self.fail("entered through linked parent")
+        self.assertFalse(self.guard.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
