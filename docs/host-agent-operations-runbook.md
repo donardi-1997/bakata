@@ -665,7 +665,9 @@ recibo (corre en WSL/Linux).
 
 Rollback de una instalación inerte (verifica nombre, manifiesto,
 recibo de instalación y hashes antes de borrar; conserva un registro
-en `<destdir>/opt/.bakata-host-agent-rollbacks/`; retira el enlace
+único por rollback —nombre con timestamp/pid/contador, nunca
+sobrescribe históricos— en
+`<destdir>/opt/.bakata-host-agent-rollbacks/`; retira el enlace
 `current` solo si apunta a ese directorio):
 
 ```bash

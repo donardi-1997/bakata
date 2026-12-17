@@ -66,6 +66,11 @@ FORBIDDEN_BASENAMES = frozenset({
     ".env", "signal.json", "consumed-signal.json", "poller-signal.json",
     "id_rsa", "id_ed25519",
 })
+WINDOWS_INVALID_CHARS = frozenset('<>:"/\\|?*')
+WINDOWS_RESERVED_STEMS = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"{prefix}{number}" for prefix in ("COM", "LPT") for number in range(1, 10)}
+)
 
 
 class PackageError(ValueError):
@@ -104,6 +109,21 @@ def _parse_json(raw: bytes, error: str):
         raise PackageError(error) from None
 
 
+def _component_safe(part) -> bool:
+    """A single POSIX path component that is also safe on Windows."""
+    if not isinstance(part, str) or not part or part in {".", ".."}:
+        return False
+    if part[-1] in {" ", "."}:
+        return False
+    if any(
+        char in WINDOWS_INVALID_CHARS or ord(char) < 0x20 or ord(char) == 0x7F
+        for char in part
+    ):
+        return False
+    stem = part.split(".", 1)[0].upper().rstrip(" .")
+    return stem not in WINDOWS_RESERVED_STEMS
+
+
 def _path_allowed(name) -> bool:
     if (
         not isinstance(name, str)
@@ -115,7 +135,7 @@ def _path_allowed(name) -> bool:
     ):
         return False
     parts = name.split("/")
-    if any(part in {"", ".", ".."} for part in parts):
+    if any(not _component_safe(part) for part in parts):
         return False
     if any(part in {"__pycache__", ".git"} for part in parts):
         return False
@@ -127,6 +147,53 @@ def _path_allowed(name) -> bool:
             base.endswith(".service") or base.endswith(".path")
         )
     return PurePosixPath(name).suffix.lower() in {".py", ".md"}
+
+
+def _safe_join(base: Path, name: str, *, create_parents: bool) -> Path:
+    """Join ``name`` under ``base`` after containment checks.
+
+    Rejects escapes (``..``, drive/colon components, backslashes,
+    symlinked ancestors) before creating any directory or opening the
+    destination. The destination may not exist yet: containment is
+    proven against the resolved deepest existing ancestor.
+    """
+    base_resolved = base.resolve()
+    parts = PurePosixPath(name).parts
+    if not parts or any(not _component_safe(part) for part in parts):
+        raise PackageError("path-escapes-staging")
+    current = base_resolved
+    for part in parts[:-1]:
+        current = current / part
+        if current.is_symlink():
+            raise PackageError("path-escapes-staging")
+        if current.exists():
+            if not current.is_dir():
+                raise PackageError("path-escapes-staging")
+        elif create_parents:
+            current.mkdir()
+            if current.is_symlink():
+                raise PackageError("path-escapes-staging")
+    destination = current / parts[-1]
+    if destination.is_symlink():
+        raise PackageError("path-escapes-staging")
+    ancestor = current
+    while not ancestor.exists():
+        ancestor = ancestor.parent
+    resolved_ancestor = ancestor.resolve()
+    if (
+        resolved_ancestor != base_resolved
+        and base_resolved not in resolved_ancestor.parents
+    ):
+        raise PackageError("path-escapes-staging")
+    resolved_destination = resolved_ancestor.joinpath(
+        *destination.relative_to(ancestor).parts
+    )
+    if (
+        resolved_destination == base_resolved
+        or base_resolved not in resolved_destination.parents
+    ):
+        raise PackageError("path-escapes-staging")
+    return destination
 
 
 def _git(root: Path, *args, timeout: int = 60):
@@ -263,9 +330,7 @@ def _validate_internal_manifest(manifest) -> list:
     ):
         raise PackageError("manifest-source-commit-invalid")
     tree = manifest["source_tree"]
-    if tree is not None and (
-        not isinstance(tree, str) or not COMMIT.fullmatch(tree)
-    ):
+    if not isinstance(tree, str) or not COMMIT.fullmatch(tree):
         raise PackageError("manifest-source-tree-invalid")
     if manifest["build"] != BUILD_META:
         raise PackageError("manifest-build-invalid")
@@ -288,7 +353,7 @@ def _validate_internal_manifest(manifest) -> list:
             raise PackageError("manifest-files-invalid")
         if not isinstance(row["sha256"], str) or not SHA256.fullmatch(row["sha256"]):
             raise PackageError("manifest-files-invalid")
-        if row["mode"] not in MODES:
+        if not isinstance(row["mode"], str) or row["mode"] not in MODES:
             raise PackageError("manifest-files-invalid")
         paths.append(row["path"])
     if paths != sorted(paths) or len(paths) != len(set(paths)):
@@ -322,7 +387,7 @@ def _validate_external_manifest(
     name = artifact["name"]
     if (
         not isinstance(name, str)
-        or not name
+        or not _component_safe(name)
         or name != PurePosixPath(name).name
         or "/" in name
         or "\\" in name
@@ -334,7 +399,10 @@ def _validate_external_manifest(
         or artifact["sha256"] != package_sha256
     ):
         raise PackageError("package-digest-mismatch")
-    if artifact["manifest_sha256"] != _digest(internal_bytes):
+    if (
+        not isinstance(artifact["manifest_sha256"], str)
+        or artifact["manifest_sha256"] != _digest(internal_bytes)
+    ):
         raise PackageError("external-manifest-mismatch")
     if (
         type(artifact["file_count"]) is not int
@@ -353,6 +421,8 @@ def _read_bundle(raw: bytes):
     package_sha256 = _digest(raw)
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            if archive.comment != b"":
+                raise PackageError("archive-comment-invalid")
             infos = archive.infolist()
             if len(infos) > MAX_FILES + 1 or not infos:
                 raise PackageError("archive-members-invalid")
@@ -365,13 +435,21 @@ def _read_bundle(raw: bytes):
             total = 0
             for info in infos:
                 name = info.filename
+                # Exactly the header the builder writes: no archive or
+                # per-entry comment, no extra field, canonical flags
+                # (UTF-8 bit only for non-ASCII names).
+                expected_flags = 0x00 if name.isascii() else 0x800
                 if (
                     info.is_dir()
                     or info.orig_filename != name
                     or info.create_system != 3
+                    or info.create_version != 20
+                    or info.extract_version != 20
+                    or info.flag_bits != expected_flags
+                    or info.extra != b""
+                    or info.comment != b""
                     or tuple(info.date_time) != FIXED_DATE_TIME
                     or info.compress_type != zipfile.ZIP_STORED
-                    or info.flag_bits & 1
                     or "\\" in name
                 ):
                     raise PackageError("archive-member-unsafe")
@@ -381,6 +459,8 @@ def _read_bundle(raw: bytes):
                 mode_value = stat.S_IMODE(perm)
                 if mode_value not in MODES.values():
                     raise PackageError("archive-member-unsafe")
+                if name == MANIFEST_NAME and mode_value != 0o644:
+                    raise PackageError("manifest-mode-mismatch")
                 limit = (
                     MAX_MANIFEST_BYTES
                     if name == MANIFEST_NAME
@@ -444,6 +524,8 @@ def _read_file_bounded(path: Path, limit: int, error: str) -> bytes:
 
 
 def _check_output_path(repository_root: Path, path: Path) -> Path:
+    if not _component_safe(path.name):
+        raise PackageError("unsafe-output")
     if path.is_symlink() or path.exists():
         raise PackageError("unsafe-output")
     parent = path.parent
@@ -493,7 +575,7 @@ def build_package(
         manifest_output = Path(str(output) + ".manifest.json")
     else:
         manifest_output = Path(manifest_output)
-    if not COMMIT.fullmatch(source_commit or ""):
+    if not isinstance(source_commit, str) or not COMMIT.fullmatch(source_commit):
         raise PackageError("source-commit-invalid")
     if repository_root.is_symlink() or not repository_root.is_dir():
         raise PackageError("unsafe-repository-root")
@@ -515,6 +597,13 @@ def build_package(
             mode_str, content = entries[name]
             info = zipfile.ZipInfo(name, FIXED_DATE_TIME)
             info.create_system = 3
+            info.create_version = 20
+            info.extract_version = 20
+            info.flag_bits = 0
+            info.volume = 0
+            info.internal_attr = 0
+            info.extra = b""
+            info.comment = b""
             info.compress_type = zipfile.ZIP_STORED
             info.external_attr = (stat.S_IFREG | MODES[mode_str]) << 16
             archive.writestr(info, content)
@@ -570,13 +659,19 @@ def _verified(
     raw = _read_file_bounded(artifact, MAX_ARCHIVE_BYTES, "unsafe-artifact")
     actual_sha = _digest(raw)
     if expected_package_sha256 is not None:
-        if not SHA256.fullmatch(expected_package_sha256 or ""):
+        if (
+            not isinstance(expected_package_sha256, str)
+            or not SHA256.fullmatch(expected_package_sha256)
+        ):
             raise PackageError("package-digest-invalid")
         if actual_sha != expected_package_sha256:
             raise PackageError("package-digest-mismatch")
     report, contents, manifest_bytes, internal = _read_bundle(raw)
     if expected_source_commit is not None:
-        if not COMMIT.fullmatch(expected_source_commit or ""):
+        if (
+            not isinstance(expected_source_commit, str)
+            or not COMMIT.fullmatch(expected_source_commit)
+        ):
             raise PackageError("source-commit-invalid")
         if report["source_commit"] != expected_source_commit:
             raise PackageError("source-commit-mismatch")
@@ -640,21 +735,21 @@ def _verify_units(unit_paths) -> dict:
 def _extract(staging: Path, contents: dict, rows: list,
              manifest_bytes: bytes, receipt: dict) -> list:
     modes = {row["path"]: row["mode"] for row in rows}
-    written_dirs = {staging}
+    staging_resolved = staging.resolve()
+    written_dirs = {staging_resolved}
     unit_paths = []
     ordered = sorted(contents.items())
     ordered.append((MANIFEST_NAME, manifest_bytes))
     for name, content in ordered:
-        destination = staging.joinpath(*PurePosixPath(name).parts)
-        parent = destination.parent
-        if parent not in written_dirs:
-            parent.mkdir(parents=True, exist_ok=True)
-            cursor = parent
-            while cursor != staging.parent:
-                written_dirs.add(cursor)
-                if cursor == staging:
-                    break
-                cursor = cursor.parent
+        # Containment is proven (and parents created) before opening
+        # the destination; an escaping name aborts without writing.
+        destination = _safe_join(staging, name, create_parents=True)
+        cursor = destination.parent
+        while True:
+            written_dirs.add(cursor)
+            if cursor == staging_resolved or cursor.parent == cursor:
+                break
+            cursor = cursor.parent
         _write_exclusive(destination, content, 0o644)
         mode_str = modes.get(name, "0644")
         try:
@@ -663,7 +758,9 @@ def _extract(staging: Path, contents: dict, rows: list,
             pass
         if name.startswith(PREFIX + "systemd/"):
             unit_paths.append(destination)
-    receipt_path = staging / INSTALL_RECEIPT_NAME
+    receipt_path = _safe_join(
+        staging, INSTALL_RECEIPT_NAME, create_parents=False
+    )
     _write_exclusive(receipt_path, _canonical(receipt))
     try:
         receipt_path.chmod(0o600)
@@ -835,17 +932,44 @@ def _parse_installed_receipt(raw: bytes) -> dict:
         raise PackageError("rollback-receipt-invalid")
     if receipt["schema"] != INSTALL_RECEIPT_SCHEMA:
         raise PackageError("rollback-receipt-invalid")
-    if not COMMIT.fullmatch(receipt["source_commit"] or ""):
+    if (
+        not isinstance(receipt["source_commit"], str)
+        or not COMMIT.fullmatch(receipt["source_commit"])
+    ):
         raise PackageError("rollback-receipt-invalid")
-    if not SHA256.fullmatch(receipt["package_sha256"] or ""):
+    if (
+        not isinstance(receipt["package_sha256"], str)
+        or not SHA256.fullmatch(receipt["package_sha256"])
+    ):
         raise PackageError("rollback-receipt-invalid")
-    if not SHA256.fullmatch(receipt["manifest_sha256"] or ""):
+    if (
+        not isinstance(receipt["manifest_sha256"], str)
+        or not SHA256.fullmatch(receipt["manifest_sha256"])
+    ):
         raise PackageError("rollback-receipt-invalid")
     if type(receipt["file_count"]) is not int or receipt["file_count"] < 1:
         raise PackageError("rollback-receipt-invalid")
     if not isinstance(receipt["target_name"], str):
         raise PackageError("rollback-receipt-invalid")
     return receipt
+
+
+def _write_rollback_record(records_dir: Path, target_name: str, record: dict) -> Path:
+    """Write one exclusive, unique rollback record; never overwrite."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    payload = _canonical(record)
+    for counter in range(1000):
+        candidate = records_dir / (
+            f"{target_name}.{stamp}-{os.getpid()}-{counter}.json"
+        )
+        try:
+            _write_exclusive(candidate, payload)
+        except FileExistsError:
+            continue
+        except OSError:
+            raise PackageError("rollback-record-failed") from None
+        return candidate
+    raise PackageError("rollback-record-failed")
 
 
 def rollback_install(destdir: Path, target) -> dict:
@@ -922,19 +1046,18 @@ def rollback_install(destdir: Path, target) -> dict:
     for path, row in expected_files.items():
         if row is None:
             continue
+        destination = _safe_join(
+            resolved_target, path, create_parents=False
+        )
         data = _read_file_bounded(
-            resolved_target.joinpath(*PurePosixPath(path).parts),
+            destination,
             MAX_FILE_BYTES,
             "rollback-content-mismatch",
         )
         if len(data) != row["bytes"] or _digest(data) != row["sha256"]:
             raise PackageError("rollback-content-mismatch")
         if os.name == "posix":
-            mode_value = stat.S_IMODE(
-                resolved_target.joinpath(
-                    *PurePosixPath(path).parts
-                ).stat().st_mode
-            )
+            mode_value = stat.S_IMODE(destination.stat().st_mode)
             if mode_value != MODES[row["mode"]]:
                 raise PackageError("rollback-content-mismatch")
     records_dir = opt_dir / ROLLBACK_DIR_NAME
@@ -944,23 +1067,22 @@ def rollback_install(destdir: Path, target) -> dict:
         raise PackageError("unsafe-destdir")
     try:
         records_dir.mkdir(exist_ok=True)
-        record_path = records_dir / f"{resolved_target.name}.json"
-        record = {
-            "schema": ROLLBACK_RECORD_SCHEMA,
-            "target_name": resolved_target.name,
-            "source_commit": manifest["source_commit"],
-            "package_sha256": receipt["package_sha256"],
-            "manifest_sha256": receipt["manifest_sha256"],
-            "file_count": len(rows),
-            "removed_at": datetime.now(timezone.utc).strftime(
-                "%Y-%m-%dT%H:%M:%SZ"
-            ),
-        }
-        _write_exclusive(record_path, _canonical(record))
-    except PackageError:
-        raise
     except OSError:
         raise PackageError("rollback-record-failed") from None
+    record = {
+        "schema": ROLLBACK_RECORD_SCHEMA,
+        "target_name": resolved_target.name,
+        "source_commit": manifest["source_commit"],
+        "package_sha256": receipt["package_sha256"],
+        "manifest_sha256": receipt["manifest_sha256"],
+        "file_count": len(rows),
+        "removed_at": datetime.now(timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        ),
+    }
+    record_path = _write_rollback_record(
+        records_dir, resolved_target.name, record
+    )
     link = opt_dir / LINK_NAME
     link_removed = False
     if link.is_symlink():
@@ -1049,7 +1171,8 @@ def main(argv=None) -> int:
     except PackageError as exc:
         print(_canonical({"decision": "blocked", "reason": str(exc)}).decode("ascii"), end="")
         return 2
-    except (OSError, RuntimeError, subprocess.SubprocessError,
+    except (OSError, RuntimeError, TypeError, KeyError, AttributeError,
+            UnicodeError, subprocess.SubprocessError,
             zipfile.BadZipFile):
         print('{"decision":"blocked","reason":"host-agent-package-failed"}\n', end="")
         return 2

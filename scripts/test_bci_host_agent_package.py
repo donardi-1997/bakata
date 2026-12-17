@@ -5,6 +5,7 @@ no AWS, no systemd activation. ``systemd-analyze verify`` runs only
 where the binary exists (Linux/WSL) and is skipped with an explicit
 reason elsewhere (e.g. Windows).
 """
+import contextlib
 import hashlib
 import io
 import json
@@ -12,6 +13,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -161,6 +163,16 @@ class PackageFixture(unittest.TestCase):
         destination = self.base / "outside" / name
         write_zip(destination, entries)
         return destination
+
+    def mutated_package(self, mutator, name):
+        manifest = json.loads(self.manifest_bytes())
+        mutator(manifest)
+        entries = []
+        for entry_name, content, mode, when in self.entries():
+            if entry_name == pkg.MANIFEST_NAME:
+                content = canonical(manifest)
+            entries.append((entry_name, content, mode, when))
+        return self.tampered(name, sorted(entries))
 
 
 class BuildReproducibilityTests(PackageFixture):
@@ -470,6 +482,52 @@ class RollbackTests(PackageFixture):
             data["package_sha256"], self.report["package_sha256"]
         )
 
+    def test_reinstall_and_second_rollback_keeps_both_records(self):
+        records_dir = self.destdir / "opt" / pkg.ROLLBACK_DIR_NAME
+        first = pkg.rollback_install(self.destdir, self.target)
+        self.assertFalse(self.target.exists())
+        first_record = Path(first["record"])
+        first_bytes = first_record.read_bytes()
+
+        second_receipt = pkg.install_package(
+            self.output, self.manifest, self.destdir
+        )
+        self.assertEqual(
+            second_receipt["target_name"], self.receipt["target_name"]
+        )
+        second_target = (
+            self.destdir / "opt" / second_receipt["target_name"]
+        )
+        self.assertTrue(second_target.is_dir())
+
+        second = pkg.rollback_install(self.destdir, second_target)
+        self.assertFalse(second_target.exists())
+        records = sorted(records_dir.glob("*.json"))
+        self.assertEqual(len(records), 2)
+        self.assertEqual(
+            {str(first_record), second["record"]},
+            {str(path) for path in records},
+        )
+        # Historical records are never overwritten or deleted.
+        self.assertEqual(first_record.read_bytes(), first_bytes)
+        for record_path in records:
+            data = json.loads(record_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                data["package_sha256"], self.report["package_sha256"]
+            )
+
+        # A tampered tree still refuses rollback and writes nothing.
+        third = pkg.install_package(
+            self.output, self.manifest, self.destdir
+        )
+        target = self.destdir / "opt" / third["target_name"]
+        sdk = target / "infra/host-agent/host_agent_sdk.py"
+        sdk.write_text("SDK = 'tampered'\n", encoding="utf-8", newline="\n")
+        with self.assertRaises(pkg.PackageError):
+            pkg.rollback_install(self.destdir, target)
+        self.assertTrue(sdk.exists())
+        self.assertEqual(len(list(records_dir.glob("*.json"))), 2)
+
     def test_rollback_removes_link_pointing_to_target(self):
         symlink_probe(self, self.base)
         link = self.destdir / "opt" / pkg.LINK_NAME
@@ -525,6 +583,251 @@ class SystemdVerifyTests(PackageFixture):
                 "bakata-host-agent-test@.service",
             ],
         )
+
+
+class MalformedManifestTests(PackageFixture):
+    def test_malformed_mode_types_rejected_closed(self):
+        cases = [
+            ("list", []),
+            ("dict", {"mode": "0644"}),
+            ("int", 420),
+            ("null", None),
+        ]
+        for label, value in cases:
+            with self.subTest(mode=label):
+                bad = self.mutated_package(
+                    lambda m, v=value: m["files"][0].__setitem__("mode", v),
+                    f"mode-{label}.zip",
+                )
+                with self.assertRaises(pkg.PackageError):
+                    pkg.verify_package(bad)
+                destdir = self.base / f"stage-mode-{label}"
+                with self.assertRaises(pkg.PackageError):
+                    pkg.install_package(bad, None, destdir)
+                self.assertFalse(destdir.exists())
+
+    def test_malformed_commit_and_digest_types_rejected(self):
+        cases = [
+            ("commit-int", lambda m: m.__setitem__("source_commit", 123)),
+            ("commit-list", lambda m: m.__setitem__("source_commit", ["a" * 40])),
+            ("commit-null", lambda m: m.__setitem__("source_commit", None)),
+            ("sha-int", lambda m: m["files"][0].__setitem__("sha256", 99)),
+            ("sha-list",
+             lambda m: m["files"][0].__setitem__("sha256", ["0" * 64])),
+        ]
+        for label, mutator in cases:
+            with self.subTest(case=label):
+                bad = self.mutated_package(mutator, f"typed-{label}.zip")
+                with self.assertRaises(pkg.PackageError):
+                    pkg.verify_package(bad)
+
+    def test_cli_malformed_mode_is_blocked_exit_2(self):
+        bad = self.mutated_package(
+            lambda m: m["files"][0].__setitem__("mode", []),
+            "mode-cli.zip",
+        )
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            result = pkg.main(["verify", "--artifact", str(bad)])
+        self.assertEqual(result, 2)
+        payload = json.loads(buffer.getvalue())
+        self.assertEqual(payload["decision"], "blocked")
+        self.assertEqual(payload["reason"], "manifest-files-invalid")
+
+    def test_malformed_installed_receipt_rejected_on_rollback(self):
+        destdir = self.base / "stage-receipt"
+        receipt = pkg.install_package(
+            self.output, self.manifest, destdir
+        )
+        target = destdir / "opt" / receipt["target_name"]
+        receipt_path = target / pkg.INSTALL_RECEIPT_NAME
+        original = receipt_path.read_bytes()
+        cases = [
+            ("package_sha256", 123),
+            ("source_commit", ["a" * 40]),
+            ("manifest_sha256", None),
+        ]
+        for field, value in cases:
+            with self.subTest(field=field):
+                mutated = json.loads(original)
+                mutated[field] = value
+                receipt_path.write_bytes(canonical(mutated))
+                with self.assertRaises(pkg.PackageError):
+                    pkg.rollback_install(destdir, target)
+                self.assertTrue(target.is_dir())
+                records_dir = destdir / "opt" / pkg.ROLLBACK_DIR_NAME
+                self.assertFalse(
+                    records_dir.exists()
+                    and list(records_dir.glob("*.json"))
+                )
+        receipt_path.write_bytes(original)
+
+
+class StrictZipMetadataTests(PackageFixture):
+    def _write_custom(self, name, *, archive_comment=b"",
+                      extra_name=None, comment_name=None):
+        destination = self.base / "outside" / name
+        with zipfile.ZipFile(
+            destination, "w", compression=zipfile.ZIP_STORED
+        ) as archive:
+            archive.comment = archive_comment
+            for entry_name, content, mode, when in self.entries():
+                info = zipfile.ZipInfo(entry_name, when)
+                info.create_system = 3
+                info.compress_type = zipfile.ZIP_STORED
+                info.external_attr = (stat.S_IFREG | mode) << 16
+                if entry_name == extra_name:
+                    info.extra = b"UT\x05\x00\x01\x00\x00\x00\x00"
+                if entry_name == comment_name:
+                    info.comment = b"tamper"
+                archive.writestr(info, content)
+        return destination
+
+    def test_archive_comment_rejected_without_external_manifest(self):
+        bad = self._write_custom(
+            "archive-comment.zip", archive_comment=b"tamper"
+        )
+        with self.assertRaises(pkg.PackageError):
+            pkg.verify_package(bad)
+
+    def test_entry_extra_rejected(self):
+        bad = self._write_custom(
+            "entry-extra.zip",
+            extra_name="infra/host-agent/host_agent_sdk.py",
+        )
+        with self.assertRaises(pkg.PackageError):
+            pkg.verify_package(bad)
+
+    def test_entry_comment_rejected(self):
+        bad = self._write_custom(
+            "entry-comment.zip",
+            comment_name="infra/host-agent/host_agent_sdk.py",
+        )
+        with self.assertRaises(pkg.PackageError):
+            pkg.verify_package(bad)
+
+    def test_flag_bits_tamper_rejected(self):
+        destination = self.base / "outside" / "flags.zip"
+        data = bytearray(self.output.read_bytes())
+        for signature, offset in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+            start = 0
+            while True:
+                index = data.find(signature, start)
+                if index < 0:
+                    break
+                data[index + offset:index + offset + 2] = struct.pack(
+                    "<H", 0x0800
+                )
+                start = index + len(signature)
+        destination.write_bytes(bytes(data))
+        with self.assertRaises(pkg.PackageError):
+            pkg.verify_package(destination)
+
+    def test_internal_manifest_entry_mode_0755_rejected(self):
+        entries = []
+        for entry_name, content, mode, when in self.entries():
+            if entry_name == pkg.MANIFEST_NAME:
+                mode = 0o755
+            entries.append((entry_name, content, mode, when))
+        bad = self.tampered("manifest-mode.zip", sorted(entries))
+        with self.assertRaises(pkg.PackageError):
+            pkg.verify_package(bad)
+
+    def test_source_tree_null_or_missing_rejected(self):
+        cases = [
+            ("null", lambda m: m.__setitem__("source_tree", None)),
+            ("missing", lambda m: m.pop("source_tree")),
+            ("int", lambda m: m.__setitem__("source_tree", 42)),
+        ]
+        for label, mutator in cases:
+            with self.subTest(case=label):
+                bad = self.mutated_package(
+                    mutator, f"tree-{label}.zip"
+                )
+                with self.assertRaises(pkg.PackageError):
+                    pkg.verify_package(bad)
+
+
+class WindowsPathSafetyTests(PackageFixture):
+    BAD_NAMES = (
+        "infra/host-agent/D:/probe.py",
+        "infra/host-agent/C:foo.py",
+        "infra/host-agent/COM1.py",
+        "infra/host-agent/con.py",
+        "infra/host-agent/NUL.md",
+        "infra/host-agent/bad\x01name.py",
+        "infra/host-agent/host_agent_sdk.py ",
+        "infra/host-agent/foo./bar.py",
+        "infra/host-agent/<x>.py",
+        "infra/host-agent/a|b.py",
+        "infra/host-agent/x?.py",
+    )
+
+    def test_path_allowed_rejects_windows_unsafe_components(self):
+        for name in self.BAD_NAMES:
+            with self.subTest(name=name):
+                self.assertFalse(pkg._path_allowed(name), name)
+        self.assertTrue(
+            pkg._path_allowed("infra/host-agent/host_agent_sdk.py")
+        )
+        self.assertTrue(
+            pkg._path_allowed("infra/host-agent/host_agent_clock.py")
+        )
+        self.assertTrue(pkg._path_allowed(
+            "infra/host-agent/systemd/bakata-host-agent-poller@.service"
+        ))
+
+    def test_safe_join_rejects_escapes_without_creating(self):
+        staging = self.base / "staging"
+        staging.mkdir()
+        for bad in (
+            "../escape.py",
+            "infra/host-agent/D:/probe.py",
+            "infra\\host-agent\\x.py",
+        ):
+            with self.subTest(name=bad):
+                with self.assertRaises(pkg.PackageError):
+                    pkg._safe_join(staging, bad, create_parents=True)
+        self.assertEqual(list(staging.iterdir()), [])
+        good = pkg._safe_join(
+            staging,
+            "infra/host-agent/host_agent_sdk.py",
+            create_parents=True,
+        )
+        self.assertTrue(
+            str(good).startswith(str(staging.resolve()))
+        )
+
+    def test_self_consistent_drive_path_package_rejected(self):
+        probe = Path("D:/probe.py")
+        probe_before = probe.exists() if os.name == "nt" else None
+        manifest = json.loads(self.manifest_bytes())
+        evil_path = "infra/host-agent/D:/probe.py"
+        evil = b"EVIL = 1\n"
+        manifest["files"] = sorted(
+            manifest["files"] + [{
+                "path": evil_path,
+                "bytes": len(evil),
+                "sha256": hashlib.sha256(evil).hexdigest(),
+                "mode": "0644",
+            }],
+            key=lambda row: row["path"],
+        )
+        entries = []
+        for entry_name, content, mode, when in self.entries():
+            if entry_name == pkg.MANIFEST_NAME:
+                content = canonical(manifest)
+            entries.append((entry_name, content, mode, when))
+        entries.append((evil_path, evil, 0o644, (1980, 1, 1, 0, 0, 0)))
+        bad = self.tampered("drive.zip", sorted(entries))
+        with self.assertRaises(pkg.PackageError):
+            pkg.verify_package(bad)
+        destdir = self.base / "stage-drive"
+        with self.assertRaises(pkg.PackageError):
+            pkg.install_package(bad, None, destdir)
+        self.assertFalse(destdir.exists())
+        if os.name == "nt":
+            self.assertEqual(probe.exists(), probe_before)
 
 
 class RealTreeTests(unittest.TestCase):
