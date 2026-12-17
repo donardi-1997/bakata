@@ -2,12 +2,31 @@
 import os
 from pathlib import Path
 import sys
+import subprocess
+import contextlib
 import tempfile
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import bab
+
+
+@contextlib.contextmanager
+def redirected_directory(custody, outside):
+    if os.name == "nt":
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J",
+                        str(custody), str(outside)],
+                       check=True, capture_output=True)
+    else:
+        custody.symlink_to(outside, target_is_directory=True)
+    try:
+        yield
+    finally:
+        if os.name == "nt":
+            custody.rmdir()
+        else:
+            custody.unlink()
 
 
 class AtomicPublicationTests(unittest.TestCase):
@@ -43,14 +62,11 @@ class AtomicPublicationTests(unittest.TestCase):
             original = bab.publish_json
             # Model the auditor's swap after preflight but before publication.
             custody.rmdir()
-            try:
-                custody.symlink_to(outside, target_is_directory=True)
-            except OSError as exc:
-                self.skipTest(str(exc))
-            with self.assertRaises((OSError, ValueError)):
-                original(custody / "request.pending", {"synthetic": True})
-            self.assertEqual(list(outside.iterdir()), [sentinel])
-            self.assertEqual(sentinel.read_bytes(), b"unchanged")
+            with redirected_directory(custody, outside):
+                with self.assertRaises((OSError, ValueError)):
+                    original(custody / "request.pending", {"synthetic": True})
+                self.assertEqual(list(outside.iterdir()), [sentinel])
+                self.assertEqual(sentinel.read_bytes(), b"unchanged")
 
     @unittest.skipUnless(os.name == "nt", "native Windows handles")
     def test_pinned_windows_directory_cannot_be_renamed(self):
@@ -75,14 +91,11 @@ class AtomicPublicationTests(unittest.TestCase):
             sentinel = outside / "sentinel"
             sentinel.write_bytes(b"unchanged")
             custody = root / "custody"
-            try:
-                custody.symlink_to(outside, target_is_directory=True)
-            except OSError as exc:
-                self.skipTest(str(exc))
-            with self.assertRaises((OSError, ValueError)):
-                bab.publish_json(custody / "message.json", {"synthetic": True})
-            self.assertEqual(list(outside.iterdir()), [sentinel])
-            self.assertEqual(sentinel.read_bytes(), b"unchanged")
+            with redirected_directory(custody, outside):
+                with self.assertRaises((OSError, ValueError)):
+                    bab.publish_json(custody / "message.json", {"synthetic": True})
+                self.assertEqual(list(outside.iterdir()), [sentinel])
+                self.assertEqual(sentinel.read_bytes(), b"unchanged")
 
 
 if __name__ == "__main__":
