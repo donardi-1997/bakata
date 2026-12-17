@@ -23,7 +23,9 @@ def wait_file(path, timeout=30):
 def main():
     if os.name != "nt":
         raise RuntimeError("Windows required")
-    with tempfile.TemporaryDirectory(prefix="bab-native-disconnect-") as td:
+    td = tempfile.mkdtemp(prefix="bab-native-disconnect-")
+    print("EVIDENCE_DIR=" + td, flush=True)
+    try:
         root = Path(td) / "bus"
         bab.init_bus(root)
         ident = str(uuid.uuid4())
@@ -35,6 +37,7 @@ def main():
             "from pathlib import Path\n"
             "base=Path(__file__).parent\n"
             "try:\n"
+            " (base/'pid').write_text(str(__import__('os').getpid()))\n"
             " (base/'ready').touch()\n"
             " deadline=time.monotonic()+30\n"
             " while not (base/'release').exists():\n"
@@ -53,7 +56,9 @@ def main():
         # then terminates itself without waiting for the native child.
         code = """import os,subprocess,sys,time
 from pathlib import Path
-p=subprocess.Popen(sys.argv[1:4]+['--root',sys.argv[4]],stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+base=Path(sys.argv[5]).parent
+with (base/'native.stdout').open('wb') as out, (base/'native.stderr').open('wb') as err:
+    p=subprocess.Popen(sys.argv[1:4]+['--root',sys.argv[4]],stdin=subprocess.PIPE,stdout=out,stderr=err)
 p.stdin.write(sys.stdin.buffer.read()); p.stdin.close()
 deadline=time.monotonic()+30
 while not Path(sys.argv[5]).exists():
@@ -68,13 +73,28 @@ os._exit(71)
         if result.returncode != 71:
             raise RuntimeError("caller did not reach interruption phase")
         (Path(td)/"release").touch()
-        wait_file(Path(td)/"done")
+        try:
+            wait_file(Path(td)/"done")
+        except TimeoutError:
+            pid = (Path(td)/"pid").read_text() if (Path(td)/"pid").exists() else ""
+            print("NATIVE_PID=" + pid)
+            if pid.isdigit():
+                subprocess.run(["tasklist.exe", "/FI", "PID eq " + pid], check=False)
+            for name in ("native.stdout", "native.stderr"):
+                p = Path(td)/name
+                print(name + ": " + (p.read_text(errors="replace")[:4096] if p.exists() else "missing"))
+            print("MESSAGE_COUNT=" + str(len([p for p in root.rglob("*.json") if ident in p.name])))
+            print("MUTEX_COUNT=" + str(len(list(root.rglob("*.mutex")))))
+            raise
         matches = [p for p in root.rglob("*.json") if ident in p.name]
         if len(matches)!=1 or json.loads(matches[0].read_text(encoding="utf-8"))["id"]!=ident:
             raise RuntimeError("unexpected persisted result")
         if list(root.rglob("*.mutex")):
             raise RuntimeError("unexpected mutex")
         print(json.dumps({"caller_exit":71,"persisted":1,"mutex_released":True,"status":"PASS"}))
+
+    finally:
+        print("Synthetic evidence retained at " + td)
 
 if __name__=="__main__":
     main()
