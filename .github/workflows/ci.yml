@@ -84,12 +84,13 @@ jobs:
             exit 1
           fi
           grep -F nonexistent "$RUNNER_TEMP/bci-invalid.log"
+      - name: BBR offline identity, custody and BAB concurrency
+        run: python3 -m unittest discover -s tests -p 'test_bbr*.py' -v
       - name: BBA bounded runtime, tools, memory and deterministic package
         env:
           PYTHONDONTWRITEBYTECODE: '1'
           PYTHONPATH: services/bba:services/intelligence
         run: |
-          python3 -m unittest discover -s tests -p 'test_bbr*.py' -v
           python3 -m unittest discover -s services/bba/tests -v
           python3 services/bba/scripts/package_lambda.py --output /tmp/bakata-bba-runtime.zip
           python3 services/bba/scripts/build_synthetic_bif_input.py > /tmp/bakata-bba-synthetic-input.json
@@ -1078,12 +1079,13 @@ jobs:
             exit 1
           fi
           grep -F nonexistent "$RUNNER_TEMP/bci-invalid.log"
+      - name: BBR offline identity, custody and BAB concurrency
+        run: python3 -m unittest discover -s tests -p 'test_bbr*.py' -v
       - name: BBA bounded runtime, tools, memory and deterministic package
         env:
           PYTHONDONTWRITEBYTECODE: '1'
           PYTHONPATH: services/bba:services/intelligence
         run: |
-          python3 -m unittest discover -s tests -p 'test_bbr*.py' -v
           python3 -m unittest discover -s services/bba/tests -v
           python3 services/bba/scripts/package_lambda.py --output /tmp/bakata-bba-runtime.zip
           python3 services/bba/scripts/build_synthetic_bif_input.py > /tmp/bakata-bba-synthetic-input.json
