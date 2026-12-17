@@ -300,7 +300,7 @@ def validate_message(payload):
     correlation = payload["correlation_id"]
     if not isinstance(correlation, str) or not 1 <= len(correlation) <= 128:
         raise ValueError("correlation_id must be 1..128 characters")
-    assert_no_secrets(subject + "\n" + content)
+    assert_no_secrets("\n".join([subject, content, *references, correlation]))
     return payload
 
 
@@ -467,13 +467,13 @@ def send_message(root, sender, recipient, message_type, subject, content,
                  priority="normal", references=None, correlation_id=None,
                  message_id=None):
     root = Path(root)
-    validate_agent(sender)
+    validate_agent(sender, root)
     if message_type not in TYPES:
         raise ValueError("unsupported message type")
     if message_type == "broadcast":
         recipient = "*"
     else:
-        validate_agent(recipient)
+        validate_agent(recipient, root)
     message = {
         "schema": MESSAGE_SCHEMA,
         "id": message_id or str(uuid.uuid4()),
@@ -488,11 +488,15 @@ def send_message(root, sender, recipient, message_type, subject, content,
         "correlation_id": correlation_id or str(uuid.uuid4()),
     }
     validate_message(message)
-    if message_exists(root, message["id"]):
-        raise FileExistsError(f"message already published: {message['id']}")
-    target_dir = broadcast_dir(root) if message_type == "broadcast" else inbox_dir(root, recipient)
-    target = target_dir / message_filename(message)
-    publish_json(target, message)
+    with file_lock(root / ".messages.lock"):
+        validate_agent(sender, root)
+        if message_type != "broadcast":
+            validate_agent(recipient, root)
+        if message_exists(root, message["id"]):
+            raise FileExistsError(f"message already published: {message['id']}")
+        target_dir = broadcast_dir(root) if message_type == "broadcast" else inbox_dir(root, recipient)
+        target = target_dir / message_filename(message)
+        publish_json(target, message)
     touch_agent(root, sender)
     return message, target
 
