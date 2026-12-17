@@ -6,6 +6,7 @@ from pathlib import Path
 
 import bab
 import bbr_fs
+import bbr
 import bbr_report
 
 
@@ -44,19 +45,25 @@ def prepare_reply(root, *, request_id, reply_id, full_text=False, structured=Fal
         if not isinstance(value, str) or not bab.MESSAGE_ID.fullmatch(value):
             raise ValueError("invalid message identifier")
     bab.validate_agent("A0", root)
-    bab.validate_agent("A2", root)
     receipt = json.loads((root / "bbr-receipts" /
                           (request_id + ".json")).read_text(encoding="utf-8"))
     if (receipt.get("schema") != "bakata-bbr-receipt-v1"
             or receipt.get("id") != request_id):
         raise ValueError("invalid import receipt")
-    request = bab.find_message(root, "A2", request_id)
+    requests = [m for agent in sorted(bbr.REMOTE_AGENTS)
+                if agent in bab.load_agents(root)
+                for m in [bab.find_message(root, agent, request_id)] if m]
+    if len(requests) != 1:
+        raise ValueError("request not uniquely routed")
+    request = requests[0]
+    agent = request["recipient"]
+    bab.validate_agent(agent, root)
     reply = bab.find_message(root, "A0", reply_id)
     if not request or not reply:
         raise ValueError("missing request or reply")
-    if (request["sender"], request["recipient"]) != ("A0", "A2"):
+    if request["sender"] != "A0" or agent not in bbr.REMOTE_AGENTS:
         raise ValueError("invalid request route")
-    if (reply["sender"], reply["recipient"]) != ("A2", "A0"):
+    if (reply["sender"], reply["recipient"]) != (agent, "A0"):
         raise ValueError("invalid reply route")
     if (reply["type"] not in ("response", "ack", "blocker", "handoff")
             or reply["correlation_id"] != request["correlation_id"]
@@ -66,7 +73,7 @@ def prepare_reply(root, *, request_id, reply_id, full_text=False, structured=Fal
         "schema": "bakata-bbr-reply-v1",
         "request_id": request_id, "id": reply_id,
         "correlation_id": reply["correlation_id"],
-        "sender": "A2", "recipient": "A0",
+        "sender": agent, "recipient": "A0",
         "type": reply["type"], "timestamp": reply["timestamp"],
         "subject": EXPORT_STATUS[reply["type"]][0],
         "content": EXPORT_STATUS[reply["type"]][1],
