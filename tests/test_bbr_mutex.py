@@ -1,5 +1,6 @@
 """Deterministic offline mutex acquisition regression tests."""
 import sys
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,6 +49,7 @@ class MutexTests(unittest.TestCase):
         self.assertEqual(len(attempts), 4)
         self.assertFalse(self.guard.exists())
 
+    @unittest.skipIf(os.name == "nt", "Windows pins parent; prevention tested separately")
     def test_missing_parent_not_recreated(self):
         original = Path.mkdir
         def mkdir(path, *args, **kwargs):
@@ -61,6 +63,7 @@ class MutexTests(unittest.TestCase):
                     self.fail("acquired after custody loss")
         self.assertFalse(self.parent.exists())
 
+    @unittest.skipIf(os.name == "nt", "Windows pins parent; prevention tested separately")
     def test_replaced_parent_rejected(self):
         original = Path.mkdir
         def mkdir(path, *args, **kwargs):
@@ -82,6 +85,7 @@ class MutexTests(unittest.TestCase):
                 self.fail("stole mutex")
         self.assertTrue(self.guard.is_dir())
 
+    @unittest.skipIf(os.name == "nt", "Windows pins parent; prevention tested separately")
     def test_successful_mkdir_after_parent_swap_rejected(self):
         original = Path.mkdir
         old = self.parent.with_name("old-bus")
@@ -97,6 +101,7 @@ class MutexTests(unittest.TestCase):
         self.assertTrue(self.guard.is_dir())
         self.assertFalse((old / self.guard.name).exists())
 
+    @unittest.skipIf(os.name == "nt", "Windows pins parent; prevention tested separately")
     def test_parent_swap_before_release_preserves_both_guards(self):
         old = self.parent.with_name("old-bus")
         with self.assertRaisesRegex(RuntimeError, "custody changed"):
@@ -115,6 +120,30 @@ class MutexTests(unittest.TestCase):
                 self.guard.mkdir()
         self.assertTrue(self.guard.is_dir())
         self.assertTrue(old.is_dir())
+
+    @unittest.skipUnless(os.name == "nt", "native Windows directory handles")
+    def test_windows_parent_pinned_during_acquisition_and_release(self):
+        original = Path.mkdir
+        moved = self.parent.with_name("moved-bus")
+        attempted = []
+        def mkdir(path, *args, **kwargs):
+            if path == self.guard:
+                with self.assertRaises(OSError):
+                    self.parent.rename(moved)
+                attempted.append(True)
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "mkdir", mkdir):
+            with bab.file_lock(self.lock):
+                with self.assertRaises(OSError):
+                    self.parent.rename(moved)
+                with self.assertRaises(OSError):
+                    self.parent.parent.rename(self.parent.parent.with_name(
+                        self.parent.parent.name + "-moved"))
+                self.assertTrue(self.guard.is_dir())
+        self.assertEqual(attempted, [True])
+        self.assertFalse(self.guard.exists())
+        self.parent.rename(moved)
+        moved.rename(self.parent)
 
 
 if __name__ == "__main__":
