@@ -69,3 +69,25 @@ def _catalog_signer(path, *, approved_signer_sha256):
     return {"status":"authenticode-trust-verified",
             "publisher_verified":True,"signer_sha256":evidence["signer_sha256"],
             "execution_authorized":False}
+
+
+def inspect_system(path, *, approved_sha256, approved_signer_sha256):
+    """Combine catalog and native ACL evidence, without launch authority."""
+    import bab_system_acl as acl
+    def check_acl():
+        result=acl.inspect(path)
+        if (result.get("status")!="system-alias-acl-verified"
+                or type(result.get("checked")) is not int
+                or result["checked"]<2
+                or result.get("execution_authorized") is not False):
+            raise ValueError("system ACL evidence rejected")
+        return result
+    before=check_acl()
+    evidence=inspect_catalog(path,approved_sha256=approved_sha256,
+                             approved_signer_sha256=approved_signer_sha256)
+    if check_acl()!=before:
+        raise ValueError("system ACL evidence changed")
+    if system.inspect(path)["aliases"]!=evidence["aliases"]:
+        raise ValueError("system aliases changed after ACL inspection")
+    return {**evidence,"status":"system-shell-preflight-verified",
+            "acl_paths_checked":before["checked"],"execution_authorized":False}
