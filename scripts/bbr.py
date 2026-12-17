@@ -9,6 +9,7 @@ import bbr_fs
 
 SCHEMA = "bakata-bbr-envelope-v1"
 MAX_BYTES = 65536
+REMOTE_AGENTS = frozenset({"A1", "A2", "A3", "A4", "A5"})
 FIELDS = frozenset({"schema", "id", "correlation_id", "sender", "recipient",
                     "created_at", "expires_at", "type", "subject", "content"})
 
@@ -46,7 +47,7 @@ def validate_envelope(raw, *, now):
         raise ValueError("subject exceeds persisted limit")
     if value["schema"] != SCHEMA:
         raise ValueError("unsupported envelope schema")
-    if value["sender"] != "A0" or value["recipient"] != "A2":
+    if value["sender"] != "A0" or value["recipient"] not in REMOTE_AGENTS:
         raise ValueError("route not allowed")
     if value["type"] not in ("request", "response", "ack", "blocker", "handoff"):
         raise ValueError("unsupported message type")
@@ -79,7 +80,7 @@ def import_envelope(raw, *, root, now, apply=False, transport=None):
     message, digest = validate_envelope(raw, now=now)
     root = bab.validate_root(bbr_fs.check_tree(Path(root)))
     bab.validate_agent("A0", root)
-    bab.validate_agent("A2", root)
+    bab.validate_agent(message["recipient"], root)
     if transport is not None:
         if (not isinstance(transport, dict) or set(transport) != {"repository_id", "issue_number", "author_id"}
                 or any(type(v) is not int or v <= 0 for v in transport.values())):
@@ -91,11 +92,11 @@ def import_envelope(raw, *, root, now, apply=False, transport=None):
     with bab.file_lock(root / ".agents.lock"):
         bbr_fs.check_path(root / ".messages.lock.mutex")
         bab.validate_agent("A0", root)
-        bab.validate_agent("A2", root)
+        bab.validate_agent(message["recipient"], root)
         with bab.file_lock(root / ".messages.lock"):
             bbr_fs.check_tree(root)
             receipt = root / "bbr-receipts" / (message["id"] + ".json")
-            target = bab.inbox_dir(root, "A2") / bab.message_filename(message)
+            target = bab.inbox_dir(root, message["recipient"]) / bab.message_filename(message)
             expected = {"schema": "bakata-bbr-receipt-v1",
                         "id": message["id"], "digest": digest,
                         "transport": transport}
