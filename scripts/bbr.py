@@ -63,7 +63,7 @@ def validate_envelope(raw, *, now):
     return message, hashlib.sha256(canonical.encode("ascii")).hexdigest()
 
 
-def import_envelope(raw, *, root, now, apply=False):
+def import_envelope(raw, *, root, now, apply=False, transport=None):
     """Offline custody primitive; NOT a remote authentication boundary.
 
     Only call with locally trusted fixtures until transport authentication exists.
@@ -75,6 +75,10 @@ def import_envelope(raw, *, root, now, apply=False):
     root = bab.validate_root(Path(root))
     bab.validate_agent("A0", root)
     bab.validate_agent("A2", root)
+    if transport is not None:
+        if (not isinstance(transport, dict) or set(transport) != {"repository_id", "issue_number", "author_id"}
+                or any(type(v) is not int or v <= 0 for v in transport.values())):
+            raise ValueError("invalid transport identity")
     if not apply:
         return {"status": "validated", "id": message["id"], "digest": digest}
 
@@ -86,7 +90,8 @@ def import_envelope(raw, *, root, now, apply=False):
             receipt = root / "bbr-receipts" / (message["id"] + ".json")
             target = bab.inbox_dir(root, "A2") / bab.message_filename(message)
             expected = {"schema": "bakata-bbr-receipt-v1",
-                        "id": message["id"], "digest": digest}
+                        "id": message["id"], "digest": digest,
+                        "transport": transport}
             pending = receipt.with_suffix(".pending")
             for path in (receipt, pending):
                 if path.exists():
