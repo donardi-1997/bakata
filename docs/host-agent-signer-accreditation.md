@@ -193,9 +193,12 @@ sed -e 's/\x1b\[[0-9;:]*[A-Za-z]//g' \
 # token completo debe aparecer delimitado por espacio literal, fin
 # de línea o corchetes de la sinopsis; ni barra invertida, ni
 # tabulador, ni un sufijo (`--no-crl-dp-revocation-enabled-extra`)
-# valen.
+# valen. La extracción termina en el PRIMER encabezado de sección
+# siguiente, sea cual sea (DESCRIPTION, OPTIONS, EXAMPLES, GLOBAL
+# OPTIONS, SEE ALSO u otro): una línea posterior formada solo por
+# palabras en mayúsculas es un encabezado, sin lista cerrada.
 awk '/^SYNOPSIS[ ]*$/{in_syn=1; next}
-     in_syn && /^(DESCRIPTION|OPTIONS|EXAMPLES)[ ]*$/{in_syn=0}
+     in_syn && /^[A-Z][A-Z0-9_-]*([ ][A-Z][A-Z0-9_-]*)*[ ]*$/{in_syn=0}
      in_syn' /tmp/bakata-ta-help.clean.txt > /tmp/bakata-ta-synopsis.txt || {
   echo "STOP: no se pudo extraer la SINOPSIS de create-trust-anchor help"
   exit 1
@@ -208,7 +211,13 @@ grep -Eq '(^|[ [])--no-crl-dp-revocation-enabled([] ]|$)' /tmp/bakata-ta-synopsi
   echo "STOP: la SINOPSIS no lista el token completo --no-crl-dp-revocation-enabled; actualizar antes de crear el anchor"
   exit 1
 }
-python3 - <<'PY'
+# El JSON del anchor se genera con éxito comprobado ANTES de
+# invocarlo: un fallo al leer el PEM o al escribir el documento
+# aborta aquí, nunca se invoca el create ni se crea el anchor.
+python3 - <<'PY' || {
+  echo "STOP: no se pudo generar el JSON del trust anchor; no crear el anchor"
+  exit 1
+}
 import json, pathlib
 pem = pathlib.Path("/etc/bakata/host-agent/pki/host-agent-ca.pem").read_text()
 doc = {"name": "bakata-host-agent-prod-4gb", "enabled": False,
@@ -216,6 +225,10 @@ doc = {"name": "bakata-host-agent-prod-4gb", "enabled": False,
                   "sourceData": {"x509CertificateData": pem}}}
 pathlib.Path("/tmp/bakata-ta.json").write_text(json.dumps(doc))
 PY
+[ -s /tmp/bakata-ta.json ] || {
+  echo "STOP: el JSON del trust anchor no se generó (vacío); no crear el anchor"
+  exit 1
+}
 aws rolesanywhere create-trust-anchor --region us-east-1 \
   --no-crl-dp-revocation-enabled \
   --cli-input-json file:///tmp/bakata-ta.json
@@ -384,16 +397,28 @@ registrado) el procedimiento aborta con cero puts antes del primer
 fichero de atestación JSON (`DENY_FREEZE_ATTESTATION_FILE`, fuera de
 Git) vinculado a esta política, con exactamente las claves
 `bucket`/`owner`/`ticket`/`freeze_iac_confirmed`/
-`window_start_utc`/`window_end_utc`, validado **antes del primer
-`get`** y **reconfirmado justo antes del `put`** (mismos
-bucket/propietario/ticket, freeze IaC confirmado en `true` y ventana
-UTC vigente en ambas comprobaciones); si la atestación falta, expiró
-o no coincide, se aborta sin `put`. La evidencia previa se conserva
-siempre en el expediente (`DENY_EVIDENCE_DIR` absoluto, fuera de Git,
-creado/comprobado antes del primer `get`): snapshot inicial + su
-hash, relectura pre-put + su hash, merged y readback quedan en ese
-directorio al terminar — ningún `trap` los borra; si el directorio
-no puede crearse/conservarse, se aborta sin `put`. La acreditación
+`window_start_utc`/`window_end_utc`. Esa atestación se captura
+**una sola vez** al abrir la ventana: sus bytes y su SHA-256 quedan
+conservados inmutables en el expediente y gobiernan todo el
+intento, con identidad y vigencia reconfirmadas sobre esa copia
+exacta **antes del primer `get`**, **justo antes del `put`** y
+**al emitir el veredicto** (mismos bucket/propietario/ticket,
+freeze IaC confirmado en `true` y ventana UTC vigente). Una
+atestación distinta —aunque también válida para el mismo
+bucket/propietario/ticket— aceptada en una comprobación posterior
+aborta el intento sin `put` o, tras el `put`, deja el resultado
+DESCONOCIDO sin PASS, igual que si la ventana hubiera vencido; si
+la atestación falta, expiró o no coincide, se aborta sin `put`. La
+evidencia previa se conserva siempre en el expediente
+(`DENY_EVIDENCE_DIR` absoluto, fuera de Git, **nuevo y exclusivo**:
+privado `0700`, creado con `mkdir` sin `-p` antes del primer
+`get` —si ya existe, se aborta sin reutilizarlo—): snapshot inicial
++ su hash, relectura pre-put + su hash, merged y readback quedan en
+ese directorio al terminar — ningún `trap` los borra; los destinos
+de evidencia (inicial, merged, relectura y readback) se reservan
+antes del `put` y se recotejan justo antes de él, así que un
+destino no reservable aborta antes de mutar nada; si el
+directorio no puede crearse/conservarse, se aborta sin `put`. La acreditación
 offline que se guarda en el expediente
 (fuera de Git) es: (a) la atestación del propietario (nombre/rol,
 ticket, inicio/fin UTC, freeze IaC confirmado), (b) el snapshot
@@ -424,18 +449,27 @@ case "$DENY_EVIDENCE_DIR" in
   /*) ;;
   *) echo "STOP: DENY_EVIDENCE_DIR debe ser una ruta absoluta fuera de Git"; exit 1 ;;
 esac
-# Atestación de freeze vigente y vinculada a ESTA política: fichero
-# JSON con bucket/propietario/ticket exactos, freeze IaC confirmado y
-# ventana UTC que incluye el instante actual. Sin atestación válida
-# no hay exclusión acreditable: cero gets y cero puts.
-check_freeze_attestation() {
+# UNA sola atestación de freeze gobierna TODO el intento: al
+# abrir la ventana se leen sus bytes una vez, se validan (fichero
+# JSON con bucket/propietario/ticket exactos, freeze IaC confirmado
+# y ventana UTC vigente) y quedan conservados inmutables en el
+# expediente junto a su SHA-256. Cada reconfirmación posterior
+# (antes del primer get, justo antes del put y al emitir el
+# veredicto) exige que el snapshot conservado y el fichero origen
+# sigan siendo exactamente esos bytes (mismo hash) y que la ventana
+# siga vigente: una atestación DISTINTA aunque también válida para
+# el mismo bucket/propietario/ticket aborta el intento, nunca se
+# acepta en la segunda comprobación. Sin atestación válida no hay
+# exclusión acreditable: cero gets y cero puts.
+capture_freeze_attestation() {
   [ -f "$DENY_FREEZE_ATTESTATION_FILE" ] && [ -s "$DENY_FREEZE_ATTESTATION_FILE" ] || {
-    echo "STOP: fichero de atestación de freeze ausente o vacío: $DENY_FREEZE_ATTESTATION_FILE"
+    echo "STOP: fichero de atestación de freeze ausente o vacío: $DENY_FREEZE_ATTESTATION_FILE" >&2
     return 1
   }
-  python3 - "$DENY_FREEZE_ATTESTATION_FILE" "$BUCKET" \
+  python3 - "$DENY_FREEZE_ATTESTATION_FILE" \
+      "$WORK/freeze-attestation.json" "$BUCKET" \
       "$DENY_WINDOW_OWNER" "$DENY_WINDOW_TICKET" <<'PY' || return 1
-import datetime as dt, json, sys
+import datetime as dt, hashlib, json, sys
 
 def _no_duplicates(pairs):
     row = {}
@@ -446,14 +480,65 @@ def _no_duplicates(pairs):
     return row
 
 try:
-    doc = json.loads(open(sys.argv[1], encoding="utf-8").read(),
+    raw = open(sys.argv[1], "rb").read()
+    if not raw:
+        sys.exit(1)
+    doc = json.loads(raw.decode("utf-8"),
                      object_pairs_hook=_no_duplicates)
     if type(doc) is not dict or set(doc) != {
             "bucket", "owner", "ticket", "freeze_iac_confirmed",
             "window_start_utc", "window_end_utc"}:
         sys.exit(1)
-    if (doc["bucket"] != sys.argv[2] or doc["owner"] != sys.argv[3]
-            or doc["ticket"] != sys.argv[4]
+    if (doc["bucket"] != sys.argv[3] or doc["owner"] != sys.argv[4]
+            or doc["ticket"] != sys.argv[5]
+            or doc["freeze_iac_confirmed"] is not True):
+        sys.exit(1)
+    start = dt.datetime.fromisoformat(
+        str(doc["window_start_utc"]).replace("Z", "+00:00"))
+    end = dt.datetime.fromisoformat(
+        str(doc["window_end_utc"]).replace("Z", "+00:00"))
+    now = dt.datetime.now(dt.timezone.utc)
+    if start.tzinfo is None or end.tzinfo is None or not start <= now <= end:
+        sys.exit(1)
+    # Conservación exclusiva: el snapshot nace con el expediente y
+    # jamás se sobrescribe en este intento.
+    with open(sys.argv[2], "xb") as fh:
+        fh.write(raw)
+    sys.stdout.write(hashlib.sha256(raw).hexdigest())
+except Exception:
+    sys.exit(1)
+PY
+}
+check_freeze_attestation() {
+  python3 - "$WORK/freeze-attestation.json" \
+      "$DENY_FREEZE_ATTESTATION_FILE" "$BUCKET" \
+      "$DENY_WINDOW_OWNER" "$DENY_WINDOW_TICKET" \
+      "$DENY_FREEZE_ATTESTATION_SHA256" <<'PY' || return 1
+import datetime as dt, hashlib, json, sys
+
+def _no_duplicates(pairs):
+    row = {}
+    for key, value in pairs:
+        if key in row:
+            raise ValueError("duplicate-json-key")
+        row[key] = value
+    return row
+
+try:
+    snapshot_raw = open(sys.argv[1], "rb").read()
+    origin_raw = open(sys.argv[2], "rb").read()
+    expected = sys.argv[6]
+    if (hashlib.sha256(snapshot_raw).hexdigest() != expected
+            or hashlib.sha256(origin_raw).hexdigest() != expected):
+        sys.exit(1)
+    doc = json.loads(snapshot_raw.decode("utf-8"),
+                     object_pairs_hook=_no_duplicates)
+    if type(doc) is not dict or set(doc) != {
+            "bucket", "owner", "ticket", "freeze_iac_confirmed",
+            "window_start_utc", "window_end_utc"}:
+        sys.exit(1)
+    if (doc["bucket"] != sys.argv[3] or doc["owner"] != sys.argv[4]
+            or doc["ticket"] != sys.argv[5]
             or doc["freeze_iac_confirmed"] is not True):
         sys.exit(1)
     start = dt.datetime.fromisoformat(
@@ -467,30 +552,52 @@ except Exception:
     sys.exit(1)
 PY
 }
-# La evidencia previa debe poder conservarse ANTES del primer get:
-# el directorio del expediente se crea y se prueba escribible ya; si
-# no, abortar sin tocar la política. Los snapshots quedan en ese
+# El expediente es NUEVO, privado y exclusivo de este intento: se
+# crea con mkdir SIN -p (falla si ya existe: un directorio previo
+# jamás se reutiliza) y modo 0700, fuera de Git. La evidencia debe
+# poder conservarse ANTES del primer get; si la creación falla, se
+# aborta sin tocar la política. Los snapshots quedan en ese
 # directorio al terminar (sin trap de borrado).
-mkdir -p -- "$DENY_EVIDENCE_DIR" || {
-  echo "STOP: no se pudo crear DENY_EVIDENCE_DIR=$DENY_EVIDENCE_DIR; abortar sin put"
+mkdir -m 0700 -- "$DENY_EVIDENCE_DIR" || {
+  echo "STOP: DENY_EVIDENCE_DIR=$DENY_EVIDENCE_DIR ya existe o no pudo crearse como expediente nuevo y exclusivo; abortar sin put"
   exit 1
 }
 [ -d "$DENY_EVIDENCE_DIR" ] || {
   echo "STOP: DENY_EVIDENCE_DIR no es un directorio; abortar sin put"
   exit 1
 }
-: > "$DENY_EVIDENCE_DIR/.evidence-write-test" || {
-  echo "STOP: DENY_EVIDENCE_DIR no es escribible para conservar evidencia; abortar sin put"
+WORK="$DENY_EVIDENCE_DIR"
+# Capturar UNA atestación (bytes+hash en el expediente) y cotejarla
+# ANTES del primer get: identidad y vigencia de la ÚNICA atestación
+# conservada, nunca una lectura fresca del fichero origen.
+DENY_FREEZE_ATTESTATION_SHA256=$(capture_freeze_attestation) || {
+  echo "STOP: atestación de freeze no vigente/vinculada (bucket+owner+ticket+freeze+ventana); abortar antes del primer get, cero puts"
   exit 1
 }
-rm -f -- "$DENY_EVIDENCE_DIR/.evidence-write-test"
+printf '%s' "$DENY_FREEZE_ATTESTATION_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
+  echo "STOP: hash de la atestación de freeze capturada no es 64 hex; abortar antes del primer get, cero puts"
+  exit 1
+}
+echo "atestación de freeze conservada sha256=$DENY_FREEZE_ATTESTATION_SHA256" > "$WORK/freeze-attestation.json.sha256" || {
+  echo "STOP: no se pudo conservar el hash de la atestación de freeze; abortar antes del primer get, cero puts"
+  exit 1
+}
 check_freeze_attestation || {
   echo "STOP: atestación de freeze no vigente/vinculada (bucket+owner+ticket+freeze+ventana); abortar antes del primer get, cero puts"
   exit 1
 }
+# Reservar TODOS los destinos de evidencia (inicial, merged,
+# relectura y readback) AHORA, antes de cualquier lectura: si un
+# destino no puede crearse, la preparación aborta antes de mutar
+# nada; jamás se descubre tras el put.
+for evidence_file in before.json merged.json before-reread.json after.json; do
+  : > "$WORK/$evidence_file" || {
+    echo "STOP: destino de evidencia $evidence_file no reservable en el expediente; abortar sin put"
+    exit 1
+  }
+done
 echo "ventana escritor-exclusivo: owner=$DENY_WINDOW_OWNER ticket=$DENY_WINDOW_TICKET desde=$(date -u +%FT%TZ)"
 PUT_STATE=ok
-WORK="$DENY_EVIDENCE_DIR"
 if [ ! -f "$BUCKET_GUARDS_JSON" ] || [ ! -s "$BUCKET_GUARDS_JSON" ]; then
   echo "STOP: $BUCKET_GUARDS_JSON no está (o está vacío) en el checkout revisado; no aplicar Deny"
   exit 1
@@ -570,11 +677,24 @@ printf '%s  %s\n' "$REREAD_SHA256" "$WORK/before-reread.json" \
 }
 echo "pre-put sin deriva: snapshot==relectura sha256=$BEFORE_SHA256"
 # Reconfirmar la atestación de freeze JUSTO antes del put: la
-# ventana pudo expirar o perderse entre la relectura y la escritura.
+# ventana pudo expirar o perderse entre la relectura y la escritura,
+# y el fichero origen pudo sustituirse por OTRA atestación válida
+# para el mismo bucket/propietario/ticket. Solo la atestación ÚNICA
+# conservada al abrir la ventana (bytes+hash idénticos en snapshot
+# y origen, ventana aún vigente) autoriza el put.
 check_freeze_attestation || {
-  echo "STOP: reconfirmación pre-put de la atestación de freeze falló (expirada o desvinculada); abortar sin put"
+  echo "STOP: reconfirmación pre-put de la atestación de freeze falló (expirada, desvinculada o sustituida por otra distinta a la conservada); abortar sin put"
   exit 1
 }
+# Recotejar que cada destino reservado sigue siendo un fichero
+# regular escribible: si alguno dejó de serlo (p. ej. el destino
+# del readback), la preparación aborta ANTES de mutar, jamás tras.
+for evidence_file in before.json merged.json before-reread.json after.json; do
+  [ -f "$WORK/$evidence_file" ] && [ -w "$WORK/$evidence_file" ] || {
+    echo "STOP: destino de evidencia $evidence_file ya no es reservable (no es fichero regular escribible); abortar sin put"
+    exit 1
+  }
+done
 aws s3api put-bucket-policy --bucket "$BUCKET" \
   --policy "file://$WORK/merged.json" || {
   # ACK ambiguo o fallo del put (el merge ya pasó): estado
@@ -614,6 +734,14 @@ printf '%s  %s\n' "$AFTER_SHA256" "$WORK/after.json" \
   echo "STOP: no se pudo conservar el hash del readback en el expediente; no hay PASS"
   exit 1
 }
+# Veredicto contra la MISMA atestación conservada: identidad y
+# vigencia se reconfirman al emitirlo. Si la ventana venció tras
+# el put o la atestación dejó de constar, el resultado es
+# DESCONOCIDO, sin PASS, aunque el readback coincida.
+check_freeze_attestation || {
+  echo "DESCONOCIDO: la atestación de freeze conservada ya no consta vigente/vinculada al emitir el veredicto; estado desconocido, no hay PASS"
+  exit 1
+}
 if [ "$PUT_STATE" = "unknown" ]; then
   echo "PASS verificado por readback tras ACK ambiguo: Deny aplicadas; readback coincide por contenido con el merged"
 else
@@ -638,8 +766,9 @@ atestación de la ventana de escritor exclusivo (propietario, ticket,
 inicio/fin UTC, freeze IaC confirmado) y snapshot inicial + relectura
 pre-put con sus hashes SHA-256 coincidentes, conservados junto al
 readback (y sus tres ficheros `.sha256`) en `DENY_EVIDENCE_DIR` fuera
-de Git — la atestación se comprueba antes del primer `get` y se
-reconfirma justo antes del `put`.
+de Git — la atestación única conservada (bytes+hash en el expediente)
+se comprueba antes del primer `get`, se reconfirma justo antes del
+`put` y de nuevo al emitir el veredicto del readback.
 
 ### 1.4 Perfiles Roles Anywhere 🔒
 

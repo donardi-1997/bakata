@@ -12,6 +12,7 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -597,11 +598,43 @@ class BucketGuardMergeTests(unittest.TestCase):
                         first_get_at)
         self.assertLess(compare_at, section.rindex(
             "check_freeze_attestation ||"))
-        self.assertLess(section.rindex("check_freeze_attestation ||"),
-                        put_at)
         self.assertIn("before.json.sha256", section)
         self.assertIn("before-reread.json.sha256", section)
         self.assertIn("after.json.sha256", section)
+        # ALTA-4: ONE attestation conserved (bytes+hash in the
+        # expediente) governs the whole attempt: captured once
+        # before the first get, reconfirmed pre-put AND at the
+        # verdict after the readback verify. A distinct valid
+        # attestation in a later check aborts (behavioral below).
+        self.assertIn("capture_freeze_attestation", section)
+        self.assertIn(
+            "DENY_FREEZE_ATTESTATION_SHA256=$(capture_freeze_attestation)",
+            section)
+        self.assertIn("freeze-attestation.json", section)
+        self.assertLess(section.index("capture_freeze_attestation) ||"),
+                        first_get_at)
+        check_calls = [m.start() for m in re.finditer(
+            re.escape("check_freeze_attestation ||"), section)]
+        self.assertGreaterEqual(len(check_calls), 3)
+        self.assertLess(check_calls[0], first_get_at)
+        self.assertLess(compare_at, check_calls[1])
+        self.assertLess(check_calls[1], put_at)
+        self.assertLess(verify_at, check_calls[-1])
+        self.assertLess(check_calls[-1],
+                        section.index("ventana escritor-exclusivo liberada"))
+        # ALTA-4: the evidence directory is NEW and exclusive
+        # (mkdir without -p, private mode), never reused.
+        self.assertIn("mkdir -m 0700", section)
+        self.assertNotIn("mkdir -p --", section)
+        # ALTA-4: every evidence destination (initial, merged,
+        # reread, readback) is reserved before the first get and
+        # re-cotejado just before the put.
+        reserve_loop = ("for evidence_file in before.json merged.json "
+                        "before-reread.json after.json")
+        self.assertIn(reserve_loop, section)
+        self.assertLess(section.index(reserve_loop), first_get_at)
+        self.assertLess(compare_at, section.rindex(reserve_loop))
+        self.assertLess(section.rindex(reserve_loop), put_at)
 
     @unittest.skipUnless(os.name == "posix",
                          "Deny shell procedure needs POSIX bash/aws stub")
@@ -627,7 +660,7 @@ class BucketGuardMergeTests(unittest.TestCase):
         stub_bin.mkdir()
         stub = stub_bin / "aws"
         stub.write_text(
-            "import json, os, pathlib, sys\n"
+            "import datetime as dt, json, os, pathlib, sys\n"
             "args = sys.argv[1:]\n"
             "log = pathlib.Path(os.environ['STUB_LOG'])\n"
             "state = pathlib.Path(os.environ['STUB_STATE'])\n"
@@ -642,6 +675,16 @@ class BucketGuardMergeTests(unittest.TestCase):
             "        row = json.loads(p.read_text())\n"
             "        row['window_end_utc'] = '2020-01-01T00:00:00Z'\n"
             "        p.write_text(json.dumps(row))\n"
+            "    if gets >= 2 and os.environ.get('STUB_SWAP_ATTESTATION') == '1':\n"
+            "        p = pathlib.Path(os.environ['DENY_FREEZE_ATTESTATION_FILE'])\n"
+            "        row = json.loads(p.read_text())\n"
+            "        row['window_end_utc'] = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M:%SZ')\n"
+            "        p.write_text(json.dumps(row))\n"
+            "    if gets >= 2 and os.environ.get('STUB_BREAK_AFTER') == '1':\n"
+            "        after = pathlib.Path(os.environ['DENY_EVIDENCE_DIR']) / 'after.json'\n"
+            "        if after.is_file():\n"
+            "            after.unlink()\n"
+            "        after.mkdir(exist_ok=True)\n"
             "    sys.stdout.write(state.read_text())\n"
             "elif op == 'put-bucket-policy':\n"
             "    policy = args[args.index('--policy') + 1]\n"
@@ -655,10 +698,14 @@ class BucketGuardMergeTests(unittest.TestCase):
         before_doc = before_policy()
         before_doc["Id"] = "evidence-test"
 
-        def run_case(label, *, expire_before, expire_on_reread):
+        def run_case(label, *, expire_before, expire_on_reread,
+                     swap_attestation=False, break_after=False,
+                     evidence_preexists=False):
             case = base / label
             case.mkdir()
             evidence = case / "evidence"
+            if evidence_preexists:
+                evidence.mkdir()
             state = case / "policy.json"
             state.write_text(json.dumps(before_doc), encoding="utf-8")
             log = case / "aws.log"
@@ -687,6 +734,9 @@ class BucketGuardMergeTests(unittest.TestCase):
             env["STUB_STATE"] = str(state)
             env["STUB_GETS_FILE"] = str(gets_file)
             env["STUB_EXPIRE_ON_REREAD"] = "1" if expire_on_reread else "0"
+            env["STUB_SWAP_ATTESTATION"] = (
+                "1" if swap_attestation else "0")
+            env["STUB_BREAK_AFTER"] = "1" if break_after else "0"
             result = subprocess.run(
                 [bash, "-c", script], capture_output=True, text=True,
                 env=env, cwd=str(ROOT), timeout=60)
@@ -726,6 +776,41 @@ class BucketGuardMergeTests(unittest.TestCase):
         self.assertNotIn("put-bucket-policy", calls)
         self.assertTrue((evidence / "before.json").is_file())
         self.assertTrue((evidence / "before-reread.json").is_file())
+        # (4) ALTA-4: a DIFFERENT but still-valid attestation for
+        # the same bucket/owner/ticket swapped in at the reread
+        # aborts without put: only the ONE attestation conserved
+        # at window open (bytes+hash) may authorize the put. The
+        # conserved snapshot itself remains as evidence.
+        result, evidence, calls = run_case(
+            "swapped-mid", expire_before=False, expire_on_reread=False,
+            swap_attestation=True)
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assertIn("get-bucket-policy", calls)
+        self.assertNotIn("put-bucket-policy", calls)
+        self.assertTrue((evidence / "freeze-attestation.json").is_file())
+        self.assertTrue(
+            (evidence / "freeze-attestation.json.sha256").is_file())
+        # (5) ALTA-4: a pre-existing evidence directory is never
+        # reused (mkdir without -p): abort before any aws call.
+        result, evidence, calls = run_case(
+            "evidence-preexists", expire_before=False,
+            expire_on_reread=False, evidence_preexists=True)
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assertEqual(calls, "")
+        self.assertNotIn("put-bucket-policy", calls)
+        # (6) ALTA-4: the reserved readback destination stops
+        # being a regular writable file before the put: the
+        # pre-put re-cotejo aborts with zero puts, before mutating.
+        result, evidence, calls = run_case(
+            "after-broken", expire_before=False, expire_on_reread=False,
+            break_after=True)
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assertNotIn("put-bucket-policy", calls)
+        self.assertIn("destino de evidencia", result.stdout)
+        self.assertTrue((evidence / "after.json").is_dir())
 
 
 if __name__ == "__main__":

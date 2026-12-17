@@ -87,7 +87,7 @@ def _default_fsync_dir(path):
         os.close(fd)
 
 
-def _atomic_write(path, data, fsync_dir):
+def _atomic_write(path, data, fsync_dir, *, expected_uid=None):
     parent = Path(path).parent
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     temp = parent / ("." + Path(path).name + ".new")
@@ -101,11 +101,22 @@ def _atomic_write(path, data, fsync_dir):
     try:
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
                      | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        # Validate the WRITE descriptor itself (owner/mode exactly
+        # as the next custody read will demand) before and after
+        # the write: a renewed file whose descriptor already fails
+        # the reader's custody contract is never replaced into
+        # place, and no snapshot is ever built over it.
+        _validate_custody_info(
+            os.fstat(fd), expected_uid=expected_uid,
+            require_mode=(os.name == "posix"))
         with os.fdopen(fd, "wb") as stream:
             fd = None
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
+            _validate_custody_info(
+                os.fstat(stream.fileno()), expected_uid=expected_uid,
+                require_mode=(os.name == "posix"))
         os.replace(temp, path)
         fsync_dir(str(parent))
     except CredentialsError:
@@ -957,28 +968,43 @@ def _ensure_with_snapshot(config_or_path, *, role=None, now=None,
     # Generation: digest of the exact managed-file bytes. The sidecar
     # and the file are only ever served as the same generation; any
     # later edit to either half breaks the equality and fails closed.
-    generation = hashlib.sha256(ini.encode("utf-8")).hexdigest()
+    ini_bytes = ini.encode("utf-8")
+    generation = hashlib.sha256(ini_bytes).hexdigest()
     meta_row = {"schema": META_SCHEMA, "role": config["role"],
                 "access_key_id": access,
                 "expires_at": expiry.astimezone(dt.timezone.utc).isoformat(),
                 "profile_arn": config["profile_arn"],
                 "generation": generation}
     try:
-        _atomic_write(cred_file, ini.encode("utf-8"), fsync_dir)
+        # Both halves are written only through descriptors whose
+        # owner/mode were validated in _atomic_write against the
+        # same expected owner the next custody read will demand.
+        _atomic_write(cred_file, ini_bytes, fsync_dir,
+                      expected_uid=owner_uid)
         _atomic_write(_meta_path(cred_file),
                       json.dumps(meta_row, sort_keys=True,
                                  separators=(",", ":")).encode(),
-                      fsync_dir)
+                      fsync_dir, expected_uid=owner_uid)
+        # The renewed snapshot is built from the SAME INI bytes
+        # just written and descriptor-validated -- parsed back in
+        # process, never by re-reading the pair -- and must carry
+        # exactly the signer terna and the provisioned region.
+        values = _read_ini_terna_from_raw(ini_bytes)
+        if (values["access_key_id"] != access
+                or values["secret_access_key"] != secret
+                or values["session_token"] != token
+                or values["region"] != config["region"]):
+            raise CredentialsError("credentials-invalid")
     except CredentialsError:
         _revoke(config, fsync_dir)
         raise
     snapshot = {"role": config["role"],
                 "profile_arn": config["profile_arn"],
                 "credentials_file": config["credentials_file"],
-                "access_key_id": access,
-                "secret_access_key": secret,
-                "session_token": token,
-                "region": config["region"],
+                "access_key_id": values["access_key_id"],
+                "secret_access_key": values["secret_access_key"],
+                "session_token": values["session_token"],
+                "region": values["region"],
                 "generation": generation,
                 "expires_at": expiry}
     return _metadata(config, access, expiry), snapshot

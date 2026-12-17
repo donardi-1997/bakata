@@ -120,7 +120,9 @@ def _clean_token(value):
 def _resource_list_attributable(value):
     # Outer LookupEvents Resources use ResourceType/ResourceName;
     # inner CloudTrailEvent resources use ARN/type/accountId. Either
-    # shape must carry at least one clean identifying field.
+    # shape must carry at least one clean identifying field, and
+    # EVERY identifying member present must be a clean string token
+    # (a valid field beside a non-string one never attests).
     if type(value) is not list:
         return False
     for row in value:
@@ -130,7 +132,7 @@ def _resource_list_attributable(value):
         if not any(_clean_token(row[field]) for field in fields
                    if field in row):
             return False
-        for field in ("ResourceType", "ResourceName"):
+        for field in fields + ("accountId",):
             if field in row and not _clean_token(row[field]):
                 return False
     return True
@@ -140,7 +142,9 @@ def _native_resource_list_attributable(value):
     """Outer LookupEvents ``Resources`` per the native model.
 
     Each entry is a ``Resource`` object carrying only ``ResourceType``/
-    ``ResourceName`` (at least one present), each a clean token. Inner
+    ``ResourceName`` (at least one present), and EVERY member
+    present must be a clean string token -- one valid member beside
+    a non-string/invalid one never attests the entry. Inner
     ``CloudTrailEvent`` resources keep the looser attributable shape in
     ``_resource_list_attributable``; the outer list admits no invented
     keys.
@@ -151,9 +155,26 @@ def _native_resource_list_attributable(value):
         if type(row) is not dict or not row \
                 or not set(row) <= {"ResourceType", "ResourceName"}:
             return False
-        if not any(_clean_token(row[field]) for field in row):
+        if not all(_clean_token(row[field]) for field in row):
             return False
     return True
+
+
+# Closed set of known CloudTrail ``userIdentity`` types, each with
+# the fields that minimally attribute it. A type outside this set
+# (or a known type carrying none of its attribution fields) is an
+# unattributed event: it blocks the A-12 PASS instead of being
+# accepted on the strength of ``type`` alone. Extending the set
+# requires reviewed evidence of the new type's attribution fields.
+_IDENTITY_ATTRIBUTION_FIELDS = {
+    "Root": ("principalId", "accountId", "arn"),
+    "IAMUser": ("principalId", "accountId", "arn", "userName"),
+    "AssumedRole": ("principalId", "accountId", "arn"),
+    "FederatedUser": ("principalId", "accountId", "arn", "userName"),
+    "AWSAccount": ("accountId", "principalId", "arn"),
+    "AWSService": ("principalId", "accountId"),
+    "WebIdentityUser": ("principalId", "accountId", "arn", "userName"),
+}
 
 
 def _event_attributable(row):
@@ -163,9 +184,11 @@ def _event_attributable(row):
     ``EventTime`` with timezone, ``EventSource``/``EventName`` tokens and
     a ``CloudTrailEvent`` string that strict-parses to a document naming
     the same source/name, the *same instant* (inner ``eventTime`` must
-    equal the outer ``EventTime``) and a ``userIdentity`` (identity when
-    applicable: IAM-style identities must carry a principal/account/ARN/
-    user name). ``ReadOnly`` is a native string token when present
+    equal the outer ``EventTime``) and a ``userIdentity`` whose
+    ``type`` is in the closed known set and which carries at least
+    one of that type's minimum attribution fields (principal/
+    account/ARN/user name per type; unknown type or no attribution
+    field is unattributed). ``ReadOnly`` is a native string token when present
     (never a boolean); ``AccessKeyId``/``Username`` are clean tokens
     when present. Outer ``Resources`` follow the native Resource shape;
     inner resources are validated whenever present. Alias spellings
@@ -222,10 +245,21 @@ def _event_attributable(row):
     if type(identity) is not dict or not identity \
             or not _clean_token(identity.get("type")):
         return False
-    if identity.get("type") in ("IAMUser", "AssumedRole", "Root",
-                                "FederatedUser"):
-        if not any(_clean_token(identity.get(field)) for field in (
-                "principalId", "accountId", "arn", "userName")):
+    # Attribution sufficient PER TYPE (closed set): unknown types
+    # and known types without any of their minimum attribution
+    # fields stay unattributed and block the PASS. Every
+    # attribution field PRESENT must additionally be a clean
+    # string token -- a valid field beside a non-string one does
+    # not attest.
+    attribution_fields = _IDENTITY_ATTRIBUTION_FIELDS.get(
+        identity.get("type"))
+    if attribution_fields is None:
+        return False
+    if not any(_clean_token(identity.get(field))
+               for field in attribution_fields):
+        return False
+    for field in ("principalId", "accountId", "arn", "userName"):
+        if field in identity and not _clean_token(identity[field]):
             return False
     if not _clean_token(inner.get("eventVersion")) \
             and "eventVersion" in inner:

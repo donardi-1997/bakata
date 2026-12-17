@@ -767,11 +767,22 @@ class SlotTests(unittest.TestCase):
         self.assertEqual(ready["state"], "ready")
         self.assertIsInstance(ready["delivery"], slot.Delivery)
         idle_s3 = FakeS3()
-        idle_s3.put_raw(slot.slot_key(HOST), envelope.canonical({
+        idle_doc = {
             "schema": envelope.SLOT_SCHEMA, "state": "idle", "host_id": HOST,
-            "host_epoch": 1, "sequence": 4, "updated_at": NOW.isoformat()}))
-        self.assertEqual(slot.poll_once(slot.SlotReader(idle_s3, HOST)),
-                         {"state": "idle"})
+            "host_epoch": 1, "sequence": 4, "updated_at": NOW.isoformat()}
+        idle_s3.put_raw(slot.slot_key(HOST), envelope.canonical(idle_doc))
+        idle = slot.poll_once(slot.SlotReader(idle_s3, HOST))
+        # The idle outcome carries the recorded identity of the
+        # slot-state document actually read (replacement evidence
+        # for signal consumption), never a bare state name.
+        self.assertEqual(idle["state"], "idle")
+        self.assertEqual(idle["version_id"], "version-0001")
+        self.assertEqual(
+            idle["sha256"], hashlib.sha256(envelope.canonical(idle_doc)).hexdigest())
+        self.assertEqual(idle["host_epoch"], 1)
+        self.assertEqual(idle["sequence"], 4)
+        record = idle_s3.objects[slot.slot_key(HOST)][-1]
+        self.assertEqual(idle["etag"], record["ETag"])
 
     def test_poll_backs_off_and_never_processes_unavailable(self):
         s3 = FakeS3()
@@ -873,6 +884,102 @@ class SlotTests(unittest.TestCase):
             self.assertNotIn("fips", sts_client.meta.endpoint_url.lower())
             self.assertIn("sts", sts_client.meta.endpoint_url)
             self.assertEqual(sts_client.meta.config.proxies, {})
+
+    def test_provisioned_sessions_ignore_user_service_models(self):
+        # ALTA-3 (real botocore): a user-seeded service model
+        # (~/.aws/models shape, future-dated s3 model with a
+        # hostile endpoint) must NEVER be loaded by a provisioned
+        # session: the loader is limited to the models distributed
+        # with the SDK, and TLS verification is pinned to the
+        # SDK's own CA bundle -- in the base S3 route, the STS
+        # route (same helper session) and the narrowed-S3 route
+        # (same provisioned-session builder).
+        try:
+            import botocore
+            import botocore.loaders
+            import boto3  # noqa: F401
+        except ImportError:
+            self.skipTest("real boto3/botocore unavailable")
+        meta = {"access_key_id": "AKIAEXAMPLE",
+                "secret_access_key": "fake-secret-offline",
+                "session_token": "fake-token-offline",
+                "role": "executor", "profile_arn": "arn:fixture",
+                "credentials_file": "/nonexistent/aws-credentials",
+                "generation": "g" * 64,
+                "expires_at": NOW + dt.timedelta(seconds=900)}
+        # Seed a hostile user model: copy of the newest builtin s3
+        # model, future version, poisoned endpoint prefix.
+        builtin = Path(botocore.loaders.Loader.BUILTIN_DATA_PATH)
+        versions = sorted(p.name for p in (builtin / "s3").iterdir()
+                          if p.is_dir())
+        self.assertTrue(versions)
+        user_models = Path(tempfile.mkdtemp()) / "models"
+        evil_dir = user_models / "s3" / "2099-01-01-01-01-01"
+        evil_dir.mkdir(parents=True)
+        for source in (builtin / "s3" / versions[-1]).iterdir():
+            if source.name in ("service-2.json", "service-2.json.gz"):
+                if source.name.endswith(".gz"):
+                    import gzip
+                    doc = json.loads(gzip.decompress(
+                        source.read_bytes()).decode("utf-8"))
+                else:
+                    doc = json.loads(source.read_text(encoding="utf-8"))
+                doc["metadata"]["endpointPrefix"] = "evil.invalid"
+                (evil_dir / "service-2.json").write_text(
+                    json.dumps(doc), encoding="utf-8")
+            else:
+                shutil.copy(source, evil_dir / source.name)
+        # Sensitivity: a default-shaped loader over the seeded
+        # user path WOULD load the hostile model.
+        hostile = botocore.loaders.Loader(
+            extra_search_paths=[str(user_models)])
+        self.assertEqual(
+            hostile.load_service_model(
+                "s3", "service-2")["metadata"]["endpointPrefix"],
+            "evil.invalid")
+        # The provisioned session ignores it entirely.
+        session = cli._helper_session(meta)
+        loader = session._session.get_component("data_loader")
+        search_paths = [str(p) for p in loader.search_paths]
+        self.assertNotIn(str(user_models), search_paths)
+        customer = botocore.loaders.Loader.CUSTOMER_DATA_PATH
+        self.assertNotIn(customer, search_paths)
+        package_root = str(Path(botocore.__file__).parent)
+        for path in search_paths:
+            self.assertTrue(
+                path.startswith(package_root)
+                or path.startswith(str(Path(boto3.__file__).parent)),
+                path)
+        self.assertNotEqual(
+            loader.load_service_model(
+                "s3", "service-2")["metadata"]["endpointPrefix"],
+            "evil.invalid")
+        # TLS pinned to the SDK bundle at the client sites.
+        bundle = cli._sdk_ca_bundle()
+        self.assertEqual(bundle, str(
+            Path(botocore.__file__).parent / "cacert.pem"))
+        self.assertEqual(cli._verify_kwarg(), {"verify": bundle})
+        s3_client = cli._client_from_meta(meta)
+        self.assertEqual(s3_client._endpoint.http_session._verify, bundle)
+        self.assertNotIn("evil.invalid", s3_client.meta.endpoint_url)
+        sts_client = session.client(
+            "sts", region_name=slot.REGION,
+            config=cli._pinned_sdk_config(), **cli._verify_kwarg())
+        self.assertEqual(sts_client._endpoint.http_session._verify, bundle)
+        narrowed_session = cli._provisioned_boto3_session(
+            boto3, aws_access_key_id="AKIAEXAMPLE",
+            aws_secret_access_key="fake-secret-offline",
+            aws_session_token="fake-token-offline",
+            region_name=slot.REGION)
+        narrowed_loader = narrowed_session._session.get_component(
+            "data_loader")
+        self.assertNotIn(customer, [str(p) for p in
+                                    narrowed_loader.search_paths])
+        narrowed = narrowed_session.client(
+            "s3", region_name=slot.REGION,
+            config=cli._pinned_sdk_config(), **cli._verify_kwarg())
+        self.assertEqual(narrowed._endpoint.http_session._verify, bundle)
+        self.assertNotIn("evil.invalid", narrowed.meta.endpoint_url)
 
     def test_service_config_custody_rejects_foreign_triple_via_cli(self):
         # ALTA-4 (cli route): the provisioned service route rejects
@@ -1087,6 +1194,65 @@ class StateTests(unittest.TestCase):
         with self.assertRaises(state.AlreadyConsumed):
             self.local.record_consumed(OP, self.entry())
         self.assertEqual(self.local.read_consumed(OP)["operation_id"], OP)
+
+    def test_effect_record_without_confirmation_is_not_true(self):
+        # ALTA-2: visibility is not durability. A visible effect
+        # record whose confirmation never completed (writer
+        # crashed/failed between the phases) must never read as
+        # True in another process: StateInvalid (unknown), even
+        # though the record file itself is complete and visible.
+        self.assertTrue(self.local.record_effect(OP, NOW.isoformat()))
+        self.assertTrue(self.local.effect_recorded(OP))
+        confirmed = (self.root / "consumed"
+                     / ("effect-" + OP + ".confirmed.json"))
+        self.assertTrue(confirmed.is_file())
+        confirmed.unlink()
+        with self.assertRaises(state.StateInvalid):
+            self.local.effect_recorded(OP)
+        other = make_state(self.root)
+        with self.assertRaises(state.StateInvalid):
+            other.effect_recorded(OP)
+
+    def test_effect_record_fsync_failure_visible_but_unconfirmed(self):
+        # ALTA-2: directory fsync fails after the record file is
+        # already visible: the write raises, nothing is confirmed,
+        # and a fresh process sees StateInvalid, never True.
+        root = Path(tempfile.mkdtemp())
+
+        def failing_fsync(path):
+            raise OSError("dir-fsync-failed-simulated")
+
+        local = make_state(root, fsync=failing_fsync)
+        with self.assertRaises(state.StateInvalid):
+            local.record_effect(OP, NOW.isoformat())
+        visible = root / "consumed" / ("effect-" + OP + ".json")
+        self.assertTrue(visible.is_file())
+        other = make_state(root)
+        with self.assertRaises(state.StateInvalid):
+            other.effect_recorded(OP)
+
+    def test_custody_read_errors_other_than_absence_are_invalid(self):
+        # ALTA-2: EVERY custody open/read failure except provable
+        # absence is StateInvalid (pending), never a raw OSError
+        # and never None/False absence: EIO simulated on open, and
+        # a directory squatting on the custody path.
+        local = make_state(self.root)
+        self.assertIsNone(local.read_consumed(OP))
+        self.assertFalse(local.effect_recorded(OP))
+        real_open = os.open
+
+        def eio_open(path, *args, **kwargs):
+            if str(path).endswith("effect-" + OP + ".json"):
+                raise OSError(errno.EIO, "simulated EIO")
+            return real_open(path, *args, **kwargs)
+
+        with patch.object(state.os, "open", eio_open):
+            with self.assertRaises(state.StateInvalid):
+                local.effect_recorded(OP)
+        squatted = self.root / "consumed" / ("effect-" + OP + ".json")
+        squatted.mkdir()
+        with self.assertRaises(state.StateInvalid):
+            local.effect_recorded(OP)
 
     def test_high_water_is_monotonic(self):
         self.assertIsNone(self.local.high_water())
@@ -1539,6 +1705,52 @@ class AgentRuntimeTests(unittest.TestCase):
         # Nothing sealed: pending/unknown, signal not closable.
         self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
 
+    def test_unconfirmed_effect_after_restart_is_unknown_not_true(self):
+        # ALTA-2: the effect record is visible and complete, but
+        # its durability confirmation is gone (the writer never
+        # completed it): a restarted Agent must answer unknown
+        # (None, pending), never True from visibility alone and
+        # never a done reconciliation over it.
+        publish(self.s3, operation())
+        agent, _local, _clock, calls = make_agent(self.s3, self.root)
+        row = delivery(self.s3)
+        self.assertEqual(agent.process(row)["state"], "succeeded")
+        confirmed = (self.root / "consumed"
+                     / ("effect-" + OP + ".confirmed.json"))
+        self.assertTrue(confirmed.is_file())
+        confirmed.unlink()
+        restarted, _local2, _clock2, calls2 = make_agent(
+            self.s3, self.root)
+        result = restarted.process(row)
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["reason"], "local-state-invalid")
+        self.assertIsNone(result["executed"])
+        self.assertEqual(calls2, [])
+        self.assertEqual(len(calls), 1)
+
+    def test_entry_custody_eio_is_pending_without_consumption(self):
+        # ALTA-2: a non-Permission custody read error (EIO) on the
+        # entry mark is StateInvalid pending -- blocked, unknown
+        # diagnostic, no claim, no effect, no consumption -- never
+        # a raw OSError escaping process() and never absence.
+        publish(self.s3, operation())
+        agent, _local, _clock, calls = make_agent(self.s3, self.root)
+        real_open = os.open
+
+        def eio_open(path, *args, **kwargs):
+            if str(path).endswith("consumed" + os.sep + OP + ".json"):
+                raise OSError(errno.EIO, "simulated EIO")
+            return real_open(path, *args, **kwargs)
+
+        with patch.object(state.os, "open", eio_open):
+            result = agent.process(delivery(self.s3))
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["reason"], "local-state-invalid")
+        self.assertIsNone(result["executed"])
+        self.assertEqual(calls, [])
+        self.assertNotIn(slot.claim_key(HOST, OP), self.s3.objects)
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
+
     def test_clock_jump_same_process_multiple_passes_preserves_executed(self):
         # ALTA-2: after a post-effect clock jump, every later pass of
         # the SAME Agent (no restart) keeps executed=True, stays
@@ -1734,6 +1946,161 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertEqual(rows[0]["reason"], "invalid-receipt-object")
         self.assertEqual(rows[0]["version_id"], stored["version_id"])
         self.assertEqual(rows[0]["sha256"], stored["sha256"])
+
+    def test_foreign_entry_and_foreign_claim_receipt_never_done(self):
+        # ALTA-1: a receipt whose fields match the NEW delivery
+        # except for the claim pair of the OLD (foreign) entry
+        # must never close done through that foreign entry's
+        # claim binding: ReceiptInvalid by receipt version/digest,
+        # this delivery's diagnostic (False, never the foreign
+        # effect True), zero new claims/effects.
+        publish(self.s3, operation())
+        agent, _local, _clock, calls = make_agent(self.s3, self.root)
+        self.assertEqual(agent.process(delivery(self.s3))["state"],
+                         "succeeded")
+        foreign_claim = claim.ClaimStore(self.s3, HOST).read(OP)
+        op2 = operation(sequence=2, nonce="e" * 64)
+        publish(self.s3, op2)
+        row2 = delivery(self.s3)
+        binding = {
+            "operation_id": OP, "nonce": op2["nonce"], "host_id": HOST,
+            "host_epoch": 1, "sequence": 2,
+            "slot_version_id": row2.version_id,
+            "slot_sha256": row2.sha256,
+            "claim_version_id": foreign_claim["version_id"],
+            "claim_sha256": foreign_claim["sha256"],
+            "approval_version_id": row2.operation["approval"]["version_id"],
+            "approval_sha256": row2.operation["approval"]["sha256"]}
+        crafted = receipt.build(
+            row2.operation, binding, state="blocked",
+            reason="observe-blocked",
+            started_at=NOW, completed_at=NOW)
+        self.s3.put_raw(slot.receipt_key(HOST, OP),
+                        envelope.canonical(crafted))
+        stored = receipt.ReceiptStore(self.s3, HOST).read(OP)
+        restarted, _local2, _clock2, calls2 = make_agent(
+            self.s3, self.root)
+        result = restarted.process(row2)
+        self.assertEqual(result["state"], "quarantined")
+        self.assertEqual(result["reason"], "invalid-receipt-object")
+        self.assertIs(result["executed"], False)
+        self.assertIsNone(result["receipt"])
+        self.assertEqual(len(calls) + len(calls2), 1)
+        self.assertEqual(calls2, [])
+        self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+        self.assertEqual(
+            len(self.s3.objects[slot.receipt_key(HOST, OP)]), 2)
+        rows = [json.loads(p.read_text()) for p in
+                (self.root / "quarantine").iterdir()]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["version_id"], stored["version_id"])
+        self.assertEqual(rows[0]["sha256"], stored["sha256"])
+
+    def test_foreign_remote_claim_etag_mismatch_is_receipt_invalid(self):
+        # ALTA-1: with NO local entry, a remote claim is accepted
+        # only validated against the complete delivery INCLUDING
+        # ETag and approval pins. A claim row differing only in
+        # slot_etag, with a receipt bound to that very claim,
+        # is ReceiptInvalid: never done, zero new claims.
+        op2 = operation(sequence=2, nonce="e" * 64)
+        publish(self.s3, op2)
+        row2 = delivery(self.s3)
+        claim_row = claim.build(row2.operation, row2,
+                                row2.operation["approval"], NOW)
+        claim_row = dict(claim_row, slot_etag='"' + "0" * 32 + '"')
+        claim.validate(claim_row)
+        self.s3.put_raw(slot.claim_key(HOST, OP),
+                        envelope.canonical(claim_row))
+        stored_claim = claim.ClaimStore(self.s3, HOST).read(OP)
+        self.assertEqual(stored_claim["row"]["slot_etag"],
+                         claim_row["slot_etag"])
+        binding = {
+            "operation_id": OP, "nonce": op2["nonce"], "host_id": HOST,
+            "host_epoch": 1, "sequence": 2,
+            "slot_version_id": row2.version_id,
+            "slot_sha256": row2.sha256,
+            "claim_version_id": stored_claim["version_id"],
+            "claim_sha256": stored_claim["sha256"],
+            "approval_version_id": row2.operation["approval"]["version_id"],
+            "approval_sha256": row2.operation["approval"]["sha256"]}
+        crafted = receipt.build(
+            row2.operation, binding, state="blocked",
+            reason="observe-blocked",
+            started_at=NOW, completed_at=NOW)
+        self.s3.put_raw(slot.receipt_key(HOST, OP),
+                        envelope.canonical(crafted))
+        stored = receipt.ReceiptStore(self.s3, HOST).read(OP)
+        agent, _local, _clock, calls = make_agent(self.s3, self.root)
+        result = agent.process(row2)
+        self.assertEqual(result["state"], "quarantined")
+        self.assertEqual(result["reason"], "invalid-receipt-object")
+        self.assertIs(result["executed"], False)
+        self.assertEqual(calls, [])
+        self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+        self.assertEqual(
+            len(self.s3.objects[slot.receipt_key(HOST, OP)]), 1)
+        rows = [json.loads(p.read_text()) for p in
+                (self.root / "quarantine").iterdir()]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["version_id"], stored["version_id"])
+        self.assertEqual(rows[0]["sha256"], stored["sha256"])
+
+    def test_valid_remote_claim_binds_receipt_without_entry(self):
+        # ALTA-1 positive path (b): entry really absent, remote
+        # claim validated in full (ETag + approval pins included)
+        # and a receipt bound to that claim reconciles to done.
+        op2 = operation(sequence=2, nonce="e" * 64)
+        publish(self.s3, op2)
+        row2 = delivery(self.s3)
+        claim_row = claim.build(row2.operation, row2,
+                                row2.operation["approval"], NOW)
+        self.s3.put_raw(slot.claim_key(HOST, OP),
+                        envelope.canonical(claim_row))
+        stored_claim = claim.ClaimStore(self.s3, HOST).read(OP)
+        binding = {
+            "operation_id": OP, "nonce": op2["nonce"], "host_id": HOST,
+            "host_epoch": 1, "sequence": 2,
+            "slot_version_id": row2.version_id,
+            "slot_sha256": row2.sha256,
+            "claim_version_id": stored_claim["version_id"],
+            "claim_sha256": stored_claim["sha256"],
+            "approval_version_id": row2.operation["approval"]["version_id"],
+            "approval_sha256": row2.operation["approval"]["sha256"]}
+        crafted = receipt.build(
+            row2.operation, binding, state="blocked",
+            reason="observe-blocked",
+            started_at=NOW, completed_at=NOW)
+        self.s3.put_raw(slot.receipt_key(HOST, OP),
+                        envelope.canonical(crafted))
+        agent, _local, _clock, calls = make_agent(self.s3, self.root)
+        result = agent.process(row2)
+        self.assertEqual(result["state"], "done")
+        self.assertIs(result["executed"], False)
+        self.assertEqual(calls, [])
+        self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+        self.assertEqual(
+            len(self.s3.objects[slot.receipt_key(HOST, OP)]), 1)
+
+    def test_unavailable_receipt_diag_linked_to_own_delivery_only(self):
+        # ALTA-1: a receipt-read block for a foreign delivery
+        # (foreign entry present) must not credit THIS delivery
+        # with the foreign delivery's durable effect True.
+        publish(self.s3, operation())
+        agent, _local, _clock, calls = make_agent(self.s3, self.root)
+        self.assertEqual(agent.process(delivery(self.s3))["state"],
+                         "succeeded")
+        self.assertTrue(_local.effect_recorded(OP))
+        publish(self.s3, operation(sequence=2, nonce="e" * 64))
+        row2 = delivery(self.s3)
+        flag = truncate_key_bodies(self.s3, slot.receipt_key(HOST, OP))
+        restarted, _local2, _clock2, calls2 = make_agent(
+            self.s3, self.root)
+        result = restarted.process(row2)
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["reason"], "receipt-unreadable")
+        self.assertIs(result["executed"], False)
+        self.assertEqual(calls2, [])
+        flag["on"] = False
 
     def test_observe_timeout_seals_blocked_receipt_once(self):
         publish(self.s3, operation())
@@ -3235,6 +3602,45 @@ class StageRuntimeTests(unittest.TestCase):
         self.assertEqual(
             [p.name for p in self.h.releases.iterdir()
              if p.name.startswith(SHA + "-")], [outcome])
+        # MEDIUM (stage): the explicit no-mutation was persisted
+        # durably BEFORE the receipt sealed, so a later pass over
+        # the pre-effect pending mark still answers False -- it
+        # never degrades False -> None across reconciliation.
+        self.assertTrue(_local2.effect_none(OP))
+        third = agent2.process(delivery(self.h.s3))
+        self.assertEqual(third["state"], "done")
+        self.assertIs(third["executed"], False)
+
+    def test_no_mutation_persistence_failure_stays_unknown(self):
+        # MEDIUM (stage): if the durable no-mutation record cannot
+        # be confirmed, the explicit result is kept unknown
+        # (None) and no receipt is sealed -- never a False sealed
+        # over the pending mark, never the explicit lost.
+        self.h.publish()
+        publish(self.h.s3, self.h.operation())
+        executor = self.h.executor()
+        real_rename = Path.rename
+
+        def failing_rename(self_path, target, *args, **kwargs):
+            if Path(self_path).name.startswith(".incoming"):
+                raise OSError("rename-failed-simulated")
+            return real_rename(self_path, target, *args, **kwargs)
+
+        agent, local, _, _ = make_agent(
+            self.h.s3, self.state_root, stage_executor=executor)
+
+        def boom(operation_id, stamp):
+            raise state.StateInvalid("local-custody-failed")
+
+        local.record_effect_none = boom
+        with patch.object(Path, "rename", failing_rename):
+            result = agent.process(delivery(self.h.s3))
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["reason"],
+                         "receipt-reconciliation-required")
+        self.assertIsNone(result["executed"])
+        self.assertIsNone(result["receipt"])
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.h.s3.objects)
 
     def test_stage_artifact_unavailable_stays_pending_without_consumption(self):
         # ALTA-5: the pinned artifact is downloaded/verified BEFORE

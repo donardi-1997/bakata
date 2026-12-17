@@ -868,15 +868,24 @@ class SignalPathTriggerTests(unittest.TestCase):
             ({"state": "done", "operation_id": OP, "receipt": None}, True),
             ({"state": "quarantined", "operation_id": OP,
               "receipt": None}, True),
-            ({"state": "idle"}, True),  # signaled delivery gone
-            ({"state": "suspended"}, True),
+            # MEDIUM (signal): a bare idle/suspended name with no
+            # recorded slot identity is NO evidence of replacement
+            # (rearm); with its recorded version/digest carried
+            # (poll_once shape) the withdrawal is proven.
+            ({"state": "idle"}, False),
+            ({"state": "suspended"}, False),
+            ({"state": "idle", "version_id": "slot-v9",
+              "sha256": "z" * 64}, True),
+            ({"state": "suspended", "version_id": "slot-v9",
+              "sha256": "z" * 64}, True),
             ({"state": "unavailable", "reason": "slot-unavailable"}, False),
             ({"state": "invalid", "reason": "x"}, False),
-            # BAJO-2: poll-level invalid successfully quarantined
-            # (propagated quarantined=True) consumes like idle; a
-            # failed quarantine leaves the signal for a later retry.
+            # MEDIUM (signal): the bare quarantined boolean alone
+            # never confirms invalid processing of this signal --
+            # without recorded version/digest cotejados against
+            # the signal there is no evidence of either path.
             ({"state": "invalid", "reason": "x",
-              "quarantined": True}, True),
+              "quarantined": True}, False),
             ({"state": "invalid", "reason": "x",
               "quarantined": False}, False),
             ({"state": "busy", "operation_id": OP, "receipt": None}, False),
@@ -930,6 +939,41 @@ class SignalPathTriggerTests(unittest.TestCase):
             "executed": True}
         self.assertIs(
             cli._signal_outcome_consumes(other_receipt, signal), False)
+        # MEDIUM (signal): invalid confirms ONLY with complete
+        # recorded identity (version+digest equal to the signal's)
+        # AND the quarantine recorded for that version/digest.
+        matching_invalid = {
+            "state": "invalid", "reason": "x", "quarantined": True,
+            "version_id": "slot-v1", "sha256": "a" * 64}
+        self.assertIs(
+            cli._signal_outcome_consumes(matching_invalid, signal), True)
+        for drift in ({"version_id": "slot-v2"}, {"sha256": "b" * 64}):
+            with self.subTest(drift=drift):
+                drifted = dict(matching_invalid, **drift)
+                # A different recorded identity proves REPLACEMENT
+                # (withdrawal), distinct from invalid processing:
+                # still consumption, via the replacement path.
+                self.assertIs(
+                    cli._signal_outcome_consumes(drifted, signal), True)
+        unrecorded = dict(matching_invalid)
+        del unrecorded["sha256"]
+        self.assertIs(
+            cli._signal_outcome_consumes(unrecorded, signal), False)
+        failed_quarantine = dict(matching_invalid, quarantined=False)
+        self.assertIs(
+            cli._signal_outcome_consumes(failed_quarantine, signal), False)
+        # Idle whose recorded identity IS the signal's is
+        # contradictory (same document cannot be idle): no
+        # consumption; a different recorded idle identity proves
+        # the signaled delivery is gone.
+        same_idle = {"state": "idle", "version_id": "slot-v1",
+                     "sha256": "a" * 64}
+        self.assertIs(
+            cli._signal_outcome_consumes(same_idle, signal), False)
+        other_idle = {"state": "idle", "version_id": "slot-v2",
+                      "sha256": "a" * 64}
+        self.assertIs(
+            cli._signal_outcome_consumes(other_idle, signal), True)
 
     def _advancing_signaler(self, s3, local, box):
         return poll_signal.PollSignaler(
@@ -1826,6 +1870,30 @@ class CredentialsHelperTests(unittest.TestCase):
         self.assertEqual(renewed["access_key_id"], "AKIAFAKE-POLLER")
         self.assertEqual(renewed["secret_access_key"],
                          "fake-secret-offline-value")
+
+    def test_renewal_validates_write_descriptor_owner(self):
+        # MEDIUM (rotation): the renewed snapshot may only be
+        # built from bytes whose WRITE descriptor already passes
+        # the owner/mode custody the next read will demand. With
+        # an expected provisioning owner the signer-written file
+        # can never carry, renewal fails closed (no snapshot, pair
+        # revoked/absent) instead of returning a snapshot the
+        # following read would reject -- and a correct-owner
+        # renewal right after still succeeds from the same bytes.
+        meta_path = self.cred_file.with_name(
+            self.cred_file.name + ".metadata.json")
+        self.cred_file.unlink(missing_ok=True)
+        meta_path.unlink(missing_ok=True)
+        with self.assertRaises(creds.CredentialsError):
+            creds.ensure_credentials(
+                self.config_path, role="poller", expected_uid=987654321)
+        self.assertFalse(self.cred_file.exists())
+        self.assertFalse(meta_path.exists())
+        renewed = creds.ensure_credentials(self.config_path, role="poller")
+        self.assertEqual(renewed["access_key_id"], "AKIAFAKE-POLLER")
+        self.assertEqual(
+            renewed["generation"],
+            hashlib.sha256(self.cred_file.read_bytes()).hexdigest())
 
     def test_read_managed_credentials_requires_exact_terna_and_custody(self):
         meta = creds.ensure_credentials(self.config_path, role="poller")
@@ -3195,6 +3263,18 @@ class SignerAccreditationDocTests(unittest.TestCase):
             ("help-rc-nonzero", help_text([
                 "aws rolesanywhere create-trust-anchor "
                 "[--no-crl-dp-revocation-enabled]"]), "1", "STOP"),
+            # MEDIUM (CRL): termination at the FIRST next section
+            # header in general, not a closed list: a token after
+            # an unlisted header (SEE ALSO here) is outside the
+            # synopsis, whatever follows DESCRIPTION/OPTIONS.
+            ("token-after-unlisted-header", help_text(
+                ["aws rolesanywhere create-trust-anchor [--name]"],
+                "--no-crl-dp-revocation-enabled\n"
+            ).replace(b"DESCRIPTION", b"SEE ALSO"), "1", "STOP"),
+            ("token-before-unlisted-header", help_text([
+                "aws rolesanywhere create-trust-anchor "
+                "[--no-crl-dp-revocation-enabled]"],
+            ).replace(b"DESCRIPTION", b"GLOBAL OPTIONS"), "0", ""),
         ]
         for label, raw, expected_rc, marker in cases:
             with self.subTest(case=label):
@@ -3739,6 +3819,56 @@ class SsmMeterTests(unittest.TestCase):
         with self.assertRaises(meter.MeterError):
             meter.parse_cloudtrail_page(
                 page, source="ssmmessages.amazonaws.com")
+
+    def test_unknown_identity_and_bad_resource_member_block_pass(self):
+        # ALTA-5 (A-12): attribution sufficient PER TYPE from a
+        # closed set -- an unknown type (even carrying fields) or
+        # a known type with no attribution field is unattributed
+        # and blocks; EVERY native Resource member present must
+        # be a clean string. A valid IAM identity still passes.
+        base = self._native_event()
+
+        def page(event):
+            return json.dumps({"Events": [event]})
+
+        def with_identity(identity):
+            inner = json.loads(base["CloudTrailEvent"])
+            inner["userIdentity"] = identity
+            return dict(base, CloudTrailEvent=json.dumps(inner))
+
+        def with_inner_resources(resources):
+            inner = json.loads(base["CloudTrailEvent"])
+            inner["resources"] = resources
+            return dict(base, CloudTrailEvent=json.dumps(inner))
+
+        events, _token = meter.parse_cloudtrail_page(
+            page(base), source="ssm.amazonaws.com")
+        self.assertEqual(len(events), 1)
+        events, _token = meter.parse_cloudtrail_page(
+            page(with_identity(
+                {"type": "IAMUser", "userName": "someone"})),
+            source="ssm.amazonaws.com")
+        self.assertEqual(len(events), 1)
+        unattributable = [
+            with_identity({"type": "SomethingUnknown",
+                           "principalId": "P1", "accountId": "123456789012"}),
+            with_identity({"type": "Mystery"}),
+            with_identity({"type": "AssumedRole"}),
+            with_identity({"type": "IAMUser", "accountId": 123456789012}),
+            dict(base, Resources=[{"ResourceType": "AWS::SSM::Instance",
+                                   "ResourceName": 123}]),
+            with_inner_resources(
+                [{"ARN": 123, "type": "AWS::SSM::Instance"}]),
+        ]
+        for index, event in enumerate(unattributable):
+            with self.subTest(case=index):
+                with self.assertRaises(meter.MeterError):
+                    meter.parse_cloudtrail_page(
+                        page(event), source="ssm.amazonaws.com")
+                with self.assertRaises(meter.MeterError):
+                    meter.collect_cloudtrail_events(
+                        lambda src, tok, ev=event: page(ev),
+                        sources=("ssm.amazonaws.com",))
 
     def test_exports_identical_compares_canonical_bytes_per_source(self):
         event = self._native_event()

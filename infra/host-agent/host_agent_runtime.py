@@ -23,6 +23,7 @@ signal path never builds an Agent, so it never invokes the factory.
 import datetime as dt
 
 import host_agent_catalog as catalog
+import host_agent_claim as claim_module
 import host_agent_envelope as envelope
 import host_agent_observe as observe
 import host_agent_receipt as receipt
@@ -137,6 +138,13 @@ class Agent:
         self._effect_unknown = set()
 
     def _entry_matches(self, operation, delivery, mark):
+        # The FULL delivery binding, approval pins included: an
+        # entry mark naming the same operation/slot but another
+        # approval (or any other field) belongs to another delivery.
+        approval = operation.get("approval") \
+            if type(operation) is dict else None
+        if type(approval) is not dict:
+            approval = {}
         return (type(mark) is dict
                 and mark.get("operation_id") == operation.get("operation_id")
                 and mark.get("nonce") == operation.get("nonce")
@@ -144,7 +152,10 @@ class Agent:
                 and mark.get("host_epoch") == operation.get("host_epoch")
                 and mark.get("sequence") == operation.get("sequence")
                 and mark.get("slot_version_id") == delivery.version_id
-                and mark.get("slot_sha256") == delivery.sha256)
+                and mark.get("slot_sha256") == delivery.sha256
+                and mark.get("approval_version_id")
+                == approval.get("version_id")
+                and mark.get("approval_sha256") == approval.get("sha256"))
 
     def _own_entry_mark(self, operation, delivery):
         """Own entry mark matching this delivery, else ``None``/``False``.
@@ -184,13 +195,28 @@ class Agent:
         pre-effect mark preceding the effect, absence proves the
         effect never started.
         """
+        reader = getattr(self.state, "effect_recorded", None)
+        recorded = reader(operation_id) if callable(reader) else None
+        if recorded:
+            self._effect_unknown.discard(operation_id)
+            return True
+        if callable(reader) and recorded is None:
+            # Tri-state reader: an unconfirmed/unknown mark is
+            # unknown, never a confirmed False.
+            return None
+        # A confirmed durable no-mutation record (written before
+        # sealing the explicit no-mutation receipt) supersedes
+        # the pre-effect pending marker: the promotion provably
+        # mutated nothing, so the diagnostic stays a durable
+        # False across restarts instead of degrading to None.
+        none_reader = getattr(self.state, "effect_none", None)
+        if callable(none_reader) and none_reader(operation_id):
+            self._effect_unknown.discard(operation_id)
+            return False
         if operation_id in self._effect_unknown:
             return None
-        reader = getattr(self.state, "effect_recorded", None)
         if not callable(reader):
             return None
-        if reader(operation_id):
-            return True
         # No confirmed effect mark: a durable effect-unknown marker
         # (written before the effect as the pending mark, or after
         # an effect returned but its mark failed) makes the answer
@@ -199,6 +225,25 @@ class Agent:
         unknown_reader = getattr(self.state, "effect_unknown", None)
         if callable(unknown_reader) and unknown_reader(operation_id):
             return None
+        return False
+
+    def _linked_effect_diag(self, operation_id, pre_own,
+                            claim_binding=None):
+        """Effect diagnostic linked to THIS delivery, or ``False``.
+
+        The durable effect marks are keyed by operation_id alone,
+        so they may only be credited to this delivery when an
+        evidence source binds them to it: an own entry mark that
+        fully matches this delivery (``pre_own`` truthy), or a
+        remote claim validated in full against this delivery
+        (``claim_binding`` from :meth:`_durable_claim_binding`).
+        An absent/foreign entry with no validated claim never
+        happened for this delivery: ``False`` -- never the other
+        delivery's ``True``/``None``. ``StateError`` from linked
+        custody propagates (callers answer pending/unknown).
+        """
+        if pre_own or claim_binding is not None:
+            return self._effect_diagnostic(operation_id)
         return False
 
     def _record_effect_pending(self, operation_id, stamp):
@@ -248,13 +293,15 @@ class Agent:
         try:
             own_mark = self._own_entry_mark(operation, delivery)
         except state_module.StateError:
-            # Entry custody illegible is pending, never absence; the
-            # effect diagnostic is still preserved when durably
-            # readable (never degraded by an unrelated custody read).
+            # Entry custody illegible is pending, never absence.
+            # The entry is the evidence that links the op-id-keyed
+            # effect marks to THIS delivery; while it cannot be
+            # read, that linkage cannot be accredited, so the
+            # diagnostic is unknown (None), never another
+            # delivery's mark credited by operation_id alone.
             return _outcome(
                 "blocked", operation, reason="local-state-invalid",
-                executed=self._effect_diagnostic_safe(
-                    operation["operation_id"]), delivery=delivery)
+                executed=None, delivery=delivery)
         try:
             wall = self.clock.check()
         except envelope.Invalid as exc:
@@ -413,58 +460,107 @@ class Agent:
     def _durable_claim_binding(self, operation, delivery, pre_own):
         """Verifiable ``(claim_version_id, claim_sha256)`` or ``None``.
 
-        Evidence, in order: the durable local entry mark for this
-        operation (own matching mark, else the raw mark read back --
-        it binds the claim that consumed the operation), then the
-        exact own-claim object read through the narrowed claims
-        store, whose row must itself bind this delivery. ``None``
-        means no claim evidence could be verified; the caller must
-        not close a receipt on unverifiable claim fields.
+        Exactly two evidence sources may bind a claim to THIS
+        delivery, end to end:
+
+        (a) an own local entry mark already validated in full
+        against this delivery by :meth:`_entry_matches` (the
+        ``pre_own`` dict, approval pins included) carrying a clean
+        claim version/digest pair; or
+        (b) only when the entry is really absent (``pre_own`` is
+        ``None`` -- or the legacy boolean ``True`` from a
+        ``consumed()``-only fake, which carries no pair at all),
+        the exact claim object read through the narrowed claims
+        store, whose row must validate as a claim AND bind this
+        complete delivery: operation/nonce/host/epoch/sequence/
+        type, parameters digest, slot version/**ETag**/digest,
+        approval version/digest pins, claimed-by and the window
+        stamps.
+
+        A foreign entry mark (``pre_own is False``) NEVER supplies
+        its claim pair, and no source falls back to the other once
+        an entry is present. A remote read without a verifiable
+        row (missing row, transport/404 ``None``, invalid claim
+        object, any field disagreement) is unverifiable: ``None``,
+        and the caller answers ReceiptInvalid for the receipt it
+        could not bind -- never ``done``, never a new claim.
         ``StateError`` from local custody propagates (pending).
         """
-        def _pair(row):
-            if type(row) is not dict:
+        def _clean_pair(version, digest):
+            try:
+                envelope.opaque_version(version)
+            except Exception:
                 return None
-            version = row.get("claim_version_id")
-            digest = row.get("claim_sha256")
-            if isinstance(version, str) and version \
-                    and isinstance(digest, str) and digest:
-                return version, digest
+            if not envelope._matches(digest, envelope.HEX64):
+                return None
+            return version, digest
+
+        if pre_own is False:
+            return None
+        if type(pre_own) is dict:
+            pair = _clean_pair(pre_own.get("claim_version_id"),
+                               pre_own.get("claim_sha256"))
+            if pair is None:
+                return None
+            # ``pre_own`` reached here only through
+            # ``_entry_matches`` (full delivery incl. approval
+            # pins); re-cotejar defensively so a direct caller
+            # can never smuggle an unvalidated mark through.
+            if not self._entry_matches(operation, delivery, pre_own):
+                return None
+            return pair
+        claim_reader = getattr(self.claims, "read", None)
+        if not callable(claim_reader):
+            return None
+        try:
+            claimed = claim_reader(operation["operation_id"])
+        except Exception:
+            return None
+        if type(claimed) is not dict:
+            return None
+        pair = _clean_pair(claimed.get("version_id"),
+                           claimed.get("sha256"))
+        if pair is None:
+            return None
+        row = claimed.get("row")
+        if type(row) is not dict:
+            return None
+        try:
+            claim_module.validate(row)
+        except Exception:
             return None
 
-        pair = _pair(pre_own)
-        if pair is not None:
-            return pair
-        reader = getattr(self.state, "read_consumed", None)
-        if callable(reader):
-            pair = _pair(reader(operation["operation_id"]))
-            if pair is not None:
-                return pair
-        claim_reader = getattr(self.claims, "read", None)
-        if callable(claim_reader):
+        def _stamp_equal(value, expected):
             try:
-                claimed = claim_reader(operation["operation_id"])
+                return envelope._stamp(value) == envelope._stamp(expected)
             except Exception:
-                claimed = None
-            if type(claimed) is dict and claimed.get("version_id") \
-                    and claimed.get("sha256"):
-                row = claimed.get("row")
-                if type(row) is dict and (
-                        row.get("operation_id") != operation.get("operation_id")
-                        or row.get("nonce") != operation.get("nonce")
-                        or row.get("host_id") != operation.get("host_id")
-                        or row.get("host_epoch") != operation.get("host_epoch")
-                        or row.get("sequence") != operation.get("sequence")
-                        or row.get("type") != operation.get("type")
-                        or row.get("slot_version_id") != delivery.version_id
-                        or row.get("slot_sha256") != delivery.sha256
-                        or row.get("approval_version_id")
-                        != operation["approval"]["version_id"]
-                        or row.get("approval_sha256")
-                        != operation["approval"]["sha256"]):
-                    return None
-                return claimed["version_id"], claimed["sha256"]
-        return None
+                return False
+
+        approval = operation.get("approval") \
+            if type(operation.get("approval")) is dict else {}
+        expected = {
+            "operation_id": operation.get("operation_id"),
+            "nonce": operation.get("nonce"),
+            "host_id": operation.get("host_id"),
+            "host_epoch": operation.get("host_epoch"),
+            "sequence": operation.get("sequence"),
+            "type": operation.get("type"),
+            "parameters_sha256": operation.get("parameters_sha256"),
+            "slot_version_id": delivery.version_id,
+            "slot_etag": delivery.etag,
+            "slot_sha256": delivery.sha256,
+            "approval_version_id": approval.get("version_id"),
+            "approval_sha256": approval.get("sha256"),
+            "claimed_by": operation.get("host_id"),
+        }
+        if any(row.get(name) != value for name, value in expected.items()):
+            return None
+        if not (_stamp_equal(row.get("not_before"),
+                             operation.get("not_before"))
+                and _stamp_equal(row.get("claim_before"),
+                                 operation.get("claim_before"))):
+            return None
+        return pair
 
     def _promotion_diag(self, result):
         """Executed diagnostic from promotion's explicit outcome.
@@ -488,10 +584,12 @@ class Agent:
         try:
             pre_own = self._own_entry_mark(operation, delivery)
         except state_module.StateError:
+            # Entry custody illegible: the linkage evidence itself
+            # is unreadable, so no op-id-keyed effect mark may be
+            # credited to this delivery -- unknown (None), pending.
             return _outcome(
                 "blocked", operation, reason="local-state-invalid",
-                executed=self._effect_diagnostic_safe(
-                    operation["operation_id"]), delivery=delivery)
+                executed=None, delivery=delivery)
 
         def _own_diag():
             return (self._effect_diagnostic_safe(operation["operation_id"])
@@ -555,7 +653,8 @@ class Agent:
             # diagnostic, and enable no other claim (the durable
             # entry, when present, still bars re-execution).
             try:
-                diag = self._effect_diagnostic(operation["operation_id"])
+                diag = self._linked_effect_diag(
+                    operation["operation_id"], pre_own)
             except state_module.StateError:
                 return _outcome("blocked", operation,
                                 reason="local-state-invalid", executed=None, delivery=delivery)
@@ -569,7 +668,8 @@ class Agent:
             # never completed. The effect diagnostic is preserved
             # (True / False / unknown=None).
             try:
-                diag = self._effect_diagnostic(operation["operation_id"])
+                diag = self._linked_effect_diag(
+                    operation["operation_id"], pre_own)
             except state_module.StateError:
                 return _outcome("blocked", operation,
                                 reason="local-state-invalid", executed=None, delivery=delivery)
@@ -593,8 +693,7 @@ class Agent:
             except state_module.StateError:
                 return _outcome("blocked", operation,
                                 reason="local-state-invalid",
-                                executed=self._effect_diagnostic_safe(
-                                    operation["operation_id"]), delivery=delivery)
+                                executed=None, delivery=delivery)
             row_obj = existing.get("row") if type(existing) is dict else None
             if type(row_obj) is not dict and type(existing) is dict \
                     and "slot_version_id" in existing:
@@ -612,19 +711,30 @@ class Agent:
                     if type(existing) is dict else None
                 digest = existing.get("sha256") \
                     if type(existing) is dict else None
+                # THIS delivery's diagnostic only: linked through
+                # its own entry mark or its validated remote claim,
+                # never the other delivery's op-id-keyed marks.
+                try:
+                    diag = self._linked_effect_diag(
+                        operation["operation_id"], pre_own, claim_binding)
+                except state_module.StateError:
+                    diag = None
                 return self._invalid_receipt_outcome(
                     operation, delivery,
                     version_id=version_id if isinstance(
                         version_id, str) and version_id else None,
                     sha256=digest if isinstance(digest, str)
                     and envelope._matches(digest, envelope.HEX64) else None,
-                    diag=_own_diag())
+                    diag=diag)
             # Reconcile the existing receipt without claiming or
             # executing again; the effect diagnostic says whether the
             # effect already happened before this receipt was sealed
             # (None = durable confirmation missing in this process).
+            # It is linked through the own entry mark or the
+            # validated remote claim that just bound the receipt.
             try:
-                diag = self._effect_diagnostic(operation["operation_id"])
+                diag = self._linked_effect_diag(
+                    operation["operation_id"], pre_own, claim_binding)
             except state_module.StateError:
                 return _outcome("blocked", operation,
                                 reason="local-state-invalid", executed=None, delivery=delivery)
@@ -644,8 +754,7 @@ class Agent:
         except state_module.StateError:
             return _outcome(
                 "blocked", operation, reason="local-state-invalid",
-                executed=self._effect_diagnostic_safe(
-                    operation["operation_id"]), delivery=delivery)
+                executed=None, delivery=delivery)
         if own_mark is not None:
             if own_mark is False:
                 return self._quarantine("replay-or-regression", delivery)
@@ -837,11 +946,19 @@ class Agent:
             except stage.StageFailed as exc:
                 reason = str(exc) if str(exc) in stage.FAILED_REASONS else "stage-failed"
                 return self._receipt(operation, binding, "failed", reason,
-                                     started, executed=self._promotion_diag(exc), delivery=delivery)
+                                     started, executed=self._promotion_diag(exc),
+                                     effect_no_mutation=(
+                                         getattr(exc, "promotion", None)
+                                         == stage.PROMOTION_NO_MUTATION),
+                                     delivery=delivery)
             except stage.StageBlocked as exc:
                 reason = str(exc) if str(exc) in stage.BLOCKED_REASONS else "stage-blocked"
                 return self._receipt(operation, binding, "blocked", reason,
-                                     started, executed=self._promotion_diag(exc), delivery=delivery)
+                                     started, executed=self._promotion_diag(exc),
+                                     effect_no_mutation=(
+                                         getattr(exc, "promotion", None)
+                                         == stage.PROMOTION_NO_MUTATION),
+                                     delivery=delivery)
             except Exception:
                 return self._receipt(operation, binding, "failed",
                                      "stage-failed", started, executed=None, delivery=delivery)
@@ -849,13 +966,19 @@ class Agent:
                                  observation=staged.accreditation,
                                  release_name=staged.release_name,
                                  release_digest=staged.release_digest,
-                                 executed=self._promotion_diag(staged), delivery=delivery)
+                                 executed=self._promotion_diag(staged),
+                                 effect_no_mutation=(
+                                     getattr(staged, "promotion", None)
+                                     == stage.PROMOTION_NO_MUTATION),
+                                 delivery=delivery)
         # Unreachable by construction (the split executor is required
         # before the claim); fail closed without a legacy run() path
-        # that would download after authority already exists.
+        # that would download after authority already exists. The
+        # effect provably never dispatched: explicit no-mutation.
         _discard_prepared()
         return self._receipt(operation, binding, "blocked", "stage-blocked",
-                             started, executed=False, delivery=delivery)
+                             started, executed=False,
+                             effect_no_mutation=True, delivery=delivery)
 
     def _effect_recorded(self, operation_id):
         # Compatibility wrapper: True/False/None (unknown).
@@ -867,10 +990,20 @@ class Agent:
         except state_module.StateError:
             # Illegible entry custody is pending, never absence; a
             # durably readable effect diagnostic is still preserved.
+            # (The caller reached here only through its own fully
+            # validated entry read under the same guard, which is
+            # the linkage evidence for the diagnostic.)
             return _outcome(
                 "blocked", operation, reason="local-state-invalid",
                 executed=self._effect_diagnostic_safe(
                     operation["operation_id"]), delivery=delivery)
+        # Re-validate the re-read mark in full against this
+        # delivery before building any binding from it: a mark for
+        # another delivery (or with foreign approval pins) is a
+        # replay, never this delivery's reconciliation receipt.
+        if isinstance(delivery, slot.Delivery) and not self._entry_matches(
+                operation, delivery, mark):
+            return self._quarantine("replay-or-regression", delivery)
         try:
             diag = self._effect_diagnostic(operation["operation_id"])
         except state_module.StateError:
@@ -904,7 +1037,7 @@ class Agent:
 
     def _receipt(self, operation, binding, state, reason, started, *,
                  observation=None, release_name=None, release_digest=None,
-                 executed=False, delivery=None):
+                 executed=False, delivery=None, effect_no_mutation=False):
         if delivery is None and type(binding) is dict:
             delivery = {"version_id": binding.get("slot_version_id"),
                         "etag": binding.get("slot_etag"),
@@ -925,15 +1058,37 @@ class Agent:
             return _outcome("blocked", operation,
                             reason="receipt-reconciliation-required",
                             executed=None, delivery=delivery)
+        if isinstance(started, dt.datetime) \
+                and started.tzinfo is not None:
+            stamp = started.astimezone(dt.timezone.utc).isoformat()
+        elif isinstance(started, str):
+            stamp = started
+        else:
+            stamp = dt.datetime.now(dt.timezone.utc).isoformat()
+        if effect_no_mutation and not executed:
+            # Explicit no-mutation (promotion proved it mutated
+            # nothing) must be persisted in the same local state
+            # BEFORE sealing the receipt: the pre-effect pending
+            # marker alone would let a later reconciliation
+            # degrade this False to None. If the confirmation
+            # cannot be persisted (or the state predates the
+            # recorder), the explicit result is never lost and
+            # never degraded to False -- it stays unknown (None)
+            # and no receipt is sealed.
+            none_recorder = getattr(self.state, "record_effect_none", None)
+            try:
+                if not callable(none_recorder):
+                    raise state_module.StateInvalid(
+                        "local-custody-failed")
+                none_recorder(operation["operation_id"], stamp)
+            except Exception:
+                self._effect_unknown.add(operation["operation_id"])
+                return _outcome("blocked", operation,
+                                reason="receipt-reconciliation-required",
+                                executed=None, delivery=delivery)
+            self._effect_unknown.discard(operation["operation_id"])
         effect_confirmed = True
         if executed:
-            if isinstance(started, dt.datetime) \
-                    and started.tzinfo is not None:
-                stamp = started.astimezone(dt.timezone.utc).isoformat()
-            elif isinstance(started, str):
-                stamp = started
-            else:
-                stamp = dt.datetime.now(dt.timezone.utc).isoformat()
             recorder = getattr(self.state, "record_effect", None)
             if callable(recorder):
                 try:
@@ -1037,12 +1192,12 @@ class Agent:
             except Exception:
                 # Illegible entry custody is pending, never absence:
                 # it still bars any other claim/effect, and no
-                # consumable quarantine may be sealed over it. A
-                # durably readable effect diagnostic is preserved.
+                # consumable quarantine may be sealed over it. The
+                # entry is the linkage evidence for the op-id-keyed
+                # effect marks, so the diagnostic is unknown (None).
                 return _outcome(
                     "blocked", operation, reason="local-state-invalid",
-                    executed=self._effect_diagnostic_safe(
-                        operation["operation_id"]), delivery=delivery)
+                    executed=None, delivery=delivery)
         diag = (self._effect_diagnostic_safe(operation["operation_id"])
                 if own_mark else False)
         if reason == "clock-not-synchronized":

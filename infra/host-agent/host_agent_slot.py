@@ -160,7 +160,12 @@ def _read_body(obj, version_id, *, what):
         raise _BodyTransportError("body-read-short")
     if (type(raw) is not bytes or len(raw) != size
             or obj.get("ChecksumSHA256") != envelope.checksum(raw)):
-        raise SlotInvalid("invalid-" + what + "-integrity", version_id=version_id)
+        # Carry the digest of the bytes actually read (when bytes
+        # were read at all) so callers can cotejar the invalid
+        # object's recorded version/digest against a signal's.
+        digest = envelope.digest(raw) if type(raw) is bytes else None
+        raise SlotInvalid("invalid-" + what + "-integrity",
+                          version_id=version_id, sha256=digest)
     return raw, envelope.digest(raw)
 
 
@@ -278,7 +283,18 @@ def poll_once(reader):
                 "version_id": exc.version_id, "sha256": exc.sha256}
     if isinstance(delivery, Delivery):
         return {"state": "ready", "delivery": delivery}
-    return {"state": delivery["state"]}
+    # Idle/suspended outcomes carry the identity of the slot-state
+    # document actually read: that recorded version/digest is the
+    # evidence that the slot no longer holds a signaled delivery
+    # (withdrawal by proven replacement), distinct from any bare
+    # state name a legacy double might fabricate.
+    return {"state": delivery["state"],
+            "version_id": delivery.get("version_id"),
+            "etag": delivery.get("etag"),
+            "sha256": delivery.get("sha256"),
+            "host_epoch": delivery.get("host_epoch"),
+            "sequence": delivery.get("sequence"),
+            "operation_id": None}
 
 
 def run_poll(reader, process, *, cycles=1, sleeper=time.sleep, rand=random.uniform,

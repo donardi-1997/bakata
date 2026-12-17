@@ -177,6 +177,9 @@ def _pinned_sdk_config():
     variable between neutralization and client construction cannot
     select an endpoint FIPS variant, an ambient endpoint URL or a
     proxy for the base, STS or narrowed client built from this.
+    TLS verification is pinned separately at every client site
+    (``verify=<SDK bundle>``, :func:`_verify_kwarg`): this botocore
+    ``Config`` carries no ``verify`` option.
     """
     from botocore.config import Config
     return Config(
@@ -185,6 +188,110 @@ def _pinned_sdk_config():
         use_fips_endpoint=False, use_dualstack_endpoint=False,
         ignore_configured_endpoint_urls=True,
         proxies={}, proxies_config={"proxy_ca_bundle": False})
+
+
+def _real_botocore_modules():
+    """``(botocore, loaders, session)`` for a REAL botocore, else None.
+
+    Offline doubles patch ``sys.modules["botocore"]`` with a fake
+    module (no ``__path__``); a real submodule cached by an
+    earlier real import must never be reused under such a fake
+    parent, so the imported parent must be the ``sys.modules``
+    entry and a package.
+    """
+    try:
+        import botocore
+        import botocore.loaders
+        import botocore.session
+    except Exception:
+        return None
+    parent = sys.modules.get("botocore")
+    if parent is not botocore or not hasattr(parent, "__path__"):
+        return None
+    if getattr(parent, "session", None) is not botocore.session \
+            or getattr(parent, "loaders", None) is not botocore.loaders:
+        return None
+    return botocore, botocore.loaders, botocore.session
+
+
+def _sdk_ca_bundle():
+    """Path of the CA bundle shipped inside the provisioned SDK.
+
+    Returns ``None`` only when no real botocore is importable at
+    all (offline test doubles patch ``sys.modules`` with fakes
+    lacking ``botocore.session``); with a real botocore present a
+    missing bundle fails closed instead of degrading to an
+    environment/certifi-resolved verification.
+    """
+    modules = _real_botocore_modules()
+    if modules is None:
+        return None
+    botocore = modules[0]
+    package_file = getattr(botocore, "__file__", None)
+    if not package_file:
+        raise credentials_helper.CredentialsError(
+            "sdk-ca-bundle-unavailable")
+    bundle = Path(package_file).parent / "cacert.pem"
+    if not bundle.is_file():
+        raise credentials_helper.CredentialsError(
+            "sdk-ca-bundle-unavailable")
+    return str(bundle)
+
+
+def _verify_kwarg():
+    """``{"verify": <SDK bundle>}`` for every pinned client site."""
+    bundle = _sdk_ca_bundle()
+    return {"verify": bundle} if bundle is not None else {}
+
+
+def _limited_botocore_session():
+    """A botocore session whose data loader sees ONLY SDK models.
+
+    Removing ``AWS_DATA_PATH`` is not enough: the default loader
+    also searches the per-user model directory (``~/.aws/models``)
+    BEFORE the bundled models, so a user-seeded service model
+    (e.g. a future-dated ``s3`` model with a hostile endpoint
+    prefix) would win over the SDK's. The provisioned sessions
+    therefore carry a loader limited to the model directory
+    distributed with botocore itself (boto3 may additionally
+    append its own packaged ``data`` directory -- still SDK
+    distribution, never a user path). Returns ``None`` only for
+    test doubles with no real ``botocore.session``; a real
+    botocore whose loader cannot be limited fails closed.
+    """
+    modules = _real_botocore_modules()
+    if modules is None:
+        return None
+    _botocore, loaders_module, session_module = modules
+    loader_cls = getattr(loaders_module, "Loader", None)
+    session_cls = getattr(session_module, "Session", None)
+    if not callable(loader_cls) or not callable(session_cls):
+        raise credentials_helper.CredentialsError(
+            "sdk-loader-unavailable")
+    builtin = getattr(loader_cls, "BUILTIN_DATA_PATH", None)
+    if not builtin:
+        raise credentials_helper.CredentialsError(
+            "sdk-loader-unavailable")
+    loader = loader_cls(extra_search_paths=[builtin],
+                        include_default_search_paths=False)
+    bsession = session_cls()
+    register = getattr(bsession, "register_component", None)
+    if not callable(register):
+        components = getattr(bsession, "_components", None)
+        register = getattr(components, "register_component", None)
+    if not callable(register):
+        raise credentials_helper.CredentialsError(
+            "sdk-loader-unavailable")
+    register("data_loader", loader)
+    return bsession
+
+
+def _provisioned_boto3_session(boto3_module, **kwargs):
+    """``boto3.Session`` over the SDK-models-only botocore session."""
+    bsession = _limited_botocore_session()
+    if bsession is not None:
+        kwargs["botocore_session"] = bsession
+    return boto3_module.Session(**kwargs)
 
 
 def _provisioned_credentials(expected_role=None, credentials_config=None,
@@ -295,7 +402,8 @@ def _helper_session(meta, profile=None):
             if not isinstance(meta.get(name), str) or not meta[name]:
                 raise credentials_helper.CredentialsError(
                     "credentials-invalid")
-        return boto3.Session(
+        return _provisioned_boto3_session(
+            boto3,
             aws_access_key_id=meta["access_key_id"],
             aws_secret_access_key=meta["secret_access_key"],
             aws_session_token=meta["session_token"],
@@ -317,7 +425,8 @@ def _client_from_meta(meta, profile=None):
     global _LAST_CLIENT_GENERATION
     session = _helper_session(meta, profile)
     client = session.client(
-        "s3", region_name=slot.REGION, config=_pinned_sdk_config())
+        "s3", region_name=slot.REGION, config=_pinned_sdk_config(),
+        **_verify_kwarg())
     _LAST_CLIENT_GENERATION = _generation_key(meta)
     return client
 
@@ -476,18 +585,21 @@ def _default_session_policy_client_factory(host_id, profile=None,
 
         def sts_client_factory():
             return base_session.client(
-                "sts", region_name=slot.REGION, config=config)
+                "sts", region_name=slot.REGION, config=config,
+                **_verify_kwarg())
 
         def s3_client_factory(credentials):
             if meta is not None:
                 _neutralize_aws_env()
-            session = boto3.Session(
+            session = _provisioned_boto3_session(
+                boto3,
                 aws_access_key_id=credentials["AccessKeyId"],
                 aws_secret_access_key=credentials["SecretAccessKey"],
                 aws_session_token=credentials["SessionToken"],
                 region_name=slot.REGION)
             return session.client(
-                "s3", region_name=slot.REGION, config=config)
+                "s3", region_name=slot.REGION, config=config,
+                **_verify_kwarg())
 
         return session_policy.narrowed_s3_client(
             operation, host_id=host_id,
@@ -604,11 +716,15 @@ def _signal_outcome_consumes(result, signal):
     """True when one poll outcome definitively consumes ``signal``.
 
     Definitive means the outcome can never need this wake-up again: the
-    slot is now idle/suspended (the signaled delivery is gone), a
-    poll-level invalid slot was successfully quarantined by
-    version/hash (``invalid`` with ``quarantined`` propagated from
-    ``quarantine_invalid``; that outcome carries no ``operation_id``,
-    so it consumes like ``idle``), or the signaled operation reached
+    slot is now idle/suspended with its recorded identity proving
+    replacement (the signaled delivery is gone), a poll-level
+    invalid slot was successfully quarantined by version/hash AND
+    its recorded version/digest cotejan the signal's (``invalid``
+    processing of THIS signal -- the bare ``quarantined`` boolean
+    alone never confirms it), an invalid/idle outcome whose
+    recorded version/digest differ from the signal's (withdrawal
+    by proven slot replacement, a distinct path from invalid
+    processing), or the signaled operation reached
     a terminal record -- a published receipt
     (``succeeded``/``failed``/receipt-bearing ``blocked``), an already
     existing receipt (``done``), or a durable quarantine by version/hash
@@ -629,10 +745,52 @@ def _signal_outcome_consumes(result, signal):
     """
     if not isinstance(result, dict) or type(signal) is not dict:
         return False
+
+    def _proven_replacement():
+        # The outcome carries the recorded identity (version/
+        # digest) of the slot document actually read, cotejado
+        # against the signal's: at least one compared field
+        # present on both sides and differing proves the current
+        # slot is not the signaled delivery.
+        compared = differ = False
+        for field in ("version_id", "sha256"):
+            outcome_value = result.get(field)
+            signal_value = signal.get(field)
+            if outcome_value is not None and signal_value is not None:
+                compared = True
+                if outcome_value != signal_value:
+                    differ = True
+        return compared and differ
+
     if result.get("state") in ("idle", "suspended"):
+        # Withdrawal by proven replacement ONLY: a bare state name
+        # with no recorded slot identity is no evidence at all
+        # (rearm); an identity identical to the signal's is
+        # contradictory evidence, also no consumption.
+        if result.get("version_id") is None \
+                and result.get("sha256") is None:
+            return False
+        if signal.get("version_id") is not None \
+                and signal.get("sha256") is not None \
+                and result.get("version_id") == signal.get("version_id") \
+                and result.get("sha256") == signal.get("sha256"):
+            return False
         return True
     if result.get("state") == "invalid":
-        return result.get("quarantined") is True
+        # Confirming processing of THIS signal by invalid demands
+        # the complete recorded identity: outcome version AND
+        # digest equal to the signal's, with the quarantine by
+        # that version/digest actually recorded. Anything else
+        # either proves replacement (different recorded identity:
+        # the signal is withdrawn, a distinct path) or proves
+        # nothing (missing/mismatched-without-comparison identity:
+        # keep the rearm, never consume on the boolean alone).
+        if (signal.get("version_id") is not None
+                and signal.get("sha256") is not None
+                and result.get("version_id") == signal.get("version_id")
+                and result.get("sha256") == signal.get("sha256")):
+            return result.get("quarantined") is True
+        return _proven_replacement()
     if ("executed" in result and result.get("executed") is None
             and result.get("receipt") is None):
         # Unknown effect diagnostic with nothing sealed: never a

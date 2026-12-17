@@ -43,6 +43,9 @@ POLLER_SIGNAL_SCHEMA = "bakata-host-agent-poller-signal-v1"
 SIGNAL_SCHEMA = "bakata-host-agent-local-signal-v1"
 CONSUMED_SIGNAL_SCHEMA = "bakata-host-agent-consumed-signal-v1"
 EFFECT_SCHEMA = "bakata-host-agent-effect-mark-v1"
+EFFECT_CONFIRMED_SCHEMA = "bakata-host-agent-effect-confirmed-v1"
+EFFECT_NONE_SCHEMA = "bakata-host-agent-effect-none-v1"
+EFFECT_NONE_CONFIRMED_SCHEMA = "bakata-host-agent-effect-none-confirmed-v1"
 EFFECT_UNKNOWN_SCHEMA = "bakata-host-agent-effect-unknown-v1"
 REASON = re.compile(r"[a-z0-9-]{1,64}")
 _ETAG = re.compile(r'"[0-9a-f]{32}"')
@@ -256,22 +259,38 @@ class LocalState:
             handle.release()
 
     def _read(self, path):
+        # Custody illegibility is pending, never absence: EVERY
+        # open/read failure other than a provably missing entry
+        # (FileNotFoundError on open) is StateInvalid -- PermissionError
+        # (root-owned 0600 high-water seen by the agent), EIO, ELOOP
+        # (symlink under O_NOFOLLOW), a directory at the custody path
+        # and mid-read transport errors alike. Absence is reserved for
+        # the entry that provably does not exist.
         try:
             fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         except FileNotFoundError:
             return None
-        except PermissionError:
-            # Unreadable custody (e.g. root-owned 0600 high-water seen by
-            # the agent) is invalid local state, never a raw EACCES.
+        except OSError:
             raise StateInvalid("local-state-invalid") from None
-        with os.fdopen(fd, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if (not stat.S_ISREG(info.st_mode)
-                    or not 0 < info.st_size <= MAX_LOCAL_BYTES):
-                raise StateInvalid("invalid-local-object")
-            raw = stream.read(MAX_LOCAL_BYTES + 1)
-            if len(raw) != info.st_size:
-                raise StateInvalid("invalid-local-object")
+        try:
+            with os.fdopen(fd, "rb") as stream:
+                try:
+                    info = os.fstat(stream.fileno())
+                except OSError:
+                    raise StateInvalid("local-state-invalid") from None
+                if (not stat.S_ISREG(info.st_mode)
+                        or not 0 < info.st_size <= MAX_LOCAL_BYTES):
+                    raise StateInvalid("invalid-local-object")
+                try:
+                    raw = stream.read(MAX_LOCAL_BYTES + 1)
+                except OSError:
+                    raise StateInvalid("local-state-invalid") from None
+                if len(raw) != info.st_size:
+                    raise StateInvalid("invalid-local-object")
+        except StateInvalid:
+            raise
+        except OSError:
+            raise StateInvalid("local-state-invalid") from None
         return raw
 
     def _durable_create(self, path, row):
@@ -421,7 +440,9 @@ class LocalState:
             info = os.lstat(path)
         except FileNotFoundError:
             return False
-        except PermissionError:
+        except OSError:
+            # Any other lstat failure (EIO, EACCES, ...) is illegible
+            # custody, never a provable absence.
             raise StateInvalid("local-state-invalid") from None
         if not stat.S_ISREG(info.st_mode):
             raise StateInvalid("invalid-entry-mark")
@@ -556,23 +577,157 @@ class LocalState:
             raise StateInvalid("invalid-operation-id")
         return self.root / "consumed" / ("effect-" + operation_id + ".json")
 
+    def _effect_confirmed_path(self, operation_id):
+        if not envelope._matches(operation_id, envelope.HEX64):
+            raise StateInvalid("invalid-operation-id")
+        return self.root / "consumed" / (
+            "effect-" + operation_id + ".confirmed.json")
+
+    # Visibility is not durability (ALTA-2): a record file becomes
+    # visible the moment it is created, long before its fsyncs
+    # complete and even if they then fail. A confirmed record is
+    # therefore created in two ordered phases: (1) the record file
+    # itself, file-fsynced and directory-fsynced; only then
+    # (2) a confirmation file naming the same record, itself
+    # file- and directory-fsynced. Visibility of the confirmation
+    # proves phase 1 completed (phase 2 starts only after it), so
+    # another process may recover True from a confirmed record
+    # even if a crash then loses the confirmation (which only
+    # degrades the answer to unknown, never to a false True). A
+    # visible record WITHOUT its confirmation -- the writer crashed
+    # or failed between the phases -- is unconfirmed custody:
+    # readers raise StateInvalid, which callers map to the unknown
+    # (None) diagnostic, never to True.
+    def _fsync_existing_file(self, path):
+        try:
+            # O_RDWR: fsync on a read-only descriptor is rejected
+            # on some platforms (Windows) though the file is ours.
+            fd = os.open(path, os.O_RDWR
+                         | getattr(os, "O_NOFOLLOW", 0))
+        except OSError:
+            raise StateInvalid("local-state-invalid") from None
+        try:
+            try:
+                os.fsync(fd)
+            except OSError:
+                raise StateInvalid("local-custody-failed") from None
+        finally:
+            os.close(fd)
+        try:
+            self._fsync_dir(str(path.parent))
+        except StateError:
+            raise
+        except OSError:
+            raise StateInvalid("local-custody-failed") from None
+
+    def _create_confirmed(self, path, row, confirmed_path, confirmed_row):
+        """Create ``row`` durably, then its confirmation durably.
+
+        Returns True when the record was created by this call,
+        False when an equivalent record already existed (its
+        confirmation is then completed/verified). Any fsync or
+        custody failure raises StateInvalid and confirms nothing.
+        """
+        try:
+            self._durable_create(path, row)
+            created = True
+        except AlreadyConsumed:
+            created = False
+            effective = self._row(path, row["schema"], tuple(row))
+            if effective is None or effective.get("operation_id") \
+                    != row.get("operation_id"):
+                raise StateInvalid("invalid-effect-mark")
+            # Phase 1 for a pre-existing visible record: make the
+            # record itself durable before any confirmation can
+            # become visible.
+            self._fsync_existing_file(path)
+            confirmed_row = dict(
+                confirmed_row, recorded_at=effective["recorded_at"])
+        try:
+            self._durable_create(confirmed_path, confirmed_row)
+        except AlreadyConsumed:
+            existing = self._row(confirmed_path,
+                                 confirmed_row["schema"], tuple(confirmed_row))
+            if existing != confirmed_row:
+                raise StateInvalid("invalid-effect-mark")
+        return created
+
+    def _read_confirmed(self, path, confirmed_path, schema,
+                        confirmed_schema):
+        fields = ("schema", "operation_id", "recorded_at")
+        row = self._row(path, schema, fields)
+        if row is None:
+            return None
+        confirmed = self._row(confirmed_path, confirmed_schema, fields)
+        if confirmed is None:
+            # Visible but unconfirmed: a previous writer never
+            # completed the durability phases. Never True/False
+            # from another process -- unknown (StateInvalid).
+            raise StateInvalid("unconfirmed-effect-mark")
+        if (confirmed.get("operation_id") != row.get("operation_id")
+                or confirmed.get("recorded_at") != row.get("recorded_at")):
+            raise StateInvalid("invalid-effect-mark")
+        return row
+
     def record_effect(self, operation_id, recorded_at):
         _stamp_string(recorded_at)
-        try:
-            self._durable_create(self._effect_path(operation_id), {
-                "schema": EFFECT_SCHEMA, "operation_id": operation_id,
-                "recorded_at": recorded_at})
-        except AlreadyConsumed:
-            return False
-        return True
+        return self._create_confirmed(
+            self._effect_path(operation_id),
+            {"schema": EFFECT_SCHEMA, "operation_id": operation_id,
+             "recorded_at": recorded_at},
+            self._effect_confirmed_path(operation_id),
+            {"schema": EFFECT_CONFIRMED_SCHEMA,
+             "operation_id": operation_id, "recorded_at": recorded_at})
 
     def effect_recorded(self, operation_id):
-        row = self._row(self._effect_path(operation_id), EFFECT_SCHEMA,
-                        ("schema", "operation_id", "recorded_at"))
+        row = self._read_confirmed(
+            self._effect_path(operation_id),
+            self._effect_confirmed_path(operation_id),
+            EFFECT_SCHEMA, EFFECT_CONFIRMED_SCHEMA)
         if row is None:
             return False
         if row.get("operation_id") != operation_id:
             raise StateInvalid("invalid-effect-mark")
+        _stamp_string(row.get("recorded_at"))
+        return True
+
+    # Durable "promotion explicitly mutated nothing" record,
+    # written by the runtime BEFORE sealing a no-mutation stage
+    # receipt. Same two-phase durability as the effect mark: only
+    # a confirmed record may downgrade the pre-effect pending
+    # marker's unknown (None) back to a durable False in a later
+    # process; a visible-but-unconfirmed record stays unknown.
+    def _effect_none_path(self, operation_id):
+        if not envelope._matches(operation_id, envelope.HEX64):
+            raise StateInvalid("invalid-operation-id")
+        return self.root / "consumed" / (
+            "effect-none-" + operation_id + ".json")
+
+    def _effect_none_confirmed_path(self, operation_id):
+        if not envelope._matches(operation_id, envelope.HEX64):
+            raise StateInvalid("invalid-operation-id")
+        return self.root / "consumed" / (
+            "effect-none-" + operation_id + ".confirmed.json")
+
+    def record_effect_none(self, operation_id, recorded_at):
+        _stamp_string(recorded_at)
+        return self._create_confirmed(
+            self._effect_none_path(operation_id),
+            {"schema": EFFECT_NONE_SCHEMA, "operation_id": operation_id,
+             "recorded_at": recorded_at},
+            self._effect_none_confirmed_path(operation_id),
+            {"schema": EFFECT_NONE_CONFIRMED_SCHEMA,
+             "operation_id": operation_id, "recorded_at": recorded_at})
+
+    def effect_none(self, operation_id):
+        row = self._read_confirmed(
+            self._effect_none_path(operation_id),
+            self._effect_none_confirmed_path(operation_id),
+            EFFECT_NONE_SCHEMA, EFFECT_NONE_CONFIRMED_SCHEMA)
+        if row is None:
+            return False
+        if row.get("operation_id") != operation_id:
+            raise StateInvalid("invalid-effect-none-mark")
         _stamp_string(row.get("recorded_at"))
         return True
 
