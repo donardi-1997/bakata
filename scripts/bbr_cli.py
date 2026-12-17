@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import bab
+import bbr_fs
 import bbr
 import bbr_github
 import bbr_publish
@@ -41,7 +42,7 @@ def main(argv=None):
     preview.add_argument("--reply-id", required=True)
     args = parser.parse_args(argv)
     try:
-        root = bab.validate_root(args.root)
+        root = bab.validate_root(bbr_fs.check_tree(args.root))
         if not root.is_dir():
             raise ValueError("existing BAB root required")
         for agent in ("A0", "A2"):
