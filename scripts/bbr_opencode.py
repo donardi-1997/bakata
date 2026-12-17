@@ -96,7 +96,8 @@ def dispatch(root, request_id, *, cli, session, model, apply=False, agent="A2"):
     sessions = json.loads(listing.stdout)
     if not isinstance(sessions, list) or sum(isinstance(s, dict) and s.get("id") == session for s in sessions) != 1:
         raise ValueError("session not verified")
-    with bab.file_lock(root / ".bbr-dispatch.lock"):
+    # Serialize requests for the same session, not unrelated agents.
+    with bab.file_lock(root / (".bbr-dispatch-" + session + ".lock")):
         if (root / "bbr.stop").exists():
             return {"status": "stopped"}
         if intent.exists():
