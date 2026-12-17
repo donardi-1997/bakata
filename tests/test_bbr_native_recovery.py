@@ -163,3 +163,38 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             recovery.apply(self.root,self.raw,digest,authorized=True)
         self.assertEqual(before,self.snapshot())
+
+
+    @unittest.skipUnless(sys.platform == "win32","native Windows required")
+    def test_apply_state_changed_under_locks(self):
+        digest = self.approved()
+        original = recovery._preview
+        def changed(root, raw, inspect):
+            if (root / ".messages.lock.mutex").exists():
+                state = bab.read_state(root,"A1")
+                state["updated_at"] = "2001-01-01T00:00:00Z"
+                bab.write_json_atomic(self.path,state)
+            return original(root,raw,inspect)
+        with patch.object(recovery,"_preview",side_effect=changed):
+            with self.assertRaises(ValueError):
+                recovery.apply(self.root,self.raw,digest,authorized=True)
+        self.assertEqual(bab.read_state(self.root,"A1")["updated_at"],"2001-01-01T00:00:00Z")
+        self.assertFalse(list(self.root.rglob("*.mutex")))
+
+    @unittest.skipUnless(sys.platform == "win32","native Windows required")
+    def test_apply_message_changed_under_locks(self):
+        digest = self.approved()
+        original = recovery._preview
+        path = next(bab.inbox_dir(self.root,"A2").glob("*.json"))
+        before = self.path.read_bytes()
+        def changed(root,raw,inspect):
+            if (root / ".messages.lock.mutex").exists():
+                message = json.loads(path.read_text())
+                message["content"] = "Changed synthetic content"
+                bab.write_json_atomic(path,message)
+            return original(root,raw,inspect)
+        with patch.object(recovery,"_preview",side_effect=changed):
+            with self.assertRaises(ValueError):
+                recovery.apply(self.root,self.raw,digest,authorized=True)
+        self.assertEqual(self.path.read_bytes(),before)
+        self.assertFalse(list(self.root.rglob("*.mutex")))
