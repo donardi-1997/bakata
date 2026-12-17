@@ -23,6 +23,8 @@ def cycle(root, *, cli, session, model, apply=False):
     if scan["status"] != "scan-complete":
         return scan
     results = []
+    if not apply:
+        return {"status": "cycle-complete", "scan": scan, "results": results}
     for item in scan["results"]:
         if (root / "bbr.stop").exists():
             break
@@ -46,13 +48,17 @@ def cycle(root, *, cli, session, model, apply=False):
             if (root / "bbr.stop").exists():
                 break
             reply_id = reply["id"]
-            reviewed = bbr_publish.preview(root, rid, reply_id)
+            intent = root / "bbr-exports" / (reply_id + ".json")
+            if intent.exists():
+                results.append({"request": rid, "reply": reply_id, "export": "existing-intent"})
+                continue
+            reviewed = bbr_publish.preview(root, rid, reply_id, full_text=True)
             result = bbr_publish.publish(
                 root, repository=policy["repository"], repository_id=policy["repository_id"],
                 author_id=policy["author_id"], publisher_id=policy["publisher_id"],
                 issue_number=item["issue"], request_id=rid, reply_id=reply_id,
                 approved_sha256=reviewed["sha256"], now=datetime.now(timezone.utc),
-                apply=False)
+                apply=False, full_text=True)
             # No self-approval of remote writes, including fixed status, yet.
             results.append({"request": rid, "reply": reply_id, "export": result["status"],
                             "sha256": reviewed["sha256"]})
