@@ -223,6 +223,26 @@ class WorkerIntegrationTests(unittest.TestCase):
                                              "error": "RuntimeError"}])
         self.assertEqual(result["launched_count"], 1)
 
+    def test_stop_wins_mid_cycle_and_launch_never_publishes(self):
+        self.deliver(REQ_A2, "A2")
+        self.deliver(REQ_A4, "A4")
+        launched = []
+
+        def launcher(agent, request_id):
+            launched.append(agent)
+            # Emergency stop raised by the operator while the cycle runs.
+            (self.root / "bbr.stop").touch()
+            return True
+
+        result = scheduler.serve_worker(
+            self.root, launcher=launcher,
+            stop=lambda: (self.root / "bbr.stop").exists(),
+            passes=1, sleep=lambda seconds: None)
+        self.assertEqual(launched, ["A2"])  # A4 never launched after the stop
+        self.assertEqual(result["status"], "stopped")
+        # Dispatch is not publication: export stays independent and untouched.
+        self.assertFalse((self.root / "bbr-exports").exists())
+
     def test_serve_worker_respects_stop(self):
         self.deliver(REQ_A2, "A2")
         launches = []
