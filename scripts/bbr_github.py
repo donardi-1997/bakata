@@ -11,7 +11,13 @@ def _get(endpoint):
         ["gh", "api", "--hostname", "github.com", "--method", "GET", endpoint],
         capture_output=True, timeout=30, check=True,
     )
-    return json.loads(result.stdout)
+    try:
+        value = json.loads(result.stdout)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("invalid GitHub JSON") from exc
+    if not isinstance(value, (dict, list)):
+        raise ValueError("invalid GitHub response type")
+    return value
 
 
 def read_request(repository, issue_number, *, repository_id, author_id, now, get=_get, historical=False):
@@ -23,6 +29,8 @@ def read_request(repository, issue_number, *, repository_id, author_id, now, get
     if not isinstance(repository, str) or not re.fullmatch(
             r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+", repository):
         raise ValueError("invalid repository")
+    if repository.split("/")[1] in (".", ".."):
+        raise ValueError("invalid repository segment")
     if any(type(n) is not int or n <= 0 for n in
            (issue_number, repository_id, author_id)):
         raise ValueError("invalid numeric identity")
