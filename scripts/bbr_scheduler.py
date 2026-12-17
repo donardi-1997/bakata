@@ -165,11 +165,12 @@ def load_session_routes(root):
         raise ValueError("Invalid session routes")
     out = {}
     for agent, route in routes.items():
-        if (not isinstance(route, (list, tuple)) or len(route) != 2
+        # Installed format: agent -> {"session": ..., "model": ...}.
+        if (not isinstance(route, dict) or set(route) != {"session", "model"}
                 or any(not isinstance(value, str) or not value or len(value) > 200
-                       for value in route)):
+                       for value in route.values())):
             raise ValueError("Invalid session route")
-        out[agent] = (route[0], route[1])
+        out[agent] = (route["session"], route["model"])
     return out
 
 

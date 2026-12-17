@@ -207,10 +207,10 @@ class WorkerIntegrationTests(unittest.TestCase):
         import json as json_module
         self.deliver(REQ_A2, "A2")
         routes_path = self.root / "bbr-sessions.json"
-        routes_path.write_text(json_module.dumps({"A2": ["ses-a2", "model-a2"]}), encoding="utf-8")
+        routes_path.write_text(json_module.dumps({"A2": {"session": "ses-a2", "model": "model-a2"}}), encoding="utf-8")
         self.assertEqual(scheduler.load_session_routes(self.root), {"A2": ("ses-a2", "model-a2")})
-        for bad in ('{"A2": ["only-one"]}', '{"X9": ["s", "m"]}', "not-json{",
-                    '{"A2": ["s", "m"], "A2": ["s2", "m2"]}', "{}"):
+        for bad in ('{"A2": {"session": "only"}}', '{"X9": {"session": "s", "model": "m"}}', "not-json{",
+                    '{"A2": {"session": "s", "model": "m"}, "A2": {"session": "s2", "model": "m2"}}', "{}"):
             routes_path.write_text(bad, encoding="utf-8")
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 scheduler.load_session_routes(self.root)
@@ -361,6 +361,47 @@ class WorkerIntegrationTests(unittest.TestCase):
             stop=lambda: True, passes=3, sleep=lambda seconds: None)
         self.assertEqual(result["status"], "stopped")
         self.assertEqual(launches, [])
+
+
+class ContinuousEntrypointTests(unittest.TestCase):
+    """bbr_worker.main --continuous: argument gates and fail-closed blocked."""
+
+    def run_main(self, argv):
+        import contextlib
+        import io
+        from unittest.mock import patch
+
+        import bbr_worker
+
+        out = io.StringIO()
+        with patch.object(sys, "argv", ["bbr_worker.py"] + argv), contextlib.redirect_stdout(out):
+            try:
+                code = bbr_worker.main()
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue()
+
+    def test_continuous_requires_apply_import(self):
+        code, _ = self.run_main(["--root", "root", "--cli", "cli", "--continuous"])
+        self.assertNotEqual(code, 0)
+
+    def test_continuous_rejects_a_fixed_session(self):
+        code, _ = self.run_main(["--root", "root", "--cli", "cli", "--continuous",
+                                 "--apply-import", "--session", "s", "--model", "m"])
+        self.assertNotEqual(code, 0)
+
+    def test_continuous_requires_explicit_dispatch(self):
+        code, _ = self.run_main(["--root", "root", "--cli", "cli",
+                                 "--continuous", "--apply-import"])
+        self.assertNotEqual(code, 0)
+
+    def test_continuous_without_routes_reports_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, out = self.run_main(["--root", tmp, "--cli", "cli",
+                                       "--continuous", "--apply-import", "--enable-dispatch"])
+        self.assertEqual(code, 2)
+        self.assertIn('"status": "blocked"', out)
+        self.assertIn('"error": "ValueError"', out)
 
 
 if __name__ == "__main__":

@@ -233,8 +233,8 @@ def main():
     if not 1 <= a.cycles <= 60 or not 30 <= a.interval <= 3600:
         p.error("bounded cycles and interval required")
     if a.continuous:
-        if not a.apply_import or a.session is not None or a.model is not None:
-            p.error("continuous dispatch requires --apply-import and per-agent routes")
+        if not a.apply_import or not a.enable_dispatch or a.session is not None or a.model is not None:
+            p.error("continuous dispatch requires --apply-import, --enable-dispatch and per-agent routes")
         if sys.platform != "win32":
             p.error("native Windows required")
         import bbr_scheduler
