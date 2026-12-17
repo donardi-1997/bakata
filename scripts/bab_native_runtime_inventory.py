@@ -10,7 +10,20 @@ import bab_native_trust as trust
 
 MAX_FILES = 50000
 
-def inventory(interpreter, powershell):
+def shell_digest(shell, *, system_sha256=None, system_signer_sha256=None):
+    if system_sha256 is None and system_signer_sha256 is None:
+        return trust.digest(shell)
+    import bab_system_policy as policy
+    evidence=policy.inspect_system(shell,approved_sha256=system_sha256,
+                                   approved_signer_sha256=system_signer_sha256)
+    if (evidence.get("status")!="system-shell-preflight-verified"
+            or evidence.get("execution_authorized") is not False
+            or evidence.get("sha256")!=system_sha256
+            or evidence.get("signer_sha256")!=system_signer_sha256):
+        raise ValueError("system shell evidence rejected")
+    return evidence["sha256"]
+
+def inventory(interpreter, powershell, *, system_sha256=None, system_signer_sha256=None):
     exe = trust.absolute(str(interpreter))
     shell = trust.absolute(str(powershell))
     if exe.name.lower() != "python.exe" or shell.name.lower() != "powershell.exe":
@@ -34,12 +47,12 @@ def inventory(interpreter, powershell):
         raise ValueError("interpreter absent from inventory")
     return {"schema":"bab-native-runtime-inventory-v1",
             "runtime_root":str(root),"files":files,
-            "powershell":str(shell),"powershell_sha256":trust.digest(shell),
+            "powershell":str(shell),"powershell_sha256":shell_digest(shell,system_sha256=system_sha256,system_signer_sha256=system_signer_sha256),
             "execution_authorized":False,"status":"candidate-inventory"}
 
 MAX_MANIFEST_BYTES = 32 * 1024 * 1024
 
-def verify(approved, expected_sha256, *, interpreter, powershell):
+def verify(approved, expected_sha256, *, interpreter, powershell, system_sha256=None, system_signer_sha256=None):
     """Compare against independently pinned bytes; never authorize execution."""
     if not isinstance(expected_sha256,str) or not trust.HEX.fullmatch(expected_sha256):
         raise ValueError("invalid approved inventory digest")
@@ -66,7 +79,7 @@ def verify(approved, expected_sha256, *, interpreter, powershell):
             or any(not isinstance(v,str) or not trust.HEX.fullmatch(v)
                    for v in expected["files"].values())):
         raise ValueError("invalid approved inventory")
-    current = inventory(interpreter,powershell)
+    current = (inventory(interpreter,powershell) if system_sha256 is None and system_signer_sha256 is None else inventory(interpreter,powershell,system_sha256=system_sha256,system_signer_sha256=system_signer_sha256))
     if current!=expected:
         raise ValueError("runtime differs from approved inventory")
     if trust.digest(path)!=expected_sha256:
