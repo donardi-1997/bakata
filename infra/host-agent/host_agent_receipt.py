@@ -44,6 +44,29 @@ class ReceiptConflict(ValueError):
     """A different receipt already exists for this operation id."""
 
 
+class ReceiptUnavailable(ValueError):
+    """Transport could not prove the receipt state (timeout/EOF/reset).
+
+    Recoverable: the operation stays pending, never quarantined or
+    consumed over a read that never completed.
+    """
+
+
+class ReceiptInvalid(ValueError):
+    """A complete receipt object is definitively invalid.
+
+    Carries the object ``version_id``/``sha256`` when determinable so
+    the runtime can quarantine exactly that version/digest while
+    preserving the effect diagnostic; another claim is never enabled.
+    """
+
+    def __init__(self, code, *, version_id=None, sha256=None):
+        super().__init__(code)
+        self.code = code
+        self.version_id = version_id
+        self.sha256 = sha256
+
+
 def _stamp(value, name):
     if isinstance(value, dt.datetime):
         if value.tzinfo is None:
@@ -277,32 +300,54 @@ class ReceiptStore:
             if code in ("AccessDenied", "403"):
                 return {"row": None, "version_id": None, "sha256": None,
                         "absent_access_denied": True}
-            raise ValueError("receipt-read-unavailable") from None
+            raise ReceiptUnavailable("receipt-read-unavailable") from None
         body = obj.get("Body")
+        # Version/digest carried by a definitive-invalid error, so the
+        # runtime quarantines exactly that receipt version.
+        raw_version = obj.get("VersionId")
+        version_id = raw_version if (
+            isinstance(raw_version, str) and raw_version
+            and raw_version != "null") else None
         try:
             size = obj.get("ContentLength")
             if (obj.get("ContentType") != "application/json"
                     or obj.get("ServerSideEncryption") != "AES256"
                     or obj.get("DeleteMarker") is True
                     or type(size) is not int or not 0 < size <= envelope.MAX_BYTES):
-                raise ValueError("invalid-receipt-object")
-            raw = body.read(envelope.MAX_BYTES + 1)
+                raise ReceiptInvalid("invalid-receipt-object",
+                                     version_id=version_id)
+            try:
+                raw = body.read(envelope.MAX_BYTES + 1)
+            except Exception:
+                # Transport failure inside Body.read() itself
+                # (timeout/reset): the object was never shown invalid.
+                raise ReceiptUnavailable(
+                    "receipt-read-unavailable") from None
             if type(raw) is bytes and len(raw) < size:
                 # Premature EOF is transport unavailability (the
                 # runtime keeps the operation pending), not a
                 # definitively invalid receipt object.
-                raise ValueError("receipt-read-unavailable")
+                raise ReceiptUnavailable("receipt-read-unavailable")
+            digest = envelope.digest(raw) if type(raw) is bytes else None
             if (type(raw) is not bytes or len(raw) != size
                     or obj.get("ChecksumSHA256") != envelope.checksum(raw)):
-                raise ValueError("invalid-receipt-object")
-            row = envelope.json_object(raw)
-            if envelope.canonical(validate(row)) != raw:
-                raise ValueError("invalid-receipt-object")
+                raise ReceiptInvalid("invalid-receipt-object",
+                                     version_id=version_id, sha256=digest)
+            try:
+                row = envelope.json_object(raw)
+                row = validate(row)
+                if envelope.canonical(row) != raw:
+                    raise ValueError("noncanonical-receipt")
+                version_id = envelope.opaque_version(obj.get("VersionId"))
+            except ReceiptInvalid:
+                raise
+            except Exception:
+                raise ReceiptInvalid(
+                    "invalid-receipt-object", version_id=version_id,
+                    sha256=digest) from None
             return {"row": row,
-                    "version_id": envelope.opaque_version(obj.get("VersionId")),
-                    "sha256": envelope.digest(raw)}
-        except Exception:
-            raise ValueError("receipt-read-unverified") from None
+                    "version_id": version_id,
+                    "sha256": digest}
         finally:
             if body is not None:
                 # A close() timeout must never mask the read result

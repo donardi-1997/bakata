@@ -27,8 +27,14 @@ validation/merge step, and it is deliberately unforgiving:
 - a required Sid already present with different content is a
   conflict: abort, never overwrite;
 - the merged policy must preserve every previous statement intact
-  and add each approved guard exactly once (verified before the
-  merged file is written, and again against the readback).
+  (including valid statements without a ``Sid``) and add each
+  approved guard exactly once (verified as a complete canonical
+  multiset before the merged file is written, and again against
+  the readback); the approved reference document itself must be
+  exactly ``Version`` + ``Statement``.
+- for the exclusive-writer window, ``compare`` proves a pre-put
+  re-read is identical in full to the initial snapshot (drift
+  aborts; ``PutBucketPolicy`` has no CAS).
 
 On any failure the CLI exits non-zero and writes nothing, so the
 chained ``put-bucket-policy`` in the procedure can never run.
@@ -179,7 +185,16 @@ def _valid_condition(value):
 def _valid_statement(row):
     if type(row) is not dict or not set(row) <= _STATEMENT_KEYS:
         return False
-    if not {"Sid", "Effect"} <= set(row):
+    # ``Effect`` is required; ``Sid`` is optional in a *previous*
+    # statement (AWS allows Sid-less statements). A Sid that is
+    # present must be a clean non-empty token. Guards themselves
+    # always carry a Sid (exact comparison in ``validate_guards``).
+    if "Effect" not in row:
+        return False
+    if "Sid" in row and (not isinstance(row["Sid"], str)
+                         or not row["Sid"]
+                         or any(ch.isspace() or ord(ch) < 0x20
+                                or ord(ch) == 0x7F for ch in row["Sid"])):
         return False
     if ("Action" in row) == ("NotAction" in row):
         return False
@@ -215,11 +230,15 @@ def _statements(doc, *, what):
     seen = set()
     for row in statements:
         if (not _valid_statement(row)
-                or not isinstance(row.get("Sid"), str) or not row["Sid"]
-                or row["Sid"] in seen
                 or row.get("Effect") not in ("Allow", "Deny")):
             raise BucketGuardError("invalid-" + what + "-statement")
-        seen.add(row["Sid"])
+        # Sid uniqueness applies only to statements that carry one;
+        # Sid-less previous statements are preserved as-is.
+        sid = row.get("Sid")
+        if sid is not None:
+            if sid in seen:
+                raise BucketGuardError("invalid-" + what + "-statement")
+            seen.add(sid)
     return statements
 
 
@@ -235,7 +254,11 @@ def validate_guards(guards_doc):
     canonical ones, never the caller's copies.
     """
     if type(guards_doc) is dict and "Statement" in guards_doc:
-        if set(guards_doc) - {"Version", "Statement", "Id"}:
+        # The approved reference is a complete document whose ONLY
+        # keys are ``Version`` and ``Statement``: an ``Id`` (or any
+        # other top-level key) is not ignored -- the reference must
+        # coincide with the canonical document in full.
+        if set(guards_doc) != {"Version", "Statement"}:
             raise BucketGuardError("invalid-approved-guards")
         if guards_doc.get("Version") != POLICY_VERSION:
             raise BucketGuardError("invalid-approved-guards")
@@ -264,7 +287,9 @@ def merge_guards(before_doc, guards_doc):
     """Return the merged policy or raise; never drops a statement."""
     before = _statements(before_doc, what="previous")
     guards = validate_guards(guards_doc)
-    by_sid = {row["Sid"]: row for row in before}
+    # Only statements carrying a Sid participate in Sid conflicts;
+    # Sid-less previous statements are preserved untouched.
+    by_sid = {row["Sid"]: row for row in before if "Sid" in row}
     merged_statements = [copy.deepcopy(row) for row in before]
     for guard in guards:
         sid = guard["Sid"]
@@ -290,19 +315,33 @@ def _canonical(row):
     return json.dumps(row, sort_keys=True, separators=(",", ":"))
 
 
+def _canonical_counts(rows):
+    counts = {}
+    for row in rows:
+        key = _canonical(row)
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
 def validate_merged(before_doc, guards_doc, merged_doc):
-    """Previous statements intact; each guard present exactly once."""
+    """Previous statements intact; each guard present exactly once.
+
+    Comparison is the complete canonical multiset: Sid-less previous
+    statements count exactly like Sid statements, present Sids are
+    used only to detect guard conflicts, and order alone is not a
+    semantic change.
+    """
     before = _statements(before_doc, what="previous")
     guards = validate_guards(guards_doc)
     merged = _statements(merged_doc, what="merged")
-    if len(merged) != len(before) + sum(
-            1 for guard in guards
-            if all(row["Sid"] != guard["Sid"] for row in before)):
+    expected = _canonical_counts(before)
+    for guard in guards:
+        guard_key = _canonical(guard)
+        if expected.get(guard_key, 0) == 0:
+            expected[guard_key] = 1
+    if _canonical_counts(merged) != expected:
         raise BucketGuardError("merged-policy-invalid")
-    if [_canonical(row) for row in merged[:len(before)]] != [
-            _canonical(row) for row in before]:
-        raise BucketGuardError("merged-policy-invalid")
-    by_sid = {row["Sid"]: row for row in merged}
+    by_sid = {row["Sid"]: row for row in merged if "Sid" in row}
     for guard in guards:
         if by_sid.get(guard["Sid"]) != guard:
             raise BucketGuardError("merged-policy-invalid")
@@ -314,13 +353,14 @@ def validate_merged(before_doc, guards_doc, merged_doc):
 
 
 def verify_readback(merged_doc, readback_doc):
-    """Readback must name exactly the merged statements (any order)."""
+    """Readback must carry exactly the merged statements (any order).
+
+    The complete canonical multiset must coincide -- including
+    Sid-less statements, which a Sid-set comparison would miss.
+    """
     merged = _statements(merged_doc, what="merged")
     readback = _statements(readback_doc, what="readback")
-    if {row["Sid"] for row in merged} != {row["Sid"] for row in readback}:
-        raise BucketGuardError("readback-mismatch")
-    if sorted(_canonical(row) for row in merged) != sorted(
-            _canonical(row) for row in readback):
+    if _canonical_counts(merged) != _canonical_counts(readback):
         raise BucketGuardError("readback-mismatch")
     # The policy Id preserved into the merged document must come
     # back in the readback exactly (presence and value).
@@ -328,6 +368,21 @@ def verify_readback(merged_doc, readback_doc):
             "Id" in merged_doc and merged_doc["Id"] != readback_doc["Id"]):
         raise BucketGuardError("readback-mismatch")
     return True
+
+
+def documents_identical(first_doc, second_doc):
+    """True only when both policy documents coincide in full.
+
+    Used for the just-before-put drift re-read inside the exclusive
+    writer window (``PutBucketPolicy`` has no CAS): Version, Id
+    presence/value and the ordered statement list must all match
+    canonically. Any drift -- including statement reordering, which
+    is safe to abort on -- is a mismatch. Both documents must first
+    pass strict statement validation.
+    """
+    _statements(first_doc, what="before")
+    _statements(second_doc, what="reread")
+    return _canonical(first_doc) == _canonical(second_doc)
 
 
 def _object_no_duplicates(pairs):
@@ -396,6 +451,9 @@ def main(argv=None):
     verify = commands.add_parser("verify")
     verify.add_argument("--merged", required=True)
     verify.add_argument("--readback", required=True)
+    compare = commands.add_parser("compare")
+    compare.add_argument("--before", required=True)
+    compare.add_argument("--reread", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "merge":
@@ -405,6 +463,12 @@ def main(argv=None):
             _write_atomic(args.merged, merged)
             row = {"state": "merged",
                    "statements": len(merged["Statement"])}
+        elif args.command == "compare":
+            before = load_policy_file(args.before, what="previous")
+            reread = load_policy_file(args.reread, what="reread")
+            if not documents_identical(before, reread):
+                raise BucketGuardError("reread-drift")
+            row = {"state": "unchanged"}
         else:
             merged = load_policy_file(args.merged, what="merged")
             _statements(merged, what="merged")

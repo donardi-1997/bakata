@@ -43,6 +43,7 @@ POLLER_SIGNAL_SCHEMA = "bakata-host-agent-poller-signal-v1"
 SIGNAL_SCHEMA = "bakata-host-agent-local-signal-v1"
 CONSUMED_SIGNAL_SCHEMA = "bakata-host-agent-consumed-signal-v1"
 EFFECT_SCHEMA = "bakata-host-agent-effect-mark-v1"
+EFFECT_UNKNOWN_SCHEMA = "bakata-host-agent-effect-unknown-v1"
 REASON = re.compile(r"[a-z0-9-]{1,64}")
 _ETAG = re.compile(r'"[0-9a-f]{32}"')
 MAX_LOCAL_BYTES = 8192
@@ -572,6 +573,39 @@ class LocalState:
             return False
         if row.get("operation_id") != operation_id:
             raise StateInvalid("invalid-effect-mark")
+        _stamp_string(row.get("recorded_at"))
+        return True
+
+    # Durable "effect happened but its mark is unconfirmed" marker.
+    # Written by the runtime only after an effect returned and the
+    # effect-mark write failed, so a restarted Agent can tell that
+    # durable absence apart from "marked but never executed" --
+    # the former is unknown (never sealed as False), the latter is
+    # a confirmed False. Create-only and idempotent like the mark.
+    def _effect_unknown_path(self, operation_id):
+        if not envelope._matches(operation_id, envelope.HEX64):
+            raise StateInvalid("invalid-operation-id")
+        return self.root / "consumed" / (
+            "effect-unknown-" + operation_id + ".json")
+
+    def record_effect_unknown(self, operation_id, recorded_at):
+        _stamp_string(recorded_at)
+        try:
+            self._durable_create(self._effect_unknown_path(operation_id), {
+                "schema": EFFECT_UNKNOWN_SCHEMA,
+                "operation_id": operation_id, "recorded_at": recorded_at})
+        except AlreadyConsumed:
+            return False
+        return True
+
+    def effect_unknown(self, operation_id):
+        row = self._row(self._effect_unknown_path(operation_id),
+                        EFFECT_UNKNOWN_SCHEMA,
+                        ("schema", "operation_id", "recorded_at"))
+        if row is None:
+            return False
+        if row.get("operation_id") != operation_id:
+            raise StateInvalid("invalid-effect-unknown-mark")
         _stamp_string(row.get("recorded_at"))
         return True
 

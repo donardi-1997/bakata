@@ -274,6 +274,9 @@ def write_credentials_config(root, role):
     }
     path = root / ("credentials-%s.json" % role)
     path.write_text(json.dumps(config, sort_keys=True), encoding="utf-8")
+    if os.name == "posix":
+        # Documented service custody for the signer config itself.
+        os.chmod(path, 0o640)
     return path, config
 
 
@@ -569,6 +572,7 @@ class PollSignalTests(unittest.TestCase):
                      "role": "poller"}
         with patch.dict(os.environ, env, clear=True), \
                 patch.object(cli, "_client", return_value=self.s3), \
+                patch.object(cli, "_build_client", return_value=self.s3), \
                 patch.object(cli, "_provisioned_credentials",
                              lambda *a, **kw: fake_meta), \
                 patch.object(cli, "_agent",
@@ -1477,6 +1481,8 @@ class CredentialsHelperTests(unittest.TestCase):
                        credentials_file=str(self.root / "aws-credentials-bad"))
         path = Path(tempfile.mkdtemp()) / "bad.json"
         path.write_text(json.dumps(failing))
+        if os.name == "posix":
+            os.chmod(path, 0o640)
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             code = creds.main(["ensure", "--config", str(path)])
@@ -1528,6 +1534,12 @@ class CredentialsHelperTests(unittest.TestCase):
             "AWS_CONFIG_FILE": str(self.root / "contaminant-config"),
             "AWS_SHARED_CREDENTIALS_FILE": str(self.root / "missing-creds"),
             "AWS_EC2_METADATA_DISABLED": "false",
+            "AWS_ENDPOINT_URL": "https://contaminant.invalid/s3",
+            "AWS_ENDPOINT_URL_S3": "https://contaminant.invalid/s3",
+            "AWS_ENDPOINT_URL_STS": "https://contaminant.invalid/sts",
+            "AWS_CA_BUNDLE": str(self.root / "contaminant-ca.pem"),
+            "AWS_REGION": "eu-west-1",
+            "AWS_DEFAULT_REGION": "eu-west-1",
         }
         services = []
         snapshots = []
@@ -1568,8 +1580,11 @@ class CredentialsHelperTests(unittest.TestCase):
             self.assertEqual(set(services), {"s3"})
             self.assertEqual(len(snapshots), 1)
             snapshot = snapshots[0]
+            # ALTA-4: botocore must never re-read the helper path --
+            # BOTH SDK files are pinned to the empty device, so only
+            # the explicitly passed validated terna reaches the SDK.
             self.assertEqual(snapshot["AWS_SHARED_CREDENTIALS_FILE"],
-                             self.config["credentials_file"])
+                             os.devnull)
             self.assertEqual(snapshot["AWS_EC2_METADATA_DISABLED"], "true")
             self.assertEqual(snapshot["AWS_CONFIG_FILE"], os.devnull)
             for name in cli._ENV_CREDENTIALS_TO_REMOVE:
@@ -1578,7 +1593,12 @@ class CredentialsHelperTests(unittest.TestCase):
             for value in contaminants.values():
                 self.assertNotIn(value, snapshot.values())
             self.assertEqual(os.environ["AWS_SHARED_CREDENTIALS_FILE"],
-                             self.config["credentials_file"])
+                             os.devnull)
+            for name in ("AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3",
+                         "AWS_ENDPOINT_URL_STS", "AWS_CA_BUNDLE",
+                         "AWS_REGION", "AWS_DEFAULT_REGION"):
+                self.assertNotIn(name, snapshot)
+                self.assertNotIn(name, os.environ)
             self.assertEqual(os.environ["AWS_EC2_METADATA_DISABLED"], "true")
             self.assertEqual(os.environ["AWS_CONFIG_FILE"], os.devnull)
             # The session carries ONLY the helper terna, explicitly:
@@ -1639,6 +1659,8 @@ class CredentialsHelperTests(unittest.TestCase):
                 credentials_file=str(self.root / "aws-credentials-missing"))
             broken_path = self.root / "credentials-missing.json"
             broken_path.write_text(json.dumps(broken))
+            if os.name == "posix":
+                os.chmod(broken_path, 0o640)
             os.environ[cli.CREDENTIALS_CONFIG_ENV] = str(broken_path)
             with self.assertRaises(creds.CredentialsError) as caught:
                 cli._client(None, "poller")
@@ -1646,8 +1668,39 @@ class CredentialsHelperTests(unittest.TestCase):
             self.assertEqual(sessions, [])
             self.assertFalse(Path(broken["credentials_file"]).exists())
 
+    @unittest.skipUnless(os.name == "posix",
+                         "signer config descriptor custody is POSIX-only")
+    def test_signer_config_descriptor_mode_and_owner_checked_once(self):
+        # ALTA-4: the signer config is opened once and its descriptor
+        # checked (regular, documented 0600/0640 mode, documented
+        # owner) before its bytes are trusted.
+        cfg = creds.load_config(self.config_path)
+        self.assertEqual(cfg["role"], "poller")
+        os.chmod(self.config_path, 0o644)
+        with self.assertRaises(creds.CredentialsError) as caught:
+            creds.load_config(self.config_path)
+        self.assertEqual(caught.exception.code, "invalid-provisioned-config")
+        os.chmod(self.config_path, 0o600)
+        self.assertEqual(creds.load_config(self.config_path)["role"],
+                         "poller")
+        uid = self.config_path.stat().st_uid
+        with self.assertRaises(creds.CredentialsError):
+            creds.load_config(self.config_path, expected_owner_uid=uid + 1)
+        link = self.root / "credentials-link.json"
+        try:
+            link.symlink_to(self.config_path)
+        except OSError:
+            self.skipTest("symlink creation unavailable on this host")
+        with self.assertRaises(creds.CredentialsError):
+            creds.load_config(link)
+
     def test_read_managed_credentials_requires_exact_terna_and_custody(self):
         meta = creds.ensure_credentials(self.config_path, role="poller")
+        # ALTA-3: the single validated snapshot carries the generation
+        # digest of the exact managed bytes the terna came from.
+        self.assertEqual(
+            meta["generation"],
+            hashlib.sha256(self.cred_file.read_bytes()).hexdigest())
         self.assertEqual(meta["access_key_id"], "AKIAFAKE-POLLER")
         self.assertEqual(meta["secret_access_key"],
                          "fake-secret-offline-value")
@@ -1778,6 +1831,8 @@ class CredentialsHelperTests(unittest.TestCase):
                          "invalid-provisioned-config")
         bad_path = self.root / "credentials-role-list.json"
         bad_path.write_text(json.dumps(bad), encoding="utf-8")
+        if os.name == "posix":
+            os.chmod(bad_path, 0o640)
         sessions = []
 
         class RecordingSession:
@@ -2074,6 +2129,49 @@ class CredentialsHelperTests(unittest.TestCase):
             before()
             self.assertEqual(rebuilds, ["A", "A"])
 
+    def test_rotation_same_access_expiry_new_generation_rebuilds_snapshot(self):
+        # ALTA-3: same access_key_id + expires_at but a different
+        # generation digest/secret MUST rebuild, and the rebuild
+        # receives the refresher's single snapshot -- the helper is
+        # not re-read during the swap (provisioned-call count proves
+        # exactly one read per before_cycle).
+        exp = NOW + dt.timedelta(seconds=900)
+        meta_a = {"access_key_id": "AKIA-SAME", "expires_at": exp,
+                  "role": "executor", "profile_arn": "arn:fixture",
+                  "generation": "a" * 64,
+                  "secret_access_key": "secret-a", "session_token": "tok-a"}
+        meta_b = dict(meta_a, generation="b" * 64,
+                      secret_access_key="secret-b", session_token="tok-b")
+        self.assertNotEqual(cli._generation_key(meta_a),
+                            cli._generation_key(meta_b))
+        current = [meta_a]
+        provisioned_calls = []
+        builds = []
+
+        def fake_provisioned(role=None, config=None, required=False):
+            provisioned_calls.append(current[0]["generation"])
+            return current[0]
+
+        def rebuild(meta):
+            builds.append(meta)
+
+        with patch.object(cli, "_provisioned_credentials",
+                          fake_provisioned):
+            before = cli._rotation_refresher(
+                "executor", None, rebuild, credentials_config="cfg",
+                required=True, initial_key=cli._generation_key(meta_a))
+            before()
+            self.assertEqual(builds, [])
+            current[0] = meta_b
+            before()
+            # Built from the B snapshot object itself, exactly once.
+            self.assertEqual(builds, [meta_b])
+            self.assertIs(builds[0], meta_b)
+            before()
+            self.assertEqual(builds, [meta_b])
+        # One helper read per before_cycle; none during the swap.
+        self.assertEqual(provisioned_calls, ["a" * 64, "b" * 64, "b" * 64])
+
     def test_official_signing_helper_argv_shape(self):
         # Provisioning contract for the real AWS signing helper (runbook
         # §2.5 / docs/host-agent-signer-accreditation.md §1): the helper
@@ -2206,8 +2304,9 @@ class SandboxSsmDisabledTests(unittest.TestCase):
                 patch.dict(os.environ, env, clear=True):
             # --- poller half: helper credentials -> s3 client -> signal ---
             poller_client = cli._client(None, "poller")
-            self.assertEqual(session_cred_files[-1],
-                             poller_cfg["credentials_file"])
+            # ALTA-4: SDK shared file pinned to the empty device --
+            # the helper path is never handed to botocore by path.
+            self.assertEqual(session_cred_files[-1], os.devnull)
             self.assertNotEqual(session_cred_files[-1], str(missing_default))
             poller_local = make_local(state_root)
             signaler = poll_signal.PollSignaler(
@@ -2229,8 +2328,7 @@ class SandboxSsmDisabledTests(unittest.TestCase):
             # --- executor half: own helper credentials, own session ---
             os.environ[cli.CREDENTIALS_CONFIG_ENV] = str(executor_cfg_path)
             executor_client = cli._client(None, "executor")
-            self.assertEqual(session_cred_files[-1],
-                             executor_cfg["credentials_file"])
+            self.assertEqual(session_cred_files[-1], os.devnull)
             executor_local = make_local(state_root)
             # Fake narrowed-session provider: records the exact policy
             # requested for the operation read from the slot, then returns
@@ -2477,15 +2575,17 @@ class StageRootRenewalTests(unittest.TestCase):
             return agent
 
         def fake_client(profile=None, expected_role=None,
-                        credentials_config=None):
+                        credentials_config=None, meta=None):
             builds.append(expected_role)
-            # Faithful to _client's contract: record the generation
-            # the built client actually carries, after the build.
-            cli._LAST_CLIENT_GENERATION = (
-                (meta_a["access_key_id"], meta_a["expires_at"])
-                if len(builds) == 1 else
-                (meta_b["access_key_id"], meta_b["expires_at"]))
-            return client_a if len(builds) == 1 else client_b
+            # Faithful to _build_client's contract: record the
+            # generation the built client actually carries, after
+            # the build. A rotation swap arrives as the snapshot
+            # ``meta`` (no helper re-read) and carries meta_b.
+            if meta is not None:
+                cli._LAST_CLIENT_GENERATION = cli._generation_key(meta)
+                return client_b
+            cli._LAST_CLIENT_GENERATION = cli._generation_key(meta_a)
+            return client_a
 
         real_local_state = state.LocalState
 
@@ -2513,7 +2613,7 @@ class StageRootRenewalTests(unittest.TestCase):
 
         stdout = io.StringIO()
         with patch.dict(os.environ, env, clear=True), \
-                patch.object(cli, "_client", fake_client), \
+                patch.object(cli, "_build_client", fake_client), \
                 patch.object(cli, "_provisioned_credentials",
                              lambda role=None, config=None,
                              required=False: next(metas)), \
@@ -2584,14 +2684,14 @@ class RotationBeforeFirstCycleTests(unittest.TestCase):
         captured = {}
 
         def fake_client(profile=None, expected_role=None,
-                        credentials_config=None):
-            tag = current[0]["access_key_id"][-1]
+                        credentials_config=None, meta=None):
+            snap = meta if meta is not None else current[0]
+            tag = snap["access_key_id"][-1]
             builds.append(tag)
             if tag == "B" and failures["left"] > 0:
                 failures["left"] -= 1
                 raise TypeError("injected-rebuild-typeerror")
-            cli._LAST_CLIENT_GENERATION = (
-                current[0]["access_key_id"], current[0]["expires_at"])
+            cli._LAST_CLIENT_GENERATION = cli._generation_key(snap)
             if tag == "A":
                 # Rotation lands after the initial build, before
                 # the first cycle reads anything.
@@ -2631,7 +2731,7 @@ class RotationBeforeFirstCycleTests(unittest.TestCase):
 
         stdout = io.StringIO()
         with patch.dict(os.environ, env, clear=True), \
-                patch.object(cli, "_client", fake_client), \
+                patch.object(cli, "_build_client", fake_client), \
                 patch.object(cli, "_provisioned_credentials",
                              fake_provisioned), \
                 patch.object(cli, "_agent", capturing_agent), \
@@ -2694,14 +2794,14 @@ class RotationBeforeFirstCycleTests(unittest.TestCase):
         failures = {"left": 1}
 
         def fake_client(profile=None, expected_role=None,
-                        credentials_config=None):
-            tag = current[0]["access_key_id"][-1]
+                        credentials_config=None, meta=None):
+            snap = meta if meta is not None else current[0]
+            tag = snap["access_key_id"][-1]
             builds.append(tag)
             if tag == "B" and failures["left"] > 0:
                 failures["left"] -= 1
                 raise TypeError("injected-rebuild-typeerror")
-            cli._LAST_CLIENT_GENERATION = (
-                current[0]["access_key_id"], current[0]["expires_at"])
+            cli._LAST_CLIENT_GENERATION = cli._generation_key(snap)
             if tag == "A":
                 current[0] = meta_b
                 return client_a
@@ -2716,7 +2816,7 @@ class RotationBeforeFirstCycleTests(unittest.TestCase):
                if k != cli.CREDENTIALS_CONFIG_ENV}
         stdout = io.StringIO()
         with patch.dict(os.environ, env, clear=True), \
-                patch.object(cli, "_client", fake_client), \
+                patch.object(cli, "_build_client", fake_client), \
                 patch.object(cli, "_provisioned_credentials",
                              fake_provisioned), \
                 patch.object(identity.HostIdentity, "load", load), \
@@ -2838,33 +2938,48 @@ class SignerAccreditationDocTests(unittest.TestCase):
         self.assertLess(help_at, json_at)
         self.assertLess(json_at, create_at)
         self.assertIn("|| rc=$?", section)
-        # Full token delimited in the synopsis (space/EOL or the
-        # synopsis brackets), not a substring grep that a longer
-        # token sharing the prefix would satisfy.
-        self.assertIn("grep -Eq '(^|[[:space:]\\[])--no-crl-dp-revocation-enabled([][:space:]]|$)'",
+        # Full token delimited in the SYNOPSIS only (space/EOL or
+        # the synopsis brackets `[`/`]`), never a substring grep a
+        # longer/prefixed token would satisfy, and never a backslash
+        # delimiter (the old `[[:space:]\[]` class also matched `\`).
+        self.assertIn("bakata-ta-synopsis.txt", section)
+        self.assertIn("SYNOPSIS", section[:json_at])
+        self.assertIn("grep -Eq '(^|[[:space:][])--no-crl-dp-revocation-enabled([][:space:]]|$)'",
                       section)
+        self.assertNotIn("[[:space:]\\[]", section)
         self.assertNotIn("grep -Fq -- '--no-crl-dp-revocation-enabled'",
                          section)
         self.assertIn("exit 1", section[:json_at])
-        # Behavioral pin of the extracted pattern: bracket-delimited
-        # token passes, a suffixed token still STOPs.
+        # Behavioral pin with the REAL grep (no Python translation):
+        # run the extracted pattern bytes against candidate lines.
         start = section.index("grep -Eq '") + len("grep -Eq '")
         pattern = section[start:section.index("'", start)]
-        translated = pattern.replace("[[:space:]\\[]", r"[\s\[]").replace(
-            "[][:space:]]", r"[\s\]]")
+        grep_bin = None
+        if os.name == "posix":
+            import shutil
+            grep_bin = shutil.which("grep")
+        if grep_bin is None:
+            self.skipTest(
+                "real grep unavailable on this host; static pattern "
+                "pin above still applies (WSL/Linux executes it)")
+        import subprocess
         cases = (
             ("[--no-crl-dp-revocation-enabled]", True),
             ("--no-crl-dp-revocation-enabled]", True),
             ("[--no-crl-dp-revocation-enabled", True),
             (" --no-crl-dp-revocation-enabled ", True),
+            ("--no-crl-dp-revocation-enabled", True),
             ("--no-crl-dp-revocation-enabled-extra", False),
             ("--no-crl-dp-revocation-enabledx", False),
             ("x--no-crl-dp-revocation-enabled", False),
+            ("\\--no-crl-dp-revocation-enabled ", False),
         )
         for text, expected in cases:
             with self.subTest(text=text):
-                self.assertIs(
-                    re.search(translated, text) is not None, expected)
+                result = subprocess.run(
+                    [grep_bin, "-Eq", pattern],
+                    input=text + "\n", capture_output=True, text=True)
+                self.assertIs(result.returncode == 0, expected)
 
     def test_profiles_use_enable_disable_with_readback_not_update(self):
         self.assertNotIn("update-profile", self.doc)
@@ -2881,16 +2996,22 @@ class SignerAccreditationDocTests(unittest.TestCase):
 
     def test_a12_export_aborts_on_any_failed_page(self):
         section = self.doc.split("### 2.4")[1].split("### 2.5")[0]
-        # One strict JSON object per page (jq stream parsing would
-        # accept concatenated documents), Events of objects, and a
-        # validated NextToken: absent or non-empty string only.
-        self.assertIn("json.loads(raw, object_pairs_hook=no_duplicates)",
-                      section)
-        self.assertIn("object_pairs_hook", section)
-        self.assertIn("any(type(r) is not dict for r in events)", section)
-        self.assertIn("any(not attributable(r) for r in events)", section)
-        self.assertIn("has_control(tok)", section)
-        self.assertIn('type(tok) is not str or not tok', section)
+        # ALTA-1: one service page per call (--no-paginate, no CLI
+        # autopagination), the shared meter validator invoked from
+        # the shell (no duplicated inline logic), a validated
+        # NextToken transported without byte-losing substitution,
+        # and abort-before-compare on any invalid page/event.
+        self.assertIn("aws cloudtrail lookup-events --no-paginate", section)
+        self.assertIn("meter.parse_cloudtrail_page(raw)", section)
+        self.assertIn("meter.canonical_event(row)", section)
+        self.assertIn("import host_agent_ssm_meter as meter", section)
+        self.assertNotIn("def no_duplicates", section)
+        self.assertNotIn("eventTime", section)
+        self.assertNotIn("eventSource", section)
+        self.assertIn("CloudTrailEvent", section)
+        self.assertIn('TOKEN=${TOKEN%x}', section)
+        self.assertIn('printf x', section)
+        self.assertNotIn('".NextToken // empty"', section)
         self.assertNotIn("'.NextToken // empty'", section)
         self.assertIn("NextToken repetido", section)
         self.assertIn("SEEN_TOKENS", section)
@@ -2898,7 +3019,7 @@ class SignerAccreditationDocTests(unittest.TestCase):
         self.assertIn('export_cloudtrail_window "cloudtrail-export$attempt"'
                       " || {", section)
         self.assertLess(section.index("aws cloudtrail lookup-events"),
-                        section.index("json.loads(raw"))
+                        section.index("meter.parse_cloudtrail_page(raw)"))
         # Identity is compared per source with successfully read
         # hashes for both sources before any PASS.
         self.assertIn("HASH_SSM=", section.replace("HASH_SSMMESSAGES=", ""))
@@ -2996,6 +3117,35 @@ class SsmMeterTests(unittest.TestCase):
         self.assertIsNone(cli_report["delta_30d"]["cost_usd"])
         self.assertEqual(cli_report["baseline"]["cost_usd_30d"], "16.214")
 
+    def _native_event(self, *, name="SendCommand",
+                      source="ssm.amazonaws.com", when=None):
+        # Native LookupEvents event (CLI --no-paginate JSON view):
+        # EventId/EventTime/EventSource/EventName plus a strict
+        # CloudTrailEvent document carrying the identity.
+        when = when or NOW
+        inner = {
+            "eventVersion": "1.08",
+            "userIdentity": {
+                "type": "AssumedRole", "principalId": "APRINCIPAL",
+                "accountId": "765761474007",
+                "arn": ("arn:aws:sts::765761474007:assumed-role/"
+                        "BakataHostAgentExecutor/session")},
+            "eventTime": when.isoformat(), "eventSource": source,
+            "eventName": name, "awsRegion": "us-east-1",
+            "recipientAccountId": "765761474007",
+            "resources": [{"ARN": "arn:aws:ssm:us-east-1:765761474007:"
+                                  "instance/mi-0123456789abcdef0"}],
+        }
+        return {
+            "EventId": "11111111-2222-4333-8444-555555555555",
+            "EventTime": when.isoformat(), "EventSource": source,
+            "EventName": name, "AwsRegion": "us-east-1",
+            "ReadOnly": False,
+            "Resources": [{"ResourceType": "AWS::SSM::Instance",
+                           "ResourceName": "mi-0123456789abcdef0"}],
+            "CloudTrailEvent": json.dumps(inner),
+        }
+
     def test_export_collector_rejects_false_token_and_concatenated_json(self):
         def page(events=None, token="absent"):
             doc = {"Events": events or []}
@@ -3020,22 +3170,48 @@ class SsmMeterTests(unittest.TestCase):
             # Duplicated keys at any level abort (strict parser).
             lambda src, tok: '{"Events":[],"Events":[]}',
             lambda src, tok: (
-                '{"Events":[{"eventTime":"%s","eventTime":"%s",'
-                '"eventSource":"ssm.amazonaws.com",'
-                '"eventName":"SendCommand"}]}'
-                % (NOW.isoformat(), NOW.isoformat())),
+                '{"Events":[{"EventId":"x","EventId":"y",'
+                '"EventTime":"%s","EventSource":"ssm.amazonaws.com",'
+                '"EventName":"SendCommand"}]}' % NOW.isoformat()),
+            # Non-JSON constants abort (parse_constant).
+            lambda src, tok: '{"Events":[],"NextToken":NaN}',
+            lambda src, tok: '{"Events":[{"EventTime":Infinity}]}',
+            lambda src, tok: '{"Events":[],"NextToken":-Infinity}',
             # Control characters in the token abort.
             lambda src, tok: page(token="tok\x01en"),
             lambda src, tok: page(token="tok\x7fen"),
-            # Events without sufficient attribution abort.
-            lambda src, tok: page(events=[{"eventName": "SendCommand"}]),
+            lambda src, tok: page(token="tok\x7fen"),
+            # Events without sufficient native attribution abort:
+            # alias-only shape, missing identity document, broken
+            # inner identity, inner source mismatch, bad resources.
             lambda src, tok: page(events=[{
                 "eventTime": NOW.isoformat(),
-                "eventSource": "ssm.amazonaws.com"}]),
-            lambda src, tok: page(events=[{
-                "eventTime": "not-a-time",
                 "eventSource": "ssm.amazonaws.com",
                 "eventName": "SendCommand"}]),
+            lambda src, tok: page(events=[{
+                k: v for k, v in self._native_event().items()
+                if k != "CloudTrailEvent"}]),
+            lambda src, tok: page(events=[dict(
+                self._native_event(), CloudTrailEvent="not-json")]),
+            lambda src, tok: page(events=[dict(
+                self._native_event(),
+                CloudTrailEvent=json.dumps({
+                    "eventVersion": "1.08",
+                    "eventTime": NOW.isoformat(),
+                    "eventSource": "ssm.amazonaws.com",
+                    "eventName": "SendCommand"}))]),
+            lambda src, tok: page(events=[dict(
+                self._native_event(),
+                CloudTrailEvent=json.dumps({
+                    "eventVersion": "1.08",
+                    "userIdentity": {"type": "AssumedRole"},
+                    "eventTime": NOW.isoformat(),
+                    "eventSource": "ec2.amazonaws.com",
+                    "eventName": "SendCommand"}))]),
+            lambda src, tok: page(events=[dict(
+                self._native_event(), Resources=[{"Nope": 1}])]),
+            lambda src, tok: page(events=[dict(
+                self._native_event(), EventTime="not-a-time")]),
             # Repeated token: pagination never terminates honestly.
             lambda src, tok: page(token="tok-1"),
         ]
@@ -3051,10 +3227,7 @@ class SsmMeterTests(unittest.TestCase):
             meter.collect_cloudtrail_events(exploding)
 
     def test_export_collector_paginates_both_sources_and_compares(self):
-        event = {"eventTime": NOW.isoformat(),
-                 "eventSource": "ssm.amazonaws.com",
-                 "eventName": "SendCommand",
-                 "Username": "bakata-host-agent"}
+        event = self._native_event()
         pages = {
             ("ssm.amazonaws.com", None):
                 (True, json.dumps({"Events": [event],
@@ -3082,6 +3255,27 @@ class SsmMeterTests(unittest.TestCase):
         del second["ssmmessages.amazonaws.com"]
         with self.assertRaises(meter.MeterError):
             meter.exports_identical(first, second)
+
+    def test_exports_identical_compares_canonical_bytes_per_source(self):
+        event = self._native_event()
+        reordered = dict(reversed(list(event.items())))
+        first = {"ssm.amazonaws.com": {"events": [event], "pages": 1},
+                 "ssmmessages.amazonaws.com": {"events": [], "pages": 1}}
+        same = {"ssm.amazonaws.com": {"events": [reordered], "pages": 2},
+                "ssmmessages.amazonaws.com": {"events": [], "pages": 3}}
+        self.assertTrue(meter.exports_identical(first, same))
+        self.assertEqual(
+            meter.canonical_export_bytes(first, "ssm.amazonaws.com"),
+            meter.canonical_export_bytes(same, "ssm.amazonaws.com"))
+        drifted = {"ssm.amazonaws.com": {
+            "events": [dict(event, EventName="StartSession")], "pages": 1},
+            "ssmmessages.amazonaws.com": {"events": [], "pages": 1}}
+        self.assertFalse(meter.exports_identical(first, drifted))
+        incomplete = {"ssm.amazonaws.com": {"events": [event], "pages": 0},
+                      "ssmmessages.amazonaws.com": {"events": [],
+                                                    "pages": 1}}
+        with self.assertRaises(meter.MeterError):
+            meter.exports_identical(first, incomplete)
 
     def test_meter_cli_offline(self):
         path = Path(tempfile.mkdtemp()) / "events.json"

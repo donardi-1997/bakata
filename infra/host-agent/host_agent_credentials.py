@@ -219,20 +219,97 @@ def group_list_is_primary_only(primary_gid, groups):
     return values == [primary_gid]
 
 
-def load_config(path):
+def _config_object_no_duplicates(pairs):
+    row = {}
+    for key, value in pairs:
+        if key in row:
+            raise ValueError("duplicate-json-key")
+        row[key] = value
+    return row
+
+
+def _validate_config_info(info, *, expected_owner_uid=None):
+    """Descriptor custody for the signer config (opened once).
+
+    Documented service custody (signer doc §1.6 / runbook §2.5): a
+    regular, non-symlink file owned by root (uid 0; ``root:<service>
+    0640`` for poller/executor, ``root:root 0600`` for stage). A
+    process-owned (effective-uid) config is also accepted for manual/
+    offline use; any other owner is rejected. Callers may pin the
+    exact owner with ``expected_owner_uid``. On POSIX the mode must
+    be exactly ``0600`` or ``0640`` -- never world/group-writable or
+    world-readable beyond the documented service modes.
+    """
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise CredentialsError("invalid-provisioned-config")
+    if os.name == "posix":
+        if stat.S_IMODE(info.st_mode) not in (0o600, 0o640):
+            raise CredentialsError("invalid-provisioned-config")
+        if expected_owner_uid is not None:
+            if info.st_uid != expected_owner_uid:
+                raise CredentialsError("invalid-provisioned-config")
+        else:
+            allowed = {0}
+            geteuid = getattr(os, "geteuid", None)
+            if geteuid is not None:
+                allowed.add(geteuid())
+            if info.st_uid not in allowed:
+                raise CredentialsError("invalid-provisioned-config")
+    return info
+
+
+def load_config(path, *, expected_owner_uid=None):
+    """Open the signer config once and validate that descriptor.
+
+    Single-descriptor read: ``O_NOFOLLOW`` where available, ``fstat``
+    custody (type/mode/owner, bounded size) on the opened descriptor,
+    bytes from that same descriptor -- no path-based re-open window.
+    """
     path = Path(path)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    have_nofollow = hasattr(os, "O_NOFOLLOW")
+    pre = None
+    if have_nofollow:
+        flags |= os.O_NOFOLLOW
+    else:
+        try:
+            pre = os.lstat(path)
+        except OSError:
+            raise CredentialsError("invalid-provisioned-config") from None
+        _validate_config_info(pre, expected_owner_uid=expected_owner_uid)
+        if not 0 < pre.st_size <= MAX_CONFIG_BYTES:
+            raise CredentialsError("invalid-provisioned-config")
     try:
-        if path.is_symlink() or not path.is_file():
-            raise CredentialsError("invalid-provisioned-config")
-        if path.stat().st_size > MAX_CONFIG_BYTES or path.stat().st_size == 0:
-            raise CredentialsError("invalid-provisioned-config")
-        raw = path.read_bytes()
-    except CredentialsError:
-        raise
+        fd = os.open(path, flags)
     except OSError:
         raise CredentialsError("invalid-provisioned-config") from None
     try:
-        doc = json.loads(raw.decode("utf-8"))
+        info = os.fstat(fd)
+        _validate_config_info(info, expected_owner_uid=expected_owner_uid)
+        if not 0 < info.st_size <= MAX_CONFIG_BYTES:
+            raise CredentialsError("invalid-provisioned-config")
+        if pre is not None and (info.st_ino != pre.st_ino
+                                or info.st_dev != pre.st_dev):
+            raise CredentialsError("invalid-provisioned-config")
+        chunks = []
+        total = 0
+        while total <= MAX_CONFIG_BYTES:
+            chunk = os.read(fd, 8192)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        raw = b"".join(chunks)
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    if not raw or len(raw) > MAX_CONFIG_BYTES:
+        raise CredentialsError("invalid-provisioned-config")
+    try:
+        doc = json.loads(raw.decode("utf-8"),
+                         object_pairs_hook=_config_object_no_duplicates)
     except (UnicodeError, ValueError):
         raise CredentialsError("invalid-provisioned-config") from None
     return validate_config(doc)
@@ -606,6 +683,7 @@ def read_managed_credentials(config_or_path, *, role=None, now=None,
             "secret_access_key": values["secret_access_key"],
             "session_token": values["session_token"],
             "region": values["region"],
+            "generation": meta["generation"],
             "expires_at": meta["expires_at"]}
 
 
@@ -620,18 +698,26 @@ def ensure_credentials(config_or_path, *, role=None, now=None, runner=None,
     signaler, ``executor`` for the executor/stage paths) and is
     enforced against the provisioned config before anything runs.
     """
-    meta = ensure(config_or_path, role=role, now=now, runner=runner,
-                  timeout=timeout, fsync_dir=fsync_dir,
-                  expected_uid=expected_uid)
-    values = read_managed_credentials(config_or_path, role=role, now=now,
+    # Refresh side effect only: the metadata ``ensure`` validated is
+    # deliberately discarded (its digest was never returned). The
+    # caller builds its client from the *single* validated snapshot
+    # below -- one read of the managed pair returning
+    # (generation digest, role, profile, expiry, terna) together --
+    # so a rotation landing between two reads can never pair the
+    # new terna with the old generation, nor keep a stale client
+    # for a same-(access-key, expiry) rotation: the generation
+    # digest differs whenever the secret bytes differ.
+    # The signer config is opened exactly once (single descriptor);
+    # both phases below work from that validated document.
+    if isinstance(config_or_path, (str, Path)):
+        loaded = load_config(config_or_path)
+    else:
+        loaded = validate_config(config_or_path)
+    ensure(loaded, role=role, now=now, runner=runner,
+           timeout=timeout, fsync_dir=fsync_dir,
+           expected_uid=expected_uid)
+    return read_managed_credentials(loaded, role=role, now=now,
                                       expected_uid=expected_uid)
-    if values["access_key_id"] != meta["access_key_id"]:
-        raise CredentialsError("credentials-invalid")
-    merged = dict(meta)
-    merged.update({"secret_access_key": values["secret_access_key"],
-                   "session_token": values["session_token"],
-                   "region": values["region"]})
-    return merged
 
 
 def _revoke(config, fsync_dir):

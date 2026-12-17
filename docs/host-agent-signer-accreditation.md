@@ -157,8 +157,10 @@ las dos cosas, en este orden y antes de preparar ningún JSON: (1) que
 fallo se pierda), y (2) que su salida lista el token **completo**
 `--no-crl-dp-revocation-enabled` delimitado por espacio/fin de línea
 o por los corchetes de la sinopsis (`[…]`/`--no-crl-…]`, sin aceptar
-sufijos: `--no-crl-dp-revocation-enabled-extra` no vale) en la
-sinopsis (un prefijo de un token más largo no vale). Si
+sufijos: `--no-crl-dp-revocation-enabled-extra` no vale, y una
+barra invertida delante tampoco) **solo en la sección SINOPSIS**
+de la ayuda (extraída antes del grep; una aparición fuera de ella
+no vale, como tampoco un prefijo de un token más largo). Si
 cualquiera de las dos falla, el
 procedimiento sale **no-cero antes de preparar el JSON o crear el
 anchor**; no seguir con el JSON como sustituto silencioso salvo
@@ -173,8 +175,18 @@ if [ "$rc" -ne 0 ]; then
   echo "STOP: create-trust-anchor help falló (rc=$rc); no crear el anchor"
   exit 1
 fi
-grep -Eq '(^|[[:space:]\[])--no-crl-dp-revocation-enabled([][:space:]]|$)' /tmp/bakata-ta-help.txt || {
-  echo "STOP: el CLI no lista --no-crl-dp-revocation-enabled; actualizar antes de crear el anchor"
+# Solo la SINOPSIS: extraer esa sección (Awk) antes de grepear. El
+# token completo debe aparecer delimitado por espacio/fin de línea
+# o por los corchetes de la sinopsis; ni una barra invertida ni un
+# sufijo (`--no-crl-dp-revocation-enabled-extra`) valen.
+awk '/^SYNOPSIS[[:space:]]*$/{in_syn=1; next}
+     in_syn && /^(DESCRIPTION|OPTIONS|EXAMPLES)[[:space:]]*$/{in_syn=0}
+     in_syn' /tmp/bakata-ta-help.txt > /tmp/bakata-ta-synopsis.txt || {
+  echo "STOP: no se pudo extraer la SINOPSIS de create-trust-anchor help"
+  exit 1
+}
+grep -Eq '(^|[[:space:][])--no-crl-dp-revocation-enabled([][:space:]]|$)' /tmp/bakata-ta-synopsis.txt || {
+  echo "STOP: la SINOPSIS no lista el token completo --no-crl-dp-revocation-enabled; actualizar antes de crear el anchor"
   exit 1
 }
 python3 - <<'PY'
@@ -335,9 +347,44 @@ ineficaces. El procedimiento se ejecuta desde el checkout en el SHA
 revisado, con esa ruta del repo. Sin el fichero, STOP: no se aplica
 ninguna Deny y no se habilita ningún perfil.
 
+**Ventana de escritor exclusivo (obligatoria; `PutBucketPolicy` no
+tiene CAS).** El readback final solo prueba que se escribió el
+merge, no que nadie cambió la política entre la lectura inicial y
+el `put`. Por eso todo el tramo lectura inicial → readback debe
+correr dentro de una ventana de escritor exclusivo para *esta*
+bucket policy, incluidos los escritores IaC (pipelines de drift/
+apply, cualquier automatismo que reponga la plantilla) y cualquier
+operador de consola: el propietario de la ventana es el operador
+responsable del bucket de storage nombrado en el ticket (persona o
+rol de guardia, registrado antes de abrirla, junto con hora UTC de
+apertura y ticket), que congela esos escritores durante la ventana
+— sin esa acreditación (propietario nombrado + freeze IaC
+registrado) el procedimiento aborta con cero puts antes del primer
+`get`. La acreditación offline que se guarda en el expediente
+(fuera de Git) es: (a) la atestación del propietario (nombre/rol,
+ticket, inicio/fin UTC, freeze IaC confirmado), (b) el snapshot
+`before.json` con su hash SHA-256 de 64 hex obtenido con `rc==0`
+comprobado directamente, y (c) la relectura y comparación del
+documento completo **justo antes del `put`**: si la relectura
+falla, si el documento completo difiere del snapshot (deriva), si
+su hash no coincide, o si la exclusión no puede acreditarse, se
+aborta sin put. La ventana se libera solo tras el veredicto del
+readback (PASS o FAIL/DESCONOCIDO resuelto), registrando el fin.
+El snapshot+hash prueba la igualdad inicial→pre-put; la atestación
+del propietario es la que acredita la exclusión en el tramo
+final relectura→put, que ningún readback puede probar por sí solo.
+
 ```bash
 BUCKET=bakata-control-storage-packagebucket-e2v3ayi3y7c3  # propuesta: "bucket"
 BUCKET_GUARDS_JSON="infra/iam/bakata-host-agent-bucket-guards.approved.json"
+# Ventana de escritor exclusivo: propietario nombrado (operador del
+# bucket de storage / rol de guardia) + ticket, con los escritores
+# IaC y de consola congelados desde ANTES de la primera lectura
+# hasta DESPUÉS del veredicto del readback (ver prosa). Sin esto,
+# o sin kit de freeze registrado en el ticket, STOP con cero puts:
+DENY_WINDOW_OWNER="${DENY_WINDOW_OWNER:?propietario de la ventana de escritor exclusivo requerido}"
+DENY_WINDOW_TICKET="${DENY_WINDOW_TICKET:?ticket de la ventana de escritor exclusivo requerido}"
+echo "ventana escritor-exclusivo: owner=$DENY_WINDOW_OWNER ticket=$DENY_WINDOW_TICKET desde=$(date -u +%FT%TZ)"
 PUT_STATE=ok
 WORK=$(mktemp -d /tmp/bakata-bucket-guards.XXXXXX) || {
   echo "STOP: no se pudo crear el directorio temporal exclusivo"; exit 1; }
@@ -355,6 +402,19 @@ aws s3api get-bucket-policy --bucket "$BUCKET" \
   echo "STOP: get-bucket-policy devolvió salida vacía; abortar sin put"
   exit 1
 }
+# Snapshot acreditado de la lectura inicial: hash con rc comprobado
+# directamente (sin pipeline) y exactamente 64 hex. Se guarda en el
+# expediente junto a la atestación de la ventana (fuera de Git).
+before_hash_out=$(sha256sum -- "$WORK/before.json") || {
+  echo "STOP: sha256sum del snapshot inicial falló; abortar sin put"
+  exit 1
+}
+BEFORE_SHA256=${before_hash_out%% *}
+printf '%s' "$BEFORE_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
+  echo "STOP: hash del snapshot inicial no es 64 hex; abortar sin put"
+  exit 1
+}
+echo "snapshot inicial sha256=$BEFORE_SHA256 owner=$DENY_WINDOW_OWNER ticket=$DENY_WINDOW_TICKET"
 merge_rc=0
 python3 infra/host-agent/host_agent_bucket_guards.py merge \
   --before "$WORK/before.json" --guards "$BUCKET_GUARDS_JSON" \
@@ -363,6 +423,40 @@ if [ "$merge_rc" -ne 0 ]; then
   echo "STOP: validación/merge falló (rc=$merge_rc); cero puts, no aplicar Deny"
   exit 1
 fi
+# Relectura JUSTO ANTES del put y cotejo del documento completo
+# contra el snapshot inicial: cualquier deriva (Version, Id o
+# statements, en completo) o relectura fallida aborta con cero
+# puts. La exclusión de escritores entre esta relectura y el put
+# la acredita la ventana del propietario (atestación del ticket),
+# nunca el readback posterior.
+aws s3api get-bucket-policy --bucket "$BUCKET" \
+  --query Policy --output text > "$WORK/before-reread.json" || {
+  echo "STOP: relectura pre-put falló; abortar sin put (deriva o exclusión no acreditable)"
+  exit 1
+}
+[ -s "$WORK/before-reread.json" ] || {
+  echo "STOP: relectura pre-put vacía; abortar sin put"
+  exit 1
+}
+python3 infra/host-agent/host_agent_bucket_guards.py compare \
+  --before "$WORK/before.json" --reread "$WORK/before-reread.json" || {
+  echo "STOP: deriva entre snapshot y relectura pre-put; abortar sin put"
+  exit 1
+}
+reread_hash_out=$(sha256sum -- "$WORK/before-reread.json") || {
+  echo "STOP: sha256sum de la relectura pre-put falló; abortar sin put"
+  exit 1
+}
+REREAD_SHA256=${reread_hash_out%% *}
+printf '%s' "$REREAD_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
+  echo "STOP: hash de la relectura pre-put no es 64 hex; abortar sin put"
+  exit 1
+}
+[ "$REREAD_SHA256" = "$BEFORE_SHA256" ] || {
+  echo "STOP: hash pre-put difiere del snapshot inicial; abortar sin put"
+  exit 1
+}
+echo "pre-put sin deriva: snapshot==relectura sha256=$BEFORE_SHA256"
 aws s3api put-bucket-policy --bucket "$BUCKET" \
   --policy "file://$WORK/merged.json" || {
   # ACK ambiguo o fallo del put (el merge ya pasó): estado
@@ -391,6 +485,8 @@ if [ "$PUT_STATE" = "unknown" ]; then
 else
   echo "PASS: Deny aplicadas; readback verificado por contenido"
 fi
+# La ventana se libera SOLO tras este veredicto del readback.
+echo "ventana escritor-exclusivo liberada: owner=$DENY_WINDOW_OWNER ticket=$DENY_WINDOW_TICKET hasta=$(date -u +%FT%TZ)"
 ```
 
 PASS solo si la verificación de readback sale 0: el `after` conserva
@@ -403,7 +499,10 @@ afirma «política intacta» sin readback que lo pruebe. Sin PASS de
 readback, A-0 es FAIL y no se habilita ningún perfil.
 
 **Evidencia §1.3**: readbacks de ambos roles/policies, diffs contra la
-propuesta (vacíos), readback de la bucket policy con las seis Deny.
+propuesta (vacíos), readback de la bucket policy con las seis Deny,
+atestación de la ventana de escritor exclusivo (propietario, ticket,
+inicio/fin UTC, freeze IaC confirmado) y snapshot inicial + relectura
+pre-put con sus hashes SHA-256 coincidentes.
 
 ### 1.4 Perfiles Roles Anywhere 🔒
 
@@ -846,16 +945,22 @@ export_cloudtrail_window() {
       page=$((page+1))
       if [ -z "$TOKEN" ]; then NEXT=(); else NEXT=(--next-token "$TOKEN"); fi
       # Cada página exige éxito explícito de la llamada Y validación
-      # estricta antes de tocar el acumulado -- el mismo parser
-      # estricto que `host_agent_ssm_meter.parse_cloudtrail_page`:
-      # un único objeto JSON sin claves duplicadas en ningún nivel
-      # (documentos concatenados abortan), .Events lista de objetos
-      # con atribución suficiente (hora, fuente y nombre válidos),
-      # y NextToken solo ausente o cadena no vacía sin espacios ni
-      # caracteres de control (false/null/número abortan; un token
-      # repetido aborta). Una página fallida aborta la exportación
-      # entera (return 1).
-      aws cloudtrail lookup-events --region us-east-1 \
+      # estricta antes de tocar el acumulado. `--no-paginate` fija
+      # UNA página de servicio por llamada (sin autopaginación del
+      # CLI, que fundiría páginas y perdería el NextToken nativo):
+      # la paginación la agota este bucle llevando el NextToken
+      # nativo tal cual. La validación es el ÚNICO validador
+      # compartido `host_agent_ssm_meter.parse_cloudtrail_page`
+      # (este snippet de shell solo lo invoca, sin lógica propia):
+      # un único objeto JSON nativo sin claves duplicadas,
+      # sin constantes NaN/Infinity, Events de objetos nativos con
+      # atribución suficiente (EventId/EventTime/EventSource/
+      # EventName + CloudTrailEvent estricto con identidad, y
+      # Resources validados cuando existen), y NextToken solo
+      # ausente o cadena válida sin espacios ni controles. Una
+      # página/evento inválido aborta la exportación entera
+      # (return 1) antes de cualquier comparación.
+      aws cloudtrail lookup-events --no-paginate --region us-east-1 \
         --lookup-attributes AttributeKey=EventSource,AttributeValue="$SRC" \
         --start-time "$T_MASK" --end-time "$T_CLOSE" \
         --max-results 50 "${NEXT[@]}" --output json \
@@ -867,65 +972,17 @@ export_cloudtrail_window() {
       python3 - "$out_prefix-$SRC-page-$page.json" \
           "$out_prefix-$SRC-page-$page.next-token" \
           > "$out_prefix-$SRC-page-$page.events.tmp" <<'PY' || page_rc=$?
-import datetime as dt, json, sys
-def no_duplicates(pairs):
-    row = {}
-    for key, value in pairs:
-        if key in row:
-            raise ValueError("duplicate-json-key")
-        row[key] = value
-    return row
-def has_control(value):
-    return any(ord(c) < 0x20 or ord(c) == 0x7F for c in value)
-def field(row, *names):
-    for name in names:
-        if name in row and row[name] is not None:
-            return row[name]
-    raise ValueError("missing-field")
-def attributable(row):
-    try:
-        when = field(row, "eventTime", "event_time", "timestamp",
-                     "time", "date")
-        if isinstance(when, (int, float)) and not isinstance(when, bool):
-            dt.datetime.fromtimestamp(when, dt.timezone.utc)
-        elif isinstance(when, str):
-            parsed = dt.datetime.fromisoformat(
-                when.replace("Z", "+00:00"))
-            if parsed.tzinfo is None:
-                return False
-            parsed.astimezone(dt.timezone.utc)
-        else:
-            return False
-        for value in (field(row, "eventSource", "event_source", "source"),
-                      field(row, "eventName", "event_name", "name")):
-            if type(value) is not str or not value.strip() \
-                    or value != value.strip() or has_control(value):
-                return False
-    except (ValueError, OverflowError, OSError):
-        return False
-    return True
-raw = open(sys.argv[1], encoding="utf-8").read()
+import sys
+sys.path.insert(0, "infra/host-agent")
+import host_agent_ssm_meter as meter
 try:
-    doc = json.loads(raw, object_pairs_hook=no_duplicates)
-except ValueError:
+    raw = open(sys.argv[1], "rb").read()
+    events, token = meter.parse_cloudtrail_page(raw)
+except Exception:
     sys.exit(1)
-if type(doc) is not dict:
-    sys.exit(1)
-events = doc.get("Events")
-if type(events) is not list or any(type(r) is not dict for r in events):
-    sys.exit(1)
-if any(not attributable(r) for r in events):
-    sys.exit(1)
-if "NextToken" in doc:
-    tok = doc["NextToken"]
-    if type(tok) is not str or not tok or tok != tok.strip() \
-            or any(c.isspace() for c in tok) or has_control(tok):
-        sys.exit(1)
-else:
-    tok = ""
-open(sys.argv[2], "w", encoding="utf-8").write(tok)
-for row in events:
-    print(json.dumps(row, sort_keys=True, separators=(",", ":")))
+open(sys.argv[2], "wb").write(token.encode("utf-8") if token else b"")
+sys.stdout.buffer.write(
+    b"".join(meter.canonical_event(row) + b"\n" for row in events))
 PY
       if [ "$page_rc" -ne 0 ]; then
         echo "FAIL: página $page ($SRC) sin JSON único sin duplicadas/.Events objetos atribuibles/NextToken válido; ABORTAR acreditación"
@@ -936,10 +993,15 @@ PY
         echo "FAIL: no se pudo acumular la página $page ($SRC); ABORTAR acreditación"
         return 1
       }
-      TOKEN=$(cat "$out_prefix-$SRC-page-$page.next-token") || {
+      # Transporte del NextToken nativo sin sustitución que pierda
+      # bytes: el centinela `x` final protege los newline de cola
+      # que `$(cat ...)` pelaría; se retira exactamente un carácter.
+      [ -r "$out_prefix-$SRC-page-$page.next-token" ] || {
         echo "FAIL: NextToken ilegible en página $page ($SRC); ABORTAR acreditación"
         return 1
       }
+      TOKEN=$(cat "$out_prefix-$SRC-page-$page.next-token"; printf x)
+      TOKEN=${TOKEN%x}
       if [ -z "$TOKEN" ]; then
         break   # NextToken ausente (validado): paginación completa
       fi
@@ -1020,29 +1082,37 @@ while :; do
   PREV_HASH="$CUR_HASH"
   sleep 300   # espera de entrega antes de repetir la exportación
 done
-jq -r '[.EventTime, .EventName, .Username,
+# Vista nativa LookupEvents (sin alias): identidad en CloudTrailEvent.
+jq -r '[.EventTime, .EventSource, .EventName, .EventId,
+  ((.CloudTrailEvent | fromjson | .userIdentity.arn // .userIdentity.principalId // "-")),
   (.Resources[]?.ResourceName // "-")] | @tsv' \
   cloudtrail-export$attempt-*-events.jsonl
 ```
 
 PASS exige **0 eventos** con el `mi-*` del sandbox o con las identidades del
 agente en `[T_MASK, T_CLOSE]`, y solo se declara tras paginar
-`lookup-events` hasta agotar `NextToken` en ambas fuentes y obtener dos
-exportaciones consecutivas idénticas tras la espera de entrega (si la
-exportación no estabiliza, A12-6 no es PASS). Una sola página fallida o
-con JSON inválido **aborta la acreditación entera** (salida no-cero del
-procedimiento): cada página debe ser un único objeto JSON sin
-claves duplicadas en ningún nivel, con `Events` de objetos
-atribuibles (hora, fuente y nombre válidos), `NextToken` solo
-ausente o cadena válida sin control no repetida, y la identidad
-entre exportaciones se comprueba **por fuente**
-(`ssm.amazonaws.com` y `ssmmessages.amazonaws.com` por separado)
-con hashes de 64 hex cuyo `sha256sum` salió con rc=0 comprobado
-directamente (una salida con rc=29 no se acepta aunque no venga
-vacía) — la misma lógica
-está implementada offline en
-`host_agent_ssm_meter.collect_cloudtrail_events` /
-`exports_identical` con dobles de página. A-12 jamás puede dar PASS
+`lookup-events --no-paginate` hasta agotar `NextToken` en ambas
+fuentes y obtener dos exportaciones consecutivas idénticas tras la
+espera de entrega (si la exportación no estabiliza, A12-6 no es
+PASS). Una sola página fallida o con JSON inválido **aborta la
+acreditación entera antes de comparar** (salida no-cero del
+procedimiento): cada página debe ser un único objeto JSON nativo
+sin claves duplicadas en ningún nivel ni constantes
+NaN/Infinity, con `Events` de objetos nativos atribuibles
+(`EventId`/`EventTime`/`EventSource`/`EventName` y
+`CloudTrailEvent` estricto con identidad; recursos validados
+cuando existen), `NextToken` solo ausente o cadena válida sin
+control no repetida, transportado sin sustitución que pierda
+bytes, y la identidad entre exportaciones se comprueba **por
+fuente sobre los bytes canónicos** ya agotadas ambas paginaciones
+en dos exportaciones (`ssm.amazonaws.com` y
+`ssmmessages.amazonaws.com` por separado) con hashes de 64 hex
+cuyo `sha256sum` salió con rc=0 comprobado directamente (una
+salida con rc=29 no se acepta aunque no venga vacía) — la misma
+lógica, con el mismo validador compartido
+`host_agent_ssm_meter.parse_cloudtrail_page`, está implementada
+offline en `collect_cloudtrail_events` / `exports_identical` con
+dobles de página. A-12 jamás puede dar PASS
 con una exportación fallida o parcial, porque comparar
 exportaciones incompletas fabricaría un cero falso. Solo se
 comparan exportaciones completas y estables. Los negativos

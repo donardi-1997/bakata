@@ -38,10 +38,13 @@ may use the legacy operator session (no provisioned config); the
 validated terna from the helper-maintained 0600 file is passed
 *explicitly* to every boto3 ``Session`` (base S3 and STS) whenever a
 provisioned config is in force -- never the default chain.
-``AWS_DEFAULT_PROFILE``/``AWS_PROFILE`` and the environment/container/
-web-identity credential sources are neutralized and
-``AWS_CONFIG_FILE`` is pinned to the empty device file; IMDS stays
-disabled. A missing or custody-invalid managed pair is an error with
+``AWS_DEFAULT_PROFILE``/``AWS_PROFILE``, the environment/container/
+web-identity credential sources and every endpoint/CA-bundle
+override (``AWS_ENDPOINT_URL*``/``AWS_CA_BUNDLE``) are neutralized,
+and *both* SDK files (``AWS_SHARED_CREDENTIALS_FILE`` and
+``AWS_CONFIG_FILE``) are pinned to the empty device file so botocore
+can never re-read the helper path behind the validated snapshot;
+IMDS stays disabled. A missing or custody-invalid managed pair is an error with
 no fallback. In ``run``/``poll-signal`` (and provisioned ``poll``)
 the base slot client is renewed before each cycle when the
 provisioned credentials rotate: the generation is updated only after
@@ -54,6 +57,8 @@ provisioned directories (``--signal-dir``/``--consumed-signal-dir``).
 """
 import argparse
 import datetime as dt
+import hashlib
+import inspect
 import json
 import math
 import os
@@ -93,25 +98,43 @@ _ENV_CREDENTIALS_TO_REMOVE = (
     "AWS_WEB_IDENTITY_TOKEN_FILE",
     "AWS_PROFILE",
     "AWS_DEFAULT_PROFILE",
+    # Endpoint/CA overrides: botocore would otherwise happily talk
+    # to an environment-chosen S3/STS endpoint or with an
+    # environment-chosen CA bundle even for an explicit-terna
+    # session. Provisioned mode removes every one of them; the
+    # clients below pin region/service explicitly and never pass
+    # endpoint_url/ca_bundle.
+    "AWS_ENDPOINT_URL",
+    "AWS_ENDPOINT_URL_S3",
+    "AWS_ENDPOINT_URL_STS",
+    "AWS_CA_BUNDLE",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
 )
 
 
 def _neutralize_aws_env(credentials_file=None):
-    """Strip every ambient AWS credential source from this process.
+    """Strip every ambient AWS credential/endpoint source.
 
     Profile selection (both spellings), explicit keys, container and
-    web-identity endpoints all go; ``AWS_CONFIG_FILE`` is pinned to
-    the empty device file so no ambient config can redirect a
-    session, and IMDS stays disabled. The shared-credentials pointer
-    is defence in depth only: sessions are built with the helper
-    terna passed explicitly (see ``_helper_session``).
+    web-identity endpoints, endpoint-URL and CA-bundle overrides
+    all go. In provisioned mode *both* SDK files -- shared
+    credentials and config -- are pinned to the empty device file:
+    botocore re-opens ``AWS_SHARED_CREDENTIALS_FILE`` by path even
+    when an explicit terna was passed to the Session, so pointing
+    it at the helper file would let the SDK re-read (or substitute)
+    credentials behind the validated snapshot's back. Only the
+    already-validated terna reaches the SDK, explicitly (see
+    ``_helper_session``). IMDS stays disabled. The legacy
+    ``credentials_file`` argument is accepted for call-site
+    compatibility and deliberately not used as an SDK path.
     """
+    del credentials_file
     for name in _ENV_CREDENTIALS_TO_REMOVE:
         os.environ.pop(name, None)
     os.environ["AWS_CONFIG_FILE"] = os.devnull
+    os.environ["AWS_SHARED_CREDENTIALS_FILE"] = os.devnull
     os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
-    if credentials_file is not None:
-        os.environ["AWS_SHARED_CREDENTIALS_FILE"] = credentials_file
 
 
 def _provisioned_credentials(expected_role=None, credentials_config=None,
@@ -166,8 +189,28 @@ def _reset_client_generation():
 
 
 def _generation_key(meta):
+    """Identity of one validated credential snapshot.
+
+    The generation digest (digest of the managed-file bytes) is the
+    key whenever the snapshot carries one: a rotation with the same
+    access key and expiry but a different secret has a different
+    digest and must rebuild. Legacy snapshots without a digest fall
+    back to a digest of the terna itself, then to
+    ``(access_key_id, expires_at)`` for test doubles without either.
+    """
     if meta is None:
         return None
+    generation = meta.get("generation")
+    if isinstance(generation, str) and generation:
+        return ("generation", generation, meta.get("role"),
+                meta.get("profile_arn"))
+    secret, token = meta.get("secret_access_key"), meta.get("session_token")
+    if isinstance(secret, str) and secret and isinstance(token, str) \
+            and token:
+        return (meta.get("access_key_id"), meta.get("expires_at"),
+                hashlib.sha256(
+                    secret.encode("utf-8") + b"\x00"
+                    + token.encode("utf-8")).hexdigest())
     return (meta.get("access_key_id"), meta.get("expires_at"))
 
 
@@ -192,34 +235,47 @@ def _helper_session(meta, profile=None):
     return boto3.Session()
 
 
-def _client(profile=None, expected_role=None, credentials_config=None,
-            *, required=False):
+def _client_from_meta(meta, profile=None):
+    """Build an S3 client from one already-validated snapshot.
+
+    No helper/config re-read happens here: the snapshot terna is the
+    only credential material the SDK sees. The client is associated
+    with its generation only after the session/client exchange
+    succeeded, so a failed build never records a generation no live
+    client was actually built from.
+    """
     from botocore.config import Config
     global _LAST_CLIENT_GENERATION
-    meta = _provisioned_credentials(
-        expected_role, credentials_config,
-        required=required or credentials_config is not None)
     session = _helper_session(meta, profile)
     client = session.client(
         "s3", region_name=slot.REGION,
         config=Config(connect_timeout=5, read_timeout=10,
                       retries={"total_max_attempts": 1}))
-    # Associate the client with its credential generation only after
-    # the session/client exchange succeeded, so the rotation
-    # refresher can tell a rotation that happens before the very
-    # first cycle -- and a failed build never records a generation
-    # no live client was actually built from.
     _LAST_CLIENT_GENERATION = _generation_key(meta)
     return client
 
 
-def _build_client(profile, expected_role, credentials_config=None):
+def _client(profile=None, expected_role=None, credentials_config=None,
+            *, required=False):
+    meta = _provisioned_credentials(
+        expected_role, credentials_config,
+        required=required or credentials_config is not None)
+    return _client_from_meta(meta, profile)
+
+
+def _build_client(profile, expected_role, credentials_config=None,
+                  *, meta=None):
     """Build always through the provisioned-config route.
 
-    No TypeError retry with fewer arguments: a failing factory must
-    propagate (the cycle aborts unavailable), never rebuild a
-    default/alternate-config session.
+    With ``meta`` (the rotation refresher's single validated
+    snapshot) the client is built from that snapshot alone -- the
+    helper is not re-read during the swap. Without it, one fresh
+    provisioned snapshot is taken. No TypeError retry with fewer
+    arguments: a failing factory must propagate (the cycle aborts
+    unavailable), never rebuild a default/alternate-config session.
     """
+    if meta is not None:
+        return _client_from_meta(meta, profile)
     return _client(profile, expected_role, credentials_config)
 
 
@@ -246,6 +302,38 @@ def _rotation_refresher(expected_role, profile, rebuild, *,
     seen = {"key": _LAST_CLIENT_GENERATION if initial_key is _UNSET
             else initial_key}
 
+    def _rebuild_from_snapshot(meta):
+        """Swap the client onto ``meta``; return its generation key.
+
+        The snapshot is handed to the rebuild callback, which must
+        build from it without re-reading the helper. Generation is
+        associated with the client only after the swap succeeds.
+        Legacy zero-argument rebuilds (offline doubles) are called
+        as before; when such a rebuild records a new global
+        generation through ``_client``, that recorded generation --
+        the one actually used -- is adopted instead.
+        """
+        global _LAST_CLIENT_GENERATION
+        key = _generation_key(meta)
+        try:
+            parameters = inspect.signature(rebuild).parameters
+        except (TypeError, ValueError):
+            parameters = {}
+        accepts_meta = any(
+            parameter.kind in (inspect.Parameter.VAR_POSITIONAL,
+                               inspect.Parameter.POSITIONAL_ONLY,
+                               inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            for parameter in parameters.values())
+        if accepts_meta:
+            rebuild(meta)
+            return key
+        before_global = _LAST_CLIENT_GENERATION
+        rebuild()
+        after_global = _LAST_CLIENT_GENERATION
+        return after_global if (
+            after_global is not None and after_global != before_global) \
+            else key
+
     def before_cycle():
         meta = _provisioned_credentials(
             expected_role, credentials_config, required=required)
@@ -259,19 +347,17 @@ def _rotation_refresher(expected_role, profile, rebuild, *,
             # The initial client's generation is unknown (no
             # generation was recorded for the client in hand): it
             # must never be silently adopted as current. Rebuild
-            # onto the validated terna before any read; a failed
+            # onto the validated snapshot before any read; a failed
             # rebuild propagates (cycle unavailable, generation
             # still unknown) and is retried next cycle.
-            rebuild()
-            seen["key"] = key
+            seen["key"] = _rebuild_from_snapshot(meta)
             return
         if key != seen["key"]:
-            # Update the generation only after a successful rebuild:
-            # if it fails, the exception aborts this cycle as
-            # unavailable with no read on the old client, and the
-            # next cycle retries the exchange.
-            rebuild()
-            seen["key"] = key
+            # Associate generation<->client only after a successful
+            # swap onto this snapshot: if it fails, the exception
+            # aborts this cycle as unavailable with no read on the
+            # old client, and the next cycle retries the exchange.
+            seen["key"] = _rebuild_from_snapshot(meta)
 
     return before_cycle
 
@@ -420,9 +506,9 @@ def _run_poll_signal(args):
     signaler = poll_signal.PollSignaler(reader, local, now=_utcnow)
     before_cycle = _rotation_refresher(
         "poller", args.profile,
-        lambda: setattr(reader, "client",
-                        _build_client(args.profile, "poller",
-                                      credentials_config)),
+        lambda meta: setattr(reader, "client",
+                             _build_client(args.profile, "poller",
+                                           credentials_config, meta=meta)),
         credentials_config=credentials_config, required=True)
 
     poll_signal.run_poll_signal(
@@ -463,6 +549,13 @@ def _signal_outcome_consumes(result, signal):
     if result.get("state") == "invalid":
         return result.get("quarantined") is True
     if result.get("operation_id") != signal["operation_id"]:
+        return False
+    if ("executed" in result and result.get("executed") is None
+            and result.get("receipt") is None):
+        # Unknown effect diagnostic with nothing sealed: never a
+        # definitive consumption (the runtime stays pending and the
+        # poller rearms instead of closing the signal over an
+        # unproven never-ran/ran answer).
         return False
     return (result.get("state") in ("succeeded", "failed", "done",
                                      "quarantined")
@@ -645,9 +738,10 @@ def main(argv=None):
             or os.environ.get(CREDENTIALS_CONFIG_ENV))
         poll_before_cycle = _rotation_refresher(
             "executor", args.profile,
-            lambda: setattr(reader, "client",
-                            _build_client(args.profile, "executor",
-                                          credentials_config)),
+            lambda meta: setattr(reader, "client",
+                                 _build_client(args.profile, "executor",
+                                               credentials_config,
+                                               meta=meta)),
             credentials_config=credentials_config,
             required=provisioned_poll) if provisioned_poll else None
         poll_kwargs = {}
@@ -693,9 +787,9 @@ def main(argv=None):
     # as well. ``--stage-only`` stays stage-only throughout.
     before_cycle = _rotation_refresher(
         "executor", args.profile,
-        lambda: setattr(reader, "client",
-                        _build_client(args.profile, "executor",
-                                      credentials_config)),
+        lambda meta: setattr(reader, "client",
+                             _build_client(args.profile, "executor",
+                                           credentials_config, meta=meta)),
         credentials_config=credentials_config, required=True)
     slot.run_poll(reader, report, cycles=None,
                   invalid=agent.quarantine_invalid,

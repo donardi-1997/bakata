@@ -432,6 +432,88 @@ class BucketGuardMergeTests(unittest.TestCase):
         with self.assertRaises(guards.BucketGuardError):
             guards.verify_readback(merged_no_id, invented)
 
+    def test_previous_statement_without_sid_preserved_and_verified(self):
+        # ALTA-7: a valid Sid-less previous statement is preserved
+        # intact (not rejected) and the readback comparison is the
+        # complete canonical multiset, so dropping/altering the
+        # Sid-less statement is a mismatch a Sid-set check would miss.
+        before_doc = {"Version": "2012-10-17", "Statement": [
+            {"Effect": "Allow",
+             "Principal": {"AWS": "arn:aws:iam::765761474007:role/Control"},
+             "Action": ["s3:GetObject"],
+             "Resource": ["arn:aws:s3:::" + BUCKET + "/other/*"]},
+        ]}
+        before = self._write("before.json", before_doc)
+        approved = self._write("guards.json", approved_guards())
+        rc, exists = self._run_chain(before, approved)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.put_calls, [1])
+        merged = json.loads((self.root / "merged.json").read_text())
+        self.assertNotIn("Sid", merged["Statement"][0])
+        self.assertEqual(merged["Statement"][0], before_doc["Statement"][0])
+        self.assertEqual(len(merged["Statement"]), 7)
+        self.assertTrue(guards.verify_readback(merged, copy.deepcopy(merged)))
+        dropped = copy.deepcopy(merged)
+        dropped["Statement"] = dropped["Statement"][1:]
+        with self.assertRaises(guards.BucketGuardError):
+            guards.verify_readback(merged, dropped)
+        altered = copy.deepcopy(merged)
+        altered["Statement"][0] = dict(
+            altered["Statement"][0],
+            Resource=["arn:aws:s3:::" + BUCKET + "/foreign/*"])
+        with self.assertRaises(guards.BucketGuardError):
+            guards.verify_readback(merged, altered)
+
+    def test_approved_guards_reference_must_match_complete_document(self):
+        # ALTA-7: the approved reference is Version+Statement ONLY;
+        # an arbitrary Id (previously ignored) or extra/missing
+        # top-level key aborts with zero puts.
+        mutations = []
+        with_id = approved_guards()
+        with_id["Id"] = "arbitrary-id"
+        mutations.append(with_id)
+        with_extra = approved_guards()
+        with_extra["Extra"] = True
+        mutations.append(with_extra)
+        without_version = approved_guards()
+        without_version.pop("Version")
+        mutations.append(without_version)
+        for index, doc in enumerate(mutations):
+            with self.subTest(mutation=index):
+                self.put_calls.clear()
+                merged = self.root / "merged.json"
+                if merged.exists():
+                    merged.unlink()
+                rc, exists = self._run_chain(
+                    self._write("before.json", before_policy()),
+                    self._write("guards.json", doc))
+                self.assertEqual(rc, 1)
+                self.assertFalse(exists)
+                self.assertEqual(self.put_calls, [])
+
+    def test_compare_detects_drift_for_exclusive_window(self):
+        # ALTA-6 helper: full-document identity for the pre-put
+        # re-read; any drift (statement or Id) is not identical.
+        before_doc = before_policy()
+        before_doc["Id"] = "policy-1"
+        self.assertTrue(guards.documents_identical(
+            before_doc, copy.deepcopy(before_doc)))
+        drifted = copy.deepcopy(before_doc)
+        drifted["Statement"][0] = dict(drifted["Statement"][0], Effect="Deny")
+        self.assertFalse(guards.documents_identical(before_doc, drifted))
+        drifted_id = copy.deepcopy(before_doc)
+        drifted_id["Id"] = "policy-2"
+        self.assertFalse(guards.documents_identical(before_doc, drifted_id))
+        before = self._write("before.json", before_doc)
+        reread = self._write("reread.json", drifted)
+        self.assertEqual(guards.main(
+            ["compare", "--before", str(before),
+             "--reread", str(reread)]), 1)
+        same = self._write("same.json", before_doc)
+        self.assertEqual(guards.main(
+            ["compare", "--before", str(before),
+             "--reread", str(same)]), 0)
+
     def test_signer_doc_chains_exclusive_temp_and_no_fallback(self):
         doc = (ROOT / "docs/host-agent-signer-accreditation.md").read_text(
             encoding="utf-8")
@@ -465,6 +547,21 @@ class BucketGuardMergeTests(unittest.TestCase):
         self.assertIn("exactamente uno de `Principal`/`NotPrincipal`",
                       section + doc)
         self.assertIn("se preserva en el merged", section + doc)
+        # ALTA-6: exclusive-writer window (no CAS on PutBucketPolicy):
+        # named owner + ticket, IaC writers frozen, snapshot+hash,
+        # full-document re-read/compare JUST BEFORE the put, and the
+        # window released only after the readback verdict.
+        self.assertIn("escritor exclusivo", section)
+        self.assertIn("DENY_WINDOW_OWNER", section)
+        self.assertIn("DENY_WINDOW_TICKET", section)
+        self.assertIn("IaC", section)
+        self.assertIn("tiene CAS", section)
+        self.assertIn("BEFORE_SHA256", section)
+        compare_at = section.index("host_agent_bucket_guards.py compare")
+        self.assertLess(compare_at, put_at)
+        self.assertLess(put_at, verify_at)
+        self.assertLess(verify_at,
+                        section.index("ventana escritor-exclusivo liberada"))
 
 
 if __name__ == "__main__":

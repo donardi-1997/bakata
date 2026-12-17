@@ -74,19 +74,128 @@ def _has_control(value):
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
 
 
+def _reject_constant(value):
+    # ``NaN``/``Infinity``/``-Infinity`` are Python ``json`` extensions,
+    # never valid JSON in a native service page.
+    raise ValueError("non-json-constant")
+
+
+def _strict_loads(text):
+    return json.loads(
+        text, object_pairs_hook=_object_no_duplicates,
+        parse_constant=_reject_constant)
+
+
+def canonical_event(row):
+    """Canonical bytes for one event (stable across exports)."""
+    return json.dumps(
+        row, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        allow_nan=False).encode("utf-8")
+
+
+# Native ``cloudtrail:LookupEvents`` response shape (CLI ``--output json``
+# with ``--no-paginate``: exactly one service page per call). The page
+# document carries only ``Events``/``NextToken`` and each event only the
+# native members below -- camel/snake meter aliases belong to the
+# longitudinal ``Records`` meter (``normalize_events``), never to A-12.
+_NATIVE_EVENT_KEYS = frozenset((
+    "EventId", "EventTime", "EventSource", "EventName", "AwsRegion",
+    "ReadOnly", "Resources", "CloudTrailEvent"))
+_NATIVE_EVENT_REQUIRED = frozenset((
+    "EventId", "EventTime", "EventSource", "EventName", "CloudTrailEvent"))
+
+
+def _clean_token(value):
+    return (type(value) is str and bool(value) and value == value.strip()
+            and not any(ch.isspace() for ch in value)
+            and not _has_control(value))
+
+
+def _resource_list_attributable(value):
+    # Outer LookupEvents Resources use ResourceType/ResourceName;
+    # inner CloudTrailEvent resources use ARN/type/accountId. Either
+    # shape must carry at least one clean identifying field.
+    if type(value) is not list:
+        return False
+    for row in value:
+        if type(row) is not dict or not row:
+            return False
+        fields = ("ResourceType", "ResourceName", "ARN", "type")
+        if not any(_clean_token(row[field]) for field in fields
+                   if field in row):
+            return False
+        for field in ("ResourceType", "ResourceName"):
+            if field in row and not _clean_token(row[field]):
+                return False
+    return True
+
+
 def _event_attributable(row):
-    """Time, source and name present and well-typed (meter aliases)."""
+    """Native LookupEvents attribution: identity, time, source, name.
+
+    Required: ``EventId`` (no controls/whitespace), a string
+    ``EventTime`` with timezone, ``EventSource``/``EventName`` tokens and
+    a ``CloudTrailEvent`` string that strict-parses to a document naming
+    the same source/name/time and a ``userIdentity`` (identity when
+    applicable: IAM-style identities must carry a principal/account/ARN/
+    user name). ``Resources`` (outer or inner) are validated whenever
+    present. Alias spellings (``eventTime`` etc.) are not accepted here.
+    """
+    if type(row) is not dict or not set(row) <= _NATIVE_EVENT_KEYS \
+            or not _NATIVE_EVENT_REQUIRED <= set(row):
+        return False
+    if not _clean_token(row["EventId"]):
+        return False
+    if type(row["EventTime"]) is not str:
+        return False
     try:
-        _stamp(_field(row, "eventTime", "event_time", "timestamp",
-                      "time", "date"))
-        source = _field(row, "eventSource", "event_source", "source")
-        name = _field(row, "eventName", "event_name", "name")
+        _stamp(row["EventTime"])
+        inner_time = row["EventTime"]
     except MeterError:
         return False
-    for value in (source, name):
-        if (type(value) is not str or not value.strip()
-                or value != value.strip() or _has_control(value)):
+    source, name = row["EventSource"], row["EventName"]
+    if not _clean_token(source) or not _clean_token(name):
+        return False
+    if "AwsRegion" in row and not _clean_token(row["AwsRegion"]):
+        return False
+    if "ReadOnly" in row and type(row["ReadOnly"]) is not bool:
+        return False
+    if "Resources" in row and not _resource_list_attributable(
+            row["Resources"]):
+        return False
+    inner_raw = row["CloudTrailEvent"]
+    if (type(inner_raw) is not str or not inner_raw
+            or inner_raw != inner_raw.strip()):
+        return False
+    try:
+        inner = _strict_loads(inner_raw)
+    except ValueError:
+        return False
+    if type(inner) is not dict \
+            or not {"userIdentity", "eventSource", "eventName",
+                    "eventTime"} <= set(inner):
+        return False
+    if inner["eventSource"] != source or inner["eventName"] != name:
+        return False
+    try:
+        _stamp(inner["eventTime"])
+    except MeterError:
+        return False
+    identity = inner["userIdentity"]
+    if type(identity) is not dict or not identity \
+            or not _clean_token(identity.get("type")):
+        return False
+    if identity.get("type") in ("IAMUser", "AssumedRole", "Root",
+                                "FederatedUser"):
+        if not any(_clean_token(identity.get(field)) for field in (
+                "principalId", "accountId", "arn", "userName")):
             return False
+    if not _clean_token(inner.get("eventVersion")) \
+            and "eventVersion" in inner:
+        return False
+    if "resources" in inner and not _resource_list_attributable(
+            inner["resources"]):
+        return False
     return True
 
 
@@ -94,14 +203,18 @@ def parse_cloudtrail_page(raw):
     """Validate one exported CloudTrail page; return ``(events, token)``.
 
     Exactly one JSON object per page under the strict parser
-    (concatenated documents and duplicated keys at any level are
-    rejected), ``Events`` must be a list of attributable objects
-    (valid time, source and name -- an event that cannot be
-    attributed to a window/source/name aborts the export), and
-    ``NextToken`` -- when present at all -- must be a non-empty
-    string without surrounding whitespace or control characters.
-    ``NextToken: false`` (or null/a number) is invalid, never an
-    implicit end-of-pages: only an absent token ends pagination.
+    (concatenated documents, duplicated keys at any level and the
+    non-JSON constants ``NaN``/``Infinity`` are rejected),
+    ``Events`` must be a list of native attributable objects
+    (``EventId``/``EventTime``/``EventSource``/``EventName`` plus a
+    strict ``CloudTrailEvent`` carrying identity -- an event that
+    cannot be attributed to a window/source/name/identity aborts
+    the export), and ``NextToken`` -- when present at all -- must be
+    a non-empty string without surrounding whitespace or control
+    characters. ``NextToken: false`` (or null/a number) is invalid,
+    never an implicit end-of-pages: only an absent token ends
+    pagination. The page document itself may carry only the native
+    ``Events``/``NextToken`` keys.
     """
     if isinstance(raw, bytes):
         try:
@@ -115,10 +228,11 @@ def parse_cloudtrail_page(raw):
     if not text.strip():
         raise MeterError("invalid-page-json")
     try:
-        doc = json.loads(text, object_pairs_hook=_object_no_duplicates)
+        doc = _strict_loads(text)
     except ValueError:
         raise MeterError("invalid-page-json") from None
-    if type(doc) is not dict:
+    if type(doc) is not dict or not set(doc) <= {"Events", "NextToken"} \
+            or "Events" not in doc:
         raise MeterError("invalid-page-document")
     events = doc.get("Events")
     if type(events) is not list or any(type(row) is not dict for row in events):
@@ -175,22 +289,39 @@ def collect_cloudtrail_events(fetch_page, *, sources=CLOUDTRAIL_SOURCES):
     return result
 
 
+def canonical_export_bytes(result, source):
+    """Canonical per-source bytes of one exhausted export.
+
+    One canonical JSON line per event in page order; callers compare
+    these bytes (or their SHA-256) per source, never raw page text.
+    """
+    row = result[source]
+    return b"".join(canonical_event(event) + b"\n"
+                    for event in row["events"])
+
+
 def exports_identical(first, second, *, sources=CLOUDTRAIL_SOURCES):
     """True only when both exports succeeded and match per source.
 
-    Both results must carry exactly the expected sources; a missing
-    source raises ``MeterError`` (never declares an incomplete
-    export identical), while complete-but-different exports return
-    False.
+    Both results must carry exactly the expected sources, each with
+    at least one exhausted page; a missing/incomplete source raises
+    ``MeterError`` (never declares an incomplete export identical),
+    while complete-but-different exports return False. Identity is
+    byte identity of the canonical per-source export, so event key
+    order in the raw pages cannot fabricate or hide a difference.
     """
     for label, result in (("first", first), ("second", second)):
         if type(result) is not dict or set(result) != set(sources):
             raise MeterError("export-incomplete-" + label)
         for source in sources:
             row = result[source]
-            if type(row) is not dict or type(row.get("events")) is not list:
+            if type(row) is not dict or type(row.get("events")) is not list \
+                    or type(row.get("pages")) is not int \
+                    or isinstance(row.get("pages"), bool) \
+                    or row["pages"] < 1:
                 raise MeterError("export-incomplete-" + label)
-    return all(first[source]["events"] == second[source]["events"]
+    return all(canonical_export_bytes(first, source)
+               == canonical_export_bytes(second, source)
                for source in sources)
 
 
@@ -310,10 +441,9 @@ def main(argv=None):
                         help="ISO-8601 window end (default: latest event time)")
     args = parser.parse_args(argv)
     try:
-        events = json.loads(Path(args.events).read_text(encoding="utf-8"),
-                            object_pairs_hook=_object_no_duplicates)
-        costs = (json.loads(Path(args.costs).read_text(encoding="utf-8"),
-                            object_pairs_hook=_object_no_duplicates)
+        events = _strict_loads(
+            Path(args.events).read_text(encoding="utf-8"))
+        costs = (_strict_loads(Path(args.costs).read_text(encoding="utf-8"))
                  if args.costs else None)
         if args.as_of:
             as_of = args.as_of
