@@ -168,6 +168,20 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside intent"):
             self.reconcile(True)
 
+    def test_legacy_intent_preserved(self):
+        self.publish()
+        intent = self.root / "bbr-exports" / (self.reply["id"] + ".json")
+        record = json.loads(intent.read_text(encoding="utf-8"))
+        del record["started_at"]
+        intent.write_text(json.dumps(record), encoding="utf-8")
+        receipt = intent.with_suffix(".receipt")
+        before = (intent.read_bytes(), receipt.read_bytes())
+        for operation in (self.publish, lambda: self.reconcile(True)):
+            with self.assertRaisesRegex(ValueError, "manual custody review"):
+                operation()
+            self.assertEqual((intent.read_bytes(), receipt.read_bytes()), before)
+            self.assertEqual(self.posts, 1)
+
     def test_wrong_remote_author(self):
         self.publish()
         self.comments[0]["user"]["id"] = 999
