@@ -114,6 +114,57 @@ def serve(root, *, state, launch, stop, passes, sleep,
             "launched_count": len(launched)}
 
 
+def worker_state(root, *, running=None):
+    """Per-agent scheduler state from the real BAB mailboxes.
+
+    ``queue`` holds the pending (unacked) A0 request ids per agent, in
+    deterministic order; ``running`` defaults to zero because a synchronous
+    worker cannot have two executions in flight in the same process, and an
+    operator may pass known in-flight counts. Unreadable mailboxes are
+    reported as unavailable instead of silently empty.
+    """
+    import bab
+    import bbr
+
+    if running is None:
+        running = {}
+    if not isinstance(running, dict) or any(
+            not isinstance(agent, str) or type(count) is not int or count < 0
+            for agent, count in running.items()):
+        raise ValueError("Invalid running map")
+    state = {}
+    for agent in sorted(bbr.REMOTE_AGENTS):
+        try:
+            rows = bab.read_inbox(root, agent, include_acked=False)
+        except (OSError, ValueError):
+            state[agent] = {"running": 0, "available": False, "queue": []}
+            continue
+        messages = rows[0] if isinstance(rows, tuple) and rows else rows
+        queue = sorted(
+            message["id"] for message in messages
+            if isinstance(message, dict) and message.get("type") == "request"
+            and message.get("sender") == "A0" and isinstance(message.get("id"), str))
+        state[agent] = {"running": running.get(agent, 0), "available": True, "queue": queue}
+    return state
+
+
+def serve_worker(root, *, launcher, stop, passes, sleep,
+                 running=None, max_per_agent=MAX_PER_AGENT,
+                 max_global=MAX_GLOBAL, interval=INTERVAL_SECONDS):
+    """Continuous dispatch over the real bus with an injected launcher.
+
+    ``launcher(agent, request_id) -> bool`` performs the actual dispatch
+    (e.g. the BBR worker cycle) elsewhere; this function only decides and
+    enforces caps, safe stop and idempotency. Export/publish independence is
+    preserved because launches never publish.
+    """
+    return serve(
+        root,
+        state=lambda: worker_state(root, running=running() if callable(running) else running),
+        launch=launcher, stop=stop, passes=passes, sleep=sleep,
+        max_per_agent=max_per_agent, max_global=max_global, interval=interval)
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)

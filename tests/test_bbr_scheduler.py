@@ -1,11 +1,16 @@
 """Scheduler core: bounded admission, safe stop, dynamic state, idempotency."""
 import sys
+import tempfile
 from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
+import bab  # noqa: E402
 import bbr_scheduler as scheduler  # noqa: E402
+
+REQ_A2 = "11111111-1111-4111-8111-111111111111"
+REQ_A4 = "22222222-2222-4222-8222-222222222222"
 
 
 def entry(running=0, available=True, queue=()):
@@ -120,6 +125,67 @@ class ServeTests(unittest.TestCase):
                        {"state": None}, {"launch": "x"}, {"stop": 1}, {"sleep": None}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 self.serve(**kwargs)
+
+
+class WorkerIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        bab.init_bus(self.root, agents=["A0", "A2", "A4"])
+
+    def deliver(self, request_id, recipient, mtype="request"):
+        message = {
+            "schema": bab.MESSAGE_SCHEMA, "id": request_id,
+            "correlation_id": request_id,
+            "sender": "A0" if mtype == "request" else "A2",
+            "recipient": recipient if mtype == "request" else "A0",
+            "timestamp": "2026-12-17T12:00:00Z",
+            "type": mtype, "subject": "Synthetic", "content": "Synthetic",
+            "priority": "normal", "references": [],
+        }
+        bab.validate_message(message)
+        bab.publish_json(
+            bab.inbox_dir(self.root, recipient) / bab.message_filename(message), message)
+
+    def test_state_reads_queued_requests_per_agent(self):
+        self.deliver(REQ_A2, "A2")
+        self.deliver(REQ_A4, "A4", "response")  # lands in A0's mailbox
+        state = scheduler.worker_state(self.root)
+        self.assertEqual(state["A2"]["queue"], [REQ_A2])
+        self.assertTrue(state["A2"]["available"])
+        self.assertEqual(state["A4"]["queue"], [])
+        self.assertEqual(state["A2"]["running"], 0)
+
+    def test_running_map_is_validated(self):
+        for bad in ({"A2": -1}, {"A2": True}, {"A2": "1"}, []):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                scheduler.worker_state(self.root, running=bad)
+
+    def test_serve_worker_dispatches_free_agents_once(self):
+        self.deliver(REQ_A2, "A2")
+        self.deliver(REQ_A4, "A4")
+        launches = []
+
+        def launcher(agent, request_id):
+            launches.append((agent, request_id))
+            return True
+
+        result = scheduler.serve_worker(
+            self.root, launcher=launcher, stop=lambda: False, passes=2,
+            sleep=lambda seconds: None)
+        self.assertEqual(result["status"], "bounded")
+        self.assertEqual(sorted(agent for agent, _ in launches), ["A2", "A4"])
+        self.assertEqual(result["launched_count"], 2)
+
+    def test_serve_worker_respects_stop(self):
+        self.deliver(REQ_A2, "A2")
+        launches = []
+        result = scheduler.serve_worker(
+            self.root, launcher=lambda agent, rid: launches.append(agent) or True,
+            stop=lambda: True, passes=3, sleep=lambda seconds: None)
+        self.assertEqual(result["status"], "stopped")
+        self.assertEqual(launches, [])
 
 
 if __name__ == "__main__":
