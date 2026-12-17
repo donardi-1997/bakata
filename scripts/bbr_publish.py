@@ -29,9 +29,29 @@ def _post(endpoint, body):
     return json.loads(result.stdout)
 
 
+def validate_comment(response, *, body, publisher_id, repository, issue_number):
+    if not isinstance(response, dict):
+        raise ValueError("invalid comment response")
+    user = response.get("user")
+    if (type(response.get("id")) is not int or response["id"] <= 0
+            or response.get("body") != body or not isinstance(user, dict)
+            or type(user.get("id")) is not int or user["id"] != publisher_id
+            or user.get("type") != "User"
+            or response.get("issue_url") != f"https://api.github.com/repos/{repository}/issues/{issue_number}"
+            or not isinstance(response.get("created_at"), str)
+            or response["created_at"] != response.get("updated_at")):
+        raise ValueError("untrusted comment response")
+    bab.parse_timestamp(response["created_at"])
+    return response["id"]
+
+
 def publish(root, *, repository, repository_id, issue_number, author_id,
             request_id, reply_id, approved_sha256, now, apply=False,
-            get=bbr_github._get, post=_post):
+            get=bbr_github._get, post=_post, publisher_id=None):
+    if publisher_id is None:
+        publisher_id = author_id
+    if type(publisher_id) is not int or publisher_id <= 0:
+        raise ValueError("invalid publisher identity")
     root = bab.validate_root(Path(root))
     remote = bbr_github.read_request(repository, issue_number,
                                      repository_id=repository_id,
@@ -55,6 +75,7 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
         intent = root / "bbr-exports" / (reply_id + ".json")
         record = {"repository_id": repository_id, "issue_number": issue_number,
                   "request_id": request_id, "reply_id": reply_id,
+                  "publisher_id": publisher_id,
                   "sha256": approved_sha256}
         if intent.exists():
             if json.loads(intent.read_text(encoding="utf-8")) != record:
@@ -70,9 +91,8 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
             return {"status": "reconciliation-required", **record}
         bab.publish_json(intent, record)
         response = post(endpoint, reviewed["body"])
-        if (not isinstance(response, dict) or type(response.get("id")) is not int
-                or response["id"] <= 0 or response.get("body") != reviewed["body"]):
-            raise ValueError("ambiguous remote response; reconcile manually")
+        validate_comment(response, body=reviewed["body"], publisher_id=publisher_id,
+                         repository=repository, issue_number=issue_number)
         bab.publish_json(intent.with_suffix(".receipt"),
                          {**record, "comment_id": response["id"]})
         return {"status": "published", "comment_id": response["id"], **record}
