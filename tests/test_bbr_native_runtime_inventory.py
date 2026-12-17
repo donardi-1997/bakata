@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 from pathlib import Path
 import sys
@@ -89,3 +90,88 @@ class RuntimeInventoryTests(unittest.TestCase):
     def test_relative_executable_rejected(self):
         with self.assertRaises(ValueError):
             runtime.inventory("python.exe",self.shell)
+
+
+    def approve(self, report=None, raw=None):
+        path = self.base/"approved.json"
+        if raw is None:
+            raw = json.dumps(self.inventory() if report is None else report,
+                             sort_keys=True).encode("utf-8")
+        path.write_bytes(raw)
+        return path, hashlib.sha256(raw).hexdigest()
+
+    def verify(self, path, digest):
+        return runtime.verify(path,digest,interpreter=self.exe,powershell=self.shell)
+
+    def test_verify_identical(self):
+        path,digest = self.approve()
+        before = {p:p.read_bytes() for p in self.base.rglob("*") if p.is_file()}
+        result = self.verify(path,digest)
+        self.assertEqual(result,dict(status="runtime-inventory-verified",
+                                    inventory_sha256=digest,checked_files=4,
+                                    execution_authorized=False))
+        self.assertEqual(before,{p:p.read_bytes() for p in self.base.rglob("*") if p.is_file()})
+
+    def test_verify_wrong_digest(self):
+        path,digest = self.approve()
+        with self.assertRaises(ValueError):
+            self.verify(path,"0"*64)
+
+    def test_verify_tampered_manifest(self):
+        path,digest = self.approve()
+        path.write_bytes(path.read_bytes()+b" ")
+        with self.assertRaises(ValueError):
+            self.verify(path,digest)
+
+    def test_verify_added_file(self):
+        path,digest = self.approve()
+        (self.lib/"extra.py").write_bytes(b"extra")
+        with self.assertRaises(ValueError):
+            self.verify(path,digest)
+
+    def test_verify_removed_file(self):
+        path,digest = self.approve()
+        self.module.unlink()
+        with self.assertRaises(ValueError):
+            self.verify(path,digest)
+
+    def test_verify_modified_file(self):
+        path,digest = self.approve()
+        self.dll.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            self.verify(path,digest)
+
+    def test_verify_shell_substitution(self):
+        path,digest = self.approve()
+        self.shell.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            self.verify(path,digest)
+
+    def test_verify_manifest_changed_during_scan(self):
+        path,digest = self.approve()
+        original = runtime.inventory
+        def changed(*args,**kwargs):
+            result = original(*args,**kwargs)
+            path.write_bytes(path.read_bytes()+b" ")
+            return result
+        with patch.object(runtime,"inventory",side_effect=changed):
+            with self.assertRaises(ValueError):
+                self.verify(path,digest)
+
+    def test_verify_execution_flag_rejected(self):
+        report = self.inventory()
+        report["execution_authorized"] = True
+        path,digest = self.approve(report)
+        with self.assertRaises(ValueError):
+            self.verify(path,digest)
+
+    def test_verify_duplicate_key(self):
+        path,digest = self.approve(raw=b'{"schema":"x","schema":"y"}')
+        with self.assertRaises(ValueError):
+            self.verify(path,digest)
+
+    def test_verify_oversized(self):
+        path,digest = self.approve()
+        with patch.object(runtime,"MAX_MANIFEST_BYTES",8):
+            with self.assertRaises(ValueError):
+                self.verify(path,digest)
