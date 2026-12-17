@@ -108,6 +108,11 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
             if (root / "bbr-dispatch" / (rid + ".json")).exists():
                 results.append({"request": rid, "agent": agent, "dispatch": "already-attempted"})
                 continue
+            if not dispatch_enabled:
+                result = bbr_opencode.dispatch(root, rid, cli=cli, session=route[0],
+                                              model=route[1], agent=agent, apply=False)
+                results.append({"request": rid, "agent": agent, "dispatch": result["status"]})
+                continue
             if agent in selected:
                 continue
             selected.add(agent)
