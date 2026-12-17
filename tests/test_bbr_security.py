@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 import json
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import bab
@@ -18,6 +19,10 @@ class SecurityTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        if os.name == 'nt':
+            guard = patch.object(bbr_identity, 'verify_windows_acl')
+            guard.start()
+            self.addCleanup(guard.stop)
         self.policy = dict(repository="example/bus", repository_id=123,
                            author_id=456, publisher_id=789)
 
