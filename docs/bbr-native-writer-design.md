@@ -1,0 +1,20 @@
+# Native writer boundary (BBR-116)
+
+Status: proposed, not operationally authorized.
+
+The DrvFS relative mkdir custody failure is reproducible. Windows ancestor handles prevented WSL rename in a synthetic experiment. A helper holding handles while Linux writes is insufficient if the helper dies independently. Prefer executing the complete mutable operation in native Windows for NTFS-backed BAB roots. Native POSIX roots retain descriptor-based execution.
+
+## Contract
+- Preserve BAB message schema, UUID, correlation, ACK and state semantics; no second bus.
+- WSL clients delegate bounded typed operations, never arbitrary shell commands or Python code. Explicitly configured trusted native interpreter and checkout; no PATH fallback. Validate root mapping and identity on the native side. No secrets in command arguments or logs.
+- Native process owns validation, mutex, writes and release for the entire transaction. No independent helper lifetime. Direct DrvFS mutations must fail closed, including non-CLI entrypoints; inventory all mutators before enforcement. Read-only commands remain read-only.
+- No automatic retry after ambiguous termination; inspect durable custody by operation identity. Never steal abandoned mutexes. Preserve existing migration/quiescence gates.
+- Detect unsupported filesystem or unavailable interop and reject; do not silently fall back to DrvFS writes. No service, network listener, AWS or production authority.
+
+## Gates
+1. Inventory CLI and library mutation entrypoints, root initialization and existing callers; assess compatibility explicitly.
+2. Synthetic native subprocess roundtrip with bounded stdin/stdout, exact interpreter/script, no shell, timeout and malformed input rejection.
+3. Prove parent and ancestor rename rejection during native transaction from WSL; prove interruption cannot leave a separate Linux writer running.
+4. Verify replay, ambiguous completion, cross-platform concurrent writes, no direct bypass, native POSIX regression, and independent review. Full CI only after approval.
+
+The change narrows direct DrvFS library-write compatibility; functional WSL access is intended through delegation. Do not claim equivalence until caller migration is validated. Existing operational BAB remains untouched.
