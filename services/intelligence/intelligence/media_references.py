@@ -77,6 +77,13 @@ GLOBAL_STOP_CODES = frozenset({
     "STOP-REGULATOR-CLOCK", "STOP-CHECKPOINT-STALE",
     "STOP-SCOPE-CHECKPOINT-MISMATCH", "STOP-SCOPE-DIGEST",
     "STOP-POPULATION-LEDGER", "STOP-POPULATION-CONFLICT",
+    # Grant-level failures (#799 residual): every later identity would
+    # fail the same signed-envelope check, so the burst stops instead of
+    # parking each identity in turn -- notably STOP-AUTH-SCOPE from
+    # identity_in_scope, which previously never stopped the burst.
+    "STOP-AUTH-SCHEMA", "STOP-AUTH-SUPERSEDED", "STOP-AUTH-NOT-YET-VALID",
+    "STOP-AUTH-RELEASE", "STOP-AUTH-CONTRACT", "STOP-AUTH-SCOPE",
+    "STOP-AUTH-EXECUTOR",
 })
 
 
@@ -789,7 +796,9 @@ def capture_details(products, fetch, *, slice_size: int | None = None,
                     allowed, auth_code = bool(decision), "STOP-AUTH-SCOPE"
                 if not allowed:
                     plan["counters"]["parked"] += 1
-                    _ledger_result(ledger, identity, "failed", attempt_no=attempt_no + 1)
+                    # No send happened (#799 residual): recording a
+                    # "failed" result without record_send would leave
+                    # closed > sent for this identity in the ledger.
                     results.append({"external_id": external, "state": "parked",
                                     "error": auth_code, "attempts": attempt_no})
                     if auth_code in GLOBAL_STOP_CODES:

@@ -315,7 +315,12 @@ class ReceiptCacheTests(unittest.TestCase):
 
 
 NOW = 1_800_000_000
-CONTRACT_DIGEST = "483711819885cd0efe0b1d13f88d91f4958532cb63671864ede1fd38a4599674"
+# Amendment v3.5 digest -- the only contract digest the host verifier
+# accepts (R-N-01). The v3.4 digest below names a grant bound to the old
+# contract, which must now be rejected even when passed as "expected".
+CONTRACT_DIGEST = "a1c79a54b7de484ec845e222ccf286672754b98d65fa7e8c6041bf87a77ba42b"
+CONTRACT_DIGEST_V34 = "483711819885cd0efe0b1d13f88d91f4958532cb63671864ede1fd38a4599674"
+HOST_MEMORY_OK = 10 ** 12
 FIXTURE_KEY_ID = "media-fixture-key-1"
 _fixture_private_key = None
 
@@ -640,6 +645,99 @@ class DurableGrantTests(unittest.TestCase):
         empty_keys = auth.verify_grant(make_grant(), public_keys={}, now=NOW)
         self.assertEqual(empty_keys.code, auth.STOP_SIGNATURE)
 
+    def test_contract_digest_hard_pinned_to_v35(self):
+        # R-N-01: only the v3.5 amendment digest authenticates. A
+        # correctly signed v3.4-bound grant (and any unknown digest) is
+        # rejected with the sanitized STOP code -- even when the caller
+        # passes the v3.4 digest as "expected", and even with no
+        # caller expectation at all (the pin is in the verifier).
+        self.assertEqual(auth.REQUIRED_CONTRACT_DIGEST, CONTRACT_DIGEST)
+        v35 = make_grant(contract_digest=CONTRACT_DIGEST)
+        self.assertTrue(auth.verify_grant(
+            v35, public_keys=fixture_public_keys(), now=NOW,
+            expected_release_digest="c" * 64,
+            expected_priority_binding_digest="b" * 64).ok)
+        v34 = make_grant(contract_digest=CONTRACT_DIGEST_V34)
+        self.assertEqual(verify(v34).code, auth.STOP_CONTRACT)
+        self.assertEqual(auth.verify_grant(
+            v34, public_keys=fixture_public_keys(), now=NOW,
+            expected_release_digest="c" * 64,
+            expected_contract_digest=CONTRACT_DIGEST_V34,
+            expected_priority_binding_digest="b" * 64).code,
+            auth.STOP_CONTRACT)
+        self.assertEqual(auth.verify_grant(
+            v34, public_keys=fixture_public_keys(), now=NOW,
+            expected_release_digest="c" * 64,
+            expected_priority_binding_digest="b" * 64).code,
+            auth.STOP_CONTRACT)
+        unknown = make_grant(contract_digest="e" * 64)
+        self.assertEqual(auth.verify_grant(
+            unknown, public_keys=fixture_public_keys(), now=NOW,
+            expected_release_digest="c" * 64,
+            expected_priority_binding_digest="b" * 64).code,
+            auth.STOP_CONTRACT)
+        # A v3.5 grant against a caller expecting anything else also
+        # fails closed, and the result never echoes a digest.
+        wrong_expectation = auth.verify_grant(
+            v35, public_keys=fixture_public_keys(), now=NOW,
+            expected_contract_digest=CONTRACT_DIGEST_V34)
+        self.assertEqual(wrong_expectation.code, auth.STOP_CONTRACT)
+        self.assertNotIn(CONTRACT_DIGEST_V34, wrong_expectation.code)
+        self.assertNotIn(CONTRACT_DIGEST, wrong_expectation.code)
+
+    def test_registry_epoch_bounds_rejected(self):
+        # Owner-report R-N-03 analogue: an incoherent validity window
+        # beyond EPOCH_MAX must not be registrable (the verifier would
+        # reject the entry later; the registry refuses it up front).
+        public_key = _raw_public_key(_fixture_key())
+        with self.assertRaises(ValueError):
+            pinned(registry_document(
+                public_key, not_after=auth.EPOCH_MAX_SECONDS + 1))
+        with self.assertRaises(ValueError):
+            pinned(registry_document(
+                public_key, not_before=auth.EPOCH_MAX_SECONDS + 1))
+        self.assertEqual(
+            verify(make_grant(
+                valid_until=auth.EPOCH_MAX_SECONDS + 1)).code,
+            auth.STOP_SCHEMA)
+        self.assertEqual(verify(make_grant(
+            status="revoked", sequence=2,
+            revocation={"revoked_at": auth.EPOCH_MAX_SECONDS + 1,
+                        "reason_code": "owner_decision"})).code,
+            auth.STOP_SCHEMA)
+
+    def test_watermark_from_dict_roundtrip_and_coherence(self):
+        watermark = auth.SequenceWatermark()
+        watermark.advance("media-grant-fixture-1", 5, "a" * 64)
+        watermark.advance("media-grant-fixture-2", 2, "b" * 64)
+        exported = watermark.to_dict()
+        restored = auth.SequenceWatermark.from_dict(exported)
+        self.assertEqual(restored.to_dict(), exported)
+        self.assertEqual(restored.check(
+            "media-grant-fixture-1", 4, "a" * 64), auth.STOP_SEQUENCE)
+        self.assertIsNone(restored.check(
+            "media-grant-fixture-2", 2, "b" * 64))
+        # Legacy single-lineage form (no "lineages") still loads.
+        legacy = auth.SequenceWatermark.from_dict(
+            {"authorization_id": "media-grant-fixture-1", "sequence": 3,
+             "digest": "a" * 64})
+        self.assertEqual(legacy.to_dict()["lineages"],
+                         {"media-grant-fixture-1":
+                          {"sequence": 3, "digest": "a" * 64}})
+        # Downgrading one lineage behind a coherent-looking primary, or
+        # downgrading the primary itself, is rejected (fail-closed).
+        downgraded = json.loads(json.dumps(exported))
+        downgraded["lineages"]["media-grant-fixture-1"]["sequence"] = 1
+        with self.assertRaises(ValueError):
+            auth.SequenceWatermark.from_dict(downgraded)
+        lowered_primary = json.loads(json.dumps(exported))
+        lowered_primary["sequence"] = 1
+        with self.assertRaises(ValueError):
+            auth.SequenceWatermark.from_dict(lowered_primary)
+        empty_primary = dict(exported, lineages={})
+        with self.assertRaises(ValueError):
+            auth.SequenceWatermark.from_dict(empty_primary)
+
     def test_canonical_bytes_rejected_not_normalized(self):
         grant = make_grant()
         canonical = auth.canonical_bytes(grant)
@@ -806,6 +904,7 @@ class AdaptiveWiringTests(unittest.TestCase):
         kwargs.setdefault("population_ledger", ledger)
         kwargs.setdefault("anchor_record", anchor)
         kwargs.setdefault("anchor_public_keys", fixture_public_keys())
+        kwargs.setdefault("host_available_memory_bytes", HOST_MEMORY_OK)
         result = budget.capture_authorized(
             products, transport, grant, public_keys=fixture_public_keys(),
             now=NOW, regulator=regulator, **kwargs)
@@ -972,6 +1071,7 @@ class AdaptiveWiringTests(unittest.TestCase):
             sealed_population=artifact, population_ledger=pop_ledger,
             anchor_record=anchor, anchor_public_keys=fixture_public_keys(),
             expected_checkpoint_digest=expected,
+            host_available_memory_bytes=HOST_MEMORY_OK,
             expected_release_digest="c" * 64,
             expected_contract_digest=CONTRACT_DIGEST,
             expected_priority_binding_digest="b" * 64)
@@ -1207,6 +1307,24 @@ class AdaptiveWiringTests(unittest.TestCase):
 
 
 
+    def test_scope_denial_stops_burst_globally(self):
+        # #799 residual: STOP-AUTH-SCOPE (identity not authorized by the
+        # signed operations) is a grant-level failure -- the burst stops
+        # at the first identity instead of parking every identity.
+        items = batch(3)
+        clock = FakeClock()
+        grant = make_grant(scope_overrides={
+            "operations": ["media.persist_refs"]})
+        transport = ScriptedTransport(ok_script(items), clock=clock)
+        result, _, _ = self.capture(items, transport, grant=grant,
+                                    clock=clock)
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(result["stop_code"], auth.STOP_SCOPE)
+        self.assertEqual(len(result["results"]), 1)
+        self.assertEqual(result["results"][0]["error"], auth.STOP_SCOPE)
+        self.assertEqual(result["plan"]["counters"]["deferred"], 2)
+
+
 class SliceBoundAndHeaderTests(unittest.TestCase):
     def test_derived_slice_bound_from_local_resources(self):
         per_item = media.MAX_DETAIL_BYTES + media.ITEM_OVERHEAD_BYTES
@@ -1239,6 +1357,7 @@ class SliceBoundAndHeaderTests(unittest.TestCase):
             public_keys=fixture_public_keys(), now=NOW,
             regulator=make_regulator(clock, make_grant()),
             slice_memory_budget_bytes=0,
+            host_available_memory_bytes=HOST_MEMORY_OK,
             expected_release_digest="c" * 64,
             expected_contract_digest=CONTRACT_DIGEST,
             expected_priority_binding_digest="b" * 64,
@@ -1305,6 +1424,38 @@ class AdditionalNegativeTests(unittest.TestCase):
         self.assertEqual(len(transport.calls), 1)
         self.assertEqual(result["results"][0]["state"], "wait")
         self.assertEqual(result["stop_code"], "STOP-RATE-429")
+
+    def test_burst_deadline_uses_injected_monotonic_clock(self):
+        # R-N-01 (#799 residual 1): the deadline must discriminate on the
+        # *injected* monotonic clock. Each fetch jumps the fake clock
+        # 11 s; with a 10 s deadline only the first item is sent. If the
+        # implementation read real time instead, all three would send.
+        items = batch(3)
+        readings = {"now": 1000.0}
+
+        def monotonic():
+            return readings["now"]
+
+        def advancing_fetch(item):
+            readings["now"] += 11.0
+            return detail(external=item["external_id"])
+
+        result = media.capture_details(
+            items, advancing_fetch, burst_deadline_seconds=10.0,
+            monotonic_clock=monotonic)
+        calls = [row for row in result["results"]
+                 if row["state"] == "captured"]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result["stop_code"], "STOP-RATE-429")
+        # Control: a frozen injected clock never trips the deadline.
+        control = media.capture_details(
+            items, lambda item: detail(external=item["external_id"]),
+            burst_deadline_seconds=10.0,
+            monotonic_clock=lambda: 1000.0)
+        self.assertEqual(
+            [row["state"] for row in control["results"]],
+            ["captured", "captured", "captured"])
+        self.assertIsNone(control["stop_code"])
 
     def test_503_without_retry_after_parked_not_retried(self):
         items = batch(2)
@@ -1466,6 +1617,7 @@ class AdditionalNegativeTests(unittest.TestCase):
             population_ledger=pop_ledger, anchor_record=anchor,
             anchor_public_keys=fixture_public_keys(),
             expected_checkpoint_digest=head["digest"],
+            host_available_memory_bytes=HOST_MEMORY_OK,
             expected_release_digest="c" * 64,
             expected_contract_digest=CONTRACT_DIGEST,
             expected_priority_binding_digest="b" * 64)
@@ -1490,6 +1642,7 @@ class AdditionalNegativeTests(unittest.TestCase):
             population_ledger=pop_ledger, anchor_record=anchor,
             anchor_public_keys=fixture_public_keys(),
             expected_checkpoint_digest=head["digest"],
+            host_available_memory_bytes=HOST_MEMORY_OK,
             expected_release_digest="c" * 64,
             expected_contract_digest=CONTRACT_DIGEST,
             expected_priority_binding_digest="b" * 64)
@@ -1669,7 +1822,12 @@ class StopFindingProbeTests(unittest.TestCase):
         transport = ScriptedTransport(script, clock=clock, advance=4.0)
         result, _, _ = self.capture(
             items, transport, grant=grant, clock=clock, regulator=regulator,
-            burst_deadline_seconds=10.0)
+            burst_deadline_seconds=10.0,
+            # R-N-01 (#799 residual 1): inject the fake monotonic clock
+            # into the burst-deadline path itself. Without it the elapsed
+            # reading is real time (~0) and this test would pass on the
+            # regulator's Retry-After alone, even with deadline=1000.
+            monotonic_clock=clock.monotonic)
         # The single wait (5 s) is below the 10 s deadline, but 8 s of
         # elapsed burst time plus it is not: the deadline is cumulative.
         self.assertEqual(len(transport.calls), 2)
@@ -1716,6 +1874,77 @@ class StopFindingProbeTests(unittest.TestCase):
             items, frozen_transport, grant=make_grant(valid_until=NOW + 10),
             clock=clock2, regulator=make_regulator(clock2, grant))
         self.assertEqual(len(frozen_transport.calls), 2)
+    def test_frozen_wall_staleness_accumulates_across_polls(self):
+        # #799 residual 4: the staleness anchor is the last wall *change*.
+        # Polling with a frozen wall every 11 s must trip STOP-CLOCK once
+        # cumulative monotonic time since the wall last moved exceeds
+        # 30 s -- frequent polls must not reset the budget.
+        items = batch(5)
+        clock = FakeClock()
+        grant = make_grant()
+        transport = ScriptedTransport(ok_script(items), clock=clock,
+                                      advance=11.0)
+        result, _, _ = self.capture(
+            items, transport, grant=grant, clock=clock,
+            regulator=make_regulator(clock, grant),
+            now_refresher=lambda: NOW,
+            monotonic_clock=clock.monotonic)
+        self.assertEqual(len(transport.calls), 3)
+        self.assertEqual(result["stop_code"], auth.STOP_CLOCK)
+
+    def test_no_refresher_burst_expires_on_monotonic_staleness(self):
+        # Without now_refresher/wall_clock the initial `now` is fresh for
+        # one staleness window only; a long burst then fails closed
+        # instead of sending indefinitely on a frozen reading.
+        items = batch(3)
+        clock = FakeClock()
+        grant = make_grant()
+        transport = ScriptedTransport(ok_script(items), clock=clock,
+                                      advance=31.0)
+        result, _, _ = self.capture(
+            items, transport, grant=grant, clock=clock,
+            regulator=make_regulator(clock, grant),
+            monotonic_clock=clock.monotonic)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(result["stop_code"], auth.STOP_CLOCK)
+
+    def test_host_memory_reading_is_mandatory(self):
+        # #799 residual 3: no MemAvailable reading, no sends -- the
+        # internal 1 MiB window bound alone never verifies the host.
+        items = batch(1)
+        transport = ScriptedTransport(ok_script(items))
+        result, _, _ = self.capture(
+            items, transport, host_available_memory_bytes=None)
+        self.assertEqual(result["stop_code"], budget.STOP_MEDIA_MEMORY)
+        self.assertEqual(transport.calls, [])
+
+    def test_checkpoint_persists_full_watermark_lineages(self):
+        # #799 residual 4: the checkpoint must carry every lineage, and a
+        # rollback of a non-primary lineage must fail the joint check.
+        watermark = auth.SequenceWatermark()
+        watermark.advance("media-grant-fixture-1", 5, "a" * 64)
+        watermark.advance("media-grant-fixture-2", 2, "b" * 64)
+        checkpoint = budget.make_checkpoint(
+            authorization_id="media-grant-fixture-1", sequence=5,
+            grant_digest_value="c" * 64, watermark=watermark)
+        self.assertEqual(
+            checkpoint["watermark_lineages"],
+            {"media-grant-fixture-1": {"sequence": 5, "digest": "a" * 64},
+             "media-grant-fixture-2": {"sequence": 2, "digest": "b" * 64}})
+        self.assertTrue(budget._checkpoint_components_match(
+            checkpoint, ledger=None, regulator=None, watermark=watermark))
+        rolled_back = auth.SequenceWatermark.from_dict({
+            "authorization_id": "media-grant-fixture-1", "sequence": 5,
+            "digest": "a" * 64,
+            "lineages": {
+                "media-grant-fixture-1":
+                    {"sequence": 5, "digest": "a" * 64},
+                "media-grant-fixture-2":
+                    {"sequence": 1, "digest": "b" * 64}}})
+        self.assertFalse(budget._checkpoint_components_match(
+            checkpoint, ledger=None, regulator=None,
+            watermark=rolled_back))
+
     def test_c8_checkpoint_missing_identity_fields_stops(self):
         fixture = AdaptiveWiringTests()
         for missing in ("scope_digest", "population_sha256", "grant_digest",
@@ -2032,6 +2261,86 @@ class PopulationTests(unittest.TestCase):
             now=NOW, max_anchor_age_seconds=86400)
         self.assertEqual((ok, code), (False, popmod.STOP_ANCHOR_MISMATCH))
 
+    def test_anchor_keys_require_pin_and_typed_fields(self):
+        # #799 residual 5: a bare dict of anchor keys carries no pin, no
+        # status and no window -- rejected even with a valid signature.
+        _grant, _artifact, _ledger, entry = self._sealed_ledger()
+        anchor = self._anchor(entry)
+        bare = {FIXTURE_KEY_ID: _raw_public_key(_fixture_key())}
+        self.assertIsNone(auth.lookup_public_key(bare, FIXTURE_KEY_ID, NOW))
+        ok, code = popmod.verify_anchor(
+            entry, anchor, anchor_public_keys=bare,
+            now=NOW, max_anchor_age_seconds=86400)
+        self.assertEqual((ok, code), (False, popmod.STOP_ANCHOR_UNAVAILABLE))
+        retired = pinned(fixture_registry_document(status="retired"))
+        ok, code = popmod.verify_anchor(
+            entry, anchor, anchor_public_keys=retired,
+            now=NOW, max_anchor_age_seconds=86400)
+        self.assertEqual((ok, code), (False, popmod.STOP_ANCHOR_UNAVAILABLE))
+        # Typed fields: ledger_seq must be a real int, key_id a string.
+        for change in ({"ledger_seq": "1"}, {"ledger_seq": True},
+                       {"ledger_seq": 0}, {"key_id": ["x"]},
+                       {"entry_sha256": "zz"}):
+            tampered = dict(anchor, **change)
+            ok, code = popmod.verify_anchor(
+                entry, tampered, anchor_public_keys=fixture_public_keys(),
+                now=NOW, max_anchor_age_seconds=86400)
+            self.assertEqual((ok, code),
+                             (False, popmod.STOP_ANCHOR_UNAVAILABLE), change)
+        # Chain linkage: a signed prev-anchor that is not the expected
+        # predecessor is a mismatch; the genesis predecessor passes.
+        ok, code = popmod.verify_anchor(
+            entry, anchor, anchor_public_keys=fixture_public_keys(),
+            now=NOW, max_anchor_age_seconds=86400,
+            expected_prev_anchor_sha256="e" * 64)
+        self.assertEqual((ok, code), (False, popmod.STOP_ANCHOR_MISMATCH))
+        ok, code = popmod.verify_anchor(
+            entry, anchor, anchor_public_keys=fixture_public_keys(),
+            now=NOW, max_anchor_age_seconds=86400,
+            expected_prev_anchor_sha256=popmod.GENESIS_ANCHOR)
+        self.assertTrue(ok, code)
+
+    def test_seal_rejects_false_previous_population(self):
+        # #799 residual: seal must bind previous_artifact_sha to the
+        # actual previous sealed population (or None at genesis).
+        grant = make_grant()
+        artifact = popmod.population_artifact("1", "dropi", ["900001"])
+        classification = popmod.classify_population(
+            {}, {"900001": "a" * 64})
+        sweep = {"sweep_ref": "sweep-fixture", "started_at": NOW - 10,
+                 "completed_at": NOW, "complete": True,
+                 "absence_assessed": True}
+        ledger = popmod.PopulationLedger()
+        with self.assertRaises(ValueError):
+            ledger.seal(
+                scope_digest_value=grant["scope_digest"], policy_version=1,
+                authorization_id="media-grant-fixture-1", sequence=1,
+                artifact=artifact, previous_artifact_sha="f" * 64,
+                classification=classification, sweep_range=sweep,
+                source_refs=[], observed_at=NOW)
+        first = ledger.seal(
+            scope_digest_value=grant["scope_digest"], policy_version=1,
+            authorization_id="media-grant-fixture-1", sequence=1,
+            artifact=artifact, previous_artifact_sha=None,
+            classification=classification, sweep_range=sweep,
+            source_refs=[], observed_at=NOW)
+        with self.assertRaises(ValueError):
+            ledger.seal(
+                scope_digest_value=grant["scope_digest"], policy_version=1,
+                authorization_id="media-grant-fixture-1", sequence=2,
+                artifact=artifact, previous_artifact_sha="f" * 64,
+                classification=classification, sweep_range=sweep,
+                source_refs=[], observed_at=NOW)
+        second = ledger.seal(
+            scope_digest_value=grant["scope_digest"], policy_version=1,
+            authorization_id="media-grant-fixture-1", sequence=2,
+            artifact=artifact,
+            previous_artifact_sha=first["population_sha256"],
+            classification=classification, sweep_range=sweep,
+            source_refs=[], observed_at=NOW)
+        self.assertEqual(second["ledger_seq"], 2)
+        self.assertTrue(ledger.verify_chain())
+
     def test_anchor_preflight_gates_capture(self):
         grant, artifact, ledger, entry = self._sealed_ledger()
         items = [product("900001", identity="a" * 64),
@@ -2055,6 +2364,7 @@ class PopulationTests(unittest.TestCase):
             sealed_population=artifact, population_ledger=ledger,
             anchor_record=self._anchor(entry),
             anchor_public_keys=fixture_public_keys(),
+            host_available_memory_bytes=HOST_MEMORY_OK,
             expected_release_digest="c" * 64,
             expected_contract_digest=CONTRACT_DIGEST,
             expected_priority_binding_digest="b" * 64)

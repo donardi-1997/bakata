@@ -1,4 +1,4 @@
-"""Durable signed media-capture authorization (contract v3.4 §3 + C-8 design).
+"""Durable signed media-capture authorization (contract v3.5 + C-8 design).
 
 Closed-schema verification of the signed grant envelope carrying the
 ``bakata-media-scope-v1`` object (11 exact fields; C-8 dynamic-scope
@@ -36,6 +36,18 @@ KEY_STATUSES = ("active", "retired", "revoked")
 LEGACY_POLICY_SCHEMA = "bakata-media-detail-policy-v1"
 SUPPORTED_POLICY_VERSIONS = (1,)
 MAX_SCOPE_VALIDITY_SECONDS = 31_622_400  # 366 days, C-8 §1.1 proposal v1
+EPOCH_MAX_SECONDS = 4_102_444_800  # 2100-01-01, amendment v3.5 §4 bound
+
+# Contract pin (amendment v3.5): a grant is durable only when bound to the
+# v3.5 amendment digest. The v3.4 digest (and any unknown digest) is
+# rejected by the host verifier even if a caller passes it as the
+# expected digest (R-N-01). The legacy digest is named only so tests and
+# diagnostics can recognise -- never accept -- a v3.4-bound grant.
+CONTRACT_DIGEST_V35 = (
+    "a1c79a54b7de484ec845e222ccf286672754b98d65fa7e8c6041bf87a77ba42b")
+CONTRACT_DIGEST_V34_LEGACY = (
+    "483711819885cd0efe0b1d13f88d91f4958532cb63671864ede1fd38a4599674")
+REQUIRED_CONTRACT_DIGEST = CONTRACT_DIGEST_V35
 
 ALLOWED_OPERATIONS = ("detail.read", "media.persist_refs")
 PROVIDERS = ("dropi",)
@@ -147,11 +159,13 @@ class PublicKeyRegistry:
                 raise ValueError("key registry public key")
             if entry["status"] not in KEY_STATUSES:
                 raise ValueError("key registry status")
-            if not _is_int(entry["not_before"]) or entry["not_before"] < 0:
+            if not _is_int(entry["not_before"]) \
+                    or not 0 <= entry["not_before"] <= EPOCH_MAX_SECONDS:
                 raise ValueError("key registry not_before")
             if entry["not_after"] is not None and (
                     not _is_int(entry["not_after"])
-                    or entry["not_after"] <= entry["not_before"]):
+                    or entry["not_after"] <= entry["not_before"]
+                    or entry["not_after"] > EPOCH_MAX_SECONDS):
                 raise ValueError("key registry not_after")
             rotated = entry["rotated_from"]
             if rotated is not None:
@@ -181,7 +195,8 @@ class PublicKeyRegistry:
 
     def lookup(self, key_id, now):
         """Active key bytes for ``key_id`` at ``now``, or None (fail-closed)."""
-        if not self.pinned or type(now) is not int:
+        if not self.pinned or type(now) is not int \
+                or not isinstance(key_id, str):
             return None
         entry = self._document["keys"].get(key_id)
         if entry is None or entry["status"] != "active":
@@ -194,11 +209,15 @@ class PublicKeyRegistry:
 
 
 def lookup_public_key(registry, key_id, now):
-    """Key bytes from a pinned registry; a bare dict is only for anchor seams."""
+    """Key bytes from a pinned registry, or None (fail-closed).
+
+    A bare ``dict`` mapping ``key_id -> public_key`` is rejected: it carries
+    no pin, no status (active/retired/revoked) and no validity window, so
+    it cannot authenticate a grant *or an anchor* (R-N-08/anchor pin). Only
+    a :class:`PublicKeyRegistry` pinned to an independent digest counts.
+    """
     if isinstance(registry, PublicKeyRegistry):
         return registry.lookup(key_id, now)
-    if isinstance(registry, dict):
-        return _decode_public_key(registry.get(key_id))
     return None
 
 
@@ -268,23 +287,40 @@ class SequenceWatermark:
                 and not (isinstance(value["digest"], str)
                          and _SHA256.fullmatch(value["digest"])):
             raise ValueError("watermark digest")
-        watermark = cls(value["authorization_id"], value["sequence"],
-                        value["digest"])
-        if "lineages" in value:
-            lineages = value["lineages"]
-            if not isinstance(lineages, dict):
-                raise ValueError("watermark lineages")
-            for key, row in lineages.items():
-                if not isinstance(key, str) or not _TOKEN.fullmatch(key) \
-                        or not isinstance(row, dict) \
-                        or set(row) != {"sequence", "digest"} \
-                        or not _is_int(row["sequence"]) or row["sequence"] < 0 \
-                        or (row["digest"] is not None and not (
-                            isinstance(row["digest"], str)
-                            and _SHA256.fullmatch(row["digest"]))):
-                    raise ValueError("watermark lineage entry")
-                watermark._lineages[key] = (row["sequence"], row["digest"])
-            watermark._sync_primary()
+        if "lineages" not in value:
+            return cls(value["authorization_id"], value["sequence"],
+                       value["digest"])
+        lineages = value["lineages"]
+        if not isinstance(lineages, dict):
+            raise ValueError("watermark lineages")
+        parsed = {}
+        for key, row in lineages.items():
+            if not isinstance(key, str) or not _TOKEN.fullmatch(key) \
+                    or not isinstance(row, dict) \
+                    or set(row) != {"sequence", "digest"} \
+                    or not _is_int(row["sequence"]) or row["sequence"] < 0 \
+                    or (row["digest"] is not None and not (
+                        isinstance(row["digest"], str)
+                        and _SHA256.fullmatch(row["digest"]))):
+                raise ValueError("watermark lineage entry")
+            parsed[key] = (row["sequence"], row["digest"])
+        watermark = cls()
+        if not parsed:
+            # to_dict() of an empty watermark is exactly (None, 0, None, {}).
+            if value["authorization_id"] is not None \
+                    or value["sequence"] != 0 or value["digest"] is not None:
+                raise ValueError("watermark primary incoherent")
+            return watermark
+        # The primary fields must be exactly the synced head of the lineage
+        # map, as to_dict() emits them. Anything else is a downgrade or a
+        # tamper of one lineage against the declared primary (fail-closed).
+        head_id, (head_sequence, head_digest) = max(
+            parsed.items(), key=lambda row: (row[1][0], str(row[0])))
+        if (value["authorization_id"], value["sequence"], value["digest"]) \
+                != (head_id, head_sequence, head_digest):
+            raise ValueError("watermark primary incoherent")
+        watermark._lineages = parsed
+        watermark._sync_primary()
         return watermark
 
 
@@ -394,7 +430,8 @@ def _scope_valid(scope, supported_policy_versions) -> bool:
         return False
     if not _is_int(scope["valid_from"]) or not _is_int(scope["valid_until"]):
         return False
-    if not 0 <= scope["valid_from"] < scope["valid_until"]:
+    if not 0 <= scope["valid_from"] < scope["valid_until"] \
+            <= EPOCH_MAX_SECONDS:
         return False
     if scope["valid_until"] - scope["valid_from"] > MAX_SCOPE_VALIDITY_SECONDS:
         return False
@@ -463,7 +500,8 @@ def _schema_valid(grant, supported_policy_versions) -> bool:
         revocation = grant["revocation"]
         if not isinstance(revocation, dict) or set(revocation) != _REVOCATION_FIELDS:
             return False
-        if not _is_int(revocation["revoked_at"]):
+        if not _is_int(revocation["revoked_at"]) \
+                or not 0 <= revocation["revoked_at"] <= EPOCH_MAX_SECONDS:
             return False
         if not isinstance(revocation["reason_code"], str) \
                 or not _REASON_CODE.fullmatch(revocation["reason_code"]):
@@ -482,7 +520,10 @@ def verify_grant(grant, *, public_keys, now: int,
 
     ``public_keys`` must be a :class:`PublicKeyRegistry` pinned to an
     independent digest; a bare mapping is rejected because it could be a
-    substituted registry. Any authenticated grant at or above the lineage
+    substituted registry. ``contract_digest`` is hard-pinned to amendment
+    v3.5 (:data:`REQUIRED_CONTRACT_DIGEST`): v3.4-bound and unknown digests
+    fail with ``STOP-AUTH-CONTRACT`` regardless of ``expected_*``. Any
+    authenticated grant at or above the lineage
     watermark advances it *before* status checks, so a revoked/superseded
     sequence stays consumed even though the grant is rejected.
     """
@@ -539,8 +580,17 @@ def verify_grant(grant, *, public_keys, now: int,
                 grant["release_digest"], str(expected_release_digest)):
             return AuthResult(False, STOP_RELEASE, grant["authorization_id"],
                               grant["sequence"], digest)
-        if expected_contract_digest is not None and not hmac.compare_digest(
-                grant["contract_digest"], str(expected_contract_digest)):
+        # Hard pin to amendment v3.5 (R-N-01): a grant bound to v3.4 or to
+        # any unknown digest fails closed even when the caller passes that
+        # digest as "expected", and even when the caller passes nothing.
+        # The result carries only the sanitized STOP code, never a digest.
+        expected_contract = REQUIRED_CONTRACT_DIGEST \
+            if expected_contract_digest is None \
+            else str(expected_contract_digest)
+        if not hmac.compare_digest(expected_contract,
+                                   REQUIRED_CONTRACT_DIGEST) \
+                or not hmac.compare_digest(grant["contract_digest"],
+                                           REQUIRED_CONTRACT_DIGEST):
             return AuthResult(False, STOP_CONTRACT, grant["authorization_id"],
                               grant["sequence"], digest)
         if expected_priority_binding_digest is not None \
