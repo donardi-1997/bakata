@@ -21,3 +21,7 @@ Operator terminal evidence: 6/6 synthetic checks PASS. Owner killed and waited; 
 ## Windows NTFS custody
 
 Operator terminal evidence: 6/6 synthetic checks PASS. Clean tree accepted, junction and hard-linked receipt rejected, external sentinel SHA-256 unchanged, clean custody restored. Validator-level evidence only; end-to-end import/export and concurrent filesystem mutation limitations remain open.
+
+## Integral custody
+
+Operator terminal evidence: 10/10 checks PASS. Import, export, publish and reconcile rejected a preexisting Windows junction with linked custody path; external and internal file snapshots unchanged, forbidden transport never invoked. Concurrent mutation (TOCTOU) remains open.
