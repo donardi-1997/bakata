@@ -69,10 +69,11 @@ def main(argv=None):
                 issue_number=args.issue, author_id=args.author_id,
                 request_id=args.request_id, reply_id=args.reply_id,
                 approved_sha256=args.approved_sha256, now=now, apply=args.apply)
+        status = result["status"]
         print(json.dumps(result, ensure_ascii=True, sort_keys=True))
-        return 2 if result["status"] == "reconciliation-required" else 0
+        return 2 if status == "reconciliation-required" else 0
     except (ValueError, OSError, subprocess.SubprocessError, bab.BabError,
-            TypeError, KeyError, AttributeError):
+            TypeError, KeyError, AttributeError, RecursionError):
         # Do not echo remote content, local paths or credential diagnostics.
         print(json.dumps({"status": "blocked", "reason": "validation-or-io-failure"}))
         return 2
