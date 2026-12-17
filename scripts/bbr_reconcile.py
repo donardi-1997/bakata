@@ -24,6 +24,8 @@ def reconcile(root, *, repository, repository_id, reply_id, publisher_id,
     record = json.loads(intent.read_text(encoding="utf-8"))
     if record.get("repository_id") != repository_id or record.get("reply_id") != reply_id:
         raise ValueError("export identity mismatch")
+    if type(record.get("publisher_id")) is not int or record["publisher_id"] != publisher_id:
+        raise ValueError("publisher custody mismatch")
     issue = record["issue_number"]
     if type(issue) is not int or issue <= 0:
         raise ValueError("invalid issue")
@@ -50,13 +52,9 @@ def reconcile(root, *, repository, repository_id, reply_id, publisher_id,
             seen.add(cid)
             if comment.get("body") != reviewed["body"]:
                 continue
-            user = comment.get("user") or {}
-            if (user.get("id") != publisher_id or user.get("type") != "User"
-                    or not comment.get("created_at")
-                    or comment["created_at"] != comment.get("updated_at")
-                    or comment.get("issue_url") !=
-                    f"https://api.github.com/{endpoint}/issues/{issue}"):
-                raise ValueError("untrusted matching comment")
+            bbr_publish.validate_comment(comment, body=reviewed["body"],
+                                         publisher_id=publisher_id, repository=repository,
+                                         issue_number=issue)
             matches.append(cid)
         if len(comments) < 100:
             break
