@@ -74,6 +74,14 @@ def main():
         base.mkdir()
         root = base / "bus"
         bab.init_bus(root)
+        state_path = bab.state_path(root, "A1")
+        baseline = bab.read_state(root, "A1")
+        baseline["last_activity"] = "2000-01-01T00:00:00Z"
+        baseline["updated_at"] = "2000-01-01T00:00:00Z"
+        bab.validate_state(baseline)
+        bab.write_json_atomic(state_path, baseline)
+        before = state_path.read_bytes()
+        (base / "state-before.json").write_bytes(before)
         ident = str(uuid.uuid4())
         args = dict(sender="A1",recipient="A2",message_type="request",
                     subject="Synthetic",content="Synthetic content",priority="normal",
@@ -95,7 +103,19 @@ def main():
             raise RuntimeError("unexpected reconciliation: " + repr(observed))
         if observed["replay_authorized"] or observed["agent_state_confirmed"]:
             raise RuntimeError("unsafe confirmation")
-        print(json.dumps(dict(phase=phase,done=done,status=observed["status"],
+        after = state_path.read_bytes()
+        (base / "state-after.json").write_bytes(after)
+        state = bab.read_state(root, "A1")
+        changed = after != before
+        expected_change = done or phase == "after-state"
+        if changed != expected_change:
+            raise RuntimeError("unexpected agent state mutation")
+        if expected_change:
+            if state["last_activity"] < observed["message"]["timestamp"] or state["updated_at"] < state["last_activity"]:
+                raise RuntimeError("agent timestamps inconsistent")
+            if {k:v for k,v in state.items() if k not in ("last_activity","updated_at")} != {k:v for k,v in baseline.items() if k not in ("last_activity","updated_at")}:
+                raise RuntimeError("unrelated agent state changed")
+        print(json.dumps(dict(phase=phase,done=done,state_changed=changed,status=observed["status"],
                               count=count,guards=observed["guards"])),flush=True)
     print("FULL SEND PHASE CLASSIFICATION PASS")
 
