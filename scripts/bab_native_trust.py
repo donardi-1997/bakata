@@ -89,7 +89,7 @@ def inspect(manifest, expected_sha256):
             "execution_authorized":False}
 
 
-def inspect_native(manifest, expected_sha256, *, powershell, probe_sha256):
+def inspect_native(manifest, expected_sha256, *, powershell, probe_sha256, system_sha256=None, system_signer_sha256=None):
     """Read-only native ACL and integrity preflight; never grants execution."""
     if os.name != "nt":
         raise ValueError("native Windows ACL inspection required")
@@ -98,12 +98,27 @@ def inspect_native(manifest, expected_sha256, *, powershell, probe_sha256):
     shell = absolute(str(powershell))
     if shell.name.lower() != "powershell.exe":
         raise ValueError("explicit PowerShell executable required")
-    checked_file(shell)
+    def check_shell():
+        if system_sha256 is None and system_signer_sha256 is None:
+            checked_file(shell)
+            return None
+        import bab_system_policy as policy
+        evidence=policy.inspect_system(shell,approved_sha256=system_sha256,
+                                       approved_signer_sha256=system_signer_sha256)
+        if (evidence.get("status")!="system-shell-preflight-verified"
+                or evidence.get("execution_authorized") is not False
+                or evidence.get("sha256")!=system_sha256
+                or evidence.get("signer_sha256")!=system_signer_sha256):
+            raise ValueError("system shell evidence rejected")
+        return evidence
+    shell_before=check_shell()
     probe = Path(__file__).resolve().with_name("bab_native_acl_probe.ps1")
     if digest(probe) != probe_sha256:
         raise ValueError("ACL probe digest mismatch")
     report = inspect(manifest,expected_sha256)
     checkout = Path(report["receiver"]).parent.parent
+    if check_shell()!=shell_before:
+        raise ValueError("system shell evidence changed before probe")
     result = subprocess.run(
         [str(shell), "-NoProfile", "-NonInteractive", "-File", str(probe),
          "-Manifest", str(manifest), "-Interpreter", report["interpreter"],
@@ -118,4 +133,6 @@ def inspect_native(manifest, expected_sha256, *, powershell, probe_sha256):
         raise ValueError("invalid native ACL evidence")
     if inspect(manifest,expected_sha256)!=report or digest(probe)!=probe_sha256:
         raise ValueError("trust inputs changed during ACL inspection")
+    if check_shell()!=shell_before:
+        raise ValueError("system shell evidence changed during probe")
     return dict(report,status="native-preflight-pass",acl_checked=acl["checked"])
