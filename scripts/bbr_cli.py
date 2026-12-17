@@ -10,6 +10,7 @@ import bab
 import bbr
 import bbr_github
 import bbr_publish
+import bbr_reconcile
 
 
 def main(argv=None):
@@ -29,6 +30,12 @@ def main(argv=None):
             p.add_argument("--request-id", required=True)
             p.add_argument("--reply-id", required=True)
             p.add_argument("--approved-sha256", required=True)
+    reconcile = sub.add_parser("reconcile")
+    reconcile.add_argument("--repository", required=True)
+    reconcile.add_argument("--repository-id", type=int, required=True)
+    reconcile.add_argument("--publisher-id", type=int, required=True)
+    reconcile.add_argument("--reply-id", required=True)
+    reconcile.add_argument("--apply", action="store_true")
     preview.add_argument("--request-id", required=True)
     preview.add_argument("--reply-id", required=True)
     args = parser.parse_args(argv)
@@ -52,6 +59,10 @@ def main(argv=None):
                                          now=datetime.now(timezone.utc),
                                          apply=args.apply, transport={key: remote[key] for key in
                                              ("repository_id", "issue_number", "author_id")})
+        elif args.command == "reconcile":
+            result = bbr_reconcile.reconcile(
+                root, repository=args.repository, repository_id=args.repository_id,
+                reply_id=args.reply_id, publisher_id=args.publisher_id, apply=args.apply)
         else:
             result = bbr_publish.publish(
                 root, repository=args.repository, repository_id=args.repository_id,
