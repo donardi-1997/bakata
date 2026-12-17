@@ -17,7 +17,7 @@ def preview(root, request_id, reply_id):
     payload = bbr_export.prepare_reply(root, request_id=request_id,
                                       reply_id=reply_id)["payload"]
     body = canonical(payload)
-    return {"body": body, "sha256": hashlib.sha256(body.encode("ascii")).hexdigest()}
+    return {"status": "review-required", "body": body, "sha256": hashlib.sha256(body.encode("ascii")).hexdigest()}
 
 
 def _post(endpoint, body):
@@ -49,7 +49,7 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
     if reviewed["sha256"] != approved_sha256:
         raise ValueError("review digest mismatch")
     if not apply:
-        return {"status": "validated", **reviewed}
+        return {**reviewed, "status": "validated"}
     endpoint = f"repos/{repository}/issues/{issue_number}/comments"
     with bab.file_lock(root / ".bbr-export.lock"):
         intent = root / "bbr-exports" / (reply_id + ".json")
@@ -62,7 +62,7 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
             completed = intent.with_suffix(".receipt")
             if completed.exists():
                 saved = json.loads(completed.read_text(encoding="utf-8"))
-                if (type(saved.get("comment_id")) is not int or
+                if (type(saved.get("comment_id")) is not int or saved["comment_id"] <= 0 or
                         {k: v for k, v in saved.items() if k != "comment_id"} != record):
                     raise ValueError("invalid export receipt")
                 return {"status": "already-published", **saved}
@@ -70,8 +70,8 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
             return {"status": "reconciliation-required", **record}
         bab.publish_json(intent, record)
         response = post(endpoint, reviewed["body"])
-        if (type(response.get("id")) is not int
-                or response.get("body") != reviewed["body"]):
+        if (not isinstance(response, dict) or type(response.get("id")) is not int
+                or response["id"] <= 0 or response.get("body") != reviewed["body"]):
             raise ValueError("ambiguous remote response; reconcile manually")
         bab.publish_json(intent.with_suffix(".receipt"),
                          {**record, "comment_id": response["id"]})
