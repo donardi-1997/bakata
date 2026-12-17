@@ -67,9 +67,14 @@ def reconcile(root, *, repository, repository_id, reply_id, publisher_id,
     if not apply:
         return {"status": "reconcilable", **saved}
     with bab.file_lock(root / ".bbr-export.lock"):
+        bbr_fs.check_tree(root)
+        current = bbr_publish.preview(root, record["request_id"], reply_id)
+        if current != reviewed:
+            raise ValueError("review changed under lock")
         if json.loads(intent.read_text(encoding="utf-8")) != record:
             raise ValueError("export intent changed")
         receipt = intent.with_suffix(".receipt")
+        bbr_fs.check_path(receipt)
         if receipt.exists():
             if json.loads(receipt.read_text(encoding="utf-8")) != saved:
                 raise ValueError("conflicting export receipt")
