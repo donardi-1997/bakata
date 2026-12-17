@@ -40,6 +40,7 @@ on:
       - 'wp-content/plugins/bakata-core/src/Intelligence/FunnelPanel.php'
       - 'wp-content/plugins/bakata-core/assets/dropify-visible-export.js'
       - 'scripts/test-visible-catalog*.php'
+      - 'scripts/test-funnel-media-integration.php'
       - 'scripts/test-visible-catalog-cost-restore-ci.sh'
       - 'scripts/bif-observed-pilot-preflight.php'
       - 'scripts/bif-observed-candidate-preflight.php'
@@ -80,6 +81,7 @@ jobs:
           php scripts/test-visible-catalog-panel.php
           php scripts/test-visible-catalog-d9-barrier.php
           php scripts/test-visible-catalog-media.php
+          php scripts/test-funnel-media-integration.php
       - name: Private catalog export and local retrieval contracts
         env:
           PYTHONPATH: services/intelligence
