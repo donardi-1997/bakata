@@ -17,3 +17,7 @@ Operator terminal evidence: 20/20 synchronized Windows/WSL rounds, each with one
 ## Abandoned mutex
 
 Operator terminal evidence: 6/6 synthetic checks PASS. Owner killed and waited; abandoned directory preserved; automatic takeover timed out; sentinel unchanged; explicit removal of known synthetic guard allowed acquisition and cleanup. No operational recovery authorized. Independent review and operational quiescence procedure remain required.
+
+## Windows NTFS custody
+
+Operator terminal evidence: 6/6 synthetic checks PASS. Clean tree accepted, junction and hard-linked receipt rejected, external sentinel SHA-256 unchanged, clean custody restored. Validator-level evidence only; end-to-end import/export and concurrent filesystem mutation limitations remain open.
