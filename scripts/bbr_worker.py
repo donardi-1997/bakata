@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import sys
 import time
+import uuid
 
 import bab
 import bbr
@@ -55,10 +56,39 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
     selected = set()
     if not apply:
         return {"status": "cycle-complete", "scan": scan, "results": results}
-    for item in scan["results"]:
+    # Imported requests retain reply custody after their dispatch TTL expires.
+    items = list(scan["results"])
+    known = {item.get("id") for item in items}
+    receipts = root / "bbr-receipts"
+    if receipts.is_dir():
+        for path in receipts.glob("*.json"):
+            rid = path.stem
+            if rid in known or not (root / "bbr-dispatch" / (rid + ".json")).is_file():
+                continue
+            try:
+                if str(uuid.UUID(rid)) != rid or path.stat().st_size > 8192:
+                    continue
+                receipt = json.loads(path.read_text(encoding="utf-8"))
+                transport = receipt["transport"]
+                if (receipt["schema"] != "bakata-bbr-receipt-v1" or receipt["id"] != rid
+                        or transport["repository_id"] != policy["repository_id"]
+                        or transport["author_id"] != policy["author_id"]
+                        or type(transport["issue_number"]) is not int
+                        or transport["issue_number"] <= 0):
+                    continue
+                for agent in sorted(bbr.REMOTE_AGENTS):
+                    message = bab.find_message(root, agent, rid)
+                    if message and message["sender"] == "A0" and message["recipient"] == agent and message["type"] == "request":
+                        items.append({"id": rid, "agent": agent, "issue": transport["issue_number"],
+                                      "status": "reply-only"})
+                        known.add(rid)
+                        break
+            except (ValueError, OSError, KeyError, TypeError):
+                continue
+    for item in items:
         if (root / "bbr.stop").exists():
             break
-        if item["status"] not in ("imported", "already-imported"):
+        if item["status"] not in ("imported", "already-imported", "reply-only"):
             continue
         rid = item["id"]
         agent = item["agent"]
@@ -69,7 +99,7 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
                    and m["recipient"] == "A0" and m["type"] in ("response", "blocker", "handoff")
                    and rid in m["references"]]
         if not replies:
-            if export_only:
+            if export_only or item["status"] == "reply-only":
                 continue
             route = session_route(root, agent, session, model)
             if route is None:
