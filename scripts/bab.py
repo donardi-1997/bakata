@@ -423,7 +423,9 @@ def _pin_windows_directory(directory):
                     part.mkdir()
                 except FileExistsError:
                     pass
-            handle = open_handle(str(part), 0x80, 3, None, 3,
+            # Attribute-only access does not enforce share restrictions.
+            # FILE_LIST_DIRECTORY participates in read/delete sharing.
+            handle = open_handle(str(part), 0x81, 3, None, 3,
                                  0x02200000, None)
             if handle == invalid:
                 raise ctypes.WinError(ctypes.get_last_error())
