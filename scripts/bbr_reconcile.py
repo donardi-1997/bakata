@@ -25,6 +25,8 @@ def reconcile(root, *, repository, repository_id, reply_id, publisher_id,
         raise ValueError("invalid identity")
     intent = root / "bbr-exports" / (reply_id + ".json")
     record = json.loads(intent.read_text(encoding="utf-8"))
+    if not isinstance(record, dict) or not isinstance(record.get("started_at"), str):
+        raise ValueError("legacy or invalid export intent; manual custody review required")
     if record.get("repository_id") != repository_id or record.get("reply_id") != reply_id:
         raise ValueError("export identity mismatch")
     if type(record.get("publisher_id")) is not int or record["publisher_id"] != publisher_id:
