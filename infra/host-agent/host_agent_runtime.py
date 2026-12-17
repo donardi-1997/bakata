@@ -448,9 +448,12 @@ class Agent:
                                 executed=diag, delivery=delivery)
             qwall = dt.datetime.now(dt.timezone.utc)
         try:
+            # Normal return (created or duplicate accrediting exactly
+            # this receipt class/version/digest pair, fsynced) is a
+            # confirmed quarantine; anything else raises to pending.
             self.state.quarantine(
                 "invalid-receipt-object", version_id=version_id,
-                sha256=sha256, at=qwall)
+                sha256=sha256, at=qwall, object_class="receipt")
         except Exception:
             return _outcome("blocked", operation,
                             reason="receipt-unreadable", executed=diag, delivery=delivery)
@@ -1007,8 +1010,30 @@ class Agent:
         try:
             diag = self._effect_diagnostic(operation["operation_id"])
         except state_module.StateError:
-            return _outcome("blocked", operation,
-                            reason="local-state-invalid", executed=None, delivery=delivery)
+            # Doubtful publication (a previous writer failed between
+            # the record/confirmation/acceptance phases): complete
+            # and sync it HERE, under the guard this sealing path
+            # already holds, then re-read the diagnostic. Only a
+            # successfully completed+synced mark may be sealed; any
+            # remaining doubt stays pending (executed=None), never
+            # a receipt over an unaccepted mark.
+            completer = getattr(self.state, "complete_effect_marks", None)
+            completed = False
+            if callable(completer):
+                try:
+                    completed = bool(completer(operation["operation_id"]))
+                except Exception:
+                    completed = False
+            if not completed:
+                return _outcome("blocked", operation,
+                                reason="local-state-invalid", executed=None,
+                                delivery=delivery)
+            try:
+                diag = self._effect_diagnostic(operation["operation_id"])
+            except state_module.StateError:
+                return _outcome("blocked", operation,
+                                reason="local-state-invalid", executed=None,
+                                delivery=delivery)
         if diag is None:
             # Durable absence cannot prove "not executed" here (the
             # mark write was unconfirmed in this process): never
@@ -1058,13 +1083,23 @@ class Agent:
             return _outcome("blocked", operation,
                             reason="receipt-reconciliation-required",
                             executed=None, delivery=delivery)
+        # Normalize ``started`` itself (never leave a null/malformed
+        # stamp to explode as a TypeError on comparison below): a
+        # string stamp must parse canonically, anything else that is
+        # not an aware datetime falls back to the current instant.
         if isinstance(started, dt.datetime) \
                 and started.tzinfo is not None:
-            stamp = started.astimezone(dt.timezone.utc).isoformat()
+            started_dt = started.astimezone(dt.timezone.utc)
         elif isinstance(started, str):
-            stamp = started
+            try:
+                started_dt = envelope._stamp(started, "started-at")
+            except envelope.Invalid:
+                return _outcome("blocked", operation,
+                                reason="local-state-invalid",
+                                executed=executed, delivery=delivery)
         else:
-            stamp = dt.datetime.now(dt.timezone.utc).isoformat()
+            started_dt = dt.datetime.now(dt.timezone.utc)
+        stamp = started_dt.isoformat()
         if effect_no_mutation and not executed:
             # Explicit no-mutation (promotion proved it mutated
             # nothing) must be persisted in the same local state
@@ -1133,13 +1168,11 @@ class Agent:
         except envelope.Invalid:
             return _outcome("blocked", operation,
                             reason="clock-not-synchronized", executed=executed, delivery=delivery)
-        if isinstance(started, str):
-            started = envelope._stamp(started)
-        if started > now:
-            started = now
+        if started_dt > now:
+            started_dt = now
         try:
             row = receipt.build(operation, binding, state=state, reason=reason,
-                                started_at=started, completed_at=now,
+                                started_at=started_dt, completed_at=now,
                                 observation=observation,
                                 release_name=release_name,
                                 release_digest=release_digest)
@@ -1173,10 +1206,16 @@ class Agent:
                 return False
             wall = dt.datetime.now(dt.timezone.utc)
         try:
+            # True (created) and False (duplicate accrediting exactly
+            # this slot class/version/digest pair after fsync) both
+            # mean the pair is durably quarantined; any unaccredited
+            # duplicate or custody failure raises and stays pending
+            # (False -- the poll gate must not consume the signal).
             self.state.quarantine(outcome.get("reason") or "invalid-slot",
                                   version_id=outcome.get("version_id"),
-                                  sha256=outcome.get("sha256"), at=wall)
-        except state_module.StateError:
+                                  sha256=outcome.get("sha256"), at=wall,
+                                  object_class="slot")
+        except Exception:
             return False
         return True
 
@@ -1215,9 +1254,15 @@ class Agent:
                                 executed=diag, delivery=delivery)
             wall = dt.datetime.now(dt.timezone.utc)
         try:
+            # A normal return means this exact slot
+            # version/digest pair is durably quarantined (created,
+            # or an accredited fsynced duplicate); a duplicate that
+            # does not accredit this pair raises and the outcome
+            # stays pending, never "quarantined"/consumed.
             self.state.quarantine(reason, version_id=delivery.version_id,
-                                  sha256=delivery.sha256, at=wall)
-        except state_module.StateError:
+                                  sha256=delivery.sha256, at=wall,
+                                  object_class="slot")
+        except Exception:
             return _outcome("blocked", operation,
                             reason="quarantine-unavailable", executed=diag, delivery=delivery)
         return _outcome("quarantined", operation, reason=reason,

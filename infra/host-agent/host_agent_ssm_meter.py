@@ -117,24 +117,28 @@ def _clean_token(value):
             and not _has_control(value))
 
 
+# Inner CloudTrailEvent ``resources`` native schema: every member
+# present must belong to it and be a clean string token -- a valid
+# ARN beside a numeric or invented-schema member never attests.
+_INNER_RESOURCE_KEYS = frozenset(("ARN", "type", "accountId"))
+
+
 def _resource_list_attributable(value):
-    # Outer LookupEvents Resources use ResourceType/ResourceName;
-    # inner CloudTrailEvent resources use ARN/type/accountId. Either
-    # shape must carry at least one clean identifying field, and
-    # EVERY identifying member present must be a clean string token
-    # (a valid field beside a non-string one never attests).
+    # Inner CloudTrailEvent resources use ARN/type/accountId. The
+    # row must carry at least one clean identifying field (ARN or
+    # type), admit no member outside that schema, and EVERY member
+    # present must be a clean string token.
     if type(value) is not list:
         return False
     for row in value:
-        if type(row) is not dict or not row:
+        if type(row) is not dict or not row \
+                or not set(row) <= _INNER_RESOURCE_KEYS:
             return False
-        fields = ("ResourceType", "ResourceName", "ARN", "type")
-        if not any(_clean_token(row[field]) for field in fields
+        if not any(_clean_token(row[field]) for field in ("ARN", "type")
                    if field in row):
             return False
-        for field in fields + ("accountId",):
-            if field in row and not _clean_token(row[field]):
-                return False
+        if not all(_clean_token(row[field]) for field in row):
+            return False
     return True
 
 
@@ -161,20 +165,33 @@ def _native_resource_list_attributable(value):
 
 
 # Closed set of known CloudTrail ``userIdentity`` types, each with
-# the fields that minimally attribute it. A type outside this set
-# (or a known type carrying none of its attribution fields) is an
-# unattributed event: it blocks the A-12 PASS instead of being
-# accepted on the strength of ``type`` alone. Extending the set
-# requires reviewed evidence of the new type's attribution fields.
-_IDENTITY_ATTRIBUTION_FIELDS = {
-    "Root": ("principalId", "accountId", "arn"),
-    "IAMUser": ("principalId", "accountId", "arn", "userName"),
-    "AssumedRole": ("principalId", "accountId", "arn"),
-    "FederatedUser": ("principalId", "accountId", "arn", "userName"),
+# the actor/session identifier fields that minimally attribute it
+# under the native userIdentity model. For user/role types
+# (Root/IAMUser/AssumedRole/FederatedUser/WebIdentityUser) the
+# accountId ALONE never attributes: it names an account, not the
+# actor or session that acted. Only where account+type themselves
+# identify the actor (AWSAccount, AWSService) may accountId alone
+# suffice. A type outside this set (or a known type carrying none
+# of its identifier fields) is an unattributed event: it blocks
+# the A-12 PASS instead of being accepted on the strength of
+# ``type`` alone. Extending the set requires reviewed evidence of
+# the new type's attribution fields.
+_IDENTITY_ACTOR_FIELDS = {
+    "Root": ("principalId", "arn"),
+    "IAMUser": ("principalId", "arn", "userName"),
+    "AssumedRole": ("principalId", "arn", "sessionName"),
+    "FederatedUser": ("principalId", "arn", "userName"),
     "AWSAccount": ("accountId", "principalId", "arn"),
-    "AWSService": ("principalId", "accountId"),
-    "WebIdentityUser": ("principalId", "accountId", "arn", "userName"),
+    "AWSService": ("principalId", "accountId", "arn"),
+    "WebIdentityUser": ("principalId", "arn", "userName",
+                         "subjectFromWebIdentityToken"),
 }
+# Every identity member that carries identifying value, when
+# present, must be a clean token (a valid identifier beside a
+# non-string one never attests).
+_IDENTITY_TOKEN_FIELDS = (
+    "principalId", "accountId", "arn", "userName", "sessionName",
+    "subjectFromWebIdentityToken", "accessKeyId")
 
 
 def _event_attributable(row):
@@ -246,19 +263,19 @@ def _event_attributable(row):
             or not _clean_token(identity.get("type")):
         return False
     # Attribution sufficient PER TYPE (closed set): unknown types
-    # and known types without any of their minimum attribution
-    # fields stay unattributed and block the PASS. Every
-    # attribution field PRESENT must additionally be a clean
-    # string token -- a valid field beside a non-string one does
-    # not attest.
-    attribution_fields = _IDENTITY_ATTRIBUTION_FIELDS.get(
-        identity.get("type"))
-    if attribution_fields is None:
+    # and known types without an actor/session identifier field
+    # stay unattributed and block the PASS -- for user/role types
+    # an accountId alone is not an identifier. Every identity
+    # token field PRESENT must additionally be a clean string
+    # token -- a valid field beside a non-string one does not
+    # attest.
+    actor_fields = _IDENTITY_ACTOR_FIELDS.get(identity.get("type"))
+    if actor_fields is None:
         return False
     if not any(_clean_token(identity.get(field))
-               for field in attribution_fields):
+               for field in actor_fields):
         return False
-    for field in ("principalId", "accountId", "arn", "userName"):
+    for field in _IDENTITY_TOKEN_FIELDS:
         if field in identity and not _clean_token(identity[field]):
             return False
     if not _clean_token(inner.get("eventVersion")) \

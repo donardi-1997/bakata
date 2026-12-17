@@ -868,16 +868,19 @@ class SignalPathTriggerTests(unittest.TestCase):
             ({"state": "done", "operation_id": OP, "receipt": None}, True),
             ({"state": "quarantined", "operation_id": OP,
               "receipt": None}, True),
-            # MEDIUM (signal): a bare idle/suspended name with no
-            # recorded slot identity is NO evidence of replacement
-            # (rearm); with its recorded version/digest carried
-            # (poll_once shape) the withdrawal is proven.
+            # MEDIUM (signal) + ALTA-3: a bare idle/suspended name
+            # with no recorded slot identity is NO evidence of
+            # replacement (rearm). With a minimal signal carrying
+            # no version_id either, a different outcome version
+            # proves nothing (insufficient identity on one side):
+            # rearm as well. Proven replacement needs BOTH sides'
+            # versions present, valid and different (gate test).
             ({"state": "idle"}, False),
             ({"state": "suspended"}, False),
             ({"state": "idle", "version_id": "slot-v9",
-              "sha256": "z" * 64}, True),
+              "sha256": "z" * 64}, False),
             ({"state": "suspended", "version_id": "slot-v9",
-              "sha256": "z" * 64}, True),
+              "sha256": "z" * 64}, False),
             ({"state": "unavailable", "reason": "slot-unavailable"}, False),
             ({"state": "invalid", "reason": "x"}, False),
             # MEDIUM (signal): the bare quarantined boolean alone
@@ -947,14 +950,27 @@ class SignalPathTriggerTests(unittest.TestCase):
             "version_id": "slot-v1", "sha256": "a" * 64}
         self.assertIs(
             cli._signal_outcome_consumes(matching_invalid, signal), True)
-        for drift in ({"version_id": "slot-v2"}, {"sha256": "b" * 64}):
-            with self.subTest(drift=drift):
-                drifted = dict(matching_invalid, **drift)
-                # A different recorded identity proves REPLACEMENT
-                # (withdrawal), distinct from invalid processing:
-                # still consumption, via the replacement path.
-                self.assertIs(
-                    cli._signal_outcome_consumes(drifted, signal), True)
+        # ALTA-3: ONE replacement notion -- a different VALID
+        # version proves replacement (withdrawal, distinct from
+        # invalid processing) and consumes; the SAME version with a
+        # discordant digest proves nothing: rearm, never consume
+        # (neither as processing -- digest differs -- nor as
+        # replacement -- version equal).
+        drifted_version = dict(matching_invalid, version_id="slot-v2")
+        self.assertIs(
+            cli._signal_outcome_consumes(drifted_version, signal), True)
+        drifted_digest = dict(matching_invalid, sha256="b" * 64)
+        self.assertIs(
+            cli._signal_outcome_consumes(drifted_digest, signal), False)
+        # Replacement consumption does not depend on the new
+        # object's quarantine: a different valid version with
+        # quarantined=False still consumed via the replacement
+        # path, distinct from the processing path above.
+        replaced_unquarantined = dict(
+            matching_invalid, version_id="slot-v2", quarantined=False)
+        self.assertIs(
+            cli._signal_outcome_consumes(replaced_unquarantined, signal),
+            True)
         unrecorded = dict(matching_invalid)
         del unrecorded["sha256"]
         self.assertIs(
@@ -964,8 +980,8 @@ class SignalPathTriggerTests(unittest.TestCase):
             cli._signal_outcome_consumes(failed_quarantine, signal), False)
         # Idle whose recorded identity IS the signal's is
         # contradictory (same document cannot be idle): no
-        # consumption; a different recorded idle identity proves
-        # the signaled delivery is gone.
+        # consumption; a different valid idle version proves the
+        # signaled delivery is gone (replacement, digest aside).
         same_idle = {"state": "idle", "version_id": "slot-v1",
                      "sha256": "a" * 64}
         self.assertIs(
@@ -974,6 +990,22 @@ class SignalPathTriggerTests(unittest.TestCase):
                       "sha256": "a" * 64}
         self.assertIs(
             cli._signal_outcome_consumes(other_idle, signal), True)
+        # ALTA-3: same version without digest -- and a digest-only
+        # difference on the same version -- keep the rearm; a
+        # different valid version consumes even without a digest.
+        # An invalid version value is insufficient identity.
+        self.assertIs(cli._signal_outcome_consumes(
+            {"state": "idle", "version_id": "slot-v1"}, signal), False)
+        self.assertIs(cli._signal_outcome_consumes(
+            {"state": "idle", "version_id": "slot-v1",
+             "sha256": "b" * 64}, signal), False)
+        self.assertIs(cli._signal_outcome_consumes(
+            {"state": "suspended", "version_id": "slot-v2"}, signal), True)
+        for bad_version in ("null", "", "has space", 123, None):
+            with self.subTest(bad_version=bad_version):
+                self.assertIs(cli._signal_outcome_consumes(
+                    {"state": "idle", "version_id": bad_version,
+                     "sha256": "b" * 64}, signal), False)
 
     def _advancing_signaler(self, s3, local, box):
         return poll_signal.PollSignaler(
@@ -1291,11 +1323,16 @@ class SignalPathTriggerTests(unittest.TestCase):
                 self.assertEqual(builds, [])
                 self.assertEqual(executions, [])
 
-    def test_poll_level_invalid_quarantined_consumes_signal(self):
-        # BAJO-2: a poll-level invalid slot (no operation_id) whose
-        # quarantine_invalid succeeds propagates quarantined=True and
-        # consumes the signal like idle; a re-fire then no-ops before
-        # any new S3 client, and nothing executes or is claimed.
+    def test_poll_level_invalid_same_version_rearms_signal(self):
+        # BAJO-2 + ALTA-3: a poll-level invalid slot (no
+        # operation_id) whose quarantine_invalid succeeds
+        # propagates quarantined=True, but the mutated object
+        # carries the SAME VersionId as the signal with a discordant
+        # digest: that is neither processing of this signal (digest
+        # differs) nor proven replacement (version equal), so the
+        # signal is NOT consumed -- the rearm is preserved and a
+        # re-fire polls again instead of no-op'ing. Nothing
+        # executes or is claimed either way.
         root = Path(tempfile.mkdtemp())
         s3 = FakeS3()
         publish(s3, operation())
@@ -1321,17 +1358,19 @@ class SignalPathTriggerTests(unittest.TestCase):
         self.assertEqual(len(list((root / "quarantine").iterdir())), 1)
         self.assertNotIn(slot.claim_key(HOST, OP), s3.objects)
         self.assertNotIn(slot.receipt_key(HOST, OP), s3.objects)
-        self.assertTrue(make_local(root).signal_consumed(signal))
-        # Same signal re-fired: pre-session no-op, no new client build.
+        self.assertFalse(make_local(root).signal_consumed(signal))
+        # Same signal re-fired: NOT a pre-session no-op -- the
+        # executor builds a client and polls the invalid slot
+        # again (its quarantine re-accredits the same pair).
         code, rows = self._run_executor_poll(
             root, s3, clock, executions, builds, narrowed_policies)
         self.assertEqual(code, 0)
-        self.assertEqual(rows, [{
-            "state": "skipped", "reason": "signal-already-consumed",
-            "operation_id": OP, "executed": False}])
+        self.assertEqual(rows[0]["state"], "invalid")
+        self.assertIs(rows[0]["quarantined"], True)
         self.assertEqual(executions, [])
-        self.assertEqual(len(builds), 1)
+        self.assertEqual(len(builds), 2)
         self.assertEqual(narrowed_policies, [])
+        self.assertFalse(make_local(root).signal_consumed(signal))
 
     def test_corrupt_consumed_mark_without_signal_fails_closed(self):
         # BAJO-3: with no signal file, a corrupt consumed-signal mark
@@ -3153,7 +3192,13 @@ class SignerAccreditationDocTests(unittest.TestCase):
         self.assertIn("SYNOPSIS", section[:json_at])
         self.assertIn("grep -Eq '(^|[ [])--no-crl-dp-revocation-enabled([] ]|$)'",
                       section)
-        self.assertNotIn("[[:space:]]", section)
+        # ALTA (CRL): `[[:space:]]+` is allowed ONLY as the
+        # horizontal separation between awk section-header words
+        # (with `exit` at the first such header); the grep token
+        # delimiters stay literal space/brackets/EOL.
+        self.assertIn("[[:space:]]+", section)
+        self.assertIn("{exit}", section)
+        self.assertNotIn("grep -Eq '(^|[[:space:]])", section)
         self.assertNotIn("[[:space:]\\[]", section)
         # ANSI normalization (AWS CLI 2.43.7 on WSL emits escapes
         # even redirected) with its rc checked directly, before the
@@ -3275,6 +3320,25 @@ class SignerAccreditationDocTests(unittest.TestCase):
                 "aws rolesanywhere create-trust-anchor "
                 "[--no-crl-dp-revocation-enabled]"],
             ).replace(b"DESCRIPTION", b"GLOBAL OPTIONS"), "0", ""),
+            # ALTA (CRL): a header whose words are separated by a
+            # tab or multiple spaces still terminates the section
+            # (exit at the FIRST posterior header), and a second
+            # SYNOPSIS heading never reopens the extraction.
+            ("token-after-tab-separated-header", help_text(
+                ["aws rolesanywhere create-trust-anchor [--name]"],
+                "--no-crl-dp-revocation-enabled\n"
+            ).replace(b"DESCRIPTION", b"GLOBAL\tOPTIONS"), "1", "STOP"),
+            ("token-after-multi-space-header", help_text(
+                ["aws rolesanywhere create-trust-anchor [--name]"],
+                "--no-crl-dp-revocation-enabled\n"
+            ).replace(b"DESCRIPTION", b"SEE  ALSO"), "1", "STOP"),
+            ("token-before-tab-separated-header", help_text([
+                "aws rolesanywhere create-trust-anchor "
+                "[--no-crl-dp-revocation-enabled]"],
+            ).replace(b"DESCRIPTION", b"SEE\tALSO"), "0", ""),
+            ("second-synopsis-does-not-reopen", help_text(
+                ["aws rolesanywhere create-trust-anchor [--name]"],
+                "SYNOPSIS\n--no-crl-dp-revocation-enabled\n"), "1", "STOP"),
         ]
         for label, raw, expected_rc, marker in cases:
             with self.subTest(case=label):
@@ -3849,16 +3913,71 @@ class SsmMeterTests(unittest.TestCase):
                 {"type": "IAMUser", "userName": "someone"})),
             source="ssm.amazonaws.com")
         self.assertEqual(len(events), 1)
+        # ALTA-4: attributable identities pass per type -- an
+        # actor/session identifier for user/role types; account
+        # alone only for AWSAccount/AWSService, where account+type
+        # identify the actor.
+        for identity in (
+                {"type": "AssumedRole", "principalId": "APRINCIPAL"},
+                {"type": "AssumedRole",
+                 "arn": "arn:aws:sts::123456789012:assumed-role/R/s"},
+                {"type": "Root", "principalId": "123456789012",
+                 "accountId": "123456789012"},
+                {"type": "FederatedUser", "userName": "someone"},
+                {"type": "WebIdentityUser", "userName": "subject-1"},
+                {"type": "AWSAccount", "accountId": "123456789012"},
+                {"type": "AWSService", "accountId": "123456789012"}):
+            with self.subTest(identity=identity["type"]):
+                events, _token = meter.parse_cloudtrail_page(
+                    page(with_identity(identity)),
+                    source="ssm.amazonaws.com")
+                self.assertEqual(len(events), 1)
+        events, _token = meter.parse_cloudtrail_page(
+            page(with_inner_resources(
+                [{"ARN": "arn:aws:ssm:us-east-1:123456789012:instance/mi-1",
+                  "type": "AWS::SSM::Instance",
+                  "accountId": "123456789012"}])),
+            source="ssm.amazonaws.com")
+        self.assertEqual(len(events), 1)
         unattributable = [
             with_identity({"type": "SomethingUnknown",
                            "principalId": "P1", "accountId": "123456789012"}),
             with_identity({"type": "Mystery"}),
             with_identity({"type": "AssumedRole"}),
             with_identity({"type": "IAMUser", "accountId": 123456789012}),
+            with_identity({"type": "AssumedRole",
+                           "principalId": "APRINCIPAL",
+                           "accessKeyId": 123456789012}),
+            # ALTA-4: accountId alone does not identify the actor
+            # or session of a user/role type.
+            with_identity({"type": "AssumedRole",
+                           "accountId": "765761474007"}),
+            with_identity({"type": "Root", "accountId": "765761474007"}),
+            with_identity({"type": "IAMUser",
+                           "accountId": "765761474007"}),
+            with_identity({"type": "FederatedUser",
+                           "accountId": "765761474007"}),
+            with_identity({"type": "WebIdentityUser",
+                           "accountId": "765761474007"}),
             dict(base, Resources=[{"ResourceType": "AWS::SSM::Instance",
                                    "ResourceName": 123}]),
             with_inner_resources(
                 [{"ARN": 123, "type": "AWS::SSM::Instance"}]),
+            # ALTA-4: internal Resources -- EVERY member present
+            # must be a clean token inside the inner schema; a
+            # valid ARN beside a numeric/invented member blocks.
+            with_inner_resources(
+                [{"ARN": "arn:aws:ssm:us-east-1:123456789012:instance/mi-1",
+                  "accountId": 123456789012}]),
+            with_inner_resources(
+                [{"ARN": "arn:aws:ssm:us-east-1:123456789012:instance/mi-1",
+                  "extra": 123}]),
+            with_inner_resources(
+                [{"ARN": "arn:aws:ssm:us-east-1:123456789012:instance/mi-1",
+                  "type": "AWS::SSM::Instance", "surprise": "x"}]),
+            with_inner_resources(
+                [{"ResourceType": "AWS::SSM::Instance",
+                  "ResourceName": "mi-1"}]),
         ]
         for index, event in enumerate(unattributable):
             with self.subTest(case=index):

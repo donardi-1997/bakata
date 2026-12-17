@@ -428,11 +428,21 @@ class LocalState:
                 _entry_fields() - {"schema"}, _entry_fields()):
             raise StateInvalid("invalid-entry-record")
         clean = dict(row, schema=ENTRY_SCHEMA)
+        _validate_entry_row(clean, operation_id)
         self._durable_create(self._operation_path("consumed", operation_id), clean)
 
     def read_consumed(self, operation_id):
-        return self._row(self._operation_path("consumed", operation_id),
-                         ENTRY_SCHEMA, _entry_fields())
+        row = self._row(self._operation_path("consumed", operation_id),
+                        ENTRY_SCHEMA, _entry_fields())
+        if row is None:
+            return None
+        # A present-but-malformed entry is invalid custody, never a
+        # usable mark and never absence: every value is type-checked
+        # (bool is not int) and the row must name the operation in
+        # its custody filename. Callers map StateInvalid to pending
+        # without consulting any alternative source or opening a claim.
+        _validate_entry_row(row, operation_id)
+        return row
 
     def consumed(self, operation_id):
         path = self._operation_path("consumed", operation_id)
@@ -448,21 +458,63 @@ class LocalState:
             raise StateInvalid("invalid-entry-mark")
         return True
 
-    def quarantine(self, reason, *, version_id=None, sha256=None, at=None):
-        """Create-only, deduplicated by version/hash. Never rewrites or deletes."""
+    def quarantine(self, reason, *, version_id=None, sha256=None, at=None,
+                   object_class=None):
+        """Create-only, deduplicated by class + version + digest pair.
+
+        The record identity covers the object class, the reason, the
+        VersionId and the digest: two versions of identical bytes (or
+        the same pair under another class) are distinct records. A
+        duplicate is admitted (``False``) only after the existing row
+        has been read back, shown to accredit exactly this
+        class/version/digest pair, and file+directory fsynced; any
+        other duplicate raises StateInvalid (pending), never a silent
+        "already quarantined" for a pair this row does not prove.
+        Returns True when created, False when an accredited duplicate
+        already existed.
+        """
         _reason(reason)
         if sha256 is not None and not envelope._matches(sha256, envelope.HEX64):
             raise StateInvalid("invalid-quarantine-digest")
         if version_id is not None:
-            envelope.opaque_version(version_id)
-        identity = sha256 or hashlib.sha256(
-            envelope.canonical({"reason": reason, "version_id": version_id})).hexdigest()
-        row = {"schema": QUARANTINE_SCHEMA, "reason": reason,
-               "version_id": version_id, "sha256": sha256,
-               "recorded_at": (at or dt.datetime.now(dt.timezone.utc)).isoformat()}
+            try:
+                envelope.opaque_version(version_id)
+            except envelope.Invalid:
+                raise StateInvalid("invalid-quarantine-version") from None
+        obj_class = object_class or (
+            "receipt" if reason == "invalid-receipt-object" else "slot")
+        if obj_class not in ("slot", "receipt"):
+            raise StateInvalid("invalid-quarantine-class")
+        identity = hashlib.sha256(envelope.canonical({
+            "object_class": obj_class, "reason": reason,
+            "sha256": sha256, "version_id": version_id})).hexdigest()
+        if at is None:
+            recorded_at = dt.datetime.now(dt.timezone.utc).isoformat()
+        elif isinstance(at, dt.datetime):
+            recorded_at = at.isoformat()
+        elif isinstance(at, str):
+            try:
+                envelope._stamp(at, "recorded-at")
+            except envelope.Invalid:
+                raise StateInvalid("invalid-quarantine-record") from None
+            recorded_at = at
+        else:
+            raise StateInvalid("invalid-quarantine-record")
+        row = {"schema": QUARANTINE_SCHEMA, "object_class": obj_class,
+               "reason": reason, "version_id": version_id, "sha256": sha256,
+               "recorded_at": recorded_at}
+        path = self.root / "quarantine" / (identity + ".json")
         try:
-            self._durable_create(self.root / "quarantine" / (identity + ".json"), row)
+            self._durable_create(path, row)
         except AlreadyConsumed:
+            existing = self._row(path, QUARANTINE_SCHEMA, _quarantine_fields())
+            if (existing is None
+                    or existing.get("object_class") != obj_class
+                    or existing.get("reason") != reason
+                    or existing.get("version_id") != version_id
+                    or existing.get("sha256") != sha256):
+                raise StateInvalid("invalid-quarantine-record")
+            self._fsync_existing_file(path)
             return False
         return True
 
@@ -583,21 +635,24 @@ class LocalState:
         return self.root / "consumed" / (
             "effect-" + operation_id + ".confirmed.json")
 
-    # Visibility is not durability (ALTA-2): a record file becomes
-    # visible the moment it is created, long before its fsyncs
-    # complete and even if they then fail. A confirmed record is
-    # therefore created in two ordered phases: (1) the record file
-    # itself, file-fsynced and directory-fsynced; only then
-    # (2) a confirmation file naming the same record, itself
-    # file- and directory-fsynced. Visibility of the confirmation
-    # proves phase 1 completed (phase 2 starts only after it), so
-    # another process may recover True from a confirmed record
-    # even if a crash then loses the confirmation (which only
-    # degrades the answer to unknown, never to a false True). A
-    # visible record WITHOUT its confirmation -- the writer crashed
-    # or failed between the phases -- is unconfirmed custody:
+    # Visibility is not durability (ALTA-1/2): a record file
+    # becomes visible the moment it is created, long before its
+    # fsyncs complete and even if they then fail, and a
+    # confirmation file renamed into place is likewise visible
+    # before its directory fsync completes. A confirmed record
+    # therefore takes three ordered steps: (1) the record file,
+    # file- and directory-fsynced; (2) the confirmation, published
+    # from a synced temp (file fsync, rename under the caller's
+    # guard, directory fsync); (3) the record durably replaced
+    # with the confirmation's digest, registering that step (2)
+    # completed. Readers accept a mark only when step (3)
+    # registered exactly this confirmation AND they have verified
+    # synchronization themselves (file+directory fsync of record
+    # and confirmation); a visible record/confirmation pair from a
+    # writer that failed between steps is unconfirmed custody:
     # readers raise StateInvalid, which callers map to the unknown
-    # (None) diagnostic, never to True.
+    # (None) diagnostic, never to True/False, until a writer retry
+    # under the guard completes all three steps.
     def _fsync_existing_file(self, path):
         try:
             # O_RDWR: fsync on a read-only descriptor is rejected
@@ -620,42 +675,112 @@ class LocalState:
         except OSError:
             raise StateInvalid("local-custody-failed") from None
 
-    def _create_confirmed(self, path, row, confirmed_path, confirmed_row):
-        """Create ``row`` durably, then its confirmation durably.
+    def _record_row(self, path, schema):
+        """Effect record row, allowing the pre-acceptance shape.
 
+        Phase 1 rows carry only schema/operation/recorded_at; the
+        accepted row additionally carries ``confirmation_sha256``,
+        the digest of the confirmation file, written only after the
+        confirmation was published from a synced temp and its
+        directory fsynced. Any other shape is invalid custody.
+        """
+        raw = self._read(path)
+        if raw is None:
+            return None
+        try:
+            row = envelope.json_object(raw)
+        except envelope.Invalid:
+            raise StateInvalid("invalid-effect-mark") from None
+        base = {"schema", "operation_id", "recorded_at"}
+        if row.get("schema") != schema \
+                or set(row) not in (base, base | {"confirmation_sha256"}):
+            raise StateInvalid("invalid-effect-mark")
+        try:
+            canonical = envelope.canonical(row)
+        except envelope.Invalid:
+            raise StateInvalid("invalid-effect-mark") from None
+        if canonical != raw:
+            raise StateInvalid("invalid-effect-mark")
+        if not envelope._matches(row.get("operation_id"), envelope.HEX64):
+            raise StateInvalid("invalid-effect-mark")
+        if "confirmation_sha256" in row and not envelope._matches(
+                row.get("confirmation_sha256"), envelope.HEX64):
+            raise StateInvalid("invalid-effect-mark")
+        try:
+            envelope._stamp(row.get("recorded_at"), "recorded-at")
+        except envelope.Invalid:
+            raise StateInvalid("invalid-effect-mark") from None
+        return row
+
+    def _publish_confirmation(self, confirmed_path, confirmed_row):
+        """Publish the confirmation from a synced temp, or verify it.
+
+        A pre-existing confirmation is never trusted merely for
+        being readable: it must equal the expected row and be
+        file+directory fsynced here (under the caller's guard)
+        before it counts. A new confirmation goes through the
+        durable replace primitive: temp file fsynced before the
+        rename, rename, then directory fsync -- a failed file fsync
+        leaves no final confirmation at all, and a failed directory
+        fsync leaves a visible file the record does not yet accept.
+        """
+        fields = ("schema", "operation_id", "recorded_at")
+        existing = self._row(confirmed_path, confirmed_row["schema"], fields)
+        if existing is not None:
+            if existing != confirmed_row:
+                raise StateInvalid("invalid-effect-mark")
+            self._fsync_existing_file(confirmed_path)
+            return
+        self._durable_replace(confirmed_path, confirmed_row)
+
+    def _create_confirmed(self, path, row, confirmed_path, confirmed_row):
+        """Create ``row`` durably, confirm it, then register acceptance.
+
+        Three ordered steps, all before success is reported:
+        (1) the record, file+directory fsynced; (2) the
+        confirmation, published from a synced temp (file fsync,
+        rename under the serialization the caller holds, directory
+        fsync); (3) the record is durably replaced with the
+        confirmation's SHA-256, registering that step (2) completed.
         Returns True when the record was created by this call,
         False when an equivalent record already existed (its
-        confirmation is then completed/verified). Any fsync or
-        custody failure raises StateInvalid and confirms nothing.
+        confirmation/acceptance is then completed/verified). Any
+        fsync or custody failure raises StateInvalid and the mark
+        stays unaccepted: readers answer unknown, never True/False.
         """
         try:
             self._durable_create(path, row)
             created = True
+            effective = dict(row)
         except AlreadyConsumed:
             created = False
-            effective = self._row(path, row["schema"], tuple(row))
+            effective = self._record_row(path, row["schema"])
             if effective is None or effective.get("operation_id") \
                     != row.get("operation_id"):
                 raise StateInvalid("invalid-effect-mark")
             # Phase 1 for a pre-existing visible record: make the
-            # record itself durable before any confirmation can
-            # become visible.
+            # record itself durable before any confirmation counts.
             self._fsync_existing_file(path)
             confirmed_row = dict(
                 confirmed_row, recorded_at=effective["recorded_at"])
-        try:
-            self._durable_create(confirmed_path, confirmed_row)
-        except AlreadyConsumed:
-            existing = self._row(confirmed_path,
-                                 confirmed_row["schema"], tuple(confirmed_row))
-            if existing != confirmed_row:
-                raise StateInvalid("invalid-effect-mark")
+        self._publish_confirmation(confirmed_path, confirmed_row)
+        digest = hashlib.sha256(envelope.canonical(confirmed_row)).hexdigest()
+        if effective.get("confirmation_sha256") != digest:
+            accepted = {
+                "schema": effective["schema"],
+                "operation_id": effective["operation_id"],
+                "recorded_at": effective["recorded_at"],
+                "confirmation_sha256": digest}
+            self._durable_replace(path, accepted)
+        else:
+            self._fsync_existing_file(path)
+            self._fsync_existing_file(confirmed_path)
         return created
 
     def _read_confirmed(self, path, confirmed_path, schema,
                         confirmed_schema):
         fields = ("schema", "operation_id", "recorded_at")
-        row = self._row(path, schema, fields)
+        row = self._record_row(path, schema)
         if row is None:
             return None
         confirmed = self._row(confirmed_path, confirmed_schema, fields)
@@ -667,7 +792,65 @@ class LocalState:
         if (confirmed.get("operation_id") != row.get("operation_id")
                 or confirmed.get("recorded_at") != row.get("recorded_at")):
             raise StateInvalid("invalid-effect-mark")
+        # Visibility is not acceptance: only a record that registers
+        # the confirmation's digest -- written after the
+        # confirmation's own file+directory fsyncs completed --
+        # counts, and even then only after this reader has verified
+        # synchronization by fsyncing record, confirmation and
+        # directory itself. A doubtful publication (writer fsync
+        # failed at any step) stays unknown until a writer retry
+        # under the guard completes and syncs all three.
+        digest = row.get("confirmation_sha256")
+        if (not envelope._matches(digest, envelope.HEX64)
+                or digest != hashlib.sha256(
+                    envelope.canonical(confirmed)).hexdigest()):
+            raise StateInvalid("unconfirmed-effect-mark")
+        self._fsync_existing_file(path)
+        self._fsync_existing_file(confirmed_path)
         return row
+
+    def complete_effect_marks(self, operation_id):
+        """Complete a doubtful confirmed-mark publication, if any.
+
+        Called by the runtime sealing path (under the local guard)
+        when the diagnostic reads unknown purely because a previous
+        writer failed between phases: the visible record's
+        confirmation/acceptance is finished and synced here before
+        anything is sealed. Returns True when a mark existed and is
+        now fully confirmed, False when neither mark exists. A
+        corrupt or contradictory custody raises StateInvalid.
+        """
+        effect_row = self._record_row(
+            self._effect_path(operation_id), EFFECT_SCHEMA)
+        none_row = self._record_row(
+            self._effect_none_path(operation_id), EFFECT_NONE_SCHEMA)
+        if effect_row is not None and none_row is not None:
+            raise StateInvalid("invalid-effect-mark")
+        if effect_row is not None:
+            if effect_row.get("operation_id") != operation_id:
+                raise StateInvalid("invalid-effect-mark")
+            self._create_confirmed(
+                self._effect_path(operation_id),
+                {"schema": EFFECT_SCHEMA, "operation_id": operation_id,
+                 "recorded_at": effect_row["recorded_at"]},
+                self._effect_confirmed_path(operation_id),
+                {"schema": EFFECT_CONFIRMED_SCHEMA,
+                 "operation_id": operation_id,
+                 "recorded_at": effect_row["recorded_at"]})
+            return True
+        if none_row is not None:
+            if none_row.get("operation_id") != operation_id:
+                raise StateInvalid("invalid-effect-none-mark")
+            self._create_confirmed(
+                self._effect_none_path(operation_id),
+                {"schema": EFFECT_NONE_SCHEMA, "operation_id": operation_id,
+                 "recorded_at": none_row["recorded_at"]},
+                self._effect_none_confirmed_path(operation_id),
+                {"schema": EFFECT_NONE_CONFIRMED_SCHEMA,
+                 "operation_id": operation_id,
+                 "recorded_at": none_row["recorded_at"]})
+            return True
+        return False
 
     def record_effect(self, operation_id, recorded_at):
         _stamp_string(recorded_at)
@@ -910,6 +1093,41 @@ def _validate_consumed_signal_row(row):
         envelope._stamp(row.get("consumed_at"), "time")
     except envelope.Invalid:
         raise StateInvalid("invalid-consumed-signal-record") from None
+
+
+def _validate_entry_row(row, operation_id):
+    """Full type/identity validation of a consumed entry mark.
+
+    Every value is checked with exact types (``bool`` is not an
+    ``int`` for epoch/sequence), identifiers, versions and digests
+    must be well-formed, ``marked_at`` must be a canonical stamp,
+    and the row must name the operation of its custody filename.
+    Any failure is StateInvalid: a present-but-malformed entry is
+    pending custody, never absence and never a usable binding.
+    """
+    if row.get("operation_id") != operation_id \
+            or not envelope._matches(row.get("operation_id"), envelope.HEX64) \
+            or not envelope._matches(row.get("nonce"), envelope.HEX64) \
+            or not envelope._matches(row.get("host_id"), envelope.HOST_ID):
+        raise StateInvalid("invalid-entry-mark")
+    for name in ("slot_sha256", "claim_sha256", "approval_sha256"):
+        if not envelope._matches(row.get(name), envelope.HEX64):
+            raise StateInvalid("invalid-entry-mark")
+    try:
+        envelope.positive(row.get("host_epoch"), "host-epoch")
+        envelope.positive(row.get("sequence"), "sequence")
+        envelope.opaque_version(row.get("slot_version_id"))
+        envelope.opaque_version(row.get("claim_version_id"))
+        envelope.opaque_version(row.get("approval_version_id"))
+        envelope._stamp(row.get("marked_at"), "marked-at")
+    except envelope.Invalid:
+        raise StateInvalid("invalid-entry-mark") from None
+
+
+def _quarantine_fields():
+    return frozenset((
+        "schema", "object_class", "reason", "version_id", "sha256",
+        "recorded_at"))
 
 
 def _entry_fields():

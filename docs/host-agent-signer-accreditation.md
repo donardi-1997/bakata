@@ -193,12 +193,18 @@ sed -e 's/\x1b\[[0-9;:]*[A-Za-z]//g' \
 # token completo debe aparecer delimitado por espacio literal, fin
 # de línea o corchetes de la sinopsis; ni barra invertida, ni
 # tabulador, ni un sufijo (`--no-crl-dp-revocation-enabled-extra`)
-# valen. La extracción termina en el PRIMER encabezado de sección
-# siguiente, sea cual sea (DESCRIPTION, OPTIONS, EXAMPLES, GLOBAL
-# OPTIONS, SEE ALSO u otro): una línea posterior formada solo por
-# palabras en mayúsculas es un encabezado, sin lista cerrada.
-awk '/^SYNOPSIS[ ]*$/{in_syn=1; next}
-     in_syn && /^[A-Z][A-Z0-9_-]*([ ][A-Z][A-Z0-9_-]*)*[ ]*$/{in_syn=0}
+# valen (el grep conserva sus delimitadores literales; el
+# `[[:space:]]+` de abajo es solo la separación entre palabras de
+# un ENCABEZADO, nunca un delimitador del token). La extracción
+# termina con `exit` en el PRIMER encabezado de sección siguiente,
+# sea cual sea (DESCRIPTION, OPTIONS, EXAMPLES, GLOBAL OPTIONS,
+# SEE ALSO u otro), con separación horizontal variable entre sus
+# palabras (espacios o tabuladores): una línea posterior formada
+# solo por palabras en mayúsculas es un encabezado, sin lista
+# cerrada, y ni siquiera un segundo `SYNOPSIS` posterior reabre
+# la extracción.
+awk '/^SYNOPSIS[[:space:]]*$/{in_syn=1; next}
+     in_syn && /^[A-Z][A-Z0-9_-]*([[:space:]]+[A-Z][A-Z0-9_-]*)*[[:space:]]*$/{exit}
      in_syn' /tmp/bakata-ta-help.clean.txt > /tmp/bakata-ta-synopsis.txt || {
   echo "STOP: no se pudo extraer la SINOPSIS de create-trust-anchor help"
   exit 1
@@ -412,13 +418,25 @@ la atestación falta, expiró o no coincide, se aborta sin `put`. La
 evidencia previa se conserva siempre en el expediente
 (`DENY_EVIDENCE_DIR` absoluto, fuera de Git, **nuevo y exclusivo**:
 privado `0700`, creado con `mkdir` sin `-p` antes del primer
-`get` —si ya existe, se aborta sin reutilizarlo—): snapshot inicial
+`get` —si ya existe, se aborta sin reutilizarlo—). El destino se
+resuelve con `realpath` y se valida **antes de crear el
+expediente**: si la ruta resuelta cae dentro de un
+worktree/directorio Git (cualquier ancestro con `.git`), se
+aborta sin crear nada ni llamar a AWS; la ruta absoluta sola no
+basta. Snapshot inicial
 + su hash, relectura pre-put + su hash, merged y readback quedan en
 ese directorio al terminar — ningún `trap` los borra; los destinos
-de evidencia (inicial, merged, relectura y readback) se reservan
-antes del `put` y se recotejan justo antes de él, así que un
-destino no reservable aborta antes de mutar nada; si el
-directorio no puede crearse/conservarse, se aborta sin `put`. La acreditación
+de evidencia (inicial, merged, relectura y readback) **y sus
+ficheros de hash** se reservan en exclusiva (`O_EXCL`, vía
+`noclobber`) antes del primer `get` y se recotejan justo antes
+del `put`, así que un destino no reservable aborta antes de
+mutar nada; si el directorio no puede crearse/conservarse, se
+aborta sin `put`. Cada reconfirmación coteja la **copia conservada
+del hash en el expediente** (nunca solo el hash en memoria de la
+captura) junto con los bytes, la identidad y la vigencia, y ese
+cotejo de la atestación es el **último control antes del `put`**;
+si tras el `put` el readback no puede acreditarse (hash o copia
+del hash no conservables), el resultado es DESCONOCIDO sin PASS. La acreditación
 offline que se guarda en el expediente
 (fuera de Git) es: (a) la atestación del propietario (nombre/rol,
 ticket, inicio/fin UTC, freeze IaC confirmado), (b) el snapshot
@@ -510,10 +528,14 @@ except Exception:
 PY
 }
 check_freeze_attestation() {
+  # El hash esperado se lee de la COPIA CONSERVADA en el expediente
+  # (freeze-attestation.json.sha256), nunca de la variable en
+  # memoria de la captura: si la copia conservada se altera, la
+  # reconfirmación falla aunque los bytes sigan intactos.
   python3 - "$WORK/freeze-attestation.json" \
       "$DENY_FREEZE_ATTESTATION_FILE" "$BUCKET" \
       "$DENY_WINDOW_OWNER" "$DENY_WINDOW_TICKET" \
-      "$DENY_FREEZE_ATTESTATION_SHA256" <<'PY' || return 1
+      "$WORK/freeze-attestation.json.sha256" <<'PY' || return 1
 import datetime as dt, hashlib, json, sys
 
 def _no_duplicates(pairs):
@@ -527,7 +549,13 @@ def _no_duplicates(pairs):
 try:
     snapshot_raw = open(sys.argv[1], "rb").read()
     origin_raw = open(sys.argv[2], "rb").read()
-    expected = sys.argv[6]
+    conserved = open(sys.argv[6], "r", encoding="utf-8").read().split()
+    if not conserved:
+        sys.exit(1)
+    expected = conserved[0]
+    if (len(expected) != 64
+            or any(ch not in "0123456789abcdef" for ch in expected)):
+        sys.exit(1)
     if (hashlib.sha256(snapshot_raw).hexdigest() != expected
             or hashlib.sha256(origin_raw).hexdigest() != expected):
         sys.exit(1)
@@ -552,6 +580,28 @@ except Exception:
     sys.exit(1)
 PY
 }
+# El DESTINO se resuelve y valida ANTES de crear el expediente:
+# realpath de DENY_EVIDENCE_DIR (y del fichero de atestación)
+# fuera de todo worktree/directorio Git -- cualquier ancestro
+# resuelto con `.git` aborta sin crear el expediente y sin
+# ninguna llamada; una ruta absoluta dentro del checkout no vale.
+python3 - "$DENY_EVIDENCE_DIR" "$DENY_FREEZE_ATTESTATION_FILE" <<'PY'
+import os, pathlib, sys
+
+def _inside_git_worktree(raw):
+    resolved = pathlib.Path(os.path.realpath(raw))
+    return any((ancestor / ".git").exists()
+               for ancestor in [resolved, *resolved.parents])
+
+for raw in sys.argv[1:]:
+    if not os.path.isabs(raw) or _inside_git_worktree(raw):
+        sys.exit(1)
+PY
+validation_rc=$?
+if [ "$validation_rc" -ne 0 ]; then
+  echo "STOP: DENY_EVIDENCE_DIR o la atestación de freeze resuelve dentro de un worktree/directorio Git (o no es absoluta); abortar antes de crear el expediente, cero puts"
+  exit 1
+fi
 # El expediente es NUEVO, privado y exclusivo de este intento: se
 # crea con mkdir SIN -p (falla si ya existe: un directorio previo
 # jamás se reutiliza) y modo 0700, fuera de Git. La evidencia debe
@@ -578,8 +628,12 @@ printf '%s' "$DENY_FREEZE_ATTESTATION_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
   echo "STOP: hash de la atestación de freeze capturada no es 64 hex; abortar antes del primer get, cero puts"
   exit 1
 }
-echo "atestación de freeze conservada sha256=$DENY_FREEZE_ATTESTATION_SHA256" > "$WORK/freeze-attestation.json.sha256" || {
-  echo "STOP: no se pudo conservar el hash de la atestación de freeze; abortar antes del primer get, cero puts"
+# La copia conservada del hash nace en exclusiva (O_EXCL vía
+# noclobber) en formato sha256sum: es la referencia que cotejan
+# todas las reconfirmaciones posteriores.
+(set -C; printf '%s  %s\n' "$DENY_FREEZE_ATTESTATION_SHA256" \
+  "$WORK/freeze-attestation.json" > "$WORK/freeze-attestation.json.sha256") || {
+  echo "STOP: no se pudo conservar en exclusiva el hash de la atestación de freeze; abortar antes del primer get, cero puts"
   exit 1
 }
 check_freeze_attestation || {
@@ -587,12 +641,15 @@ check_freeze_attestation || {
   exit 1
 }
 # Reservar TODOS los destinos de evidencia (inicial, merged,
-# relectura y readback) AHORA, antes de cualquier lectura: si un
-# destino no puede crearse, la preparación aborta antes de mutar
-# nada; jamás se descubre tras el put.
-for evidence_file in before.json merged.json before-reread.json after.json; do
-  : > "$WORK/$evidence_file" || {
-    echo "STOP: destino de evidencia $evidence_file no reservable en el expediente; abortar sin put"
+# relectura y readback) Y sus ficheros de hash AHORA, en exclusiva
+# (O_EXCL vía noclobber: un destino preexistente jamás se trunca
+# en silencio), antes de cualquier lectura: si un destino no
+# puede crearse, la preparación aborta antes de mutar nada;
+# jamás se descubre tras el put.
+for evidence_file in before.json merged.json before-reread.json after.json \
+    before.json.sha256 before-reread.json.sha256 after.json.sha256; do
+  (set -C; : > "$WORK/$evidence_file") || {
+    echo "STOP: destino de evidencia $evidence_file no reservable en exclusiva en el expediente; abortar sin put"
     exit 1
   }
 done
@@ -666,8 +723,29 @@ printf '%s' "$REREAD_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
   echo "STOP: hash de la relectura pre-put no es 64 hex; abortar sin put"
   exit 1
 }
-[ "$REREAD_SHA256" = "$BEFORE_SHA256" ] || {
-  echo "STOP: hash pre-put difiere del snapshot inicial; abortar sin put"
+# La relectura se coteja contra la COPIA CONSERVADA del hash en
+# el expediente (before.json.sha256), no solo contra la variable
+# en memoria: la copia se recoteja a su vez contra el snapshot
+# conservado antes de autorizar nada.
+read -r CONSERVED_BEFORE_SHA256 _before_rest < "$WORK/before.json.sha256" || {
+  echo "STOP: no se pudo leer la copia conservada del hash del snapshot inicial; abortar sin put"
+  exit 1
+}
+printf '%s' "$CONSERVED_BEFORE_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
+  echo "STOP: la copia conservada del hash del snapshot inicial no es 64 hex; abortar sin put"
+  exit 1
+}
+before_recheck_out=$(sha256sum -- "$WORK/before.json") || {
+  echo "STOP: sha256sum de recotejo del snapshot inicial falló; abortar sin put"
+  exit 1
+}
+BEFORE_RECHECK_SHA256=${before_recheck_out%% *}
+[ "$BEFORE_RECHECK_SHA256" = "$CONSERVED_BEFORE_SHA256" ] || {
+  echo "STOP: la copia conservada del hash no coteja con el snapshot inicial conservado; abortar sin put"
+  exit 1
+}
+[ "$REREAD_SHA256" = "$CONSERVED_BEFORE_SHA256" ] || {
+  echo "STOP: hash pre-put difiere de la copia conservada del snapshot inicial; abortar sin put"
   exit 1
 }
 printf '%s  %s\n' "$REREAD_SHA256" "$WORK/before-reread.json" \
@@ -676,25 +754,29 @@ printf '%s  %s\n' "$REREAD_SHA256" "$WORK/before-reread.json" \
   exit 1
 }
 echo "pre-put sin deriva: snapshot==relectura sha256=$BEFORE_SHA256"
-# Reconfirmar la atestación de freeze JUSTO antes del put: la
-# ventana pudo expirar o perderse entre la relectura y la escritura,
-# y el fichero origen pudo sustituirse por OTRA atestación válida
-# para el mismo bucket/propietario/ticket. Solo la atestación ÚNICA
-# conservada al abrir la ventana (bytes+hash idénticos en snapshot
-# y origen, ventana aún vigente) autoriza el put.
-check_freeze_attestation || {
-  echo "STOP: reconfirmación pre-put de la atestación de freeze falló (expirada, desvinculada o sustituida por otra distinta a la conservada); abortar sin put"
-  exit 1
-}
-# Recotejar que cada destino reservado sigue siendo un fichero
-# regular escribible: si alguno dejó de serlo (p. ej. el destino
-# del readback), la preparación aborta ANTES de mutar, jamás tras.
-for evidence_file in before.json merged.json before-reread.json after.json; do
+# Recotejar que cada destino reservado (evidencia y hashes) sigue
+# siendo un fichero regular escribible: si alguno dejó de serlo
+# (p. ej. el destino del readback), la preparación aborta ANTES
+# de mutar, jamás tras.
+for evidence_file in before.json merged.json before-reread.json after.json \
+    before.json.sha256 before-reread.json.sha256 after.json.sha256; do
   [ -f "$WORK/$evidence_file" ] && [ -w "$WORK/$evidence_file" ] || {
     echo "STOP: destino de evidencia $evidence_file ya no es reservable (no es fichero regular escribible); abortar sin put"
     exit 1
   }
 done
+# Reconfirmar la atestación de freeze como ÚLTIMO control antes
+# del put: la ventana pudo expirar o perderse entre la relectura
+# y la escritura, y el fichero origen pudo sustituirse por OTRA
+# atestación válida para el mismo bucket/propietario/ticket.
+# Solo la atestación ÚNICA conservada al abrir la ventana
+# (bytes+copia conservada del hash idénticos en snapshot y
+# origen, identidad y ventana aún vigentes) autoriza el put, y
+# ningún control queda entre esta reconfirmación y la escritura.
+check_freeze_attestation || {
+  echo "STOP: reconfirmación pre-put de la atestación de freeze falló (expirada, desvinculada o sustituida por otra distinta a la conservada); abortar sin put"
+  exit 1
+}
 aws s3api put-bucket-policy --bucket "$BUCKET" \
   --policy "file://$WORK/merged.json" || {
   # ACK ambiguo o fallo del put (el merge ya pasó): estado
@@ -721,17 +803,17 @@ python3 infra/host-agent/host_agent_bucket_guards.py verify \
 # El readback también queda conservado en el expediente (snapshot
 # inicial, relectura pre-put y readback: ninguno se borra).
 after_hash_out=$(sha256sum -- "$WORK/after.json") || {
-  echo "STOP: sha256sum del readback falló; la evidencia queda en $WORK pero no hay PASS"
+  echo "DESCONOCIDO: sha256sum del readback falló; el put ya ocurrió y el readback no puede acreditarse; la evidencia queda en $WORK pero no hay PASS"
   exit 1
 }
 AFTER_SHA256=${after_hash_out%% *}
 printf '%s' "$AFTER_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
-  echo "STOP: hash del readback no es 64 hex; no hay PASS"
+  echo "DESCONOCIDO: hash del readback no es 64 hex; el readback no puede acreditarse, no hay PASS"
   exit 1
 }
 printf '%s  %s\n' "$AFTER_SHA256" "$WORK/after.json" \
   > "$WORK/after.json.sha256" || {
-  echo "STOP: no se pudo conservar el hash del readback en el expediente; no hay PASS"
+  echo "DESCONOCIDO: no se pudo conservar el hash del readback en el expediente; el readback no puede acreditarse, no hay PASS"
   exit 1
 }
 # Veredicto contra la MISMA atestación conservada: identidad y
@@ -766,9 +848,12 @@ atestación de la ventana de escritor exclusivo (propietario, ticket,
 inicio/fin UTC, freeze IaC confirmado) y snapshot inicial + relectura
 pre-put con sus hashes SHA-256 coincidentes, conservados junto al
 readback (y sus tres ficheros `.sha256`) en `DENY_EVIDENCE_DIR` fuera
-de Git — la atestación única conservada (bytes+hash en el expediente)
-se comprueba antes del primer `get`, se reconfirma justo antes del
-`put` y de nuevo al emitir el veredicto del readback.
+de Git — destino resuelto con `realpath` y validado fuera de todo
+worktree Git antes de crear el expediente, destinos de evidencia y
+hashes reservados en exclusiva, y la atestación única conservada
+(bytes+copia conservada del hash en el expediente) se comprueba
+antes del primer `get`, se reconfirma como último control justo
+antes del `put` y de nuevo al emitir el veredicto del readback.
 
 ### 1.4 Perfiles Roles Anywhere 🔒
 

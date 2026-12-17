@@ -68,6 +68,7 @@ import time
 
 import host_agent_claim as claim
 import host_agent_credentials as credentials_helper
+import host_agent_envelope as envelope
 import host_agent_identity as identity
 import host_agent_observe as observe
 import host_agent_poll_signal as poll_signal
@@ -716,15 +717,16 @@ def _signal_outcome_consumes(result, signal):
     """True when one poll outcome definitively consumes ``signal``.
 
     Definitive means the outcome can never need this wake-up again: the
-    slot is now idle/suspended with its recorded identity proving
-    replacement (the signaled delivery is gone), a poll-level
+    slot is now idle/suspended with a different valid VersionId
+    proving replacement (the signaled delivery is gone), a poll-level
     invalid slot was successfully quarantined by version/hash AND
     its recorded version/digest cotejan the signal's (``invalid``
     processing of THIS signal -- the bare ``quarantined`` boolean
     alone never confirms it), an invalid/idle outcome whose
-    recorded version/digest differ from the signal's (withdrawal
-    by proven slot replacement, a distinct path from invalid
-    processing), or the signaled operation reached
+    recorded VersionId is a different valid version from the
+    signal's (withdrawal by proven slot replacement, a distinct
+    path from invalid processing; a digest-only difference on the
+    same version never proves replacement), or the signaled operation reached
     a terminal record -- a published receipt
     (``succeeded``/``failed``/receipt-bearing ``blocked``), an already
     existing receipt (``done``), or a durable quarantine by version/hash
@@ -746,45 +748,45 @@ def _signal_outcome_consumes(result, signal):
     if not isinstance(result, dict) or type(signal) is not dict:
         return False
 
-    def _proven_replacement():
-        # The outcome carries the recorded identity (version/
-        # digest) of the slot document actually read, cotejado
-        # against the signal's: at least one compared field
-        # present on both sides and differing proves the current
-        # slot is not the signaled delivery.
-        compared = differ = False
-        for field in ("version_id", "sha256"):
-            outcome_value = result.get(field)
-            signal_value = signal.get(field)
-            if outcome_value is not None and signal_value is not None:
-                compared = True
-                if outcome_value != signal_value:
-                    differ = True
-        return compared and differ
-
-    if result.get("state") in ("idle", "suspended"):
-        # Withdrawal by proven replacement ONLY: a bare state name
-        # with no recorded slot identity is no evidence at all
-        # (rearm); an identity identical to the signal's is
-        # contradictory evidence, also no consumption.
-        if result.get("version_id") is None \
-                and result.get("sha256") is None:
-            return False
-        if signal.get("version_id") is not None \
-                and signal.get("sha256") is not None \
-                and result.get("version_id") == signal.get("version_id") \
-                and result.get("sha256") == signal.get("sha256"):
+    def _valid_version(value):
+        try:
+            envelope.opaque_version(value)
+        except Exception:
             return False
         return True
+
+    def _proven_replacement():
+        # ONE replacement notion for invalid/idle/suspended: a
+        # *different valid* VersionId, accredited by the fixed-slot
+        # read that produced this outcome, cotejado against the
+        # signal's VersionId. Same version (with any digest, even a
+        # discordant one, or no digest at all) proves nothing --
+        # the slot may still hold the signaled object -- and any
+        # insufficient identity (missing/invalid version on either
+        # side) likewise keeps the rearm. Digest-only difference
+        # is never replacement.
+        outcome_version = result.get("version_id")
+        signal_version = signal.get("version_id")
+        if not _valid_version(outcome_version) \
+                or not _valid_version(signal_version):
+            return False
+        return outcome_version != signal_version
+
+    if result.get("state") in ("idle", "suspended"):
+        # Withdrawal by proven replacement ONLY (see above): bare
+        # state names, same-version identities and insufficient
+        # identities all keep the rearm.
+        return _proven_replacement()
     if result.get("state") == "invalid":
         # Confirming processing of THIS signal by invalid demands
         # the complete recorded identity: outcome version AND
         # digest equal to the signal's, with the quarantine by
-        # that version/digest actually recorded. Anything else
-        # either proves replacement (different recorded identity:
-        # the signal is withdrawn, a distinct path) or proves
-        # nothing (missing/mismatched-without-comparison identity:
-        # keep the rearm, never consume on the boolean alone).
+        # that exact pair confirmed. Anything else either proves
+        # replacement (different VALID version: the signal is
+        # withdrawn, a distinct path from processing) or proves
+        # nothing (same version with discordant/missing digest, or
+        # insufficient identity: keep the rearm, never consume on
+        # the boolean alone).
         if (signal.get("version_id") is not None
                 and signal.get("sha256") is not None
                 and result.get("version_id") == signal.get("version_id")

@@ -96,6 +96,61 @@ def _reason(state, reason, kind):
     return reason
 
 
+def _stage_pins_match(observation, operation):
+    """Every accredited stage pin cotejado against the operation.
+
+    For a successful ``release.stage`` receipt the observation is
+    the staging accreditation: release name and digest, SHA,
+    correlation, composite (digest/version/bytes), BPR pins,
+    migration-policy digest and executor-package digest must ALL
+    equal the pins in ``operation["parameters"]`` (the receipt row's
+    release name/digest are checked against the observation by
+    :func:`validate`, so this binds the row by transitivity). The
+    policy *string* is not an operation pin -- only its digest is;
+    shape validity is ``stage.validate_accreditation``.
+    """
+    if type(observation) is not dict or type(operation) is not dict:
+        return False
+    params = operation.get("parameters")
+    if type(params) is not dict:
+        return False
+    try:
+        stage.validate_accreditation(observation)
+    except Exception:
+        return False
+    sha, manifest_digest = params.get("sha"), params.get("manifest_digest")
+    if not isinstance(sha, str) or not isinstance(manifest_digest, str):
+        return False
+    composite = observation.get("composite") or {}
+    bpr = observation.get("bpr") or {}
+    policy = observation.get("migration_policy") or {}
+    int_pins = ("ci_run_id", "ci_run_attempt", "bpr_run_id",
+                "bpr_run_attempt", "bpr_artifact_id", "composite_bytes")
+    if any(type(params.get(name)) is not int for name in int_pins):
+        return False
+    expected = (
+        observation.get("operation_id") == operation.get("operation_id"),
+        observation.get("operation_id") == params.get("operation_id"),
+        observation.get("correlation_id") == params.get("correlation_id"),
+        observation.get("sha") == sha,
+        observation.get("release_digest") == manifest_digest,
+        observation.get("release_name") == sha + "-" + manifest_digest,
+        composite.get("digest") == params.get("composite_digest"),
+        composite.get("version_id") == params.get("composite_version"),
+        composite.get("bytes") == params.get("composite_bytes"),
+        bpr.get("ci_run_id") == params.get("ci_run_id"),
+        bpr.get("ci_run_attempt") == params.get("ci_run_attempt"),
+        bpr.get("run_id") == params.get("bpr_run_id"),
+        bpr.get("run_attempt") == params.get("bpr_run_attempt"),
+        bpr.get("artifact_id") == params.get("bpr_artifact_id"),
+        bpr.get("artifact_sha256") == params.get("bpr_artifact_digest"),
+        policy.get("sha256") == params.get("migration_policy_digest"),
+        observation.get("executor_package_sha256")
+        == params.get("executor_package_digest"),
+    )
+    return all(expected)
+
+
 def build(operation, claim, *, state, reason, started_at, completed_at,
           observation=None, release_name=None, release_digest=None):
     if (type(operation) is not dict or type(claim) is not dict
@@ -134,6 +189,11 @@ def build(operation, claim, *, state, reason, started_at, completed_at,
             if (observation.get("operation_id") != operation["operation_id"]
                     or observation.get("release_name") != release_name
                     or observation.get("release_digest") != release_digest):
+                raise ValueError("invalid-observation")
+            # Construction coteja EVERY accredited pin against the
+            # operation parameters: a discrepant correlation (or any
+            # other pin) never builds a successful stage receipt.
+            if not _stage_pins_match(observation, operation):
                 raise ValueError("invalid-observation")
         raw = envelope.canonical(observation)
         if len(raw) > MAX_OBSERVATION_BYTES:
@@ -277,6 +337,22 @@ def matches_delivery(row, operation, *, slot_version_id=None,
             return False
     elif row.get("profile") is not None:
         return False
+    elif row.get("type") == catalog.RELEASE_STAGE \
+            and row.get("state") == "succeeded":
+        # Reconciliation coteja the full accredited pin set (release
+        # name/digest, SHA, correlation, composite, BPR, migration
+        # policy digest, executor package) against this operation's
+        # parameters -- a null profile alone never closes a stage
+        # delivery. Discrepancy is a ReceiptInvalid outcome in the
+        # runtime: quarantined by receipt identity, never done.
+        observation = row.get("observation")
+        if not _stage_pins_match(observation, operation):
+            return False
+        if type(observation) is dict and (
+                row.get("release_name") != observation.get("release_name")
+                or row.get("release_digest")
+                != observation.get("release_digest")):
+            return False
     if claim_version_id is not None or claim_sha256 is not None:
         if (row.get("claim_version_id") != claim_version_id
                 or row.get("claim_sha256") != claim_sha256):

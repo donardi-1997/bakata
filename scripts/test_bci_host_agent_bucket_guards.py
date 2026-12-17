@@ -635,6 +635,27 @@ class BucketGuardMergeTests(unittest.TestCase):
         self.assertLess(section.index(reserve_loop), first_get_at)
         self.assertLess(compare_at, section.rindex(reserve_loop))
         self.assertLess(section.rindex(reserve_loop), put_at)
+        # MEDIUM (Deny): the destination is resolved with realpath
+        # and validated OUTSIDE any Git worktree BEFORE the
+        # expediente is created (mkdir); evidence AND hash files
+        # are reserved exclusively (O_EXCL via noclobber); the
+        # freeze reconfirmation reads the CONSERVED hash copy and
+        # is the LAST control before the put; an unaccreditable
+        # readback hash is DESCONOCIDO without PASS.
+        self.assertIn("realpath", section)
+        self.assertLess(section.index("realpath"),
+                        section.index("mkdir -m 0700"))
+        self.assertIn("(set -C; : > ", section)
+        self.assertIn("before.json.sha256 before-reread.json.sha256 "
+                      "after.json.sha256", section)
+        self.assertIn('"$WORK/freeze-attestation.json.sha256"', section)
+        self.assertNotIn('"$DENY_FREEZE_ATTESTATION_SHA256" <<', section)
+        self.assertIn("CONSERVED_BEFORE_SHA256", section)
+        self.assertLess(section.rindex(reserve_loop), check_calls[1])
+        self.assertLess(check_calls[1], put_at)
+        self.assertIn("DESCONOCIDO: sha256sum del readback falló",
+                      section)
+        self.assertIn("el readback no puede acreditarse", section)
 
     @unittest.skipUnless(os.name == "posix",
                          "Deny shell procedure needs POSIX bash/aws stub")
@@ -685,6 +706,14 @@ class BucketGuardMergeTests(unittest.TestCase):
             "        if after.is_file():\n"
             "            after.unlink()\n"
             "        after.mkdir(exist_ok=True)\n"
+            "    if gets >= 2 and os.environ.get('STUB_TAMPER_CONSERVED_BEFORE') == '1':\n"
+            "        p = pathlib.Path(os.environ['DENY_EVIDENCE_DIR']) / 'before.json.sha256'\n"
+            "        p.write_text('0' * 64 + '  before.json\\n')\n"
+            "    if gets >= 3 and os.environ.get('STUB_BREAK_AFTER_HASH') == '1':\n"
+            "        h = pathlib.Path(os.environ['DENY_EVIDENCE_DIR']) / 'after.json.sha256'\n"
+            "        if h.is_file():\n"
+            "            h.unlink()\n"
+            "        h.mkdir(exist_ok=True)\n"
             "    sys.stdout.write(state.read_text())\n"
             "elif op == 'put-bucket-policy':\n"
             "    policy = args[args.index('--policy') + 1]\n"
@@ -700,10 +729,16 @@ class BucketGuardMergeTests(unittest.TestCase):
 
         def run_case(label, *, expire_before, expire_on_reread,
                      swap_attestation=False, break_after=False,
-                     evidence_preexists=False):
+                     evidence_preexists=False,
+                     tamper_conserved_before=False,
+                     break_after_hash=False, evidence_in_git=False):
             case = base / label
             case.mkdir()
             evidence = case / "evidence"
+            if evidence_in_git:
+                repo = case / "repo"
+                (repo / ".git").mkdir(parents=True)
+                evidence = repo / "evidence"
             if evidence_preexists:
                 evidence.mkdir()
             state = case / "policy.json"
@@ -737,6 +772,10 @@ class BucketGuardMergeTests(unittest.TestCase):
             env["STUB_SWAP_ATTESTATION"] = (
                 "1" if swap_attestation else "0")
             env["STUB_BREAK_AFTER"] = "1" if break_after else "0"
+            env["STUB_TAMPER_CONSERVED_BEFORE"] = (
+                "1" if tamper_conserved_before else "0")
+            env["STUB_BREAK_AFTER_HASH"] = (
+                "1" if break_after_hash else "0")
             result = subprocess.run(
                 [bash, "-c", script], capture_output=True, text=True,
                 env=env, cwd=str(ROOT), timeout=60)
@@ -811,6 +850,39 @@ class BucketGuardMergeTests(unittest.TestCase):
         self.assertNotIn("put-bucket-policy", calls)
         self.assertIn("destino de evidencia", result.stdout)
         self.assertTrue((evidence / "after.json").is_dir())
+        # (7) MEDIUM (Deny): the conserved before-hash copy is
+        # tampered at the reread: reconfirmation against the copy
+        # (not the in-memory hash) aborts with zero puts.
+        result, evidence, calls = run_case(
+            "conserved-tampered", expire_before=False,
+            expire_on_reread=False, tamper_conserved_before=True)
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assertNotIn("put-bucket-policy", calls)
+        self.assertIn("copia conservada", result.stdout)
+        # (8) MEDIUM (Deny): an evidence destination resolving
+        # inside a Git worktree aborts BEFORE creating the
+        # expediente -- no directory, no aws call, no put.
+        result, evidence, calls = run_case(
+            "evidence-in-git", expire_before=False,
+            expire_on_reread=False, evidence_in_git=True)
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assertEqual(calls, "")
+        self.assertFalse(evidence.exists())
+        self.assertIn("worktree", result.stdout)
+        # (9) MEDIUM (Deny): the readback hash destination breaks
+        # after the put: the readback cannot be accredited, so the
+        # verdict is DESCONOCIDO without PASS (put already done).
+        result, evidence, calls = run_case(
+            "after-hash-broken", expire_before=False,
+            expire_on_reread=False, break_after_hash=True)
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assertEqual(calls.count("put-bucket-policy"), 1)
+        self.assertIn("DESCONOCIDO", result.stdout)
+        self.assertNotIn("PASS: Deny", result.stdout)
+        self.assertNotIn("PASS verificado", result.stdout)
 
 
 if __name__ == "__main__":

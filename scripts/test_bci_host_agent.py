@@ -1214,9 +1214,10 @@ class StateTests(unittest.TestCase):
             other.effect_recorded(OP)
 
     def test_effect_record_fsync_failure_visible_but_unconfirmed(self):
-        # ALTA-2: directory fsync fails after the record file is
-        # already visible: the write raises, nothing is confirmed,
-        # and a fresh process sees StateInvalid, never True.
+        # ALTA-2 (phase 1): directory fsync fails after the record
+        # file is already visible: the write raises, nothing is
+        # confirmed, and a fresh process sees StateInvalid, never
+        # True.
         root = Path(tempfile.mkdtemp())
 
         def failing_fsync(path):
@@ -1230,6 +1231,158 @@ class StateTests(unittest.TestCase):
         other = make_state(root)
         with self.assertRaises(state.StateInvalid):
             other.effect_recorded(OP)
+
+    def test_effect_confirmation_dir_fsync_failure_phase2_unaccepted(self):
+        # ALTA-1: phase 1 completes, the phase-2 confirmation is
+        # renamed into place, and THEN its directory fsync fails.
+        # The confirmation file is visible but the record never
+        # registered its digest, so even a healthy fresh reader --
+        # a new instance and a real new process -- answers unknown
+        # (StateInvalid), never True from visibility alone.
+        root = Path(tempfile.mkdtemp())
+        calls = {"n": 0}
+
+        def fsync_dir(path):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("phase2-dir-fsync-failed")
+
+        local = make_state(root, fsync=fsync_dir)
+        with self.assertRaises(state.StateInvalid):
+            local.record_effect(OP, NOW.isoformat())
+        confirmed = (root / "consumed"
+                     / ("effect-" + OP + ".confirmed.json"))
+        self.assertTrue(confirmed.is_file())
+        other = make_state(root)
+        with self.assertRaises(state.StateInvalid):
+            other.effect_recorded(OP)
+        # A reader in a genuinely new process: same answer.
+        script = (
+            "import sys\n"
+            "sys.path.insert(0, sys.argv[2])\n"
+            "import host_agent_state as state\n"
+            "local = state.LocalState(sys.argv[1])\n"
+            "try:\n"
+            "    result = local.effect_recorded(sys.argv[3])\n"
+            "except state.StateInvalid:\n"
+            "    raise SystemExit(3)\n"
+            "print(result)\n"
+            "raise SystemExit(0 if result is True else 4)\n")
+        proc = subprocess.run(
+            [sys.executable, "-c", script, str(root), str(AGENT_DIR), OP],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
+        # A writer retry under healthy fsync completes acceptance;
+        # only then does the mark read True.
+        self.assertTrue(other.complete_effect_marks(OP))
+        self.assertTrue(other.effect_recorded(OP))
+
+    def test_effect_confirmation_file_fsync_failure_phase2_no_final(self):
+        # ALTA-1: the confirmation file fsync fails in phase 2,
+        # BEFORE any rename: no final confirmation may exist at
+        # all (the synced temp is discarded), and a fresh reader
+        # answers unknown, never True.
+        root = Path(tempfile.mkdtemp())
+        local = make_state(root)
+        real_fsync = os.fsync
+        calls = {"n": 0}
+
+        def failing_fsync(fd):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("phase2-file-fsync-failed")
+            return real_fsync(fd)
+
+        with patch.object(state.os, "fsync", failing_fsync):
+            with self.assertRaises(state.StateInvalid):
+                local.record_effect(OP, NOW.isoformat())
+        self.assertTrue(
+            (root / "consumed" / ("effect-" + OP + ".json")).is_file())
+        self.assertFalse(
+            (root / "consumed"
+             / ("effect-" + OP + ".confirmed.json")).exists())
+        other = make_state(root)
+        with self.assertRaises(state.StateInvalid):
+            other.effect_recorded(OP)
+        self.assertTrue(other.complete_effect_marks(OP))
+        self.assertTrue(other.effect_recorded(OP))
+
+    def test_effect_none_confirmation_dir_fsync_failure_phase2(self):
+        # ALTA-1 (False side): the no-mutation confirmation fails
+        # its phase-2 directory fsync. A fresh reader must answer
+        # unknown -- never a durable False -- until a writer retry
+        # completes and syncs record, confirmation and directory.
+        root = Path(tempfile.mkdtemp())
+        calls = {"n": 0}
+
+        def fsync_dir(path):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("phase2-dir-fsync-failed")
+
+        local = make_state(root, fsync=fsync_dir)
+        with self.assertRaises(state.StateInvalid):
+            local.record_effect_none(OP, NOW.isoformat())
+        other = make_state(root)
+        with self.assertRaises(state.StateInvalid):
+            other.effect_none(OP)
+        self.assertFalse(other.effect_recorded(OP))
+        self.assertTrue(other.complete_effect_marks(OP))
+        self.assertTrue(other.effect_none(OP))
+
+    def test_malformed_entry_mark_is_invalid_never_absent(self):
+        # MEDIUM: a present-but-malformed entry (bool epoch, null
+        # marked_at, malformed digest, custody-name mismatch) is
+        # StateInvalid on read -- pending, never a usable mark and
+        # never absence.
+        base = self.entry()
+        cases = [
+            ("bool-epoch", dict(base, host_epoch=True)),
+            ("bool-sequence", dict(base, sequence=False)),
+            ("null-marked-at", dict(base, marked_at=None)),
+            ("bad-slot-digest", dict(base, slot_sha256="z" * 64)),
+            ("bad-claim-version", dict(base, claim_version_id="null")),
+            ("name-mismatch", dict(base, operation_id=OTHER_OP)),
+        ]
+        for label, row in cases:
+            with self.subTest(case=label):
+                root = Path(tempfile.mkdtemp())
+                local = make_state(root)
+                (root / "consumed" / (OP + ".json")).write_bytes(
+                    envelope.canonical(dict(row, schema=state.ENTRY_SCHEMA)))
+                with self.assertRaises(state.StateInvalid):
+                    local.read_consumed(OP)
+
+    def test_quarantine_distinguishes_pair_and_class(self):
+        # MEDIUM: identity is class + version + digest. Same bytes
+        # under a different version is a distinct record; the same
+        # pair under another class is distinct; only an exact
+        # accredited duplicate returns False; a tampered row at the
+        # duplicate path raises instead of attesting the pair.
+        self.assertTrue(self.local.quarantine(
+            "slot-unreadable", version_id="v1", sha256="d" * 64))
+        self.assertTrue(self.local.quarantine(
+            "slot-unreadable", version_id="v2", sha256="d" * 64))
+        self.assertFalse(self.local.quarantine(
+            "slot-unreadable", version_id="v2", sha256="d" * 64))
+        self.assertTrue(self.local.quarantine(
+            "invalid-receipt-object", version_id="v2", sha256="d" * 64))
+        rows = [json.loads(p.read_text())
+                for p in (self.root / "quarantine").iterdir()]
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(
+            {(row["object_class"], row["version_id"], row["sha256"])
+             for row in rows},
+            {("slot", "v1", "d" * 64), ("slot", "v2", "d" * 64),
+             ("receipt", "v2", "d" * 64)})
+        victim = next(p for p in (self.root / "quarantine").iterdir()
+                      if json.loads(p.read_text())["version_id"] == "v1")
+        tampered = json.loads(victim.read_text())
+        tampered["version_id"] = "v9"
+        victim.write_bytes(envelope.canonical(tampered))
+        with self.assertRaises(state.StateInvalid):
+            self.local.quarantine("slot-unreadable", version_id="v1",
+                                  sha256="d" * 64)
 
     def test_custody_read_errors_other_than_absence_are_invalid(self):
         # ALTA-2: EVERY custody open/read failure except provable
@@ -1890,6 +2043,138 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertEqual(calls2, [])
         self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
         self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+
+    def _crash_after_entry(self):
+        publish(self.s3, operation())
+        calls = []
+
+        def crashing(op):
+            calls.append(op)
+            raise SystemExit("simulated crash after entry mark")
+
+        agent, _local, _clock, _calls = make_agent(
+            self.s3, self.root, observe_fn=crashing)
+        row = delivery(self.s3)
+        with self.assertRaises(SystemExit):
+            agent.process(row)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
+        return row, calls
+
+    def _phase2_dir_failing_state(self):
+        calls = {"n": 0}
+
+        def fsync_dir(path):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("phase2-dir-fsync-failed")
+
+        return make_state(self.root, fsync=fsync_dir)
+
+    def test_phase2_unaccepted_effect_new_instance_seals_nothing(self):
+        # ALTA-1 (True): a previous writer ran the effect but its
+        # phase-2 confirmation directory fsync failed, leaving the
+        # mark visible-but-unaccepted. A new Agent instance whose
+        # fsync still fails must answer unknown and seal NOTHING
+        # (no executed=True receipt); only after a healthy writer
+        # completes acceptance under the guard may it seal True.
+        row, crash_calls = self._crash_after_entry()
+        writer = self._phase2_dir_failing_state()
+        with self.assertRaises(state.StateInvalid):
+            writer.record_effect(OP, NOW.isoformat())
+
+        def always_fail(path):
+            raise OSError("dir-fsync-still-failing")
+
+        agent2, _l2, _c2, calls2 = make_agent(
+            self.s3, self.root, fsync=always_fail)
+        result = agent2.process(row)
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["reason"], "local-state-invalid")
+        self.assertIsNone(result["executed"])
+        self.assertIsNone(result["receipt"])
+        self.assertEqual(calls2, [])
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
+        agent3, _l3, _c3, calls3 = make_agent(self.s3, self.root)
+        recovered = agent3.process(row)
+        self.assertEqual(recovered["state"], "blocked")
+        self.assertEqual(recovered["reason"], "entry-already-consumed")
+        self.assertIs(recovered["executed"], True)
+        self.assertIsNotNone(recovered["receipt"])
+        self.assertEqual(calls3, [])
+        self.assertEqual(len(crash_calls), 1)
+        self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+        self.assertEqual(len(self.s3.objects[slot.receipt_key(HOST, OP)]), 1)
+
+    def test_phase2_unaccepted_none_new_instance_seals_no_false(self):
+        # ALTA-1 (False): the explicit no-mutation record failed
+        # its phase-2 directory fsync. A new instance with fsync
+        # still failing must not seal executed=False over the
+        # pending marker; a healthy pass completes acceptance
+        # under the guard and only then seals False.
+        row, crash_calls = self._crash_after_entry()
+        writer = self._phase2_dir_failing_state()
+        with self.assertRaises(state.StateInvalid):
+            writer.record_effect_none(OP, NOW.isoformat())
+
+        def always_fail(path):
+            raise OSError("dir-fsync-still-failing")
+
+        agent2, _l2, _c2, calls2 = make_agent(
+            self.s3, self.root, fsync=always_fail)
+        result = agent2.process(row)
+        self.assertEqual(result["state"], "blocked")
+        self.assertIsNone(result["executed"])
+        self.assertIsNone(result["receipt"])
+        self.assertEqual(calls2, [])
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
+        agent3, _l3, _c3, calls3 = make_agent(self.s3, self.root)
+        recovered = agent3.process(row)
+        self.assertEqual(recovered["state"], "blocked")
+        self.assertEqual(recovered["reason"], "entry-already-consumed")
+        self.assertIs(recovered["executed"], False)
+        self.assertIsNotNone(recovered["receipt"])
+        self.assertEqual(calls3, [])
+        self.assertEqual(len(crash_calls), 1)
+        self.assertEqual(len(self.s3.objects[slot.receipt_key(HOST, OP)]), 1)
+
+    def test_malformed_entry_mark_is_pending_without_claim_or_effect(self):
+        # MEDIUM: a malformed entry present on disk (bool epoch /
+        # null marked_at) is pending local-state-invalid with
+        # executed unknown: no claim opens, nothing executes, no
+        # alternative source is consulted.
+        for label, changes in (
+                ("bool-epoch", {"host_epoch": True}),
+                ("null-marked-at", {"marked_at": None}),
+                ("bad-digest", {"slot_sha256": "z" * 64})):
+            with self.subTest(case=label):
+                s3 = FakeS3()
+                root = Path(tempfile.mkdtemp())
+                publish(s3, operation())
+                agent, _local, _clock, calls = make_agent(s3, root)
+                row = delivery(s3)
+                entry = {
+                    "operation_id": OP, "nonce": NONCE, "host_id": HOST,
+                    "host_epoch": 1, "sequence": 1,
+                    "slot_version_id": row.version_id,
+                    "slot_sha256": row.sha256,
+                    "claim_version_id": "claim-v1",
+                    "claim_sha256": "b" * 64,
+                    "approval_version_id": "approval-v1",
+                    "approval_sha256": APPROVAL_SHA,
+                    "marked_at": NOW.isoformat()}
+                entry.update(changes)
+                (root / "consumed" / (OP + ".json")).write_bytes(
+                    envelope.canonical(
+                        dict(entry, schema=state.ENTRY_SCHEMA)))
+                result = agent.process(row)
+                self.assertEqual(result["state"], "blocked")
+                self.assertEqual(result["reason"], "local-state-invalid")
+                self.assertIsNone(result["executed"])
+                self.assertIsNone(result["receipt"])
+                self.assertEqual(calls, [])
+                self.assertNotIn(slot.claim_key(HOST, OP), s3.objects)
+                self.assertNotIn(slot.receipt_key(HOST, OP), s3.objects)
 
     def test_high_water_failure_under_guard_preserves_durable_true(self):
         # ALTA-2: a high-water read failure under the guard must
@@ -3482,6 +3767,122 @@ class StageRuntimeTests(unittest.TestCase):
         self.assertEqual(len([p for p in self.h.releases.iterdir()
                               if p.name.startswith(SHA + "-")]), 1)
 
+    def _stored_stage_receipt(self):
+        self.h.publish()
+        publish(self.h.s3, self.h.operation())
+        agent, _local, _, _ = self._agent()
+        self.assertEqual(agent.process(delivery(self.h.s3))["state"],
+                         "succeeded")
+        stored = receipt.ReceiptStore(self.h.s3, HOST).read(OP)
+        return agent, stored
+
+    def test_stage_receipt_pins_cotejados_against_operation(self):
+        # ALTA-2: matches_delivery coteja EVERY accredited pin
+        # (release name/digest, SHA, correlation, composite, BPR,
+        # migration-policy digest, executor package) against
+        # operation["parameters"] -- a discrepant pin is never a
+        # match, and construction refuses it too.
+        _agent, stored = self._stored_stage_receipt()
+        row = stored["row"]
+        operation = delivery(self.h.s3).operation
+        binding = dict(
+            slot_version_id=row["slot_version_id"],
+            slot_sha256=row["slot_sha256"],
+            claim_version_id=row["claim_version_id"],
+            claim_sha256=row["claim_sha256"])
+        self.assertTrue(receipt.matches_delivery(row, operation, **binding))
+
+        def mutated(mutator):
+            clone = json.loads(json.dumps(row))
+            mutator(clone)
+            clone["observation_sha256"] = envelope.digest(
+                envelope.canonical(clone["observation"]))
+            return clone
+
+        cases = [
+            ("correlation", lambda r: r["observation"].update(
+                correlation_id="8" * 64)),
+            ("sha", lambda r: r["observation"].update(sha=OTHER_SHA)),
+            ("release-digest", lambda r: (
+                r["observation"].update(release_digest="9" * 64),
+                r.update(release_digest="9" * 64,
+                         release_name=SHA + "-" + "9" * 64))),
+            ("release-name", lambda r: r.update(
+                release_name=SHA + "-" + "9" * 64)),
+            ("composite-digest", lambda r: r["observation"][
+                "composite"].update(digest="9" * 64)),
+            ("composite-version", lambda r: r["observation"][
+                "composite"].update(version_id="composite-v9")),
+            ("composite-bytes", lambda r: r["observation"][
+                "composite"].update(
+                    bytes=r["observation"]["composite"]["bytes"] + 1)),
+            ("bpr-run", lambda r: r["observation"]["bpr"].update(
+                ci_run_id=r["observation"]["bpr"]["ci_run_id"] + 1)),
+            ("bpr-attempt", lambda r: r["observation"]["bpr"].update(
+                run_attempt=r["observation"]["bpr"]["run_attempt"] + 1)),
+            ("bpr-artifact", lambda r: r["observation"]["bpr"].update(
+                artifact_sha256="9" * 64)),
+            ("migration-policy", lambda r: r["observation"][
+                "migration_policy"].update(sha256="9" * 64)),
+            ("executor-package", lambda r: r["observation"].update(
+                executor_package_sha256="9" * 64)),
+            ("observation-operation", lambda r: r["observation"].update(
+                operation_id=OTHER_OP)),
+        ]
+        for label, mutator in cases:
+            with self.subTest(pin=label):
+                self.assertFalse(receipt.matches_delivery(
+                    mutated(mutator), operation, **binding))
+        # Construction refuses a discrepant correlation outright.
+        bad = json.loads(json.dumps(row))
+        bad["observation"]["correlation_id"] = "8" * 64
+        claim_binding = {
+            "operation_id": OP, "nonce": operation["nonce"],
+            "host_id": HOST, "host_epoch": 1, "sequence": 1,
+            "slot_version_id": row["slot_version_id"],
+            "slot_sha256": row["slot_sha256"],
+            "claim_version_id": row["claim_version_id"],
+            "claim_sha256": row["claim_sha256"],
+            "approval_version_id": row["approval_version_id"],
+            "approval_sha256": row["approval_sha256"]}
+        with self.assertRaises(ValueError):
+            receipt.build(
+                operation, claim_binding, state="succeeded", reason=None,
+                started_at=NOW, completed_at=NOW,
+                observation=bad["observation"],
+                release_name=row["release_name"],
+                release_digest=row["release_digest"])
+
+    def test_stage_receipt_discrepant_correlation_never_done(self):
+        # ALTA-2 runtime: the correct receipt pair reconciles to
+        # done; the same receipt identity with a discrepant
+        # correlation is ReceiptInvalid by receipt identity --
+        # quarantined, never done, and no new claim opens.
+        agent, stored = self._stored_stage_receipt()
+        self.assertEqual(agent.process(delivery(self.h.s3))["state"], "done")
+        self.assertEqual(len(self.h.s3.objects[slot.claim_key(HOST, OP)]), 1)
+        crafted = json.loads(json.dumps(stored["row"]))
+        crafted["observation"]["correlation_id"] = "8" * 64
+        crafted["observation_sha256"] = envelope.digest(
+            envelope.canonical(crafted["observation"]))
+        self.h.s3.put_raw(slot.receipt_key(HOST, OP),
+                          envelope.canonical(crafted))
+        mutated_stored = receipt.ReceiptStore(self.h.s3, HOST).read(OP)
+        restarted, _l2, _c2, _calls2 = make_agent(
+            self.h.s3, self.state_root, stage_executor=self.h.executor())
+        result = restarted.process(delivery(self.h.s3))
+        self.assertEqual(result["state"], "quarantined")
+        self.assertEqual(result["reason"], "invalid-receipt-object")
+        self.assertIs(result["executed"], True)
+        self.assertIsNone(result["receipt"])
+        self.assertEqual(len(self.h.s3.objects[slot.claim_key(HOST, OP)]), 1)
+        rows = [json.loads(p.read_text()) for p in
+                (self.state_root / "quarantine").iterdir()]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["object_class"], "receipt")
+        self.assertEqual(rows[0]["version_id"], mutated_stored["version_id"])
+        self.assertEqual(rows[0]["sha256"], mutated_stored["sha256"])
+
     def test_slot_changed_during_prepare_never_claims_or_promotes(self):
         # ALTA-5: the slot is re-read and cotejado (version/ETag/
         # digest) AFTER prepare and before the claim; a delivery
@@ -3612,10 +4013,13 @@ class StageRuntimeTests(unittest.TestCase):
         self.assertIs(third["executed"], False)
 
     def test_no_mutation_persistence_failure_stays_unknown(self):
-        # MEDIUM (stage): if the durable no-mutation record cannot
-        # be confirmed, the explicit result is kept unknown
-        # (None) and no receipt is sealed -- never a False sealed
-        # over the pending mark, never the explicit lost.
+        # MEDIUM (stage) + ALTA-1: the REAL no-mutation writer runs
+        # but its phase-2 confirmation directory fsync fails (the
+        # synced temp was already renamed into place): the
+        # explicit result stays unknown (None), no receipt is
+        # sealed -- never a False over the pending mark -- and the
+        # visible-but-unaccepted mark reads unknown to a fresh
+        # reader until a healthy writer completes acceptance.
         self.h.publish()
         publish(self.h.s3, self.h.operation())
         executor = self.h.executor()
@@ -3628,11 +4032,25 @@ class StageRuntimeTests(unittest.TestCase):
 
         agent, local, _, _ = make_agent(
             self.h.s3, self.state_root, stage_executor=executor)
+        armed = {"on": False, "n": 0}
+        real_promote = executor.promote
 
-        def boom(operation_id, stamp):
-            raise state.StateInvalid("local-custody-failed")
+        def promote(prepared):
+            try:
+                return real_promote(prepared)
+            except Exception:
+                armed["on"] = True
+                raise
 
-        local.record_effect_none = boom
+        executor.promote = promote
+
+        def fsync_dir(path):
+            if armed["on"]:
+                armed["n"] += 1
+                if armed["n"] == 2:
+                    raise OSError("phase2-dir-fsync-failed")
+
+        local._fsync_dir = fsync_dir
         with patch.object(Path, "rename", failing_rename):
             result = agent.process(delivery(self.h.s3))
         self.assertEqual(result["state"], "blocked")
@@ -3641,6 +4059,11 @@ class StageRuntimeTests(unittest.TestCase):
         self.assertIsNone(result["executed"])
         self.assertIsNone(result["receipt"])
         self.assertNotIn(slot.receipt_key(HOST, OP), self.h.s3.objects)
+        self.assertTrue(
+            (self.state_root / "consumed"
+             / ("effect-none-" + OP + ".json")).is_file())
+        with self.assertRaises(state.StateInvalid):
+            make_state(self.state_root).effect_none(OP)
 
     def test_stage_artifact_unavailable_stays_pending_without_consumption(self):
         # ALTA-5: the pinned artifact is downloaded/verified BEFORE
