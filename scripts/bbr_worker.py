@@ -40,7 +40,7 @@ def session_route(root, agent, session, model):
     return (route["session"], route["model"]) if route else None
 
 
-def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, publish_status=False, publish_reviewed=False):
+def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, publish_status=False, publish_reviewed=False, publish_structured=False):
     root = bab.validate_root(bbr_fs.check_tree(Path(root)))
     if (root / "bbr.stop").exists():
         return {"status": "stopped"}
@@ -85,9 +85,21 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
             if intent.exists():
                 results.append({"request": rid, "reply": reply_id, "export": "existing-intent"})
                 continue
-            reviewed = bbr_publish.preview(root, rid, reply_id, full_text=True)
-            approved = False
-            if publish_reviewed:
+            structured = False
+            if publish_structured:
+                try:
+                    reviewed = bbr_publish.preview(root, rid, reply_id, structured=True)
+                    structured = True
+                except ValueError:
+                    pass
+            if not structured:
+                try:
+                    reviewed = bbr_publish.preview(root, rid, reply_id, full_text=True)
+                except ValueError:
+                    results.append({"request": rid, "reply": reply_id, "export": "review-blocked"})
+                    continue
+            approved = structured
+            if publish_reviewed and not structured:
                 approval = bbr_fs.check_path(root / "bbr-approved" / (reply_id + ".sha256"))
                 if approval.is_file() and approval.stat().st_size <= 66:
                     approved = approval.read_text(encoding="ascii").strip() == reviewed["sha256"]
@@ -102,7 +114,7 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
                 author_id=policy["author_id"], publisher_id=policy["publisher_id"],
                 issue_number=item["issue"], request_id=rid, reply_id=reply_id,
                 approved_sha256=reviewed["sha256"], now=datetime.now(timezone.utc),
-                apply=approved, full_text=True)
+                apply=approved, full_text=not structured, structured=structured)
             # Publish only an independently approved exact digest.
             results.append({"request": rid, "reply": reply_id, "export": result["status"],
                             "sha256": reviewed["sha256"]})
@@ -119,12 +131,13 @@ def main():
     p.add_argument("--enable-dispatch", action="store_true")
     p.add_argument("--publish-status", action="store_true", help="deprecated: review only")
     p.add_argument("--publish-reviewed", action="store_true")
+    p.add_argument("--publish-structured", action="store_true")
     p.add_argument("--cycles", type=int, default=1)
     p.add_argument("--interval", type=int, default=60)
     a = p.parse_args()
     if not 1 <= a.cycles <= 60 or not 30 <= a.interval <= 3600:
         p.error("bounded cycles and interval required")
-    if (a.publish_status or a.publish_reviewed) and not a.apply_import:
+    if (a.publish_status or a.publish_reviewed or a.publish_structured) and not a.apply_import:
         p.error("status publication requires explicit apply-import")
     if a.enable_dispatch and (not a.apply_import or a.cycles != 1):
         p.error("dispatch requires explicit import and a single supervised cycle")
@@ -133,7 +146,7 @@ def main():
     try:
         for i in range(a.cycles):
             result = cycle(a.root, cli=a.cli, session=a.session, model=a.model,
-                           apply=a.apply_import, dispatch_enabled=a.enable_dispatch, publish_status=a.publish_status, publish_reviewed=a.publish_reviewed)
+                           apply=a.apply_import, dispatch_enabled=a.enable_dispatch, publish_status=a.publish_status, publish_reviewed=a.publish_reviewed, publish_structured=a.publish_structured)
             print(json.dumps(result), flush=True)
             if result["status"] == "stopped" or (Path(a.root) / "bbr.stop").exists():
                 break
