@@ -57,7 +57,7 @@ def discover(root, *, apply=False, get=bbr_github._get):
             result = bbr.import_envelope(
                 remote["raw"], root=root, now=datetime.now(timezone.utc), apply=apply,
                 transport={k: remote[k] for k in ("repository_id", "issue_number", "author_id")})
-            results.append({"issue": number, "id": result["id"], "status": result["status"]})
+            results.append({"issue": number, "id": result["id"], "agent": remote["message"]["recipient"], "status": result["status"]})
         except ValueError:
             results.append({"issue": number, "status": "rejected"})
     return {"status": "scan-complete", "results": results}
