@@ -13,3 +13,5 @@ Acceptance gates:
 - Review full auditor report before final disposition of all findings.
 
 Independent evidence reported: 200/200 stress, Windows 55 pass/3 skip, WSL 57 pass/1 skip, BCI fast exit 0, 88 required steps/eight lanes. No Full CI, real transport, live BAB or production activity. Effective ACL and real identity/permissions remain operational gates.
+
+Local remediation evidence: cdf8ea06 verifies parent identity before and after successful acquisition and before release, captures guard identity, preserves ambiguous guards. f0b3551d adds successful mkdir parent swap and parent/guard replacement before release tests. Operator reports Windows 8/8 (0.400s), WSL 8/8 (0.323s). Specific reproduced defect mitigated locally; path-based check/use windows remain. Do not claim hostile-writer containment. Native POSIX and Windows handle semantics require separate assessment before further changes.
