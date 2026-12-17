@@ -109,6 +109,18 @@ class BbrTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bbr.validate_envelope(b"x" * (bbr.MAX_BYTES + 1), now=self.now)
 
+    def test_raw_subject_limit(self):
+        self.value["subject"] = " " * 201 + "S"
+        with self.assertRaises(ValueError):
+            self.receive()
+        self.assertFalse((self.root / "bbr-receipts").exists())
+
+    def test_surrogate_rejected_before_write(self):
+        self.value["content"] = "\ud800"
+        with self.assertRaises(ValueError):
+            self.receive()
+        self.assertFalse((self.root / "bbr-receipts").exists())
+
     def test_unknown_field(self):
         self.value["extra"] = "unexpected"
         with self.assertRaises(ValueError):
