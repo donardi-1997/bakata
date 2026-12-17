@@ -453,6 +453,34 @@ class CheckpointTests(unittest.TestCase):
         self.assertTrue(regulator.can_request())
         self.assertEqual(regulator.snapshot()["issued"], snap["issued"])
 
+    def test_restore_rejects_previous_snapshot_version(self):
+        # R-N-02 (#799 residual 2): the snapshot schema gained the
+        # adaptive-concurrency fields after v1 checkpoints existed under
+        # VERSION=1. VERSION is now 2, so a v1 snapshot -- with or
+        # without the new fields -- is rejected explicitly by version.
+        self.assertEqual(VERSION, 2)
+        regulator, clock = make()
+        cycle(regulator, clock, status=200)
+        snap = regulator.snapshot()
+        self.assertEqual(snap["version"], 2)
+        previous = json.loads(json.dumps(snap))
+        previous["version"] = 1
+        with self.assertRaises(ValueError):
+            regulator.restore(previous)
+        with self.assertRaises(ValueError):
+            AdaptiveRateRegulator.from_snapshot(
+                previous, monotonic_clock=clock.monotonic,
+                wall_clock=clock.wall_clock, rng=lambda: 0.5)
+        # The pre-concurrency v1 shape (no concurrency fields) too.
+        legacy_shape = json.loads(json.dumps(snap))
+        legacy_shape["version"] = 1
+        del legacy_shape["concurrency_limit"]
+        del legacy_shape["concurrency_success_streak"]
+        with self.assertRaises(ValueError):
+            regulator.restore(legacy_shape)
+        # Failed restores are atomic.
+        self.assertEqual(regulator.snapshot()["issued"], snap["issued"])
+
     def test_restore_rejects_config_mismatch(self):
         regulator, clock = make()
         snap = regulator.snapshot()

@@ -1,4 +1,4 @@
-"""Durable-grant gate and exact page/detail accounting (contract v3.4 + C-8).
+"""Durable-grant gate and exact page/detail accounting (contract v3.5 + C-8).
 
 C-1: detail capture no longer reads the census page budget (no 40/day,
 no 280/approval). Census pages keep their own budget elsewhere; this
@@ -318,6 +318,11 @@ def make_checkpoint(*, authorization_id, sequence, grant_digest_value,
         if regulator is not None else None,
         "watermark_sequence": watermark.sequence if watermark else None,
         "watermark_digest": watermark.digest if watermark else None,
+        # Full multi-lineage map (#799 residual 4): persisting only the
+        # primary lineage let a rollback of any other lineage pass the
+        # checkpoint component check unnoticed.
+        "watermark_lineages": watermark.to_dict()["lineages"]
+        if watermark else None,
         "previous_digest": previous_digest,
     }
     checkpoint = dict(payload)
@@ -351,8 +356,12 @@ def _checkpoint_components_match(checkpoint, *, ledger, regulator,
                 checkpoint["regulator_digest"],
                 _digest_of(regulator.snapshot())):
         return False
-    return not (watermark is not None
-                and checkpoint.get("watermark_sequence") is not None
+    if watermark is None:
+        return True
+    if checkpoint.get("watermark_lineages") is not None:
+        return watermark.to_dict()["lineages"] == \
+            checkpoint["watermark_lineages"]
+    return not (checkpoint.get("watermark_sequence") is not None
                 and (watermark.sequence != checkpoint["watermark_sequence"]
                      or watermark.digest != checkpoint["watermark_digest"]))
 
@@ -435,7 +444,7 @@ def capture_authorized(products, fetch, grant, *, public_keys, now: int,
             return _zero_result(products, population.STOP_ANCHOR_UNAVAILABLE)
         anchor_ok, anchor_code = population.verify_anchor(
             population_ledger.head, anchor_record,
-            anchor_public_keys=anchor_public_keys or {}, now=now,
+            anchor_public_keys=anchor_public_keys, now=now,
             max_anchor_age_seconds=anchor_max_age_seconds)
         if not anchor_ok:
             return _zero_result(products, anchor_code)
@@ -446,14 +455,19 @@ def capture_authorized(products, fetch, grant, *, public_keys, now: int,
             media_refs.MAX_WINDOW_BYTES,
             effective_slice * (media_refs.MAX_DETAIL_BYTES
                                + media_refs.ITEM_OVERHEAD_BYTES))
-        memory_status = "internal_window_bound"
-        if host_available_memory_bytes is not None:
-            memory_ok, memory_code = memory_budget_guard(
-                available_bytes=host_available_memory_bytes,
-                requested_bytes=requested_bytes)
-            if not memory_ok:
-                return _zero_result(products, memory_code)
-            memory_status = "host_budget_verified"
+        # The host MemAvailable reading is mandatory (#799 residual 3):
+        # without it the 4 GB / 576 MiB-reserve guard cannot be evaluated,
+        # and continuing on the 1 MiB internal bound alone would send
+        # without ever verifying the host budget. Fail closed.
+        if type(host_available_memory_bytes) is not int \
+                or host_available_memory_bytes < 0:
+            return _zero_result(products, STOP_MEDIA_MEMORY)
+        memory_ok, memory_code = memory_budget_guard(
+            available_bytes=host_available_memory_bytes,
+            requested_bytes=requested_bytes)
+        if not memory_ok:
+            return _zero_result(products, memory_code)
+        memory_status = "host_budget_verified"
         if checkpoint is not None:
             if expected_checkpoint_digest is None:
                 return _zero_result(products, "STOP-CHECKPOINT-STALE")
@@ -527,23 +541,41 @@ def capture_authorized(products, fetch, grant, *, public_keys, now: int,
         last_mono = monotonic()
 
         def current_now():
-            """Bounded-staleness clock: never frozen across a long burst."""
+            """Bounded-staleness clock: never frozen across a long burst.
+
+            ``last_mono`` anchors the last *wall change*, not the last
+            check: frequent polls with a frozen wall must not reset the
+            staleness budget (#799 residual 4). Without any refresher the
+            initial ``now`` is likewise only fresh for one staleness
+            window of monotonic time, after which the burst fails closed
+            with ``STOP-REGULATOR-CLOCK`` instead of sending indefinitely
+            on a frozen reading.
+            """
             nonlocal last_now, last_mono
+            mono = monotonic()
+            if isinstance(mono, bool) or not isinstance(mono, (int, float)):
+                return None
+            mono = float(mono)
+            if isinstance(last_mono, bool) \
+                    or not isinstance(last_mono, (int, float)):
+                return None
+            if mono < float(last_mono):
+                return None
             if refresher is None:
+                if mono - last_mono > float(max_clock_staleness_seconds):
+                    return None
                 return last_now
             fresh = refresher()
-            mono = monotonic()
             if isinstance(fresh, bool) \
-                    or not isinstance(fresh, (int, float)) \
-                    or not isinstance(mono, (int, float)) \
-                    or isinstance(mono, bool):
+                    or not isinstance(fresh, (int, float)):
                 return None
             fresh = int(fresh)
             if fresh < last_now:
                 return None
-            if fresh == last_now and mono - last_mono > \
-                    float(max_clock_staleness_seconds):
-                return None
+            if fresh == last_now:
+                if mono - last_mono > float(max_clock_staleness_seconds):
+                    return None
+                return fresh
             last_now = fresh
             last_mono = mono
             return fresh

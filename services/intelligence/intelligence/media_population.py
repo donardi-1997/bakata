@@ -207,6 +207,9 @@ class PopulationLedger:
                 and not sweep_range["absence_assessed"]:
             raise ValueError(STOP_LEDGER)
         prev = self._entries[-1] if self._entries else None
+        expected_previous = prev["population_sha256"] if prev else None
+        if previous_artifact_sha != expected_previous:
+            raise ValueError(STOP_LEDGER)
         entry = {
             "schema": POPULATION_LEDGER_SCHEMA,
             "ledger_seq": len(self._entries) + 1,
@@ -256,32 +259,67 @@ def anchor_message(entry, anchored_at: int, prev_anchor_sha256: str) -> bytes:
 
 
 def verify_anchor(local_head, anchor_record, *, anchor_public_keys, now: int,
-                  max_anchor_age_seconds: int):
-    """(ok, code): external anchor is a precondition, never optional polish."""
-    if local_head is None or not isinstance(anchor_record, dict):
-        return False, STOP_ANCHOR_UNAVAILABLE
+                  max_anchor_age_seconds: int,
+                  expected_prev_anchor_sha256=None):
+    """(ok, code): external anchor is a precondition, never optional polish.
+
+    ``anchor_public_keys`` must be a pinned
+    :class:`~intelligence.media_authorization.PublicKeyRegistry`: a bare
+    dict carries no pin/status/window and is rejected (anchor keys without
+    a pin were residual #5 of the #799 review). ``prev_anchor_sha256`` is
+    covered by the anchor signature; when ``expected_prev_anchor_sha256``
+    is given (the host's chain head or the genesis anchor), the signed
+    predecessor must match it exactly -- chain linkage across anchors is a
+    host precondition this optional parameter lets the caller enforce.
+    """
+    unavailable = (False, STOP_ANCHOR_UNAVAILABLE)
+    if not isinstance(local_head, dict) \
+            or type(local_head.get("ledger_seq")) is not int \
+            or local_head["ledger_seq"] < 1 \
+            or not isinstance(anchor_record, dict):
+        return unavailable
+    for field in ("entry_sha256", "population_sha256", "scope_digest"):
+        if not isinstance(local_head.get(field), str) \
+                or not _SHA256.fullmatch(local_head[field]):
+            return unavailable
     fields = {"ledger_seq", "entry_sha256", "population_sha256",
               "scope_digest", "anchored_at", "prev_anchor_sha256",
               "key_id", "value_b64"}
     if set(anchor_record) != fields:
-        return False, STOP_ANCHOR_UNAVAILABLE
-    if type(anchor_record["anchored_at"]) is not int \
+        return unavailable
+    if type(anchor_record["ledger_seq"]) is not int \
+            or anchor_record["ledger_seq"] < 1 \
+            or type(anchor_record["anchored_at"]) is not int \
             or type(now) is not int \
+            or type(max_anchor_age_seconds) is not int \
+            or max_anchor_age_seconds < 0 \
             or now - anchor_record["anchored_at"] > max_anchor_age_seconds \
             or anchor_record["anchored_at"] > now:
-        return False, STOP_ANCHOR_UNAVAILABLE
+        return unavailable
+    for field in ("entry_sha256", "population_sha256", "scope_digest",
+                  "prev_anchor_sha256"):
+        if not isinstance(anchor_record[field], str) \
+                or not _SHA256.fullmatch(anchor_record[field]):
+            return unavailable
+    if expected_prev_anchor_sha256 is not None and not hmac.compare_digest(
+            anchor_record["prev_anchor_sha256"],
+            str(expected_prev_anchor_sha256)):
+        return False, STOP_ANCHOR_MISMATCH
     key_id = anchor_record["key_id"]
-    if not isinstance(anchor_public_keys, dict) \
-            and not isinstance(anchor_public_keys, auth.PublicKeyRegistry):
-        return False, STOP_ANCHOR_UNAVAILABLE
+    if not isinstance(key_id, str) \
+            or not isinstance(anchor_public_keys,
+                              auth.PublicKeyRegistry):
+        return unavailable
     raw_key = auth.lookup_public_key(anchor_public_keys, key_id, now)
     if raw_key is None:
-        return False, STOP_ANCHOR_UNAVAILABLE
+        return unavailable
     try:
         raw_signature = base64.b64decode(anchor_record["value_b64"],
                                          validate=True)
     except (ValueError, TypeError):
-        return False, STOP_ANCHOR_UNAVAILABLE
+        return unavailable
+    if len(raw_signature) != 64:
+        return unavailable
     message = anchor_message(local_head if anchor_record["ledger_seq"]
                              == local_head["ledger_seq"] else anchor_record,
                              anchor_record["anchored_at"],

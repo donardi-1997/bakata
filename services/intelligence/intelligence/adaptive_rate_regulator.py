@@ -49,7 +49,12 @@ from email.utils import parsedate_to_datetime
 from enum import Enum
 
 SCHEMA = "bakata-adaptive-rate-regulator-v1"
-VERSION = 1
+# v2: the snapshot gained concurrency_limit / concurrency_success_streak
+# (adaptive-concurrency fields) after v1 checkpoints existed in the wild
+# under the same VERSION=1. Bumping VERSION makes a pre-v2 snapshot fail
+# with an explicit version rejection instead of a field-set mismatch, and
+# keeps resume-from-checkpoint honest across the schema change (R-N-02).
+VERSION = 2
 MAX_PROVIDER_COUNT = 10 ** 12
 MAX_RESET_DELTA_SECONDS = 31 * 86400
 MAX_RETRY_AFTER_SECONDS = 31 * 86400
