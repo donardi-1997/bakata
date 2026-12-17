@@ -6,6 +6,10 @@ import bbr_fs
 import bab_native_writer as writer
 
 def inspect(root, raw):
+    return _inspect(root, raw, frozenset())
+
+
+def _inspect(root, raw, held_guards):
     args = writer.decode(raw)
     root = bab.validate_root(bbr_fs.check_tree(Path(root)))
     ident = args["message_id"]
@@ -13,7 +17,8 @@ def inspect(root, raw):
     dirs.append(("*", bab.broadcast_dir(root)))
     matches = []
     invalid = False
-    guards = sorted(str(p.relative_to(root)) for p in root.rglob("*.mutex"))
+    guards = sorted(str(p.relative_to(root)) for p in root.rglob("*.mutex")
+                    if p.relative_to(root) not in held_guards)
     for recipient, directory in dirs:
         if not directory.is_dir():
             invalid = True
