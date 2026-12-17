@@ -1,4 +1,5 @@
 """Explicitly reviewed reply publication; no automatic retries."""
+from datetime import datetime, timezone, timedelta
 import hashlib
 import json
 import subprocess
@@ -37,7 +38,7 @@ def _post(endpoint, body):
     return json.loads(result.stdout)
 
 
-def validate_comment(response, *, body, publisher_id, repository, issue_number):
+def validate_comment(response, *, body, publisher_id, repository, issue_number, not_before, now):
     if not isinstance(response, dict):
         raise ValueError("invalid comment response")
     user = response.get("user")
@@ -49,7 +50,9 @@ def validate_comment(response, *, body, publisher_id, repository, issue_number):
             or not isinstance(response.get("created_at"), str)
             or response["created_at"] != response.get("updated_at")):
         raise ValueError("untrusted comment response")
-    bab.parse_timestamp(response["created_at"])
+    created = bab.parse_timestamp(response["created_at"])
+    if not not_before <= created <= now + timedelta(seconds=60):
+        raise ValueError("comment outside intent validity window")
     return response["id"]
 
 
@@ -90,7 +93,12 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
                   "publisher_id": publisher_id,
                   "sha256": approved_sha256}
         if intent.exists():
-            if json.loads(intent.read_text(encoding="utf-8")) != record:
+            previous = json.loads(intent.read_text(encoding="utf-8"))
+            started = bab.parse_timestamp(previous["started_at"])
+            if started > now + timedelta(seconds=60):
+                raise ValueError("future export intent")
+            record["started_at"] = previous["started_at"]
+            if previous != record:
                 raise ValueError("conflicting export intent")
             completed = intent.with_suffix(".receipt")
             if completed.exists():
@@ -103,6 +111,7 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
             return {"status": "reconciliation-required", **record}
         bbr_fs.check_path(intent)
         bbr_fs.check_path(intent.with_suffix(".receipt"))
+        record["started_at"] = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         bab.publish_json(intent, record)
         try:
             bbr_fs.check_path(intent)
@@ -116,7 +125,9 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
             intent.unlink()
             return {"status": "pre-send-failed", **record}
         validate_comment(response, body=reviewed["body"], publisher_id=publisher_id,
-                         repository=repository, issue_number=issue_number)
+                         repository=repository, issue_number=issue_number,
+                         not_before=bab.parse_timestamp(record["started_at"]),
+                         now=max(now, datetime.now(timezone.utc)))
         bbr_fs.check_path(intent.with_suffix(".receipt"))
         bab.publish_json(intent.with_suffix(".receipt"),
                          {**record, "comment_id": response["id"]})
