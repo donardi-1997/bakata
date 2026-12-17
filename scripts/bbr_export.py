@@ -1,9 +1,29 @@
 """Prepare a single reviewed BAB reply. No network writes or ACK mutations."""
 import json
+import re
+import unicodedata
 from pathlib import Path
 
 import bab
 import bbr_fs
+
+
+def validate_export_text(text):
+    """Conservative screening; explicit human review remains mandatory."""
+    normalized = unicodedata.normalize("NFKC", text)
+    normalized.encode("utf-8", errors="strict")
+    if any(unicodedata.category(c) in ("Cf", "Cs") for c in normalized):
+        raise ValueError("unsupported export characters")
+    patterns = (
+        r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
+        r"(?i)(?:[a-z]:[\\/]|\\\\|/(?:home|users|mnt|var|tmp|root|etc|opt|private)/)",
+        r"(?i)\b(?:file|smb)://",
+        r"(?<!\w)\+?\d(?:[ .()-]*\d){7,14}(?!\w)",
+        r"(?i)\b(?:password|passwd|token|secret|cedula|cédula|passport)\s*[:=]",
+    )
+    if any(re.search(pattern, normalized) for pattern in patterns):
+        raise ValueError("potential sensitive export content")
+    bab.assert_no_secrets(normalized)
 
 
 def prepare_reply(root, *, request_id, reply_id):
@@ -39,6 +59,8 @@ def prepare_reply(root, *, request_id, reply_id):
         "subject": reply["subject"], "content": reply["content"],
     }
     bab.assert_no_secrets("\n".join(payload.values()))
+    for field in ("subject", "content"):
+        validate_export_text(payload[field])
     # This is a preview, not clearance to disclose. Human review is
     # mandatory because heuristic secret detection cannot detect all PII.
     return {"status": "review-required", "payload": payload}
