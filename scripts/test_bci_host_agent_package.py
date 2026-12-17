@@ -167,6 +167,44 @@ def remove_directory_redirect(link: Path):
         pass
 
 
+ROLLBACK_WORKER = r"""
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+module_dir, gate_dir, destdir, target, worker_id = sys.argv[1:6]
+sys.path.insert(0, module_dir)
+import bakata_hostagent_package as pkg
+
+gate = Path(gate_dir)
+target = Path(target)
+(gate / (worker_id + ".ready")).write_text("ready", encoding="ascii")
+deadline = time.monotonic() + 20
+while not (gate / "go").exists():
+    if time.monotonic() > deadline:
+        raise SystemExit(3)
+    time.sleep(0.01)
+if os.environ.get("F2_SLOW_ROLLBACK") == "1":
+    original_rmtree = pkg.shutil.rmtree
+
+    def slow_rmtree(path, *args, **kwargs):
+        if Path(path) == target:
+            time.sleep(1.5)
+        return original_rmtree(path, *args, **kwargs)
+
+    pkg.shutil.rmtree = slow_rmtree
+try:
+    result = pkg.rollback_install(Path(destdir), target)
+except pkg.PackageError as exc:
+    print(json.dumps({"decision": "blocked", "reason": str(exc)}),
+          flush=True)
+    raise SystemExit(2)
+print(json.dumps(result, sort_keys=True), flush=True)
+"""
+
+
 class PackageFixture(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="hostagent-pkg-")
@@ -1297,6 +1335,184 @@ class RollbackTransactionTests(PackageFixture):
         record = json.loads(records[0].read_text(encoding="utf-8"))
         self.assertEqual(record["state"], "completed")
         self.assertFalse(self.target.exists())
+
+    def test_two_processes_with_history_return_current_completed_record(self):
+        target_name = self.receipt["target_name"]
+
+        class FutureDatetime(pkg.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(9999, 12, 31, 23, 59, 59, tzinfo=tz)
+
+        # Give the historical rollback a far-future stamp so its filename
+        # sorts after the new one (the ordering inversion observed with
+        # distinct Windows PIDs) while the durable pointer keeps the real
+        # operation order.
+        with mock.patch.object(pkg, "datetime", FutureDatetime):
+            first = pkg.rollback_install(self.destdir, self.target)
+        old_record = Path(first["record"])
+        self.assertIn(".99991231T235959Z-", old_record.name)
+
+        # Keep a decoy inode so the reinstall usually gets a new identity;
+        # if the filesystem reuses it, normalize the historical record so
+        # the identity selection stays deterministic.
+        opt_dir = self.destdir / "opt"
+        (opt_dir / ".inode-decoy").mkdir()
+        second = pkg.install_package(
+            self.output, self.manifest, self.destdir
+        )
+        self.assertEqual(second["target_name"], target_name)
+        second_stat = self.target.lstat()
+        second_id = (int(second_stat.st_dev), int(second_stat.st_ino))
+        old_data = json.loads(old_record.read_text(encoding="utf-8"))
+        old_id = (int(old_data["target_dev"]), int(old_data["target_ino"]))
+        if old_id == second_id:
+            old_data["target_ino"] = int(old_data["target_ino"]) + (1 << 62)
+            old_record.write_bytes(pkg._canonical(old_data))
+            old_id = (int(old_data["target_dev"]), int(old_data["target_ino"]))
+        self.assertNotEqual(old_id, second_id)
+
+        worker = self.base / "rollback-worker.py"
+        worker.write_text(ROLLBACK_WORKER, encoding="utf-8")
+        gate = self.base / "rollback-gate"
+        gate.mkdir()
+        env = dict(os.environ, F2_SLOW_ROLLBACK="1")
+        processes = [
+            subprocess.Popen(
+                [
+                    sys.executable, str(worker), str(ROOT / "scripts"),
+                    str(gate), str(self.destdir), str(self.target),
+                    f"w{index}",
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, env=env,
+            )
+            for index in range(2)
+        ]
+        try:
+            deadline = time.monotonic() + 20
+            while not all(
+                (gate / f"w{index}.ready").exists() for index in range(2)
+            ):
+                if time.monotonic() > deadline:
+                    self.fail("rollback workers did not become ready")
+                if any(process.poll() is not None for process in processes):
+                    break
+                time.sleep(0.01)
+            (gate / "go").write_text("go", encoding="ascii")
+            outcomes = []
+            for process in processes:
+                stdout, stderr = process.communicate(timeout=60)
+                outcomes.append((process.returncode, stdout, stderr))
+        finally:
+            for process in processes:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
+        self.assertEqual([item[0] for item in outcomes], [0, 0], outcomes)
+        payloads = [
+            json.loads(item[1].strip().splitlines()[-1])
+            for item in outcomes
+        ]
+        self.assertEqual(
+            {payload["decision"] for payload in payloads},
+            {"rolled-back"},
+        )
+        selected = {payload["record"] for payload in payloads}
+        self.assertEqual(len(selected), 1, payloads)
+        current = Path(selected.pop())
+        self.assertNotEqual(current, old_record)
+        reconciled = [payload["reconciled"] for payload in payloads]
+        self.assertEqual(reconciled.count(False), 1, payloads)
+        self.assertEqual(reconciled.count(True), 1, payloads)
+        retry = pkg.rollback_install(self.destdir, self.target)
+        self.assertEqual(retry["record"], str(current))
+        self.assertTrue(retry["reconciled"])
+        self.assertFalse(self.target.exists())
+        history = self.records()
+        self.assertEqual(len(history), 2)
+        self.assertEqual(history[-1], old_record)
+        self.assertEqual(
+            [
+                json.loads(path.read_text(encoding="utf-8"))["state"]
+                for path in history
+            ],
+            ["completed", "completed"],
+        )
+        current_data = json.loads(current.read_text(encoding="utf-8"))
+        self.assertEqual(
+            (
+                int(current_data["target_dev"]),
+                int(current_data["target_ino"]),
+            ),
+            second_id,
+        )
+
+    def _write_completed_fixture_record(self, target_dev, target_ino):
+        record = {
+            "schema": pkg.ROLLBACK_RECORD_SCHEMA,
+            "state": "completed",
+            "target_name": self.receipt["target_name"],
+            "source_commit": self.receipt["source_commit"],
+            "package_sha256": self.receipt["package_sha256"],
+            "manifest_sha256": self.receipt["manifest_sha256"],
+            "file_count": self.receipt["file_count"],
+            "started_at": "2026-01-01T00:00:00Z",
+            "completed_at": "2026-01-01T00:00:01Z",
+            "link_removed": False,
+            "target_dev": int(target_dev),
+            "target_ino": int(target_ino),
+        }
+        self.records_dir.mkdir(parents=True, exist_ok=True)
+        return pkg._write_rollback_record(
+            self.records_dir, self.receipt["target_name"], record
+        )
+
+    def _rollback_hiding_target_after_entry(self):
+        original = pkg._stat_direct
+        target_name = self.receipt["target_name"]
+        seen = {"target": 0}
+
+        def hidden(opt_fd, path, name):
+            if name == target_name and Path(path) == self.target:
+                seen["target"] += 1
+                if seen["target"] == 2:
+                    return None
+            return original(opt_fd, path, name)
+
+        with mock.patch.object(pkg, "_stat_direct", side_effect=hidden):
+            return pkg.rollback_install(self.destdir, self.target)
+
+    def test_retry_with_captured_identity_selects_exact_record(self):
+        st = self.target.lstat()
+        expected = self._write_completed_fixture_record(
+            int(st.st_dev), int(st.st_ino)
+        )
+        result = self._rollback_hiding_target_after_entry()
+        self.assertEqual(result["decision"], "rolled-back")
+        self.assertEqual(result["record"], str(expected))
+        self.assertTrue(result["reconciled"])
+
+    def test_retry_with_ambiguous_identity_fails_closed(self):
+        st = self.target.lstat()
+        for _ in range(2):
+            self._write_completed_fixture_record(
+                int(st.st_dev), int(st.st_ino)
+            )
+        with self.assertRaises(pkg.PackageError) as caught:
+            self._rollback_hiding_target_after_entry()
+        self.assertEqual(str(caught.exception), "rollback-record-invalid")
+        self.assertTrue(self.target.exists())
+
+    def test_retry_with_missing_identity_fails_closed(self):
+        st = self.target.lstat()
+        self._write_completed_fixture_record(
+            int(st.st_dev), int(st.st_ino) + 1
+        )
+        with self.assertRaises(pkg.PackageError) as caught:
+            self._rollback_hiding_target_after_entry()
+        self.assertEqual(str(caught.exception), "rollback-record-invalid")
+        self.assertTrue(self.target.exists())
 
     def test_link_kept_on_delete_failure_and_removed_on_retry(self):
         symlink_probe(self, self.base)

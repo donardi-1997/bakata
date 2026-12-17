@@ -38,6 +38,7 @@ SCHEMA = "bakata-host-agent-package-manifest-v1"
 EXTERNAL_SCHEMA = "bakata-host-agent-package-external-manifest-v1"
 INSTALL_RECEIPT_SCHEMA = "bakata-host-agent-package-install-v1"
 ROLLBACK_RECORD_SCHEMA = "bakata-host-agent-package-rollback-v1"
+ROLLBACK_POINTER_SCHEMA = "bakata-host-agent-package-rollback-pointer-v1"
 SCOPE = "infra-host-agent-tree-only"
 MANIFEST_NAME = "BAKATA_HOST_AGENT_MANIFEST.json"
 INSTALL_RECEIPT_NAME = ".bakata-host-agent-install.json"
@@ -94,6 +95,7 @@ _INSTALL_THREAD_LOCK = threading.Lock()
 _ROLLBACK_THREAD_LOCK = threading.Lock()
 INSTALL_LOCK_NAME = ".bakata-host-agent-install.lock"
 ROLLBACK_LOCK_NAME = ".lock"
+ROLLBACK_POINTER_SUFFIX = ".rollback-latest"
 
 
 class PackageError(ValueError):
@@ -1695,6 +1697,114 @@ def _read_rollback_records(records_dir: Path, records_fd=None) -> list:
     return records
 
 
+def _rollback_pointer_name(target_name: str) -> str:
+    return f".{target_name}{ROLLBACK_POINTER_SUFFIX}"
+
+
+def _read_rollback_pointer(records_dir: Path, target_name: str):
+    """Return the durable pointer's record filename, or ``None``."""
+    pointer_path = records_dir / _rollback_pointer_name(target_name)
+    if _lstat_or_none(pointer_path) is None:
+        return None
+    raw = _read_file_bounded(
+        pointer_path, MAX_MANIFEST_BYTES, "rollback-record-invalid"
+    )
+    pointer = _parse_json(raw, "rollback-record-invalid")
+    if _canonical(pointer) != raw:
+        raise PackageError("rollback-record-invalid")
+    if (
+        not isinstance(pointer, dict)
+        or set(pointer) != {"schema", "target_name", "record"}
+        or pointer["schema"] != ROLLBACK_POINTER_SCHEMA
+        or pointer["target_name"] != target_name
+        or not isinstance(pointer["record"], str)
+        or not pointer["record"].startswith(target_name + ".")
+        or not pointer["record"].endswith(".json")
+        or not _component_safe(pointer["record"])
+    ):
+        raise PackageError("rollback-record-invalid")
+    return pointer["record"]
+
+
+def _write_rollback_pointer(
+    records_dir: Path, target_name: str, record_name: str
+) -> None:
+    """Atomically point ``target_name`` at its current rollback record.
+
+    The pointer is written before the target is deleted and survives
+    reinstalls, so an idempotent retry never has to guess among historical
+    completed records by filename.
+    """
+    if (
+        not isinstance(record_name, str)
+        or not record_name.startswith(target_name + ".")
+        or not record_name.endswith(".json")
+        or not _component_safe(record_name)
+    ):
+        raise PackageError("rollback-record-failed")
+    pointer = {
+        "schema": ROLLBACK_POINTER_SCHEMA,
+        "target_name": target_name,
+        "record": record_name,
+    }
+    payload = _canonical(pointer)
+    pointer_path = records_dir / _rollback_pointer_name(target_name)
+    existing = _lstat_or_none(pointer_path)
+    if existing is not None and (
+        _is_reparse_stat(existing) or not stat.S_ISREG(existing.st_mode)
+    ):
+        raise PackageError("rollback-record-failed")
+    temp_path = None
+    for counter in range(1000):
+        candidate = records_dir / (
+            f".{pointer_path.name}.tmp-{os.getpid()}-"
+            f"{threading.get_ident()}-{counter}"
+        )
+        try:
+            _write_exclusive(candidate, payload, 0o600)
+            temp_path = candidate
+            break
+        except FileExistsError:
+            continue
+        except OSError:
+            try:
+                candidate.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise PackageError("rollback-record-failed") from None
+    if temp_path is None:
+        raise PackageError("rollback-record-failed")
+    try:
+        os.replace(str(temp_path), str(pointer_path))
+    except OSError:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise PackageError("rollback-record-failed") from None
+    _fsync_dir(records_dir)
+
+
+def _select_completed_rollback(
+    records_dir: Path, target_name: str, completed_entries
+):
+    """Select the current completed record from the durable pointer.
+
+    Multiple completed histories can accumulate for the same target name
+    across reinstalls. Their filenames embed a seconds-resolution stamp
+    plus PID/counter, so lexicographic order is not operation order.
+    """
+    record_name = _read_rollback_pointer(records_dir, target_name)
+    if record_name is None:
+        if len(completed_entries) == 1:
+            return completed_entries[0]
+        raise PackageError("rollback-record-invalid")
+    for path, record in completed_entries:
+        if path.name == record_name:
+            return path, record
+    raise PackageError("rollback-record-invalid")
+
+
 def _write_rollback_record(records_dir: Path, target_name: str, record: dict) -> Path:
     """Write one exclusive, complete, unique rollback record atomically."""
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -1981,6 +2091,10 @@ def rollback_install(destdir: Path, target) -> dict:
                             int(target_stat_now.st_ino),
                         ) != expected_id:
                             raise PackageError("rollback-target-invalid")
+                    _write_rollback_pointer(
+                        records_dir, target_name, record_path.name
+                    )
+                    if target_stat_now is not None:
                         try:
                             shutil.rmtree(resolved_target)
                         except OSError:
@@ -2009,9 +2123,30 @@ def rollback_install(destdir: Path, target) -> dict:
                         if record["target_name"] == target_name
                         and record["state"] == "completed"
                     ]
+                    if target_stat is not None:
+                        expected_id = (
+                            int(target_stat.st_dev),
+                            int(target_stat.st_ino),
+                        )
+                        matching = [
+                            (path, record)
+                            for path, record in completed_entries
+                            if (
+                                int(record["target_dev"]),
+                                int(record["target_ino"]),
+                            ) == expected_id
+                        ]
+                        if len(matching) != 1:
+                            raise PackageError("rollback-record-invalid")
+                        record_path, record = matching[0]
+                        return _rollback_result(
+                            record, record_path, reconciled=True
+                        )
                     if not completed_entries:
                         raise PackageError("rollback-target-invalid")
-                    record_path, record = completed_entries[-1]
+                    record_path, record = _select_completed_rollback(
+                        records_dir, target_name, completed_entries
+                    )
                     return _rollback_result(
                         record, record_path, reconciled=True
                     )
@@ -2042,6 +2177,9 @@ def rollback_install(destdir: Path, target) -> dict:
                 }
                 record_path = _write_rollback_record(
                     records_dir, target_name, record_started
+                )
+                _write_rollback_pointer(
+                    records_dir, target_name, record_path.name
                 )
                 _fsync_dir(records_dir)
                 try:
