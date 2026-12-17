@@ -355,8 +355,46 @@ def _write_temp(directory, payload):
     return temp
 
 
+def _publish_json_posix(target, payload):
+    """Publish relative to pinned directory descriptors, never follow links."""
+    target = Path(os.path.abspath(target))
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(target.anchor, flags)
+    temp = ".tmp-" + uuid.uuid4().hex
+    created = False
+    try:
+        for part in target.parts[1:-1]:
+            try:
+                child = os.open(part, flags, dir_fd=fd)
+            except FileNotFoundError:
+                try:
+                    os.mkdir(part, mode=0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                             os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        created = True
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(_message_bytes(payload))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temp, target.name, src_dir_fd=fd, dst_dir_fd=fd,
+                follow_symlinks=False)
+    finally:
+        try:
+            if created:
+                os.unlink(temp, dir_fd=fd)
+        finally:
+            os.close(fd)
+
+
 def publish_json(target, payload):
     """Atomic publish that never overwrites an existing message."""
+    if os.name == "posix":
+        return _publish_json_posix(target, payload)
     target = Path(target)
     temp = _write_temp(target.parent, payload)
     try:
