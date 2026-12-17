@@ -67,6 +67,26 @@ class TransportTests(unittest.TestCase):
                 finally:
                     self.issue[key] = original
 
+    def test_boolean_identity_arguments_rejected_before_transport(self):
+        def forbidden(endpoint):
+            self.fail("transport called with invalid identity")
+        for field in ("issue_number", "repository_id", "author_id"):
+            args = dict(issue_number=1, repository_id=123, author_id=456)
+            args[field] = True
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                bbr_github.read_request("example/bus", now=self.now,
+                                        get=forbidden, **args)
+
+    def test_boolean_remote_identity_fields_rejected(self):
+        for field in ("repository_id", "issue_number", "author_id"):
+            with self.subTest(field=field):
+                self.repo["id"] = True if field == "repository_id" else 1
+                self.issue["number"] = True if field == "issue_number" else 1
+                self.issue["user"]["id"] = True if field == "author_id" else 1
+                with self.assertRaises(ValueError):
+                    bbr_github.read_request("example/bus", 1, repository_id=1,
+                                            author_id=1, now=self.now, get=self.get)
+
     def test_pull_request(self):
         self.issue["pull_request"] = {}
         with self.assertRaises(ValueError):
