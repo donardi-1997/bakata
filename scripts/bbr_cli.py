@@ -30,6 +30,7 @@ def main(argv=None):
         p.add_argument("--apply", action="store_true")
         if command == "publish":
             p.add_argument("--request-id", required=True)
+            p.add_argument("--full-text", action="store_true")
             p.add_argument("--reply-id", required=True)
             p.add_argument("--approved-sha256", required=True)
     reconcile = sub.add_parser("reconcile")
@@ -38,6 +39,7 @@ def main(argv=None):
     reconcile.add_argument("--publisher-id", type=int, required=True)
     reconcile.add_argument("--reply-id", required=True)
     reconcile.add_argument("--apply", action="store_true")
+    preview.add_argument("--full-text", action="store_true")
     preview.add_argument("--request-id", required=True)
     preview.add_argument("--reply-id", required=True)
     args = parser.parse_args(argv)
@@ -58,7 +60,7 @@ def main(argv=None):
             result = {"status": "local-registry-valid",
                       "agents": ["A0", "A2"], "remote_verified": False}
         elif args.command == "preview":
-            result = bbr_publish.preview(root, args.request_id, args.reply_id)
+            result = bbr_publish.preview(root, args.request_id, args.reply_id, full_text=args.full_text)
         elif args.command == "receive":
             remote = bbr_github.read_request(
                 args.repository, args.issue, repository_id=args.repository_id,
@@ -77,7 +79,7 @@ def main(argv=None):
                 issue_number=args.issue, author_id=args.author_id,
                 request_id=args.request_id, reply_id=args.reply_id,
                 approved_sha256=args.approved_sha256, now=now, apply=args.apply,
-                publisher_id=policy["publisher_id"])
+                publisher_id=policy["publisher_id"], full_text=args.full_text)
         status = result["status"]
         print(json.dumps(result, ensure_ascii=True, sort_keys=True))
         return 2 if status in ("reconciliation-required", "pre-send-failed") else 0
