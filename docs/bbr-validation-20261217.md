@@ -13,3 +13,7 @@ Operator terminal evidence: bidirectional exclusion and cleanup PASS; synchroniz
 ## Direct BAB publication
 
 Operator terminal evidence: 20/20 synchronized Windows/WSL rounds, each with one successful publication, one duplicate rejection and exactly one physical message file. Expected UUID and correlation checked; no invalid inbox messages. Abrupt termination recovery remains pending.
+
+## Abandoned mutex
+
+Operator terminal evidence: 6/6 synthetic checks PASS. Owner killed and waited; abandoned directory preserved; automatic takeover timed out; sentinel unchanged; explicit removal of known synthetic guard allowed acquisition and cleanup. No operational recovery authorized. Independent review and operational quiescence procedure remain required.
