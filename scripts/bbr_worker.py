@@ -121,6 +121,25 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
     return {"status": "cycle-complete", "scan": scan, "results": results}
 
 
+def record_cycle(root, result):
+    """Persist only bounded operational metadata, never message bodies."""
+    root = bab.validate_root(bbr_fs.check_tree(Path(root)))
+    path = bbr_fs.check_path(root / "bbr-worker-last.json")
+    allowed = {"issue", "id", "agent", "status", "request", "reply", "dispatch", "export", "sha256"}
+    def project(items):
+        return [{k: v for k, v in item.items() if k in allowed}
+                for item in items[:200]]
+    snapshot = {
+        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "status": result["status"],
+        "scan": project(result.get("scan", result).get("results", [])),
+        "results": project(result.get("results", [])),
+    }
+    with bab.file_lock(root / ".bbr-worker-log.lock"):
+        bbr_fs.check_path(path)
+        bab.write_json_atomic(path, snapshot)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--root", required=True)
@@ -147,6 +166,8 @@ def main():
         for i in range(a.cycles):
             result = cycle(a.root, cli=a.cli, session=a.session, model=a.model,
                            apply=a.apply_import, dispatch_enabled=a.enable_dispatch, publish_status=a.publish_status, publish_reviewed=a.publish_reviewed, publish_structured=a.publish_structured)
+            if a.apply_import:
+                record_cycle(a.root, result)
             print(json.dumps(result), flush=True)
             if result["status"] == "stopped" or (Path(a.root) / "bbr.stop").exists():
                 break
@@ -154,6 +175,11 @@ def main():
                 time.sleep(a.interval)
         return 0
     except Exception:
+        if a.apply_import:
+            try:
+                record_cycle(a.root, {"status": "blocked"})
+            except Exception:
+                pass
         print(json.dumps({"status": "blocked"}), flush=True)
         return 2
 
