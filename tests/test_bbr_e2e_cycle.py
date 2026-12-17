@@ -104,6 +104,33 @@ class EndToEndCycleTests(unittest.TestCase):
         self.assertEqual(self.publish(second)["status"], "already-published")
         self.assertEqual(self.posts, 2)
 
+    def test_scheduler_dispatch_then_reply_is_published_once(self):
+        # Scheduler admission over the real mailbox, one isolated agent
+        # crash retried next pass, then the reply custody/publication chain.
+        import bbr_scheduler
+        agent = self.request["recipient"]
+        attempts = []
+
+        def launcher(selected, request_id):
+            attempts.append((selected, request_id))
+            if len(attempts) == 1:
+                raise RuntimeError("synthetic agent crash")
+            return True
+
+        result = bbr_scheduler.serve_worker(
+            self.root, launcher=launcher, stop=lambda: False, passes=2,
+            sleep=lambda seconds: None)
+        self.assertEqual(result["errors"],
+                         [{"agent": agent, "request_id": self.request["id"],
+                           "error": "RuntimeError"}])
+        self.assertEqual(result["launched_count"], 1)
+        self.assertEqual([item[0] for item in attempts], [agent, agent])
+
+        reply = self.reply()
+        self.assertEqual(self.publish(reply)["status"], "published")
+        self.assertEqual(self.publish(reply)["status"], "already-published")
+        self.assertEqual(self.posts, 1)
+
     def test_duplicate_remote_comments_require_review(self):
         first = self.reply()
         self.publish(first)
