@@ -424,17 +424,33 @@ la atestación falta, expiró o no coincide, se aborta sin `put`. La
 evidencia previa se conserva siempre en el expediente
 (`DENY_EVIDENCE_DIR` absoluto, fuera de Git, **nuevo y exclusivo**:
 privado `0700`, creado con `mkdir` sin `-p` antes del primer
-`get` —si ya existe, se aborta sin reutilizarlo—). El destino se
-resuelve **una sola vez** con `realpath` (un único `realpath` por
-ruta, sin segunda resolución ni transmisión por líneas: la cadena
-resuelta se valida tal cual por `argv`, sin re-resolverla) y se
-valida **antes de crear el expediente**: si la ruta resuelta cae
-dentro de un worktree/directorio Git (cualquier ancestro con
-`.git`), se aborta sin crear nada ni llamar a AWS; la ruta absoluta
-sola no basta. Las rutas **resueltas** (directorio de evidencia y
-fichero de atestación) gobiernan todo el procedimiento; ningún paso
-vuelve a la ruta original sin resolver. Creado el expediente, se
-ancla a un **descriptor de directorio** (`exec 3<...`, fd 3):
+`get` —si ya existe, se aborta sin reutilizarlo—). El destino y la
+atestación se resuelven y anclan **dentro de un único proceso
+Python** que recibe las rutas por `argv` (bytes exactos: sin
+`$(realpath …)`, que recortaría saltos de línea finales de una ruta
+y la transportaría mal, y sin transmisión por líneas): ese proceso
+valida **antes de crear el expediente** que ningún ancestro anclado
+por descriptor es un worktree/directorio Git (cualquier ancestro
+con `.git`), abortando sin crear nada ni llamar a AWS si lo es; la
+ruta absoluta sola no basta. Los **padres** de ambas rutas se anclan
+componente a componente por descriptor (`O_DIRECTORY|O_NOFOLLOW`
+relativo al descriptor anterior: un padre sustituido por un enlace
+aborta en esa misma apertura) y el expediente se crea y se abre
+**relativamente al padre anclado** (`mkdirat` sin `-p` + apertura
+`O_DIRECTORY|O_NOFOLLOW` en el mismo proceso), acreditando del
+directorio recién creado su identidad (device+inode), el
+propietario esperado (uid efectivo) y el modo `0700`. El origen de
+la atestación se abre igualmente anclado con `O_NOFOLLOW` y su
+identidad (device+inode) capturada se recoteja en cada
+reconfirmación: una sustitución del origen —o de sus padres— entre
+comprobaciones aborta en esa apertura. Por stdout vuelven solo
+números (identidades); el puente `fd 3` del shell se abre tras el
+anclaje y su `fstat(3)` debe reproducir exactamente la identidad
+capturada del directorio creado antes de cualquier uso —una
+sustitución del expediente entre el `mkdirat` y esa apertura coteja
+distinta y aborta con cero puts y ninguna escritura (aún no se ha
+escrito nada por fd 3). Anclado así el expediente a un
+**descriptor de directorio** (`exec 3<...`, fd 3):
 todas las operaciones de evidencia son nombres relativos a ese
 descriptor (`dir_fd=3`) con `O_NOFOLLOW` en la misma apertura que
 comprueba —nunca un `test` por nombre separado de una apertura
@@ -454,11 +470,18 @@ coincidencia **triple** —hash capturado al abrir la ventana ==
 **copia conservada del hash en el expediente** == bytes
 verificados— junto con la identidad y la vigencia (misma fijación
 triple para el snapshot inicial). El merged validado se **fija en
-memoria antes del último control**: sus bytes se leen una vez por
-descriptor, se coteja su hash contra el fijado tras el merge y ESOS
-bytes (variable capturada, jamás una reapertura `file://`) son los
-que recibe el `put`; ese cotejo de la atestación de freeze es el
-**último control antes del `put`**. Al emitir el veredicto, merged
+memoria antes del último control**: hay una única definición de sus
+bytes —los bytes exactos del fichero `merged.json`, incluido el
+único salto de línea final que `merge-stdout` emite—; se leen una
+vez por descriptor, se coteja su hash (sobre esos bytes íntegros)
+contra el fijado tras el merge y la captura en shell usa centinela
+(`X` tras la salida de la captura, retirado después) para que la
+sustitución de comandos no recorte ese salto final: ESOS bytes
+exactos (variable capturada, jamás una reapertura `file://`) son
+los que recibe el `put`, byte a byte —lo cotejado es lo puesto—;
+ese cotejo de la atestación de freeze es el **último control antes
+del `put`**. (El cotejo semántico merged↔readback del veredicto es
+un control separado, sobre sus propias lecturas.) Al emitir el veredicto, merged
 y readback se leen de nuevo por descriptor con identidad cotejada
 y la comparación semántica y el cotejo de hash operan sobre esas
 mismas lecturas: cualquier fallo tras el `put` —o una sustitución
@@ -497,91 +520,188 @@ case "$DENY_FREEZE_ATTESTATION_FILE" in
   /*) ;;
   *) echo "STOP: DENY_FREEZE_ATTESTATION_FILE debe ser una ruta absoluta fuera de Git"; exit 1 ;;
 esac
-# El DESTINO se resuelve UNA sola vez (un único realpath por ruta) y
-# ESA MISMA cadena resuelta --sin segunda resolución y sin viajar
-# por líneas hasta otra asignación-- se valida fuera de todo
-# worktree/directorio Git y gobierna todo el procedimiento: la
-# validación recibe la ruta ya resuelta por argv y jamás la
-# re-resuelve (una sustitución entre resolución y comprobación no
-# puede hacer que lo comprobado difiera de lo usado: no hay segunda
-# resolución que pueda divergir).
-DENY_EVIDENCE_DIR_RESOLVED=$(realpath -m -- "$DENY_EVIDENCE_DIR") || {
-  echo "STOP: no se pudo resolver DENY_EVIDENCE_DIR una sola vez; abortar sin crear el expediente, cero puts"
-  exit 1
-}
-DENY_FREEZE_ATTESTATION_FILE_RESOLVED=$(realpath -m -- "$DENY_FREEZE_ATTESTATION_FILE") || {
-  echo "STOP: no se pudo resolver la atestación de freeze una sola vez; abortar sin crear el expediente, cero puts"
-  exit 1
-}
-[ -n "$DENY_EVIDENCE_DIR_RESOLVED" ] && [ -n "$DENY_FREEZE_ATTESTATION_FILE_RESOLVED" ] || {
-  echo "STOP: la resolución única devolvió una ruta vacía; abortar sin crear el expediente, cero puts"
-  exit 1
-}
-resolve_rc=0
-python3 - "$DENY_EVIDENCE_DIR_RESOLVED" "$DENY_FREEZE_ATTESTATION_FILE_RESOLVED" <<'PY' || resolve_rc=$?
-import pathlib, sys
+# ANCLAJE INICIAL (abajo, un único proceso Python): ambas rutas se
+# resuelven dentro de ese proceso desde los argv --bytes exactos,
+# sin $(realpath ...) que recorte saltos de línea finales ni
+# transporte por líneas--, se validan fuera de todo worktree/Git
+# sobre los PADRES ya anclados por descriptor, y el expediente se
+# crea (mkdirat) y se abre (O_DIRECTORY|O_NOFOLLOW) RELATIVO AL
+# PADRE ANCLADO en ese mismo proceso, acreditando identidad
+# (device+inode del recién creado), propietario esperado y modo
+# 0700. El origen de la atestación se ancla igual y su identidad
+# capturada se recoteja en cada reconfirmación. Solo números
+# (identidades) vuelven por stdout; ninguna ruta viaja por líneas.
+anchor_rc=0
+anchor_out=$(python3 - "$DENY_EVIDENCE_DIR" \
+    "$DENY_FREEZE_ATTESTATION_FILE" <<'PY'
+import os, stat, sys
 
-for raw in sys.argv[1:]:
-    # argv 1/2 YA son las rutas resueltas una única vez por realpath
-    # en el shell; aquí no se vuelve a resolver: se validan tal cual.
-    resolved = pathlib.Path(raw)
-    if not resolved.is_absolute():
+_FLAGS = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+          | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+
+def _no_git(fd):
+    # Un ancestro ANCLADO con entrada `.git` (de cualquier tipo)
+    # es un worktree/directorio Git: abortar antes de crear nada.
+    try:
+        os.stat(".git", dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    except OSError:
         sys.exit(1)
-    if any((ancestor / ".git").exists()
-           for ancestor in [resolved, *resolved.parents]):
+    sys.exit(1)
+
+def _anchored_parent(path):
+    """Padre anclado por descriptor + basename, desde `/`.
+
+    Cada componente se abre RELATIVO AL descriptor anterior con
+    O_DIRECTORY|O_NOFOLLOW (un padre sustituido por un enlace
+    aborta aquí por ELOOP, sin seguirlo) y cada ancestro anclado
+    se valida fuera de Git. La ruta llega por argv con sus bytes
+    exactos (normpath no recorta saltos de línea de un componente);
+    no se resuelve nada en el shell."""
+    path = os.path.normpath(path)
+    if not os.path.isabs(path):
         sys.exit(1)
+    parts = [part for part in path.split("/") if part not in ("", ".")]
+    if not parts:
+        sys.exit(1)
+    current = os.open("/", _FLAGS)
+    try:
+        _no_git(current)
+        for part in parts[:-1]:
+            nxt = os.open(part, _FLAGS, dir_fd=current)
+            os.close(current)
+            current = nxt
+            _no_git(current)
+        return current, parts[-1]
+    except SystemExit:
+        raise
+    except OSError:
+        sys.exit(1)
+
+try:
+    expected_uid = os.geteuid()
+    # Expediente: mkdirat RELATIVO AL PADRE ANCLADO (sin -p: si ya
+    # existe --o el padre es un enlace-- aborta) y apertura
+    # O_DIRECTORY|O_NOFOLLOW del RECIÉN CREADO relativa al mismo
+    # padre anclado, en este único proceso. Se acreditan identidad
+    # (device+inode cotejados fstat/entry), propietario esperado,
+    # modo 0700 y vacío.
+    parent_fd, base = _anchored_parent(sys.argv[1])
+    try:
+        os.mkdir(base, 0o700, dir_fd=parent_fd)
+        entry = os.stat(base, dir_fd=parent_fd, follow_symlinks=False)
+        created_fd = os.open(base, _FLAGS, dir_fd=parent_fd)
+        try:
+            info = os.fstat(created_fd)
+            if (not stat.S_ISDIR(info.st_mode)
+                    or not stat.S_ISDIR(entry.st_mode)
+                    or (info.st_dev, info.st_ino)
+                    != (entry.st_dev, entry.st_ino)
+                    or info.st_uid != expected_uid
+                    or stat.S_IMODE(info.st_mode) != 0o700
+                    or os.listdir(created_fd)):
+                sys.exit(1)
+            created = (info.st_dev, info.st_ino, info.st_uid)
+        finally:
+            os.close(created_fd)
+    finally:
+        os.close(parent_fd)
+    # Origen de la atestación: padres anclados por descriptor y
+    # apertura O_NOFOLLOW del fichero; se captura su identidad
+    # (device+inode, fichero regular) para recotejarla en cada
+    # reconfirmación posterior.
+    att_parent, att_base = _anchored_parent(sys.argv[2])
+    try:
+        att_entry = os.stat(att_base, dir_fd=att_parent,
+                            follow_symlinks=False)
+        att_fd = os.open(att_base,
+                         os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                         | getattr(os, "O_CLOEXEC", 0),
+                         dir_fd=att_parent)
+        try:
+            att_info = os.fstat(att_fd)
+            if (not stat.S_ISREG(att_info.st_mode)
+                    or not stat.S_ISREG(att_entry.st_mode)
+                    or (att_info.st_dev, att_info.st_ino)
+                    != (att_entry.st_dev, att_entry.st_ino)):
+                sys.exit(1)
+            attestation = (att_info.st_dev, att_info.st_ino)
+        finally:
+            os.close(att_fd)
+    finally:
+        os.close(att_parent)
+    # Solo NÚMEROS por stdout (identidades), jamás rutas por líneas.
+    print("%d %d %d %d %d" % (created[0], created[1], created[2],
+                              attestation[0], attestation[1]))
+except SystemExit:
+    raise
+except Exception:
+    sys.exit(1)
 PY
-[ "$resolve_rc" -eq 0 ] || {
-  echo "STOP: la ruta resuelta (una única resolución) cae dentro de un worktree/directorio Git; abortar sin crear el expediente, cero puts"
+) || anchor_rc=$?
+[ "$anchor_rc" -eq 0 ] || {
+  echo "STOP: el anclaje inicial (padres por descriptor, mkdirat+apertura del expediente recién creado acreditando identidad/propietario/modo, origen de la atestación O_NOFOLLOW) falló: ruta dentro de un worktree/directorio Git, padre sustituido por enlace, expediente ya existente o identidad/modo/propietario discordantes; abortar sin crear el expediente acreditado, cero puts"
   exit 1
 }
-DENY_EVIDENCE_DIR="$DENY_EVIDENCE_DIR_RESOLVED"
-DENY_FREEZE_ATTESTATION_FILE="$DENY_FREEZE_ATTESTATION_FILE_RESOLVED"
-# El expediente es NUEVO, privado y exclusivo de este intento: se
-# crea con mkdir SIN -p (falla si ya existe: un directorio previo
-# jamás se reutiliza) y modo 0700, fuera de Git. La evidencia debe
-# poder conservarse ANTES del primer get; si la creación falla, se
-# aborta sin tocar la política. Los snapshots quedan en ese
-# directorio al terminar (sin trap de borrado).
-mkdir -m 0700 -- "$DENY_EVIDENCE_DIR" || {
-  echo "STOP: DENY_EVIDENCE_DIR=$DENY_EVIDENCE_DIR ya existe o no pudo crearse como expediente nuevo y exclusivo; abortar sin put"
+IFS=' ' read -r DENY_CREATED_DEV DENY_CREATED_INO DENY_CREATED_UID \
+  DENY_ATTEST_DEV DENY_ATTEST_INO <<<"$anchor_out" || {
+  echo "STOP: la identidad capturada del expediente creado no llegó completa (5 números); abortar sin put"
   exit 1
 }
-[ -d "$DENY_EVIDENCE_DIR" ] && [ ! -L "$DENY_EVIDENCE_DIR" ] || {
-  echo "STOP: DENY_EVIDENCE_DIR no es un directorio regular (sin enlaces); abortar sin put"
-  exit 1
-}
+for _anchor_num in "$DENY_CREATED_DEV" "$DENY_CREATED_INO" \
+    "$DENY_CREATED_UID" "$DENY_ATTEST_DEV" "$DENY_ATTEST_INO"; do
+  case "$_anchor_num" in
+    ''|*[!0-9]*) echo "STOP: identidad capturada no numérica; abortar sin put"; exit 1 ;;
+  esac
+done
+# El expediente ya quedó CREADO y acreditado por el proceso de
+# anclaje (mkdirat relativo al padre anclado, identidad/propietario/
+# modo 0700 del recién creado capturados allí). Nunca se reutiliza
+# uno previo (mkdirat sin -p aborta si existe). Los snapshots quedan
+# en ese directorio al terminar (sin trap de borrado).
 WORK="$DENY_EVIDENCE_DIR"
-# CUSTODIA POR DESCRIPTOR: el expediente recién creado se ancla a
-# un descriptor de directorio (fd 3, abierto una sola vez sobre la
-# ruta resuelta y verificada como directorio nuevo y vacío). Todo
-# el procedimiento opera sobre nombres RELATIVOS a ese descriptor
-# (dir_fd=3 en los helpers python) -- nunca reabre el expediente
-# por nombre --, así que sustituir la ruta o cualquier entrada por
-# nombre tras el anclaje no redirige las operaciones: un enlace en
-# una entrada aborta por O_NOFOLLOW y un fichero regular sustituido
-# aborta por identidad (device+inode cotejados contra el fstat de
-# la reserva). No hay ningún `test` separado de la apertura: es la
-# MISMA llamada a os.open con O_NOFOLLOW la que comprueba y abre.
+# CUSTODIA POR DESCRIPTOR: el puente fd 3 del shell se abre sobre
+# el expediente y su fstat(3) debe reproducir EXACTAMENTE la
+# identidad capturada del directorio creado por mkdirat (device+
+# inode, propietario esperado, modo 0700, vacío) ANTES de cualquier
+# uso -- sin ningún stat por nombre posterior que coteje contra la
+# entrada actual: si el expediente fue sustituido entre el mkdirat
+# y esta apertura, la identidad coteja distinta y se aborta con
+# cero puts y ninguna escritura (nada se ha escrito aún por fd 3).
+# A partir de aquí todo el procedimiento opera sobre nombres
+# RELATIVOS a ese descriptor (dir_fd=3 en los helpers python) --
+# nunca reabre el expediente por nombre --, así que sustituir la
+# ruta o cualquier entrada por nombre tras el anclaje no redirige
+# las operaciones: un enlace en una entrada aborta por O_NOFOLLOW y
+# un fichero regular sustituido aborta por identidad (device+inode
+# cotejados contra el fstat de la reserva). No hay ningún `test`
+# separado de la apertura: es la MISMA llamada a os.open con
+# O_NOFOLLOW la que comprueba y abre.
 exec 3<"$DENY_EVIDENCE_DIR" || {
   echo "STOP: no se pudo anclar el expediente a un descriptor de directorio (fd 3); abortar sin put"
   exit 1
 }
 anchor_rc=0
-python3 - "$DENY_EVIDENCE_DIR" <<'PY' || anchor_rc=$?
+python3 - "$DENY_CREATED_DEV" "$DENY_CREATED_INO" \
+  "$DENY_CREATED_UID" <<'PY' || anchor_rc=$?
 import os, stat, sys
 
-path_stat = os.stat(sys.argv[1])
+dev, ino, uid = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
 fd_stat = os.fstat(3)
 if not stat.S_ISDIR(fd_stat.st_mode):
     sys.exit(1)
-if (fd_stat.st_dev, fd_stat.st_ino) != (path_stat.st_dev, path_stat.st_ino):
+if (fd_stat.st_dev, fd_stat.st_ino) != (dev, ino):
+    sys.exit(1)
+if fd_stat.st_uid != uid:
+    sys.exit(1)
+if stat.S_IMODE(fd_stat.st_mode) != 0o700:
     sys.exit(1)
 if os.listdir(3):
     sys.exit(1)
 PY
 [ "$anchor_rc" -eq 0 ] || {
-  echo "STOP: el descriptor del expediente (fd 3) no es el directorio nuevo y vacío recién creado; abortar sin put"
+  echo "STOP: el descriptor del expediente (fd 3) no reproduce la identidad capturada del directorio recién creado por mkdirat (device+inode/propietario/modo/vacío): sustitución entre la creación y la apertura; abortar sin put"
   exit 1
 }
 # Reserva exclusiva POR DESCRIPTOR: cada destino nace con
@@ -789,7 +909,8 @@ capture_freeze_attestation() {
   python3 - "$DENY_FREEZE_ATTESTATION_FILE" "freeze-attestation.json" \
       "${DENY_FD_DEV[freeze-attestation.json]}" \
       "${DENY_FD_INO[freeze-attestation.json]}" "$BUCKET" \
-      "$DENY_WINDOW_OWNER" "$DENY_WINDOW_TICKET" <<'PY' || return 1
+      "$DENY_WINDOW_OWNER" "$DENY_WINDOW_TICKET" \
+      "$DENY_ATTEST_DEV" "$DENY_ATTEST_INO" <<'PY' || return 1
 import datetime as dt, hashlib, json, os, stat, sys
 
 def _no_duplicates(pairs):
@@ -800,10 +921,53 @@ def _no_duplicates(pairs):
         row[key] = value
     return row
 
+def _read_origin(path, dev, ino):
+    # Origen ANCLADO: padres por descriptor (O_DIRECTORY|
+    # O_NOFOLLOW relativos al anterior) y apertura O_NOFOLLOW del
+    # fichero recotejando la identidad capturada en el anclaje
+    # inicial. Una sustitución del origen o de un padre aborta.
+    path = os.path.normpath(path)
+    if not os.path.isabs(path):
+        sys.exit(1)
+    parts = [part for part in path.split("/") if part not in ("", ".")]
+    if not parts:
+        sys.exit(1)
+    flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+             | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_CLOEXEC", 0))
+    current = os.open("/", flags)
+    try:
+        for part in parts[:-1]:
+            nxt = os.open(part, flags, dir_fd=current)
+            os.close(current)
+            current = nxt
+        fd = os.open(parts[-1],
+                     os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0), dir_fd=current)
+        try:
+            info = os.fstat(fd)
+            entry = os.stat(parts[-1], dir_fd=current,
+                            follow_symlinks=False)
+            if (not stat.S_ISREG(info.st_mode)
+                    or (info.st_dev, info.st_ino) != (dev, ino)
+                    or (entry.st_dev, entry.st_ino) != (dev, ino)):
+                sys.exit(1)
+            data = b""
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                data += chunk
+            return data
+        finally:
+            os.close(fd)
+    finally:
+        os.close(current)
+
 try:
     if not stat.S_ISDIR(os.fstat(3).st_mode):
         sys.exit(1)
-    raw = open(sys.argv[1], "rb").read()
+    raw = _read_origin(sys.argv[1], int(sys.argv[8]), int(sys.argv[9]))
     if not raw:
         sys.exit(1)
     doc = json.loads(raw.decode("utf-8"),
@@ -868,7 +1032,8 @@ check_freeze_attestation() {
       "freeze-attestation.json.sha256" \
       "${DENY_FD_DEV[freeze-attestation.json.sha256]}" \
       "${DENY_FD_INO[freeze-attestation.json.sha256]}" \
-      "$DENY_FREEZE_ATTESTATION_SHA256" <<'PY' || return 1
+      "$DENY_FREEZE_ATTESTATION_SHA256" \
+      "$DENY_ATTEST_DEV" "$DENY_ATTEST_INO" <<'PY' || return 1
 import datetime as dt, hashlib, json, os, stat, sys
 
 def _no_duplicates(pairs):
@@ -901,12 +1066,57 @@ def _read_preserved(name, dev, ino):
     finally:
         os.close(fd)
 
+def _read_origin(path, dev, ino):
+    # Origen ANCLADO: padres por descriptor (O_DIRECTORY|
+    # O_NOFOLLOW relativos al anterior) y apertura O_NOFOLLOW del
+    # fichero recotejando la identidad capturada en el anclaje
+    # inicial, en ESTA reconfirmación. Una sustitución del origen
+    # o de un padre aborta aquí.
+    path = os.path.normpath(path)
+    if not os.path.isabs(path):
+        sys.exit(1)
+    parts = [part for part in path.split("/") if part not in ("", ".")]
+    if not parts:
+        sys.exit(1)
+    flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+             | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_CLOEXEC", 0))
+    current = os.open("/", flags)
+    try:
+        for part in parts[:-1]:
+            nxt = os.open(part, flags, dir_fd=current)
+            os.close(current)
+            current = nxt
+        fd = os.open(parts[-1],
+                     os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0), dir_fd=current)
+        try:
+            info = os.fstat(fd)
+            entry = os.stat(parts[-1], dir_fd=current,
+                            follow_symlinks=False)
+            if (not stat.S_ISREG(info.st_mode)
+                    or (info.st_dev, info.st_ino) != (dev, ino)
+                    or (entry.st_dev, entry.st_ino) != (dev, ino)):
+                sys.exit(1)
+            data = b""
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                data += chunk
+            return data
+        finally:
+            os.close(fd)
+    finally:
+        os.close(current)
+
 try:
     snapshot_raw = _read_preserved(sys.argv[5], int(sys.argv[6]),
                                    int(sys.argv[7]))
     conserved_raw = _read_preserved(sys.argv[8], int(sys.argv[9]),
                                     int(sys.argv[10]))
-    origin_raw = open(sys.argv[1], "rb").read()
+    origin_raw = _read_origin(sys.argv[1], int(sys.argv[12]),
+                              int(sys.argv[13]))
     conserved = conserved_raw.decode("utf-8").split()
     if not conserved:
         sys.exit(1)
@@ -1225,10 +1435,17 @@ done
 # FIJAR EL MERGED QUE SE VA A PONER antes del último control: los
 # bytes se leen UNA vez por el descriptor reservado, se coteja su
 # hash contra el fijado tras el merge y esa MISMA lectura queda en
-# la variable MERGED_CONTENT. El put entregará esos bytes desde la
-# variable -- jamás una reapertura por nombre (file://) del fichero
-# --, así que una sustitución posterior del fichero no puede cambiar
-# lo puesto (y el veredicto la detectará contra el hash fijado).
+# la variable MERGED_CONTENT. Definición ÚNICA de los bytes
+# fijados: los bytes exactos del fichero merged.json, incluido el
+# único salto de línea final de merge-stdout (el hash cotejado
+# incluye ese byte). La sustitución de comandos recorta los saltos
+# de línea FINALES, así que la captura lleva centinela (`X` tras la
+# salida, retirado justo después): sin él, MERGED_CONTENT perdería
+# ese salto y el put recibiría unos bytes DISTINTOS de los
+# cotejados. El put entregará esos bytes desde la variable -- jamás
+# una reapertura por nombre (file://) del fichero --, así que una
+# sustitución posterior del fichero no puede cambiar lo puesto (y
+# el veredicto la detectará contra el hash fijado).
 capture_merged_content() {
   python3 - "merged.json" "${DENY_FD_DEV[merged.json]}" \
       "${DENY_FD_INO[merged.json]}" "$MERGED_SHA256" <<'PY'
@@ -1259,10 +1476,11 @@ finally:
     os.close(fd)
 PY
 }
-MERGED_CONTENT=$(capture_merged_content) || {
+MERGED_CONTENT=$(capture_merged_content && printf 'X') || {
   echo "STOP: el merged fijado no lee por descriptor con la identidad reservada o su hash difiere del fijado tras el merge; abortar sin put"
   exit 1
 }
+MERGED_CONTENT=${MERGED_CONTENT%X}
 [ -n "$MERGED_CONTENT" ] || {
   echo "STOP: el merged capturado por descriptor está vacío; abortar sin put"
   exit 1
@@ -1488,14 +1706,21 @@ atestación de la ventana de escritor exclusivo (propietario, ticket,
 inicio/fin UTC, freeze IaC confirmado) y snapshot inicial + relectura
 pre-put con sus hashes SHA-256 coincidentes, conservados junto al
 readback (y sus tres ficheros `.sha256`) en `DENY_EVIDENCE_DIR` fuera
-de Git — destino resuelto una sola vez con `realpath` y validado
-fuera de todo worktree Git antes de crear el expediente (esa misma
-cadena resuelta gobierna todo el procedimiento), expediente
-anclado a un descriptor de directorio (fd 3) con destinos de
-evidencia y hashes reservados en exclusiva por descriptor
-(`O_CREAT|O_EXCL|O_NOFOLLOW`, identidad device+inode registrada y
-recotejada en cada apertura), merged fijado en memoria antes del
-último control y entregado al `put` desde esa captura, y la
+de Git — destino y atestación resueltos y anclados dentro de un
+único proceso Python (sin transporte por líneas que recorte saltos
+de línea de las rutas), padres validados fuera de todo worktree Git
+sobre descriptores anclados, expediente creado por `mkdirat`
+relativo al padre anclado y abierto `O_DIRECTORY|O_NOFOLLOW`
+acreditando identidad/propietario/modo `0700` del recién creado
+(el puente fd 3 se coteja contra esa identidad capturada), origen
+de la atestación anclado `O_NOFOLLOW` con su identidad recotejada
+en cada reconfirmación, expediente anclado a un descriptor de
+directorio (fd 3) con destinos de evidencia y hashes reservados en
+exclusiva por descriptor (`O_CREAT|O_EXCL|O_NOFOLLOW`, identidad
+device+inode registrada y recotejada en cada apertura), merged
+fijado en memoria antes del último control y entregado al `put`
+desde esa captura byte a byte (centinela: ni un salto de línea de
+más ni de menos frente a los bytes cotejados), y la
 atestación única conservada (captura == copia conservada del hash
 == bytes en el expediente) se comprueba
 antes del primer `get`, se reconfirma como último control justo
@@ -2074,12 +2299,24 @@ hash_events_file() {
   # Huella de UNA fuente, con éxito de lectura comprobado
   # directamente: el rc de `sha256sum` manda (sin pipeline cuyo
   # fallo se pierda; una salida no vacía con rc != 0 --p. ej. 29--
-  # NO es un hash válido) y el resultado debe ser exactamente un
-  # SHA-256 de 64 hex. Sin fichero, sin rc=0 o sin 64 hex no hay
-  # hash y el llamador aborta.
+  # NO es un hash válido) y la salida debe ser exactamente UNA
+  # fila cuyo token extraído completo es UN SHA-256 de 64 hex: una
+  # salida multilínea con rc=0 (una línea válida dentro de una
+  # salida inválida) aborta igual que un rc != 0. La captura lleva
+  # centinela para contar filas sin que la sustitución recorte el
+  # salto de línea final. Sin fichero, sin rc=0, sin fila única o
+  # sin 64 hex no hay hash y el llamador aborta.
   local out hash
   [ -f "$1" ] || return 1
-  out=$(sha256sum -- "$1") || return 1
+  out=$(sha256sum -- "$1" && printf 'X') || return 1
+  out=${out%X}
+  case "$out" in
+    *$'\n') out=${out%$'\n'} ;;
+    *) return 1 ;;
+  esac
+  case "$out" in
+    *$'\n'*) return 1 ;;
+  esac
   hash=${out%% *}
   printf '%s' "$hash" | grep -Eq '^[0-9a-f]{64}$' || return 1
   printf '%s\n' "$hash"

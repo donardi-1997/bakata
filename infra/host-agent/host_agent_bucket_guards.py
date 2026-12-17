@@ -469,6 +469,11 @@ def main(argv=None):
             before = load_policy_file(args.before, what="previous")
             guards = load_policy_file(args.guards, what="approved")
             merged = merge_guards(before, guards)
+            # SINGLE byte definition of the merged object: the
+            # document plus exactly one trailing newline. The §1.3
+            # procedure fixes THIS byte stream (hash included) once,
+            # captures it without trimming, and hands those exact
+            # bytes to the put -- never a re-serialisation.
             sys.stdout.write(json.dumps(merged, sort_keys=True, indent=2) + "\n")
             return 0
         if args.command == "merge":

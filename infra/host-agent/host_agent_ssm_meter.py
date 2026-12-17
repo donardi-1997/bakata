@@ -167,22 +167,32 @@ def _native_resource_list_attributable(value):
 
 # Closed set of known CloudTrail ``userIdentity`` types. Every
 # identifying field PRESENT must carry its NATIVE shape for the type
-# (accountId is a 12-digit account; principalId is the type's unique
-# id -- ``AIDA``+17 for an IAM user, ``AROA``+17 for a role/session;
-# an ARN parses with a coherent partition/service/region/account/
-# resource for the type) and cross-field values must agree (ARN
-# account == accountId, ARN role/session == roleName/sessionName,
-# roleId == principalId, provider aliases == issuer). A clean but
-# unscoped token -- any string in the right key -- therefore never
-# attests, and neither do alias fields (``role``/``roleArn``/
-# ``provider``/...) on their own: they count only when they match
-# the native linked value. Sufficient combinations PER TYPE (see
-# :func:`_identity_attributable`): Root/IAMUser/FederatedUser native
-# principal/ARN (or account+userName); AssumedRole ONLY the linked
+# (accountId is a 12-digit account; principalId carries the type's
+# native principal form -- ``AIDA``+17 for an IAM user,
+# ``<roleId>:<sessionName>`` (AROA+17 + session) for an assumed-role
+# or web-identity session, ``<accountId>:<name>`` for a federated
+# user; an ARN parses with a coherent partition/service/region/
+# account/resource for the type, and STS session ARNs carry the
+# FULL ``assumed-role/<role>/<session>`` resource) and cross-field
+# values must agree (ARN account == accountId -- for AWSService
+# too whenever the ARN/account is present --, principal account/
+# role/session parts == accountId/roleId/roleName/sessionName,
+# ARN role/session == roleName/sessionName, roleArn partition and
+# account == the session ARN's, provider aliases == issuer). A
+# clean but unscoped token -- any string in the right key -- or a
+# bare role unique id where the native form carries the session
+# therefore never attests, and neither do alias fields
+# (``role``/``roleArn``/``provider``/...) on their own: they count
+# only when they match the native linked value. Sufficient
+# combinations PER TYPE (see :func:`_identity_attributable`):
+# Root/IAMUser/FederatedUser native principal/ARN (or
+# account+userName); AssumedRole ONLY the linked
 # account+role+session combination; WebIdentityUser ONLY native
-# provider (``issuer``)+subject+accountId; accountId ALONE only for
-# AWSAccount/AWSService. Extending the set requires reviewed
-# evidence of the new type's native attribution fields.
+# provider (``issuer``, authority-validated)+subject+accountId;
+# accountId ALONE only for AWSAccount/AWSService (with account
+# equality across principal/ARN whenever those are present).
+# Extending the set requires reviewed evidence of the new type's
+# native attribution fields.
 _IDENTITY_KNOWN_TYPES = frozenset((
     "Root", "IAMUser", "AssumedRole", "FederatedUser", "AWSAccount",
     "AWSService", "WebIdentityUser"))
@@ -202,17 +212,30 @@ _PROVIDER_ALIASES = (
 _ACCOUNT12 = re.compile(r"[0-9]{12}")
 _USER_UID = re.compile(r"AIDA[A-Z0-9]{17}")
 _ROLE_UID = re.compile(r"AROA[A-Z0-9]{17}")
-_FED_UID = re.compile(r"(?:AIDA|AROA)[A-Z0-9]{17}")
+# Native assumed-role/web-identity principalId: the role unique id
+# PLUS the session name (``<roleId>:<sessionName>``) -- a bare AROA
+# id is never the native principal form for those types.
+_ROLE_SESSION_PRINCIPAL = re.compile(
+    r"(AROA[A-Z0-9]{17}):([A-Za-z0-9_=,.@+\-]{2,64})")
+# Native federated-user principalId: ``<accountId>:<name>`` -- never
+# an AIDA/AROA unique-id prefix.
+_FED_PRINCIPAL = re.compile(
+    r"([0-9]{12}):([A-Za-z0-9_=,.@+\-]{1,64})")
 _ACCESS_KEY = re.compile(
     r"(?:ABIA|ACCA|AGPA|AIDA|AIPA|ANPA|ANVA|APKA|AROA|ASCA|ASIA)"
     r"[A-Z0-9]{16}")
 # IAM user/role names and STS session names (no path separators).
 _IAM_NAME = re.compile(r"[A-Za-z0-9_=,.@+\-]{1,64}")
 _SESSION_NAME = re.compile(r"[A-Za-z0-9_=,.@+\-]{2,64}")
-# Web-identity subjects (e.g. ``system:serviceaccount:ns:sa``) and
-# issuer host/URL tokens: clean, no whitespace or controls.
+# Web-identity subjects (e.g. ``system:serviceaccount:ns:sa``):
+# clean, no whitespace or controls. The issuer is validated as a
+# native provider authority by :func:`_issuer_valid` below (an
+# https URL or bare host whose AUTHORITY is a dotted host with
+# valid labels -- no userinfo, port, underscore or empty label --
+# so a look-alike authority never attests).
 _SUBJECT = re.compile(r"[A-Za-z0-9:._@+\-/=]{1,256}")
-_ISSUER = re.compile(r"(?:https://)?[A-Za-z0-9.\-]+(?:/[^\s\x00-\x1f\x7f]*)?")
+_HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?")
+_TLD = re.compile(r"[A-Za-z]{2,}")
 _SERVICE_HOST = re.compile(r"[a-z0-9][a-z0-9.\-]*\.[a-z]{2,}")
 _PARTITIONS = frozenset(("aws", "aws-cn", "aws-us-gov"))
 _REGION = re.compile(r"(?:[a-z]{2}-[a-z]+-\d|us-gov-[a-z]+-\d)")
@@ -237,6 +260,38 @@ def _parse_arn(value):
         return None
     return {"partition": partition, "service": service, "region": region,
             "account": account, "resource": resource}
+
+
+def _issuer_valid(value):
+    """Native web-identity issuer with a validated AUTHORITY.
+
+    Accepts an ``https://`` URL or a bare host token whose authority
+    (everything before the first ``/``) is a dotted host name with
+    valid labels and an alphabetic TLD. Userinfo (``@``), a port
+    (``:``), backslashes, query/fragment markers, empty or
+    hyphen-edged labels and underscore hosts are rejected: the
+    authority of the provider must be exactly the host named, never
+    a look-alike smuggled past a suffix check.
+    """
+    if not _clean_token(value):
+        return False
+    if "\\" in value or "?" in value or "#" in value:
+        return False
+    rest = value
+    if "://" in rest:
+        scheme, rest = rest.split("://", 1)
+        if scheme != "https" or not rest:
+            return False
+    elif rest.startswith("//"):
+        return False
+    authority = rest.split("/", 1)[0]
+    if not authority or "@" in authority or ":" in authority:
+        return False
+    labels = authority.split(".")
+    if len(labels) < 2 or not _TLD.fullmatch(labels[-1]):
+        return False
+    return all(1 <= len(label) <= 63 and _HOST_LABEL.fullmatch(label)
+               for label in labels)
 
 
 def _arn_resource_parts(arn, service, prefix):
@@ -277,12 +332,14 @@ def _identity_native_fields(identity):
     arn = _parse_arn(raw("arn")) if present("arn") else None
     if present("arn") and arn is None:
         return False
-    # ARN account must be the declared accountId (service principals
-    # aside, whose ARN account is format-checked only above).
-    if (arn is not None and account is not None and kind != "AWSService"
+    # ARN account must be the declared accountId -- for AWSService
+    # too: a service principal's ARN names its (service) account,
+    # and a discordant account never attests.
+    if (arn is not None and account is not None
             and arn["account"] != account):
         return False
     principal = raw("principalId")
+    principal_role_id = principal_session = None
     if present("principalId"):
         if kind == "Root" or kind == "AWSAccount":
             ok = type(principal) is str and bool(
@@ -293,15 +350,38 @@ def _identity_native_fields(identity):
             ok = type(principal) is str and bool(
                 _USER_UID.fullmatch(principal))
         elif kind == "FederatedUser":
-            ok = type(principal) is str and bool(
-                _FED_UID.fullmatch(principal))
+            # Native form ``<accountId>:<name>``; its account part
+            # must be the declared accountId and its name part the
+            # declared userName whenever those are present.
+            match = (_FED_PRINCIPAL.fullmatch(principal)
+                     if type(principal) is str else None)
+            ok = match is not None
+            if ok and account is not None and match.group(1) != account:
+                return False
+            if ok and present("userName") \
+                    and match.group(2) != raw("userName"):
+                return False
         elif kind in ("AssumedRole", "WebIdentityUser"):
-            ok = type(principal) is str and bool(
-                _ROLE_UID.fullmatch(principal))
+            # Native form ``<roleId>:<sessionName>`` -- a bare role
+            # unique id (or a session that disagrees with the
+            # ARN/sessionName below) is never native for the type.
+            match = (_ROLE_SESSION_PRINCIPAL.fullmatch(principal)
+                     if type(principal) is str else None)
+            ok = match is not None
+            if ok:
+                principal_role_id, principal_session = match.groups()
         elif kind == "AWSService":
             ok = (_clean_token(principal)
                   and (bool(_ACCOUNT12.fullmatch(principal))
                        or bool(_SERVICE_HOST.fullmatch(principal))))
+            # An account-shaped service principal IS an account:
+            # it must equal the declared accountId and the ARN
+            # account whenever either is present.
+            if ok and _ACCOUNT12.fullmatch(principal):
+                if account is not None and principal != account:
+                    return False
+                if arn is not None and principal != arn["account"]:
+                    return False
         else:
             ok = False
         if not ok:
@@ -322,16 +402,18 @@ def _identity_native_fields(identity):
             type(raw("roleId")) is str
             and _ROLE_UID.fullmatch(raw("roleId"))):
         return False
-    if (present("roleId") and present("principalId")
-            and raw("roleId") != principal):
-        return False
+    if present("roleId") and present("principalId"):
+        # AssumedRole/WebIdentityUser principalId is
+        # ``<roleId>:<session>``: cotejar against its role part.
+        expected_role = principal_role_id \
+            if kind in ("AssumedRole", "WebIdentityUser") else principal
+        if raw("roleId") != expected_role:
+            return False
     if present("subjectFromWebIdentityToken") and not (
             type(raw("subjectFromWebIdentityToken")) is str
             and _SUBJECT.fullmatch(raw("subjectFromWebIdentityToken"))):
         return False
-    if present("issuer") and not (
-            _clean_token(raw("issuer")) and _ISSUER.fullmatch(raw("issuer"))
-            and ("." in raw("issuer"))):
+    if present("issuer") and not _issuer_valid(raw("issuer")):
         return False
     # ARN shape per type.
     if arn is not None:
@@ -353,10 +435,20 @@ def _identity_native_fields(identity):
             if present("userName") and segs[0] != raw("userName"):
                 return False
         elif kind in ("AssumedRole", "WebIdentityUser"):
+            # The FULL session ARN: ``assumed-role/<role>/<session>``
+            # -- an STS ARN without the session segment (or with a
+            # third segment) is never the native session form.
             segs = _arn_resource_parts(arn, "sts", "assumed-role/")
-            if (not segs or len(segs) > 2
-                    or not all(_iam_name(seg) or _SESSION_NAME.fullmatch(seg)
-                               for seg in segs)):
+            if (not segs or len(segs) != 2
+                    or not _iam_name(segs[0])
+                    or not _SESSION_NAME.fullmatch(segs[1])):
+                return False
+            if present("roleName") and segs[0] != raw("roleName"):
+                return False
+            if present("sessionName") and segs[1] != raw("sessionName"):
+                return False
+            if principal_session is not None \
+                    and segs[1] != principal_session:
                 return False
         # AWSService: generic native ARN shape already enforced.
     # Alias/linkage fields count only when they match the native
@@ -378,6 +470,12 @@ def _identity_native_fields(identity):
             if session_name is not None and raw("sessionName") != session_name:
                 return False
             session_name = raw("sessionName")
+        # The native principalId session must be THE session: a
+        # principalId naming another session disagrees with both
+        # the ARN session and the sessionName field.
+        if principal_session is not None and session_name is not None \
+                and principal_session != session_name:
+            return False
         # ``role``/``roleArn`` are aliases, never native links: when
         # present they must name exactly the linked role.
         if present("role") and (role_name is None
@@ -390,9 +488,17 @@ def _identity_native_fields(identity):
             if (not segs or role_name is None or segs[-1] != role_name
                     or (account is not None and linked["account"] != account)):
                 return False
+            # Partition (and account) must be the session ARN's:
+            # a roleArn from another partition/account never links.
+            if arn is not None and (linked["partition"] != arn["partition"]
+                                    or linked["account"] != arn["account"]):
+                return False
     elif present("role") or present("roleArn"):
         return False
     if kind == "WebIdentityUser":
+        if (principal_session is not None and present("sessionName")
+                and principal_session != raw("sessionName")):
+            return False
         issuer = raw("issuer") if present("issuer") else None
         for alias in _PROVIDER_ALIASES:
             if present(alias) and (issuer is None or raw(alias) != issuer):
@@ -409,15 +515,18 @@ def _identity_attributable(identity):
     and cross-field checks (:func:`_identity_native_fields`). Then,
     per type: Root needs accountId plus its root principal/ARN (the
     principal IS the account); IAMUser/FederatedUser need a native
-    principalId/ARN or accountId+userName; AssumedRole needs the
-    LINKED combination -- 12-digit accountId, a role principal/ARN
-    (``AROA`` principalId or an ``assumed-role`` ARN) and the role
-    and session that ARN/fields name consistently (fields-only
+    principalId (``AIDA`` id / ``<account>:<name>``) or ARN, or
+    accountId+userName; AssumedRole needs the LINKED combination --
+    12-digit accountId, a native role principal/ARN
+    (``<roleId>:<session>`` principalId or a FULL
+    ``assumed-role/<role>/<session>`` ARN) and the role and session
+    that principal/ARN/fields all name consistently (fields-only
     proofs additionally carry ``roleId``); WebIdentityUser needs
-    ONLY native provider (``issuer``) + subject + accountId
-    (principal/ARN alone, or a bare subject/userName, never
-    attributes); AWSAccount/AWSService may attribute on a native
-    accountId alone (the account IS their principal).
+    ONLY native provider (authority-validated ``issuer``) + subject
+    + accountId (principal/ARN alone, or a bare subject/userName,
+    never attributes); AWSAccount/AWSService may attribute on a
+    native accountId alone (the account IS their principal), with
+    account equality across principal/ARN whenever present.
     """
     kind = identity.get("type")
     if kind not in _IDENTITY_KNOWN_TYPES:
@@ -443,7 +552,9 @@ def _identity_attributable(identity):
                 or arn is not None
                 or (acct() and _iam_name(identity.get("userName"))))
     if kind == "FederatedUser":
-        return (bool(tok("principalId") and _FED_UID.fullmatch(
+        # Native principal form ``<accountId>:<name>`` (account
+        # part == accountId, cotejado in the native-fields pass).
+        return (bool(tok("principalId") and _FED_PRINCIPAL.fullmatch(
                     identity["principalId"]))
                 or arn is not None
                 or (acct() and _iam_name(identity.get("userName"))))
@@ -461,10 +572,16 @@ def _identity_attributable(identity):
             role_name = role_name or identity["roleName"]
         if tok("sessionName"):
             session_name = session_name or identity["sessionName"]
-        principal_role = bool(tok("principalId") and _ROLE_UID.fullmatch(
-            identity["principalId"]))
+        # Native principalId ``<roleId>:<sessionName>``: its
+        # session segment names the session (cotejado against the
+        # ARN/sessionName above in the native-fields pass).
+        principal_match = (_ROLE_SESSION_PRINCIPAL.fullmatch(
+                               identity["principalId"])
+                           if tok("principalId") else None)
+        if principal_match is not None and session_name is None:
+            session_name = principal_match.group(2)
         arn_role = arn is not None and role_name is not None
-        if not (principal_role or arn_role):
+        if not (principal_match is not None or arn_role):
             return False
         if role_name is None or session_name is None:
             return False
@@ -475,9 +592,7 @@ def _identity_attributable(identity):
             return False
         return True
     if kind == "WebIdentityUser":
-        return bool(acct() and tok("issuer")
-                    and "." in identity["issuer"]
-                    and _ISSUER.fullmatch(identity["issuer"])
+        return bool(acct() and _issuer_valid(identity.get("issuer"))
                     and tok("subjectFromWebIdentityToken"))
     if kind in ("AWSAccount", "AWSService"):
         return bool(acct() or acct("principalId") or arn is not None)

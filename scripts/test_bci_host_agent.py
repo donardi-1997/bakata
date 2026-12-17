@@ -764,22 +764,38 @@ class SlotTests(unittest.TestCase):
             delivery(s3)
 
     def test_excess_body_never_accredits_quarantine_digest(self):
-        # MEDIA-4 (slot): a body LONGER than its ContentLength never
-        # accredits a complete-body digest -- SlotInvalid carries
-        # sha256=None (pending, no terminal quarantine by that
-        # digest), unlike a confirmed-length checksum failure above.
+        # MEDIA-4 (slot/poll): a body LONGER than its ContentLength
+        # (length discordance) is a PENDING read -- SlotUnavailable,
+        # BEFORE any replacement/quarantine evaluation -- never an
+        # invalid outcome carrying a VersionId another version
+        # could slide past. poll_once reports "unavailable" and the
+        # CLI gate does not consume an old signal over it; a
+        # fabricated invalid outcome with a distinct valid version
+        # but NO accredited digest (sha256=None) likewise never
+        # consumes, while the accredited replacement (complete
+        # read, 64-hex digest) still does.
         s3 = FakeS3()
         publish(s3, operation())
         record = s3.objects[slot.slot_key(HOST)][-1]
         wrap_key_bodies(s3, slot.slot_key(HOST), ExcessBody)
-        with self.assertRaises(slot.SlotInvalid) as caught:
+        with self.assertRaises(slot.SlotUnavailable):
             delivery(s3)
-        self.assertEqual(caught.exception.reason, "invalid-slot-integrity")
-        self.assertEqual(caught.exception.version_id, record["VersionId"])
-        self.assertIsNone(caught.exception.sha256)
         outcome = slot.poll_once(slot.SlotReader(s3, HOST))
-        self.assertEqual(outcome["state"], "invalid")
-        self.assertIsNone(outcome["sha256"])
+        self.assertEqual(outcome["state"], "unavailable")
+        signal = {"host_id": HOST, "host_epoch": 1, "sequence": 1,
+                  "operation_id": OP, "version_id": "slot-v-old",
+                  "etag": '"%s"' % ("a" * 32), "sha256": "c" * 64}
+        self.assertIs(cli._signal_outcome_consumes(outcome, signal),
+                      False)
+        unaccredited = {"state": "invalid", "reason": "invalid-slot",
+                        "version_id": "slot-v9", "sha256": None,
+                        "quarantined": False}
+        self.assertIs(cli._signal_outcome_consumes(unaccredited, signal),
+                      False)
+        accredited = dict(unaccredited, sha256="f" * 64)
+        self.assertIs(cli._signal_outcome_consumes(accredited, signal),
+                      True)
+        self.assertTrue(record["VersionId"])
 
     def test_noncanonical_and_bad_json_are_invalid(self):
         s3 = FakeS3()
@@ -3164,6 +3180,47 @@ class BodyTimeoutReceipt403ReconciliationTests(unittest.TestCase):
         self.assertIs(cli._signal_outcome_consumes(
             result, self._signal_for(row)), True)
 
+    def test_guarded_reread_unaccredited_length_stays_pending(self):
+        # MEDIA-4 (guarded): an excess/length-discordant guarded
+        # re-read -- real ExcessBody over the slot key, or a
+        # SlotInvalid naming a DISTINCT valid version with
+        # sha256=None (length never accredited) -- is PENDING
+        # before any replacement evaluation: blocked, no claim, no
+        # quarantine of the previous delivery, gate keeps rearm.
+        # (The accredited distinct-version case above still proves
+        # replacement.)
+        for label in ("excess-body", "invalid-no-digest"):
+            with self.subTest(case=label):
+                s3 = FakeS3()
+                root = Path(tempfile.mkdtemp())
+                publish(s3, operation())
+                agent, _local, _clock, calls = make_agent(s3, root)
+                row = delivery(s3)
+                if label == "excess-body":
+                    wrap_key_bodies(s3, slot.slot_key(HOST), ExcessBody)
+                else:
+                    def read():
+                        raise slot.SlotInvalid(
+                            "invalid-slot-integrity",
+                            version_id="slot-v9", sha256=None)
+
+                    agent.slot.read = read
+                result = agent.process(row)
+                self.assertEqual(result["state"], "blocked")
+                if label == "excess-body":
+                    self.assertEqual(result["reason"], "slot-unavailable")
+                else:
+                    self.assertEqual(result["reason"],
+                                     "invalid-slot-integrity")
+                self.assertIs(result["executed"], False)
+                self.assertIsNone(result["receipt"])
+                self.assertEqual(calls, [])
+                self.assertNotIn(slot.claim_key(HOST, OP), s3.objects)
+                self.assertNotIn(slot.receipt_key(HOST, OP), s3.objects)
+                self.assertEqual(list((root / "quarantine").iterdir()), [])
+                self.assertIs(cli._signal_outcome_consumes(
+                    result, self._signal_for(row)), False)
+
     def test_guarded_reread_exact_pair_processing_needs_quarantine(self):
         # ALTA-2: an invalid guarded re-read naming the EXACT
         # version+digest pair is processing ONLY with a confirmed
@@ -4515,6 +4572,37 @@ class StageRuntimeTests(unittest.TestCase):
         result = agent.process(row)
         self.assertEqual(result["state"], "blocked")
         self.assertEqual(result["reason"], "invalid-slot-object")
+        self.assertIs(result["executed"], False)
+        self.assertIsNone(result["receipt"])
+        signal = {"host_id": HOST, "host_epoch": 1, "sequence": 1,
+                  "operation_id": OP, "version_id": row.version_id,
+                  "etag": row.etag, "sha256": row.sha256}
+        self.assertIs(cli._signal_outcome_consumes(result, signal), False)
+        self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.h.s3.objects)
+        self.assertFalse(local.consumed(OP))
+        self.assertEqual(
+            list((self.state_root / "quarantine").iterdir()), [])
+        self.assertEqual(
+            [p.name for p in self.h.releases.iterdir()
+             if p.name.startswith(SHA + "-") or ".incoming" in p.name], [])
+
+    def test_slot_unaccredited_after_prepare_stays_pending(self):
+        # MEDIA-4 (post-prepare): the same pending-before-
+        # replacement rule applies after prepare -- an invalid
+        # post-prepare re-read naming a DISTINCT valid version but
+        # no accredited digest (excess/length-discordant read,
+        # sha256=None) neither replaces nor processes: pending,
+        # preparation discarded, no claim, no quarantine, gate
+        # keeps the rearm. (Accredited replacement after prepare
+        # is test_slot_changed_during_prepare_never_claims_or_promotes.)
+        agent, local, row = self._stage_prepare_then_reread_raises(
+            lambda r: slot.SlotInvalid(
+                "invalid-slot-integrity", version_id="slot-v9",
+                sha256=None))
+        result = agent.process(row)
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["reason"], "invalid-slot-integrity")
         self.assertIs(result["executed"], False)
         self.assertIsNone(result["receipt"])
         signal = {"host_id": HOST, "host_epoch": 1, "sequence": 1,

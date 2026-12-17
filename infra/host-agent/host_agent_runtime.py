@@ -603,7 +603,11 @@ class Agent:
         previous delivery by default:
 
         - a different VALID VersionId accredited by this read proves
-          replacement (the signaled delivery is gone): the outcome
+          replacement (the signaled delivery is gone) -- an invalid
+          effective read proves it ONLY when its complete length was
+          accredited (64-hex digest present); a non-accredited
+          invalid read (excess/length-discordant, sha256=None) is
+          pending BEFORE any replacement evaluation: the outcome
           carries the EFFECTIVE identity (``idle``/``suspended`` for
           an idle effective state, ``replaced`` for a valid new
           delivery, ``invalid`` with ``quarantined`` False for an
@@ -638,6 +642,17 @@ class Agent:
             version_valid = True
         except envelope.Invalid:
             version_valid = False
+        # MEDIA-4: a non-accredited effective read is PENDING BEFORE
+        # any replacement evaluation. An invalid effective object
+        # whose complete length was never accredited carries no
+        # digest (sha256=None: excess/length-discordant bodies and
+        # other unaccredited reads) -- a distinct VersionId on such a
+        # read proves nothing about the signalled delivery going
+        # away, however valid the version string is. Only a COMPLETE
+        # read (accredited 64-hex digest) may prove replacement.
+        if (effective.get("kind") == "invalid" and not envelope._matches(
+                eff_sha256, envelope.HEX64)):
+            return _pending()
         if version_valid and eff_version != delivery.version_id:
             kind = effective.get("kind")
             if kind == "idle":

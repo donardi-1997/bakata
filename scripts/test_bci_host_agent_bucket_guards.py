@@ -652,8 +652,9 @@ class BucketGuardMergeTests(unittest.TestCase):
         self.assertLess(check_calls[-1],
                         section.index("ventana escritor-exclusivo liberada"))
         # ALTA-4: the evidence directory is NEW and exclusive
-        # (mkdir without -p, private mode), never reused.
-        self.assertIn("mkdir -m 0700", section)
+        # (mkdirat without -p, private mode), never reused.
+        self.assertIn("os.mkdir(base, 0o700, dir_fd=parent_fd)", section)
+        self.assertNotIn("mkdir -m 0700 --", section)
         self.assertNotIn("mkdir -p --", section)
         # ALTA-4: every evidence destination (initial, merged,
         # reread, readback) is reserved before the first get and
@@ -664,16 +665,20 @@ class BucketGuardMergeTests(unittest.TestCase):
         self.assertLess(section.index(reserve_loop), first_get_at)
         self.assertLess(compare_at, section.rindex(reserve_loop))
         self.assertLess(section.rindex(reserve_loop), put_at)
-        # MEDIUM (Deny): the destination is resolved with realpath
-        # and validated OUTSIDE any Git worktree BEFORE the
-        # expediente is created (mkdir); evidence AND hash files
-        # are reserved exclusively (O_EXCL via noclobber); the
-        # freeze reconfirmation reads the CONSERVED hash copy and
-        # is the LAST control before the put; an unaccreditable
-        # readback hash is DESCONOCIDO without PASS.
-        self.assertIn("realpath", section)
-        self.assertLess(section.index("realpath"),
-                        section.index("mkdir -m 0700"))
+        # MEDIUM (Deny): the destination is resolved and anchored
+        # inside ONE python process (no shell $(realpath ...) line
+        # transport, no by-name mkdir/test/stat chain) and
+        # validated OUTSIDE any Git worktree BEFORE the expediente
+        # is created (mkdirat relative to the anchored parent);
+        # evidence AND hash files are reserved exclusively
+        # (O_EXCL); the freeze reconfirmation reads the CONSERVED
+        # hash copy and is the LAST control before the put; an
+        # unaccreditable readback hash is DESCONOCIDO without PASS.
+        self.assertNotIn("$(realpath -m --", section)
+        self.assertLess(section.index("_anchored_parent"),
+                        section.index("os.mkdir(base, 0o700"))
+        self.assertLess(section.index("os.mkdir(base, 0o700"),
+                        first_get_at)
         self.assertIn("os.O_CREAT | os.O_EXCL", section)
         self.assertIn("before.json.sha256 before-reread.json.sha256 "
                       "after.json.sha256", section)
@@ -692,42 +697,53 @@ class BucketGuardMergeTests(unittest.TestCase):
         self.assertIn("el readback no pudo leerse/hash/conservarse "
                       "por descriptor", section)
         self.assertIn("el readback no puede acreditarse", section)
-        # ALTA-5: the RESOLVED paths govern the whole procedure (the
-        # originals are never used again after assignment); every
-        # reservation/write goes through the no-symlink regular-file
-        # helpers (test ! -L before writing, noclobber as O_EXCL
-        # backup); the PASS reverifies the conserved readback/hash
-        # pair and the pinned merged object from the expediente.
-        self.assertIn("DENY_EVIDENCE_DIR_RESOLVED", section)
-        self.assertIn(
-            'DENY_EVIDENCE_DIR="$DENY_EVIDENCE_DIR_RESOLVED"', section)
-        self.assertIn(
-            'DENY_FREEZE_ATTESTATION_FILE="$DENY_FREEZE_ATTESTATION_FILE_RESOLVED"',
-            section)
-        self.assertLess(section.index("DENY_EVIDENCE_DIR_RESOLVED"),
-                        section.index("mkdir -m 0700"))
+        # ALTA-5/ALTA-1: the ANCHORED identities govern the whole
+        # procedure (created-dir device+inode/uid and attestation
+        # origin device+inode, captured in the single anchor
+        # process and recotejado at the fd-3 bridge and at every
+        # attestation reconfirmation); every reservation/write goes
+        # through the no-symlink regular-file helpers; the PASS
+        # reverifies the conserved readback/hash pair and the
+        # pinned merged object from the expediente. No by-name stat
+        # of the evidence path accredits the bridge any more.
+        self.assertIn("DENY_CREATED_DEV", section)
+        self.assertIn("DENY_CREATED_INO", section)
+        self.assertIn("DENY_CREATED_UID", section)
+        self.assertIn("DENY_ATTEST_DEV", section)
+        self.assertIn("DENY_ATTEST_INO", section)
+        self.assertIn("O_DIRECTORY", section)
+        self.assertIn("_read_origin", section)
+        self.assertNotIn("os.stat(sys.argv[1])", section)
+        self.assertLess(section.index("os.mkdir(base, 0o700"),
+                        section.index("DENY_CREATED_DEV"))
         self.assertIn("reserve_exclusive_file", section)
         self.assertIn("assert_regular_not_link", section)
         # ALTA-1/2 (custody by descriptor): the expedition is
         # anchored to fd 3 once, every evidence operation is a
         # dir_fd-relative O_NOFOLLOW open cotejado by the reserved
-        # device+inode identity, the destination is resolved ONCE
-        # (exactly two realpath calls, one per route, never
-        # re-resolved in the validator), the merged bytes are
-        # captured into MERGED_CONTENT before the last freeze check
-        # and handed to the put from that variable, and the verdict
-        # reads merged/readback/hash in one descriptor pass.
+        # device+inode identity, the destination/attestation are
+        # resolved+anchored inside ONE python process (zero shell
+        # realpath calls, no line transport), the merged bytes are
+        # captured into MERGED_CONTENT (sentinel-preserved, byte
+        # for byte) before the last freeze check and handed to the
+        # put from that variable, and the verdict reads
+        # merged/readback/hash in one descriptor pass.
         self.assertIn('exec 3<"$DENY_EVIDENCE_DIR"', section)
         self.assertIn("dir_fd=3", section)
         self.assertIn("O_NOFOLLOW", section)
         self.assertIn("DENY_FD_INO", section)
-        self.assertEqual(section.count("realpath -m --"), 2)
-        self.assertIn("MERGED_CONTENT=$(capture_merged_content)", section)
+        self.assertEqual(section.count("realpath -m --"), 0)
+        self.assertIn(
+            "MERGED_CONTENT=$(capture_merged_content && printf 'X')",
+            section)
+        self.assertIn("MERGED_CONTENT=${MERGED_CONTENT%X}", section)
         self.assertIn('--policy "$MERGED_CONTENT"', section)
         self.assertNotIn("--policy \"file://$WORK/merged.json\"", section)
         self.assertNotIn('sha256sum -- "$WORK/', section)
-        self.assertLess(section.index("MERGED_CONTENT=$(capture_merged_content)"),
-                        check_calls[1])
+        self.assertLess(
+            section.index(
+                "MERGED_CONTENT=$(capture_merged_content && printf 'X')"),
+            check_calls[1])
         self.assertLess(check_calls[1],
                         section.index('--policy "$MERGED_CONTENT"'))
         self.assertIn("verdict_preserved", section)
@@ -814,17 +830,38 @@ class BucketGuardMergeTests(unittest.TestCase):
             "    sys.stdout.write(state.read_text())\n"
             "elif op == 'put-bucket-policy':\n"
             "    policy = args[args.index('--policy') + 1]\n"
-            "    content = pathlib.Path(policy[7:]).read_text() if policy.startswith('file://') else policy\n"
+            "    content = pathlib.Path(policy[7:]).read_bytes() if policy.startswith('file://') else policy.encode('utf-8', 'surrogateescape')\n"
             "    put_file = os.environ.get('STUB_PUT_FILE')\n"
             "    if put_file:\n"
-            "        pathlib.Path(put_file).write_text(content)\n"
-            "    state.write_text(content)\n"
+            "        pathlib.Path(put_file).write_bytes(content)\n"
+            "    state.write_bytes(content)\n"
             "else:\n"
             "    raise SystemExit(9)\n",
             encoding="utf-8")
         stub.write_text("#!" + sys.executable + "\n" + stub.read_text(
             encoding="utf-8"), encoding="utf-8")
         os.chmod(stub, 0o755)
+        # python3 wrapper double (ALTA-1): inert unless
+        # STUB_SWAP_AFTER_ANCHOR is set, in which case after the
+        # FIRST python3 call (the anchor process, which creates
+        # the expediente) it substitutes the just-created evidence
+        # directory by a symlink to a victim directory -- the
+        # expediente-sustituido-entre-mkdir-y-open double.
+        (stub_bin / "python3").write_text(
+            "#!/bin/sh\n"
+            "if [ -n \"$STUB_SWAP_AFTER_ANCHOR\" ] && "
+            "[ ! -f \"$STUB_ANCHOR_MARKER\" ]; then\n"
+            "  \"$REAL_PYTHON3\" \"$@\"; rc=$?\n"
+            "  : > \"$STUB_ANCHOR_MARKER\"\n"
+            "  if [ \"$rc\" -eq 0 ]; then\n"
+            "    mv \"$DENY_EVIDENCE_DIR\" "
+            "\"$DENY_EVIDENCE_DIR.away\" && "
+            "ln -s \"$STUB_VICTIM_DIR\" \"$DENY_EVIDENCE_DIR\"\n"
+            "  fi\n"
+            "  exit $rc\n"
+            "fi\n"
+            "exec \"$REAL_PYTHON3\" \"$@\"\n", encoding="utf-8")
+        os.chmod(stub_bin / "python3", 0o755)
         before_doc = before_policy()
         before_doc["Id"] = "evidence-test"
 
@@ -834,10 +871,18 @@ class BucketGuardMergeTests(unittest.TestCase):
                      tamper_conserved_before=False,
                      break_after_hash=False, evidence_in_git=False,
                      symlink_target=None, swap_at_get=None,
-                     swap_target=None, swap_mode="symlink"):
+                     swap_target=None, swap_mode="symlink",
+                     evidence_parent_symlink=False,
+                     swap_after_anchor=False):
             case = base / label
             case.mkdir()
             evidence = case / "evidence"
+            if evidence_parent_symlink:
+                real_parent = case / "real-parent"
+                real_parent.mkdir()
+                (case / "linked-parent").symlink_to(
+                    real_parent, target_is_directory=True)
+                evidence = case / "linked-parent" / "evidence"
             if evidence_in_git:
                 repo = case / "repo"
                 (repo / ".git").mkdir(parents=True)
@@ -888,6 +933,15 @@ class BucketGuardMergeTests(unittest.TestCase):
             env["STUB_SWAP_TARGET"] = swap_target or ""
             env["STUB_SWAP_MODE"] = swap_mode
             env["STUB_PUT_FILE"] = str(case / "put-argument.txt")
+            env["REAL_PYTHON3"] = sys.executable
+            env["STUB_ANCHOR_MARKER"] = str(case / "anchor-done")
+            env["STUB_SWAP_AFTER_ANCHOR"] = (
+                "1" if swap_after_anchor else "")
+            victim_dir = case / "victim-dir"
+            victim_dir.mkdir()
+            (victim_dir / "keep.txt").write_text("keep\n",
+                                                  encoding="utf-8")
+            env["STUB_VICTIM_DIR"] = str(victim_dir)
             result = subprocess.run(
                 [bash, "-c", script], capture_output=True, text=True,
                 env=env, cwd=str(ROOT), timeout=60)
@@ -920,13 +974,24 @@ class BucketGuardMergeTests(unittest.TestCase):
                 hashlib.sha256((evidence / name).read_bytes()).hexdigest())
         # ALTA-2: the put received the FIXED merged bytes captured in
         # the variable (the stub captured its --policy argument):
-        # exactly the merged document, never a by-name reopen.
+        # byte-for-byte the pinned merged bytes -- BYTES and
+        # SHA-256 compared, never json.loads equality (which hides
+        # the trailing-newline trim the sentinel capture prevents).
+        # The single byte definition (merged.json incl. its one
+        # trailing newline) is defined once in the procedure; the
+        # semantic document cotejo against the readback stays a
+        # separate control (asserted via json.loads below).
         expected_merged = guards.merge_guards(before_doc, approved_guards())
-        put_text = (evidence.parent / "put-argument.txt").read_text(
-            encoding="utf-8")
-        self.assertEqual(json.loads(put_text), expected_merged)
-        self.assertEqual(json.loads((evidence / "merged.json").read_text(
-            encoding="utf-8")), expected_merged)
+        put_bytes = (evidence.parent / "put-argument.txt").read_bytes()
+        merged_bytes = (evidence / "merged.json").read_bytes()
+        self.assertEqual(put_bytes, merged_bytes)
+        self.assertEqual(hashlib.sha256(put_bytes).hexdigest(),
+                         hashlib.sha256(merged_bytes).hexdigest())
+        self.assertTrue(put_bytes.endswith(b"\n"))
+        self.assertEqual(json.loads(put_bytes.decode("utf-8")),
+                         expected_merged)
+        self.assertEqual(json.loads(merged_bytes.decode("utf-8")),
+                         expected_merged)
         # (3) Expires at the reread: reconfirmation aborts the put,
         # prior evidence (snapshot + reread) remains preserved.
         result, evidence, calls = run_case(
@@ -1079,9 +1144,47 @@ class BucketGuardMergeTests(unittest.TestCase):
         self.assertEqual(
             (evidence.parent / "victim.txt").read_text(encoding="utf-8"),
             "victim-content\n")
-        put_text = (evidence.parent / "put-argument.txt").read_text(
-            encoding="utf-8")
-        self.assertEqual(json.loads(put_text), expected_merged)
+        put_bytes = (evidence.parent / "put-argument.txt").read_bytes()
+        self.assertEqual(put_bytes, (evidence / "merged.json").read_bytes())
+        self.assertEqual(hashlib.sha256(put_bytes).hexdigest(),
+                         hashlib.sha256(
+                             (evidence / "merged.json").read_bytes()
+                         ).hexdigest())
+        self.assertEqual(json.loads(put_bytes.decode("utf-8")),
+                         expected_merged)
+        # (14) ALTA-1: the evidence PARENT is a symlink before the
+        # anchor: the component-wise O_NOFOLLOW anchored walk aborts
+        # before creating anything -- zero aws calls, zero puts, and
+        # nothing created inside the real (linked-to) parent.
+        result, evidence, calls = run_case(
+            "parent-symlinked", expire_before=False,
+            expire_on_reread=False, evidence_parent_symlink=True)
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assertEqual(calls, "")
+        self.assertNotIn("put-bucket-policy", calls)
+        self.assertFalse((evidence.parent.resolve() / "evidence").exists())
+        self.assertEqual(list(evidence.parent.resolve().iterdir()), [])
+        self.assertFalse((evidence.parent.parent / "put-argument.txt"
+                          ).exists())
+        # (15) ALTA-1: the just-created expediente is substituted by
+        # a symlink AFTER the anchor's mkdirat (python3 wrapper
+        # double) and BEFORE the shell bridge open: fstat(3) does
+        # not reproduce the captured created identity -- zero puts,
+        # zero aws calls, and no write lands inside the victim dir.
+        result, evidence, calls = run_case(
+            "swapped-before-bridge", expire_before=False,
+            expire_on_reread=False, swap_after_anchor=True)
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assertEqual(calls, "")
+        self.assertNotIn("put-bucket-policy", calls)
+        self.assertTrue(evidence.is_symlink())
+        self.assertIn("identidad capturada", result.stdout)
+        victim_dir = evidence.parent / "victim-dir"
+        self.assertEqual([p.name for p in victim_dir.iterdir()],
+                         ["keep.txt"])
+        self.assertFalse((evidence.parent / "put-argument.txt").exists())
 
 
 if __name__ == "__main__":

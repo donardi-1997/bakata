@@ -152,21 +152,21 @@ def _read_body(obj, version_id, *, what):
         raw = body.read(envelope.MAX_BYTES + 1)
     except Exception:
         raise _BodyTransportError("body-read-transport") from None
-    if type(raw) is bytes and len(raw) < size:
-        # Premature EOF without an exception: the transport ended
-        # early (ContentLength still advertises the full object), so
-        # the object was never shown invalid -- recoverable, never
-        # quarantined or consumed over a short body.
-        raise _BodyTransportError("body-read-short")
-    if (type(raw) is not bytes or len(raw) != size
+    if type(raw) is bytes and len(raw) != size:
+        # Length discordance -- premature EOF (short) OR excess over
+        # the advertised ContentLength: the complete length was
+        # never accredited, so the read is PENDING (transport), never
+        # an invalid object. A distinct VersionId on such a read must
+        # not close a signalled delivery by "replacement", and no
+        # digest may attach to it: both classifications happen BEFORE
+        # any replacement/quarantine evaluation by the caller.
+        raise _BodyTransportError("body-read-length-discordant")
+    if (type(raw) is not bytes
             or obj.get("ChecksumSHA256") != envelope.checksum(raw)):
         # Carry the digest ONLY for a complete body whose length was
-        # confirmed (``len(raw) == size`` with ``size`` read through a
-        # ``MAX_BYTES + 1`` request, so EOF is accredited): only then
-        # may a caller cotejar/quarantine by that digest. A discordant
-        # length (excess over the advertised ContentLength, the short
-        # case handled above as transport) never accredits a digest --
-        # the invalid outcome stays pending with ``sha256=None``.
+        # confirmed (``len(raw) == size`` above, with ``size`` read
+        # through a ``MAX_BYTES + 1`` request, so EOF is accredited):
+        # only then may a caller cotejar/quarantine by that digest.
         digest = (envelope.digest(raw)
                   if type(raw) is bytes and len(raw) == size else None)
         raise SlotInvalid("invalid-" + what + "-integrity",

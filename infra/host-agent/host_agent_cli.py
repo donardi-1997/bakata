@@ -756,7 +756,7 @@ def _signal_outcome_consumes(result, signal):
             return False
         return True
 
-    def _proven_replacement():
+    def _proven_replacement(*, accredited_digest=False):
         # ONE replacement notion for invalid/idle/suspended: a
         # *different valid* VersionId, accredited by the fixed-slot
         # read that produced this outcome, cotejado against the
@@ -765,11 +765,19 @@ def _signal_outcome_consumes(result, signal):
         # the slot may still hold the signaled object -- and any
         # insufficient identity (missing/invalid version on either
         # side) likewise keeps the rearm. Digest-only difference
-        # is never replacement.
+        # is never replacement. MEDIA-4: for an INVALID outcome the
+        # replacement is proven only by a COMPLETE read -- an
+        # accredited 64-hex digest must ride the outcome; a
+        # non-accredited read (excess/length-discordant body,
+        # sha256=None) is pending and never closes the signal by
+        # replacement, however distinct its VersionId.
         outcome_version = result.get("version_id")
         signal_version = signal.get("version_id")
         if not _valid_version(outcome_version) \
                 or not _valid_version(signal_version):
+            return False
+        if accredited_digest and not envelope._matches(
+                result.get("sha256"), envelope.HEX64):
             return False
         return outcome_version != signal_version
 
@@ -796,7 +804,7 @@ def _signal_outcome_consumes(result, signal):
                 and result.get("version_id") == signal.get("version_id")
                 and result.get("sha256") == signal.get("sha256")):
             return result.get("quarantined") is True
-        return _proven_replacement()
+        return _proven_replacement(accredited_digest=True)
     if ("executed" in result and result.get("executed") is None
             and result.get("receipt") is None):
         # Unknown effect diagnostic with nothing sealed: never a

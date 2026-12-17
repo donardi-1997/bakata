@@ -3458,8 +3458,13 @@ class SignerAccreditationDocTests(unittest.TestCase):
         self.assertIn("hash_events_file", section)
         self.assertIn("ssm.amazonaws.com=$HASH_SSM", section)
         # Hash success is checked directly (rc of sha256sum, no
-        # masking pipeline) and must be exactly 64 hex.
-        self.assertIn('out=$(sha256sum -- "$1") || return 1', section)
+        # masking pipeline), the output must be exactly ONE row
+        # (sentinel capture, one trailing newline, no interior
+        # newline) and the extracted token exactly 64 hex.
+        self.assertIn(
+            'out=$(sha256sum -- "$1" && printf \'X\') || return 1',
+            section)
+        self.assertIn("*$'\\n'*) return 1", section)
         self.assertIn("^[0-9a-f]{64}$", section)
         self.assertNotIn('sha256sum -- "$1" | cut', section)
         # Negatives A-5 stay outside the zero-event window.
@@ -3540,13 +3545,25 @@ class SignerAccreditationDocTests(unittest.TestCase):
             "#!/bin/sh\necho deadbeef-sha \"$2\"\nexit 29\n",
             encoding="utf-8")
         os.chmod(hashfail_bin / "sha256sum", 0o755)
+        # MEDIA-5 double: sha256sum exits 0 but prints a MULTILINE
+        # output (a valid-looking 64-hex line inside an invalid
+        # two-row output): must abort exactly like rc != 0.
+        hashmultiline_bin = base / "hashmultilinebin"
+        hashmultiline_bin.mkdir()
+        (hashmultiline_bin / "sha256sum").write_text(
+            "#!/bin/sh\n"
+            "echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  events.jsonl'\n"
+            "echo 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  events.jsonl'\n"
+            "exit 0\n",
+            encoding="utf-8")
+        os.chmod(hashmultiline_bin / "sha256sum", 0o755)
 
         def native_event(*, outer_when=None):
             inner = {
                 "eventVersion": "1.08",
                 "userIdentity": {
                     "type": "AssumedRole",
-                    "principalId": "AROA1234567890ABCDEFG",
+                    "principalId": "AROA1234567890ABCDEFG:session",
                     "accountId": "765761474007",
                     "arn": ("arn:aws:sts::765761474007:assumed-role/"
                             "BakataHostAgentExecutor/session")},
@@ -3580,7 +3597,7 @@ class SignerAccreditationDocTests(unittest.TestCase):
             "echo \"HASH=$h\"\n")
 
         def run_case(label, scenario_builder, *, token_read_fail=False,
-                     hash_fail=False):
+                     hash_fail=False, hash_multiline=False):
             case_dir = base / label
             case_dir.mkdir()
             scenario = scenario_builder(case_dir)
@@ -3593,6 +3610,8 @@ class SignerAccreditationDocTests(unittest.TestCase):
             bindirs = [str(stub_bin)]
             if hash_fail:
                 bindirs.insert(0, str(hashfail_bin))
+            if hash_multiline:
+                bindirs.insert(0, str(hashmultiline_bin))
             env["PATH"] = os.pathsep.join(bindirs) + os.pathsep + \
                 env.get("PATH", "")
             env["STUB_SCENARIO"] = str(scenario_path)
@@ -3663,6 +3682,13 @@ class SignerAccreditationDocTests(unittest.TestCase):
         # Hash double exiting 29 is never a valid hash.
         result, _c, _calls = run_case(
             "hash-fail", lambda d: valid_scenario(d), hash_fail=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("HASH_FAIL", result.stdout)
+        # MEDIA-5: a MULTILINE hash output with rc=0 (one valid
+        # 64-hex line inside an invalid two-row output) aborts.
+        result, _c, _calls = run_case(
+            "hash-multiline", lambda d: valid_scenario(d),
+            hash_multiline=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("HASH_FAIL", result.stdout)
 
@@ -3758,7 +3784,7 @@ class SsmMeterTests(unittest.TestCase):
             "eventVersion": "1.08",
             "userIdentity": {
                 "type": "AssumedRole",
-                "principalId": "AROA1234567890ABCDEFG",
+                "principalId": "AROA1234567890ABCDEFG:session",
                 "accountId": "765761474007",
                 "arn": ("arn:aws:sts::765761474007:assumed-role/"
                         "BakataHostAgentExecutor/session")},
@@ -3967,21 +3993,33 @@ class SsmMeterTests(unittest.TestCase):
             source="ssm.amazonaws.com")
         self.assertEqual(len(events), 1)
         # ALTA-3 (A-12 native scope): positives are NATIVE-shaped
-        # fixtures only -- principalId carries the type's unique-id
-        # form (AIDA+17 for a user, AROA+17 for a role), accountId is
-        # 12 digits, ARNs are coherent for the type, and the role/
-        # web-identity proofs are the LINKED combinations
-        # (account+role+session; issuer+subject+account).
+        # fixtures only -- principalId carries the type's NATIVE
+        # principal form (AIDA+17 for a user, ``<roleId>:<session>``
+        # for assumed-role/web-identity sessions,
+        # ``<accountId>:<name>`` for federated users), accountId is
+        # 12 digits, ARNs are coherent for the type (full STS
+        # session ARN), and the role/web-identity proofs are the
+        # LINKED combinations (account+role+session with every
+        # field naming the same role/session/partition;
+        # issuer+subject+account).
         role_uid = "AROA1234567890ABCDEFG"
         user_uid = "AIDA1234567890ABCDEFG"
         for identity in (
-                {"type": "AssumedRole", "principalId": role_uid,
+                {"type": "AssumedRole",
+                 "principalId": role_uid + ":session-1",
                  "accountId": "123456789012",
                  "arn": ("arn:aws:sts::123456789012:assumed-role/"
                          "ExecutorRole/session-1")},
-                {"type": "AssumedRole", "principalId": role_uid,
+                {"type": "AssumedRole",
+                 "principalId": role_uid + ":session-1",
                  "roleId": role_uid, "accountId": "123456789012",
                  "roleName": "ExecutorRole", "sessionName": "session-1"},
+                {"type": "AssumedRole",
+                 "principalId": role_uid + ":session-1",
+                 "roleId": role_uid, "accountId": "123456789012",
+                 "roleName": "ExecutorRole", "sessionName": "session-1",
+                 "roleArn": ("arn:aws:iam::123456789012:"
+                             "role/ExecutorRole")},
                 {"type": "AssumedRole", "accountId": "123456789012",
                  "arn": ("arn:aws:sts::123456789012:assumed-role/"
                          "ExecutorRole/session-1")},
@@ -3993,8 +4031,9 @@ class SsmMeterTests(unittest.TestCase):
                 {"type": "IAMUser",
                  "arn": "arn:aws:iam::123456789012:user/someone",
                  "accountId": "123456789012", "userName": "someone"},
-                {"type": "FederatedUser", "principalId": role_uid,
-                 "accountId": "123456789012"},
+                {"type": "FederatedUser",
+                 "principalId": "123456789012:someone",
+                 "accountId": "123456789012", "userName": "someone"},
                 {"type": "FederatedUser",
                  "arn": ("arn:aws:sts::123456789012:"
                          "federated-user/someone"),
@@ -4003,7 +4042,8 @@ class SsmMeterTests(unittest.TestCase):
                  "issuer": "https://issuer.example.com",
                  "subjectFromWebIdentityToken": "subject-1",
                  "accountId": "123456789012"},
-                {"type": "WebIdentityUser", "principalId": role_uid,
+                {"type": "WebIdentityUser",
+                 "principalId": role_uid + ":session-1",
                  "issuer": "https://issuer.example.com",
                  "subjectFromWebIdentityToken":
                      "system:serviceaccount:ns:sa",
@@ -4011,7 +4051,10 @@ class SsmMeterTests(unittest.TestCase):
                  "arn": ("arn:aws:sts::123456789012:assumed-role/"
                          "ExecutorRole/session-1")},
                 {"type": "AWSAccount", "accountId": "123456789012"},
-                {"type": "AWSService", "accountId": "123456789012"}):
+                {"type": "AWSService", "accountId": "123456789012"},
+                {"type": "AWSService", "principalId": "123456789012",
+                 "accountId": "123456789012",
+                 "arn": "arn:aws:iam::123456789012:root"}):
             with self.subTest(identity=identity["type"]):
                 events, _token = meter.parse_cloudtrail_page(
                     page(with_identity(identity)),
@@ -4100,21 +4143,21 @@ class SsmMeterTests(unittest.TestCase):
                            "roleName": "ExecutorRole",
                            "sessionName": "session-1"}),
             with_identity({"type": "AssumedRole",
-                           "principalId": role_uid,
+                           "principalId": role_uid + ":session-1",
                            "roleId": role_uid,
                            "accountId": "123456789012",
                            "roleName": "ExecutorRole",
                            "sessionName": "session-1",
                            "role": "OtherRole"}),
             with_identity({"type": "AssumedRole",
-                           "principalId": role_uid,
+                           "principalId": role_uid + ":session-1",
                            "accountId": "123456789012",
                            "arn": ("arn:aws:sts::123456789012:"
                                    "assumed-role/ExecutorRole/session-1"),
                            "roleName": "OtherRole",
                            "sessionName": "session-1"}),
             with_identity({"type": "AssumedRole",
-                           "principalId": role_uid,
+                           "principalId": role_uid + ":session-1",
                            "accountId": "123456789012",
                            "arn": ("arn:aws:sts::123456789012:"
                                    "assumed-role/ExecutorRole/session-1"),
@@ -4134,6 +4177,81 @@ class SsmMeterTests(unittest.TestCase):
                            "issuer": "https://issuer.example.com",
                            "subjectFromWebIdentityToken": "subject-1",
                            "accountId": "12345"}),
+            # ALTA-3 (native principal forms): cross-field
+            # CONTRADICTIONS abort even beside an otherwise valid
+            # combination -- principalId session disagreeing with
+            # the ARN session, an STS ARN WITHOUT its session
+            # segment, a roleArn from another partition/account, a
+            # bare role-id principalId, an AIDA/AROA federated
+            # principal or one naming another account/name, a
+            # web-identity issuer of another authority (userinfo /
+            # port / underscore host), and an AWSService whose
+            # account principal/ARN disagree with its account.
+            with_identity({"type": "AssumedRole",
+                           "principalId": role_uid + ":other-session",
+                           "accountId": "123456789012",
+                           "arn": ("arn:aws:sts::123456789012:"
+                                   "assumed-role/ExecutorRole/session-1")}),
+            with_identity({"type": "AssumedRole",
+                           "principalId": role_uid + ":session-1",
+                           "accountId": "123456789012",
+                           "arn": ("arn:aws:sts::123456789012:"
+                                   "assumed-role/ExecutorRole")}),
+            with_identity({"type": "AssumedRole",
+                           "principalId": role_uid,
+                           "roleId": role_uid,
+                           "accountId": "123456789012",
+                           "roleName": "ExecutorRole",
+                           "sessionName": "session-1"}),
+            with_identity({"type": "AssumedRole",
+                           "principalId": role_uid + ":session-1",
+                           "accountId": "123456789012",
+                           "arn": ("arn:aws:sts::123456789012:"
+                                   "assumed-role/ExecutorRole/session-1"),
+                           "roleArn": ("arn:aws-cn:iam::123456789012:"
+                                       "role/ExecutorRole")}),
+            with_identity({"type": "AssumedRole",
+                           "principalId": role_uid + ":session-1",
+                           "accountId": "123456789012",
+                           "arn": ("arn:aws:sts::123456789012:"
+                                   "assumed-role/ExecutorRole/session-1"),
+                           "roleArn": ("arn:aws:iam::999999999999:"
+                                       "role/ExecutorRole")}),
+            with_identity({"type": "FederatedUser",
+                           "principalId": role_uid,
+                           "accountId": "123456789012"}),
+            with_identity({"type": "FederatedUser",
+                           "principalId": "999999999999:someone",
+                           "accountId": "123456789012"}),
+            with_identity({"type": "FederatedUser",
+                           "principalId": "123456789012:someone",
+                           "accountId": "123456789012",
+                           "userName": "otherone"}),
+            with_identity({"type": "WebIdentityUser",
+                           "principalId": role_uid,
+                           "issuer": "https://issuer.example.com",
+                           "subjectFromWebIdentityToken": "subject-1",
+                           "accountId": "123456789012"}),
+            with_identity({"type": "WebIdentityUser",
+                           "issuer": ("https://issuer.example.com"
+                                      "@evil.example.net"),
+                           "subjectFromWebIdentityToken": "subject-1",
+                           "accountId": "123456789012"}),
+            with_identity({"type": "WebIdentityUser",
+                           "issuer": "https://issuer.example.com:443/id",
+                           "subjectFromWebIdentityToken": "subject-1",
+                           "accountId": "123456789012"}),
+            with_identity({"type": "WebIdentityUser",
+                           "issuer": "https://issu_er.example.com",
+                           "subjectFromWebIdentityToken": "subject-1",
+                           "accountId": "123456789012"}),
+            with_identity({"type": "AWSService",
+                           "principalId": "123456789012",
+                           "accountId": "123456789012",
+                           "arn": "arn:aws:iam::999999999999:root"}),
+            with_identity({"type": "AWSService",
+                           "accountId": "123456789012",
+                           "arn": "arn:aws:iam::999999999999:root"}),
             # ALTA-4 (scope): the INNER time must be a native string
             # stamp -- a numeric epoch naming the same instant as
             # the outer EventTime still blocks (type checked first).
