@@ -64,3 +64,5 @@ BBR-139.5: exact 5765e257b29fcf569c01329726f87870fdf38742, native NTFS synthetic
 BBR-139.7: exact 0c0cc0a38dff1b64e82e419c321d1c7961750a6e, Windows 9 PASS 1 SKIP 0.288s, WSL 10 PASS 0.055s, both exit 0. Synthetic runtime inventory changes and unsafe paths tested; provenance, approved comparison, external dependencies and execution custody remain pending. No Full CI or operational changes.
 
 BBR-139.9: exact e8dcaf12de26506a2460ae524cbf1eb725b41c89, Windows 20 PASS 1 SKIP 0.721s, WSL 21 PASS 0.262s, both exit 0. Synthetic approved inventory comparison and drift rejection passed. Independent provenance, runtime-wide ACL coverage, external dependencies and execution custody remain pending. No Full CI or operational changes.
+
+BBR-139.11: exact 69f12a7ddea5048e21f317e6a32c287008f6d756, Windows 9 PASS 1 SKIP 0.013s, WSL 1 PASS 9 SKIP 0.002s, both exit 0. Mocked combined preflight coordination passed; real integrated NTFS fixture, runtime provenance and execution custody pending. No Full CI or operational changes.
