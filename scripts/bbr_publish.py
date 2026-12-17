@@ -80,6 +80,10 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
         return {**reviewed, "status": "validated"}
     endpoint = f"repos/{repository}/issues/{issue_number}/comments"
     with bab.file_lock(root / ".bbr-export.lock"):
+        bbr_fs.check_tree(root)
+        current = preview(root, request_id, reply_id)
+        if current != reviewed:
+            raise ValueError("review changed under lock")
         intent = root / "bbr-exports" / (reply_id + ".json")
         record = {"repository_id": repository_id, "issue_number": issue_number,
                   "request_id": request_id, "reply_id": reply_id,
@@ -97,8 +101,11 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
                 return {"status": "already-published", **saved}
             # Never automatically retry an ambiguous POST.
             return {"status": "reconciliation-required", **record}
+        bbr_fs.check_path(intent)
+        bbr_fs.check_path(intent.with_suffix(".receipt"))
         bab.publish_json(intent, record)
         try:
+            bbr_fs.check_path(intent)
             response = post(endpoint, reviewed["body"])
         except PreSendFailure:
             # Only a proven process creation failure permits a fresh explicit attempt.
@@ -110,6 +117,7 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
             return {"status": "pre-send-failed", **record}
         validate_comment(response, body=reviewed["body"], publisher_id=publisher_id,
                          repository=repository, issue_number=issue_number)
+        bbr_fs.check_path(intent.with_suffix(".receipt"))
         bab.publish_json(intent.with_suffix(".receipt"),
                          {**record, "comment_id": response["id"]})
         return {"status": "published", "comment_id": response["id"], **record}
