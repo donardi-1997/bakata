@@ -5,18 +5,31 @@ import stat
 import os
 
 import bbr_github
+import bbr_fs
 
 
 def load_policy(root):
     path = root / "bbr-policy.json"
+    bbr_fs.check_path(path)
     info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 1024:
+    if info.st_nlink != 1 or not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 1024:
         raise ValueError("unsafe identity policy")
     if os.name != "nt" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
         raise ValueError("identity policy permissions")
     if info.st_size > 4096:
         raise ValueError("oversized identity policy")
-    policy = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
+    with path.open("rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if not os.path.samestat(info, opened) or opened.st_nlink != 1:
+            raise ValueError("identity policy changed during open")
+        raw = stream.read(4097)
+        after = os.fstat(stream.fileno())
+        if len(raw) > 4096 or (opened.st_size, opened.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise ValueError("identity policy changed during read")
+    bbr_fs.check_path(path)
+    if not os.path.samestat(info, path.lstat()):
+        raise ValueError("identity policy replaced")
+    policy = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
     if not isinstance(policy, dict) or set(policy) != {
             "repository", "repository_id", "author_id", "publisher_id"}:
         raise ValueError("invalid identity policy")
