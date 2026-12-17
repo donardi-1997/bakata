@@ -607,7 +607,11 @@ estándar; no contacta red ni AWS). Produce un artefacto **distinto del
 BPR de tienda** con el árbol `infra/host-agent/` de un commit exacto
 (30 ficheros en `7de9ec82`: 24 módulos `host_agent_*.py` —incluidos
 `host_agent_sdk.py` y `host_agent_clock.py`—, `README.md` y las 5
-plantillas de `systemd/`). El binario del signer **no** va en este
+plantillas de `systemd/`). La allowlist de `systemd/` cubre todas las
+plantillas de unidad de ese directorio (`.service`, `.socket`, `.path`,
+`.timer`, `.target`, etc., sin dotfiles), de modo que al consolidar con
+F1 el broker STS (`bakata-host-agent-sts-broker.socket`) también se
+empaqueta. El binario del signer **no** va en este
 paquete: se aprovisiona por separado (§2.5 y signer doc §1.5). El
 alcance es exactamente ese árbol: quedan fuera secretos, credenciales,
 ficheros de estado, `__pycache__` y el resto del repo; los ficheros
@@ -643,12 +647,24 @@ digest del paquete y el del manifiesto interno. `verify` rechaza
 cualquier manipulación (byte de contenido o de manifiesto, fichero
 extra/ausente, modo alterado, digest distinto) sin instalar nada.
 
+Precisión de garantía: `verify` comprueba **integridad y coherencia
+frente al manifiesto embebido** (y frente al externo si se aporta),
+no **autenticidad** por sí solo. Un reempaquetado autoconsistente que
+recalcule los hashes de su manifiesto interno puede superar `verify`
+si no se fija el digest esperado. La autenticidad exige cotejar
+`--sha256` con el digest esperado obtenido por un canal confiable
+(expediente del commit, manifiesto externo de confianza); por eso se
+recomienda usarlo siempre en `verify` y en `install` (`install
+--sha256` aplica la misma comprobación y falla
+`package-digest-mismatch` antes de crear nada).
+
 Instalación **inerte** en staging (nunca activa nada):
 
 ```bash
 python scripts/bakata_hostagent_package.py install \
   --artifact /tmp/bakata-host-agent-package.zip \
   --manifest /tmp/bakata-host-agent-package.zip.manifest.json \
+  --sha256 <digest-del-paquete> \
   --destdir /tmp/bakata-host-agent-staging --verify-units
 # instala solo en
 #   <destdir>/opt/bakata-host-agent-<sha12>-<digest12>/
@@ -658,17 +674,36 @@ python scripts/bakata_hostagent_package.py install \
 
 Bajo ningún concepto escribe fuera del `--destdir`, toca
 `/etc/systemd/system` ni ejecuta `daemon-reload`/`enable`/`start`.
+Precondición y contrato de `--destdir`: directorio real propiedad
+del uid invocador (root para staging de sistema), sin symlinks,
+junctions NTFS ni reparse points en ningún componente del camino
+(incluidos `<destdir>/opt` y
+`<destdir>/opt/.bakata-host-agent-rollbacks`), y en POSIX sin
+escritura de grupo ni de otros; la herramienta rechaza
+`unsafe-destdir` en vez de seguir enlaces. En Windows los permisos
+se confían a las ACL del sistema y se rechazan los reparse points.
+La herramienta crea sus propios directorios con modos deterministas
+por descriptor, independientes de umask: staging `0700`, destino
+final y ancestros propios `0755` (`O_NOFOLLOW|O_DIRECTORY` + `fchmod`
+sobre descriptor en POSIX; handle sin seguir reparse points en
+Windows). `install` toma un lock exclusivo entre instalaciones en
+`<destdir>/opt` y limpia de forma idempotente stagings propios
+huérfanos `.bakata-host-agent-install-*` de ejecuciones previas
+interrumpidas.
 Con `--verify-units` corre `systemd-analyze verify` sobre las units
 extraídas en staging solo si el binario está disponible; en Windows
 no existe y la verificación se salta con razón registrada en el
 recibo (corre en WSL/Linux).
 
 Rollback de una instalación inerte (verifica nombre, manifiesto,
-recibo de instalación y hashes antes de borrar; conserva un registro
-único por rollback —nombre con timestamp/pid/contador, nunca
-sobrescribe históricos— en
-`<destdir>/opt/.bakata-host-agent-rollbacks/`; retira el enlace
-`current` solo si apunta a ese directorio):
+recibo de instalación y hashes antes de borrar; registro durable con
+estados `started`/`completed` y reconciliación idempotente —un
+reintento completa el mismo registro `started` sin duplicar ni borrar
+históricos—, lock exclusivo entre rollbacks concurrentes, `rmtree`
+envuelto en `PackageError` conservando el registro reconciliable, y
+enlace `current` retirado solo tras el borrado o reconciliado en el
+reintento; los registros viven en
+`<destdir>/opt/.bakata-host-agent-rollbacks/`):
 
 ```bash
 python scripts/bakata_hostagent_package.py rollback \

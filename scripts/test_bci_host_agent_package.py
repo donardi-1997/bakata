@@ -17,8 +17,11 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import zipfile
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -132,6 +135,36 @@ def symlink_probe(case: unittest.TestCase, base: Path):
     except (OSError, NotImplementedError):
         case.skipTest("symlink creation is not permitted on this platform")
     probe.unlink()
+
+
+def make_directory_redirect(case: unittest.TestCase, link: Path, target: Path):
+    """Create a directory symlink (POSIX) or NTFS junction (Windows)."""
+    target.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True, text=True, timeout=30,
+        )
+        if result.returncode != 0:
+            case.skipTest(
+                "NTFS junction creation failed: " + result.stderr.strip()
+            )
+        return link
+    try:
+        os.symlink(str(target), str(link), target_is_directory=True)
+    except (OSError, NotImplementedError):
+        case.skipTest("symlink creation is not permitted on this platform")
+    return link
+
+
+def remove_directory_redirect(link: Path):
+    try:
+        if os.name == "nt":
+            os.rmdir(link)
+        else:
+            link.unlink()
+    except OSError:
+        pass
 
 
 class PackageFixture(unittest.TestCase):
@@ -250,6 +283,29 @@ class BuildReproducibilityTests(PackageFixture):
         for _name, _content, mode_value, when in self.entries():
             self.assertEqual(when, (1980, 1, 1, 0, 0, 0))
             self.assertIn(mode_value, (0o644, 0o755))
+
+    def test_systemd_socket_template_is_packaged(self):
+        other = self.base / "socket-repo"
+        shutil.copytree(self.repo, other)
+        socket_name = (
+            "infra/host-agent/systemd/bakata-host-agent-sts-broker.socket"
+        )
+        (other / socket_name).write_text(
+            "[Unit]\nDescription=STS broker\n[Socket]\n"
+            "ListenStream=/run/bakata-host-agent-sts.sock\n",
+            encoding="utf-8", newline="\n",
+        )
+        new_commit = commit_all(other, "add socket unit")
+        out = self.base / "outside" / "socket.zip"
+        manifest = self.base / "outside" / "socket.json"
+        report = pkg.build_package(other, out, new_commit, manifest)
+        self.assertEqual(report["file_count"], len(FIXTURE_FILES) + 1)
+        names = [entry[0] for entry in zip_entries(out)]
+        self.assertIn(socket_name, names)
+        verified = pkg.verify_package(
+            out, manifest, expected_package_sha256=report["package_sha256"]
+        )
+        self.assertEqual(verified["decision"], "verified")
 
 
 class BuildGateTests(PackageFixture):
@@ -753,7 +809,10 @@ class WindowsPathSafetyTests(PackageFixture):
         "infra/host-agent/D:/probe.py",
         "infra/host-agent/C:foo.py",
         "infra/host-agent/COM1.py",
+        "infra/host-agent/COM¹.py",
         "infra/host-agent/con.py",
+        "infra/host-agent/CONIN$.py",
+        "infra/host-agent/CLOCK$.md",
         "infra/host-agent/NUL.md",
         "infra/host-agent/bad\x01name.py",
         "infra/host-agent/host_agent_sdk.py ",
@@ -849,6 +908,33 @@ class RealTreeTests(unittest.TestCase):
         for forbidden in ("infra/host-agent/__pycache__/x.pyc",):
             self.assertFalse(pkg._path_allowed(forbidden), forbidden)
 
+    def test_every_systemd_template_in_head_is_packageable(self):
+        result = subprocess.run(
+            ["git", "-c", f"safe.directory={ROOT}", "-C", str(ROOT),
+             "ls-tree", "-r", "--name-only",
+             "HEAD", "--", "infra/host-agent/systemd"],
+            capture_output=True, text=True, timeout=60,
+        )
+        if result.returncode == 0:
+            names = [line for line in result.stdout.splitlines() if line]
+        else:
+            directory = ROOT / "infra" / "host-agent" / "systemd"
+            if not directory.is_dir():
+                self.skipTest("systemd template directory unavailable")
+            names = [
+                path.relative_to(ROOT).as_posix()
+                for path in sorted(directory.iterdir())
+                if path.is_file()
+            ]
+        self.assertTrue(names)
+        for name in names:
+            self.assertTrue(name.startswith("infra/host-agent/systemd/"))
+            self.assertTrue(pkg._path_allowed(name), name)
+        # F1 consolidation adds the STS broker socket template.
+        self.assertTrue(pkg._path_allowed(
+            "infra/host-agent/systemd/bakata-host-agent-sts-broker.socket"
+        ))
+
 
 class PathRulesTests(unittest.TestCase):
     def test_allowed_and_forbidden_paths(self):
@@ -858,6 +944,24 @@ class PathRulesTests(unittest.TestCase):
         self.assertTrue(
             pkg._path_allowed(
                 "infra/host-agent/systemd/bakata-host-agent@.service"
+            )
+        )
+        self.assertTrue(
+            pkg._path_allowed(
+                "infra/host-agent/systemd/bakata-host-agent-sts-broker.socket"
+            )
+        )
+        self.assertTrue(
+            pkg._path_allowed(
+                "infra/host-agent/systemd/bakata-host-agent@.timer"
+            )
+        )
+        self.assertFalse(
+            pkg._path_allowed("infra/host-agent/systemd/notes.txt")
+        )
+        self.assertFalse(
+            pkg._path_allowed(
+                "infra/host-agent/systemd/.hidden.service"
             )
         )
         self.assertFalse(pkg._path_allowed("scripts/backup_status.py"))
@@ -872,6 +976,555 @@ class PathRulesTests(unittest.TestCase):
         )
         self.assertFalse(pkg._path_allowed("../infra/host-agent/x.py"))
         self.assertFalse(pkg._path_allowed("/infra/host-agent/x.py"))
+
+
+class ContainmentTests(PackageFixture):
+    def setUp(self):
+        super().setUp()
+        self.destdir = self.base / "stage-containment"
+
+    def test_safe_join_rejects_redirect_without_creating_outside(self):
+        staging = self.base / "staging-join"
+        staging.mkdir()
+        outside = self.base / "outside-join"
+        outside.mkdir()
+        redirect = staging / "infra"
+        make_directory_redirect(self, redirect, outside)
+        try:
+            with self.assertRaises(pkg.PackageError):
+                pkg._safe_join(
+                    staging,
+                    "infra/host-agent/host_agent_sdk.py",
+                    create_parents=True,
+                )
+            self.assertEqual(list(outside.iterdir()), [])
+            self.assertFalse((staging / "infra" / "host-agent").exists())
+        finally:
+            remove_directory_redirect(redirect)
+
+    def test_install_and_rollback_reject_redirect_opt(self):
+        self.destdir.mkdir()
+        outside = self.base / "outside-opt"
+        outside.mkdir()
+        opt_link = self.destdir / "opt"
+        make_directory_redirect(self, opt_link, outside)
+        target_name = (
+            f"bakata-host-agent-{self.commit[:12]}"
+            f"-{self.report['package_sha256'][:12]}"
+        )
+        try:
+            with self.assertRaises(pkg.PackageError):
+                pkg.install_package(
+                    self.output, self.manifest, self.destdir
+                )
+            self.assertEqual(list(outside.rglob("*")), [])
+            with self.assertRaises(pkg.PackageError):
+                pkg.rollback_install(
+                    self.destdir, self.destdir / "opt" / target_name
+                )
+            self.assertEqual(list(outside.rglob("*")), [])
+            self.assertFalse((outside / pkg.ROLLBACK_DIR_NAME).exists())
+        finally:
+            remove_directory_redirect(opt_link)
+
+    def test_install_rejects_reparse_ancestor_of_destdir(self):
+        real_parent = self.base / "real-parent"
+        (real_parent / "stage").mkdir(parents=True)
+        alias = self.base / "alias-parent"
+        make_directory_redirect(self, alias, real_parent)
+        try:
+            with self.assertRaises(pkg.PackageError):
+                pkg.install_package(
+                    self.output, self.manifest, alias / "stage"
+                )
+            self.assertEqual(list((real_parent / "stage").iterdir()), [])
+        finally:
+            remove_directory_redirect(alias)
+
+
+class InstallSha256Tests(PackageFixture):
+    def test_install_accepts_expected_sha256_and_rejects_wrong(self):
+        destdir = self.base / "stage-sha"
+        wrong = (
+            "0" if self.report["package_sha256"][0] != "0" else "1"
+        ) + self.report["package_sha256"][1:]
+        with self.assertRaises(pkg.PackageError) as caught:
+            pkg.install_package(
+                self.output, self.manifest, destdir,
+                expected_package_sha256=wrong,
+            )
+        self.assertEqual(str(caught.exception), "package-digest-mismatch")
+        self.assertFalse(destdir.exists())
+        result = pkg.install_package(
+            self.output, self.manifest, destdir,
+            expected_package_sha256=self.report["package_sha256"],
+        )
+        self.assertEqual(result["decision"], "installed-inert")
+
+    def test_cli_install_sha256_option(self):
+        destdir = self.base / "stage-cli-sha"
+        wrong = (
+            "1" if self.report["package_sha256"][0] != "1" else "0"
+        ) + self.report["package_sha256"][1:]
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = pkg.main([
+                "install", "--artifact", str(self.output),
+                "--manifest", str(self.manifest),
+                "--destdir", str(destdir),
+                "--sha256", wrong,
+            ])
+        self.assertEqual(code, 2)
+        self.assertEqual(
+            json.loads(buffer.getvalue())["reason"],
+            "package-digest-mismatch",
+        )
+        self.assertFalse(destdir.exists())
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = pkg.main([
+                "install", "--artifact", str(self.output),
+                "--manifest", str(self.manifest),
+                "--destdir", str(destdir),
+                "--sha256", self.report["package_sha256"],
+            ])
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            json.loads(buffer.getvalue())["decision"], "installed-inert"
+        )
+
+
+class ChmodRaceTests(PackageFixture):
+    def setUp(self):
+        super().setUp()
+        self.destdir = self.base / "stage-race"
+
+    def test_redirect_swap_between_rename_and_fchmod_rejected(self):
+        victim = self.base / "victim"
+        victim.mkdir()
+        victim.chmod(0o700)
+        (victim / "keep.txt").write_text("keep\n", encoding="utf-8")
+        original_rename = os.rename
+        target_name = (
+            f"bakata-host-agent-{self.commit[:12]}"
+            f"-{self.report['package_sha256'][:12]}"
+        )
+        target = self.destdir / "opt" / target_name
+        redirected = {"done": False}
+
+        def racing_rename(src, dst, *args, **kwargs):
+            result = original_rename(src, dst, *args, **kwargs)
+            shutil.rmtree(dst)
+            make_directory_redirect(self, Path(dst), victim)
+            redirected["done"] = True
+            return result
+
+        try:
+            with mock.patch.object(pkg.os, "rename", racing_rename):
+                with self.assertRaises(pkg.PackageError):
+                    pkg.install_package(
+                        self.output, self.manifest, self.destdir
+                    )
+            self.assertTrue(redirected["done"])
+            self.assertTrue(victim.is_dir())
+            self.assertEqual(
+                (victim / "keep.txt").read_text(encoding="utf-8"),
+                "keep\n",
+            )
+            if os.name == "posix":
+                self.assertEqual(
+                    stat.S_IMODE(victim.stat().st_mode), 0o700
+                )
+        finally:
+            if redirected["done"]:
+                remove_directory_redirect(target)
+
+
+class RollbackTransactionTests(PackageFixture):
+    def setUp(self):
+        super().setUp()
+        self.destdir = self.base / "stage-rollback-tx"
+        self.receipt = pkg.install_package(
+            self.output, self.manifest, self.destdir
+        )
+        self.target = (
+            self.destdir / "opt" / self.receipt["target_name"]
+        )
+        self.records_dir = (
+            self.destdir / "opt" / pkg.ROLLBACK_DIR_NAME
+        )
+
+    def records(self):
+        if not self.records_dir.exists():
+            return []
+        return sorted(self.records_dir.glob("*.json"))
+
+    def test_failed_rmtree_leaves_reconcilable_started_record(self):
+        original = shutil.rmtree
+        calls = {"count": 0}
+
+        def failing(path, *args, **kwargs):
+            if Path(path) == self.target and calls["count"] == 0:
+                calls["count"] += 1
+                raise OSError("simulated crash")
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(pkg.shutil, "rmtree", side_effect=failing):
+            with self.assertRaises(pkg.PackageError) as caught:
+                pkg.rollback_install(self.destdir, self.target)
+        self.assertIsInstance(caught.exception, pkg.PackageError)
+        self.assertNotIsInstance(caught.exception, OSError)
+        self.assertTrue(self.target.exists())
+        records = self.records()
+        self.assertEqual(len(records), 1)
+        started = json.loads(records[0].read_text(encoding="utf-8"))
+        self.assertEqual(started["state"], "started")
+        self.assertIsNone(started["completed_at"])
+
+        retry = pkg.rollback_install(self.destdir, self.target)
+        self.assertEqual(retry["decision"], "rolled-back")
+        self.assertFalse(self.target.exists())
+        records = self.records()
+        self.assertEqual(len(records), 1)
+        completed = json.loads(records[0].read_text(encoding="utf-8"))
+        self.assertEqual(completed["state"], "completed")
+        self.assertEqual(completed["target_name"], self.receipt["target_name"])
+        self.assertIsNotNone(completed["completed_at"])
+
+    def test_partial_rmtree_failure_reconciles(self):
+        sdk = self.target / "infra/host-agent/host_agent_sdk.py"
+        original = shutil.rmtree
+
+        def partial(path, *args, **kwargs):
+            if Path(path) == self.target:
+                sdk.unlink()
+                raise OSError("partial crash")
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(pkg.shutil, "rmtree", side_effect=partial):
+            with self.assertRaises(pkg.PackageError):
+                pkg.rollback_install(self.destdir, self.target)
+        self.assertFalse(sdk.exists())
+        self.assertTrue(self.target.exists())
+        self.assertEqual(len(self.records()), 1)
+        retry = pkg.rollback_install(self.destdir, self.target)
+        self.assertEqual(retry["decision"], "rolled-back")
+        self.assertFalse(self.target.exists())
+        records = self.records()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(
+            json.loads(records[0].read_text(encoding="utf-8"))["state"],
+            "completed",
+        )
+
+    def test_crash_after_delete_before_completed_reconciles(self):
+        original_replace = pkg._replace_rollback_record
+        calls = {"count": 0}
+
+        def failing_replace(path, record):
+            if calls["count"] == 0:
+                calls["count"] += 1
+                raise pkg.PackageError("rollback-record-failed")
+            return original_replace(path, record)
+
+        with mock.patch.object(
+            pkg, "_replace_rollback_record", side_effect=failing_replace
+        ):
+            with self.assertRaises(pkg.PackageError):
+                pkg.rollback_install(self.destdir, self.target)
+        self.assertFalse(self.target.exists())
+        records = self.records()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(
+            json.loads(records[0].read_text(encoding="utf-8"))["state"],
+            "started",
+        )
+        retry = pkg.rollback_install(self.destdir, self.target)
+        self.assertEqual(retry["decision"], "rolled-back")
+        records = self.records()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(
+            json.loads(records[0].read_text(encoding="utf-8"))["state"],
+            "completed",
+        )
+
+    def test_completed_rollback_retry_is_idempotent(self):
+        first = pkg.rollback_install(self.destdir, self.target)
+        second = pkg.rollback_install(self.destdir, self.target)
+        self.assertEqual(second["decision"], "rolled-back")
+        self.assertEqual(second["record"], first["record"])
+        self.assertTrue(second["reconciled"])
+        self.assertEqual(len(self.records()), 1)
+
+    def test_concurrent_rollbacks_serialize_with_one_record(self):
+        original = shutil.rmtree
+        barrier = threading.Barrier(2)
+        results = []
+        errors = []
+
+        def slow(path, *args, **kwargs):
+            if Path(path) == self.target:
+                time.sleep(0.15)
+            return original(path, *args, **kwargs)
+
+        def worker():
+            barrier.wait(timeout=5)
+            try:
+                results.append(
+                    pkg.rollback_install(self.destdir, self.target)
+                )
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        with mock.patch.object(pkg.shutil, "rmtree", side_effect=slow):
+            threads = [
+                threading.Thread(target=worker) for _ in range(2)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=15)
+        self.assertFalse(
+            any(isinstance(exc, FileNotFoundError) for exc in errors)
+        )
+        self.assertTrue(
+            all(isinstance(exc, pkg.PackageError) for exc in errors)
+        )
+        self.assertGreaterEqual(len(results), 1)
+        self.assertEqual(len(results) + len(errors), 2)
+        records = self.records()
+        self.assertEqual(len(records), 1)
+        record = json.loads(records[0].read_text(encoding="utf-8"))
+        self.assertEqual(record["state"], "completed")
+        self.assertFalse(self.target.exists())
+
+    def test_link_kept_on_delete_failure_and_removed_on_retry(self):
+        symlink_probe(self, self.base)
+        link = self.destdir / "opt" / pkg.LINK_NAME
+        os.symlink(
+            str(self.target), str(link), target_is_directory=True
+        )
+        original = shutil.rmtree
+        calls = {"count": 0}
+
+        def failing(path, *args, **kwargs):
+            if Path(path) == self.target and calls["count"] == 0:
+                calls["count"] += 1
+                raise OSError("simulated crash")
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(pkg.shutil, "rmtree", side_effect=failing):
+            with self.assertRaises(pkg.PackageError):
+                pkg.rollback_install(self.destdir, self.target)
+        self.assertTrue(link.is_symlink())
+        retry = pkg.rollback_install(self.destdir, self.target)
+        self.assertTrue(retry["link_removed"])
+        self.assertFalse(link.exists() or link.is_symlink())
+        self.assertEqual(len(self.records()), 1)
+
+
+class DirectoryModeTests(PackageFixture):
+    def setUp(self):
+        super().setUp()
+        self.destdir = self.base / "stage-modes"
+
+    @unittest.skipUnless(
+        os.name == "posix", "POSIX permission bits are required"
+    )
+    def test_umask_077_modes_are_deterministic(self):
+        previous = os.umask(0o077)
+        try:
+            receipt = pkg.install_package(
+                self.output, self.manifest, self.destdir
+            )
+        finally:
+            os.umask(previous)
+        target = self.destdir / "opt" / receipt["target_name"]
+        directories = [
+            self.destdir,
+            self.destdir / "opt",
+            target,
+            target / "infra",
+            target / "infra/host-agent",
+            target / "infra/host-agent/systemd",
+        ]
+        for directory in directories:
+            self.assertEqual(
+                stat.S_IMODE(directory.stat().st_mode), 0o755, str(directory)
+            )
+        for relative in FIXTURE_FILES:
+            installed = target / relative
+            self.assertEqual(
+                stat.S_IMODE(installed.stat().st_mode), 0o644, relative
+            )
+        self.assertEqual(
+            stat.S_IMODE(
+                (target / pkg.INSTALL_RECEIPT_NAME).stat().st_mode
+            ),
+            0o600,
+        )
+
+    @unittest.skipUnless(
+        os.name == "posix", "POSIX permission bits are required"
+    )
+    def test_world_writable_destdir_and_opt_rejected(self):
+        bad = self.base / "world-stage"
+        bad.mkdir()
+        bad.chmod(0o777)
+        with self.assertRaises(pkg.PackageError) as caught:
+            pkg.install_package(self.output, self.manifest, bad)
+        self.assertEqual(str(caught.exception), "unsafe-destdir")
+        self.assertFalse((bad / "opt").exists())
+
+        bad_opt = self.base / "world-opt-stage"
+        (bad_opt / "opt").mkdir(parents=True)
+        bad_opt.chmod(0o755)
+        (bad_opt / "opt").chmod(0o777)
+        with self.assertRaises(pkg.PackageError) as caught:
+            pkg.install_package(self.output, self.manifest, bad_opt)
+        self.assertEqual(str(caught.exception), "unsafe-destdir")
+        self.assertFalse(any(
+            name.startswith("bakata-host-agent-")
+            for name in (bad_opt / "opt").iterdir()
+        ))
+
+
+class InformativeHardeningTests(PackageFixture):
+    def setUp(self):
+        super().setUp()
+        self.destdir = self.base / "stage-hardening"
+
+    def test_collect_rejects_oversized_blob_before_cat_file(self):
+        original_git = pkg._git
+        calls = []
+
+        def recording_git(root, *args, timeout=60):
+            if args and args[0] == "cat-file":
+                calls.append(args)
+            return original_git(root, *args, timeout=timeout)
+
+        with mock.patch.object(pkg, "MAX_FILE_BYTES", 4), mock.patch.object(
+            pkg, "_git", side_effect=recording_git
+        ):
+            with self.assertRaises(pkg.PackageError) as caught:
+                pkg._collect(self.repo, self.commit)
+        self.assertEqual(str(caught.exception), "source-size-limit")
+        self.assertEqual(calls, [])
+
+    def test_deprecated_reserved_device_names_rejected(self):
+        for name in (
+            "infra/host-agent/COM¹.py",
+            "infra/host-agent/CONIN$.py",
+            "infra/host-agent/CLOCK$.md",
+        ):
+            with self.subTest(name=name):
+                self.assertFalse(pkg._path_allowed(name), name)
+
+    def test_deeply_nested_manifest_json_raises_package_error(self):
+        destination = self.base / "outside" / "deep-manifest.zip"
+        deep = (b"[" * 20000) + b"0" + (b"]" * 20000) + b"\n"
+        with zipfile.ZipFile(
+            destination, "w", compression=zipfile.ZIP_STORED
+        ) as archive:
+            archive.comment = b""
+            info = zipfile.ZipInfo(pkg.MANIFEST_NAME, pkg.FIXED_DATE_TIME)
+            info.create_system = 3
+            info.create_version = 20
+            info.extract_version = 20
+            info.flag_bits = 0
+            info.volume = 0
+            info.internal_attr = 0
+            info.extra = b""
+            info.comment = b""
+            info.compress_type = zipfile.ZIP_STORED
+            info.external_attr = (
+                stat.S_IFREG | 0o644
+            ) << 16
+            archive.writestr(info, deep)
+        with self.assertRaises(pkg.PackageError) as caught:
+            pkg.verify_package(destination)
+        self.assertEqual(str(caught.exception), "manifest-json-invalid")
+
+    def test_orphan_staging_is_cleaned_idempotently(self):
+        opt_dir = self.destdir / "opt"
+        opt_dir.mkdir(parents=True)
+        orphan = opt_dir / ".bakata-host-agent-install-orphan1"
+        orphan.mkdir()
+        (orphan / "stale").write_text("stale\n", encoding="utf-8")
+        receipt = pkg.install_package(
+            self.output, self.manifest, self.destdir
+        )
+        self.assertEqual(receipt["decision"], "installed-inert")
+        self.assertFalse(orphan.exists())
+        orphan2 = opt_dir / ".bakata-host-agent-install-orphan2"
+        orphan2.mkdir()
+        with self.assertRaises(pkg.PackageError) as caught:
+            pkg.install_package(self.output, self.manifest, self.destdir)
+        self.assertEqual(str(caught.exception), "install-target-exists")
+        self.assertFalse(orphan2.exists())
+
+    def test_concurrent_installs_serialize_without_orphan_staging(self):
+        original_extract = pkg._extract
+        barrier = threading.Barrier(2)
+        results = []
+        errors = []
+
+        def slow_extract(*args, **kwargs):
+            time.sleep(0.1)
+            return original_extract(*args, **kwargs)
+
+        def worker():
+            barrier.wait(timeout=5)
+            try:
+                results.append(
+                    pkg.install_package(
+                        self.output, self.manifest, self.destdir
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        with mock.patch.object(
+            pkg, "_extract", side_effect=slow_extract
+        ):
+            threads = [
+                threading.Thread(target=worker) for _ in range(2)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=15)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], pkg.PackageError)
+        self.assertEqual(
+            str(errors[0]), "install-target-exists"
+        )
+        opt_dir = self.destdir / "opt"
+        orphan_names = [
+            entry.name for entry in opt_dir.iterdir()
+            if entry.name.startswith(".bakata-host-agent-install-")
+        ]
+        self.assertEqual(orphan_names, [])
+        target = opt_dir / results[0]["target_name"]
+        self.assertTrue(
+            (target / "infra/host-agent/host_agent_sdk.py").is_file()
+        )
+
+
+class RunbookContractTests(unittest.TestCase):
+    def test_section_2_8_states_integrity_vs_authenticity(self):
+        text = (
+            ROOT / "docs" / "host-agent-operations-runbook.md"
+        ).read_text(encoding="utf-8")
+        section = text.split("### 2.8", 1)[1].split("## 3.", 1)[0]
+        self.assertIn("integridad", section)
+        self.assertIn("autenticidad", section)
+        self.assertIn("--sha256", section)
+        self.assertIn("install", section)
+        self.assertIn("unsafe-destdir", section)
+        self.assertIn("started", section)
+        self.assertIn("completed", section)
 
 
 if __name__ == "__main__":
