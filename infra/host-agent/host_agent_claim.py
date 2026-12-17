@@ -144,9 +144,8 @@ class ClaimStore:
                     or obj.get("DeleteMarker") is True
                     or type(size) is not int or not 0 < size <= envelope.MAX_BYTES):
                 raise ValueError("invalid-claim-object")
-            raw = body.read(envelope.MAX_BYTES + 1)
-            if (type(raw) is not bytes or len(raw) != size
-                    or obj.get("ChecksumSHA256") != envelope.checksum(raw)):
+            raw = slot._read_exact(obj)
+            if obj.get("ChecksumSHA256") != envelope.checksum(raw):
                 raise ValueError("invalid-claim-object")
             row = envelope.json_object(raw)
             if envelope.canonical(validate(row)) != raw:

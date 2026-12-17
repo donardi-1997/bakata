@@ -206,7 +206,7 @@ class PollSignaler:
             return self._outcome("ready", signaled=not already, reason=None,
                                  seen=seen, rearmed=already)
 
-        if type(current) is dict and current.get("state") in ("idle", "suspended"):
+        if isinstance(current, dict) and current.get("state") in ("idle", "suspended"):
             seen = {"version_id": current.get("version_id"),
                     "etag": current.get("etag"),
                     "sha256": current.get("sha256"),

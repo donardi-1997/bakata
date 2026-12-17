@@ -404,7 +404,11 @@ def _object_no_duplicates(pairs):
 
 
 def strict_json_loads(text):
-    return json.loads(text, object_pairs_hook=_object_no_duplicates)
+    def invalid_constant(_value):
+        raise ValueError("invalid-json-constant")
+
+    return json.loads(text, object_pairs_hook=_object_no_duplicates,
+                      parse_constant=invalid_constant)
 
 
 def load_policy_file(path, *, what):
@@ -449,11 +453,8 @@ def main(argv=None):
     merge.add_argument("--before", required=True)
     merge.add_argument("--guards", required=True)
     merge.add_argument("--merged", required=True)
-    # Descriptor-custody variant for the §1.3 procedure: the merged
-    # document goes to stdout (the caller writes it through an
-    # already-opened, identity-checked descriptor), never through a
-    # by-name reopen/replace. Errors go to stderr here so stdout can
-    # never carry an error payload into the evidence file.
+    # Offline merge compatibility. The operator's apply helper invokes
+    # merge_guards directly and never transfers a Policy over stdout.
     merge_stdout = commands.add_parser("merge-stdout")
     merge_stdout.add_argument("--before", required=True)
     merge_stdout.add_argument("--guards", required=True)
@@ -469,11 +470,7 @@ def main(argv=None):
             before = load_policy_file(args.before, what="previous")
             guards = load_policy_file(args.guards, what="approved")
             merged = merge_guards(before, guards)
-            # SINGLE byte definition of the merged object: the
-            # document plus exactly one trailing newline. The §1.3
-            # procedure fixes THIS byte stream (hash included) once,
-            # captures it without trimming, and hands those exact
-            # bytes to the put -- never a re-serialisation.
+            # Preserve the existing byte format of this offline command.
             sys.stdout.write(json.dumps(merged, sort_keys=True, indent=2) + "\n")
             return 0
         if args.command == "merge":

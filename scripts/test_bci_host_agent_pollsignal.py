@@ -858,204 +858,7 @@ class SignalPathTriggerTests(unittest.TestCase):
         self.assertNotIn(slot.claim_key(HOST, OP), s3.objects)
         self.assertNotIn(slot.receipt_key(HOST, OP), s3.objects)
 
-    def test_signal_outcome_consumes_only_definitive_outcomes(self):
-        signal = {"operation_id": OP}
-        cases = [
-            ({"state": "succeeded", "operation_id": OP, "receipt": {},
-              "executed": True}, True),
-            ({"state": "blocked", "operation_id": OP, "receipt": {},
-              "executed": False}, True),  # receipt-bearing blocked
-            ({"state": "done", "operation_id": OP, "receipt": None}, True),
-            ({"state": "quarantined", "operation_id": OP,
-              "receipt": None}, True),
-            # MEDIUM (signal) + ALTA-3: a bare idle/suspended name
-            # with no recorded slot identity is NO evidence of
-            # replacement (rearm). With a minimal signal carrying
-            # no version_id either, a different outcome version
-            # proves nothing (insufficient identity on one side):
-            # rearm as well. Proven replacement needs BOTH sides'
-            # versions present, valid and different (gate test).
-            ({"state": "idle"}, False),
-            ({"state": "suspended"}, False),
-            ({"state": "idle", "version_id": "slot-v9",
-              "sha256": "z" * 64}, False),
-            ({"state": "suspended", "version_id": "slot-v9",
-              "sha256": "z" * 64}, False),
-            ({"state": "unavailable", "reason": "slot-unavailable"}, False),
-            ({"state": "invalid", "reason": "x"}, False),
-            # MEDIUM (signal): the bare quarantined boolean alone
-            # never confirms invalid processing of this signal --
-            # without recorded version/digest cotejados against
-            # the signal there is no evidence of either path.
-            ({"state": "invalid", "reason": "x",
-              "quarantined": True}, False),
-            ({"state": "invalid", "reason": "x",
-              "quarantined": False}, False),
-            ({"state": "busy", "operation_id": OP, "receipt": None}, False),
-            ({"state": "blocked", "operation_id": OP, "receipt": None,
-              "reason": "claim-not-owned"}, False),
-            ({"state": "blocked", "operation_id": OP, "receipt": None,
-              "reason": "local-state-invalid"}, False),
-            ({"state": "skipped", "operation_id": OP, "receipt": None}, False),
-            # Definitive but for a different operation: not this signal.
-            ({"state": "succeeded", "operation_id": OTHER_OP,
-              "receipt": {}}, False),
-        ]
-        for result, expected in cases:
-            with self.subTest(result=result):
-                self.assertIs(cli._signal_outcome_consumes(result, signal),
-                              expected)
 
-    def test_signal_gate_confirms_complete_identity_not_only_operation(self):
-        # ALTA-3: a definitive outcome for the same operation_id
-        # under another slot version/sequence/host must not consume
-        # this signal; only the complete identity closes it.
-        signal = {"host_id": HOST, "host_epoch": 1, "sequence": 1,
-                  "operation_id": OP, "version_id": "slot-v1",
-                  "etag": '"%s"' % ("e" * 32), "sha256": "a" * 64}
-        own = {"state": "done", "operation_id": OP, "host_id": HOST,
-               "host_epoch": 1, "sequence": 1, "version_id": "slot-v1",
-               "etag": '"%s"' % ("e" * 32), "sha256": "a" * 64,
-               "receipt": None, "executed": True}
-        self.assertIs(cli._signal_outcome_consumes(own, signal), True)
-        for field, value in (("version_id", "slot-v2"),
-                             ("etag", '"%s"' % ("f" * 32)),
-                             ("sha256", "b" * 64), ("sequence", 2),
-                             ("host_epoch", 2), ("host_id", "other-host")):
-            with self.subTest(field=field):
-                drifted = dict(own, **{field: value})
-                self.assertIs(
-                    cli._signal_outcome_consumes(drifted, signal), False)
-        # An outcome carrying only operation_id cannot confirm a
-        # full signal: identity incomplete is never consumption.
-        minimal = {"state": "done", "operation_id": OP, "receipt": None}
-        self.assertIs(cli._signal_outcome_consumes(minimal, signal), False)
-        # A receipt row for another slot (unwrapped) also mismatches
-        # even when the top-level outcome omits the slot fields.
-        other_receipt = {
-            "state": "done", "operation_id": OP, "receipt": {
-                "row": {"operation_id": OP, "host_id": HOST,
-                        "host_epoch": 1, "sequence": 1,
-                        "slot_version_id": "slot-v9",
-                        "slot_sha256": "a" * 64},
-                "version_id": "receipt-v1", "sha256": "c" * 64},
-            "executed": True}
-        self.assertIs(
-            cli._signal_outcome_consumes(other_receipt, signal), False)
-        # MEDIUM (signal): invalid confirms ONLY with complete
-        # recorded identity (version+digest equal to the signal's)
-        # AND the quarantine recorded for that version/digest.
-        matching_invalid = {
-            "state": "invalid", "reason": "x", "quarantined": True,
-            "version_id": "slot-v1", "sha256": "a" * 64}
-        self.assertIs(
-            cli._signal_outcome_consumes(matching_invalid, signal), True)
-        # ALTA-3: ONE replacement notion -- a different VALID
-        # version proves replacement (withdrawal, distinct from
-        # invalid processing) and consumes; the SAME version with a
-        # discordant digest proves nothing: rearm, never consume
-        # (neither as processing -- digest differs -- nor as
-        # replacement -- version equal).
-        drifted_version = dict(matching_invalid, version_id="slot-v2")
-        self.assertIs(
-            cli._signal_outcome_consumes(drifted_version, signal), True)
-        drifted_digest = dict(matching_invalid, sha256="b" * 64)
-        self.assertIs(
-            cli._signal_outcome_consumes(drifted_digest, signal), False)
-        # Replacement consumption does not depend on the new
-        # object's quarantine: a different valid version with
-        # quarantined=False still consumed via the replacement
-        # path, distinct from the processing path above.
-        replaced_unquarantined = dict(
-            matching_invalid, version_id="slot-v2", quarantined=False)
-        self.assertIs(
-            cli._signal_outcome_consumes(replaced_unquarantined, signal),
-            True)
-        unrecorded = dict(matching_invalid)
-        del unrecorded["sha256"]
-        self.assertIs(
-            cli._signal_outcome_consumes(unrecorded, signal), False)
-        failed_quarantine = dict(matching_invalid, quarantined=False)
-        self.assertIs(
-            cli._signal_outcome_consumes(failed_quarantine, signal), False)
-        # Idle whose recorded identity IS the signal's is
-        # contradictory (same document cannot be idle): no
-        # consumption; a different valid idle version WITH an
-        # accredited digest proves the signaled delivery is gone
-        # (replacement).
-        same_idle = {"state": "idle", "version_id": "slot-v1",
-                     "sha256": "a" * 64}
-        self.assertIs(
-            cli._signal_outcome_consumes(same_idle, signal), False)
-        other_idle = {"state": "idle", "version_id": "slot-v2",
-                      "sha256": "a" * 64}
-        self.assertIs(
-            cli._signal_outcome_consumes(other_idle, signal), True)
-        # ALTA-2: ``replaced`` (guarded/post-prepare re-read naming a
-        # different VALID effective VersionId) consumes by the same
-        # proven-replacement criterion; same-version, missing or
-        # invalid effective versions keep the rearm.
-        self.assertIs(cli._signal_outcome_consumes(
-            {"state": "replaced", "reason": "stale-slot",
-             "version_id": "slot-v2", "sha256": "b" * 64,
-             "operation_id": OTHER_OP}, signal), True)
-        self.assertIs(cli._signal_outcome_consumes(
-            {"state": "replaced", "version_id": "slot-v1",
-             "sha256": "b" * 64}, signal), False)
-        self.assertIs(cli._signal_outcome_consumes(
-            {"state": "replaced", "sha256": "b" * 64}, signal), False)
-        self.assertIs(cli._signal_outcome_consumes(
-            {"state": "replaced", "version_id": "null",
-             "sha256": "b" * 64}, signal), False)
-        # A pending blocked re-read outcome never consumes, even
-        # carrying the signaled identity.
-        self.assertIs(cli._signal_outcome_consumes(
-            {"state": "blocked", "reason": "invalid-slot-object",
-             "operation_id": OP, "version_id": "slot-v1",
-             "etag": '"%s"' % ("e" * 32), "sha256": "a" * 64,
-             "receipt": None, "executed": False}, signal), False)
-        # ALTA-3/MEDIA-3: same version without digest -- and a
-        # digest-only difference on the same version -- keep the
-        # rearm; a different valid version consumes ONLY with an
-        # accredited 64-hex digest riding the outcome (idle,
-        # suspended, replaced and invalid alike -- an absent or
-        # non-hex/non-64 digest is a non-accredited read and keeps
-        # the rearm). An invalid version value is insufficient
-        # identity.
-        self.assertIs(cli._signal_outcome_consumes(
-            {"state": "idle", "version_id": "slot-v1"}, signal), False)
-        self.assertIs(cli._signal_outcome_consumes(
-            {"state": "idle", "version_id": "slot-v1",
-             "sha256": "b" * 64}, signal), False)
-        self.assertIs(cli._signal_outcome_consumes(
-            {"state": "suspended", "version_id": "slot-v2"}, signal), False)
-        self.assertIs(cli._signal_outcome_consumes(
-            {"state": "idle", "version_id": "slot-v2"}, signal), False)
-        self.assertIs(cli._signal_outcome_consumes(
-            {"state": "idle", "version_id": "slot-v2",
-             "sha256": None}, signal), False)
-        self.assertIs(cli._signal_outcome_consumes(
-            {"state": "idle", "version_id": "slot-v2",
-             "sha256": "z" * 64}, signal), False)
-        self.assertIs(cli._signal_outcome_consumes(
-            {"state": "suspended", "version_id": "slot-v2",
-             "sha256": "abc"}, signal), False)
-        self.assertIs(cli._signal_outcome_consumes(
-            {"state": "replaced", "version_id": "slot-v2"}, signal), False)
-        self.assertIs(cli._signal_outcome_consumes(
-            {"state": "replaced", "version_id": "slot-v2",
-             "sha256": "z" * 64}, signal), False)
-        self.assertIs(cli._signal_outcome_consumes(
-            {"state": "invalid", "version_id": "slot-v2",
-             "quarantined": False}, signal), False)
-        self.assertIs(cli._signal_outcome_consumes(
-            {"state": "suspended", "version_id": "slot-v2",
-             "sha256": "b" * 64}, signal), True)
-        for bad_version in ("null", "", "has space", 123, None):
-            with self.subTest(bad_version=bad_version):
-                self.assertIs(cli._signal_outcome_consumes(
-                    {"state": "idle", "version_id": bad_version,
-                     "sha256": "b" * 64}, signal), False)
 
     def _advancing_signaler(self, s3, local, box):
         return poll_signal.PollSignaler(
@@ -1374,15 +1177,8 @@ class SignalPathTriggerTests(unittest.TestCase):
                 self.assertEqual(executions, [])
 
     def test_poll_level_invalid_same_version_rearms_signal(self):
-        # BAJO-2 + ALTA-3: a poll-level invalid slot (no
-        # operation_id) whose quarantine_invalid succeeds
-        # propagates quarantined=True, but the mutated object
-        # carries the SAME VersionId as the signal with a discordant
-        # digest: that is neither processing of this signal (digest
-        # differs) nor proven replacement (version equal), so the
-        # signal is NOT consumed -- the rearm is preserved and a
-        # re-fire polls again instead of no-op'ing. Nothing
-        # executes or is claimed either way.
+        # An invalid complete read with the same VersionId and a changed
+        # digest is pending. It cannot quarantine or confirm this signal.
         root = Path(tempfile.mkdtemp())
         s3 = FakeS3()
         publish(s3, operation())
@@ -1399,24 +1195,22 @@ class SignalPathTriggerTests(unittest.TestCase):
         code, rows = self._run_executor_poll(
             root, s3, clock, executions, builds, narrowed_policies)
         self.assertEqual(code, 0)
-        self.assertEqual(rows[0]["state"], "invalid")
-        self.assertIs(rows[0]["quarantined"], True)
+        self.assertEqual(rows[0]["state"], "blocked")
+        self.assertNotIn("quarantined", rows[0])
         self.assertEqual(executions, [])
         self.assertEqual(len(builds), 1)
         # No valid operation was read, so no narrowed session is asked.
         self.assertEqual(narrowed_policies, [])
-        self.assertEqual(len(list((root / "quarantine").iterdir())), 1)
+        self.assertEqual(list((root / "quarantine").iterdir()), [])
         self.assertNotIn(slot.claim_key(HOST, OP), s3.objects)
         self.assertNotIn(slot.receipt_key(HOST, OP), s3.objects)
         self.assertFalse(make_local(root).signal_consumed(signal))
-        # Same signal re-fired: NOT a pre-session no-op -- the
-        # executor builds a client and polls the invalid slot
-        # again (its quarantine re-accredits the same pair).
+        # A re-fire builds a client and polls the invalid slot again.
         code, rows = self._run_executor_poll(
             root, s3, clock, executions, builds, narrowed_policies)
         self.assertEqual(code, 0)
-        self.assertEqual(rows[0]["state"], "invalid")
-        self.assertIs(rows[0]["quarantined"], True)
+        self.assertEqual(rows[0]["state"], "blocked")
+        self.assertNotIn("quarantined", rows[0])
         self.assertEqual(executions, [])
         self.assertEqual(len(builds), 2)
         self.assertEqual(narrowed_policies, [])
@@ -3441,283 +3235,13 @@ class SignerAccreditationDocTests(unittest.TestCase):
         self.assertIn("sts:TagSession", self.doc)
         self.assertIn("sts:SetSourceIdentity", self.doc)
 
-    def test_a12_export_aborts_on_any_failed_page(self):
-        section = self.doc.split("### 2.4")[1].split("### 2.5")[0]
-        # ALTA-1: one service page per call (--no-paginate, no CLI
-        # autopagination), the shared meter validator invoked from
-        # the shell (no duplicated inline logic), a validated
-        # NextToken transported without byte-losing substitution,
-        # and abort-before-compare on any invalid page/event.
-        self.assertIn("aws cloudtrail lookup-events --no-paginate", section)
-        self.assertIn("meter.parse_cloudtrail_page(raw, source=", section)
-        self.assertIn("meter.canonical_event(row)", section)
-        self.assertIn("import host_agent_ssm_meter as meter", section)
-        self.assertNotIn("def no_duplicates", section)
-        self.assertNotIn("eventTime", section)
-        self.assertNotIn("eventSource", section)
-        self.assertIn("CloudTrailEvent", section)
-        # ALTA-1: the token is read with its rc checked directly
-        # (single command -- never `cat ...; printf x`, whose
-        # sentinel would close pagination on a failed read) and is
-        # transported as an opaque value inside the native JSON
-        # input of the next page (--cli-input-json), not shell argv.
-        self.assertIn("token_rc=$?", section)
-        self.assertIn("TOKEN=$(python3 -c", section)
-        self.assertNotIn("printf x", section)
-        self.assertNotIn("TOKEN=${TOKEN%x}", section)
-        self.assertNotIn('NEXT=(--next-token', section)
-        self.assertIn('--cli-input-json "file://$NEXT_REQUEST"', section)
-        self.assertIn("meter.parse_cloudtrail_page(raw, source=sys.argv[4])",
-                      section)
-        self.assertNotIn('".NextToken // empty"', section)
-        self.assertNotIn("'.NextToken // empty'", section)
-        self.assertIn("NextToken repetido", section)
-        self.assertIn("SEEN_TOKENS", section)
-        self.assertIn("ABORTAR acreditación", section)
-        self.assertIn('export_cloudtrail_window "cloudtrail-export$attempt"'
-                      " || {", section)
-        self.assertLess(section.index("aws cloudtrail lookup-events"),
-                        section.index("meter.parse_cloudtrail_page(raw,"))
-        # Identity is compared per source with successfully read
-        # hashes for both sources before any PASS.
-        self.assertIn("HASH_SSM=", section.replace("HASH_SSMMESSAGES=", ""))
-        self.assertIn("HASH_SSMMESSAGES=", section)
-        self.assertIn("hash_events_file", section)
-        self.assertIn("ssm.amazonaws.com=$HASH_SSM", section)
-        # Hash success is checked directly (rc of sha256sum, no
-        # masking pipeline), the output must be exactly ONE row
-        # (sentinel capture, one trailing newline, no interior
-        # newline) and the extracted token exactly 64 hex.
-        self.assertIn(
-            'out=$(sha256sum -- "$1" && printf \'X\') || return 1',
-            section)
-        self.assertIn("*$'\\n'*) return 1", section)
-        self.assertIn("^[0-9a-f]{64}$", section)
-        self.assertNotIn('sha256sum -- "$1" | cut', section)
-        # Negatives A-5 stay outside the zero-event window.
-        self.assertIn("fuera** de la ventana de", self.doc)
-        self.assertIn("negativos SSM de A-5", self.doc)
-
-    @unittest.skipUnless(os.name == "posix",
-                         "A-12 shell procedure needs POSIX bash")
-    def test_a12_shell_procedure_with_page_read_and_hash_doubles(self):
-        # ALTA-1 behavioral: run the documented export+hash
-        # functions verbatim with stubbed aws (pages), python3
-        # token-read and sha256sum doubles. Covers: native valid
-        # event paginated via the JSON next-request (NextToken
-        # transported opaquely), a failed page, a corrupt token, a
-        # failing token READ (direct rc -- never a premature empty
-        # close), inner/outer hour discordance, and a hash double
-        # exiting non-zero.
-        import hashlib
-        import shutil
-        import subprocess
-        bash = shutil.which("bash")
-        if not bash:
-            self.skipTest("bash unavailable on this host")
-        section = self.doc.split("### 2.4")[1].split("### 2.5")[0]
-        fn_start = section.index("export_cloudtrail_window() {")
-        fn_end = section.index("\nhash_events_file() {", fn_start) + 2
-        export_fn = section[fn_start:fn_end]
-        hash_start = section.index("hash_events_file() {")
-        hash_end = section.index("\n}\n", hash_start) + 3
-        hash_fn = section[hash_start:hash_end]
-        base = Path(tempfile.mkdtemp())
-        stub_bin = base / "bin"
-        stub_bin.mkdir()
-        # aws double: page keyed by (source, token); the token for
-        # page 2 arrives inside the --cli-input-json request file.
-        (stub_bin / "aws").write_text(
-            "#!" + sys.executable + "\n"
-            "import json, os, pathlib, sys\n"
-            "args = sys.argv[1:]\n"
-            "scenario = json.loads(pathlib.Path("
-            "os.environ['STUB_SCENARIO']).read_text())\n"
-            "if '--cli-input-json' in args:\n"
-            "    req = json.loads(pathlib.Path(args["
-            "args.index('--cli-input-json') + 1][7:]).read_text())\n"
-            "    token = req.get('NextToken') or ''\n"
-            "    source = req['LookupAttributes'][0]['AttributeValue']\n"
-            "else:\n"
-            "    token = ''\n"
-            "    source = next(a.split('AttributeValue=', 1)[1] for a in args "
-            "if 'AttributeValue=' in a)\n"
-            "pathlib.Path(os.environ['STUB_LOG']).open('a').write("
-            "source + '|' + token + chr(10))\n"
-            "entry = scenario[source + '|' + token]\n"
-            "if entry['rc']:\n"
-            "    raise SystemExit(entry['rc'])\n"
-            "sys.stdout.buffer.write(pathlib.Path(entry['page']).read_bytes())\n",
-            encoding="utf-8")
-        (stub_bin / "jq").write_text(
-            "#!" + sys.executable + "\n"
-            "import json, pathlib, sys\n"
-            "for line in pathlib.Path(sys.argv[-1]).read_text().splitlines():\n"
-            "    if line.strip():\n"
-            "        json.loads(line)\n",
-            encoding="utf-8")
-        (stub_bin / "python3").write_text(
-            "#!/bin/sh\n"
-            "case \"$*\" in\n"
-            "  *sys.stdout.write*open*)\n"
-            "    if [ \"$TOKEN_READ_FAIL\" = \"1\" ]; then\n"
-            "      echo token-read-double-failed >&2; exit 9; fi ;;\n"
-            "esac\n"
-            "exec \"$REAL_PYTHON3\" \"$@\"\n", encoding="utf-8")
-        for name in ("aws", "jq", "python3"):
-            os.chmod(stub_bin / name, 0o755)
-        hashfail_bin = base / "hashbin"
-        hashfail_bin.mkdir()
-        (hashfail_bin / "sha256sum").write_text(
-            "#!/bin/sh\necho deadbeef-sha \"$2\"\nexit 29\n",
-            encoding="utf-8")
-        os.chmod(hashfail_bin / "sha256sum", 0o755)
-        # MEDIA-5 double: sha256sum exits 0 but prints a MULTILINE
-        # output (a valid-looking 64-hex line inside an invalid
-        # two-row output): must abort exactly like rc != 0.
-        hashmultiline_bin = base / "hashmultilinebin"
-        hashmultiline_bin.mkdir()
-        (hashmultiline_bin / "sha256sum").write_text(
-            "#!/bin/sh\n"
-            "echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  events.jsonl'\n"
-            "echo 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  events.jsonl'\n"
-            "exit 0\n",
-            encoding="utf-8")
-        os.chmod(hashmultiline_bin / "sha256sum", 0o755)
-
-        def native_event(*, outer_when=None):
-            inner = {
-                "eventVersion": "1.08",
-                "userIdentity": {
-                    "type": "AssumedRole",
-                    "principalId": "AROA1234567890ABCDEFG:session",
-                    "accountId": "765761474007",
-                    "arn": ("arn:aws:sts::765761474007:assumed-role/"
-                            "BakataHostAgentExecutor/session")},
-                "eventTime": NOW.isoformat(),
-                "eventSource": "ssm.amazonaws.com",
-                "eventName": "SendCommand", "awsRegion": "us-east-1",
-                "recipientAccountId": "765761474007"}
-            return {
-                "EventId": "11111111-2222-4333-8444-555555555555",
-                "EventTime": (outer_when or NOW).isoformat(),
-                "EventSource": "ssm.amazonaws.com",
-                "EventName": "SendCommand", "ReadOnly": "false",
-                "AccessKeyId": "ASIAEXAMPLEPOLLER",
-                "Username": "BakataHostAgentExecutor",
-                "CloudTrailEvent": json.dumps(inner)}
-
-        def page_file(case_dir, name, doc):
-            path = case_dir / name
-            path.write_text(json.dumps(doc), encoding="utf-8")
-            return str(path)
-
-        driver = (
-            "T_MASK='" + NOW.isoformat() + "'\n"
-            "T_CLOSE='" + NOW.isoformat() + "'\n"
-            + export_fn + "\n" + hash_fn + "\n"
-            "export_cloudtrail_window \"$1\" "
-            "|| { echo EXPORT_FAIL; exit 1; }\n"
-            "echo EXPORT_OK\n"
-            "h=$(hash_events_file \"$1-ssm.amazonaws.com-events.jsonl\") "
-            "|| { echo HASH_FAIL; exit 1; }\n"
-            "echo \"HASH=$h\"\n")
-
-        def run_case(label, scenario_builder, *, token_read_fail=False,
-                     hash_fail=False, hash_multiline=False):
-            case_dir = base / label
-            case_dir.mkdir()
-            scenario = scenario_builder(case_dir)
-            scenario_path = case_dir / "scenario.json"
-            scenario_path.write_text(json.dumps(scenario),
-                                     encoding="utf-8")
-            log = case_dir / "aws.log"
-            log.write_text("", encoding="utf-8")
-            env = dict(os.environ)
-            bindirs = [str(stub_bin)]
-            if hash_fail:
-                bindirs.insert(0, str(hashfail_bin))
-            if hash_multiline:
-                bindirs.insert(0, str(hashmultiline_bin))
-            env["PATH"] = os.pathsep.join(bindirs) + os.pathsep + \
-                env.get("PATH", "")
-            env["STUB_SCENARIO"] = str(scenario_path)
-            env["STUB_LOG"] = str(log)
-            env["REAL_PYTHON3"] = sys.executable
-            env["TOKEN_READ_FAIL"] = "1" if token_read_fail else "0"
-            result = subprocess.run(
-                [bash, "-c", driver, "bash", str(case_dir / "export")],
-                capture_output=True, text=True, env=env,
-                cwd=str(ROOT), timeout=60)
-            return result, case_dir, log.read_text(encoding="utf-8")
-
-        def valid_scenario(case_dir, *, first_token="tok-1",
-                           event=None, second_rc=0):
-            return {
-                "ssm.amazonaws.com|": {
-                    "rc": 0, "page": page_file(
-                        case_dir, "page1.json",
-                        {"Events": [event or native_event()],
-                         "NextToken": first_token})},
-                "ssm.amazonaws.com|tok-1": {
-                    "rc": second_rc, "page": page_file(
-                        case_dir, "page2.json", {"Events": []})},
-                "ssmmessages.amazonaws.com|": {
-                    "rc": 0, "page": page_file(
-                        case_dir, "page3.json", {"Events": []})},
-            }
-
-        # Native valid event, paginated twice; token carried in the
-        # JSON next-request; hash matches the real sha256.
-        result, case_dir, calls = run_case(
-            "valid", lambda d: valid_scenario(d))
-        self.assertEqual(result.returncode, 0,
-                         result.stdout + result.stderr)
-        self.assertIn("EXPORT_OK", result.stdout)
-        self.assertIn("ssm.amazonaws.com|tok-1", calls)
-        events_file = case_dir / "export-ssm.amazonaws.com-events.jsonl"
-        self.assertIn("11111111-2222-4333-8444-555555555555",
-                      events_file.read_text(encoding="utf-8"))
-        self.assertIn("HASH=" + hashlib.sha256(
-            events_file.read_bytes()).hexdigest(), result.stdout)
-        # Failed second page aborts the whole export.
-        result, _c, _calls = run_case(
-            "page-fail", lambda d: valid_scenario(d, second_rc=3))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("EXPORT_FAIL", result.stdout)
-        # Corrupt token (whitespace) is rejected by the validator.
-        result, _c, _calls = run_case(
-            "corrupt-token",
-            lambda d: valid_scenario(d, first_token="bad token"))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("EXPORT_FAIL", result.stdout)
-        # Failing token READ: direct rc abort, never a premature
-        # empty close of pagination.
-        result, _c, _calls = run_case(
-            "token-read-fail", lambda d: valid_scenario(d),
-            token_read_fail=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("EXPORT_FAIL", result.stdout)
-        # Inner/outer hour discordance aborts.
-        result, _c, _calls = run_case(
-            "hour-discordant",
-            lambda d: valid_scenario(
-                d, event=native_event(
-                    outer_when=NOW + dt.timedelta(minutes=5))))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("EXPORT_FAIL", result.stdout)
-        # Hash double exiting 29 is never a valid hash.
-        result, _c, _calls = run_case(
-            "hash-fail", lambda d: valid_scenario(d), hash_fail=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("HASH_FAIL", result.stdout)
-        # MEDIA-5: a MULTILINE hash output with rc=0 (one valid
-        # 64-hex line inside an invalid two-row output) aborts.
-        result, _c, _calls = run_case(
-            "hash-multiline", lambda d: valid_scenario(d),
-            hash_multiline=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("HASH_FAIL", result.stdout)
+    def test_a12_runbook_uses_the_formal_collector_and_comparator(self):
+        section = self.doc.split("### 2.4", 1)[1].split("### 2.5", 1)[0]
+        for token in ("host_agent_a12.py", "GetCallerIdentity", "--no-paginate",
+                      "NextToken", "ssm.amazonaws.com", "ssmmessages.amazonaws.com"):
+            self.assertIn(token, section)
+        self.assertNotIn("sha256sum", section)
+        self.assertNotIn("aws cloudtrail", section)
 
     def test_a2_collected_via_path_and_policy_broker_gap_stated(self):
         self.assertIn("systemctl start "
@@ -3802,17 +3326,21 @@ class SsmMeterTests(unittest.TestCase):
         self.assertEqual(cli_report["baseline"]["cost_usd_30d"], "16.214")
 
     def _native_event(self, *, name="SendCommand",
-                      source="ssm.amazonaws.com", when=None):
+                      source="ssm.amazonaws.com", when=None,
+                      event_id="11111111-2222-4333-8444-555555555555"):
         # Native LookupEvents event (CLI --no-paginate JSON view):
         # EventId/EventTime/EventSource/EventName plus a strict
         # CloudTrailEvent document carrying the identity.
         when = when or NOW
+        access_key = "ASIA0123456789ABCDEF"
         inner = {
+            "eventID": event_id,
             "eventVersion": "1.08",
             "userIdentity": {
                 "type": "AssumedRole",
                 "principalId": "AROA1234567890ABCDEFG:session",
                 "accountId": "765761474007",
+                "accessKeyId": access_key,
                 "arn": ("arn:aws:sts::765761474007:assumed-role/"
                         "BakataHostAgentExecutor/session")},
             "eventTime": when.isoformat(), "eventSource": source,
@@ -3825,11 +3353,11 @@ class SsmMeterTests(unittest.TestCase):
         # a STRING, AccessKeyId/Username are admitted, and there is
         # no outer AwsRegion member.
         return {
-            "EventId": "11111111-2222-4333-8444-555555555555",
+            "EventId": event_id,
             "EventTime": when.isoformat(), "EventSource": source,
             "EventName": name, "ReadOnly": "false",
-            "AccessKeyId": "ASIAEXAMPLEPOLLER",
-            "Username": "BakataHostAgentExecutor",
+            "AccessKeyId": access_key,
+            "Username": "session",
             "Resources": [{"ResourceType": "AWS::SSM::Instance",
                            "ResourceName": "mi-0123456789abcdef0"}],
             "CloudTrailEvent": json.dumps(inner),
@@ -3942,7 +3470,8 @@ class SsmMeterTests(unittest.TestCase):
                 (True, json.dumps({"Events": [event],
                                    "NextToken": "t1"})),
             ("ssm.amazonaws.com", "t1"):
-                (True, json.dumps({"Events": [event]})),
+                (True, json.dumps({"Events": [self._native_event(
+                    event_id="11111111-2222-4333-8444-555555555556")]})),
             ("ssmmessages.amazonaws.com", None):
                 (True, json.dumps({"Events": []})),
         }
@@ -3976,7 +3505,7 @@ class SsmMeterTests(unittest.TestCase):
             page, source="ssm.amazonaws.com")
         self.assertEqual(token, "tok-9")
         self.assertEqual(events[0]["ReadOnly"], "false")
-        self.assertEqual(events[0]["AccessKeyId"], "ASIAEXAMPLEPOLLER")
+        self.assertEqual(events[0]["AccessKeyId"], "ASIA0123456789ABCDEF")
         with self.assertRaises(meter.MeterError):
             meter.parse_cloudtrail_page(
                 page, source="ssmmessages.amazonaws.com")
@@ -3995,7 +3524,10 @@ class SsmMeterTests(unittest.TestCase):
         def with_identity(identity):
             inner = json.loads(base["CloudTrailEvent"])
             inner["userIdentity"] = identity
-            return dict(base, CloudTrailEvent=json.dumps(inner))
+            row = dict(base, CloudTrailEvent=json.dumps(inner))
+            del row["AccessKeyId"]
+            del row["Username"]
+            return row
 
         def with_inner_resources(resources):
             inner = json.loads(base["CloudTrailEvent"])

@@ -41,6 +41,7 @@ import host_agent_identity as identity  # noqa: E402
 import host_agent_observe as observe  # noqa: E402
 import host_agent_receipt as receipt  # noqa: E402
 import host_agent_runtime as runtime  # noqa: E402
+import host_agent_signal_gate as signal_gate  # noqa: E402
 import host_agent_slot as slot  # noqa: E402
 import host_agent_stage as stage  # noqa: E402
 import host_agent_state as state  # noqa: E402
@@ -770,10 +771,8 @@ class SlotTests(unittest.TestCase):
         # invalid outcome carrying a VersionId another version
         # could slide past. poll_once reports "unavailable" and the
         # CLI gate does not consume an old signal over it; a
-        # fabricated invalid outcome with a distinct valid version
-        # but NO accredited digest (sha256=None) likewise never
-        # consumes, while the accredited replacement (complete
-        # read, 64-hex digest) still does.
+        # fabricated invalid outcome never consumes, even if it names
+        # a distinct valid version and a syntactically valid digest.
         s3 = FakeS3()
         publish(s3, operation())
         record = s3.objects[slot.slot_key(HOST)][-1]
@@ -785,21 +784,19 @@ class SlotTests(unittest.TestCase):
         signal = {"host_id": HOST, "host_epoch": 1, "sequence": 1,
                   "operation_id": OP, "version_id": "slot-v-old",
                   "etag": '"%s"' % ("a" * 32), "sha256": "c" * 64}
-        self.assertIs(cli._signal_outcome_consumes(outcome, signal),
+        self.assertIs(signal_gate.consumes(outcome, signal),
                       False)
         unaccredited = {"state": "invalid", "reason": "invalid-slot",
                         "version_id": "slot-v9", "sha256": None,
                         "quarantined": False}
-        self.assertIs(cli._signal_outcome_consumes(unaccredited, signal),
+        self.assertIs(signal_gate.consumes(unaccredited, signal),
                       False)
-        accredited = dict(unaccredited, sha256="f" * 64)
-        self.assertIs(cli._signal_outcome_consumes(accredited, signal),
-                      True)
+        fabricated = dict(unaccredited, sha256="f" * 64)
+        self.assertIs(signal_gate.consumes(fabricated, signal), False)
         self.assertTrue(record["VersionId"])
         # MEDIA-3 (poll): a fabricated poll outcome accrediting
         # replacement by idle/suspended/replaced with a distinct
-        # valid version but an absent/invalid digest likewise
-        # never consumes; only the complete (64-hex) form does.
+        # valid version never consumes without a reader-issued proof.
         for outcome in (
                 {"state": "idle", "version_id": "slot-v9",
                  "sha256": None},
@@ -809,13 +806,13 @@ class SlotTests(unittest.TestCase):
                  "sha256": "abc"},
                 {"state": "replaced", "version_id": "slot-v9"}):
             with self.subTest(outcome=outcome["state"]):
-                self.assertIs(cli._signal_outcome_consumes(
+                self.assertIs(signal_gate.consumes(
                     outcome, signal), False)
         for state_name in ("idle", "suspended", "replaced"):
             with self.subTest(complete=state_name):
-                self.assertIs(cli._signal_outcome_consumes(
+                self.assertIs(signal_gate.consumes(
                     {"state": state_name, "version_id": "slot-v9",
-                     "sha256": "f" * 64}, signal), True)
+                     "sha256": "f" * 64}, signal), False)
 
         class _FabricatedReader:
             def read(self):
@@ -826,7 +823,7 @@ class SlotTests(unittest.TestCase):
         poll_outcome = slot.poll_once(_FabricatedReader())
         self.assertEqual(poll_outcome["state"], "idle")
         self.assertIsNone(poll_outcome["sha256"])
-        self.assertIs(cli._signal_outcome_consumes(poll_outcome, signal),
+        self.assertIs(signal_gate.consumes(poll_outcome, signal),
                       False)
 
     def test_noncanonical_and_bad_json_are_invalid(self):
@@ -1286,7 +1283,8 @@ class StateTests(unittest.TestCase):
 
     def entry(self, operation_id=OP):
         return {"operation_id": operation_id, "nonce": NONCE, "host_id": HOST,
-                "host_epoch": 1, "sequence": 1, "slot_version_id": "slot-v1",
+                 "host_epoch": 1, "sequence": 1, "slot_version_id": "slot-v1",
+                 "slot_etag": '"' + "a" * 32 + '"',
                 "slot_sha256": "a" * 64, "claim_version_id": "claim-v1",
                 "claim_sha256": "b" * 64, "approval_version_id": "approval-v1",
                 "approval_sha256": "c" * 64, "marked_at": NOW.isoformat()}
@@ -1897,7 +1895,7 @@ class AgentRuntimeTests(unittest.TestCase):
         signal = {"host_id": HOST, "host_epoch": 1, "sequence": 1,
                   "operation_id": OP, "version_id": old.version_id,
                   "etag": old.etag, "sha256": old.sha256}
-        self.assertIs(cli._signal_outcome_consumes(result, signal), True)
+        self.assertIs(signal_gate.consumes(result, signal), True)
         self.assertEqual(list((self.root / "quarantine").iterdir()), [])
         self.assertEqual(calls, [])
 
@@ -2167,14 +2165,14 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertEqual(first["state"], "blocked")
         self.assertEqual(first["reason"], "clock-not-synchronized")
         self.assertIs(first["executed"], True)
-        self.assertFalse(cli._signal_outcome_consumes(first, signal))
+        self.assertFalse(signal_gate.consumes(first, signal))
         for _pass in range(2):
             again = agent.process(row)
             self.assertEqual(again["state"], "blocked")
             self.assertEqual(again["reason"], "clock-not-synchronized")
             self.assertIs(again["executed"], True)
             self.assertIsNone(again["receipt"])
-            self.assertFalse(cli._signal_outcome_consumes(again, signal))
+            self.assertFalse(signal_gate.consumes(again, signal))
         self.assertEqual(len(calls), 1)
         self.assertEqual(list((self.root / "quarantine").iterdir()), [])
         self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
@@ -2236,7 +2234,7 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
         self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
-        self.assertFalse(cli._signal_outcome_consumes(
+        self.assertFalse(signal_gate.consumes(
             second, {"operation_id": OP}))
         # The durable unknown marker survives a restart: a fresh
         # Agent over the same state still reports unknown (never
@@ -3108,11 +3106,11 @@ class BodyTimeoutReceipt403ReconciliationTests(unittest.TestCase):
         signal = {"host_id": HOST, "host_epoch": 1, "sequence": 1,
                   "operation_id": OP, "version_id": row.version_id,
                   "etag": row.etag, "sha256": row.sha256}
-        self.assertIs(cli._signal_outcome_consumes(result, signal), False)
+        self.assertIs(signal_gate.consumes(result, signal), False)
 
     def test_receipt_excess_body_pending_without_quarantine_digest(self):
         # MEDIA-4 (receipt): a body exceeding its ContentLength is
-        # an unaccredited length -- ReceiptInvalid WITHOUT a digest,
+        # an unaccredited length -- ReceiptUnavailable without a digest,
         # the runtime stays pending (blocked/receipt-unreadable,
         # executed diagnostic preserved) and NO quarantine row is
         # accredited by it. The confirmed-length checksum-invalid
@@ -3121,12 +3119,9 @@ class BodyTimeoutReceipt403ReconciliationTests(unittest.TestCase):
         agent, _local, _clock, calls = make_agent(self.s3, self.root)
         row = delivery(self.s3)
         self.assertEqual(agent.process(row)["state"], "succeeded")
-        record = self.s3.objects[slot.receipt_key(HOST, OP)][-1]
         wrap_key_bodies(self.s3, slot.receipt_key(HOST, OP), ExcessBody)
-        with self.assertRaises(receipt.ReceiptInvalid) as caught:
+        with self.assertRaises(receipt.ReceiptUnavailable):
             receipt.ReceiptStore(self.s3, HOST).read(OP)
-        self.assertEqual(caught.exception.version_id, record["VersionId"])
-        self.assertIsNone(caught.exception.sha256)
         result = agent.process(row)
         self.assertEqual(result["state"], "blocked")
         self.assertEqual(result["reason"], "receipt-unreadable")
@@ -3179,7 +3174,7 @@ class BodyTimeoutReceipt403ReconciliationTests(unittest.TestCase):
                 self.assertNotIn(slot.claim_key(HOST, OP), s3.objects)
                 self.assertNotIn(slot.receipt_key(HOST, OP), s3.objects)
                 self.assertEqual(list((root / "quarantine").iterdir()), [])
-                self.assertIs(cli._signal_outcome_consumes(
+                self.assertIs(signal_gate.consumes(
                     result, self._signal_for(row)), False)
 
     def test_guarded_reread_different_valid_version_is_replacement(self):
@@ -3192,16 +3187,12 @@ class BodyTimeoutReceipt403ReconciliationTests(unittest.TestCase):
         agent, _local, _clock, calls = make_agent(self.s3, self.root)
         row = delivery(self.s3)
 
-        def read():
-            raise slot.SlotInvalid(
-                "invalid-slot-object", version_id="slot-v9",
-                sha256="f" * 64)
-
-        agent.slot.read = read
+        raw = b'{"invalid-slot":true}'
+        new = self.s3.put_raw(slot.slot_key(HOST), raw)
         result = agent.process(row)
         self.assertEqual(result["state"], "invalid")
-        self.assertEqual(result["version_id"], "slot-v9")
-        self.assertEqual(result["sha256"], "f" * 64)
+        self.assertEqual(result["version_id"], new["VersionId"])
+        self.assertEqual(result["sha256"], envelope.digest(raw))
         self.assertIs(result["quarantined"], False)
         self.assertIs(result["executed"], False)
         self.assertIsNone(result["receipt"])
@@ -3209,7 +3200,7 @@ class BodyTimeoutReceipt403ReconciliationTests(unittest.TestCase):
         self.assertNotIn(slot.claim_key(HOST, OP), self.s3.objects)
         self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
         self.assertEqual(list((self.root / "quarantine").iterdir()), [])
-        self.assertIs(cli._signal_outcome_consumes(
+        self.assertIs(signal_gate.consumes(
             result, self._signal_for(row)), True)
 
     def test_guarded_reread_unaccredited_length_stays_pending(self):
@@ -3250,7 +3241,7 @@ class BodyTimeoutReceipt403ReconciliationTests(unittest.TestCase):
                 self.assertNotIn(slot.claim_key(HOST, OP), s3.objects)
                 self.assertNotIn(slot.receipt_key(HOST, OP), s3.objects)
                 self.assertEqual(list((root / "quarantine").iterdir()), [])
-                self.assertIs(cli._signal_outcome_consumes(
+                self.assertIs(signal_gate.consumes(
                     result, self._signal_for(row)), False)
 
     def test_guarded_reread_replacement_without_digest_stays_pending(self):
@@ -3299,11 +3290,11 @@ class BodyTimeoutReceipt403ReconciliationTests(unittest.TestCase):
                 self.assertNotIn(slot.receipt_key(HOST, OP), s3.objects)
                 self.assertEqual(
                     list((root / "quarantine").iterdir()), [])
-                self.assertIs(cli._signal_outcome_consumes(
+                self.assertIs(signal_gate.consumes(
                     result, self._signal_for(row)), False)
                 # The fabricated outcomes themselves also keep the
                 # rearm at the gate (no accredited digest).
-                self.assertIs(cli._signal_outcome_consumes(
+                self.assertIs(signal_gate.consumes(
                     {"state": "idle", "version_id": "slot-v9",
                      "sha256": fresh["sha256"]
                      if type(fresh) is dict else fresh.sha256},
@@ -3319,12 +3310,7 @@ class BodyTimeoutReceipt403ReconciliationTests(unittest.TestCase):
         agent, _local, _clock, calls = make_agent(self.s3, self.root)
         row = delivery(self.s3)
 
-        def read():
-            raise slot.SlotInvalid(
-                "invalid-slot-object", version_id=row.version_id,
-                sha256=row.sha256)
-
-        agent.slot.read = read
+        self.s3.objects[slot.slot_key(HOST)][-1]["ChecksumSHA256"] = "invalid"
         result = agent.process(row)
         self.assertEqual(result["state"], "invalid")
         self.assertIs(result["quarantined"], True)
@@ -3339,7 +3325,7 @@ class BodyTimeoutReceipt403ReconciliationTests(unittest.TestCase):
             ("slot", row.version_id, row.sha256))
         self.assertEqual(calls, [])
         self.assertNotIn(slot.claim_key(HOST, OP), self.s3.objects)
-        self.assertIs(cli._signal_outcome_consumes(
+        self.assertIs(signal_gate.consumes(
             result, self._signal_for(row)), True)
         # Same exact pair, quarantine unconfirmable: pending.
         s3 = FakeS3()
@@ -3348,15 +3334,10 @@ class BodyTimeoutReceipt403ReconciliationTests(unittest.TestCase):
         agent2, local2, _c2, calls2 = make_agent(s3, root)
         row2 = delivery(s3)
 
-        def read2():
-            raise slot.SlotInvalid(
-                "invalid-slot-object", version_id=row2.version_id,
-                sha256=row2.sha256)
-
         def no_quarantine(*args, **kwargs):
             raise state.StateInvalid("quarantine-unavailable")
 
-        agent2.slot.read = read2
+        s3.objects[slot.slot_key(HOST)][-1]["ChecksumSHA256"] = "invalid"
         local2.quarantine = no_quarantine
         pending = agent2.process(row2)
         self.assertEqual(pending["state"], "blocked")
@@ -3364,7 +3345,7 @@ class BodyTimeoutReceipt403ReconciliationTests(unittest.TestCase):
         self.assertEqual(calls2, [])
         self.assertNotIn(slot.claim_key(HOST, OP), s3.objects)
         self.assertEqual(list((root / "quarantine").iterdir()), [])
-        self.assertIs(cli._signal_outcome_consumes(
+        self.assertIs(signal_gate.consumes(
             pending, self._signal_for(row2)), False)
 
     def test_short_receipt_body_runtime_stays_pending(self):
@@ -4603,7 +4584,7 @@ class StageRuntimeTests(unittest.TestCase):
         signal = {"host_id": HOST, "host_epoch": 1, "sequence": 1,
                   "operation_id": OP, "version_id": row.version_id,
                   "etag": row.etag, "sha256": row.sha256}
-        self.assertIs(cli._signal_outcome_consumes(result, signal), True)
+        self.assertIs(signal_gate.consumes(result, signal), True)
         self.assertIs(result["executed"], False)
         self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
         self.assertNotIn(slot.receipt_key(HOST, OP), self.h.s3.objects)
@@ -4665,7 +4646,7 @@ class StageRuntimeTests(unittest.TestCase):
         signal = {"host_id": HOST, "host_epoch": 1, "sequence": 1,
                   "operation_id": OP, "version_id": row.version_id,
                   "etag": row.etag, "sha256": row.sha256}
-        self.assertIs(cli._signal_outcome_consumes(result, signal), False)
+        self.assertIs(signal_gate.consumes(result, signal), False)
         self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
         self.assertNotIn(slot.receipt_key(HOST, OP), self.h.s3.objects)
         self.assertFalse(local.consumed(OP))
@@ -4696,7 +4677,7 @@ class StageRuntimeTests(unittest.TestCase):
         signal = {"host_id": HOST, "host_epoch": 1, "sequence": 1,
                   "operation_id": OP, "version_id": row.version_id,
                   "etag": row.etag, "sha256": row.sha256}
-        self.assertIs(cli._signal_outcome_consumes(result, signal), False)
+        self.assertIs(signal_gate.consumes(result, signal), False)
         self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
         self.assertNotIn(slot.receipt_key(HOST, OP), self.h.s3.objects)
         self.assertFalse(local.consumed(OP))
@@ -4768,7 +4749,7 @@ class StageRuntimeTests(unittest.TestCase):
                           "sequence": 1, "operation_id": OP,
                           "version_id": row.version_id,
                           "etag": row.etag, "sha256": row.sha256}
-                self.assertIs(cli._signal_outcome_consumes(
+                self.assertIs(signal_gate.consumes(
                     result, signal), False)
                 self.assertNotIn(slot.claim_key(HOST, OP),
                                  self.h.s3.objects)
@@ -4787,10 +4768,19 @@ class StageRuntimeTests(unittest.TestCase):
         # prepare is processing only with the confirmed quarantine
         # of that pair; the preparation is discarded and no claim
         # or promotion happens either way.
-        agent, local, row = self._stage_prepare_then_reread_raises(
-            lambda r: slot.SlotInvalid(
-                "invalid-slot-object", version_id=r.version_id,
-                sha256=r.sha256))
+        self.h.publish()
+        publish(self.h.s3, self.h.operation())
+        executor = self.h.executor()
+        prepare = executor.prepare
+        row = delivery(self.h.s3)
+
+        def prepare_then_invalidate(op):
+            prepared = prepare(op)
+            self.h.s3.objects[slot.slot_key(HOST)][-1]["ChecksumSHA256"] = "invalid"
+            return prepared
+
+        executor.prepare = prepare_then_invalidate
+        agent, local, _, _ = make_agent(self.h.s3, self.state_root, stage_executor=executor)
         result = agent.process(row)
         self.assertEqual(result["state"], "invalid")
         self.assertIs(result["quarantined"], True)
@@ -4799,7 +4789,7 @@ class StageRuntimeTests(unittest.TestCase):
         signal = {"host_id": HOST, "host_epoch": 1, "sequence": 1,
                   "operation_id": OP, "version_id": row.version_id,
                   "etag": row.etag, "sha256": row.sha256}
-        self.assertIs(cli._signal_outcome_consumes(result, signal), True)
+        self.assertIs(signal_gate.consumes(result, signal), True)
         rows = [json.loads(p.read_text())
                 for p in (self.state_root / "quarantine").iterdir()]
         self.assertEqual(len(rows), 1)

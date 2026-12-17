@@ -360,6 +360,28 @@ def matches_delivery(row, operation, *, slot_version_id=None,
     return True
 
 
+class _VerifiedReceipt(dict):
+    """A receipt read or publish whose wire bytes were accredited by the store."""
+    def __init__(self, record, raw, digest_field):
+        super().__init__(record)
+        self._evidence = (raw, record["version_id"], digest_field, frozenset(record),
+                          record.get("state"))
+
+
+def accredited(record, row):
+    try:
+        if type(record) is not _VerifiedReceipt:
+            return False
+        raw, version, digest_field, fields, state = record._evidence
+        return (set(record) == fields and record.get("state") == state
+                and envelope.opaque_version(record["version_id"]) == version
+                and envelope.canonical(validate(row)) == raw
+                and record[digest_field] == envelope.digest(raw)
+                and ("row" not in record or envelope.canonical(record["row"]) == raw))
+    except (AttributeError, KeyError, ValueError, TypeError):
+        return False
+
+
 class ReceiptStore:
     def __init__(self, client, host_id, *, bucket=slot.BUCKET, owner=slot.ACCOUNT):
         self.client = client
@@ -385,8 +407,9 @@ class ReceiptStore:
             except ValueError:
                 pass
             if existing is not None and existing["row"] == row:
-                return {"state": "duplicate", "version_id": existing["version_id"],
-                        "receipt_sha256": existing["sha256"]}
+                return _VerifiedReceipt(
+                    {"state": "duplicate", "version_id": existing["version_id"],
+                     "receipt_sha256": existing["sha256"]}, raw, "receipt_sha256")
             raise ReceiptReconciliationRequired("receipt-reconciliation-required") from None
         if (type(result) is not dict or result.get("ChecksumSHA256") != checksum
                 or result.get("ServerSideEncryption") != "AES256"):
@@ -395,8 +418,9 @@ class ReceiptStore:
             version = envelope.opaque_version(result.get("VersionId"))
         except envelope.Invalid:
             raise ReceiptReconciliationRequired("receipt-reconciliation-required") from None
-        return {"state": "published", "version_id": version,
-                "receipt_sha256": envelope.digest(raw)}
+        return _VerifiedReceipt(
+            {"state": "published", "version_id": version,
+             "receipt_sha256": envelope.digest(raw)}, raw, "receipt_sha256")
 
     def read(self, operation_id):
         try:
@@ -442,28 +466,14 @@ class ReceiptStore:
                 raise ReceiptInvalid("invalid-receipt-object",
                                      version_id=version_id)
             try:
-                raw = body.read(envelope.MAX_BYTES + 1)
-            except Exception:
+                raw = slot._read_exact(obj)
+            except slot._BodyTransportError:
                 # Transport failure inside Body.read() itself
                 # (timeout/reset): the object was never shown invalid.
                 raise ReceiptUnavailable(
                     "receipt-read-unavailable") from None
-            if type(raw) is bytes and len(raw) < size:
-                # Premature EOF is transport unavailability (the
-                # runtime keeps the operation pending), not a
-                # definitively invalid receipt object.
-                raise ReceiptUnavailable("receipt-read-unavailable")
-            # The identity digest attaches ONLY after a complete body
-            # within bound is accredited (len == ContentLength read
-            # through a MAX_BYTES+1 request, so EOF is proved): a
-            # discordant length (excess; short is transport above)
-            # stays pending WITHOUT a quarantine digest, while a
-            # confirmed-length body with a bad checksum/content keeps
-            # its digest for exact version/digest quarantine.
-            digest = (envelope.digest(raw)
-                      if type(raw) is bytes and len(raw) == size else None)
-            if (type(raw) is not bytes or len(raw) != size
-                    or obj.get("ChecksumSHA256") != envelope.checksum(raw)):
+            digest = envelope.digest(raw)
+            if obj.get("ChecksumSHA256") != envelope.checksum(raw):
                 raise ReceiptInvalid("invalid-receipt-object",
                                      version_id=version_id, sha256=digest)
             try:
@@ -478,9 +488,8 @@ class ReceiptStore:
                 raise ReceiptInvalid(
                     "invalid-receipt-object", version_id=version_id,
                     sha256=digest) from None
-            return {"row": row,
-                    "version_id": version_id,
-                    "sha256": digest}
+            return _VerifiedReceipt({"row": row, "version_id": version_id,
+                                     "sha256": digest}, raw, "sha256")
         finally:
             if body is not None:
                 # A close() timeout must never mask the read result

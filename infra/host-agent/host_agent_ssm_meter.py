@@ -17,8 +17,10 @@ import argparse
 import datetime as dt
 from decimal import Decimal, InvalidOperation
 import json
+import math
 from pathlib import Path
 import re
+import unicodedata
 
 BASELINE_SEND_COMMAND_30D = 8006
 # Baseline already measured before this increment (USD 16,214 in es
@@ -72,7 +74,7 @@ def _object_no_duplicates(pairs):
 
 
 def _has_control(value):
-    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+    return any(unicodedata.category(ch).startswith("C") for ch in value)
 
 
 def _reject_constant(value):
@@ -82,9 +84,31 @@ def _reject_constant(value):
 
 
 def _strict_loads(text):
+    def finite(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("json-number-overflow")
+        return number
+
     return json.loads(
         text, object_pairs_hook=_object_no_duplicates,
-        parse_constant=_reject_constant)
+        parse_constant=_reject_constant, parse_float=finite)
+
+
+_EXACT_STAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+    r"(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])")
+
+
+def exact_stamp(value):
+    """ISO instant without truncation, normalization of offsets, or epochs."""
+    if type(value) is not str or not _EXACT_STAMP.fullmatch(value):
+        raise MeterError("invalid-native-timestamp")
+    try:
+        return dt.datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(
+            dt.timezone.utc)
+    except (OverflowError, ValueError):
+        raise MeterError("invalid-native-timestamp") from None
 
 
 def canonical_event(row):
@@ -215,6 +239,10 @@ _PROVIDER_ALIASES = (
     "provider", "providerName", "providerId", "identityProvider",
     "webIdentityProvider", "providerArn", "identityProviderArn",
     "tokenIssuer")
+_ROLE_TYPES = ("AssumedRole", "WebIdentityUser")
+_ROLE_FIELDS = {"role", "roleArn", "roleId", "roleName", "sessionName"}
+_WEB_FIELDS = {"issuer", "subjectFromWebIdentityToken", *_PROVIDER_ALIASES}
+_IDENTITY_FIELDS = {"type", *_IDENTITY_TOKEN_FIELDS, "sessionContext", "invokedBy"}
 _ACCOUNT12 = re.compile(r"[0-9]{12}")
 _USER_UID = re.compile(r"AIDA[A-Z0-9]{17}")
 _ROLE_UID = re.compile(r"AROA[A-Z0-9]{17}")
@@ -228,7 +256,7 @@ _ROLE_SESSION_PRINCIPAL = re.compile(
 _FED_PRINCIPAL = re.compile(
     r"([0-9]{12}):([A-Za-z0-9_=,.@+\-]{1,64})")
 _ACCESS_KEY = re.compile(
-    r"(?:ABIA|ACCA|AGPA|AIDA|AIPA|ANPA|ANVA|APKA|AROA|ASCA|ASIA)"
+    r"(?:ABIA|ACCA|AKIA|ASIA)"
     r"[A-Z0-9]{16}")
 # IAM user/role names and STS session names (no path separators).
 _IAM_NAME = re.compile(r"[A-Za-z0-9_=,.@+\-]{1,64}")
@@ -243,7 +271,15 @@ _SUBJECT = re.compile(r"[A-Za-z0-9:._@+\-/=]{1,256}")
 _HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?")
 _TLD = re.compile(r"[A-Za-z]{2,}")
 _PARTITIONS = frozenset(("aws", "aws-cn", "aws-us-gov"))
-_REGION = re.compile(r"(?:[a-z]{2}-[a-z]+-\d|us-gov-[a-z]+-\d)")
+_REGION = re.compile(r"(?:[a-z]{2}-[a-z]+-|us-gov-[a-z]+-)[0-9]+")
+
+
+def partition_for(region):
+    if region.startswith("cn-"):
+        return "aws-cn"
+    if region.startswith("us-gov-"):
+        return "aws-us-gov"
+    return "aws"
 
 
 def _parse_arn(value):
@@ -289,8 +325,10 @@ def _issuer_valid(value):
             return False
     elif rest.startswith("//"):
         return False
-    authority = rest.split("/", 1)[0]
+    authority, _, path = rest.partition("/")
     if not authority or "@" in authority or ":" in authority:
+        return False
+    if path and any(part in ("", ".", "..") for part in path.split("/")):
         return False
     labels = authority.split(".")
     if len(labels) < 2 or not _TLD.fullmatch(labels[-1]):
@@ -311,6 +349,26 @@ def _iam_name(value):
     return type(value) is str and bool(_IAM_NAME.fullmatch(value))
 
 
+def _iam_path(parts):
+    return (parts and _iam_name(parts[-1])
+            and all(part and part not in (".", "..")
+                    and all(33 <= ord(char) <= 126 for char in part)
+                    for part in parts[:-1]))
+
+
+def _provider_matches(value, issuer, actor_arn, *, arn_required=False):
+    authority = issuer.removeprefix("https://")
+    provider = _parse_arn(value)
+    if provider:
+        parts = _arn_resource_parts(provider, "iam", "oidc-provider/")
+        return (parts is not None and actor_arn is not None
+                and provider["partition"] == actor_arn["partition"]
+                and provider["account"] == actor_arn["account"]
+                and "/".join(parts) == authority)
+    return (not arn_required and _issuer_valid(value)
+            and value.removeprefix("https://") == authority)
+
+
 def _identity_native_fields(identity):
     """Every identifying field present has its type's native shape.
 
@@ -322,6 +380,13 @@ def _identity_native_fields(identity):
     here and are left to their own validators.
     """
     kind = identity.get("type")
+    if (set(identity) - _IDENTITY_FIELDS
+            or (kind not in _ROLE_TYPES and _ROLE_FIELDS & identity.keys())
+            or (kind != "WebIdentityUser" and _WEB_FIELDS & identity.keys())
+            or (kind not in ("Root", "IAMUser", "FederatedUser") and "userName" in identity)):
+        return False
+    if "invokedBy" in identity and not _issuer_valid(identity["invokedBy"]):
+        return False
 
     def raw(field):
         return identity.get(field)
@@ -432,7 +497,7 @@ def _identity_native_fields(identity):
                 return False
         elif kind == "IAMUser":
             segs = _arn_resource_parts(arn, "iam", "user/")
-            if not segs or not all(_iam_name(seg) for seg in segs):
+            if not _iam_path(segs):
                 return False
             if present("userName") and segs[-1] != raw("userName"):
                 return False
@@ -471,7 +536,7 @@ def _identity_native_fields(identity):
     # linked value extracted from the ARN / native fields.
     role_name = None
     session_name = None
-    if kind == "AssumedRole":
+    if kind in _ROLE_TYPES:
         if arn is not None and arn["service"] == "sts":
             segs = _arn_resource_parts(arn, "sts", "assumed-role/") or []
             if segs:
@@ -506,7 +571,8 @@ def _identity_native_fields(identity):
             linked = _parse_arn(raw("roleArn"))
             segs = (_arn_resource_parts(linked, "iam", "role/")
                     if linked else None)
-            if (not segs or role_name is None or segs[-1] != role_name
+            if (not _iam_path(segs)
+                    or role_name is None or segs[-1] != role_name
                     or (account is not None and linked["account"] != account)):
                 return False
             # Partition (and account) must be the session ARN's:
@@ -522,11 +588,110 @@ def _identity_native_fields(identity):
             return False
         issuer = raw("issuer") if present("issuer") else None
         for alias in _PROVIDER_ALIASES:
-            if present(alias) and (issuer is None or raw(alias) != issuer):
+            if present(alias) and (issuer is None or not _provider_matches(
+                    raw(alias), issuer, arn, arn_required=alias.endswith("Arn"))):
                 return False
     elif any(present(alias) for alias in _PROVIDER_ALIASES):
         return False
     return True
+
+
+def _session_context_matches(identity):
+    """Tie native session issuer and federation projections to the actor."""
+    if "sessionContext" not in identity:
+        return True
+    context = identity["sessionContext"]
+    if type(context) is not dict or not set(context) <= {
+            "sessionIssuer", "webIdFederationData", "attributes",
+            "sourceIdentity", "ec2RoleDelivery"}:
+        return False
+    for name in ("sourceIdentity", "ec2RoleDelivery"):
+        if name in context and not _clean_token(context[name]):
+            return False
+    if "attributes" in context:
+        attributes = context["attributes"]
+        if type(attributes) is not dict or not set(attributes) <= {
+                "creationDate", "mfaAuthenticated"}:
+            return False
+        if "creationDate" in attributes:
+            exact_stamp(attributes["creationDate"])
+        if "mfaAuthenticated" in attributes and attributes["mfaAuthenticated"] not in (
+                "true", "false"):
+            return False
+    if "webIdFederationData" in context:
+        web = context["webIdFederationData"]
+        if (type(web) is not dict or not set(web) <= {"federatedProvider", "attributes"}
+                or identity["type"] not in _ROLE_TYPES):
+            return False
+        if identity["type"] == "WebIdentityUser":
+            if "federatedProvider" in web and not _provider_matches(
+                    web["federatedProvider"], identity["issuer"], _parse_arn(identity["arn"])):
+                return False
+        elif "federatedProvider" in web:
+            # AssumedRole via web federation still has a role identity,
+            # but cannot supply unlinked issuer/subject projections.
+            return False
+        attributes = web.get("attributes", {})
+        if (type(attributes) is not dict or not set(attributes) <= {
+                "subject", "sub", "issuer", "iss", "audience", "aud"}
+                or any(not _clean_token(value) for value in attributes.values())):
+            return False
+        for keys, expected in (
+                (("subject", "sub"), identity.get("subjectFromWebIdentityToken")),
+                (("issuer", "iss"), identity.get("issuer")),
+                (("audience", "aud"), attributes.get("audience", attributes.get("aud")))):
+            if any(key in attributes and attributes[key] != expected for key in keys):
+                return False
+    if "sessionIssuer" not in context:
+        return True
+    issuer = context["sessionIssuer"]
+    if (type(issuer) is not dict
+            or set(issuer) != {"type", "principalId", "arn", "accountId", "userName"}):
+        return False
+    actor_arn = _parse_arn(identity.get("arn"))
+    issuer_arn = _parse_arn(issuer["arn"])
+    if actor_arn is None or issuer_arn is None:
+        return False
+    if (actor_arn["partition"] != issuer_arn["partition"]
+            or actor_arn["account"] != issuer_arn["account"]
+            or issuer["accountId"] != actor_arn["account"]):
+        return False
+    if identity["type"] in _ROLE_TYPES:
+        role = _arn_resource_parts(issuer_arn, "iam", "role/")
+        session = _arn_resource_parts(actor_arn, "sts", "assumed-role/")
+        return bool(_iam_path(role) and session
+                    and issuer["type"] == "Role"
+                    and issuer["principalId"] == identity["principalId"].split(":")[0]
+                    and issuer["userName"] == role[-1] == session[0]
+                    and identity.get("roleArn", issuer["arn"]) == issuer["arn"])
+    if identity["type"] == "IAMUser":
+        user = _arn_resource_parts(actor_arn, "iam", "user/")
+        return bool(user and issuer["type"] == "IAMUser"
+                    and issuer["principalId"] == identity.get("principalId")
+                    and issuer["arn"] == identity["arn"] and issuer["userName"] == user[-1])
+    return False
+
+
+def _lookup_identity_matches(row, identity):
+    if "AccessKeyId" in row and row["AccessKeyId"] != identity.get("accessKeyId"):
+        return False
+    if "Username" not in row:
+        return True
+    kind = identity["type"]
+    arn = _parse_arn(identity.get("arn"))
+    if kind in _ROLE_TYPES or kind == "FederatedUser":
+        expected = identity["principalId"].split(":", 1)[1]
+    elif kind == "IAMUser":
+        expected = arn["resource"].rsplit("/", 1)[-1] if arn else identity.get("userName")
+    elif kind == "Root":
+        expected = identity.get("userName", "root")
+    elif kind == "AWSService":
+        expected = identity.get("invokedBy", identity["accountId"])
+    else:
+        expected = identity.get("accountId", identity.get("principalId"))
+        if expected is None and arn is not None:
+            expected = arn["account"]
+    return row["Username"] == expected
 
 
 def _identity_attributable(identity):
@@ -627,7 +792,7 @@ def _identity_attributable(identity):
     return False
 
 
-def _event_attributable(row):
+def _event_attributable(row, *, region=None, window=None):
     """Native LookupEvents attribution: identity, time, source, name.
 
     Required: ``EventId`` (no controls/whitespace), a string
@@ -652,7 +817,7 @@ def _event_attributable(row):
     if type(row["EventTime"]) is not str:
         return False
     try:
-        outer_time = _stamp(row["EventTime"])
+        outer_time = exact_stamp(row["EventTime"])
     except (MeterError, OverflowError, OSError, ValueError):
         return False
     source, name = row["EventSource"], row["EventName"]
@@ -660,7 +825,7 @@ def _event_attributable(row):
         return False
     # Native ``ReadOnly`` is a string in the service model; a boolean
     # (or number) here is a fabricated shape, never the native page.
-    if "ReadOnly" in row and not _clean_token(row["ReadOnly"]):
+    if "ReadOnly" in row and row["ReadOnly"] not in ("true", "false"):
         return False
     for field in ("AccessKeyId", "Username"):
         if field in row and not _clean_token(row[field]):
@@ -678,9 +843,20 @@ def _event_attributable(row):
         return False
     if type(inner) is not dict \
             or not {"userIdentity", "eventSource", "eventName",
-                    "eventTime"} <= set(inner):
+                    "eventTime", "eventID"} <= set(inner):
         return False
     if inner["eventSource"] != source or inner["eventName"] != name:
+        return False
+    if inner["eventID"] != row["EventId"] or inner.get("eventId", inner["eventID"]) != inner["eventID"]:
+        return False
+    if region is not None and inner.get("awsRegion") != region:
+        return False
+    if "awsRegion" in inner and not (
+            type(inner["awsRegion"]) is str and _REGION.fullmatch(inner["awsRegion"])):
+        return False
+    if "recipientAccountId" in inner and not (
+            type(inner["recipientAccountId"]) is str
+            and _ACCOUNT12.fullmatch(inner["recipientAccountId"])):
         return False
     # The inner time must be a native STRING stamp (never a numeric
     # epoch, although the longitudinal meter accepts epochs): only
@@ -688,13 +864,13 @@ def _event_attributable(row):
     if type(inner["eventTime"]) is not str:
         return False
     try:
-        inner_time = _stamp(inner["eventTime"])
+        inner_time = exact_stamp(inner["eventTime"])
     except (MeterError, OverflowError, OSError, ValueError):
         return False
     # Interior/exterior time must be the same instant: an event whose
     # inner document disagrees with its outer ``EventTime`` cannot be
     # attributed to the consulted window.
-    if inner_time != outer_time:
+    if inner_time != outer_time or (window is not None and not window[0] <= inner_time <= window[1]):
         return False
     identity = inner["userIdentity"]
     if type(identity) is not dict or not identity \
@@ -714,6 +890,11 @@ def _event_attributable(row):
     for field in _IDENTITY_TOKEN_FIELDS:
         if field in identity and not _clean_token(identity[field]):
             return False
+    actor_arn = _parse_arn(identity.get("arn"))
+    if (region is not None and actor_arn and actor_arn["partition"] != partition_for(region)):
+        return False
+    if not _session_context_matches(identity) or not _lookup_identity_matches(row, identity):
+        return False
     if not _clean_token(inner.get("eventVersion")) \
             and "eventVersion" in inner:
         return False
@@ -723,7 +904,7 @@ def _event_attributable(row):
     return True
 
 
-def parse_cloudtrail_page(raw, *, source=None):
+def parse_cloudtrail_page(raw, *, source=None, region=None, window=None):
     """Validate one exported CloudTrail page; return ``(events, token)``.
 
     ``source`` is the consulted EventSource for this page: every
@@ -765,8 +946,11 @@ def parse_cloudtrail_page(raw, *, source=None):
     events = doc.get("Events")
     if type(events) is not list or any(type(row) is not dict for row in events):
         raise MeterError("invalid-page-events")
-    if any(not _event_attributable(row) for row in events):
-        raise MeterError("invalid-page-event-attribution")
+    try:
+        if any(not _event_attributable(row, region=region, window=window) for row in events):
+            raise MeterError("invalid-page-event-attribution")
+    except (TypeError, OverflowError, RecursionError):
+        raise MeterError("invalid-page-event-attribution") from None
     if source is not None and any(
             row.get("EventSource") != source for row in events):
         raise MeterError("invalid-page-event-source")
@@ -780,7 +964,7 @@ def parse_cloudtrail_page(raw, *, source=None):
 
 
 def collect_cloudtrail_events(fetch_page, *, sources=CLOUDTRAIL_SOURCES):
-    """Paginate every source to exhaustion or raise ``MeterError``.
+    """Legacy offline fixtures, without the provenance required for A-12.
 
     ``fetch_page(source, token)`` returns the raw page text/bytes, or
     ``(success, raw)``; anything but an explicit success value, any
@@ -833,7 +1017,7 @@ def canonical_export_bytes(result, source):
 
 
 def exports_identical(first, second, *, sources=CLOUDTRAIL_SOURCES):
-    """True only when both exports succeeded and match per source.
+    """Compare legacy offline data without conferring formal accreditation.
 
     Both results must carry exactly the expected sources, each with
     at least one exhausted page; a missing/incomplete source raises

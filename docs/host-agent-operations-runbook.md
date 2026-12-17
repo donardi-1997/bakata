@@ -14,6 +14,7 @@ Artefactos:
 | Session policy del ejecutor por operación (implementada offline) | `infra/host-agent/host_agent_session_policy.py` |
 | Modo signal-only del poller (implementado offline) | `infra/host-agent/host_agent_poll_signal.py` + subcomando `poll-signal` en `host_agent_cli.py` |
 | Helper de credenciales propio (implementado offline, signer fake en tests) | `infra/host-agent/host_agent_credentials.py` |
+| Colector y comparador A12-6 | `infra/host-agent/host_agent_a12.py` |
 | Arnés offline de conteo SSM 7/30 d | `infra/host-agent/host_agent_ssm_meter.py` |
 | Units propuestas (no instaladas) | `infra/host-agent/systemd/bakata-host-agent-poller@.service`, `bakata-host-agent-executor@.service`, `bakata-host-agent-signal@.path` (disparo automático offline del ejecutor, ver §2.6/§4), `bakata-host-agent@.service` (combinada), `bakata-host-agent-stage@.service` (stage root) |
 | Contrato Ed25519 (sin claves) | `docs/host-agent-ed25519-contract.md` |
@@ -525,12 +526,24 @@ systemd-analyze verify /etc/systemd/system/bakata-host-agent-signal@.path
   tras el rearme del poller escrito **antes** de la segunda
   activación (sin rearme no hay segunda invocación). `signaled=true` marca solo la primera escritura de
   una identidad nueva; los rearmados salen como `rearmed=true`.
-  Tras un resultado definitivo, el ejecutor deja la marca durable
-  `consumed-signal.json` (identidad exacta, `0644` en su directorio
-  compartido, fsync de fichero y directorio, vía
-  `LocalState.mark_signal_consumed`) además de las barreras
-  existentes (high-water, claim, marca de entrada, marca de
-  efecto, cuarentena por versión/hash).
+  La lectura inicial, bajo guardia y posterior a `prepare` pasan
+  por el mismo clasificador de señal. Solo el lector de slot puede
+  acreditar lectura completa: longitud positiva acotada, bytes exactos,
+  EOF y digest. La versión acreditada distinta retira solo la señal
+  anterior (y descarta el `prepare` si aplica). En la misma versión se
+  cotejan digest, ETag e identidad. Un slot inválido del par exacto se
+  procesa por cuarentena confirmada de clase `slot` + versión + digest
+  cuando no hay una entrada pendiente. Una entrega `ready` se confirma
+  con el recibo terminal ligado a entrega y claim, o con su cuarentena
+  acreditada; el VersionId del recibo no identifica al slot.
+  Tras una prueba terminal, el ejecutor recoteja la señal bajo guardia,
+  sincroniza la aceptación privada y publica atómicamente
+  `consumed-signal.json` (identidad exacta, `0644` en el directorio
+  compartido, fsync de fichero y directorio). Una confirmación antigua
+  de señal vuelve a pasar por este gate. Las marcas de entrada v1 sin
+  `slot_etag` solo migran bajo guardia con claim acreditado de la misma
+  versión/digest y pines de aprobación; si falta, quedan pendientes
+  y no permiten crear otro claim.
   Si la `.path` vuelve a disparar por la misma señal sin cambios, el
   gate de `poll` responde `skipped/signal-already-consumed` **antes**
   de construir cliente S3, sesión o `Agent`: segunda pasada, cero
@@ -544,11 +557,8 @@ systemd-analyze verify /etc/systemd/system/bakata-host-agent-signal@.path
   el recibo existente (o sella el recibo `entry-already-consumed`)
   sin volver a reclamar ni ejecutar, y el diagnóstico conserva
   `executed=True` cuando la marca de efecto prueba que el efecto
-  ya ocurrió. Un slot inválido a nivel poll cuarentenado con éxito
-  (`quarantine_invalid` verdadero, propagado por `run_poll`) también
-  consume la señal, análogo a `idle`: la entrega señalada ya no es el
-  slot vigente o quedó en cuarentena por versión/hash y nunca se
-  re-parsea; si la cuarentena falla, no hay consumo. El gate lee
+  ya ocurrió. Lecturas parciales, dicts sin sello, discrepancias en
+  la misma versión y cuarentenas fallidas conservan el rearme. El gate lee
   `consumed-signal.json` incondicionalmente antes del cortocircuito
   por ausencia de señal (custodia truncada/corrupta en cualquiera de
   los dos ficheros ⇒ `StateInvalid`, error local sin tocar S3),
@@ -646,14 +656,15 @@ En el sandbox desechable (nunca en PROD):
    construcción del ensayo, más que cualquier credencial SSM cacheada que
    pudiera seguir viva al parar el agente), y al menos 2 ciclos de sondeo.
 4. Ejecutar A-6 completo (`observe` de punta a punta) en esas condiciones.
-5. Consultar CloudTrail en la ventana: 0 eventos `ssm.amazonaws.com`
-   atribuidos a la identidad del agente y 0 `SendCommand`/`StartSession`
-   del sandbox. (El mantenimiento del agente SSM de emergencia, si el
-   sandbox lo tuviera activo por otra vía, se clasifica aparte y no cuenta
-   como rutinario; en este ensayo debe estar parado.)
-6. PASS solo si A-6 pasa **y** no hay ningún evento SSM atribuido. Si el
-   agente depende de `/root/.aws/credentials` o de un token SSO, FAIL y el
-   canal no es acreditables hasta arreglar la identidad.
+5. Usar el colector/comparador formal `infra/host-agent/host_agent_a12.py`
+   según el signer doc §2.4, con alcance y exclusiones aprobados y
+   ventana `[T_MASK,T_CLOSE]`. Verifica identidad de consulta, procedencia
+   y terminación para `ssm.amazonaws.com` y `ssmmessages.amazonaws.com`.
+   A12-6 requiere dos exportaciones completas consecutivas idénticas y
+   cero eventos del sandbox o del agente, incluidos los de mantenimiento.
+   Una fila sin atribución ni exclusión documentada impide el PASS.
+6. Aplicar todos los criterios A-12 del signer doc §2.5. Ante dependencia
+   de `/root/.aws/credentials` o de un token SSO, el gate queda en FAIL.
 
 El equivalente offline de este ensayo ya existe y pasa sin AWS
 (`SandboxSsmDisabledTests` en `scripts/test_bci_host_agent_pollsignal.py`:
@@ -663,6 +674,13 @@ helper fake; flujo publicar → `poll-signal` señala sin claim → el
 ejecutor reclama/marca/recibo → segunda pasada no re-señala ni
 re-ejecuta). Eso acredita el **código**, no la instalación: el PASS
 anterior exige el sandbox vivo descrito arriba.
+
+A-0 requiere los readbacks vivos del signer doc §1; A-2/A-3/A-5/A-12
+requieren la PKI, signer y CRL vigentes, las identidades y el IAM
+efectivos, el broker STS que impone la Policy, reloj sincronizado, la
+`.path` real, SSM enmascarado durante más de 900 s y las exportaciones
+vivas de ambas fuentes. La prueba POSIX local cubre la custodia,
+confirmación y rearme; no acredita esas precondiciones remotas.
 
 **Medición de uso rutinario SSM (arnés offline, post-instalación).**
 `host_agent_ssm_meter.py` cuenta `SendCommand` (y eventos SSM totales)

@@ -36,12 +36,14 @@ import host_agent_envelope as envelope
 
 DEFAULT_ROOT = "/var/lib/bakata/host-agent"
 HIGH_WATER_SCHEMA = "bakata-host-agent-high-water-v1"
-ENTRY_SCHEMA = "bakata-host-agent-entry-mark-v1"
+ENTRY_SCHEMA_V1 = "bakata-host-agent-entry-mark-v1"
+ENTRY_SCHEMA = "bakata-host-agent-entry-mark-v2"
 CLAIM_SCHEMA = "bakata-host-agent-claim-confirmed-v1"
 QUARANTINE_SCHEMA = "bakata-host-agent-quarantine-v1"
 POLLER_SIGNAL_SCHEMA = "bakata-host-agent-poller-signal-v1"
 SIGNAL_SCHEMA = "bakata-host-agent-local-signal-v1"
-CONSUMED_SIGNAL_SCHEMA = "bakata-host-agent-consumed-signal-v1"
+CONSUMED_SIGNAL_SCHEMA_V1 = "bakata-host-agent-consumed-signal-v1"
+CONSUMED_SIGNAL_SCHEMA = "bakata-host-agent-consumed-signal-v2"
 EFFECT_SCHEMA = "bakata-host-agent-effect-mark-v1"
 EFFECT_CONFIRMED_SCHEMA = "bakata-host-agent-effect-confirmed-v1"
 EFFECT_NONE_SCHEMA = "bakata-host-agent-effect-none-v1"
@@ -358,7 +360,7 @@ class LocalState:
             except OSError:
                 pass
 
-    def _row(self, path, schema, fields):
+    def _row(self, path, schema, fields, *, legacy=None):
         raw = self._read(path)
         if raw is None:
             return None
@@ -370,7 +372,8 @@ class LocalState:
             # envelope.Invalid escaping to callers that only map
             # StateError to a closed local outcome.
             raise StateInvalid("invalid-local-object") from None
-        if set(row) != set(fields) or row.get("schema") != schema:
+        shape = (row.get("schema"), set(row))
+        if shape != (schema, set(fields)) and shape != legacy:
             raise StateInvalid("invalid-local-object")
         try:
             canonical = envelope.canonical(row)
@@ -433,7 +436,8 @@ class LocalState:
 
     def read_consumed(self, operation_id):
         row = self._row(self._operation_path("consumed", operation_id),
-                        ENTRY_SCHEMA, _entry_fields())
+                        ENTRY_SCHEMA, _entry_fields(),
+                        legacy=(ENTRY_SCHEMA_V1, _entry_fields() - {"slot_etag"}))
         if row is None:
             return None
         # A present-but-malformed entry is invalid custody, never a
@@ -443,6 +447,23 @@ class LocalState:
         # without consulting any alternative source or opening a claim.
         _validate_entry_row(row, operation_id)
         return row
+
+    def reconcile_entry(self, operation_id, original, etag):
+        """Upgrade the exact v1 entry under the guard after claim verification."""
+        path = self._operation_path("consumed", operation_id)
+        if original["schema"] != ENTRY_SCHEMA_V1 or self.read_consumed(operation_id) != original:
+            raise StateInvalid("legacy-entry-changed")
+        clean = dict(original, schema=ENTRY_SCHEMA, slot_etag=etag)
+        _validate_entry_row(clean, operation_id)
+        self._durable_replace(path, clean)
+        return clean
+
+    def confirm_entry(self, operation_id, expected):
+        if (expected.get("schema") != ENTRY_SCHEMA
+                or self.read_consumed(operation_id) != expected):
+            raise StateInvalid("unverified-entry-mark")
+        self._fsync_existing_file(self._operation_path("consumed", operation_id),
+                                  expected=envelope.canonical(expected))
 
     def consumed(self, operation_id):
         path = self._operation_path("consumed", operation_id)
@@ -489,9 +510,6 @@ class LocalState:
             envelope.opaque_version(version_id)
         except envelope.Invalid:
             raise StateInvalid("invalid-quarantine-version") from None
-        identity = hashlib.sha256(envelope.canonical({
-            "object_class": obj_class,
-            "sha256": sha256, "version_id": version_id})).hexdigest()
         if at is None:
             recorded_at = dt.datetime.now(dt.timezone.utc).isoformat()
         elif isinstance(at, dt.datetime):
@@ -507,31 +525,29 @@ class LocalState:
         row = {"schema": QUARANTINE_SCHEMA, "object_class": obj_class,
                "reason": reason, "version_id": version_id, "sha256": sha256,
                "recorded_at": recorded_at}
-        path = self.root / "quarantine" / (identity + ".json")
+        path = self._quarantine_path(obj_class, version_id, sha256)
         try:
             self._durable_create(path, row)
         except AlreadyConsumed:
-            existing = self._row(path, QUARANTINE_SCHEMA, _quarantine_fields())
-            # The reason is metadata only: a duplicate accredits the
-            # triple regardless of the stored reason, but the row
-            # itself must be valid (reason token + canonical stamp)
-            # and match the triple exactly before file+directory
-            # fsync proves it durable. Anything else is pending.
-            try:
-                _reason(existing.get("reason")) if existing else None
-                if existing is not None:
-                    envelope._stamp(existing.get("recorded_at"),
-                                    "recorded-at")
-            except (StateInvalid, envelope.Invalid):
-                raise StateInvalid("invalid-quarantine-record") from None
-            if (existing is None
-                    or existing.get("object_class") != obj_class
-                    or existing.get("version_id") != version_id
-                    or existing.get("sha256") != sha256):
-                raise StateInvalid("invalid-quarantine-record")
-            self._fsync_existing_file(path)
+            self.confirm_quarantine(obj_class, version_id, sha256)
             return False
         return True
+
+    def _quarantine_path(self, object_class, version_id, sha256):
+        digest = hashlib.sha256(envelope.canonical({
+            "object_class": object_class, "version_id": version_id, "sha256": sha256}))
+        return self.root / "quarantine" / (digest.hexdigest() + ".json")
+
+    def confirm_quarantine(self, object_class, version_id, sha256):
+        """Reaccredit the durable row for this exact class/version/digest."""
+        path = self._quarantine_path(object_class, version_id, sha256)
+        row = self._row(path, QUARANTINE_SCHEMA, _quarantine_fields())
+        if (row is None or (row["object_class"], row["version_id"], row["sha256"])
+                != (object_class, version_id, sha256)):
+            raise StateInvalid("invalid-quarantine-record")
+        _reason(row["reason"])
+        _stamp_string(row["recorded_at"])
+        self._fsync_existing_file(path, expected=envelope.canonical(row))
 
     # --- signal-only poller custody (host_agent_poll_signal.py) ---
     # The poller writes only these two local files. ``poller-signal.json``
@@ -598,16 +614,20 @@ class LocalState:
 
     def consumed_signal(self):
         row = self._row(self.consumed_signal_path,
-                        CONSUMED_SIGNAL_SCHEMA, _consumed_signal_fields())
+                        CONSUMED_SIGNAL_SCHEMA, _consumed_signal_fields(),
+                        legacy=(CONSUMED_SIGNAL_SCHEMA_V1, _consumed_signal_fields()))
         if row is None:
             return None
         _validate_consumed_signal_row(row)
-        return row
+        # The former gate could accept result dictionaries without proof.
+        # Rearm those old confirmations through the current gate.
+        return row if row["schema"] == CONSUMED_SIGNAL_SCHEMA else None
 
     def signal_consumed(self, signal):
         """True only when the durable mark names this exact signal."""
-        if type(signal) is not dict:
+        if type(signal) is not dict or set(signal) != _signal_fields():
             return False
+        _validate_signal_row(signal)
         row = self.consumed_signal()
         if row is None:
             return False
@@ -615,7 +635,12 @@ class LocalState:
                    for name in _signal_identity_fields())
 
     def mark_signal_consumed(self, signal, consumed_at):
-        """Durably record consumption of one validated local signal."""
+        """Serialize a confirmation publication with the executor guard."""
+        with self.guard():
+            return self.confirm_signal_locked(signal, consumed_at)
+
+    def confirm_signal_locked(self, signal, consumed_at):
+        """Publish only a synced acceptance, after recotejar the current signal."""
         if type(signal) is not dict or set(signal) != set(_signal_fields()):
             raise StateInvalid("invalid-local-signal-record")
         _validate_signal_row(signal)
@@ -623,13 +648,22 @@ class LocalState:
         clean["schema"] = CONSUMED_SIGNAL_SCHEMA
         clean["consumed_at"] = consumed_at
         _validate_consumed_signal_row(clean)
-        # Shared confirmation: world-readable (0644, identifiers
-        # only) so the poller UID can read it through the consumed
-        # directory's other-x bit, without write access to executor
-        # state and without supplementary-group membership.
+        current = self.local_signal()
+        if current is None or any(current[name] != signal[name] for name in _signal_identity_fields()):
+            return False
+        if self.signal_consumed(signal):
+            return True
+        # Once the public rename is visible, its predecessor has already
+        # been file- and directory-synced. The poller needs no read access
+        # to private executor state and never sees a partially written row.
+        self._durable_replace(self.root / "signal-acceptance.json", clean)
+        current = self.local_signal()
+        if current is None or any(current[name] != signal[name] for name in _signal_identity_fields()):
+            return False
         self._durable_replace(
             self.consumed_signal_path, clean,
             mode=0o644 if self._consumed_signal_shared else 0o600)
+        return True
 
     # --- post-effect mark (receipt reconciliation diagnostic) ---
     # Written by the runtime after the observe/stage effect returns
@@ -668,7 +702,7 @@ class LocalState:
     # readers raise StateInvalid, which callers map to the unknown
     # (None) diagnostic, never to True/False, until a writer retry
     # under the guard completes all three steps.
-    def _fsync_existing_file(self, path):
+    def _fsync_existing_file(self, path, *, expected=None):
         try:
             # O_RDWR: fsync on a read-only descriptor is rejected
             # on some platforms (Windows) though the file is ours.
@@ -677,18 +711,26 @@ class LocalState:
         except OSError:
             raise StateInvalid("local-state-invalid") from None
         try:
+            def check():
+                if expected is not None:
+                    info = os.fstat(fd)
+                    entry = os.lstat(path)
+                    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                            or (info.st_dev, info.st_ino) != (entry.st_dev, entry.st_ino)
+                            or (os.name == "posix" and (stat.S_IMODE(info.st_mode) != 0o600
+                                                       or info.st_uid != path.parent.stat().st_uid))
+                            or os.read(fd, len(expected) + 1) != expected):
+                        raise StateInvalid("local-state-changed")
+                    os.lseek(fd, 0, os.SEEK_SET)
             try:
+                check()
                 os.fsync(fd)
+                self._fsync_dir(str(path.parent))
+                check()
             except OSError:
                 raise StateInvalid("local-custody-failed") from None
         finally:
             os.close(fd)
-        try:
-            self._fsync_dir(str(path.parent))
-        except StateError:
-            raise
-        except OSError:
-            raise StateInvalid("local-custody-failed") from None
 
     def _record_row(self, path, schema):
         """Effect record row, allowing the pre-acceptance shape.
@@ -843,8 +885,8 @@ class LocalState:
                 or digest != hashlib.sha256(
                     envelope.canonical(confirmed)).hexdigest()):
             raise StateInvalid("unconfirmed-effect-mark")
-        self._fsync_existing_file(path)
-        self._fsync_existing_file(confirmed_path)
+        self._fsync_existing_file(path, expected=envelope.canonical(row))
+        self._fsync_existing_file(confirmed_path, expected=envelope.canonical(confirmed))
         return row
 
     def complete_effect_marks(self, operation_id):
@@ -1151,6 +1193,8 @@ def _validate_entry_row(row, operation_id):
     for name in ("slot_sha256", "claim_sha256", "approval_sha256"):
         if not envelope._matches(row.get(name), envelope.HEX64):
             raise StateInvalid("invalid-entry-mark")
+    if row["schema"] == ENTRY_SCHEMA and not envelope._matches(row.get("slot_etag"), _ETAG):
+        raise StateInvalid("invalid-entry-mark")
     try:
         envelope.positive(row.get("host_epoch"), "host-epoch")
         envelope.positive(row.get("sequence"), "sequence")
@@ -1171,7 +1215,7 @@ def _quarantine_fields():
 def _entry_fields():
     return frozenset((
         "schema", "operation_id", "nonce", "host_id", "host_epoch", "sequence",
-        "slot_version_id", "slot_sha256", "claim_version_id", "claim_sha256",
+        "slot_version_id", "slot_etag", "slot_sha256", "claim_version_id", "claim_sha256",
         "approval_version_id", "approval_sha256", "marked_at"))
 
 

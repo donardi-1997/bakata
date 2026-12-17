@@ -713,151 +713,6 @@ def _run_poll_signal(args):
     return 0
 
 
-def _signal_outcome_consumes(result, signal):
-    """True when one poll outcome definitively consumes ``signal``.
-
-    Definitive means the outcome can never need this wake-up again: the
-    slot is now idle/suspended (or a guarded re-read proves a
-    different valid effective VersionId, ``replaced``/``invalid``)
-    proving replacement (the signaled delivery is gone), a poll-level
-    invalid slot was successfully quarantined by version/hash AND
-    its recorded version/digest cotejan the signal's (``invalid``
-    processing of THIS signal -- the bare ``quarantined`` boolean
-    alone never confirms it), an invalid/idle outcome whose
-    recorded VersionId is a different valid version from the
-    signal's (withdrawal by proven slot replacement, a distinct
-    path from invalid processing; a digest-only difference on the
-    same version never proves replacement), or the signaled operation reached
-    a terminal record -- a published receipt
-    (``succeeded``/``failed``/receipt-bearing ``blocked``), an already
-    existing receipt (``done``), or a durable quarantine by version/hash
-    (``quarantined``). Transient outcomes (``unavailable``, ``busy``,
-    claim/local-state/receipt-read blocks without a receipt, ``skipped``
-    for another unit's type) leave the signal unconsumed so a later
-    start may retry; the Agent high-water/claim/entry invariants still
-    guarantee at-most-once execution either way. Recoverable waits and
-    transport failures -- ``operation-not-yet-valid``, slot/approval/
-    receipt re-read timeouts, ambiguous claim/receipt publishes -- are
-    ``blocked`` *without* a receipt by construction in the runtime, so
-    they too leave the exact identity pending here (never quarantined
-    into consumption); a receipt-bearing reconciliation outcome
-    (``done``/``entry-already-consumed`` receipt) is what closes it.
-    Operation-carrying outcomes are confirmed against the signal by
-    their complete identity (host, epoch, sequence, operation, slot
-    version/etag/sha256), never by ``operation_id`` alone.
-    """
-    if not isinstance(result, dict) or type(signal) is not dict:
-        return False
-
-    def _valid_version(value):
-        try:
-            envelope.opaque_version(value)
-        except Exception:
-            return False
-        return True
-
-    def _proven_replacement():
-        # ONE replacement notion for invalid/idle/suspended/
-        # replaced: a *different valid* VersionId PLUS an
-        # accredited digest (64-hex of a complete read), both
-        # accredited by the fixed-slot read that produced this
-        # outcome, cotejado against the signal's VersionId. Same
-        # version (with any digest, even a discordant one, or no
-        # digest at all) proves nothing -- the slot may still
-        # hold the signaled object -- and any insufficient
-        # identity (missing/invalid version or digest on either
-        # side) likewise keeps the rearm. Digest-only difference
-        # is never replacement. MEDIA-4/MEDIA-3: EVERY outcome
-        # that accredits replacement -- invalid, idle, suspended
-        # or replaced -- is proven only by a COMPLETE read: an
-        # accredited 64-hex digest must ride the outcome (an
-        # absent/invalid/non-hex digest is a non-accredited read,
-        # e.g. an excess/length-discordant body with sha256=None,
-        # and is pending: it never closes the signal by
-        # replacement, however distinct its VersionId).
-        outcome_version = result.get("version_id")
-        signal_version = signal.get("version_id")
-        if not _valid_version(outcome_version) \
-                or not _valid_version(signal_version):
-            return False
-        if not envelope._matches(result.get("sha256"), envelope.HEX64):
-            return False
-        return outcome_version != signal_version
-
-    if result.get("state") in ("idle", "suspended", "replaced"):
-        # Withdrawal by proven replacement ONLY (see above): bare
-        # state names, same-version identities, missing/invalid
-        # digests and insufficient identities all keep the rearm.
-        # ``replaced`` is the runtime's guarded/post-prepare
-        # re-read verdict naming a different VALID effective
-        # VersionId with an accredited digest: it consumes by
-        # this same replacement criterion, never as processing
-        # of the signal.
-        return _proven_replacement()
-    if result.get("state") == "invalid":
-        # Confirming processing of THIS signal by invalid demands
-        # the complete recorded identity: outcome version AND
-        # digest equal to the signal's, with the quarantine by
-        # that exact pair confirmed. Anything else either proves
-        # replacement (different VALID version: the signal is
-        # withdrawn, a distinct path from processing) or proves
-        # nothing (same version with discordant/missing digest, or
-        # insufficient identity: keep the rearm, never consume on
-        # the boolean alone).
-        if (signal.get("version_id") is not None
-                and signal.get("sha256") is not None
-                and result.get("version_id") == signal.get("version_id")
-                and result.get("sha256") == signal.get("sha256")):
-            return result.get("quarantined") is True
-        return _proven_replacement()
-    if ("executed" in result and result.get("executed") is None
-            and result.get("receipt") is None):
-        # Unknown effect diagnostic with nothing sealed: never a
-        # definitive consumption (the runtime stays pending and the
-        # poller rearms instead of closing the signal over an
-        # unproven never-ran/ran answer).
-        return False
-    if not (result.get("state") in ("succeeded", "failed", "done",
-                                     "quarantined")
-            or result.get("receipt") is not None):
-        return False
-    # Identity COMPLETA, never operation_id alone: the runtime
-    # outcomes carry host/epoch/sequence/nonce plus the slot
-    # version/etag/sha256 of the delivery they processed, and a
-    # receipt row (unwrapped -- the published wrapper's version_id
-    # is the *receipt* object's, never the slot's) carries the same
-    # slot binding. Every identity field the signal carries must be
-    # present in that candidate identity and equal; a result for
-    # the same operation id under another slot version, sequence or
-    # host cannot close this signal. A signal carrying only
-    # operation_id (legacy/minimal doubles) compares on that field.
-    candidate = {}
-    for field in ("host_id", "host_epoch", "sequence", "operation_id",
-                  "version_id", "etag", "sha256"):
-        if result.get(field) is not None:
-            candidate[field] = result[field]
-    receipt_row = result.get("receipt")
-    row = receipt_row.get("row") if type(receipt_row) is dict else None
-    if type(row) is not dict and type(receipt_row) is dict \
-            and "slot_version_id" in receipt_row:
-        row = receipt_row
-    if type(row) is dict:
-        for src, dst in (("host_id", "host_id"),
-                         ("host_epoch", "host_epoch"),
-                         ("sequence", "sequence"),
-                         ("operation_id", "operation_id"),
-                         ("slot_version_id", "version_id"),
-                         ("slot_sha256", "sha256")):
-            if row.get(src) is not None:
-                candidate.setdefault(dst, row[src])
-    for field in ("host_id", "host_epoch", "sequence", "operation_id",
-                  "version_id", "etag", "sha256"):
-        if signal.get(field) is not None \
-                and candidate.get(field) != signal[field]:
-            return False
-    return True
-
-
 def _add_common(parser, *, suppress=False):
     """Shared options, accepted before or after the subcommand.
 
@@ -1050,31 +905,13 @@ def main(argv=None):
         poll_kwargs = {}
         if poll_before_cycle is not None:
             poll_kwargs["before_cycle"] = poll_before_cycle
+        if signal_snapshot is not None:
+            poll_kwargs["adjudicate"] = lambda read: agent.process_signal(signal_snapshot, read)
         results = slot.run_poll(reader, agent.process, cycles=max(1, args.cycles),
                                 invalid=agent.quarantine_invalid,
                                 **poll_kwargs)
         for row in results:
             print(json.dumps(row, sort_keys=True))
-        # Record consumption of the signal snapshot taken at the gate,
-        # only on a definitive outcome (see _signal_outcome_consumes).
-        # ``signal.json`` is deliberately left untouched: deleting or
-        # replacing it would itself fire PathChanged and loop the
-        # ``.path`` unit, while the PollSignaler rewrites it only while
-        # this exact identity stays current and unconsumed (the rearm)
-        # and this mark makes a re-fire a no-op. Recoverable outcomes
-        # write no mark: the identity stays pending and the poller's
-        # next rearm re-triggers this unit.
-        if signal_snapshot is not None and gate_local is not None and any(
-                _signal_outcome_consumes(row, signal_snapshot)
-                for row in results):
-            try:
-                gate_local.mark_signal_consumed(
-                    signal_snapshot, _utcnow().isoformat())
-            except state.StateError:
-                print(json.dumps(
-                    {"error": "signal-consumption-record-failed"},
-                    sort_keys=True))
-                return 1
         return 0
 
     def report(delivery):
