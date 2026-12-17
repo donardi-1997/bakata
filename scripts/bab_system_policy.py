@@ -1,0 +1,48 @@
+"""Restricted system shell evidence; not integrated into launch or ACL paths."""
+import hashlib
+import hmac
+import os
+import re
+import bab_system_powershell as system
+import bab_system_signature as signature
+import bbr_fs
+
+def inspect(path, *, approved_sha256, approved_signer_sha256):
+    for value in (approved_sha256,approved_signer_sha256):
+        if not isinstance(value,str) or not re.fullmatch(r"[0-9a-f]{64}",value):
+            raise ValueError("independently approved digest required")
+    path=bbr_fs.check_path(path)
+    aliases=system.inspect(path)
+    before=path.lstat()
+    def fingerprint():
+        h=hashlib.sha256()
+        with path.open("rb") as stream:
+            opened=os.fstat(stream.fileno())
+            if not os.path.samestat(before,opened):
+                raise ValueError("system binary replaced")
+            for chunk in iter(lambda:stream.read(1048576),b""):
+                h.update(chunk)
+            end=os.fstat(stream.fileno())
+        current=bbr_fs.check_path(path).lstat()
+        for info in (opened,end,current):
+            if (not os.path.samestat(before,info)
+                    or (info.st_size,info.st_mtime_ns,info.st_nlink)!=
+                       (before.st_size,before.st_mtime_ns,before.st_nlink)):
+                raise ValueError("system binary changed")
+        digest=h.hexdigest()
+        if not hmac.compare_digest(digest,approved_sha256):
+            raise ValueError("system binary digest mismatch")
+        return digest
+    fingerprint()
+    signed=signature.inspect(path,approved_signer_sha256=approved_signer_sha256)
+    if (signed["status"]!="authenticode-trust-verified"
+            or signed["publisher_verified"] is not True
+            or signed["signer_sha256"]!=approved_signer_sha256
+            or signed["execution_authorized"] is not False):
+        raise ValueError("system signer evidence mismatch")
+    fingerprint()
+    if system.inspect(path)!=aliases:
+        raise ValueError("system aliases changed")
+    return {"status":"system-policy-evidence-verified",
+            "sha256":approved_sha256,"signer_sha256":approved_signer_sha256,
+            "aliases":aliases["aliases"],"execution_authorized":False}
