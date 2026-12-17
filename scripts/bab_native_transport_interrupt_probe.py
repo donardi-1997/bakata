@@ -53,18 +53,17 @@ def main():
         # then terminates itself without waiting for the native child.
         code = """import os,subprocess,sys,time
 from pathlib import Path
-p=subprocess.Popen(sys.argv[1:5]+['--root',sys.argv[5]],stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+p=subprocess.Popen(sys.argv[1:4]+['--root',sys.argv[4]],stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 p.stdin.write(sys.stdin.buffer.read()); p.stdin.close()
 deadline=time.monotonic()+30
-while not Path(sys.argv[6]).exists():
+while not Path(sys.argv[5]).exists():
     if time.monotonic()>deadline: raise TimeoutError()
     time.sleep(.05)
 os._exit(71)
 """
         result = subprocess.run(["wsl.exe","--exec","python3","-c",code,
                                  linux_path(sys.executable),"-I",str(wrapper),
-                                 # fourth argument is a harmless Python script argument
-                                 "--root-placeholder",str(root),linux_path(Path(td)/"ready")],
+                                 str(root),linux_path(Path(td)/"ready")],
                                 input=payload,text=True,capture_output=True,timeout=45)
         if result.returncode != 71:
             raise RuntimeError("caller did not reach interruption phase")
