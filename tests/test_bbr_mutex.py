@@ -82,6 +82,40 @@ class MutexTests(unittest.TestCase):
                 self.fail("stole mutex")
         self.assertTrue(self.guard.is_dir())
 
+    def test_successful_mkdir_after_parent_swap_rejected(self):
+        original = Path.mkdir
+        old = self.parent.with_name("old-bus")
+        def mkdir(path, *args, **kwargs):
+            if path == self.guard:
+                self.parent.rename(old)
+                original(self.parent)
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "mkdir", mkdir):
+            with self.assertRaisesRegex(RuntimeError, "custody changed"):
+                with bab.file_lock(self.lock):
+                    self.fail("entered substituted parent")
+        self.assertTrue(self.guard.is_dir())
+        self.assertFalse((old / self.guard.name).exists())
+
+    def test_parent_swap_before_release_preserves_both_guards(self):
+        old = self.parent.with_name("old-bus")
+        with self.assertRaisesRegex(RuntimeError, "custody changed"):
+            with bab.file_lock(self.lock):
+                self.parent.rename(old)
+                self.parent.mkdir()
+                self.guard.mkdir()
+        self.assertTrue(self.guard.is_dir())
+        self.assertTrue((old / self.guard.name).is_dir())
+
+    def test_guard_swap_before_release_preserves_both_guards(self):
+        old = self.parent / "old-guard"
+        with self.assertRaisesRegex(RuntimeError, "custody changed"):
+            with bab.file_lock(self.lock):
+                self.guard.rename(old)
+                self.guard.mkdir()
+        self.assertTrue(self.guard.is_dir())
+        self.assertTrue(old.is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()
