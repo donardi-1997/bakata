@@ -25,9 +25,17 @@ def verify_windows_acl(root):
         raise ValueError("invalid Windows ACL preflight evidence")
 
 
+def is_wsl():
+    return os.name == "posix" and "microsoft" in os.uname().release.lower()
+
+
 def load_policy(root):
     if os.name == "nt":
         verify_windows_acl(root)
+    elif is_wsl():
+        # Remote operation from WSL is intentionally disabled until mount and
+        # Windows ACL equivalence can be established for every supported root.
+        raise ValueError("WSL identity operation unsupported; use native Windows")
     path = root / "bbr-policy.json"
     bbr_fs.check_path(path)
     info = path.lstat()
