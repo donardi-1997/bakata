@@ -31,6 +31,42 @@ class AtomicPublicationTests(unittest.TestCase):
                     bab.publish_json(target, {"synthetic": True})
             self.assertEqual(list(Path(directory).iterdir()), [])
 
+    def test_late_parent_substitution_before_publication(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            custody = root / "custody"
+            custody.mkdir()
+            outside = root / "outside"
+            outside.mkdir()
+            sentinel = outside / "sentinel"
+            sentinel.write_bytes(b"unchanged")
+            original = bab.publish_json
+            # Model the auditor's swap after preflight but before publication.
+            custody.rmdir()
+            try:
+                custody.symlink_to(outside, target_is_directory=True)
+            except OSError as exc:
+                self.skipTest(str(exc))
+            with self.assertRaises((OSError, ValueError)):
+                original(custody / "request.pending", {"synthetic": True})
+            self.assertEqual(list(outside.iterdir()), [sentinel])
+            self.assertEqual(sentinel.read_bytes(), b"unchanged")
+
+    @unittest.skipUnless(os.name == "nt", "native Windows handles")
+    def test_pinned_windows_directory_cannot_be_renamed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            custody = root / "custody"
+            custody.mkdir()
+            moved = root / "moved"
+            with bab._pin_windows_directory(custody):
+                with self.assertRaises(OSError):
+                    custody.rename(moved)
+                self.assertTrue(custody.is_dir())
+                self.assertFalse(moved.exists())
+            custody.rename(moved)
+            self.assertTrue(moved.is_dir())
+
     def test_linked_parent_rejected_before_write(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
