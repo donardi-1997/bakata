@@ -1,5 +1,7 @@
 """Read-only candidate inventory; not a trusted manifest or authorization."""
 import argparse
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -34,6 +36,45 @@ def inventory(interpreter, powershell):
             "runtime_root":str(root),"files":files,
             "powershell":str(shell),"powershell_sha256":trust.digest(shell),
             "execution_authorized":False,"status":"candidate-inventory"}
+
+MAX_MANIFEST_BYTES = 32 * 1024 * 1024
+
+def verify(approved, expected_sha256, *, interpreter, powershell):
+    """Compare against independently pinned bytes; never authorize execution."""
+    if not isinstance(expected_sha256,str) or not trust.HEX.fullmatch(expected_sha256):
+        raise ValueError("invalid approved inventory digest")
+    path, before = trust.checked_file(trust.absolute(str(approved)))
+    with path.open("rb") as stream:
+        if not os.path.samestat(before,os.fstat(stream.fileno())):
+            raise ValueError("approved inventory replaced")
+        raw = stream.read(MAX_MANIFEST_BYTES+1)
+    if len(raw)>MAX_MANIFEST_BYTES or not hmac.compare_digest(
+            hashlib.sha256(raw).hexdigest(),expected_sha256):
+        raise ValueError("approved inventory digest mismatch")
+    expected = json.loads(raw.decode("utf-8"),object_pairs_hook=trust.unique)
+    if not isinstance(expected,dict) or set(expected)!={
+            "schema","runtime_root","files","powershell","powershell_sha256",
+            "execution_authorized","status"}:
+        raise ValueError("invalid approved inventory fields")
+    if (expected["schema"]!="bab-native-runtime-inventory-v1"
+            or expected["status"]!="candidate-inventory"
+            or expected["execution_authorized"] is not False
+            or not isinstance(expected["files"],dict)
+            or not 1<=len(expected["files"])<=MAX_FILES
+            or not isinstance(expected["powershell_sha256"],str)
+            or not trust.HEX.fullmatch(expected["powershell_sha256"])
+            or any(not isinstance(v,str) or not trust.HEX.fullmatch(v)
+                   for v in expected["files"].values())):
+        raise ValueError("invalid approved inventory")
+    current = inventory(interpreter,powershell)
+    if current!=expected:
+        raise ValueError("runtime differs from approved inventory")
+    if trust.digest(path)!=expected_sha256:
+        raise ValueError("approved inventory changed")
+    return {"status":"runtime-inventory-verified",
+            "inventory_sha256":expected_sha256,
+            "checked_files":len(current["files"])+1,
+            "execution_authorized":False}
 
 def main():
     parser = argparse.ArgumentParser()
