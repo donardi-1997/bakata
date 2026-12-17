@@ -40,6 +40,9 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
         raise ValueError("request identity mismatch")
     receipt = json.loads((root / "bbr-receipts" /
                           (request_id + ".json")).read_text(encoding="utf-8"))
+    if receipt.get("transport") != {key: remote[key] for key in
+                                    ("repository_id", "issue_number", "author_id")}:
+        raise ValueError("transport custody mismatch")
     if receipt.get("digest") != remote["digest"]:
         raise ValueError("request digest mismatch")
     reviewed = preview(root, request_id, reply_id)
@@ -56,6 +59,13 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
         if intent.exists():
             if json.loads(intent.read_text(encoding="utf-8")) != record:
                 raise ValueError("conflicting export intent")
+            completed = intent.with_suffix(".receipt")
+            if completed.exists():
+                saved = json.loads(completed.read_text(encoding="utf-8"))
+                if (type(saved.get("comment_id")) is not int or
+                        {k: v for k, v in saved.items() if k != "comment_id"} != record):
+                    raise ValueError("invalid export receipt")
+                return {"status": "already-published", **saved}
             # Never automatically retry an ambiguous POST.
             return {"status": "reconciliation-required", **record}
         bab.publish_json(intent, record)
