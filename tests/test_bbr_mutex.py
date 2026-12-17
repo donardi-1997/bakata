@@ -211,7 +211,8 @@ class MutexTests(unittest.TestCase):
             self.addCleanup(lambda: alias.rmdir() if alias.exists() else None)
         else:
             alias.symlink_to(outside, target_is_directory=True)
-        with self.assertRaises(OSError):
+        expected = ValueError if os.name == "nt" else OSError
+        with self.assertRaises(expected):
             with bab.file_lock(alias / "missing" / "nested" / self.lock.name):
                 self.fail("entered redirected parent")
         self.assertEqual(list(outside.iterdir()), [])
