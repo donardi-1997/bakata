@@ -37,7 +37,10 @@ validation/merge step, and it is deliberately unforgiving:
   aborts; ``PutBucketPolicy`` has no CAS).
 
 On any failure the CLI exits non-zero and writes nothing, so the
-chained ``put-bucket-policy`` in the procedure can never run.
+chained ``put-bucket-policy`` in the procedure can never run. The
+``merge-stdout`` variant emits the merged document on stdout for
+the descriptor-custody procedure (stdout is written through an
+already-opened evidence descriptor); failures there go to stderr.
 """
 import argparse
 import copy
@@ -446,6 +449,14 @@ def main(argv=None):
     merge.add_argument("--before", required=True)
     merge.add_argument("--guards", required=True)
     merge.add_argument("--merged", required=True)
+    # Descriptor-custody variant for the §1.3 procedure: the merged
+    # document goes to stdout (the caller writes it through an
+    # already-opened, identity-checked descriptor), never through a
+    # by-name reopen/replace. Errors go to stderr here so stdout can
+    # never carry an error payload into the evidence file.
+    merge_stdout = commands.add_parser("merge-stdout")
+    merge_stdout.add_argument("--before", required=True)
+    merge_stdout.add_argument("--guards", required=True)
     verify = commands.add_parser("verify")
     verify.add_argument("--merged", required=True)
     verify.add_argument("--readback", required=True)
@@ -454,6 +465,12 @@ def main(argv=None):
     compare.add_argument("--reread", required=True)
     args = parser.parse_args(argv)
     try:
+        if args.command == "merge-stdout":
+            before = load_policy_file(args.before, what="previous")
+            guards = load_policy_file(args.guards, what="approved")
+            merged = merge_guards(before, guards)
+            sys.stdout.write(json.dumps(merged, sort_keys=True, indent=2) + "\n")
+            return 0
         if args.command == "merge":
             before = load_policy_file(args.before, what="previous")
             guards = load_policy_file(args.guards, what="approved")
@@ -474,7 +491,11 @@ def main(argv=None):
             verify_readback(merged, readback)
             row = {"state": "verified"}
     except BucketGuardError as exc:
-        print(json.dumps({"error": exc.code}, sort_keys=True))
+        if args.command == "merge-stdout":
+            print(json.dumps({"error": exc.code}, sort_keys=True),
+                  file=sys.stderr)
+        else:
+            print(json.dumps({"error": exc.code}, sort_keys=True))
         return 1
     print(json.dumps(row, sort_keys=True))
     return 0

@@ -453,7 +453,15 @@ class ReceiptStore:
                 # runtime keeps the operation pending), not a
                 # definitively invalid receipt object.
                 raise ReceiptUnavailable("receipt-read-unavailable")
-            digest = envelope.digest(raw) if type(raw) is bytes else None
+            # The identity digest attaches ONLY after a complete body
+            # within bound is accredited (len == ContentLength read
+            # through a MAX_BYTES+1 request, so EOF is proved): a
+            # discordant length (excess; short is transport above)
+            # stays pending WITHOUT a quarantine digest, while a
+            # confirmed-length body with a bad checksum/content keeps
+            # its digest for exact version/digest quarantine.
+            digest = (envelope.digest(raw)
+                      if type(raw) is bytes and len(raw) == size else None)
             if (type(raw) is not bytes or len(raw) != size
                     or obj.get("ChecksumSHA256") != envelope.checksum(raw)):
                 raise ReceiptInvalid("invalid-receipt-object",

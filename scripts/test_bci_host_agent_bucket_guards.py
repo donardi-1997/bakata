@@ -7,8 +7,10 @@ merge tool itself with the failure shapes the dictamen requires
 conflict) and prove the chained put callback is never reached:
 the tool exits non-zero and writes no merged file.
 """
+import contextlib
 import copy
 import datetime as dt
+import io
 import json
 import os
 from pathlib import Path
@@ -103,6 +105,33 @@ class BucketGuardMergeTests(unittest.TestCase):
                          set(guards.REQUIRED_SIDS))
         for row in statements[1:]:
             self.assertEqual(row["Effect"], "Deny")
+
+    def test_merge_stdout_emits_merged_and_never_an_error_payload(self):
+        # Descriptor-custody variant: success emits ONLY the merged
+        # document on stdout (the caller writes it through an
+        # already-opened descriptor); failure emits nothing on
+        # stdout (the error goes to stderr) and returns 1.
+        before = self._write("before.json", before_policy())
+        approved = self._write("guards.json", approved_guards())
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), \
+                contextlib.redirect_stderr(stderr):
+            rc = guards.main(["merge-stdout", "--before", str(before),
+                              "--guards", str(approved)])
+        self.assertEqual(rc, 0)
+        self.assertEqual(stderr.getvalue(), "")
+        self.assertEqual(json.loads(stdout.getvalue()),
+                         guards.merge_guards(before_policy(),
+                                             approved_guards()))
+        bad = self._write("bad.json", "{}")
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), \
+                contextlib.redirect_stderr(stderr):
+            rc = guards.main(["merge-stdout", "--before", str(bad),
+                              "--guards", str(approved)])
+        self.assertEqual(rc, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("error", stderr.getvalue())
 
     def test_access_denied_missing_before_produces_zero_puts(self):
         # get-bucket-policy failed (AccessDenied): no before file at
@@ -549,15 +578,15 @@ class BucketGuardMergeTests(unittest.TestCase):
         self.assertNotIn("printf '{\"Version\"", section)
         # The put is chained after the merge tool, in the same
         # exclusive directory, with readback verification after it.
-        merge_at = section.index("host_agent_bucket_guards.py merge")
+        merge_at = section.index("merge-stdout")
         put_at = section.index("put-bucket-policy")
-        verify_at = section.index("host_agent_bucket_guards.py verify")
+        verify_at = section.index("verify_readback")
         self.assertLess(merge_at, put_at)
         self.assertLess(put_at, verify_at)
         self.assertIn("aws s3api put-bucket-policy", section)
         self.assertIn("merge_rc=0", section)
         self.assertIn("cero puts", section)
-        self.assertIn('[ -s "$WORK/before.json" ]', section)
+        self.assertIn('fetch_evidence "before.json"', section)
         self.assertIn("STOP", section)
         # Lost put ACK: DESCONOCIDO until readback, never an
         # unconditional "policy intact" claim.
@@ -583,7 +612,7 @@ class BucketGuardMergeTests(unittest.TestCase):
         self.assertIn("IaC", section)
         self.assertIn("tiene CAS", section)
         self.assertIn("BEFORE_SHA256", section)
-        compare_at = section.index("host_agent_bucket_guards.py compare")
+        compare_at = section.index("documents_identical")
         self.assertLess(compare_at, put_at)
         self.assertLess(put_at, verify_at)
         self.assertLess(verify_at,
@@ -593,7 +622,7 @@ class BucketGuardMergeTests(unittest.TestCase):
         # the put; snapshots/reread/readback hashes are preserved.
         self.assertIn("DENY_FREEZE_ATTESTATION_FILE", section)
         self.assertIn("check_freeze_attestation", section)
-        first_get_at = section.index("aws s3api get-bucket-policy")
+        first_get_at = section.index('fetch_evidence "before.json"')
         self.assertLess(section.index("check_freeze_attestation ||"),
                         first_get_at)
         self.assertLess(compare_at, section.rindex(
@@ -645,10 +674,10 @@ class BucketGuardMergeTests(unittest.TestCase):
         self.assertIn("realpath", section)
         self.assertLess(section.index("realpath"),
                         section.index("mkdir -m 0700"))
-        self.assertIn("(set -C; : > ", section)
+        self.assertIn("os.O_CREAT | os.O_EXCL", section)
         self.assertIn("before.json.sha256 before-reread.json.sha256 "
                       "after.json.sha256", section)
-        self.assertIn('"$WORK/freeze-attestation.json.sha256"', section)
+        self.assertIn('"freeze-attestation.json.sha256"', section)
         # ALTA-5: TRIPLE fixation -- the hash captured at window
         # open is passed into every reconfirmation and must equal
         # the conserved copy (argv 6) and the verified bytes; the
@@ -660,8 +689,8 @@ class BucketGuardMergeTests(unittest.TestCase):
         self.assertIn("CONSERVED_BEFORE_SHA256", section)
         self.assertLess(section.rindex(reserve_loop), check_calls[1])
         self.assertLess(check_calls[1], put_at)
-        self.assertIn("DESCONOCIDO: sha256sum del readback falló",
-                      section)
+        self.assertIn("el readback no pudo leerse/hash/conservarse "
+                      "por descriptor", section)
         self.assertIn("el readback no puede acreditarse", section)
         # ALTA-5: the RESOLVED paths govern the whole procedure (the
         # originals are never used again after assignment); every
@@ -679,7 +708,30 @@ class BucketGuardMergeTests(unittest.TestCase):
                         section.index("mkdir -m 0700"))
         self.assertIn("reserve_exclusive_file", section)
         self.assertIn("assert_regular_not_link", section)
-        self.assertIn('[ ! -L "$WORK/$evidence_file" ]', section)
+        # ALTA-1/2 (custody by descriptor): the expedition is
+        # anchored to fd 3 once, every evidence operation is a
+        # dir_fd-relative O_NOFOLLOW open cotejado by the reserved
+        # device+inode identity, the destination is resolved ONCE
+        # (exactly two realpath calls, one per route, never
+        # re-resolved in the validator), the merged bytes are
+        # captured into MERGED_CONTENT before the last freeze check
+        # and handed to the put from that variable, and the verdict
+        # reads merged/readback/hash in one descriptor pass.
+        self.assertIn('exec 3<"$DENY_EVIDENCE_DIR"', section)
+        self.assertIn("dir_fd=3", section)
+        self.assertIn("O_NOFOLLOW", section)
+        self.assertIn("DENY_FD_INO", section)
+        self.assertEqual(section.count("realpath -m --"), 2)
+        self.assertIn("MERGED_CONTENT=$(capture_merged_content)", section)
+        self.assertIn('--policy "$MERGED_CONTENT"', section)
+        self.assertNotIn("--policy \"file://$WORK/merged.json\"", section)
+        self.assertNotIn('sha256sum -- "$WORK/', section)
+        self.assertLess(section.index("MERGED_CONTENT=$(capture_merged_content)"),
+                        check_calls[1])
+        self.assertLess(check_calls[1],
+                        section.index('--policy "$MERGED_CONTENT"'))
+        self.assertIn("verdict_preserved", section)
+        self.assertLess(put_at, section.index("verdict_preserved"))
         self.assertIn("MERGED_SHA256", section)
         self.assertIn("CONSERVED_AFTER_SHA256", section)
         self.assertIn("AFTER_RECHECK_SHA256", section)
@@ -750,10 +802,23 @@ class BucketGuardMergeTests(unittest.TestCase):
             "        if t.is_symlink() or t.exists():\n"
             "            t.unlink()\n"
             "        t.symlink_to(v)\n"
+            "    if os.environ.get('STUB_SWAP_AT_GET') and gets == int(os.environ['STUB_SWAP_AT_GET']):\n"
+            "        t = pathlib.Path(os.environ['DENY_EVIDENCE_DIR']) / os.environ['STUB_SWAP_TARGET']\n"
+            "        v = pathlib.Path(os.environ['STUB_VICTIM'])\n"
+            "        if t.is_symlink() or t.exists():\n"
+            "            t.unlink()\n"
+            "        if os.environ.get('STUB_SWAP_MODE') == 'replace':\n"
+            "            t.write_text('substituted-content\\n')\n"
+            "        else:\n"
+            "            t.symlink_to(v)\n"
             "    sys.stdout.write(state.read_text())\n"
             "elif op == 'put-bucket-policy':\n"
             "    policy = args[args.index('--policy') + 1]\n"
-            "    state.write_text(pathlib.Path(policy[7:]).read_text())\n"
+            "    content = pathlib.Path(policy[7:]).read_text() if policy.startswith('file://') else policy\n"
+            "    put_file = os.environ.get('STUB_PUT_FILE')\n"
+            "    if put_file:\n"
+            "        pathlib.Path(put_file).write_text(content)\n"
+            "    state.write_text(content)\n"
             "else:\n"
             "    raise SystemExit(9)\n",
             encoding="utf-8")
@@ -768,7 +833,8 @@ class BucketGuardMergeTests(unittest.TestCase):
                      evidence_preexists=False,
                      tamper_conserved_before=False,
                      break_after_hash=False, evidence_in_git=False,
-                     symlink_target=None):
+                     symlink_target=None, swap_at_get=None,
+                     swap_target=None, swap_mode="symlink"):
             case = base / label
             case.mkdir()
             evidence = case / "evidence"
@@ -817,6 +883,11 @@ class BucketGuardMergeTests(unittest.TestCase):
             victim.write_text("victim-content\n", encoding="utf-8")
             env["STUB_VICTIM"] = str(victim)
             env["STUB_SYMLINK_TARGET"] = symlink_target or ""
+            env["STUB_SWAP_AT_GET"] = (
+                str(swap_at_get) if swap_at_get is not None else "")
+            env["STUB_SWAP_TARGET"] = swap_target or ""
+            env["STUB_SWAP_MODE"] = swap_mode
+            env["STUB_PUT_FILE"] = str(case / "put-argument.txt")
             result = subprocess.run(
                 [bash, "-c", script], capture_output=True, text=True,
                 env=env, cwd=str(ROOT), timeout=60)
@@ -847,6 +918,15 @@ class BucketGuardMergeTests(unittest.TestCase):
             self.assertEqual(
                 digest,
                 hashlib.sha256((evidence / name).read_bytes()).hexdigest())
+        # ALTA-2: the put received the FIXED merged bytes captured in
+        # the variable (the stub captured its --policy argument):
+        # exactly the merged document, never a by-name reopen.
+        expected_merged = guards.merge_guards(before_doc, approved_guards())
+        put_text = (evidence.parent / "put-argument.txt").read_text(
+            encoding="utf-8")
+        self.assertEqual(json.loads(put_text), expected_merged)
+        self.assertEqual(json.loads((evidence / "merged.json").read_text(
+            encoding="utf-8")), expected_merged)
         # (3) Expires at the reread: reconfirmation aborts the put,
         # prior evidence (snapshot + reread) remains preserved.
         result, evidence, calls = run_case(
@@ -943,6 +1023,65 @@ class BucketGuardMergeTests(unittest.TestCase):
                 self.assertEqual(victim.read_text(encoding="utf-8"),
                                  "victim-content\n")
                 self.assertTrue((evidence / target).is_symlink())
+        # (11) ALTA-1: substitution BETWEEN the opening and the next
+        # use -- the stub replaces before.json by a symlink while
+        # the first fetch descriptor is already open (the fetch
+        # writes to that descriptor, never to the victim); every
+        # later descriptor opening aborts with zero puts and the
+        # victim stays untouched.
+        result, evidence, calls = run_case(
+            "before-swapped-open", expire_before=False,
+            expire_on_reread=False, swap_at_get=1,
+            swap_target="before.json", swap_mode="symlink")
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assertNotIn("put-bucket-policy", calls)
+        self.assertFalse((evidence.parent / "put-argument.txt").exists())
+        self.assertEqual(
+            (evidence.parent / "victim.txt").read_text(encoding="utf-8"),
+            "victim-content\n")
+        # (12) ALTA-1/2: merged.json substituted (symlink OR a
+        # regular replacement with another identity) during the
+        # reread get -- between the merge-time hash fixation and
+        # the capture/put openings: abort with ZERO puts, the put
+        # argument is never delivered, and a symlink victim is
+        # never written.
+        for mode in ("symlink", "replace"):
+            with self.subTest(merged_swap=mode):
+                result, evidence, calls = run_case(
+                    "merged-swapped-" + mode, expire_before=False,
+                    expire_on_reread=False, swap_at_get=2,
+                    swap_target="merged.json", swap_mode=mode)
+                self.assertNotEqual(result.returncode, 0,
+                                    result.stdout + result.stderr)
+                self.assertNotIn("put-bucket-policy", calls)
+                self.assertFalse(
+                    (evidence.parent / "put-argument.txt").exists())
+                self.assertEqual(
+                    (evidence.parent / "victim.txt").read_text(
+                        encoding="utf-8"),
+                    "victim-content\n")
+        # (13) ALTA-2: the READBACK is substituted during its own
+        # fetch (between the fixations and the verdict): the put
+        # already received the fixed merged bytes (stub argument
+        # cotejado), but the verdict is DESCONOCIDO with no PASS
+        # and the symlink victim is never written.
+        result, evidence, calls = run_case(
+            "readback-swapped", expire_before=False,
+            expire_on_reread=False, swap_at_get=3,
+            swap_target="after.json", swap_mode="symlink")
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assertEqual(calls.count("put-bucket-policy"), 1)
+        self.assertIn("DESCONOCIDO", result.stdout)
+        self.assertNotIn("PASS: Deny", result.stdout)
+        self.assertNotIn("PASS verificado", result.stdout)
+        self.assertEqual(
+            (evidence.parent / "victim.txt").read_text(encoding="utf-8"),
+            "victim-content\n")
+        put_text = (evidence.parent / "put-argument.txt").read_text(
+            encoding="utf-8")
+        self.assertEqual(json.loads(put_text), expected_merged)
 
 
 if __name__ == "__main__":

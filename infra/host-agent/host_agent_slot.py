@@ -160,10 +160,15 @@ def _read_body(obj, version_id, *, what):
         raise _BodyTransportError("body-read-short")
     if (type(raw) is not bytes or len(raw) != size
             or obj.get("ChecksumSHA256") != envelope.checksum(raw)):
-        # Carry the digest of the bytes actually read (when bytes
-        # were read at all) so callers can cotejar the invalid
-        # object's recorded version/digest against a signal's.
-        digest = envelope.digest(raw) if type(raw) is bytes else None
+        # Carry the digest ONLY for a complete body whose length was
+        # confirmed (``len(raw) == size`` with ``size`` read through a
+        # ``MAX_BYTES + 1`` request, so EOF is accredited): only then
+        # may a caller cotejar/quarantine by that digest. A discordant
+        # length (excess over the advertised ContentLength, the short
+        # case handled above as transport) never accredits a digest --
+        # the invalid outcome stays pending with ``sha256=None``.
+        digest = (envelope.digest(raw)
+                  if type(raw) is bytes and len(raw) == size else None)
         raise SlotInvalid("invalid-" + what + "-integrity",
                           version_id=version_id, sha256=digest)
     return raw, envelope.digest(raw)

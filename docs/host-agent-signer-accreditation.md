@@ -425,31 +425,44 @@ evidencia previa se conserva siempre en el expediente
 (`DENY_EVIDENCE_DIR` absoluto, fuera de Git, **nuevo y exclusivo**:
 privado `0700`, creado con `mkdir` sin `-p` antes del primer
 `get` —si ya existe, se aborta sin reutilizarlo—). El destino se
-resuelve con `realpath` y se valida **antes de crear el
-expediente**: si la ruta resuelta cae dentro de un
-worktree/directorio Git (cualquier ancestro con `.git`), se
-aborta sin crear nada ni llamar a AWS; la ruta absoluta sola no
-basta. Las rutas **resueltas** (directorio de evidencia y fichero
-de atestación) se asignan y gobiernan todo el procedimiento; ningún
-paso vuelve a la ruta original sin resolver. Snapshot inicial
-+ su hash, relectura pre-put + su hash, merged y readback quedan en
-ese directorio al terminar — ningún `trap` los borra; los destinos
-de evidencia (inicial, merged, relectura y readback) **y sus
-ficheros de hash** se reservan en exclusiva real antes del primer
-`get` y se recotejan justo antes del `put` (`test ! -e`/`test ! -L`
-antes de crear, `noclobber` como `O_EXCL` de respaldo, y tipo
-regular sin enlaces antes de escribir: un `-f`/`-w` o un enlace a
-un destino inexistente jamás se sigue), así que un destino no
-reservable aborta antes de mutar nada; si el directorio no puede
-crearse/conservarse, se aborta sin `put`. Cada reconfirmación exige
-la coincidencia **triple** —hash capturado al abrir la ventana ==
+resuelve **una sola vez** con `realpath` (un único `realpath` por
+ruta, sin segunda resolución ni transmisión por líneas: la cadena
+resuelta se valida tal cual por `argv`, sin re-resolverla) y se
+valida **antes de crear el expediente**: si la ruta resuelta cae
+dentro de un worktree/directorio Git (cualquier ancestro con
+`.git`), se aborta sin crear nada ni llamar a AWS; la ruta absoluta
+sola no basta. Las rutas **resueltas** (directorio de evidencia y
+fichero de atestación) gobiernan todo el procedimiento; ningún paso
+vuelve a la ruta original sin resolver. Creado el expediente, se
+ancla a un **descriptor de directorio** (`exec 3<...`, fd 3):
+todas las operaciones de evidencia son nombres relativos a ese
+descriptor (`dir_fd=3`) con `O_NOFOLLOW` en la misma apertura que
+comprueba —nunca un `test` por nombre separado de una apertura
+posterior por nombre— y cada destino reservado registra su
+identidad (device+inode del `fstat` de la reserva), que toda
+apertura posterior reproduce antes de leer o escribir. Snapshot
+inicial + su hash, relectura pre-put + su hash, merged y readback
+quedan en ese directorio al terminar — ningún `trap` los borra; los
+destinos de evidencia (inicial, merged, relectura y readback) **y
+sus ficheros de hash** se reservan en exclusiva real por descriptor
+antes del primer `get` (`O_CREAT|O_EXCL|O_NOFOLLOW` relativo a
+fd 3) y se recotejan por identidad justo antes del `put`: una
+sustitución entre la reserva y cualquier apertura aborta en esa
+apertura (enlace: `O_NOFOLLOW`; otro fichero: identidad distinta)
+**sin escribir en el destino ajeno**. Cada reconfirmación exige la
+coincidencia **triple** —hash capturado al abrir la ventana ==
 **copia conservada del hash en el expediente** == bytes
 verificados— junto con la identidad y la vigencia (misma fijación
-triple para el snapshot inicial), y ese cotejo de la atestación es
-el **último control antes del `put`**; si tras el `put` el readback
-no puede acreditarse (hash o copia del hash no conservables, o el
-par readback/hash conservado no reverifica en el PASS), el
-resultado es DESCONOCIDO sin PASS. La acreditación
+triple para el snapshot inicial). El merged validado se **fija en
+memoria antes del último control**: sus bytes se leen una vez por
+descriptor, se coteja su hash contra el fijado tras el merge y ESOS
+bytes (variable capturada, jamás una reapertura `file://`) son los
+que recibe el `put`; ese cotejo de la atestación de freeze es el
+**último control antes del `put`**. Al emitir el veredicto, merged
+y readback se leen de nuevo por descriptor con identidad cotejada
+y la comparación semántica y el cotejo de hash operan sobre esas
+mismas lecturas: cualquier fallo tras el `put` —o una sustitución
+de merged/readback detectada allí— es DESCONOCIDO sin PASS. La acreditación
 offline que se guarda en el expediente
 (fuera de Git) es: (a) la atestación del propietario (nombre/rol,
 ticket, inicio/fin UTC, freeze IaC confirmado), (b) el snapshot
@@ -480,170 +493,48 @@ case "$DENY_EVIDENCE_DIR" in
   /*) ;;
   *) echo "STOP: DENY_EVIDENCE_DIR debe ser una ruta absoluta fuera de Git"; exit 1 ;;
 esac
-# UNA sola atestación de freeze gobierna TODO el intento: al
-# abrir la ventana se leen sus bytes una vez, se validan (fichero
-# JSON con bucket/propietario/ticket exactos, freeze IaC confirmado
-# y ventana UTC vigente) y quedan conservados inmutables en el
-# expediente junto a su SHA-256. Cada reconfirmación posterior
-# (antes del primer get, justo antes del put y al emitir el
-# veredicto) exige que el snapshot conservado y el fichero origen
-# sigan siendo exactamente esos bytes (mismo hash) y que la ventana
-# siga vigente: una atestación DISTINTA aunque también válida para
-# el mismo bucket/propietario/ticket aborta el intento, nunca se
-# acepta en la segunda comprobación. Sin atestación válida no hay
-# exclusión acreditable: cero gets y cero puts.
-capture_freeze_attestation() {
-  [ -f "$DENY_FREEZE_ATTESTATION_FILE" ] && [ -s "$DENY_FREEZE_ATTESTATION_FILE" ] || {
-    echo "STOP: fichero de atestación de freeze ausente o vacío: $DENY_FREEZE_ATTESTATION_FILE" >&2
-    return 1
-  }
-  python3 - "$DENY_FREEZE_ATTESTATION_FILE" \
-      "$WORK/freeze-attestation.json" "$BUCKET" \
-      "$DENY_WINDOW_OWNER" "$DENY_WINDOW_TICKET" <<'PY' || return 1
-import datetime as dt, hashlib, json, sys
-
-def _no_duplicates(pairs):
-    row = {}
-    for key, value in pairs:
-        if key in row:
-            raise ValueError("duplicate-json-key")
-        row[key] = value
-    return row
-
-try:
-    raw = open(sys.argv[1], "rb").read()
-    if not raw:
-        sys.exit(1)
-    doc = json.loads(raw.decode("utf-8"),
-                     object_pairs_hook=_no_duplicates)
-    if type(doc) is not dict or set(doc) != {
-            "bucket", "owner", "ticket", "freeze_iac_confirmed",
-            "window_start_utc", "window_end_utc"}:
-        sys.exit(1)
-    if (doc["bucket"] != sys.argv[3] or doc["owner"] != sys.argv[4]
-            or doc["ticket"] != sys.argv[5]
-            or doc["freeze_iac_confirmed"] is not True):
-        sys.exit(1)
-    start = dt.datetime.fromisoformat(
-        str(doc["window_start_utc"]).replace("Z", "+00:00"))
-    end = dt.datetime.fromisoformat(
-        str(doc["window_end_utc"]).replace("Z", "+00:00"))
-    now = dt.datetime.now(dt.timezone.utc)
-    if start.tzinfo is None or end.tzinfo is None or not start <= now <= end:
-        sys.exit(1)
-    # Conservación exclusiva: el snapshot nace con el expediente y
-    # jamás se sobrescribe en este intento.
-    with open(sys.argv[2], "xb") as fh:
-        fh.write(raw)
-    sys.stdout.write(hashlib.sha256(raw).hexdigest())
-except Exception:
-    sys.exit(1)
-PY
-}
-check_freeze_attestation() {
-  # Fijación TRIPLE e independiente de la captura: el hash capturado
-  # al abrir la ventana ($DENY_FREEZE_ATTESTATION_SHA256, argv 7),
-  # la COPIA CONSERVADA en el expediente
-  # (freeze-attestation.json.sha256, argv 6) y los bytes verificados
-  # (snapshot conservado y fichero origen) deben coincidir los
-  # tres. Alterar solo la copia conservada o solo la variable de
-  # captura hace fallar la reconfirmación aunque los bytes sigan
-  # intactos, y sustituir el origen por otra atestación válida para
-  # el mismo bucket/propietario/ticket también (sus bytes no dan
-  # el hash capturado).
-  python3 - "$WORK/freeze-attestation.json" \
-      "$DENY_FREEZE_ATTESTATION_FILE" "$BUCKET" \
-      "$DENY_WINDOW_OWNER" "$DENY_WINDOW_TICKET" \
-      "$WORK/freeze-attestation.json.sha256" \
-      "$DENY_FREEZE_ATTESTATION_SHA256" <<'PY' || return 1
-import datetime as dt, hashlib, json, sys
-
-def _no_duplicates(pairs):
-    row = {}
-    for key, value in pairs:
-        if key in row:
-            raise ValueError("duplicate-json-key")
-        row[key] = value
-    return row
-
-try:
-    snapshot_raw = open(sys.argv[1], "rb").read()
-    origin_raw = open(sys.argv[2], "rb").read()
-    conserved = open(sys.argv[6], "r", encoding="utf-8").read().split()
-    if not conserved:
-        sys.exit(1)
-    expected = conserved[0]
-    captured = sys.argv[7]
-    if (len(expected) != 64
-            or any(ch not in "0123456789abcdef" for ch in expected)
-            or len(captured) != 64
-            or any(ch not in "0123456789abcdef" for ch in captured)):
-        sys.exit(1)
-    # Triple: captura == copia conservada == bytes verificados.
-    if captured != expected:
-        sys.exit(1)
-    if (hashlib.sha256(snapshot_raw).hexdigest() != expected
-            or hashlib.sha256(origin_raw).hexdigest() != expected):
-        sys.exit(1)
-    doc = json.loads(snapshot_raw.decode("utf-8"),
-                     object_pairs_hook=_no_duplicates)
-    if type(doc) is not dict or set(doc) != {
-            "bucket", "owner", "ticket", "freeze_iac_confirmed",
-            "window_start_utc", "window_end_utc"}:
-        sys.exit(1)
-    if (doc["bucket"] != sys.argv[3] or doc["owner"] != sys.argv[4]
-            or doc["ticket"] != sys.argv[5]
-            or doc["freeze_iac_confirmed"] is not True):
-        sys.exit(1)
-    start = dt.datetime.fromisoformat(
-        str(doc["window_start_utc"]).replace("Z", "+00:00"))
-    end = dt.datetime.fromisoformat(
-        str(doc["window_end_utc"]).replace("Z", "+00:00"))
-    now = dt.datetime.now(dt.timezone.utc)
-    if start.tzinfo is None or end.tzinfo is None or not start <= now <= end:
-        sys.exit(1)
-except Exception:
-    sys.exit(1)
-PY
-}
-# El DESTINO se resuelve y valida ANTES de crear el expediente:
-# realpath de DENY_EVIDENCE_DIR (y del fichero de atestación)
-# fuera de todo worktree/directorio Git -- cualquier ancestro
-# resuelto con `.git` aborta sin crear el expediente y sin
-# ninguna llamada; una ruta absoluta dentro del checkout no vale.
-# Las rutas RESUELTAS se asignan y gobiernan TODO el procedimiento
-# (mkdir, WORK, atestación origen y cada evidencia): ningún paso
-# posterior vuelve a la ruta original sin resolver.
-resolved_out=$(python3 - "$DENY_EVIDENCE_DIR" "$DENY_FREEZE_ATTESTATION_FILE" <<'PY'
-import os, pathlib, sys
-
-def _inside_git_worktree(raw):
-    resolved = pathlib.Path(os.path.realpath(raw))
-    return any((ancestor / ".git").exists()
-               for ancestor in [resolved, *resolved.parents])
-
-resolved_paths = []
-for raw in sys.argv[1:]:
-    if not os.path.isabs(raw) or _inside_git_worktree(raw):
-        sys.exit(1)
-    resolved_paths.append(str(pathlib.Path(os.path.realpath(raw))))
-print(resolved_paths[0])
-print(resolved_paths[1])
-PY
-) || {
-  echo "STOP: DENY_EVIDENCE_DIR o la atestación de freeze resuelve dentro de un worktree/directorio Git (o no es absoluta); abortar antes de crear el expediente, cero puts"
+case "$DENY_FREEZE_ATTESTATION_FILE" in
+  /*) ;;
+  *) echo "STOP: DENY_FREEZE_ATTESTATION_FILE debe ser una ruta absoluta fuera de Git"; exit 1 ;;
+esac
+# El DESTINO se resuelve UNA sola vez (un único realpath por ruta) y
+# ESA MISMA cadena resuelta --sin segunda resolución y sin viajar
+# por líneas hasta otra asignación-- se valida fuera de todo
+# worktree/directorio Git y gobierna todo el procedimiento: la
+# validación recibe la ruta ya resuelta por argv y jamás la
+# re-resuelve (una sustitución entre resolución y comprobación no
+# puede hacer que lo comprobado difiera de lo usado: no hay segunda
+# resolución que pueda divergir).
+DENY_EVIDENCE_DIR_RESOLVED=$(realpath -m -- "$DENY_EVIDENCE_DIR") || {
+  echo "STOP: no se pudo resolver DENY_EVIDENCE_DIR una sola vez; abortar sin crear el expediente, cero puts"
   exit 1
 }
-DENY_EVIDENCE_DIR_RESOLVED=$(printf '%s\n' "$resolved_out" | sed -n '1p')
-DENY_FREEZE_ATTESTATION_FILE_RESOLVED=$(printf '%s\n' "$resolved_out" | sed -n '2p')
-case "$DENY_EVIDENCE_DIR_RESOLVED" in
-  /*) ;;
-  *) echo "STOP: DENY_EVIDENCE_DIR resuelto no es una ruta absoluta válida; abortar sin crear el expediente, cero puts"; exit 1 ;;
-esac
-case "$DENY_FREEZE_ATTESTATION_FILE_RESOLVED" in
-  /*) ;;
-  *) echo "STOP: la atestación de freeze resuelta no es una ruta absoluta válida; abortar sin crear el expediente, cero puts"; exit 1 ;;
-esac
+DENY_FREEZE_ATTESTATION_FILE_RESOLVED=$(realpath -m -- "$DENY_FREEZE_ATTESTATION_FILE") || {
+  echo "STOP: no se pudo resolver la atestación de freeze una sola vez; abortar sin crear el expediente, cero puts"
+  exit 1
+}
+[ -n "$DENY_EVIDENCE_DIR_RESOLVED" ] && [ -n "$DENY_FREEZE_ATTESTATION_FILE_RESOLVED" ] || {
+  echo "STOP: la resolución única devolvió una ruta vacía; abortar sin crear el expediente, cero puts"
+  exit 1
+}
+resolve_rc=0
+python3 - "$DENY_EVIDENCE_DIR_RESOLVED" "$DENY_FREEZE_ATTESTATION_FILE_RESOLVED" <<'PY' || resolve_rc=$?
+import pathlib, sys
+
+for raw in sys.argv[1:]:
+    # argv 1/2 YA son las rutas resueltas una única vez por realpath
+    # en el shell; aquí no se vuelve a resolver: se validan tal cual.
+    resolved = pathlib.Path(raw)
+    if not resolved.is_absolute():
+        sys.exit(1)
+    if any((ancestor / ".git").exists()
+           for ancestor in [resolved, *resolved.parents]):
+        sys.exit(1)
+PY
+[ "$resolve_rc" -eq 0 ] || {
+  echo "STOP: la ruta resuelta (una única resolución) cae dentro de un worktree/directorio Git; abortar sin crear el expediente, cero puts"
+  exit 1
+}
 DENY_EVIDENCE_DIR="$DENY_EVIDENCE_DIR_RESOLVED"
 DENY_FREEZE_ATTESTATION_FILE="$DENY_FREEZE_ATTESTATION_FILE_RESOLVED"
 # El expediente es NUEVO, privado y exclusivo de este intento: se
@@ -661,26 +552,400 @@ mkdir -m 0700 -- "$DENY_EVIDENCE_DIR" || {
   exit 1
 }
 WORK="$DENY_EVIDENCE_DIR"
-# Reserva exclusiva real de cada destino: test -e/-L ANTES de crear
-# (un enlace --incluso dangling-- o un destino preexistente jamás
-# se sigue ni se trunca), creación con noclobber del shell como
-# O_EXCL de respaldo, y comprobación posterior de fichero regular
-# SIN seguir enlaces (`test ! -L` + tipo regular) antes de escribir
-# nada en ese destino. `noclobber` solo no basta para todo tipo de
-# entrada (un symlink a un destino inexistente se seguiría), y un
-# `-f`/`-w` a secas sigue enlaces: este par de helpers es la única
-# vía de reserva/verificación de evidencias y hashes.
-assert_regular_not_link() {
-  [ -f "$1" ] && [ ! -L "$1" ]
+# CUSTODIA POR DESCRIPTOR: el expediente recién creado se ancla a
+# un descriptor de directorio (fd 3, abierto una sola vez sobre la
+# ruta resuelta y verificada como directorio nuevo y vacío). Todo
+# el procedimiento opera sobre nombres RELATIVOS a ese descriptor
+# (dir_fd=3 en los helpers python) -- nunca reabre el expediente
+# por nombre --, así que sustituir la ruta o cualquier entrada por
+# nombre tras el anclaje no redirige las operaciones: un enlace en
+# una entrada aborta por O_NOFOLLOW y un fichero regular sustituido
+# aborta por identidad (device+inode cotejados contra el fstat de
+# la reserva). No hay ningún `test` separado de la apertura: es la
+# MISMA llamada a os.open con O_NOFOLLOW la que comprueba y abre.
+exec 3<"$DENY_EVIDENCE_DIR" || {
+  echo "STOP: no se pudo anclar el expediente a un descriptor de directorio (fd 3); abortar sin put"
+  exit 1
 }
+anchor_rc=0
+python3 - "$DENY_EVIDENCE_DIR" <<'PY' || anchor_rc=$?
+import os, stat, sys
+
+path_stat = os.stat(sys.argv[1])
+fd_stat = os.fstat(3)
+if not stat.S_ISDIR(fd_stat.st_mode):
+    sys.exit(1)
+if (fd_stat.st_dev, fd_stat.st_ino) != (path_stat.st_dev, path_stat.st_ino):
+    sys.exit(1)
+if os.listdir(3):
+    sys.exit(1)
+PY
+[ "$anchor_rc" -eq 0 ] || {
+  echo "STOP: el descriptor del expediente (fd 3) no es el directorio nuevo y vacío recién creado; abortar sin put"
+  exit 1
+}
+# Reserva exclusiva POR DESCRIPTOR: cada destino nace con
+# O_CREAT|O_EXCL|O_NOFOLLOW relativo a fd 3 (un destino preexistente
+# o un enlace --incluso dangling-- aborta, jamás se sigue ni se
+# trunca), se coteja que el fstat del descriptor abierto sea un
+# fichero regular y se REGISTRA su identidad (device+inode) en
+# DENY_FD_DEV/DENY_FD_INO. Toda escritura posterior abre por fd 3
+# con O_NOFOLLOW (sin O_CREAT ni O_TRUNC: el destino reservado ya
+# existe y está vacío) y aborta si el fstat no reproduce EXACTAMENTE
+# la identidad reservada; toda lectura hace lo mismo. Una
+# sustitución entre cualquier comprobación y la apertura siguiente
+# se detecta en esa misma apertura (ELOOP si es enlace, identidad
+# distinta si es otro fichero) y aborta SIN escribir en el destino
+# ajeno: los helpers escriben/leen siempre sobre el descriptor ya
+# abierto y cotejado, nunca sobre una reapertura por nombre.
+declare -A DENY_FD_DEV=() DENY_FD_INO=()
 reserve_exclusive_file() {
-  [ ! -e "$1" ] && [ ! -L "$1" ] || return 1
-  (set -C; : > "$1") || return 1
-  [ -f "$1" ] && [ ! -L "$1" ]
+  local name=$1 out dev ino
+  out=$(python3 - "$name" <<'PY'
+import os, stat, sys
+
+name = sys.argv[1]
+if not stat.S_ISDIR(os.fstat(3).st_mode):
+    sys.exit(1)
+fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+             | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_CLOEXEC", 0), 0o600, dir_fd=3)
+try:
+    info = os.fstat(fd)
+    entry = os.stat(name, dir_fd=3, follow_symlinks=False)
+    if (not stat.S_ISREG(info.st_mode)
+            or (entry.st_dev, entry.st_ino) != (info.st_dev, info.st_ino)
+            or not stat.S_ISREG(entry.st_mode)):
+        sys.exit(1)
+    print("%d %d" % (info.st_dev, info.st_ino))
+finally:
+    os.close(fd)
+PY
+) || return 1
+  dev=${out%% *}
+  ino=${out#* }
+  case "$dev" in ''|*[!0-9]*) return 1 ;; esac
+  case "$ino" in ''|*[!0-9]*|*' '*) return 1 ;; esac
+  [ "$dev" != "$out" ] || return 1
+  DENY_FD_DEV[$name]=$dev
+  DENY_FD_INO[$name]=$ino
+}
+verify_reserved_file() {
+  python3 - "$1" "${DENY_FD_DEV[$1]}" "${DENY_FD_INO[$1]}" <<'PY'
+import os, stat, sys
+
+name, dev, ino = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+if not stat.S_ISDIR(os.fstat(3).st_mode):
+    sys.exit(1)
+fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_CLOEXEC", 0), dir_fd=3)
+try:
+    info = os.fstat(fd)
+    entry = os.stat(name, dir_fd=3, follow_symlinks=False)
+    if (not stat.S_ISREG(info.st_mode)
+            or (info.st_dev, info.st_ino) != (dev, ino)
+            or (entry.st_dev, entry.st_ino) != (dev, ino)
+            or not stat.S_ISREG(entry.st_mode)):
+        sys.exit(1)
+finally:
+    os.close(fd)
+PY
+}
+assert_regular_not_link() {
+  verify_reserved_file "$1"
+}
+write_preserved_file() {
+  python3 - "$1" "${DENY_FD_DEV[$1]}" "${DENY_FD_INO[$1]}" "$2" <<'PY'
+import os, stat, sys
+
+name, dev, ino = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+data = sys.argv[4].encode("utf-8")
+if not data.endswith(b"\n"):
+    data += b"\n"
+if not stat.S_ISDIR(os.fstat(3).st_mode):
+    sys.exit(1)
+# Sin O_CREAT ni O_TRUNC: debe ser el destino reservado, vacío.
+fd = os.open(name, os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_CLOEXEC", 0), dir_fd=3)
+try:
+    info = os.fstat(fd)
+    entry = os.stat(name, dir_fd=3, follow_symlinks=False)
+    if (not stat.S_ISREG(info.st_mode) or info.st_size != 0
+            or (info.st_dev, info.st_ino) != (dev, ino)
+            or (entry.st_dev, entry.st_ino) != (dev, ino)):
+        sys.exit(1)
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        view = view[written:]
+    os.fsync(fd)
+finally:
+    os.close(fd)
+PY
+}
+preserved_sha256() {
+  python3 - "$1" "${DENY_FD_DEV[$1]}" "${DENY_FD_INO[$1]}" <<'PY'
+import hashlib, os, stat, sys
+
+name, dev, ino = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+if not stat.S_ISDIR(os.fstat(3).st_mode):
+    sys.exit(1)
+fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_CLOEXEC", 0), dir_fd=3)
+try:
+    info = os.fstat(fd)
+    entry = os.stat(name, dir_fd=3, follow_symlinks=False)
+    if (not stat.S_ISREG(info.st_mode)
+            or (info.st_dev, info.st_ino) != (dev, ino)
+            or (entry.st_dev, entry.st_ino) != (dev, ino)):
+        sys.exit(1)
+    data = b""
+    while True:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        data += chunk
+    print(hashlib.sha256(data).hexdigest())
+finally:
+    os.close(fd)
+PY
+}
+preserved_first_token() {
+  python3 - "$1" "${DENY_FD_DEV[$1]}" "${DENY_FD_INO[$1]}" <<'PY'
+import os, stat, sys
+
+name, dev, ino = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+if not stat.S_ISDIR(os.fstat(3).st_mode):
+    sys.exit(1)
+fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_CLOEXEC", 0), dir_fd=3)
+try:
+    info = os.fstat(fd)
+    entry = os.stat(name, dir_fd=3, follow_symlinks=False)
+    if (not stat.S_ISREG(info.st_mode)
+            or (info.st_dev, info.st_ino) != (dev, ino)
+            or (entry.st_dev, entry.st_ino) != (dev, ino)):
+        sys.exit(1)
+    data = b""
+    while True:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        data += chunk
+    tokens = data.decode("utf-8").split()
+    if not tokens:
+        sys.exit(1)
+    print(tokens[0])
+finally:
+    os.close(fd)
+PY
+}
+fetch_evidence() {
+  python3 - "$1" "${DENY_FD_DEV[$1]}" "${DENY_FD_INO[$1]}" "$BUCKET" <<'PY'
+import os, stat, subprocess, sys
+
+name, dev, ino, bucket = (sys.argv[1], int(sys.argv[2]),
+                          int(sys.argv[3]), sys.argv[4])
+if not stat.S_ISDIR(os.fstat(3).st_mode):
+    sys.exit(1)
+# Apertura cotejada POR EL DESCRIPTOR (O_NOFOLLOW + identidad
+# reservada, destino vacío): el aws hijo escribe sobre ESTE fd ya
+# abierto, jamás sobre una reapertura por nombre; una sustitución
+# entre la reserva y esta apertura aborta antes de invocar aws y
+# sin escribir en el destino ajeno.
+fd = os.open(name, os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_CLOEXEC", 0), dir_fd=3)
+try:
+    info = os.fstat(fd)
+    entry = os.stat(name, dir_fd=3, follow_symlinks=False)
+    if (not stat.S_ISREG(info.st_mode) or info.st_size != 0
+            or (info.st_dev, info.st_ino) != (dev, ino)
+            or (entry.st_dev, entry.st_ino) != (dev, ino)):
+        sys.exit(1)
+    rc = subprocess.run(
+        ["aws", "s3api", "get-bucket-policy", "--bucket", bucket,
+         "--query", "Policy", "--output", "text"],
+        stdout=fd).returncode
+    os.fsync(fd)
+    sys.exit(rc)
+finally:
+    os.close(fd)
+PY
 }
 # Capturar UNA atestación (bytes+hash en el expediente) y cotejarla
 # ANTES del primer get: identidad y vigencia de la ÚNICA atestación
-# conservada, nunca una lectura fresca del fichero origen.
+# conservada, nunca una lectura fresca del fichero origen. La copia
+# conservada nace RESERVADA en exclusiva por descriptor y se
+# escribe por ese descriptor (nunca link abierto por nombre).
+reserve_exclusive_file "freeze-attestation.json" || {
+  echo "STOP: no se pudo reservar en exclusiva por descriptor la copia conservada de la atestación de freeze; abortar antes del primer get, cero puts"
+  exit 1
+}
+reserve_exclusive_file "freeze-attestation.json.sha256" || {
+  echo "STOP: no se pudo reservar en exclusiva por descriptor el hash conservado de la atestación de freeze; abortar antes del primer get, cero puts"
+  exit 1
+}
+capture_freeze_attestation() {
+  python3 - "$DENY_FREEZE_ATTESTATION_FILE" "freeze-attestation.json" \
+      "${DENY_FD_DEV[freeze-attestation.json]}" \
+      "${DENY_FD_INO[freeze-attestation.json]}" "$BUCKET" \
+      "$DENY_WINDOW_OWNER" "$DENY_WINDOW_TICKET" <<'PY' || return 1
+import datetime as dt, hashlib, json, os, stat, sys
+
+def _no_duplicates(pairs):
+    row = {}
+    for key, value in pairs:
+        if key in row:
+            raise ValueError("duplicate-json-key")
+        row[key] = value
+    return row
+
+try:
+    if not stat.S_ISDIR(os.fstat(3).st_mode):
+        sys.exit(1)
+    raw = open(sys.argv[1], "rb").read()
+    if not raw:
+        sys.exit(1)
+    doc = json.loads(raw.decode("utf-8"),
+                     object_pairs_hook=_no_duplicates)
+    if type(doc) is not dict or set(doc) != {
+            "bucket", "owner", "ticket", "freeze_iac_confirmed",
+            "window_start_utc", "window_end_utc"}:
+        sys.exit(1)
+    if (doc["bucket"] != sys.argv[5] or doc["owner"] != sys.argv[6]
+            or doc["ticket"] != sys.argv[7]
+            or doc["freeze_iac_confirmed"] is not True):
+        sys.exit(1)
+    start = dt.datetime.fromisoformat(
+        str(doc["window_start_utc"]).replace("Z", "+00:00"))
+    end = dt.datetime.fromisoformat(
+        str(doc["window_end_utc"]).replace("Z", "+00:00"))
+    now = dt.datetime.now(dt.timezone.utc)
+    if start.tzinfo is None or end.tzinfo is None or not start <= now <= end:
+        sys.exit(1)
+    # Escritura por el descriptor reservado: identidad cotejada,
+    # destino vacío, sin seguir enlaces.
+    name, dev, ino = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+    fd = os.open(name, os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_CLOEXEC", 0), dir_fd=3)
+    try:
+        info = os.fstat(fd)
+        entry = os.stat(name, dir_fd=3, follow_symlinks=False)
+        if (not stat.S_ISREG(info.st_mode) or info.st_size != 0
+                or (info.st_dev, info.st_ino) != (dev, ino)
+                or (entry.st_dev, entry.st_ino) != (dev, ino)):
+            sys.exit(1)
+        view = memoryview(raw)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    sys.stdout.write(hashlib.sha256(raw).hexdigest())
+except SystemExit:
+    raise
+except Exception:
+    sys.exit(1)
+PY
+}
+check_freeze_attestation() {
+  # Fijación TRIPLE e independiente de la captura: el hash capturado
+  # al abrir la ventana ($DENY_FREEZE_ATTESTATION_SHA256, último
+  # argv), la COPIA CONSERVADA en el expediente
+  # (freeze-attestation.json.sha256, leída por descriptor) y los
+  # bytes verificados (snapshot conservado por descriptor y fichero
+  # origen) deben coincidir los tres. Alterar solo la copia
+  # conservada o solo la variable de captura hace fallar la
+  # reconfirmación aunque los bytes sigan intactos, y sustituir el
+  # origen por otra atestación válida para el mismo
+  # bucket/propietario/ticket también (sus bytes no dan el hash
+  # capturado).
+  python3 - "$DENY_FREEZE_ATTESTATION_FILE" "$BUCKET" \
+      "$DENY_WINDOW_OWNER" "$DENY_WINDOW_TICKET" \
+      "freeze-attestation.json" \
+      "${DENY_FD_DEV[freeze-attestation.json]}" \
+      "${DENY_FD_INO[freeze-attestation.json]}" \
+      "freeze-attestation.json.sha256" \
+      "${DENY_FD_DEV[freeze-attestation.json.sha256]}" \
+      "${DENY_FD_INO[freeze-attestation.json.sha256]}" \
+      "$DENY_FREEZE_ATTESTATION_SHA256" <<'PY' || return 1
+import datetime as dt, hashlib, json, os, stat, sys
+
+def _no_duplicates(pairs):
+    row = {}
+    for key, value in pairs:
+        if key in row:
+            raise ValueError("duplicate-json-key")
+        row[key] = value
+    return row
+
+def _read_preserved(name, dev, ino):
+    if not stat.S_ISDIR(os.fstat(3).st_mode):
+        sys.exit(1)
+    fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_CLOEXEC", 0), dir_fd=3)
+    try:
+        info = os.fstat(fd)
+        entry = os.stat(name, dir_fd=3, follow_symlinks=False)
+        if (not stat.S_ISREG(info.st_mode)
+                or (info.st_dev, info.st_ino) != (dev, ino)
+                or (entry.st_dev, entry.st_ino) != (dev, ino)):
+            sys.exit(1)
+        data = b""
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            data += chunk
+        return data
+    finally:
+        os.close(fd)
+
+try:
+    snapshot_raw = _read_preserved(sys.argv[5], int(sys.argv[6]),
+                                   int(sys.argv[7]))
+    conserved_raw = _read_preserved(sys.argv[8], int(sys.argv[9]),
+                                    int(sys.argv[10]))
+    origin_raw = open(sys.argv[1], "rb").read()
+    conserved = conserved_raw.decode("utf-8").split()
+    if not conserved:
+        sys.exit(1)
+    expected = conserved[0]
+    captured = sys.argv[11]
+    if (len(expected) != 64
+            or any(ch not in "0123456789abcdef" for ch in expected)
+            or len(captured) != 64
+            or any(ch not in "0123456789abcdef" for ch in captured)):
+        sys.exit(1)
+    # Triple: captura == copia conservada == bytes verificados.
+    if captured != expected:
+        sys.exit(1)
+    if (hashlib.sha256(snapshot_raw).hexdigest() != expected
+            or hashlib.sha256(origin_raw).hexdigest() != expected):
+        sys.exit(1)
+    doc = json.loads(snapshot_raw.decode("utf-8"),
+                     object_pairs_hook=_no_duplicates)
+    if type(doc) is not dict or set(doc) != {
+            "bucket", "owner", "ticket", "freeze_iac_confirmed",
+            "window_start_utc", "window_end_utc"}:
+        sys.exit(1)
+    if (doc["bucket"] != sys.argv[2] or doc["owner"] != sys.argv[3]
+            or doc["ticket"] != sys.argv[4]
+            or doc["freeze_iac_confirmed"] is not True):
+        sys.exit(1)
+    start = dt.datetime.fromisoformat(
+        str(doc["window_start_utc"]).replace("Z", "+00:00"))
+    end = dt.datetime.fromisoformat(
+        str(doc["window_end_utc"]).replace("Z", "+00:00"))
+    now = dt.datetime.now(dt.timezone.utc)
+    if start.tzinfo is None or end.tzinfo is None or not start <= now <= end:
+        sys.exit(1)
+except SystemExit:
+    raise
+except Exception:
+    sys.exit(1)
+PY
+}
 DENY_FREEZE_ATTESTATION_SHA256=$(capture_freeze_attestation) || {
   echo "STOP: atestación de freeze no vigente/vinculada (bucket+owner+ticket+freeze+ventana); abortar antes del primer get, cero puts"
   exit 1
@@ -689,22 +954,13 @@ printf '%s' "$DENY_FREEZE_ATTESTATION_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
   echo "STOP: hash de la atestación de freeze capturada no es 64 hex; abortar antes del primer get, cero puts"
   exit 1
 }
-# La copia conservada del hash nace en exclusiva (test ! -e/! -L
-# antes de crear + noclobber como O_EXCL de respaldo + fichero
-# regular sin enlaces después) en formato sha256sum: es una de las
-# referencias de la fijación triple (captura == copia == bytes).
-[ ! -e "$WORK/freeze-attestation.json.sha256" ] \
-  && [ ! -L "$WORK/freeze-attestation.json.sha256" ] || {
-  echo "STOP: el destino del hash conservado de la atestación de freeze ya existe o es un enlace; abortar antes del primer get, cero puts"
-  exit 1
-}
-(set -C; printf '%s  %s\n' "$DENY_FREEZE_ATTESTATION_SHA256" \
-  "$WORK/freeze-attestation.json" > "$WORK/freeze-attestation.json.sha256") || {
-  echo "STOP: no se pudo conservar en exclusiva el hash de la atestación de freeze; abortar antes del primer get, cero puts"
-  exit 1
-}
-assert_regular_not_link "$WORK/freeze-attestation.json.sha256" || {
-  echo "STOP: la copia conservada del hash de la atestación de freeze no es un fichero regular sin enlaces; abortar antes del primer get, cero puts"
+# La copia conservada del hash se escribe por su descriptor
+# reservado: es una de las referencias de la fijación triple
+# (captura == copia == bytes).
+freeze_hash_text=$(printf '%s  %s\n' "$DENY_FREEZE_ATTESTATION_SHA256" \
+  "freeze-attestation.json")
+write_preserved_file "freeze-attestation.json.sha256" "$freeze_hash_text" || {
+  echo "STOP: no se pudo conservar por descriptor el hash de la atestación de freeze; abortar antes del primer get, cero puts"
   exit 1
 }
 check_freeze_attestation || {
@@ -713,16 +969,14 @@ check_freeze_attestation || {
 }
 # Reservar TODOS los destinos de evidencia (inicial, merged,
 # relectura y readback) Y sus ficheros de hash AHORA, en exclusiva
-# real (test ! -e/! -L antes de crear + noclobber como O_EXCL de
-# respaldo + fichero regular sin enlaces después: un destino
-# preexistente o un enlace jamás se sigue ni se trunca en silencio),
-# antes de cualquier lectura: si un destino no puede crearse, la
-# preparación aborta antes de mutar nada; jamás se descubre tras
-# el put.
+# por descriptor (O_CREAT|O_EXCL|O_NOFOLLOW relativo a fd 3, con la
+# identidad device+inode registrada), antes de cualquier lectura:
+# si un destino no puede crearse, la preparación aborta antes de
+# mutar nada; jamás se descubre tras el put.
 for evidence_file in before.json merged.json before-reread.json after.json \
     before.json.sha256 before-reread.json.sha256 after.json.sha256; do
-  reserve_exclusive_file "$WORK/$evidence_file" || {
-    echo "STOP: destino de evidencia $evidence_file no reservable en exclusiva en el expediente; abortar sin put"
+  reserve_exclusive_file "$evidence_file" || {
+    echo "STOP: destino de evidencia $evidence_file no reservable en exclusiva por descriptor en el expediente; abortar sin put"
     exit 1
   }
 done
@@ -732,70 +986,103 @@ if [ ! -f "$BUCKET_GUARDS_JSON" ] || [ ! -s "$BUCKET_GUARDS_JSON" ]; then
   echo "STOP: $BUCKET_GUARDS_JSON no está (o está vacío) en el checkout revisado; no aplicar Deny"
   exit 1
 fi
-assert_regular_not_link "$WORK/before.json" || {
-  echo "STOP: el destino reservado before.json ya no es un fichero regular sin enlaces; abortar sin put"
+verify_reserved_file "before.json" || {
+  echo "STOP: el destino reservado before.json ya no es el fichero reservado por descriptor (identidad o enlace); abortar sin put"
   exit 1
 }
-aws s3api get-bucket-policy --bucket "$BUCKET" \
-  --query Policy --output text > "$WORK/before.json" || {
+fetch_evidence "before.json" || {
   echo "STOP: get-bucket-policy falló; no sustituir la política previa ni aplicar Deny"
   exit 1
 }
-assert_regular_not_link "$WORK/before.json" || {
-  echo "STOP: before.json dejó de ser un fichero regular sin enlaces tras la lectura; abortar sin put"
+verify_reserved_file "before.json" || {
+  echo "STOP: before.json dejó de ser el fichero reservado por descriptor tras la lectura; abortar sin put"
   exit 1
 }
-[ -s "$WORK/before.json" ] || {
-  echo "STOP: get-bucket-policy devolvió salida vacía; abortar sin put"
+# Snapshot acreditado de la lectura inicial: los bytes se leen UNA
+# vez por el descriptor reservado (O_NOFOLLOW + identidad) y su
+# hash se conserva por descriptor en el expediente.
+BEFORE_SHA256=$(preserved_sha256 "before.json") || {
+  echo "STOP: hash (sha256) del snapshot inicial falló al leerlo por descriptor; abortar sin put"
   exit 1
 }
-# Snapshot acreditado de la lectura inicial: hash con rc comprobado
-# directamente (sin pipeline) y exactamente 64 hex. Se guarda en el
-# expediente junto a la atestación de la ventana (fuera de Git).
-before_hash_out=$(sha256sum -- "$WORK/before.json") || {
-  echo "STOP: sha256sum del snapshot inicial falló; abortar sin put"
-  exit 1
-}
-BEFORE_SHA256=${before_hash_out%% *}
 printf '%s' "$BEFORE_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
   echo "STOP: hash del snapshot inicial no es 64 hex; abortar sin put"
   exit 1
 }
-assert_regular_not_link "$WORK/before.json.sha256" || {
-  echo "STOP: el destino reservado before.json.sha256 ya no es un fichero regular sin enlaces; abortar sin put"
-  exit 1
-}
-printf '%s  %s\n' "$BEFORE_SHA256" "$WORK/before.json" \
-  > "$WORK/before.json.sha256" || {
-  echo "STOP: no se pudo conservar el hash del snapshot inicial en el expediente; abortar sin put"
+before_hash_text=$(printf '%s  %s\n' "$BEFORE_SHA256" "before.json")
+write_preserved_file "before.json.sha256" "$before_hash_text" || {
+  echo "STOP: no se pudo conservar por descriptor el hash del snapshot inicial en el expediente; abortar sin put"
   exit 1
 }
 echo "snapshot inicial sha256=$BEFORE_SHA256 owner=$DENY_WINDOW_OWNER ticket=$DENY_WINDOW_TICKET"
-assert_regular_not_link "$WORK/merged.json" || {
-  echo "STOP: el destino reservado merged.json ya no es un fichero regular sin enlaces; abortar sin put"
+# Merge POR DESCRIPTOR: el before se entrega al hijo por un
+# descriptor ya abierto y cotejado (/proc/self/fd heredado) y el
+# merged sale por stdout hacia el descriptor reservado de
+# merged.json, igualmente cotejado -- ninguna reapertura por
+# nombre ni reemplazo atómico por nombre toca la evidencia.
+merge_evidence() {
+  python3 - "before.json" "${DENY_FD_DEV[before.json]}" \
+      "${DENY_FD_INO[before.json]}" "merged.json" \
+      "${DENY_FD_DEV[merged.json]}" "${DENY_FD_INO[merged.json]}" \
+      "$BUCKET_GUARDS_JSON" <<'PY'
+import os, stat, subprocess, sys
+
+def _open(name, flags, dev, ino):
+    if not stat.S_ISDIR(os.fstat(3).st_mode):
+        sys.exit(1)
+    fd = os.open(name, flags | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_CLOEXEC", 0), dir_fd=3)
+    info = os.fstat(fd)
+    entry = os.stat(name, dir_fd=3, follow_symlinks=False)
+    if (not stat.S_ISREG(info.st_mode)
+            or (info.st_dev, info.st_ino) != (dev, ino)
+            or (entry.st_dev, entry.st_ino) != (dev, ino)):
+        os.close(fd)
+        sys.exit(1)
+    return fd, info
+
+bfd, _binfo = _open(sys.argv[1], os.O_RDONLY,
+                    int(sys.argv[2]), int(sys.argv[3]))
+mfd, minfo = _open(sys.argv[4], os.O_WRONLY,
+                   int(sys.argv[5]), int(sys.argv[6]))
+try:
+    if minfo.st_size != 0:
+        sys.exit(1)
+    rc = subprocess.run(
+        [sys.executable, "infra/host-agent/host_agent_bucket_guards.py",
+         "merge-stdout", "--before", "/proc/self/fd/%d" % bfd,
+         "--guards", sys.argv[7]],
+        stdout=mfd, pass_fds=(bfd,)).returncode
+    os.fsync(mfd)
+    sys.exit(rc)
+finally:
+    os.close(bfd)
+    os.close(mfd)
+PY
+}
+verify_reserved_file "merged.json" || {
+  echo "STOP: el destino reservado merged.json ya no es el fichero reservado por descriptor (identidad o enlace); abortar sin put"
   exit 1
 }
 merge_rc=0
-python3 infra/host-agent/host_agent_bucket_guards.py merge \
-  --before "$WORK/before.json" --guards "$BUCKET_GUARDS_JSON" \
-  --merged "$WORK/merged.json" || merge_rc=$?
+merge_evidence || merge_rc=$?
 if [ "$merge_rc" -ne 0 ]; then
   echo "STOP: validación/merge falló (rc=$merge_rc); cero puts, no aplicar Deny"
   exit 1
 fi
-assert_regular_not_link "$WORK/merged.json" || {
-  echo "STOP: merged.json no es un fichero regular sin enlaces tras el merge; abortar sin put"
+verify_reserved_file "merged.json" || {
+  echo "STOP: merged.json no es el fichero reservado por descriptor tras el merge; abortar sin put"
   exit 1
 }
 # Hash del objeto merged FIJADO tras el merge (antes del put): el
-# PASS reverifica este mismo hash sobre el fichero conservado, así
-# que el objeto contrastado en el readback y en el veredicto es el
-# mismo que se pondrá -- no un merged sustituido después.
-merged_hash_out=$(sha256sum -- "$WORK/merged.json") || {
-  echo "STOP: sha256sum del merged falló; abortar sin put"
+# PASS reverifica este mismo hash sobre las lecturas por descriptor
+# del fichero conservado, así que el objeto contrastado en el
+# readback y en el veredicto es el mismo que se pondrá -- no un
+# merged sustituido después.
+MERGED_SHA256=$(preserved_sha256 "merged.json") || {
+  echo "STOP: hash (sha256) del merged falló al leerlo por descriptor; abortar sin put"
   exit 1
 }
-MERGED_SHA256=${merged_hash_out%% *}
 printf '%s' "$MERGED_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
   echo "STOP: hash del merged no es 64 hex; abortar sin put"
   exit 1
@@ -805,57 +1092,99 @@ printf '%s' "$MERGED_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
 # statements, en completo) o relectura fallida aborta con cero
 # puts. La exclusión de escritores entre esta relectura y el put
 # la acredita la ventana del propietario (atestación del ticket),
-# nunca el readback posterior.
-assert_regular_not_link "$WORK/before-reread.json" || {
-  echo "STOP: el destino reservado before-reread.json ya no es un fichero regular sin enlaces; abortar sin put"
+# nunca el readback posterior. Ambas lecturas se hacen UNA vez por
+# descriptor, con identidad cotejada, y el cotejo semántico y los
+# hashes operan sobre esas mismas lecturas.
+verify_reserved_file "before-reread.json" || {
+  echo "STOP: el destino reservado before-reread.json ya no es el fichero reservado por descriptor (identidad o enlace); abortar sin put"
   exit 1
 }
-aws s3api get-bucket-policy --bucket "$BUCKET" \
-  --query Policy --output text > "$WORK/before-reread.json" || {
+fetch_evidence "before-reread.json" || {
   echo "STOP: relectura pre-put falló; abortar sin put (deriva o exclusión no acreditable)"
   exit 1
 }
-assert_regular_not_link "$WORK/before-reread.json" || {
-  echo "STOP: before-reread.json dejó de ser un fichero regular sin enlaces tras la relectura; abortar sin put"
+verify_reserved_file "before-reread.json" || {
+  echo "STOP: before-reread.json dejó de ser el fichero reservado por descriptor tras la relectura; abortar sin put"
   exit 1
 }
-[ -s "$WORK/before-reread.json" ] || {
-  echo "STOP: relectura pre-put vacía; abortar sin put"
+compare_preserved() {
+  python3 - "before.json" "${DENY_FD_DEV[before.json]}" \
+      "${DENY_FD_INO[before.json]}" "before-reread.json" \
+      "${DENY_FD_DEV[before-reread.json]}" \
+      "${DENY_FD_INO[before-reread.json]}" <<'PY'
+import hashlib, os, stat, sys
+
+sys.path.insert(0, "infra/host-agent")
+import host_agent_bucket_guards as guards
+
+def _read(name, dev, ino):
+    if not stat.S_ISDIR(os.fstat(3).st_mode):
+        sys.exit(1)
+    fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_CLOEXEC", 0), dir_fd=3)
+    try:
+        info = os.fstat(fd)
+        entry = os.stat(name, dir_fd=3, follow_symlinks=False)
+        if (not stat.S_ISREG(info.st_mode)
+                or (info.st_dev, info.st_ino) != (dev, ino)
+                or (entry.st_dev, entry.st_ino) != (dev, ino)):
+            sys.exit(1)
+        data = b""
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            data += chunk
+        return data
+    finally:
+        os.close(fd)
+
+try:
+    before_raw = _read(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]))
+    reread_raw = _read(sys.argv[4], int(sys.argv[5]), int(sys.argv[6]))
+    if not before_raw or not reread_raw:
+        sys.exit(1)
+    before_doc = guards.strict_json_loads(before_raw.decode("utf-8"))
+    reread_doc = guards.strict_json_loads(reread_raw.decode("utf-8"))
+    if not guards.documents_identical(before_doc, reread_doc):
+        sys.exit(1)
+    print("%s %s" % (hashlib.sha256(before_raw).hexdigest(),
+                     hashlib.sha256(reread_raw).hexdigest()))
+except SystemExit:
+    raise
+except Exception:
+    sys.exit(1)
+PY
+}
+compare_out=$(compare_preserved) || {
+  echo "STOP: deriva entre snapshot y relectura pre-put (o lectura por descriptor fallida); abortar sin put"
   exit 1
 }
-python3 infra/host-agent/host_agent_bucket_guards.py compare \
-  --before "$WORK/before.json" --reread "$WORK/before-reread.json" || {
-  echo "STOP: deriva entre snapshot y relectura pre-put; abortar sin put"
+BEFORE_RECHECK_SHA256=${compare_out%% *}
+REREAD_SHA256=${compare_out#* }
+printf '%s' "$BEFORE_RECHECK_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
+  echo "STOP: hash de recotejo del snapshot inicial no es 64 hex; abortar sin put"
   exit 1
 }
-reread_hash_out=$(sha256sum -- "$WORK/before-reread.json") || {
-  echo "STOP: sha256sum de la relectura pre-put falló; abortar sin put"
-  exit 1
-}
-REREAD_SHA256=${reread_hash_out%% *}
 printf '%s' "$REREAD_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
   echo "STOP: hash de la relectura pre-put no es 64 hex; abortar sin put"
   exit 1
 }
+case "$REREAD_SHA256" in *' '*) echo "STOP: el cotejo pre-put no devolvió exactamente dos hashes; abortar sin put"; exit 1 ;; esac
 # La relectura se coteja con fijación TRIPLE: hash capturado al
 # leer el snapshot ($BEFORE_SHA256) == COPIA CONSERVADA en el
-# expediente (before.json.sha256) == bytes del snapshot conservado
-# recotejados == hash de la relectura. Alterar solo la copia o solo
-# la variable de captura hace fallar el cotejo aunque los bytes
-# sigan intactos.
-read -r CONSERVED_BEFORE_SHA256 _before_rest < "$WORK/before.json.sha256" || {
-  echo "STOP: no se pudo leer la copia conservada del hash del snapshot inicial; abortar sin put"
+# expediente (before.json.sha256, leída por descriptor) == bytes del
+# snapshot conservado recotejados == hash de la relectura. Alterar
+# solo la copia o solo la variable de captura hace fallar el cotejo
+# aunque los bytes sigan intactos.
+CONSERVED_BEFORE_SHA256=$(preserved_first_token "before.json.sha256") || {
+  echo "STOP: no se pudo leer por descriptor la copia conservada del hash del snapshot inicial; abortar sin put"
   exit 1
 }
 printf '%s' "$CONSERVED_BEFORE_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
   echo "STOP: la copia conservada del hash del snapshot inicial no es 64 hex; abortar sin put"
   exit 1
 }
-before_recheck_out=$(sha256sum -- "$WORK/before.json") || {
-  echo "STOP: sha256sum de recotejo del snapshot inicial falló; abortar sin put"
-  exit 1
-}
-BEFORE_RECHECK_SHA256=${before_recheck_out%% *}
 [ "$BEFORE_SHA256" = "$CONSERVED_BEFORE_SHA256" ] || {
   echo "STOP: el hash capturado del snapshot inicial no coincide con la copia conservada de su hash; abortar sin put"
   exit 1
@@ -876,35 +1205,66 @@ BEFORE_RECHECK_SHA256=${before_recheck_out%% *}
   echo "STOP: hash pre-put difiere del hash capturado del snapshot inicial; abortar sin put"
   exit 1
 }
-assert_regular_not_link "$WORK/before-reread.json.sha256" || {
-  echo "STOP: el destino reservado before-reread.json.sha256 ya no es un fichero regular sin enlaces; abortar sin put"
-  exit 1
-}
-printf '%s  %s\n' "$REREAD_SHA256" "$WORK/before-reread.json" \
-  > "$WORK/before-reread.json.sha256" || {
-  echo "STOP: no se pudo conservar el hash de la relectura pre-put en el expediente; abortar sin put"
+reread_hash_text=$(printf '%s  %s\n' "$REREAD_SHA256" "before-reread.json")
+write_preserved_file "before-reread.json.sha256" "$reread_hash_text" || {
+  echo "STOP: no se pudo conservar por descriptor el hash de la relectura pre-put en el expediente; abortar sin put"
   exit 1
 }
 echo "pre-put sin deriva: snapshot==relectura sha256=$BEFORE_SHA256"
 # Recotejar que cada destino reservado (evidencia y hashes) sigue
-# siendo un fichero regular escribible SIN ser un enlace: `-f`/`-w`
-# a secas seguirían un symlink plantado, así que se exige además
-# `test ! -L`. Si alguno dejó de serlo (p. ej. el destino del
-# readback), la preparación aborta ANTES de mutar, jamás tras.
+# siendo EXACTAMENTE el fichero reservado por descriptor (O_NOFOLLOW
+# + identidad device+inode): un enlace o una sustitución plantados
+# en cualquier destino abortan ANTES de mutar, jamás tras el put.
 for evidence_file in before.json merged.json before-reread.json after.json \
     before.json.sha256 before-reread.json.sha256 after.json.sha256; do
-  [ ! -L "$WORK/$evidence_file" ] && [ -f "$WORK/$evidence_file" ] \
-    && [ -w "$WORK/$evidence_file" ] || {
-    echo "STOP: destino de evidencia $evidence_file ya no es reservable (no es fichero regular escribible sin enlaces); abortar sin put"
+  verify_reserved_file "$evidence_file" || {
+    echo "STOP: destino de evidencia $evidence_file ya no es el fichero reservado por descriptor (identidad distinta o enlace: sin enlaces); abortar sin put"
     exit 1
   }
 done
-assert_regular_not_link "$WORK/merged.json" || {
-  echo "STOP: el destino reservado merged.json ya no es un fichero regular sin enlaces; abortar sin put"
+# FIJAR EL MERGED QUE SE VA A PONER antes del último control: los
+# bytes se leen UNA vez por el descriptor reservado, se coteja su
+# hash contra el fijado tras el merge y esa MISMA lectura queda en
+# la variable MERGED_CONTENT. El put entregará esos bytes desde la
+# variable -- jamás una reapertura por nombre (file://) del fichero
+# --, así que una sustitución posterior del fichero no puede cambiar
+# lo puesto (y el veredicto la detectará contra el hash fijado).
+capture_merged_content() {
+  python3 - "merged.json" "${DENY_FD_DEV[merged.json]}" \
+      "${DENY_FD_INO[merged.json]}" "$MERGED_SHA256" <<'PY'
+import hashlib, os, stat, sys
+
+name, dev, ino = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+if not stat.S_ISDIR(os.fstat(3).st_mode):
+    sys.exit(1)
+fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_CLOEXEC", 0), dir_fd=3)
+try:
+    info = os.fstat(fd)
+    entry = os.stat(name, dir_fd=3, follow_symlinks=False)
+    if (not stat.S_ISREG(info.st_mode)
+            or (info.st_dev, info.st_ino) != (dev, ino)
+            or (entry.st_dev, entry.st_ino) != (dev, ino)):
+        sys.exit(1)
+    data = b""
+    while True:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        data += chunk
+    if not data or hashlib.sha256(data).hexdigest() != sys.argv[4]:
+        sys.exit(1)
+    sys.stdout.buffer.write(data)
+finally:
+    os.close(fd)
+PY
+}
+MERGED_CONTENT=$(capture_merged_content) || {
+  echo "STOP: el merged fijado no lee por descriptor con la identidad reservada o su hash difiere del fijado tras el merge; abortar sin put"
   exit 1
 }
-[ -d "$WORK" ] && [ ! -L "$WORK" ] || {
-  echo "STOP: el directorio verificado del expediente ya no es un directorio regular sin enlaces; abortar sin put"
+[ -n "$MERGED_CONTENT" ] || {
+  echo "STOP: el merged capturado por descriptor está vacío; abortar sin put"
   exit 1
 }
 # Reconfirmar la atestación de freeze como ÚLTIMO control antes
@@ -914,13 +1274,14 @@ assert_regular_not_link "$WORK/merged.json" || {
 # Solo la atestación ÚNICA conservada al abrir la ventana
 # (captura == copia conservada del hash == bytes en snapshot y
 # origen, identidad y ventana aún vigentes) autoriza el put, y
-# ningún control queda entre esta reconfirmación y la escritura.
+# ningún control queda entre esta reconfirmación y la escritura:
+# el put recibe los bytes ya fijados en $MERGED_CONTENT.
 check_freeze_attestation || {
   echo "STOP: reconfirmación pre-put de la atestación de freeze falló (expirada, desvinculada o sustituida por otra distinta a la conservada); abortar sin put"
   exit 1
 }
 aws s3api put-bucket-policy --bucket "$BUCKET" \
-  --policy "file://$WORK/merged.json" || {
+  --policy "$MERGED_CONTENT" || {
   # ACK ambiguo o fallo del put (el merge ya pasó): estado
   # DESCONOCIDO hasta verificar por readback. Nunca se afirma que
   # la política quedó intacta ni que el put no se aplicó: el
@@ -928,102 +1289,169 @@ aws s3api put-bucket-policy --bucket "$BUCKET" \
   PUT_STATE=unknown
   echo "DESCONOCIDO: ACK del put ambiguo o fallido; verificar por readback antes de afirmar cualquier estado"
 }
-assert_regular_not_link "$WORK/after.json" || {
-  echo "DESCONOCIDO: el destino reservado after.json ya no es un fichero regular sin enlaces tras el put; el readback no puede acreditarse, no hay PASS"
+verify_reserved_file "after.json" || {
+  echo "DESCONOCIDO: el destino reservado after.json ya no es el fichero reservado por descriptor tras el put; el readback no puede acreditarse, no hay PASS"
   exit 1
 }
-aws s3api get-bucket-policy --bucket "$BUCKET" \
-  --query Policy --output text > "$WORK/after.json" || {
+fetch_evidence "after.json" || {
   echo "DESCONOCIDO: readback get-bucket-policy falló tras el put ambiguo; estado desconocido, no afirmar política intacta"
   exit 1
 }
-assert_regular_not_link "$WORK/after.json" || {
-  echo "DESCONOCIDO: after.json dejó de ser un fichero regular sin enlaces tras el readback; el readback no puede acreditarse, no hay PASS"
+verify_reserved_file "after.json" || {
+  echo "DESCONOCIDO: after.json dejó de ser el fichero reservado por descriptor tras el readback; el readback no puede acreditarse, no hay PASS"
   exit 1
 }
-[ -s "$WORK/after.json" ] || {
-  echo "DESCONOCIDO: readback vacío tras el put; estado desconocido"
+# El readback se lee UNA vez por descriptor: su hash se calcula
+# sobre esa lectura y se CONSERVA por descriptor en el expediente
+# en el mismo paso (snapshot inicial, relectura pre-put y readback:
+# ninguno se borra). Cualquier fallo aquí => DESCONOCIDO sin PASS.
+capture_after_hash() {
+  python3 - "after.json" "${DENY_FD_DEV[after.json]}" \
+      "${DENY_FD_INO[after.json]}" "after.json.sha256" \
+      "${DENY_FD_DEV[after.json.sha256]}" \
+      "${DENY_FD_INO[after.json.sha256]}" <<'PY'
+import hashlib, os, stat, sys
+
+def _open(name, flags, dev, ino):
+    if not stat.S_ISDIR(os.fstat(3).st_mode):
+        sys.exit(1)
+    fd = os.open(name, flags | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_CLOEXEC", 0), dir_fd=3)
+    info = os.fstat(fd)
+    entry = os.stat(name, dir_fd=3, follow_symlinks=False)
+    if (not stat.S_ISREG(info.st_mode)
+            or (info.st_dev, info.st_ino) != (dev, ino)
+            or (entry.st_dev, entry.st_ino) != (dev, ino)):
+        os.close(fd)
+        sys.exit(1)
+    return fd, info
+
+try:
+    rfd, _rinfo = _open(sys.argv[1], os.O_RDONLY,
+                        int(sys.argv[2]), int(sys.argv[3]))
+    try:
+        data = b""
+        while True:
+            chunk = os.read(rfd, 65536)
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        os.close(rfd)
+    if not data:
+        sys.exit(1)
+    digest = hashlib.sha256(data).hexdigest()
+    wfd, winfo = _open(sys.argv[4], os.O_WRONLY,
+                       int(sys.argv[5]), int(sys.argv[6]))
+    try:
+        if winfo.st_size != 0:
+            sys.exit(1)
+        line = ("%s  %s\n" % (digest, sys.argv[1])).encode("utf-8")
+        view = memoryview(line)
+        while view:
+            view = view[os.write(wfd, view):]
+        os.fsync(wfd)
+    finally:
+        os.close(wfd)
+    print(digest)
+except SystemExit:
+    raise
+except Exception:
+    sys.exit(1)
+PY
+}
+AFTER_SHA256=$(capture_after_hash) || {
+  echo "DESCONOCIDO: el readback no pudo leerse/hash/conservarse por descriptor; el put ya ocurrió y el readback no puede acreditarse; la evidencia queda en $WORK pero no hay PASS"
   exit 1
 }
-# El objeto contrastado por verify debe ser el merged fijado tras
-# el merge y puesto: si el fichero conservado cambió entre el put
-# y la verificación, no hay acreditación posible.
-merged_recheck_out=$(sha256sum -- "$WORK/merged.json") || {
-  echo "DESCONOCIDO: sha256sum de recotejo del merged falló tras el put; el readback no puede acreditarse contra el objeto puesto, no hay PASS"
-  exit 1
-}
-MERGED_RECHECK_SHA256=${merged_recheck_out%% *}
-[ "$MERGED_RECHECK_SHA256" = "$MERGED_SHA256" ] || {
-  echo "DESCONOCIDO: el merged conservado ya no coincide con el hash fijado tras el merge; el objeto verificado no es el puesto, no hay PASS"
-  exit 1
-}
-python3 infra/host-agent/host_agent_bucket_guards.py verify \
-  --merged "$WORK/merged.json" --readback "$WORK/after.json" || {
-  echo "DESCONOCIDO/FAIL: el readback no coincide por contenido con el merged; no se afirma política intacta"
-  exit 1
-}
-# El readback también queda conservado en el expediente (snapshot
-# inicial, relectura pre-put y readback: ninguno se borra).
-after_hash_out=$(sha256sum -- "$WORK/after.json") || {
-  echo "DESCONOCIDO: sha256sum del readback falló; el put ya ocurrió y el readback no puede acreditarse; la evidencia queda en $WORK pero no hay PASS"
-  exit 1
-}
-AFTER_SHA256=${after_hash_out%% *}
 printf '%s' "$AFTER_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
   echo "DESCONOCIDO: hash del readback no es 64 hex; el readback no puede acreditarse, no hay PASS"
   exit 1
 }
-assert_regular_not_link "$WORK/after.json.sha256" || {
-  echo "DESCONOCIDO: el destino reservado after.json.sha256 ya no es un fichero regular sin enlaces; el readback no puede acreditarse, no hay PASS"
+# VEREDICTO SOBRE LAS MISMAS LECTURAS: una sola pasada por
+# descriptor lee merged, readback y la copia conservada de su hash
+# (identidad cotejada en cada apertura), calcula ambos hashes
+# sobre esos bytes y hace la comparación SEMÁNTICA completa
+# (verify del readback contra el merged) sobre esas mismas
+# lecturas. Ningún sha256sum ni verify posterior reabre fichero
+# alguno: lo cotejado es exactamente lo leído aquí. Si el merged o
+# el readback fueron sustituidos entre la fijación y este momento,
+# la identidad o el hash no reproducen los fijados => DESCONOCIDO
+# sin PASS, aunque el put recibiera los bytes fijados.
+verdict_preserved() {
+  python3 - "merged.json" "${DENY_FD_DEV[merged.json]}" \
+      "${DENY_FD_INO[merged.json]}" "$MERGED_SHA256" \
+      "after.json" "${DENY_FD_DEV[after.json]}" \
+      "${DENY_FD_INO[after.json]}" "$AFTER_SHA256" \
+      "after.json.sha256" "${DENY_FD_DEV[after.json.sha256]}" \
+      "${DENY_FD_INO[after.json.sha256]}" <<'PY'
+import hashlib, os, stat, sys
+
+sys.path.insert(0, "infra/host-agent")
+import host_agent_bucket_guards as guards
+
+def _read(name, dev, ino):
+    if not stat.S_ISDIR(os.fstat(3).st_mode):
+        sys.exit(1)
+    fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_CLOEXEC", 0), dir_fd=3)
+    try:
+        info = os.fstat(fd)
+        entry = os.stat(name, dir_fd=3, follow_symlinks=False)
+        if (not stat.S_ISREG(info.st_mode)
+                or (info.st_dev, info.st_ino) != (dev, ino)
+                or (entry.st_dev, entry.st_ino) != (dev, ino)):
+            sys.exit(1)
+        data = b""
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            data += chunk
+        return data
+    finally:
+        os.close(fd)
+
+try:
+    merged_raw = _read(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]))
+    after_raw = _read(sys.argv[5], int(sys.argv[6]), int(sys.argv[7]))
+    conserved_raw = _read(sys.argv[9], int(sys.argv[10]),
+                          int(sys.argv[11]))
+    tokens = conserved_raw.decode("utf-8").split()
+    if not tokens:
+        sys.exit(1)
+    conserved = tokens[0]
+    merged_hash = hashlib.sha256(merged_raw).hexdigest()
+    after_hash = hashlib.sha256(after_raw).hexdigest()
+    if (merged_hash != sys.argv[4] or after_hash != sys.argv[8]
+            or conserved != after_hash):
+        sys.exit(1)
+    merged_doc = guards.strict_json_loads(merged_raw.decode("utf-8"))
+    after_doc = guards.strict_json_loads(after_raw.decode("utf-8"))
+    guards.verify_readback(merged_doc, after_doc)
+    print("%s %s %s" % (merged_hash, after_hash, conserved))
+except SystemExit:
+    raise
+except Exception:
+    sys.exit(1)
+PY
+}
+verdict_out=$(verdict_preserved) || {
+  echo "DESCONOCIDO: la reverificación por descriptor del par merged/readback/hash conservado falló al emitir el veredicto (identidad, hash o contenido); no hay PASS"
   exit 1
 }
-printf '%s  %s\n' "$AFTER_SHA256" "$WORK/after.json" \
-  > "$WORK/after.json.sha256" || {
-  echo "DESCONOCIDO: no se pudo conservar el hash del readback en el expediente; el readback no puede acreditarse, no hay PASS"
+set -- $verdict_out
+MERGED_PASS_SHA256=${1:-}
+AFTER_RECHECK_SHA256=${2:-}
+CONSERVED_AFTER_SHA256=${3:-}
+[ -n "${4:-}" ] && {
+  echo "DESCONOCIDO: la reverificación del veredicto devolvió un resultado ambiguo; no hay PASS"
   exit 1
 }
-assert_regular_not_link "$WORK/after.json" \
-  && assert_regular_not_link "$WORK/after.json.sha256" || {
-  echo "DESCONOCIDO: el readback o su hash conservado dejaron de ser ficheros regulares sin enlaces; el expediente no acredita el veredicto, no hay PASS"
-  exit 1
-}
-[ -d "$WORK" ] && [ ! -L "$WORK" ] || {
-  echo "DESCONOCIDO: el directorio verificado del expediente ya no es un directorio regular sin enlaces; el expediente no acredita el veredicto, no hay PASS"
-  exit 1
-}
-# Reverificación en el PASS del par readback/hash CONSERVADO y del
-# objeto merged puesto, leídos desde el expediente en este momento:
-# hash capturado del readback == copia conservada
-# (after.json.sha256) == recotejo de after.json, y recotejo de
-# merged.json == hash fijado tras el merge. Si la acreditación
-# posterior falla, el resultado es DESCONOCIDO sin PASS aunque el
-# verify anterior coincidiera.
-read -r CONSERVED_AFTER_SHA256 _after_rest < "$WORK/after.json.sha256" || {
-  echo "DESCONOCIDO: no se pudo leer la copia conservada del hash del readback; no hay PASS"
-  exit 1
-}
-printf '%s' "$CONSERVED_AFTER_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
-  echo "DESCONOCIDO: la copia conservada del hash del readback no es 64 hex; no hay PASS"
-  exit 1
-}
-after_recheck_out=$(sha256sum -- "$WORK/after.json") || {
-  echo "DESCONOCIDO: sha256sum de recotejo del readback falló; no hay PASS"
-  exit 1
-}
-AFTER_RECHECK_SHA256=${after_recheck_out%% *}
-[ "$AFTER_SHA256" = "$CONSERVED_AFTER_SHA256" ] \
-  && [ "$AFTER_RECHECK_SHA256" = "$CONSERVED_AFTER_SHA256" ] \
-  && [ "$AFTER_RECHECK_SHA256" = "$AFTER_SHA256" ] || {
-  echo "DESCONOCIDO: el par readback/hash conservado no reverifica en el PASS (captura, copia y bytes deben coincidir); no hay PASS"
-  exit 1
-}
-merged_pass_out=$(sha256sum -- "$WORK/merged.json") || {
-  echo "DESCONOCIDO: sha256sum de reverificación del merged en el PASS falló; no hay PASS"
-  exit 1
-}
-MERGED_PASS_SHA256=${merged_pass_out%% *}
-[ "$MERGED_PASS_SHA256" = "$MERGED_SHA256" ] || {
-  echo "DESCONOCIDO: el merged conservado ya no coincide con el hash fijado del objeto puesto; no hay PASS"
+[ "$MERGED_PASS_SHA256" = "$MERGED_SHA256" ] \
+  && [ "$AFTER_RECHECK_SHA256" = "$AFTER_SHA256" ] \
+  && [ "$CONSERVED_AFTER_SHA256" = "$AFTER_SHA256" ] || {
+  echo "DESCONOCIDO: el par merged/readback/hash conservado no reverifica en el PASS sobre las lecturas por descriptor (fijado, captura, copia y bytes deben coincidir); no hay PASS"
   exit 1
 }
 # Veredicto contra la MISMA atestación conservada: identidad y
@@ -1039,8 +1467,10 @@ if [ "$PUT_STATE" = "unknown" ]; then
 else
   echo "PASS: Deny aplicadas; readback verificado por contenido"
 fi
+exec 3<&-
 # La ventana se libera SOLO tras este veredicto del readback.
 echo "ventana escritor-exclusivo liberada: owner=$DENY_WINDOW_OWNER ticket=$DENY_WINDOW_TICKET hasta=$(date -u +%FT%TZ)"
+
 ```
 
 PASS solo si la verificación de readback sale 0: el `after` conserva
@@ -1058,17 +1488,21 @@ atestación de la ventana de escritor exclusivo (propietario, ticket,
 inicio/fin UTC, freeze IaC confirmado) y snapshot inicial + relectura
 pre-put con sus hashes SHA-256 coincidentes, conservados junto al
 readback (y sus tres ficheros `.sha256`) en `DENY_EVIDENCE_DIR` fuera
-de Git — destino resuelto con `realpath` y validado fuera de todo
-worktree Git antes de crear el expediente (las rutas resueltas
-gobiernan todo el procedimiento), destinos de evidencia y
-hashes reservados en exclusiva real sin seguir enlaces, y la
+de Git — destino resuelto una sola vez con `realpath` y validado
+fuera de todo worktree Git antes de crear el expediente (esa misma
+cadena resuelta gobierna todo el procedimiento), expediente
+anclado a un descriptor de directorio (fd 3) con destinos de
+evidencia y hashes reservados en exclusiva por descriptor
+(`O_CREAT|O_EXCL|O_NOFOLLOW`, identidad device+inode registrada y
+recotejada en cada apertura), merged fijado en memoria antes del
+último control y entregado al `put` desde esa captura, y la
 atestación única conservada (captura == copia conservada del hash
 == bytes en el expediente) se comprueba
 antes del primer `get`, se reconfirma como último control justo
 antes del `put` y de nuevo al emitir el veredicto del readback;
-el PASS reverifica además el par readback + hash conservado y el
-merged fijado del objeto puesto, y si esa acreditación posterior
-falla el resultado es DESCONOCIDO sin PASS.
+el veredicto lee merged/readback/hash conservado por descriptor y
+compara semántica y hash sobre esas mismas lecturas, y si esa
+acreditación posterior falla el resultado es DESCONOCIDO sin PASS.
 
 ### 1.4 Perfiles Roles Anywhere 🔒
 
@@ -1524,7 +1958,10 @@ export_cloudtrail_window() {
       # atribución suficiente (EventId/EventTime/EventSource/
       # EventName nativos -- ReadOnly cadena, AccessKeyId/Username
       # admitidos, sin AwsRegion exterior -- mas CloudTrailEvent
-      # estricto con identidad, hora interior == exterior y fuente
+      # estricto con identidad NATIVA por tipo (principalId/ARN con
+      # la forma del tipo, accountId de 12 dígitos, y solo las
+      # combinaciones vinculadas cuenta+rol+sesión o
+      # proveedor+sujeto+cuenta), hora interior == exterior y fuente
       # consultada cotejadas, y Resources validados cuando existen),
       # y NextToken solo ausente o cadena válida sin espacios ni
       # controles. Una página/evento inválido aborta la exportación

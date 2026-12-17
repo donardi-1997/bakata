@@ -139,6 +139,40 @@ class ShortBody:
         pass
 
 
+class ExcessBody:
+    """Body returning MORE bytes than ContentLength advertises.
+
+    The advertised length is never accredited as the complete body
+    (the read is bounded at MAX_BYTES+1 and the excess is not EOF
+    within the object), so no identity digest may attach to it.
+    """
+
+    def __init__(self, raw):
+        self._raw = raw + b"x" if raw else raw
+
+    def read(self, size=-1):
+        return self._raw
+
+    def close(self):
+        pass
+
+
+def wrap_key_bodies(s3, key, make_body):
+    """Wrap ``s3.get_object``: ``key`` bodies are replaced by ``make_body``."""
+    original = s3.get_object
+    flag = {"on": True}
+
+    def wrapped(**kwargs):
+        obj = original(**kwargs)
+        if flag["on"] and kwargs.get("Key") == key:
+            obj = dict(obj)
+            obj["Body"] = make_body(obj["Body"].read())
+        return obj
+
+    s3.get_object = wrapped
+    return flag
+
+
 class CloseTimeoutBody:
     """Valid body whose close() times out (must not mask the read)."""
 
@@ -719,11 +753,33 @@ class SlotTests(unittest.TestCase):
             delivery(s3)
         self.assertEqual(caught.exception.reason, "invalid-slot-integrity")
         self.assertEqual(caught.exception.version_id, record["VersionId"])
+        # Complete body (confirmed length) with a bad checksum DOES
+        # accredit its identity digest for quarantine cotejo.
+        self.assertEqual(caught.exception.sha256,
+                         hashlib.sha256(record["Body"]).hexdigest())
         s3 = FakeS3()
         publish(s3, operation())
         s3.objects[slot.slot_key(HOST)][-1]["ServerSideEncryption"] = None
         with self.assertRaises(slot.SlotInvalid):
             delivery(s3)
+
+    def test_excess_body_never_accredits_quarantine_digest(self):
+        # MEDIA-4 (slot): a body LONGER than its ContentLength never
+        # accredits a complete-body digest -- SlotInvalid carries
+        # sha256=None (pending, no terminal quarantine by that
+        # digest), unlike a confirmed-length checksum failure above.
+        s3 = FakeS3()
+        publish(s3, operation())
+        record = s3.objects[slot.slot_key(HOST)][-1]
+        wrap_key_bodies(s3, slot.slot_key(HOST), ExcessBody)
+        with self.assertRaises(slot.SlotInvalid) as caught:
+            delivery(s3)
+        self.assertEqual(caught.exception.reason, "invalid-slot-integrity")
+        self.assertEqual(caught.exception.version_id, record["VersionId"])
+        self.assertIsNone(caught.exception.sha256)
+        outcome = slot.poll_once(slot.SlotReader(s3, HOST))
+        self.assertEqual(outcome["state"], "invalid")
+        self.assertIsNone(outcome["sha256"])
 
     def test_noncanonical_and_bad_json_are_invalid(self):
         s3 = FakeS3()
@@ -2289,32 +2345,84 @@ class AgentRuntimeTests(unittest.TestCase):
         return failing_fsync
 
     def test_registered_discordant_digest_new_instance_seals_nothing(self):
-        # ALTA-1 (sealing): a previous writer completed the effect
-        # mark, but the REGISTERED confirmation digest was then
-        # discorded. Completion is only for records WITHOUT a
-        # digest: a new Agent (even healthy) must answer unknown,
-        # seal ZERO receipts, and never overwrite the registration
-        # to seal executed=True -- on this pass or the next.
-        row, crash_calls = self._crash_after_entry()
-        writer = make_state(self.root)
-        self.assertTrue(writer.record_effect(OP, NOW.isoformat()))
-        record_path = self.root / "consumed" / ("effect-" + OP + ".json")
-        stored = json.loads(record_path.read_text())
-        stored["confirmation_sha256"] = "0" * 64
-        record_path.write_bytes(envelope.canonical(stored))
-        tampered = record_path.read_bytes()
-        for attempt in range(2):
-            agent, _l, _c, calls = make_agent(self.s3, self.root)
-            result = agent.process(row)
-            self.assertEqual(result["state"], "blocked")
-            self.assertEqual(result["reason"], "local-state-invalid")
-            self.assertIsNone(result["executed"])
-            self.assertIsNone(result["receipt"])
-            self.assertEqual(calls, [])
-            self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
-            self.assertEqual(record_path.read_bytes(), tampered)
-        self.assertEqual(len(crash_calls), 1)
-        self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+        # ALTA-1 (sealing) + MEDIA-5: a previous writer completed
+        # the effect mark, but the REGISTERED confirmation digest
+        # was then discorded -- OR a registered digest lost its
+        # confirmation file -- for EACH mark (effect True and
+        # effect-none False). Completion is only for records
+        # WITHOUT a digest: a new Agent (even with a fully healthy
+        # fsync) must answer unknown (executed=None), seal ZERO
+        # receipts, and never overwrite the registration to seal
+        # executed=True/False -- on this pass or the next. The
+        # recoverable phase-2 cases (no registered digest yet) keep
+        # their own sealing tests above and seal only after a
+        # healthy pass completes acceptance.
+        marks = (
+            ("effect", "record_effect",
+             "effect-" + OP + ".json", "effect-" + OP + ".confirmed.json"),
+            ("none", "record_effect_none",
+             "effect-none-" + OP + ".json",
+             "effect-none-" + OP + ".confirmed.json"),
+        )
+        for label, record_name, record_file, confirmed_file in marks:
+            for corruption in ("discordant-digest",
+                               "digest-without-confirmation"):
+                with self.subTest(mark=label, corruption=corruption):
+                    s3 = FakeS3()
+                    root = Path(tempfile.mkdtemp())
+                    publish(s3, operation())
+                    crash_calls = []
+
+                    def crashing(op, _calls=crash_calls):
+                        _calls.append(op)
+                        raise SystemExit("simulated crash after entry mark")
+
+                    crasher, _l, _c, _calls = make_agent(
+                        s3, root, observe_fn=crashing)
+                    row = delivery(s3)
+                    with self.assertRaises(SystemExit):
+                        crasher.process(row)
+                    self.assertEqual(len(crash_calls), 1)
+                    writer = make_state(root)
+                    self.assertTrue(getattr(writer, record_name)(
+                        OP, NOW.isoformat()))
+                    record_path = root / "consumed" / record_file
+                    confirmed_path = root / "consumed" / confirmed_file
+                    if corruption == "discordant-digest":
+                        stored = json.loads(record_path.read_text())
+                        self.assertNotEqual(
+                            stored["confirmation_sha256"], "0" * 64)
+                        stored["confirmation_sha256"] = "0" * 64
+                        record_path.write_bytes(
+                            envelope.canonical(stored))
+                    else:
+                        self.assertTrue(confirmed_path.is_file())
+                        confirmed_path.unlink()
+                    tampered = record_path.read_bytes()
+                    confirmed_before = (
+                        confirmed_path.read_bytes()
+                        if confirmed_path.exists() else None)
+                    for attempt in range(2):
+                        agent, _l2, _c2, calls = make_agent(s3, root)
+                        result = agent.process(row)
+                        self.assertEqual(result["state"], "blocked")
+                        self.assertEqual(result["reason"],
+                                         "local-state-invalid")
+                        self.assertIsNone(result["executed"])
+                        self.assertIsNone(result["receipt"])
+                        self.assertEqual(calls, [])
+                        self.assertNotIn(slot.receipt_key(HOST, OP),
+                                         s3.objects)
+                        self.assertEqual(record_path.read_bytes(), tampered)
+                        if confirmed_before is None:
+                            self.assertFalse(confirmed_path.exists())
+                        else:
+                            self.assertEqual(
+                                confirmed_path.read_bytes(),
+                                confirmed_before)
+                    self.assertEqual(len(crash_calls), 1)
+                    self.assertEqual(
+                        len(s3.objects[slot.claim_key(HOST, OP)]), 1)
 
     def test_phase2_file_fsync_failure_effect_seals_nothing(self):
         # ALTA-1 (sealing, True): the phase-2 confirmation FILE
@@ -2953,6 +3061,32 @@ class BodyTimeoutReceipt403ReconciliationTests(unittest.TestCase):
                   "operation_id": OP, "version_id": row.version_id,
                   "etag": row.etag, "sha256": row.sha256}
         self.assertIs(cli._signal_outcome_consumes(result, signal), False)
+
+    def test_receipt_excess_body_pending_without_quarantine_digest(self):
+        # MEDIA-4 (receipt): a body exceeding its ContentLength is
+        # an unaccredited length -- ReceiptInvalid WITHOUT a digest,
+        # the runtime stays pending (blocked/receipt-unreadable,
+        # executed diagnostic preserved) and NO quarantine row is
+        # accredited by it. The confirmed-length checksum-invalid
+        # case keeps its digest and quarantines (test above).
+        publish(self.s3, operation())
+        agent, _local, _clock, calls = make_agent(self.s3, self.root)
+        row = delivery(self.s3)
+        self.assertEqual(agent.process(row)["state"], "succeeded")
+        record = self.s3.objects[slot.receipt_key(HOST, OP)][-1]
+        wrap_key_bodies(self.s3, slot.receipt_key(HOST, OP), ExcessBody)
+        with self.assertRaises(receipt.ReceiptInvalid) as caught:
+            receipt.ReceiptStore(self.s3, HOST).read(OP)
+        self.assertEqual(caught.exception.version_id, record["VersionId"])
+        self.assertIsNone(caught.exception.sha256)
+        result = agent.process(row)
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["reason"], "receipt-unreadable")
+        self.assertIs(result["executed"], True)
+        self.assertIsNone(result["receipt"])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+        self.assertEqual(list((self.root / "quarantine").iterdir()), [])
 
     def _signal_for(self, row):
         return {"host_id": HOST, "host_epoch": 1, "sequence": 1,

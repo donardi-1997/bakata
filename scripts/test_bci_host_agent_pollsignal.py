@@ -3545,7 +3545,8 @@ class SignerAccreditationDocTests(unittest.TestCase):
             inner = {
                 "eventVersion": "1.08",
                 "userIdentity": {
-                    "type": "AssumedRole", "principalId": "APRINCIPAL",
+                    "type": "AssumedRole",
+                    "principalId": "AROA1234567890ABCDEFG",
                     "accountId": "765761474007",
                     "arn": ("arn:aws:sts::765761474007:assumed-role/"
                             "BakataHostAgentExecutor/session")},
@@ -3756,7 +3757,8 @@ class SsmMeterTests(unittest.TestCase):
         inner = {
             "eventVersion": "1.08",
             "userIdentity": {
-                "type": "AssumedRole", "principalId": "APRINCIPAL",
+                "type": "AssumedRole",
+                "principalId": "AROA1234567890ABCDEFG",
                 "accountId": "765761474007",
                 "arn": ("arn:aws:sts::765761474007:assumed-role/"
                         "BakataHostAgentExecutor/session")},
@@ -3964,33 +3966,50 @@ class SsmMeterTests(unittest.TestCase):
                  "userName": "someone"})),
             source="ssm.amazonaws.com")
         self.assertEqual(len(events), 1)
-        # ALTA-4: attributable identities pass per type -- a native
-        # principalId/ARN, or a combination linking the name/session/
-        # subject to its account, role or provider; account alone
-        # only for AWSAccount/AWSService, where account+type identify
-        # the actor.
+        # ALTA-3 (A-12 native scope): positives are NATIVE-shaped
+        # fixtures only -- principalId carries the type's unique-id
+        # form (AIDA+17 for a user, AROA+17 for a role), accountId is
+        # 12 digits, ARNs are coherent for the type, and the role/
+        # web-identity proofs are the LINKED combinations
+        # (account+role+session; issuer+subject+account).
+        role_uid = "AROA1234567890ABCDEFG"
+        user_uid = "AIDA1234567890ABCDEFG"
         for identity in (
-                {"type": "AssumedRole", "principalId": "APRINCIPAL"},
-                {"type": "AssumedRole",
-                 "arn": "arn:aws:sts::123456789012:assumed-role/R/s"},
-                {"type": "AssumedRole", "accountId": "123456789012",
-                 "role": "ExecutorRole", "sessionName": "session-1"},
-                {"type": "AssumedRole", "accountId": "123456789012",
+                {"type": "AssumedRole", "principalId": role_uid,
+                 "accountId": "123456789012",
+                 "arn": ("arn:aws:sts::123456789012:assumed-role/"
+                         "ExecutorRole/session-1")},
+                {"type": "AssumedRole", "principalId": role_uid,
+                 "roleId": role_uid, "accountId": "123456789012",
                  "roleName": "ExecutorRole", "sessionName": "session-1"},
+                {"type": "AssumedRole", "accountId": "123456789012",
+                 "arn": ("arn:aws:sts::123456789012:assumed-role/"
+                         "ExecutorRole/session-1")},
                 {"type": "Root", "principalId": "123456789012",
+                 "accountId": "123456789012",
+                 "arn": "arn:aws:iam::123456789012:root"},
+                {"type": "IAMUser", "principalId": user_uid,
                  "accountId": "123456789012"},
-                {"type": "IAMUser", "principalId": "AIDAPRINCIPAL"},
                 {"type": "IAMUser",
-                 "arn": "arn:aws:iam::123456789012:user/someone"},
-                {"type": "FederatedUser", "accountId": "123456789012",
-                 "userName": "someone"},
-                {"type": "FederatedUser", "principalId": "FPRINCIPAL"},
-                {"type": "WebIdentityUser", "accountId": "123456789012",
-                 "userName": "subject-1"},
-                {"type": "WebIdentityUser", "principalId": "WPRINCIPAL"},
+                 "arn": "arn:aws:iam::123456789012:user/someone",
+                 "accountId": "123456789012", "userName": "someone"},
+                {"type": "FederatedUser", "principalId": role_uid,
+                 "accountId": "123456789012"},
+                {"type": "FederatedUser",
+                 "arn": ("arn:aws:sts::123456789012:"
+                         "federated-user/someone"),
+                 "accountId": "123456789012", "userName": "someone"},
                 {"type": "WebIdentityUser",
-                 "provider": "https://issuer.example",
-                 "subjectFromWebIdentityToken": "subject-1"},
+                 "issuer": "https://issuer.example.com",
+                 "subjectFromWebIdentityToken": "subject-1",
+                 "accountId": "123456789012"},
+                {"type": "WebIdentityUser", "principalId": role_uid,
+                 "issuer": "https://issuer.example.com",
+                 "subjectFromWebIdentityToken":
+                     "system:serviceaccount:ns:sa",
+                 "accountId": "123456789012",
+                 "arn": ("arn:aws:sts::123456789012:assumed-role/"
+                         "ExecutorRole/session-1")},
                 {"type": "AWSAccount", "accountId": "123456789012"},
                 {"type": "AWSService", "accountId": "123456789012"}):
             with self.subTest(identity=identity["type"]):
@@ -4050,6 +4069,71 @@ class SsmMeterTests(unittest.TestCase):
                            "subjectFromWebIdentityToken": "subject-1"}),
             with_identity({"type": "WebIdentityUser",
                            "provider": "https://issuer.example"}),
+            # ALTA-3 (A-12 native scope): fields present with an
+            # UNSCOPED value block even beside a valid combination --
+            # invented/short unique-id tokens, a non-12-digit account,
+            # an ARN incoherent with the type or its account, a role
+            # alias/name/session disagreeing with the ARN link, and a
+            # non-native (alias/no-dot) web-identity provider.
+            with_identity({"type": "IAMUser",
+                           "principalId": "AIDAPRINCIPAL",
+                           "accountId": "123456789012"}),
+            with_identity({"type": "IAMUser",
+                           "principalId": "APRINCIPAL",
+                           "accountId": "123456789012"}),
+            with_identity({"type": "IAMUser", "principalId": user_uid,
+                           "accountId": "not-an-account"}),
+            with_identity({"type": "IAMUser",
+                           "arn": "arn:aws:sts::123456789012:user/someone",
+                           "accountId": "123456789012"}),
+            with_identity({"type": "IAMUser",
+                           "arn": "arn:aws:iam::999999999999:user/someone",
+                           "accountId": "123456789012"}),
+            with_identity({"type": "Root", "principalId": "APRINCIPAL",
+                           "accountId": "123456789012"}),
+            with_identity({"type": "AssumedRole",
+                           "principalId": "AROA1234567890ABCDEFG"}),
+            with_identity({"type": "AssumedRole",
+                           "principalId": "AIDA1234567890ABCDEFG",
+                           "roleId": "AIDA1234567890ABCDEFG",
+                           "accountId": "123456789012",
+                           "roleName": "ExecutorRole",
+                           "sessionName": "session-1"}),
+            with_identity({"type": "AssumedRole",
+                           "principalId": role_uid,
+                           "roleId": role_uid,
+                           "accountId": "123456789012",
+                           "roleName": "ExecutorRole",
+                           "sessionName": "session-1",
+                           "role": "OtherRole"}),
+            with_identity({"type": "AssumedRole",
+                           "principalId": role_uid,
+                           "accountId": "123456789012",
+                           "arn": ("arn:aws:sts::123456789012:"
+                                   "assumed-role/ExecutorRole/session-1"),
+                           "roleName": "OtherRole",
+                           "sessionName": "session-1"}),
+            with_identity({"type": "AssumedRole",
+                           "principalId": role_uid,
+                           "accountId": "123456789012",
+                           "arn": ("arn:aws:sts::123456789012:"
+                                   "assumed-role/ExecutorRole/session-1"),
+                           "sessionName": "other-session"}),
+            with_identity({"type": "WebIdentityUser",
+                           "accountId": "123456789012",
+                           "userName": "subject-1"}),
+            with_identity({"type": "WebIdentityUser",
+                           "provider": "https://issuer.example.com",
+                           "subjectFromWebIdentityToken": "subject-1",
+                           "accountId": "123456789012"}),
+            with_identity({"type": "WebIdentityUser",
+                           "issuer": "invented-provider",
+                           "subjectFromWebIdentityToken": "subject-1",
+                           "accountId": "123456789012"}),
+            with_identity({"type": "WebIdentityUser",
+                           "issuer": "https://issuer.example.com",
+                           "subjectFromWebIdentityToken": "subject-1",
+                           "accountId": "12345"}),
             # ALTA-4 (scope): the INNER time must be a native string
             # stamp -- a numeric epoch naming the same instant as
             # the outer EventTime still blocks (type checked first).
