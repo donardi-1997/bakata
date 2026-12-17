@@ -61,3 +61,54 @@ def validate_envelope(raw, *, now):
     bab.validate_message(message)
     canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return message, hashlib.sha256(canonical.encode("ascii")).hexdigest()
+
+
+def import_envelope(raw, *, root, now, apply=False):
+    """Offline custody primitive; NOT a remote authentication boundary.
+
+    Only call with locally trusted fixtures until transport authentication exists.
+    Dry-run validates without creating files or locks.
+    """
+    from pathlib import Path
+
+    message, digest = validate_envelope(raw, now=now)
+    root = bab.validate_root(Path(root))
+    bab.validate_agent("A0", root)
+    bab.validate_agent("A2", root)
+    if not apply:
+        return {"status": "validated", "id": message["id"], "digest": digest}
+
+    # Serialize registry changes and all upgraded BAB publishers.
+    with bab.file_lock(root / ".agents.lock"):
+        bab.validate_agent("A0", root)
+        bab.validate_agent("A2", root)
+        with bab.file_lock(root / ".messages.lock"):
+            receipt = root / "bbr-receipts" / (message["id"] + ".json")
+            target = bab.inbox_dir(root, "A2") / bab.message_filename(message)
+            expected = {"schema": "bakata-bbr-receipt-v1",
+                        "id": message["id"], "digest": digest}
+            pending = receipt.with_suffix(".pending")
+            for path in (receipt, pending):
+                if path.exists():
+                    if json.loads(path.read_text(encoding="utf-8")) != expected:
+                        raise ValueError("conflicting receipt")
+            matches = []
+            for directory in [bab.broadcast_dir(root), *[
+                    bab.inbox_dir(root, agent) for agent in bab.load_agents(root)]]:
+                matches.extend(directory.glob("*-" + message["id"] + ".json"))
+            if matches:
+                if matches != [target] or bab.load_message(target) != message:
+                    raise ValueError("conflicting BAB message")
+                if not pending.exists() and not receipt.exists():
+                    raise ValueError("message has no BBR custody record")
+            elif receipt.exists():
+                raise ValueError("receipt exists but BAB message is missing")
+            if receipt.exists():
+                return {"status": "already-imported", **expected}
+            if not pending.exists():
+                bab.publish_json(pending, expected)
+            if not matches:
+                bab.publish_json(target, message)
+            bab.publish_json(receipt, expected)
+            # Retain pending as immutable intent evidence.
+            return {"status": "imported", **expected}
