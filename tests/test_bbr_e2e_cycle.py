@@ -24,7 +24,7 @@ class EndToEndCycleTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        bab.init_bus(self.root, agents=["A0", "A2"])
+        bab.init_bus(self.root, agents=["A0", "A2", "A4"])
         self.fixture = test_bbr_github.TransportTests()
         self.fixture.setUp()
         self.remote = self.fixture.read()
@@ -103,6 +103,70 @@ class EndToEndCycleTests(unittest.TestCase):
         self.assertEqual(reconciled["status"], "reconciled")
         self.assertEqual(self.publish(second)["status"], "already-published")
         self.assertEqual(self.posts, 2)
+
+    def deliver_request(self, agent, request_id):
+        message = {
+            "schema": bab.MESSAGE_SCHEMA, "id": request_id,
+            "correlation_id": request_id, "sender": "A0", "recipient": agent,
+            "timestamp": "2026-12-17T12:00:00Z", "type": "request",
+            "subject": "Synthetic", "content": "Synthetic",
+            "priority": "normal", "references": [],
+        }
+        bab.validate_message(message)
+        bab.publish_json(
+            bab.inbox_dir(self.root, agent) / bab.message_filename(message), message)
+
+    def test_multi_agent_cycle_with_partial_publication_and_isolated_errors(self):
+        # Two agents have pending orders; one crashes (isolated), the other
+        # dispatches. The reply chain then suffers a partial publication and
+        # is recovered by reconciliation.
+        import bbr_scheduler
+        other = "99999999-9999-4999-8999-999999999999"
+        self.deliver_request("A4", other)
+        dispatched = []
+
+        def launcher(agent, request_id):
+            if agent == "A4":
+                raise RuntimeError("synthetic A4 crash")
+            dispatched.append((agent, request_id))
+            return True
+
+        scheduled = bbr_scheduler.serve_worker(
+            self.root, launcher=launcher, stop=lambda: False, passes=1,
+            sleep=lambda seconds: None)
+        self.assertEqual([item["agent"] for item in scheduled["errors"]], ["A4"])
+        self.assertEqual([item[0] for item in dispatched], ["A2"])
+        self.assertEqual(scheduled["launched_count"], 1)
+
+        # Partial publication: the POST reached GitHub but the response was
+        # lost; nothing is retried automatically and reconciliation recovers.
+        reply = self.reply()
+        review = bbr_publish.preview(self.root, self.request["id"], reply["id"])
+
+        def interrupted(endpoint, body):
+            self.post(endpoint, body)
+            raise OSError("synthetic lost response")
+
+        with self.assertRaises(OSError):
+            bbr_publish.publish(
+                self.root, repository="example/bus", repository_id=123, issue_number=1,
+                author_id=456, request_id=self.request["id"], reply_id=reply["id"],
+                approved_sha256=review["sha256"], now=self.fixture.now,
+                apply=True, get=self.get, post=interrupted)
+        self.assertEqual(self.posts, 1)
+        self.assertEqual(
+            bbr_publish.publish(
+                self.root, repository="example/bus", repository_id=123, issue_number=1,
+                author_id=456, request_id=self.request["id"], reply_id=reply["id"],
+                approved_sha256=review["sha256"], now=self.fixture.now,
+                apply=True, get=self.get, post=self.post)["status"],
+            "reconciliation-required")
+        recovered = bbr_reconcile.reconcile(
+            self.root, repository="example/bus", repository_id=123,
+            reply_id=reply["id"], publisher_id=456, get=self.get,
+            now=self.fixture.now, apply=True)
+        self.assertEqual(recovered["status"], "reconciled")
+        self.assertEqual(self.posts, 1)
 
     def test_scheduler_dispatch_then_reply_is_published_once(self):
         # Scheduler admission over the real mailbox, one isolated agent
