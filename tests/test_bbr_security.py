@@ -34,6 +34,42 @@ class SecurityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bbr_identity.authenticate(policy, lambda _: user)
 
+    def test_policy_hardlink_rejected(self):
+        path = self.root / "bbr-policy.json"
+        path.write_text(json.dumps(self.policy), encoding="utf-8")
+        path.chmod(0o600)
+        os.link(path, self.root / "alias")
+        with self.assertRaises(ValueError):
+            bbr_identity.load_policy(self.root)
+
+    def test_policy_replaced_during_open(self):
+        from unittest.mock import patch
+        path = self.root / "bbr-policy.json"
+        path.write_text(json.dumps(self.policy), encoding="utf-8")
+        path.chmod(0o600)
+        replacement = self.root / "replacement"
+        replacement.write_text(json.dumps(dict(self.policy, publisher_id=999)), encoding="utf-8")
+        replacement.chmod(0o600)
+        original = Path.open
+
+        def substituted(instance, *args, **kwargs):
+            if instance == path:
+                os.replace(replacement, path)
+            return original(instance, *args, **kwargs)
+
+        with patch.object(Path, "open", substituted):
+            with self.assertRaisesRegex(ValueError, "changed during open"):
+                bbr_identity.load_policy(self.root)
+
+    def test_policy_posix_permissions(self):
+        if os.name == "nt":
+            self.skipTest("POSIX mode test; Windows ACL requires separate validation")
+        path = self.root / "bbr-policy.json"
+        path.write_text(json.dumps(self.policy), encoding="utf-8")
+        path.chmod(0o644)
+        with self.assertRaises(ValueError):
+            bbr_identity.load_policy(self.root)
+
     def test_linked_custody(self):
         with tempfile.TemporaryDirectory() as outside:
             target = Path(outside) / "sentinel"
