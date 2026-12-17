@@ -108,3 +108,39 @@ class SystemPolicyTests(unittest.TestCase):
     def test_native_apis_reject_non_windows(self):
         with self.assertRaises(ValueError): system.inspect(self.exe)
         with self.assertRaises(ValueError): signature.inspect(self.exe)
+
+
+    def catalog_check(self):
+        return policy.inspect_catalog(self.exe,approved_sha256=self.digest,
+                                      approved_signer_sha256=self.signer)
+
+    def catalog_evidence(self):
+        return dict(signature_verified=True,execution_authorized=False,
+                    signer_sha256=self.signer)
+
+    def test_catalog_policy_success(self):
+        with patch.object(system,"inspect",return_value=self.aliases()), patch.object(policy.catalog,"inspect",return_value=self.catalog_evidence()) as verify:
+            result=self.catalog_check()
+            verify.assert_called_once_with(self.exe,verify_signature=True)
+        self.assertEqual(result["signer_sha256"],self.signer)
+        self.assertIs(result["execution_authorized"],False)
+
+    def test_catalog_policy_rejects_invalid_evidence(self):
+        for key,value in (("signature_verified",False),("signer_sha256","b"*64),
+                          ("execution_authorized",True)):
+            with self.subTest(key=key):
+                evidence=self.catalog_evidence()
+                evidence[key]=value
+                with patch.object(system,"inspect",return_value=self.aliases()), patch.object(policy.catalog,"inspect",return_value=evidence):
+                    with self.assertRaises(ValueError): self.catalog_check()
+
+    def test_catalog_policy_rejects_native_failure(self):
+        with patch.object(system,"inspect",return_value=self.aliases()), patch.object(policy.catalog,"inspect",side_effect=ValueError("catalog trust rejected")):
+            with self.assertRaises(ValueError): self.catalog_check()
+
+    def test_catalog_policy_rejects_binary_drift(self):
+        def changed(*args,**kwargs):
+            self.exe.write_bytes(b"changed")
+            return self.catalog_evidence()
+        with patch.object(system,"inspect",return_value=self.aliases()), patch.object(policy.catalog,"inspect",side_effect=changed):
+            with self.assertRaises(ValueError): self.catalog_check()
