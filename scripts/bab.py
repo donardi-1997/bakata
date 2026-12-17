@@ -499,20 +499,22 @@ def file_lock(path, timeout=60.0):
     path.parent.mkdir(parents=True, exist_ok=True)
     guard = path.with_name(path.name + ".mutex")
     parent_identity = path.parent.lstat()
+
+    def verify_identity(candidate, expected):
+        current = candidate.lstat()
+        if (not os.path.samestat(expected, current)
+                or not candidate.is_dir() or candidate.is_symlink()
+                or getattr(current, "st_file_attributes", 0) & 1024):
+            raise RuntimeError("mutex parent custody changed")
+
     transient_failures = 0
     deadline = time.monotonic() + timeout
     while True:
+        verify_identity(path.parent, parent_identity)
         try:
             guard.mkdir()
-            break
         except FileNotFoundError:
-            # DrvFS can report ENOENT during competing directory removal.
-            # Never recreate custody or treat a failed mkdir as acquisition.
-            current = path.parent.lstat()
-            if (not os.path.samestat(parent_identity, current)
-                    or not path.parent.is_dir() or path.parent.is_symlink()
-                    or getattr(current, "st_file_attributes", 0) & 1024):
-                raise RuntimeError("mutex parent custody changed")
+            verify_identity(path.parent, parent_identity)
             transient_failures += 1
             if transient_failures > 3 or time.monotonic() >= deadline:
                 raise
@@ -521,9 +523,20 @@ def file_lock(path, timeout=60.0):
             if time.monotonic() >= deadline:
                 raise TimeoutError("directory mutex timeout")
             time.sleep(0.05)
+        else:
+            # A successful mkdir is not sufficient if custody changed.
+            # Preserve ambiguous guards for offline recovery.
+            verify_identity(path.parent, parent_identity)
+            guard_identity = guard.lstat()
+            verify_identity(guard, guard_identity)
+            verify_identity(path.parent, parent_identity)
+            break
     try:
         yield
     finally:
+        verify_identity(path.parent, parent_identity)
+        verify_identity(guard, guard_identity)
+        verify_identity(path.parent, parent_identity)
         guard.rmdir()
 
 
