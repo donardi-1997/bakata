@@ -15,9 +15,9 @@ def canonical(payload):
     return json.dumps(payload, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
 
 
-def preview(root, request_id, reply_id, *, full_text=False):
+def preview(root, request_id, reply_id, *, full_text=False, structured=False):
     payload = bbr_export.prepare_reply(root, request_id=request_id,
-                                      reply_id=reply_id, full_text=full_text)["payload"]
+                                      reply_id=reply_id, full_text=full_text, structured=structured)["payload"]
     body = canonical(payload)
     return {"status": "review-required", "body": body, "sha256": hashlib.sha256(body.encode("ascii")).hexdigest()}
 
@@ -58,7 +58,7 @@ def validate_comment(response, *, body, publisher_id, repository, issue_number, 
 
 def publish(root, *, repository, repository_id, issue_number, author_id,
             request_id, reply_id, approved_sha256, now, apply=False,
-            get=bbr_github._get, post=_post, publisher_id=None, full_text=False):
+            get=bbr_github._get, post=_post, publisher_id=None, full_text=False, structured=False):
     if publisher_id is None:
         publisher_id = author_id
     if type(publisher_id) is not int or publisher_id <= 0:
@@ -76,7 +76,7 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
         raise ValueError("transport custody mismatch")
     if receipt.get("digest") != remote["digest"]:
         raise ValueError("request digest mismatch")
-    reviewed = preview(root, request_id, reply_id, full_text=full_text)
+    reviewed = preview(root, request_id, reply_id, full_text=full_text, structured=structured)
     if reviewed["sha256"] != approved_sha256:
         raise ValueError("review digest mismatch")
     if not apply:
@@ -84,7 +84,7 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
     endpoint = f"repos/{repository}/issues/{issue_number}/comments"
     with bab.file_lock(root / ".bbr-export.lock"):
         bbr_fs.check_tree(root)
-        current = preview(root, request_id, reply_id, full_text=full_text)
+        current = preview(root, request_id, reply_id, full_text=full_text, structured=structured)
         if current != reviewed:
             raise ValueError("review changed under lock")
         intent = root / "bbr-exports" / (reply_id + ".json")
@@ -92,6 +92,8 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
                   "request_id": request_id, "reply_id": reply_id,
                   "publisher_id": publisher_id,
                   "sha256": approved_sha256}
+        if structured is True:
+            record["structured"] = True
         if full_text is True:
             record["full_text"] = True
         if intent.exists():
