@@ -11,6 +11,7 @@ import bbr
 import bbr_github
 import bbr_publish
 import bbr_reconcile
+import bbr_identity
 
 
 def main(argv=None):
@@ -45,6 +46,12 @@ def main(argv=None):
             raise ValueError("existing BAB root required")
         for agent in ("A0", "A2"):
             bab.validate_agent(agent, root)
+        policy = bbr_identity.load_policy(root)
+        for key in ("repository", "repository_id", "author_id", "publisher_id"):
+            if hasattr(args, key) and getattr(args, key) != policy[key]:
+                raise ValueError("CLI identity differs from provisioned policy")
+        if args.command in ("receive", "publish", "reconcile"):
+            bbr_identity.authenticate(policy)
         now = datetime.now(timezone.utc)
         if args.command == "doctor":
             result = {"status": "local-registry-valid",
@@ -68,7 +75,8 @@ def main(argv=None):
                 root, repository=args.repository, repository_id=args.repository_id,
                 issue_number=args.issue, author_id=args.author_id,
                 request_id=args.request_id, reply_id=args.reply_id,
-                approved_sha256=args.approved_sha256, now=now, apply=args.apply)
+                approved_sha256=args.approved_sha256, now=now, apply=args.apply,
+                publisher_id=policy["publisher_id"])
         status = result["status"]
         print(json.dumps(result, ensure_ascii=True, sort_keys=True))
         return 2 if status == "reconciliation-required" else 0
