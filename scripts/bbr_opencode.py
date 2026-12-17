@@ -10,6 +10,7 @@ import uuid
 
 import bab
 import bbr_fs
+import bbr
 import bbr_identity
 
 
@@ -22,7 +23,7 @@ def bbr_unique(pairs):
     return result
 
 
-def require_idle(cli, session):
+def require_idle(cli, session, agent="A2"):
     """Check observed v2.4.5 session timestamps; not an atomic reservation."""
     result = subprocess.run(
         [str(cli), "api", "session.list"],
@@ -37,7 +38,7 @@ def require_idle(cli, session):
         raise ValueError("session not uniquely present")
     status = matches[0]
     times = status.get("time")
-    if (status.get("title") != "A2" or status.get("parentID")
+    if (status.get("title") != agent or status.get("parentID")
             or status.get("outcome") != "succeeded" or not isinstance(times, dict)
             or type(times.get("busy")) is not int or type(times.get("idle")) is not int
             or not 0 < times["busy"] < times["idle"]):
@@ -45,7 +46,9 @@ def require_idle(cli, session):
 
 
 
-def dispatch(root, request_id, *, cli, session, model, apply=False):
+def dispatch(root, request_id, *, cli, session, model, apply=False, agent="A2"):
+    if agent not in bbr.REMOTE_AGENTS:
+        raise ValueError("unsupported agent")
     root = bab.validate_root(bbr_fs.check_tree(Path(root)))
     bbr_identity.load_policy(root)
     if str(uuid.UUID(request_id)) != request_id:
@@ -62,10 +65,10 @@ def dispatch(root, request_id, *, cli, session, model, apply=False):
         return {"status": "stopped"}
     receipt = root / "bbr-receipts" / (request_id + ".json")
     record = json.loads(receipt.read_text(encoding="utf-8"))
-    message = bab.find_message(root, "A2", request_id)
+    message = bab.find_message(root, agent, request_id)
     if (record.get("schema") != "bakata-bbr-receipt-v1"
             or record.get("id") != request_id or not message
-            or message["sender"] != "A0" or message["recipient"] != "A2"
+            or message["sender"] != "A0" or message["recipient"] != agent
             or message["type"] != "request"):
         raise ValueError("missing imported request")
     intent = root / "bbr-dispatch" / (request_id + ".json")
@@ -76,7 +79,7 @@ def dispatch(root, request_id, *, cli, session, model, apply=False):
     if sys.platform != "win32":
         raise ValueError("native Windows required")
     # Require explicit local approval; this is not a provider pricing guarantee.
-    approval = bbr_fs.check_path(root / "bbr-model-approval.json")
+    approval = bbr_fs.check_path(root / ("bbr-model-approval.json" if agent == "A2" else "bbr-model-approval-" + agent + ".json"))
     if approval.stat().st_size > 4096:
         raise ValueError("oversized model approval")
     grant = json.loads(approval.read_text(encoding="utf-8"), object_pairs_hook=bbr_unique)
@@ -98,12 +101,12 @@ def dispatch(root, request_id, *, cli, session, model, apply=False):
             return {"status": "stopped"}
         if intent.exists():
             return {"status": "already-attempted", "id": request_id}
-        require_idle(cli, session)
+        require_idle(cli, session, agent)
         if datetime.now(timezone.utc) >= bab.parse_timestamp(grant["expires_at"]):
             raise ValueError("model approval expired")
         bab.publish_json(intent, {"id": request_id, "session": session, "model": model})
-        prompt = ("Consulta BAB como A2. Procesa exclusivamente la solicitud A0 "
-                  + request_id + ". No reanudes otros goals. Responde por BAB con correlacion y referencia.")
+        prompt = ("Consulta BAB como " + agent + ". Procesa exclusivamente la solicitud A0 "
+                  + request_id + ". No reanudes otros goals. No uses subagentes ni modelos premium. Responde por BAB con correlacion y referencia.")
         if (root / "bbr.stop").exists():
             return {"status": "stopped-after-intent", "id": request_id}
         result = subprocess.run([str(cli), "run", "--session", session, "--model", model,
@@ -120,11 +123,12 @@ def main():
     p.add_argument("--cli", required=True)
     p.add_argument("--session", required=True)
     p.add_argument("--model", required=True)
+    p.add_argument("--agent", choices=sorted(bbr.REMOTE_AGENTS), default="A2")
     p.add_argument("--apply", action="store_true")
     a = p.parse_args()
     try:
         result = dispatch(a.root, a.request_id, cli=a.cli, session=a.session,
-                          model=a.model, apply=a.apply)
+                          model=a.model, apply=a.apply, agent=a.agent)
         print(json.dumps(result))
         return 2 if result["status"] == "unconfirmed" else 0
     except (ValueError, OSError, subprocess.SubprocessError, bab.BabError,
