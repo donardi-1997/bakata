@@ -1,4 +1,5 @@
 """Recover export receipts from exact remote comment evidence."""
+from datetime import datetime, timezone
 import json
 import re
 from pathlib import Path
@@ -10,7 +11,8 @@ import bbr_publish
 
 
 def reconcile(root, *, repository, repository_id, reply_id, publisher_id,
-              apply=False, get=bbr_github._get):
+              apply=False, get=bbr_github._get, now=None):
+    now = now or datetime.now(timezone.utc)
     root = bab.validate_root(bbr_fs.check_tree(Path(root)))
     if not isinstance(reply_id, str) or not bab.MESSAGE_ID.fullmatch(reply_id):
         raise ValueError("invalid reply identifier")
@@ -27,6 +29,7 @@ def reconcile(root, *, repository, repository_id, reply_id, publisher_id,
         raise ValueError("export identity mismatch")
     if type(record.get("publisher_id")) is not int or record["publisher_id"] != publisher_id:
         raise ValueError("publisher custody mismatch")
+    started = bab.parse_timestamp(record["started_at"])
     issue = record["issue_number"]
     if type(issue) is not int or issue <= 0:
         raise ValueError("invalid issue")
@@ -55,7 +58,7 @@ def reconcile(root, *, repository, repository_id, reply_id, publisher_id,
                 continue
             bbr_publish.validate_comment(comment, body=reviewed["body"],
                                          publisher_id=publisher_id, repository=repository,
-                                         issue_number=issue)
+                                         issue_number=issue, not_before=started, now=now)
             matches.append(cid)
         if len(comments) < 100:
             break
