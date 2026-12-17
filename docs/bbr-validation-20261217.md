@@ -47,3 +47,7 @@ Operator supplied terminal output for detached HEAD `169f927d9a8cc1be8404bd83c3d
 - WSL: 43 discovered, 43 passed, 0 skipped/failures/errors, 4.311 s, exit 0.
 - Windows skips: symlink creation unavailable, POSIX mode test, WSL-only branch. All three passed in WSL.
 - ACL subprocess tests use simulated reports; actual NTFS ACL acceptance remains unverified. WSL operational identity remains prohibited. Cross-OS stress must be repeated on this candidate. BCI integration and authoritative gate remain unexecuted. No Full CI or operational authorization.
+
+## BBR-55 cross-OS revalidation
+
+Operator terminal output following BBR-54 checkout of `169f927d9a8cc1be8404bd83c3db0fd61ddcedbb`: `py -3 scripts/bbr_cross_os_probe.py` reported 20/20 import and 20/20 publish rounds, final PASS 40/40. Synthetic concurrency evidence only; actual ACL and operational identity remain unverified. No Full CI.
