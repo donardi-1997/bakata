@@ -63,7 +63,7 @@ class BbrTests(unittest.TestCase):
         self.assertEqual(len(bab.read_inbox(self.root, "A2")[0]), 1)
 
     def test_reject_invalid_fields(self):
-        for key, value in [("sender", "A1"), ("recipient", "A3"),
+        for key, value in [("sender", "A1"), ("recipient", "A6"),
                            ("id", "bad"), ("content", []),
                            ("expires_at", "2026-12-17T11:30:00Z"),
                            ("created_at", "2026-12-17T12:30:00Z"),
@@ -76,6 +76,17 @@ class BbrTests(unittest.TestCase):
                         self.receive(False)
                 finally:
                     self.value[key] = old
+
+    def test_multiagent_routes(self):
+        for agent in ("A1", "A3", "A4", "A5"):
+            with self.subTest(agent=agent):
+                bab.add_agent(self.root, agent)
+                self.value["recipient"] = agent
+                import uuid
+                self.value["id"] = str(uuid.uuid4())
+                self.assertEqual(self.receive()["status"], "imported")
+                self.assertEqual(len(bab.read_inbox(self.root, agent)[0]), 1)
+        self.assertEqual(bab.read_inbox(self.root, "A2")[0], [])
 
     def test_concurrent_import(self):
         from concurrent.futures import ThreadPoolExecutor
