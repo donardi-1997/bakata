@@ -391,22 +391,73 @@ def _publish_json_posix(target, payload):
             os.close(fd)
 
 
+@contextlib.contextmanager
+def _pin_windows_directory(directory):
+    """Hold each ancestor open without delete sharing; reject reparse points."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_handle = kernel.CreateFileW
+    open_handle.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                            wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                            wintypes.HANDLE]
+    open_handle.restype = wintypes.HANDLE
+    close_handle = kernel.CloseHandle
+    close_handle.argtypes = [wintypes.HANDLE]
+    close_handle.restype = wintypes.BOOL
+
+    class TagInfo(ctypes.Structure):
+        _fields_ = [("attributes", wintypes.DWORD), ("tag", wintypes.DWORD)]
+
+    get_info = kernel.GetFileInformationByHandleEx
+    get_info.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    get_info.restype = wintypes.BOOL
+    invalid = ctypes.c_void_p(-1).value
+    directory = Path(os.path.abspath(directory))
+    handles = []
+    try:
+        for part in (*reversed(directory.parents), directory):
+            if part != Path(part.anchor):
+                try:
+                    part.mkdir()
+                except FileExistsError:
+                    pass
+            handle = open_handle(str(part), 0x80, 3, None, 3,
+                                 0x02200000, None)
+            if handle == invalid:
+                raise ctypes.WinError(ctypes.get_last_error())
+            handles.append(handle)
+            info = TagInfo()
+            if not get_info(handle, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if not info.attributes & 0x10 or info.attributes & 0x400:
+                raise ValueError("linked or invalid custody directory")
+        yield
+    finally:
+        for handle in reversed(handles):
+            close_handle(handle)
+
+
 def publish_json(target, payload):
     """Atomic publish that never overwrites an existing message."""
     if os.name == "posix":
         return _publish_json_posix(target, payload)
-    target = Path(target)
-    temp = _write_temp(target.parent, payload)
-    try:
-        # A failed hardlink must never degrade to a check-then-replace race.
-        # Unsupported filesystems fail closed; no partially visible target.
+    target = Path(os.path.abspath(target))
+    if os.name != "nt":
+        raise OSError("unsupported atomic publication platform")
+    with _pin_windows_directory(target.parent):
+        temp = _write_temp(target.parent, payload)
         try:
-            os.link(temp, target)
-        except FileExistsError:
-            raise FileExistsError(f"refusing to overwrite {target}") from None
-    finally:
-        with contextlib.suppress(OSError):
-            temp.unlink()
+            # A failed hardlink must never degrade to a check-then-replace race.
+            # Unsupported filesystems fail closed; no partially visible target.
+            try:
+                os.link(temp, target)
+            except FileExistsError:
+                raise FileExistsError(f"refusing to overwrite {target}") from None
+        finally:
+            with contextlib.suppress(OSError):
+                temp.unlink()
 
 
 def write_json_atomic(target, payload):
