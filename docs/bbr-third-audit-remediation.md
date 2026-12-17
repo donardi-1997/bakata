@@ -1,0 +1,15 @@
+# Third audit remediation
+
+Audited SHA: 40104cd9b8444d555815eb93f6da91b12c0fd8f8. Operator-provided independent summary: NOT APPROVED for integration. Full report and probe are retained on operator machine, not independently inspected here.
+
+BBR-RACE-01 OPEN: parent replaced immediately before successful guard.mkdir; acquisition and release occurred in replacement directory. Existing identity validation only handles ENOENT.
+BBR-FS-01 PARTIAL: POSIX moved-directory probe on DrvFS failed closed with ENXIO; neither exploitation nor immunity established.
+
+Acceptance gates:
+- Validate parent identity on successful acquisition before yielding; reject replacement, links and reparse points.
+- Do not remove a guard through an unverified replacement path; preserve ambiguous custody for offline recovery.
+- Test successful mkdir after parent swap, swap before release, unchanged parent, ENOENT retry, and existing guard.
+- Assess native POSIX dirfd movement and Windows directory pinning separately; document cooperative trusted-writer boundary.
+- Review full auditor report before final disposition of all findings.
+
+Independent evidence reported: 200/200 stress, Windows 55 pass/3 skip, WSL 57 pass/1 skip, BCI fast exit 0, 88 required steps/eight lanes. No Full CI, real transport, live BAB or production activity. Effective ACL and real identity/permissions remain operational gates.
