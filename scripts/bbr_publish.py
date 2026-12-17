@@ -94,6 +94,8 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
                   "sha256": approved_sha256}
         if intent.exists():
             previous = json.loads(intent.read_text(encoding="utf-8"))
+            if not isinstance(previous, dict) or not isinstance(previous.get("started_at"), str):
+                raise ValueError("legacy or invalid export intent; manual custody review required")
             started = bab.parse_timestamp(previous["started_at"])
             if started > now + timedelta(seconds=60):
                 raise ValueError("future export intent")
