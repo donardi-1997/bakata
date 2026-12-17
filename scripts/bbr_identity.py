@@ -3,12 +3,31 @@ import json
 import re
 import stat
 import os
+import subprocess
+from pathlib import Path
 
 import bbr_github
 import bbr_fs
 
 
+def verify_windows_acl(root):
+    script = Path(__file__).resolve().with_name("bbr_acl_probe.ps1")
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+         str(script), "-Root", str(root)],
+        capture_output=True, timeout=30, check=False)
+    if result.returncode != 0:
+        raise ValueError("Windows identity ACL preflight blocked")
+    report = json.loads(result.stdout.decode("utf-8-sig"))
+    if (not isinstance(report, dict) or report.get("status") != "acl-preflight-pass"
+            or report.get("findings") != [] or type(report.get("checked")) is not int
+            or report["checked"] < 2):
+        raise ValueError("invalid Windows ACL preflight evidence")
+
+
 def load_policy(root):
+    if os.name == "nt":
+        verify_windows_acl(root)
     path = root / "bbr-policy.json"
     bbr_fs.check_path(path)
     info = path.lstat()
