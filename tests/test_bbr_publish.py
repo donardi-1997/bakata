@@ -1,5 +1,6 @@
 """Offline publication and reconciliation regression tests."""
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
 import unittest
@@ -72,6 +73,25 @@ class PublicationTests(unittest.TestCase):
     def test_success_and_replay(self):
         self.assertEqual(self.publish()["status"], "published")
         self.assertEqual(self.publish()["status"], "already-published")
+        self.assertEqual(self.posts, 1)
+
+    def test_expired_request_keeps_reply_custody(self):
+        # The A0 envelope expired (2026-12-17T13:00Z) but the reply was still
+        # owed: the historical read lets it be published exactly once.
+        expired_now = datetime(2026, 12, 18, 12, tzinfo=timezone.utc)
+        self.fixture.now = expired_now
+        stamp = expired_now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        def post(endpoint, body):
+            self.posts += 1
+            comment = dict(id=791, body=body, user={"id": 456, "type": "User"},
+                           created_at=stamp, updated_at=stamp,
+                           issue_url="https://api.github.com/repos/example/bus/issues/1")
+            self.comments.append(comment)
+            return comment
+
+        self.assertEqual(self.publish(post=post)["status"], "published")
+        self.assertEqual(self.publish(post=post)["status"], "already-published")
         self.assertEqual(self.posts, 1)
 
     def test_ambiguous_post(self):
