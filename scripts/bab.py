@@ -498,11 +498,25 @@ def file_lock(path, timeout=60.0):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     guard = path.with_name(path.name + ".mutex")
+    parent_identity = path.parent.lstat()
+    transient_failures = 0
     deadline = time.monotonic() + timeout
     while True:
         try:
             guard.mkdir()
             break
+        except FileNotFoundError:
+            # DrvFS can report ENOENT during competing directory removal.
+            # Never recreate custody or treat a failed mkdir as acquisition.
+            current = path.parent.lstat()
+            if (not os.path.samestat(parent_identity, current)
+                    or not path.parent.is_dir() or path.parent.is_symlink()
+                    or getattr(current, "st_file_attributes", 0) & 1024):
+                raise RuntimeError("mutex parent custody changed")
+            transient_failures += 1
+            if transient_failures > 3 or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
         except FileExistsError:
             if time.monotonic() >= deadline:
                 raise TimeoutError("directory mutex timeout")
