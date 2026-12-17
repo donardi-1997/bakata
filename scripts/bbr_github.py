@@ -36,13 +36,17 @@ def read_request(repository, issue_number, *, repository_id, author_id, now, get
         raise ValueError("invalid numeric identity")
     endpoint = "repos/" + repository
     repo = get(endpoint)
-    if (repo.get("id") != repository_id or repo.get("private") is not True
+    if (type(repo) is not dict or type(repo.get("id")) is not int
+            or repo.get("id") != repository_id or repo.get("private") is not True
             or repo.get("full_name", "").lower() != repository.lower()):
         raise ValueError("repository identity or privacy mismatch")
     issue = get(endpoint + "/issues/" + str(issue_number))
+    if type(issue) is not dict:
+        raise ValueError("invalid issue response")
     user = issue.get("user") or {}
-    if (issue.get("number") != issue_number or "pull_request" in issue
+    if (type(issue.get("number")) is not int or issue.get("number") != issue_number or "pull_request" in issue
             or issue.get("state") != "open"
+            or type(user) is not dict or type(user.get("id")) is not int
             or user.get("id") != author_id or user.get("type") != "User"
             or issue.get("repository_url") != "https://api.github.com/" + endpoint):
         raise ValueError("issue identity mismatch")
