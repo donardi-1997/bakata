@@ -1,16 +1,19 @@
 """Read-only catalog discovery; membership candidates are not signature proof."""
 import ctypes as c
 from ctypes import wintypes as w
-import msvcrt
+import uuid
+import bab_system_signature as signature
+import bbr_fs
 import os
 import bab_system_powershell as system
 
 class CATALOG_INFO(c.Structure):
     _fields_=[("cbStruct",w.DWORD),("wszCatalogFile",w.WCHAR*260)]
 
-def inspect(path):
+def inspect(path, *, verify_signature=False):
     if os.name!="nt":
         raise ValueError("native Windows required")
+    import msvcrt
     before=system.inspect(path)
     dll=c.WinDLL("wintrust",use_last_error=True)
     acquire=dll.CryptCATAdminAcquireContext2
@@ -54,6 +57,8 @@ def inspect(path):
                 candidate=record.wszCatalogFile
                 if not candidate:
                     raise ValueError("empty catalog path")
+                if verify_signature:
+                    fingerprint = verify_member(path, candidate, raw, size.value, handle, admin)
             finally:
                 release(admin,catalog,0)
     finally:
@@ -61,5 +66,47 @@ def inspect(path):
     if system.inspect(path)!=before:
         raise ValueError("system aliases changed")
     return {"status":"catalog-candidate-discovered","catalog":candidate,
-            "member_hash":bytes(raw).hex(),"signature_verified":False,
+            "member_hash":bytes(raw).hex(),"signature_verified":verify_signature,
+            "signer_sha256":fingerprint if verify_signature else None,
             "execution_authorized":False}
+
+
+class CATALOG_MEMBER(c.Structure):
+    _fields_=[("cbStruct",w.DWORD),("dwCatalogVersion",w.DWORD),
+              ("pcwszCatalogFilePath",w.LPCWSTR),("pcwszMemberTag",w.LPCWSTR),
+              ("pcwszMemberFilePath",w.LPCWSTR),("hMemberFile",w.HANDLE),
+              ("pbCalculatedFileHash",c.POINTER(c.c_ubyte)),
+              ("cbCalculatedFileHash",w.DWORD),("pcCatalogContext",c.c_void_p),
+              ("hCatAdmin",w.HANDLE)]
+
+def verify_member(path, catalog, raw, size, handle, admin):
+    catalog=bbr_fs.check_path(catalog)
+    member=CATALOG_MEMBER()
+    member.cbStruct=c.sizeof(member)
+    member.pcwszCatalogFilePath=str(catalog)
+    member.pcwszMemberTag=bytes(raw).hex().upper()
+    member.pcwszMemberFilePath=str(path)
+    member.hMemberFile=handle
+    member.pbCalculatedFileHash=c.cast(raw,c.POINTER(c.c_ubyte))
+    member.cbCalculatedFileHash=size
+    member.hCatAdmin=admin
+    action=signature.GUID.from_buffer_copy(uuid.UUID("00aac56b-cd44-11d0-8cc2-00c04fc295ee").bytes_le)
+    data=signature.TRUST_DATA()
+    data.cbStruct=c.sizeof(data)
+    data.dwUIChoice=2
+    data.fdwRevocationChecks=1
+    data.dwUnionChoice=2
+    data.pFile=c.cast(c.pointer(member),c.POINTER(signature.FILE_INFO))
+    data.dwStateAction=1
+    data.dwProvFlags=0x1000|0x80
+    verify=c.WinDLL("wintrust",use_last_error=True).WinVerifyTrust
+    verify.argtypes=[w.HWND,c.POINTER(signature.GUID),c.POINTER(signature.TRUST_DATA)]
+    verify.restype=w.LONG
+    try:
+        result=verify(w.HWND(-1),c.byref(action),c.byref(data))
+        if result!=0:
+            raise ValueError("catalog trust rejected: 0x%08x"%(result&0xffffffff))
+        return signature.signer_digest(data.hWVTStateData)
+    finally:
+        data.dwStateAction=2
+        verify(w.HWND(-1),c.byref(action),c.byref(data))
