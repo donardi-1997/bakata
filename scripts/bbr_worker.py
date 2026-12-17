@@ -1,0 +1,92 @@
+"""Supervised BBR worker: bounded cycles, explicit dispatch, reviewed text only."""
+import argparse
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sys
+import time
+
+import bab
+import bbr_discover
+import bbr_fs
+import bbr_identity
+import bbr_opencode
+import bbr_publish
+
+
+def cycle(root, *, cli, session, model, apply=False):
+    root = bab.validate_root(bbr_fs.check_tree(Path(root)))
+    if (root / "bbr.stop").exists():
+        return {"status": "stopped"}
+    policy = bbr_identity.load_policy(root)
+    scan = bbr_discover.discover(root, apply=apply)
+    if scan["status"] != "scan-complete":
+        return scan
+    results = []
+    for item in scan["results"]:
+        if (root / "bbr.stop").exists():
+            break
+        if item["status"] not in ("imported", "already-imported"):
+            continue
+        rid = item["id"]
+        messages, invalid = bab.read_inbox(root, "A0", include_acked=True)
+        if invalid:
+            raise ValueError("invalid A0 mailbox")
+        replies = [m for m in messages if m["sender"] == "A2"
+                   and m["recipient"] == "A0" and m["type"] in ("response", "blocker", "handoff")
+                   and rid in m["references"]]
+        if not replies:
+            result = bbr_opencode.dispatch(root, rid, cli=cli, session=session,
+                                          model=model, apply=False)
+            results.append({"request": rid, "dispatch": result["status"]})
+            # A worker must not launch a model until session-idle and free-model
+            # checks are implemented. The explicit adapter remains separate.
+            continue
+        for reply in replies:
+            if (root / "bbr.stop").exists():
+                break
+            reply_id = reply["id"]
+            reviewed = bbr_publish.preview(root, rid, reply_id)
+            result = bbr_publish.publish(
+                root, repository=policy["repository"], repository_id=policy["repository_id"],
+                author_id=policy["author_id"], publisher_id=policy["publisher_id"],
+                issue_number=item["issue"], request_id=rid, reply_id=reply_id,
+                approved_sha256=reviewed["sha256"], now=datetime.now(timezone.utc),
+                apply=False)
+            # No self-approval of remote writes, including fixed status, yet.
+            results.append({"request": rid, "reply": reply_id, "export": result["status"],
+                            "sha256": reviewed["sha256"]})
+    return {"status": "cycle-complete", "scan": scan, "results": results}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--root", required=True)
+    p.add_argument("--cli", required=True)
+    p.add_argument("--session", required=True)
+    p.add_argument("--model", required=True)
+    p.add_argument("--apply-import", action="store_true")
+    p.add_argument("--cycles", type=int, default=1)
+    p.add_argument("--interval", type=int, default=60)
+    a = p.parse_args()
+    if not 1 <= a.cycles <= 60 or not 30 <= a.interval <= 3600:
+        p.error("bounded cycles and interval required")
+    if a.apply_import and sys.platform != "win32":
+        p.error("native Windows required")
+    try:
+        for i in range(a.cycles):
+            result = cycle(a.root, cli=a.cli, session=a.session, model=a.model,
+                           apply=a.apply_import)
+            print(json.dumps(result), flush=True)
+            if result["status"] == "stopped" or (Path(a.root) / "bbr.stop").exists():
+                break
+            if i + 1 < a.cycles:
+                time.sleep(a.interval)
+        return 0
+    except Exception:
+        print(json.dumps({"status": "blocked"}), flush=True)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
