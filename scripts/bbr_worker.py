@@ -1,6 +1,6 @@
 """Supervised BBR worker: bounded cycles, explicit dispatch, reviewed text only."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import subprocess
 from datetime import datetime, timezone
 import json
@@ -42,7 +42,7 @@ def session_route(root, agent, session, model):
     return (route["session"], route["model"]) if route else None
 
 
-def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, publish_status=False, publish_reviewed=False, publish_structured=False):
+def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, publish_status=False, publish_reviewed=False, publish_structured=False, export_only=False):
     root = bab.validate_root(bbr_fs.check_tree(Path(root)))
     if (root / "bbr.stop").exists():
         return {"status": "stopped"}
@@ -69,6 +69,8 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
                    and m["recipient"] == "A0" and m["type"] in ("response", "blocker", "handoff")
                    and rid in m["references"]]
         if not replies:
+            if export_only:
+                continue
             route = session_route(root, agent, session, model)
             if route is None:
                 results.append({"request": rid, "agent": agent, "dispatch": "session-unconfigured"})
@@ -137,8 +139,24 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
     if pending and not (root / "bbr.stop").exists():
         with ThreadPoolExecutor(max_workers=5) as pool:
             futures = [pool.submit(run_dispatch, job) for job in pending]
-            for future in as_completed(futures):
-                results.append(future.result())
+            outstanding = set(futures)
+            while outstanding:
+                done, outstanding = wait(outstanding, timeout=15, return_when=FIRST_COMPLETED)
+                for future in done:
+                    results.append(future.result())
+                if not (root / "bbr.stop").exists():
+                    try:
+                        # Only the supervisor publishes; never start another dispatch here.
+                        publication = cycle(root, cli=cli, session=session, model=model,
+                                            apply=True, dispatch_enabled=False,
+                                            publish_status=publish_status,
+                                            publish_reviewed=publish_reviewed,
+                                            publish_structured=publish_structured,
+                                            export_only=True)
+                        results.extend(item for item in publication.get("results", [])
+                                       if "export" in item and item["export"] != "existing-intent")
+                    except (ValueError, OSError, subprocess.SubprocessError, bab.BabError, RuntimeError) as exc:
+                        results.append({"export": "publication-blocked", "error_type": type(exc).__name__})
     return {"status": "cycle-complete", "scan": scan, "results": results}
 
 
