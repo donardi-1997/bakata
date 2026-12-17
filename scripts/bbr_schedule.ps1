@@ -5,6 +5,9 @@ param(
     [Parameter(Mandatory)][string]$Python,
     [Parameter(Mandatory)][string]$Session,
     [Parameter(Mandatory)][string]$Model,
+    [switch]$EnableDispatch,
+    [switch]$PublishStructured,
+    [switch]$Replace,
     [switch]$Install
 )
 $ErrorActionPreference = 'Stop'
@@ -20,21 +23,28 @@ if ($Session -notmatch '^ses_[A-Za-z0-9]+$' -or $Model -notmatch '^[A-Za-z0-9_.-
 }
 $name = 'Bakata-BBR-MVP'
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-$args = '--root "{0}" --cli "{1}" --session "{2}" --model "{3}" --apply-import' -f $Root,$cli,$Session,$Model
-$action = New-ScheduledTaskAction -Execute $Python -Argument ('"{0}" {1}' -f $worker,$args) -WorkingDirectory $PSScriptRoot
+$workerArgs = '--root "{0}" --cli "{1}" --session "{2}" --model "{3}" --apply-import' -f $Root,$cli,$Session,$Model
+if ($EnableDispatch) { $workerArgs += ' --enable-dispatch' }
+if ($PublishStructured) { $workerArgs += ' --publish-structured' }
+$action = New-ScheduledTaskAction -Execute $Python -Argument ('"{0}" {1}' -f $worker,$workerArgs) -WorkingDirectory $PSScriptRoot
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $repeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 2)
+$repeat.Repetition.StopAtDurationEnd = $false
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 40)
 $task = New-ScheduledTask -Action $action -Trigger @($trigger,$repeat) -Principal $principal -Settings $settings
 if (-not $Install) {
-    Write-Output 'Preview only: import and review; no model dispatch or publication.'
+    Write-Output ('Preview only: dispatch={0}; structured publication={1}' -f $EnableDispatch,$PublishStructured)
     $task
     return
 }
-if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
-    throw 'Existing task: inspect before replacement'
-}
-if ($PSCmdlet.ShouldProcess($name,'Register import-only scheduled task')) {
-    Register-ScheduledTask -TaskName $name -InputObject $task
+$existing = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+if ($existing -and -not $Replace) { throw 'Existing task: explicit Replace required' }
+if ($existing -and $existing.State -eq 'Running') { throw 'Wait for current cycle to finish' }
+if ($PSCmdlet.ShouldProcess($name,'Register BBR scheduled task')) {
+    if ($existing) {
+        Set-ScheduledTask -TaskName $name -Action $action -Trigger @($trigger,$repeat) -Principal $principal -Settings $settings
+    } else {
+        Register-ScheduledTask -TaskName $name -InputObject $task
+    }
 }
