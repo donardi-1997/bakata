@@ -9,3 +9,7 @@ Cross-OS simultaneous mutex stress, Windows reparse custody, independent review,
 ## Cross-OS follow-up
 
 Operator terminal evidence: bidirectional exclusion and cleanup PASS; synchronized import 20/20 rounds, one imported and one already-imported, one message and one receipt per round. Direct BAB race and abrupt termination remain pending.
+
+## Direct BAB publication
+
+Operator terminal evidence: 20/20 synchronized Windows/WSL rounds, each with one successful publication, one duplicate rejection and exactly one physical message file. Expected UUID and correlation checked; no invalid inbox messages. Abrupt termination recovery remains pending.
