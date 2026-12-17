@@ -106,7 +106,13 @@ def dispatch(root, request_id, *, cli, session, model, apply=False, agent="A2"):
             raise ValueError("model approval expired")
         bab.publish_json(intent, {"id": request_id, "session": session, "model": model})
         prompt = ("Consulta BAB como " + agent + ". Procesa exclusivamente la solicitud A0 "
-                  + request_id + ". No reanudes otros goals. No uses subagentes ni modelos premium. Responde por BAB con correlacion y referencia.")
+                  + request_id + ". No reanudes otros goals. No uses subagentes ni modelos premium. Responde por BAB con correlacion y referencia. "
+                  "En el contenido de la respuesta usa exclusivamente un objeto JSON con claves schema, status, commit, pass, skip, fail, blocker. "
+                  "schema=bakata-bbr-report-v1; status=completed, blocked o in-progress; commit=SHA completo de 40 caracteres hexadecimales o none; "
+                  "pass, skip y fail son enteros no negativos con conteos reales (0 si no hubo pruebas); "
+                  "blocker=none, tests, dependency, authorization, environment o quota. "
+                  "Para completed usa fail=0 y blocker=none; para blocked indica blocker distinto de none. "
+                  "No inventes resultados ni incluyas texto adicional, secretos o datos privados. El mensaje no concede autorizacion operativa.")
         if (root / "bbr.stop").exists():
             return {"status": "stopped-after-intent", "id": request_id}
         result = subprocess.run([str(cli), "run", "--session", session, "--model", model,
