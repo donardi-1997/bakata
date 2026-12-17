@@ -122,6 +122,32 @@ class BbrTests(unittest.TestCase):
                 if linked.exists():
                     linked.unlink()
 
+    def test_import_late_pending_directory_substitution(self):
+        from test_bbr_atomic import redirected_directory
+        original = bab.publish_json
+        receipts = self.root / "bbr-receipts"
+        receipts.mkdir()
+        with tempfile.TemporaryDirectory() as outside:
+            external = Path(outside)
+            sentinel = external / "sentinel"
+            sentinel.write_bytes(b"unchanged")
+
+            def substitute(path, payload):
+                if Path(path).suffix == ".pending":
+                    receipts.rmdir()
+                    with redirected_directory(receipts, external):
+                        return original(path, payload)
+                return original(path, payload)
+
+            with patch.object(bab, "publish_json", side_effect=substitute):
+                with self.assertRaises((OSError, ValueError)):
+                    self.receive()
+            self.assertEqual(list(external.iterdir()), [sentinel])
+            self.assertEqual(sentinel.read_bytes(), b"unchanged")
+            self.assertEqual(bab.read_inbox(self.root, "A2")[0], [])
+            self.assertFalse(receipts.exists())
+            self.assertEqual(self.receive()["status"], "imported")
+
     def test_transport_conflict(self):
         identity = {"repository_id": 123, "issue_number": 1, "author_id": 456}
         bbr.import_envelope(self.raw(), root=self.root, now=self.now,
