@@ -1766,6 +1766,24 @@ class StateTests(unittest.TestCase):
             with local.guard():
                 pass
 
+    def test_state_root_through_redirected_ancestor_is_rejected(self):
+        # A5 HA-NEW-01: an ancestor symlink/junction must never let
+        # LocalState create its custody tree outside the intended root.
+        outside = Path(tempfile.mkdtemp())
+        holder = Path(tempfile.mkdtemp())
+        link = holder / "redirect"
+        if os.name == "posix":
+            link.symlink_to(outside, target_is_directory=True)
+        else:
+            made = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                capture_output=True, text=True)
+            if made.returncode != 0:
+                self.skipTest("junction creation is not permitted")
+        with self.assertRaises(state.StateInvalid):
+            state.LocalState(link / "state")
+        self.assertFalse((outside / "state").exists())
+
     def test_readme_uses_utf8_ellipsis_for_decision_range(self):
         text = (AGENT_DIR / "README.md").read_text(encoding="utf-8")
         self.assertIn("D-E1…D-E7", text)
