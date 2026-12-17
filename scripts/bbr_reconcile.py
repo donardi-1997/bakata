@@ -4,13 +4,14 @@ import re
 from pathlib import Path
 
 import bab
+import bbr_fs
 import bbr_github
 import bbr_publish
 
 
 def reconcile(root, *, repository, repository_id, reply_id, publisher_id,
               apply=False, get=bbr_github._get):
-    root = bab.validate_root(Path(root))
+    root = bab.validate_root(bbr_fs.check_tree(Path(root)))
     if not isinstance(reply_id, str) or not bab.MESSAGE_ID.fullmatch(reply_id):
         raise ValueError("invalid reply identifier")
     if not isinstance(repository, str) or not re.fullmatch(
