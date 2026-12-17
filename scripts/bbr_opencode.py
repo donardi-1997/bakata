@@ -106,7 +106,7 @@ def dispatch(root, request_id, *, cli, session, model, apply=False, agent="A2"):
             raise ValueError("model approval expired")
         bab.publish_json(intent, {"id": request_id, "session": session, "model": model})
         prompt = ("Consulta BAB como " + agent + ". Procesa exclusivamente la solicitud A0 "
-                  + request_id + ". No reanudes otros goals. No uses subagentes ni modelos premium. Responde por BAB con correlacion y referencia. "
+                  + request_id + ". No reanudes otros goals. No uses subagentes ni modelos premium. Responde por BAB a A0: correlation_id igual al de la solicitud y references como lista que contiene el UUID de la solicitud; no basta el asunto. Consulta el protocolo docs/bbr-agent-protocol.md en la rama chatgpt/bbr-mvp si esta disponible. Coordina dependencias por BAB sin esperar activamente; devuelve avance o bloqueo real. "
                   "En el contenido de la respuesta usa exclusivamente un objeto JSON con claves schema, status, commit, pass, skip, fail, blocker. "
                   "schema=bakata-bbr-report-v1; status=completed, blocked o in-progress; commit=SHA completo de 40 caracteres hexadecimales o none; "
                   "pass, skip y fail son enteros no negativos con conteos reales (0 si no hubo pruebas); "
