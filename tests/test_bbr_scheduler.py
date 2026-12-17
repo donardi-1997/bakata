@@ -178,6 +178,51 @@ class WorkerIntegrationTests(unittest.TestCase):
         self.assertEqual(sorted(agent for agent, _ in launches), ["A2", "A4"])
         self.assertEqual(result["launched_count"], 2)
 
+    def test_worker_launcher_uses_the_real_cycle_contract(self):
+        calls = []
+
+        def cycle(root, **kwargs):
+            calls.append((root, kwargs))
+            return {"status": "cycle-complete"}
+
+        launcher = scheduler.worker_launcher(
+            "root", cli="cli", session="ses", model="model", cycle=cycle)
+        self.assertTrue(launcher("A2", "req-1"))
+        self.assertEqual(calls[0][0], "root")
+        self.assertTrue(calls[0][1]["apply"])
+        self.assertTrue(calls[0][1]["dispatch_enabled"])
+        self.assertTrue(calls[0][1]["publish_structured"])
+
+    def test_worker_launcher_reports_non_complete_cycle(self):
+        for result in ({"status": "stopped"}, {}, None, {"status": 7}):
+            launcher = scheduler.worker_launcher(
+                "root", cli="cli", session="ses", model="model",
+                cycle=lambda root, **kwargs: result)
+            if not isinstance(result, dict) or not isinstance(result.get("status"), str):
+                with self.assertRaises(ValueError):
+                    launcher("A2", "req-1")
+            else:
+                self.assertFalse(launcher("A2", "req-1"))
+
+    def test_launcher_errors_are_isolated_per_agent(self):
+        self.deliver(REQ_A2, "A2")
+        self.deliver(REQ_A4, "A4")
+        launched = []
+
+        def launcher(agent, request_id):
+            if agent == "A2":
+                raise RuntimeError("synthetic agent crash")
+            launched.append(agent)
+            return True
+
+        result = scheduler.serve_worker(
+            self.root, launcher=launcher, stop=lambda: False, passes=1,
+            sleep=lambda seconds: None)
+        self.assertEqual(launched, ["A4"])
+        self.assertEqual(result["errors"], [{"agent": "A2", "request_id": REQ_A2,
+                                             "error": "RuntimeError"}])
+        self.assertEqual(result["launched_count"], 1)
+
     def test_serve_worker_respects_stop(self):
         self.deliver(REQ_A2, "A2")
         launches = []

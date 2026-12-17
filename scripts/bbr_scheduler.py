@@ -87,6 +87,7 @@ def serve(root, *, state, launch, stop, passes, sleep,
         if not callable(callable_value):
             raise ValueError("Scheduler dependency must be callable: " + name)
     launched = []
+    errors = []
     seen = set()
     passes_run = 0
     stopped = False
@@ -102,7 +103,14 @@ def serve(root, *, state, launch, stop, passes, sleep,
                 break
             if item["request_id"] in seen:
                 continue
-            if launch(item["agent"], item["request_id"]):
+            try:
+                accepted = launch(item["agent"], item["request_id"])
+            except Exception as exc:  # one agent must never stop the others
+                errors.append({"agent": item["agent"],
+                               "request_id": item["request_id"],
+                               "error": type(exc).__name__})
+                continue
+            if accepted:
                 seen.add(item["request_id"])
                 launched.append(dict(item))
         passes_run += 1
@@ -111,7 +119,29 @@ def serve(root, *, state, launch, stop, passes, sleep,
         sleep(interval)
     return {"status": "stopped" if stopped else "bounded",
             "passes": passes_run, "launched": launched,
-            "launched_count": len(launched)}
+            "launched_count": len(launched), "errors": errors}
+
+
+def worker_launcher(root, *, cli, session, model, cycle=None):
+    """Adapter that uses the real ``bbr_worker.cycle`` as the launch callable.
+
+    The cycle keeps its own custody and one-launch-per-pass rule; this adapter
+    only reports whether the cycle completed. It never publishes by itself
+    (export stays independent) and never replaces the installed Worker.
+    """
+    if cycle is None:
+        import bbr_worker
+        cycle = bbr_worker.cycle
+
+    def launch(agent, request_id):
+        result = cycle(root, cli=cli, session=session, model=model,
+                       apply=True, dispatch_enabled=True,
+                       publish_structured=True)
+        if not isinstance(result, dict) or not isinstance(result.get("status"), str):
+            raise ValueError("Unexpected worker cycle result")
+        return result["status"] == "cycle-complete"
+
+    return launch
 
 
 def worker_state(root, *, running=None):
