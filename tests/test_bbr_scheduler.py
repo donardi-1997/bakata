@@ -189,18 +189,39 @@ class WorkerIntegrationTests(unittest.TestCase):
             calls.append((root, request_id, kwargs))
             return {"status": "process-exited"}
 
+        routes = {"A2": ("ses-a2", "model-a2"), "A5": ("ses-a5", "model-a5")}
         launcher = scheduler.worker_launcher(
-            "root", cli="cli", session="ses", model="model", dispatch=dispatch)
+            "root", cli="cli", session_routes=routes, dispatch=dispatch)
         self.assertTrue(launcher("A2", "req-1"))
+        self.assertTrue(launcher("A5", "req-5"))
         self.assertEqual(calls[0][0], "root")
         self.assertEqual(calls[0][1], "req-1")
         self.assertEqual(calls[0][2]["agent"], "A2")
+        self.assertEqual((calls[0][2]["session"], calls[0][2]["model"]), ("ses-a2", "model-a2"))
+        self.assertEqual((calls[1][2]["session"], calls[1][2]["model"]), ("ses-a5", "model-a5"))
         self.assertTrue(calls[0][2]["apply"])
+        with self.assertRaises(ValueError):
+            launcher("A3", "req-3")
+
+    def test_session_routes_file_is_loaded_fail_closed(self):
+        import json as json_module
+        self.deliver(REQ_A2, "A2")
+        routes_path = self.root / "bbr-sessions.json"
+        routes_path.write_text(json_module.dumps({"A2": ["ses-a2", "model-a2"]}), encoding="utf-8")
+        self.assertEqual(scheduler.load_session_routes(self.root), {"A2": ("ses-a2", "model-a2")})
+        for bad in ('{"A2": ["only-one"]}', '{"X9": ["s", "m"]}', "not-json{",
+                    '{"A2": ["s", "m"], "A2": ["s2", "m2"]}', "{}"):
+            routes_path.write_text(bad, encoding="utf-8")
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                scheduler.load_session_routes(self.root)
+        routes_path.unlink()
+        with self.assertRaises(ValueError):
+            scheduler.load_session_routes(self.root)
 
     def test_worker_launcher_reports_non_dispatched_status(self):
         for result in ({"status": "stopped"}, {"status": "already-attempted"}, {}, None, {"status": 7}):
             launcher = scheduler.worker_launcher(
-                "root", cli="cli", session="ses", model="model",
+                "root", cli="cli", session_routes={"A2": ("ses", "model")},
                 dispatch=lambda root, request_id, **kwargs: result)
             if not isinstance(result, dict) or not isinstance(result.get("status"), str):
                 with self.assertRaises(ValueError):

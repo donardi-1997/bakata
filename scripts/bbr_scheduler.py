@@ -146,19 +146,54 @@ def serve(root, *, state, launch, stop, passes, sleep,
             "launched_count": len(launched), "errors": errors}
 
 
-def worker_launcher(root, *, cli, session, model, dispatch=None):
-    """Per-request dispatch adapter: agent and request_id are both honoured.
+def load_session_routes(root):
+    """Read ``bbr-sessions.json`` as agent -> (session, model), fail-closed.
 
-    It uses ``bbr_opencode.dispatch`` (one request, one agent) instead of the
-    batch ``bbr_worker.cycle``, so the batch barrier no longer applies. It
-    never publishes by itself (export stays independent) and never replaces
-    the installed Worker.
+    Same custody rules as the Worker: exact agent keys, unique JSON keys and
+    a two-string route per agent. The file is never created here.
+    """
+    from pathlib import Path
+    import bbr
+    import bbr_opencode
+
+    path = Path(root) / "bbr-sessions.json"
+    if not path.is_file():
+        raise ValueError("Session routes file is missing")
+    routes = json.loads(path.read_text(encoding="utf-8"),
+                        object_pairs_hook=bbr_opencode.bbr_unique)
+    if not isinstance(routes, dict) or not routes or not set(routes) <= set(bbr.REMOTE_AGENTS):
+        raise ValueError("Invalid session routes")
+    out = {}
+    for agent, route in routes.items():
+        if (not isinstance(route, (list, tuple)) or len(route) != 2
+                or any(not isinstance(value, str) or not value or len(value) > 200
+                       for value in route)):
+            raise ValueError("Invalid session route")
+        out[agent] = (route[0], route[1])
+    return out
+
+
+def worker_launcher(root, *, cli, session_routes, dispatch=None):
+    """Per-request dispatch adapter resolving the route of EACH agent.
+
+    ``session_routes`` is a mapping agent -> (session, model) or a callable.
+    It uses ``bbr_opencode.dispatch`` (one request, one agent), so the batch
+    barrier no longer applies. It never publishes by itself (export stays
+    independent) and never replaces the installed Worker.
     """
     if dispatch is None:
         import bbr_opencode
         dispatch = bbr_opencode.dispatch
 
+    def route_for(agent):
+        route = session_routes(agent) if callable(session_routes) else session_routes.get(agent)
+        if (not isinstance(route, (list, tuple)) or len(route) != 2
+                or any(not isinstance(value, str) or not value for value in route)):
+            raise ValueError("No valid session route for the agent")
+        return route[0], route[1]
+
     def launch(agent, request_id):
+        session, model = route_for(agent)
         result = dispatch(root, request_id, cli=cli, session=session,
                           model=model, apply=True, agent=agent)
         if not isinstance(result, dict) or not isinstance(result.get("status"), str):

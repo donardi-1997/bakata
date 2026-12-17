@@ -218,8 +218,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--root", required=True)
     p.add_argument("--cli", required=True)
-    p.add_argument("--session", required=True)
-    p.add_argument("--model", required=True)
+    p.add_argument("--session")
+    p.add_argument("--model")
     p.add_argument("--apply-import", action="store_true")
     p.add_argument("--enable-dispatch", action="store_true")
     p.add_argument("--publish-status", action="store_true", help="deprecated: review only")
@@ -227,9 +227,31 @@ def main():
     p.add_argument("--publish-structured", action="store_true")
     p.add_argument("--cycles", type=int, default=1)
     p.add_argument("--interval", type=int, default=60)
+    p.add_argument("--continuous", action="store_true",
+                   help="bounded concurrent scheduler over bbr-sessions.json")
     a = p.parse_args()
     if not 1 <= a.cycles <= 60 or not 30 <= a.interval <= 3600:
         p.error("bounded cycles and interval required")
+    if a.continuous:
+        if not a.apply_import or a.session is not None or a.model is not None:
+            p.error("continuous dispatch requires --apply-import and per-agent routes")
+        if sys.platform != "win32":
+            p.error("native Windows required")
+        import bbr_scheduler
+        try:
+            routes = bbr_scheduler.load_session_routes(a.root)
+            result = bbr_scheduler.serve_worker(
+                a.root,
+                launcher=bbr_scheduler.worker_launcher(a.root, cli=a.cli, session_routes=routes),
+                stop=lambda: (Path(a.root) / "bbr.stop").exists(),
+                passes=a.cycles, sleep=time.sleep, interval=a.interval)
+        except Exception as exc:
+            print(json.dumps({"status": "blocked", "error": type(exc).__name__}), flush=True)
+            return 2
+        print(json.dumps(result), flush=True)
+        return 0
+    if a.session is None or a.model is None:
+        p.error("--session and --model are required unless --continuous")
     if (a.publish_status or a.publish_reviewed or a.publish_structured) and not a.apply_import:
         p.error("status publication requires explicit apply-import")
     if a.enable_dispatch and (not a.apply_import or a.cycles != 1):
