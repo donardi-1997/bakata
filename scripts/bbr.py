@@ -39,6 +39,10 @@ def validate_envelope(raw, *, now):
         raise ValueError("invalid envelope fields")
     if any(not isinstance(v, str) for v in value.values()):
         raise ValueError("all envelope fields must be strings")
+    for field in value.values():
+        field.encode("utf-8", errors="strict")
+    if len(value["subject"]) > 200:
+        raise ValueError("subject exceeds persisted limit")
     if value["schema"] != SCHEMA:
         raise ValueError("unsupported envelope schema")
     if value["sender"] != "A0" or value["recipient"] != "A2":
