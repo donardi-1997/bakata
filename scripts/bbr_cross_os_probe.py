@@ -1,5 +1,6 @@
 """Manual Windows/WSL synthetic stress probe; never uses operational BAB."""
 import argparse
+import shutil
 import json
 import subprocess
 import sys
@@ -83,6 +84,13 @@ def run_round(folder, mode, scripts, linux_scripts):
         statuses = []
         for proc in processes:
             out, err = proc.communicate(timeout=90)
+            if proc.returncode != 0:
+                print(json.dumps({"round": folder.name,
+                                  "worker": processes.index(proc),
+                                  "parent_exists": root.is_dir(),
+                                  "mutex_exists": (root / ".messages.lock.mutex").exists(),
+                                  "entries": sorted(p.name for p in root.iterdir()) if root.is_dir() else []}),
+                      file=sys.stderr)
             require(proc.returncode == 0, err)
             statuses.append(json.loads(out)["status"])
         expected = ["already-imported", "imported"] if mode == "import" else ["duplicate-rejected", "published"]
@@ -109,7 +117,8 @@ def main():
     require(parent.is_dir(), "temporary parent must exist")
     scripts = Path(__file__).resolve().parent
     linux_scripts = wslpath(scripts)
-    with tempfile.TemporaryDirectory(prefix="bbr-cross-os-", dir=parent) as tmp:
+    tmp = Path(tempfile.mkdtemp(prefix="bbr-cross-os-", dir=parent))
+    try:
         bab.validate_root(Path(tmp))
         subprocess.run(["wsl", "--exec", "test", "-d", wslpath(Path(tmp))],
                        check=True, timeout=20)
@@ -117,6 +126,11 @@ def main():
             for i in range(20):
                 run_round(Path(tmp)/f"{mode}-{i}", mode, scripts, linux_scripts)
                 print(f"PASS: {mode} {i+1}/20", flush=True)
+    except BaseException:
+        print(f"FAIL: synthetic evidence retained at {tmp}", file=sys.stderr)
+        raise
+    else:
+        shutil.rmtree(tmp)
     print("PASS: 40/40 cross-OS rounds")
 
 if __name__ == "__main__":
