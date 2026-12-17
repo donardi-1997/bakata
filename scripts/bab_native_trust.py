@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import bbr_fs
 
 FILES = ("bab_native_writer.py", "bab.py", "bbr_fs.py")
@@ -86,3 +87,35 @@ def inspect(manifest, expected_sha256):
     return {"status":"manifest-verified","interpreter":str(exe),
             "receiver":str(checkout/"scripts"/FILES[0]),"root":str(root),
             "execution_authorized":False}
+
+
+def inspect_native(manifest, expected_sha256, *, powershell, probe_sha256):
+    """Read-only native ACL and integrity preflight; never grants execution."""
+    if os.name != "nt":
+        raise ValueError("native Windows ACL inspection required")
+    if not isinstance(probe_sha256,str) or not HEX.fullmatch(probe_sha256):
+        raise ValueError("invalid ACL probe digest")
+    shell = absolute(str(powershell))
+    if shell.name.lower() != "powershell.exe":
+        raise ValueError("explicit PowerShell executable required")
+    checked_file(shell)
+    probe = Path(__file__).resolve().with_name("bab_native_acl_probe.ps1")
+    if digest(probe) != probe_sha256:
+        raise ValueError("ACL probe digest mismatch")
+    report = inspect(manifest,expected_sha256)
+    checkout = Path(report["receiver"]).parent.parent
+    result = subprocess.run(
+        [str(shell), "-NoProfile", "-NonInteractive", "-File", str(probe),
+         "-Manifest", str(manifest), "-Interpreter", report["interpreter"],
+         "-Checkout", str(checkout), "-Root", report["root"]],
+        capture_output=True, timeout=30, check=False)
+    if result.returncode != 0 or len(result.stdout)>LIMIT:
+        raise ValueError("native ACL preflight blocked")
+    acl = json.loads(result.stdout.decode("utf-8-sig"),object_pairs_hook=unique)
+    if (not isinstance(acl,dict) or set(acl)!={"status","checked","findings"}
+            or acl["status"]!="acl-preflight-pass" or acl["findings"]!=[]
+            or type(acl["checked"]) is not int or acl["checked"]<7):
+        raise ValueError("invalid native ACL evidence")
+    if inspect(manifest,expected_sha256)!=report or digest(probe)!=probe_sha256:
+        raise ValueError("trust inputs changed during ACL inspection")
+    return dict(report,status="native-preflight-pass",acl_checked=acl["checked"])
