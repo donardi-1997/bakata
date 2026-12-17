@@ -1,0 +1,96 @@
+"""Offline BBR regression tests; run with unittest discovery."""
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import bab
+import bbr
+
+
+class BbrTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        bab.add_agent(self.root, "A0")
+        self.now = datetime(2026, 12, 17, 12, tzinfo=timezone.utc)
+        self.value = dict(schema=bbr.SCHEMA,
+                          id="12345678-1234-4234-8234-123456789abc",
+                          correlation_id="12345678-1234-4234-8234-123456789abd",
+                          sender="A0", recipient="A2", type="request",
+                          subject="Synthetic test", content="Offline fixture",
+                          created_at="2026-12-17T11:00:00Z",
+                          expires_at="2026-12-17T13:00:00Z")
+
+    def raw(self):
+        return json.dumps(self.value).encode()
+
+    def receive(self, apply=True):
+        return bbr.import_envelope(self.raw(), root=self.root,
+                                   now=self.now, apply=apply)
+
+    def test_dry_run(self):
+        before = sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*"))
+        self.assertEqual(self.receive(False)["status"], "validated")
+        self.assertEqual(before, sorted(str(p.relative_to(self.root))
+                                       for p in self.root.rglob("*")))
+
+    def test_replay_and_conflict(self):
+        self.assertEqual(self.receive()["status"], "imported")
+        self.assertEqual(self.receive()["status"], "already-imported")
+        self.value["content"] = "Different fixture"
+        with self.assertRaises(ValueError):
+            self.receive()
+        self.assertEqual(len(bab.read_inbox(self.root, "A2")[0]), 1)
+
+    def test_interruption_after_publish(self):
+        original = bab.publish_json
+
+        def fail_receipt(path, payload):
+            if Path(path).parent.name == "bbr-receipts" and Path(path).suffix == ".json":
+                raise OSError("synthetic interruption")
+            return original(path, payload)
+
+        with patch.object(bab, "publish_json", side_effect=fail_receipt):
+            with self.assertRaises(OSError):
+                self.receive()
+        self.assertEqual(self.receive()["status"], "imported")
+        self.assertEqual(len(bab.read_inbox(self.root, "A2")[0]), 1)
+
+    def test_reject_invalid_fields(self):
+        for key, value in [("sender", "A1"), ("recipient", "A3"),
+                           ("id", "bad"), ("content", []),
+                           ("expires_at", "2026-12-17T11:30:00Z"),
+                           ("created_at", "2026-12-17T12:30:00Z"),
+                           ("content", "password=synthetic")]:
+            with self.subTest(key=key, value=value):
+                old = self.value[key]
+                self.value[key] = value
+                try:
+                    with self.assertRaises(ValueError):
+                        self.receive(False)
+                finally:
+                    self.value[key] = old
+
+    def test_duplicate_keys(self):
+        raw = self.raw()[:-1] + b', "sender": "A0"}'
+        with self.assertRaises(ValueError):
+            bbr.validate_envelope(raw, now=self.now)
+
+    def test_oversize(self):
+        with self.assertRaises(ValueError):
+            bbr.validate_envelope(b"x" * (bbr.MAX_BYTES + 1), now=self.now)
+
+    def test_unknown_field(self):
+        self.value["extra"] = "unexpected"
+        with self.assertRaises(ValueError):
+            self.receive(False)
+
+
+if __name__ == "__main__":
+    unittest.main()
