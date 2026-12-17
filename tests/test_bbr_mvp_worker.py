@@ -36,22 +36,36 @@ class WorkerTests(unittest.TestCase):
             publish.assert_not_called()
 
     def test_idle_explicit(self):
-        for body, allowed in [(b'{"ses_test":{"type":"idle"}}', True),
-                              (b'{}', False), (b'{"ses_test":{"type":"busy"}}', False),
-                              (b'<html>', False)]:
+        import json
+        valid = dict(id="ses_test", title="A2", outcome="succeeded",
+                     time=dict(busy=100, idle=200))
+        cases = [
+            ({"data": [valid]}, True),
+            ({"data": []}, False),
+            ({"data": [valid, valid]}, False),
+            ({"data": [dict(valid, time=dict(busy=300, idle=200))]}, False),
+            ({"data": [dict(valid, time=dict(busy=True, idle=200))]}, False),
+            ({"data": [dict(valid, parentID="ses_parent")]}, False),
+            ({"data": [dict(valid, title="A3")]}, False),
+            ({"data": [dict(valid, outcome="failed")]}, False),
+            ({}, False),
+        ]
+        for body, allowed in cases:
             with self.subTest(body=body), patch.object(bbr_opencode.subprocess, "run") as run:
-                run.return_value.stdout = body
+                run.return_value.stdout = json.dumps(body).encode()
                 if allowed:
                     bbr_opencode.require_idle("unused", "ses_test")
+                    self.assertEqual(run.call_args.args[0], ["unused", "api", "session.list"])
                 else:
                     with self.assertRaises(ValueError):
                         bbr_opencode.require_idle("unused", "ses_test")
 
-    def test_duplicate_status_keys_rejected(self):
-        with patch.object(bbr_opencode.subprocess, "run") as run:
-            run.return_value.stdout = b'{"ses_test":{"type":"busy"},"ses_test":{"type":"idle"}}'
-            with self.assertRaises(ValueError):
-                bbr_opencode.require_idle("unused", "ses_test")
+    def test_malformed_status_rejected(self):
+        for body in (b'<html>', b'{"data":[],"data":[]}'):
+            with self.subTest(body=body), patch.object(bbr_opencode.subprocess, "run") as run:
+                run.return_value.stdout = body
+                with self.assertRaises(ValueError):
+                    bbr_opencode.require_idle("unused", "ses_test")
 
 
 if __name__ == "__main__":
