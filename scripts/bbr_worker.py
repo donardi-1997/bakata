@@ -1,5 +1,7 @@
 """Supervised BBR worker: bounded cycles, explicit dispatch, reviewed text only."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import subprocess
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -49,7 +51,8 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
     if scan["status"] != "scan-complete":
         return scan
     results = []
-    launched = False
+    pending = []
+    selected = set()
     if not apply:
         return {"status": "cycle-complete", "scan": scan, "results": results}
     for item in scan["results"]:
@@ -70,22 +73,13 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
             if route is None:
                 results.append({"request": rid, "agent": agent, "dispatch": "session-unconfigured"})
                 continue
-            try:
-                result = bbr_opencode.dispatch(root, rid, cli=cli, session=route[0],
-                                              model=route[1], agent=agent, apply=dispatch_enabled and not launched)
-            except (ValueError, OSError) as exc:
-                # An intent may represent a launch with an unknown outcome.
-                attempted = (root / "bbr-dispatch" / (rid + ".json")).exists()
-                results.append({"request": rid, "agent": agent,
-                                "dispatch": "unconfirmed" if attempted else "agent-blocked",
-                                "error_type": type(exc).__name__})
-                if attempted:
-                    break
+            if (root / "bbr-dispatch" / (rid + ".json")).exists():
+                results.append({"request": rid, "agent": agent, "dispatch": "already-attempted"})
                 continue
-            results.append({"request": rid, "agent": agent, "dispatch": result["status"]})
-            if dispatch_enabled and result["status"] in ("process-exited", "unconfirmed", "stopped-after-intent"):
-                launched = True
-                break
+            if agent in selected:
+                continue
+            selected.add(agent)
+            pending.append((rid, agent, route))
             continue
         for reply in replies:
             if (root / "bbr.stop").exists():
@@ -128,6 +122,23 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
             # Publish only an independently approved exact digest.
             results.append({"request": rid, "reply": reply_id, "export": result["status"],
                             "sha256": reviewed["sha256"]})
+    def run_dispatch(job):
+        rid, agent, route = job
+        try:
+            result = bbr_opencode.dispatch(root, rid, cli=cli, session=route[0],
+                                          model=route[1], agent=agent, apply=dispatch_enabled)
+            return {"request": rid, "agent": agent, "dispatch": result["status"]}
+        except (ValueError, OSError, subprocess.SubprocessError, bab.BabError, RuntimeError) as exc:
+            attempted = (root / "bbr-dispatch" / (rid + ".json")).exists()
+            return {"request": rid, "agent": agent,
+                    "dispatch": "unconfirmed" if attempted else "agent-blocked",
+                    "error_type": type(exc).__name__}
+
+    if pending and not (root / "bbr.stop").exists():
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            futures = [pool.submit(run_dispatch, job) for job in pending]
+            for future in as_completed(futures):
+                results.append(future.result())
     return {"status": "cycle-complete", "scan": scan, "results": results}
 
 
