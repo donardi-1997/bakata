@@ -1,0 +1,90 @@
+"""Explicit one-shot OpenCode dispatch for imported BBR requests."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import uuid
+
+import bab
+import bbr_fs
+import bbr_identity
+
+
+def dispatch(root, request_id, *, cli, session, model, apply=False):
+    root = bab.validate_root(bbr_fs.check_tree(Path(root)))
+    bbr_identity.load_policy(root)
+    if str(uuid.UUID(request_id)) != request_id:
+        raise ValueError("invalid request ID")
+    if not re.fullmatch(r"ses_[A-Za-z0-9]+", session):
+        raise ValueError("invalid session")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:#[A-Za-z0-9_.-]+)?", model):
+        raise ValueError("explicit model required")
+    cli = bbr_fs.check_path(Path(cli))
+    expected = Path(os.environ["APPDATA"]) / "ai.opencode.desktop" / "cli" / "2.4.5-x64" / "opencode-cli.exe"
+    if cli != expected or not cli.is_file():
+        raise ValueError("unexpected CLI")
+    if (root / "bbr.stop").exists():
+        return {"status": "stopped"}
+    receipt = root / "bbr-receipts" / (request_id + ".json")
+    record = json.loads(receipt.read_text(encoding="utf-8"))
+    message = bab.find_message(root, "A2", request_id)
+    if (record.get("schema") != "bakata-bbr-receipt-v1"
+            or record.get("id") != request_id or not message
+            or message["sender"] != "A0" or message["recipient"] != "A2"
+            or message["type"] != "request"):
+        raise ValueError("missing imported request")
+    intent = root / "bbr-dispatch" / (request_id + ".json")
+    if intent.exists():
+        return {"status": "already-attempted", "id": request_id}
+    if not apply:
+        return {"status": "review-required", "id": request_id, "session": session, "model": model}
+    if sys.platform != "win32":
+        raise ValueError("native Windows required")
+    # Operator must verify the model is free and session is idle before apply.
+    listing = subprocess.run([str(cli), "session", "list", "--format", "json", "--max-count", "100"],
+                             capture_output=True, timeout=30, check=True)
+    sessions = json.loads(listing.stdout)
+    if not isinstance(sessions, list) or sum(isinstance(s, dict) and s.get("id") == session for s in sessions) != 1:
+        raise ValueError("session not verified")
+    with bab.file_lock(root / ".bbr-dispatch.lock"):
+        if (root / "bbr.stop").exists():
+            return {"status": "stopped"}
+        if intent.exists():
+            return {"status": "already-attempted", "id": request_id}
+        bab.publish_json(intent, {"id": request_id, "session": session, "model": model})
+        prompt = ("Consulta BAB como A2. Procesa exclusivamente la solicitud A0 "
+                  + request_id + ". No reanudes otros goals. Responde por BAB con correlacion y referencia.")
+        if (root / "bbr.stop").exists():
+            return {"status": "stopped-after-intent", "id": request_id}
+        result = subprocess.run([str(cli), "run", "--session", session, "--model", model,
+                                 "--format", "json", prompt], timeout=1800,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return {"status": "process-exited" if result.returncode == 0 else "unconfirmed",
+                "id": request_id, "exit_code": result.returncode}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--root", required=True)
+    p.add_argument("--request-id", required=True)
+    p.add_argument("--cli", required=True)
+    p.add_argument("--session", required=True)
+    p.add_argument("--model", required=True)
+    p.add_argument("--apply", action="store_true")
+    a = p.parse_args()
+    try:
+        result = dispatch(a.root, a.request_id, cli=a.cli, session=a.session,
+                          model=a.model, apply=a.apply)
+        print(json.dumps(result))
+        return 2 if result["status"] == "unconfirmed" else 0
+    except (ValueError, OSError, subprocess.SubprocessError, bab.BabError,
+            KeyError, TypeError, RuntimeError):
+        print(json.dumps({"status": "blocked-or-unconfirmed"}))
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
