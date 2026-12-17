@@ -360,19 +360,12 @@ def publish_json(target, payload):
     target = Path(target)
     temp = _write_temp(target.parent, payload)
     try:
-        if hasattr(os, "link"):
-            try:
-                os.link(temp, target)
-            except FileExistsError:
-                raise FileExistsError(f"refusing to overwrite {target}")
-            except OSError:
-                if target.exists():
-                    raise FileExistsError(f"refusing to overwrite {target}")
-                os.replace(temp, target)
-        else:
-            if target.exists():
-                raise FileExistsError(f"refusing to overwrite {target}")
-            os.replace(temp, target)
+        # A failed hardlink must never degrade to a check-then-replace race.
+        # Unsupported filesystems fail closed; no partially visible target.
+        try:
+            os.link(temp, target)
+        except FileExistsError:
+            raise FileExistsError(f"refusing to overwrite {target}") from None
     finally:
         with contextlib.suppress(OSError):
             temp.unlink()
