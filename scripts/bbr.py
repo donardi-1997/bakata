@@ -89,9 +89,11 @@ def import_envelope(raw, *, root, now, apply=False, transport=None):
 
     # Serialize registry changes and all upgraded BAB publishers.
     with bab.file_lock(root / ".agents.lock"):
+        bbr_fs.check_path(root / ".messages.lock.mutex")
         bab.validate_agent("A0", root)
         bab.validate_agent("A2", root)
         with bab.file_lock(root / ".messages.lock"):
+            bbr_fs.check_tree(root)
             receipt = root / "bbr-receipts" / (message["id"] + ".json")
             target = bab.inbox_dir(root, "A2") / bab.message_filename(message)
             expected = {"schema": "bakata-bbr-receipt-v1",
@@ -116,9 +118,12 @@ def import_envelope(raw, *, root, now, apply=False, transport=None):
             if receipt.exists():
                 return {"status": "already-imported", **expected}
             if not pending.exists():
+                bbr_fs.check_path(pending)
                 bab.publish_json(pending, expected)
             if not matches:
+                bbr_fs.check_path(target)
                 bab.publish_json(target, message)
+            bbr_fs.check_path(receipt)
             bab.publish_json(receipt, expected)
             # Retain pending as immutable intent evidence.
             return {"status": "imported", **expected}
