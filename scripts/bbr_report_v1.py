@@ -102,6 +102,46 @@ def _fragments(markdown):
             for index, part in enumerate(parts)], parts
 
 
+VERIFIED_FIELDS = FIELDS + ("fragments", "report_sha256")
+
+
+def verify(document):
+    """Validate an already-generated narrative report (no clock).
+
+    It proves integrity (shape, fragment reconstruction and digest), not
+    freshness: the generation date was checked by :func:`report` against its
+    caller's clock. Content filtering is likewise inherited from that
+    validation, which the digest binds.
+    """
+    _exact(document, VERIFIED_FIELDS, "Unexpected report document")
+    if document["schema"] != SCHEMA or document["version"] != VERSION:
+        raise ValueError("Unsupported report schema or version")
+    if not isinstance(document["request_id"], str) or str(uuid.UUID(document["request_id"])) != document["request_id"]:
+        raise ValueError("Invalid request id")
+    if not isinstance(document["agent"], str) or document["agent"] not in bbr.REMOTE_AGENTS:
+        raise ValueError("Unknown reporting agent")
+    if not isinstance(document["generated_at"], str):
+        raise ValueError("Invalid generation timestamp")
+    bab.parse_timestamp(document["generated_at"])
+    if document["status"] not in STATUSES:
+        raise ValueError("Unknown report status")
+    if not isinstance(document["summary"], str):
+        raise ValueError("Invalid report text")
+    _exact(document["sections"], SECTIONS, "Unexpected report sections")
+    if not isinstance(document["markdown"], str):
+        raise ValueError("Invalid report markdown")
+    if document["commercial_authorized"] is not False:
+        raise ValueError("A report never authorizes commerce")
+    fragments, parts = _fragments(document["markdown"])
+    if fragments != document["fragments"] or "".join(parts) != document["markdown"]:
+        raise ValueError("Report fragments do not match its markdown")
+    body = {key: value for key, value in document.items() if key != "report_sha256"}
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    if hashlib.sha256(canonical.encode("ascii")).hexdigest() != document["report_sha256"]:
+        raise ValueError("Report digest mismatch")
+    return document
+
+
 def report(data, *, now):
     """Validate one v1 report and return it normalized with its digest."""
     _exact(data, FIELDS, "Unexpected report document")

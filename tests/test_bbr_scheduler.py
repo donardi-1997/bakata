@@ -100,8 +100,12 @@ class ServeTests(unittest.TestCase):
     def test_stop_prevents_the_next_pass(self):
         # Concurrent semantics: a stop prevents NEW passes/launches; the
         # admitted batch of the current pass completes and is reported.
+        calls = {"n": 0}
+
         def stop():
-            return len(self.launched) >= 2
+            # clear at pass start and for both admitted items; true next pass.
+            calls["n"] += 1
+            return calls["n"] > 3
 
         result = self.serve(stop=stop)
         self.assertEqual(result["status"], "stopped")
@@ -227,23 +231,66 @@ class WorkerIntegrationTests(unittest.TestCase):
         self.deliver(REQ_A2, "A2")
         self.deliver(REQ_A4, "A4")
         launched = []
+        calls = {"n": 0}
 
         def launcher(agent, request_id):
             launched.append(agent)
-            # Emergency stop raised by the operator while the cycle runs.
-            (self.root / "bbr.stop").touch()
             return True
 
+        def stop():
+            # Deterministic emergency stop: pass start clear, first item
+            # admitted, second item refused.
+            calls["n"] += 1
+            return calls["n"] >= 3
+
         result = scheduler.serve_worker(
-            self.root, launcher=launcher,
-            stop=lambda: (self.root / "bbr.stop").exists(),
+            self.root, launcher=launcher, stop=stop,
             passes=3, sleep=lambda seconds: None)
-        # The admitted batch completes; no further pass starts.
-        self.assertEqual(sorted(launched), ["A2", "A4"])
+        self.assertEqual(sorted(launched), ["A2"])  # nothing admitted after the stop
         self.assertEqual(result["passes"], 1)
         self.assertEqual(result["status"], "stopped")
         # Dispatch is not publication: export stays independent and untouched.
         self.assertFalse((self.root / "bbr-exports").exists())
+
+    def test_late_orders_run_while_a4_keeps_running(self):
+        # A0's review: new orders for A2/A5 arrive AFTER A4 started and must
+        # execute before A4 finishes (persistent pool, no batch barrier).
+        import threading
+        import time as time_module
+        self.deliver(REQ_A4, "A4")
+        a4_started = threading.Event()
+        release_a4 = threading.Event()
+        late_done = threading.Event()
+        finished = []
+
+        def launcher(agent, request_id):
+            if agent == "A4":
+                a4_started.set()
+                release_a4.wait(20)
+                finished.append("A4")
+                return True
+            finished.append(agent)
+            if {"A2", "A5"} <= set(finished):
+                late_done.set()
+            return True
+
+        holder = {}
+        thread = threading.Thread(target=lambda: holder.update(
+            result=scheduler.serve_worker(
+                self.root, launcher=launcher, stop=lambda: False, passes=400,
+                sleep=lambda seconds: time_module.sleep(0.005))))
+        thread.start()
+        self.assertTrue(a4_started.wait(10))
+        # The orders arrive while A4 is still executing.
+        self.deliver(REQ_A2, "A2")
+        self.deliver("55555555-5555-4555-8555-555555555555", "A5")
+        self.assertTrue(late_done.wait(10), "late orders must execute before A4 ends")
+        self.assertNotIn("A4", finished)
+        release_a4.set()
+        thread.join(20)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(sorted(finished), ["A2", "A4", "A5"])
+        self.assertEqual(holder["result"]["launched_count"], 3)
 
     def test_other_agents_are_served_while_a4_keeps_running(self):
         # The real complaint from A0's review: a long execution for one agent

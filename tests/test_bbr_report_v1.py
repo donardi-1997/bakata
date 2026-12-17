@@ -2,12 +2,14 @@
 import copy
 from datetime import datetime, timezone
 import hashlib
+import json
 import sys
 from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
+import bbr_report  # noqa: E402
 import bbr_report_v1 as reports  # noqa: E402
 
 NOW = datetime(2026, 12, 17, 23, 0, tzinfo=timezone.utc)
@@ -126,6 +128,26 @@ class ReportV1Tests(unittest.TestCase):
         del missing["markdown"]
         with self.assertRaises(ValueError):
             reports.report(missing, now=NOW)
+
+    def test_narrative_round_trips_through_the_real_export_parser(self):
+        result = reports.report(document(), now=NOW)
+        parsed = bbr_report.parse_report(json.dumps(result))
+        self.assertEqual(parsed["report_sha256"], result["report_sha256"])
+        self.assertEqual(parsed["markdown"], result["markdown"])
+
+    def test_export_parser_rejects_tampered_narrative(self):
+        result = reports.report(document(), now=NOW)
+        tampered = dict(result, markdown=result["markdown"] + "linea inyectada\n")
+        with self.assertRaises(ValueError):
+            bbr_report.parse_report(json.dumps(tampered))
+        oversized = dict(result, markdown="x" * (bbr_report.MAX_NARRATIVE_BYTES + 1))
+        with self.assertRaises(ValueError):
+            bbr_report.parse_report(json.dumps(oversized))
+
+    def test_compact_v1_report_still_parses(self):
+        compact = {"schema": "bakata-bbr-report-v1", "status": "completed",
+                   "commit": "a" * 40, "pass": 1, "skip": 0, "fail": 0, "blocker": "none"}
+        self.assertEqual(bbr_report.parse_report(json.dumps(compact)), compact)
 
     def test_input_is_not_mutated(self):
         data = document()

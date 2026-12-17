@@ -97,41 +97,50 @@ def serve(root, *, state, launch, stop, passes, sleep,
     launched = []
     errors = []
     seen = set()
+    in_flight = {}
     passes_run = 0
     stopped = False
-    for index in range(passes):
-        if stop():
-            stopped = True
-            break
-        current = state()
-        admitted = plan(current, max_per_agent=max_per_agent, max_global=max_global)
-        pending = []
-        for item in admitted["launch"]:
+
+    def collect(future):
+        item, accepted, error = future.result()
+        in_flight.pop(future, None)
+        if error is not None:
+            errors.append({"agent": item["agent"],
+                           "request_id": item["request_id"],
+                           "error": error})
+        elif accepted:
+            seen.add(item["request_id"])
+            launched.append(dict(item))
+
+    # One persistent pool for the whole run: new requests are admitted while
+    # previous executions are still alive (never a batch barrier).
+    with ThreadPoolExecutor(max_workers=max_global) as pool:
+        for index in range(passes):
             if stop():
                 stopped = True
                 break
-            if item["request_id"] in seen:
-                continue
-            pending.append(item)
-        if pending:
-            # Concurrent, bounded by the same global cap: a long execution for
-            # one agent never blocks the others. A stop prevents NEW launches;
-            # already admitted ones finish and are reported.
-            with ThreadPoolExecutor(max_workers=max_global) as pool:
-                futures = [pool.submit(guarded, item) for item in pending]
-                for future in futures:
-                    item, accepted, error = future.result()
-                    if error is not None:
-                        errors.append({"agent": item["agent"],
-                                       "request_id": item["request_id"],
-                                       "error": error})
-                    elif accepted:
-                        seen.add(item["request_id"])
-                        launched.append(dict(item))
-        passes_run += 1
-        if stopped or index + 1 == passes:
-            break
-        sleep(interval)
+            for future in list(in_flight):
+                if future.done():
+                    collect(future)
+            current = state()
+            admitted = plan(current, max_per_agent=max_per_agent, max_global=max_global)
+            for item in admitted["launch"]:
+                if stop():
+                    stopped = True
+                    break
+                request_id = item["request_id"]
+                if request_id in seen or any(
+                        pending["request_id"] == request_id for pending in in_flight.values()):
+                    continue
+                if len(in_flight) >= max_global:
+                    break
+                in_flight[pool.submit(guarded, item)] = item
+            passes_run += 1
+            if stopped or index + 1 == passes:
+                break
+            sleep(interval)
+        for future in list(in_flight):
+            collect(future)
     return {"status": "stopped" if stopped else "bounded",
             "passes": passes_run, "launched": launched,
             "launched_count": len(launched), "errors": errors}
