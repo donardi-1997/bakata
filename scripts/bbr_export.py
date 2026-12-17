@@ -35,7 +35,7 @@ EXPORT_STATUS = {
 }
 
 
-def prepare_reply(root, *, request_id, reply_id):
+def prepare_reply(root, *, request_id, reply_id, full_text=False):
     root = bab.validate_root(bbr_fs.check_tree(Path(root)))
     for value in (request_id, reply_id):
         if not isinstance(value, str) or not bab.MESSAGE_ID.fullmatch(value):
@@ -68,9 +68,14 @@ def prepare_reply(root, *, request_id, reply_id):
         "subject": EXPORT_STATUS[reply["type"]][0],
         "content": EXPORT_STATUS[reply["type"]][1],
     }
+    if full_text is True:
+        for field, limit in (("subject", 200), ("content", 4000)):
+            value = reply[field]
+            if not isinstance(value, str) or len(value) > limit:
+                raise ValueError("export text exceeds limit")
+            payload[field] = value
     bab.assert_no_secrets("\n".join(payload.values()))
     for field in ("subject", "content"):
         validate_export_text(payload[field])
-    # Local free text never enters the remote payload. Review the exact
-    # remaining metadata and fixed status before approving publication.
+    # Full text is opt-in and must be reviewed as an exact payload.
     return {"status": "review-required", "payload": payload}
