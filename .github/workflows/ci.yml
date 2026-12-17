@@ -89,6 +89,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
           PYTHONPATH: services/bba:services/intelligence
         run: |
+          python3 -m unittest discover -s tests -p 'test_bbr*.py' -v
           python3 -m unittest discover -s services/bba/tests -v
           python3 services/bba/scripts/package_lambda.py --output /tmp/bakata-bba-runtime.zip
           python3 services/bba/scripts/build_synthetic_bif_input.py > /tmp/bakata-bba-synthetic-input.json
@@ -1082,6 +1083,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
           PYTHONPATH: services/bba:services/intelligence
         run: |
+          python3 -m unittest discover -s tests -p 'test_bbr*.py' -v
           python3 -m unittest discover -s services/bba/tests -v
           python3 services/bba/scripts/package_lambda.py --output /tmp/bakata-bba-runtime.zip
           python3 services/bba/scripts/build_synthetic_bif_input.py > /tmp/bakata-bba-synthetic-input.json
