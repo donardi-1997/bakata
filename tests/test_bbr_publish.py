@@ -1,0 +1,102 @@
+"""Offline publication and reconciliation regression tests."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from test_bbr_github import TransportTests
+import bab
+import bbr
+import bbr_publish
+import bbr_reconcile
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        bab.init_bus(self.root, agents=["A0", "A2"])
+        self.fixture = TransportTests()
+        self.fixture.setUp()
+        self.remote = self.fixture.read()
+        self.request = self.remote["message"]
+        bbr.import_envelope(self.remote["raw"], root=self.root,
+                            now=self.fixture.now, apply=True,
+                            transport={"repository_id": 123, "issue_number": 1,
+                                       "author_id": 456})
+        self.reply = dict(self.request, id="12345678-1234-4234-8234-123456789abe",
+                          sender="A2", recipient="A0", type="response",
+                          references=[self.request["id"]], content="Synthetic reply")
+        bab.validate_message(self.reply)
+        bab.publish_json(bab.inbox_dir(self.root, "A0") /
+                         bab.message_filename(self.reply), self.reply)
+        self.review = bbr_publish.preview(self.root, self.request["id"], self.reply["id"])
+        self.comments = []
+        self.posts = 0
+
+    def get(self, endpoint):
+        if "/comments?" in endpoint:
+            return self.comments
+        return self.fixture.get(endpoint)
+
+    def post(self, endpoint, body):
+        self.posts += 1
+        comment = dict(id=789, body=body, user={"id": 456, "type": "User"},
+                       created_at="2026-12-17T12:00:00Z",
+                       updated_at="2026-12-17T12:00:00Z",
+                       issue_url="https://api.github.com/repos/example/bus/issues/1")
+        self.comments.append(comment)
+        return comment
+
+    def publish(self, apply=True, post=None, digest=None):
+        return bbr_publish.publish(
+            self.root, repository="example/bus", repository_id=123,
+            issue_number=1, author_id=456, request_id=self.request["id"],
+            reply_id=self.reply["id"], approved_sha256=digest or self.review["sha256"],
+            now=self.fixture.now, apply=apply, get=self.get, post=post or self.post)
+
+    def reconcile(self, apply=False):
+        return bbr_reconcile.reconcile(
+            self.root, repository="example/bus", repository_id=123,
+            reply_id=self.reply["id"], publisher_id=456, apply=apply, get=self.get)
+
+    def test_dry_run_and_review_digest(self):
+        self.assertEqual(self.publish(False)["status"], "validated")
+        with self.assertRaises(ValueError):
+            self.publish(digest="0" * 64)
+        self.assertEqual(self.posts, 0)
+        self.assertFalse((self.root / "bbr-exports").exists())
+
+    def test_success_and_replay(self):
+        self.assertEqual(self.publish()["status"], "published")
+        self.assertEqual(self.publish()["status"], "already-published")
+        self.assertEqual(self.posts, 1)
+
+    def test_ambiguous_post(self):
+        def interrupted(endpoint, body):
+            self.post(endpoint, body)
+            raise OSError("synthetic lost response")
+        with self.assertRaises(OSError):
+            self.publish(post=interrupted)
+        self.assertEqual(self.publish()["status"], "reconciliation-required")
+        self.assertEqual(self.reconcile()["status"], "reconcilable")
+        self.assertEqual(self.reconcile(True)["status"], "reconciled")
+        self.assertEqual(self.publish()["status"], "already-published")
+        self.assertEqual(self.posts, 1)
+
+    def test_duplicate_remote_comments(self):
+        self.publish()
+        self.comments.append(dict(self.comments[0], id=790))
+        self.assertEqual(self.reconcile()["status"], "reconciliation-required")
+
+    def test_wrong_remote_author(self):
+        self.publish()
+        self.comments[0]["user"]["id"] = 999
+        with self.assertRaises(ValueError):
+            self.reconcile()
+
+
+if __name__ == "__main__":
+    unittest.main()
