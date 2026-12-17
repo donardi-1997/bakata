@@ -17,7 +17,7 @@ class BbrTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        bab.add_agent(self.root, "A0")
+        bab.init_bus(self.root, agents=["A0", "A2"])
         self.now = datetime(2026, 12, 17, 12, tzinfo=timezone.utc)
         self.value = dict(schema=bbr.SCHEMA,
                           id="12345678-1234-4234-8234-123456789abc",
@@ -76,6 +76,29 @@ class BbrTests(unittest.TestCase):
                         self.receive(False)
                 finally:
                     self.value[key] = old
+
+    def test_concurrent_import(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        barrier = Barrier(4)
+
+        def worker():
+            barrier.wait(timeout=10)
+            return self.receive()["status"]
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: worker(), range(4)))
+        self.assertEqual(results.count("imported"), 1)
+        self.assertEqual(results.count("already-imported"), 3)
+        self.assertEqual(len(bab.read_inbox(self.root, "A2")[0]), 1)
+
+    def test_transport_conflict(self):
+        identity = {"repository_id": 123, "issue_number": 1, "author_id": 456}
+        bbr.import_envelope(self.raw(), root=self.root, now=self.now,
+                            apply=True, transport=identity)
+        with self.assertRaises(ValueError):
+            bbr.import_envelope(self.raw(), root=self.root, now=self.now,
+                                apply=True, transport=dict(identity, issue_number=2))
 
     def test_duplicate_keys(self):
         raw = self.raw()[:-1] + b', "sender": "A0"}'
