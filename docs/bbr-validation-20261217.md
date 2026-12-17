@@ -37,3 +37,13 @@ Exact candidate e9a848e4c37452fe8b627fcf8a17c32f32959041: operator Windows 31 PA
 ## Consolidated cross-OS stress
 
 Operator ran scripts/bbr_cross_os_probe.py at exact SHA 90213a95bda616a60eb411f55f49368da9e49141: 20/20 import and 20/20 BAB publication rounds PASS, 80 concurrent operations, unique physical messages and expected receipt counts. Synthetic only; independent review and operational identity validation remain pending.
+
+
+## BBR-54 consolidated regression evidence
+
+Operator supplied terminal output for detached HEAD `169f927d9a8cc1be8404bd83c3db0fd61ddcedbb`.
+
+- Windows: 43 discovered, 40 passed, 3 skipped, 0 failures/errors, 9.055 s, exit 0.
+- WSL: 43 discovered, 43 passed, 0 skipped/failures/errors, 4.311 s, exit 0.
+- Windows skips: symlink creation unavailable, POSIX mode test, WSL-only branch. All three passed in WSL.
+- ACL subprocess tests use simulated reports; actual NTFS ACL acceptance remains unverified. WSL operational identity remains prohibited. Cross-OS stress must be repeated on this candidate. BCI integration and authoritative gate remain unexecuted. No Full CI or operational authorization.
