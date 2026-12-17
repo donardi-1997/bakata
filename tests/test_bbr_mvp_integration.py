@@ -22,8 +22,8 @@ class IntegrationTests(unittest.TestCase):
             repository="owner/bus", repository_id=1, author_id=2, publisher_id=2))
         self.mock(bbr_worker.bbr_discover, "discover", {
             "status": "scan-complete", "results": [
-                {"status": "imported", "id": "request1", "issue": 1},
-                {"status": "already-imported", "id": "request2", "issue": 2}]})
+                {"status": "imported", "id": "request1", "issue": 1, "agent": "A2"},
+                {"status": "already-imported", "id": "request2", "issue": 2, "agent": "A2"}]})
         self.inbox = self.mock(bbr_worker.bab, "read_inbox", ([], []))
         self.dispatch = self.mock(bbr_worker.bbr_opencode, "dispatch", {"status": "process-exited"})
         self.preview = self.mock(bbr_worker.bbr_publish, "preview", {"sha256": "a" * 64})
@@ -34,7 +34,7 @@ class IntegrationTests(unittest.TestCase):
 
     def cycle(self, **kwargs):
         return bbr_worker.cycle(self.root, cli="unused", session="ses_test",
-                                model="test/free", apply=True, **kwargs)
+                                model="opencode/test-free", apply=True, **kwargs)
 
     def test_one_launch_per_cycle(self):
         self.cycle(dispatch_enabled=True)
@@ -72,6 +72,20 @@ class IntegrationTests(unittest.TestCase):
         (directory / "reply1.sha256").write_text("b" * 64, encoding="ascii")
         self.cycle(publish_reviewed=True)
         self.assertFalse(self.publish.call_args.kwargs["apply"])
+
+    def test_structured_opt_in(self):
+        self.reply()
+        self.cycle(publish_structured=True)
+        self.assertTrue(self.publish.call_args.kwargs["apply"])
+        self.assertTrue(self.publish.call_args.kwargs["structured"])
+        self.assertFalse(self.publish.call_args.kwargs["full_text"])
+
+    def test_invalid_structured_requires_review(self):
+        self.reply()
+        self.preview.side_effect = [ValueError("invalid report"), {"sha256": "a" * 64}]
+        self.cycle(publish_structured=True)
+        self.assertFalse(self.publish.call_args.kwargs["apply"])
+        self.assertTrue(self.publish.call_args.kwargs["full_text"])
 
     def test_existing_intent_never_reposted(self):
         self.reply()
