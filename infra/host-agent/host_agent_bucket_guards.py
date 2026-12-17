@@ -253,20 +253,18 @@ def validate_guards(guards_doc):
     however plausible the Sid looks. The returned rows are the
     canonical ones, never the caller's copies.
     """
-    if type(guards_doc) is dict and "Statement" in guards_doc:
-        # The approved reference is a complete document whose ONLY
-        # keys are ``Version`` and ``Statement``: an ``Id`` (or any
-        # other top-level key) is not ignored -- the reference must
-        # coincide with the canonical document in full.
-        if set(guards_doc) != {"Version", "Statement"}:
-            raise BucketGuardError("invalid-approved-guards")
-        if guards_doc.get("Version") != POLICY_VERSION:
-            raise BucketGuardError("invalid-approved-guards")
-        statements = guards_doc.get("Statement")
-    elif type(guards_doc) is list:
-        statements = guards_doc
-    else:
+    # Strict in direct calls exactly as through the CLI loader: only
+    # the complete document ``{"Version", "Statement"}`` is accepted.
+    # A bare statement list, a document with ``Id`` (or any other
+    # top-level key), or one without ``Version`` is invalid here too,
+    # never silently normalised -- the reference must coincide with
+    # the canonical document in full.
+    if type(guards_doc) is not dict \
+            or set(guards_doc) != {"Version", "Statement"}:
         raise BucketGuardError("invalid-approved-guards")
+    if guards_doc.get("Version") != POLICY_VERSION:
+        raise BucketGuardError("invalid-approved-guards")
+    statements = guards_doc.get("Statement")
     if type(statements) is not list or len(statements) != len(REQUIRED_SIDS):
         raise BucketGuardError("invalid-approved-guards")
     by_sid = {}

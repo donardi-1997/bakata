@@ -96,11 +96,17 @@ def canonical_event(row):
 # Native ``cloudtrail:LookupEvents`` response shape (CLI ``--output json``
 # with ``--no-paginate``: exactly one service page per call). The page
 # document carries only ``Events``/``NextToken`` and each event only the
-# native members below -- camel/snake meter aliases belong to the
-# longitudinal ``Records`` meter (``normalize_events``), never to A-12.
+# native members declared by the botocore service model for
+# ``cloudtrail.Event``: ``EventId``/``EventTime``/``EventSource``/
+# ``EventName``/``ReadOnly`` (a *string*, never a boolean)/
+# ``AccessKeyId``/``Username``/``Resources``/``CloudTrailEvent``. There
+# is no outer ``AwsRegion`` member in the native model (the region
+# lives inside ``CloudTrailEvent`` as ``awsRegion``); camel/snake meter
+# aliases belong to the longitudinal ``Records`` meter
+# (``normalize_events``), never to A-12.
 _NATIVE_EVENT_KEYS = frozenset((
-    "EventId", "EventTime", "EventSource", "EventName", "AwsRegion",
-    "ReadOnly", "Resources", "CloudTrailEvent"))
+    "EventId", "EventTime", "EventSource", "EventName", "ReadOnly",
+    "AccessKeyId", "Username", "Resources", "CloudTrailEvent"))
 _NATIVE_EVENT_REQUIRED = frozenset((
     "EventId", "EventTime", "EventSource", "EventName", "CloudTrailEvent"))
 
@@ -130,16 +136,40 @@ def _resource_list_attributable(value):
     return True
 
 
+def _native_resource_list_attributable(value):
+    """Outer LookupEvents ``Resources`` per the native model.
+
+    Each entry is a ``Resource`` object carrying only ``ResourceType``/
+    ``ResourceName`` (at least one present), each a clean token. Inner
+    ``CloudTrailEvent`` resources keep the looser attributable shape in
+    ``_resource_list_attributable``; the outer list admits no invented
+    keys.
+    """
+    if type(value) is not list:
+        return False
+    for row in value:
+        if type(row) is not dict or not row \
+                or not set(row) <= {"ResourceType", "ResourceName"}:
+            return False
+        if not any(_clean_token(row[field]) for field in row):
+            return False
+    return True
+
+
 def _event_attributable(row):
     """Native LookupEvents attribution: identity, time, source, name.
 
     Required: ``EventId`` (no controls/whitespace), a string
     ``EventTime`` with timezone, ``EventSource``/``EventName`` tokens and
     a ``CloudTrailEvent`` string that strict-parses to a document naming
-    the same source/name/time and a ``userIdentity`` (identity when
+    the same source/name, the *same instant* (inner ``eventTime`` must
+    equal the outer ``EventTime``) and a ``userIdentity`` (identity when
     applicable: IAM-style identities must carry a principal/account/ARN/
-    user name). ``Resources`` (outer or inner) are validated whenever
-    present. Alias spellings (``eventTime`` etc.) are not accepted here.
+    user name). ``ReadOnly`` is a native string token when present
+    (never a boolean); ``AccessKeyId``/``Username`` are clean tokens
+    when present. Outer ``Resources`` follow the native Resource shape;
+    inner resources are validated whenever present. Alias spellings
+    (``eventTime`` etc.) are not accepted here.
     """
     if type(row) is not dict or not set(row) <= _NATIVE_EVENT_KEYS \
             or not _NATIVE_EVENT_REQUIRED <= set(row):
@@ -149,18 +179,20 @@ def _event_attributable(row):
     if type(row["EventTime"]) is not str:
         return False
     try:
-        _stamp(row["EventTime"])
-        inner_time = row["EventTime"]
+        outer_time = _stamp(row["EventTime"])
     except MeterError:
         return False
     source, name = row["EventSource"], row["EventName"]
     if not _clean_token(source) or not _clean_token(name):
         return False
-    if "AwsRegion" in row and not _clean_token(row["AwsRegion"]):
+    # Native ``ReadOnly`` is a string in the service model; a boolean
+    # (or number) here is a fabricated shape, never the native page.
+    if "ReadOnly" in row and not _clean_token(row["ReadOnly"]):
         return False
-    if "ReadOnly" in row and type(row["ReadOnly"]) is not bool:
-        return False
-    if "Resources" in row and not _resource_list_attributable(
+    for field in ("AccessKeyId", "Username"):
+        if field in row and not _clean_token(row[field]):
+            return False
+    if "Resources" in row and not _native_resource_list_attributable(
             row["Resources"]):
         return False
     inner_raw = row["CloudTrailEvent"]
@@ -178,8 +210,13 @@ def _event_attributable(row):
     if inner["eventSource"] != source or inner["eventName"] != name:
         return False
     try:
-        _stamp(inner["eventTime"])
+        inner_time = _stamp(inner["eventTime"])
     except MeterError:
+        return False
+    # Interior/exterior time must be the same instant: an event whose
+    # inner document disagrees with its outer ``EventTime`` cannot be
+    # attributed to the consulted window.
+    if inner_time != outer_time:
         return False
     identity = inner["userIdentity"]
     if type(identity) is not dict or not identity \
@@ -199,8 +236,12 @@ def _event_attributable(row):
     return True
 
 
-def parse_cloudtrail_page(raw):
+def parse_cloudtrail_page(raw, *, source=None):
     """Validate one exported CloudTrail page; return ``(events, token)``.
+
+    ``source`` is the consulted EventSource for this page: every
+    event's native ``EventSource`` must equal it, so a page fetched
+    for one source can never be counted under another.
 
     Exactly one JSON object per page under the strict parser
     (concatenated documents, duplicated keys at any level and the
@@ -239,6 +280,9 @@ def parse_cloudtrail_page(raw):
         raise MeterError("invalid-page-events")
     if any(not _event_attributable(row) for row in events):
         raise MeterError("invalid-page-event-attribution")
+    if source is not None and any(
+            row.get("EventSource") != source for row in events):
+        raise MeterError("invalid-page-event-source")
     if "NextToken" not in doc:
         return events, None
     token = doc["NextToken"]
@@ -277,7 +321,8 @@ def collect_cloudtrail_events(fetch_page, *, sources=CLOUDTRAIL_SOURCES):
                 if len(page) != 2 or page[0] is not True:
                     raise MeterError("export-page-fetch-failed")
                 page = page[1]
-            page_events, next_token = parse_cloudtrail_page(page)
+            page_events, next_token = parse_cloudtrail_page(
+                page, source=source)
             events.extend(page_events)
             if next_token is None:
                 break

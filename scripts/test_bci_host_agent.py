@@ -820,6 +820,112 @@ class SlotTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             self.assertIsNone(forbidden.search(text), path.name)
 
+    def test_cli_client_transport_pinned_against_contaminated_env(self):
+        # ALTA-4: with proxy/FIPS/endpoint/CA/model environment
+        # contamination, the base S3 client (and an STS client built
+        # with the same pinned config) must come out with the
+        # standard regional endpoints, no FIPS variant and no
+        # proxies -- verifiable in the client config with no network.
+        try:
+            import boto3  # noqa: F401
+            import botocore.config  # noqa: F401
+        except ImportError:
+            self.skipTest("real boto3/botocore unavailable")
+        meta = {"access_key_id": "AKIAEXAMPLE",
+                "secret_access_key": "fake-secret-offline",
+                "session_token": "fake-token-offline",
+                "role": "executor", "profile_arn": "arn:fixture",
+                "credentials_file": "/nonexistent/aws-credentials",
+                "generation": "g" * 64,
+                "expires_at": NOW + dt.timedelta(seconds=900)}
+        contaminated = {
+            "HTTP_PROXY": "http://proxy.invalid:3128",
+            "HTTPS_PROXY": "http://proxy.invalid:3128",
+            "https_proxy": "http://proxy.invalid:3128",
+            "AWS_USE_FIPS_ENDPOINT": "true",
+            "AWS_USE_DUALSTACK_ENDPOINT": "true",
+            "AWS_ENDPOINT_URL": "https://evil.invalid",
+            "AWS_ENDPOINT_URL_S3": "https://evil.invalid/s3",
+            "AWS_ENDPOINT_URL_STS": "https://evil.invalid/sts",
+            "AWS_CA_BUNDLE": "/evil/ca-bundle.pem",
+            "AWS_DATA_PATH": "/evil/service-models",
+            "REQUESTS_CA_BUNDLE": "/evil/ca-bundle.pem",
+        }
+        with patch.dict(os.environ, contaminated):
+            s3_client = cli._client_from_meta(meta)
+            for name in contaminated:
+                self.assertNotIn(name, os.environ)
+            self.assertNotIn("evil.invalid", s3_client.meta.endpoint_url)
+            self.assertNotIn("fips", s3_client.meta.endpoint_url.lower())
+            self.assertTrue(s3_client.meta.endpoint_url.startswith(
+                "https://s3"))
+            self.assertEqual(s3_client.meta.config.proxies, {})
+            pinned = cli._pinned_sdk_config()
+            self.assertIs(pinned.use_fips_endpoint, False)
+            self.assertIs(pinned.use_dualstack_endpoint, False)
+            self.assertIs(pinned.ignore_configured_endpoint_urls, True)
+            self.assertEqual(pinned.proxies, {})
+            session = cli._helper_session(meta)
+            sts_client = session.client(
+                "sts", region_name=slot.REGION,
+                config=cli._pinned_sdk_config())
+            self.assertNotIn("evil.invalid", sts_client.meta.endpoint_url)
+            self.assertNotIn("fips", sts_client.meta.endpoint_url.lower())
+            self.assertIn("sts", sts_client.meta.endpoint_url)
+            self.assertEqual(sts_client.meta.config.proxies, {})
+
+    def test_service_config_custody_rejects_foreign_triple_via_cli(self):
+        # ALTA-4 (cli route): the provisioned service route rejects
+        # a signer config whose owner/mode are foreign to the
+        # service default triple -- with no boto3 session built.
+        # (POSIX custody; on other platforms owner/group/mode have
+        # no semantics and this skips honestly.)
+        if os.name != "posix":
+            self.skipTest("POSIX custody only")
+        sessions = []
+
+        class RecordingSession:
+            def __init__(self, *args, **kwargs):
+                sessions.append(kwargs)
+
+            def client(self, service, **kwargs):
+                return FakeS3()
+
+        fake_boto3 = types.ModuleType("boto3")
+        fake_boto3.Session = RecordingSession
+        fake_config_module = types.ModuleType("botocore.config")
+
+        class FakeConfig:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        fake_config_module.Config = FakeConfig
+        fake_botocore = types.ModuleType("botocore")
+        fake_botocore.config = fake_config_module
+        root = Path(tempfile.mkdtemp())
+        config = {
+            "schema": "bakata-host-agent-credentials-v1",
+            "role": "poller",
+            "signer_command": [sys.executable, "-c", "pass"],
+            "certificate": str(root / "cert.pem"),
+            "key": str(root / "key.pem"),
+            "trust_anchor": str(root / "anchor.pem"),
+            "profile_arn": "arn:fixture:poller",
+            "credentials_file": str(root / "aws-credentials"),
+        }
+        path = root / "credentials-poller.json"
+        path.write_text(json.dumps(config), encoding="utf-8")
+        os.chmod(path, 0o600)  # stage mode, foreign to poller service
+        with patch.dict(sys.modules, {"boto3": fake_boto3,
+                                      "botocore": fake_botocore,
+                                      "botocore.config": fake_config_module}):
+            with self.assertRaises(
+                    cli.credentials_helper.CredentialsError) as caught:
+                cli._client(None, "poller", str(path))
+            self.assertEqual(caught.exception.code,
+                             "invalid-provisioned-config")
+            self.assertEqual(sessions, [])
+
     def test_cli_common_options_accepted_before_and_after_subcommand(self):
         root = str(Path(tempfile.mkdtemp()))
         for argv in (["status", "--registry", "x", "--state-dir", root],
@@ -1425,7 +1531,10 @@ class AgentRuntimeTests(unittest.TestCase):
         result = agent.process(delivery(self.s3))
         self.assertEqual(result["state"], "blocked")
         self.assertEqual(result["reason"], "receipt-reconciliation-required")
-        self.assertIs(result["executed"], True)
+        # ALTA-2: a failed effect-mark confirmation is None
+        # (unknown) from the FIRST exit, never True over an
+        # unconfirmed durable mark.
+        self.assertIsNone(result["executed"])
         self.assertEqual(len(calls), 1)
         # Nothing sealed: pending/unknown, signal not closable.
         self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
@@ -1510,7 +1619,8 @@ class AgentRuntimeTests(unittest.TestCase):
         row = delivery(self.s3)
         first = agent.process(row)
         self.assertEqual(first["reason"], "receipt-reconciliation-required")
-        self.assertIs(first["executed"], True)
+        # ALTA-2: None from the first exit, not only from the second.
+        self.assertIsNone(first["executed"])
         self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
         second = agent.process(row)
         self.assertEqual(second["state"], "blocked")
@@ -1534,6 +1644,96 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertIsNone(third["receipt"])
         self.assertEqual(calls2, [])
         self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
+
+    def test_double_effect_write_failure_restart_unknown_no_false_receipt(self):
+        # ALTA-2: BOTH post-effect writes fail (effect mark and the
+        # durable unknown marker), but the pre-effect pending mark
+        # was persisted BEFORE the effect -- so the first exit and
+        # every restart answer None (unknown), seal no receipt, and
+        # never seal a False over the effect that really happened.
+        publish(self.s3, operation())
+        agent, local, _clock, calls = make_agent(self.s3, self.root)
+
+        def boom(operation_id, stamp):
+            raise state.StateError("effect-write-failed")
+
+        local.record_effect = boom
+        local.record_effect_unknown = boom
+        row = delivery(self.s3)
+        first = agent.process(row)
+        self.assertEqual(first["state"], "blocked")
+        self.assertEqual(first["reason"],
+                         "receipt-reconciliation-required")
+        self.assertIsNone(first["executed"])
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
+        restarted, _local2, _clock2, calls2 = make_agent(
+            self.s3, self.root)
+        again = restarted.process(row)
+        self.assertEqual(again["state"], "blocked")
+        self.assertEqual(again["reason"],
+                         "receipt-reconciliation-required")
+        self.assertIsNone(again["executed"])
+        self.assertIsNone(again["receipt"])
+        self.assertEqual(calls2, [])
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.s3.objects)
+        self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+
+    def test_high_water_failure_under_guard_preserves_durable_true(self):
+        # ALTA-2: a high-water read failure under the guard must
+        # never degrade a durable executed=True to None.
+        publish(self.s3, operation())
+        agent, _local, _clock, calls = make_agent(self.s3, self.root)
+        row = delivery(self.s3)
+        self.assertEqual(agent.process(row)["state"], "succeeded")
+        self.assertEqual(len(calls), 1)
+        restarted, local2, _clock2, calls2 = make_agent(
+            self.s3, self.root)
+        real_high_water = local2.high_water
+        reads = {"count": 0}
+
+        def flaky_high_water():
+            reads["count"] += 1
+            if reads["count"] > 1:
+                raise state.StateError("high-water-read-failed")
+            return real_high_water()
+
+        local2.high_water = flaky_high_water
+        result = restarted.process(row)
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["reason"], "local-state-invalid")
+        self.assertIs(result["executed"], True)
+        self.assertEqual(calls2, [])
+
+    def test_receipt_of_other_slot_does_not_close_done(self):
+        # ALTA-3: a well-formed receipt bound to slot v1 must not
+        # close the v2 delivery (same operation id, newer sequence)
+        # as done: ReceiptInvalid is registered by receipt
+        # version/digest, no new claim opens, one effect total.
+        publish(self.s3, operation())
+        agent, _local, _clock, calls = make_agent(self.s3, self.root)
+        first = agent.process(delivery(self.s3))
+        self.assertEqual(first["state"], "succeeded")
+        stored = receipt.ReceiptStore(self.s3, HOST).read(OP)
+        publish(self.s3, operation(sequence=2))
+        restarted, _local2, _clock2, calls2 = make_agent(
+            self.s3, self.root)
+        result = restarted.process(delivery(self.s3))
+        self.assertNotEqual(result["state"], "done")
+        self.assertEqual(result["state"], "quarantined")
+        self.assertEqual(result["reason"], "invalid-receipt-object")
+        self.assertIs(result["executed"], False)
+        self.assertIsNone(result["receipt"])
+        self.assertEqual(len(calls) + len(calls2), 1)
+        self.assertEqual(len(self.s3.objects[slot.claim_key(HOST, OP)]), 1)
+        self.assertEqual(
+            len(self.s3.objects[slot.receipt_key(HOST, OP)]), 1)
+        rows = [json.loads(p.read_text()) for p in
+                (self.root / "quarantine").iterdir()]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["reason"], "invalid-receipt-object")
+        self.assertEqual(rows[0]["version_id"], stored["version_id"])
+        self.assertEqual(rows[0]["sha256"], stored["sha256"])
 
     def test_observe_timeout_seals_blocked_receipt_once(self):
         publish(self.s3, operation())
@@ -1606,8 +1806,15 @@ class AgentRuntimeTests(unittest.TestCase):
         (self.root / "high-water.json").unlink()
         restarted, _, _, more = make_agent(self.s3, self.root)
         result = restarted.process(row)
+        # ALTA-2: the pre-effect pending mark was durable before the
+        # crash, so the restart cannot prove the effect did not run:
+        # pending/reconciliation with executed=None and no sealed
+        # receipt -- never a False-sealed entry-already-consumed.
         self.assertEqual(result["state"], "blocked")
-        self.assertEqual(result["reason"], "entry-already-consumed")
+        self.assertEqual(result["reason"],
+                         "receipt-reconciliation-required")
+        self.assertIsNone(result["executed"])
+        self.assertIsNone(result["receipt"])
         self.assertEqual(len(calls) + len(more), 1)
 
     def test_receipt_lost_ack_dedupes_without_retry(self):
@@ -2908,6 +3115,127 @@ class StageRuntimeTests(unittest.TestCase):
         self.assertEqual(len([p for p in self.h.releases.iterdir()
                               if p.name.startswith(SHA + "-")]), 1)
 
+    def test_slot_changed_during_prepare_never_claims_or_promotes(self):
+        # ALTA-5: the slot is re-read and cotejado (version/ETag/
+        # digest) AFTER prepare and before the claim; a delivery
+        # replaced during the download discards the preparation.
+        self.h.publish()
+        executor = self.h.executor()
+        real_prepare = executor.prepare
+
+        def prepare_then_replace_slot(op):
+            prepared = real_prepare(op)
+            publish(self.h.s3, operation(sequence=2))
+            return prepared
+
+        executor.prepare = prepare_then_replace_slot
+        publish(self.h.s3, self.h.operation())
+        agent, local, _, _ = make_agent(
+            self.h.s3, self.state_root, stage_executor=executor)
+        result = agent.process(delivery(self.h.s3))
+        self.assertEqual(result["state"], "quarantined")
+        self.assertEqual(result["reason"], "stale-slot")
+        self.assertIs(result["executed"], False)
+        self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.h.s3.objects)
+        self.assertFalse(local.consumed(OP))
+        self.assertEqual(
+            [p.name for p in self.h.releases.iterdir()
+             if p.name.startswith(SHA + "-") or ".incoming" in p.name], [])
+
+    def test_promotion_rename_failure_reports_no_mutation(self):
+        # ALTA-5: a failed rename mutated nothing -- the diagnostic
+        # is False derived from the explicit promotion outcome,
+        # even though the failure type is StageFailed.
+        self.h.publish()
+        publish(self.h.s3, self.h.operation())
+        executor = self.h.executor()
+        real_rename = Path.rename
+
+        def failing_rename(self_path, target, *args, **kwargs):
+            if Path(self_path).name.startswith(".incoming"):
+                raise OSError("rename-failed-simulated")
+            return real_rename(self_path, target, *args, **kwargs)
+
+        agent, _local, _, _ = make_agent(
+            self.h.s3, self.state_root, stage_executor=executor)
+        with patch.object(Path, "rename", failing_rename):
+            result = agent.process(delivery(self.h.s3))
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual(result["reason"], "promotion-failed")
+        self.assertIs(result["executed"], False)
+        stored = receipt.ReceiptStore(self.h.s3, HOST).read(OP)["row"]
+        self.assertEqual(stored["state"], "failed")
+        self.assertEqual(stored["reason"], "promotion-failed")
+        self.assertEqual(
+            [p.name for p in self.h.releases.iterdir()
+             if p.name.startswith(SHA + "-")], [])
+        self.assertEqual(
+            [p.name for p in self.h.releases.iterdir()
+             if ".incoming" in p.name], [])
+
+    def test_promotion_fsync_failure_after_rename_stays_unconfirmed(self):
+        # ALTA-5: the rename already happened when the directory
+        # fsync fails -- mutation-unconfirmed: executed stays None
+        # (conserved across restart), no receipt is sealed, and the
+        # promoted directory is really there.
+        self.h.publish()
+        publish(self.h.s3, self.h.operation())
+
+        def failing_fsync(path):
+            if str(path) == str(self.h.releases):
+                raise OSError("fsync-failed-simulated")
+
+        executor = self.h.executor(fsync_dir=failing_fsync)
+        agent, _local, _, _ = make_agent(
+            self.h.s3, self.state_root, stage_executor=executor)
+        row = delivery(self.h.s3)
+        result = agent.process(row)
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["reason"],
+                         "receipt-reconciliation-required")
+        self.assertIsNone(result["executed"])
+        self.assertIsNone(result["receipt"])
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.h.s3.objects)
+        final = self.h.releases / (
+            SHA + "-" + self.h.params["manifest_digest"])
+        self.assertTrue(final.is_dir())
+        restarted, _l2, _, _c2 = make_agent(
+            self.h.s3, self.state_root, stage_executor=self.h.executor())
+        again = restarted.process(row)
+        self.assertEqual(again["state"], "blocked")
+        self.assertIsNone(again["executed"])
+        self.assertNotIn(slot.receipt_key(HOST, OP), self.h.s3.objects)
+
+    def test_preexisting_verified_destination_is_not_a_new_effect(self):
+        # ALTA-5: staging onto an already-verified identical
+        # destination reports no new effect (executed=False) while
+        # still sealing the succeeded receipt exactly once.
+        self.h.publish()
+        publish(self.h.s3, self.h.operation())
+        agent, _local, _, _ = make_agent(
+            self.h.s3, self.state_root, stage_executor=self.h.executor())
+        first = agent.process(delivery(self.h.s3))
+        self.assertEqual(first["state"], "succeeded")
+        self.assertIs(first["executed"], True)
+        outcome = SHA + "-" + self.h.params["manifest_digest"]
+        # Fresh local state and a fresh claim/receipt namespace over
+        # the same releases tree: the destination already verifies.
+        del self.h.s3.objects[slot.claim_key(HOST, OP)]
+        del self.h.s3.objects[slot.receipt_key(HOST, OP)]
+        state_root2 = Path(tempfile.mkdtemp())
+        agent2, _local2, _, _ = make_agent(
+            self.h.s3, state_root2, stage_executor=self.h.executor())
+        second = agent2.process(delivery(self.h.s3))
+        self.assertEqual(second["state"], "succeeded")
+        self.assertIs(second["executed"], False)
+        stored = receipt.ReceiptStore(self.h.s3, HOST).read(OP)["row"]
+        self.assertEqual(stored["state"], "succeeded")
+        self.assertEqual(stored["release_name"], outcome)
+        self.assertEqual(
+            [p.name for p in self.h.releases.iterdir()
+             if p.name.startswith(SHA + "-")], [outcome])
+
     def test_stage_artifact_unavailable_stays_pending_without_consumption(self):
         # ALTA-5: the pinned artifact is downloaded/verified BEFORE
         # any claim/entry mark. An unavailable artifact is pending:
@@ -3060,9 +3388,16 @@ class StageRuntimeTests(unittest.TestCase):
         row = delivery(self.h.s3)
         crash_calls = []
 
+        # ALTA-5: the runtime requires the split prepare/promote
+        # route; the crash lands in promote, after the claim, the
+        # entry mark and the pre-effect pending mark.
         class CrashingStage:
-            def run(self, operation):
-                crash_calls.append(operation)
+            def prepare(self, operation):
+                crash_calls.append(("prepare", operation))
+                return object()
+
+            def promote(self, prepared):
+                crash_calls.append(("promote", prepared))
                 raise SystemExit("simulated crash")
 
         agent, local, _, _ = make_agent(
@@ -3073,22 +3408,28 @@ class StageRuntimeTests(unittest.TestCase):
         restart_calls = []
 
         class CountingStage:
-            def run(self, operation):
+            def prepare(self, operation):
                 restart_calls.append(operation)
+                raise AssertionError("stage must never re-execute")
+
+            def promote(self, prepared):
+                restart_calls.append(prepared)
                 raise AssertionError("stage must never re-execute")
 
         restarted, _, _, _ = make_agent(
             self.h.s3, self.state_root, stage_executor=CountingStage())
         result = restarted.process(row)
+        # ALTA-2: the durable pre-effect pending mark means the
+        # restart cannot prove promotion did not happen: pending
+        # reconciliation, executed=None, nothing sealed.
         self.assertEqual(result["state"], "blocked")
-        self.assertEqual(result["reason"], "entry-already-consumed")
-        self.assertEqual(len(crash_calls), 1)
+        self.assertEqual(result["reason"],
+                         "receipt-reconciliation-required")
+        self.assertIsNone(result["executed"])
+        self.assertIsNone(result["receipt"])
+        self.assertEqual(len(crash_calls), 2)
         self.assertEqual(restart_calls, [])
-        stored = receipt.ReceiptStore(self.h.s3, HOST).read(OP)["row"]
-        self.assertEqual(stored["type"], "release.stage")
-        self.assertEqual(stored["state"], "blocked")
-        self.assertEqual(stored["reason"], "entry-already-consumed")
-        self.assertIsNone(stored["release_name"])
+        self.assertIsNone(receipt.ReceiptStore(self.h.s3, HOST).read(OP))
         self.assertEqual([p for p in self.h.releases.iterdir()
                           if p.name.startswith(SHA + "-")], [])
         self.assertTrue(local.consumed(OP))

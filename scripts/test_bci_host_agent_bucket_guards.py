@@ -8,8 +8,12 @@ conflict) and prove the chained put callback is never reached:
 the tool exits non-zero and writes no merged file.
 """
 import copy
+import datetime as dt
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -173,6 +177,22 @@ class BucketGuardMergeTests(unittest.TestCase):
             self.assertEqual(rows[sid], guards.APPROVED_GUARDS_BY_SID[sid])
         self.assertEqual([row["Sid"] for row in guards.validate_guards(doc)],
                          list(guards.REQUIRED_SIDS))
+
+    def test_validate_guards_direct_rejects_bare_list_and_id(self):
+        # MEDIUM: validate_guards is strict in direct calls exactly
+        # as through the CLI loader -- only {"Version","Statement"}.
+        doc = approved_guards()
+        self.assertEqual(len(guards.validate_guards(doc)), 6)
+        for label, bad in (
+                ("bare-list", doc["Statement"]),
+                ("with-id", dict(doc, Id="some-id")),
+                ("without-version",
+                 {"Statement": doc["Statement"]}),
+                ("wrong-version",
+                 dict(doc, Version="2008-10-17"))):
+            with self.subTest(case=label):
+                with self.assertRaises(guards.BucketGuardError):
+                    guards.validate_guards(bad)
 
     def test_weakened_guards_produce_zero_puts(self):
         mutations = []
@@ -518,7 +538,12 @@ class BucketGuardMergeTests(unittest.TestCase):
         doc = (ROOT / "docs/host-agent-signer-accreditation.md").read_text(
             encoding="utf-8")
         section = doc.split("### 1.3")[1].split("**Evidencia §1.3**")[0]
-        self.assertIn("mktemp -d", section)
+        # ALTA-6: evidence is preserved in DENY_EVIDENCE_DIR -- no
+        # temporary directory is trap-deleted away at exit.
+        self.assertIn("DENY_EVIDENCE_DIR", section)
+        self.assertNotIn("mktemp -d", section)
+        self.assertNotIn("trap 'rm -rf", section)
+        self.assertIn('WORK="$DENY_EVIDENCE_DIR"', section)
         self.assertNotIn("||\n    printf", section)
         self.assertNotIn("printf '{\"Version\"", section)
         # The put is chained after the merge tool, in the same
@@ -562,6 +587,145 @@ class BucketGuardMergeTests(unittest.TestCase):
         self.assertLess(put_at, verify_at)
         self.assertLess(verify_at,
                         section.index("ventana escritor-exclusivo liberada"))
+        # Freeze attestation linked to policy+owner+ticket+freeze is
+        # required BEFORE the first get and reconfirmed JUST BEFORE
+        # the put; snapshots/reread/readback hashes are preserved.
+        self.assertIn("DENY_FREEZE_ATTESTATION_FILE", section)
+        self.assertIn("check_freeze_attestation", section)
+        first_get_at = section.index("aws s3api get-bucket-policy")
+        self.assertLess(section.index("check_freeze_attestation ||"),
+                        first_get_at)
+        self.assertLess(compare_at, section.rindex(
+            "check_freeze_attestation ||"))
+        self.assertLess(section.rindex("check_freeze_attestation ||"),
+                        put_at)
+        self.assertIn("before.json.sha256", section)
+        self.assertIn("before-reread.json.sha256", section)
+        self.assertIn("after.json.sha256", section)
+
+    @unittest.skipUnless(os.name == "posix",
+                         "Deny shell procedure needs POSIX bash/aws stub")
+    def test_deny_block_freeze_attestation_and_preserved_evidence(self):
+        # ALTA-6 behavioral: run the documented §1.3 block with a
+        # stubbed aws. (1) Expired attestation aborts BEFORE the
+        # first get (zero aws calls, zero puts). (2) A valid
+        # attestation runs the full chain and PRESERVES snapshot +
+        # reread + readback and their hashes in the evidence dir.
+        # (3) An attestation expiring between reread and put aborts
+        # with zero puts while the prior evidence remains.
+        bash = shutil.which("bash")
+        if not bash or not shutil.which("sha256sum"):
+            self.skipTest("bash/sha256sum unavailable on this host")
+        doc = (ROOT / "docs/host-agent-signer-accreditation.md").read_text(
+            encoding="utf-8")
+        anchor = doc.index("DENY_WINDOW_OWNER=")
+        block_start = doc.rindex("```bash", 0, anchor)
+        block_end = doc.index("```", anchor)
+        script = doc[block_start + len("```bash\n"):block_end]
+        base = Path(tempfile.mkdtemp())
+        stub_bin = base / "bin"
+        stub_bin.mkdir()
+        stub = stub_bin / "aws"
+        stub.write_text(
+            "import json, os, pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            "log = pathlib.Path(os.environ['STUB_LOG'])\n"
+            "state = pathlib.Path(os.environ['STUB_STATE'])\n"
+            "op = args[args.index('s3api') + 1]\n"
+            "log.write_text(log.read_text() + op + '\\n')\n"
+            "if op == 'get-bucket-policy':\n"
+            "    gets_file = pathlib.Path(os.environ['STUB_GETS_FILE'])\n"
+            "    gets = int(gets_file.read_text() or '0') + 1\n"
+            "    gets_file.write_text(str(gets))\n"
+            "    if gets >= 2 and os.environ.get('STUB_EXPIRE_ON_REREAD') == '1':\n"
+            "        p = pathlib.Path(os.environ['DENY_FREEZE_ATTESTATION_FILE'])\n"
+            "        row = json.loads(p.read_text())\n"
+            "        row['window_end_utc'] = '2020-01-01T00:00:00Z'\n"
+            "        p.write_text(json.dumps(row))\n"
+            "    sys.stdout.write(state.read_text())\n"
+            "elif op == 'put-bucket-policy':\n"
+            "    policy = args[args.index('--policy') + 1]\n"
+            "    state.write_text(pathlib.Path(policy[7:]).read_text())\n"
+            "else:\n"
+            "    raise SystemExit(9)\n",
+            encoding="utf-8")
+        stub.write_text("#!" + sys.executable + "\n" + stub.read_text(
+            encoding="utf-8"), encoding="utf-8")
+        os.chmod(stub, 0o755)
+        before_doc = before_policy()
+        before_doc["Id"] = "evidence-test"
+
+        def run_case(label, *, expire_before, expire_on_reread):
+            case = base / label
+            case.mkdir()
+            evidence = case / "evidence"
+            state = case / "policy.json"
+            state.write_text(json.dumps(before_doc), encoding="utf-8")
+            log = case / "aws.log"
+            log.write_text("", encoding="utf-8")
+            gets_file = case / "gets.txt"
+            gets_file.write_text("0", encoding="utf-8")
+            now = dt.datetime.now(dt.timezone.utc)
+            end = now + dt.timedelta(hours=1)
+            if expire_before:
+                end = now - dt.timedelta(minutes=1)
+            attestation = case / "freeze.json"
+            attestation.write_text(json.dumps({
+                "bucket": BUCKET, "owner": "window-owner",
+                "ticket": "TICKET-1", "freeze_iac_confirmed": True,
+                "window_start_utc": (now - dt.timedelta(hours=1)
+                                     ).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "window_end_utc": end.strftime("%Y-%m-%dT%H:%M:%SZ")}),
+                encoding="utf-8")
+            env = dict(os.environ)
+            env["PATH"] = str(stub_bin) + os.pathsep + env.get("PATH", "")
+            env["DENY_WINDOW_OWNER"] = "window-owner"
+            env["DENY_WINDOW_TICKET"] = "TICKET-1"
+            env["DENY_FREEZE_ATTESTATION_FILE"] = str(attestation)
+            env["DENY_EVIDENCE_DIR"] = str(evidence)
+            env["STUB_LOG"] = str(log)
+            env["STUB_STATE"] = str(state)
+            env["STUB_GETS_FILE"] = str(gets_file)
+            env["STUB_EXPIRE_ON_REREAD"] = "1" if expire_on_reread else "0"
+            result = subprocess.run(
+                [bash, "-c", script], capture_output=True, text=True,
+                env=env, cwd=str(ROOT), timeout=60)
+            return result, evidence, log.read_text(encoding="utf-8")
+
+        # (1) Expired before the first get: no aws call at all.
+        result, evidence, calls = run_case(
+            "expired-first", expire_before=True, expire_on_reread=False)
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assertEqual(calls, "")
+        self.assertNotIn("put-bucket-policy", calls)
+        self.assertFalse((evidence / "before.json").exists())
+        # (2) Valid: full chain, one put, evidence preserved.
+        result, evidence, calls = run_case(
+            "valid", expire_before=False, expire_on_reread=False)
+        self.assertEqual(result.returncode, 0,
+                         result.stdout + result.stderr)
+        self.assertEqual(calls.count("put-bucket-policy"), 1)
+        for name in ("before.json", "before.json.sha256",
+                     "merged.json", "before-reread.json",
+                     "before-reread.json.sha256", "after.json",
+                     "after.json.sha256"):
+            self.assertTrue((evidence / name).is_file(), name)
+        for name in ("before.json", "before-reread.json"):
+            digest = (evidence / (name + ".sha256")).read_text().split()[0]
+            import hashlib
+            self.assertEqual(
+                digest,
+                hashlib.sha256((evidence / name).read_bytes()).hexdigest())
+        # (3) Expires at the reread: reconfirmation aborts the put,
+        # prior evidence (snapshot + reread) remains preserved.
+        result, evidence, calls = run_case(
+            "expires-mid", expire_before=False, expire_on_reread=True)
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assertNotIn("put-bucket-policy", calls)
+        self.assertTrue((evidence / "before.json").is_file())
+        self.assertTrue((evidence / "before-reread.json").is_file())
 
 
 if __name__ == "__main__":

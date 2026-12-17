@@ -98,19 +98,43 @@ _ENV_CREDENTIALS_TO_REMOVE = (
     "AWS_WEB_IDENTITY_TOKEN_FILE",
     "AWS_PROFILE",
     "AWS_DEFAULT_PROFILE",
-    # Endpoint/CA overrides: botocore would otherwise happily talk
-    # to an environment-chosen S3/STS endpoint or with an
-    # environment-chosen CA bundle even for an explicit-terna
-    # session. Provisioned mode removes every one of them; the
-    # clients below pin region/service explicitly and never pass
-    # endpoint_url/ca_bundle.
+    # Endpoint/CA/model overrides: botocore would otherwise happily
+    # talk to an environment-chosen S3/STS endpoint (including a
+    # FIPS variant), through an environment proxy, with an
+    # environment CA bundle, or against environment-supplied
+    # service models even for an explicit-terna session. Provisioned
+    # mode removes every one of them (see also the dynamic
+    # ``AWS_ENDPOINT_URL*`` sweep in ``_neutralize_aws_env``); the
+    # clients below additionally pin the transport in their
+    # ``botocore.config.Config`` (``_pinned_sdk_config``).
     "AWS_ENDPOINT_URL",
     "AWS_ENDPOINT_URL_S3",
     "AWS_ENDPOINT_URL_STS",
     "AWS_CA_BUNDLE",
     "AWS_REGION",
     "AWS_DEFAULT_REGION",
+    "AWS_USE_FIPS_ENDPOINT",
+    "AWS_USE_DUALSTACK_ENDPOINT",
+    "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS",
+    "AWS_ENDPOINT_DISCOVERY_ENABLED",
+    "AWS_ACCOUNT_ID_ENDPOINT_MODE",
+    "AWS_STS_REGIONAL_ENDPOINTS",
+    "AWS_S3_US_EAST_1_REGIONAL_ENDPOINT",
+    "AWS_EC2_METADATA_SERVICE_ENDPOINT",
+    "AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE",
+    "AWS_DATA_PATH",
+    "BOTO_DATA_PATH",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "SSL_CERT_FILE",
+    "BOTO_EXPERIMENTAL__ADD_PROXY_HOST_HEADER",
 )
+
+# Proxy variables (any case spelling): the pinned SDK config carries
+# ``proxies={}`` and the environment copies are removed outright, so
+# no ambient HTTP(S) proxy can ever be selected for S3/STS traffic.
+_PROXY_ENV_NAMES = frozenset((
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"))
 
 
 def _neutralize_aws_env(credentials_file=None):
@@ -132,13 +156,40 @@ def _neutralize_aws_env(credentials_file=None):
     del credentials_file
     for name in _ENV_CREDENTIALS_TO_REMOVE:
         os.environ.pop(name, None)
+    # Dynamic sweep: every ``AWS_ENDPOINT_URL`` variant (per-service
+    # spellings included) and every proxy variable in any case.
+    for name in list(os.environ):
+        upper = name.upper()
+        if upper.startswith("AWS_ENDPOINT_URL") \
+                or upper in _PROXY_ENV_NAMES:
+            os.environ.pop(name, None)
     os.environ["AWS_CONFIG_FILE"] = os.devnull
     os.environ["AWS_SHARED_CREDENTIALS_FILE"] = os.devnull
     os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
 
 
+def _pinned_sdk_config():
+    """Botocore config with the transport pinned for S3/STS clients.
+
+    FIPS and dualstack endpoints off, configured endpoint URLs
+    ignored (``ignore_configured_endpoint_urls``), and no proxies at
+    all -- so even an environment that regains a contaminating
+    variable between neutralization and client construction cannot
+    select an endpoint FIPS variant, an ambient endpoint URL or a
+    proxy for the base, STS or narrowed client built from this.
+    """
+    from botocore.config import Config
+    return Config(
+        connect_timeout=5, read_timeout=10,
+        retries={"total_max_attempts": 1},
+        use_fips_endpoint=False, use_dualstack_endpoint=False,
+        ignore_configured_endpoint_urls=True,
+        proxies={}, proxies_config={"proxy_ca_bundle": False})
+
+
 def _provisioned_credentials(expected_role=None, credentials_config=None,
-                             *, required=False):
+                             *, required=False, config_service=None,
+                             config_custody=None):
     """Ensure the helper for ``expected_role``; return its terna or None.
 
     ``credentials_config`` (the CLI argument the units always pass)
@@ -173,9 +224,22 @@ def _provisioned_credentials(expected_role=None, credentials_config=None,
             raise credentials_helper.CredentialsError(
                 "credentials-config-required")
         return None
+    # Service route: the signer config's fstat must carry the exact
+    # documented custody of THIS service (``poller``/``executor``/
+    # ``stage``; derived from the expected role when the caller does
+    # not name the stage service explicitly). The effective-uid
+    # manual exception never applies here; an explicit
+    # ``config_custody`` triple is the manual/test pin only.
+    if config_service is not None and config_service not in (
+            "poller", "executor", "stage"):
+        raise credentials_helper.CredentialsError(
+            "invalid-provisioned-config")
+    service = config_service or {
+        "poller": "poller", "executor": "executor"}.get(expected_role)
     _neutralize_aws_env()
     meta = credentials_helper.ensure_credentials(
-        config_path, role=expected_role)
+        config_path, role=expected_role, service=service,
+        config_custody=config_custody)
     _neutralize_aws_env(meta["credentials_file"])
     return meta
 
@@ -218,6 +282,12 @@ def _helper_session(meta, profile=None):
     """A boto3 Session from the helper terna, never the default chain."""
     import boto3
     if meta is not None:
+        # Neutralize at the session-construction point itself: the
+        # SDK reads endpoint/proxy/CA/model environment sources
+        # while building the session, so a snapshot caller that
+        # bypasses ``_provisioned_credentials`` still gets the
+        # pinned transport environment.
+        _neutralize_aws_env()
         # Build only from the already-validated managed-file terna:
         # a malformed terna fails closed here instead of degrading
         # into a default-chain session.
@@ -244,27 +314,25 @@ def _client_from_meta(meta, profile=None):
     succeeded, so a failed build never records a generation no live
     client was actually built from.
     """
-    from botocore.config import Config
     global _LAST_CLIENT_GENERATION
     session = _helper_session(meta, profile)
     client = session.client(
-        "s3", region_name=slot.REGION,
-        config=Config(connect_timeout=5, read_timeout=10,
-                      retries={"total_max_attempts": 1}))
+        "s3", region_name=slot.REGION, config=_pinned_sdk_config())
     _LAST_CLIENT_GENERATION = _generation_key(meta)
     return client
 
 
 def _client(profile=None, expected_role=None, credentials_config=None,
-            *, required=False):
+            *, required=False, config_service=None, config_custody=None):
     meta = _provisioned_credentials(
         expected_role, credentials_config,
-        required=required or credentials_config is not None)
+        required=required or credentials_config is not None,
+        config_service=config_service, config_custody=config_custody)
     return _client_from_meta(meta, profile)
 
 
 def _build_client(profile, expected_role, credentials_config=None,
-                  *, meta=None):
+                  *, meta=None, config_service=None, config_custody=None):
     """Build always through the provisioned-config route.
 
     With ``meta`` (the rotation refresher's single validated
@@ -276,7 +344,9 @@ def _build_client(profile, expected_role, credentials_config=None,
     """
     if meta is not None:
         return _client_from_meta(meta, profile)
-    return _client(profile, expected_role, credentials_config)
+    return _client(profile, expected_role, credentials_config,
+                   config_service=config_service,
+                   config_custody=config_custody)
 
 
 _UNSET = object()
@@ -284,7 +354,8 @@ _UNSET = object()
 
 def _rotation_refresher(expected_role, profile, rebuild, *,
                         credentials_config=None, required=False,
-                        initial_key=_UNSET):
+                        initial_key=_UNSET, config_service=None,
+                        config_custody=None):
     """Before-cycle hook: rebuild the base client when credentials rotate.
 
     Used by ``poll-signal``, the continuous ``run`` loop and a
@@ -336,7 +407,8 @@ def _rotation_refresher(expected_role, profile, rebuild, *,
 
     def before_cycle():
         meta = _provisioned_credentials(
-            expected_role, credentials_config, required=required)
+            expected_role, credentials_config, required=required,
+            config_service=config_service, config_custody=config_custody)
         if meta is None:
             if required:
                 raise credentials_helper.CredentialsError(
@@ -365,7 +437,9 @@ def _rotation_refresher(expected_role, profile, rebuild, *,
 def _default_session_policy_client_factory(host_id, profile=None,
                                            expected_role="executor",
                                            credentials_config=None,
-                                           required=False):
+                                           required=False,
+                                           config_service=None,
+                                           config_custody=None):
     """Lazy boto3-backed factory for the per-operation narrowed session.
 
     Nothing here runs until the runtime asks for a narrowed client for a
@@ -384,10 +458,10 @@ def _default_session_policy_client_factory(host_id, profile=None,
     """
     def factory(operation):
         import boto3
-        from botocore.config import Config
         meta = _provisioned_credentials(
             expected_role, credentials_config,
-            required=required or credentials_config is not None)
+            required=required or credentials_config is not None,
+            config_service=config_service, config_custody=config_custody)
         if meta is None and (required or credentials_config is not None):
             # Provisioned mode never falls back to a default-chain
             # session for STS/base: the runtime blocks the delivery
@@ -395,14 +469,18 @@ def _default_session_policy_client_factory(host_id, profile=None,
             raise credentials_helper.CredentialsError(
                 "credentials-config-required")
         base_session = _helper_session(meta, profile)
-        config = Config(connect_timeout=5, read_timeout=10,
-                        retries={"total_max_attempts": 1})
+        # Same pinned transport for STS and the narrowed S3 client:
+        # no FIPS/dualstack variant, no configured endpoint URL, no
+        # ambient proxy can be selected for either.
+        config = _pinned_sdk_config()
 
         def sts_client_factory():
             return base_session.client(
                 "sts", region_name=slot.REGION, config=config)
 
         def s3_client_factory(credentials):
+            if meta is not None:
+                _neutralize_aws_env()
             session = boto3.Session(
                 aws_access_key_id=credentials["AccessKeyId"],
                 aws_secret_access_key=credentials["SecretAccessKey"],
@@ -431,7 +509,9 @@ def _agent(args, client, now, *, session_policy_client_factory=None):
             _default_session_policy_client_factory(
                 host.host_id, getattr(args, "profile", None),
                 credentials_config=credentials_config,
-                required=credentials_required))
+                required=credentials_required,
+                config_service=("stage" if getattr(
+                    args, "stage_only", False) else "executor")))
     local = state.LocalState(
         args.state_dir,
         signal_dir=getattr(args, "signal_dir", None),
@@ -501,7 +581,8 @@ def _run_poll_signal(args):
         consumed_signal_dir=getattr(args, "consumed_signal_dir", None))
     _reset_client_generation()
     reader = slot.SlotReader(
-        _build_client(args.profile, "poller", credentials_config),
+        _build_client(args.profile, "poller", credentials_config,
+                      config_service="poller"),
         host.host_id)
     signaler = poll_signal.PollSignaler(reader, local, now=_utcnow)
     before_cycle = _rotation_refresher(
@@ -509,7 +590,8 @@ def _run_poll_signal(args):
         lambda meta: setattr(reader, "client",
                              _build_client(args.profile, "poller",
                                            credentials_config, meta=meta)),
-        credentials_config=credentials_config, required=True)
+        credentials_config=credentials_config, required=True,
+        config_service="poller")
 
     poll_signal.run_poll_signal(
         signaler, cycles=args.cycles, interval=args.interval,
@@ -541,15 +623,16 @@ def _signal_outcome_consumes(result, signal):
     they too leave the exact identity pending here (never quarantined
     into consumption); a receipt-bearing reconciliation outcome
     (``done``/``entry-already-consumed`` receipt) is what closes it.
+    Operation-carrying outcomes are confirmed against the signal by
+    their complete identity (host, epoch, sequence, operation, slot
+    version/etag/sha256), never by ``operation_id`` alone.
     """
-    if not isinstance(result, dict):
+    if not isinstance(result, dict) or type(signal) is not dict:
         return False
     if result.get("state") in ("idle", "suspended"):
         return True
     if result.get("state") == "invalid":
         return result.get("quarantined") is True
-    if result.get("operation_id") != signal["operation_id"]:
-        return False
     if ("executed" in result and result.get("executed") is None
             and result.get("receipt") is None):
         # Unknown effect diagnostic with nothing sealed: never a
@@ -557,9 +640,45 @@ def _signal_outcome_consumes(result, signal):
         # poller rearms instead of closing the signal over an
         # unproven never-ran/ran answer).
         return False
-    return (result.get("state") in ("succeeded", "failed", "done",
+    if not (result.get("state") in ("succeeded", "failed", "done",
                                      "quarantined")
-            or result.get("receipt") is not None)
+            or result.get("receipt") is not None):
+        return False
+    # Identity COMPLETA, never operation_id alone: the runtime
+    # outcomes carry host/epoch/sequence/nonce plus the slot
+    # version/etag/sha256 of the delivery they processed, and a
+    # receipt row (unwrapped -- the published wrapper's version_id
+    # is the *receipt* object's, never the slot's) carries the same
+    # slot binding. Every identity field the signal carries must be
+    # present in that candidate identity and equal; a result for
+    # the same operation id under another slot version, sequence or
+    # host cannot close this signal. A signal carrying only
+    # operation_id (legacy/minimal doubles) compares on that field.
+    candidate = {}
+    for field in ("host_id", "host_epoch", "sequence", "operation_id",
+                  "version_id", "etag", "sha256"):
+        if result.get(field) is not None:
+            candidate[field] = result[field]
+    receipt_row = result.get("receipt")
+    row = receipt_row.get("row") if type(receipt_row) is dict else None
+    if type(row) is not dict and type(receipt_row) is dict \
+            and "slot_version_id" in receipt_row:
+        row = receipt_row
+    if type(row) is dict:
+        for src, dst in (("host_id", "host_id"),
+                         ("host_epoch", "host_epoch"),
+                         ("sequence", "sequence"),
+                         ("operation_id", "operation_id"),
+                         ("slot_version_id", "version_id"),
+                         ("slot_sha256", "sha256")):
+            if row.get(src) is not None:
+                candidate.setdefault(dst, row[src])
+    for field in ("host_id", "host_epoch", "sequence", "operation_id",
+                  "version_id", "etag", "sha256"):
+        if signal.get(field) is not None \
+                and candidate.get(field) != signal[field]:
+            return False
+    return True
 
 
 def _add_common(parser, *, suppress=False):
@@ -722,8 +841,14 @@ def main(argv=None):
                 {"error": str(exc) or "local-state-invalid"}, sort_keys=True))
             return 1
     _reset_client_generation()
+    # The signer-config custody service for this unit: the root
+    # stage unit is its own service (root:root 0600); every other
+    # executor path is the bakata-executor service.
+    config_service = "stage" if getattr(
+        args, "stage_only", False) else "executor"
     try:
-        client = _build_client(args.profile, "executor", credentials_config)
+        client = _build_client(args.profile, "executor", credentials_config,
+                               config_service=config_service)
     except credentials_helper.CredentialsError as exc:
         print(json.dumps({"error": exc.code}, sort_keys=True))
         return 1
@@ -743,7 +868,8 @@ def main(argv=None):
                                                credentials_config,
                                                meta=meta)),
             credentials_config=credentials_config,
-            required=provisioned_poll) if provisioned_poll else None
+            required=provisioned_poll,
+            config_service=config_service) if provisioned_poll else None
         poll_kwargs = {}
         if poll_before_cycle is not None:
             poll_kwargs["before_cycle"] = poll_before_cycle
@@ -790,7 +916,8 @@ def main(argv=None):
         lambda meta: setattr(reader, "client",
                              _build_client(args.profile, "executor",
                                            credentials_config, meta=meta)),
-        credentials_config=credentials_config, required=True)
+        credentials_config=credentials_config, required=True,
+        config_service=config_service)
     slot.run_poll(reader, report, cycles=None,
                   invalid=agent.quarantine_invalid,
                   before_cycle=before_cycle)

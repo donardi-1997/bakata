@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import tempfile
 import types
@@ -278,6 +279,18 @@ def write_credentials_config(root, role):
         # Documented service custody for the signer config itself.
         os.chmod(path, 0o640)
     return path, config
+
+
+def config_custody_of(path):
+    """Explicit manual/test custody pin for one fixture config file.
+
+    The production service route pins the documented
+    root:<service> triple; offline fixtures are owned by the test
+    process, so CLI service-route tests pass this exact triple
+    explicitly (the only manual/test exception to service custody).
+    """
+    info = Path(path).stat()
+    return (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode))
 
 
 def signer_count(root, role):
@@ -660,7 +673,7 @@ class SignalPathTriggerTests(unittest.TestCase):
             return agent
 
         def counting_client(profile=None, expected_role=None,
-                            credentials_config=None):
+                            credentials_config=None, **_kw):
             builds.append(expected_role)
             return s3
 
@@ -880,6 +893,43 @@ class SignalPathTriggerTests(unittest.TestCase):
             with self.subTest(result=result):
                 self.assertIs(cli._signal_outcome_consumes(result, signal),
                               expected)
+
+    def test_signal_gate_confirms_complete_identity_not_only_operation(self):
+        # ALTA-3: a definitive outcome for the same operation_id
+        # under another slot version/sequence/host must not consume
+        # this signal; only the complete identity closes it.
+        signal = {"host_id": HOST, "host_epoch": 1, "sequence": 1,
+                  "operation_id": OP, "version_id": "slot-v1",
+                  "etag": '"%s"' % ("e" * 32), "sha256": "a" * 64}
+        own = {"state": "done", "operation_id": OP, "host_id": HOST,
+               "host_epoch": 1, "sequence": 1, "version_id": "slot-v1",
+               "etag": '"%s"' % ("e" * 32), "sha256": "a" * 64,
+               "receipt": None, "executed": True}
+        self.assertIs(cli._signal_outcome_consumes(own, signal), True)
+        for field, value in (("version_id", "slot-v2"),
+                             ("etag", '"%s"' % ("f" * 32)),
+                             ("sha256", "b" * 64), ("sequence", 2),
+                             ("host_epoch", 2), ("host_id", "other-host")):
+            with self.subTest(field=field):
+                drifted = dict(own, **{field: value})
+                self.assertIs(
+                    cli._signal_outcome_consumes(drifted, signal), False)
+        # An outcome carrying only operation_id cannot confirm a
+        # full signal: identity incomplete is never consumption.
+        minimal = {"state": "done", "operation_id": OP, "receipt": None}
+        self.assertIs(cli._signal_outcome_consumes(minimal, signal), False)
+        # A receipt row for another slot (unwrapped) also mismatches
+        # even when the top-level outcome omits the slot fields.
+        other_receipt = {
+            "state": "done", "operation_id": OP, "receipt": {
+                "row": {"operation_id": OP, "host_id": HOST,
+                        "host_epoch": 1, "sequence": 1,
+                        "slot_version_id": "slot-v9",
+                        "slot_sha256": "a" * 64},
+                "version_id": "receipt-v1", "sha256": "c" * 64},
+            "executed": True}
+        self.assertIs(
+            cli._signal_outcome_consumes(other_receipt, signal), False)
 
     def _advancing_signaler(self, s3, local, box):
         return poll_signal.PollSignaler(
@@ -1576,7 +1626,8 @@ class CredentialsHelperTests(unittest.TestCase):
                                       "botocore": fake_botocore,
                                       "botocore.config": fake_config_module}), \
                 patch.dict(os.environ, env, clear=True):
-            cli._client(None, "poller")
+            cli._client(None, "poller",
+                        config_custody=config_custody_of(self.config_path))
             self.assertEqual(set(services), {"s3"})
             self.assertEqual(len(snapshots), 1)
             snapshot = snapshots[0]
@@ -1663,7 +1714,9 @@ class CredentialsHelperTests(unittest.TestCase):
                 os.chmod(broken_path, 0o640)
             os.environ[cli.CREDENTIALS_CONFIG_ENV] = str(broken_path)
             with self.assertRaises(creds.CredentialsError) as caught:
-                cli._client(None, "poller")
+                cli._client(
+                    None, "poller",
+                    config_custody=config_custody_of(broken_path))
             self.assertEqual(caught.exception.code, "signer-failed")
             self.assertEqual(sessions, [])
             self.assertFalse(Path(broken["credentials_file"]).exists())
@@ -1693,6 +1746,86 @@ class CredentialsHelperTests(unittest.TestCase):
             self.skipTest("symlink creation unavailable on this host")
         with self.assertRaises(creds.CredentialsError):
             creds.load_config(link)
+
+    @unittest.skipUnless(os.name == "posix",
+                         "signer config service custody is POSIX-only")
+    def test_service_config_custody_requires_documented_triple_and_role(self):
+        # ALTA-4: the service route pins the exact documented
+        # owner/group/mode of THAT service; the effective-uid
+        # exception is only the unpinned manual path. An explicit
+        # fixture triple passes for its own service and fails for a
+        # foreign service, a foreign mode, and the strict default.
+        triple = config_custody_of(self.config_path)
+        loaded = creds.load_config(
+            self.config_path, service="poller", config_custody=triple)
+        self.assertEqual(loaded["role"], "poller")
+        with self.assertRaises(creds.CredentialsError) as caught:
+            creds.load_config(self.config_path, service="stage",
+                              config_custody=triple)
+        self.assertEqual(caught.exception.code,
+                         "invalid-provisioned-config")
+        os.chmod(self.config_path, 0o600)
+        try:
+            with self.assertRaises(creds.CredentialsError):
+                creds.load_config(self.config_path, service="poller",
+                                  config_custody=triple)
+        finally:
+            os.chmod(self.config_path, 0o640)
+        # Strict service default (no test pin): fixture owner/group
+        # are not root:bakata-poller, so the service route rejects.
+        with self.assertRaises(creds.CredentialsError) as caught:
+            creds.ensure_credentials(self.config_path, role="poller",
+                                     service="poller")
+        self.assertEqual(caught.exception.code,
+                         "invalid-provisioned-config")
+        # Manual path remains: unpinned load accepts the fixture.
+        self.assertEqual(
+            creds.load_config(self.config_path)["role"], "poller")
+
+    def test_ensure_credentials_reads_pair_once_and_renews_without_reread(self):
+        # MEDIUM (rotation): count REAL pair-file opens (os.open on
+        # the exact managed paths), not simulated helper calls. The
+        # still-fresh path opens each half of the pair exactly once;
+        # the renewal path opens neither (snapshot built in-process
+        # from the signer output just written atomically).
+        first = creds.ensure_credentials(self.config_path, role="poller")
+        self.assertEqual(signer_count(self.root, "poller"), 1)
+        meta_path = self.cred_file.with_name(
+            self.cred_file.name + ".metadata.json")
+        real_open = os.open
+        opens = []
+
+        def counting_open(path, *args, **kwargs):
+            opens.append(str(path))
+            return real_open(path, *args, **kwargs)
+
+        with patch.object(creds.os, "open", counting_open):
+            again = creds.ensure_credentials(self.config_path,
+                                             role="poller")
+        self.assertEqual(again["generation"], first["generation"])
+        self.assertEqual(again["access_key_id"], first["access_key_id"])
+        self.assertEqual(opens.count(str(self.cred_file)), 1)
+        self.assertEqual(opens.count(str(meta_path)), 1)
+        self.assertEqual(signer_count(self.root, "poller"), 1)
+        # Renewal: remove the pair; the signer runs once and the
+        # returned snapshot is coherent with the files just written
+        # (generation = digest of the exact managed bytes) without
+        # any re-read open of either final path.
+        self.cred_file.unlink()
+        meta_path.unlink()
+        opens.clear()
+        with patch.object(creds.os, "open", counting_open):
+            renewed = creds.ensure_credentials(self.config_path,
+                                               role="poller")
+        self.assertEqual(signer_count(self.root, "poller"), 2)
+        self.assertEqual(opens.count(str(self.cred_file)), 0)
+        self.assertEqual(opens.count(str(meta_path)), 0)
+        self.assertEqual(
+            renewed["generation"],
+            hashlib.sha256(self.cred_file.read_bytes()).hexdigest())
+        self.assertEqual(renewed["access_key_id"], "AKIAFAKE-POLLER")
+        self.assertEqual(renewed["secret_access_key"],
+                         "fake-secret-offline-value")
 
     def test_read_managed_credentials_requires_exact_terna_and_custody(self):
         meta = creds.ensure_credentials(self.config_path, role="poller")
@@ -2007,7 +2140,8 @@ class CredentialsHelperTests(unittest.TestCase):
                                       "botocore": fake_botocore,
                                       "botocore.config": fake_config_module}), \
                 patch.dict(os.environ, env, clear=True):
-            cli._client(None, "poller", str(self.config_path))
+            cli._client(None, "poller", str(self.config_path),
+                        config_custody=config_custody_of(self.config_path))
             self.assertEqual(len(session_kwargs), 1)
             self.assertEqual(session_kwargs[0]["aws_access_key_id"],
                              "AKIAFAKE-POLLER")
@@ -2068,7 +2202,7 @@ class CredentialsHelperTests(unittest.TestCase):
                 raise RuntimeError("client-build-failed")
             client["tag"] = metas["current"]["access_key_id"][-1]
 
-        def fake_provisioned(role=None, config=None, required=False):
+        def fake_provisioned(role=None, config=None, required=False, **_kw):
             return metas["current"]
 
         with patch.object(cli, "_provisioned_credentials",
@@ -2111,7 +2245,7 @@ class CredentialsHelperTests(unittest.TestCase):
                 raise TypeError("injected-rebuild-typeerror")
             client["tag"] = "B"
 
-        def fake_provisioned(role=None, config=None, required=False):
+        def fake_provisioned(role=None, config=None, required=False, **_kw):
             return metas["current"]
 
         with patch.object(cli, "_provisioned_credentials",
@@ -2148,7 +2282,7 @@ class CredentialsHelperTests(unittest.TestCase):
         provisioned_calls = []
         builds = []
 
-        def fake_provisioned(role=None, config=None, required=False):
+        def fake_provisioned(role=None, config=None, required=False, **_kw):
             provisioned_calls.append(current[0]["generation"])
             return current[0]
 
@@ -2303,7 +2437,9 @@ class SandboxSsmDisabledTests(unittest.TestCase):
                                       "botocore.config": fake_config}), \
                 patch.dict(os.environ, env, clear=True):
             # --- poller half: helper credentials -> s3 client -> signal ---
-            poller_client = cli._client(None, "poller")
+            poller_client = cli._client(
+                None, "poller",
+                config_custody=config_custody_of(poller_cfg_path))
             # ALTA-4: SDK shared file pinned to the empty device --
             # the helper path is never handed to botocore by path.
             self.assertEqual(session_cred_files[-1], os.devnull)
@@ -2327,7 +2463,9 @@ class SandboxSsmDisabledTests(unittest.TestCase):
 
             # --- executor half: own helper credentials, own session ---
             os.environ[cli.CREDENTIALS_CONFIG_ENV] = str(executor_cfg_path)
-            executor_client = cli._client(None, "executor")
+            executor_client = cli._client(
+                None, "executor",
+                config_custody=config_custody_of(executor_cfg_path))
             self.assertEqual(session_cred_files[-1], os.devnull)
             executor_local = make_local(state_root)
             # Fake narrowed-session provider: records the exact policy
@@ -2575,7 +2713,7 @@ class StageRootRenewalTests(unittest.TestCase):
             return agent
 
         def fake_client(profile=None, expected_role=None,
-                        credentials_config=None, meta=None):
+                        credentials_config=None, meta=None, **_kw):
             builds.append(expected_role)
             # Faithful to _build_client's contract: record the
             # generation the built client actually carries, after
@@ -2616,7 +2754,7 @@ class StageRootRenewalTests(unittest.TestCase):
                 patch.object(cli, "_build_client", fake_client), \
                 patch.object(cli, "_provisioned_credentials",
                              lambda role=None, config=None,
-                             required=False: next(metas)), \
+                             required=False, **_kw: next(metas)), \
                 patch.object(cli, "_agent", capturing_agent), \
                 patch.object(identity.HostIdentity, "load", load), \
                 patch.object(cli.state, "LocalState", fake_local_state), \
@@ -2684,7 +2822,7 @@ class RotationBeforeFirstCycleTests(unittest.TestCase):
         captured = {}
 
         def fake_client(profile=None, expected_role=None,
-                        credentials_config=None, meta=None):
+                        credentials_config=None, meta=None, **_kw):
             snap = meta if meta is not None else current[0]
             tag = snap["access_key_id"][-1]
             builds.append(tag)
@@ -2699,7 +2837,7 @@ class RotationBeforeFirstCycleTests(unittest.TestCase):
                 return client_a
             return client_b
 
-        def fake_provisioned(role=None, config=None, required=False):
+        def fake_provisioned(role=None, config=None, required=False, **_kw):
             return current[0]
 
         real_agent = cli._agent
@@ -2794,7 +2932,7 @@ class RotationBeforeFirstCycleTests(unittest.TestCase):
         failures = {"left": 1}
 
         def fake_client(profile=None, expected_role=None,
-                        credentials_config=None, meta=None):
+                        credentials_config=None, meta=None, **_kw):
             snap = meta if meta is not None else current[0]
             tag = snap["access_key_id"][-1]
             builds.append(tag)
@@ -2807,7 +2945,7 @@ class RotationBeforeFirstCycleTests(unittest.TestCase):
                 return client_a
             return client_b
 
-        def fake_provisioned(role=None, config=None, required=False):
+        def fake_provisioned(role=None, config=None, required=False, **_kw):
             return current[0]
 
         load = classmethod(
@@ -2938,15 +3076,24 @@ class SignerAccreditationDocTests(unittest.TestCase):
         self.assertLess(help_at, json_at)
         self.assertLess(json_at, create_at)
         self.assertIn("|| rc=$?", section)
-        # Full token delimited in the SYNOPSIS only (space/EOL or
-        # the synopsis brackets `[`/`]`), never a substring grep a
-        # longer/prefixed token would satisfy, and never a backslash
-        # delimiter (the old `[[:space:]\[]` class also matched `\`).
+        # Full token delimited in the SYNOPSIS only (literal space/
+        # EOL or the synopsis brackets `[`/`]`), never a substring
+        # grep a longer/prefixed token would satisfy, and never a
+        # backslash/tab delimiter: the contract is the literal
+        # space, not ``[[:space:]]``.
         self.assertIn("bakata-ta-synopsis.txt", section)
         self.assertIn("SYNOPSIS", section[:json_at])
-        self.assertIn("grep -Eq '(^|[[:space:][])--no-crl-dp-revocation-enabled([][:space:]]|$)'",
+        self.assertIn("grep -Eq '(^|[ [])--no-crl-dp-revocation-enabled([] ]|$)'",
                       section)
+        self.assertNotIn("[[:space:]]", section)
         self.assertNotIn("[[:space:]\\[]", section)
+        # ANSI normalization (AWS CLI 2.43.7 on WSL emits escapes
+        # even redirected) with its rc checked directly, before the
+        # awk extraction -- otherwise no header is ever recognized.
+        self.assertIn("bakata-ta-help.clean.txt", section)
+        self.assertIn(r"sed -e 's/\x1b\[[0-9;:]*[A-Za-z]//g'", section)
+        self.assertLess(section.index("bakata-ta-help.clean.txt"),
+                        section.index("bakata-ta-synopsis.txt"))
         self.assertNotIn("grep -Fq -- '--no-crl-dp-revocation-enabled'",
                          section)
         self.assertIn("exit 1", section[:json_at])
@@ -2973,6 +3120,9 @@ class SignerAccreditationDocTests(unittest.TestCase):
             ("--no-crl-dp-revocation-enabledx", False),
             ("x--no-crl-dp-revocation-enabled", False),
             ("\\--no-crl-dp-revocation-enabled ", False),
+            # Literal-space contract: a tab delimiter does not count.
+            ("\t--no-crl-dp-revocation-enabled ", False),
+            ("--no-crl-dp-revocation-enabled\t", False),
         )
         for text, expected in cases:
             with self.subTest(text=text):
@@ -2980,6 +3130,90 @@ class SignerAccreditationDocTests(unittest.TestCase):
                     [grep_bin, "-Eq", pattern],
                     input=text + "\n", capture_output=True, text=True)
                 self.assertIs(result.returncode == 0, expected)
+
+    @unittest.skipUnless(os.name == "posix",
+                         "CRL help extraction needs POSIX sed/awk/grep")
+    def test_crl_preflight_extracts_and_greps_synopsis_together(self):
+        # MEDIUM (CRL): extraction + grep exercised TOGETHER on
+        # ANSI-laden help (AWS CLI 2.43.7/WSL shape): normalization
+        # must strip the escapes, the awk must isolate the SYNOPSIS
+        # section only, and the grep must accept exactly the literal
+        # delimiters (space, brackets, EOL). rc!=0 from help aborts
+        # inside the segment itself, before any JSON/anchor step.
+        import shutil
+        import subprocess
+        bash = shutil.which("bash")
+        if not bash or not all(shutil.which(name) for name in
+                               ("sed", "awk", "grep")):
+            self.skipTest("POSIX bash/sed/awk/grep unavailable")
+        section = self.doc.split("### 1.2")[1].split("### 1.3")[0]
+        start = section.index("rc=0; aws rolesanywhere ")
+        end = section.index("python3 - <<'PY'")
+        segment = section[start:end]
+        base = Path(tempfile.mkdtemp())
+        stub_bin = base / "bin"
+        stub_bin.mkdir()
+        stub = stub_bin / "aws"
+        stub.write_text(
+            "#!/bin/sh\n"
+            "cat \"$STUB_HELP_FILE\"\n"
+            "exit \"${STUB_HELP_RC:-0}\"\n", encoding="utf-8")
+        os.chmod(stub, 0o755)
+        segment = segment.replace("/tmp/bakata-ta-help.txt",
+                                  str(base / "help.txt"))
+        segment = segment.replace("/tmp/bakata-ta-help.clean.txt",
+                                  str(base / "help.clean.txt"))
+        segment = segment.replace("/tmp/bakata-ta-synopsis.txt",
+                                  str(base / "synopsis.txt"))
+        esc = "\x1b"
+        bold = esc + "[1m"
+        reset = esc + "[0m"
+
+        def help_text(synopsis_lines, extra_sections=""):
+            return (
+                bold + "SYNOPSIS" + reset + "\n"
+                + "".join(line + "\n" for line in synopsis_lines)
+                + bold + "DESCRIPTION" + reset + "\n"
+                + extra_sections).encode("utf-8")
+
+        cases = [
+            ("bracketed-token-in-synopsis", help_text([
+                "aws rolesanywhere create-trust-anchor "
+                "[--no-crl-dp-revocation-enabled]"]), "0", ""),
+            ("space-token-in-synopsis", help_text([
+                "aws rolesanywhere create-trust-anchor "
+                "--no-crl-dp-revocation-enabled --name x"]), "0", ""),
+            ("token-only-in-description", help_text(
+                ["aws rolesanywhere create-trust-anchor [--name]"],
+                "--no-crl-dp-revocation-enabled\n"), "1", "STOP"),
+            ("tab-delimited-in-synopsis", help_text([
+                "aws rolesanywhere create-trust-anchor\t"
+                "--no-crl-dp-revocation-enabled "]), "1", "STOP"),
+            ("suffixed-token-in-synopsis", help_text([
+                "aws rolesanywhere create-trust-anchor "
+                "--no-crl-dp-revocation-enabled-extra"]), "1", "STOP"),
+            ("help-rc-nonzero", help_text([
+                "aws rolesanywhere create-trust-anchor "
+                "[--no-crl-dp-revocation-enabled]"]), "1", "STOP"),
+        ]
+        for label, raw, expected_rc, marker in cases:
+            with self.subTest(case=label):
+                help_file = base / ("help-%s.txt" % label)
+                help_file.write_bytes(raw)
+                run_env = dict(os.environ)
+                run_env["PATH"] = str(stub_bin) + os.pathsep + \
+                    run_env.get("PATH", "")
+                run_env["STUB_HELP_FILE"] = str(help_file)
+                run_env["STUB_HELP_RC"] = "3" if label == "help-rc-nonzero" else "0"
+                result = subprocess.run(
+                    [bash, "-c", segment], capture_output=True, text=True,
+                    env=run_env, timeout=30)
+                self.assertEqual(
+                    result.returncode == 0,
+                    expected_rc == "0",
+                    result.stdout + result.stderr)
+                if marker:
+                    self.assertIn(marker, result.stdout + result.stderr)
 
     def test_profiles_use_enable_disable_with_readback_not_update(self):
         self.assertNotIn("update-profile", self.doc)
@@ -3002,15 +3236,26 @@ class SignerAccreditationDocTests(unittest.TestCase):
         # NextToken transported without byte-losing substitution,
         # and abort-before-compare on any invalid page/event.
         self.assertIn("aws cloudtrail lookup-events --no-paginate", section)
-        self.assertIn("meter.parse_cloudtrail_page(raw)", section)
+        self.assertIn("meter.parse_cloudtrail_page(raw, source=", section)
         self.assertIn("meter.canonical_event(row)", section)
         self.assertIn("import host_agent_ssm_meter as meter", section)
         self.assertNotIn("def no_duplicates", section)
         self.assertNotIn("eventTime", section)
         self.assertNotIn("eventSource", section)
         self.assertIn("CloudTrailEvent", section)
-        self.assertIn('TOKEN=${TOKEN%x}', section)
-        self.assertIn('printf x', section)
+        # ALTA-1: the token is read with its rc checked directly
+        # (single command -- never `cat ...; printf x`, whose
+        # sentinel would close pagination on a failed read) and is
+        # transported as an opaque value inside the native JSON
+        # input of the next page (--cli-input-json), not shell argv.
+        self.assertIn("token_rc=$?", section)
+        self.assertIn("TOKEN=$(python3 -c", section)
+        self.assertNotIn("printf x", section)
+        self.assertNotIn("TOKEN=${TOKEN%x}", section)
+        self.assertNotIn('NEXT=(--next-token', section)
+        self.assertIn('--cli-input-json "file://$NEXT_REQUEST"', section)
+        self.assertIn("meter.parse_cloudtrail_page(raw, source=sys.argv[4])",
+                      section)
         self.assertNotIn('".NextToken // empty"', section)
         self.assertNotIn("'.NextToken // empty'", section)
         self.assertIn("NextToken repetido", section)
@@ -3019,7 +3264,7 @@ class SignerAccreditationDocTests(unittest.TestCase):
         self.assertIn('export_cloudtrail_window "cloudtrail-export$attempt"'
                       " || {", section)
         self.assertLess(section.index("aws cloudtrail lookup-events"),
-                        section.index("meter.parse_cloudtrail_page(raw)"))
+                        section.index("meter.parse_cloudtrail_page(raw,"))
         # Identity is compared per source with successfully read
         # hashes for both sources before any PASS.
         self.assertIn("HASH_SSM=", section.replace("HASH_SSMMESSAGES=", ""))
@@ -3034,6 +3279,205 @@ class SignerAccreditationDocTests(unittest.TestCase):
         # Negatives A-5 stay outside the zero-event window.
         self.assertIn("fuera** de la ventana de", self.doc)
         self.assertIn("negativos SSM de A-5", self.doc)
+
+    @unittest.skipUnless(os.name == "posix",
+                         "A-12 shell procedure needs POSIX bash")
+    def test_a12_shell_procedure_with_page_read_and_hash_doubles(self):
+        # ALTA-1 behavioral: run the documented export+hash
+        # functions verbatim with stubbed aws (pages), python3
+        # token-read and sha256sum doubles. Covers: native valid
+        # event paginated via the JSON next-request (NextToken
+        # transported opaquely), a failed page, a corrupt token, a
+        # failing token READ (direct rc -- never a premature empty
+        # close), inner/outer hour discordance, and a hash double
+        # exiting non-zero.
+        import hashlib
+        import shutil
+        import subprocess
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("bash unavailable on this host")
+        section = self.doc.split("### 2.4")[1].split("### 2.5")[0]
+        fn_start = section.index("export_cloudtrail_window() {")
+        fn_end = section.index("\nhash_events_file() {", fn_start) + 2
+        export_fn = section[fn_start:fn_end]
+        hash_start = section.index("hash_events_file() {")
+        hash_end = section.index("\n}\n", hash_start) + 3
+        hash_fn = section[hash_start:hash_end]
+        base = Path(tempfile.mkdtemp())
+        stub_bin = base / "bin"
+        stub_bin.mkdir()
+        # aws double: page keyed by (source, token); the token for
+        # page 2 arrives inside the --cli-input-json request file.
+        (stub_bin / "aws").write_text(
+            "#!" + sys.executable + "\n"
+            "import json, os, pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            "scenario = json.loads(pathlib.Path("
+            "os.environ['STUB_SCENARIO']).read_text())\n"
+            "if '--cli-input-json' in args:\n"
+            "    req = json.loads(pathlib.Path(args["
+            "args.index('--cli-input-json') + 1][7:]).read_text())\n"
+            "    token = req.get('NextToken') or ''\n"
+            "    source = req['LookupAttributes'][0]['AttributeValue']\n"
+            "else:\n"
+            "    token = ''\n"
+            "    source = next(a.split('AttributeValue=', 1)[1] for a in args "
+            "if 'AttributeValue=' in a)\n"
+            "pathlib.Path(os.environ['STUB_LOG']).open('a').write("
+            "source + '|' + token + chr(10))\n"
+            "entry = scenario[source + '|' + token]\n"
+            "if entry['rc']:\n"
+            "    raise SystemExit(entry['rc'])\n"
+            "sys.stdout.buffer.write(pathlib.Path(entry['page']).read_bytes())\n",
+            encoding="utf-8")
+        (stub_bin / "jq").write_text(
+            "#!" + sys.executable + "\n"
+            "import json, pathlib, sys\n"
+            "for line in pathlib.Path(sys.argv[-1]).read_text().splitlines():\n"
+            "    if line.strip():\n"
+            "        json.loads(line)\n",
+            encoding="utf-8")
+        (stub_bin / "python3").write_text(
+            "#!/bin/sh\n"
+            "case \"$*\" in\n"
+            "  *sys.stdout.write*open*)\n"
+            "    if [ \"$TOKEN_READ_FAIL\" = \"1\" ]; then\n"
+            "      echo token-read-double-failed >&2; exit 9; fi ;;\n"
+            "esac\n"
+            "exec \"$REAL_PYTHON3\" \"$@\"\n", encoding="utf-8")
+        for name in ("aws", "jq", "python3"):
+            os.chmod(stub_bin / name, 0o755)
+        hashfail_bin = base / "hashbin"
+        hashfail_bin.mkdir()
+        (hashfail_bin / "sha256sum").write_text(
+            "#!/bin/sh\necho deadbeef-sha \"$2\"\nexit 29\n",
+            encoding="utf-8")
+        os.chmod(hashfail_bin / "sha256sum", 0o755)
+
+        def native_event(*, outer_when=None):
+            inner = {
+                "eventVersion": "1.08",
+                "userIdentity": {
+                    "type": "AssumedRole", "principalId": "APRINCIPAL",
+                    "accountId": "765761474007",
+                    "arn": ("arn:aws:sts::765761474007:assumed-role/"
+                            "BakataHostAgentExecutor/session")},
+                "eventTime": NOW.isoformat(),
+                "eventSource": "ssm.amazonaws.com",
+                "eventName": "SendCommand", "awsRegion": "us-east-1",
+                "recipientAccountId": "765761474007"}
+            return {
+                "EventId": "11111111-2222-4333-8444-555555555555",
+                "EventTime": (outer_when or NOW).isoformat(),
+                "EventSource": "ssm.amazonaws.com",
+                "EventName": "SendCommand", "ReadOnly": "false",
+                "AccessKeyId": "ASIAEXAMPLEPOLLER",
+                "Username": "BakataHostAgentExecutor",
+                "CloudTrailEvent": json.dumps(inner)}
+
+        def page_file(case_dir, name, doc):
+            path = case_dir / name
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            return str(path)
+
+        driver = (
+            "T_MASK='" + NOW.isoformat() + "'\n"
+            "T_CLOSE='" + NOW.isoformat() + "'\n"
+            + export_fn + "\n" + hash_fn + "\n"
+            "export_cloudtrail_window \"$1\" "
+            "|| { echo EXPORT_FAIL; exit 1; }\n"
+            "echo EXPORT_OK\n"
+            "h=$(hash_events_file \"$1-ssm.amazonaws.com-events.jsonl\") "
+            "|| { echo HASH_FAIL; exit 1; }\n"
+            "echo \"HASH=$h\"\n")
+
+        def run_case(label, scenario_builder, *, token_read_fail=False,
+                     hash_fail=False):
+            case_dir = base / label
+            case_dir.mkdir()
+            scenario = scenario_builder(case_dir)
+            scenario_path = case_dir / "scenario.json"
+            scenario_path.write_text(json.dumps(scenario),
+                                     encoding="utf-8")
+            log = case_dir / "aws.log"
+            log.write_text("", encoding="utf-8")
+            env = dict(os.environ)
+            bindirs = [str(stub_bin)]
+            if hash_fail:
+                bindirs.insert(0, str(hashfail_bin))
+            env["PATH"] = os.pathsep.join(bindirs) + os.pathsep + \
+                env.get("PATH", "")
+            env["STUB_SCENARIO"] = str(scenario_path)
+            env["STUB_LOG"] = str(log)
+            env["REAL_PYTHON3"] = sys.executable
+            env["TOKEN_READ_FAIL"] = "1" if token_read_fail else "0"
+            result = subprocess.run(
+                [bash, "-c", driver, "bash", str(case_dir / "export")],
+                capture_output=True, text=True, env=env,
+                cwd=str(ROOT), timeout=60)
+            return result, case_dir, log.read_text(encoding="utf-8")
+
+        def valid_scenario(case_dir, *, first_token="tok-1",
+                           event=None, second_rc=0):
+            return {
+                "ssm.amazonaws.com|": {
+                    "rc": 0, "page": page_file(
+                        case_dir, "page1.json",
+                        {"Events": [event or native_event()],
+                         "NextToken": first_token})},
+                "ssm.amazonaws.com|tok-1": {
+                    "rc": second_rc, "page": page_file(
+                        case_dir, "page2.json", {"Events": []})},
+                "ssmmessages.amazonaws.com|": {
+                    "rc": 0, "page": page_file(
+                        case_dir, "page3.json", {"Events": []})},
+            }
+
+        # Native valid event, paginated twice; token carried in the
+        # JSON next-request; hash matches the real sha256.
+        result, case_dir, calls = run_case(
+            "valid", lambda d: valid_scenario(d))
+        self.assertEqual(result.returncode, 0,
+                         result.stdout + result.stderr)
+        self.assertIn("EXPORT_OK", result.stdout)
+        self.assertIn("ssm.amazonaws.com|tok-1", calls)
+        events_file = case_dir / "export-ssm.amazonaws.com-events.jsonl"
+        self.assertIn("11111111-2222-4333-8444-555555555555",
+                      events_file.read_text(encoding="utf-8"))
+        self.assertIn("HASH=" + hashlib.sha256(
+            events_file.read_bytes()).hexdigest(), result.stdout)
+        # Failed second page aborts the whole export.
+        result, _c, _calls = run_case(
+            "page-fail", lambda d: valid_scenario(d, second_rc=3))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("EXPORT_FAIL", result.stdout)
+        # Corrupt token (whitespace) is rejected by the validator.
+        result, _c, _calls = run_case(
+            "corrupt-token",
+            lambda d: valid_scenario(d, first_token="bad token"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("EXPORT_FAIL", result.stdout)
+        # Failing token READ: direct rc abort, never a premature
+        # empty close of pagination.
+        result, _c, _calls = run_case(
+            "token-read-fail", lambda d: valid_scenario(d),
+            token_read_fail=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("EXPORT_FAIL", result.stdout)
+        # Inner/outer hour discordance aborts.
+        result, _c, _calls = run_case(
+            "hour-discordant",
+            lambda d: valid_scenario(
+                d, event=native_event(
+                    outer_when=NOW + dt.timedelta(minutes=5))))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("EXPORT_FAIL", result.stdout)
+        # Hash double exiting 29 is never a valid hash.
+        result, _c, _calls = run_case(
+            "hash-fail", lambda d: valid_scenario(d), hash_fail=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("HASH_FAIL", result.stdout)
 
     def test_a2_collected_via_path_and_policy_broker_gap_stated(self):
         self.assertIn("systemctl start "
@@ -3136,11 +3580,15 @@ class SsmMeterTests(unittest.TestCase):
             "resources": [{"ARN": "arn:aws:ssm:us-east-1:765761474007:"
                                   "instance/mi-0123456789abcdef0"}],
         }
+        # Exact native model (botocore cloudtrail Event): ReadOnly is
+        # a STRING, AccessKeyId/Username are admitted, and there is
+        # no outer AwsRegion member.
         return {
             "EventId": "11111111-2222-4333-8444-555555555555",
             "EventTime": when.isoformat(), "EventSource": source,
-            "EventName": name, "AwsRegion": "us-east-1",
-            "ReadOnly": False,
+            "EventName": name, "ReadOnly": "false",
+            "AccessKeyId": "ASIAEXAMPLEPOLLER",
+            "Username": "BakataHostAgentExecutor",
             "Resources": [{"ResourceType": "AWS::SSM::Instance",
                            "ResourceName": "mi-0123456789abcdef0"}],
             "CloudTrailEvent": json.dumps(inner),
@@ -3212,6 +3660,26 @@ class SsmMeterTests(unittest.TestCase):
                 self._native_event(), Resources=[{"Nope": 1}])]),
             lambda src, tok: page(events=[dict(
                 self._native_event(), EventTime="not-a-time")]),
+            # ALTA-1 native model: ReadOnly bool is fabricated (the
+            # model declares a string), an invented outer AwsRegion
+            # key is not native, identity tokens must be clean.
+            lambda src, tok: page(events=[dict(
+                self._native_event(), ReadOnly=False)]),
+            lambda src, tok: page(events=[dict(
+                self._native_event(), AwsRegion="us-east-1")]),
+            lambda src, tok: page(events=[dict(
+                self._native_event(), AccessKeyId="AKIA EXAMPLE")]),
+            lambda src, tok: page(events=[dict(
+                self._native_event(), Username="bad user")]),
+            # Inner/outer time discordance: the inner CloudTrailEvent
+            # names a different instant than the outer EventTime.
+            lambda src, tok: page(events=[{
+                **self._native_event(),
+                "EventTime": (NOW + dt.timedelta(minutes=5)).isoformat()}]),
+            # Consulted source mismatch: a well-attributed event for
+            # another source fetched under the ssm query.
+            lambda src, tok: page(events=[self._native_event(
+                source="ssmmessages.amazonaws.com")]),
             # Repeated token: pagination never terminates honestly.
             lambda src, tok: page(token="tok-1"),
         ]
@@ -3255,6 +3723,22 @@ class SsmMeterTests(unittest.TestCase):
         del second["ssmmessages.amazonaws.com"]
         with self.assertRaises(meter.MeterError):
             meter.exports_identical(first, second)
+
+    def test_parse_page_native_model_and_consulted_source(self):
+        # ALTA-1: the shared validator accepts the exact native
+        # shape (ReadOnly string, AccessKeyId/Username, no outer
+        # AwsRegion) and rejects the same page under a different
+        # consulted source.
+        event = self._native_event()
+        page = json.dumps({"Events": [event], "NextToken": "tok-9"})
+        events, token = meter.parse_cloudtrail_page(
+            page, source="ssm.amazonaws.com")
+        self.assertEqual(token, "tok-9")
+        self.assertEqual(events[0]["ReadOnly"], "false")
+        self.assertEqual(events[0]["AccessKeyId"], "ASIAEXAMPLEPOLLER")
+        with self.assertRaises(meter.MeterError):
+            meter.parse_cloudtrail_page(
+                page, source="ssmmessages.amazonaws.com")
 
     def test_exports_identical_compares_canonical_bytes_per_source(self):
         event = self._native_event()

@@ -117,12 +117,25 @@ BLOCKED_REASONS = frozenset((
 FAILED_REASONS = frozenset(("promotion-failed", "stage-failed"))
 
 
+# Explicit promotion outcome, carried on ``Staged`` (success) and on
+# stage errors raised by ``promote`` so the runtime derives its
+# executed diagnostic from *what promotion did*, never from the
+# exception type: a failed rename mutated nothing, a rename whose
+# fsync/verify could not be confirmed mutated without confirmation
+# (diagnostic stays unknown), and a pre-existing verified
+# destination is not a new effect.
+PROMOTION_NO_MUTATION = "no-mutation"
+PROMOTION_MUTATION_CONFIRMED = "mutation-confirmed"
+PROMOTION_MUTATION_UNCONFIRMED = "mutation-unconfirmed"
+
+
 class StageError(RuntimeError):
     """Sanitized fail-closed staging error; never carries payload text."""
 
-    def __init__(self, reason):
+    def __init__(self, reason, *, promotion=None):
         super().__init__(reason)
         self.reason = reason
+        self.promotion = promotion
 
 
 class StageBlocked(StageError):
@@ -201,6 +214,10 @@ class Staged:
     release_name: str
     release_digest: str
     accreditation: dict
+    # Explicit promotion outcome (see PROMOTION_* above); the
+    # default only preserves construction compatibility for doubles
+    # that predate the field -- ``promote`` always sets it.
+    promotion: str = PROMOTION_MUTATION_CONFIRMED
 
 
 def _hex(value):
@@ -517,9 +534,20 @@ class StageExecutor:
             prepared.incoming = None
 
     def promote(self, prepared):
-        """Promote a verified prepared artifact under the operations lock."""
+        """Promote a verified prepared artifact under the operations lock.
+
+        The returned ``Staged.promotion`` (and ``StageError.promotion``
+        on failure) states explicitly what promotion did:
+        no-mutation (nothing was renamed by this call, including a
+        pre-existing verified destination), mutation-confirmed
+        (rename + directory fsync + re-verification all succeeded),
+        or mutation-unconfirmed (the rename happened but a later
+        confirmation step failed). Nothing before the rename can
+        mutate, so pre-rename failures attach no-mutation.
+        """
         incoming = prepared.incoming
         params = prepared.params
+        promotion = PROMOTION_NO_MUTATION
         try:
             with self._operations_guard():
                 operations = self._operations_snapshot()
@@ -527,19 +555,28 @@ class StageExecutor:
                 # lock, immediately before promotion (B3): a pointer switch
                 # racing the download must not be accredited as predecessor.
                 predecessor = self._predecessor()
-                final, promoted = self._promote(incoming, params,
-                                                prepared.manifest_raw,
-                                                prepared.manifest,
-                                                prepared.started)
-                if promoted:
+                final, promotion = self._promote(
+                    incoming, params, prepared.manifest_raw,
+                    prepared.manifest, prepared.started)
+                if promotion == PROMOTION_MUTATION_CONFIRMED:
                     incoming = None
                     prepared.incoming = None
-                accreditation = self._accredit(params, prepared.policy,
-                                               predecessor, final,
-                                               prepared.manifest, operations)
+                try:
+                    accreditation = self._accredit(
+                        params, prepared.policy, predecessor, final,
+                        prepared.manifest, operations)
+                except StageError as exc:
+                    if getattr(exc, "promotion", None) is None:
+                        exc.promotion = promotion
+                    raise
             return Staged(release_name=final.name,
                           release_digest=params["manifest_digest"],
-                          accreditation=accreditation)
+                          accreditation=accreditation,
+                          promotion=promotion)
+        except StageError as exc:
+            if getattr(exc, "promotion", None) is None:
+                exc.promotion = promotion
+            raise
         finally:
             if incoming is not None:
                 _remove_tree(incoming)
@@ -985,7 +1022,9 @@ class StageExecutor:
                 raise StageBlocked("release-pin-conflict")
             self._verify_release(final, digest)
             self._verify_tree(final, manifest, manifest_raw, started)
-            return final, False
+            # Verified destination already present: this call mutated
+            # nothing -- honest idempotence, not a new effect.
+            return final, PROMOTION_NO_MUTATION
         self._check(started)
         self._verify_tree(incoming, manifest, manifest_raw, started)
         # The rename is serialized by the shared operations lock (the
@@ -996,13 +1035,28 @@ class StageExecutor:
         try:
             incoming.rename(final)
         except OSError:
-            raise StageFailed("promotion-failed") from None
-        self.fsync_dir(str(self.releases_root))
-        self._verify_release(final, digest)
-        remaining = self._candidates(sha)
-        if len(remaining) != 1 or remaining[0] != final:
-            raise StageBlocked("release-selection-ambiguous")
-        return final, True
+            # The atomic rename did not happen: provably no mutation.
+            raise StageFailed("promotion-failed",
+                              promotion=PROMOTION_NO_MUTATION) from None
+        # From here on the release directory exists under its final
+        # name whether or not the remaining confirmations succeed:
+        # every failure is mutation-unconfirmed, never no-mutation.
+        try:
+            self.fsync_dir(str(self.releases_root))
+        except Exception:
+            raise StageFailed(
+                "promotion-failed",
+                promotion=PROMOTION_MUTATION_UNCONFIRMED) from None
+        try:
+            self._verify_release(final, digest)
+            remaining = self._candidates(sha)
+            if len(remaining) != 1 or remaining[0] != final:
+                raise StageBlocked("release-selection-ambiguous")
+        except StageError as exc:
+            if getattr(exc, "promotion", None) is None:
+                exc.promotion = PROMOTION_MUTATION_UNCONFIRMED
+            raise
+        return final, PROMOTION_MUTATION_CONFIRMED
 
     def _verify_release(self, path, expected):
         try:

@@ -55,10 +55,37 @@ class ClockGuard:
         return wall
 
 
-def _outcome(state, operation=None, *, reason=None, executed=False, receipt_row=None):
-    return {"state": state,
-            "operation_id": operation["operation_id"] if operation else None,
-            "reason": reason, "executed": executed, "receipt": receipt_row}
+def _outcome(state, operation=None, *, reason=None, executed=False,
+             receipt_row=None, delivery=None):
+    """Closed poll outcome carrying the full delivery identity.
+
+    ``operation_id`` alone cannot confirm signal consumption (the
+    same id under another slot version/sequence/host must not close
+    this signal), so outcomes for an operation also carry host,
+    epoch, sequence and nonce from the operation and -- when the
+    ``Delivery`` (or a binding-shaped identity dict) is known -- the
+    slot version/etag/sha256. The CLI gate compares that complete
+    identity against the signal it is about to consume.
+    """
+    row = {"state": state,
+           "operation_id": operation["operation_id"] if operation else None,
+           "reason": reason, "executed": executed, "receipt": receipt_row}
+    if operation:
+        row["host_id"] = operation.get("host_id")
+        row["host_epoch"] = operation.get("host_epoch")
+        row["sequence"] = operation.get("sequence")
+        row["nonce"] = operation.get("nonce")
+    source = delivery
+    if isinstance(source, slot.Delivery):
+        row["version_id"] = source.version_id
+        row["etag"] = source.etag
+        row["sha256"] = source.sha256
+    elif type(source) is dict:
+        row["version_id"] = source.get("version_id",
+                                       source.get("slot_version_id"))
+        row["etag"] = source.get("etag", source.get("slot_etag"))
+        row["sha256"] = source.get("sha256", source.get("slot_sha256"))
+    return row
 
 
 def _not_yet_valid(exc):
@@ -71,9 +98,9 @@ def _not_yet_valid(exc):
     return str(exc) == "operation-not-yet-valid"
 
 
-def _pending(operation, reason):
+def _pending(operation, reason, delivery=None):
     """Recoverable outcome: no receipt, no quarantine, never consumed."""
-    return _outcome("blocked", operation, reason=reason)
+    return _outcome("blocked", operation, reason=reason, delivery=delivery)
 
 
 def _clock_not_synchronized(exc):
@@ -145,12 +172,17 @@ class Agent:
     def _effect_diagnostic(self, operation_id):
         """Executed diagnostic: True/False, or ``None`` when unknown.
 
-        Unknown means the durable post-effect mark cannot prove the
-        answer in this process: the mark write was unconfirmed
-        earlier (same Agent), the state has no effect reader, or --
-        handled by callers as local-state-invalid -- the mark cannot
-        be read. A confirmed durable absence (reader present, no
-        unconfirmed write in this process) is ``False``.
+        Unknown means the durable marks cannot prove the answer in
+        this process: the pre-effect pending mark (written before
+        the effect, same durable file as the effect-unknown marker)
+        proves the effect *may* have happened while no confirmed
+        effect mark exists, a mark write was unconfirmed earlier
+        (same Agent), the state has no effect reader, or -- handled
+        by callers as local-state-invalid -- a mark cannot be read.
+        A confirmed durable absence of both marks (reader present,
+        no unconfirmed write in this process) is ``False``: with the
+        pre-effect mark preceding the effect, absence proves the
+        effect never started.
         """
         if operation_id in self._effect_unknown:
             return None
@@ -160,13 +192,37 @@ class Agent:
         if reader(operation_id):
             return True
         # No confirmed effect mark: a durable effect-unknown marker
-        # (written after an effect returned but its mark failed)
-        # makes the answer unknown even across a restart; without
-        # either marker the absence is a confirmed False.
+        # (written before the effect as the pending mark, or after
+        # an effect returned but its mark failed) makes the answer
+        # unknown even across a restart; without either marker the
+        # absence is a confirmed False.
         unknown_reader = getattr(self.state, "effect_unknown", None)
         if callable(unknown_reader) and unknown_reader(operation_id):
             return None
         return False
+
+    def _record_effect_pending(self, operation_id, stamp):
+        """Persist *before* the effect that it may now happen.
+
+        Returns ``True`` when the pre-effect durable mark is in
+        place (or the state predates it entirely -- a legacy fake
+        with neither pending nor unknown recorder, whose diagnostic
+        already degrades to ``None`` without an effect reader).
+        A failed write returns ``False``: the caller must not run
+        the effect at all, and the outcome stays unknown (``None``)
+        rather than being sealed over an unpersisted possibility.
+        """
+        recorder = getattr(self.state, "record_effect_pending", None)
+        if not callable(recorder):
+            recorder = getattr(self.state, "record_effect_unknown", None)
+        if not callable(recorder):
+            return True
+        try:
+            recorder(operation_id, stamp)
+        except Exception:
+            self._effect_unknown.add(operation_id)
+            return False
+        return True
 
     def _effect_diagnostic_safe(self, operation_id):
         try:
@@ -182,7 +238,7 @@ class Agent:
             # Out of scope for this unit: no claim, no quarantine, no mark.
             # The owning unit re-reads the slot on its own poll.
             return _outcome("skipped", operation,
-                            reason="operation-type-filtered")
+                            reason="operation-type-filtered", delivery=delivery)
         # Bind the delivery to its own durable entry first, before
         # any clock/identity verdict: a wall-clock jump in this same
         # process must never quarantine (and thereby consume) an
@@ -192,8 +248,13 @@ class Agent:
         try:
             own_mark = self._own_entry_mark(operation, delivery)
         except state_module.StateError:
-            return _outcome("blocked", operation,
-                            reason="local-state-invalid", executed=None)
+            # Entry custody illegible is pending, never absence; the
+            # effect diagnostic is still preserved when durably
+            # readable (never degraded by an unrelated custody read).
+            return _outcome(
+                "blocked", operation, reason="local-state-invalid",
+                executed=self._effect_diagnostic_safe(
+                    operation["operation_id"]), delivery=delivery)
         try:
             wall = self.clock.check()
         except envelope.Invalid as exc:
@@ -202,24 +263,24 @@ class Agent:
                     operation["operation_id"]) if own_mark else False)
                 return _outcome("blocked", operation,
                                 reason="clock-not-synchronized",
-                                executed=executed)
+                                executed=executed, delivery=delivery)
             if own_mark:
                 return _outcome(
                     "blocked", operation, reason=str(exc),
                     executed=self._effect_diagnostic_safe(
-                        operation["operation_id"]))
+                        operation["operation_id"]), delivery=delivery)
             return self._quarantine(str(exc), delivery)
         try:
             envelope.check_identity(operation, self.identity.host_id,
                                     self.identity.epoch)
         except envelope.Invalid as exc:
             if _not_yet_valid(exc):
-                return _pending(operation, "operation-not-yet-valid")
+                return _pending(operation, "operation-not-yet-valid", delivery=delivery)
             if own_mark:
                 return _outcome(
                     "blocked", operation, reason=str(exc),
                     executed=self._effect_diagnostic_safe(
-                        operation["operation_id"]))
+                        operation["operation_id"]), delivery=delivery)
             return self._quarantine(str(exc), delivery)
         # Reconciliation precedes the entry deadline: an operation
         # whose own durable entry mark matches this delivery is
@@ -234,7 +295,7 @@ class Agent:
                 envelope.valid_at(operation, wall, self.skew)
             except envelope.Invalid as exc:
                 if _not_yet_valid(exc):
-                    return _pending(operation, "operation-not-yet-valid")
+                    return _pending(operation, "operation-not-yet-valid", delivery=delivery)
                 return self._quarantine(str(exc), delivery)
         try:
             mark = self.state.high_water()
@@ -242,7 +303,7 @@ class Agent:
             return _outcome(
                 "blocked", operation, reason="local-state-invalid",
                 executed=(self._effect_diagnostic_safe(
-                    operation["operation_id"]) if own_mark else False))
+                    operation["operation_id"]) if own_mark else False), delivery=delivery)
         if mark is not None and not envelope.newer(operation, *mark):
             # Replay of an operation this host already consumed is
             # not a fresh replay: fall through to the guard, where
@@ -258,19 +319,19 @@ class Agent:
             return _outcome(
                 "busy", operation, reason="guard-busy",
                 executed=(self._effect_diagnostic_safe(
-                    operation["operation_id"]) if own_mark else False))
+                    operation["operation_id"]) if own_mark else False), delivery=delivery)
         except state_module.GuardUnavailable:
             return _outcome(
                 "blocked", operation, reason="guard-unavailable",
                 executed=(self._effect_diagnostic_safe(
-                    operation["operation_id"]) if own_mark else False))
+                    operation["operation_id"]) if own_mark else False), delivery=delivery)
         except state_module.StateInvalid:
             # Unopenable lock / unreadable custody is blocked local state,
             # never a raw exception escaping process() (crash-loop).
             return _outcome(
                 "blocked", operation, reason="local-state-invalid",
                 executed=(self._effect_diagnostic_safe(
-                    operation["operation_id"]) if own_mark else None))
+                    operation["operation_id"]) if own_mark else False), delivery=delivery)
 
     def _executor_stores(self):
         stores = [self.approvals, self.claims, self.receipts]
@@ -322,6 +383,104 @@ class Agent:
             return None
         return client
 
+    def _invalid_receipt_outcome(self, operation, delivery, *, version_id,
+                                 sha256, diag):
+        """Quarantine exactly this receipt version/digest; keep ``diag``.
+
+        Shared by the definitively-invalid receipt read and by a
+        well-formed receipt that does not bind this delivery: either
+        way the outcome is quarantined (never ``done``), the linked
+        effect diagnostic is preserved, and no other claim opens.
+        """
+        try:
+            qwall = self.clock.check()
+        except envelope.Invalid as qexc:
+            if _clock_not_synchronized(qexc):
+                return _outcome("blocked", operation,
+                                reason="clock-not-synchronized",
+                                executed=diag, delivery=delivery)
+            qwall = dt.datetime.now(dt.timezone.utc)
+        try:
+            self.state.quarantine(
+                "invalid-receipt-object", version_id=version_id,
+                sha256=sha256, at=qwall)
+        except Exception:
+            return _outcome("blocked", operation,
+                            reason="receipt-unreadable", executed=diag, delivery=delivery)
+        return _outcome("quarantined", operation,
+                        reason="invalid-receipt-object", executed=diag, delivery=delivery)
+
+    def _durable_claim_binding(self, operation, delivery, pre_own):
+        """Verifiable ``(claim_version_id, claim_sha256)`` or ``None``.
+
+        Evidence, in order: the durable local entry mark for this
+        operation (own matching mark, else the raw mark read back --
+        it binds the claim that consumed the operation), then the
+        exact own-claim object read through the narrowed claims
+        store, whose row must itself bind this delivery. ``None``
+        means no claim evidence could be verified; the caller must
+        not close a receipt on unverifiable claim fields.
+        ``StateError`` from local custody propagates (pending).
+        """
+        def _pair(row):
+            if type(row) is not dict:
+                return None
+            version = row.get("claim_version_id")
+            digest = row.get("claim_sha256")
+            if isinstance(version, str) and version \
+                    and isinstance(digest, str) and digest:
+                return version, digest
+            return None
+
+        pair = _pair(pre_own)
+        if pair is not None:
+            return pair
+        reader = getattr(self.state, "read_consumed", None)
+        if callable(reader):
+            pair = _pair(reader(operation["operation_id"]))
+            if pair is not None:
+                return pair
+        claim_reader = getattr(self.claims, "read", None)
+        if callable(claim_reader):
+            try:
+                claimed = claim_reader(operation["operation_id"])
+            except Exception:
+                claimed = None
+            if type(claimed) is dict and claimed.get("version_id") \
+                    and claimed.get("sha256"):
+                row = claimed.get("row")
+                if type(row) is dict and (
+                        row.get("operation_id") != operation.get("operation_id")
+                        or row.get("nonce") != operation.get("nonce")
+                        or row.get("host_id") != operation.get("host_id")
+                        or row.get("host_epoch") != operation.get("host_epoch")
+                        or row.get("sequence") != operation.get("sequence")
+                        or row.get("type") != operation.get("type")
+                        or row.get("slot_version_id") != delivery.version_id
+                        or row.get("slot_sha256") != delivery.sha256
+                        or row.get("approval_version_id")
+                        != operation["approval"]["version_id"]
+                        or row.get("approval_sha256")
+                        != operation["approval"]["sha256"]):
+                    return None
+                return claimed["version_id"], claimed["sha256"]
+        return None
+
+    def _promotion_diag(self, result):
+        """Executed diagnostic from promotion's explicit outcome.
+
+        Never from the exception type: no-mutation is ``False``,
+        confirmed mutation is ``True``, and unconfirmed mutation
+        (or a legacy result carrying no explicit outcome) is
+        ``None`` -- unknown, preserved, never sealed as an answer.
+        """
+        promotion = getattr(result, "promotion", None)
+        if promotion == stage.PROMOTION_NO_MUTATION:
+            return False
+        if promotion == stage.PROMOTION_MUTATION_CONFIRMED:
+            return True
+        return None
+
     def _locked(self, delivery):
         operation = delivery.operation
         # Own-entry binding first (inside the guard): every
@@ -329,8 +488,10 @@ class Agent:
         try:
             pre_own = self._own_entry_mark(operation, delivery)
         except state_module.StateError:
-            return _outcome("blocked", operation,
-                            reason="local-state-invalid", executed=None)
+            return _outcome(
+                "blocked", operation, reason="local-state-invalid",
+                executed=self._effect_diagnostic_safe(
+                    operation["operation_id"]), delivery=delivery)
 
         def _own_diag():
             return (self._effect_diagnostic_safe(operation["operation_id"])
@@ -342,7 +503,7 @@ class Agent:
             # Transport re-read failure is recoverable: stay pending,
             # with the own-mark effect diagnostic preserved.
             return _outcome("blocked", operation,
-                            reason="slot-unavailable", executed=_own_diag())
+                            reason="slot-unavailable", executed=_own_diag(), delivery=delivery)
         except slot.SlotInvalid:
             return self._quarantine("slot-unreadable", delivery)
         if (not isinstance(fresh, slot.Delivery)
@@ -353,27 +514,39 @@ class Agent:
         try:
             mark = self.state.high_water()
         except state_module.StateError:
+            # A failed high-water read never degrades a durable
+            # executed=True (or any other linked diagnostic) to None.
             return _outcome("blocked", operation,
-                            reason="local-state-invalid", executed=None)
+                            reason="local-state-invalid",
+                            executed=_own_diag(), delivery=delivery)
         # The replay check itself is deferred until after the
         # existing-receipt / entry-mark reconciliation below: an own
         # consumed operation reconciles its receipt instead of being
         # quarantined as a replay (the high-water was legitimately
         # advanced by its own first attempt).
         profile = operation["parameters"].get("profile")
+        # release.stage requires the split prepare/promote executor:
+        # a legacy run-only (or missing) stage executor is a declared
+        # contract only, refused before any claim -- never a
+        # post-claim fallback that downloads after authority exists.
+        stage_split = (
+            self.stage is not None
+            and callable(getattr(self.stage, "prepare", None))
+            and callable(getattr(self.stage, "promote", None)))
         if operation["type"] == catalog.OBSERVE:
             if not catalog.profile_supported(profile):
                 # bcs and scheduler-counts are declared contracts only.
                 return self._quarantine("operation-declared-not-implemented", delivery)
         elif (not catalog.operation_supported(operation["type"])
-                or self.stage is None):
-            # release.install, backup.publish and an unwired release.stage:
-            # declared contracts only. Refuse before any claim exists.
+                or not stage_split):
+            # release.install, backup.publish and an unwired or
+            # run-only release.stage: declared contracts only.
+            # Refuse before any claim exists.
             return self._quarantine("operation-declared-not-implemented", delivery)
         if self._narrowed_client(operation) is None:
             return _outcome("blocked", operation,
                             reason="session-policy-unavailable",
-                            executed=_own_diag())
+                            executed=_own_diag(), delivery=delivery)
         try:
             existing = self.receipts.read(operation["operation_id"])
         except receipt.ReceiptInvalid as exc:
@@ -385,24 +558,10 @@ class Agent:
                 diag = self._effect_diagnostic(operation["operation_id"])
             except state_module.StateError:
                 return _outcome("blocked", operation,
-                                reason="local-state-invalid", executed=None)
-            try:
-                qwall = self.clock.check()
-            except envelope.Invalid as qexc:
-                if _clock_not_synchronized(qexc):
-                    return _outcome("blocked", operation,
-                                    reason="clock-not-synchronized",
-                                    executed=diag)
-                qwall = dt.datetime.now(dt.timezone.utc)
-            try:
-                self.state.quarantine(
-                    "invalid-receipt-object", version_id=exc.version_id,
-                    sha256=exc.sha256, at=qwall)
-            except Exception:
-                return _outcome("blocked", operation,
-                                reason="receipt-unreadable", executed=diag)
-            return _outcome("quarantined", operation,
-                            reason="invalid-receipt-object", executed=diag)
+                                reason="local-state-invalid", executed=None, delivery=delivery)
+            return self._invalid_receipt_outcome(
+                operation, delivery, version_id=exc.version_id,
+                sha256=exc.sha256, diag=diag)
         except (receipt.ReceiptUnavailable, ValueError):
             # Transport (timeout/EOF/reset) or legacy plain-ValueError
             # receipt read: pending, never a silent miss that proceeds
@@ -413,13 +572,53 @@ class Agent:
                 diag = self._effect_diagnostic(operation["operation_id"])
             except state_module.StateError:
                 return _outcome("blocked", operation,
-                                reason="local-state-invalid", executed=None)
+                                reason="local-state-invalid", executed=None, delivery=delivery)
             return _outcome("blocked", operation,
-                            reason="receipt-unreadable", executed=diag)
+                            reason="receipt-unreadable", executed=diag, delivery=delivery)
         absent_access_denied = (
             type(existing) is dict
             and existing.get("absent_access_denied") is True)
         if existing is not None and not absent_access_denied:
+            # Reconcile only a receipt that binds THIS delivery: a
+            # well-formed receipt of another slot version (same
+            # operation id, other nonce/epoch/sequence/slot/approval/
+            # claim binding) must never close this delivery as done.
+            # Any disagreement -- or claim evidence that cannot be
+            # verified durably -- is a ReceiptInvalid outcome:
+            # quarantined by receipt version/digest, this delivery's
+            # effect diagnostic preserved, and no other claim opens.
+            try:
+                claim_binding = self._durable_claim_binding(
+                    operation, delivery, pre_own)
+            except state_module.StateError:
+                return _outcome("blocked", operation,
+                                reason="local-state-invalid",
+                                executed=self._effect_diagnostic_safe(
+                                    operation["operation_id"]), delivery=delivery)
+            row_obj = existing.get("row") if type(existing) is dict else None
+            if type(row_obj) is not dict and type(existing) is dict \
+                    and "slot_version_id" in existing:
+                row_obj = existing
+            matched = (
+                type(row_obj) is dict and claim_binding is not None
+                and receipt.matches_delivery(
+                    row_obj, operation,
+                    slot_version_id=delivery.version_id,
+                    slot_sha256=delivery.sha256,
+                    claim_version_id=claim_binding[0],
+                    claim_sha256=claim_binding[1]))
+            if not matched:
+                version_id = existing.get("version_id") \
+                    if type(existing) is dict else None
+                digest = existing.get("sha256") \
+                    if type(existing) is dict else None
+                return self._invalid_receipt_outcome(
+                    operation, delivery,
+                    version_id=version_id if isinstance(
+                        version_id, str) and version_id else None,
+                    sha256=digest if isinstance(digest, str)
+                    and envelope._matches(digest, envelope.HEX64) else None,
+                    diag=_own_diag())
             # Reconcile the existing receipt without claiming or
             # executing again; the effect diagnostic says whether the
             # effect already happened before this receipt was sealed
@@ -428,9 +627,9 @@ class Agent:
                 diag = self._effect_diagnostic(operation["operation_id"])
             except state_module.StateError:
                 return _outcome("blocked", operation,
-                                reason="local-state-invalid", executed=None)
+                                reason="local-state-invalid", executed=None, delivery=delivery)
             return _outcome("done", operation, reason="receipt-exists",
-                            executed=diag, receipt_row=existing)
+                            executed=diag, receipt_row=existing, delivery=delivery)
         # No receipt yet: definite 404, or the 403-absent sentinel of
         # a narrowed client without ListBucket. The sentinel may
         # proceed only through the gates below -- pinned approval
@@ -443,12 +642,14 @@ class Agent:
         try:
             own_mark = self._own_entry_mark(operation, delivery)
         except state_module.StateError:
-            return _outcome("blocked", operation,
-                            reason="local-state-invalid", executed=None)
+            return _outcome(
+                "blocked", operation, reason="local-state-invalid",
+                executed=self._effect_diagnostic_safe(
+                    operation["operation_id"]), delivery=delivery)
         if own_mark is not None:
             if own_mark is False:
                 return self._quarantine("replay-or-regression", delivery)
-            return self._blocked_from_mark(operation)
+            return self._blocked_from_mark(operation, delivery)
         if mark is not None and not envelope.newer(operation, *mark):
             return self._quarantine("replay-or-regression", delivery)
         try:
@@ -456,7 +657,7 @@ class Agent:
         except slot.ApprovalUnavailable:
             # Transport timeout reading the approval: pending, no
             # claim/quarantine/consumption; a later attempt retries.
-            return _pending(operation, "approval-unavailable")
+            return _pending(operation, "approval-unavailable", delivery=delivery)
         except slot.ApprovalInvalid:
             return self._quarantine("approval-unverified", delivery)
         try:
@@ -464,7 +665,7 @@ class Agent:
             envelope.valid_at(operation, wall, self.skew)
         except envelope.Invalid as exc:
             if _not_yet_valid(exc):
-                return _pending(operation, "operation-not-yet-valid")
+                return _pending(operation, "operation-not-yet-valid", delivery=delivery)
             return self._quarantine(str(exc), delivery)
         # release.stage: download + verify the pinned artifact BEFORE
         # any claim or durable entry mark. Transport/timeout/short
@@ -474,10 +675,7 @@ class Agent:
         # immediately before the claim (the download may have taken
         # the operation out of its window).
         prepared = None
-        split_stage = (
-            self.stage is not None
-            and callable(getattr(self.stage, "prepare", None))
-            and callable(getattr(self.stage, "promote", None)))
+        split_stage = stage_split
 
         def _discard_prepared():
             if prepared is not None:
@@ -496,7 +694,7 @@ class Agent:
                 return _pending(
                     operation,
                     reason if reason in stage.BLOCKED_REASONS
-                    else "artifact-unavailable")
+                    else "artifact-unavailable", delivery=delivery)
             except stage.StageBlocked as exc:
                 reason = str(exc)
                 if reason in stage.PREPARE_INVALID_REASONS:
@@ -504,23 +702,43 @@ class Agent:
                 return _pending(
                     operation,
                     reason if reason in stage.BLOCKED_REASONS
-                    else "artifact-unavailable")
+                    else "artifact-unavailable", delivery=delivery)
             except Exception:
-                return _pending(operation, "artifact-unavailable")
+                return _pending(operation, "artifact-unavailable", delivery=delivery)
+            # Re-read and cotejar the slot AFTER preparation: the
+            # delivery may have been replaced while the artifact was
+            # downloading. A changed version/ETag/digest discards the
+            # preparation -- no claim, no promotion of stale bytes.
+            try:
+                fresh_after = self.slot.read()
+            except slot.SlotUnavailable:
+                _discard_prepared()
+                return _outcome("blocked", operation,
+                                reason="slot-unavailable",
+                                executed=_own_diag(), delivery=delivery)
+            except slot.SlotInvalid:
+                _discard_prepared()
+                return self._quarantine("slot-unreadable", delivery)
+            if (not isinstance(fresh_after, slot.Delivery)
+                    or fresh_after.version_id != delivery.version_id
+                    or fresh_after.sha256 != delivery.sha256
+                    or fresh_after.etag != delivery.etag):
+                _discard_prepared()
+                return self._quarantine("stale-slot", delivery)
             try:
                 wall = self.clock.check()
                 envelope.valid_at(operation, wall, self.skew)
             except envelope.Invalid as exc:
                 _discard_prepared()
                 if _not_yet_valid(exc):
-                    return _pending(operation, "operation-not-yet-valid")
+                    return _pending(operation, "operation-not-yet-valid", delivery=delivery)
                 return self._quarantine(str(exc), delivery)
         try:
             claim = self.claims.claim(operation, delivery, approval, wall)
         except Exception:
             # Lost CAS, timeout and lost ACK are identical: no authority.
             _discard_prepared()
-            return _outcome("blocked", operation, reason="claim-not-owned")
+            return _outcome("blocked", operation, reason="claim-not-owned", delivery=delivery)
         binding = dict(claim["row"], claim_version_id=claim["version_id"],
                        claim_sha256=claim["sha256"])
         started = wall
@@ -528,18 +746,18 @@ class Agent:
             self.state.record_claim(operation["operation_id"], claim["row"])
         except state_module.AlreadyConsumed:
             _discard_prepared()
-            return _outcome("blocked", operation, reason="claim-custody-conflict")
+            return _outcome("blocked", operation, reason="claim-custody-conflict", delivery=delivery)
         except state_module.StateError:
             _discard_prepared()
             return self._receipt(operation, binding, "blocked",
-                                 "local-custody-failed", started)
+                                 "local-custody-failed", started, delivery=delivery)
         try:
             self.state.advance_high_water(operation["host_epoch"],
                                           operation["sequence"])
         except state_module.StateError:
             _discard_prepared()
             return self._receipt(operation, binding, "blocked",
-                                 "local-custody-failed", started)
+                                 "local-custody-failed", started, delivery=delivery)
         marked = wall.isoformat()
         entry = {
             "operation_id": operation["operation_id"],
@@ -560,11 +778,11 @@ class Agent:
         except state_module.AlreadyConsumed:
             _discard_prepared()
             return self._receipt(operation, binding, "blocked",
-                                 "entry-already-consumed", started)
+                                 "entry-already-consumed", started, delivery=delivery)
         except state_module.StateError:
             _discard_prepared()
             return self._receipt(operation, binding, "blocked",
-                                 "local-custody-failed", started)
+                                 "local-custody-failed", started, delivery=delivery)
         # Final freshness check immediately before the effect.
         try:
             wall = self.clock.check()
@@ -572,81 +790,92 @@ class Agent:
         except envelope.Invalid:
             _discard_prepared()
             return self._receipt(operation, binding, "blocked",
-                                 "execution-deadline-exceeded", started)
+                                 "execution-deadline-exceeded", started, delivery=delivery)
         if wall > envelope._stamp(claim["row"]["execution_deadline"],
                                   "execution-deadline"):
             _discard_prepared()
             return self._receipt(operation, binding, "blocked",
-                                 "execution-deadline-exceeded", started)
+                                 "execution-deadline-exceeded", started, delivery=delivery)
+        # Pre-effect durable mark, in the same local state and before
+        # any effect can run: from here on a crash or a failed
+        # post-effect mark can only ever answer "unknown" (None)
+        # across a restart, never a sealed False over a real effect.
+        # If the pending mark itself cannot be persisted, the effect
+        # does not run at all.
+        if not self._record_effect_pending(
+                operation["operation_id"], wall.isoformat()):
+            _discard_prepared()
+            return _outcome("blocked", operation,
+                            reason="receipt-reconciliation-required",
+                            executed=None, delivery=delivery)
         if operation["type"] == catalog.OBSERVE:
             try:
                 observation = self.observe(operation)
             except observe.ObserveBlocked as exc:
                 reason = str(exc) if str(exc) in receipt.BLOCKED_REASONS else "observe-blocked"
                 return self._receipt(operation, binding, "blocked", reason, started,
-                                     executed=True)
+                                     executed=True, delivery=delivery)
             except observe.ObserveFailed as exc:
                 reason = str(exc) if str(exc) in receipt.FAILED_REASONS else "observe-failed"
                 return self._receipt(operation, binding, "failed", reason, started,
-                                     executed=True)
+                                     executed=True, delivery=delivery)
             except Exception:
                 return self._receipt(operation, binding, "failed", "observe-failed",
-                                     started, executed=True)
+                                     started, executed=True, delivery=delivery)
             return self._receipt(operation, binding, "succeeded", None, started,
-                                 observation=observation, executed=True)
+                                 observation=observation, executed=True, delivery=delivery)
         if split_stage and prepared is not None:
             # Promote only the bytes verified before the claim, and
-            # only now that the claim/entry are confirmed. executed
-            # is True only when promotion actually happened
-            # (StageFailed after the rename) -- never for a blocked
-            # promotion that promoted nothing.
+            # only now that the claim/entry are confirmed. The
+            # executed diagnostic comes from promotion's explicit
+            # outcome (no-mutation / mutation-confirmed /
+            # mutation-unconfirmed), never from the exception type:
+            # a failed rename is False, a confirmed promotion True,
+            # a rename whose confirmation failed stays None.
             try:
                 staged = self.stage.promote(prepared)
             except stage.StageFailed as exc:
                 reason = str(exc) if str(exc) in stage.FAILED_REASONS else "stage-failed"
                 return self._receipt(operation, binding, "failed", reason,
-                                     started, executed=True)
+                                     started, executed=self._promotion_diag(exc), delivery=delivery)
             except stage.StageBlocked as exc:
                 reason = str(exc) if str(exc) in stage.BLOCKED_REASONS else "stage-blocked"
                 return self._receipt(operation, binding, "blocked", reason,
-                                     started, executed=False)
+                                     started, executed=self._promotion_diag(exc), delivery=delivery)
             except Exception:
                 return self._receipt(operation, binding, "failed",
-                                     "stage-failed", started, executed=False)
+                                     "stage-failed", started, executed=None, delivery=delivery)
             return self._receipt(operation, binding, "succeeded", None, started,
                                  observation=staged.accreditation,
                                  release_name=staged.release_name,
                                  release_digest=staged.release_digest,
-                                 executed=True)
-        try:
-            staged = self.stage.run(operation)
-        except stage.StageBlocked as exc:
-            reason = str(exc) if str(exc) in stage.BLOCKED_REASONS else "stage-blocked"
-            return self._receipt(operation, binding, "blocked", reason, started,
-                                 executed=True)
-        except stage.StageFailed as exc:
-            reason = str(exc) if str(exc) in stage.FAILED_REASONS else "stage-failed"
-            return self._receipt(operation, binding, "failed", reason, started,
-                                 executed=True)
-        except Exception:
-            return self._receipt(operation, binding, "failed", "stage-failed",
-                                 started, executed=True)
-        return self._receipt(operation, binding, "succeeded", None, started,
-                             observation=staged.accreditation,
-                             release_name=staged.release_name,
-                             release_digest=staged.release_digest, executed=True)
+                                 executed=self._promotion_diag(staged), delivery=delivery)
+        # Unreachable by construction (the split executor is required
+        # before the claim); fail closed without a legacy run() path
+        # that would download after authority already exists.
+        _discard_prepared()
+        return self._receipt(operation, binding, "blocked", "stage-blocked",
+                             started, executed=False, delivery=delivery)
 
     def _effect_recorded(self, operation_id):
         # Compatibility wrapper: True/False/None (unknown).
         return self._effect_diagnostic(operation_id)
 
-    def _blocked_from_mark(self, operation):
+    def _blocked_from_mark(self, operation, delivery=None):
         try:
             mark = self.state.read_consumed(operation["operation_id"])
+        except state_module.StateError:
+            # Illegible entry custody is pending, never absence; a
+            # durably readable effect diagnostic is still preserved.
+            return _outcome(
+                "blocked", operation, reason="local-state-invalid",
+                executed=self._effect_diagnostic_safe(
+                    operation["operation_id"]), delivery=delivery)
+        try:
             diag = self._effect_diagnostic(operation["operation_id"])
         except state_module.StateError:
             return _outcome("blocked", operation,
-                            reason="local-state-invalid", executed=None)
+                            reason="local-state-invalid", executed=None, delivery=delivery)
         if diag is None:
             # Durable absence cannot prove "not executed" here (the
             # mark write was unconfirmed in this process): never
@@ -654,7 +883,7 @@ class Agent:
             # entry mark still bars any second claim/effect.
             return _outcome("blocked", operation,
                             reason="receipt-reconciliation-required",
-                            executed=None)
+                            executed=None, delivery=delivery)
         binding = {
             "operation_id": mark["operation_id"], "nonce": mark["nonce"],
             "host_id": mark["host_id"], "host_epoch": mark["host_epoch"],
@@ -671,73 +900,84 @@ class Agent:
         # only when a previous attempt really ran the effect.
         return self._receipt(operation, binding, "blocked",
                              "entry-already-consumed", mark["marked_at"],
-                             executed=diag)
+                             executed=diag, delivery=delivery)
 
     def _receipt(self, operation, binding, state, reason, started, *,
                  observation=None, release_name=None, release_digest=None,
-                 executed=False):
+                 executed=False, delivery=None):
+        if delivery is None and type(binding) is dict:
+            delivery = {"version_id": binding.get("slot_version_id"),
+                        "etag": binding.get("slot_etag"),
+                        "sha256": binding.get("slot_sha256")}
         # Durable post-effect mark *before* any clock-based exit (and
         # before publishing): a wall-clock jump detected here must
         # not lose the proof that the effect already happened, or a
         # restart would reconcile with executed=False over a real
         # effect. The stamp is the pre-effect ``started`` instant,
-        # never the (possibly jumped) clock being checked below. If
-        # the write cannot be confirmed, the receipt is not sealed:
-        # the outcome stays pending/unknown with executed inherited
-        # from this attempt, no re-execution happens (the entry
-        # mark still guards it) and the signal is not consumed.
+        # never the (possibly jumped) clock being checked below.
+        # The pre-effect pending mark (written before dispatch)
+        # already bounds the worst case to "unknown"; this mark is
+        # what upgrades the answer to a durable True.
         if executed is None:
             # Unknown effect confirmation: sealing any receipt now
             # would freeze a diagnostic we do not have. Stay pending;
             # the entry mark still bars re-execution.
             return _outcome("blocked", operation,
                             reason="receipt-reconciliation-required",
-                            executed=None)
+                            executed=None, delivery=delivery)
         effect_confirmed = True
         if executed:
+            if isinstance(started, dt.datetime) \
+                    and started.tzinfo is not None:
+                stamp = started.astimezone(dt.timezone.utc).isoformat()
+            elif isinstance(started, str):
+                stamp = started
+            else:
+                stamp = dt.datetime.now(dt.timezone.utc).isoformat()
             recorder = getattr(self.state, "record_effect", None)
             if callable(recorder):
-                if isinstance(started, dt.datetime) \
-                        and started.tzinfo is not None:
-                    stamp = started.astimezone(
-                        dt.timezone.utc).isoformat()
-                elif isinstance(started, str):
-                    stamp = started
-                else:
-                    stamp = dt.datetime.now(dt.timezone.utc).isoformat()
                 try:
                     recorder(operation["operation_id"], stamp)
                 except Exception:
                     # Any recorder failure (StateError from real
                     # custody, or an fsync/OSError escaping a fake)
                     # means the write is unconfirmed, never a crash.
-                    # Remember it in this process: durable absence
-                    # from now on is unknown (None), not False.
                     effect_confirmed = False
-                    self._effect_unknown.add(operation["operation_id"])
-                    # Durable unknown marker (best effort): makes
-                    # the same distinction survive a restart. Its
-                    # own failure leaves only the in-process memory.
-                    unknown_recorder = getattr(
-                        self.state, "record_effect_unknown", None)
-                    if callable(unknown_recorder):
-                        try:
-                            unknown_recorder(
-                                operation["operation_id"], stamp)
-                        except Exception:
-                            pass
                 else:
                     self._effect_unknown.discard(
                         operation["operation_id"])
+            else:
+                # No recorder at all is a confirmation that cannot
+                # succeed, never a silent True.
+                effect_confirmed = False
+            if not effect_confirmed:
+                # Remember it in this process: durable absence from
+                # now on is unknown (None), not False. The durable
+                # pending/unknown marker (best effort -- the
+                # pre-effect mark normally already wrote the same
+                # file) carries the distinction across a restart;
+                # its own failure leaves only the in-process memory.
+                self._effect_unknown.add(operation["operation_id"])
+                unknown_recorder = getattr(
+                    self.state, "record_effect_unknown", None)
+                if callable(unknown_recorder):
+                    try:
+                        unknown_recorder(operation["operation_id"], stamp)
+                    except Exception:
+                        pass
+                # Failed confirmation returns None (unknown) from
+                # the FIRST exit -- never True over a mark that is
+                # not durably confirmed, and no receipt is sealed.
+                # The pre-effect pending mark keeps the same answer
+                # across a restart while no durable proof exists.
+                return _outcome("blocked", operation,
+                                reason="receipt-reconciliation-required",
+                                executed=None, delivery=delivery)
         try:
             now = self.clock.check()
         except envelope.Invalid:
             return _outcome("blocked", operation,
-                            reason="clock-not-synchronized", executed=executed)
-        if executed and not effect_confirmed:
-            return _outcome("blocked", operation,
-                            reason="receipt-reconciliation-required",
-                            executed=True)
+                            reason="clock-not-synchronized", executed=executed, delivery=delivery)
         if isinstance(started, str):
             started = envelope._stamp(started)
         if started > now:
@@ -750,12 +990,12 @@ class Agent:
                                 release_digest=release_digest)
         except ValueError:
             return _outcome("blocked", operation, reason="receipt-invalid",
-                            executed=executed)
+                            executed=executed, delivery=delivery)
         try:
             published = self.receipts.publish(row)
         except receipt.ReceiptConflict:
             return _outcome("blocked", operation, reason="receipt-conflict",
-                            executed=executed)
+                            executed=executed, delivery=delivery)
         except receipt.ReceiptReconciliationRequired:
             # Ambiguous publish after a real effect: the diagnostic
             # keeps executed=True; the signal stays pending so the
@@ -763,9 +1003,9 @@ class Agent:
             # entry-mark receipt) closes it without re-executing.
             return _outcome("blocked", operation,
                             reason="receipt-reconciliation-required",
-                            executed=executed)
+                            executed=executed, delivery=delivery)
         return _outcome(row["state"], operation, reason=row["reason"],
-                        executed=executed, receipt_row=published)
+                        executed=executed, receipt_row=published, delivery=delivery)
 
     def quarantine_invalid(self, outcome):
         """Record a poller-level invalid slot by version/hash; never reparse it."""
@@ -795,26 +1035,35 @@ class Agent:
             try:
                 own_mark = self._own_entry_mark(operation, delivery)
             except Exception:
-                own_mark = None
+                # Illegible entry custody is pending, never absence:
+                # it still bars any other claim/effect, and no
+                # consumable quarantine may be sealed over it. A
+                # durably readable effect diagnostic is preserved.
+                return _outcome(
+                    "blocked", operation, reason="local-state-invalid",
+                    executed=self._effect_diagnostic_safe(
+                        operation["operation_id"]), delivery=delivery)
         diag = (self._effect_diagnostic_safe(operation["operation_id"])
                 if own_mark else False)
         if reason == "clock-not-synchronized":
             return _outcome("blocked", operation,
-                            reason="clock-not-synchronized", executed=diag)
+                            reason="clock-not-synchronized", executed=diag, delivery=delivery)
         if own_mark:
             return _outcome("blocked", operation, reason=reason,
-                            executed=diag)
+                            executed=diag, delivery=delivery)
         try:
             wall = self.clock.check()
         except envelope.Invalid as exc:
             if _clock_not_synchronized(exc):
                 return _outcome("blocked", operation,
                                 reason="clock-not-synchronized",
-                                executed=False)
+                                executed=diag, delivery=delivery)
             wall = dt.datetime.now(dt.timezone.utc)
         try:
             self.state.quarantine(reason, version_id=delivery.version_id,
                                   sha256=delivery.sha256, at=wall)
         except state_module.StateError:
-            return _outcome("blocked", operation, reason="quarantine-unavailable")
-        return _outcome("quarantined", operation, reason=reason)
+            return _outcome("blocked", operation,
+                            reason="quarantine-unavailable", executed=diag, delivery=delivery)
+        return _outcome("quarantined", operation, reason=reason,
+                        executed=diag, delivery=delivery)

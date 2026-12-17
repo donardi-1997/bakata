@@ -235,6 +235,55 @@ def validate(row):
     return row
 
 
+def matches_delivery(row, operation, *, slot_version_id=None,
+                     slot_sha256=None, claim_version_id=None,
+                     claim_sha256=None):
+    """True only when ``row`` binds *this* delivery in full.
+
+    A well-formed receipt for another slot version (or another
+    nonce/epoch/sequence/type/profile/approval/claim under the same
+    operation id) must never close this delivery as ``done``: every
+    identity field the receipt carries is compared against the
+    operation read from the slot, the delivery's slot version/digest
+    and the durable claim version/digest when one is verifiable
+    (``claim_*`` ``None`` means no claim evidence was available to
+    cotejar -- the caller treats that as unverifiable, not a match).
+    """
+    if type(row) is not dict or type(operation) is not dict:
+        return False
+    try:
+        if row.get("schema") != SCHEMA:
+            return False
+        expected = {
+            "operation_id": operation.get("operation_id"),
+            "nonce": operation.get("nonce"),
+            "host_id": operation.get("host_id"),
+            "host_epoch": operation.get("host_epoch"),
+            "sequence": operation.get("sequence"),
+            "type": operation.get("type"),
+            "slot_version_id": slot_version_id,
+            "slot_sha256": slot_sha256,
+            "approval_version_id": operation["approval"]["version_id"],
+            "approval_sha256": operation["approval"]["sha256"],
+        }
+    except (KeyError, TypeError):
+        return False
+    if any(row.get(key) != value for key, value in expected.items()):
+        return False
+    if row.get("type") == catalog.OBSERVE:
+        profile = operation.get("parameters", {}).get("profile") \
+            if type(operation.get("parameters")) is dict else None
+        if row.get("profile") != profile:
+            return False
+    elif row.get("profile") is not None:
+        return False
+    if claim_version_id is not None or claim_sha256 is not None:
+        if (row.get("claim_version_id") != claim_version_id
+                or row.get("claim_sha256") != claim_sha256):
+            return False
+    return True
+
+
 class ReceiptStore:
     def __init__(self, client, host_id, *, bucket=slot.BUCKET, owner=slot.ACCOUNT):
         self.client = client

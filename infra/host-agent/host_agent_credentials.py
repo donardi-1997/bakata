@@ -228,27 +228,37 @@ def _config_object_no_duplicates(pairs):
     return row
 
 
-def _validate_config_info(info, *, expected_owner_uid=None):
+def _validate_config_info(info, *, expected_owner_uid=None,
+                          expected_gid=None, expected_mode=None):
     """Descriptor custody for the signer config (opened once).
 
     Documented service custody (signer doc §1.6 / runbook §2.5): a
-    regular, non-symlink file owned by root (uid 0; ``root:<service>
-    0640`` for poller/executor, ``root:root 0600`` for stage). A
-    process-owned (effective-uid) config is also accepted for manual/
-    offline use; any other owner is rejected. Callers may pin the
-    exact owner with ``expected_owner_uid``. On POSIX the mode must
-    be exactly ``0600`` or ``0640`` -- never world/group-writable or
-    world-readable beyond the documented service modes.
+    regular, non-symlink file with the exact owner/group/mode of its
+    service (``root:bakata-poller 0640``, ``root:bakata-executor
+    0640`` or ``root:root 0600`` for stage). The service route pins
+    that exact triple (see ``service_config_custody``): the
+    effective-uid exception and the either-mode allowance exist only
+    on the manual/test path (no pin), never on a service route. On
+    POSIX a pinned mode must match exactly; unpinned, the mode must
+    be one of the documented ``0600``/``0640``.
     """
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
         raise CredentialsError("invalid-provisioned-config")
     if os.name == "posix":
-        if stat.S_IMODE(info.st_mode) not in (0o600, 0o640):
+        if expected_mode is not None:
+            if stat.S_IMODE(info.st_mode) != expected_mode:
+                raise CredentialsError("invalid-provisioned-config")
+        elif stat.S_IMODE(info.st_mode) not in (0o600, 0o640):
+            raise CredentialsError("invalid-provisioned-config")
+        if expected_gid is not None and info.st_gid != expected_gid:
             raise CredentialsError("invalid-provisioned-config")
         if expected_owner_uid is not None:
             if info.st_uid != expected_owner_uid:
                 raise CredentialsError("invalid-provisioned-config")
-        else:
+        elif expected_gid is None and expected_mode is None:
+            # Manual/test exception only: a process-owned
+            # (effective-uid) config is accepted offline. A service
+            # route always pins uid+gid+mode, so it never lands here.
             allowed = {0}
             geteuid = getattr(os, "geteuid", None)
             if geteuid is not None:
@@ -258,13 +268,85 @@ def _validate_config_info(info, *, expected_owner_uid=None):
     return info
 
 
-def load_config(path, *, expected_owner_uid=None):
+# Documented signer-config custody per service (signer doc §1.6):
+# service -> (owner uid, group name, mode, config ``role``).
+# ``stage`` is the privileged root staging service: its config role
+# is ``executor`` but its custody is ``root:root 0600``.
+SERVICE_CONFIGS = {
+    "poller": (0, "bakata-poller", 0o640, "poller"),
+    "executor": (0, "bakata-executor", 0o640, "executor"),
+    "stage": (0, "root", 0o600, "executor"),
+}
+
+
+def _service_group_gid(name):
+    if os.name != "posix":
+        # No uid/gid custody semantics off POSIX (the fstat checks
+        # are skipped there, as before); the gid value is inert.
+        return 0
+    try:
+        import grp
+        return grp.getgrnam(name).gr_gid
+    except Exception:
+        raise CredentialsError("invalid-provisioned-config") from None
+
+
+def service_config_custody(service):
+    """Exact ``(uid, gid, mode)`` documented for one service config.
+
+    Fails closed when the service group does not exist on this host:
+    a service route can never fall back to the process owner's
+    custody just because provisioning is missing.
+    """
+    entry = SERVICE_CONFIGS.get(service) if isinstance(
+        service, str) else None
+    if entry is None:
+        raise CredentialsError("invalid-provisioned-config")
+    owner_uid, group, mode, _role = entry
+    return owner_uid, _service_group_gid(group), mode
+
+
+def _config_custody_pin(*, service=None, config_custody=None,
+                        expected_owner_uid=None):
+    """Resolve one load's custody pin: ``(uid, gid, mode)`` or Nones.
+
+    An explicit ``config_custody`` triple (the manual/test pin a
+    caller passes for its own fixture custody) wins and is itself
+    validated; otherwise a named ``service`` resolves its documented
+    triple. Neither means the legacy manual path, which may still
+    pin only the owner via ``expected_owner_uid``.
+    """
+    if config_custody is not None:
+        if (type(config_custody) not in (tuple, list)
+                or len(config_custody) != 3
+                or any(type(v) is not int or isinstance(v, bool) or v < 0
+                       for v in config_custody[:2])
+                or type(config_custody[2]) is not int
+                or (os.name == "posix"
+                    and config_custody[2] not in (0o600, 0o640))):
+            raise CredentialsError("invalid-provisioned-config")
+        return tuple(config_custody)
+    if service is not None:
+        return service_config_custody(service)
+    return expected_owner_uid, None, None
+
+
+def load_config(path, *, expected_owner_uid=None, service=None,
+                config_custody=None):
     """Open the signer config once and validate that descriptor.
 
     Single-descriptor read: ``O_NOFOLLOW`` where available, ``fstat``
-    custody (type/mode/owner, bounded size) on the opened descriptor,
-    bytes from that same descriptor -- no path-based re-open window.
+    custody (type/mode/owner/group, bounded size) on the opened
+    descriptor, bytes from that same descriptor -- no path-based
+    re-open window. ``service`` (``poller``/``executor``/``stage``)
+    pins the exact documented custody triple for that service and
+    the config ``role`` that service must carry; the effective-uid
+    exception is only for the unpinned manual/test path (or an
+    explicit ``config_custody`` test pin).
     """
+    pin_uid, pin_gid, pin_mode = _config_custody_pin(
+        service=service, config_custody=config_custody,
+        expected_owner_uid=expected_owner_uid)
     path = Path(path)
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     have_nofollow = hasattr(os, "O_NOFOLLOW")
@@ -276,7 +358,8 @@ def load_config(path, *, expected_owner_uid=None):
             pre = os.lstat(path)
         except OSError:
             raise CredentialsError("invalid-provisioned-config") from None
-        _validate_config_info(pre, expected_owner_uid=expected_owner_uid)
+        _validate_config_info(pre, expected_owner_uid=pin_uid,
+                              expected_gid=pin_gid, expected_mode=pin_mode)
         if not 0 < pre.st_size <= MAX_CONFIG_BYTES:
             raise CredentialsError("invalid-provisioned-config")
     try:
@@ -285,7 +368,8 @@ def load_config(path, *, expected_owner_uid=None):
         raise CredentialsError("invalid-provisioned-config") from None
     try:
         info = os.fstat(fd)
-        _validate_config_info(info, expected_owner_uid=expected_owner_uid)
+        _validate_config_info(info, expected_owner_uid=pin_uid,
+                              expected_gid=pin_gid, expected_mode=pin_mode)
         if not 0 < info.st_size <= MAX_CONFIG_BYTES:
             raise CredentialsError("invalid-provisioned-config")
         if pre is not None and (info.st_ino != pre.st_ino
@@ -312,7 +396,13 @@ def load_config(path, *, expected_owner_uid=None):
                          object_pairs_hook=_config_object_no_duplicates)
     except (UnicodeError, ValueError):
         raise CredentialsError("invalid-provisioned-config") from None
-    return validate_config(doc)
+    clean = validate_config(doc)
+    if service is not None and clean["role"] != SERVICE_CONFIGS[service][3]:
+        # The documented custody triple and the config role are one
+        # service identity: a poller config under executor custody
+        # (or vice versa) is not this service's config.
+        raise CredentialsError("invalid-provisioned-config")
+    return clean
 
 
 def _argv(config):
@@ -632,7 +722,8 @@ def _read_ini_terna_from_raw(raw):
 
 
 def read_managed_credentials(config_or_path, *, role=None, now=None,
-                             expected_uid=None):
+                             expected_uid=None, service=None,
+                             config_custody=None):
     """Read back the managed file's terna after full custody validation.
 
     This is the *only* credential source the CLI may build sessions
@@ -648,7 +739,8 @@ def read_managed_credentials(config_or_path, *, role=None, now=None,
     any default chain.
     """
     if isinstance(config_or_path, (str, Path)):
-        config = load_config(config_or_path)
+        config = load_config(config_or_path, service=service,
+                             config_custody=config_custody)
     else:
         config = validate_config(config_or_path)
     if role is not None and role != config["role"]:
@@ -689,7 +781,8 @@ def read_managed_credentials(config_or_path, *, role=None, now=None,
 
 def ensure_credentials(config_or_path, *, role=None, now=None, runner=None,
                        timeout=SIGNER_TIMEOUT_SECONDS, fsync_dir=None,
-                       expected_uid=None):
+                       expected_uid=None, service=None,
+                       config_custody=None):
     """Ensure fresh credentials and return the validated in-process terna.
 
     The returned dict carries the secret values for the caller's
@@ -697,27 +790,30 @@ def ensure_credentials(config_or_path, *, role=None, now=None, runner=None,
     printed. ``role`` is the caller's expected role (``poller`` for the
     signaler, ``executor`` for the executor/stage paths) and is
     enforced against the provisioned config before anything runs.
+
+    Single snapshot: ``_ensure_with_snapshot`` returns the terna it
+    already validated -- from the one custody-validated read of the
+    managed pair on the still-fresh path, or built in-process from
+    the signer output just written atomically on the renewal path --
+    so the pair is never re-read here (a rotation landing between
+    two reads can never pair a new terna with an old generation, nor
+    keep a stale client for a same-(access-key, expiry) rotation:
+    the generation digest differs whenever the secret bytes differ).
+    The signer config is opened exactly once (single descriptor).
     """
-    # Refresh side effect only: the metadata ``ensure`` validated is
-    # deliberately discarded (its digest was never returned). The
-    # caller builds its client from the *single* validated snapshot
-    # below -- one read of the managed pair returning
-    # (generation digest, role, profile, expiry, terna) together --
-    # so a rotation landing between two reads can never pair the
-    # new terna with the old generation, nor keep a stale client
-    # for a same-(access-key, expiry) rotation: the generation
-    # digest differs whenever the secret bytes differ.
-    # The signer config is opened exactly once (single descriptor);
-    # both phases below work from that validated document.
     if isinstance(config_or_path, (str, Path)):
-        loaded = load_config(config_or_path)
+        loaded = load_config(config_or_path, service=service,
+                             config_custody=config_custody)
     else:
         loaded = validate_config(config_or_path)
-    ensure(loaded, role=role, now=now, runner=runner,
-           timeout=timeout, fsync_dir=fsync_dir,
-           expected_uid=expected_uid)
-    return read_managed_credentials(loaded, role=role, now=now,
-                                      expected_uid=expected_uid)
+        if service is not None and (
+                service not in SERVICE_CONFIGS
+                or loaded["role"] != SERVICE_CONFIGS[service][3]):
+            raise CredentialsError("invalid-provisioned-config")
+    _meta, snapshot = _ensure_with_snapshot(
+        loaded, role=role, now=now, runner=runner,
+        timeout=timeout, fsync_dir=fsync_dir, expected_uid=expected_uid)
+    return snapshot
 
 
 def _revoke(config, fsync_dir):
@@ -741,20 +837,25 @@ def _metadata(config, access_key_id, expiry):
             "profile_arn": config["profile_arn"]}
 
 
-def ensure(config_or_path, *, role=None, now=None, runner=None,
-           timeout=SIGNER_TIMEOUT_SECONDS, fsync_dir=None, expected_uid=None):
-    """Return fresh-credential metadata, invoking the signer when needed.
+def _ensure_with_snapshot(config_or_path, *, role=None, now=None,
+                          runner=None,
+                          timeout=SIGNER_TIMEOUT_SECONDS, fsync_dir=None,
+                          expected_uid=None, service=None,
+                          config_custody=None):
+    """Ensure fresh credentials; return ``(metadata, terna snapshot)``.
 
-    ``config_or_path`` is a provisioned config path or an already-parsed
-    document (validated identically). ``runner(argv, timeout)`` must
-    return ``(returncode, stdout, stderr)``; the default runs the
-    provisioned signer without a shell and with a sanitized environment.
-    Raises :class:`CredentialsError` fail-closed; never falls back.
+    The snapshot is the one coherent validated terna for this call:
+    on the still-fresh path it is built from the custody-validated
+    pair bytes this function already read (no second read of either
+    file); after a signer renewal it is built in-process from the
+    signer output whose exact bytes were just written atomically
+    (generation digest included), again with no re-read of the pair.
     """
     fsync_dir = fsync_dir or _default_fsync_dir
     runner = runner or _default_runner
     if isinstance(config_or_path, (str, Path)):
-        config = load_config(config_or_path)
+        config = load_config(config_or_path, service=service,
+                             config_custody=config_custody)
     else:
         config = validate_config(config_or_path)
     if role is not None and role != config["role"]:
@@ -801,16 +902,26 @@ def ensure(config_or_path, *, role=None, now=None, runner=None,
                 raise
         if raw is not None:
             try:
-                if _read_ini_terna_from_raw(raw)["access_key_id"] != (
-                        meta["access_key_id"]):
+                values = _read_ini_terna_from_raw(raw)
+                if values["access_key_id"] != meta["access_key_id"]:
                     raise CredentialsError("credentials-invalid")
                 if hashlib.sha256(raw).hexdigest() != meta["generation"]:
                     raise CredentialsError("credentials-invalid")
             except CredentialsError:
                 _revoke(config, fsync_dir)
                 raise
-            return _metadata(config, meta["access_key_id"],
-                             meta["expires_at"])
+            snapshot = {
+                "role": config["role"],
+                "profile_arn": config["profile_arn"],
+                "credentials_file": config["credentials_file"],
+                "access_key_id": values["access_key_id"],
+                "secret_access_key": values["secret_access_key"],
+                "session_token": values["session_token"],
+                "region": values["region"],
+                "generation": meta["generation"],
+                "expires_at": meta["expires_at"]}
+            return (_metadata(config, meta["access_key_id"],
+                              meta["expires_at"]), snapshot)
 
     argv = _argv(config)
     if not Path(argv[0]).is_file():
@@ -861,7 +972,37 @@ def ensure(config_or_path, *, role=None, now=None, runner=None,
     except CredentialsError:
         _revoke(config, fsync_dir)
         raise
-    return _metadata(config, access, expiry)
+    snapshot = {"role": config["role"],
+                "profile_arn": config["profile_arn"],
+                "credentials_file": config["credentials_file"],
+                "access_key_id": access,
+                "secret_access_key": secret,
+                "session_token": token,
+                "region": config["region"],
+                "generation": generation,
+                "expires_at": expiry}
+    return _metadata(config, access, expiry), snapshot
+
+
+def ensure(config_or_path, *, role=None, now=None, runner=None,
+           timeout=SIGNER_TIMEOUT_SECONDS, fsync_dir=None,
+           expected_uid=None, service=None, config_custody=None):
+    """Return fresh-credential metadata, invoking the signer when needed.
+
+    ``config_or_path`` is a provisioned config path or an already-parsed
+    document (validated identically). ``runner(argv, timeout)`` must
+    return ``(returncode, stdout, stderr)``; the default runs the
+    provisioned signer without a shell and with a sanitized environment.
+    Raises :class:`CredentialsError` fail-closed; never falls back.
+    The validated terna snapshot is discarded here (metadata only is
+    this function's contract); ``ensure_credentials`` is the caller
+    that consumes the single snapshot.
+    """
+    metadata, _snapshot = _ensure_with_snapshot(
+        config_or_path, role=role, now=now, runner=runner,
+        timeout=timeout, fsync_dir=fsync_dir, expected_uid=expected_uid,
+        service=service, config_custody=config_custody)
+    return metadata
 
 
 def revoke(config_or_path, *, fsync_dir=None):

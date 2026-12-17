@@ -154,11 +154,16 @@ registrar `aws --version` en el expediente y comprobar **explícitamente**
 las dos cosas, en este orden y antes de preparar ningún JSON: (1) que
 `aws rolesanywhere create-trust-anchor help` termina con éxito
 (`rc == 0` capturado en la misma línea, nunca fiado a un pipeline cuyo
-fallo se pierda), y (2) que su salida lista el token **completo**
+fallo se pierda), con la salida **normalizada** (secuencias ANSI
+retiradas con `rc` comprobado directamente: AWS CLI 2.43.7 en WSL
+emite la ayuda con ANSI y sin normalizar la extracción por secciones
+no ve ni el encabezado `SYNOPSIS` ni el token), y (2) que su salida lista el token **completo**
 `--no-crl-dp-revocation-enabled` delimitado por espacio/fin de línea
 o por los corchetes de la sinopsis (`[…]`/`--no-crl-…]`, sin aceptar
 sufijos: `--no-crl-dp-revocation-enabled-extra` no vale, y una
-barra invertida delante tampoco) **solo en la sección SINOPSIS**
+barra invertida delante tampoco, y un tabulador como delimitador
+tampoco: el contrato es el espacio literal, `[`, `]` o fin de línea)
+**solo en la sección SINOPSIS**
 de la ayuda (extraída antes del grep; una aparición fuera de ella
 no vale, como tampoco un prefijo de un token más largo). Si
 cualquiera de las dos falla, el
@@ -175,17 +180,31 @@ if [ "$rc" -ne 0 ]; then
   echo "STOP: create-trust-anchor help falló (rc=$rc); no crear el anchor"
   exit 1
 fi
+# Normalizar la ayuda ANTES de extraer/grepear: AWS CLI 2.43.7 en
+# WSL emite ANSI (negrita/color) incluso redirigiendo a fichero, y
+# sin retirarlas el awk no reconoce ningún encabezado. El rc de sed
+# se comprueba directamente (sin pipeline cuyo fallo se pierda).
+sed -e 's/\x1b\[[0-9;:]*[A-Za-z]//g' \
+  /tmp/bakata-ta-help.txt > /tmp/bakata-ta-help.clean.txt || {
+  echo "STOP: no se pudo normalizar la ayuda de create-trust-anchor (ANSI)"
+  exit 1
+}
 # Solo la SINOPSIS: extraer esa sección (Awk) antes de grepear. El
-# token completo debe aparecer delimitado por espacio/fin de línea
-# o por los corchetes de la sinopsis; ni una barra invertida ni un
-# sufijo (`--no-crl-dp-revocation-enabled-extra`) valen.
-awk '/^SYNOPSIS[[:space:]]*$/{in_syn=1; next}
-     in_syn && /^(DESCRIPTION|OPTIONS|EXAMPLES)[[:space:]]*$/{in_syn=0}
-     in_syn' /tmp/bakata-ta-help.txt > /tmp/bakata-ta-synopsis.txt || {
+# token completo debe aparecer delimitado por espacio literal, fin
+# de línea o corchetes de la sinopsis; ni barra invertida, ni
+# tabulador, ni un sufijo (`--no-crl-dp-revocation-enabled-extra`)
+# valen.
+awk '/^SYNOPSIS[ ]*$/{in_syn=1; next}
+     in_syn && /^(DESCRIPTION|OPTIONS|EXAMPLES)[ ]*$/{in_syn=0}
+     in_syn' /tmp/bakata-ta-help.clean.txt > /tmp/bakata-ta-synopsis.txt || {
   echo "STOP: no se pudo extraer la SINOPSIS de create-trust-anchor help"
   exit 1
 }
-grep -Eq '(^|[[:space:][])--no-crl-dp-revocation-enabled([][:space:]]|$)' /tmp/bakata-ta-synopsis.txt || {
+[ -s /tmp/bakata-ta-synopsis.txt ] || {
+  echo "STOP: la SINOPSIS extraída de create-trust-anchor help está vacía"
+  exit 1
+}
+grep -Eq '(^|[ [])--no-crl-dp-revocation-enabled([] ]|$)' /tmp/bakata-ta-synopsis.txt || {
   echo "STOP: la SINOPSIS no lista el token completo --no-crl-dp-revocation-enabled; actualizar antes de crear el anchor"
   exit 1
 }
@@ -322,9 +341,10 @@ movido a un prefijo ajeno o una condición eliminada abortan con cero
 puts, igual que un Sid requerido ya presente con contenido distinto
 (conflicto que aborta sin escribir). La secuencia completa —
 lectura → validación → merge → escritura → readback — va encadenada
-con `&&` dentro de un directorio temporal **exclusivo** recién creado
-(`mktemp -d`, borrado al salir): un `merged` rancio de un intento
-anterior no puede existir ni re-aplicarse. El merge y la verificación
+con `&&` dentro del directorio de evidencia del expediente
+(`DENY_EVIDENCE_DIR`, exclusivo de esta ventana y **conservado** al
+salir, nunca borrado): un `merged` rancio de un intento anterior no
+puede existir ni re-aplicarse sin quedar como evidencia del intento. El merge y la verificación
 son la herramienta offline `infra/host-agent/host_agent_bucket_guards.py`
 (tests en `scripts/test_bci_host_agent_bucket_guards.py`: AccessDenied
 —también con stdout no vacío—, salida vacía, JSON roto,
@@ -360,7 +380,21 @@ rol de guardia, registrado antes de abrirla, junto con hora UTC de
 apertura y ticket), que congela esos escritores durante la ventana
 — sin esa acreditación (propietario nombrado + freeze IaC
 registrado) el procedimiento aborta con cero puts antes del primer
-`get`. La acreditación offline que se guarda en el expediente
+`get`. La acreditación exigible no es una variable suelta: es un
+fichero de atestación JSON (`DENY_FREEZE_ATTESTATION_FILE`, fuera de
+Git) vinculado a esta política, con exactamente las claves
+`bucket`/`owner`/`ticket`/`freeze_iac_confirmed`/
+`window_start_utc`/`window_end_utc`, validado **antes del primer
+`get`** y **reconfirmado justo antes del `put`** (mismos
+bucket/propietario/ticket, freeze IaC confirmado en `true` y ventana
+UTC vigente en ambas comprobaciones); si la atestación falta, expiró
+o no coincide, se aborta sin `put`. La evidencia previa se conserva
+siempre en el expediente (`DENY_EVIDENCE_DIR` absoluto, fuera de Git,
+creado/comprobado antes del primer `get`): snapshot inicial + su
+hash, relectura pre-put + su hash, merged y readback quedan en ese
+directorio al terminar — ningún `trap` los borra; si el directorio
+no puede crearse/conservarse, se aborta sin `put`. La acreditación
+offline que se guarda en el expediente
 (fuera de Git) es: (a) la atestación del propietario (nombre/rol,
 ticket, inicio/fin UTC, freeze IaC confirmado), (b) el snapshot
 `before.json` con su hash SHA-256 de 64 hex obtenido con `rc==0`
@@ -384,11 +418,79 @@ BUCKET_GUARDS_JSON="infra/iam/bakata-host-agent-bucket-guards.approved.json"
 # o sin kit de freeze registrado en el ticket, STOP con cero puts:
 DENY_WINDOW_OWNER="${DENY_WINDOW_OWNER:?propietario de la ventana de escritor exclusivo requerido}"
 DENY_WINDOW_TICKET="${DENY_WINDOW_TICKET:?ticket de la ventana de escritor exclusivo requerido}"
+DENY_FREEZE_ATTESTATION_FILE="${DENY_FREEZE_ATTESTATION_FILE:?fichero de atestación de freeze de la ventana requerido}"
+DENY_EVIDENCE_DIR="${DENY_EVIDENCE_DIR:?directorio de evidencia del expediente requerido (fuera de Git)}"
+case "$DENY_EVIDENCE_DIR" in
+  /*) ;;
+  *) echo "STOP: DENY_EVIDENCE_DIR debe ser una ruta absoluta fuera de Git"; exit 1 ;;
+esac
+# Atestación de freeze vigente y vinculada a ESTA política: fichero
+# JSON con bucket/propietario/ticket exactos, freeze IaC confirmado y
+# ventana UTC que incluye el instante actual. Sin atestación válida
+# no hay exclusión acreditable: cero gets y cero puts.
+check_freeze_attestation() {
+  [ -f "$DENY_FREEZE_ATTESTATION_FILE" ] && [ -s "$DENY_FREEZE_ATTESTATION_FILE" ] || {
+    echo "STOP: fichero de atestación de freeze ausente o vacío: $DENY_FREEZE_ATTESTATION_FILE"
+    return 1
+  }
+  python3 - "$DENY_FREEZE_ATTESTATION_FILE" "$BUCKET" \
+      "$DENY_WINDOW_OWNER" "$DENY_WINDOW_TICKET" <<'PY' || return 1
+import datetime as dt, json, sys
+
+def _no_duplicates(pairs):
+    row = {}
+    for key, value in pairs:
+        if key in row:
+            raise ValueError("duplicate-json-key")
+        row[key] = value
+    return row
+
+try:
+    doc = json.loads(open(sys.argv[1], encoding="utf-8").read(),
+                     object_pairs_hook=_no_duplicates)
+    if type(doc) is not dict or set(doc) != {
+            "bucket", "owner", "ticket", "freeze_iac_confirmed",
+            "window_start_utc", "window_end_utc"}:
+        sys.exit(1)
+    if (doc["bucket"] != sys.argv[2] or doc["owner"] != sys.argv[3]
+            or doc["ticket"] != sys.argv[4]
+            or doc["freeze_iac_confirmed"] is not True):
+        sys.exit(1)
+    start = dt.datetime.fromisoformat(
+        str(doc["window_start_utc"]).replace("Z", "+00:00"))
+    end = dt.datetime.fromisoformat(
+        str(doc["window_end_utc"]).replace("Z", "+00:00"))
+    now = dt.datetime.now(dt.timezone.utc)
+    if start.tzinfo is None or end.tzinfo is None or not start <= now <= end:
+        sys.exit(1)
+except Exception:
+    sys.exit(1)
+PY
+}
+# La evidencia previa debe poder conservarse ANTES del primer get:
+# el directorio del expediente se crea y se prueba escribible ya; si
+# no, abortar sin tocar la política. Los snapshots quedan en ese
+# directorio al terminar (sin trap de borrado).
+mkdir -p -- "$DENY_EVIDENCE_DIR" || {
+  echo "STOP: no se pudo crear DENY_EVIDENCE_DIR=$DENY_EVIDENCE_DIR; abortar sin put"
+  exit 1
+}
+[ -d "$DENY_EVIDENCE_DIR" ] || {
+  echo "STOP: DENY_EVIDENCE_DIR no es un directorio; abortar sin put"
+  exit 1
+}
+: > "$DENY_EVIDENCE_DIR/.evidence-write-test" || {
+  echo "STOP: DENY_EVIDENCE_DIR no es escribible para conservar evidencia; abortar sin put"
+  exit 1
+}
+rm -f -- "$DENY_EVIDENCE_DIR/.evidence-write-test"
+check_freeze_attestation || {
+  echo "STOP: atestación de freeze no vigente/vinculada (bucket+owner+ticket+freeze+ventana); abortar antes del primer get, cero puts"
+  exit 1
+}
 echo "ventana escritor-exclusivo: owner=$DENY_WINDOW_OWNER ticket=$DENY_WINDOW_TICKET desde=$(date -u +%FT%TZ)"
 PUT_STATE=ok
-WORK=$(mktemp -d /tmp/bakata-bucket-guards.XXXXXX) || {
-  echo "STOP: no se pudo crear el directorio temporal exclusivo"; exit 1; }
-trap 'rm -rf "$WORK"' EXIT
+WORK="$DENY_EVIDENCE_DIR"
 if [ ! -f "$BUCKET_GUARDS_JSON" ] || [ ! -s "$BUCKET_GUARDS_JSON" ]; then
   echo "STOP: $BUCKET_GUARDS_JSON no está (o está vacío) en el checkout revisado; no aplicar Deny"
   exit 1
@@ -412,6 +514,11 @@ before_hash_out=$(sha256sum -- "$WORK/before.json") || {
 BEFORE_SHA256=${before_hash_out%% *}
 printf '%s' "$BEFORE_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
   echo "STOP: hash del snapshot inicial no es 64 hex; abortar sin put"
+  exit 1
+}
+printf '%s  %s\n' "$BEFORE_SHA256" "$WORK/before.json" \
+  > "$WORK/before.json.sha256" || {
+  echo "STOP: no se pudo conservar el hash del snapshot inicial en el expediente; abortar sin put"
   exit 1
 }
 echo "snapshot inicial sha256=$BEFORE_SHA256 owner=$DENY_WINDOW_OWNER ticket=$DENY_WINDOW_TICKET"
@@ -456,7 +563,18 @@ printf '%s' "$REREAD_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
   echo "STOP: hash pre-put difiere del snapshot inicial; abortar sin put"
   exit 1
 }
+printf '%s  %s\n' "$REREAD_SHA256" "$WORK/before-reread.json" \
+  > "$WORK/before-reread.json.sha256" || {
+  echo "STOP: no se pudo conservar el hash de la relectura pre-put en el expediente; abortar sin put"
+  exit 1
+}
 echo "pre-put sin deriva: snapshot==relectura sha256=$BEFORE_SHA256"
+# Reconfirmar la atestación de freeze JUSTO antes del put: la
+# ventana pudo expirar o perderse entre la relectura y la escritura.
+check_freeze_attestation || {
+  echo "STOP: reconfirmación pre-put de la atestación de freeze falló (expirada o desvinculada); abortar sin put"
+  exit 1
+}
 aws s3api put-bucket-policy --bucket "$BUCKET" \
   --policy "file://$WORK/merged.json" || {
   # ACK ambiguo o fallo del put (el merge ya pasó): estado
@@ -478,6 +596,22 @@ aws s3api get-bucket-policy --bucket "$BUCKET" \
 python3 infra/host-agent/host_agent_bucket_guards.py verify \
   --merged "$WORK/merged.json" --readback "$WORK/after.json" || {
   echo "DESCONOCIDO/FAIL: el readback no coincide por contenido con el merged; no se afirma política intacta"
+  exit 1
+}
+# El readback también queda conservado en el expediente (snapshot
+# inicial, relectura pre-put y readback: ninguno se borra).
+after_hash_out=$(sha256sum -- "$WORK/after.json") || {
+  echo "STOP: sha256sum del readback falló; la evidencia queda en $WORK pero no hay PASS"
+  exit 1
+}
+AFTER_SHA256=${after_hash_out%% *}
+printf '%s' "$AFTER_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
+  echo "STOP: hash del readback no es 64 hex; no hay PASS"
+  exit 1
+}
+printf '%s  %s\n' "$AFTER_SHA256" "$WORK/after.json" \
+  > "$WORK/after.json.sha256" || {
+  echo "STOP: no se pudo conservar el hash del readback en el expediente; no hay PASS"
   exit 1
 }
 if [ "$PUT_STATE" = "unknown" ]; then
@@ -502,7 +636,10 @@ readback, A-0 es FAIL y no se habilita ningún perfil.
 propuesta (vacíos), readback de la bucket policy con las seis Deny,
 atestación de la ventana de escritor exclusivo (propietario, ticket,
 inicio/fin UTC, freeze IaC confirmado) y snapshot inicial + relectura
-pre-put con sus hashes SHA-256 coincidentes.
+pre-put con sus hashes SHA-256 coincidentes, conservados junto al
+readback (y sus tres ficheros `.sha256`) en `DENY_EVIDENCE_DIR` fuera
+de Git — la atestación se comprueba antes del primer `get` y se
+reconfirma justo antes del `put`.
 
 ### 1.4 Perfiles Roles Anywhere 🔒
 
@@ -938,49 +1075,75 @@ fi
 : "${T_MASK:?T_MASK no asignado}" "${T_CLOSE:?T_CLOSE no asignado}"
 
 export_cloudtrail_window() {
-  local out_prefix="$1" SRC TOKEN page SEEN_TOKENS
+  local out_prefix="$1" SRC TOKEN page SEEN_TOKENS NEXT_REQUEST token_rc
   for SRC in ssm.amazonaws.com ssmmessages.amazonaws.com; do
-    TOKEN=""; page=0; SEEN_TOKENS=""; : > "$out_prefix-$SRC-events.jsonl"
+    TOKEN=""; NEXT_REQUEST=""; page=0; SEEN_TOKENS=""; : > "$out_prefix-$SRC-events.jsonl"
     while :; do
       page=$((page+1))
-      if [ -z "$TOKEN" ]; then NEXT=(); else NEXT=(--next-token "$TOKEN"); fi
       # Cada página exige éxito explícito de la llamada Y validación
       # estricta antes de tocar el acumulado. `--no-paginate` fija
       # UNA página de servicio por llamada (sin autopaginación del
       # CLI, que fundiría páginas y perdería el NextToken nativo):
       # la paginación la agota este bucle llevando el NextToken
-      # nativo tal cual. La validación es el ÚNICO validador
-      # compartido `host_agent_ssm_meter.parse_cloudtrail_page`
+      # nativo como valor opaco dentro de la entrada JSON nativa
+      # (--cli-input-json) de la página siguiente. La validación es
+      # el ÚNICO validador compartido
+      # `host_agent_ssm_meter.parse_cloudtrail_page` con la fuente consultada
       # (este snippet de shell solo lo invoca, sin lógica propia):
       # un único objeto JSON nativo sin claves duplicadas,
       # sin constantes NaN/Infinity, Events de objetos nativos con
       # atribución suficiente (EventId/EventTime/EventSource/
-      # EventName + CloudTrailEvent estricto con identidad, y
-      # Resources validados cuando existen), y NextToken solo
-      # ausente o cadena válida sin espacios ni controles. Una
-      # página/evento inválido aborta la exportación entera
-      # (return 1) antes de cualquier comparación.
-      aws cloudtrail lookup-events --no-paginate --region us-east-1 \
-        --lookup-attributes AttributeKey=EventSource,AttributeValue="$SRC" \
-        --start-time "$T_MASK" --end-time "$T_CLOSE" \
-        --max-results 50 "${NEXT[@]}" --output json \
-        > "$out_prefix-$SRC-page-$page.json" || {
-        echo "FAIL: lookup-events página $page ($SRC) falló; ABORTAR acreditación"
-        return 1
-      }
+      # EventName nativos -- ReadOnly cadena, AccessKeyId/Username
+      # admitidos, sin AwsRegion exterior -- mas CloudTrailEvent
+      # estricto con identidad, hora interior == exterior y fuente
+      # consultada cotejadas, y Resources validados cuando existen),
+      # y NextToken solo ausente o cadena válida sin espacios ni
+      # controles. Una página/evento inválido aborta la exportación
+      # entera (return 1) antes de cualquier comparación.
+      if [ -z "$NEXT_REQUEST" ]; then
+        aws cloudtrail lookup-events --no-paginate --region us-east-1 \
+          --lookup-attributes AttributeKey=EventSource,AttributeValue="$SRC" \
+          --start-time "$T_MASK" --end-time "$T_CLOSE" \
+          --max-results 50 --output json \
+          > "$out_prefix-$SRC-page-$page.json" || {
+          echo "FAIL: lookup-events página $page ($SRC) falló; ABORTAR acreditación"
+          return 1
+        }
+      else
+        aws cloudtrail lookup-events --no-paginate --region us-east-1 \
+          --cli-input-json "file://$NEXT_REQUEST" --output json \
+          > "$out_prefix-$SRC-page-$page.json" || {
+          echo "FAIL: lookup-events página $page ($SRC) falló; ABORTAR acreditación"
+          return 1
+        }
+      fi
       page_rc=0
       python3 - "$out_prefix-$SRC-page-$page.json" \
           "$out_prefix-$SRC-page-$page.next-token" \
+          "$out_prefix-$SRC-page-$page.request.json" \
+          "$SRC" "$T_MASK" "$T_CLOSE" \
           > "$out_prefix-$SRC-page-$page.events.tmp" <<'PY' || page_rc=$?
-import sys
+import json, sys
 sys.path.insert(0, "infra/host-agent")
 import host_agent_ssm_meter as meter
 try:
     raw = open(sys.argv[1], "rb").read()
-    events, token = meter.parse_cloudtrail_page(raw)
+    events, token = meter.parse_cloudtrail_page(raw, source=sys.argv[4])
 except Exception:
     sys.exit(1)
 open(sys.argv[2], "wb").write(token.encode("utf-8") if token else b"")
+if token:
+    # Siguiente página como entrada JSON nativa completa (mismos
+    # parámetros que la llamada original, NextToken opaco dentro).
+    request = {
+        "LookupAttributes": [{"AttributeKey": "EventSource",
+                              "AttributeValue": sys.argv[4]}],
+        "StartTime": sys.argv[5], "EndTime": sys.argv[6],
+        "MaxResults": 50, "NextToken": token}
+    open(sys.argv[3], "w", encoding="utf-8").write(
+        json.dumps(request, sort_keys=True, separators=(",", ":")))
+else:
+    open(sys.argv[3], "wb").write(b"")
 sys.stdout.buffer.write(
     b"".join(meter.canonical_event(row) + b"\n" for row in events))
 PY
@@ -993,15 +1156,21 @@ PY
         echo "FAIL: no se pudo acumular la página $page ($SRC); ABORTAR acreditación"
         return 1
       }
-      # Transporte del NextToken nativo sin sustitución que pierda
-      # bytes: el centinela `x` final protege los newline de cola
-      # que `$(cat ...)` pelaría; se retira exactamente un carácter.
-      [ -r "$out_prefix-$SRC-page-$page.next-token" ] || {
-        echo "FAIL: NextToken ilegible en página $page ($SRC); ABORTAR acreditación"
+      # Lectura del token SOLO para el control de repetidos, con el
+      # rc comprobado DIRECTAMENTE: un único comando en la
+      # sustitución, sin centinela concatenado tras la lectura
+      # (ese centinela sobreviviría a un fallo de lectura y cerraría
+      # la paginación con un falso vacío). El token ya validado no
+      # contiene espacios ni controles, así que la sustitución no
+      # pierde bytes; el transporte a la página siguiente no usa
+      # esta variable sino el fichero de entrada JSON nativo.
+      token_rc=0
+      TOKEN=$(python3 -c 'import sys; sys.stdout.write(open(sys.argv[1], "rb").read().decode("utf-8"))' \
+        "$out_prefix-$SRC-page-$page.next-token") || token_rc=$?
+      if [ "$token_rc" -ne 0 ]; then
+        echo "FAIL: lectura del NextToken falló en página $page ($SRC) (rc=$token_rc); ABORTAR acreditación"
         return 1
-      }
-      TOKEN=$(cat "$out_prefix-$SRC-page-$page.next-token"; printf x)
-      TOKEN=${TOKEN%x}
+      fi
       if [ -z "$TOKEN" ]; then
         break   # NextToken ausente (validado): paginación completa
       fi
@@ -1011,6 +1180,11 @@ PY
           return 1 ;;
       esac
       SEEN_TOKENS="$SEEN_TOKENS $TOKEN"
+      NEXT_REQUEST="$out_prefix-$SRC-page-$page.request.json"
+      [ -s "$NEXT_REQUEST" ] || {
+        echo "FAIL: entrada JSON de la página siguiente ausente en página $page ($SRC); ABORTAR acreditación"
+        return 1
+      }
       if [ "$page" -ge 10000 ]; then
         echo "FAIL: paginación sin agotar tras $page páginas ($SRC); ABORTAR acreditación"
         return 1
@@ -1099,11 +1273,17 @@ acreditación entera antes de comparar** (salida no-cero del
 procedimiento): cada página debe ser un único objeto JSON nativo
 sin claves duplicadas en ningún nivel ni constantes
 NaN/Infinity, con `Events` de objetos nativos atribuibles
-(`EventId`/`EventTime`/`EventSource`/`EventName` y
-`CloudTrailEvent` estricto con identidad; recursos validados
-cuando existen), `NextToken` solo ausente o cadena válida sin
-control no repetida, transportado sin sustitución que pierda
-bytes, y la identidad entre exportaciones se comprueba **por
+(el modelo exacto: `EventId`/`EventTime`/`EventSource`/`EventName`,
+`ReadOnly` como **cadena**, `AccessKeyId`/`Username` admitidos y
+ningún `AwsRegion` exterior inventado, más `CloudTrailEvent`
+estricto con identidad, hora interior == exterior, fuente
+consultada cotejada y recursos validados cuando existen),
+`NextToken` solo ausente o cadena válida sin control no repetida,
+transportado como valor opaco en la entrada JSON nativa
+(`--cli-input-json`) de la página siguiente — con la lectura del
+token para el control de repetidos comprobada por su `rc`
+directo, sin centinelas que enmascaren un fallo de lectura como
+fin de paginación — y la identidad entre exportaciones se comprueba **por
 fuente sobre los bytes canónicos** ya agotadas ambas paginaciones
 en dos exportaciones (`ssm.amazonaws.com` y
 `ssmmessages.amazonaws.com` por separado) con hashes de 64 hex

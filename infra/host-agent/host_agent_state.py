@@ -598,6 +598,28 @@ class LocalState:
             return False
         return True
 
+    def record_effect_pending(self, operation_id, recorded_at):
+        """Pre-effect durable mark: written *before* the effect runs.
+
+        Same durable file/schema as the effect-unknown marker: once
+        this create (file fsync + directory fsync) has succeeded, a
+        later restart can never seal ``executed=False`` over an
+        operation whose effect may already have happened -- without a
+        confirmed effect mark the answer stays unknown (``None``)
+        until durable proof exists. The runtime calls this after the
+        entry mark and immediately before dispatching the effect; a
+        failure here must block the effect entirely. Create-only and
+        idempotent like the other marks (``False`` = already present).
+        """
+        _stamp_string(recorded_at)
+        try:
+            self._durable_create(self._effect_unknown_path(operation_id), {
+                "schema": EFFECT_UNKNOWN_SCHEMA,
+                "operation_id": operation_id, "recorded_at": recorded_at})
+        except AlreadyConsumed:
+            return False
+        return True
+
     def effect_unknown(self, operation_id):
         row = self._row(self._effect_unknown_path(operation_id),
                         EFFECT_UNKNOWN_SCHEMA,
