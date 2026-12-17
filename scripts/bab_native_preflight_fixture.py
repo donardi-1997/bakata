@@ -1,4 +1,5 @@
 """Isolated Windows fixture; no operational bus or runtime execution."""
+import argparse
 import hashlib
 import json
 import os
@@ -12,6 +13,12 @@ import bab_native_runtime_inventory as runtime
 def main():
     if os.name != "nt":
         raise SystemExit("native Windows required")
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--system-sha256",required=True)
+    parser.add_argument("--system-signer-sha256",required=True)
+    args=parser.parse_args()
+    options=dict(system_sha256=args.system_sha256,
+                 system_signer_sha256=args.system_signer_sha256)
     shell = Path(os.environ["SystemRoot"])/"System32"/"WindowsPowerShell"/"v1.0"/"powershell.exe"
     base = Path(tempfile.mkdtemp(prefix="bab-preflight-",dir=Path.home())).resolve()
     print("Synthetic evidence retained:",base,flush=True)
@@ -33,13 +40,13 @@ def main():
         interpreter=str(exe),checkout=str(checkout),root=str(root),
         interpreter_sha256=trust.digest(exe),files=files)),encoding="utf-8")
     approved = base/"runtime.json"
-    approved.write_text(json.dumps(runtime.inventory(exe,shell)),encoding="utf-8")
+    approved.write_text(json.dumps(runtime.inventory(exe,shell,**options)),encoding="utf-8")
     manifest_sha = trust.digest(manifest)
     inventory_sha = trust.digest(approved)
     probe_sha = trust.digest(Path(trust.__file__).with_name("bab_native_acl_probe.ps1"))
     def check():
         return preflight.inspect(manifest,manifest_sha,approved_inventory=approved,
-            inventory_sha256=inventory_sha,powershell=shell,probe_sha256=probe_sha)
+            inventory_sha256=inventory_sha,powershell=shell,probe_sha256=probe_sha,**options)
     def positive(label):
         result = check()
         if result["status"]!="combined-preflight-pass" or result["execution_authorized"] is not False:
