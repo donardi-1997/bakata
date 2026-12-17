@@ -70,9 +70,19 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
             if route is None:
                 results.append({"request": rid, "agent": agent, "dispatch": "session-unconfigured"})
                 continue
-            result = bbr_opencode.dispatch(root, rid, cli=cli, session=route[0],
-                                          model=route[1], agent=agent, apply=dispatch_enabled and not launched)
-            results.append({"request": rid, "dispatch": result["status"]})
+            try:
+                result = bbr_opencode.dispatch(root, rid, cli=cli, session=route[0],
+                                              model=route[1], agent=agent, apply=dispatch_enabled and not launched)
+            except (ValueError, OSError) as exc:
+                # An intent may represent a launch with an unknown outcome.
+                attempted = (root / "bbr-dispatch" / (rid + ".json")).exists()
+                results.append({"request": rid, "agent": agent,
+                                "dispatch": "unconfirmed" if attempted else "agent-blocked",
+                                "error_type": type(exc).__name__})
+                if attempted:
+                    break
+                continue
+            results.append({"request": rid, "agent": agent, "dispatch": result["status"]})
             if dispatch_enabled and result["status"] in ("process-exited", "unconfirmed", "stopped-after-intent"):
                 launched = True
                 break
@@ -125,7 +135,7 @@ def record_cycle(root, result):
     """Persist only bounded operational metadata, never message bodies."""
     root = bab.validate_root(bbr_fs.check_tree(Path(root)))
     path = bbr_fs.check_path(root / "bbr-worker-last.json")
-    allowed = {"issue", "id", "agent", "status", "request", "reply", "dispatch", "export", "sha256"}
+    allowed = {"issue", "id", "agent", "status", "request", "reply", "dispatch", "export", "sha256", "error_type"}
     def project(items):
         return [{k: v for k, v in item.items() if k in allowed}
                 for item in items[:200]]
