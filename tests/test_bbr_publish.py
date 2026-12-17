@@ -119,6 +119,32 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self.publish()["status"], "published")
         self.assertEqual(self.posts, 1)
 
+    def test_local_pii_never_enters_remote_payload(self):
+        private = "Jane Doe, 123 Main Street, synthetic customer record #ACCT-556677"
+        self.reply["subject"] = "Jane Doe"
+        self.reply["content"] = private
+        path = bab.inbox_dir(self.root, "A0") / bab.message_filename(self.reply)
+        bab.write_json_atomic(path, self.reply)
+        self.review = bbr_publish.preview(self.root, self.request["id"], self.reply["id"])
+        body = json.loads(self.review["body"])
+        self.assertEqual(body["subject"], "Response available")
+        self.assertEqual(body["content"], "Local response recorded")
+        for fragment in ("Jane Doe", "123 Main Street", "ACCT-556677"):
+            self.assertNotIn(fragment, self.review["body"])
+        self.assertEqual(self.publish()["status"], "published")
+        self.assertEqual(self.comments[0]["body"], self.review["body"])
+        self.assertEqual(self.reconcile(True)["status"], "reconciled")
+        self.assertEqual(bab.load_message(path)["content"], private)
+        self.assertEqual(self.posts, 1)
+
+    def test_spawn_permission_denied_is_pre_send(self):
+        with patch.object(bbr_publish.subprocess, "run",
+                          side_effect=PermissionError("synthetic spawn denial")):
+            self.assertEqual(self.publish(post=bbr_publish._post)["status"],
+                             "pre-send-failed")
+        self.assertEqual(self.posts, 0)
+        self.assertEqual(self.publish()["status"], "published")
+
     def test_sensitive_export(self):
         import bbr_export
         for value in ("synthetic.person@example.test", r"C:\Users\Synthetic\file",
