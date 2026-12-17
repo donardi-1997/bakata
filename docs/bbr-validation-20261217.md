@@ -5,3 +5,7 @@ Candidate: `b2726e9e570e75d2b07ec7c2e0b80225fb018ddb`.
 Operator-provided terminal evidence: Windows BBR 28 pass, 1 skip (symlink creation unavailable), 0 fail, 4.462s; WSL BBR 29 pass, 0 skip, 0 fail, 2.418s. Both exit 0. BAB discovery under tests/test_bab*.py discovered zero tests on both platforms (Windows exit 0, WSL exit 5); no BAB regression clearance.
 
 Cross-OS simultaneous mutex stress, Windows reparse custody, independent review, authoritative CI gate and real transport identity remain unverified. No audit findings closed by this record. Activation NO-GO. No Full CI dispatched.
+
+## Cross-OS follow-up
+
+Operator terminal evidence: bidirectional exclusion and cleanup PASS; synchronized import 20/20 rounds, one imported and one already-imported, one message and one receipt per round. Direct BAB race and abrupt termination remain pending.
