@@ -3,6 +3,7 @@ import sys
 import os
 import contextlib
 import tempfile
+import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -192,6 +193,28 @@ class MutexTests(unittest.TestCase):
             with bab.file_lock(alias / self.lock.name):
                 self.fail("entered through linked parent")
         self.assertFalse(self.guard.exists())
+
+    def test_initial_missing_parent_never_created(self):
+        missing = self.parent / "missing" / "nested"
+        with self.assertRaises(OSError):
+            with bab.file_lock(missing / self.lock.name):
+                self.fail("entered uninitialized parent")
+        self.assertFalse((self.parent / "missing").exists())
+
+    def test_missing_components_behind_link_never_created(self):
+        outside = self.parent.with_name("outside")
+        outside.mkdir()
+        alias = self.parent / "redirect"
+        if os.name == "nt":
+            subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(alias),
+                            str(outside)], check=True, capture_output=True)
+            self.addCleanup(lambda: alias.rmdir() if alias.exists() else None)
+        else:
+            alias.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(OSError):
+            with bab.file_lock(alias / "missing" / "nested" / self.lock.name):
+                self.fail("entered redirected parent")
+        self.assertEqual(list(outside.iterdir()), [])
 
 
 if __name__ == "__main__":
