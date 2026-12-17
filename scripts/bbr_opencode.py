@@ -13,6 +13,15 @@ import bbr_fs
 import bbr_identity
 
 
+def bbr_unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate approval key")
+        result[key] = value
+    return result
+
+
 def dispatch(root, request_id, *, cli, session, model, apply=False):
     root = bab.validate_root(bbr_fs.check_tree(Path(root)))
     bbr_identity.load_policy(root)
@@ -43,7 +52,19 @@ def dispatch(root, request_id, *, cli, session, model, apply=False):
         return {"status": "review-required", "id": request_id, "session": session, "model": model}
     if sys.platform != "win32":
         raise ValueError("native Windows required")
-    # Operator must verify the model is free and session is idle before apply.
+    # Require explicit local approval; this is not a provider pricing guarantee.
+    approval = bbr_fs.check_path(root / "bbr-model-approval.json")
+    if approval.stat().st_size > 4096:
+        raise ValueError("oversized model approval")
+    grant = json.loads(approval.read_text(encoding="utf-8"), object_pairs_hook=bbr_unique)
+    from datetime import datetime, timezone, timedelta
+    if not isinstance(grant, dict) or set(grant) != {"session", "model", "expires_at", "free_verified"}:
+        raise ValueError("invalid model approval")
+    now = datetime.now(timezone.utc)
+    if (grant["session"] != session or grant["model"] != model or grant["free_verified"] is not True
+            or not now < bab.parse_timestamp(grant["expires_at"]) <= now + timedelta(hours=24)):
+        raise ValueError("model approval missing or expired")
+    # Operator must still verify session idle before explicit apply.
     listing = subprocess.run([str(cli), "session", "list", "--format", "json", "--max-count", "100"],
                              capture_output=True, timeout=30, check=True)
     sessions = json.loads(listing.stdout)
