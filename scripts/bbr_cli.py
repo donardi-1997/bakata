@@ -50,7 +50,8 @@ def main(argv=None):
                 author_id=args.author_id, now=now)
             result = bbr.import_envelope(remote["raw"], root=root,
                                          now=datetime.now(timezone.utc),
-                                         apply=args.apply)
+                                         apply=args.apply, transport={key: remote[key] for key in
+                                             ("repository_id", "issue_number", "author_id")})
         else:
             result = bbr_publish.publish(
                 root, repository=args.repository, repository_id=args.repository_id,
