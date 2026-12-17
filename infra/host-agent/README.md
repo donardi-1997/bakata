@@ -18,17 +18,21 @@ the same host lock/marker/journal (`docs/control-operations-runbook.md` §10).
 | Closed catalog v1 | `host_agent_catalog.py` | `observe` profiles plus `release.stage`; `release.install`, `backup.capture`, `backup.publish`, `bcs` and `scheduler-counts` are declared STOPs. |
 | Fixed-key slot and approval readers, backoff/jitter | `host_agent_slot.py` | One key derived from the host id; no `ListBucket`; `403/404/checksum missing` are unavailability, never an empty slot. |
 | Provisioned identity | `host_agent_identity.py` | `host_id` + `epoch` only from the root-owned registry. |
-| Durable local custody | `host_agent_state.py` | Exclusive non-blocking guard, create-only entry mark with `fsync` of file and directory before the effect, monotonic `(epoch, sequence)` high-water, quarantine by version/hash. |
+| Durable local custody | `host_agent_state.py` | Exclusive non-blocking guard, create-only entry mark with `fsync` of file and directory before the effect, monotonic `(epoch, sequence)` high-water, quarantine by version/hash. Plus the executor-side consumed-signal mark (`consumed-signal.json`, same atomic fsynced replace) naming the exact last signal identity a definitive poll consumed, so a re-fired path trigger for the same unchanged signal no-ops before any S3 session, and a create-only post-effect mark so receipt reconciliation can prove the effect already happened. Poller and executor keep private state roots; only `signal.json`/`consumed-signal.json` live in separate shared directories. |
 | Create-only claim with verified CAS | `host_agent_claim.py` | One PUT attempt with `IfNoneMatch: "*"`; conflict/timeout/lost ACK transfer no authority. |
 | Observe profiles | `host_agent_observe.py` | `host-health` reads the documents produced by `infra/prod4gb/bakata-prod-health`; `release-state` reuses `scripts/bakata_ops_ssm.build_observe_script()`; `backup-status` reuses `scripts/backup_status.status()`. |
 | Offline `release.stage` | `host_agent_stage.py` | One pinned artifact read by `VersionId`, bounded/validated ZIP, quota, derived manifest, root-custodied policy/executor package, verified predecessor, and promotion under the shared operations lock with journal/activation/fresh-backup gates pinned in the accreditation. Exactly one immutable release. No switch, no WordPress start, no CID consumption, no latch. |
 | Create-only receipt, no SSM fields | `host_agent_receipt.py` | `succeeded`/`blocked`/`failed`, `deployment_verified=false`, `execution_authorized=false`; stage receipts carry the accredited release name/digest. Mirrors the transport discipline of `infra/ops-control/release_receipt_transport.py` because the v1 receipt is SSM-bound. |
-| Single-use runtime | `host_agent_runtime.py` | Re-reads the current slot under the guard, checks clock/window/epoch/sequence, reads the approval pin, claims, marks the entry, executes once, seals the receipt. |
-| CLI | `host_agent_cli.py` | `poll`, `run`, `status`; no role assumption and no SSM client. `status` does not require `--registry` by design: it reads only local high-water and uses neither the registry nor AWS. `--no-stage` wires no stage executor (unprivileged units); `--stage-only` executes only `release.stage` and skips every other type without claiming, quarantining or marking it. |
+| Single-use runtime | `host_agent_runtime.py` | Re-reads the current slot under the guard, checks clock/window/epoch/sequence, obtains the per-operation narrowed client (fail-closed when unavailable), reads the approval pin, claims, marks the entry, executes once, seals the receipt. |
+| Signal-only poller | `host_agent_poll_signal.py` + CLI `poll-signal` | Poller session reads only the exact slot; writes local `signal.json` (identifiers/hashes only, no parameters) on the first sight of a `ready` version and **re-arms the same identity** (rewrite, with backoff) on later cycles while the consumed-signal confirmation does not name it — covering a signal pre-existing at `.path` arm time, one arriving during a running oneshot, and recoverable executor failures — plus durable `poller-signal.json` last-seen/last-signaled custody (0600, file+dir fsync). Invalid/unavailable slot ⇒ local `blocked`, zero S3 writes, no claim/receipt/execution. `--cycles` (default: until stopped) / `--interval` (default 120 s ±15 s) mirror `poll`; blocked and re-armed cycles back off. Implemented offline; live accreditation (runbook gate A-2, collected via the `.path` in the A-12 window) still pending. |
+| Own credential helper | `host_agent_credentials.py` | Provisioned config (absolute signer argv, per-service cert/key/anchor/profile ARN, TTL 900 s, refresh margin 120 s) → validated signer JSON → atomic 0600 shared-credentials file + secret-free metadata sidecar. The CLI re-reads the managed file's terna with full custody validation (0600/owner/sidecar match/expiry) and passes it **explicitly** to every boto3 Session (base S3 and STS), with the expected role enforced (`poller`/`executor`) and ambient `AWS_*` sources (both profiles, config file, container/web-identity) neutralized. Fail-closed with no SSM/IMDS/default/`/root/.aws` fallback; the managed files are removed when the signer fails. No binary is invented: A3 must provision the real Roles Anywhere signer (see runbook §2.5). Offline tests use a fake signer script/runner. |
+| SSM usage meter (offline harness) | `host_agent_ssm_meter.py` | Counts routine `SendCommand` in 7/30-day windows from already-exported CloudTrail/Cost Explorer fixtures/files; baseline ~8006/30 d, USD 16.214/30 d. Post-migration live measurement is a gate after the authorized install, not claimed here. |
+| CLI | `host_agent_cli.py` | `poll`, `run`, `poll-signal`, `status`; no SSM client and no role assumption on the poller path. On the executor path the base client serves only exact slot reads; after the slot read the runtime obtains the per-operation narrowed client from the session-policy factory (default: lazy boto3 STS provider imposing the exact policy; fail-closed `blocked/session-policy-unavailable` when the provider cannot impose it, never a silent fallback to the wider base client). `status` does not require `--registry` by design: it reads only local high-water and uses neither the registry nor AWS. `--no-stage` wires no stage executor (unprivileged units); `--stage-only` executes only `release.stage` and skips every other type without claiming, quarantining or marking it. `poll` (the unit the `.path` activates) gates on the consumed-signal mark before building any client/session/Agent (`skipped/signal-already-consumed`), records the mark only after a definitive outcome, and with no signal file keeps the pre-existing manual-poll contract; a consuming poll still re-reads/re-validates the slot from S3 -- the signal is never authority. When `BAKATA_HOST_AGENT_CREDENTIALS_CONFIG` is provisioned, the CLI ensures the credential helper before building the S3 client (and renews it per cycle in both `poll-signal` and continuous `run`, rebuilding the base slot client on rotation) and builds every session from the validated helper terna explicitly. Recoverable outcomes (future `not_before`, slot/approval/receipt transport timeouts, ambiguous claim/receipt ACKs) stay pending without receipt or consumable quarantine; an own entry mark reconciles the existing/entry receipt without re-claiming or re-executing, keeping `executed=True` when the effect mark proves the effect ran. |
 | systemd template (not installed) | `systemd/bakata-host-agent@.service` | Unprivileged user, hardened unit; `%i` selects an optional environment file. Observe/poller only (`--no-stage`): `/srv/bakata` is read-only here. |
 | systemd staging proposal (not installed) | `systemd/bakata-host-agent-stage@.service` | Separate privileged (root) unit running `--stage-only`: `release.stage` only (other types skipped unclaimed), root custody, shared operations lock, writable releases/state paths, read-only production journal. Proposal only; nothing is installed by this increment. |
-| Own IAM identity proposal (not applied) | `infra/iam/bakata-host-agent-identity.proposed.json` + `host_agent_iam.py` | Separate poller (exact-slot `GetObject` only) and executor roles, Roles Anywhere trust of their own, 900 s sessions; validated offline, never created here. |
-| Split unit templates (not installed) | `systemd/bakata-host-agent-poller@.service`, `systemd/bakata-host-agent-executor@.service` | Poller is signal-only (mode pending, see runbook gap); executor is on-demand `oneshot`. |
+| Own IAM identity proposal (not applied) | `infra/iam/bakata-host-agent-identity.proposed.json` + `host_agent_iam.py` | Separate poller (exact-slot `GetObject` only) and executor roles, Roles Anywhere trust of their own with exactly `sts:AssumeRole`/`sts:TagSession`/`sts:SetSourceIdentity`; role `MaxSessionDuration` 3600 s (IAM minimum/default) with an effective 900 s profile/session TTL; validated offline, never created here. |
+| Per-operation executor session policy (implemented offline) | `host_agent_session_policy.py` | Builds and validates the exact session policy for the operation read from the slot: exact slot read, approval/artifact only by their pinned keys, exact `claims/<operation_id>.json`/`receipts/<operation_id>.json` create-only (`If-None-Match: *`, AES256), no `List`/`Delete`/wildcards/other hosts; proved a subset of the proposed executor identity policy (no new `Allow`). The runtime asks the injected provider for the narrowed client after the slot read and blocks `session-policy-unavailable` without claiming or executing when the provider cannot impose it. Live Roles Anywhere/STS enforcement remains an accreditation gate. |
+| Split unit templates (not installed) | `systemd/bakata-host-agent-poller@.service`, `systemd/bakata-host-agent-executor@.service`, `systemd/bakata-host-agent-signal@.path`, `systemd/bakata-host-agent-stage@.service` | Poller (`bakata-poller`) is signal-only (`poll-signal` implemented offline; live accreditation A-2 pending, collected via the `.path` in the A-12 window); executor (`bakata-executor`) is on-demand `oneshot`, each with private state/config/key/cache and only the signal/confirmation files shared. The `.path` template (implemented offline, **not installed**) watches `PathChanged=/var/lib/bakata/host-agent-signal/signal.json` with no `AccuracySec` directive (systemd 255 ignores that key in `[Path]`; the poller alone marks the 120 s ±15 s cadence, not the `.path`) and fixed `Unit=bakata-host-agent-executor@%i.service` (`WantedBy=multi-user.target`): no shell, no payload parsing, local signal never authority, root stage unit never activated by this path. The executor never deletes `signal.json` (that would re-fire itself); the poller re-arms the same identity until the consumed confirmation arrives, and the consumed-signal mark + high-water/claim/quarantine make a consumed same-signal re-fire a no-op. Stage runs as root with its own `credentials-stage.json` and root cache, outside agent-writable state. |
 | Install + accreditation runbook | `docs/host-agent-operations-runbook.md` | Reproducible sandbox install, rollback, and measurable PASS/FAIL accreditation incl. SSO/SSM-disabled test. |
 | Ed25519 contract (no keys/code) | `docs/host-agent-ed25519-contract.md` | Owner/verifier/host purposes, custody and rotation; decisions D-E1…D-E7 for A1/owner. |
 
@@ -82,8 +86,8 @@ Custody and promotion gating (M1/M2):
 - Custodied documents are **root-only** in production: file and parent owned
   by uid 0, file mode `0400`/`0600`, single link, parent without
   group/other write bits. Provision the policy directory
-  `/etc/bakata/host-agent/policy` `root:root 0700` under the `root:bakata-agent`
-  `0750` `/etc/bakata/host-agent` (one file per release digest, files
+  `/etc/bakata/host-agent/policy` `root:root 0700` under the `root:root`
+  `0751` `/etc/bakata/host-agent` (traverse-only parent; one file per release digest, files
   `root` `0400`/`0600`) — never under the agent-writable state directory,
   whose owner could replace the custody — and the executor package root-owned
   `0400`/`0600` under a root-owned directory. The unprivileged poller unit
@@ -148,8 +152,19 @@ Idle/suspended slots use `bakata-host-agent-slot-v1` with exactly
 - A restart loses cache, not consumption: an existing mark never executes
   again; it can only seal an honest `blocked` receipt (or reconcile).
 - A `(host_epoch, sequence)` high-water mark rejects replays and regressions.
-- Root↔agent shared state: the state directory and its pre-created `lock`
-  file are provisioned to `bakata-agent` (runbook §2.3); in root mode only,
+- Automatic trigger: systemd's `.path` unit starts the executor only when
+  the shared `signal.json` changes; the poller re-arms the same identity
+  (rewrite with backoff) while unconsumed, covering pre-existing-at-arm
+  signals, arrivals during a running oneshot and recoverable executor
+  failures. The executor never deletes/touches that file (a change would
+  re-fire the path), records `consumed-signal.json` after a definitive
+  outcome, and a consumed same-signal re-fire is a pre-session
+  `signal-already-consumed` no-op; recoverable outcomes stay pending. The
+  signal is a wake-up only: the executor re-reads and re-validates the
+  slot/approval from S3 itself.
+- Root↔executor shared state: the executor state directory and its
+  pre-created `lock` file are provisioned to `bakata-executor` (runbook
+  §2.3; the poller's state stays private to `bakata-poller`); in root mode only,
   `LocalState` chowns every created/replaced object (high-water, claims,
   consumed, quarantine, lock, directories) to that provisioned owner — no
   CLI flag exists for it and root policy custody is unchanged. Unreadable
@@ -191,12 +206,24 @@ injected lock/durability doubles on every platform. Production is Linux.
    with exact-slot `GetObject` only and executor with short-lived,
    per-operation claim/receipt access, both trusting only their own PKI,
    not the SSM-agent session). It is **not created or applied**: roles,
-   anchor/profiles, certificates, bucket Deny guards and the credential
-   helper all still require owner authorization and live readback.
+   anchor/profiles, certificates and bucket Deny guards still require
+   owner authorization and live readback; the credential helper code is
+   implemented offline, but its real signer binary and per-role PKI
+   provisioning are not. Per-operation session narrowing is likewise
+   implemented offline (`host_agent_session_policy.py`, fail-closed runtime
+   hook, fake STS/boto3 providers recording the requested policy in tests);
+   effective enforcement by the live Roles Anywhere/STS provider still
+   requires the signer/broker trust and live accreditation (A-2/A-5/A-12).
 2. **Installation**: a reproducible procedure and split unit templates now
    exist (`docs/host-agent-operations-runbook.md` §2), but nothing is
-   installed; the signal-only poller mode and the Roles Anywhere credential
-   helper are prerequisites still to implement/review.
+   installed. The signal-only poller mode (`poll-signal`) and the Roles
+   Anywhere credential helper are now implemented offline (with fake-signer
+   and SSM-disabled sandbox tests); the automatic local executor trigger
+   (`.path` unit + consumed-signal gate) is implemented offline, and what
+   remains is A3's real signer binary/PKI provisioning and live sandbox
+   accreditation of that trigger (install/`systemd-analyze verify`/enable,
+   real systemd permissions; gates A-2/A-12) under authorization. Nothing
+   is installed.
 3. **Document pin**: `Bakata-Prod-Deploy` version/hash pinning stays with the
    SSM emergency path; this MVP adds no SSM dependency.
 4. **Host read**: the read-only host inventory (services, mounts, journal) is

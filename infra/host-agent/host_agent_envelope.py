@@ -76,8 +76,17 @@ def _stamp(value, name="time"):
         raise Invalid("invalid-" + name) from None
     if parsed.tzinfo is None:
         raise Invalid("invalid-" + name)
-    parsed = parsed.astimezone(dt.timezone.utc)
-    if parsed.isoformat() != value:
+    try:
+        # UTC normalization is inside the guard too: a boundary
+        # stamp with an offset can overflow the calendar when
+        # shifted to UTC (e.g. 9999-12-31T23:59:59-14:00), and
+        # that OverflowError must surface as Invalid, never escape
+        # callers that only translate Invalid (StateInvalid upstream).
+        parsed = parsed.astimezone(dt.timezone.utc)
+        rendered = parsed.isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        raise Invalid("invalid-" + name) from None
+    if rendered != value:
         raise Invalid("noncanonical-" + name)
     return parsed
 

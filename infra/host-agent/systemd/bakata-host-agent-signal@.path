@@ -1,0 +1,75 @@
+# PROPOSED template for the automatic local executor trigger. NOT installed.
+#
+# What this unit is (docs/host-agent-operations-runbook.md §2.6/§4):
+# - systemd (PID 1) watches exactly one local file,
+#   /var/lib/bakata/host-agent-signal/signal.json (the poller-private
+#   signal directory's only shared file), written atomically by the
+#   signal-only poller (host_agent_poll_signal.py via
+#   LocalState.record_local_signal) when a new ready delivery appears
+#   and re-written (same identity, with backoff) on every later cycle
+#   while that identity stays current and unconsumed. PathChanged on
+#   that file starts the existing unprivileged executor unit below.
+#   The poller process itself never calls systemctl, never opens a
+#   shell and never starts anything.
+# - Real systemd semantics are *not* "a pre-existing file fires":
+#   PathChanged only reports changes after the watcher is armed. The
+#   rearm rewrite is what closes that gap -- a signal written before
+#   this unit was armed, written while an executor oneshot was
+#   running, or left pending by a recoverable executor failure is
+#   re-written by the poller's next cycle and fires then. Install
+#   order still matters: arm this .path *before* starting the poller
+#   (runbook §2.6). At startup the executor gate also reads any
+#   pre-existing signal file directly, so its content is found even
+#   if the change event itself was missed.
+# - %i propagates verbatim to the executor instance: %i selects the same
+#   optional environment file (e.g. "sandbox") for both units; it is not a
+#   host identity (host_id/epoch come only from
+#   /etc/bakata/host-agent/identity.json).
+#
+# Security contract:
+# - No shell, no payload: a .path unit has no ExecStart and systemd never
+#   parses signal.json. It only observes that the watched path changed.
+#   The signal carries identifiers/hashes only (never operation
+#   parameters), and even those are never authority: the executor unit
+#   re-reads the current slot and the pinned approval from S3 under its
+#   own short-lived executor session and re-validates slot, approval,
+#   window, high-water and claim before any effect.
+# - The privileged root staging unit (bakata-host-agent-stage@.service,
+#   --stage-only continuous poll) is deliberately NOT referenced here and
+#   is never activated by this path; staging keeps its own separate
+#   trigger/operation path. This path activates only the existing
+#   unprivileged oneshot executor (observe/update, --no-stage), which
+#   refuses release.stage before any claim.
+# - Anti-loop: the executor never deletes or rewrites signal.json
+#   (deleting/replacing it is itself a PathChanged event and would
+#   re-trigger this unit). After a definitive outcome the executor
+#   records the consumed identity durably in consumed-signal.json
+#   (in /var/lib/bakata/host-agent-consumed, group-readable by the
+#   poller, file+dir fsync; host_agent_state.mark_signal_consumed), and
+#   its poll gate then no-ops a re-fire for the same unchanged signal
+#   before building any S3 client. The PollSignaler stops re-writing
+#   once that confirmation names the identity; while it does not, the
+#   backoff rearm is the next legitimate trigger.
+# - No `AccuracySec` directive in [Path]: systemd 255 ignores that key
+#   there (`systemd-analyze verify` on a temp copy warned "Unknown key
+#   name 'AccuracySec' in section 'Path', ignoring"), so it is absent
+#   on purpose. PathChanged is event-driven on the local file; there
+#   is no periodic path polling to tighten, and no licence to add any.
+#   The cadence is marked by the poller alone (slot.poll_interval:
+#   120 s +/- 15 s), not by this .path unit.
+#
+# Live activation is still pending and NOT done by this template: it
+# requires the authorized install of runbook §2.6 (systemd-analyze verify
+# of this .path plus both units, enable of one instance in an authorized
+# sandbox first, gate A-2 live). Enabling it on a real host without that
+# accreditation would start executor sessions from local file changes.
+[Unit]
+Description=Bakata Host Agent automatic executor trigger (%i) - poller signal path watcher
+Documentation=file:/opt/bakata-host-agent/README.md
+
+[Path]
+PathChanged=/var/lib/bakata/host-agent-signal/signal.json
+Unit=bakata-host-agent-executor@%i.service
+
+[Install]
+WantedBy=multi-user.target

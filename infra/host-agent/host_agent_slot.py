@@ -13,7 +13,8 @@ role assumption.
 import random
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from weakref import WeakKeyDictionary
 
 import host_agent_envelope as envelope
 
@@ -37,15 +38,25 @@ class SlotUnavailable(RuntimeError):
 class SlotInvalid(ValueError):
     """Object exists but violates its contract; quarantine by version/hash."""
 
-    def __init__(self, reason, *, version_id=None, sha256=None):
+    def __init__(self, reason, *, version_id=None, sha256=None, evidence=None):
         super().__init__(reason)
         self.reason = reason
         self.version_id = version_id
         self.sha256 = sha256
+        self.evidence = evidence
 
 
 class ApprovalInvalid(ValueError):
-    """Pinned approval is missing, mismatched or unreadable; fail closed."""
+    """Pinned approval is mismatched or unverifiable; fail closed."""
+
+
+class ApprovalUnavailable(RuntimeError):
+    """Approval GET failed in transport; recoverable, never definitive.
+
+    Kept distinct from :class:`ApprovalInvalid` so the runtime can
+    leave the operation pending (no quarantine, no consumption)
+    instead of sealing a definitive outcome over a timeout.
+    """
 
 
 @dataclass(frozen=True)
@@ -54,6 +65,71 @@ class Delivery:
     version_id: str
     etag: str
     sha256: str
+    evidence: object = field(default=None, repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class CompleteRead:
+    state: str
+    version_id: str
+    sha256: str
+    etag: str | None
+    raw: bytes
+    size: int
+
+
+class _ReadSeal:
+    pass
+
+
+_READS = WeakKeyDictionary()
+
+
+class _ReadOutcome(dict):
+    def __init__(self, row, evidence):
+        super().__init__(row)
+        self.evidence = evidence
+
+
+def _seal_read(state, version, etag, raw, size):
+    seal = _ReadSeal()
+    _READS[seal] = CompleteRead(state, version, envelope.digest(raw), etag, raw, size)
+    return seal
+
+
+def accredited_read(outcome):
+    """The reader's proof of bytes/EOF plus all projections used by the gate."""
+    if type(outcome) is not _ReadOutcome or type(outcome.evidence) is not _ReadSeal:
+        return None
+    read = _READS.get(outcome.evidence)
+    if read is None or read.state != outcome.get("state"):
+        return None
+    if read.state == "ready":
+        delivery = outcome.get("delivery")
+        if not isinstance(delivery, Delivery) or delivery.evidence is not outcome.evidence:
+            return None
+        try:
+            if envelope.canonical(delivery.operation) != read.raw:
+                return None
+        except (ValueError, TypeError):
+            return None
+        projection = delivery.version_id, delivery.sha256, delivery.etag
+    else:
+        projection = outcome.get("version_id"), outcome.get("sha256"), outcome.get("etag")
+        if read.state in ("idle", "suspended"):
+            state = envelope.parse_slot_state(read.raw)
+            if any(outcome.get(name) != state[name] for name in ("host_epoch", "sequence")):
+                return None
+            if outcome.get("operation_id") is not None:
+                return None
+    if projection != (read.version_id, read.sha256, read.etag):
+        return None
+    return read
+
+
+def accredited_delivery(delivery):
+    return accredited_read(_ReadOutcome({"state": "ready", "delivery": delivery},
+                                       delivery.evidence))
 
 
 def slot_key(host_id):
@@ -106,19 +182,65 @@ def _error_code(exc):
     return error.get("Code") if type(error) is dict else None
 
 
-def _read_body(obj, version_id, *, what):
-    """Common bounded body read; caller owns closing."""
+class _BodyTransportError(RuntimeError):
+    """``Body.read()`` failed in transport (timeout/reset mid-read).
+
+    Kept private: callers map it to their recoverable
+    ``*Unavailable`` outcome, never to Invalid. Only content or
+    integrity failures that ``_read_body`` can check definitively
+    (size bound, type, checksum) stay ``SlotInvalid``.
+    """
+
+
+def _close_body(body):
+    try:
+        body.close()
+    except Exception:
+        pass
+
+
+def _read_exact(obj):
+    """Read exactly ContentLength and then prove EOF on the same stream."""
     body = obj.get("Body")
     size = obj.get("ContentLength")
     if (body is None or type(size) is not int or not 0 < size <= envelope.MAX_BYTES
+            or obj.get("DeleteMarker", False) is not False):
+        raise _BodyTransportError("body-length-or-kind-unaccredited")
+    chunks = bytearray()
+    try:
+        while len(chunks) < size:
+            remaining = size - len(chunks)
+            chunk = body.read(remaining)
+            if type(chunk) is not bytes or not 0 < len(chunk) <= remaining:
+                raise _BodyTransportError("body-length-discordant")
+            chunks.extend(chunk)
+        tail = body.read(1)
+        if type(tail) is not bytes or tail:
+            raise _BodyTransportError("body-eof-unaccredited")
+    except _BodyTransportError:
+        raise
+    except Exception:
+        raise _BodyTransportError("body-read-transport") from None
+    return bytes(chunks)
+
+
+def _content_valid(obj, raw):
+    return (obj.get("ContentType") == "application/json"
+            and obj.get("ServerSideEncryption") == "AES256"
+            and obj.get("ChecksumSHA256") == envelope.checksum(raw))
+
+
+def _read_body(obj, version_id, *, what):
+    size = obj.get("ContentLength")
+    if (type(size) is not int or not 0 < size <= envelope.MAX_BYTES
             or obj.get("ContentType") != "application/json"
             or obj.get("ServerSideEncryption") != "AES256"
-            or obj.get("DeleteMarker") is True):
+            or obj.get("DeleteMarker", False) is not False):
         raise SlotInvalid("invalid-" + what + "-object", version_id=version_id)
-    raw = body.read(envelope.MAX_BYTES + 1)
-    if (type(raw) is not bytes or len(raw) != size
-            or obj.get("ChecksumSHA256") != envelope.checksum(raw)):
-        raise SlotInvalid("invalid-" + what + "-integrity", version_id=version_id)
+    raw = _read_exact(obj)
+    if not _content_valid(obj, raw):
+        raise SlotInvalid("invalid-" + what + "-integrity",
+                          version_id=version_id, sha256=envelope.digest(raw))
     return raw, envelope.digest(raw)
 
 
@@ -139,35 +261,51 @@ class SlotReader:
                 ChecksumMode="ENABLED")
         except Exception:
             raise SlotUnavailable("slot-unavailable") from None
+        if type(obj) is not dict:
+            raise SlotUnavailable("slot-unavailable")
         body = obj.get("Body")
         version = obj.get("VersionId")
         try:
-            if not isinstance(version, str) or version == "null" or not version:
-                raise SlotInvalid("invalid-slot-version")
-            raw, sha256 = _read_body(obj, version, what="slot")
-            if not envelope._matches(obj.get("ETag"), ETAG):
-                raise SlotInvalid("invalid-slot-etag", version_id=version, sha256=sha256)
-        except SlotInvalid:
-            raise
-        except Exception:
-            raise SlotInvalid("invalid-slot-object", version_id=version) from None
+            envelope.opaque_version(version)
+            raw = _read_exact(obj)
+        except _BodyTransportError:
+            raise SlotUnavailable("slot-unavailable") from None
+        except envelope.Invalid:
+            raise SlotInvalid("invalid-slot-version") from None
         finally:
             if body is not None:
-                body.close()
+                _close_body(body)
+        sha256 = envelope.digest(raw)
+        raw_etag = obj.get("ETag")
+        etag = raw_etag if envelope._matches(raw_etag, ETAG) else None
+
+        def proof(state):
+            return _seal_read(state, version, etag, raw, obj["ContentLength"])
+
+        def invalid(reason):
+            return SlotInvalid(reason, version_id=version, sha256=sha256,
+                               evidence=proof("invalid"))
+
+        if not _content_valid(obj, raw):
+            raise invalid("invalid-slot-integrity")
+        if etag is None:
+            raise invalid("invalid-slot-etag")
         try:
             row = envelope.json_object(raw)
             if row.get("schema") == envelope.SLOT_SCHEMA:
                 state = envelope.parse_slot_state(raw)
                 if state["host_id"] != self.host_id:
-                    raise SlotInvalid("foreign-host", version_id=version,
-                                      sha256=sha256)
-                return {"state": state["state"], "operation": None,
-                        "version_id": version, "etag": obj["ETag"], "sha256": sha256}
+                    raise invalid("foreign-host")
+                return _ReadOutcome(
+                    {"state": state["state"], "operation": None,
+                     "version_id": version, "etag": etag, "sha256": sha256,
+                     "host_epoch": state["host_epoch"], "sequence": state["sequence"]},
+                    proof(state["state"]))
             operation = envelope.parse_operation(raw)
         except envelope.Invalid as exc:
-            raise SlotInvalid(str(exc), version_id=version, sha256=sha256) from None
+            raise invalid(str(exc)) from None
         return Delivery(operation=operation, version_id=version,
-                        etag=obj["ETag"], sha256=sha256)
+                         etag=etag, sha256=sha256, evidence=proof("ready"))
 
 
 class ApprovalReader:
@@ -187,7 +325,7 @@ class ApprovalReader:
                 Bucket=self.bucket, Key=key, VersionId=pin["version_id"],
                 ExpectedBucketOwner=self.owner, ChecksumMode="ENABLED")
         except Exception:
-            raise ApprovalInvalid("approval-unavailable") from None
+            raise ApprovalUnavailable("approval-unavailable") from None
         body = obj.get("Body")
         try:
             if (obj.get("VersionId") != pin["version_id"]
@@ -197,13 +335,15 @@ class ApprovalReader:
             if sha256 != pin["sha256"]:
                 raise ApprovalInvalid("approval-digest-mismatch")
             return envelope.parse_approval(raw, operation)
+        except _BodyTransportError:
+            raise ApprovalUnavailable("approval-unavailable") from None
         except ApprovalInvalid:
             raise
         except Exception:
             raise ApprovalInvalid("approval-invalid") from None
         finally:
             if body is not None:
-                body.close()
+                _close_body(body)
 
 
 def poll_interval(rand=random.uniform):
@@ -226,19 +366,38 @@ def poll_once(reader):
     except SlotUnavailable as exc:
         return {"state": "unavailable", "reason": str(exc)}
     except SlotInvalid as exc:
-        return {"state": "invalid", "reason": exc.reason,
-                "version_id": exc.version_id, "sha256": exc.sha256}
+        read = _READS.get(exc.evidence) if type(exc.evidence) is _ReadSeal else None
+        return _ReadOutcome({"state": "invalid", "reason": exc.reason,
+                             "version_id": exc.version_id, "sha256": exc.sha256,
+                             "etag": read.etag if read else None}, exc.evidence)
     if isinstance(delivery, Delivery):
-        return {"state": "ready", "delivery": delivery}
-    return {"state": delivery["state"]}
+        return _ReadOutcome({"state": "ready", "delivery": delivery}, delivery.evidence)
+    # Idle/suspended outcomes carry the identity of the slot-state
+    # document actually read: that recorded version/digest is the
+    # evidence that the slot no longer holds a signaled delivery
+    # (withdrawal by proven replacement), distinct from any bare
+    # state name a legacy double might fabricate.
+    if not isinstance(delivery, dict) or delivery.get("state") not in ("idle", "suspended"):
+        return {"state": "unavailable", "reason": "slot-unavailable"}
+    return _ReadOutcome({"state": delivery["state"],
+            "version_id": delivery.get("version_id"),
+            "etag": delivery.get("etag"),
+            "sha256": delivery.get("sha256"),
+            "host_epoch": delivery.get("host_epoch"),
+            "sequence": delivery.get("sequence"),
+            "operation_id": None}, getattr(delivery, "evidence", None))
 
 
 def run_poll(reader, process, *, cycles=1, sleeper=time.sleep, rand=random.uniform,
-             stop=lambda: False, invalid=None):
+             stop=lambda: False, invalid=None, before_cycle=None, adjudicate=None):
     """Bounded or endless poll loop; back off on errors, interval on success.
 
     ``cycles=None`` runs until ``stop()`` (used by the systemd service).
     ``invalid`` receives the closed invalid-slot outcome for quarantine.
+    ``before_cycle`` (the CLI's credential renewal for ``run``) runs
+    before each read so a long-running unit swaps in rotated
+    credentials instead of reusing an expired session; its failure is
+    an ``unavailable`` cycle with backoff and no slot read that cycle.
     """
     attempt = 0
     results = []
@@ -247,8 +406,28 @@ def run_poll(reader, process, *, cycles=1, sleeper=time.sleep, rand=random.unifo
         if stop():
             break
         completed += 1
+        if before_cycle is not None:
+            try:
+                before_cycle()
+            except Exception:
+                results.append({"state": "unavailable",
+                                "reason": "credentials-unavailable"})
+                delay = backoff_delay(attempt, rand)
+                attempt += 1
+                if cycles is None or completed < cycles:
+                    sleeper(delay)
+                continue
         outcome = poll_once(reader)
-        if outcome["state"] == "ready":
+        if adjudicate is not None:
+            result = adjudicate(outcome)
+            results.append(result)
+            if result["state"] in ("blocked", "busy", "unavailable", "invalid"):
+                delay = backoff_delay(attempt, rand)
+                attempt += 1
+            else:
+                attempt = 0
+                delay = poll_interval(rand)
+        elif outcome["state"] == "ready":
             attempt = 0
             result = process(outcome["delivery"])
             results.append(result)
@@ -260,7 +439,8 @@ def run_poll(reader, process, *, cycles=1, sleeper=time.sleep, rand=random.unifo
         else:
             results.append(outcome)
             if outcome["state"] == "invalid" and invalid is not None:
-                invalid(outcome)
+                # Manual poll diagnostics; signal handling uses adjudicate.
+                outcome["quarantined"] = bool(invalid(outcome))
             delay = backoff_delay(attempt, rand)
             attempt += 1
         if cycles is None or completed < cycles:

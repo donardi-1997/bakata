@@ -117,12 +117,25 @@ BLOCKED_REASONS = frozenset((
 FAILED_REASONS = frozenset(("promotion-failed", "stage-failed"))
 
 
+# Explicit promotion outcome, carried on ``Staged`` (success) and on
+# stage errors raised by ``promote`` so the runtime derives its
+# executed diagnostic from *what promotion did*, never from the
+# exception type: a failed rename mutated nothing, a rename whose
+# fsync/verify could not be confirmed mutated without confirmation
+# (diagnostic stays unknown), and a pre-existing verified
+# destination is not a new effect.
+PROMOTION_NO_MUTATION = "no-mutation"
+PROMOTION_MUTATION_CONFIRMED = "mutation-confirmed"
+PROMOTION_MUTATION_UNCONFIRMED = "mutation-unconfirmed"
+
+
 class StageError(RuntimeError):
     """Sanitized fail-closed staging error; never carries payload text."""
 
-    def __init__(self, reason):
+    def __init__(self, reason, *, promotion=None):
         super().__init__(reason)
         self.reason = reason
+        self.promotion = promotion
 
 
 class StageBlocked(StageError):
@@ -131,6 +144,56 @@ class StageBlocked(StageError):
 
 class StageFailed(StageError):
     """The fixed operation ran but could not complete safely."""
+
+
+class StageUnavailable(StageBlocked):
+    """Transport/timeout/short-EOF: the artifact was never shown invalid.
+
+    Recoverable before any claim: the runtime keeps the operation
+    pending and consumes nothing.
+    """
+
+
+class StageInvalid(StageBlocked):
+    """Complete artifact content is definitively invalid (pinned pins).
+
+    The runtime quarantines the delivery before any claim; retrying
+    the same pinned bytes can never succeed.
+    """
+
+
+# Prepare-phase classification (before claim/entry): unavailable =
+# pending without consumption; invalid = quarantine. Anything not
+# listed defaults to pending in the runtime (never consumes).
+PREPARE_UNAVAILABLE_REASONS = frozenset((
+    "artifact-unavailable", "stage-timeout", "disk-space-insufficient",
+    "migration-policy-custody", "executor-package-custody",
+    "predecessor-unverified", "releases-root-unverified"))
+PREPARE_INVALID_REASONS = frozenset((
+    "parameters-invalid", "operation-id-mismatch", "operation-mismatch",
+    "artifact-metadata-invalid", "artifact-size-mismatch",
+    "artifact-version-mismatch", "artifact-integrity-mismatch",
+    "archive-duplicate", "archive-invalid", "archive-name-invalid",
+    "archive-quota-exceeded", "archive-unsafe-member",
+    "auxiliary-manifest-mismatch", "bpr-pin-mismatch",
+    "executor-package-digest-mismatch", "executor-package-invalid",
+    "manifest-derived-mismatch", "manifest-digest-mismatch",
+    "manifest-invalid", "migration-policy-digest-mismatch",
+    "migration-policy-unverified", "source-commit-mismatch",
+    "release-pin-conflict", "release-selection-ambiguous"))
+
+
+@dataclass
+class PreparedStage:
+    """Verified artifact ready to promote (bytes already checked)."""
+
+    operation: dict
+    params: dict
+    policy: str
+    incoming: object
+    manifest_raw: bytes
+    manifest: dict
+    started: float
 
 
 class CustodyError(ValueError):
@@ -151,6 +214,10 @@ class Staged:
     release_name: str
     release_digest: str
     accreditation: dict
+    # Explicit promotion outcome (see PROMOTION_* above); the
+    # default only preserves construction compatibility for doubles
+    # that predate the field -- ``promote`` always sets it.
+    promotion: str = PROMOTION_MUTATION_CONFIRMED
 
 
 def _hex(value):
@@ -407,7 +474,19 @@ class StageExecutor:
 
     # -- entry -------------------------------------------------------------
 
-    def run(self, operation):
+    def prepare(self, operation):
+        """Download and verify the pinned artifact; promote nothing.
+
+        Runs the local policy/package/predecessor pins, reads the
+        artifact at its pinned VersionId (full size/digest/checksum,
+        timeout and short-EOF classified unavailable) and unpacks +
+        re-derives the composite manifest into a private incoming
+        tree. The runtime calls this *before* any claim/entry mark:
+        unavailable failures stay pending without consumption and
+        definitively invalid complete content quarantines, again
+        without consumption. The returned ``PreparedStage`` owns the
+        incoming tree until ``promote`` or ``discard``.
+        """
         if (type(operation) is not dict or operation.get("type") != "release.stage"
                 or operation.get("host_id") != self.host_id):
             raise StageBlocked("operation-mismatch")
@@ -421,40 +500,92 @@ class StageExecutor:
                 envelope.canonical(params)).hexdigest():
             raise StageBlocked("parameters-invalid")
         started = self.monotonic()
-        self._check(started)
-        self._root()
-        policy = self._policy(params)
-        self._executor_package(params)
-        predecessor = self._predecessor()
-        self._check(started)
-        if self.disk_free(self.releases_root) < self.limits.free:
-            raise StageBlocked("disk-space-insufficient")
-        raw = self._artifact(params)
-        self._check(started)
         incoming = None
         try:
+            self._check(started)
+            self._root()
+            policy = self._policy(params)
+            self._executor_package(params)
+            self._predecessor()
+            self._check(started)
+            if self.disk_free(self.releases_root) < self.limits.free:
+                raise StageBlocked("disk-space-insufficient")
+            raw = self._artifact(params)
+            self._check(started)
             incoming, manifest_raw, manifest = self._unpack(raw, params,
                                                             started)
             self._check(started)
+            return PreparedStage(operation=operation, params=params,
+                                 policy=policy, incoming=incoming,
+                                 manifest_raw=manifest_raw,
+                                 manifest=manifest, started=started)
+        except BaseException:
+            if incoming is not None:
+                _remove_tree(incoming)
+            raise
+
+    def discard(self, prepared):
+        """Drop a prepared (unpromoted) incoming tree; idempotent."""
+        if prepared is None:
+            return
+        incoming = getattr(prepared, "incoming", None)
+        if incoming is not None:
+            _remove_tree(incoming)
+            prepared.incoming = None
+
+    def promote(self, prepared):
+        """Promote a verified prepared artifact under the operations lock.
+
+        The returned ``Staged.promotion`` (and ``StageError.promotion``
+        on failure) states explicitly what promotion did:
+        no-mutation (nothing was renamed by this call, including a
+        pre-existing verified destination), mutation-confirmed
+        (rename + directory fsync + re-verification all succeeded),
+        or mutation-unconfirmed (the rename happened but a later
+        confirmation step failed). Nothing before the rename can
+        mutate, so pre-rename failures attach no-mutation.
+        """
+        incoming = prepared.incoming
+        params = prepared.params
+        promotion = PROMOTION_NO_MUTATION
+        try:
             with self._operations_guard():
                 operations = self._operations_snapshot()
                 # Re-read and re-verify the predecessor under the shared
                 # lock, immediately before promotion (B3): a pointer switch
                 # racing the download must not be accredited as predecessor.
                 predecessor = self._predecessor()
-                final, promoted = self._promote(incoming, params,
-                                                manifest_raw, manifest,
-                                                started)
-                if promoted:
+                final, promotion = self._promote(
+                    incoming, params, prepared.manifest_raw,
+                    prepared.manifest, prepared.started)
+                if promotion == PROMOTION_MUTATION_CONFIRMED:
                     incoming = None
-                accreditation = self._accredit(params, policy, predecessor,
-                                               final, manifest, operations)
+                    prepared.incoming = None
+                try:
+                    accreditation = self._accredit(
+                        params, prepared.policy, predecessor, final,
+                        prepared.manifest, operations)
+                except StageError as exc:
+                    if getattr(exc, "promotion", None) is None:
+                        exc.promotion = promotion
+                    raise
             return Staged(release_name=final.name,
                           release_digest=params["manifest_digest"],
-                          accreditation=accreditation)
+                          accreditation=accreditation,
+                          promotion=promotion)
+        except StageError as exc:
+            if getattr(exc, "promotion", None) is None:
+                exc.promotion = promotion
+            raise
         finally:
             if incoming is not None:
                 _remove_tree(incoming)
+                prepared.incoming = None
+
+    def run(self, operation):
+        """Backward-compatible composition: prepare, then promote."""
+        prepared = self.prepare(operation)
+        return self.promote(prepared)
 
     def _check(self, started):
         if self.monotonic() - started > self.limits.seconds:
@@ -657,33 +788,49 @@ class StageExecutor:
                 VersionId=params["composite_version"],
                 ExpectedBucketOwner=self.owner, ChecksumMode="ENABLED")
         except Exception:
-            raise StageBlocked("artifact-unavailable") from None
+            raise StageUnavailable("artifact-unavailable") from None
         body = obj.get("Body")
         try:
             if body is None:
-                raise StageBlocked("artifact-metadata-invalid")
+                raise StageInvalid("artifact-metadata-invalid")
             if (obj.get("VersionId") != params["composite_version"]
                     or obj.get("DeleteMarker") is True):
-                raise StageBlocked("artifact-version-mismatch")
+                raise StageInvalid("artifact-version-mismatch")
             size = obj.get("ContentLength")
             if (type(size) is not int or size != params["composite_bytes"]
                     or not 0 < size <= self.limits.compressed):
-                raise StageBlocked("artifact-size-mismatch")
+                raise StageInvalid("artifact-size-mismatch")
             if (obj.get("ContentType") != "application/zip"
                     or obj.get("ServerSideEncryption") != "AES256"):
-                raise StageBlocked("artifact-metadata-invalid")
-            raw = body.read(size + 1)
-            if type(raw) is not bytes or len(raw) != size:
-                raise StageBlocked("artifact-integrity-mismatch")
+                raise StageInvalid("artifact-metadata-invalid")
+            try:
+                raw = body.read(size + 1)
+            except Exception:
+                # Body.read() transport failure (timeout/reset): the
+                # artifact was never shown invalid -- pending, never
+                # an escaping exception or a definitive receipt.
+                raise StageUnavailable("artifact-unavailable") from None
+            if type(raw) is not bytes:
+                raise StageUnavailable("artifact-unavailable")
+            if len(raw) < size:
+                # Short EOF: transport ended early; ContentLength
+                # still advertises the full pinned object. Pending,
+                # not an integrity mismatch over unseen bytes.
+                raise StageUnavailable("artifact-unavailable")
+            if len(raw) > size:
+                raise StageInvalid("artifact-size-mismatch")
             digest = hashlib.sha256(raw).hexdigest()
             if (digest != params["composite_digest"]
                     or obj.get("ChecksumSHA256")
                     != base64.b64encode(hashlib.sha256(raw).digest()).decode("ascii")):
-                raise StageBlocked("artifact-integrity-mismatch")
+                raise StageInvalid("artifact-integrity-mismatch")
             return raw
         finally:
             if body is not None:
-                body.close()
+                try:
+                    body.close()
+                except Exception:
+                    pass
 
     # -- archive -----------------------------------------------------------
 
@@ -875,7 +1022,9 @@ class StageExecutor:
                 raise StageBlocked("release-pin-conflict")
             self._verify_release(final, digest)
             self._verify_tree(final, manifest, manifest_raw, started)
-            return final, False
+            # Verified destination already present: this call mutated
+            # nothing -- honest idempotence, not a new effect.
+            return final, PROMOTION_NO_MUTATION
         self._check(started)
         self._verify_tree(incoming, manifest, manifest_raw, started)
         # The rename is serialized by the shared operations lock (the
@@ -886,13 +1035,28 @@ class StageExecutor:
         try:
             incoming.rename(final)
         except OSError:
-            raise StageFailed("promotion-failed") from None
-        self.fsync_dir(str(self.releases_root))
-        self._verify_release(final, digest)
-        remaining = self._candidates(sha)
-        if len(remaining) != 1 or remaining[0] != final:
-            raise StageBlocked("release-selection-ambiguous")
-        return final, True
+            # The atomic rename did not happen: provably no mutation.
+            raise StageFailed("promotion-failed",
+                              promotion=PROMOTION_NO_MUTATION) from None
+        # From here on the release directory exists under its final
+        # name whether or not the remaining confirmations succeed:
+        # every failure is mutation-unconfirmed, never no-mutation.
+        try:
+            self.fsync_dir(str(self.releases_root))
+        except Exception:
+            raise StageFailed(
+                "promotion-failed",
+                promotion=PROMOTION_MUTATION_UNCONFIRMED) from None
+        try:
+            self._verify_release(final, digest)
+            remaining = self._candidates(sha)
+            if len(remaining) != 1 or remaining[0] != final:
+                raise StageBlocked("release-selection-ambiguous")
+        except StageError as exc:
+            if getattr(exc, "promotion", None) is None:
+                exc.promotion = PROMOTION_MUTATION_UNCONFIRMED
+            raise
+        return final, PROMOTION_MUTATION_CONFIRMED
 
     def _verify_release(self, path, expected):
         try:

@@ -57,6 +57,23 @@ class ProposalShapeTests(unittest.TestCase):
         self.assertEqual(self.doc["bucket"], slot.BUCKET)
         self.assertEqual(self.doc["host_id"], "bakata-prod-4gb")
 
+    def test_blocked_by_states_poll_signal_implemented_offline(self):
+        # B-1: poll-signal is implemented offline; only live
+        # accreditation (A-2/A-5/A-12) remains pending.
+        blocked = "\n".join(self.doc["blocked_by"])
+        self.assertIn("implemented offline (`poll-signal`)", blocked)
+        self.assertIn("live accreditation (A-2/A-5/A-12) pending", blocked)
+        self.assertIn("split units remain templates, not an accredited "
+                      "install", blocked)
+        self.assertNotIn("separately reviewed code change", blocked)
+        self.assertNotIn("future", blocked)
+        # Session narrowing: offline builder exists; live STS/Roles
+        # Anywhere enforcement is still the accreditation gate.
+        self.assertIn("session narrowing por operation_id implementado "
+                      "offline", blocked)
+        self.assertIn("host_agent_session_policy.py", blocked)
+        self.assertIn("gate de acreditacion viva", blocked)
+
     def test_slot_constant_matches_runtime_reader(self):
         self.assertEqual(iam.SLOT_KEY, slot.slot_key("bakata-prod-4gb"))
         self.assertEqual(iam.PREFIX, "observability/host-agent/bakata-prod-4gb/")
@@ -127,9 +144,19 @@ class ExecutorPolicyTests(unittest.TestCase):
         writes = [r for r in resources if "/claims/" in r or "/receipts/" in r]
         for written in writes:
             self.assertTrue(written.endswith(OP + ".json"), written)
-        # Pinned reads stay prefix-wide (the app pins VersionId/SHA-256).
-        self.assertTrue(any("/approvals/*" in r for r in resources))
-        self.assertTrue(any("/artifacts/*" in r for r in resources))
+        # Pinned reads are exact keys too (no artifact is pinned without
+        # an explicit digest; the runtime builder derives it from the
+        # release.stage parameters and passes it here).
+        self.assertTrue(any(r.endswith("/approvals/" + OP + ".json")
+                            for r in resources))
+        self.assertFalse(any(r.endswith("/artifacts/*") for r in resources))
+        self.assertFalse(any("*" in r for r in resources))
+        with_artifact = iam.render_executor_session(
+            OP, artifact_digests=("3" * 64,))
+        self.assertTrue(any(r.endswith("/artifacts/" + "3" * 64 + ".zip")
+                            for r in resources_of(with_artifact)))
+        with self.assertRaises(iam.InvalidPolicy):
+            iam.render_executor_session(OP, artifact_digests=("not-hex",))
 
     def test_executor_session_rejects_bad_operation_ids(self):
         for bad in ("", "A" * 64, "a" * 63, OTHER_OP + "/x", None, 42):
@@ -197,8 +224,12 @@ class TrustTests(unittest.TestCase):
             for forbidden in ("BakataProdSSMRole", "mi-00a0a0f9c8820db5c",
                               "aws:userid", "ssm.amazonaws.com", "Federated"):
                 self.assertNotIn(forbidden, blob)
-            self.assertEqual(role["max_session_duration_seconds"], 900)
+            # IAM role maximum is 3600 (IAM minimum/default); the
+            # effective TTL is the 900 s profile/session duration.
+            self.assertEqual(role["max_session_duration_seconds"], 3600)
             self.assertEqual(role["profile"]["duration_seconds"], 900)
+            self.assertEqual(set(row["Action"]), {
+                "sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"})
             self.assertIs(role["profile"]["enabled_proposed"], False)
             self.assertIs(role["profile"]["accept_role_session_name"], False)
 
@@ -261,6 +292,23 @@ class ValidatorNegativeTests(unittest.TestCase):
             doc["roles"]["poller"]["max_session_duration_seconds"] = 43200
         self.mutated(mutate_session)
 
+        def mutate_role_max_below_iam_minimum(doc):
+            # 900 is below IAM's 3600 minimum for MaxSessionDuration.
+            doc["roles"]["poller"]["max_session_duration_seconds"] = 900
+        self.mutated(mutate_role_max_below_iam_minimum)
+
+    def test_rejects_trust_without_exact_tag_and_source_actions(self):
+        def mutate_missing_tag(doc):
+            doc["roles"]["executor"]["trust_policy"]["Statement"][0][
+                "Action"] = ["sts:AssumeRole", "sts:SetSourceIdentity"]
+        self.mutated(mutate_missing_tag)
+
+        def mutate_extra_action(doc):
+            doc["roles"]["poller"]["trust_policy"]["Statement"][0][
+                "Action"] = ["sts:AssumeRole", "sts:TagSession",
+                             "sts:SetSourceIdentity", "s3:GetObject"]
+        self.mutated(mutate_extra_action)
+
     def test_rejects_activation(self):
         self.mutated(lambda doc: doc.update(activation=True))
 
@@ -270,10 +318,14 @@ class UnitTemplateTests(unittest.TestCase):
         return (UNITS / name).read_text(encoding="utf-8")
 
     def test_split_units_exist_and_are_hardened(self):
-        for name in ("bakata-host-agent-poller@.service",
-                     "bakata-host-agent-executor@.service"):
+        expected_users = {
+            "bakata-host-agent-poller@.service": "bakata-poller",
+            "bakata-host-agent-executor@.service": "bakata-executor",
+        }
+        for name, user in expected_users.items():
             text = self._text(name)
-            self.assertIn("User=bakata-agent", text)
+            self.assertIn("User=" + user, text)
+            self.assertNotIn("User=bakata-agent", text)
             self.assertIn("NoNewPrivileges=true", text)
             self.assertIn("ProtectSystem=strict", text)
             self.assertIn("CapabilityBoundingSet=", text)
@@ -286,8 +338,22 @@ class UnitTemplateTests(unittest.TestCase):
     def test_poller_unit_is_signal_only_and_gap_is_stated(self):
         text = self._text("bakata-host-agent-poller@.service")
         self.assertIn("poll-signal", text)
-        self.assertIn("PREREQUISITE GAP", text)
-        self.assertIn("ReadWritePaths=/var/lib/bakata/host-agent", text)
+        # Implemented offline; live accreditation (gate A-2) still pending.
+        self.assertIn("IMPLEMENTED OFFLINE", text)
+        self.assertIn("Live accreditation is still pending", text)
+        self.assertNotIn("does not exist yet", text)
+        self.assertIn("credentials-poller.json", text)
+        self.assertIn("Group=bakata-poller", text)
+        self.assertIn("--state-dir /var/lib/bakata/host-agent-poller", text)
+        self.assertIn("--signal-dir /var/lib/bakata/host-agent-signal", text)
+        self.assertIn(
+            "--consumed-signal-dir /var/lib/bakata/host-agent-consumed", text)
+        self.assertIn(
+            "ReadWritePaths=/var/lib/bakata/host-agent-poller "
+            "/var/lib/bakata/host-agent-signal", text)
+        read_line = next(line for line in text.splitlines()
+                         if line.startswith("ReadOnlyPaths="))
+        self.assertIn("/var/lib/bakata/host-agent-consumed", read_line)
         self.assertIn("MemoryMax=192M", text)
 
     def _execstart(self, name):
@@ -314,8 +380,13 @@ class UnitTemplateTests(unittest.TestCase):
         self.assertIn("--policy-root /etc/bakata/host-agent/policy",
                       execstart)
         self.assertIn("User=root", text)
+        # Root-exclusive credential config/cache, outside agent state.
+        self.assertIn(
+            "BAKATA_HOST_AGENT_CREDENTIALS_CONFIG="
+            "/etc/bakata/host-agent/credentials-stage.json", text)
         write_line = next(line for line in text.splitlines()
                           if line.startswith("ReadWritePaths="))
+        self.assertIn("/var/lib/bakata/host-agent-stage", write_line)
         self.assertNotIn("/var/lib/bakata/production", write_line)
         self.assertIn("/run/lock/bakata-candidate-ops.lock", write_line)
         read_line = next(line for line in text.splitlines()
@@ -344,20 +415,68 @@ class UnitTemplateTests(unittest.TestCase):
 
     def test_executor_unit_is_oneshot_without_timer(self):
         text = self._text("bakata-host-agent-executor@.service")
+        # The automatic local trigger exists offline as the .path unit
+        # (runbook §2.6/§4); neither unit is installed.
+        self.assertIn("bakata-host-agent-signal@%i.path", text)
+        self.assertIn("NOT installed, live", text)
+        self.assertNotIn("future signal-only poller mode", text)
+        self.assertNotIn("once the automatic local trigger exists", text)
         self.assertIn("Type=oneshot", text)
         self.assertIn("poll --cycles 1", text)
         # m3: --no-stage wires no stage executor, so a writable releases
-        # tree would be vestigial; only agent state stays writable.
+        # tree would be vestigial; only executor state plus the shared
+        # consumed-confirmation directory stay writable (the signal
+        # directory is read-only here: no cross-write to poller files).
         write_line = next(line for line in text.splitlines()
                           if line.startswith("ReadWritePaths="))
-        self.assertEqual(write_line,
-                         "ReadWritePaths=/var/lib/bakata/host-agent")
+        self.assertEqual(
+            write_line,
+            "ReadWritePaths=/var/lib/bakata/host-agent "
+            "/var/lib/bakata/host-agent-consumed")
         self.assertNotIn("/srv/bakata/releases", write_line)
+        read_line = next(line for line in text.splitlines()
+                         if line.startswith("ReadOnlyPaths="))
+        self.assertIn("/var/lib/bakata/host-agent-signal", read_line)
         # current must stay read-only: staging never switches the runtime.
         self.assertIn("ReadOnlyPaths=", text)
         self.assertIn("/srv/bakata/current", text)
         self.assertNotIn("ReadWritePaths=/srv/bakata/current", text)
         self.assertFalse((UNITS / "bakata-host-agent-executor@.timer").exists())
+
+    def test_signal_path_unit_triggers_only_unprivileged_executor(self):
+        text = self._text("bakata-host-agent-signal@.path")
+        self.assertIn("NOT installed", text)
+        # Watches exactly the poller's signal file in the shared
+        # signal directory both split units are wired with.
+        self.assertIn(
+            "PathChanged=/var/lib/bakata/host-agent-signal/signal.json",
+            text)
+        self.assertIn("re-written", text)
+        self.assertIn("PathChanged only reports changes after the "
+                      "watcher is armed", text)
+        # Activates only the existing unprivileged executor template,
+        # propagating the instance; never the root stage unit.
+        self.assertIn("Unit=bakata-host-agent-executor@%i.service", text)
+        unit_lines = [line for line in text.splitlines()
+                      if line.startswith("Unit=")]
+        self.assertEqual(unit_lines,
+                         ["Unit=bakata-host-agent-executor@%i.service"])
+        # No AccuracySec in [Path] (systemd 255 ignores it there); the
+        # poller alone marks the 120 s +/- 15 s cadence.
+        self.assertNotIn("AccuracySec=120s", text)
+        self.assertFalse(any(
+            line.startswith("AccuracySec=") for line in text.splitlines()))
+        self.assertIn("No `AccuracySec` directive", text)
+        self.assertIn("120 s +/- 15 s", text)
+        self.assertIn("WantedBy=multi-user.target", text)
+        self.assertIn("[Path]", text)
+        self.assertIn("[Install]", text)
+        # No shell, no payload handling in the path unit itself.
+        self.assertNotIn("ExecStart=", text)
+        self.assertNotIn("ExecStartPre=", text)
+        self.assertIn("never authority", text)
+        self.assertIn("consumed-signal.json", text)
+        self.assertIn("never deletes or rewrites signal.json", text)
 
 
 class RunbookTests(unittest.TestCase):
@@ -366,21 +485,23 @@ class RunbookTests(unittest.TestCase):
         self.ed25519 = ED25519.read_text(encoding="utf-8")
 
     def test_install_runbook_covers_user_dirs_and_rollback(self):
-        for needle in ("bakata-agent", "/etc/bakata/host-agent",
+        for needle in ("bakata-poller", "bakata-executor",
+                       "/etc/bakata/host-agent",
                        "/var/lib/bakata/host-agent", "identity.json",
                        "PYTHONPATH", "Rollback", "rollback"):
             self.assertIn(needle, self.runbook)
+        self.assertNotIn("bakata-agent", self.runbook)
 
     def test_runbook_provisions_root_custody_and_stat_gates(self):
         for needle in (
-                "install -d -m 0750 -o root -g bakata-agent "
+                "install -d -m 0751 -o root -g root "
                 "/etc/bakata/host-agent",
                 "install -d -m 0700 -o root -g root "
                 "/etc/bakata/host-agent/policy",
                 "stat -c '%n %U %a'",
-                "sudo -u bakata-agent test -r "
+                "sudo -u bakata-executor test -r "
                 "/etc/bakata/host-agent/identity.json",
-                "sudo -u bakata-agent test ! -r "
+                "sudo -u bakata-poller test ! -r "
                 "/etc/bakata/host-agent/<instancia>.env",
                 "/srv/bakata/releases",
                 "/run/lock/bakata-candidate-ops.lock",
@@ -396,23 +517,75 @@ class RunbookTests(unittest.TestCase):
             self.runbook)
 
     def test_runbook_provisions_shared_state_for_both_uids(self):
-        # N1(d)/§3.7 + m2: pre-provisioned agent-owned lock, r/w gates for
-        # both users, two-UID observe->stage->observe, status w/o registry.
+        # N1(d)/§3.7 + m2: pre-provisioned executor-owned lock, r/w gates
+        # for root+executor, per-service private roots with only the
+        # signal/consumed dirs shared, two-UID observe->stage->observe.
         for needle in (
-                "install -m 0600 -o bakata-agent -g bakata-agent /dev/null",
+                "install -m 0600 -o bakata-executor -g bakata-executor /dev/null",
                 "/var/lib/bakata/host-agent/lock",
-                "sudo -u bakata-agent test -w "
+                "sudo -u bakata-executor test -w "
                 "/var/lib/bakata/host-agent/lock",
                 "test -w /var/lib/bakata/host-agent/lock",
                 "dos UID reales",
                 "observe→stage→observe",
                 "ni exige\n`--registry` por diseño"):
             self.assertIn(needle, self.runbook)
+        for needle in (
+                "--signal-dir /var/lib/bakata/host-agent-signal",
+                "/var/lib/bakata/host-agent-poller",
+                "/var/lib/bakata/host-agent-stage",
+                "sudo -u bakata-poller test ! -r "
+                "/etc/bakata/host-agent/credentials-executor.json",
+                "sudo -u bakata-executor test ! -r "
+                "/etc/bakata/host-agent/credentials-poller.json",
+                "sudo -u bakata-executor test ! -w "
+                "/var/lib/bakata/host-agent-signal",
+                "sudo -u bakata-poller test ! -w "
+                "/var/lib/bakata/host-agent-consumed"):
+            self.assertIn(needle, self.runbook)
 
     def test_accreditation_covers_ssm_disabled_and_pass_fail(self):
         for needle in ("PASS", "FAIL", "amazon-ssm-agent", "/root/.aws",
                        "900", "CloudTrail", "stage"):
             self.assertIn(needle, self.runbook)
+
+    def test_runbook_states_poll_signal_and_helper_offline_status(self):
+        for needle in ("poll-signal", "implementado offline",
+                       "acreditación viva pendiente",
+                       "host_agent_credentials.py", "host_agent_poll_signal.py",
+                       "host_agent_ssm_meter.py", "8006", "16.214"):
+            self.assertIn(needle, self.runbook)
+        self.assertNotIn("Modo `poll-signal` del poller y disparo local "
+                         "del ejecutor: no implementados", self.runbook)
+
+    def test_runbook_states_session_narrowing_offline_live_gate_pending(self):
+        for needle in ("host_agent_session_policy.py",
+                       "Session narrowing por\n   `operation_id`: "
+                       "**implementado offline**",
+                       "session-policy-unavailable",
+                       "imposición efectiva en vivo por Roles Anywhere/STS",
+                       "gate de\n   acreditación viva (A-2/A-5/A-12)"):
+            self.assertIn(needle, self.runbook)
+        self.assertNotIn("el CLI\n   actual usa un único cliente sin "
+                         "narrowing", self.runbook)
+
+    def test_runbook_states_signal_path_trigger_offline_not_installed(self):
+        for needle in ("bakata-host-agent-signal@.path", "PathChanged",
+                       "/var/lib/bakata/host-agent-signal/signal.json",
+                       "rearmed=true",
+                       "Unit=bakata-host-agent-executor@%i.service",
+                       "sin directiva `AccuracySec`",
+                       "consumed-signal.json",
+                       "signal-already-consumed", "implementado offline",
+                       "no instalado"):
+            self.assertIn(needle, self.runbook)
+        # BAJO-1: no AccuracySec on the .path; the poller marks cadence.
+        self.assertNotIn("AccuracySec=120s", self.runbook)
+        self.assertIn("120 s ±15 s", self.runbook)
+        self.assertIn("no la `.path`", self.runbook)
+        # The manual start is no longer the (only) documented trigger.
+        self.assertNotIn("Pendiente: el disparo local automático del "
+                         "ejecutor desde la señal", self.runbook)
 
     def test_ed25519_contract_separates_purposes_and_defers_decisions(self):
         for needle in ("owner-authorization", "verifier-attestation",

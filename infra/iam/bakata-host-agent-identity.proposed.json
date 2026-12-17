@@ -8,19 +8,20 @@
   "bucket": "bakata-control-storage-packagebucket-e2v3ayi3y7c3",
   "host_id": "bakata-prod-4gb",
   "host_prefix": "observability/host-agent/bakata-prod-4gb/",
-  "notes": "Offline proposal only: creates no role, trust anchor, profile, certificate, bucket policy, unit or host change. Supersedes, for the Host Agent, the SSM-session trust of bakata-control-host-evidence and bakata-control-receipt-publisher (see blocked_by). The two roles are deliberately separate: a poller session cannot write a claim or receipt and cannot assume the executor role. Executor sessions are on-demand per operation and narrowed by session policy to that operation_id; the identity policy below is the maximum prefix bound, never a session grant by itself when a session policy is supplied.",
+  "notes": "Offline proposal only: creates no role, trust anchor, profile, certificate, bucket policy, unit or host change. Supersedes, for the Host Agent, the SSM-session trust of bakata-control-host-evidence and bakata-control-receipt-publisher (see blocked_by). The two roles are deliberately separate: a poller session cannot write a claim or receipt and cannot assume the executor role. Executor sessions are on-demand per operation and narrowed by session policy to that operation_id; the identity policy below is the maximum prefix bound, never a session grant by itself when a session policy is supplied. Role MaxSessionDuration is 3600 (the IAM minimum/default; 900 cannot be created): the effective 900 s TTL is the Roles Anywhere profile duration and the session-contract duration, not the role maximum. Trusts allow exactly sts:AssumeRole, sts:TagSession and sts:SetSourceIdentity under the same service/CN/anchor conditions, which widens no S3 permission.",
   "blocked_by": [
     "Owner authorization is required before creating any role, Roles Anywhere trust anchor/profile, certificate, bucket Deny guard or host unit; none is granted by this proposal.",
     "A dedicated Host Agent PKI (its own CA generation, CNs and custody) must be issued under a reviewed ceremony; the Intelligence reader CA/certificate and the SSM agent session are not reusable substitutes.",
     "The bucket-policy Deny guards for observability/host-agent/bakata-prod-4gb/* listed in pending_bucket_guards_not_applied must be applied by a separately authorized change before live use.",
-    "A signal-only poll mode (poller reads the slot and signals locally; the executor re-reads under its own session) is a separately reviewed code change; the current CLI processes a delivery in whichever session it is given, so the split units in infra/host-agent/systemd/ are templates, not an accredited install."
+    "implemented offline (`poll-signal`); live accreditation (A-2/A-5/A-12) pending, so the split units remain templates, not an accredited install.",
+    "session narrowing por operation_id implementado offline (`host_agent_session_policy.py`: policy exacta por operacion con claves fijadas de approval/artifact/claim/receipt, validada como subconjunto de esta identity policy; hook fail-closed en runtime/CLI con proveedor inyectado/fake en tests); la imposicion efectiva por Roles Anywhere/STS en vivo sigue siendo gate de acreditacion viva (A-2/A-5/A-12), junto con binario signer, PKI, unidades e instalacion."
   ],
   "roles": {
     "poller": {
       "role_name": "BakataHostAgentPoller",
       "role_arn": "arn:aws:iam::765761474007:role/BakataHostAgentPoller",
       "purpose": "host-agent-poller",
-      "max_session_duration_seconds": 900,
+      "max_session_duration_seconds": 3600,
       "trust_policy": {
         "Version": "2012-10-17",
         "Statement": [
@@ -31,7 +32,9 @@
               "Service": "rolesanywhere.amazonaws.com"
             },
             "Action": [
-              "sts:AssumeRole"
+              "sts:AssumeRole",
+              "sts:TagSession",
+              "sts:SetSourceIdentity"
             ],
             "Condition": {
               "StringEquals": {
@@ -72,7 +75,7 @@
       "role_name": "BakataHostAgentExecutor",
       "role_arn": "arn:aws:iam::765761474007:role/BakataHostAgentExecutor",
       "purpose": "host-agent-executor",
-      "max_session_duration_seconds": 900,
+      "max_session_duration_seconds": 3600,
       "trust_policy": {
         "Version": "2012-10-17",
         "Statement": [
@@ -83,7 +86,9 @@
               "Service": "rolesanywhere.amazonaws.com"
             },
             "Action": [
-              "sts:AssumeRole"
+              "sts:AssumeRole",
+              "sts:TagSession",
+              "sts:SetSourceIdentity"
             ],
             "Condition": {
               "StringEquals": {
@@ -236,7 +241,7 @@
             "Sid": "ReadPinnedApprovalVersions",
             "Effect": "Allow",
             "Action": "s3:GetObjectVersion",
-            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/approvals/*",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/approvals/${operation_id}.json",
             "Condition": {
               "StringEquals": {
                 "s3:ResourceAccount": "765761474007"
@@ -247,7 +252,7 @@
             "Sid": "ReadPinnedArtifactVersions",
             "Effect": "Allow",
             "Action": "s3:GetObjectVersion",
-            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/artifacts/*",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/artifacts/${artifact_digest}.zip",
             "Condition": {
               "StringEquals": {
                 "s3:ResourceAccount": "765761474007"
