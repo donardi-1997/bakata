@@ -60,7 +60,7 @@ class PublicationTests(unittest.TestCase):
     def reconcile(self, apply=False):
         return bbr_reconcile.reconcile(
             self.root, repository="example/bus", repository_id=123,
-            reply_id=self.reply["id"], publisher_id=456, apply=apply, get=self.get)
+            reply_id=self.reply["id"], publisher_id=456, apply=apply, get=self.get, now=self.fixture.now)
 
     def test_dry_run_and_review_digest(self):
         self.assertEqual(self.publish(False)["status"], "validated")
@@ -144,6 +144,29 @@ class PublicationTests(unittest.TestCase):
                 self.reconcile(True)
         self.assertFalse(receipt.exists())
         self.assertEqual(self.posts, 1)
+
+    def test_old_comment_rejected(self):
+        def old(endpoint, body):
+            return dict(self.post(endpoint, body),
+                        created_at="2026-12-17T10:00:00Z",
+                        updated_at="2026-12-17T10:00:00Z")
+        with self.assertRaisesRegex(ValueError, "outside intent"):
+            self.publish(post=old)
+        self.assertEqual(self.publish()["status"], "reconciliation-required")
+
+    def test_future_comment_rejected_on_reconcile(self):
+        self.publish()
+        self.comments[0].update(created_at="2099-01-01T00:00:00Z",
+                                updated_at="2099-01-01T00:00:00Z")
+        with self.assertRaisesRegex(ValueError, "outside intent"):
+            self.reconcile(True)
+
+    def test_old_comment_rejected_on_reconcile(self):
+        self.publish()
+        self.comments[0].update(created_at="2026-12-17T10:00:00Z",
+                                updated_at="2026-12-17T10:00:00Z")
+        with self.assertRaisesRegex(ValueError, "outside intent"):
+            self.reconcile(True)
 
     def test_wrong_remote_author(self):
         self.publish()
