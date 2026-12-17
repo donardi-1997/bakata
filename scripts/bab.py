@@ -504,14 +504,27 @@ def file_lock(path, timeout=60.0):
             with _directory_mutex(path, timeout):
                 yield
     elif os.name == "posix":
-        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
+        with _open_mutex_parent(path.parent) as fd:
             with _directory_mutex(path, timeout, parent_fd=fd):
                 yield
-        finally:
-            os.close(fd)
     else:
         raise OSError("unsupported mutex platform")
+
+
+@contextlib.contextmanager
+def _open_mutex_parent(directory):
+    """Traverse existing ancestors without following symbolic links."""
+    directory = Path(os.path.abspath(directory))
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(directory.anchor, flags)
+    try:
+        for component in directory.parts[1:]:
+            child = os.open(component, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
 
 
 @contextlib.contextmanager
