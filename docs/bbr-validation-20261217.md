@@ -59,3 +59,8 @@ Operator synthetic directory: original probe blocked on ancestor drive root Auth
 ## BBR-60–64 integrated BCI evidence
 
 Initial Windows fast at 187d2886 failed parallel/topology digest checks. Exact workflow comparison preserved base content except two identical BBR step insertions; manifest reconciled at `753328eeca819cac9e3f5d6ca68f8ed98231bca9` (87 to 88 required steps). Operator reported parallel 13/13, topology 5/5, contract check PASS, eight parallel and eight serial lanes. Full local fast exit 0: BBR 40 pass/3 skip, general BCI 66 modules pass/5 skip/0 fail, dependencies, security inventory, parallel contract, design, header CSS and both compose configs passed. Legacy security exceptions remain NO-GO for migration. Independent audit and Full CI pending; no operational authorization.
+
+
+## Second remediation: atomic publication and custody
+
+Operator terminal evidence: f145d86b Windows 2 pass, 2 skip, 1 fail (directory rename allowed); WSL 4 pass, 1 skip. b77889b3 Windows 3 pass, 2 skip, 0 fail after directory access mask correction. 87e19833 Windows atomic suite 5 pass, 0 skip, 0 fail (0.098s), including NTFS junctions. 9f78f18cc11a257f4d1658bb754152dc2d7f2a03 import suite Windows 13/13 (1.927s), WSL 13/13 (1.080s), including late pending directory substitution and subsequent recovery. These are operator-reported synthetic results, not independent closure. Cross-OS concurrency on revised publication, residual directory movement and custody operations, privacy and remaining regressions still require review. No Full CI or operational authorization.
