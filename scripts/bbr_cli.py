@@ -80,7 +80,7 @@ def main(argv=None):
                 publisher_id=policy["publisher_id"])
         status = result["status"]
         print(json.dumps(result, ensure_ascii=True, sort_keys=True))
-        return 2 if status == "reconciliation-required" else 0
+        return 2 if status in ("reconciliation-required", "pre-send-failed") else 0
     except (ValueError, OSError, subprocess.SubprocessError, bab.BabError,
             TypeError, KeyError, AttributeError, RecursionError):
         # Do not echo remote content, local paths or credential diagnostics.
