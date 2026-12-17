@@ -16,6 +16,8 @@ def reconcile(root, *, repository, repository_id, reply_id, publisher_id,
     if not isinstance(repository, str) or not re.fullmatch(
             r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+", repository):
         raise ValueError("invalid repository")
+    if repository.split("/")[1] in (".", ".."):
+        raise ValueError("invalid repository segment")
     if any(type(n) is not int or n <= 0 for n in (repository_id, publisher_id)):
         raise ValueError("invalid identity")
     intent = root / "bbr-exports" / (reply_id + ".json")
@@ -40,6 +42,8 @@ def reconcile(root, *, repository, repository_id, reply_id, publisher_id,
         if not isinstance(comments, list):
             raise ValueError("invalid comment listing")
         for comment in comments:
+            if not isinstance(comment, dict):
+                raise ValueError("invalid comment object")
             cid = comment.get("id")
             if type(cid) is not int or cid <= 0 or cid in seen:
                 raise ValueError("unstable comment listing")
