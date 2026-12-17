@@ -23,18 +23,26 @@ def bbr_unique(pairs):
 
 
 def require_idle(cli, session):
-    """Fail closed unless the native API explicitly reports this session idle."""
+    """Check observed v2.4.5 session timestamps; not an atomic reservation."""
     result = subprocess.run(
-        [str(cli), "api", "GET", "/session/status"],
+        [str(cli), "api", "session.list"],
         capture_output=True, timeout=30, check=True)
     if len(result.stdout) > 1024 * 1024:
-        raise ValueError("oversized session status")
-    statuses = json.loads(result.stdout, object_pairs_hook=bbr_unique)
-    if not isinstance(statuses, dict):
-        raise ValueError("invalid session status")
-    status = statuses.get(session)
-    if not isinstance(status, dict) or status.get("type") != "idle":
+        raise ValueError("oversized session listing")
+    listing = json.loads(result.stdout, object_pairs_hook=bbr_unique)
+    if not isinstance(listing, dict) or not isinstance(listing.get("data"), list):
+        raise ValueError("invalid session listing")
+    matches = [s for s in listing["data"] if isinstance(s, dict) and s.get("id") == session]
+    if len(matches) != 1:
+        raise ValueError("session not uniquely present")
+    status = matches[0]
+    times = status.get("time")
+    if (status.get("title") != "A2" or status.get("parentID")
+            or status.get("outcome") != "succeeded" or not isinstance(times, dict)
+            or type(times.get("busy")) is not int or type(times.get("idle")) is not int
+            or not 0 < times["busy"] < times["idle"]):
         raise ValueError("session idle not confirmed")
+
 
 
 def dispatch(root, request_id, *, cli, session, model, apply=False):
@@ -44,7 +52,7 @@ def dispatch(root, request_id, *, cli, session, model, apply=False):
         raise ValueError("invalid request ID")
     if not re.fullmatch(r"ses_[A-Za-z0-9]+", session):
         raise ValueError("invalid session")
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:#[A-Za-z0-9_.-]+)?", model):
+    if not re.fullmatch(r"opencode/[A-Za-z0-9_.-]+-free(?:#[A-Za-z0-9_.-]+)?", model):
         raise ValueError("explicit model required")
     cli = bbr_fs.check_path(Path(cli))
     expected = Path(os.environ["APPDATA"]) / "ai.opencode.desktop" / "cli" / "2.4.5-x64" / "opencode-cli.exe"
