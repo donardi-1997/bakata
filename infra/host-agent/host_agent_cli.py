@@ -717,7 +717,8 @@ def _signal_outcome_consumes(result, signal):
     """True when one poll outcome definitively consumes ``signal``.
 
     Definitive means the outcome can never need this wake-up again: the
-    slot is now idle/suspended with a different valid VersionId
+    slot is now idle/suspended (or a guarded re-read proves a
+    different valid effective VersionId, ``replaced``/``invalid``)
     proving replacement (the signaled delivery is gone), a poll-level
     invalid slot was successfully quarantined by version/hash AND
     its recorded version/digest cotejan the signal's (``invalid``
@@ -772,10 +773,13 @@ def _signal_outcome_consumes(result, signal):
             return False
         return outcome_version != signal_version
 
-    if result.get("state") in ("idle", "suspended"):
+    if result.get("state") in ("idle", "suspended", "replaced"):
         # Withdrawal by proven replacement ONLY (see above): bare
         # state names, same-version identities and insufficient
-        # identities all keep the rearm.
+        # identities all keep the rearm. ``replaced`` is the runtime's
+        # guarded/post-prepare re-read verdict naming a different
+        # VALID effective VersionId: it consumes by this same
+        # replacement criterion, never as processing of the signal.
         return _proven_replacement()
     if result.get("state") == "invalid":
         # Confirming processing of THIS signal by invalid demands

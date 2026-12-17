@@ -990,6 +990,29 @@ class SignalPathTriggerTests(unittest.TestCase):
                       "sha256": "a" * 64}
         self.assertIs(
             cli._signal_outcome_consumes(other_idle, signal), True)
+        # ALTA-2: ``replaced`` (guarded/post-prepare re-read naming a
+        # different VALID effective VersionId) consumes by the same
+        # proven-replacement criterion; same-version, missing or
+        # invalid effective versions keep the rearm.
+        self.assertIs(cli._signal_outcome_consumes(
+            {"state": "replaced", "reason": "stale-slot",
+             "version_id": "slot-v2", "sha256": "b" * 64,
+             "operation_id": OTHER_OP}, signal), True)
+        self.assertIs(cli._signal_outcome_consumes(
+            {"state": "replaced", "version_id": "slot-v1",
+             "sha256": "b" * 64}, signal), False)
+        self.assertIs(cli._signal_outcome_consumes(
+            {"state": "replaced", "sha256": "b" * 64}, signal), False)
+        self.assertIs(cli._signal_outcome_consumes(
+            {"state": "replaced", "version_id": "null",
+             "sha256": "b" * 64}, signal), False)
+        # A pending blocked re-read outcome never consumes, even
+        # carrying the signaled identity.
+        self.assertIs(cli._signal_outcome_consumes(
+            {"state": "blocked", "reason": "invalid-slot-object",
+             "operation_id": OP, "version_id": "slot-v1",
+             "etag": '"%s"' % ("e" * 32), "sha256": "a" * 64,
+             "receipt": None, "executed": False}, signal), False)
         # ALTA-3: same version without digest -- and a digest-only
         # difference on the same version -- keep the rearm; a
         # different valid version consumes even without a digest.
@@ -3198,6 +3221,11 @@ class SignerAccreditationDocTests(unittest.TestCase):
         # delimiters stay literal space/brackets/EOL.
         self.assertIn("[[:space:]]+", section)
         self.assertIn("{exit}", section)
+        # MEDIO (CRL): the closing rule is evaluated BEFORE the
+        # opening rule, so a consecutive second SYNOPSIS exits
+        # instead of being consumed by the opener's `next`.
+        self.assertLess(section.index("in_syn &&"),
+                        section.index("/^SYNOPSIS"))
         self.assertNotIn("grep -Eq '(^|[[:space:]])", section)
         self.assertNotIn("[[:space:]\\[]", section)
         # ANSI normalization (AWS CLI 2.43.7 on WSL emits escapes
@@ -3339,6 +3367,20 @@ class SignerAccreditationDocTests(unittest.TestCase):
             ("second-synopsis-does-not-reopen", help_text(
                 ["aws rolesanywhere create-trust-anchor [--name]"],
                 "SYNOPSIS\n--no-crl-dp-revocation-enabled\n"), "1", "STOP"),
+            # MEDIO (CRL): a SECOND SYNOPSIS header immediately
+            # after the synopsis body (no intervening DESCRIPTION)
+            # must exit at that header: the closing awk rule runs
+            # before the opening rule, so `next` on the second
+            # SYNOPSIS can no longer elude the cut and reopen the
+            # extraction over the token that follows it.
+            ("second-synopsis-consecutive-stops", help_text(
+                ["aws rolesanywhere create-trust-anchor [--name]"],
+                "--no-crl-dp-revocation-enabled\n"
+            ).replace(b"DESCRIPTION", b"SYNOPSIS"), "1", "STOP"),
+            ("token-before-second-synopsis-consecutive", help_text([
+                "aws rolesanywhere create-trust-anchor "
+                "[--no-crl-dp-revocation-enabled]"],
+            ).replace(b"DESCRIPTION", b"SYNOPSIS"), "0", ""),
         ]
         for label, raw, expected_rc, marker in cases:
             with self.subTest(case=label):
@@ -3905,26 +3947,50 @@ class SsmMeterTests(unittest.TestCase):
             inner["resources"] = resources
             return dict(base, CloudTrailEvent=json.dumps(inner))
 
+        def with_inner_time(when):
+            inner = json.loads(base["CloudTrailEvent"])
+            inner["eventTime"] = when
+            return dict(base, CloudTrailEvent=json.dumps(inner))
+
         events, _token = meter.parse_cloudtrail_page(
             page(base), source="ssm.amazonaws.com")
         self.assertEqual(len(events), 1)
+        # ALTA-4 (scope): a bare userName is NOT sufficient native
+        # attribution and blocks the PASS (moved to the block list
+        # below); account+userName is the sufficient combination.
         events, _token = meter.parse_cloudtrail_page(
             page(with_identity(
-                {"type": "IAMUser", "userName": "someone"})),
+                {"type": "IAMUser", "accountId": "123456789012",
+                 "userName": "someone"})),
             source="ssm.amazonaws.com")
         self.assertEqual(len(events), 1)
-        # ALTA-4: attributable identities pass per type -- an
-        # actor/session identifier for user/role types; account
-        # alone only for AWSAccount/AWSService, where account+type
-        # identify the actor.
+        # ALTA-4: attributable identities pass per type -- a native
+        # principalId/ARN, or a combination linking the name/session/
+        # subject to its account, role or provider; account alone
+        # only for AWSAccount/AWSService, where account+type identify
+        # the actor.
         for identity in (
                 {"type": "AssumedRole", "principalId": "APRINCIPAL"},
                 {"type": "AssumedRole",
                  "arn": "arn:aws:sts::123456789012:assumed-role/R/s"},
+                {"type": "AssumedRole", "accountId": "123456789012",
+                 "role": "ExecutorRole", "sessionName": "session-1"},
+                {"type": "AssumedRole", "accountId": "123456789012",
+                 "roleName": "ExecutorRole", "sessionName": "session-1"},
                 {"type": "Root", "principalId": "123456789012",
                  "accountId": "123456789012"},
-                {"type": "FederatedUser", "userName": "someone"},
-                {"type": "WebIdentityUser", "userName": "subject-1"},
+                {"type": "IAMUser", "principalId": "AIDAPRINCIPAL"},
+                {"type": "IAMUser",
+                 "arn": "arn:aws:iam::123456789012:user/someone"},
+                {"type": "FederatedUser", "accountId": "123456789012",
+                 "userName": "someone"},
+                {"type": "FederatedUser", "principalId": "FPRINCIPAL"},
+                {"type": "WebIdentityUser", "accountId": "123456789012",
+                 "userName": "subject-1"},
+                {"type": "WebIdentityUser", "principalId": "WPRINCIPAL"},
+                {"type": "WebIdentityUser",
+                 "provider": "https://issuer.example",
+                 "subjectFromWebIdentityToken": "subject-1"},
                 {"type": "AWSAccount", "accountId": "123456789012"},
                 {"type": "AWSService", "accountId": "123456789012"}):
             with self.subTest(identity=identity["type"]):
@@ -3959,6 +4025,36 @@ class SsmMeterTests(unittest.TestCase):
                            "accountId": "765761474007"}),
             with_identity({"type": "WebIdentityUser",
                            "accountId": "765761474007"}),
+            # ALTA-4 (scope): bare names/sessions/subjects without
+            # the account/role/provider link block the PASS per type.
+            with_identity({"type": "IAMUser", "userName": "someone"}),
+            with_identity({"type": "FederatedUser",
+                           "userName": "someone"}),
+            with_identity({"type": "AssumedRole",
+                           "sessionName": "session-1"}),
+            with_identity({"type": "AssumedRole",
+                           "accountId": "123456789012",
+                           "sessionName": "session-1"}),
+            with_identity({"type": "AssumedRole",
+                           "role": "ExecutorRole",
+                           "sessionName": "session-1"}),
+            with_identity({"type": "WebIdentityUser",
+                           "userName": "subject-1"}),
+            with_identity({"type": "WebIdentityUser",
+                           "subjectFromWebIdentityToken": "subject-1"}),
+            with_identity({"type": "WebIdentityUser",
+                           "accountId": "123456789012",
+                           "subjectFromWebIdentityToken": "subject-1"}),
+            with_identity({"type": "WebIdentityUser",
+                           "userName": "subject-1",
+                           "subjectFromWebIdentityToken": "subject-1"}),
+            with_identity({"type": "WebIdentityUser",
+                           "provider": "https://issuer.example"}),
+            # ALTA-4 (scope): the INNER time must be a native string
+            # stamp -- a numeric epoch naming the same instant as
+            # the outer EventTime still blocks (type checked first).
+            with_inner_time(int(NOW.timestamp())),
+            with_inner_time(float(NOW.timestamp())),
             dict(base, Resources=[{"ResourceType": "AWS::SSM::Instance",
                                    "ResourceName": 123}]),
             with_inner_resources(

@@ -165,33 +165,74 @@ def _native_resource_list_attributable(value):
 
 
 # Closed set of known CloudTrail ``userIdentity`` types, each with
-# the actor/session identifier fields that minimally attribute it
-# under the native userIdentity model. For user/role types
-# (Root/IAMUser/AssumedRole/FederatedUser/WebIdentityUser) the
-# accountId ALONE never attributes: it names an account, not the
-# actor or session that acted. Only where account+type themselves
-# identify the actor (AWSAccount, AWSService) may accountId alone
-# suffice. A type outside this set (or a known type carrying none
-# of its identifier fields) is an unattributed event: it blocks
-# the A-12 PASS instead of being accepted on the strength of
-# ``type`` alone. Extending the set requires reviewed evidence of
+# attribution sufficient PER TYPE under the native userIdentity
+# model (see :func:`_identity_attributable`): a native principalId
+# or ARN alone suffices; a bare name/session/subject does NOT --
+# userName only together with its accountId, a sessionName only
+# together with accountId AND the role it was assumed from, and a
+# web-identity subject only together with its provider. accountId
+# ALONE suffices only for AWSAccount/AWSService, whose principal
+# IS that account; for Root/IAMUser/AssumedRole/FederatedUser/
+# WebIdentityUser an accountId alone names an account, not the
+# actor or session that acted. A type outside this set (or a known
+# type without a sufficient combination) is unattributed and blocks
+# the A-12 PASS. Extending the set requires reviewed evidence of
 # the new type's attribution fields.
-_IDENTITY_ACTOR_FIELDS = {
-    "Root": ("principalId", "arn"),
-    "IAMUser": ("principalId", "arn", "userName"),
-    "AssumedRole": ("principalId", "arn", "sessionName"),
-    "FederatedUser": ("principalId", "arn", "userName"),
-    "AWSAccount": ("accountId", "principalId", "arn"),
-    "AWSService": ("principalId", "accountId", "arn"),
-    "WebIdentityUser": ("principalId", "arn", "userName",
-                         "subjectFromWebIdentityToken"),
-}
+_IDENTITY_KNOWN_TYPES = frozenset((
+    "Root", "IAMUser", "AssumedRole", "FederatedUser", "AWSAccount",
+    "AWSService", "WebIdentityUser"))
 # Every identity member that carries identifying value, when
 # present, must be a clean token (a valid identifier beside a
 # non-string one never attests).
 _IDENTITY_TOKEN_FIELDS = (
     "principalId", "accountId", "arn", "userName", "sessionName",
-    "subjectFromWebIdentityToken", "accessKeyId")
+    "subjectFromWebIdentityToken", "accessKeyId", "role", "roleName",
+    "roleArn", "provider", "providerName", "providerId", "issuer",
+    "identityProvider", "webIdentityProvider", "providerArn",
+    "identityProviderArn", "tokenIssuer")
+
+
+def _identity_attributable(identity):
+    """Sufficient attribution for one native ``userIdentity``.
+
+    Per type: Root needs principalId/ARN (its principal is the
+    account root, identified by principalId -- accountId alone is
+    not accepted); IAMUser and FederatedUser need principalId/ARN
+    or accountId+userName; AssumedRole needs principalId/ARN or
+    accountId+role+sessionName (a sessionName alone, or with only
+    an accountId, does not link the session to its role);
+    WebIdentityUser needs principalId/ARN, accountId+userName, or
+    provider+subjectFromWebIdentityToken (a subject or userName
+    alone, with no provider/account link, never attributes);
+    AWSAccount/AWSService may attribute on accountId alone (the
+    account IS their principal), or principalId/ARN.
+    """
+    kind = identity.get("type")
+
+    def tok(field):
+        return _clean_token(identity.get(field))
+
+    if kind == "Root":
+        return tok("principalId") or tok("arn")
+    if kind in ("IAMUser", "FederatedUser"):
+        return (tok("principalId") or tok("arn")
+                or (tok("accountId") and tok("userName")))
+    if kind == "AssumedRole":
+        return (tok("principalId") or tok("arn")
+                or (tok("accountId") and tok("sessionName")
+                    and (tok("role") or tok("roleName")
+                         or tok("roleArn"))))
+    if kind == "WebIdentityUser":
+        provider = any(tok(field) for field in (
+            "provider", "providerName", "providerId", "issuer",
+            "identityProvider", "webIdentityProvider", "providerArn",
+            "identityProviderArn", "tokenIssuer"))
+        return (tok("principalId") or tok("arn")
+                or (tok("accountId") and tok("userName"))
+                or (provider and tok("subjectFromWebIdentityToken")))
+    if kind in ("AWSAccount", "AWSService"):
+        return tok("accountId") or tok("principalId") or tok("arn")
+    return False
 
 
 def _event_attributable(row):
@@ -220,7 +261,7 @@ def _event_attributable(row):
         return False
     try:
         outer_time = _stamp(row["EventTime"])
-    except MeterError:
+    except (MeterError, OverflowError, OSError, ValueError):
         return False
     source, name = row["EventSource"], row["EventName"]
     if not _clean_token(source) or not _clean_token(name):
@@ -249,9 +290,14 @@ def _event_attributable(row):
         return False
     if inner["eventSource"] != source or inner["eventName"] != name:
         return False
+    # The inner time must be a native STRING stamp (never a numeric
+    # epoch, although the longitudinal meter accepts epochs): only
+    # a string is compared as an instant against the outer time.
+    if type(inner["eventTime"]) is not str:
+        return False
     try:
         inner_time = _stamp(inner["eventTime"])
-    except MeterError:
+    except (MeterError, OverflowError, OSError, ValueError):
         return False
     # Interior/exterior time must be the same instant: an event whose
     # inner document disagrees with its outer ``EventTime`` cannot be
@@ -269,11 +315,9 @@ def _event_attributable(row):
     # token field PRESENT must additionally be a clean string
     # token -- a valid field beside a non-string one does not
     # attest.
-    actor_fields = _IDENTITY_ACTOR_FIELDS.get(identity.get("type"))
-    if actor_fields is None:
+    if identity.get("type") not in _IDENTITY_KNOWN_TYPES:
         return False
-    if not any(_clean_token(identity.get(field))
-               for field in actor_fields):
+    if not _identity_attributable(identity):
         return False
     for field in _IDENTITY_TOKEN_FIELDS:
         if field in identity and not _clean_token(identity[field]):

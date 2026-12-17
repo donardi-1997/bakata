@@ -438,7 +438,20 @@ class Agent:
         well-formed receipt that does not bind this delivery: either
         way the outcome is quarantined (never ``done``), the linked
         effect diagnostic is preserved, and no other claim opens.
+        A ReceiptInvalid WITHOUT a complete version+digest pair can
+        never produce a terminal quarantine: no quarantine is
+        attempted and the outcome stays pending (blocked), so the
+        gate cannot consume the signal over an identity this read
+        never proved complete.
         """
+        try:
+            envelope.opaque_version(version_id)
+            if not envelope._matches(sha256, envelope.HEX64):
+                raise envelope.Invalid("invalid-receipt-digest")
+        except envelope.Invalid:
+            return _outcome("blocked", operation,
+                            reason="receipt-unreadable", executed=diag,
+                            delivery=delivery)
         try:
             qwall = self.clock.check()
         except envelope.Invalid as qexc:
@@ -580,6 +593,124 @@ class Agent:
             return True
         return None
 
+    def _slot_reread_failure(self, operation, delivery, diag, *, own,
+                             reason, effective):
+        """Outcome for a guarded/post-prepare slot RE-read mismatch.
+
+        The SAME criterion the CLI gate applies to a poll outcome is
+        applied to the identity of the EFFECTIVE read (the read that
+        just happened under the guard / after prepare), never to the
+        previous delivery by default:
+
+        - a different VALID VersionId accredited by this read proves
+          replacement (the signaled delivery is gone): the outcome
+          carries the EFFECTIVE identity (``idle``/``suspended`` for
+          an idle effective state, ``replaced`` for a valid new
+          delivery, ``invalid`` with ``quarantined`` False for an
+          invalid effective object) and the gate consumes the signal
+          by proven replacement -- without quarantining the previous
+          delivery as if it had been processed;
+        - an invalid effective read naming the EXACT
+          version+digest of the signaled delivery is processing of
+          that pair ONLY when its quarantine is confirmed (created,
+          or an accredited fsynced duplicate of the complete
+          triple): the outcome is ``invalid`` with
+          ``quarantined`` True carrying that exact pair;
+        - every other case (same version with a discordant/missing
+          digest, an invalid/missing version, an unclassifiable
+          effective object, an own consumed delivery, a failed
+          quarantine/clock) is PENDING: blocked, no claim, no
+          quarantine of the previous delivery, rearm preserved,
+          effect diagnostic ``diag`` preserved.
+        """
+        eff_version = effective.get("version_id")
+        eff_sha256 = effective.get("sha256")
+        source = {"version_id": eff_version, "sha256": eff_sha256,
+                  "etag": effective.get("etag")}
+
+        def _pending(pending_reason=None):
+            return _outcome("blocked", operation,
+                            reason=pending_reason or reason,
+                            executed=diag, delivery=source)
+
+        try:
+            envelope.opaque_version(eff_version)
+            version_valid = True
+        except envelope.Invalid:
+            version_valid = False
+        if version_valid and eff_version != delivery.version_id:
+            kind = effective.get("kind")
+            if kind == "idle":
+                state_name = effective.get("state")
+            elif kind == "delivery":
+                state_name = "replaced"
+            elif kind == "invalid":
+                state_name = "invalid"
+            else:
+                return _pending()
+            row = {"state": state_name, "reason": reason,
+                   "executed": diag, "receipt": None,
+                   "operation_id": effective.get("operation_id"),
+                   "host_id": effective.get("host_id"),
+                   "host_epoch": effective.get("host_epoch"),
+                   "sequence": effective.get("sequence"),
+                   "version_id": eff_version,
+                   "etag": effective.get("etag"),
+                   "sha256": eff_sha256}
+            if state_name == "invalid":
+                row["quarantined"] = False
+            return row
+        if (effective.get("kind") == "invalid" and not own
+                and eff_version == delivery.version_id
+                and eff_sha256 == delivery.sha256):
+            try:
+                wall = self.clock.check()
+            except envelope.Invalid as exc:
+                if _clock_not_synchronized(exc):
+                    return _pending("clock-not-synchronized")
+                wall = dt.datetime.now(dt.timezone.utc)
+            try:
+                self.state.quarantine(
+                    "slot-unreadable", version_id=eff_version,
+                    sha256=eff_sha256, at=wall, object_class="slot")
+            except Exception:
+                return _pending()
+            return {"state": "invalid", "reason": reason,
+                    "executed": diag, "receipt": None,
+                    "operation_id": operation.get("operation_id"),
+                    "host_id": operation.get("host_id"),
+                    "host_epoch": operation.get("host_epoch"),
+                    "sequence": operation.get("sequence"),
+                    "version_id": eff_version, "etag": None,
+                    "sha256": eff_sha256, "quarantined": True}
+        return _pending()
+
+    @staticmethod
+    def _effective_read(fresh):
+        """Effective-read identity dict for a successful slot read."""
+        if isinstance(fresh, slot.Delivery):
+            op = fresh.operation or {}
+            return {"kind": "delivery", "state": None,
+                    "version_id": fresh.version_id,
+                    "sha256": fresh.sha256, "etag": fresh.etag,
+                    "operation_id": op.get("operation_id"),
+                    "host_id": op.get("host_id"),
+                    "host_epoch": op.get("host_epoch"),
+                    "sequence": op.get("sequence")}
+        if type(fresh) is dict \
+                and fresh.get("state") in ("idle", "suspended"):
+            return {"kind": "idle", "state": fresh.get("state"),
+                    "version_id": fresh.get("version_id"),
+                    "sha256": fresh.get("sha256"),
+                    "etag": fresh.get("etag"),
+                    "operation_id": None,
+                    "host_id": fresh.get("host_id"),
+                    "host_epoch": fresh.get("host_epoch"),
+                    "sequence": fresh.get("sequence")}
+        return {"kind": "other", "state": None, "version_id": None,
+                "sha256": None, "etag": None, "operation_id": None,
+                "host_id": None, "host_epoch": None, "sequence": None}
+
     def _locked(self, delivery):
         operation = delivery.operation
         # Own-entry binding first (inside the guard): every
@@ -605,13 +736,27 @@ class Agent:
             # with the own-mark effect diagnostic preserved.
             return _outcome("blocked", operation,
                             reason="slot-unavailable", executed=_own_diag(), delivery=delivery)
-        except slot.SlotInvalid:
-            return self._quarantine("slot-unreadable", delivery)
+        except slot.SlotInvalid as exc:
+            # Judge THIS read's identity, not the previous delivery:
+            # a different valid version is replacement, the exact
+            # pair with confirmed quarantine is processing, anything
+            # else stays pending without quarantining the signaled
+            # delivery or consuming the gate.
+            return self._slot_reread_failure(
+                operation, delivery, _own_diag(), own=bool(pre_own),
+                reason=str(exc) or "slot-unreadable",
+                effective={"kind": "invalid", "state": None,
+                           "version_id": exc.version_id,
+                           "sha256": exc.sha256, "etag": None,
+                           "operation_id": None, "host_id": None,
+                           "host_epoch": None, "sequence": None})
         if (not isinstance(fresh, slot.Delivery)
                 or fresh.version_id != delivery.version_id
                 or fresh.sha256 != delivery.sha256
                 or fresh.etag != delivery.etag):
-            return self._quarantine("stale-slot", delivery)
+            return self._slot_reread_failure(
+                operation, delivery, _own_diag(), own=bool(pre_own),
+                reason="stale-slot", effective=self._effective_read(fresh))
         try:
             mark = self.state.high_water()
         except state_module.StateError:
@@ -828,15 +973,28 @@ class Agent:
                 return _outcome("blocked", operation,
                                 reason="slot-unavailable",
                                 executed=_own_diag(), delivery=delivery)
-            except slot.SlotInvalid:
+            except slot.SlotInvalid as exc:
                 _discard_prepared()
-                return self._quarantine("slot-unreadable", delivery)
+                # Same effective-read criterion as the guarded
+                # re-read: classification follows THIS read's
+                # identity; the preparation is discarded either way.
+                return self._slot_reread_failure(
+                    operation, delivery, _own_diag(), own=bool(pre_own),
+                    reason=str(exc) or "slot-unreadable",
+                    effective={"kind": "invalid", "state": None,
+                               "version_id": exc.version_id,
+                               "sha256": exc.sha256, "etag": None,
+                               "operation_id": None, "host_id": None,
+                               "host_epoch": None, "sequence": None})
             if (not isinstance(fresh_after, slot.Delivery)
                     or fresh_after.version_id != delivery.version_id
                     or fresh_after.sha256 != delivery.sha256
                     or fresh_after.etag != delivery.etag):
                 _discard_prepared()
-                return self._quarantine("stale-slot", delivery)
+                return self._slot_reread_failure(
+                    operation, delivery, _own_diag(), own=bool(pre_own),
+                    reason="stale-slot",
+                    effective=self._effective_read(fresh_after))
             try:
                 wall = self.clock.check()
                 envelope.valid_at(operation, wall, self.skew)

@@ -649,13 +649,43 @@ class BucketGuardMergeTests(unittest.TestCase):
         self.assertIn("before.json.sha256 before-reread.json.sha256 "
                       "after.json.sha256", section)
         self.assertIn('"$WORK/freeze-attestation.json.sha256"', section)
-        self.assertNotIn('"$DENY_FREEZE_ATTESTATION_SHA256" <<', section)
+        # ALTA-5: TRIPLE fixation -- the hash captured at window
+        # open is passed into every reconfirmation and must equal
+        # the conserved copy (argv 6) and the verified bytes; the
+        # captured snapshot hash likewise pins its conserved copy.
+        self.assertIn('"$DENY_FREEZE_ATTESTATION_SHA256"', section)
+        self.assertIn("captured != expected", section)
+        self.assertIn('[ "$BEFORE_SHA256" = "$CONSERVED_BEFORE_SHA256" ]',
+                      section)
         self.assertIn("CONSERVED_BEFORE_SHA256", section)
         self.assertLess(section.rindex(reserve_loop), check_calls[1])
         self.assertLess(check_calls[1], put_at)
         self.assertIn("DESCONOCIDO: sha256sum del readback falló",
                       section)
         self.assertIn("el readback no puede acreditarse", section)
+        # ALTA-5: the RESOLVED paths govern the whole procedure (the
+        # originals are never used again after assignment); every
+        # reservation/write goes through the no-symlink regular-file
+        # helpers (test ! -L before writing, noclobber as O_EXCL
+        # backup); the PASS reverifies the conserved readback/hash
+        # pair and the pinned merged object from the expediente.
+        self.assertIn("DENY_EVIDENCE_DIR_RESOLVED", section)
+        self.assertIn(
+            'DENY_EVIDENCE_DIR="$DENY_EVIDENCE_DIR_RESOLVED"', section)
+        self.assertIn(
+            'DENY_FREEZE_ATTESTATION_FILE="$DENY_FREEZE_ATTESTATION_FILE_RESOLVED"',
+            section)
+        self.assertLess(section.index("DENY_EVIDENCE_DIR_RESOLVED"),
+                        section.index("mkdir -m 0700"))
+        self.assertIn("reserve_exclusive_file", section)
+        self.assertIn("assert_regular_not_link", section)
+        self.assertIn('[ ! -L "$WORK/$evidence_file" ]', section)
+        self.assertIn("MERGED_SHA256", section)
+        self.assertIn("CONSERVED_AFTER_SHA256", section)
+        self.assertIn("AFTER_RECHECK_SHA256", section)
+        self.assertIn("MERGED_PASS_SHA256", section)
+        self.assertLess(section.index("CONSERVED_AFTER_SHA256"),
+                        section.index('echo "PASS'))
 
     @unittest.skipUnless(os.name == "posix",
                          "Deny shell procedure needs POSIX bash/aws stub")
@@ -714,6 +744,12 @@ class BucketGuardMergeTests(unittest.TestCase):
             "        if h.is_file():\n"
             "            h.unlink()\n"
             "        h.mkdir(exist_ok=True)\n"
+            "    if gets >= 2 and os.environ.get('STUB_SYMLINK_TARGET'):\n"
+            "        t = pathlib.Path(os.environ['DENY_EVIDENCE_DIR']) / os.environ['STUB_SYMLINK_TARGET']\n"
+            "        v = pathlib.Path(os.environ['STUB_VICTIM'])\n"
+            "        if t.is_symlink() or t.exists():\n"
+            "            t.unlink()\n"
+            "        t.symlink_to(v)\n"
             "    sys.stdout.write(state.read_text())\n"
             "elif op == 'put-bucket-policy':\n"
             "    policy = args[args.index('--policy') + 1]\n"
@@ -731,7 +767,8 @@ class BucketGuardMergeTests(unittest.TestCase):
                      swap_attestation=False, break_after=False,
                      evidence_preexists=False,
                      tamper_conserved_before=False,
-                     break_after_hash=False, evidence_in_git=False):
+                     break_after_hash=False, evidence_in_git=False,
+                     symlink_target=None):
             case = base / label
             case.mkdir()
             evidence = case / "evidence"
@@ -776,6 +813,10 @@ class BucketGuardMergeTests(unittest.TestCase):
                 "1" if tamper_conserved_before else "0")
             env["STUB_BREAK_AFTER_HASH"] = (
                 "1" if break_after_hash else "0")
+            victim = case / "victim.txt"
+            victim.write_text("victim-content\n", encoding="utf-8")
+            env["STUB_VICTIM"] = str(victim)
+            env["STUB_SYMLINK_TARGET"] = symlink_target or ""
             result = subprocess.run(
                 [bash, "-c", script], capture_output=True, text=True,
                 env=env, cwd=str(ROOT), timeout=60)
@@ -883,6 +924,25 @@ class BucketGuardMergeTests(unittest.TestCase):
         self.assertIn("DESCONOCIDO", result.stdout)
         self.assertNotIn("PASS: Deny", result.stdout)
         self.assertNotIn("PASS verificado", result.stdout)
+        # (10) ALTA-5: a reserved evidence destination replaced by a
+        # SYMLINK at the reread is never followed: the ! -L recotejo
+        # aborts with zero puts and the symlink target is untouched.
+        for label, target in (
+                ("after-symlinked", "after.json"),
+                ("after-hash-symlinked", "after.json.sha256")):
+            with self.subTest(symlink_target=target):
+                result, evidence, calls = run_case(
+                    label, expire_before=False, expire_on_reread=False,
+                    symlink_target=target)
+                self.assertNotEqual(result.returncode, 0,
+                                    result.stdout + result.stderr)
+                self.assertNotIn("put-bucket-policy", calls)
+                self.assertIn("destino de evidencia", result.stdout)
+                self.assertIn("sin enlaces", result.stdout)
+                victim = evidence.parent / "victim.txt"
+                self.assertEqual(victim.read_text(encoding="utf-8"),
+                                 "victim-content\n")
+                self.assertTrue((evidence / target).is_symlink())
 
 
 if __name__ == "__main__":

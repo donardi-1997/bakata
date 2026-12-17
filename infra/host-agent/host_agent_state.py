@@ -460,33 +460,37 @@ class LocalState:
 
     def quarantine(self, reason, *, version_id=None, sha256=None, at=None,
                    object_class=None):
-        """Create-only, deduplicated by class + version + digest pair.
+        """Create-only, deduplicated by class + version + digest triple.
 
-        The record identity covers the object class, the reason, the
-        VersionId and the digest: two versions of identical bytes (or
-        the same pair under another class) are distinct records. A
-        duplicate is admitted (``False``) only after the existing row
-        has been read back, shown to accredit exactly this
-        class/version/digest pair, and file+directory fsynced; any
-        other duplicate raises StateInvalid (pending), never a silent
+        A quarantine is accreditable ONLY with the complete triple:
+        an explicit valid object class, a valid VersionId and a
+        valid SHA-256 -- a version without digest (or the reverse,
+        or a missing class) raises StateInvalid (pending) BEFORE
+        any file is accredited, never a terminal quarantine. The
+        record identity (filename) covers ONLY that triple; the
+        reason is stored metadata, so the same triple under another
+        reason is one durable row (accredited duplicate), never a
+        second row. A duplicate is admitted (``False``) only after
+        the existing row has been read back, shown to be a valid row
+        accrediting exactly this class/version/digest triple, and
+        file+directory fsynced; any other duplicate (tampered row,
+        failed fsync) raises StateInvalid (pending), never a silent
         "already quarantined" for a pair this row does not prove.
         Returns True when created, False when an accredited duplicate
         already existed.
         """
         _reason(reason)
-        if sha256 is not None and not envelope._matches(sha256, envelope.HEX64):
-            raise StateInvalid("invalid-quarantine-digest")
-        if version_id is not None:
-            try:
-                envelope.opaque_version(version_id)
-            except envelope.Invalid:
-                raise StateInvalid("invalid-quarantine-version") from None
-        obj_class = object_class or (
-            "receipt" if reason == "invalid-receipt-object" else "slot")
-        if obj_class not in ("slot", "receipt"):
+        if object_class not in ("slot", "receipt"):
             raise StateInvalid("invalid-quarantine-class")
+        obj_class = object_class
+        if not envelope._matches(sha256, envelope.HEX64):
+            raise StateInvalid("invalid-quarantine-digest")
+        try:
+            envelope.opaque_version(version_id)
+        except envelope.Invalid:
+            raise StateInvalid("invalid-quarantine-version") from None
         identity = hashlib.sha256(envelope.canonical({
-            "object_class": obj_class, "reason": reason,
+            "object_class": obj_class,
             "sha256": sha256, "version_id": version_id})).hexdigest()
         if at is None:
             recorded_at = dt.datetime.now(dt.timezone.utc).isoformat()
@@ -508,9 +512,20 @@ class LocalState:
             self._durable_create(path, row)
         except AlreadyConsumed:
             existing = self._row(path, QUARANTINE_SCHEMA, _quarantine_fields())
+            # The reason is metadata only: a duplicate accredits the
+            # triple regardless of the stored reason, but the row
+            # itself must be valid (reason token + canonical stamp)
+            # and match the triple exactly before file+directory
+            # fsync proves it durable. Anything else is pending.
+            try:
+                _reason(existing.get("reason")) if existing else None
+                if existing is not None:
+                    envelope._stamp(existing.get("recorded_at"),
+                                    "recorded-at")
+            except (StateInvalid, envelope.Invalid):
+                raise StateInvalid("invalid-quarantine-record") from None
             if (existing is None
                     or existing.get("object_class") != obj_class
-                    or existing.get("reason") != reason
                     or existing.get("version_id") != version_id
                     or existing.get("sha256") != sha256):
                 raise StateInvalid("invalid-quarantine-record")
@@ -763,6 +778,29 @@ class LocalState:
             self._fsync_existing_file(path)
             confirmed_row = dict(
                 confirmed_row, recorded_at=effective["recorded_at"])
+            registered = effective.get("confirmation_sha256")
+            if registered is not None:
+                # A digest is ALREADY registered: this is not an
+                # intermediate state of the protocol that may be
+                # completed by substitution. Completion happens
+                # ONLY for a record WITHOUT a digest. With one, the
+                # conserved confirmation must exist, match this
+                # record exactly, digest to the registered value,
+                # and be synced here (file+directory) -- a missing
+                # confirmation or any discordance is StateInvalid
+                # (unknown, executed=None upstream, zero receipts
+                # sealed), never an overwrite of the registration.
+                fields = ("schema", "operation_id", "recorded_at")
+                conserved = self._row(
+                    confirmed_path, confirmed_row["schema"], fields)
+                if (conserved is None
+                        or conserved != confirmed_row
+                        or hashlib.sha256(
+                            envelope.canonical(conserved)).hexdigest()
+                        != registered):
+                    raise StateInvalid("invalid-effect-mark")
+                self._fsync_existing_file(confirmed_path)
+                return False
         self._publish_confirmation(confirmed_path, confirmed_row)
         digest = hashlib.sha256(envelope.canonical(confirmed_row)).hexdigest()
         if effective.get("confirmation_sha256") != digest:
