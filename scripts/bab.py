@@ -503,15 +503,22 @@ def file_lock(path, timeout=60.0):
         with _pin_windows_directory(path.parent, create=False):
             with _directory_mutex(path, timeout):
                 yield
+    elif os.name == "posix":
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            with _directory_mutex(path, timeout, parent_fd=fd):
+                yield
+        finally:
+            os.close(fd)
     else:
-        with _directory_mutex(path, timeout):
-            yield
+        raise OSError("unsupported mutex platform")
 
 
 @contextlib.contextmanager
-def _directory_mutex(path, timeout):
+def _directory_mutex(path, timeout, parent_fd=None):
     guard = path.with_name(path.name + ".mutex")
-    parent_identity = path.parent.lstat()
+    parent_identity = (os.fstat(parent_fd) if parent_fd is not None
+                       else path.parent.lstat())
 
     def verify_identity(candidate, expected):
         current = candidate.lstat()
@@ -525,7 +532,10 @@ def _directory_mutex(path, timeout):
     while True:
         verify_identity(path.parent, parent_identity)
         try:
-            guard.mkdir()
+            if parent_fd is None:
+                guard.mkdir()
+            else:
+                os.mkdir(guard.name, dir_fd=parent_fd)
         except FileNotFoundError:
             verify_identity(path.parent, parent_identity)
             transient_failures += 1
@@ -540,7 +550,8 @@ def _directory_mutex(path, timeout):
             # A successful mkdir is not sufficient if custody changed.
             # Preserve ambiguous guards for offline recovery.
             verify_identity(path.parent, parent_identity)
-            guard_identity = guard.lstat()
+            guard_identity = (os.stat(guard.name, dir_fd=parent_fd, follow_symlinks=False)
+                              if parent_fd is not None else guard.lstat())
             verify_identity(guard, guard_identity)
             verify_identity(path.parent, parent_identity)
             break
@@ -550,7 +561,13 @@ def _directory_mutex(path, timeout):
         verify_identity(path.parent, parent_identity)
         verify_identity(guard, guard_identity)
         verify_identity(path.parent, parent_identity)
-        guard.rmdir()
+        if parent_fd is None:
+            guard.rmdir()
+        else:
+            current = os.stat(guard.name, dir_fd=parent_fd, follow_symlinks=False)
+            if not os.path.samestat(guard_identity, current):
+                raise RuntimeError("mutex guard custody changed")
+            os.rmdir(guard.name, dir_fd=parent_fd)
 
 
 def message_filename(message):
