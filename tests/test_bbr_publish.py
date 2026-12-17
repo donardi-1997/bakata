@@ -126,6 +126,25 @@ class PublicationTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 bbr_export.validate_export_text(value)
 
+    def test_publish_review_changes_under_lock(self):
+        changed = dict(self.review, body="changed")
+        with patch.object(bbr_publish, "preview", side_effect=[self.review, changed]):
+            with self.assertRaisesRegex(ValueError, "review changed under lock"):
+                self.publish()
+        self.assertEqual(self.posts, 0)
+        self.assertFalse((self.root / "bbr-exports").exists())
+
+    def test_reconcile_review_changes_under_lock(self):
+        self.publish()
+        receipt = self.root / "bbr-exports" / (self.reply["id"] + ".receipt")
+        receipt.unlink()
+        changed = dict(self.review, body="changed")
+        with patch.object(bbr_publish, "preview", side_effect=[self.review, changed]):
+            with self.assertRaisesRegex(ValueError, "review changed under lock"):
+                self.reconcile(True)
+        self.assertFalse(receipt.exists())
+        self.assertEqual(self.posts, 1)
+
     def test_wrong_remote_author(self):
         self.publish()
         self.comments[0]["user"]["id"] = 999
