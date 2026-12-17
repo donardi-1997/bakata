@@ -36,9 +36,10 @@ def reconcile(root, *, repository, repository_id, reply_id, publisher_id,
     if type(issue) is not int or issue <= 0:
         raise ValueError("invalid issue")
     full_text = record.get("full_text", False)
-    if type(full_text) is not bool:
+    structured = record.get("structured", False)
+    if type(full_text) is not bool or type(structured) is not bool or (full_text and structured):
         raise ValueError("invalid export mode")
-    reviewed = bbr_publish.preview(root, record["request_id"], reply_id, full_text=full_text)
+    reviewed = bbr_publish.preview(root, record["request_id"], reply_id, full_text=full_text, structured=structured)
     if reviewed["sha256"] != record["sha256"]:
         raise ValueError("review digest mismatch")
     endpoint = "repos/" + repository
@@ -76,7 +77,7 @@ def reconcile(root, *, repository, repository_id, reply_id, publisher_id,
         return {"status": "reconcilable", **saved}
     with bab.file_lock(root / ".bbr-export.lock"):
         bbr_fs.check_tree(root)
-        current = bbr_publish.preview(root, record["request_id"], reply_id, full_text=full_text)
+        current = bbr_publish.preview(root, record["request_id"], reply_id, full_text=full_text, structured=structured)
         if current != reviewed:
             raise ValueError("review changed under lock")
         if json.loads(intent.read_text(encoding="utf-8")) != record:
