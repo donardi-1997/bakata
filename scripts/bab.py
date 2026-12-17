@@ -496,7 +496,7 @@ def file_lock(path, timeout=60.0):
     All writers must use this protocol; mixed versions are unsupported.
     """
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    # Mutex acquisition requires an initialized parent; never create ancestors.
     # Hold native Windows ancestors without delete sharing throughout
     # acquisition, the critical section and release. Never recreate them here.
     if os.name == "nt":
