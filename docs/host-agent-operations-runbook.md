@@ -600,6 +600,88 @@ systemd-analyze verify /etc/systemd/system/bakata-host-agent-signal@.path
 5. rollback ≠ reenvío: una operación ya marcada nunca se re-ejecuta al
    volver; se reconcilia por observación (claim/recibo/journal).
 
+### 2.8 Paquete reproducible del Host Agent (offline e inerte)
+
+Herramienta: `scripts/bakata_hostagent_package.py` (solo biblioteca
+estándar; no contacta red ni AWS). Produce un artefacto **distinto del
+BPR de tienda** con el árbol `infra/host-agent/` de un commit exacto
+(30 ficheros en `7de9ec82`: 24 módulos `host_agent_*.py` —incluidos
+`host_agent_sdk.py` y `host_agent_clock.py`—, `README.md` y las 5
+plantillas de `systemd/`). El binario del signer **no** va en este
+paquete: se aprovisiona por separado (§2.5 y signer doc §1.5). El
+alcance es exactamente ese árbol: quedan fuera secretos, credenciales,
+ficheros de estado, `__pycache__` y el resto del repo; los ficheros
+auxiliares que §2.1 enumera fuera de `infra/host-agent/` no forman
+parte de este artefacto (su provisión sigue siendo el procedimiento
+§2.1/§2.2). Las units se embeben tal cual, sin editar.
+
+Construcción determinista (ZIP_STORED, entradas ordenadas, fecha
+`1980-01-01T00:00:00Z`, `create_system=3`, modos Unix desde el árbol
+git, sin rutas absolutas). Falla cerrado sin artefacto si el commit
+no existe, si `HEAD` no coincide con `--source-commit` o si el árbol
+de trabajo está sucio. Dos construcciones limpias del mismo commit
+producen exactamente el mismo digest, también desde otro checkout:
+
+```bash
+SHA=<sha-40-exacto>
+python scripts/bakata_hostagent_package.py build \
+  --repository-root . --source-commit "$SHA" \
+  --output /tmp/bakata-host-agent-package.zip
+# genera ademas /tmp/bakata-host-agent-package.zip.manifest.json
+python scripts/bakata_hostagent_package.py verify \
+  --artifact /tmp/bakata-host-agent-package.zip \
+  --manifest /tmp/bakata-host-agent-package.zip.manifest.json \
+  --sha256 <digest-del-paquete> --source-commit "$SHA"
+```
+
+El ZIP lleva un manifiesto interno canónico
+(`BAKATA_HOST_AGENT_MANIFEST.json`, schema
+`bakata-host-agent-package-manifest-v1`: commit, tree, ficheros con
+SHA-256/bytes/modo y metadatos de construcción reproducible); el
+manifiesto externo (schema `...-external-manifest-v1`) añade el
+digest del paquete y el del manifiesto interno. `verify` rechaza
+cualquier manipulación (byte de contenido o de manifiesto, fichero
+extra/ausente, modo alterado, digest distinto) sin instalar nada.
+
+Instalación **inerte** en staging (nunca activa nada):
+
+```bash
+python scripts/bakata_hostagent_package.py install \
+  --artifact /tmp/bakata-host-agent-package.zip \
+  --manifest /tmp/bakata-host-agent-package.zip.manifest.json \
+  --destdir /tmp/bakata-host-agent-staging --verify-units
+# instala solo en
+#   <destdir>/opt/bakata-host-agent-<sha12>-<digest12>/
+# (directorio nuevo; si existe, aborta conservando el previo)
+# --activate-link es opt-in: crea <destdir>/opt/bakata-host-agent-current
+```
+
+Bajo ningún concepto escribe fuera del `--destdir`, toca
+`/etc/systemd/system` ni ejecuta `daemon-reload`/`enable`/`start`.
+Con `--verify-units` corre `systemd-analyze verify` sobre las units
+extraídas en staging solo si el binario está disponible; en Windows
+no existe y la verificación se salta con razón registrada en el
+recibo (corre en WSL/Linux).
+
+Rollback de una instalación inerte (verifica nombre, manifiesto,
+recibo de instalación y hashes antes de borrar; conserva un registro
+en `<destdir>/opt/.bakata-host-agent-rollbacks/`; retira el enlace
+`current` solo si apunta a ese directorio):
+
+```bash
+python scripts/bakata_hostagent_package.py rollback \
+  --destdir /tmp/bakata-host-agent-staging \
+  --target /tmp/bakata-host-agent-staging/opt/bakata-host-agent-<sha12>-<digest12>
+```
+
+La **activación real** (copiar a las rutas del sistema, `systemd-analyze
+verify` en el host, `daemon-reload`, `enable`/`start`, aprovisionar
+identidad/PKI/signer) es posterior, separada y exige su propia
+autorización: esta herramienta no la realiza ni la incluye como paso
+por defecto. Tests: `python -m unittest discover -s scripts -p
+"test_bci_host_agent_package.py"` (reproducibilidad, rechazo de
+manipulaciones, instalación inerte, gates de build y rollback).
+
 ## 3. Acreditación PASS/FAIL (sandbox, MVP `observe`)
 
 Alcance inicial: solo `observe` (`host-health`, `release-state`,
