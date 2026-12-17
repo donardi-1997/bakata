@@ -49,5 +49,48 @@ class WorkerConcurrencyTests(unittest.TestCase):
             self.assertEqual(sum(v == "process-exited" for v in statuses.values()), 4)
 
 
+    def test_reply_published_before_other_agent_finishes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            items = [{"id": a, "agent": a, "status": "imported", "issue": i}
+                     for i, a in enumerate(["A1", "A2"], 1)]
+            ready = threading.Event()
+            published = threading.Event()
+            reply = {"id": "reply", "sender": "A1", "recipient": "A0",
+                     "type": "response", "references": ["A1"]}
+            def dispatch(root, rid, **kwargs):
+                if rid == "A1":
+                    ready.set()
+                else:
+                    if not published.wait(5):
+                        raise RuntimeError("publication did not overlap")
+                return {"status": "process-exited"}
+            def inbox(*args, **kwargs):
+                return ([reply] if ready.is_set() else [], [])
+            def publish(*args, **kwargs):
+                published.set()
+                return {"status": "published"}
+            policy = {"repository": "owner/repo", "repository_id": 1,
+                      "author_id": 2, "publisher_id": 2}
+            with patch.object(bbr_worker.bbr_fs, "check_tree", return_value=root), \
+                 patch.object(bbr_worker.bab, "validate_root", return_value=root), \
+                 patch.object(bbr_worker.bbr_identity, "load_policy", return_value=policy), \
+                 patch.object(bbr_worker.bbr_discover, "discover",
+                              return_value={"status": "scan-complete", "results": items}), \
+                 patch.object(bbr_worker.bab, "read_inbox", side_effect=inbox), \
+                 patch.object(bbr_worker, "session_route",
+                              side_effect=lambda root, agent, *args: ("ses_" + agent, "model")), \
+                 patch.object(bbr_worker.bbr_opencode, "dispatch", side_effect=dispatch), \
+                 patch.object(bbr_worker.bbr_publish, "preview", return_value={"sha256": "digest"}), \
+                 patch.object(bbr_worker.bbr_publish, "publish", side_effect=publish):
+                result = bbr_worker.cycle(root, cli="unused", session="unused",
+                                          model="unused", apply=True, dispatch_enabled=True,
+                                          publish_structured=True)
+            self.assertTrue(published.is_set())
+            self.assertTrue(any(item.get("export") == "published" for item in result["results"]))
+            self.assertEqual(sum(item.get("dispatch") == "process-exited"
+                                 for item in result["results"]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
