@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 import bab
+import bbr_fs
 import bbr_export
 import bbr_github
 
@@ -52,7 +53,7 @@ def publish(root, *, repository, repository_id, issue_number, author_id,
         publisher_id = author_id
     if type(publisher_id) is not int or publisher_id <= 0:
         raise ValueError("invalid publisher identity")
-    root = bab.validate_root(Path(root))
+    root = bab.validate_root(bbr_fs.check_tree(Path(root)))
     remote = bbr_github.read_request(repository, issue_number,
                                      repository_id=repository_id,
                                      author_id=author_id, now=now, get=get, historical=True)
