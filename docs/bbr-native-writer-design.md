@@ -18,3 +18,5 @@ The DrvFS relative mkdir custody failure is reproducible. Windows ancestor handl
 4. Verify replay, ambiguous completion, cross-platform concurrent writes, no direct bypass, native POSIX regression, and independent review. Full CI only after approval.
 
 The change narrows direct DrvFS library-write compatibility; functional WSL access is intended through delegation. Do not claim equivalence until caller migration is validated. Existing operational BAB remains untouched.
+
+BBR-119: operator synthetic transport at exact 497f90d5592d1ccfb1ed54d733944244083826a8 passed 4/4 cases from WSL to explicit Windows Python 3.10 executable: valid ping with correlated UUID and platform nt; unknown operation, duplicate key, oversized input rejected with exit 2. No BAB writes. Next gate is synthetic complete native transaction, including interruption and replay; production endpoint not authorized.
