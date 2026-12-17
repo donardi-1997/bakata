@@ -13,10 +13,10 @@ import time
 from urllib.parse import urlsplit
 
 import host_agent_bucket_guards as guards
-from host_agent_cli import _pinned_sdk_config, _verify_kwarg
+from host_agent_clock import ClockGuard
 from host_agent_operator_session import boto_session, frozen_credentials
 import host_agent_policy_custody as custody
-from host_agent_runtime import ClockGuard
+from host_agent_sdk import pinned_config, verify_kwarg
 from host_agent_slot import REGION
 
 
@@ -188,16 +188,16 @@ class BucketTransport:
     """Guard the actual SDK HTTP send, including sends attempted by retry hooks."""
 
     def __init__(self, session, *, intercept=None):
-        config = _pinned_sdk_config()
+        config = pinned_config()
         self.sts = session.client(
             "sts", region_name=REGION, endpoint_url=f"https://sts.{REGION}.amazonaws.com",
-            config=config, **_verify_kwarg())
+            config=config, **verify_kwarg())
         from botocore.config import Config
         self.s3 = session.client(
             "s3", region_name=REGION, endpoint_url=f"https://s3.{REGION}.amazonaws.com",
             config=config.merge(Config(signature_version="s3v4", s3={
                 "addressing_style": "virtual", "us_east_1_regional_endpoint": "regional"})),
-            **_verify_kwarg())
+            **verify_kwarg())
         wire = self.s3._endpoint.http_session
         self.send = wire.send if intercept is None else intercept
         wire.send = self._send

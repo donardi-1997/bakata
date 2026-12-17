@@ -24,6 +24,7 @@ import datetime as dt
 
 import host_agent_catalog as catalog
 import host_agent_claim as claim_module
+from host_agent_clock import ClockGuard
 import host_agent_envelope as envelope
 import host_agent_observe as observe
 import host_agent_receipt as receipt
@@ -31,30 +32,6 @@ import host_agent_signal_gate as gate
 import host_agent_slot as slot
 import host_agent_stage as stage
 import host_agent_state as state_module
-
-
-class ClockGuard:
-    """Reject wall-clock jumps or loss of synchrony against a monotonic clock."""
-
-    def __init__(self, now, monotonic, *, max_skew_seconds=5.0):
-        self._now = now
-        self._monotonic = monotonic
-        self._max_skew = max_skew_seconds
-        self._last = None
-
-    def check(self):
-        wall = self._now()
-        if not isinstance(wall, dt.datetime) or wall.tzinfo is None:
-            raise envelope.Invalid("invalid-clock")
-        wall = wall.astimezone(dt.timezone.utc)
-        mono = float(self._monotonic())
-        if self._last is not None:
-            wall_delta = (wall - self._last[0]).total_seconds()
-            mono_delta = mono - self._last[1]
-            if wall_delta < 0 or abs(wall_delta - mono_delta) > self._max_skew:
-                raise envelope.Invalid("clock-not-synchronized")
-        self._last = (wall, mono)
-        return wall
 
 
 def _outcome(state, operation=None, *, reason=None, executed=False,

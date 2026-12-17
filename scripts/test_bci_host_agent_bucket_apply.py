@@ -187,6 +187,20 @@ class WireTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())["state"], "ENTRADA_INVÁLIDA")
         self.assertNotIn("sensitive", output.getvalue())
 
+    def test_documented_scripts_start_without_service_pythonpath(self):
+        scripts = Path(apply.__file__).parent
+        bad_apply = subprocess.run(
+            [sys.executable, "-B", "-E", str(scripts / "host_agent_bucket_apply.py"),
+             "apply", "--attempt", "missing-required-pins"],
+            capture_output=True, timeout=15)
+        self.assertEqual(bad_apply.returncode, 2, bad_apply.stderr)
+        self.assertIsNone(json.loads(bad_apply.stdout)["ack"])
+        a12_help = subprocess.run(
+            [sys.executable, "-B", "-E", str(scripts / "host_agent_a12.py"), "--help"],
+            capture_output=True, timeout=15)
+        self.assertEqual(a12_help.returncode, 0, a12_help.stderr)
+        self.assertIn(b"--t-mask", a12_help.stdout)
+
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "descriptor/mount/flock apply requires Linux")
 class DossierTests(unittest.TestCase):

@@ -41,6 +41,7 @@ import host_agent_identity as identity  # noqa: E402
 import host_agent_observe as observe  # noqa: E402
 import host_agent_receipt as receipt  # noqa: E402
 import host_agent_runtime as runtime  # noqa: E402
+import host_agent_sdk as sdk  # noqa: E402
 import host_agent_signal_gate as signal_gate  # noqa: E402
 import host_agent_slot as slot  # noqa: E402
 import host_agent_stage as stage  # noqa: E402
@@ -1056,7 +1057,7 @@ class SlotTests(unittest.TestCase):
                 "s3", "service-2")["metadata"]["endpointPrefix"],
             "evil.invalid")
         # TLS pinned to the SDK bundle at the client sites.
-        bundle = cli._sdk_ca_bundle()
+        bundle = sdk.sdk_ca_bundle()
         self.assertEqual(bundle, str(
             Path(botocore.__file__).parent / "cacert.pem"))
         self.assertEqual(cli._verify_kwarg(), {"verify": bundle})

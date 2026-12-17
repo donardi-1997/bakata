@@ -74,6 +74,9 @@ import host_agent_observe as observe
 import host_agent_poll_signal as poll_signal
 import host_agent_receipt as receipt
 import host_agent_runtime as runtime
+from host_agent_sdk import pinned_config as _pinned_sdk_config
+from host_agent_sdk import provisioned_session as _provisioned_boto3_session
+from host_agent_sdk import verify_kwarg as _verify_kwarg
 import host_agent_session_policy as session_policy
 import host_agent_slot as slot
 import host_agent_stage as stage
@@ -167,132 +170,6 @@ def _neutralize_aws_env(credentials_file=None):
     os.environ["AWS_CONFIG_FILE"] = os.devnull
     os.environ["AWS_SHARED_CREDENTIALS_FILE"] = os.devnull
     os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
-
-
-def _pinned_sdk_config():
-    """Botocore config with the transport pinned for S3/STS clients.
-
-    FIPS and dualstack endpoints off, configured endpoint URLs
-    ignored (``ignore_configured_endpoint_urls``), and no proxies at
-    all -- so even an environment that regains a contaminating
-    variable between neutralization and client construction cannot
-    select an endpoint FIPS variant, an ambient endpoint URL or a
-    proxy for the base, STS or narrowed client built from this.
-    TLS verification is pinned separately at every client site
-    (``verify=<SDK bundle>``, :func:`_verify_kwarg`): this botocore
-    ``Config`` carries no ``verify`` option.
-    """
-    from botocore.config import Config
-    return Config(
-        connect_timeout=5, read_timeout=10,
-        retries={"total_max_attempts": 1},
-        use_fips_endpoint=False, use_dualstack_endpoint=False,
-        ignore_configured_endpoint_urls=True,
-        proxies={}, proxies_config={"proxy_ca_bundle": False})
-
-
-def _real_botocore_modules():
-    """``(botocore, loaders, session)`` for a REAL botocore, else None.
-
-    Offline doubles patch ``sys.modules["botocore"]`` with a fake
-    module (no ``__path__``); a real submodule cached by an
-    earlier real import must never be reused under such a fake
-    parent, so the imported parent must be the ``sys.modules``
-    entry and a package.
-    """
-    try:
-        import botocore
-        import botocore.loaders
-        import botocore.session
-    except Exception:
-        return None
-    parent = sys.modules.get("botocore")
-    if parent is not botocore or not hasattr(parent, "__path__"):
-        return None
-    if getattr(parent, "session", None) is not botocore.session \
-            or getattr(parent, "loaders", None) is not botocore.loaders:
-        return None
-    return botocore, botocore.loaders, botocore.session
-
-
-def _sdk_ca_bundle():
-    """Path of the CA bundle shipped inside the provisioned SDK.
-
-    Returns ``None`` only when no real botocore is importable at
-    all (offline test doubles patch ``sys.modules`` with fakes
-    lacking ``botocore.session``); with a real botocore present a
-    missing bundle fails closed instead of degrading to an
-    environment/certifi-resolved verification.
-    """
-    modules = _real_botocore_modules()
-    if modules is None:
-        return None
-    botocore = modules[0]
-    package_file = getattr(botocore, "__file__", None)
-    if not package_file:
-        raise credentials_helper.CredentialsError(
-            "sdk-ca-bundle-unavailable")
-    bundle = Path(package_file).parent / "cacert.pem"
-    if not bundle.is_file():
-        raise credentials_helper.CredentialsError(
-            "sdk-ca-bundle-unavailable")
-    return str(bundle)
-
-
-def _verify_kwarg():
-    """``{"verify": <SDK bundle>}`` for every pinned client site."""
-    bundle = _sdk_ca_bundle()
-    return {"verify": bundle} if bundle is not None else {}
-
-
-def _limited_botocore_session():
-    """A botocore session whose data loader sees ONLY SDK models.
-
-    Removing ``AWS_DATA_PATH`` is not enough: the default loader
-    also searches the per-user model directory (``~/.aws/models``)
-    BEFORE the bundled models, so a user-seeded service model
-    (e.g. a future-dated ``s3`` model with a hostile endpoint
-    prefix) would win over the SDK's. The provisioned sessions
-    therefore carry a loader limited to the model directory
-    distributed with botocore itself (boto3 may additionally
-    append its own packaged ``data`` directory -- still SDK
-    distribution, never a user path). Returns ``None`` only for
-    test doubles with no real ``botocore.session``; a real
-    botocore whose loader cannot be limited fails closed.
-    """
-    modules = _real_botocore_modules()
-    if modules is None:
-        return None
-    _botocore, loaders_module, session_module = modules
-    loader_cls = getattr(loaders_module, "Loader", None)
-    session_cls = getattr(session_module, "Session", None)
-    if not callable(loader_cls) or not callable(session_cls):
-        raise credentials_helper.CredentialsError(
-            "sdk-loader-unavailable")
-    builtin = getattr(loader_cls, "BUILTIN_DATA_PATH", None)
-    if not builtin:
-        raise credentials_helper.CredentialsError(
-            "sdk-loader-unavailable")
-    loader = loader_cls(extra_search_paths=[builtin],
-                        include_default_search_paths=False)
-    bsession = session_cls()
-    register = getattr(bsession, "register_component", None)
-    if not callable(register):
-        components = getattr(bsession, "_components", None)
-        register = getattr(components, "register_component", None)
-    if not callable(register):
-        raise credentials_helper.CredentialsError(
-            "sdk-loader-unavailable")
-    register("data_loader", loader)
-    return bsession
-
-
-def _provisioned_boto3_session(boto3_module, **kwargs):
-    """``boto3.Session`` over the SDK-models-only botocore session."""
-    bsession = _limited_botocore_session()
-    if bsession is not None:
-        kwargs["botocore_session"] = bsession
-    return boto3_module.Session(**kwargs)
 
 
 def _provisioned_credentials(expected_role=None, credentials_config=None,
