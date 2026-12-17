@@ -76,6 +76,7 @@ def tracked_files(suffix, root=common.ROOT):
 
 def scripts_domain():
     return _run_many([
+        [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_bbr*.py", "-v"],
         [sys.executable, "scripts/bci_local_tests.py", "--pattern", "test_bci_*.py"],
         [sys.executable, "scripts/bci_local_tests.py", "--pattern", "test_dev_*.py"],
     ])
