@@ -3,10 +3,11 @@ import json
 from pathlib import Path
 
 import bab
+import bbr_fs
 
 
 def prepare_reply(root, *, request_id, reply_id):
-    root = bab.validate_root(Path(root))
+    root = bab.validate_root(bbr_fs.check_tree(Path(root)))
     for value in (request_id, reply_id):
         if not isinstance(value, str) or not bab.MESSAGE_ID.fullmatch(value):
             raise ValueError("invalid message identifier")
