@@ -392,7 +392,7 @@ def _publish_json_posix(target, payload):
 
 
 @contextlib.contextmanager
-def _pin_windows_directory(directory):
+def _pin_windows_directory(directory, *, create=True):
     """Hold each ancestor open without delete sharing; reject reparse points."""
     import ctypes
     from ctypes import wintypes
@@ -418,7 +418,7 @@ def _pin_windows_directory(directory):
     handles = []
     try:
         for part in (*reversed(directory.parents), directory):
-            if part != Path(part.anchor):
+            if create and part != Path(part.anchor):
                 try:
                     part.mkdir()
                 except FileExistsError:
@@ -497,6 +497,19 @@ def file_lock(path, timeout=60.0):
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    # Hold native Windows ancestors without delete sharing throughout
+    # acquisition, the critical section and release. Never recreate them here.
+    if os.name == "nt":
+        with _pin_windows_directory(path.parent, create=False):
+            with _directory_mutex(path, timeout):
+                yield
+    else:
+        with _directory_mutex(path, timeout):
+            yield
+
+
+@contextlib.contextmanager
+def _directory_mutex(path, timeout):
     guard = path.with_name(path.name + ".mutex")
     parent_identity = path.parent.lstat()
 
