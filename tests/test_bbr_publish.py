@@ -110,6 +110,22 @@ class PublicationTests(unittest.TestCase):
                 self.root, repository="example/bus", repository_id=123,
                 reply_id=self.reply["id"], publisher_id=999, get=self.get)
 
+    def test_proven_pre_send_retry(self):
+        def unavailable(endpoint, body):
+            raise bbr_publish.PreSendFailure("synthetic")
+        self.assertEqual(self.publish(post=unavailable)["status"], "pre-send-failed")
+        self.assertEqual(self.posts, 0)
+        self.assertEqual(len(list((self.root / "bbr-exports").glob("*.pre-send"))), 1)
+        self.assertEqual(self.publish()["status"], "published")
+        self.assertEqual(self.posts, 1)
+
+    def test_sensitive_export(self):
+        import bbr_export
+        for value in ("synthetic.person@example.test", r"C:\Users\Synthetic\file",
+                      "/mnt/c/Users/Synthetic/file"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                bbr_export.validate_export_text(value)
+
     def test_wrong_remote_author(self):
         self.publish()
         self.comments[0]["user"]["id"] = 999
