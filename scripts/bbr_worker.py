@@ -7,11 +7,37 @@ import sys
 import time
 
 import bab
+import bbr
+import re
 import bbr_discover
 import bbr_fs
 import bbr_identity
 import bbr_opencode
 import bbr_publish
+
+
+def session_route(root, agent, session, model):
+    if agent not in bbr.REMOTE_AGENTS:
+        raise ValueError("unsupported recipient")
+    path = bbr_fs.check_path(root / "bbr-sessions.json")
+    if not path.exists():
+        return (session, model) if agent == "A2" else None
+    if path.stat().st_size > 8192:
+        raise ValueError("oversized session registry")
+    routes = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=bbr_opencode.bbr_unique)
+    if not isinstance(routes, dict) or not set(routes) <= bbr.REMOTE_AGENTS:
+        raise ValueError("invalid session registry")
+    seen = set()
+    for route in routes.values():
+        if (not isinstance(route, dict) or set(route) != {"session", "model"}
+                or not isinstance(route["session"], str) or not isinstance(route["model"], str)
+                or not re.fullmatch(r"ses_[A-Za-z0-9]+", route["session"])
+                or not re.fullmatch(r"opencode/[A-Za-z0-9_.-]+-free(?:#[A-Za-z0-9_.-]+)?", route["model"])
+                or route["session"] in seen):
+            raise ValueError("invalid or duplicate session route")
+        seen.add(route["session"])
+    route = routes.get(agent)
+    return (route["session"], route["model"]) if route else None
 
 
 def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, publish_status=False, publish_reviewed=False):
@@ -32,15 +58,20 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
         if item["status"] not in ("imported", "already-imported"):
             continue
         rid = item["id"]
+        agent = item["agent"]
         messages, invalid = bab.read_inbox(root, "A0", include_acked=True)
         if invalid:
             raise ValueError("invalid A0 mailbox")
-        replies = [m for m in messages if m["sender"] == "A2"
+        replies = [m for m in messages if m["sender"] == agent
                    and m["recipient"] == "A0" and m["type"] in ("response", "blocker", "handoff")
                    and rid in m["references"]]
         if not replies:
-            result = bbr_opencode.dispatch(root, rid, cli=cli, session=session,
-                                          model=model, apply=dispatch_enabled and not launched)
+            route = session_route(root, agent, session, model)
+            if route is None:
+                results.append({"request": rid, "agent": agent, "dispatch": "session-unconfigured"})
+                continue
+            result = bbr_opencode.dispatch(root, rid, cli=cli, session=route[0],
+                                          model=route[1], agent=agent, apply=dispatch_enabled and not launched)
             results.append({"request": rid, "dispatch": result["status"]})
             if dispatch_enabled and result["status"] in ("process-exited", "unconfirmed", "stopped-after-intent"):
                 launched = True
