@@ -1,6 +1,7 @@
 """Deterministic offline mutex acquisition regression tests."""
 import sys
 import os
+import contextlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +20,20 @@ class MutexTests(unittest.TestCase):
         self.lock = self.parent / ".messages.lock"
         self.guard = self.parent / ".messages.lock.mutex"
 
+    @contextlib.contextmanager
+    def intercept_guard_mkdir(self, callback):
+        if os.name == "nt":
+            with patch.object(Path, "mkdir", callback):
+                yield
+        else:
+            original = os.mkdir
+            def mkdir(path, mode=0o777, *, dir_fd=None):
+                if dir_fd is not None and path == self.guard.name:
+                    return callback(self.guard, _native=lambda: original(path, mode, dir_fd=dir_fd))
+                return original(path, mode, dir_fd=dir_fd)
+            with patch.object(os, "mkdir", mkdir):
+                yield
+
     def test_transient_enoent(self):
         original = Path.mkdir
         attempts = []
@@ -27,8 +42,10 @@ class MutexTests(unittest.TestCase):
                 attempts.append(path)
                 if len(attempts) <= 3:
                     raise FileNotFoundError("synthetic transient")
+            if "_native" in kwargs:
+                return kwargs["_native"]()
             return original(path, *args, **kwargs)
-        with patch.object(Path, "mkdir", mkdir):
+        with self.intercept_guard_mkdir(mkdir):
             with bab.file_lock(self.lock):
                 self.assertTrue(self.guard.is_dir())
         self.assertEqual(len(attempts), 4)
@@ -41,8 +58,10 @@ class MutexTests(unittest.TestCase):
             if path == self.guard:
                 attempts.append(path)
                 raise FileNotFoundError("synthetic persistent")
+            if "_native" in kwargs:
+                return kwargs["_native"]()
             return original(path, *args, **kwargs)
-        with patch.object(Path, "mkdir", mkdir):
+        with self.intercept_guard_mkdir(mkdir):
             with self.assertRaises(FileNotFoundError):
                 with bab.file_lock(self.lock):
                     self.fail("acquired without mkdir")
@@ -56,8 +75,10 @@ class MutexTests(unittest.TestCase):
             if path == self.guard:
                 self.parent.rmdir()
                 raise FileNotFoundError("synthetic custody loss")
+            if "_native" in kwargs:
+                return kwargs["_native"]()
             return original(path, *args, **kwargs)
-        with patch.object(Path, "mkdir", mkdir):
+        with self.intercept_guard_mkdir(mkdir):
             with self.assertRaises(FileNotFoundError):
                 with bab.file_lock(self.lock):
                     self.fail("acquired after custody loss")
@@ -71,8 +92,10 @@ class MutexTests(unittest.TestCase):
                 self.parent.rename(self.parent.with_name("old-bus"))
                 original(self.parent)
                 raise FileNotFoundError("synthetic custody replacement")
+            if "_native" in kwargs:
+                return kwargs["_native"]()
             return original(path, *args, **kwargs)
-        with patch.object(Path, "mkdir", mkdir):
+        with self.intercept_guard_mkdir(mkdir):
             with self.assertRaisesRegex(RuntimeError, "custody changed"):
                 with bab.file_lock(self.lock):
                     self.fail("acquired after custody replacement")
@@ -93,13 +116,15 @@ class MutexTests(unittest.TestCase):
             if path == self.guard:
                 self.parent.rename(old)
                 original(self.parent)
+            if "_native" in kwargs:
+                return kwargs["_native"]()
             return original(path, *args, **kwargs)
-        with patch.object(Path, "mkdir", mkdir):
+        with self.intercept_guard_mkdir(mkdir):
             with self.assertRaisesRegex(RuntimeError, "custody changed"):
                 with bab.file_lock(self.lock):
                     self.fail("entered substituted parent")
-        self.assertTrue(self.guard.is_dir())
-        self.assertFalse((old / self.guard.name).exists())
+        self.assertFalse(self.guard.exists())
+        self.assertTrue((old / self.guard.name).is_dir())
 
     @unittest.skipIf(os.name == "nt", "Windows pins parent; prevention tested separately")
     def test_parent_swap_before_release_preserves_both_guards(self):
@@ -131,8 +156,10 @@ class MutexTests(unittest.TestCase):
                 with self.assertRaises(OSError):
                     self.parent.rename(moved)
                 attempted.append(True)
+            if "_native" in kwargs:
+                return kwargs["_native"]()
             return original(path, *args, **kwargs)
-        with patch.object(Path, "mkdir", mkdir):
+        with self.intercept_guard_mkdir(mkdir):
             with bab.file_lock(self.lock):
                 with self.assertRaises(OSError):
                     self.parent.rename(moved)
