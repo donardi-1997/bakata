@@ -29,3 +29,7 @@ Operator terminal evidence: 10/10 checks PASS. Import, export, publish and recon
 ## Under-lock regression validation
 
 Exact candidate dcb5c529865968a4dcdf339aada7c48a795abae4: operator Windows 30 PASS, 1 SKIP (symlink creation unavailable), 7.468s; WSL 31 PASS, 3.013s. Both review-change regressions and threaded import passed. Cross-OS stress on this new SHA and import path substitution regression remain pending.
+
+## Import substitution regression
+
+Exact candidate e9a848e4c37452fe8b627fcf8a17c32f32959041: operator Windows 31 PASS, 1 SKIP (symlink creation unavailable), 6.739s; WSL 32 PASS, 3.110s. All three under-lock regressions passed. Cross-OS stress on this candidate remains pending. Path rechecks mitigate but do not eliminate TOCTOU; trusted local writers and restrictive filesystem ACLs are required.
