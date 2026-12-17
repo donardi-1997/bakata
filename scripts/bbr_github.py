@@ -14,7 +14,7 @@ def _get(endpoint):
     return json.loads(result.stdout)
 
 
-def read_request(repository, issue_number, *, repository_id, author_id, now, get=_get):
+def read_request(repository, issue_number, *, repository_id, author_id, now, get=_get, historical=False):
     """Fetch one explicitly selected issue using the locally authenticated gh CLI.
 
     The caller supplies trusted numeric IDs from local configuration.
@@ -45,7 +45,10 @@ def read_request(repository, issue_number, *, repository_id, author_id, now, get
     if not isinstance(body, str):
         raise ValueError("missing issue body")
     raw = body.encode("utf-8")
-    message, digest = bbr.validate_envelope(raw, now=now)
+    validation_time = bbr.bab.parse_timestamp(issue["created_at"]) if historical else now
+    if validation_time > now:
+        raise ValueError("future issue")
+    message, digest = bbr.validate_envelope(raw, now=validation_time)
     if message["timestamp"] != issue["created_at"]:
         # Creation time is assigned by GitHub, so exact equality is not practical.
         # Permit a bounded pre-publication window instead.
