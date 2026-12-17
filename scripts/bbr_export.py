@@ -6,6 +6,7 @@ from pathlib import Path
 
 import bab
 import bbr_fs
+import bbr_report
 
 
 def validate_export_text(text):
@@ -35,7 +36,9 @@ EXPORT_STATUS = {
 }
 
 
-def prepare_reply(root, *, request_id, reply_id, full_text=False):
+def prepare_reply(root, *, request_id, reply_id, full_text=False, structured=False):
+    if structured and full_text:
+        raise ValueError("conflicting export modes")
     root = bab.validate_root(bbr_fs.check_tree(Path(root)))
     for value in (request_id, reply_id):
         if not isinstance(value, str) or not bab.MESSAGE_ID.fullmatch(value):
@@ -68,6 +71,10 @@ def prepare_reply(root, *, request_id, reply_id, full_text=False):
         "subject": EXPORT_STATUS[reply["type"]][0],
         "content": EXPORT_STATUS[reply["type"]][1],
     }
+    if structured:
+        report = bbr_report.parse_report(reply["content"])
+        payload["subject"] = "Structured report"
+        payload["content"] = json.dumps(report, sort_keys=True, separators=(",", ":"))
     if full_text is True:
         for field, limit in (("subject", 200), ("content", 4000)):
             value = reply[field]
