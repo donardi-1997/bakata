@@ -95,3 +95,71 @@ class RecoveryTests(unittest.TestCase):
         with patch.object(recovery.reconcile,"inspect",side_effect=[observed,dict(observed,status="conflict")]):
             result = self.check("blocked")
         self.assertEqual(result["reason"],"observation-changed")
+
+
+    def approved(self):
+        self.publish()
+        self.stale()
+        return self.check("review-required")["plan_sha256"]
+
+    def test_apply_without_authorization(self):
+        digest = self.approved()
+        before = self.snapshot()
+        with self.assertRaises(ValueError):
+            recovery.apply(self.root,self.raw,digest)
+        self.assertEqual(before,self.snapshot())
+
+    @unittest.skipUnless(sys.platform == "win32","native Windows required")
+    def test_apply_success_and_no_replay(self):
+        digest = self.approved()
+        plan = recovery.preview(self.root,self.raw)["plan"]
+        before = self.snapshot()
+        result = recovery.apply(self.root,self.raw,digest,authorized=True)
+        self.assertEqual(result["status"],"state-repaired")
+        self.assertFalse(result["replay_authorized"])
+        self.assertFalse(result["agent_state_confirmed"])
+        self.assertEqual(bab.read_state(self.root,"A1"),plan["proposed_state"])
+        after = self.snapshot()
+        key = str(self.path.relative_to(self.root))
+        self.assertNotEqual(before.pop(key),after.pop(key))
+        self.assertEqual(before,after)
+        snapshot = self.snapshot()
+        with self.assertRaises(ValueError):
+            recovery.apply(self.root,self.raw,digest,authorized=True)
+        self.assertEqual(snapshot,self.snapshot())
+
+    @unittest.skipUnless(sys.platform == "win32","native Windows required")
+    def test_apply_wrong_digest(self):
+        self.approved()
+        before = self.snapshot()
+        with self.assertRaises(ValueError):
+            recovery.apply(self.root,self.raw,"0"*64,authorized=True)
+        self.assertEqual(before,self.snapshot())
+
+    @unittest.skipUnless(sys.platform == "win32","native Windows required")
+    def test_apply_changed_state(self):
+        digest = self.approved()
+        state = bab.read_state(self.root,"A1")
+        state["updated_at"] = "2001-01-01T00:00:00Z"
+        bab.write_json_atomic(self.path,state)
+        before = self.snapshot()
+        with self.assertRaises(ValueError):
+            recovery.apply(self.root,self.raw,digest,authorized=True)
+        self.assertEqual(before,self.snapshot())
+
+    @unittest.skipUnless(sys.platform == "win32","native Windows required")
+    def test_apply_abandoned_guard(self):
+        digest = self.approved()
+        (self.root/".messages.lock.mutex").mkdir()
+        before = self.snapshot()
+        with self.assertRaises(ValueError):
+            recovery.apply(self.root,self.raw,digest,authorized=True)
+        self.assertEqual(before,self.snapshot())
+
+    @unittest.skipIf(sys.platform == "win32","non-Windows rejection")
+    def test_apply_non_windows(self):
+        digest = self.approved()
+        before = self.snapshot()
+        with self.assertRaises(ValueError):
+            recovery.apply(self.root,self.raw,digest,authorized=True)
+        self.assertEqual(before,self.snapshot())
