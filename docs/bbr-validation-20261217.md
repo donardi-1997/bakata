@@ -51,3 +51,7 @@ Operator supplied terminal output for detached HEAD `169f927d9a8cc1be8404bd83c3d
 ## BBR-55 cross-OS revalidation
 
 Operator terminal output following BBR-54 checkout of `169f927d9a8cc1be8404bd83c3db0fd61ddcedbb`: `py -3 scripts/bbr_cross_os_probe.py` reported 20/20 import and 20/20 publish rounds, final PASS 40/40. Synthetic concurrency evidence only; actual ACL and operational identity remain unverified. No Full CI.
+
+## BBR-56–59 native Windows ACL evidence
+
+Operator synthetic directory: original probe blocked on ancestor drive root Authenticated Users CreateDirectories only. Candidate `a310937dfc9de8b585926eceed10c486834bd281` passed five-path preflight, rejected explicit Modify grant to Authenticated Users on synthetic policy, and passed after original ACL restoration. No system or operational BAB ACL changes reported. This is bounded evidence, not a complete effective-access audit. Independent review and BCI remain pending.
