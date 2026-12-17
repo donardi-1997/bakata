@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from test_bbr_github import TransportTests
+import test_bbr_github
 import bab
 import bbr
 import bbr_publish
@@ -18,7 +18,7 @@ class PublicationTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         bab.init_bus(self.root, agents=["A0", "A2"])
-        self.fixture = TransportTests()
+        self.fixture = test_bbr_github.TransportTests()
         self.fixture.setUp()
         self.remote = self.fixture.read()
         self.request = self.remote["message"]
@@ -90,6 +90,25 @@ class PublicationTests(unittest.TestCase):
         self.publish()
         self.comments.append(dict(self.comments[0], id=790))
         self.assertEqual(self.reconcile()["status"], "reconciliation-required")
+
+    def test_invalid_post_id(self):
+        def invalid(endpoint, body):
+            return dict(self.post(endpoint, body), id=-2)
+        with self.assertRaises(ValueError):
+            self.publish(post=invalid)
+        self.assertEqual(self.publish()["status"], "reconciliation-required")
+
+    def test_null_post(self):
+        with self.assertRaises(ValueError):
+            self.publish(post=lambda endpoint, body: None)
+        self.assertEqual(self.publish()["status"], "reconciliation-required")
+
+    def test_wrong_publisher_custody(self):
+        self.publish()
+        with self.assertRaises(ValueError):
+            bbr_reconcile.reconcile(
+                self.root, repository="example/bus", repository_id=123,
+                reply_id=self.reply["id"], publisher_id=999, get=self.get)
 
     def test_wrong_remote_author(self):
         self.publish()
