@@ -55,3 +55,7 @@ Operator terminal output following BBR-54 checkout of `169f927d9a8cc1be8404bd83c
 ## BBR-56–59 native Windows ACL evidence
 
 Operator synthetic directory: original probe blocked on ancestor drive root Authenticated Users CreateDirectories only. Candidate `a310937dfc9de8b585926eceed10c486834bd281` passed five-path preflight, rejected explicit Modify grant to Authenticated Users on synthetic policy, and passed after original ACL restoration. No system or operational BAB ACL changes reported. This is bounded evidence, not a complete effective-access audit. Independent review and BCI remain pending.
+
+## BBR-60–64 integrated BCI evidence
+
+Initial Windows fast at 187d2886 failed parallel/topology digest checks. Exact workflow comparison preserved base content except two identical BBR step insertions; manifest reconciled at `753328eeca819cac9e3f5d6ca68f8ed98231bca9` (87 to 88 required steps). Operator reported parallel 13/13, topology 5/5, contract check PASS, eight parallel and eight serial lanes. Full local fast exit 0: BBR 40 pass/3 skip, general BCI 66 modules pass/5 skip/0 fail, dependencies, security inventory, parallel contract, design, header CSS and both compose configs passed. Legacy security exceptions remain NO-GO for migration. Independent audit and Full CI pending; no operational authorization.
