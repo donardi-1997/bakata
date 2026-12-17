@@ -23,6 +23,9 @@ class SecurityTests(unittest.TestCase):
             guard = patch.object(bbr_identity, 'verify_windows_acl')
             guard.start()
             self.addCleanup(guard.stop)
+        platform_guard = patch.object(bbr_identity, 'is_wsl', return_value=False)
+        platform_guard.start()
+        self.addCleanup(platform_guard.stop)
         self.policy = dict(repository="example/bus", repository_id=123,
                            author_id=456, publisher_id=789)
 
@@ -38,6 +41,13 @@ class SecurityTests(unittest.TestCase):
                      {"id": 789, "type": "Bot"}):
             with self.assertRaises(ValueError):
                 bbr_identity.authenticate(policy, lambda _: user)
+
+    @unittest.skipIf(os.name == "nt", "WSL branch requires POSIX")
+    def test_wsl_policy_blocked_before_read(self):
+        with patch.object(bbr_identity, "is_wsl", return_value=True):
+            with self.assertRaisesRegex(ValueError, "WSL identity operation unsupported"):
+                bbr_identity.load_policy(self.root)
+        self.assertFalse((self.root / "bbr-policy.json").exists())
 
     def test_policy_hardlink_rejected(self):
         path = self.root / "bbr-policy.json"
