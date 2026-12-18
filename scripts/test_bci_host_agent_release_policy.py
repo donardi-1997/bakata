@@ -21,6 +21,7 @@ ACCOUNT = broker.ACCOUNT
 HOST = broker.HOST_ID
 PREFIX = "observability/host-agent/" + HOST + "/"
 DISPATCHER = load("iam/bakata-prod-dispatcher.proposed.json")
+PULL_BROKER = load("iam/bakata-control-pull-session-broker.proposed.json")
 APPROVAL = load("iam/bakata-control-host-pull-approval.proposed.json")
 CLOSEOUT = load("iam/bakata-prod-closeout.proposed.json")
 SSM_SENDER = load("iam/bakata-prod-execution.proposed.json")
@@ -73,17 +74,20 @@ def condition_matches(op, expected, actual):
 
 
 def matches(statement, action, resource, context):
-    if "Action" not in statement or "NotAction" in statement or "NotResource" in statement:
-        raise AssertionError("Unmodeled IAM statement")
     principal = statement.get("Principal", "*")
     if principal != "*" and principal != {"AWS": context.get("aws:principalarn")}:
         return False
-    if not any(fnmatch.fnmatchcase(action.lower(), pattern.lower())
-               for pattern in many(statement["Action"])):
+    actions = statement.get("Action", statement.get("NotAction"))
+    action_match = any(fnmatch.fnmatchcase(action.lower(), pattern.lower())
+                       for pattern in many(actions))
+    if action_match == ("NotAction" in statement):
         return False
-    if "Resource" in statement and not any(fnmatch.fnmatchcase(resource, arn_pattern(pattern))
-                                           for pattern in many(statement["Resource"])):
-        return False
+    resources = statement.get("Resource", statement.get("NotResource"))
+    if resources is not None:
+        resource_match = any(fnmatch.fnmatchcase(resource, arn_pattern(pattern))
+                             for pattern in many(resources))
+        if resource_match == ("NotResource" in statement):
+            return False
     return all(condition_matches(op, expected, context.get(key.lower()))
                for op, terms in statement.get("Condition", {}).items()
                for key, expected in terms.items())
@@ -261,7 +265,8 @@ class ReleasePolicyTests(unittest.TestCase):
         artifact = BUCKET_ARN + "/" + PREFIX + "artifacts/composite.zip"
         approval = BUCKET_ARN + "/" + PREFIX + "approvals/operation.json"
         slot_tags = SLOT_WRITER["session_tags"]
-        projection = [DISPATCHER["inline_policy"], SLOT_WRITER["inline_policy"]]
+        projection = [DISPATCHER["inline_policy"], SLOT_WRITER["inline_policy"],
+                      SLOT_WRITER["identity_fence_policy"]]
         create = {"s3:if-none-match": "*", "s3:x-amz-server-side-encryption": "AES256"}
         for obj in (slot, artifact):
             self.assertEqual(self.cas(DISPATCHER["role_arn"], *projection, resource=obj,
@@ -281,7 +286,7 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertEqual(self.cas(APPROVAL["role_arn"], APPROVAL["inline_policy"],
                                   resource=approval), "explicitDeny")
 
-    def test_cfn_preserves_approved_guards_and_requires_ledger_cas(self):
+    def test_cfn_preserves_approved_guards_and_requires_ledger_create_or_cas(self):
         approved = load("iam/bakata-host-agent-bucket-guards.approved.json")
         for statement in approved["Statement"]:
             self.assertIn(statement, BASE_BUCKET_POLICY["Statement"])
@@ -289,10 +294,84 @@ class ReleasePolicyTests(unittest.TestCase):
         role = CLOSEOUT["role_arn"]
         policy = CLOSEOUT["inline_policy"]
         self.assertEqual(self.cas(role, policy, resource=ledger), "allowed")
-        for condition in ({}, {"s3:if-none-match": "*"}, {"s3:if-match": "*"},
+        create = {"s3:x-amz-server-side-encryption": "AES256", "s3:if-none-match": "*"}
+        self.assertEqual(self.cas(role, policy, resource=ledger, headers=create), "allowed")
+        self.assertEqual(self.cas(DISPATCHER["role_arn"], DISPATCHER["inline_policy"],
+                                  resource=ledger, headers=create), "explicitDeny")
+        for condition in ({}, {"s3:if-none-match": CAS_ETAG}, {"s3:if-match": "*"},
                           {"s3:if-match": CAS_ETAG, "s3:if-none-match": "*"}):
             self.assertEqual(self.cas(role, policy, resource=ledger, headers={
                 "s3:x-amz-server-side-encryption": "AES256", **condition}), "explicitDeny")
+
+    def test_control_broker_is_the_only_issuer_of_tagged_dispatcher_sessions(self):
+        role = DISPATCHER["role_arn"]
+        trust = DISPATCHER["trust_policy"]
+        issuer = PULL_BROKER["inline_policy"]
+        legacy = "arn:aws:iam::765761474007:role/BakataReleaseProductionDeploy"
+        for purpose in PULL_BROKER["session_policy_documents"]:
+            context = {"aws:PrincipalArn": PULL_BROKER["role_arn"],
+                       "lambda:SourceFunctionArn": PULL_BROKER["function_arn"],
+                       "aws:TagKeys": ["bakata:purpose"], "aws:RequestTag/bakata:purpose": purpose}
+            for action in ("sts:AssumeRole", "sts:TagSession"):
+                request = dict(action=action, resource=role)
+                self.assertEqual(decision(trust, context=context, **request), "allowed")
+                self.assertEqual(decision(issuer, context=context, **request), "allowed")
+                for changes in ({"aws:TagKeys": ["bakata:purpose", "other"]},
+                                {"aws:RequestTag/bakata:purpose": "wrong"},
+                                {"sts:TransitiveTagKeys": ["bakata:purpose"]}):
+                    spoofed = dict(context, **changes)
+                    self.assertEqual(decision(trust, context=spoofed, **request), "implicitDeny")
+                    self.assertEqual(decision(issuer, context=spoofed, **request), "implicitDeny")
+                self.assertEqual(decision(trust, context=dict(
+                    context, **{"aws:PrincipalArn": legacy}), **request), "implicitDeny")
+                self.assertEqual(decision(issuer, context=dict(
+                    context, **{"lambda:SourceFunctionArn": "wrong"}), **request), "implicitDeny")
+        request = dict(action="sts:AssumeRole", resource=role)
+        self.assertEqual(decision(trust, context={"aws:PrincipalArn": legacy}, **request), "allowed")
+        self.assertEqual(decision(trust, context={
+            "aws:PrincipalArn": legacy, "aws:PrincipalTag/bakata:purpose": "release-pull-slot-writer"
+        }, **request), "implicitDeny")
+
+    def test_slot_writer_cannot_poison_history_even_without_sts_session_policy(self):
+        role = DISPATCHER["role_arn"]
+        base = DISPATCHER["inline_policy"]
+        identities = (base, SLOT_WRITER["inline_policy"], SLOT_WRITER["identity_fence_policy"])
+        history = BUCKET_ARN + "/observability/releases/production/dispatch-history/pin.json"
+        headers = {"s3:if-none-match": "*", "s3:x-amz-server-side-encryption": "AES256"}
+        tags = SLOT_WRITER["session_tags"]
+        self.assertEqual(self.cas(role, base, tags=tags, resource=history, headers=headers),
+                         "allowed")
+        session_policy = SLOT_WRITER["session_policy"]
+        self.assertLessEqual(len(json.dumps(session_policy, separators=(",", ":"))), 2048)
+        for session in (None, session_policy):
+            self.assertEqual(self.cas(role, *identities, tags=tags, session=session,
+                                      resource=history, headers=headers), "explicitDeny")
+            context = s3_context(role, tags)
+            self.assertEqual(s3_decision(identities, "s3:GetObjectVersion", history,
+                                         context, session=session), "explicitDeny")
+            self.assertEqual(s3_decision(identities, "s3:ListBucketVersions", BUCKET_ARN,
+                                         dict(context, **{"s3:prefix": broker.install.LATCH_KEY,
+                                                          "s3:max-keys": "1"}),
+                                         session=session), "explicitDeny")
+            self.assertEqual(decision(*identities, action="sts:AssumeRole", resource=role,
+                                      context=context), "explicitDeny")
+
+    def test_closeout_can_read_only_pinned_pull_inputs_and_list_receipt_versions(self):
+        policy = CLOSEOUT["inline_policy"]
+        context = s3_context(CLOSEOUT["role_arn"])
+        for key in (broker.install.LATCH_KEY, "observability/releases/production/requests/op.json",
+                    PREFIX + "slot.json", PREFIX + "approvals/op.json",
+                    PREFIX + "claims/op.json", PREFIX + "receipts/op.json"):
+            resource = BUCKET_ARN + "/" + key
+            self.assertEqual(s3_decision((policy,), "s3:GetObjectVersion", resource, context),
+                             "allowed")
+            self.assertEqual(self.cas(CLOSEOUT["role_arn"], policy, resource=resource), "explicitDeny")
+        for prefix, maximum, expected in ((PREFIX + "receipts/op.json", "2", "allowed"),
+                                           (PREFIX + "claims/op.json", "2", "implicitDeny"),
+                                           (PREFIX + "receipts/op.json", "3", "implicitDeny")):
+            self.assertEqual(s3_decision((policy,), "s3:ListBucketVersions", BUCKET_ARN,
+                                         dict(context, **{"s3:prefix": prefix, "s3:max-keys": maximum})),
+                             expected)
 
     def test_real_broker_tags_meet_both_sts_identity_and_destination_trust(self):
         rollout = BROKER["tagged_sts_rollout"]
