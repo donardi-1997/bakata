@@ -219,8 +219,20 @@ def serve(root, *, state, launch, stop, passes, sleep,
             if stopped or index + 1 == passes:
                 break
             sleep(interval)
+        completed = []
         for future in list(in_flight):
-            collect(future)
+            completed.append(collect(future))
+        # Flush final replies after normal bounded drain, never on explicit stop.
+        if not stopped and not stop():
+            try:
+                prepared = prepare() if prepare is not None else None
+                outcome = publish(prepared) if publish is not None else None
+                published = outcome.get("results", []) if isinstance(outcome, dict) else []
+                if record is not None:
+                    record({"status": "drained", "scan": prepared or {"results": []},
+                            "results": (completed + published)[:200]})
+            except Exception as exc:
+                stage_errors.append({"stage": "drain", "error": type(exc).__name__})
     return {"status": "stopped" if stopped else "bounded",
             "passes": passes_run, "launched": launched,
             "launched_count": len(launched), "errors": errors,
