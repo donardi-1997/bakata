@@ -37,6 +37,7 @@ cross-checked for consistency and never written.
 Nothing here talks to SSM: no SSM client is constructed, imported or called on
 this path; the fixed installer owns the production transaction.
 """
+import contextlib
 import datetime as dt
 from dataclasses import dataclass
 import hashlib
@@ -119,6 +120,7 @@ BLOCKED_REASONS = frozenset((
     "operations-changed", "operations-lock-busy",
     "operations-lock-unavailable", "parameters-invalid",
     "predecessor-changed", "predecessor-unverified",
+    "reconciliation-unverified",
     "release-pin-conflict", "release-selection-ambiguous",
     "release-verify-failed", "releases-root-unverified"))
 FAILED_REASONS = frozenset((
@@ -153,9 +155,12 @@ class InstallBlocked(stage.StageBlocked):
 class InstallFailed(stage.StageFailed):
     """The fixed installer ran but its outcome could not be sealed as success."""
 
-    def __init__(self, reason, *, executed=True):
+    def __init__(self, reason, *, executed=True, reconciliation=None):
         super().__init__(reason)
         self.executed = executed
+        # Local-only diagnostic of the best-effort journal reconciliation that
+        # followed the failure; it never changes the sealed outcome.
+        self.reconciliation = reconciliation
 
 
 class LatchBlocked(RuntimeError):
@@ -477,6 +482,37 @@ def _check_executable(path, owner_uid):
         raise InstallBlocked("install-unavailable") from None
 
 
+# Journal states that an interrupted installer leaves mid-transaction and that
+# ``bakata_prod_release_executor.recover`` knows how to roll back. A journal
+# already in ``reconciliation-required`` is *not* in this set: ``recover()``
+# only rewrites it unchanged, so the Host refuses instead of pretending.
+RECONCILABLE_JOURNAL_STATES = frozenset(("switching", "verifying"))
+
+
+def _pointer(path):
+    """Observe the current pointer: (absent|link|invalid, target or None)."""
+    path = Path(path)
+    try:
+        if path.is_symlink():
+            return "link", str(Path(os.readlink(path)))
+        if path.exists():
+            return "invalid", None
+    except OSError:
+        return "invalid", None
+    return "absent", None
+
+
+def _same_path(left, right):
+    if not isinstance(left, str) or not isinstance(right, (str, Path)):
+        return False
+    if os.path.normpath(left) == os.path.normpath(str(right)):
+        return True
+    try:
+        return Path(left).resolve() == Path(right).resolve()
+    except (OSError, RuntimeError):
+        return False
+
+
 class InstallExecutor:
     """One fixed privileged install after the pull claim is durably owned."""
 
@@ -488,7 +524,8 @@ class InstallExecutor:
                  utcnow=_utcnow, fsync_dir=None, read_current=None,
                  custody_uid=0, operations_lock=None, journal_block=None,
                  activation_state=None, verify_backup=None,
-                 activation_path=stage.ACTIVATION):
+                 activation_path=stage.ACTIVATION, recover=None, pointer=None,
+                 runtime_apply=None, smoke=None, auto_reconcile=True):
         if not envelope._matches(host_id, envelope.HOST_ID):
             raise ValueError("invalid-host-id")
         if type(timeout) is not int or not 0 < timeout <= MAX_INSTALL_SECONDS:
@@ -514,6 +551,14 @@ class InstallExecutor:
         self._activation_state = activation_state
         self._verify_backup = verify_backup
         self.activation_path = Path(activation_path)
+        # Reconciliation seams (never chosen by an operation payload). The
+        # Host ships no runtime adapter: without ``runtime_apply``/``smoke`` a
+        # runtime-required journal is refused as undeterminable.
+        self._recover = recover
+        self._pointer = pointer or _pointer
+        self._recover_runtime_apply = runtime_apply
+        self._recover_smoke = smoke
+        self.auto_reconcile = bool(auto_reconcile)
 
     @property
     def latch(self):
@@ -754,24 +799,32 @@ class InstallExecutor:
         try:
             result = self.runner(argv, self.timeout)
         except subprocess.TimeoutExpired:
-            # The installer may have mutated: never seal a False.
-            raise InstallFailed("install-timeout", executed=None) from None
+            # The installer may have mutated: never seal a False. The child
+            # is already killed, so a mid-transaction journal is abandoned.
+            raise InstallFailed(
+                "install-timeout", executed=None,
+                reconciliation=self._reconcile_after(prepared)) from None
         except OSError:
             # Preflight passed, but the latch is already fenced. The caller
             # must reconcile this generation even if exec failed to start.
             raise InstallBlocked("latch-reconciliation-required") from None
         returncode = getattr(result, "returncode", None)
         if type(returncode) is not int:
-            raise InstallFailed("installer-output-invalid", executed=None)
+            raise InstallFailed(
+                "installer-output-invalid", executed=None,
+                reconciliation=self._reconcile_after(prepared))
         journal = self._journal_state(prepared.custody)
         if returncode != 0:
             if journal == "succeeded":
                 raise InstallFailed("installation-outcome-mismatch",
                                     executed=True)
-            raise InstallFailed("install-failed", executed=True)
+            raise InstallFailed(
+                "install-failed", executed=True,
+                reconciliation=self._reconcile_after(prepared))
         if journal != "succeeded":
-            raise InstallFailed("installation-journal-mismatch",
-                                executed=True)
+            raise InstallFailed(
+                "installation-journal-mismatch", executed=True,
+                reconciliation=self._reconcile_after(prepared))
         installer = self._installer_receipt(
             getattr(result, "stdout", b""), params)
         if self._current_release(prepared) != prepared.release.name:
@@ -791,6 +844,159 @@ class InstallExecutor:
         if not isinstance(value, str) or not stage.JOURNAL_STATE.fullmatch(value):
             return "invalid"
         return value
+
+    # -- reconciliation (journal/marker left by an interrupted install) ----
+
+    def reconcile(self, *, expect_release=None):
+        """Reconcile an abandoned install transaction; never re-installs.
+
+        Reuses ``bakata_prod_release_executor.recover`` under the shared
+        operations lock (the fixed installer holds the same lock for its whole
+        transaction, so a marker or mid-transaction journal seen here is
+        abandoned). It never invokes the installer, never reads or consumes a
+        correlation, and never touches the dispatch latch: the CID stays
+        burned and Control owns closeout.
+
+        Fail-closed: the journal must be ``switching``/``verifying`` with a
+        pointer that is exactly the journal's target or previous, and the
+        post-state must be ``rolled-back`` with the pointer on ``previous``;
+        any other state (``reconciliation-required`` included, which
+        ``recover()`` cannot clear), a runtime transaction without a reviewed
+        adapter, a marker without a journal, or any ambiguity raises
+        ``InstallBlocked("reconciliation-unverified")`` and leaves the journal
+        and marker blocking. Returns a closed, sanitized dict.
+        """
+        binding = self._binding()
+        custody = self._custody(binding)
+        try:
+            with custody._operations_guard():
+                return self._reconcile_locked(custody, binding, expect_release)
+        except InstallBlocked:
+            raise
+        except stage.StageError as exc:
+            raise self._prepare_failure(exc) from None
+        except Exception:
+            raise InstallBlocked("reconciliation-unverified") from None
+
+    def _reconcile_after(self, prepared):
+        """Best-effort reconciliation after this pull's own failed install.
+
+        Only a journal this very release left mid-transaction is acted on; a
+        refusal or any error is reported locally and never alters (or
+        replaces) the failure that is sealed in the receipt.
+        """
+        if not self.auto_reconcile:
+            return None
+        try:
+            if self._journal_state(prepared.custody) not in \
+                    RECONCILABLE_JOURNAL_STATES:
+                return None
+            return self.reconcile(expect_release=prepared.release)
+        except InstallBlocked as exc:
+            return {"state": "blocked", "reason": str(exc)}
+        except Exception:
+            return {"state": "blocked", "reason": "reconciliation-unverified"}
+
+    @staticmethod
+    def _marker_kind(marker):
+        try:
+            if marker.is_symlink():
+                return "invalid"
+            if not marker.exists():
+                return "absent"
+            return "file" if marker.is_file() else "invalid"
+        except OSError:
+            return "invalid"
+
+    def _remove_marker(self, marker):
+        try:
+            marker.unlink()
+        except FileNotFoundError:
+            return
+        except OSError:
+            raise InstallBlocked("reconciliation-unverified") from None
+        try:
+            (self._fsync_dir or stage._fsync_directory)(marker.parent)
+        except OSError:
+            raise InstallBlocked("reconciliation-unverified") from None
+
+    def _pointer_matches(self, current, expected):
+        kind, observed = self._pointer(current)
+        if expected is None:
+            return kind == "absent"
+        return (kind == "link" and isinstance(expected, str)
+                and observed == str(Path(expected)))
+
+    def _reconcile_locked(self, custody, binding, expect_release):
+        refused = InstallBlocked("reconciliation-unverified")
+        try:
+            import bakata_prod_release_executor as executor
+        except Exception:
+            raise refused from None
+        recover_fn = self._recover or executor.recover
+        marker = binding.coordination["installation_marker"]
+        current = binding.coordination["current_pointer"]
+        journal_path = custody.journal_path
+        marker_kind = self._marker_kind(marker)
+        if marker_kind == "invalid":
+            raise refused
+        try:
+            row = executor.read_journal(journal_path)
+        except Exception:
+            raise refused from None
+        if row is None:
+            # A marker with no journal has no evidence to reconcile against.
+            if marker_kind != "absent":
+                raise refused
+            return {"state": "clean", "journal": "absent", "marker": "absent"}
+        if type(row) is not dict:
+            raise refused
+        name = row.get("state")
+        target, previous = row.get("target"), row.get("previous")
+        if name in ("succeeded", "rolled-back"):
+            if marker_kind == "absent":
+                return {"state": "clean", "journal": name, "marker": "absent"}
+            # Settled journal with a stale marker: the installer cannot be
+            # running (it holds this lock), but only drop the marker when the
+            # pointer proves the journal's own outcome.
+            if not self._pointer_matches(
+                    current, target if name == "succeeded" else previous):
+                raise refused
+            self._remove_marker(marker)
+            return {"state": "reconciled", "journal": name, "marker": "removed"}
+        if name not in RECONCILABLE_JOURNAL_STATES or not isinstance(target, str):
+            raise refused
+        if expect_release is not None and not _same_path(target, expect_release):
+            raise refused
+        runtime = self._recover_runtime_apply
+        if row.get("runtime_required") and runtime is None:
+            raise refused
+        kind, observed = self._pointer(current)
+        determinable = (
+            (kind == "link" and isinstance(previous, str)
+             and observed in (target, str(Path(previous))))
+            or (kind == "absent" and previous is None))
+        if not determinable:
+            raise refused
+        options = {"current": Path(current), "journal": Path(journal_path),
+                   "smoke": self._recover_smoke, "runtime_apply": runtime}
+        if runtime is not None:
+            # This method already holds the one real lock.
+            options.update(lock_factory=contextlib.nullcontext, marker=marker)
+        try:
+            result = recover_fn(**options)
+            after = executor.read_journal(journal_path)
+        except Exception:
+            raise refused from None
+        if (type(result) is not dict or result.get("state") != "rolled-back"
+                or type(after) is not dict or after.get("state") != "rolled-back"
+                or not self._pointer_matches(current, previous)):
+            raise refused
+        self._remove_marker(marker)
+        return {"state": "reconciled", "journal": "rolled-back",
+                "scope": result.get("recovery_scope", "unverified"),
+                "marker": "removed" if marker_kind != "absent" else "absent",
+                "commercial_recovery_verified": False}
 
     def _installer_receipt(self, raw, params):
         if isinstance(raw, str):
