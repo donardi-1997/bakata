@@ -248,7 +248,83 @@ cuarentena, journal y custodia son evidencia y barrera anti-replay (runbook
 §2.7). Rollback ≠ reenvío: una operación marcada se reconcilia por
 observación, no se re-ejecuta.
 
-### 1.10 Límites de la instalación
+### 1.10 Pasos de instalación con criterio PASS/FAIL
+
+La instalación (bloque **AE-1**, §4) es **inerte**: instala ficheros y
+verifica; no habilita anchor/perfil ni arranca nada. El arranque de §1.6 es
+otro límite (AE-2). Cada paso registra hora UTC, usuario y salida saneada;
+un FAIL detiene el procedimiento (§1.12) y no se continúa «para ver».
+
+| Paso | Acción | PASS | FAIL |
+|---|---|---|---|
+| I-0 | Confirmar P-1…P-10 y que el host es el sandbox autorizado (`host_id`, SHA, ventana UTC) | Registro de acto firmado; `git rev-parse HEAD`/manifiesto = SHA autorizado; `identity.json` = `host_id` del acto | Cualquier prerrequisito ausente, host o SHA distintos, ventana vencida |
+| I-1 | Estado inicial: ninguna unit `bakata-host-agent-*` presente o activa; `/var/lib/bakata/host-agent*` sin high-water; copia con hash de lo preexistente | `systemctl list-unit-files 'bakata-host-agent*'` vacío (o solo lo registrado y reversible); inventario con hashes guardado | Unit activa o estado local no previsto; sin copia de lo que se va a reemplazar |
+| I-2 | Directorios, `broker.json`, `base-signer.json`, PKI y marcador `provisioned` (§1.4) | `stat` = modos/propietarios de §1.7; `broker.json` 0600 root exacto; sin ternas ni claves en Git; ARNs sustituidos = readbacks aprobados | Modo/propietario distinto, plantilla con `${…}` sin sustituir, clave privada fuera del host o en el diff |
+| I-3 | Instalar las 7 units (§1.5) con `install -m 0644 -o root -g root` | Cada fichero con hash = árbol de paquete verificado; `bakata-host-agent@.service` ausente de `/etc/systemd/system` | Hash distinto, unit combinada instalada, fichero con otro modo |
+| I-4 | `systemd-analyze verify` unit a unit y luego global | Salida vacía y rc 0 para las 7 units | Cualquier aviso o rc ≠ 0; verificación omitida |
+| I-5 | `systemctl daemon-reload` y `systemctl cat` (§1.8) | `cat` coincide byte a byte con el fichero instalado; ninguna unit `enabled`/`active` | Diferencia, unit habilitada o arrancada |
+| I-6 | `systemd-analyze security` (§1.8) como evidencia, no como umbral | Exposición registrada por unit y comparada con la propuesta; sin regresión respecto al candidato | Cambio de endurecimiento no justificado respecto al fichero revisado |
+| I-7 | Permisos efectivos (§1.7): `namei -l`, `stat`, los seis `test ! -r/-w` | Todos los negativos pasan; directorios y ficheros exactos | Cualquier lectura/escritura cruzada posible |
+| I-8 | `host_agent_cli.py status` offline y `provisioned` presente | `status` sin red ni credenciales; `--legacy-manual` rechazado (`provisioned_host_detected`) | `status` toca red/SSO/IMDS; `--legacy-manual` aceptado con el marcador |
+| I-9 | Ensayo de reversión (§1.9) sobre la instalación y reinstalación | Estado final = I-1 salvo `/var/lib/bakata/host-agent*` intacto; reinstalación reproduce los hashes de I-3 | Reversión parcial, estado local borrado, hash distinto tras reinstalar |
+| I-10 | Cierre del bloque: bundle y firma de persona distinta de quien instaló | Tabla I-0…I-9 firmada con hashes y UTC | Bundle incompleto o firmado por quien ejecutó |
+
+Resultado final del bloque: **«unidades instaladas e inertes en ⟨sandbox⟩ con
+⟨SHA⟩»**. Nada más. No es «broker acreditado», ni A-2, ni A-12.
+
+### 1.11 Pruebas a ejecutar
+
+Fuera del host, sin red, en el checkout del SHA exacto (el ejecutor del
+bloque, no este documento, las lanza):
+
+```bash
+python scripts/bci.py fast
+python -m unittest discover -s scripts -p "test_bci_host_agent*.py" -v
+python scripts/bakata_hostagent_package.py verify --artifact "$ARTIFACT" \
+  --manifest "$MANIFEST" --sha256 "$MANIFEST_SHA256" --source-commit "$SHA"   # runbook §2.8
+```
+
+Todas deben terminar en verde; un `skip` honesto (p. ej. los tests de broker que
+exigen `posix` o euid 0) se registra como «no ejecutado», no como PASS. Full CI
+del SHA exacto (`python scripts/bci.py full`) es obligatorio antes de P-1.
+
+Pruebas **en el host** (límite AE-1, solo lectura y verificación):
+
+| Prueba | Qué demuestra | Qué no demuestra |
+|---|---|---|
+| `systemd-analyze verify` y `cat` | Sintaxis, dependencias y bytes de las units | Comportamiento en ejecución |
+| `systemd-analyze security` | Superficie systemd declarada | Aislamiento efectivo de la sesión STS |
+| Negativos de permiso (§1.7) | Separación de usuarios y custodia por ficheros | Autorización por `SO_PEERCRED` del broker |
+| `status` offline y rechazo de `--legacy-manual` | Modo aprovisionado y ausencia de red | Identidad STS real |
+| Ensayo de reversión (I-9) | Que se puede retirar sin perder evidencia | Recuperación en un incidente |
+
+Pruebas que **no** pertenecen a AE-1 y se recogen después: peer-negativos del
+broker con arnés revisado y emisión de sesión real (AE-S, smoke de identidad);
+A-2 vivo y SSM==0 (AE-2); install/rollback/closeout reales (AE-3…AE-5).
+
+### 1.12 Criterios STOP de la instalación
+
+Parar, no avanzar al paso siguiente, conservar la evidencia y registrar el
+motivo si ocurre cualquiera de estos:
+
+1. Falta cualquier prerrequisito P-1…P-10, o el SHA/host/ventana no coincide con
+   el acto firmado.
+2. Full CI del SHA exacto no verde o paquete no reproducible/sin `--sha256`
+   cotejado por canal confiable.
+3. `systemd-analyze verify` con aviso o rc ≠ 0; unit instalada ≠ árbol de paquete.
+4. Instalación de `bakata-host-agent@.service` o habilitación/arranque de
+   cualquier unit durante AE-1.
+5. Modo o propietario distinto en `broker.json`, claves, `credentials-*.json`,
+   directorios de estado o señal; cualquier negativo de lectura/escritura que
+   pase como permitido.
+6. Cualquier uso de SSO/SSM/IMDS, credencial de operador o red AWS durante AE-1.
+7. Clave privada, terna, secreto o identificador de cliente en Git o en el diff.
+8. Estado local (`/var/lib/bakata/host-agent*`) no vacío de forma inesperada, o
+   intención de borrarlo.
+9. Reversión no ensayable o que pierde evidencia/high-water.
+10. Ejecutor y firmante del bundle son la misma persona.
+
+### 1.13 Límites de la instalación
 
 Una instalación correcta **no** prueba la imposición efectiva de la `Policy`
 por Roles Anywhere/STS, ni A-2, ni A-5, ni A-12, ni el cierre de C8. Solo
@@ -298,6 +374,10 @@ posterior al deploy/closeout, y **no retrofecha** el enmascarado al deploy.
   final ni el implementador del cambio. El acta debe registrar esa separación;
   si Ardi firmase también el acto final, el diseño de la ventana incumpliría
   §5 y deberá rehacerse.
+- Qué falta para levantar el STOP y cerrar C8 (suplente nombrado o excepción
+  ratificada, ensayo con SSM enmascarado, acta, evidencia):
+  `docs/c8-accreditation-plan.md`. Una «excepción» solo existe si el propietario
+  la ratifica por escrito como enmienda del gate de §5; hoy **no existe**.
 
 ### 2.3 Prerrequisitos y gates
 
@@ -375,6 +455,50 @@ al asignarla.
     se borra.
 13. **Acta**: tabla §2.6 firmada por persona distinta de quien ejecutó.
 
+### 2.4.A Cronograma UTC (observe → deploy real → verificación → rollback → closeout)
+
+`T0` es la hora UTC de apertura fijada en el acto. Los desplazamientos son
+**presupuestos propuestos** (salvo los marcados «fijo», que vienen de los
+runbooks) y deben ratificarse con el acto; si una fase excede su presupuesto, es
+STOP, no se prolonga en silencio. Cada marca se escribe en el fichero de marcas
+al asignarla (`date -u +%Y-%m-%dT%H:%M:%SZ`) y se copia al expediente.
+
+| Marca | UTC | Acción | Evidencia | Continuar solo si |
+|---|---|---|---|---|
+| `T_PRE` | antes de `T0` | Comprobar titular **y suplente** vigentes por escrito, RTO ratificado, canal independiente autenticado, dos personas presentes, alcance CloudTrail aprobado | Acto firmado; prueba de canal (sin tocar SSM) | **Suplente nombrado.** Suplente pendiente = **STOP**: no se abre la ventana ni se enmascara |
+| `T_OPEN` | `T0` | Paso 1 de §2.4: reloj, SHA, hashes, estado de SSM, listado `.aws` | `chronyc tracking` ≤5 s; hashes = acto | A12-7 y SHA exacto |
+| `T_MASK` | ≤ `T0`+15 min | Parar y enmascarar SSM; retirar credenciales; tests `! -r` | `is-active`=inactive, `is-enabled`=masked; negativos en verde | A12-1/A12-2; **desde aquí corre el reloj de A12-6** |
+| `T_ARM` | ≤ `T_MASK`+120 s | `.path` activa (`active (waiting)`) **antes** del poller | `systemctl is-active` | Orden `.path` → poller |
+| `T_POLL` | ≤ `T_ARM`+30 s | Arrancar poller; guardar journal | Ciclos `signaled`/`idle` | Poller activo antes del `sleep` |
+| `T_FLOW` | ≥ `T_MASK`+**901 s fijo** y ≥2 ciclos; referencia `T_MASK`+1171 s (≈19,5 min) | Publicar `observe/host-health` aprobada (VersionId+SHA-256) | Slot, aprobación, `T_FLOW - T_MASK > 900 s` | A12-3 |
+| `T_OBS` | ≤ `T_FLOW`+15 min (ready→claim ≤**180 s fijo**) | Ejecución por `.path`; 1 claim, 1 recibo `succeeded`, `deployment_verified=false` | Claim/recibo, journal | A12-4/A12-5; sin arranque manual |
+| `T_SECOND` | ≤ `T_OBS`+5 min | Re-disparo con la misma señal: `skipped/signal-already-consumed` | Journal; conteos sin cambio | Sin segunda ejecución |
+| `T_STAGE` | opcional, ≤ `T_SECOND`+30 min | `observe(n) → stage(n+1) → observe(n+2)` solo si §3.7 cerrado | Conteos 1/1/1; `current` intacto | A12-8; si no, «FAIL por gate» |
+| `T_INSTALL0` | ≥ `T_OBS`; ≤ `T_STAGE`+15 min | Entregar `release.install` exacto con aprobación Ed25519 y arrancar `install@` **una vez** | Aprobación, latch `reconciliation-required` con `command_id: null` | Un solo arranque de `install@` |
+| `T_VERIFY` | ≤ `T_INSTALL0`+30 min | Verificación independiente: journal `succeeded`, `readlink -e /srv/bakata/current`, montajes, runtime, salud, backup/restore, sin cambio comercial | Salidas saneadas + digest | E-INSTALL PASS; si no, ir a `T_RTO0` |
+| `T_RTO0` | tras `T_VERIFY` (o al fallar un paso anterior) | Inicio del reloj de **RTO 60 min**; confirmación de que el canal independiente alcanza el host | Hora de inicio y de acceso | Acceso por canal independiente (propuesta ≤30 min) |
+| `T_ROLLBACK` | ≤ `T_RTO0`+**60 min (RTO)** | Liberación de rollback (`rollback-release-v1`, dos firmas distintas) y sucesor con el release previo; verificar puntero, montajes y salud; terminal `rolled-back` | Objeto de liberación, evidencia de recuperación con digest coincidente, ambas firmas | E-ROLLBACK PASS dentro de RTO; sin reset de latch ni reintento del instalador |
+| `T_CLOSEOUT` | ≤ `T_ROLLBACK`+30 min | Crear una vez `dispatch-closeout/<CID>.json` (AES256, `If-None-Match: *`) del sucesor verificado y proyectar al ledger con `evidence_sha256`; la generación del deploy queda liberada por la liberación de rollback | Closeout, fila de ledger sin `command_id` | E-CLOSEOUT PASS; un cierre existente no se recrea |
+| `T_CLOSE` | ≤ `T0`+3 h (presupuesto total) | Parar `.path`, poller, ejecutor, stage e install; persistir la marca **antes** de reponer SSM | Marca persistida; `is-active`=inactive de todas | A12-1 vigente hasta aquí |
+| `T_RESTORE` | > `T_CLOSE` | `unmask`/`start` de SSM, reposición de credenciales, revocación de las gestionadas | `is-active` SSM | Nunca antes de `T_CLOSE`; eventos SSM de `T_RESTORE` quedan fuera de la ventana |
+| `T_COUNT` | ≥ `T_CLOSE`+15 min (latencia de CloudTrail; propuesta) | `host_agent_a12.py` con SHA revisado; dos exportaciones consecutivas separadas 300 s, hasta cinco | JSON §2.5 con `verdict=PASS`, `stable=true` | 0 atribuibles y 0 sin clasificar en `ssm` y `ssmmessages` |
+| `T_ACTA` | ≥ `T_COUNT` | Tabla §2.6 firmada por persona distinta de quien ejecutó | Acta | Cualquier FAIL/INCIERTO = no acreditado |
+
+Reglas del cronograma:
+
+- **Un solo `T_MASK` y un solo `T_CLOSE`** por ventana; el intervalo contado es
+  `[T_MASK, T_CLOSE]` y no se retoca después.
+- Si se agota el RTO, o falla cualquier paso entre `T_INSTALL0` y `T_CLOSEOUT`,
+  se aplica §2.7 y se restaura SSM por el canal independiente: la ventana
+  queda **no acreditada**, no se «completa» con otro intento sin diagnóstico.
+- Si el propietario prefiere cerrar el deploy como `succeeded-verified` antes de
+  ensayar el rollback, el rollback pasa a ser una operación posterior con CID
+  propio (closeout doc §4.3, caso `succeeded` degradado) y requiere su propio
+  bloque AE-4 y AE-5; no se reutiliza CID, nonce ni operación (§4 de este
+  documento).
+- Mientras el suplente esté pendiente, `T_PRE` falla y ningún paso posterior
+  puede iniciarse. Esto no se salta con «solo observe».
+
 ### 2.5 Evidencia JSON esperada
 
 Todo va al expediente privado fuera de Git; en evidencia compartida solo
@@ -426,9 +550,36 @@ En FAIL la salida puede ser `{"verdict": "FAIL", "reason":
 del colector no autoriza un PASS formal: el comparador revalida ambas fuentes
 en el mismo proceso.
 
+Fichero de marcas (estructura **ilustrativa**, no un esquema versionado en el
+repositorio; valores simulados). El orden y las diferencias son criterios, no
+el formato:
+
+```json
+{
+  "act_id": "⟨ID del acto⟩", "sha": "⟨SHA exacto⟩", "host_id": "⟨sandbox⟩",
+  "marks": {
+    "T_OPEN": "2026-⟨MM-DD⟩T⟨hh:mm:ss⟩Z", "T_MASK": "…", "T_ARM": "…",
+    "T_POLL": "…", "T_FLOW": "…", "T_OBS": "…", "T_INSTALL0": "…",
+    "T_VERIFY": "…", "T_RTO0": "…", "T_ROLLBACK": "…", "T_CLOSEOUT": "…",
+    "T_CLOSE": "…", "T_RESTORE": "…", "T_COUNT": "…"
+  },
+  "derived": {
+    "flow_minus_mask_s": 1171, "rto_elapsed_s": 0,
+    "ready_to_claim_s": 0, "poller_cycles_before_flow": 2
+  },
+  "operator": "⟨ejecutor⟩", "signer": "⟨persona distinta⟩",
+  "titular": "Ardi", "suplente": "⟨PENDIENTE — vacío = STOP⟩"
+}
+```
+
+Reglas: `flow_minus_mask_s > 900`; `rto_elapsed_s ≤ 3600`;
+`ready_to_claim_s ≤ 180`; `poller_cycles_before_flow ≥ 2`; `suplente` no vacío y
+distinto de `signer` y del implementador; `T_CLOSE < T_RESTORE`.
+
 Evidencia adicional del bundle (runbook §3.5 + signer §2):
 
-- fichero de marcas `T_OPEN`, `T_MASK`, `T_FLOW`, `T_CLOSE` (persistido);
+- fichero de marcas `T_OPEN`, `T_MASK`, `T_FLOW`, `T_CLOSE` (persistido) con el
+  resto de marcas del cronograma §2.4.A;
 - `signal.json` y `consumed-signal.json` (identificadores/hashes, sin
   parámetros);
 - slot, aprobación, claim y recibo con VersionId + SHA-256 + ETag y tiempos;
@@ -575,15 +726,73 @@ autoriza y quién ejecuta, verificador, cuenta/región/host y entorno, SHA y
 digest del diff/insumo exacto, CID/operación/epoch si aplica, intervalo UTC y
 rollback autorizado. Un GO de sandbox no se traslada a PROD.
 
-| Grupo | Qué autoriza | Qué NO autoriza | Evidencia de cierre |
-|---|---|---|---|
-| **A. Lectura y documentación** *(vigente hoy)* | Inventario de solo lectura con SSO `bakata` activo y preparación documental | Emitir sesiones STS/PKI, firmar actos reales, cambiar AWS/GitHub/host, escribir S3, despachar, instalar, restaurar, parar/enmascarar SSM | Este documento y capturas de solo lectura |
-| **B. Aprovisionamiento del sandbox** (bloques 3–7) | CA/hoja del broker, anchor **deshabilitado**, perfil deshabilitado, tres roles y trusts, Deny/guards de bucket, helper oficial fijado por hash, configs por servicio, `broker.json`, descriptor base, marcador `provisioned`, instalación de las 7 units en el sandbox | Habilitar anchor/perfil o arrancar servicios; tocar PROD | Readback IAM/ARN/huella; `systemd-analyze verify`; diff revisado |
-| **C. Activación en sandbox** | `enable-trust-anchor`, `enable-profile`, arranque de socket/broker/`.path`/poller y, en su caso, stage/install/executor por entrega autorizada | PROD; `install@` por path/timer | Journal, `systemctl is-active`, permisos efectivos |
-| **D. Ejecución de A-12** | Parar/enmascarar SSM en el sandbox, retirar credenciales, publicar operaciones exactas, ejecutar deploy/rollback/closeout del ensayo, exportar CloudTrail y restaurar | Enmascarar SSM en PROD; usar negativos SSM dentro de la ventana; declarar PASS sin acta | Marcas UTC, exportaciones JSON, tabla §2.6 firmada |
-| **E. Ensayo de recuperación (C8)** | Designar titular/suplente, ratificar RTO, custodiar clave del canal independiente, ensayar rescate en sandbox y lectura en PROD, firmar acta | Cerrar C8 sin acta; saltarse el suplente | Acta firmada, tiempos medidos, revocación de la credencial |
-| **F. Efectos PROD** *(posterior, separado)* | Deploy/rollback/closeout reales en PROD (plan §10) y, al final, enmascarado de SSM PROD (plan §11) | Reutilizar el GO de sandbox | Acta PROD y evidencias §2.5/§11 |
-| **G. Decisiones permanentes** | Ratificar D-1…D-18 (broker) y D-E1…D-E7 (Ed25519/custodia) antes del bloque que las use | Darlas por aprobadas por silencio | Registro de decisión con ID y versión |
+### 4.1 Tabla consolidada por límite de ejecución
+
+Cada fila es **un límite de ejecución propio**: tiene su acto, su alcance
+cerrado, su evidencia y su reversión. Una autorización cubre **solo** su fila;
+el PASS de una fila es precondición de la siguiente, nunca sustituto de su
+autorización. IDs de acto (`ACT-…`) son nombres de trabajo a fijar por el
+propietario.
+
+| Bloque | Límite | Alcance exacto (y qué excluye) | Evidencia de cierre | Reversión | Autorización que lo cubre |
+|---|---|---|---|---|---|
+| **AE-0** *(vigente hoy)* | Lectura y documentación | Inventario de solo lectura (SSO `bakata`) y preparación documental. Excluye STS/PKI, firmas reales, cambios AWS/GitHub/host, S3, despacho, instalación, SSM | Este documento; capturas de solo lectura | No aplica | Instrucción actual del operador; **no concede GO operativo** |
+| **AE-P** *(prerrequisito, otro acto)* | Aprovisionamiento AWS/PKI del sandbox | CA/hoja del broker, anchor y perfil **deshabilitados**, tres roles y trusts, Deny/guards de bucket, helper oficial por hash, configs por servicio. Excluye habilitar anchor/perfil y tocar el host | Readback IAM/ARN/huella; diff revisado | Retirar roles/trusts/perfiles; Deny temporal; epoch ↑ | `ACT-AWS-PROV` (grupo B del expediente; bloques 3–7) |
+| **AE-1** | **Instalar unidades** (inerte) | En el sandbox: directorios, `broker.json`, `base-signer.json`, PKI, marcador `provisioned` y las 7 units; `daemon-reload`; `verify`. **Sin** habilitar anchor/perfil, **sin** arrancar nada, sin AWS/SSM, sin PROD | Tabla I-0…I-10 (§1.10), hashes, `verify`, permisos | §1.9: parar/retirar units con copia hash; el estado local **no** se borra; reinstalación reproducible | `ACT-INSTALL-UNITS`; requiere AE-P con readback y P-1…P-10 |
+| **AE-S** *(smoke previo a la ventana)* | Identidad STS real | Habilitar anchor/perfil, arrancar socket/broker y emitir sesiones de prueba con peer-negativos revisados (Signer §1 / `signer` §1.7). Excluye `.path`/poller/ejecutor, SSM y cualquier operación | Readback de identidad/TTL ≤900 s; negativos del broker con arnés revisado | `disable-profile`, `disable-trust-anchor`, parar socket/broker | `ACT-IDENTITY-SMOKE` (grupo C) |
+| **AE-2** | **Observe A-12** (sandbox) | Dentro de la ventana y **después** de AE-6a: arrancar `.path` y poller, publicar **una** `observe/host-health` aprobada, ejecutor por `.path`, segunda pasada, (stage solo con §3.7 cerrado), CloudTrail `[T_MASK,T_CLOSE]`. Excluye install/rollback/closeout | Marcas, `signal`/`consumed`, slot/aprobación/claim/recibo con VersionId, journal, JSON CloudTrail (A12-1…A12-8) | Parar `.path`, poller y ejecutor; el estado local y la evidencia se conservan | `ACT-A12-OBSERVE` (grupo D, tramo observe) |
+| **AE-3** | **Deploy real** (sandbox) | Entregar **un** `release.install` exacto con aprobación Ed25519 (CID, nonce, operación, release) y arrancar `install@` **una vez**; verificación independiente. Excluye PROD, cambios comerciales, restauración de datos | Recibo `succeeded`, journal, `current` = release exacto, montajes/salud/backup-restore (E-INSTALL) | **No** hay deshacer: rollback (AE-4); latch en `reconciliation-required` sin reset | `ACT-A12-DEPLOY`; requiere PASS de AE-2 (observe) como precondición |
+| **AE-4** | **Rollback** | Liberación `rollback-release-v1` con **dos firmas de personas distintas**, evidencia de recuperación con digest coincidente y sucesor con el release previo; por el canal independiente, dentro del RTO de 60 min. Excluye reset de latch, reintento del instalador, restaurar datos | Objeto de liberación, evidencia `host-recovery-evidence-v1`, terminal `rolled-back` (E-ROLLBACK), tiempos | Si el rollback falla: STOP, SSM por canal independiente; sin reintento ciego | `ACT-A12-ROLLBACK`. Las firmas se emiten **sobre la evidencia** y no pueden pre-firmarse |
+| **AE-5** | **Closeout pull** | **Un** `dispatch-closeout/<CID>.json` (AES256, `If-None-Match: *`) del sucesor verificado y fila de ledger con `evidence_sha256`; observador pinneado distinto del propietario. Excluye reescribir cierres y `command_id` en ledger | Objeto de cierre, fila de ledger (E-CLOSEOUT) | El cierre es terminal: un conflicto no se sobrescribe; se registra y se escala | `ACT-A12-CLOSEOUT`; depende del delta IAM de cierre pull (`docs/host-pull-closeout-and-recovery.md` §2) |
+| **AE-6a** | **Enmascarar SSM — sandbox** | Parar/enmascarar `amazon-ssm-agent` **solo en el sandbox** entre `T_MASK` y `T_CLOSE`; retirar credenciales selladas. Excluye PROD, negativos A-5 dentro de la ventana | `inactive`+`masked`, `! -r`, marcas | `unmask`+`start`, reponer credenciales, revocar gestionadas (§2.9) | `ACT-A12-MASK-SBX`; **STOP si el suplente está pendiente** (C8; §2.2) |
+| **AE-6b** *(posterior, separado)* | **Enmascarar SSM — PROD** | Acto final del plan §11, después del deploy/closeout PROD. **No** autorizado por AE-6a ni por A-12 de sandbox | Acta PROD, C8 cerrado, A-12 PASS, piloto de 7 días | `unmask`+`start` por el canal independiente con GO de contingencia | `ACT-A12-MASK-PROD` (grupo F); requiere C8 con acta |
+| **AE-C8** | Ensayo de recuperación | Designar titular/suplente, ratificar RTO, custodia del canal, ensayo sandbox y lectura PROD, acta (ver `docs/c8-accreditation-plan.md`) | Acta firmada, tiempos, revocación de la credencial de ensayo | Revocar/rotar la credencial de ensayo; retirar regla de firewall | `ACT-C8` (grupo E); es prerrequisito de AE-6a y AE-6b |
+| **AE-G** | Decisiones permanentes | Ratificar D-1…D-18 (broker) y D-E1…D-E7 (Ed25519/custodia) antes del bloque que las use | Registro con ID y versión | Reemplazar la decisión con nueva versión | Registro de decisión; el silencio no aprueba |
+
+Correspondencia con los grupos anteriores: A→AE-0, B→AE-P+AE-1, C→AE-S,
+D→AE-6a+AE-2+AE-3+AE-4+AE-5, E→AE-C8, F→AE-6b (+deploy PROD), G→AE-G.
+Se separó el grupo D porque mezclaba cinco límites con efectos y reversiones
+distintos.
+
+### 4.2 Orden de ejecución y dependencias
+
+```
+AE-0 ─ AE-G ─ AE-P ─ AE-1 ─ AE-S ─ AE-C8 ┐
+                                          ├─ T_PRE ─ AE-6a ─ AE-2 ─ AE-3 ─ AE-4 ─ AE-5 ─ T_CLOSE ─ T_RESTORE ─ T_COUNT ─ T_ACTA
+                (suplente nombrado) ──────┘
+```
+
+- AE-1 puede ejecutarse días antes de la ventana y es independiente de ella.
+- AE-C8 y la designación del suplente deben estar **cerrados antes de `T_PRE`**
+  (si el suplente está pendiente, AE-6a, AE-2…AE-5 no se pueden iniciar).
+- Dentro de la ventana el orden es AE-6a → AE-2 → AE-3 → AE-4 → AE-5, con las
+  marcas de §2.4.A.
+
+### 4.3 Cómo minimizar intervenciones manuales sin mezclar límites
+
+1. **Un registro de acto por fila**, firmado en una sola sesión de aprobación
+   (paquete de ventana): AE-6a, AE-2, AE-3, AE-4 y AE-5, cada uno con su SHA, CID,
+   operación, intervalo UTC y reversión. Se firman juntos, **no** se fusionan:
+   cada sección se evalúa y puede revocarse por separado.
+2. **Entre bloques no se pide una nueva autorización: se exige evidencia.** La
+   transición AE-2→AE-3→AE-4→AE-5 es un *checkpoint* mecánico (PASS de la fila
+   anterior, marca persistida, reloj RTO). Si el checkpoint no es PASS, el
+   siguiente bloque **no está armado** y no se ejecuta.
+3. **Lo que no puede pre-firmarse** (intervención humana inevitable): las
+   dos firmas del rollback sobre la evidencia real (AE-4); el cierre por persona
+   distinta (`T_ACTA`); el GO de contingencia si hay que reponer SSM fuera de
+   plan; la verificación independiente del observador.
+4. **Lo que nunca se agrupa**: instalar unidades (AE-1) con activar identidad
+   (AE-S); sandbox (AE-6a) con PROD (AE-6b); un deploy real con un cierre
+   por «el mismo GO»; C8 con A-12. Una autorización general («hacer todo A-12»)
+   **no es válida**.
+5. **Aprobaciones Ed25519 por operación** (observe, install, rollback) son
+   artefactos criptográficos distintos de la autorización de bloque: se firman en
+   su ceremonia y no la sustituyen.
+6. **Caducidad:** cada acto vence al final de su intervalo UTC; un reintento
+   requiere un acto nuevo con nuevo CID/nonce.
+
+### 4.4 Alcance de este documento
 
 **No autorizado por este documento:** nada. Es preparación documental; no
 concede GO operativo. Las aprobaciones del propietario y los registros de
@@ -602,6 +811,7 @@ GitHub siguen siendo obligatorios.
 | `docs/host-agent-signer-accreditation.md` §2 | 14be6b07 |
 | `docs/accreditation-window-plan.md` | **No existe en 14be6b07.** Leído de `e4bc9184` (`ops/accreditation-preparation`), que fija el candidato 14be6b07; su inventario vivo es de 2026-12-18 |
 | `docs/host-agent-pull-dependency-matrix.md` | 14be6b07 |
+| `docs/c8-accreditation-plan.md` | Este cambio (plan de acreditación de C8; NO-GO vigente) |
 
 Límites: no se ejecutó nada (sin AWS/SSM/Docker/red, sin BAB/BBR). No se
 verificó en vivo ninguna unidad, permiso ni identidad. Los valores `⟨…⟩` son
