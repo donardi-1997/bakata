@@ -13,11 +13,13 @@ import io
 import json
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import types
 import unittest
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -26,6 +28,7 @@ sys.path.insert(0, str(ROOT / "infra/ops-control"))
 
 import host_agent_catalog as catalog  # noqa: E402
 import host_agent_claim as claim  # noqa: E402
+import host_agent_cli as cli  # noqa: E402
 import host_agent_envelope as envelope  # noqa: E402
 import host_agent_install as install  # noqa: E402
 import host_agent_receipt as receipt  # noqa: E402
@@ -51,7 +54,7 @@ def latch_row(**overrides):
         "schema": install.LATCH_SCHEMA, "target": "production",
         "correlation_id": CID, "request_sha256": "8" * 64,
         "generation": 3, "nonce": "9" * 64, "run_id": 10, "run_attempt": 1,
-        "phase": "command-recorded", "command_id": COMMAND_ID,
+        "phase": "send-intent", "command_id": None,
         "updated_at": (NOW - dt.timedelta(minutes=5)).isoformat(),
         "execution_authorized": False,
     }
@@ -169,6 +172,9 @@ class InstallHarness:
         self.runner = FakeRunner(self)
         self.local = fixture.make_state(self.h.root / "state")
         self.write_binding()
+        preflight = patch.object(install, "_check_executable")
+        self.preflight = preflight.start()
+        test.addCleanup(preflight.stop)
 
     @property
     def s3(self):
@@ -218,6 +224,7 @@ class InstallHarness:
     def executor(self, **overrides):
         options = dict(
             binding_path=self.binding_path, latch=self.latch,
+            policy_root=self.h.policy_root, executor_package=self.h.package,
             runner=self.runner, verify_runtime=self.h.verifier,
             disk_free=lambda path: stage.MIN_FREE,
             monotonic=self.h.clock.monotonic, utcnow=self.h.clock.now,
@@ -342,6 +349,7 @@ class LatchContractTests(unittest.TestCase):
         self.assertEqual(client.puts[0]["IfMatch"], claim["etag"])
         self.assertNotIn("IfNoneMatch", client.puts[0])
         self.assertEqual(successor["row"]["phase"], "reconciliation-required")
+        self.assertIsNone(successor["row"]["command_id"])
         self.assertNotEqual(successor["etag"], claim["etag"])
         self.assertNotEqual(successor["version_id"], claim["version_id"])
 
@@ -372,6 +380,52 @@ class LatchContractTests(unittest.TestCase):
         claim = latch.read()
         with self.assertRaises(install.LatchReconciliation):
             latch.advance_successor(claim, now=NOW)
+
+    def test_command_recorded_cannot_be_advanced_by_pull(self):
+        client = LatchS3(latch_row(phase="command-recorded", command_id=COMMAND_ID))
+        latch = install.ReleaseLatch(client)
+        with self.assertRaises(install.LatchBusy):
+            latch.advance_successor(latch.read(), now=NOW)
+        self.assertEqual(client.puts, [])
+
+
+class InstallerPreflightTests(unittest.TestCase):
+    @patch.object(install.os, "access", return_value=True)
+    def test_fixed_executable_and_parents_must_be_custodied(self, access):
+        executable = Mock()
+        directory = Mock()
+        executable.parents = (directory,)
+        directory.lstat.return_value = types.SimpleNamespace(
+            st_mode=stat.S_IFDIR | 0o755, st_uid=0)
+        executable.lstat.return_value = types.SimpleNamespace(
+            st_mode=stat.S_IFREG | 0o755, st_uid=0)
+        install._check_executable(executable, 0)
+        for mode, uid in ((stat.S_IFREG | 0o755, 1000), (stat.S_IFREG | 0o775, 0),
+                          (stat.S_IFLNK | 0o755, 0), (stat.S_IFREG | 0o644, 0)):
+            with self.subTest(mode=mode, uid=uid):
+                executable.lstat.return_value = types.SimpleNamespace(st_mode=mode, st_uid=uid)
+                with self.assertRaisesRegex(install.InstallBlocked, "^install-unavailable$"):
+                    install._check_executable(executable, 0)
+        executable.lstat.return_value = types.SimpleNamespace(st_mode=stat.S_IFREG | 0o755, st_uid=0)
+        directory.lstat.return_value.st_mode |= 0o020
+        with self.assertRaisesRegex(install.InstallBlocked, "^install-unavailable$"):
+            install._check_executable(executable, 0)
+        directory.lstat.return_value.st_mode &= ~0o020
+        access.return_value = False
+        with self.assertRaisesRegex(install.InstallBlocked, "^install-unavailable$"):
+            install._check_executable(executable, 0)
+        executable.lstat.side_effect = FileNotFoundError()
+        with self.assertRaisesRegex(install.InstallBlocked, "^install-unavailable$"):
+            install._check_executable(executable, 0)
+
+    def test_fixed_runner_removes_legacy_ssm_context(self):
+        with patch.dict(install.os.environ, {"SSM_COMMAND_ID": COMMAND_ID,
+                                             "SSM_Sha": SHA, "PATH": "/usr/bin"}), \
+                patch.object(install.subprocess, "run") as run:
+            install._fixed_runner([install.EXECUTABLE, SHA, CID], 60)
+        child_env = run.call_args.kwargs["env"]
+        self.assertEqual(child_env["PATH"], "/usr/bin")
+        self.assertFalse(any(key.startswith("SSM_") for key in child_env))
 
 
 class LocalCidCustodyTests(unittest.TestCase):
@@ -432,7 +486,7 @@ class InstallRuntimeTests(unittest.TestCase):
         self.assertEqual(install.validate_accreditation(observation),
                          observation)
         self.assertEqual(observation["latch"]["phase_before"],
-                         "command-recorded")
+                         "send-intent")
         self.assertEqual(observation["latch"]["phase_after"],
                          "reconciliation-required")
         self.assertEqual(observation["installer"]["state"], "succeeded")
@@ -542,12 +596,62 @@ class InstallRuntimeTests(unittest.TestCase):
 
     def test_busy_latch_never_invokes(self):
         self.h.publish()
-        self.h.latch_client = LatchS3(latch_row(phase="reserved", command_id=None))
-        self.h.latch = install.ReleaseLatch(self.h.latch_client)
+        for phase, command in (("reserved", None), ("command-recorded", COMMAND_ID)):
+            with self.subTest(phase=phase):
+                self.h.latch_client = LatchS3(latch_row(phase=phase, command_id=command))
+                self.h.latch = install.ReleaseLatch(self.h.latch_client)
+                result = self.h.process()
+                self.assertEqual((result["state"], result["reason"]), ("blocked", "latch-busy"))
+                self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
+                self._assert_no_install()
+
+    def test_digest_mismatch_refuses_before_claim(self):
+        for name, reason in (("migration_policy_digest", "migration-policy-digest-mismatch"),
+                             ("executor_package_digest", "executor-package-digest-mismatch")):
+            with self.subTest(digest=name):
+                self.h.publish(self.h.operation(dict(self.h.params, **{name: "0" * 64})))
+                result = self.h.process()
+                self.assertEqual((result["state"], result["reason"]), ("quarantined", reason))
+                self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
+                self._assert_no_install()
+
+    def test_local_documents_are_reverified_under_lock_before_consumption(self):
+        policy = self.h.h.policy_root / (self.h.manifest_digest + ".json")
+        for path, reason in ((policy, "migration-policy-digest-mismatch"),
+                             (self.h.h.package, "executor-package-digest-mismatch")):
+            with self.subTest(path=path):
+                executor = self.h.executor()
+                prepared = executor.prepare(self.h.operation(), approval={"install": install_pins()})
+                previous = path.read_bytes()
+                try:
+                    path.write_bytes(b"changed")
+                    with self.assertRaisesRegex(install.InstallBlocked, "^" + reason + "$"):
+                        executor.promote(prepared)
+                finally:
+                    path.write_bytes(previous)
+                self._assert_no_install()
+
+    def test_unavailable_installer_refuses_before_claim_and_is_rechecked(self):
+        self.h.publish()
+        self.h.preflight.side_effect = install.InstallBlocked("install-unavailable")
         result = self.h.process()
-        self.assertEqual(result["state"], "blocked")
-        self.assertEqual(result["reason"], "latch-busy")
+        self.assertEqual((result["state"], result["reason"]), ("blocked", "install-unavailable"))
+        self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
+        self.h.preflight.side_effect = [None, install.InstallBlocked("install-unavailable")]
+        executor = self.h.executor()
+        prepared = executor.prepare(self.h.operation(), approval={"install": install_pins()})
+        with self.assertRaisesRegex(install.InstallBlocked, "^install-unavailable$"):
+            executor.promote(prepared)
         self._assert_no_install()
+
+    def test_exec_failure_after_preflight_requires_latch_reconciliation(self):
+        self.h.publish()
+        self.h.runner.error = FileNotFoundError()
+        result = self.h.process()
+        self.assertEqual((result["state"], result["reason"]),
+                         ("blocked", "latch-reconciliation-required"))
+        self.assertEqual(len(self.h.latch_client.puts), 1)
+        self.assertEqual(self.h.local.read_install_cid(CID)["operation_id"], OP)
 
     def test_latch_for_another_correlation_never_invokes(self):
         self.h.publish()
@@ -640,6 +744,57 @@ class InstallRuntimeTests(unittest.TestCase):
         self.assertIs(result["executed"], True)
 
     # -- unit filters ------------------------------------------------------
+
+    def _cli_agent(self, *, no_stage=False, install_only=False, factory=None):
+        args = types.SimpleNamespace(
+            registry="unused", state_dir=self.h.local.root, no_stage=no_stage,
+            install_only=install_only, releases_root=self.h.h.releases,
+            current=self.h.h.current, policy_root=self.h.h.policy_root,
+            executor_package=self.h.h.package, operations_lock=self.h.h.ops_lock_path,
+            journal=self.h.journal, activation=self.h.h.activation,
+            backups_root=self.h.h.backups_root, deploy_binding=self.h.binding_path)
+        with patch.object(cli.identity.HostIdentity, "load",
+                          return_value=cli.identity.HostIdentity(HOST, 1)):
+            return cli._agent(args, self.h.s3, self.h.h.clock.now,
+                              session_policy_client_factory=factory)
+
+    def test_install_latch_uses_only_the_bound_operation_client(self):
+        self.h.publish()
+        delivery = fixture.delivery(self.h.s3)
+        factory = Mock(return_value=self.h.latch_client)
+        agent = self._cli_agent(install_only=True, factory=factory)
+        self.assertIsNone(agent.install.latch)
+        agent._narrowed_client(delivery.operation, delivery)
+        factory.bind_delivery.assert_called_once_with(delivery)
+        factory.assert_called_once_with(delivery.operation)
+        self.assertEqual(agent.install.latch.read()["row"], latch_row())
+        self.assertIs(agent.slot.client, self.h.s3)
+        factory.side_effect = RuntimeError("unavailable")
+        self.assertIsNone(agent._narrowed_client(delivery.operation, delivery))
+        self.assertIsNone(agent.install.latch)
+
+    def test_no_stage_cli_skips_install_without_mutating_shared_state(self):
+        self.h.publish()
+        factory = Mock()
+        agent = self._cli_agent(no_stage=True, factory=factory)
+        result = agent.process(fixture.delivery(self.h.s3))
+        self.assertEqual((result["state"], result["reason"]),
+                         ("skipped", "operation-type-filtered"))
+        self.assertIsNone(agent.state.high_water())
+        self.assertFalse(agent.state.consumed(OP))
+        factory.assert_not_called()
+        self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
+        self._assert_no_install()
+
+    def test_install_oneshot_uses_the_install_only_root_route(self):
+        path = ROOT / "infra/host-agent/systemd/bakata-host-agent-install@.service"
+        unit = path.read_text(encoding="utf-8")
+        self.assertIn("\nType=oneshot\nUser=root\n", unit)
+        start, = [line for line in unit.splitlines() if line.startswith("ExecStart=")]
+        self.assertIn(" poll --cycles 1 --install-only ", start)
+        self.assertIn("--credentials-config /etc/bakata/host-agent/credentials-stage.json ", start)
+        self.assertIn("--state-dir /var/lib/bakata/host-agent ", start)
+        self.assertNotIn("[Install]", unit)
 
     def test_stage_only_skips_install_without_claiming(self):
         self.h.publish()

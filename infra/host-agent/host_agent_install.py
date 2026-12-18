@@ -28,8 +28,7 @@ CASes the successor row with ``If-Match`` of the exact predecessor ETag. An
 absent/unreadable latch is never treated as free, no unconditional write is
 ever issued (there is no ``If-None-Match`` path for an install), and a lost CAS
 burns the correlation deliberately (reconciliation required, no retry). The
-latch session itself is a Control-side provisioning concern (the executor
-identity has no latch grant); offline tests inject the latch client.
+broker supplies the narrowed install session, and Control owns closeout.
 
 The binding ``infra/ops-control/prod-deploy-adapter-binding.json`` is read
 only: it supplies the releases root and the coordination paths, which are
@@ -44,6 +43,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import time
 
@@ -89,8 +89,8 @@ LATCH_SUCCESSORS = {
     "reconciliation-required": frozenset(),
     "cancelled-before-send": frozenset(),
 }
-# Phases a host may consume: the dispatch exists and no successor was written.
-LATCH_ADMISSIBLE = frozenset(("send-intent", "command-recorded"))
+# Pull consumes only an intent: command-recorded belongs to the SSM lane.
+LATCH_ADMISSIBLE = frozenset(("send-intent",))
 # The only successor a host writes: it fences this generation for
 # reconciliation and never declares success (closeout stays Control-side).
 LATCH_SUCCESSOR = "reconciliation-required"
@@ -106,12 +106,16 @@ BLOCKED_REASONS = frozenset((
     "activation-unverified", "backup-unverified", "binding-changed",
     "binding-executable-mismatch", "binding-host-mismatch", "binding-invalid",
     "binding-unavailable", "correlation-already-consumed",
+    "executor-package-custody", "executor-package-digest-mismatch",
+    "executor-package-invalid",
     "install-blocked", "install-unavailable",
     "installation-marker-present", "journal-blocked",
     "latch-approval-mismatch", "latch-busy", "latch-changed", "latch-invalid",
     "latch-mismatch",
     "latch-reconciliation-required", "latch-unavailable",
     "local-custody-failed", "operation-id-mismatch", "operation-mismatch",
+    "migration-policy-custody", "migration-policy-digest-mismatch",
+    "migration-policy-unverified",
     "operations-changed", "operations-lock-busy",
     "operations-lock-unavailable", "parameters-invalid",
     "predecessor-changed", "predecessor-unverified",
@@ -127,11 +131,13 @@ FAILED_REASONS = frozenset((
 # defaults to pending in the runtime, never to a consumed quarantine.
 PREPARE_UNAVAILABLE_REASONS = frozenset((
     "activation-unverified", "backup-unverified", "binding-unavailable",
-    "journal-blocked", "latch-unavailable", "operations-lock-busy",
+    "install-unavailable", "journal-blocked", "latch-unavailable", "operations-lock-busy",
     "operations-lock-unavailable", "predecessor-unverified",
     "releases-root-unverified"))
 PREPARE_INVALID_REASONS = frozenset((
     "correlation-already-consumed", "latch-approval-mismatch",
+    "executor-package-digest-mismatch", "executor-package-invalid",
+    "migration-policy-digest-mismatch", "migration-policy-unverified",
     "operation-id-mismatch", "operation-mismatch", "parameters-invalid", "release-pin-conflict",
     "release-selection-ambiguous", "release-verify-failed"))
 
@@ -379,7 +385,7 @@ class ReleaseLatch:
         if not _etag(claim.get("etag")):
             raise LatchInvalid("latch-invalid")
         _version(claim.get("version_id"))
-        if LATCH_SUCCESSOR not in LATCH_SUCCESSORS[row["phase"]]:
+        if row["phase"] not in LATCH_ADMISSIBLE:
             raise LatchBusy("latch-busy")
         stamp = _stamp(now)
         if dt.datetime.fromisoformat(stamp) < dt.datetime.fromisoformat(
@@ -401,7 +407,9 @@ class ReleaseLatch:
         except Exception:
             raise LatchReconciliation(
                 "latch-reconciliation-required") from None
-        etag = result.get("ETag") if type(result) is dict else None
+        if type(result) is not dict:
+            raise LatchReconciliation("latch-reconciliation-required")
+        etag = result.get("ETag")
         try:
             version = _version(result.get("VersionId"))
         except LatchInvalid:
@@ -441,14 +449,32 @@ class Installed:
 def _fixed_runner(argv, timeout):
     """The only process launch: fixed argv list, no shell, bounded output.
 
-    The environment is inherited from the hardened unit, never built from the
-    operation; stdin is closed and neither stdout nor stderr is streamed to
-    the receipt (the caller parses a bounded stdout itself).
+    The fixed wrapper's SSM receipt publisher must see no SSM context on the
+    pull path. No environment values come from the operation.
     """
     return subprocess.run(
         argv, shell=False, check=False, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
-        close_fds=True)
+        close_fds=True, env={key: value for key, value in os.environ.items()
+                             if not key.startswith("SSM_")})
+
+
+def _check_executable(path, owner_uid):
+    """Require a root-custodied executable before consuming the intent."""
+    try:
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner_uid
+                or info.st_mode & 0o022 or not info.st_mode & stat.S_IXUSR):
+            raise InstallBlocked("install-unavailable")
+        for parent in path.parents:
+            info = parent.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != owner_uid
+                    or info.st_mode & 0o022):
+                raise InstallBlocked("install-unavailable")
+        if not os.access(path, os.X_OK):
+            raise InstallBlocked("install-unavailable")
+    except (OSError, AttributeError):
+        raise InstallBlocked("install-unavailable") from None
 
 
 class InstallExecutor:
@@ -456,6 +482,8 @@ class InstallExecutor:
 
     def __init__(self, client, host_id, *, state, binding_path=DEFAULT_BINDING,
                  latch=None, runner=None, timeout=MAX_INSTALL_SECONDS,
+                 policy_root=stage.DEFAULT_POLICY_ROOT,
+                 executor_package=stage.EXECUTOR_PACKAGE,
                  verify_runtime=None, disk_free=None, monotonic=time.monotonic,
                  utcnow=_utcnow, fsync_dir=None, read_current=None,
                  custody_uid=0, operations_lock=None, journal_block=None,
@@ -469,7 +497,9 @@ class InstallExecutor:
         self.host_id = host_id
         self.state = state
         self.binding_path = Path(binding_path)
-        self.latch = latch
+        self._latch_override = latch
+        self.policy_root = Path(policy_root)
+        self.executor_package = Path(executor_package)
         self.runner = runner or _fixed_runner
         self.timeout = timeout
         self.monotonic = monotonic
@@ -484,6 +514,12 @@ class InstallExecutor:
         self._activation_state = activation_state
         self._verify_backup = verify_backup
         self.activation_path = Path(activation_path)
+
+    @property
+    def latch(self):
+        if self._latch_override is not None:
+            return self._latch_override
+        return ReleaseLatch(self.client) if self.client is not None else None
 
     # -- entry -------------------------------------------------------------
 
@@ -516,6 +552,7 @@ class InstallExecutor:
             self.client, self.host_id,
             releases_root=coordination["release_root"],
             current=coordination["current_pointer"],
+            policy_root=self.policy_root, executor_package=self.executor_package,
             journal_path=coordination["journal"],
             operations_lock_path=coordination["shared_lock"],
             backups_root=coordination["backup_root"],
@@ -561,6 +598,7 @@ class InstallExecutor:
             with custody._operations_guard():
                 self._marker(binding)
                 operations = custody._operations_snapshot()
+                self._verify_local_pins(custody, params)
                 latch_claim = self._latch_claim(params)
                 latch_row = latch_claim["row"]
                 # DispatchLatch.reserve commits the canonical reservation
@@ -610,6 +648,7 @@ class InstallExecutor:
                 predecessor = custody._predecessor()
                 if predecessor != prepared.predecessor:
                     raise InstallBlocked("predecessor-changed")
+                self._verify_local_pins(custody, params)
                 claim = self._latch_claim(params)
                 if claim != prepared.latch_claim:
                     raise InstallBlocked("latch-changed")
@@ -647,6 +686,11 @@ class InstallExecutor:
 
     # -- gates -------------------------------------------------------------
 
+    def _verify_local_pins(self, custody, params):
+        custody._policy(params)
+        custody._executor_package(params)
+        _check_executable(Path(EXECUTABLE), self._custody_uid)
+
     def _marker(self, binding):
         marker = binding.coordination["installation_marker"]
         if marker.exists() or marker.is_symlink():
@@ -674,10 +718,11 @@ class InstallExecutor:
         custody._verify_release(release, params["manifest_digest"])
 
     def _latch_claim(self, params):
-        if self.latch is None:
+        latch = self.latch
+        if latch is None:
             raise InstallBlocked("latch-unavailable")
         try:
-            claim = self.latch.read()
+            claim = latch.read()
         except LatchInvalid:
             raise InstallBlocked("latch-invalid") from None
         except LatchBlocked:
@@ -712,7 +757,9 @@ class InstallExecutor:
             # The installer may have mutated: never seal a False.
             raise InstallFailed("install-timeout", executed=None) from None
         except OSError:
-            raise InstallBlocked("install-unavailable") from None
+            # Preflight passed, but the latch is already fenced. The caller
+            # must reconcile this generation even if exec failed to start.
+            raise InstallBlocked("latch-reconciliation-required") from None
         returncode = getattr(result, "returncode", None)
         if type(returncode) is not int:
             raise InstallFailed("installer-output-invalid", executed=None)

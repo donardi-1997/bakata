@@ -666,6 +666,13 @@ class ConfigAndProposalTests(unittest.TestCase):
         doc = copy.deepcopy(base)
         doc["role"]["profile"]["enabled_proposed"] = True
         cases.append(doc)
+        for target, key in (("StringNotEquals", "s3:if-match"),
+                            ("StringEquals", "aws:PrincipalTag/bakata:purpose")):
+            doc = copy.deepcopy(base)
+            latch_write = doc["destination_roles"]["executor"][
+                "install_latch_inline_policy"]["Statement"][1]
+            del latch_write["Condition"][target][key]
+            cases.append(doc)
         # CRÍTICO 1 regression: destination trust must reject
         # aws:SourceAccount (service-principal key) in either destination.
         for dest in ("poller", "executor"):
@@ -759,6 +766,51 @@ class ConfigAndProposalTests(unittest.TestCase):
 
 
 class PolicyAndStsMatrixTests(unittest.TestCase):
+    def test_only_pinned_install_gets_the_exact_latch_cas_grant(self):
+        h = Harness(self)
+        operation = dict(stage_operation(), type="release.install")
+        pins = h.publish_operation(operation)
+        failed_pins = copy.deepcopy(pins)
+        failed_pins["approval"]["sha256"] = "0" * 64
+        with clean_env():
+            for service in ("poller", "executor"):
+                response = h.operation_request(service, operation, pins)
+                self.assertEqual(response["status"], "denied")
+            response = h.operation_request("stage", operation, failed_pins)
+            self.assertEqual(response["status"], "denied")
+            self.assertEqual(h.sts.calls, [])
+            response = h.operation_request("stage", operation, pins)
+        self.assertEqual(response["status"], "ok", response)
+        self.assertEqual(len(h.sts.calls), 1)
+        call = h.sts.calls[0]
+        self.assertEqual(call["RoleArn"], broker_mod.EXECUTOR_ROLE_ARN)
+        self.assertEqual(call["DurationSeconds"], 900)
+        self.assertIn({"Key": "bakata:purpose", "Value": "release-install-latch"},
+                      call["Tags"])
+        self.assertLess(len(call["Policy"]), 2048)
+        policy = json.loads(call["Policy"])
+        exact_latch_arn = (iam.BUCKET_ARN
+                           + "/observability/releases/production/dispatch-latch.json")
+        references = [
+            statement for statement in policy["Statement"]
+            if exact_latch_arn in broker_mod._resources(statement)]
+        self.assertEqual([row["Action"] for row in references],
+                         ["s3:GetObject", "s3:PutObject"])
+        self.assertEqual(references[1], {
+            "Effect": "Allow", "Action": "s3:PutObject", "Resource": exact_latch_arn,
+            "Condition": {
+                "StringEquals": {"s3:ResourceAccount": iam.ACCOUNT,
+                                 "s3:x-amz-server-side-encryption": "AES256"},
+                "Null": {"s3:if-match": "false"},
+                "StringNotEquals": {"s3:if-match": "*"},
+            }})
+        references[0]["Resource"].remove(exact_latch_arn)
+        policy["Statement"].remove(references[1])
+        base_policy = expected_policy_for(operation)
+        for statement in base_policy["Statement"]:
+            del statement["Sid"]
+        self.assertEqual(policy, base_policy)
+
     def _assert_call(self, harness, call, *, service, kind, operation=None,
                      operation_id=None, policy, issuance=1):
         expected_arn = (broker_mod.POLLER_ROLE_ARN

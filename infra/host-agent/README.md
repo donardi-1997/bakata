@@ -6,9 +6,9 @@ This directory is the **phase 1 MVP** of the Host Agent described in
 **offline**: no AWS call, no IAM, no installation, no runtime switch and no
 change to SSM, the latch, PROD or the 4 GB host is included here.
 
-The pull protocol replaces only the transport. It keeps the same authority,
-the same latch, the same executor, the same receipt/closeout/ledger chain and
-the same host lock/marker/journal (`docs/control-operations-runbook.md` §10).
+The pull protocol keeps Control authority, the dispatch latch, the fixed
+installer and the host lock/marker/journal. It uses a pull-specific receipt and
+closeout binding for that same Control evidence chain.
 
 ## What is implemented
 
@@ -31,6 +31,7 @@ the same host lock/marker/journal (`docs/control-operations-runbook.md` §10).
 | CLI | `host_agent_cli.py` | `poll`, `run`, `poll-signal`, `status`; no SSM client and no role assumption on the poller path. On the executor path the base client serves only exact slot reads; after the slot read the runtime obtains the per-operation narrowed client from the session-policy factory (default: lazy boto3 STS provider imposing the exact policy; fail-closed `blocked/session-policy-unavailable` when the provider cannot impose it, never a silent fallback to the wider base client). In provisioned broker mode (`bakata-host-agent-broker-client-v1`) the CLI asks the root STS broker, validates the broker-written 0600 pair with strict custody/generation/expiry and builds every boto3 session from that terna explicitly; the per-operation session-policy factory binds delivery pins and requests `operation` from the broker (no STS client construction). Legacy manual `poll` without config requires explicit `--legacy-manual` outside approved units (BROKER-D14/D-17 pending Sol MAX). When `BAKATA_HOST_AGENT_CREDENTIALS_CONFIG` is provisioned, the CLI ensures the credential helper before building the S3 client (and renews it per cycle in both `poll-signal` and continuous `run`, rebuilding the base slot client on rotation) and builds every session from the validated helper terna explicitly. `status` does not require `--registry` by design: it reads only local high-water and uses neither the registry nor AWS. `--no-stage` wires no stage executor (unprivileged units); `--stage-only` executes only `release.stage` and skips every other type without claiming, quarantining or marking it; `--install-only` is the same filter for `release.install` (root units; `--deploy-binding` points at the read-only binding). `poll` (the unit the `.path` activates) gates on the consumed-signal mark before building any client/session/Agent (`skipped/signal-already-consumed`), records the mark only after a definitive outcome, and with no signal file keeps the pre-existing manual-poll contract; a consuming poll still re-reads/re-validates the slot from S3 -- the signal is never authority. Recoverable outcomes (future `not_before`, slot/approval/receipt transport timeouts, ambiguous claim/receipt ACKs) stay pending without receipt or consumable quarantine; an own entry mark reconciles the existing/entry receipt without re-claiming or re-executing, keeping `executed=True` when the effect mark proves the effect ran. |
 | systemd template (not installed) | `systemd/bakata-host-agent@.service` | Unprivileged user, hardened unit; `%i` selects an optional environment file. Observe/poller only (`--no-stage`): `/srv/bakata` is read-only here. |
 | systemd staging proposal (not installed) | `systemd/bakata-host-agent-stage@.service` | Separate privileged (root) unit running `--stage-only`: `release.stage` only (other types skipped unclaimed), root custody, shared operations lock, writable releases/state paths, read-only production journal. Proposal only; nothing is installed by this increment. |
+| systemd pull installer proposal (not installed) | `systemd/bakata-host-agent-install@.service` | Operator-started root oneshot, `poll --install-only`. Shares the delivery guard/high-water with the executor and the root broker peer/cache with stage. The unprivileged `--no-stage` workers skip valid install deliveries without changing shared delivery state. |
 | IAM identity proposals (not applied) | `infra/iam/bakata-host-agent-identity.proposed.json` + [`bakata-host-agent-broker.proposed.json`](bakata-host-agent-broker.proposed.json) | The existing proposal supplies the poller/executor policy maxima. The broker proposal (`activation:false`) adds the proposed `BakataHostAgentBroker` emission role and restricts destination trusts to that exact principal. |
 | Root host-local STS broker (implemented offline; live NO-GO) | `host_agent_sts_broker.py`, `host_agent_broker_client.py`, `systemd/bakata-host-agent-sts-broker.{socket,service}` | Exact local UID/GID/operation allowlist, independent slot re-read, 900 s STS session with the exact derived `Policy`, and generation-bound 0600 credential pairs. No provisioned fallback. Ambiguous emissions remain blocked durably until reconciliation; the local clock alone cannot release them. |
 | Per-operation executor session policy (implemented offline) | `host_agent_session_policy.py` | Builds and validates the exact session policy for the operation read from the slot: exact slot read, approval/artifact only by their pinned keys, exact `claims/<operation_id>.json`/`receipts/<operation_id>.json` create-only (`If-None-Match: *`, AES256), no `List`/`Delete`/wildcards/other hosts; proved a subset of the proposed executor identity policy (no new `Allow`). The runtime asks the injected provider for the narrowed client after the slot read and blocks `session-policy-unavailable` without claiming or executing when the provider cannot impose it. Live Roles Anywhere/STS enforcement remains an accreditation gate. |
@@ -188,14 +189,81 @@ Idle/suspended slots use `bakata-host-agent-slot-v1` with exactly
 - `observe` profiles `bcs`, `scheduler-counts`: need the validated local
   aggregate to replace `collect_bcs.py`'s SSM reads.
 
-`release.install` is implemented offline in `host_agent_install.py`; its live
-accreditation still needs the Control-side latch session/role, the dispatcher
-`transport=host-pull` schema and a full PROD window with SSM disabled. The
-Host Agent never creates a latch generation, never touches SSM, and the fixed
-installer remains the only actor that switches the runtime.
-
 The runtime refuses all of them with `operation-declared-not-implemented`;
 the envelope parser accepts them only as declared catalog entries.
+
+## Pull install: IAM and operations runbook addendum (offline)
+
+1. **Admit exactly one transport.** Before writing `send-intent`, Control
+   records `transport=host-pull` in the canonical reservation whose digest is
+   stored in `request_sha256`. The SSM dispatch path must refuse that
+   reservation. Never publish a pull install for an SSM reservation or use
+   SSM as a fallback for a pull timeout. Latch v1 `send-intent` alone cannot
+   prove that another client did not send an SSM command. The owner signs
+   the reservation digest, latch generation and nonce; the Host requires
+   those pins, the correlation ID, `send-intent` and `command_id: null`.
+2. **Broker and IAM.** Only the existing root `stage` peer may request the
+   broker's `operation` for `release.install`. The broker independently
+   matches the current slot and approval pins and issues a 900-second
+   `release-install-latch` tagged session. Its policy covers the exact
+   install delivery's slot/approval/claim/receipt and the single current
+   latch key. The latch grant is `GetObject` plus `PutObject` with AES256
+   and present, non-wildcard `If-Match`; the Host supplies the exact
+   predecessor ETag and validates the new version/checksum. S3 conditions
+   cannot validate the JSON phase or CID; the Host enforces those against
+   the signed approval before using the grant. No version reads or
+   create/delete/list permission on the latch are needed.
+3. **Provision only with owner authorization.** The
+   `install_latch_inline_policy` addendum in the broker proposal is for the
+   broker-only `BakataHostAgentExecutor` role. Its latch statements require
+   the broker's fixed host, root-service and install-purpose tags. The
+   existing runbook §2 prohibition on latch access still applies to the
+   slot-reader, observer and stage sessions, and to the legacy Host Agent
+   policies validated by `infra/ops-control/release_recovery_iam.py`.
+   The broker base role receives no latch permission. Before enabling this
+   addendum, verify effective identity, bucket-policy and trust boundaries,
+   including refusal of unconditional/wildcard writes and access by every
+   other session. Do not attach the addendum to a role with the legacy
+   direct Roles Anywhere trust.
+4. **Run the proposed one-shot only for the admitted pull delivery.**
+   Before any new claim, the unit verifies the staged release, both
+   custodied digest pins (`migration_policy_digest`, `executor_package_digest`)
+   and the fixed root-custodied executable, alongside the existing
+   operations gates. These checks repeat before CID consumption and CAS.
+   The Host transitions `send-intent` to `reconciliation-required` with
+   `command_id: null`, then runs the fixed wrapper with no SSM context.
+   Check the durable receipt and latch; the unit exit code is not proof of
+   a completed release. An install that outlasts its session may leave a
+   durable host result without a remote receipt. After an ambiguous
+   claim/CAS/installer/receipt result, reconcile under the same generation.
+   Never re-run the installer or reset the latch from the Host.
+
+### Control pull closeout contract
+
+Use a distinct `bakata-control-pull-dispatch-closeout-v1` schema at the same
+create-only `observability/releases/production/dispatch-closeout/<cid>.json`
+key as existing Control terminal outcomes. Its closed fields are `schema`,
+`transport` (`host-pull`), `correlation_id`, `generation`, `operation_id`,
+`latch_version_id`, `latch_etag`, `latch_sha256`, `receipt_version`,
+`receipt_sha256`, `outcome` (`succeeded-verified`), `closed_at`, and
+`execution_authorized` (`false`). The latch pins name the exact
+`reconciliation-required` successor; `receipt_sha256` is the hash of the
+raw version-pinned Host Agent receipt at `receipts/<operation_id>.json`.
+
+Control verifies both the predecessor and successor latch versions against the
+admitted pull reservation and the install accreditation. The current latch
+must still be that successor. Control independently verifies the durable
+slot/approval/claim bindings and a `succeeded` Host Agent install receipt
+whose CID, generation, operation and version/ETag pairs match those pins.
+Existing ledger and deployment verification requirements still apply.
+Control alone creates the terminal record with `If-None-Match: *`. No SSM
+`command_id`, managed node or document fields are synthesized. Failure or
+insufficient evidence leaves the generation in reconciliation.
+
+This is a contract for the Control consumer, which must be implemented and
+verified before live pull. The existing SSM closeout reader/validator does
+not accept this schema and remains unchanged. Control must recognize the new
+terminal schema before releasing a pull generation for succession.
 
 ## Tests
 
@@ -319,8 +387,10 @@ out of band as `/etc/bakata/host-agent/owner-keys.json`, root-owned and
 readable by executor/stage, with root-owned non-writable ancestors. Provision
 `cryptography` for the units' Python interpreter. The verifier reads the
 registry afresh for each approval. A revoked key cannot authorize a fresh
-claim even if the signature predates revocation; durable high-water and
-create-only claim handling remain the replay barriers.
+claim even if the signature predates revocation, provided the current registry
+is provisioned. Runtime enforcement of an independently retained anchor and
+registry timestamp floor is pending; restoring an older registry is not
+covered by the operation high-water and create-only claim replay barriers.
 
 The owner/A1 must ratify scope and format (D-E1/D-E5), register the
 authenticated owner/delegate and custody/recovery method (D-E2), and decide

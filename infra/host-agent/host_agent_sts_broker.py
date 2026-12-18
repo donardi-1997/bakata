@@ -23,8 +23,8 @@ Decision markers (all pending Sol MAX confirmation, interim implementation):
   (root/stage on the same host remains inside the TCB, BROKER-D15).
 - BROKER-D2: minimal capabilities CAP_CHOWN/CAP_DAC_OVERRIDE/CAP_FOWNER in
   the inert service template for delivery into service-owned 0700 dirs.
-- BROKER-D3: one broker/socket serves poller, executor and stage (0,0 only
-  slot.read/release.stage); no separate stage broker/role.
+- BROKER-D3: one broker/socket serves poller, executor and stage. Only the
+  root peer (0,0) may request release.stage and release.install.
 - BROKER-D4: new base role BakataHostAgentBroker and destination trusts
   only-broker are proposal-only (`...-broker.proposed.json`, activation
   false); approved/proposed identity file untouched.
@@ -96,6 +96,7 @@ import host_agent_clock as clock_module
 import host_agent_credentials as creds
 import host_agent_envelope as envelope
 import host_agent_iam as iam
+import host_agent_install as install
 import host_agent_identity as identity
 import host_agent_session_policy as session_policy
 import host_agent_slot as slot
@@ -165,6 +166,8 @@ OPERATIONS_BY_SERVICE = {
     "stage": frozenset(("slot.read", "release.stage", "release.install")),
 }
 _SERVICE_CODE = {"poller": "p", "executor": "e", "stage": "s"}
+INSTALL_LATCH_PURPOSE = "release-install-latch"
+LATCH_ARN = iam.BUCKET_ARN + "/" + install.LATCH_KEY
 _ETAG_RE = re.compile(r'"[0-9a-f]{32}"')
 _STS_SESSION_RE = re.compile(r"[\w+=,.@-]{2,64}")
 _SOURCE_IDENTITY_RE = re.compile(r"[\w+=,.@-]{2,64}")
@@ -317,6 +320,26 @@ def _validate_proposal_path(path, *, expected_uid, validator, code):
     return doc
 
 
+def _latch_statements(*, identity=False):
+    account = {"s3:ResourceAccount": ACCOUNT}
+    if identity:
+        account.update({
+            "aws:PrincipalTag/bakata:host": HOST_ID,
+            "aws:PrincipalTag/bakata:service": "stage",
+            "aws:PrincipalTag/bakata:purpose": INSTALL_LATCH_PURPOSE,
+        })
+    return [
+        {"Sid": "ReadPullLatch", "Effect": "Allow", "Action": "s3:GetObject",
+         "Resource": LATCH_ARN, "Condition": {"StringEquals": account}},
+        {"Sid": "CasPullLatch", "Effect": "Allow", "Action": "s3:PutObject",
+         "Resource": LATCH_ARN, "Condition": {
+             "StringEquals": {**account, "s3:x-amz-server-side-encryption": "AES256"},
+             "Null": {"s3:if-match": "false"},
+             "StringNotEquals": {"s3:if-match": "*"},
+         }},
+    ]
+
+
 def validate_broker_proposal(doc):
     """Offline validator for ``bakata-host-agent-broker.proposed.json``."""
     if type(doc) is not dict:
@@ -404,7 +427,13 @@ def validate_broker_proposal(doc):
     for key, arn in (("poller", POLLER_ROLE_ARN),
                      ("executor", EXECUTOR_ROLE_ARN)):
         dest = destinations[key]
-        if type(dest) is not dict or dest.get("role_arn") != arn:
+        expected = {"role_arn", "trust_policy"}
+        if key == "executor":
+            expected.add("install_latch_inline_policy")
+        if type(dest) is not dict or set(dest) != expected or dest["role_arn"] != arn:
+            raise BrokerError("invalid-broker-proposal", "unavailable")
+        if key == "executor" and dest["install_latch_inline_policy"] != {
+                "Version": iam.POLICY_VERSION, "Statement": _latch_statements(identity=True)}:
             raise BrokerError("invalid-broker-proposal", "unavailable")
         dest_trust = dest.get("trust_policy")
         if type(dest_trust) is not dict \
@@ -774,6 +803,24 @@ def derive_operation_policy(operation, identity_proposal):
     return policy, _canonical_bytes(policy).decode("utf-8")
 
 
+def derive_install_policy(operation, identity_proposal):
+    """Combine the exact delivery and latch grants for the install session."""
+    if type(operation) is not dict or operation.get("type") != "release.install":
+        raise BrokerError("policy-not-derivable")
+    policy, _ = derive_operation_policy(operation, identity_proposal)
+    read_latch, cas_latch = _latch_statements()
+    policy["Statement"].append(cas_latch)
+    for statement in policy["Statement"]:
+        # IAM Sid is optional. Drop it to stay within the STS size limit.
+        del statement["Sid"]
+        if statement["Action"] == read_latch["Action"]:
+            statement["Resource"].append(read_latch["Resource"])
+    raw = _canonical_bytes(policy)
+    if len(raw) >= session_policy.MAX_POLICY_BYTES:
+        raise BrokerError("session-policy-too-large")
+    return policy, raw.decode("utf-8")
+
+
 def _session_hash(service, kind, operation_id):
     payload = ("bakata-host-agent-sts-broker-session-v1\x00" + service
                + "\x00" + kind + "\x00" + (operation_id or ""))
@@ -805,6 +852,8 @@ def _tag_purpose(kind, operation):
         return "slot-read"
     if operation.startswith("observe/"):
         return "observe"
+    if operation == "release.install":
+        return INSTALL_LATCH_PURPOSE
     return "release-stage"
 
 
@@ -1870,8 +1919,9 @@ class Broker:
             audit["slot_sha256"] = delivery.sha256
             if record is not None and record.get("pins") != pins:
                 raise BrokerError("operation-id-reused")
-            policy, policy_json = derive_operation_policy(
-                operation, self._identity_proposal)
+            derive = (derive_install_policy if request["operation"] == "release.install"
+                      else derive_operation_policy)
+            policy, policy_json = derive(operation, self._identity_proposal)
             decision_wall = self._fresh_clock()
             self._validate_operation_at(
                 operation, self._load_identity(), decision_wall,

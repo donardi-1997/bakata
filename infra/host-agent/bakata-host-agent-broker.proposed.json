@@ -12,6 +12,7 @@
     "Owner authorization is required before creating any role, Roles Anywhere trust anchor/profile, certificate, broker root custody, host unit or socket; none is granted by this proposal.",
     "A dedicated broker PKI leaf (CN bakata-host-agent-broker-bakata-prod-4gb) and its own Roles Anywhere trust anchor/profile must be issued and enabled only in an authorized sandbox window (signer doc ┬º1/┬º2).",
     "Destination role trusts must be replaced atomically with OnlyHostAgentBrokerAssume and the existing approved bucket Deny guards re-verified live; no live enforcement is accredited by this file.",
+    "Pull install additionally requires owner authorization for the tagged executor latch addendum, effective bucket-policy verification and a Control pull closeout consumer. The recovery identity and broker base role have no latch write grant.",
     "The broker service, socket, client configs and units are implemented offline only; live A-2/A-5/A-12 accreditation remains pending and no unit is installed or enabled.",
     "ExternalId and PermissionsBoundary (D-5) are optional defence-in-depth proposals and are not assumed by the default broker protocol/config; if Sol MAX confirms them their custody and capture tests must be closed first."
   ],
@@ -110,6 +111,42 @@
     },
     "executor": {
       "role_arn": "arn:aws:iam::765761474007:role/BakataHostAgentExecutor",
+      "install_latch_inline_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "ReadPullLatch",
+            "Effect": "Allow",
+            "Action": "s3:GetObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007",
+                "aws:PrincipalTag/bakata:host": "bakata-prod-4gb",
+                "aws:PrincipalTag/bakata:service": "stage",
+                "aws:PrincipalTag/bakata:purpose": "release-install-latch"
+              }
+            }
+          },
+          {
+            "Sid": "CasPullLatch",
+            "Effect": "Allow",
+            "Action": "s3:PutObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007",
+                "aws:PrincipalTag/bakata:host": "bakata-prod-4gb",
+                "aws:PrincipalTag/bakata:service": "stage",
+                "aws:PrincipalTag/bakata:purpose": "release-install-latch",
+                "s3:x-amz-server-side-encryption": "AES256"
+              },
+              "Null": { "s3:if-match": "false" },
+              "StringNotEquals": { "s3:if-match": "*" }
+            }
+          }
+        ]
+      },
       "trust_policy": {
         "Version": "2012-10-17",
         "Statement": [
@@ -138,7 +175,8 @@
     "rolesanywhere.amazonaws.com, ssm.amazonaws.com, BakataProdSSMRole, aws:userid or Federated as destination trust principal",
     "s3:PutObject, s3:List*, s3:Delete*, s3:CopyObject on the broker role",
     "iam:*, ssm:*, ssmmessages:*, ec2messages:*, kms:*, secretsmanager:* on either role or session",
-    "any access to latch, ledger, closeout, backups, other host prefixes or the bucket policy",
+    "any access to latch except the exact-key tagged install read and If-Match CAS",
+    "any access to ledger, closeout, backups, other host prefixes or the bucket policy",
     "wildcards in Action or Resource of the broker policy or generated session policies"
   ]
 }

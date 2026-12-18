@@ -92,6 +92,7 @@ class Agent:
                  local_state, receipt_store, observe_profile, *, now, monotonic,
                  skew=dt.timedelta(0), max_skew_seconds=5.0, stage_executor=None,
                  install_executor=None, stage_only=False, install_only=False,
+                 skip_install=False,
                  session_policy_client_factory=None):
         self.identity = identity
         self.slot = slot_reader
@@ -108,6 +109,7 @@ class Agent:
             raise ValueError("stage-only-and-install-only")
         self.stage_only = stage_only
         self.install_only = install_only
+        self.skip_install = skip_install
         # Required for any claimed/executed delivery (fail closed when
         # absent or failing); see module docstring. Injected so offline
         # tests can record the exact policy handed to the provider.
@@ -321,7 +323,8 @@ class Agent:
             # The owning unit re-reads the slot on its own poll.
             return _outcome("skipped", operation,
                             reason="operation-type-filtered", delivery=delivery)
-        if self.install_only and operation.get("type") != catalog.RELEASE_INSTALL:
+        is_install = operation.get("type") == catalog.RELEASE_INSTALL
+        if (self.install_only and not is_install) or (self.skip_install and is_install):
             return _outcome("skipped", operation,
                             reason="operation-type-filtered", delivery=delivery)
         # Bind the delivery to its own durable entry first, before
@@ -428,6 +431,8 @@ class Agent:
         stores = [self.approvals, self.claims, self.receipts]
         if self.stage is not None and hasattr(self.stage, "client"):
             stores.append(self.stage)
+        if self.install is not None and hasattr(self.install, "client"):
+            stores.append(self.install)
         return stores
 
     def _clear_narrowed_clients(self):
@@ -448,7 +453,7 @@ class Agent:
         Returns the client, or ``None`` (fail closed) when no factory is
         configured, the factory fails/returns ``None``, or a store cannot
         be pointed at the narrowed client. On every failure path the
-        executor stores (and the stage executor, when it has a client)
+        executor stores (including the stage and install executors)
         are cleared first, so no later use can touch the previous
         delivery's narrowed client by accident. The slot reader is
         deliberately not swapped: it serves only the exact slot reads

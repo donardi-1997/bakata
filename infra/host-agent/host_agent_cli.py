@@ -18,7 +18,7 @@ slot and the pinned approval from S3 under the executor session. On the
 executor path (``poll``/``run``) the base client serves only the exact
 slot reads; after an operation is read from the slot, the runtime binds
 the exact delivery pins to the configured session-policy client factory
-and uses the returned client for every approval/claim/receipt/artifact
+and uses the returned client for every approval/claim/receipt/artifact/latch
 access. In provisioned broker mode the factory asks the root host-local
 STS broker for ``operation`` and reads the broker-written managed file
 (no STS client or base signer session is built); if the broker/socket/
@@ -69,6 +69,7 @@ import sys
 import time
 
 import host_agent_broker_client as broker_client
+import host_agent_catalog as catalog
 import host_agent_claim as claim
 import host_agent_credentials as credentials_helper
 import host_agent_envelope as envelope
@@ -286,6 +287,8 @@ def _provisioned_credentials(expected_role=None, credentials_config=None,
                 now=now, service=service)
         except credentials_helper.CredentialsError:
             raise
+    if type(operation) is dict and operation.get("type") == catalog.RELEASE_INSTALL:
+        raise credentials_helper.CredentialsError("broker-config-required")
     # Legacy v1 signer helper: only the explicit test/manual custody pin
     # reaches this branch; the service route above requires broker-client.
     # BROKER-D14/D17 (pendiente Sol MAX): the provisioned-host gate lives in
@@ -553,10 +556,12 @@ class _SessionPolicyClientFactory:
         if self.legacy_manual and provisioned_host_detected():
             raise session_policy.SessionPolicyUnavailable(
                 "legacy-manual-forbidden-on-provisioned-host")
+        broker_only = (type(operation) is dict
+                       and operation.get("type") == catalog.RELEASE_INSTALL)
         credentials_config = self.credentials_config \
             or os.environ.get(CREDENTIALS_CONFIG_ENV)
         if not credentials_config:
-            if self.legacy_manual:
+            if self.legacy_manual and not broker_only:
                 return self._legacy_sts(operation, None)
             raise session_policy.SessionPolicyUnavailable(
                 "credentials-config-required")
@@ -571,8 +576,8 @@ class _SessionPolicyClientFactory:
                 config_custody=self.config_custody,
                 purpose="operation", operation=operation, pins=pins)
         except credentials_helper.CredentialsError as exc:
-            if exc.code == "invalid-provisioned-config" and \
-                    self.legacy_manual:
+            if (exc.code == "invalid-provisioned-config"
+                    and self.legacy_manual and not broker_only):
                 return self._legacy_sts(operation, None)
             raise session_policy.SessionPolicyUnavailable(exc.code) from None
         if meta is None:
@@ -585,6 +590,8 @@ class _SessionPolicyClientFactory:
             except credentials_helper.CredentialsError as exc:
                 raise session_policy.SessionPolicyUnavailable(exc.code) \
                     from None
+        if broker_only:
+            raise session_policy.SessionPolicyUnavailable("broker-config-required")
         return self._legacy_sts(operation, meta)
 
     def _legacy_sts(self, operation, meta):
@@ -682,7 +689,7 @@ def _agent(args, client, now, *, session_policy_client_factory=None):
     # --no-stage (unprivileged poller/executor units) wires no stage
     # executor at all: release.stage is refused before any claim. The
     # privileged staging unit uses --stage-only instead (see Agent).
-    if getattr(args, "no_stage", False):
+    if getattr(args, "no_stage", False) or getattr(args, "install_only", False):
         stage_executor = None
     else:
         stage_executor = stage.StageExecutor(
@@ -697,16 +704,17 @@ def _agent(args, client, now, *, session_policy_client_factory=None):
             backups_root=Path(args.backups_root),
             monotonic=time.monotonic, utcnow=now)
     # release.install shares the production operations custody but reads its
-    # coordination paths from the read-only deploy binding. The latch client
-    # is the same provisioned S3 client: without a latch grant the operation
-    # blocks fail-closed, it never falls back to an unconditional write.
+    # coordination paths from the read-only deploy binding. Runtime binds
+    # the broker's install session; the exact-slot base client never serves
+    # latch I/O.
     install_executor = None
-    if not getattr(args, "no_stage", False):
+    if not getattr(args, "no_stage", False) and not getattr(args, "stage_only", False):
         install_executor = install.InstallExecutor(
-            client, host.host_id, state=local,
+            None, host.host_id, state=local,
             binding_path=Path(getattr(
                 args, "deploy_binding", install.DEFAULT_BINDING)),
-            latch=install.ReleaseLatch(client),
+            policy_root=Path(args.policy_root or stage.DEFAULT_POLICY_ROOT),
+            executor_package=Path(args.executor_package),
             monotonic=time.monotonic, utcnow=now)
     return runtime.Agent(
         host, slot.SlotReader(client, host.host_id),
@@ -721,6 +729,7 @@ def _agent(args, client, now, *, session_policy_client_factory=None):
         install_executor=install_executor,
         stage_only=getattr(args, "stage_only", False),
         install_only=getattr(args, "install_only", False),
+        skip_install=getattr(args, "no_stage", False),
         session_policy_client_factory=session_policy_client_factory)
 
 
@@ -947,8 +956,8 @@ def main(argv=None):
             return _run_poll_signal(args)
         except credentials_helper.CredentialsError as exc:
             return _print_startup_blocked(exc)
-    # Executor path-trigger gate (``poll`` only; ``run`` -- the combined
-    # and root stage units -- is never signal-gated). Before any client,
+    # Executor path-trigger gate (``poll`` only; the root install
+    # oneshot reads the slot directly). Before any client,
     # session or Agent is built: a signal already named by the durable
     # consumed-signal mark is a closed no-op, and unreadable signal
     # custody fails closed. The consumed mark is read unconditionally
@@ -961,7 +970,7 @@ def main(argv=None):
     # fall-through is manual-only.
     gate_local = None
     signal_snapshot = None
-    if args.command == "poll":
+    if args.command == "poll" and not args.install_only:
         try:
             gate_local = state.LocalState(
                 args.state_dir,
