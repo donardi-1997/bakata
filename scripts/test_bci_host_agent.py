@@ -321,12 +321,13 @@ def stub_observation(op, clock):
 
 
 def make_agent(s3, root, *, locks=None, fsync=None, observe_fn=None, clock=None,
-               stage_executor=None, stage_only=False, delivery_uid=None,
-               delivery_gid=None):
+               stage_executor=None, install_executor=None, stage_only=False,
+               install_only=False, delivery_uid=None, delivery_gid=None,
+               local_state=None):
     clock = clock or FakeClock()
     calls = []
-    local = make_state(root, locks, fsync, delivery_uid=delivery_uid,
-                       delivery_gid=delivery_gid)
+    local = local_state or make_state(
+        root, locks, fsync, delivery_uid=delivery_uid, delivery_gid=delivery_gid)
 
     def default_observe(op):
         calls.append(op)
@@ -341,7 +342,8 @@ def make_agent(s3, root, *, locks=None, fsync=None, observe_fn=None, clock=None,
         slot.SlotReader(s3, HOST), slot.ApprovalReader(s3, HOST),
         claim.ClaimStore(s3, HOST), local, receipt.ReceiptStore(s3, HOST),
         observe_fn or default_observe, now=clock.now, monotonic=clock.monotonic,
-        stage_executor=stage_executor, stage_only=stage_only,
+        stage_executor=stage_executor, install_executor=install_executor,
+        stage_only=stage_only, install_only=install_only,
         session_policy_client_factory=lambda operation: s3)
     return agent, local, clock, calls
 
@@ -1919,7 +1921,7 @@ class AgentRuntimeTests(unittest.TestCase):
                                           object_class="slot"))
 
     def test_out_of_catalog_and_declared_contracts_never_run(self):
-        for op in (operation(kind="release.install", parameters={}),
+        for op in (operation(kind="release.install", parameters=stage_parameters()),
                    operation(profile="bcs")):
             s3 = FakeS3()
             publish(s3, op)
@@ -3772,7 +3774,7 @@ class StageEnvelopeTests(unittest.TestCase):
         row = operation(kind="release.stage", parameters=params)
         self.assertEqual(envelope.parse_operation(envelope.canonical(row)), row)
         self.assertTrue(catalog.operation_supported(catalog.RELEASE_STAGE))
-        self.assertFalse(catalog.operation_supported("release.install"))
+        self.assertTrue(catalog.operation_supported(catalog.RELEASE_INSTALL))
         for mutate in (
                 dict(params, path="/srv/bakata/releases"),
                 dict(params, bucket=slot.BUCKET),

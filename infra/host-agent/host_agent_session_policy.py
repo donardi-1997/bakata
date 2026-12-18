@@ -13,7 +13,8 @@ already-read operation so that, when a credential provider can impose it
   VersionId and SHA-256 inside that key);
 - ``s3:GetObjectVersion`` on the exact artifact key pinned by a
   ``release.stage`` operation (``artifacts/<composite_digest>.zip``), and
-  on no artifact at all for ``observe``;
+  on no artifact at all for ``observe`` or ``release.install`` (the install
+  runs through the fixed privileged installer, which has its own identity);
 - ``s3:GetObject`` on the exact claim and receipt keys of this
   ``operation_id`` only;
 - ``s3:PutObject`` create-only on those two exact keys, with the same
@@ -155,9 +156,11 @@ def _operation_parts(operation, host_id):
         if not catalog.profile_supported(params.get("profile")):
             raise SessionPolicyError("unsupported-operation")
         return operation_id, operation_host, ()
-    if kind == catalog.RELEASE_STAGE:
-        if type(params) is not dict or set(params) != set(
-                catalog.RELEASE_STAGE_PARAMETERS):
+    if kind in (catalog.RELEASE_STAGE, catalog.RELEASE_INSTALL):
+        expected = (catalog.RELEASE_INSTALL_PARAMETERS
+                    if kind == catalog.RELEASE_INSTALL
+                    else catalog.RELEASE_STAGE_PARAMETERS)
+        if type(params) is not dict or set(params) != set(expected):
             raise SessionPolicyError("invalid-operation")
         if params.get("operation_id") != operation_id:
             raise SessionPolicyError("invalid-operation-id")
@@ -165,6 +168,11 @@ def _operation_parts(operation, host_id):
             envelope.opaque_version(params.get("composite_version"))
         except envelope.Invalid:
             raise SessionPolicyError("invalid-artifact-version") from None
+        if kind == catalog.RELEASE_INSTALL:
+            # release.install executes through the fixed privileged
+            # installer: the Host Agent itself never reads the staged
+            # artifact, so its session is granted no artifact key at all.
+            return operation_id, operation_host, ()
         return (operation_id, operation_host,
                 _check_digests((params.get("composite_digest"),)))
     raise SessionPolicyError("unsupported-operation")
