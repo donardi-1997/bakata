@@ -2526,13 +2526,58 @@ class StorageDenyContractTests(unittest.TestCase):
 
     def expected(self):
         arn = self.ARN
+        requests = arn + "/observability/releases/production/requests/*"
         latch = arn + "/observability/releases/production/dispatch-latch.json"
         history = arn + "/observability/releases/production/dispatch-history/*"
         closeout = arn + "/observability/releases/production/dispatch-closeout/*"
+        receipts = arn + "/observability/releases/production/receipts/*"
         ledger = arn + "/observability/releases/ledger.jsonl"
+        host = arn + "/observability/host-agent/bakata-prod-4gb"
+        claims = host + "/claims/*"
+        host_receipts = host + "/receipts/*"
+        slot = host + "/slot.json"
+        artifacts = host + "/artifacts/*"
+        approvals = host + "/approvals/*"
+        intake = "arn:aws:iam::765761474007:role/BakataControlReleaseRequestIntake"
+        executor = "arn:aws:iam::765761474007:role/BakataHostAgentExecutor"
+        approval = "arn:aws:iam::765761474007:role/BakataControlHostPullApproval"
+        publisher = "arn:aws:iam::765761474007:role/bakata-control-receipt-publisher"
         return {row["Sid"]: row for row in (
-            self.deny("DenyForeignDispatchWriter", "s3:PutObject", [history, latch],
+            # Release-request intake.
+            self.deny("DenyForeignReleaseRequestWriter", "s3:PutObject", requests,
+                      {"ArnNotEquals": {"aws:PrincipalArn": intake}}),
+            self.deny("DenyNonConditionalReleaseRequestWrite", "s3:PutObject",
+                      requests,
+                      {"StringNotEqualsIfExists": {"s3:if-none-match": "*"}}),
+            self.deny("DenyReleaseRequestDeletion",
+                      ["s3:DeleteObject", "s3:DeleteObjectVersion"], requests),
+            # Dispatch history and latch.
+            self.deny("DenyForeignDispatchWriter", "s3:PutObject", history,
                       {"ArnNotEquals": {"aws:PrincipalArn": self.DISPATCHER}}),
+            self.deny("DenyForeignDispatchLatchWriter", "s3:PutObject", latch,
+                      {"ArnNotEquals": {"aws:PrincipalArn": [
+                          self.DISPATCHER, executor]}}),
+            self.deny("DenyExecutorLatchWithoutInstallPurpose", "s3:PutObject",
+                      latch,
+                      {"ArnEquals": {"aws:PrincipalArn": executor},
+                       "StringNotEqualsIfExists": {
+                           "aws:PrincipalTag/bakata:purpose": "release-install-latch"}}),
+            self.deny("DenyExecutorLatchWithoutStageService", "s3:PutObject",
+                      latch,
+                      {"ArnEquals": {"aws:PrincipalArn": executor},
+                       "StringNotEqualsIfExists": {
+                           "aws:PrincipalTag/bakata:service": "stage"}}),
+            self.deny("DenyExecutorLatchWithoutPinnedHost", "s3:PutObject",
+                      latch,
+                      {"ArnEquals": {"aws:PrincipalArn": executor},
+                       "StringNotEqualsIfExists": {
+                           "aws:PrincipalTag/bakata:host": "bakata-prod-4gb"}}),
+            self.deny("DenyExecutorLatchWithoutMatch", "s3:PutObject", latch,
+                      {"ArnEquals": {"aws:PrincipalArn": executor},
+                       "Null": {"s3:if-match": "true"}}),
+            self.deny("DenyPullSlotWriterLatchWrite", "s3:PutObject", latch,
+                      {"StringEquals": {
+                          "aws:PrincipalTag/bakata:purpose": "release-pull-slot-writer"}}),
             self.deny("DenyNonConditionalDispatchHistoryWrite", "s3:PutObject", history,
                       {"StringNotEqualsIfExists": {"s3:if-none-match": "*"}}),
             self.deny("DenyUnconditionalDispatchLatchWrite", "s3:PutObject", latch,
@@ -2549,6 +2594,7 @@ class StorageDenyContractTests(unittest.TestCase):
                           "s3:x-amz-server-side-encryption": "AES256"}}),
             self.deny("DenyDispatchDeletion",
                       ["s3:DeleteObject", "s3:DeleteObjectVersion"], [history, latch]),
+            # Closeout dossiers.
             self.deny("DenyForeignCloseoutWriter", "s3:PutObject", closeout,
                       {"ArnNotEquals": {"aws:PrincipalArn": self.CLOSEOUT_ROLE}}),
             self.deny("DenyNonConditionalCloseoutWrite", "s3:PutObject", closeout,
@@ -2558,11 +2604,71 @@ class StorageDenyContractTests(unittest.TestCase):
                           "s3:x-amz-server-side-encryption": "AES256"}}),
             self.deny("DenyCloseoutDeletion",
                       ["s3:DeleteObject", "s3:DeleteObjectVersion"], closeout),
+            # Receipts.
+            self.deny("DenyForeignReceiptWriter", "s3:PutObject", receipts,
+                      {"ArnNotEquals": {"aws:PrincipalArn": publisher}}),
+            self.deny("DenyNonConditionalReceiptWrite", "s3:PutObject", receipts,
+                      {"StringNotEqualsIfExists": {"s3:if-none-match": "*"}}),
+            self.deny("DenyUnencryptedReceiptWrite", "s3:PutObject", receipts,
+                      {"StringNotEqualsIfExists": {
+                          "s3:x-amz-server-side-encryption": "AES256"}}),
+            self.deny("DenyReceiptDeletion",
+                      ["s3:DeleteObject", "s3:DeleteObjectVersion"], receipts),
+            # Ledger writers.
             self.deny("DenyForeignLedgerWriter", "s3:PutObject", ledger,
                       {"ArnNotEquals": {"aws:PrincipalArn": self.CLOSEOUT_ROLE}}),
             self.deny("DenyUnencryptedLedgerWrite", "s3:PutObject", ledger,
                       {"StringNotEqualsIfExists": {
                           "s3:x-amz-server-side-encryption": "AES256"}}),
+            # Host agent claims and receipts.
+            self.deny("DenyForeignHostAgentWriter", "s3:PutObject",
+                      [claims, host_receipts],
+                      {"ArnNotEquals": {"aws:PrincipalArn": executor}}),
+            self.deny("DenyNonConditionalHostAgentWrite", "s3:PutObject",
+                      [claims, host_receipts],
+                      {"StringNotEqualsIfExists": {"s3:if-none-match": "*"}}),
+            self.deny("DenyUnencryptedHostAgentWrite", "s3:PutObject",
+                      [claims, host_receipts],
+                      {"StringNotEqualsIfExists": {
+                          "s3:x-amz-server-side-encryption": "AES256"}}),
+            self.deny("DenyHostAgentDeletion",
+                      ["s3:DeleteObject", "s3:DeleteObjectVersion"], host + "/*"),
+            # Host-pull slot and artifact projections.
+            self.deny("DenyHostAgentSlotOverwrite", "s3:PutObject", slot,
+                      {"ArnNotEquals": {"aws:PrincipalArn": self.DISPATCHER}}),
+            self.deny("DenyForeignHostAgentArtifactWriter", "s3:PutObject",
+                      artifacts,
+                      {"ArnNotEquals": {"aws:PrincipalArn": self.DISPATCHER}}),
+            self.deny("DenyHostPullProjectionWithoutWriterPurpose", "s3:PutObject",
+                      [slot, artifacts],
+                      {"StringNotEqualsIfExists": {
+                          "aws:PrincipalTag/bakata:purpose": "release-pull-slot-writer"}}),
+            self.deny("DenyUnconditionalHostPullSlotWrite", "s3:PutObject", slot,
+                      {"Null": {"s3:if-match": "true", "s3:if-none-match": "true"}}),
+            self.deny("DenyWildcardHostPullSlotMatch", "s3:PutObject", slot,
+                      {"StringEquals": {"s3:if-match": "*"}}),
+            self.deny("DenyInvalidHostPullSlotCreate", "s3:PutObject", slot,
+                      {"Null": {"s3:if-none-match": "false"},
+                       "StringNotEquals": {"s3:if-none-match": "*"}}),
+            self.deny("DenyDualHostPullSlotConditions", "s3:PutObject", slot,
+                      {"Null": {"s3:if-match": "false", "s3:if-none-match": "false"}}),
+            self.deny("DenyForeignHostPullApprovalWriter", "s3:PutObject",
+                      approvals,
+                      {"ArnNotEquals": {"aws:PrincipalArn": approval}}),
+            self.deny("DenyNonConditionalHostPullInputWrite", "s3:PutObject",
+                      [approvals, artifacts],
+                      {"StringNotEqualsIfExists": {"s3:if-none-match": "*"}}),
+            self.deny("DenyUnencryptedHostPullProjectionWrite", "s3:PutObject",
+                      [approvals, artifacts, slot],
+                      {"StringNotEqualsIfExists": {
+                          "s3:x-amz-server-side-encryption": "AES256"}}),
+            # Ledger conditional and deletion guards.
+            self.deny("DenyLedgerWriteWithoutMatch", "s3:PutObject", ledger,
+                      {"Null": {"s3:if-match": "true"}}),
+            self.deny("DenyWildcardLedgerMatch", "s3:PutObject", ledger,
+                      {"StringEquals": {"s3:if-match": "*"}}),
+            self.deny("DenyLedgerWriteWithCreateCondition", "s3:PutObject", ledger,
+                      {"Null": {"s3:if-none-match": "false"}}),
             self.deny("DenyLedgerDeletion",
                       ["s3:DeleteObject", "s3:DeleteObjectVersion"], ledger),
         )}
@@ -2571,16 +2677,25 @@ class StorageDenyContractTests(unittest.TestCase):
         document = json.loads((ROOT / "infra/ops-control/storage-template.json").read_text())
         statements = document["Resources"]["PackagePolicy"]["Properties"][
             "PolicyDocument"]["Statement"]
+        self.assertTrue(all(row.get("Sid") for row in statements))
+        # DenyInsecureTransport is the only statement not pinned here; it is
+        # checked separately below so nothing in the policy goes unasserted.
         by_sid = {row["Sid"]: row for row in statements
-                  if row.get("Sid") in self.expected()}
+                  if row["Sid"] != "DenyInsecureTransport"}
         self.assertEqual(by_sid, self.expected())
-        for row in by_sid.values():
-            self.assertEqual(row["Effect"], "Deny")
+        tls = [row for row in statements if row["Sid"] == "DenyInsecureTransport"]
+        self.assertEqual(len(tls), 1)
+        self.assertEqual(tls[0]["Effect"], "Deny")
+        self.assertEqual(tls[0]["Principal"], "*")
+        self.assertEqual(tls[0]["Action"], "s3:*")
+        self.assertEqual(tls[0]["Condition"],
+                         {"Bool": {"aws:SecureTransport": "false"}})
         # No unconditional writer can be added for these prefixes later.
         for row in statements:
             if any(prefix in str(row.get("Resource"))
                    for prefix in ("dispatch-latch", "dispatch-history",
-                                  "dispatch-closeout", "ledger.jsonl")):
+                                  "dispatch-closeout", "ledger.jsonl",
+                                  "host-agent/")):
                 self.assertEqual(row["Effect"], "Deny")
 
     # Every removal mechanism S3 lifecycle offers for versioned evidence.

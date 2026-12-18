@@ -2097,8 +2097,22 @@ class ReleaseRequestIntegrationTests(unittest.TestCase):
         role="arn:aws:iam::"+api.ACCOUNT+":role/BakataControlProductionDispatcher"
         closeout_role="arn:aws:iam::"+api.ACCOUNT+":role/BakataControlProductionCloseout"
         publisher_role="arn:aws:iam::"+api.ACCOUNT+":role/bakata-control-receipt-publisher"
+        executor="arn:aws:iam::"+api.ACCOUNT+":role/BakataHostAgentExecutor"
+        approval="arn:aws:iam::"+api.ACCOUNT+":role/BakataControlHostPullApproval"
+        host="arn:aws:s3:::"+api.BUCKET+"/observability/host-agent/bakata-prod-4gb"
+        claims=host+"/claims/*"
+        host_receipts=host+"/receipts/*"
+        slot=host+"/slot.json"
+        artifacts=host+"/artifacts/*"
+        approvals=host+"/approvals/*"
         expected=[
-            ("DenyForeignDispatchWriter","s3:PutObject",both,{"ArnNotEquals":{"aws:PrincipalArn":role}}),
+            ("DenyForeignDispatchWriter","s3:PutObject",history,{"ArnNotEquals":{"aws:PrincipalArn":role}}),
+            ("DenyForeignDispatchLatchWriter","s3:PutObject",latch,{"ArnNotEquals":{"aws:PrincipalArn":[role,executor]}}),
+            ("DenyExecutorLatchWithoutInstallPurpose","s3:PutObject",latch,{"ArnEquals":{"aws:PrincipalArn":executor},"StringNotEqualsIfExists":{"aws:PrincipalTag/bakata:purpose":"release-install-latch"}}),
+            ("DenyExecutorLatchWithoutStageService","s3:PutObject",latch,{"ArnEquals":{"aws:PrincipalArn":executor},"StringNotEqualsIfExists":{"aws:PrincipalTag/bakata:service":"stage"}}),
+            ("DenyExecutorLatchWithoutPinnedHost","s3:PutObject",latch,{"ArnEquals":{"aws:PrincipalArn":executor},"StringNotEqualsIfExists":{"aws:PrincipalTag/bakata:host":"bakata-prod-4gb"}}),
+            ("DenyExecutorLatchWithoutMatch","s3:PutObject",latch,{"ArnEquals":{"aws:PrincipalArn":executor},"Null":{"s3:if-match":"true"}}),
+            ("DenyPullSlotWriterLatchWrite","s3:PutObject",latch,{"StringEquals":{"aws:PrincipalTag/bakata:purpose":"release-pull-slot-writer"}}),
             ("DenyNonConditionalDispatchHistoryWrite","s3:PutObject",history,{"StringNotEqualsIfExists":{"s3:if-none-match":"*"}}),
             ("DenyUnconditionalDispatchLatchWrite","s3:PutObject",latch,{"Null":{"s3:if-match":"true","s3:if-none-match":"true"}}),
             ("DenyInvalidDispatchLatchCreate","s3:PutObject",latch,{"Null":{"s3:if-none-match":"false"},"StringNotEquals":{"s3:if-none-match":"*"}}),
@@ -2116,6 +2130,23 @@ class ReleaseRequestIntegrationTests(unittest.TestCase):
             ("DenyReceiptDeletion",["s3:DeleteObject","s3:DeleteObjectVersion"],receipts,None),
             ("DenyForeignLedgerWriter","s3:PutObject",ledger,{"ArnNotEquals":{"aws:PrincipalArn":closeout_role}}),
             ("DenyUnencryptedLedgerWrite","s3:PutObject",ledger,{"StringNotEqualsIfExists":{"s3:x-amz-server-side-encryption":"AES256"}}),
+            ("DenyForeignHostAgentWriter","s3:PutObject",[claims,host_receipts],{"ArnNotEquals":{"aws:PrincipalArn":executor}}),
+            ("DenyNonConditionalHostAgentWrite","s3:PutObject",[claims,host_receipts],{"StringNotEqualsIfExists":{"s3:if-none-match":"*"}}),
+            ("DenyUnencryptedHostAgentWrite","s3:PutObject",[claims,host_receipts],{"StringNotEqualsIfExists":{"s3:x-amz-server-side-encryption":"AES256"}}),
+            ("DenyHostAgentDeletion",["s3:DeleteObject","s3:DeleteObjectVersion"],host+"/*",None),
+            ("DenyHostAgentSlotOverwrite","s3:PutObject",slot,{"ArnNotEquals":{"aws:PrincipalArn":role}}),
+            ("DenyForeignHostAgentArtifactWriter","s3:PutObject",artifacts,{"ArnNotEquals":{"aws:PrincipalArn":role}}),
+            ("DenyHostPullProjectionWithoutWriterPurpose","s3:PutObject",[slot,artifacts],{"StringNotEqualsIfExists":{"aws:PrincipalTag/bakata:purpose":"release-pull-slot-writer"}}),
+            ("DenyUnconditionalHostPullSlotWrite","s3:PutObject",slot,{"Null":{"s3:if-match":"true","s3:if-none-match":"true"}}),
+            ("DenyWildcardHostPullSlotMatch","s3:PutObject",slot,{"StringEquals":{"s3:if-match":"*"}}),
+            ("DenyInvalidHostPullSlotCreate","s3:PutObject",slot,{"Null":{"s3:if-none-match":"false"},"StringNotEquals":{"s3:if-none-match":"*"}}),
+            ("DenyDualHostPullSlotConditions","s3:PutObject",slot,{"Null":{"s3:if-match":"false","s3:if-none-match":"false"}}),
+            ("DenyForeignHostPullApprovalWriter","s3:PutObject",approvals,{"ArnNotEquals":{"aws:PrincipalArn":approval}}),
+            ("DenyNonConditionalHostPullInputWrite","s3:PutObject",[approvals,artifacts],{"StringNotEqualsIfExists":{"s3:if-none-match":"*"}}),
+            ("DenyUnencryptedHostPullProjectionWrite","s3:PutObject",[approvals,artifacts,slot],{"StringNotEqualsIfExists":{"s3:x-amz-server-side-encryption":"AES256"}}),
+            ("DenyLedgerWriteWithoutMatch","s3:PutObject",ledger,{"Null":{"s3:if-match":"true"}}),
+            ("DenyWildcardLedgerMatch","s3:PutObject",ledger,{"StringEquals":{"s3:if-match":"*"}}),
+            ("DenyLedgerWriteWithCreateCondition","s3:PutObject",ledger,{"Null":{"s3:if-none-match":"false"}}),
             ("DenyLedgerDeletion",["s3:DeleteObject","s3:DeleteObjectVersion"],ledger,None),
         ]
         guards=[]
