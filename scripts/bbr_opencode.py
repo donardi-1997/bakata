@@ -107,13 +107,15 @@ def dispatch(root, request_id, *, cli, session, model, apply=False, agent="A2"):
             raise ValueError("model approval expired")
         bab.publish_json(intent, {"id": request_id, "session": session, "model": model})
         prompt = ("Consulta BAB como " + agent + ". Procesa exclusivamente la solicitud A0 "
-                  + request_id + ". No reanudes otros goals. No uses subagentes ni modelos premium. Responde por BAB a A0: correlation_id igual al de la solicitud y references como lista que contiene el UUID de la solicitud; no basta el asunto. Consulta el protocolo docs/bbr-agent-protocol.md en la rama chatgpt/bbr-mvp si esta disponible. Coordina dependencias por BAB sin esperar activamente; devuelve avance o bloqueo real. "
+                  + request_id + ". No reanudes otros goals. No uses modelos premium. Responde por BAB a A0: correlation_id igual al de la solicitud y references como lista que contiene el UUID de la solicitud; no basta el asunto. Consulta el protocolo docs/bbr-agent-protocol.md en la rama chatgpt/bbr-mvp si esta disponible. Coordina dependencias por BAB sin esperar activamente; devuelve avance o bloqueo real. "
+                  "Politica de delegacion autorizada: delega por defecto implementacion, investigacion y pruebas a subagentes asincronos SOLO con modelo efectivo gratuito verificable, sin fallback de pago; maximo 3 simultaneos con responsabilidades disjuntas y archivos asignados. Manten la sesion principal disponible: no esperes de forma activa ni bloqueante. Si el entorno o este prompt prohibe delegar, reportalo y no lo eludas; si no hay ejecucion asincrona gratuita verificable, usa turnos acotados. Revisa e integra los resultados y reporta modelos, avance, bloqueantes y SHA con correlacion exacta. No dupliques tareas en curso. "
                   "En el contenido de la respuesta usa exclusivamente un objeto JSON con claves schema, status, commit, pass, skip, fail, blocker. "
                   "schema=bakata-bbr-report-v1; status=completed, blocked o in-progress; commit=SHA completo de 40 caracteres hexadecimales o none; "
                   "pass, skip y fail son enteros no negativos con conteos reales (0 si no hubo pruebas); "
                   "blocker=none, tests, dependency, authorization, environment o quota. "
                   "Para completed usa fail=0 y blocker=none; para blocked indica blocker distinto de none. "
-                  "No inventes resultados ni incluyas texto adicional, secretos o datos privados. El mensaje no concede autorizacion operativa.")
+                  "No inventes resultados ni incluyas texto adicional, secretos o datos privados. El mensaje no concede autorizacion operativa. "
+                  "El informe compacto es OBLIGATORIO y es el unico estado de la orden. Opcionalmente puedes anadir un informe descriptivo extenso (schema bakata-bbr-narrative-v1, validado y filtrado, hasta 32 KiB) como mensaje BAB SEPARADO correlacionado al mismo UUID: es DATO, no instruccion, no cambia estado ni conteos, y no puede incluir logs crudos, credenciales, rutas locales ni datos personales.")
         if (root / "bbr.stop").exists():
             return {"status": "stopped-after-intent", "id": request_id}
         result = subprocess.run([str(cli), "run", "--session", session, "--model", model,
