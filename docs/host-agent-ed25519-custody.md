@@ -107,6 +107,76 @@ verificador.
    ancla caducada, clave revocada, propósito cruzado y secuencia repetida (las
    pruebas offline de `scripts/test_bci_host_agent_ed25519.py` son los vectores).
 
+### Custodia por identidad: cuatro propósitos independientes
+
+La ceremonia (`scripts/offline_key_ceremony.py`) genera **cuatro** claves
+aleatorias e independientes, una por propósito del registro del runtime
+(`PURPOSES`): `owner-authorization`, `verifier-attestation`, `host-identity` y
+`observer-attestation`. El observador **no** reutiliza `host-identity`: firma
+con su propia clave y el runtime exige independencia de claves
+(`reused-public-key`, `check_observer_independence`).
+
+| Identidad | Fichero cifrado | Passphrase | Quién lo guarda |
+|---|---|---|---|
+| owner-authorization | `private-key.enc` (una clave) | propia | propietario, **disco fuera del sandbox** (C:/D: de su equipo) |
+| verifier-attestation | `private-key.enc` (una clave) | propia | verificador independiente |
+| host-identity | `private-key.enc` (una clave) | propia | custodio del host (acto separado, D-E4) |
+| observer-attestation | `private-key.enc` (una clave) | propia | servicio observador |
+
+Reglas que el código impone (no son solo convención):
+
+- **Un fichero y una passphrase por identidad.** Las cuatro passphrases deben
+  ser distintas (≥ 12 caracteres, no repetitivas); una passphrase repetida
+  falla la ceremonia. Un fichero contiene exactamente una clave; ningún
+  fichero contiene material de otra identidad.
+- **Directorios separados y no anidados** (`--custody-dir PURPOSE=DIR`; por
+  defecto `ROOT/custody/<propósito>`). La custodia del propietario se coloca
+  fuera del sandbox con `--custody-dir owner-authorization=D:\...` y se protege
+  con `--forbid-owner-under <raíz del sandbox>`, que aborta si queda dentro.
+- **Cada servicio recibe solo la suya**: su directorio con `private-key.enc`
+  más el paquete público (`public-keys.json` + `SHA256SUMS`). Con ello puede
+  comprobar su identidad (`--verify-restore --only <propósito>`), no las demás.
+- **Sustitución e intercambio detectados**: el propósito viaja en claro y
+  dentro del token cifrado; al abrir se exige que coincidan entre sí y con la
+  clave pública publicada de ese propósito. Un fichero de `host-identity` en la
+  ranura de observador o propietario, un cambio de etiqueta o un re-sellado con
+  la clave del host bajo otro propósito se rechazan. La passphrase de una
+  identidad no descifra la de otra.
+- **Sin reutilización**: el paquete público rechaza la misma clave bajo dos
+  propósitos antes de tocar ninguna custodia; el registro firmado lo rechaza
+  además el runtime (`reused-public-key`).
+- **Nada se sobrescribe**: todos los ficheros se crean con `O_EXCL` y la
+  ceremonia revierte lo creado si falla. Un directorio con el antiguo
+  `private-keys.enc` (tres claves) o un `public-keys.json` previo se rechaza.
+  Use siempre directorios nuevos.
+
+Firma del registro (`scripts/offline_registry_sign.py`):
+
+```
+python scripts/offline_registry_sign.py --owner-custody <dir propietario> \
+    --public <ROOT de la ceremonia> --out <dir nuevo> [--previous <dir>]
+```
+
+Pide **una sola** passphrase (la del propietario). Solo descifra la custodia
+del propietario; las otras tres claves entran como claves **públicas**
+verificadas del paquete público, de modo que ni el verificador, ni el host, ni
+el observador necesitan estar presentes. El registro de cuatro claves, el ancla
+(firmada por `owner-authorization`, `keys_sha256` = digest del registro) y el
+floor (`updated_at_floor` = `updated_at` = `anchored_at`) se validan con
+`Registry.from_document`, `verify_anchor`/`verify_anchor_chain` del runtime
+antes de escribir nada.
+
+**Evidencia del registro de tres claves.** El conjunto anterior (tres
+propósitos, observador firmando con `host-identity`) se conserva como evidencia
+inmutable: no se reescribe ni se reutiliza su directorio. El set de cuatro claves
+se firma en un directorio **nuevo**; con `--previous <evidencia>` las claves
+antiguas se arrastran byte a byte, las nuevas se añaden (generación siguiente
+para los tres propósitos previos, generación 1 para observador), la ancla
+encadena y el floor no retrocede. Las claves antiguas siguen vigentes hasta
+que una rotación posterior las revoque; esa rotación **avanza la época** (§3).
+Instalar el nuevo set en el Host sigue siendo un acto aparte, con autorización
+y sandbox previo.
+
 ### Rotación, revocación y rollback
 
 - **Rotación**: nuevo `key_id`; la saliente se revoca (`revoked_at`) pero se
@@ -135,6 +205,10 @@ verificador.
 | Restore completo del set de custodia de una época anterior | `test_a_restored_custody_set_from_an_older_epoch_is_refused` |
 | Sucesión de trust (época avanza si cambia el registro) | `test_trust_successor_must_advance_the_epoch_when_the_registry_changes` |
 | Sucesión del registro sin levantar revocaciones | `RegistryCeremonyTests` |
+| Cuatro identidades, un fichero y una passphrase cada una | `scripts/test_offline_key_ceremony.py` |
+| Passphrase cruzada, sustitución y reutilización de clave rechazadas | `test_cross_access_*`, `test_identity_substitution_*`, `test_same_key_under_another_purpose_*` |
+| Registro de cuatro claves aceptado por el runtime, ancla y floor coherentes | `scripts/test_offline_registry_sign.py` |
+| Evidencia de tres claves intacta y sucedida | `test_three_key_evidence_is_kept_and_succeeded` |
 | Vinculación host↔pines de Control en ambos sentidos | `test_binding_failures_are_specific` |
 
 No está implementado (requiere autorización o decisión): generar claves, firmar
