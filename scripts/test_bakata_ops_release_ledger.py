@@ -619,7 +619,19 @@ class DispatchLatchTests(unittest.TestCase):
 
     def test_closeout_proposed_policy_isolated(self):
         proposed=json.loads((ROOT/"infra/iam/bakata-prod-closeout.proposed.json").read_text())
-        self.assertIsNone(proposed["trust_policy"])
+        self.assertEqual(proposed["trust_policy"],{
+            "Version":"2012-10-17",
+            "Statement":[
+                {"Sid":"OnlyPullBrokerIssuesTaggedCloseoutSessions","Effect":"Allow",
+                 "Principal":{"AWS":"arn:aws:iam::765761474007:role/BakataControlPullSessionBroker"},
+                 "Action":["sts:AssumeRole","sts:TagSession"],
+                 "Condition":{"ForAllValues:StringEquals":{"aws:TagKeys":["bakata:purpose"]},
+                              "StringEquals":{"aws:RequestTag/bakata:purpose":"release-pull-closeout"},
+                              "Null":{"sts:TransitiveTagKeys":"true"}}},
+            ]})
+        trust_text=json.dumps(proposed["trust_policy"])
+        for forbidden in ("Federated","Service","ssm","rolesanywhere","sso","CodexAdmin",":root","BakataReleaseProductionDeploy"):
+            self.assertNotIn(forbidden,trust_text)
         self.assertFalse(proposed["activation"])
         self.assertFalse(proposed["execution_authority"])
         statements=proposed["inline_policy"]["Statement"]
