@@ -44,8 +44,18 @@ class HostIdentity:
         # fixture owner; production callers keep the root-only default and
         # no CLI flag can downgrade it.
         path = Path(path)
+        if os.name == "posix":
+            try:
+                pre = os.lstat(path)
+            except OSError:
+                raise ValueError("unsafe-registry") from None
+            if stat.S_ISLNK(pre.st_mode) or not stat.S_ISREG(pre.st_mode):
+                raise ValueError("unsafe-registry")
         try:
-            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            fd = os.open(
+                path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_NONBLOCK", 0)
+                | getattr(os, "O_CLOEXEC", 0))
         except OSError:
             raise ValueError("unsafe-registry") from None
         with os.fdopen(fd, "rb") as stream:

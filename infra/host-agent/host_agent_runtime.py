@@ -442,7 +442,7 @@ class Agent:
             except Exception:
                 pass
 
-    def _narrowed_client(self, operation):
+    def _narrowed_client(self, operation, delivery=None):
         """Swap executor stores to the per-operation narrowed client.
 
         Returns the client, or ``None`` (fail closed) when no factory is
@@ -453,12 +453,21 @@ class Agent:
         delivery's narrowed client by accident. The slot reader is
         deliberately not swapped: it serves only the exact slot reads
         already done.
+
+        A broker-backed factory may expose ``bind_delivery(delivery)`` to
+        bind the exact slot/approval pins of this delivery before the
+        per-operation request (``host_agent_broker_client``). Failure to
+        bind is fail-closed like a factory failure; legacy factories keep
+        the one-argument contract unchanged.
         """
         factory = self.session_policy_client_factory
         if factory is None:
             self._clear_narrowed_clients()
             return None
         try:
+            binder = getattr(factory, "bind_delivery", None)
+            if callable(binder):
+                binder(delivery)
             client = factory(operation)
         except Exception:
             self._clear_narrowed_clients()
@@ -791,7 +800,7 @@ class Agent:
                 return self._quarantine("operation-declared-not-implemented", delivery)
         else:
             return self._quarantine("operation-declared-not-implemented", delivery)
-        if self._narrowed_client(operation) is None:
+        if self._narrowed_client(operation, delivery=delivery) is None:
             return _outcome("blocked", operation,
                             reason="session-policy-unavailable",
                             executed=_own_diag(), delivery=delivery)

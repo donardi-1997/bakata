@@ -51,6 +51,13 @@ User=bakata-poller
 Group=bakata-poller
 Environment=PYTHONPATH=/opt/bakata-host-agent/infra/host-agent:/opt/bakata-host-agent/scripts
 Environment=BAKATA_HOST_AGENT_CREDENTIALS_CONFIG=/etc/bakata/host-agent/credentials-poller.json
+# Broker-client config (bakata-host-agent-broker-client-v1) carries no
+# signer key; the strict client environment contract requires IMDS
+# disabled and both SDK files pinned to the empty device (code also
+# neutralizes before any SDK session).
+Environment=AWS_EC2_METADATA_DISABLED=true
+Environment=AWS_CONFIG_FILE=/dev/null
+Environment=AWS_SHARED_CREDENTIALS_FILE=/dev/null
 EnvironmentFile=-/etc/bakata/host-agent/%i.env
 # --credentials-config in ExecStart pins the per-service route: the CLI
 # argument wins over EnvironmentFile, so an empty instance env file

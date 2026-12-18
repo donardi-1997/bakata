@@ -26,16 +26,17 @@ the same host lock/marker/journal (`docs/control-operations-runbook.md` §10).
 | Create-only receipt, no SSM fields | `host_agent_receipt.py` | `succeeded`/`blocked`/`failed`, `deployment_verified=false`, `execution_authorized=false`; stage receipts carry the accredited release name/digest. Mirrors the transport discipline of `infra/ops-control/release_receipt_transport.py` because the v1 receipt is SSM-bound. |
 | Single-use runtime | `host_agent_runtime.py` | Re-reads the current slot under the guard, checks clock/window/epoch/sequence, obtains the per-operation narrowed client (fail-closed when unavailable), reads the approval pin, claims, marks the entry, executes once, seals the receipt. |
 | Signal-only poller | `host_agent_poll_signal.py` + CLI `poll-signal` | Poller session reads only the exact slot; writes local `signal.json` (identifiers/hashes only, no parameters) on the first sight of a `ready` version and **re-arms the same identity** (rewrite, with backoff) on later cycles while the consumed-signal confirmation does not name it — covering a signal pre-existing at `.path` arm time, one arriving during a running oneshot, and recoverable executor failures — plus durable `poller-signal.json` last-seen/last-signaled custody (0600, file+dir fsync). Invalid/unavailable slot ⇒ local `blocked`, zero S3 writes, no claim/receipt/execution. `--cycles` (default: until stopped) / `--interval` (default 120 s ±15 s) mirror `poll`; blocked and re-armed cycles back off. Implemented offline; live accreditation (runbook gate A-2, collected via the `.path` in the A-12 window) still pending. |
-| Own credential helper | `host_agent_credentials.py` | Provisioned config (absolute signer argv, per-service cert/key/anchor/profile ARN, TTL 900 s, refresh margin 120 s) → validated signer JSON → atomic 0600 shared-credentials file + secret-free metadata sidecar. The CLI re-reads the managed file's terna with full custody validation (0600/owner/sidecar match/expiry) and passes it **explicitly** to every boto3 Session (base S3 and STS), with the expected role enforced (`poller`/`executor`) and ambient `AWS_*` sources (both profiles, config file, container/web-identity) neutralized. Fail-closed with no SSM/IMDS/default/`/root/.aws` fallback; the managed files are removed when the signer fails. No binary is invented: A3 must provision the real Roles Anywhere signer (see runbook §2.5). Offline tests use a fake signer script/runner. |
+| Own credential helper | `host_agent_credentials.py` | The broker runs the fixed Roles Anywhere helper with an exclusive root-owned descriptor. Service SDK sessions consume only the verified narrowed credential pair explicitly; they do not read the base signer credentials. The older per-service helper is a fenced manual/test path. |
 | SSM usage meter (offline harness) | `host_agent_ssm_meter.py` | Counts routine `SendCommand` in 7/30-day windows from already-exported CloudTrail/Cost Explorer fixtures/files; baseline ~8006/30 d, USD 16.214/30 d. Post-migration live measurement is a gate after the authorized install, not claimed here. |
-| CLI | `host_agent_cli.py` | `poll`, `run`, `poll-signal`, `status`; no SSM client and no role assumption on the poller path. On the executor path the base client serves only exact slot reads; after the slot read the runtime obtains the per-operation narrowed client from the session-policy factory (default: lazy boto3 STS provider imposing the exact policy; fail-closed `blocked/session-policy-unavailable` when the provider cannot impose it, never a silent fallback to the wider base client). `status` does not require `--registry` by design: it reads only local high-water and uses neither the registry nor AWS. `--no-stage` wires no stage executor (unprivileged units); `--stage-only` executes only `release.stage` and skips every other type without claiming, quarantining or marking it; `--install-only` is the same filter for `release.install` (root units; `--deploy-binding` points at the read-only binding). `poll` (the unit the `.path` activates) gates on the consumed-signal mark before building any client/session/Agent (`skipped/signal-already-consumed`), records the mark only after a definitive outcome, and with no signal file keeps the pre-existing manual-poll contract; a consuming poll still re-reads/re-validates the slot from S3 -- the signal is never authority. When `BAKATA_HOST_AGENT_CREDENTIALS_CONFIG` is provisioned, the CLI ensures the credential helper before building the S3 client (and renews it per cycle in both `poll-signal` and continuous `run`, rebuilding the base slot client on rotation) and builds every session from the validated helper terna explicitly. Recoverable outcomes (future `not_before`, slot/approval/receipt transport timeouts, ambiguous claim/receipt ACKs) stay pending without receipt or consumable quarantine; an own entry mark reconciles the existing/entry receipt without re-claiming or re-executing, keeping `executed=True` when the effect mark proves the effect ran. |
+| CLI | `host_agent_cli.py` | `poll`, `run`, `poll-signal`, `status`; no SSM client and no role assumption on the poller path. On the executor path the base client serves only exact slot reads; after the slot read the runtime obtains the per-operation narrowed client from the session-policy factory (default: lazy boto3 STS provider imposing the exact policy; fail-closed `blocked/session-policy-unavailable` when the provider cannot impose it, never a silent fallback to the wider base client). In provisioned broker mode (`bakata-host-agent-broker-client-v1`) the CLI asks the root STS broker, validates the broker-written 0600 pair with strict custody/generation/expiry and builds every boto3 session from that terna explicitly; the per-operation session-policy factory binds delivery pins and requests `operation` from the broker (no STS client construction). Legacy manual `poll` without config requires explicit `--legacy-manual` outside approved units (BROKER-D14/D-17 pending Sol MAX). When `BAKATA_HOST_AGENT_CREDENTIALS_CONFIG` is provisioned, the CLI ensures the credential helper before building the S3 client (and renews it per cycle in both `poll-signal` and continuous `run`, rebuilding the base slot client on rotation) and builds every session from the validated helper terna explicitly. `status` does not require `--registry` by design: it reads only local high-water and uses neither the registry nor AWS. `--no-stage` wires no stage executor (unprivileged units); `--stage-only` executes only `release.stage` and skips every other type without claiming, quarantining or marking it; `--install-only` is the same filter for `release.install` (root units; `--deploy-binding` points at the read-only binding). `poll` (the unit the `.path` activates) gates on the consumed-signal mark before building any client/session/Agent (`skipped/signal-already-consumed`), records the mark only after a definitive outcome, and with no signal file keeps the pre-existing manual-poll contract; a consuming poll still re-reads/re-validates the slot from S3 -- the signal is never authority. Recoverable outcomes (future `not_before`, slot/approval/receipt transport timeouts, ambiguous claim/receipt ACKs) stay pending without receipt or consumable quarantine; an own entry mark reconciles the existing/entry receipt without re-claiming or re-executing, keeping `executed=True` when the effect mark proves the effect ran. |
 | systemd template (not installed) | `systemd/bakata-host-agent@.service` | Unprivileged user, hardened unit; `%i` selects an optional environment file. Observe/poller only (`--no-stage`): `/srv/bakata` is read-only here. |
 | systemd staging proposal (not installed) | `systemd/bakata-host-agent-stage@.service` | Separate privileged (root) unit running `--stage-only`: `release.stage` only (other types skipped unclaimed), root custody, shared operations lock, writable releases/state paths, read-only production journal. Proposal only; nothing is installed by this increment. |
-| Own IAM identity proposal (not applied) | `infra/iam/bakata-host-agent-identity.proposed.json` + `host_agent_iam.py` | Separate poller (exact-slot `GetObject` only) and executor roles, Roles Anywhere trust of their own with exactly `sts:AssumeRole`/`sts:TagSession`/`sts:SetSourceIdentity`; role `MaxSessionDuration` 3600 s (IAM minimum/default) with an effective 900 s profile/session TTL; validated offline, never created here. |
+| IAM identity proposals (not applied) | `infra/iam/bakata-host-agent-identity.proposed.json` + [`bakata-host-agent-broker.proposed.json`](bakata-host-agent-broker.proposed.json) | The existing proposal supplies the poller/executor policy maxima. The broker proposal (`activation:false`) adds the proposed `BakataHostAgentBroker` emission role and restricts destination trusts to that exact principal. |
+| Root host-local STS broker (implemented offline; live NO-GO) | `host_agent_sts_broker.py`, `host_agent_broker_client.py`, `systemd/bakata-host-agent-sts-broker.{socket,service}` | Exact local UID/GID/operation allowlist, independent slot re-read, 900 s STS session with the exact derived `Policy`, and generation-bound 0600 credential pairs. No provisioned fallback. Ambiguous emissions remain blocked durably until reconciliation; the local clock alone cannot release them. |
 | Per-operation executor session policy (implemented offline) | `host_agent_session_policy.py` | Builds and validates the exact session policy for the operation read from the slot: exact slot read, approval/artifact only by their pinned keys, exact `claims/<operation_id>.json`/`receipts/<operation_id>.json` create-only (`If-None-Match: *`, AES256), no `List`/`Delete`/wildcards/other hosts; proved a subset of the proposed executor identity policy (no new `Allow`). The runtime asks the injected provider for the narrowed client after the slot read and blocks `session-policy-unavailable` without claiming or executing when the provider cannot impose it. Live Roles Anywhere/STS enforcement remains an accreditation gate. |
 | Split unit templates (not installed) | `systemd/bakata-host-agent-poller@.service`, `systemd/bakata-host-agent-executor@.service`, `systemd/bakata-host-agent-signal@.path`, `systemd/bakata-host-agent-stage@.service` | Poller (`bakata-poller`) is signal-only (`poll-signal` implemented offline; live accreditation A-2 pending, collected via the `.path` in the A-12 window); executor (`bakata-executor`) is on-demand `oneshot`, each with private state/config/key/cache and only the signal/confirmation files shared. The `.path` template (implemented offline, **not installed**) watches `PathChanged=/var/lib/bakata/host-agent-signal/signal.json` with no `AccuracySec` directive (systemd 255 ignores that key in `[Path]`; the poller alone marks the 120 s ±15 s cadence, not the `.path`) and fixed `Unit=bakata-host-agent-executor@%i.service` (`WantedBy=multi-user.target`): no shell, no payload parsing, local signal never authority, root stage unit never activated by this path. The executor never deletes `signal.json` (that would re-fire itself); the poller re-arms the same identity until the consumed confirmation arrives, and the consumed-signal mark + high-water/claim/quarantine make a consumed same-signal re-fire a no-op. Stage runs as root with its own `credentials-stage.json` and root cache, outside agent-writable state. |
 | Install + accreditation runbook | `docs/host-agent-operations-runbook.md` | Reproducible sandbox install, rollback, and measurable PASS/FAIL accreditation incl. SSO/SSM-disabled test. |
-| Ed25519 contract (no keys/code) | `docs/host-agent-ed25519-contract.md` | Owner/verifier/host purposes, custody and rotation; decisions D-E1…D-E7 for A1/owner. |
+| Ed25519 owner approval | `host_agent_owner_approval.py`, `host_agent_ed25519.py` | A pinned S3 approval must bind a valid owner signature under an independently provisioned key before a new claim. See the candidate contract and D-E1…D-E7 below. |
 
 ## S3 layout (Control bucket, derived only from the registry)
 
@@ -142,10 +143,9 @@ Exactly these fields, canonical JSON, ≤ 8192 bytes:
 }
 ```
 
-The approval object is read only at the pinned `version_id` and must hash to
-the pinned `sha256`; it repeats the operation id, type, parameters hash,
-host/epoch, sequence and window and adds the authenticated-owner subject. The
-owner authentication itself is a Control-side gap (see below).
+The approval object is read at the pinned `version_id` and must hash to the
+pinned `sha256`. Every new claim also requires the signed owner approval
+described below. A v1 approval by itself cannot authorize a new claim.
 
 Idle/suspended slots use `bakata-host-agent-slot-v1` with exactly
 `schema, state, host_id, host_epoch, sequence, updated_at`.
@@ -240,6 +240,99 @@ injected lock/durability doubles on every platform. Production is Linux.
    was performed.
 5. **Slot writer**: the dispatcher-side projection (`ready`/`idle`/`suspended`
    CAS, approval publication) is out of scope; this MVP only reads.
-6. **Authenticated owner act**: the approval object is verified as pinned and
-   internally consistent, but the Cognito/owner authentication is a
-   Control-side contract not implemented here.
+6. **Authenticated owner publisher**: the Host Agent verifies a signed
+   approval before the claim. The Control-side publisher, key ceremony and
+   binding of the registered owner key to the authenticated subject still
+   require approval and coordination.
+
+## Offline identity and owner-approval acceptance
+
+### Broker and live PKI
+
+The minimum safe candidate reuses `feat/host-agent-sts-broker` at `7b71a1b3`.
+Adding `sts:AssumeRole` to a service's own signer would let that service skip
+the application-supplied `Policy` and request the destination role directly.
+The broker holds the emitter credentials and constructs the exact policy
+itself. The socket peer may supply only delivery pins; the broker derives
+policy after re-reading the pinned slot, and the destination IAM trusts must
+accept only the broker. The existing bucket Deny guards are still required.
+
+| Decisions | Offline evidence | Remaining decision or evidence |
+| --- | --- | --- |
+| D-1–D-3, D-15 | Host-local Unix socket and exact UID/GID/service allowlist; root/stage are inside the trusted boundary. Units declare the capability set. | Owner accepts that boundary and privilege model; sandbox verifies effective capabilities and isolation (AC-20–AC-23). |
+| D-4, D-13, D-17 | Only the existing proposed broker role/CN/profile contract; exclusive root signer descriptor, base terna in memory, no legacy path on a provisioned host. | Owner approves the existing broker proposal, ARN source/custody and migration order; AWS readbacks establish actual anchor/profile and only-broker trusts. |
+| D-5 | The candidate has no optional `ExternalId` or permissions boundary. Trust and the exact policy do the narrowing. | Owner ratifies the IAM design before creating or changing resources. |
+| D-6–D-8, D-10, D-14, D-18 | Closed request matrix, slot pin re-read, no policy from the caller, separate purpose-bound pairs, metadata-only reply, legacy guard and time/epoch barriers. Covered offline. | Confirm the candidate config and units on the authorized host. |
+| D-9, D-11 | Durable single-flight ledger, bounded requests, no reissue of `pending`/`uncertain` on time alone. | Owner decides capacity, retention/compaction, reconciliation and operational rate/budget thresholds. No automatic release is provided. |
+| D-12 | Inherited `SourceIdentity`; broker sends no override. Exact destination principal and origin condition only on the Roles Anywhere trust. | AWS readback and CloudTrail must prove the behavior in the authorized sandbox. |
+| D-16 | Offline captures prove requests and policy shape, not AWS enforcement. | AC-30–AC-32 and A-0/A-2/A-5/A-11/A-12 require the authorized AWS/host window. |
+
+Required human actions, in order:
+
+1. Approve the exact integrated SHA after Full CI and authorize a disposable
+   sandbox, scoped operator, window and rollback. Resolve the outstanding
+   broker decisions above before using the broker variant of the signer
+   accreditation and operations runbooks.
+2. Authorize the Host Agent CA ceremony and the dedicated broker leaf
+   specified by the existing broker proposal. Record CA/leaf fingerprints,
+   exact CN, serial, validity and CRL/disable decision. Keep the CA private
+   key offline and the broker leaf key on the host under root custody.
+3. Authorize creation of the disabled anchor/profile, exact issuer IAM and
+   both destination trust replacements; obtain the AWS readbacks and verify
+   the approved bucket Deny guards before enabling the profile. Verify the
+   actual anchor/profile ARNs out of band. Do not use the per-service
+   Roles Anywhere profiles as alternate issuers for broker destinations.
+4. Authorize the official helper build/platform, version and vendor SHA-256.
+   Verify the installed helper `root:root 0755` and PKI custody. Copy
+   [`broker-base-signer.template.json`](broker-base-signer.template.json)
+   to the broker config's `base_signer_config` path outside Git as
+   `root:root 0600`, populating only the two ARN placeholders from the
+   approved readbacks. The template itself fails before PKI/helper access.
+   Authorize installation of the broker/socket and per-service broker-client
+   configs, with the provisioned marker and root-managed directories.
+5. Enable only within the approved window. Record STS/IAM/S3 policy
+   intersection, request and CloudTrail attribution, negative IAM/guard
+   cases, effective local units/custody and the A-12 SSM-disabled flow.
+   Reconcile any uncertain issuance before any retry. Execute the approved
+   sandbox rollback/disable procedure and retain the evidence outside Git.
+
+### Owner approval candidate (D-E1, D-E5)
+
+Every fresh claim for an implemented operation requires this closed canonical
+JSON wrapper (at most 8 KiB): `schema` = `bakata-host-agent-signed-approval-v1`,
+`approval` = the existing `bakata-host-agent-approval-v1` document, and
+`owner_act` = `bakata-host-agent-act-v1` with `purpose` = `owner-authorization`.
+Existing receipts can reconcile a delivery without claiming or executing again.
+
+The signed payload contains the exact operation id/type/parameters hash,
+host/epoch/sequence/window, nonce, `destination` = the fixed `s3://bucket/key`
+of the approval, and `approval_sha256` = SHA-256 of the canonical inner
+approval, including `owner_sub` and `approved_at`. The act's `signed_at`
+equals the approval time in UTC Unix seconds. The v1 message uses the existing
+`bakata-ed25519-v1|<purpose>|<sha256hex>` domain with the digest covering the
+canonical projection `{schema, signed_at, sequence, payload}`: key validity
+and replay rely on authenticated time and sequence. The publisher must use
+this projection rather than the payload-only signing prototype.
+
+Provision the current canonical `bakata-host-agent-ed25519-registry-v1`
+out of band as `/etc/bakata/host-agent/owner-keys.json`, root-owned and
+readable by executor/stage, with root-owned non-writable ancestors. Provision
+`cryptography` for the units' Python interpreter. The verifier reads the
+registry afresh for each approval. A revoked key cannot authorize a fresh
+claim even if the signature predates revocation; durable high-water and
+create-only claim handling remain the replay barriers.
+
+The owner/A1 must ratify scope and format (D-E1/D-E5), register the
+authenticated owner/delegate and custody/recovery method (D-E2), and decide
+verifier and host signing custody/scope (D-E3/D-E4). They must approve the
+registry publication/rotation/revocation channel and historical policy
+(D-E6); stop/drain in-flight claims before emergency trust replacement.
+Roles Anywhere certificates authenticate AWS sessions and are separate from
+Ed25519 keys and ceremonies (D-E7). `release.install` additionally needs
+the final latch/reservation pin mapping and remains outside this approval
+adapter. The unsigned Control publisher and fixtures owned by other work
+must migrate before integration. No live accreditation is claimed.
+
+Merge coordination: `host_agent_runtime.py:436–467` only adds the delivery
+binder to `_narrowed_client`; line 785 passes `delivery` at its invocation.
+Preserve both when integrating the parallel `release.install` runtime changes.
