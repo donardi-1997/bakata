@@ -29,6 +29,12 @@ SANDBOX = {
     "host_id": "bakata-sbx-c8-sandbox",
     "role_suffix": "SbxC8",
 }
+# Existing sandbox broker as provisioned (role, certificate CN, profile): the
+# host-local selection file declares these names instead of the derived ones.
+RECONCILED = dict(SANDBOX, broker_role_name="bakata-sbx-c8-broker",
+                  broker_cn="bakata-sbx-c8-broker",
+                  broker_profile="bakata-sbx-c8-broker")
+RECONCILED_ROLE_ARN = "arn:aws:iam::765761474007:role/bakata-sbx-c8-broker"
 PROPOSALS = (
     "infra/iam/bakata-host-agent-identity.proposed.json",
     "infra/iam/bakata-host-agent-bucket-guards.approved.json",
@@ -54,13 +60,30 @@ out = {
     "creds": [creds.BROKER_EMITTER_ROLE_ARN, creds.BROKER_PROFILE_NAME,
               creds._role_arn_for("poller"), creds._role_arn_for("executor")],
     "broker": [broker.BROKER_ROLE_ARN, broker.BROKER_ROLE_NAME,
-               broker.BROKER_CN, broker.HOST_ID],
+               broker.BROKER_CN, broker.HOST_ID, broker.BROKER_PROFILE_NAME],
 }
 def render(path):
     return json.loads(t.render_text(open(path, encoding="utf-8").read()))
 iam.validate_proposal(render(%(identity)r))
 guards.validate_guards(render(%(guards)r))
 broker.validate_broker_proposal(render(%(broker)r))
+# A proposal still carrying the derived (not the declared) CN must be rejected
+# whenever the target declares another one; for PROD the text is unchanged.
+stale = render(%(broker)r)
+stale["role"]["trust_policy"]["Statement"][0]["Condition"]["StringEquals"][
+    "aws:PrincipalTag/x509Subject/CN"] = "bakata-host-agent-broker-" + t.TARGET.host_id
+try:
+    broker.validate_broker_proposal(stale)
+    out["stale_cn_rejected"] = False
+except Exception:
+    out["stale_cn_rejected"] = True
+stale = render(%(broker)r)
+stale["role"]["profile"]["name"] = "bakata-host-agent-broker-" + t.TARGET.host_id
+try:
+    broker.validate_broker_proposal(stale)
+    out["stale_profile_rejected"] = False
+except Exception:
+    out["stale_profile_rejected"] = True
 try:
     session._check_host(%(prod_host)r)
     out["prod_host_rejected"] = False
@@ -134,7 +157,19 @@ class ProductionDefault(unittest.TestCase):
         self.assertEqual(out["broker"], [
             "arn:aws:iam::765761474007:role/BakataHostAgentBroker",
             "BakataHostAgentBroker",
-            "bakata-host-agent-broker-bakata-prod-4gb", PROD_HOST])
+            "bakata-host-agent-broker-bakata-prod-4gb", PROD_HOST,
+            "bakata-host-agent-broker-bakata-prod-4gb"])
+        # With the derivation, PROD's CN and profile are the former literals
+        # and the stale-CN probe is the identity (nothing to reject).
+        self.assertEqual((out["stale_cn_rejected"], out["stale_profile_rejected"]),
+                         (False, False))
+
+    def test_production_broker_identity_is_derived_to_the_former_literals(self):
+        self.assertEqual(target.PROD.broker_cn(), "bakata-host-agent-broker-bakata-prod-4gb")
+        self.assertEqual(target.PROD.broker_profile(), target.PROD.broker_cn())
+        self.assertEqual(target.PROD.role_name("BakataHostAgentBroker"),
+                         "BakataHostAgentBroker")
+        self.assertEqual(target.PROD.broker_role_name, "")
 
     def test_render_is_identity_for_production(self):
         text = (ROOT / PROPOSALS[0]).read_text(encoding="utf-8")
@@ -185,6 +220,14 @@ class SandboxSelection(TargetFiles):
         # The sandbox identity can never be exercised against the PROD host.
         self.assertTrue(out["prod_host_rejected"])
 
+    def test_broker_identity_is_derived_from_the_target_when_not_declared(self):
+        chosen = target.parse_sandbox(json.dumps(SANDBOX).encode("utf-8"))
+        self.assertEqual(chosen.broker_cn(),
+                         "bakata-host-agent-broker-bakata-sbx-c8-sandbox")
+        self.assertEqual(chosen.broker_profile(), chosen.broker_cn())
+        self.assertEqual(chosen.role_name("BakataHostAgentBroker"),
+                         "BakataHostAgentBrokerSbxC8")
+
     def test_rendered_proposals_keep_no_production_literal(self):
         chosen = target.parse_sandbox(json.dumps(SANDBOX).encode("utf-8"))
         for relative in PROPOSALS:
@@ -196,6 +239,72 @@ class SandboxSelection(TargetFiles):
             self.assertNotIn("HostAgentExecutor\"", rendered, relative)
             self.assertNotIn("role/BakataHostAgentBroker\"", rendered, relative)
             json.loads(rendered)
+
+    def test_rendered_broker_proposal_carries_the_declared_names(self):
+        chosen = target.parse_sandbox(json.dumps(RECONCILED).encode("utf-8"))
+        self.assertEqual(chosen.role_arn("BakataHostAgentBroker"), RECONCILED_ROLE_ARN)
+        self.assertEqual(chosen.role_name("BakataHostAgentPoller"),
+                         "BakataHostAgentPollerSbxC8")
+        text = (ROOT / PROPOSALS[2]).read_text(encoding="utf-8")
+        doc = json.loads(target.render_text(text, chosen))
+        role = doc["role"]
+        self.assertEqual((role["role_name"], role["role_arn"]),
+                         ("bakata-sbx-c8-broker", RECONCILED_ROLE_ARN))
+        self.assertEqual(role["profile"]["name"], "bakata-sbx-c8-broker")
+        self.assertEqual(role["trust_policy"]["Statement"][0]["Condition"][
+            "StringEquals"]["aws:PrincipalTag/x509Subject/CN"], "bakata-sbx-c8-broker")
+        flat = json.dumps(doc)
+        self.assertNotIn("BakataHostAgentBroker", flat)
+        self.assertNotIn("bakata-host-agent-broker-bakata", flat)
+        # Distinct CN and profile names are each rendered in their own place.
+        split = target.parse_sandbox(json.dumps(dict(
+            RECONCILED, broker_cn="bakata-sbx-c8-broker-cert",
+            broker_profile="bakata-sbx-c8-broker-profile")).encode("utf-8"))
+        doc = json.loads(target.render_text(text, split))
+        self.assertEqual(doc["role"]["profile"]["name"], "bakata-sbx-c8-broker-profile")
+        self.assertEqual(doc["role"]["trust_policy"]["Statement"][0]["Condition"][
+            "StringEquals"]["aws:PrincipalTag/x509Subject/CN"], "bakata-sbx-c8-broker-cert")
+
+    def test_modules_derive_cn_profile_and_role_from_the_reconciled_selection(self):
+        # validate_broker_proposal (inside the probe) passes on the proposal
+        # rendered for the reconciled configuration, in a fresh interpreter.
+        out = run_probe({target.ENV_VAR: self.write(RECONCILED)})
+        self.assertTrue(out["sandbox"])
+        self.assertEqual(out["creds"][:2], [RECONCILED_ROLE_ARN, "bakata-sbx-c8-broker"])
+        self.assertEqual(out["broker"], [
+            RECONCILED_ROLE_ARN, "bakata-sbx-c8-broker", "bakata-sbx-c8-broker",
+            "bakata-sbx-c8-sandbox", "bakata-sbx-c8-broker"])
+        self.assertTrue(out["iam"][1].endswith("BakataHostAgentPollerSbxC8"))
+        # The validator really binds the declared CN/profile: the derived ones
+        # are no longer accepted for this target.
+        self.assertEqual((out["stale_cn_rejected"], out["stale_profile_rejected"]),
+                         (True, True))
+        self.assertNotIn("bakata-host-agent-broker", json.dumps(out))
+        self.assertTrue(out["prod_host_rejected"])
+
+    def test_broker_identity_fields_are_validated(self):
+        cases = {
+            "role-is-prod-name": dict(RECONCILED, broker_role_name="BakataHostAgentBroker"),
+            "role-not-sbx": dict(RECONCILED, broker_role_name="c8-broker"),
+            "cn-not-sbx": dict(RECONCILED, broker_cn="bakata-host-agent-broker-x"),
+            "profile-not-sbx": dict(RECONCILED, broker_profile="broker"),
+            "cn-upper": dict(RECONCILED, broker_cn="bakata-sbx-C8"),
+            "cn-slash": dict(RECONCILED, broker_cn="bakata-sbx-c8/broker"),
+            "cn-number": dict(RECONCILED, broker_cn=7),
+            "cn-empty": dict(RECONCILED, broker_cn=""),
+            "unknown-field": dict(RECONCILED, broker_arn="x"),
+        }
+        for name, row in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(target.TargetError):
+                    target.resolve({target.ENV_VAR: self.write(row, name + ".json")})
+        # The three fields are optional individually.
+        only_role = {k: v for k, v in RECONCILED.items()
+                     if k not in ("broker_cn", "broker_profile")}
+        chosen = target.resolve({target.ENV_VAR: self.write(only_role, "r.json")})
+        self.assertEqual(chosen.role_arn("BakataHostAgentBroker"), RECONCILED_ROLE_ARN)
+        self.assertEqual(chosen.broker_cn(),
+                         "bakata-host-agent-broker-bakata-sbx-c8-sandbox")
 
     def test_invalid_selection_fails_closed_at_import(self):
         bad = self.write(dict(SANDBOX, bucket=PROD_BUCKET))

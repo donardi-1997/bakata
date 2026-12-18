@@ -73,7 +73,7 @@ Commit `f28c3ca8`.
 | Nuevo | `infra/host-agent/host_agent_target.py`: fuente única del objetivo |
 | Modificados | `host_agent_slot.py:24-30`, `host_agent_iam.py:29-40`, `host_agent_bucket_guards.py`, `host_agent_credentials.py`, `host_agent_sts_broker.py:117-118` |
 | Defecto | PROD, **idéntico** a los literales anteriores (prueba que los compara módulo a módulo) |
-| Selección sandbox | Solo con `BAKATA_HOST_AGENT_SANDBOX_TARGET` → ruta absoluta a un JSON de esquema exacto `bakata-host-agent-sandbox-target-v1` (`account`, `bucket`, `host_id`, `role_suffix`) |
+| Selección sandbox | Solo con `BAKATA_HOST_AGENT_SANDBOX_TARGET` → ruta absoluta a un JSON de esquema exacto `bakata-host-agent-sandbox-target-v1` (`account`, `bucket`, `host_id`, `role_suffix`; opcionales `broker_role_name`, `broker_cn`, `broker_profile`, §4.1) |
 | Restricciones | Bucket y host deben empezar por `bakata-sbx-`; el sufijo de roles es obligatorio (`Sbx…`); nunca el bucket ni el host de PROD; región fija `us-east-1`; ficheros regulares ≤ 4096 B; claves duplicadas rechazadas |
 | Fallo | Cerrado: una selección inválida impide importar los módulos; nunca cae a PROD |
 | Propuestas | `render_text` deriva el sandbox desde las propuestas revisadas de PROD; para PROD es identidad |
@@ -82,6 +82,51 @@ Commit `f28c3ca8`.
 
 Límite: las propuestas JSON siguen siendo de PROD; el sandbox las obtiene por
 renderizado y debe registrar el digest del render en el acto L2-a.
+
+### 4.1 Identidad del broker derivada del objetivo (rama `fix/broker-cn-from-target`)
+
+Defecto: `host_agent_sts_broker.BROKER_CN` y `BROKER_PROFILE_NAME` (y el nombre
+de perfil de `host_agent_credentials`) se componían con el literal
+`bakata-host-agent-broker-<host_id>`. Un broker sandbox aprovisionado con otros
+nombres no podía validarse: el CN del certificado, el perfil de Roles Anywhere y
+el rol son identidades distintas del patrón derivado.
+
+| Elemento | Antes | Ahora |
+|---|---|---|
+| `BROKER_CN` | literal `"bakata-host-agent-broker-" + HOST_ID` | `host_agent_target.TARGET.broker_cn()` |
+| `BROKER_PROFILE_NAME` (broker y credenciales) | igual al CN, literal | `host_agent_target.TARGET.broker_profile()` |
+| Rol del broker | `BakataHostAgentBroker` + sufijo | igual, salvo `broker_role_name` declarado |
+| PROD | `bakata-host-agent-broker-bakata-prod-4gb` (CN y perfil), `BakataHostAgentBroker` | **idéntico** (prueba de igualdad y comparación con la propuesta revisada) |
+
+Sin literales de sandbox en código productivo: la derivación sale del objetivo;
+los nombres del sandbox solo viven en el fichero de selección host-local. Campos
+opcionales del fichero `bakata-host-agent-sandbox-target-v1`: `broker_role_name`,
+`broker_cn`, `broker_profile`. Cada uno, si está, debe empezar por `bakata-sbx-`
+(minúsculas, dígitos y guiones), de modo que no puede nombrar un rol, certificado
+o perfil de PROD; un fichero sin ellos conserva la derivación anterior
+(`…BrokerSbxC8`, `bakata-host-agent-broker-<host_id>`). `render_text` renderiza el
+perfil y el CN por separado (el perfil solo donde es `"name"`).
+
+**Configuración host-local reconciliada** (fichero ya existente en el sandbox,
+fuera de Git; este cambio **no crea ni modifica IAM**, se limita a leer el rol
+existente por su ARN):
+
+```json
+{"schema": "bakata-host-agent-sandbox-target-v1", "account": "765761474007",
+ "bucket": "bakata-sbx-c8-sandbox", "host_id": "bakata-sbx-c8-sandbox",
+ "role_suffix": "SbxC8", "broker_role_name": "bakata-sbx-c8-broker",
+ "broker_cn": "bakata-sbx-c8-broker", "broker_profile": "bakata-sbx-c8-broker"}
+```
+
+Con ello `BROKER_ROLE_ARN = arn:aws:iam::765761474007:role/bakata-sbx-c8-broker`,
+CN y perfil `bakata-sbx-c8-broker`, y los roles poller/ejecutor siguen siendo
+`…SbxC8` derivados. Los valores reales del CN del certificado y del perfil los
+declara el operador; no se han verificado contra AWS ni contra el host. Las
+pruebas (`test_bci_host_agent_target.py`, `test_bci_host_agent_sts_broker.py`)
+fijan que con esa selección `validate_broker_proposal` acepta la propuesta
+renderizada y rechaza la que conserve el CN o el perfil derivados.
+La selección solo se aplica con `BAKATA_HOST_AGENT_SANDBOX_TARGET` en un drop-in
+sandbox; ninguna unidad se activa ni se modifica.
 
 ## 5. Hallazgo Q-1: identidad PROD frente a identidad sandbox
 

@@ -76,8 +76,7 @@ BROKER_EMITTER_ROLE = "broker"
 BROKER_EMITTER_ROLE_ARN = host_target.TARGET.role_arn("BakataHostAgentBroker")
 BROKER_TRUST_ANCHOR_ARN = "${HostAgentBrokerTrustAnchorArn}"
 BROKER_PROFILE_ARN = "${HostAgentBrokerProfileArn}"
-BROKER_PROFILE_NAME = (
-    "bakata-host-agent-broker-" + host_target.TARGET.host_id)
+BROKER_PROFILE_NAME = host_target.TARGET.broker_profile()
 BROKER_SIGNER_COMMAND = "/usr/local/lib/bakata-host-agent/aws_signing_helper"
 BROKER_PKI_DIR = "/etc/bakata/host-agent-broker/pki"
 BROKER_CERTIFICATE = BROKER_PKI_DIR + "/broker-client.pem"

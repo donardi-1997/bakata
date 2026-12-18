@@ -50,6 +50,7 @@ import host_agent_session_policy as sp  # noqa: E402
 import host_agent_slot as slot  # noqa: E402
 import host_agent_state as state_mod  # noqa: E402
 import host_agent_sts_broker as broker_mod  # noqa: E402
+import host_agent_target as host_target  # noqa: E402
 from test_bci_host_agent_ed25519 import owner_fixture_registry, signed_approval  # noqa: E402
 
 HOST = iam.HOST_ID
@@ -598,6 +599,23 @@ class ConfigAndProposalTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "invalid-provisioned-config")
         custody.assert_not_called()
         runner.assert_not_called()
+
+    def test_broker_cn_and_profile_derive_from_the_target_prod_unchanged(self):
+        # No sandbox selection in this process: PROD values, equal to the
+        # former literals ``bakata-host-agent-broker-<host_id>``.
+        self.assertFalse(host_target.TARGET.sandbox)
+        self.assertEqual(broker_mod.BROKER_CN, "bakata-host-agent-broker-" + iam.HOST_ID)
+        self.assertEqual(broker_mod.BROKER_PROFILE_NAME, broker_mod.BROKER_CN)
+        self.assertEqual(broker_mod.BROKER_CN, host_target.TARGET.broker_cn())
+        self.assertEqual(broker_mod.BROKER_PROFILE_NAME, host_target.TARGET.broker_profile())
+        self.assertEqual(creds.BROKER_PROFILE_NAME, broker_mod.BROKER_PROFILE_NAME)
+        self.assertEqual(broker_mod.BROKER_CN, "bakata-host-agent-broker-bakata-prod-4gb")
+        # The reviewed proposal states exactly these names.
+        doc = json.loads((AGENT_DIR / "bakata-host-agent-broker.proposed.json"
+                          ).read_text(encoding="utf-8"))
+        self.assertEqual(doc["role"]["profile"]["name"], broker_mod.BROKER_PROFILE_NAME)
+        self.assertEqual(doc["role"]["trust_policy"]["Statement"][0]["Condition"][
+            "StringEquals"]["aws:PrincipalTag/x509Subject/CN"], broker_mod.BROKER_CN)
 
     def test_repo_broker_proposal_valid_and_offline_only(self):
         path = AGENT_DIR / "bakata-host-agent-broker.proposed.json"

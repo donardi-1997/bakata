@@ -14,6 +14,15 @@ with ``bakata-sbx-`` and the role names carry a mandatory suffix, so a sandbox
 can never address the production slot, bucket or roles. An invalid selection
 fails closed (import error); it never falls back silently to production.
 
+The broker identity is derived from the target, never hard-coded. By default
+the broker role is ``BakataHostAgentBroker`` plus the role suffix, and both the
+Roles Anywhere certificate CN and the profile name are
+``bakata-host-agent-broker-<host_id>`` (production: unchanged). A sandbox whose
+broker was provisioned under other names declares them in the same selection
+file with the optional fields ``broker_role_name``, ``broker_cn`` and
+``broker_profile``; each must start with ``bakata-sbx-`` so it can never name a
+production role, certificate or profile.
+
 The module performs no network access and no AWS call.
 """
 import json
@@ -24,7 +33,12 @@ from dataclasses import dataclass
 
 ENV_VAR = "BAKATA_HOST_AGENT_SANDBOX_TARGET"
 SCHEMA = "bakata-host-agent-sandbox-target-v1"
-FIELDS = frozenset(("schema", "account", "bucket", "host_id", "role_suffix"))
+REQUIRED_FIELDS = frozenset(
+    ("schema", "account", "bucket", "host_id", "role_suffix"))
+OPTIONAL_FIELDS = frozenset(("broker_role_name", "broker_cn", "broker_profile"))
+FIELDS = REQUIRED_FIELDS | OPTIONAL_FIELDS
+BROKER_BASE = "BakataHostAgentBroker"
+BROKER_IDENTITY_PREFIX = "bakata-host-agent-broker-"
 MAX_BYTES = 4096
 
 PROD_ACCOUNT = "765761474007"
@@ -39,6 +53,7 @@ _ACCOUNT = re.compile(r"[0-9]{12}")
 _BUCKET = re.compile(r"bakata-sbx-[a-z0-9][a-z0-9-]{1,48}[a-z0-9]")
 _HOST = re.compile(r"bakata-sbx-[a-z0-9][a-z0-9-]{1,48}[a-z0-9]")
 _SUFFIX = re.compile(r"Sbx[A-Za-z0-9]{1,24}")
+_BROKER_NAME = re.compile(r"bakata-sbx-[a-z0-9][a-z0-9-]{1,48}[a-z0-9]")
 
 
 class TargetError(ValueError):
@@ -53,6 +68,10 @@ class Target:
     bucket: str
     host_id: str
     role_suffix: str
+    # Optional broker identity overrides; empty means "derive from the target".
+    broker_role_name: str = ""
+    broker_cn_override: str = ""
+    broker_profile_override: str = ""
 
     @property
     def sandbox(self):
@@ -61,7 +80,17 @@ class Target:
     def role_name(self, base):
         if base not in ROLE_BASES:
             raise TargetError("unknown-role")
+        if base == BROKER_BASE and self.broker_role_name:
+            return self.broker_role_name
         return base + self.role_suffix
+
+    def broker_cn(self):
+        """Certificate subject CN the broker trust is bound to."""
+        return self.broker_cn_override or BROKER_IDENTITY_PREFIX + self.host_id
+
+    def broker_profile(self):
+        """Roles Anywhere profile name; by default the same string as the CN."""
+        return self.broker_profile_override or self.broker_cn()
 
     def role_arn(self, base):
         return "arn:aws:iam::" + self.account + ":role/" + self.role_name(base)
@@ -107,10 +136,14 @@ def parse_sandbox(raw):
         row = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicates)
     except (UnicodeDecodeError, ValueError):
         raise TargetError("json-invalid") from None
-    if type(row) is not dict or set(row) != FIELDS or row["schema"] != SCHEMA:
+    if (type(row) is not dict or not REQUIRED_FIELDS <= set(row) <= FIELDS
+            or row["schema"] != SCHEMA):
         raise TargetError("schema-invalid")
-    for name in ("account", "bucket", "host_id", "role_suffix"):
+    for name in set(row):
         if type(row[name]) is not str:
+            raise TargetError("field-invalid")
+    for name in OPTIONAL_FIELDS & set(row):
+        if _BROKER_NAME.fullmatch(row[name]) is None:
             raise TargetError("field-invalid")
     if (_ACCOUNT.fullmatch(row["account"]) is None
             or _BUCKET.fullmatch(row["bucket"]) is None
@@ -120,7 +153,9 @@ def parse_sandbox(raw):
     if row["bucket"] == PROD_BUCKET or row["host_id"] == PROD_HOST_ID:
         raise TargetError("collides-with-prod")
     return Target("sandbox", row["account"], PROD_REGION, row["bucket"],
-                  row["host_id"], row["role_suffix"])
+                  row["host_id"], row["role_suffix"],
+                  row.get("broker_role_name", ""), row.get("broker_cn", ""),
+                  row.get("broker_profile", ""))
 
 
 def resolve(environ=None):
@@ -146,12 +181,17 @@ def render_text(text, target=None):
     chosen = TARGET if target is None else target
     if not chosen.sandbox:
         return text
-    pairs = [(PROD_BUCKET, chosen.bucket), (PROD_HOST_ID, chosen.host_id),
-             (PROD_ACCOUNT, chosen.account)]
+    prod_cn = BROKER_IDENTITY_PREFIX + PROD_HOST_ID
+    out = text
+    # The profile name shares the CN literal in production; rewrite it first,
+    # only where it is the profile ``name``, so each gets its own value.
+    out = re.sub(r"(\"name\":\s*\")" + re.escape(prod_cn) + r"(\")",
+                 lambda m: m.group(1) + chosen.broker_profile() + m.group(2), out)
+    pairs = [(prod_cn, chosen.broker_cn()), (PROD_BUCKET, chosen.bucket),
+             (PROD_HOST_ID, chosen.host_id), (PROD_ACCOUNT, chosen.account)]
     for base in ROLE_BASES:
         pairs.append((base, chosen.role_name(base)))
-    out = text
     for old, new in pairs:
         out = re.sub(r"(?<![A-Za-z0-9])" + re.escape(old) + r"(?![A-Za-z0-9_])",
-                     new, out)
+                     lambda _m, new=new: new, out)
     return out

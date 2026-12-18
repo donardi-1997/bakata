@@ -100,6 +100,7 @@ import host_agent_install as install
 import host_agent_identity as identity
 import host_agent_session_policy as session_policy
 import host_agent_slot as slot
+import host_agent_target as host_target
 
 BROKER_CONFIG_SCHEMA = "bakata-host-agent-sts-broker-config-v1"
 BROKER_PROPOSAL_SCHEMA = "bakata-host-agent-broker-proposal-v1"
@@ -116,9 +117,11 @@ POLLER_ROLE_ARN = iam.POLLER_ROLE_ARN
 EXECUTOR_ROLE_ARN = iam.EXECUTOR_ROLE_ARN
 BROKER_ROLE_ARN = creds.BROKER_EMITTER_ROLE_ARN
 BROKER_ROLE_NAME = BROKER_ROLE_ARN.rsplit("/", 1)[1]
-BROKER_CN = "bakata-host-agent-broker-" + HOST_ID
+# Derived from the selected target (production: the former literals
+# ``bakata-host-agent-broker-<host_id>`` for both CN and profile name).
+BROKER_CN = host_target.TARGET.broker_cn()
 BROKER_ANCHOR_PLACEHOLDER = "${HostAgentBrokerTrustAnchorArn}"
-BROKER_PROFILE_NAME = BROKER_CN
+BROKER_PROFILE_NAME = host_target.TARGET.broker_profile()
 
 MAX_FRAME_BYTES = 4096
 MAX_AUDIT_LINE_BYTES = 8192
