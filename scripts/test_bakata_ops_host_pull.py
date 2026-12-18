@@ -695,6 +695,36 @@ class HostPullDispatchTests(unittest.TestCase):
                               if put["Key"] == hp.SLOT_KEY]), 1)
 
 
+    def test_install_operation_is_explicitly_admitted(self):
+        parameters = hp.stage_parameters(
+            plan(), operation_id=OP, staging=STAGING, kind=hp.RELEASE_INSTALL)
+        operation = hp.build_operation(
+            hp.RELEASE_INSTALL, parameters, operation_id=OP, nonce=NONCE,
+            host_epoch=1, sequence=1, not_before=START, claim_before=END)
+        self.assertEqual(hp.validate_operation(operation)["type"],
+                         hp.RELEASE_INSTALL)
+        foreign = dict(operation, type="release.execute")
+        with self.assertRaisesRegex(hp.Rejected, "unsupported-operation"):
+            hp.validate_operation(foreign)
+
+    def test_install_binding_requires_the_exact_staged_candidate(self):
+        prior = {"operation": {"type": hp.RELEASE_STAGE,
+                               "host_id": hp.HOST_ID,
+                               "parameters_sha256": "a" * 64}}
+        install = {"host_id": hp.HOST_ID, "parameters_sha256": "a" * 64}
+        self.assertTrue(hp.install_binding(prior, install))
+        self.assertFalse(hp.install_binding({"operation": None}, install))
+        self.assertFalse(hp.install_binding(
+            {"operation": dict(prior["operation"],
+                               type=hp.RELEASE_INSTALL)}, install))
+        self.assertFalse(hp.install_binding(
+            {"operation": dict(prior["operation"],
+                               parameters_sha256="b" * 64)}, install))
+        self.assertFalse(hp.install_binding(
+            {"operation": dict(prior["operation"], host_id="other-host")},
+            install))
+
+
 class TransportSeparationTests(unittest.TestCase):
     def test_module_has_no_ssm_surface(self):
         source = (ROOT / "infra/ops-control/release_host_pull.py").read_text(

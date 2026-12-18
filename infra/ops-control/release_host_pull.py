@@ -346,7 +346,7 @@ def _parameters(kind, value):
         if (set(value) != {"profile"}
                 or value.get("profile") not in OBSERVE_PROFILES):
             raise Rejected("invalid-parameters")
-    elif kind == RELEASE_STAGE:
+    elif kind in (RELEASE_STAGE, RELEASE_INSTALL):
         if set(value) != RELEASE_STAGE_PARAMETERS:
             raise Rejected("invalid-parameters")
         if not _matches(value.get("sha"), center.SHA):
@@ -373,13 +373,13 @@ def _parameters(kind, value):
     return value
 
 
-def stage_parameters(plan, *, operation_id, staging):
-    """Closed ``release.stage`` bag for the exact plan and staging pins.
+def stage_parameters(plan, *, operation_id, staging, kind=RELEASE_STAGE):
+    """Closed ``release.stage``/``release.install`` bag for the exact plan.
 
-    SHA, CI run/attempt, BPR run/attempt, artifact id/digest and correlation
-    id come only from the validated plan. The composite/manifest/policy/
-    executor pins are supplied by the staging authority and are never
-    invented here.
+    Both host-pull operations share the same closed parameter bag: SHA, CI
+    run/attempt, BPR run/attempt, artifact id/digest and correlation id come
+    only from the validated plan. The composite/manifest/policy/executor pins
+    are supplied by the staging authority and are never invented here.
     """
     sha, ci, binding, _pin, _receipt = plan_pins(plan)
     if not _matches(operation_id, requests.CID):
@@ -404,7 +404,7 @@ def stage_parameters(plan, *, operation_id, staging):
         "correlation_id": plan_correlation_id(plan),
         "operation_id": operation_id,
     }
-    return _parameters(RELEASE_STAGE, parameters)
+    return _parameters(kind, parameters)
 
 
 def validate_operation(row):
@@ -423,7 +423,7 @@ def validate_operation(row):
     if not isinstance(kind, str):
         raise Rejected("unsupported-operation")
     parameters = _parameters(kind, row.get("parameters"))
-    if kind == RELEASE_STAGE and parameters.get("operation_id") \
+    if kind in (RELEASE_STAGE, RELEASE_INSTALL) and parameters.get("operation_id") \
             != row["operation_id"]:
         raise Rejected("operation-id-mismatch")
     if row.get("parameters_sha256") != _digest(parameters):
@@ -594,7 +594,7 @@ def validate_owner_act(act, *, plan, operation, owner_sub):
                 "not_before", "claim_before"):
         if act[key] != operation[key]:
             raise Rejected("owner-act-operation-mismatch")
-    if operation["type"] == RELEASE_STAGE:
+    if operation["type"] in (RELEASE_STAGE, RELEASE_INSTALL):
         parameters = operation["parameters"]
         if (parameters["sha"] != act["sha"]
                 or parameters["bpr_artifact_id"] != act["artifact_id"]):
@@ -640,7 +640,7 @@ def build_approval(operation, act):
                 "not_before", "claim_before"):
         if act[key] != operation[key]:
             raise Rejected("owner-act-operation-mismatch")
-    if operation["type"] == RELEASE_STAGE:
+    if operation["type"] in (RELEASE_STAGE, RELEASE_INSTALL):
         parameters = operation["parameters"]
         if (parameters["sha"] != act["sha"]
                 or parameters["bpr_artifact_id"] != act["artifact_id"]):
@@ -1057,11 +1057,28 @@ def _receipt(state, *, now, plan=None, operation=None, approval=None,
     }
 
 
+def install_binding(previous, operation):
+    """True only when the slot holds the exact staged candidate for install.
+
+    ``install`` is the consuming step: it may only be projected over a
+    ``release.stage`` operation of the same host and the same closed
+    parameter bag (same ``parameters_sha256``). A foreign host, a different
+    candidate or an install-over-install is never a valid predecessor.
+    """
+    prior = previous.get("operation")
+    return (type(prior) is dict
+            and prior.get("type") == RELEASE_STAGE
+            and prior.get("host_id") == operation["host_id"]
+            and prior.get("parameters_sha256")
+            == operation["parameters_sha256"])
+
+
 def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
                        bco_dispatch_enabled, slot, approval, now,
                        operation_id, nonce, host_epoch, sequence,
                        not_before, claim_before, staging,
-                       active_targets=(), send=None, signed_approval=None):
+                       active_targets=(), send=None, signed_approval=None,
+                       operation_type=RELEASE_STAGE):
     """Publish the owner approval, then project the ready operation.
 
     Double opt-in is mandatory and negative by default: ``dispatch_input``
@@ -1086,9 +1103,9 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
         return _receipt("blocked", now=now, reason="concurrency-busy",
                         concurrency=_concurrency("production", "busy"))
     parameters = stage_parameters(plan, operation_id=operation_id,
-                                  staging=staging)
+                                  staging=staging, kind=operation_type)
     core = build_operation(
-        RELEASE_STAGE, parameters, operation_id=operation_id, nonce=nonce,
+        operation_type, parameters, operation_id=operation_id, nonce=nonce,
         host_epoch=host_epoch, sequence=sequence, not_before=not_before,
         claim_before=claim_before)
     stamp = dt.datetime.fromisoformat(_time(now))
@@ -1105,12 +1122,17 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
         raise Rejected("signed-approval-binding-mismatch")
     pin = None
     ready = None
+    previous = slot.read()
+    if operation_type == RELEASE_INSTALL and not install_binding(
+            previous, core):
+        return _receipt(
+            "blocked", now=now, reason="install-requires-staged-candidate",
+            concurrency=_concurrency("production", "not-acquired"))
     try:
         pin = approval.publish(signed_approval, operation_id=operation_id)
         approval.verify(pin, operation_id=operation_id, operation=core)
-        previous = slot.read()
         ready = build_operation(
-            RELEASE_STAGE, parameters, operation_id=operation_id, nonce=nonce,
+            operation_type, parameters, operation_id=operation_id, nonce=nonce,
             host_epoch=host_epoch, sequence=sequence, not_before=not_before,
             claim_before=claim_before, approval=pin)
         claim = slot.write_ready(ready, previous=previous)

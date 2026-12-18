@@ -1086,15 +1086,20 @@ class HostPullRollbackE2ETests(unittest.TestCase):
             VersionId=op["approval"]["version_id"])
         with pinned["Body"] as body:
             document = json.load(body)
-        # Admission currently handles stage only. An installation receipt
-        # cannot unlock the latch by itself.
-        with self.assertRaisesRegex(admission.ReceiptRejected, "unsupported-operation"):
-            admission.admit(
-                harness.s3, plan=admission_fixtures.make_plan(),
-                approval=dict(op["approval"], row=document),
-                host={"host_id": HOST, "host_epoch": 1},
-                reference={"version_id": stored["version_id"],
-                           "receipt_sha256": stored["sha256"]}, now=NOW)
+        # An installation receipt is admitted as `verifying` by Control --
+        # never as success -- and cannot unlock the latch by itself.
+        projection = admission.admit(
+            harness.s3, plan=admission_fixtures.make_plan(),
+            approval=dict(op["approval"], row=document),
+            host={"host_id": HOST, "host_epoch": 1},
+            reference={"version_id": stored["version_id"],
+                       "receipt_sha256": stored["sha256"]}, now=NOW)
+        self.assertEqual(projection["state"], "verifying")
+        self.assertEqual(projection["result"], "admitted")
+        self.assertFalse(projection["verified"])
+        self.assertFalse(
+            projection["control_receipt"]["deployment_verified"])
+        self.assertIsNone(projection["ssm_identity"])
         self.assertEqual(len(harness.latch_client.puts), 1)
         self.assertEqual(harness.latch.read()["row"]["phase"], "reconciliation-required")
 

@@ -49,6 +49,8 @@ RECORD_SCHEMA = "bakata-control-receipt-admission-record-v1"
 EVIDENCE_SCHEMA = "bakata-control-receipt-independent-evidence-v1"
 
 RELEASE_STAGE = "release.stage"
+RELEASE_INSTALL = "release.install"
+HOST_PULL_OPERATIONS = (RELEASE_STAGE, RELEASE_INSTALL)
 RECEIPT_STATES = ("succeeded", "blocked", "failed")
 
 SHA = re.compile(r"[a-f0-9]{40}")
@@ -265,7 +267,7 @@ def validate_approval(approval):
     if (type(row) is not dict or set(row) != APPROVAL_FIELDS
             or row.get("schema") != APPROVAL_SCHEMA):
         raise ReceiptRejected("invalid-approval")
-    if row.get("type") != RELEASE_STAGE:
+    if row.get("type") not in HOST_PULL_OPERATIONS:
         raise ReceiptRejected("unsupported-operation")
     if (not _matches(row.get("operation_id"), HEX64)
             or not _matches(row.get("parameters_sha256"), HEX64)
@@ -417,7 +419,7 @@ def validate_receipt(row):
         _version(row.get(key))
     if row.get("state") not in RECEIPT_STATES:
         raise ReceiptRejected("invalid-receipt")
-    if row.get("type") != RELEASE_STAGE:
+    if row.get("type") not in HOST_PULL_OPERATIONS:
         raise ReceiptRejected("unsupported-operation")
     if row.get("profile") is not None:
         raise ReceiptRejected("invalid-receipt")
