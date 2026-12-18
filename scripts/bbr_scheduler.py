@@ -165,6 +165,10 @@ def serve(root, *, state, launch, stop, passes, sleep,
                     continue
                 if len(in_flight) >= max_global:
                     break
+                # Reserve the agent at submission, even before its thread starts.
+                if any(pending["agent"] == item["agent"]
+                       for pending in in_flight.values()):
+                    continue
                 in_flight[pool.submit(guarded, item)] = item
                 submitted.append(dict(item))
             published = []
