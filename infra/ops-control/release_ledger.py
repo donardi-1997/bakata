@@ -38,6 +38,19 @@ REQUIRED = ("schema", "correlation_id", "sha", "target", "state", "verified", "c
 CLOSEOUT_EVIDENCE = ("generation", "command_id", "receipt_version",
                      "receipt_sha256", "admission_sha256", "closed_at", "outcome")
 CLOSEOUT_OUTCOME = "succeeded-verified"
+# Host-pull closeout evidence: same all-or-nothing rule, but the identity of
+# the release is the Host operation, never an SSM ``command_id``. A row cannot
+# mix the two shapes.
+PULL_CLOSEOUT_EVIDENCE = ("generation", "operation_id", "transport",
+                          "receipt_version", "receipt_sha256",
+                          "admission_sha256", "closed_at", "outcome")
+PULL_TRANSPORT = "host-pull"
+
+
+def closeout_evidence_keys(entry):
+    """The evidence field set a closeout row of this shape must carry."""
+    pull = type(entry) is dict and ("operation_id" in entry or "transport" in entry)
+    return PULL_CLOSEOUT_EVIDENCE if pull else CLOSEOUT_EVIDENCE
 
 
 def _positive(value):
@@ -58,7 +71,8 @@ def validate(entry):
     if not isinstance(entry.get("created"), str) or not entry["created"]:
         raise ValueError("invalid-entry")
     clean = {key: entry[key] for key in REQUIRED}
-    if (set(entry) - set(REQUIRED) - set(CLOSEOUT_EVIDENCE)
+    evidence_keys = closeout_evidence_keys(entry)
+    if (set(entry) - set(REQUIRED) - set(evidence_keys)
             - {"run_id", "run_attempt", "artifact_id", "rollback_of", "note"}):
         raise ValueError("invalid-entry")
     for key in ("run_id", "run_attempt", "artifact_id"):
@@ -74,9 +88,9 @@ def validate(entry):
         if not isinstance(entry["note"], str) or not NOTE.fullmatch(entry["note"]):
             raise ValueError("invalid-entry")
         clean["note"] = entry["note"]
-    evidence = [key for key in CLOSEOUT_EVIDENCE if key in entry]
+    evidence = [key for key in evidence_keys if key in entry]
     if evidence:
-        if set(evidence) != set(CLOSEOUT_EVIDENCE):
+        if set(evidence) != set(evidence_keys):
             raise ValueError("invalid-entry")
         if entry["state"] != "succeeded" or entry["verified"] is not True:
             raise ValueError("invalid-entry")
@@ -85,8 +99,13 @@ def validate(entry):
             canonical_created = _utc_stamp(entry["closed_at"]).isoformat()
         except ValueError:
             raise ValueError("invalid-entry") from None
+        if evidence_keys is PULL_CLOSEOUT_EVIDENCE:
+            if (entry["transport"] != PULL_TRANSPORT
+                    or not _hex(entry["operation_id"], CID)):
+                raise ValueError("invalid-entry")
+        elif not _hex(entry["command_id"], COMMAND_ID):
+            raise ValueError("invalid-entry")
         if (not _positive(entry["generation"])
-                or not _hex(entry["command_id"], COMMAND_ID)
                 or not isinstance(version, str) or not 0 < len(version) <= 1024
                 or version == "null"
                 or any(not 33 <= ord(char) <= 126 for char in version)
@@ -95,7 +114,7 @@ def validate(entry):
                 or entry["outcome"] != CLOSEOUT_OUTCOME
                 or canonical_created != entry["closed_at"]):
             raise ValueError("invalid-entry")
-        clean.update({key: entry[key] for key in CLOSEOUT_EVIDENCE})
+        clean.update({key: entry[key] for key in evidence_keys})
     return clean
 
 
@@ -165,6 +184,29 @@ def closeout_entry(*, sha, correlation_id, generation, command_id,
         "outcome": outcome})
 
 
+def pull_closeout_entry(*, sha, correlation_id, generation, operation_id,
+                        receipt_version, receipt_sha256, admission_sha256,
+                        closed_at, outcome=CLOSEOUT_OUTCOME):
+    """Verified-success ledger row for an admitted host-pull closeout.
+
+    No ``command_id`` exists and none is accepted: the identity is the Host
+    ``operation_id``. ``admission_sha256`` is the digest of the stored
+    create-only pull closeout record, so the row is derived, not asserted.
+    """
+    if isinstance(closed_at, dt.datetime):
+        if closed_at.tzinfo is None:
+            raise ValueError("invalid-entry")
+        closed_at = closed_at.astimezone(dt.timezone.utc).isoformat()
+    return validate({
+        "schema": SCHEMA, "correlation_id": correlation_id, "sha": sha,
+        "target": "production", "state": "succeeded", "verified": True,
+        "created": closed_at, "generation": generation,
+        "operation_id": operation_id, "transport": PULL_TRANSPORT,
+        "receipt_version": receipt_version, "receipt_sha256": receipt_sha256,
+        "admission_sha256": admission_sha256, "closed_at": closed_at,
+        "outcome": outcome})
+
+
 def append_closeout(text, entry):
     """Append one verified closeout projection; idempotent, fail closed.
 
@@ -176,7 +218,7 @@ def append_closeout(text, entry):
     pinned receipt, so the row may be the first stored for its correlation.
     """
     entry = validate(entry)
-    if set(CLOSEOUT_EVIDENCE) - set(entry):
+    if set(closeout_evidence_keys(entry)) - set(entry):
         raise ValueError("closeout-evidence-required")
     rows = parse(text) if text else []
     for row in rows:

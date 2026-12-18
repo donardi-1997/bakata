@@ -4,12 +4,15 @@ Fixture keys are generated in memory per test run and never leave the
 process.  No AWS, network, host, real key or service activation.
 """
 import base64
+import copy
+import datetime
 import hashlib
 import json
 from functools import lru_cache
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -426,6 +429,359 @@ class Ed25519Tests(unittest.TestCase):
         with self.assertRaises(TypeError):
             ed.verify_act(act("owner-authorization", self.owner, owner_payload()),
                           self.registry)
+
+
+NOW = datetime.datetime(2026, 12, 16, 12, 0, tzinfo=datetime.timezone.utc)
+OWNER_SUB = "12345678-1234-1234-1234-123456789abc"
+HOST = "bakata-prod-4gb"
+
+
+def operation(*, sequence=1, epoch=1):
+    parameters = {"profile": "host-health"}
+    not_before = NOW - datetime.timedelta(minutes=1)
+    return {
+        "schema": envelope.SCHEMA, "operation_id": "a" * 64, "nonce": "b" * 64,
+        "host_id": HOST, "host_epoch": epoch, "sequence": sequence,
+        "type": "observe", "parameters": parameters,
+        "parameters_sha256": hashlib.sha256(
+            envelope.canonical(parameters)).hexdigest(),
+        "not_before": not_before.isoformat(),
+        "claim_before": (not_before + datetime.timedelta(minutes=15)).isoformat(),
+        "approval": {"version_id": "approval-v1", "sha256": "c" * 64}}
+
+
+def approval_row(op):
+    return {"schema": envelope.APPROVAL_SCHEMA, "operation_id": op["operation_id"],
+            "type": op["type"], "parameters_sha256": op["parameters_sha256"],
+            "host_id": op["host_id"], "host_epoch": op["host_epoch"],
+            "sequence": op["sequence"], "owner_sub": OWNER_SUB,
+            "not_before": op["not_before"], "claim_before": op["claim_before"],
+            "approved_at": op["not_before"]}
+
+
+@unittest.skipIf(Ed25519PrivateKey is None, "cryptography unavailable")
+class OwnerAnchorGateTests(unittest.TestCase):
+    """The production claim path demands anchor, floor, digest and watermark."""
+
+    def setUp(self):
+        self.owner = owner_fixture_key()
+        self.owner_id = key_id("owner-authorization", self.owner)
+        self.registry = owner_fixture_registry()
+        self.registry_sha = hashlib.sha256(self.registry).hexdigest()
+        self.stamp = int(NOW.timestamp())
+        self.op = operation()
+        self.raw = envelope.canonical(signed_approval(self.op, approval_row(self.op)))
+        self.destination = "s3://" + slot.BUCKET + "/" + slot.approval_key(
+            HOST, self.op["operation_id"])
+
+    def head(self, *, registry_sha=None, signer=None, anchored_at=None,
+             seq=1, prev=None):
+        signer = signer or self.owner
+        return anchor(signer, self.owner_id, seq, "5" * 64,
+                      registry_sha or self.registry_sha,
+                      self.stamp - 60 if anchored_at is None else anchored_at,
+                      ed.GENESIS if prev is None else prev)
+
+    def trust(self, *, anchor_raw=None, previous=None, registry=None,
+              floor=1000, max_age=3600, epoch=1, watermark=None, **override):
+        registry = registry or self.registry
+        document = owner_approval.parse_trust(owner_approval.trust_document(
+            registry, updated_at_floor=floor, max_anchor_age=max_age,
+            host_epoch=epoch, watermark=watermark))
+        document.update(anchor=anchor_raw or self.head(),
+                        previous_anchor=previous)
+        document.update(override)
+        return document
+
+    def verify(self, trust=None, *, registry=None, raw=None, op=None, **kw):
+        op = op or self.op
+        registry = registry or self.registry
+        trust = trust if trust is not None else self.trust()
+        return owner_approval.verify(
+            raw or self.raw, op, destination=self.destination,
+            load_keys=lambda: registry, now=lambda: NOW,
+            load_trust=lambda: trust, **kw)
+
+    def unavailable(self, reason, **kw):
+        with self.assertRaises(owner_approval.RegistryUnavailable) as caught:
+            self.verify(**kw)
+        self.assertEqual(str(caught.exception), reason)
+
+    def test_fresh_claim_with_a_verified_anchor_is_accepted(self):
+        self.assertEqual(self.verify()["operation_id"], self.op["operation_id"])
+
+    def test_missing_or_unreadable_trust_refuses_the_claim(self):
+        def broken():
+            raise owner_approval.RegistryUnavailable("owner-registry-unavailable")
+        with self.assertRaises(owner_approval.RegistryUnavailable):
+            owner_approval.verify(
+                self.raw, self.op, destination=self.destination,
+                load_keys=lambda: self.registry, now=lambda: NOW,
+                load_trust=broken)
+        self.unavailable("owner-trust-unavailable", trust={"anchor": None})
+
+    def test_stale_anchor_refuses_the_claim(self):
+        old = self.head(anchored_at=self.stamp - 4000)
+        self.unavailable("owner-anchor-anchor-stale", trust=self.trust(anchor_raw=old))
+
+    def test_anchor_from_the_future_or_signed_by_another_key_is_refused(self):
+        self.unavailable("owner-anchor-anchor-from-future",
+                         trust=self.trust(anchor_raw=self.head(
+                             anchored_at=self.stamp + 3600)))
+        impostor = Ed25519PrivateKey.generate()
+        self.unavailable("owner-anchor-invalid-anchor-signature",
+                         trust=self.trust(anchor_raw=self.head(signer=impostor)))
+
+    def test_registry_rollback_below_the_floor_is_refused(self):
+        trust = self.trust()
+        trust["registry_updated_at_floor"] = 2000   # registry says 1000
+        self.unavailable("owner-anchor-registry-rollback", trust=trust)
+
+    def test_restored_registry_without_the_current_revocations_is_refused(self):
+        # A restored older registry still verifies the act, but its digest is
+        # not the one the anchor and the root-written trust floor pin.
+        newer = registry(json.loads(self.registry)["keys"], updated_at=2000)
+        trust = self.trust(registry=newer, floor=2000)
+        trust["anchor"] = self.head(registry_sha=hashlib.sha256(newer).hexdigest())
+        self.unavailable("owner-anchor-registry-digest-mismatch", trust=trust)
+
+    def test_registry_edited_after_anchoring_is_refused(self):
+        edited = registry(json.loads(self.registry)["keys"], updated_at=1001)
+        self.unavailable("owner-anchor-registry-digest-mismatch", registry=edited)
+
+    def test_trust_digest_must_match_even_with_a_valid_anchor(self):
+        trust = self.trust()
+        trust["registry_sha256"] = "9" * 64
+        self.unavailable("owner-anchor-registry-digest-mismatch", trust=trust)
+
+    def test_watermark_floor_rejects_a_replayed_sequence(self):
+        trust = self.trust(watermark={self.owner_id: 1})
+        with self.assertRaisesRegex(ed.Invalid, "sequence-replay"):
+            self.verify(trust)
+        ok = self.trust(watermark={self.owner_id: 0 + 1})
+        op = operation(sequence=2)
+        raw = envelope.canonical(signed_approval(op, approval_row(op)))
+        self.verify(ok, op=op, raw=raw)
+
+    def test_older_epoch_than_the_trust_floor_is_refused(self):
+        self.unavailable("owner-watermark-epoch-regression",
+                         trust=self.trust(epoch=2))
+
+    def test_new_epoch_starts_a_fresh_watermark(self):
+        op = operation(epoch=2)
+        raw = envelope.canonical(signed_approval(op, approval_row(op)))
+        self.verify(self.trust(epoch=1, watermark={self.owner_id: 9}),
+                    op=op, raw=raw)
+
+    def test_the_approval_still_has_to_verify_after_the_anchor(self):
+        tampered = json.loads(self.raw)
+        tampered["owner_act"]["signature_ed25519"] = b64(b"\x00" * 64)
+        with self.assertRaisesRegex(ed.Invalid, "invalid-signature"):
+            self.verify(raw=envelope.canonical(tampered))
+
+    def test_trust_document_is_closed_and_bounded(self):
+        raw = owner_approval.trust_document(
+            self.registry, updated_at_floor=1000, max_anchor_age=3600,
+            host_epoch=1, watermark={self.owner_id: 3})
+        self.assertEqual(owner_approval.parse_trust(raw)["watermark"],
+                         {self.owner_id: 3})
+        row = json.loads(raw)
+        for mutate in (lambda r: r.update(extra=1),
+                       lambda r: r.update(max_anchor_age=10 ** 9),
+                       lambda r: r.update(host_epoch=0),
+                       lambda r: r.update(registry_sha256="xyz"),
+                       lambda r: r.update(watermark={"bad": 1}),
+                       lambda r: r.update(schema="other")):
+            bad = json.loads(raw)
+            mutate(bad)
+            with self.assertRaises(owner_approval.RegistryUnavailable):
+                owner_approval.parse_trust(envelope.canonical(bad))
+        with self.assertRaises(owner_approval.RegistryUnavailable):
+            owner_approval.parse_trust(b" " + raw)
+        with self.assertRaisesRegex(ed.Invalid, "registry-rollback"):
+            owner_approval.trust_document(
+                self.registry, updated_at_floor=5000, max_anchor_age=3600,
+                host_epoch=1)
+        del row
+
+    def custody(self, files):
+        def read(path, *, optional=False):
+            if path in files:
+                return files[path]
+            if optional:
+                return None
+            raise owner_approval.RegistryUnavailable("owner-registry-unavailable")
+        return read
+
+    def test_production_loader_is_strict_without_any_injected_trust(self):
+        trust = self.trust()
+        files = {owner_approval.REGISTRY_PATH: self.registry,
+                 owner_approval.TRUST_PATH: owner_approval.trust_document(
+                     self.registry, updated_at_floor=1000, max_anchor_age=3600,
+                     host_epoch=1),
+                 owner_approval.ANCHOR_PATH: trust["anchor"]}
+        with patch.object(owner_approval, "_custody_file", self.custody(files)):
+            result = owner_approval.verify(
+                self.raw, self.op, destination=self.destination,
+                load_keys=owner_approval.load_registry, now=lambda: NOW)
+            self.assertEqual(result["operation_id"], self.op["operation_id"])
+            for missing in (owner_approval.ANCHOR_PATH,
+                            owner_approval.TRUST_PATH):
+                partial = {k: v for k, v in files.items() if k != missing}
+                with patch.object(owner_approval, "_custody_file",
+                                  self.custody(partial)):
+                    with self.assertRaises(owner_approval.RegistryUnavailable):
+                        owner_approval.verify(
+                            self.raw, self.op, destination=self.destination,
+                            load_keys=owner_approval.load_registry,
+                            now=lambda: NOW)
+
+    def test_production_loader_refuses_a_registry_that_is_not_the_pinned_one(self):
+        other = registry(json.loads(self.registry)["keys"], updated_at=1500)
+        files = {owner_approval.REGISTRY_PATH: other,
+                 owner_approval.TRUST_PATH: owner_approval.trust_document(
+                     self.registry, updated_at_floor=1000, max_anchor_age=3600,
+                     host_epoch=1),
+                 owner_approval.ANCHOR_PATH: self.head()}
+        with patch.object(owner_approval, "_custody_file", self.custody(files)):
+            with self.assertRaises(owner_approval.RegistryUnavailable):
+                owner_approval.verify(
+                    self.raw, self.op, destination=self.destination,
+                    load_keys=owner_approval.load_registry, now=lambda: NOW)
+
+    def test_injected_key_source_is_the_offline_fixture_seam(self):
+        # Offline fixtures replace the whole key source in-process and stay
+        # unanchored; only the genuine loader (or an explicit trust loader) is
+        # reachable from the runtime, and both are strict (tests above).
+        result = owner_approval.verify(
+            self.raw, self.op, destination=self.destination,
+            load_keys=lambda: self.registry, now=lambda: NOW)
+        self.assertEqual(result["operation_id"], self.op["operation_id"])
+        self.assertIs(owner_approval._PRODUCTION_LOADER,
+                      owner_approval.load_registry)
+
+    def test_runtime_reader_treats_custody_failure_as_recoverable(self):
+        reader = slot.ApprovalReader(object(), HOST, now=lambda: NOW)
+        self.assertIs(reader.load_owner_keys, None)
+        self.assertTrue(issubclass(owner_approval.RegistryUnavailable,
+                                   RuntimeError))
+
+
+def pins_for(entries, *, revoked=None):
+    """Control-side pins (release_dual_approval layout) for registry entries."""
+    roles = {"owner-authorization": "owner", "verifier-attestation": "verifier"}
+    pins = {"owner": {}, "verifier": {}}
+    for item in entries:
+        role = roles.get(item["purpose"])
+        if role is None:
+            continue
+        raw = base64.urlsafe_b64decode(item["public_key"] + "==")
+        pins[role][role + "-" + item["key_id"][-12:]] = {
+            "public_key_b64": base64.b64encode(raw).decode("ascii"),
+            "fingerprint": hashlib.sha256(raw).hexdigest(),
+            "revoked": item["revoked_at"] is not None,
+            "valid_from": datetime.datetime.fromtimestamp(
+                item["not_before"], datetime.timezone.utc).isoformat(),
+            "valid_until": datetime.datetime.fromtimestamp(
+                item["not_after"], datetime.timezone.utc).isoformat()}
+    return pins
+
+
+@unittest.skipIf(Ed25519PrivateKey is None, "cryptography unavailable")
+class RegistryCeremonyTests(unittest.TestCase):
+    """Offline-verifiable rotation, revocation and Control pin binding."""
+
+    def setUp(self):
+        self.owner = Ed25519PrivateKey.generate()
+        self.verifier = Ed25519PrivateKey.generate()
+        self.host = Ed25519PrivateKey.generate()
+        self.next_owner = Ed25519PrivateKey.generate()
+        self.entries = [entry("owner-authorization", self.owner),
+                        entry("verifier-attestation", self.verifier),
+                        entry("host-identity", self.host)]
+        self.registry = registry(self.entries, updated_at=1000)
+
+    def test_rotation_extends_and_revokes_without_lifting_anything(self):
+        rotated = [dict(self.entries[0], revoked_at=600), self.entries[1],
+                   self.entries[2],
+                   entry("owner-authorization", self.next_owner, generation=2)]
+        new = registry(rotated, updated_at=2000)
+        ed.check_registry_succession(self.registry, new)
+        # A later restore of the old document is not a valid successor.
+        with self.assertRaisesRegex(ed.Invalid, "registry-not-newer"):
+            ed.check_registry_succession(new, self.registry)
+
+    def test_succession_rejects_removed_unrevoked_or_moved_keys(self):
+        revoked = registry([dict(self.entries[0], revoked_at=600)]
+                           + self.entries[1:], updated_at=2000)
+        with self.assertRaisesRegex(ed.Invalid, "registry-not-newer"):
+            ed.check_registry_succession(revoked, revoked)
+        lifted = registry(self.entries, updated_at=3000)
+        with self.assertRaisesRegex(ed.Invalid, "registry-revocation-lifted"):
+            ed.check_registry_succession(revoked, lifted)
+        moved = registry([dict(self.entries[0], revoked_at=700)]
+                         + self.entries[1:], updated_at=3000)
+        with self.assertRaisesRegex(ed.Invalid, "registry-revocation-lifted"):
+            ed.check_registry_succession(revoked, moved)
+        removed = registry(self.entries[1:], updated_at=2000)
+        with self.assertRaisesRegex(ed.Invalid, "registry-key-removed"):
+            ed.check_registry_succession(self.registry, removed)
+        shifted = registry([dict(self.entries[0], not_after=99999)]
+                           + self.entries[1:], updated_at=2000)
+        with self.assertRaisesRegex(ed.Invalid, "registry-key-changed"):
+            ed.check_registry_succession(self.registry, shifted)
+
+    def test_host_registry_matches_control_pins_in_both_directions(self):
+        pins = pins_for(self.entries)
+        matched = ed.registry_matches_pins(self.registry, pins)
+        self.assertEqual(len(matched["owner"]), 1)
+        self.assertEqual(len(matched["verifier"]), 1)
+
+    def test_binding_failures_are_specific(self):
+        def reason(registry_document, pins):
+            with self.assertRaises(ed.Invalid) as caught:
+                ed.registry_matches_pins(registry_document, pins)
+            return str(caught.exception)
+
+        good = pins_for(self.entries)
+        no_owner = dict(good, owner={})
+        self.assertEqual(reason(self.registry, no_owner), "control-pin-missing")
+        self.assertEqual(reason(self.registry, "pins"), "control-pins-unavailable")
+        swapped = {role: dict(values) for role, values in good.items()}
+        name = next(iter(swapped["owner"]))
+        swapped["owner"][name] = dict(
+            swapped["owner"][name],
+            public_key_b64=base64.b64encode(b"\x07" * 32).decode("ascii"))
+        self.assertEqual(reason(self.registry, swapped), "control-pin-key-mismatch")
+        window = {role: dict(values) for role, values in good.items()}
+        window["owner"][name] = dict(
+            window["owner"][name], valid_until="2030-01-01T00:00:00+00:00")
+        self.assertEqual(reason(self.registry, window),
+                         "control-pin-validity-mismatch")
+        flag = copy.deepcopy(good)
+        flag["verifier"][next(iter(flag["verifier"]))]["revoked"] = True
+        self.assertEqual(reason(self.registry, flag),
+                         "control-pin-revocation-mismatch")
+        extra = copy.deepcopy(good)
+        stray = entry("owner-authorization", Ed25519PrivateKey.generate(),
+                      generation=3)
+        extra["owner"].update(pins_for([stray])["owner"])
+        self.assertEqual(reason(self.registry, extra),
+                         "control-pin-not-in-host-registry")
+
+    def test_host_identity_keys_are_host_only(self):
+        pins = pins_for(self.entries)
+        self.assertEqual(set(pins), {"owner", "verifier"})
+        ed.registry_matches_pins(self.registry, pins)
+
+    def test_revocation_must_be_present_on_both_sides(self):
+        revoked = registry([dict(self.entries[0], revoked_at=600)]
+                           + self.entries[1:], updated_at=2000)
+        with self.assertRaisesRegex(ed.Invalid, "control-pin-revocation-mismatch"):
+            ed.registry_matches_pins(revoked, pins_for(self.entries))
+        ed.registry_matches_pins(revoked, pins_for(
+            [dict(self.entries[0], revoked_at=600)] + self.entries[1:]))
+
 
 if __name__ == "__main__":
     unittest.main()

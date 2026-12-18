@@ -13,6 +13,7 @@ registered Ed25519 public keys.  No AWS, network or host access.
 """
 from dataclasses import dataclass
 import base64
+import datetime as dt
 import hashlib
 import re
 
@@ -195,6 +196,100 @@ class Registry:
         if reason is not None:
             raise Invalid(reason)
         return entry
+
+
+def check_registry_succession(previous_raw, new_raw):
+    """Ceremony-time rule: a new registry may only extend the previous one.
+
+    Offline-verifiable without any key: ``updated_at`` strictly increases, no
+    key disappears or changes (public key, purpose, validity), and a
+    revocation, once recorded, is never lifted or moved. Rotation therefore
+    adds a new ``key_id`` and revokes the old one; it can never re-enable a
+    key by restoring an older document.
+    """
+    previous = Registry.from_document(previous_raw)
+    new = Registry.from_document(new_raw)
+    if new.updated_at <= previous.updated_at:
+        raise Invalid("registry-not-newer")
+    for key_id, old in previous.keys.items():
+        current = new.keys.get(key_id)
+        if current is None:
+            raise Invalid("registry-key-removed")
+        if (current.purpose, current.public_key, current.not_before,
+                current.not_after) != (old.purpose, old.public_key,
+                                       old.not_before, old.not_after):
+            raise Invalid("registry-key-changed")
+        if old.revoked_at is not None and current.revoked_at != old.revoked_at:
+            raise Invalid("registry-revocation-lifted")
+    return new
+
+
+def _pin_time(value):
+    if type(value) is not str:
+        raise Invalid("invalid-control-pin")
+    try:
+        stamp = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise Invalid("invalid-control-pin") from None
+    if stamp.tzinfo is None:
+        raise Invalid("invalid-control-pin")
+    return int(stamp.timestamp())
+
+
+CONTROL_ROLES = {"owner-authorization": "owner", "verifier-attestation": "verifier"}
+
+
+def registry_matches_pins(registry_document, pinned_keys):
+    """Bind the Host registry to Control's independently held key pins.
+
+    ``pinned_keys`` is the ``release_dual_approval`` structure
+    ``{role: {key_id: {public_key_b64, fingerprint, revoked, valid_from,
+    valid_until}}}``. Keys are matched by public-key fingerprint (the two
+    systems name keys differently), both directions: every Host owner or
+    verifier key must be pinned in the same role with identical validity and
+    revocation state, and every unrevoked Control pin must exist in the Host
+    registry. ``host-identity`` keys are Host-only and never pinned by
+    Control (D-E4). Returns the matched fingerprints per role.
+    """
+    registry = Registry.from_document(registry_document)
+    if type(pinned_keys) is not dict:
+        raise Invalid("control-pins-unavailable")
+    seen = {role: set() for role in CONTROL_ROLES.values()}
+    for entry in registry.keys.values():
+        role = CONTROL_ROLES.get(entry.purpose)
+        if role is None:
+            continue
+        raw = _b64d(entry.public_key, size=32, name="public-key")
+        fingerprint = hashlib.sha256(raw).hexdigest()
+        pins = pinned_keys.get(role)
+        if type(pins) is not dict:
+            raise Invalid("control-pin-missing")
+        matches = [pin for pin in pins.values() if type(pin) is dict
+                   and pin.get("fingerprint") == fingerprint]
+        if len(matches) != 1:
+            raise Invalid("control-pin-missing")
+        pin = matches[0]
+        try:
+            pinned_raw = base64.b64decode(pin.get("public_key_b64"), validate=True)
+        except Exception:
+            raise Invalid("invalid-control-pin") from None
+        if pinned_raw != raw or hashlib.sha256(pinned_raw).hexdigest() != fingerprint:
+            raise Invalid("control-pin-key-mismatch")
+        if (_pin_time(pin.get("valid_from")) != entry.not_before
+                or _pin_time(pin.get("valid_until")) != entry.not_after):
+            raise Invalid("control-pin-validity-mismatch")
+        if type(pin.get("revoked")) is not bool or pin["revoked"] != (
+                entry.revoked_at is not None):
+            raise Invalid("control-pin-revocation-mismatch")
+        seen[role].add(fingerprint)
+    for role, pins in pinned_keys.items():
+        if role not in seen:
+            continue
+        for pin in (pins.values() if type(pins) is dict else ()):
+            if (type(pin) is dict and pin.get("revoked") is False
+                    and pin.get("fingerprint") not in seen[role]):
+                raise Invalid("control-pin-not-in-host-registry")
+    return {role: sorted(values) for role, values in seen.items()}
 
 
 PAYLOAD_FIELDS = {
