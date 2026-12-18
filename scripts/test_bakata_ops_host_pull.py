@@ -49,6 +49,12 @@ STAGING = {"composite_digest": "1" * 64, "composite_version": "release-version-1
             "executor_package_digest": "4" * 64}
 INSTALL_PINS = {"latch_generation": 3, "latch_nonce": "5" * 64,
                 "reserve_pins": ["6" * 64]}
+LATCH = {"row": {"generation": INSTALL_PINS["latch_generation"],
+                 "nonce": INSTALL_PINS["latch_nonce"],
+                 "request_sha256": INSTALL_PINS["reserve_pins"][0],
+                 "correlation_id": center.correlation_id(
+                     SHA, "production", 5, 2, 11)},
+         "etag": '"' + "a" * 32 + '"', "version_id": "latch-version-1"}
 
 
 def digest(value):
@@ -545,12 +551,13 @@ class OwnerApprovalTests(unittest.TestCase):
                                     "approval-reconciliation-required"):
             self.publisher.publish(self.document, operation_id=OP)
 
-    def test_unsigned_historical_pin_can_be_read_but_not_published(self):
+    def test_unsigned_approval_is_never_read_or_published(self):
         raw = api._canonical(self.inner)
         existing = self.client.seed(hp.approval_key(OP), raw)
         pin = {"version_id": existing["VersionId"], "sha256": digest(raw)}
-        self.assertEqual(self.publisher.verify(
-            pin, operation_id=OP, operation=self.operation)["row"], self.inner)
+        with self.assertRaisesRegex(hp.Blocked, "approval-invalid"):
+            self.publisher.verify(
+                pin, operation_id=OP, operation=self.operation)
         with self.assertRaisesRegex(hp.Rejected, "signed-approval-required"):
             self.publisher.publish(self.inner, operation_id=OP)
         self.assertEqual(self.client.puts, [])
@@ -585,7 +592,7 @@ class HostPullDispatchTests(unittest.TestCase):
                   "slot": self.slot, "approval": self.approval, "now": NOW,
                   "operation_id": OP, "nonce": NONCE, "host_epoch": 1,
                   "sequence": 1, "not_before": START, "claim_before": END,
-                  "staging": STAGING,
+                  "staging": STAGING, "latch": LATCH,
                   "signed_approval": ed_fixtures.signed_approval(core(), approval())}
         kwargs.update(overrides)
         return hp.dispatch_host_pull(**kwargs)
@@ -788,6 +795,27 @@ class HostPullDispatchTests(unittest.TestCase):
                                           install_pins=INSTALL_PINS)
         with self.assertRaisesRegex(hp.Rejected, "invalid-install-approval-pins"):
             self.dispatch_install(install_pins=dict(INSTALL_PINS, reserve_pins=[]))
+        self.assertEqual(self.client.puts, before)
+
+    def test_install_pins_must_equal_the_real_latch_reservation(self):
+        self.dispatch()
+        before = list(self.client.puts)
+        for latch in (
+                None,
+                {"row": LATCH["row"]},
+                dict(LATCH, row=dict(LATCH["row"], generation=4)),
+                dict(LATCH, row=dict(LATCH["row"], nonce="7" * 64)),
+                dict(LATCH, row=dict(LATCH["row"], request_sha256="7" * 64))):
+            with self.subTest(latch=latch):
+                with self.assertRaisesRegex(hp.Rejected, "install-latch"):
+                    self.dispatch_install(install_pins=INSTALL_PINS,
+                                          latch=latch)
+        with self.assertRaisesRegex(hp.Rejected,
+                                    "install-latch-correlation-mismatch"):
+            self.dispatch_install(
+                install_pins=INSTALL_PINS,
+                latch=dict(LATCH, row=dict(LATCH["row"],
+                                          correlation_id="7" * 64)))
         self.assertEqual(self.client.puts, before)
 
     def test_stage_never_accepts_install_pins(self):

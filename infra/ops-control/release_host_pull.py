@@ -664,7 +664,7 @@ def build_approval(operation, act):
     return validate_approval(row, operation)
 
 
-def _install_approval_pins(pins):
+def install_approval_pins(pins):
     if pins is None:
         raise Rejected("install-approval-pins-required")
     if (type(pins) is not dict or set(pins) != INSTALL_APPROVAL_FIELDS
@@ -678,17 +678,46 @@ def _install_approval_pins(pins):
     return pins
 
 
+def _install_reservation(latch, pins, correlation_id):
+    """The signed install pins must be exactly the latch reservation.
+
+    The Host re-reads the latch under its lock and refuses an approval whose
+    ``install`` pins are not ``{generation, nonce, [request_sha256]}`` of the
+    row it consumes, for this exact correlation. Control validates the same
+    triple before projecting the operation, so a stale or foreign reservation
+    never reaches the slot.
+    """
+    pins = install_approval_pins(pins)
+    if (type(latch) is not dict
+            or set(latch) != {"row", "etag", "version_id"}):
+        raise Rejected("install-latch-required")
+    row = latch["row"]
+    if (type(row) is not dict
+            or type(row.get("generation")) is not int
+            or row["generation"] <= 0
+            or not _matches(row.get("nonce"), requests.CID)
+            or not _matches(row.get("request_sha256"), requests.CID)
+            or not _matches(row.get("correlation_id"), requests.CID)):
+        raise Rejected("invalid-install-latch")
+    if row["correlation_id"] != correlation_id:
+        raise Rejected("install-latch-correlation-mismatch")
+    if pins != {"latch_generation": row["generation"],
+                "latch_nonce": row["nonce"],
+                "reserve_pins": [row["request_sha256"]]}:
+        raise Rejected("install-latch-pin-mismatch")
+    return pins
+
+
 def _approval_document(document, operation=None, *, install_pins=None):
-    """Validate the projection; the Host verifies the signature with its registry."""
+    """Validate the signed projection; the Host verifies it with its registry.
+
+    Only the signed wrapper is admitted: an unsigned approval document is a
+    historical object that can never be read or verified on this path.
+    """
     if type(document) is not dict:
         raise Rejected("invalid-approval")
     if document.get("schema") == APPROVAL_SCHEMA:
-        inner = validate_approval(document, operation)
-        if inner["type"] == RELEASE_INSTALL:
-            raise Rejected("signed-approval-required")
-        if install_pins is not None:
-            raise Rejected("unexpected-install-approval-pins")
-        return inner
+        raise Rejected("signed-approval-required")
     if (document.get("schema") != SIGNED_APPROVAL_SCHEMA
             or set(document) != SIGNED_APPROVAL_FIELDS):
         raise Rejected("invalid-signed-approval")
@@ -722,7 +751,7 @@ def _approval_document(document, operation=None, *, install_pins=None):
         # operation, the expected pins must come from the latch reservation.
         if operation is None and install_pins is None:
             install_pins = payload.get("install")
-        expected["install"] = _install_approval_pins(install_pins)
+        expected["install"] = install_approval_pins(install_pins)
     elif install_pins is not None:
         raise Rejected("unexpected-install-approval-pins")
     if requests._canonical(payload) != requests._canonical(expected):
@@ -1117,7 +1146,8 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
                        operation_id, nonce, host_epoch, sequence,
                        not_before, claim_before, staging,
                        active_targets=(), send=None, signed_approval=None,
-                       operation_type=RELEASE_STAGE, install_pins=None):
+                       operation_type=RELEASE_STAGE, install_pins=None,
+                       latch=None):
     """Publish the owner approval, then project the ready operation.
 
     Double opt-in is mandatory and negative by default: ``dispatch_input``
@@ -1128,7 +1158,9 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
     The external owner signs the exact projected approval; the worker only
     checks its binding and publishes it. The Host owns signature verification.
     Install requires explicit pins from the verified latch reservation:
-    its ``generation``, ``nonce`` and single ``request_sha256`` digest.
+    its ``generation``, ``nonce`` and single ``request_sha256`` digest, plus
+    the latch claim (``DispatchLatch.inspect()``) they must equal and whose
+    correlation is this release request.
     """
     if send is not None:
         raise Rejected("ssm-not-allowed-on-host-pull")
@@ -1169,6 +1201,8 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
                 concurrency=_concurrency("production", "not-acquired"))
     if _approval_document(signed_approval, core, install_pins=install_pins) != inner:
         raise Rejected("signed-approval-binding-mismatch")
+    if operation_type == RELEASE_INSTALL:
+        _install_reservation(latch, install_pins, parameters["correlation_id"])
     if operation_type != RELEASE_INSTALL:
         previous = slot.read()
     pin = None

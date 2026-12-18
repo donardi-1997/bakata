@@ -10,7 +10,9 @@ independent runtime/backup/restore evidence. This module:
   latest pointer, no fallback) and re-validates the closed canonical schema;
 - binds host identity, approval pins, correlation id, candidate SHA, Full CI
   and BPR/artifact pins and the host latch epoch/sequence to the plan and
-  approval;
+  approval, and binds the receipt to the exact operation Control projected in
+  the slot (operation id, nonce, host identity, slot version/digest, approval
+  pin, release digest and, for install, the signed latch generation);
 - reconciles ambiguous publications fail-closed (present with uncertain ACK,
   several versions, absent object): never an optimistic success;
 - rejects downgrade, replay, foreign host, unpinned SHA, stale epoch,
@@ -34,6 +36,7 @@ import json
 import re
 
 import release_center as center
+import release_host_pull as host_pull
 import release_ledger as ledger
 import release_receipt as receipt_contract
 import release_receipt_transport as transport
@@ -661,6 +664,61 @@ def _bind(receipt, plan, approval, approval_version, approval_sha,
     return observation, pins
 
 
+# -- binding to the delivery Control wrote -----------------------------------
+
+def _delivery(client, *, host_id, receipt):
+    """Prove the receipt repeats the operation Control actually projected.
+
+    The slot is read at the exact version the receipt pins (never the mutable
+    latest pointer) and its raw digest must equal the receipt's slot pin. The
+    operation identity -- operation id, nonce, host identity/epoch/sequence,
+    slot version/digest and approval pin -- is then crossed field by field
+    with the receipt. A receipt for another delivery is never admitted, even
+    with a valid plan and approval.
+    """
+    try:
+        row = transport.read_host_object(
+            client, transport.host_slot_key(host_id),
+            receipt["slot_version_id"])
+    except ValueError:
+        raise ReceiptUnavailable("delivery-slot-unavailable") from None
+    if row is None:
+        raise ReceiptUnavailable("delivery-slot-absent")
+    if row["sha256"] != receipt["slot_sha256"]:
+        raise ReceiptRejected("delivery-slot-mismatch")
+    try:
+        operation = host_pull.validate_operation(_json(row["raw"]))
+    except (UnicodeError, ValueError, RecursionError):
+        raise ReceiptRejected("invalid-delivery-operation") from None
+    if _canonical(operation) != row["raw"]:
+        raise ReceiptRejected("invalid-delivery-operation")
+    if operation.get("nonce") != receipt["nonce"]:
+        raise ReceiptRejected("delivery-nonce-mismatch")
+    claim = {"state": "ready", "row": operation, "etag": row.get("etag"),
+             "version_id": row["version_id"], "sha256": row["sha256"]}
+    try:
+        matched = host_pull.matches_host_receipt(
+            host_pull.delivery_binding(claim), receipt)
+    except ValueError:
+        raise ReceiptRejected("invalid-delivery-operation") from None
+    if not matched:
+        raise ReceiptRejected("delivery-mismatch")
+    return operation
+
+
+def _install_pins(document):
+    """Signed install pins; the owner act is the only source Control trusts."""
+    if type(document) is not dict or document.get("schema") != SIGNED_APPROVAL_SCHEMA:
+        raise ReceiptRejected("signed-approval-required")
+    act = document.get("owner_act")
+    payload = act.get("payload") if type(act) is dict else None
+    pins = payload.get("install") if type(payload) is dict else None
+    try:
+        return host_pull.install_approval_pins(pins)
+    except ValueError:
+        raise ReceiptRejected("invalid-install-approval-pins") from None
+
+
 def control_receipt(receipt, plan, pins, approval, approval_version,
                     approval_sha, host_id, host_epoch, now):
     """Canonical v2 host-pull projection; always ``verifying``, never success.
@@ -971,6 +1029,16 @@ def admit(client, *, plan, approval, host, reference, evidence=None,
         raise ReceiptRejected("invalid-receipt-object")
     _, pins = _bind(receipt, plan, approval_row, approval_version, approval_sha,
                     host_id, host_epoch)
+    operation = _delivery(client, host_id=host_id, receipt=receipt)
+    install = (_install_pins(approval["row"])
+               if receipt["type"] == RELEASE_INSTALL else None)
+    if receipt["state"] == "succeeded":
+        if receipt["release_digest"] != operation["parameters"].get(
+                "manifest_digest"):
+            raise ReceiptRejected("release-digest-mismatch")
+        if install is not None and install["latch_generation"] != \
+                receipt["observation"]["latch"]["generation"]:
+            raise ReceiptRejected("latch-generation-mismatch")
     created = _canonical_time(plan["created"], "plan-created")
     started = _canonical_time(receipt["started_at"], "started-at")
     completed = _canonical_time(receipt["completed_at"], "completed-at")

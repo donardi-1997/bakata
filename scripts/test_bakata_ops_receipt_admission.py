@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "infra/ops-control"))
 
 import release_center as center  # noqa: E402
+import release_host_pull as host_pull  # noqa: E402
 import release_ledger as ledger  # noqa: E402
 import release_receipt as receipt_contract  # noqa: E402
 import release_receipt_admission as admission  # noqa: E402
@@ -23,7 +24,7 @@ SHA = "1" * 40
 OTHER_SHA = "9" * 40
 MANIFEST = "4" * 64
 BPR_DIGEST = "2" * 64
-HOST = "prod-host-1"
+HOST = "bakata-prod-4gb"
 OP = "a" * 64
 OP2 = "e" * 64
 APPROVAL_VERSION = "approval-version-1"
@@ -171,6 +172,26 @@ def approval(*, version=APPROVAL_VERSION, **kwargs):
             "sha256": digest(canonical(row))}
 
 
+INSTALL_PINS = {"latch_generation": 5, "latch_nonce": "9" * 64,
+                "reserve_pins": ["8" * 64]}
+
+
+def signed_approval(*, install_pins=INSTALL_PINS, version=APPROVAL_VERSION,
+                    **kwargs):
+    """Signed owner approval wrapper; install pins live in the owner act."""
+    row = approval_row(**kwargs)
+    act = {"schema": "bakata-host-agent-act-v1",
+           "purpose": "owner-authorization", "alg": "ed25519",
+           "key_id": "owner-authorization-1-abcdef012345",
+           "signed_at": 0, "sequence": row["sequence"],
+           "payload": {"install": install_pins} if install_pins else {},
+           "signature_ed25519": "A" * 86}
+    document = {"schema": "bakata-host-agent-signed-approval-v1",
+                "approval": row, "owner_act": act}
+    return {"row": document, "version_id": version,
+            "sha256": digest(canonical(document))}
+
+
 def accreditation(plan_row, *, operation_id=OP, sha=SHA, manifest=MANIFEST,
                   **overrides):
     row = {
@@ -297,12 +318,74 @@ def evidence(plan_row, **overrides):
     return row
 
 
-def publish(fake, plan_row, row=None, raw=None, *, key=None, **seed):
+def publish(fake, plan_row, row=None, raw=None, *, key=None, delivery=None,
+            **seed):
     row = row if row is not None else make_receipt(plan_row)
+    if raw is None:
+        row = dict(row, **(delivery if delivery is not None
+                          else seed_delivery(fake, plan_row, row)))
     raw = raw if raw is not None else canonical(row)
     key = key or transport.host_receipt_key(row["host_id"], row["operation_id"])
     version = fake.seed(key, raw, **seed)
     return {"version_id": version, "receipt_sha256": digest(raw)}, row, raw
+
+
+SLOT_WINDOW = {"not_before": "2026-12-17T10:25:00+00:00",
+               "claim_before": "2026-12-17T10:40:00+00:00"}
+
+
+def delivery_operation(plan_row, receipt, *, kind=None, **overrides):
+    """The exact Control-written slot operation a receipt must repeat."""
+    kind = kind or receipt["type"]
+    operation_id = overrides.pop("operation_id", receipt["operation_id"])
+    parameters = {
+        "sha": plan_row["sha"],
+        "ci_run_id": plan_row["ci_run"],
+        "ci_run_attempt": plan_row["ci_attempt"],
+        "bpr_run_id": plan_row["publisher_run"],
+        "bpr_run_attempt": plan_row["publisher_attempt"],
+        "bpr_artifact_id": plan_row["artifact_id"],
+        "bpr_artifact_digest": BPR_DIGEST,
+        "composite_digest": "3" * 64,
+        "composite_version": "composite-version-1",
+        "composite_bytes": 1024,
+        "manifest_digest": overrides.pop("manifest_digest", MANIFEST),
+        "migration_policy_digest": "5" * 64,
+        "executor_package_digest": "6" * 64,
+        "correlation_id": plan_row["correlation_id"],
+        "operation_id": operation_id,
+    }
+    parameters.update(overrides.pop("parameters", {}))
+    approval_pin = {
+        "version_id": overrides.pop("approval_version_id",
+                                    receipt["approval_version_id"]),
+        "sha256": overrides.pop("approval_sha256",
+                                receipt["approval_sha256"])}
+    return host_pull.build_operation(
+        kind, parameters, operation_id=operation_id,
+        nonce=overrides.pop("nonce", receipt["nonce"]),
+        host_epoch=overrides.pop("host_epoch", receipt["host_epoch"]),
+        sequence=overrides.pop("sequence", receipt["sequence"]),
+        not_before=overrides.pop("not_before", SLOT_WINDOW["not_before"]),
+        claim_before=overrides.pop("claim_before", SLOT_WINDOW["claim_before"]),
+        approval=approval_pin)
+
+
+def seed_delivery(fake, plan_row, receipt, **overrides):
+    """Seed the slot version the receipt pins and return its receipt pins.
+
+    Re-seeding the identical operation reuses its version: a replay must keep
+    the exact receipt bytes or the history guard would see a new object.
+    """
+    operation = delivery_operation(plan_row, receipt, **overrides)
+    raw = canonical(operation)
+    key = transport.host_slot_key(receipt["host_id"])
+    for existing in fake.keys.get(key, []):
+        if existing["Body"] == raw and not existing["DeleteMarker"]:
+            return {"slot_version_id": existing["VersionId"],
+                    "slot_sha256": digest(raw)}
+    version = fake.seed(key, raw)
+    return {"slot_version_id": version, "slot_sha256": digest(raw)}
 
 
 def control_pins(plan_row):
@@ -357,7 +440,7 @@ def run_admit(fake, plan_row, *, approval_obj=None, host=None, reference=None,
 class TransportTests(unittest.TestCase):
     def test_host_receipt_key_is_fixed_and_closed(self):
         key = transport.host_receipt_key(HOST, OP)
-        self.assertEqual(key, "observability/host-agent/prod-host-1/receipts/"
+        self.assertEqual(key, "observability/host-agent/bakata-prod-4gb/receipts/"
                               + OP + ".json")
         for host, operation in (("Bad Host", OP), ("-bad", OP), (HOST, "A" * 64),
                                 (HOST, "a" * 63), (HOST, None)):
@@ -434,6 +517,7 @@ class ProducerContractTests(unittest.TestCase):
         self.assertEqual(transport.HOST_PREFIX, slot.PREFIX)
         self.assertEqual(transport.host_receipt_key(HOST, OP),
                          slot.receipt_key(HOST, OP))
+        self.assertEqual(transport.host_slot_key(HOST), slot.slot_key(HOST))
 
     def test_install_accreditation_constants_match_host_agent(self):
         """Anti-drift: the mirrored install contract equals its producer."""
@@ -789,6 +873,38 @@ class AdmissionTests(unittest.TestCase):
         self.assertFalse(result["verified"])
         self.assertEqual(result["record"]["state"], "blocked")
 
+    # -- delivery binding ------------------------------------------------
+    def test_receipt_must_repeat_the_control_delivery(self):
+        cases = (
+            ({"nonce": "0" * 64}, "delivery-nonce-mismatch"),
+            ({"operation_id": "b" * 64}, "delivery-mismatch"),
+            ({"manifest_digest": "8" * 64}, "release-digest-mismatch"),
+            ({"sequence": 8}, "delivery-mismatch"),
+        )
+        for overrides, code in cases:
+            with self.subTest(overrides=overrides):
+                row = make_receipt(self.plan)
+                delivery = seed_delivery(self.fake, self.plan, row, **overrides)
+                with self.assertRaises(admission.ReceiptRejected) as caught:
+                    run_admit(self.fake, self.plan, row=row,
+                              delivery=delivery)
+                self.assertEqual(caught.exception.code, code)
+
+    def test_slot_version_and_digest_are_the_pinned_ones(self):
+        row = make_receipt(self.plan)
+        delivery = seed_delivery(self.fake, self.plan, row)
+        with self.assertRaises(admission.ReceiptRejected) as caught:
+            run_admit(self.fake, self.plan, row=row,
+                      delivery=dict(delivery, slot_sha256="c" * 64))
+        self.assertEqual(caught.exception.code, "delivery-slot-mismatch")
+
+    def test_missing_slot_version_is_never_success(self):
+        with self.assertRaises(admission.ReceiptUnavailable) as caught:
+            run_admit(self.fake, self.plan,
+                      delivery={"slot_version_id": "missing-version",
+                                "slot_sha256": "c" * 64})
+        self.assertEqual(caught.exception.code, "delivery-slot-absent")
+
 
 class HostPullProjectionTests(unittest.TestCase):
     """Contract-matrix rows 2-7, 11, 16-18, 33-37: explicit v2 projection."""
@@ -910,20 +1026,21 @@ class InstallAccreditationTests(unittest.TestCase):
         self.plan = make_plan()
 
     def approve(self, **kwargs):
-        return approval(type=admission.RELEASE_INSTALL, **kwargs)
+        return signed_approval(type=admission.RELEASE_INSTALL, **kwargs)
 
     def admit_install(self, *, observation=None, approval_obj=None, host=None,
                       history=(), row=None, key=None, now=NOW):
+        approval_obj = approval_obj or self.approve()
         if row is None:
             obs = (observation if observation is not None
                    else install_accreditation(self.plan))
             row = make_receipt(self.plan,
                                operation_type=admission.RELEASE_INSTALL,
-                               observation=obs)
+                               observation=obs,
+                               approval_row_value=approval_obj["row"])
         reference, _, _ = publish(self.fake, self.plan, row, key=key)
         return admission.admit(
-            self.fake, plan=self.plan,
-            approval=approval_obj or self.approve(),
+            self.fake, plan=self.plan, approval=approval_obj,
             host=host or {"host_id": HOST, "host_epoch": 3},
             reference=reference, history=history, now=now)
 
@@ -949,7 +1066,8 @@ class InstallAccreditationTests(unittest.TestCase):
         # Latch retention: admission never writes (no put_object, no unlock).
         self.assertEqual(self.fake.writes, 0)
         self.assertEqual({key for key, _ in self.fake.reads},
-                         {transport.host_receipt_key(HOST, OP)})
+                         {transport.host_receipt_key(HOST, OP),
+                          transport.host_slot_key(HOST)})
 
     def test_install_field_set_is_exact(self):
         self.rejected(observation=install_accreditation(self.plan, extra="x"))
@@ -1052,6 +1170,20 @@ class InstallAccreditationTests(unittest.TestCase):
         with self.assertRaises(admission.ReceiptRejected) as caught:
             self.admit_install(approval_obj=approval())
         self.assertEqual(caught.exception.code, "approval-mismatch")
+
+    def test_install_requires_the_signed_owner_pin(self):
+        with self.assertRaises(admission.ReceiptRejected) as caught:
+            self.admit_install(
+                approval_obj=approval(type=admission.RELEASE_INSTALL))
+        self.assertEqual(caught.exception.code, "signed-approval-required")
+
+    def test_latch_generation_must_match_the_signed_pin(self):
+        row = install_accreditation(self.plan)
+        changed = dict(row["latch"], generation=row["latch"]["generation"] + 1)
+        with self.assertRaises(admission.ReceiptRejected) as caught:
+            self.admit_install(
+                observation=install_accreditation(self.plan, latch=changed))
+        self.assertEqual(caught.exception.code, "latch-generation-mismatch")
 
     def test_ambiguous_install_publication_is_fail_closed(self):
         row = make_receipt(self.plan, operation_type=admission.RELEASE_INSTALL,
