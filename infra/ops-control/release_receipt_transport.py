@@ -164,6 +164,13 @@ def host_receipt_key(host_id, operation_id):
     return HOST_PREFIX + host_id + "/receipts/" + operation_id + ".json"
 
 
+def host_slot_key(host_id):
+    """The fixed slot key the Control dispatcher writes and the Host claims."""
+    if not isinstance(host_id, str) or HOST_ID.fullmatch(host_id) is None:
+        raise ValueError("invalid-host-id")
+    return HOST_PREFIX + host_id + "/slot.json"
+
+
 def _error_code(exc):
     response = getattr(exc, "response", None)
     if type(response) is not dict:
@@ -172,13 +179,13 @@ def _error_code(exc):
     return error.get("Code") if type(error) is dict else None
 
 
-def _host_object(client, key, version_id=None):
-    """One bounded read of one exact key/version.
+def read_host_object(client, key, version_id=None):
+    """One bounded verified read of one exact key/version.
 
-    Returns {"raw", "version_id", "sha256"} or None only when S3 definitively
-    reports that the requested object/version does not exist. Any other
-    outcome (timeout, reset, denial, malformed metadata, short body) raises:
-    the caller must never read an unproven state as absence.
+    Returns {"raw", "version_id", "etag", "sha256"} or None only when S3
+    definitively reports that the requested object/version does not exist. Any
+    other outcome (timeout, reset, denial, malformed metadata, short body)
+    raises: the caller must never read an unproven state as absence.
     """
     request = {"Bucket": BUCKET, "Key": key, "ExpectedBucketOwner": ACCOUNT,
                "ChecksumMode": "ENABLED"}
@@ -201,7 +208,7 @@ def _host_object(client, key, version_id=None):
         if (type(raw) is not bytes or len(raw) != size
                 or obj.get("ChecksumSHA256") != _checksum(raw)):
             raise ValueError("receipt-object-integrity-mismatch")
-        return {"raw": raw, "version_id": version,
+        return {"raw": raw, "version_id": version, "etag": obj.get("ETag"),
                 "sha256": hashlib.sha256(raw).hexdigest()}
     except Exception as exc:
         if version_id is not None and _error_code(exc) in ABSENT_CODES:
@@ -229,7 +236,7 @@ def read_host_receipt(client, *, host_id, operation_id, version_id,
             or ledger.CID.fullmatch(receipt_sha256) is None):
         return {"state": "invalid", "reason": "invalid-receipt-digest"}
     try:
-        row = _host_object(client, key, version)
+        row = read_host_object(client, key, version)
     except ValueError:
         return {"state": "unavailable"}
     if row is None:
@@ -282,7 +289,7 @@ def reconcile_host_receipt(client, *, host_id, operation_id, version_id,
             or ledger.CID.fullmatch(receipt_sha256) is None):
         return {"state": "ambiguous", "reason": "invalid-receipt-digest"}
     try:
-        pinned = _host_object(client, key, version)
+        pinned = read_host_object(client, key, version)
     except ValueError:
         return {"state": "ambiguous", "reason": "receipt-read-unverified"}
     try:

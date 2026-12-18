@@ -18,11 +18,10 @@ a real ``release_dispatch_latch`` / ``host_agent_install.ReleaseLatch`` pair.
 No AWS, SSM, Docker or network is touched; the SSM fake raises on any use and
 an AST check proves the modules on the path import no SSM client.
 
-Dependency note: the Control admission of the *installation* accreditation is
-being completed in ``release_receipt_admission.py`` in parallel (WIP). The one
-assertion that depends on it skips with an explicit message while absent and
-runs automatically once the contract is integrated; every other assertion in
-this file always runs.
+Dependency note: the Control admission of the *installation* accreditation
+consumes the same pinned receipt and binds it to the delivery Control wrote in
+the slot; the install projection never fabricates the staging-shaped v2
+control receipt and never promotes by receipt alone.
 
 Run::
 
@@ -41,6 +40,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -508,11 +508,6 @@ class InstallChannelEndToEndTests(ChannelWorld):
     def stored(self, operation_id=OP):
         return receipt.ReceiptStore(self.harness.s3, HOST).read(operation_id)
 
-    def install_admission_ready(self):
-        """Contract-level probe: Control knows the install accreditation."""
-        return getattr(admission, "INSTALL_ACCREDITATION_SCHEMA", None) \
-            == install.ACCREDITATION_SCHEMA
-
     def document(self, op):
         pinned = self.harness.s3.get_object(
             Key=slot.approval_key(HOST, op["operation_id"]),
@@ -527,14 +522,6 @@ class InstallChannelEndToEndTests(ChannelWorld):
             host={"host_id": HOST, "host_epoch": 1},
             reference={"version_id": stored["version_id"],
                        "receipt_sha256": stored["sha256"]}, now=now)
-
-    def admit_or_skip(self, op, stored):
-        if not self.install_admission_ready():
-            self.skipTest(
-                "Control admission of the installation accreditation is "
-                "not integrated yet (parallel WIP); this assertion "
-                "activates automatically when it lands")
-        return self.admit(op, stored)
 
     # -- the integral success path -----------------------------------------
 
@@ -582,7 +569,7 @@ class InstallChannelEndToEndTests(ChannelWorld):
 
         # Control admission projects verifying -- never succeeded -- and
         # the receipt can never unlock the latch.
-        projection = self.admit_or_skip(op, stored)
+        projection = self.admit(op, stored)
         self.assertEqual(projection["state"], "verifying")
         self.assertEqual(projection["result"], "admitted")
         self.assertFalse(projection["verified"])
@@ -644,7 +631,9 @@ class InstallChannelEndToEndTests(ChannelWorld):
             params=params, operation_id=params["operation_id"],
             **self.window()))
         outcome = self.harness.process()
-        self.assertIn(outcome["state"], ("blocked", "quarantined"))
+        self.assertEqual((outcome["state"], outcome["reason"]),
+                         ("quarantined", "release-pin-conflict"))
+        self.assertIs(outcome["executed"], False)
         self.assertEqual(self.harness.runner.calls, [])
         self.assertEqual(sum("/claims/" in put["Key"]
                              for put in self.harness.s3.puts), 0)
@@ -724,23 +713,8 @@ class InstallChannelEndToEndTests(ChannelWorld):
         record["ChecksumSHA256"] = envelope.checksum(raw)
         reference = {"version_id": stored["version_id"],
                      "sha256": envelope.digest(raw)}
-        if self.install_admission_ready():
-            with self.assertRaises(admission.ReceiptRejected):
-                self.admit(op, reference)
-        else:
-            # WIP base: install admission cannot yet tell the two
-            # accreditation schemas apart. The invariant that always holds
-            # is that nothing is ever promoted to success.
-            try:
-                projection = self.admit(op, reference)
-            except admission.ReceiptRejected:
-                projection = None
-            if projection is not None:
-                self.assertEqual(projection["state"], "verifying")
-                self.assertFalse(projection["verified"])
-                self.assertFalse(
-                    (projection["control_receipt"] or {}).get(
-                        "deployment_verified", False))
+        with self.assertRaises(admission.ReceiptRejected):
+            self.admit(op, reference)
 
     def test_installer_failure_is_sealed_failed(self):
         self.publish()
@@ -755,6 +729,67 @@ class InstallChannelEndToEndTests(ChannelWorld):
         self.assertIsNone(stored["row"]["observation"])
         self.assertEqual(self.harness.latch.read()["row"]["phase"],
                          "reconciliation-required")
+
+
+class InstallPromoteRecheckTests(ChannelWorld):
+    """promote() re-proves the exact snapshot prepare() saw, before the effect.
+
+    Each case mutates the world between the two phases (only the prepare call
+    is wrapped) and asserts the install is blocked with the executor's own
+    reason, the installer never runs and the latch never advances.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.harness = InstallHarness(self)
+        self.addCleanup(shutil.rmtree, self.harness.h.root, True)
+        self.harness.h.clock.wall = INSTALL_NOW
+        self.harness.h.clock.mono = 1000.0
+
+    def blocked_after(self, mutate, reason):
+        self.harness.publish(self.harness.operation(
+            not_before=(INSTALL_NOW - dt.timedelta(minutes=5)).isoformat(),
+            claim_before=(INSTALL_NOW + dt.timedelta(minutes=10)).isoformat()))
+        original = install.InstallExecutor.prepare
+
+        def prepare(executor, operation, approval=None):
+            prepared = original(executor, operation, approval=approval)
+            mutate()
+            return prepared
+
+        with mock.patch.object(install.InstallExecutor, "prepare", prepare):
+            outcome = self.harness.process()
+        self.assertEqual((outcome["state"], outcome["reason"]),
+                         ("blocked", reason))
+        self.assertEqual(self.harness.runner.calls, [])
+        self.assertEqual(len(self.harness.latch_client.puts), 0)
+
+    def test_binding_changed_blocks(self):
+        def mutate():
+            row = json.loads(self.harness.binding_path.read_bytes())
+            row["coordination"]["owner"] = "other-owner"
+            self.harness.binding_path.write_bytes(envelope.canonical(row))
+        self.blocked_after(mutate, "binding-changed")
+
+    def test_operations_changed_blocks(self):
+        def mutate():
+            self.harness.journal.parent.mkdir(parents=True, exist_ok=True)
+            self.harness.journal.write_bytes(envelope.canonical(
+                {"schema": install.JOURNAL_SCHEMA, "state": "clean"}))
+        self.blocked_after(mutate, "operations-changed")
+
+    def test_predecessor_changed_blocks(self):
+        self.blocked_after(
+            lambda: setattr(self.harness, "current_target", self.harness.staged),
+            "predecessor-changed")
+
+    def test_latch_changed_blocks(self):
+        def mutate():
+            row = latch_row(generation=4, updated_at=(
+                INSTALL_NOW + dt.timedelta(seconds=1)).isoformat())
+            self.harness.latch_client.records.append(
+                self.harness.latch_client._record(envelope.canonical(row)))
+        self.blocked_after(mutate, "latch-changed")
 
 
 class CompetingLatchS3(InstallLatchS3):

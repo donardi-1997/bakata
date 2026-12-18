@@ -1079,9 +1079,9 @@ class HostPullRollbackE2ETests(unittest.TestCase):
     def test_install_latch_stays_held_at_reconciliation(self):
         harness = InstallHarness(self)
         self.addCleanup(shutil.rmtree, harness.h.root, True)
-        # Align the Host clock with the Control admission fixture so that,
-        # once install accreditation is admitted, the receipt is inside the
-        # request lifetime (started >= plan.created <= completed <= now).
+        # Align the Host clock with the Control admission fixture so the
+        # receipt is inside the request lifetime (started >= plan.created
+        # <= completed <= now).
         harness.h.clock.wall = admission_fixtures.NOW
         harness.h.clock.mono = 1000.0
         plan = admission_fixtures.make_plan()
@@ -1110,12 +1110,6 @@ class HostPullRollbackE2ETests(unittest.TestCase):
             document = json.load(body)
         # An installation receipt is admitted as `verifying` by Control --
         # never as success -- and cannot unlock the latch by itself.
-        if getattr(admission, "INSTALL_ACCREDITATION_SCHEMA", None) != \
-                stored["row"]["observation"]["schema"]:
-            self.skipTest(
-                "Control admission of the installation accreditation is "
-                "not integrated yet (parallel WIP); the projection "
-                "assertions activate automatically when it lands")
         projection = admission.admit(
             harness.s3, plan=plan,
             approval=dict(op["approval"], row=document),
