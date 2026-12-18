@@ -39,6 +39,7 @@ HIGH_WATER_SCHEMA = "bakata-host-agent-high-water-v1"
 ENTRY_SCHEMA_V1 = "bakata-host-agent-entry-mark-v1"
 ENTRY_SCHEMA = "bakata-host-agent-entry-mark-v2"
 CLAIM_SCHEMA = "bakata-host-agent-claim-confirmed-v1"
+INSTALL_CID_SCHEMA = "bakata-host-agent-install-cid-v1"
 QUARANTINE_SCHEMA = "bakata-host-agent-quarantine-v1"
 POLLER_SIGNAL_SCHEMA = "bakata-host-agent-poller-signal-v1"
 SIGNAL_SCHEMA = "bakata-host-agent-local-signal-v1"
@@ -447,6 +448,39 @@ class LocalState:
     def read_claim(self, operation_id):
         return self._row(self._operation_path("claims", operation_id),
                          CLAIM_SCHEMA, _claim_fields())
+
+    # --- install correlation custody (release.install) ---
+    # One create-only record per correlation id: the CID is consumed before
+    # the fixed installer can run, so a crash or a second operation carrying
+    # the same CID can never install it twice on this host. The cross-host
+    # barrier is the dispatch latch CAS in ``host_agent_install``; this is
+    # the durable local half, using the same file+directory fsync custody as
+    # the entry marks (never the agent-writable signal files).
+
+    def _install_cid_path(self, correlation_id):
+        if not envelope._matches(correlation_id, envelope.HEX64):
+            raise StateInvalid("invalid-correlation-id")
+        return self.root / "install-cids" / (correlation_id + ".json")
+
+    def read_install_cid(self, correlation_id):
+        path = self._install_cid_path(correlation_id)
+        if not path.parent.exists():
+            return None
+        row = self._row(path, INSTALL_CID_SCHEMA, _install_cid_fields())
+        if row is None:
+            return None
+        _validate_install_cid_row(row, correlation_id)
+        return row
+
+    def record_install_cid(self, correlation_id, operation_id, consumed_at):
+        """Consume one CID durably; ``AlreadyConsumed`` on any second use."""
+        if not envelope._matches(operation_id, envelope.HEX64):
+            raise StateInvalid("invalid-operation-id")
+        row = {"schema": INSTALL_CID_SCHEMA, "correlation_id": correlation_id,
+               "operation_id": operation_id, "consumed_at": consumed_at}
+        _validate_install_cid_row(row, correlation_id)
+        self._ensure(self.root / "install-cids")
+        self._durable_create(self._install_cid_path(correlation_id), row)
 
     def record_consumed(self, operation_id, row):
         """Durable entry mark, created before the first effect."""
@@ -1248,3 +1282,19 @@ def _claim_fields():
         "type", "parameters_sha256", "slot_version_id", "slot_etag",
         "slot_sha256", "approval_version_id", "approval_sha256", "claimed_at",
         "not_before", "claim_before", "execution_deadline", "claimed_by"))
+
+
+def _install_cid_fields():
+    return frozenset((
+        "schema", "correlation_id", "operation_id", "consumed_at"))
+
+
+def _validate_install_cid_row(row, correlation_id):
+    if (row.get("correlation_id") != correlation_id
+            or not envelope._matches(row.get("correlation_id"), envelope.HEX64)
+            or not envelope._matches(row.get("operation_id"), envelope.HEX64)):
+        raise StateInvalid("invalid-install-cid-record")
+    try:
+        envelope._stamp(row.get("consumed_at"), "consumed-at")
+    except envelope.Invalid:
+        raise StateInvalid("invalid-install-cid-record") from None

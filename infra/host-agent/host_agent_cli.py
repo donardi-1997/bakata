@@ -70,6 +70,7 @@ import host_agent_claim as claim
 import host_agent_credentials as credentials_helper
 import host_agent_envelope as envelope
 import host_agent_identity as identity
+import host_agent_install as install
 import host_agent_observe as observe
 import host_agent_poll_signal as poll_signal
 import host_agent_receipt as receipt
@@ -494,14 +495,16 @@ def _agent(args, client, now, *, session_policy_client_factory=None):
         credentials_required = bool(
             credentials_config is not None
             or getattr(args, "stage_only", False)
+            or getattr(args, "install_only", False)
             or getattr(args, "command", None) in ("run", "poll-signal"))
         session_policy_client_factory = (
             _default_session_policy_client_factory(
                 host.host_id, getattr(args, "profile", None),
                 credentials_config=credentials_config,
                 required=credentials_required,
-                config_service=("stage" if getattr(
-                    args, "stage_only", False) else "executor")))
+                config_service=("stage" if (getattr(
+                    args, "stage_only", False) or getattr(
+                        args, "install_only", False)) else "executor")))
     local = state.LocalState(
         args.state_dir,
         signal_dir=getattr(args, "signal_dir", None),
@@ -532,6 +535,18 @@ def _agent(args, client, now, *, session_policy_client_factory=None):
             activation_path=Path(args.activation),
             backups_root=Path(args.backups_root),
             monotonic=time.monotonic, utcnow=now)
+    # release.install shares the production operations custody but reads its
+    # coordination paths from the read-only deploy binding. The latch client
+    # is the same provisioned S3 client: without a latch grant the operation
+    # blocks fail-closed, it never falls back to an unconditional write.
+    install_executor = None
+    if not getattr(args, "no_stage", False):
+        install_executor = install.InstallExecutor(
+            client, host.host_id, state=local,
+            binding_path=Path(getattr(
+                args, "deploy_binding", install.DEFAULT_BINDING)),
+            latch=install.ReleaseLatch(client),
+            monotonic=time.monotonic, utcnow=now)
     return runtime.Agent(
         host, slot.SlotReader(client, host.host_id),
         slot.ApprovalReader(client, host.host_id),
@@ -542,7 +557,9 @@ def _agent(args, client, now, *, session_policy_client_factory=None):
                                             backup_evidence_root=args.backup_evidence),
             now=now()),
         now=now, monotonic=time.monotonic, stage_executor=stage_executor,
+        install_executor=install_executor,
         stage_only=getattr(args, "stage_only", False),
+        install_only=getattr(args, "install_only", False),
         session_policy_client_factory=session_policy_client_factory)
 
 
@@ -632,13 +649,22 @@ def _add_common(parser, *, suppress=False):
     parser.add_argument("--activation", default=default(str(stage.ACTIVATION)))
     parser.add_argument("--backups-root",
                         default=default(str(stage.BACKUPS_ROOT)))
+    parser.add_argument(
+        "--deploy-binding",
+        default=default(str(install.DEFAULT_BINDING)),
+        help="read-only production deploy adapter binding (releases "
+             "root and coordination paths for release.install)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--no-stage", action="store_true",
                       default=default(False),
-                      help="wire no stage executor (unprivileged units)")
+                      help="wire no stage/install executor (unprivileged units)")
     mode.add_argument("--stage-only", action="store_true",
                       default=default(False),
                       help="execute only release.stage; skip other types "
+                           "without claiming or quarantining them")
+    mode.add_argument("--install-only", action="store_true",
+                      default=default(False),
+                      help="execute only release.install; skip other types "
                            "without claiming or quarantining them")
 
 
@@ -666,8 +692,12 @@ def main(argv=None):
         help="print local high-water without AWS (no --registry required)")
     _add_common(status, suppress=True)
     args = parser.parse_args(argv)
-    if getattr(args, "no_stage", False) and getattr(args, "stage_only", False):
-        parser.error("--no-stage and --stage-only are mutually exclusive")
+    if getattr(args, "no_stage", False) and (
+            getattr(args, "stage_only", False)
+            or getattr(args, "install_only", False)):
+        parser.error("--no-stage cannot be combined with --stage-only/--install-only")
+    if getattr(args, "stage_only", False) and getattr(args, "install_only", False):
+        parser.error("--stage-only and --install-only are mutually exclusive")
     if args.command in ("poll", "run", "poll-signal") and not args.registry:
         parser.error("the following arguments are required: --registry")
     # Provisioned credentials by argument: poll-signal, run (combined
@@ -679,7 +709,9 @@ def main(argv=None):
     credentials_config = getattr(args, "credentials_config", None)
     credentials_required = (
         args.command in ("poll-signal", "run")
-        or (args.command == "poll" and getattr(args, "stage_only", False)))
+        or (args.command == "poll" and (
+            getattr(args, "stage_only", False)
+            or getattr(args, "install_only", False))))
     if credentials_required and not credentials_config:
         parser.error(
             "the following arguments are required: --credentials-config")
@@ -751,10 +783,11 @@ def main(argv=None):
             return 1
     _reset_client_generation()
     # The signer-config custody service for this unit: the root
-    # stage unit is its own service (root:root 0600); every other
-    # executor path is the bakata-executor service.
-    config_service = "stage" if getattr(
-        args, "stage_only", False) else "executor"
+    # stage/install units are their own service (root:root 0600); every
+    # other executor path is the bakata-executor service.
+    root_unit = (getattr(args, "stage_only", False)
+                 or getattr(args, "install_only", False))
+    config_service = "stage" if root_unit else "executor"
     try:
         client = _build_client(args.profile, "executor", credentials_config,
                                config_service=config_service)
