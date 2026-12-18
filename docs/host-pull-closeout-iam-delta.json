@@ -6,6 +6,25 @@
   "applies_to": "infra/iam/bakata-prod-closeout.proposed.json#inline_policy",
   "role_arn": "arn:aws:iam::765761474007:role/BakataControlProductionCloseout",
   "notes": "Machine-readable statement of the S3 reads the pull closeout consumer performs and the current closeout proposal does not grant. scripts/test_bakata_ops_closeout_pull_review.py records every S3 call made by close(), release_rollback() and the ledger projection and requires each one to be covered by the current proposal plus these statements; it also pins that the current proposal alone is insufficient. This file does not change infra/iam/**: the owner of that tree must merge it, and a live rendering must be verified with an effective session before the pull closeout is used.",
+  "trust_delta": {
+    "applies_to": "infra/iam/bakata-prod-closeout.proposed.json#trust_policy",
+    "before": null,
+    "before_note": "No trust defined in the proposal; the live role trusts the CodexAdmin SSO directly (docs/host-pull-closeout-and-recovery.md section 6).",
+    "after": {
+      "principal": "arn:aws:iam::765761474007:role/BakataControlPullSessionBroker",
+      "actions": ["sts:AssumeRole", "sts:TagSession"],
+      "request_tag_purpose": "release-pull-closeout",
+      "tag_keys": ["bakata:purpose"],
+      "transitive_tag_keys": "absent"
+    },
+    "excluded": ["Federated", "Service", "SSM / Roles Anywhere", "SSO CodexAdmin", "account root", "BakataReleaseProductionDeploy (no legacy untagged statement)"],
+    "not_covered_here": [
+      "bakata-control-pull-session-broker.proposed.json must add the release-pull-closeout purpose to its issuance condition, its Resource list (BakataControlProductionCloseout) and session_policy_documents; that file is outside this delta.",
+      "scripts/bakata_ops_closeout.py _assume() must request the broker-issued session instead of calling sts:AssumeRole directly; code change outside this delta.",
+      "bakata-gen15-recovery-adapter.proposed.json declares the same role with trust_policy null and a human MFA session contract; its caller trust needs its own reviewed statement and is not widened here.",
+      "Nothing is applied to AWS; a live rendering must be verified with an effective session before use."
+    ]
+  },
   "statements": [
     {
       "Sid": "ReadPullLatchVersions",
