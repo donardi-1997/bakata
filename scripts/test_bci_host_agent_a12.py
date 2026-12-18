@@ -1,8 +1,12 @@
 """Formal A-12 context, native attribution and export provenance."""
 from dataclasses import replace
+import gzip
 import json
+from pathlib import Path
+import re
 import subprocess
 import unittest
+import zlib
 
 # Adds the Host Agent directory to sys.path for the offline test runner.
 import test_bci_host_agent_bucket_guards  # noqa: F401
@@ -94,7 +98,9 @@ class CollectorTests(unittest.TestCase):
             (two, None): _rc(_bytes({"Events": [event(source=two, event_id="event-3")]})),
         })
         result = self.compare(transport)
-        self.assertEqual(result["verdict"], "PASS", result)
+        # Stable and zero-or-excluded, but no proof of audit coverage: never PASS.
+        self.assertEqual((result["verdict"], result["reason"], result["stable"]),
+                         ("FAIL", "audit-coverage-unproven", True), result)
         self.assertEqual(result["context"]["caller"]["arn"], CALLER["Arn"])
         self.assertEqual(transport.calls, [
             ("identity", QUERY), (one, None, QUERY), (one, token, QUERY), (two, None, QUERY)] * 2)
@@ -128,7 +134,7 @@ class CollectorTests(unittest.TestCase):
     def test_no_hash_or_source_relabeling_can_replace_collector_provenance(self):
         collector = a12.Collector(Transport(), QUERY, SCOPE)
         first, second = collector.collect(), collector.collect()
-        self.assertEqual(collector.compare(first, second)["verdict"], "PASS")
+        self.assertEqual(collector.compare(first, second)["reason"], "audit-coverage-unproven")
         one, two = second.sources
         # The attacker can rebuild a consistent chain and fingerprint,
         # but that chain was never sealed at the transport boundary.
@@ -150,8 +156,10 @@ class CollectorTests(unittest.TestCase):
         ]
         for candidate in cases:
             with self.subTest(candidate_type=type(candidate)):
-                self.assertEqual(collector.compare(first, candidate)["verdict"], "FAIL")
-                self.assertEqual(collector.compare(candidate, second)["verdict"], "FAIL")
+                for result in (collector.compare(first, candidate),
+                               collector.compare(candidate, second)):
+                    self.assertEqual((result["verdict"], result["reason"]),
+                                     ("FAIL", "unverified-export-provenance"))
         parallel = a12.Collector(Transport(), QUERY, SCOPE)
         parallel.collect()
         self.assertEqual(collector.compare(first, parallel.collect())["verdict"], "FAIL")
@@ -224,7 +232,7 @@ class CollectorTests(unittest.TestCase):
             "aws-fixture", "home-fixture",
             SimpleNamespace(access_key="offline", secret_key="fixture", token="session"),
             runner=runner)
-        self.assertEqual(self.compare(adapter)["verdict"], "PASS")
+        self.assertEqual(self.compare(adapter)["reason"], "audit-coverage-unproven")
         self.assertEqual(len(calls), 10)
         for argv, kwargs in calls:
             self.assertNotIn("shell", kwargs)
@@ -343,3 +351,658 @@ class NativeAttributionTests(unittest.TestCase):
         for index, row in enumerate(negatives):
             with self.subTest(index=index), self.assertRaises(meter.MeterError):
                 self.validate(row)
+
+
+# ---------------------------------------------------------------------------
+# Audit coverage, agent-stopped evidence and PROD isolation (offline only).
+# Nothing here calls AWS: every transport, trail object and policy decision is
+# a local fixture or an offline policy simulation.
+# ---------------------------------------------------------------------------
+PROD_NODE = "mi-00a0a0f9c8820db5c"
+SSM_ROLE_NAME = "bakata-sbx-c8-ssm"
+SSM_ROLE = f"arn:aws:iam::{ACCOUNT}:role/{SSM_ROLE_NAME}"
+T_OPEN, T_MASK, T_CLOSE = "2026-12-17T11:30:00Z", "2026-12-17T12:00:00Z", "2026-12-17T12:20:00Z"
+T_RESTORE, T_COUNT = "2026-12-17T12:30:00Z", "2026-12-17T12:50:00Z"
+QL = a12.Query(ACCOUNT, REGION, T_MASK, T_CLOSE, 50)
+SCOPE_I = a12.Scope.parse(json.dumps({
+    "schema": "bakata-a12-scope-v1", "sandbox_node": NODE, "agent_roles": [AGENT, SSM_ROLE],
+    "excluded_nodes": {PROD_NODE: "approved-ticket/prod-node-background-heartbeat"}}).encode(), QL)
+INSTRUMENT = a12.Instrument.parse(json.dumps({
+    "schema": "bakata-a12-instrument-v1", "trail_name": "bakata-sbx-c8-ssm-trail",
+    "trail_bucket": "bakata-sbx-c8-ssm-trail", "trail_prefix": "",
+    "t_open": T_OPEN, "t_restore": T_RESTORE, "t_count": T_COUNT}).encode(), QL)
+NODE_ARN = f"arn:aws:ssm:{REGION}:{ACCOUNT}:managed-instance/{NODE}"
+TRAIL_ARN = f"arn:aws:cloudtrail:{REGION}:{ACCOUNT}:trail/bakata-sbx-c8-ssm-trail"
+
+
+def _stamp(base, seconds):
+    return (meter.exact_stamp(base) + __import__("datetime").timedelta(seconds=seconds)
+            ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def agent_actor(role=SSM_ROLE_NAME, session=NODE, account=ACCOUNT):
+    role_arn = f"arn:aws:iam::{account}:role/{role}"
+    return {"type": "AssumedRole", "accountId": account, "principalId": ROLE + ":" + session,
+            "arn": f"arn:aws:sts::{account}:assumed-role/{role}/{session}",
+            "accessKeyId": KEY, "sessionContext": {"sessionIssuer": {
+                "type": "Role", "principalId": ROLE, "arn": role_arn, "accountId": account,
+                "userName": role}, "attributes": {"mfaAuthenticated": "false",
+                                                 "creationDate": T_OPEN}}}
+
+
+def heartbeat(time, event_id, *, role=SSM_ROLE_NAME, session=NODE, instance=None):
+    actor = agent_actor(role, session)
+    inner = dict(eventVersion="1.08", eventID=event_id, eventTime=time,
+                 eventSource=a12.SOURCES[0], eventName="UpdateInstanceInformation",
+                 awsRegion=REGION, userIdentity=actor, recipientAccountId=ACCOUNT,
+                 readOnly=False, eventType="AwsApiCall", managementEvent=True,
+                 eventCategory="Management",
+                 requestParameters={"instanceId": instance or session,
+                                    "agentStatus": "Active"})
+    return dict(EventId=event_id, EventTime=time, EventSource=a12.SOURCES[0],
+                EventName="UpdateInstanceInformation", ReadOnly="false", AccessKeyId=KEY,
+                Username=session, CloudTrailEvent=json.dumps(inner))
+
+
+def data_record(name, time, event_id, *, role=SSM_ROLE_NAME, session=NODE,
+                source=a12.SOURCES[0], category="Data"):
+    kind = ("AWS::SSM::ManagedNode" if name == "RequestManagedInstanceRoleToken"
+            else "AWS::SSMMessages::ControlChannel")
+    arn = (NODE_ARN if kind.endswith("ManagedNode")
+           else f"arn:aws:ssmmessages:{REGION}:{ACCOUNT}:control-channel/{event_id}")
+    return {"eventVersion": "1.08", "userIdentity": agent_actor(role, session),
+            "eventTime": time, "eventSource": source, "eventName": name, "awsRegion": REGION,
+            "eventID": event_id, "readOnly": name.startswith("Request"),
+            "resources": [{"accountId": ACCOUNT, "type": kind, "ARN": arn}],
+            "eventType": "AwsApiCall", "managementEvent": False,
+            "recipientAccountId": ACCOUNT, "eventCategory": category}
+
+
+def trail_gz(records):
+    return gzip.compress(json.dumps({"Records": records}).encode("utf-8"))
+
+
+def trail_key(stamp, suffix="a1b2c3d4", day=None):
+    day = day or "2026/12/17"
+    return (f"AWSLogs/{ACCOUNT}/CloudTrail/{REGION}/{day}/"
+            f"{ACCOUNT}_CloudTrail_{REGION}_{stamp}_{suffix}.json.gz")
+
+
+def selectors(**changes):
+    sandbox_sessions = f"arn:aws:sts::{ACCOUNT}:assumed-role/{SSM_ROLE_NAME}/"
+    channel = [{"Field": "eventCategory", "Equals": ["Data"]},
+               {"Field": "resources.type", "Equals": ["AWS::SSMMessages::ControlChannel"]},
+               {"Field": "userIdentity.arn", "StartsWith": [sandbox_sessions]}]
+    node = [{"Field": "eventCategory", "Equals": ["Data"]},
+            {"Field": "resources.type", "Equals": ["AWS::SSM::ManagedNode"]},
+            {"Field": "resources.ARN", "StartsWith": [NODE_ARN]}]
+    chosen = changes.get("rows") or [
+        {"Name": "channels", "FieldSelectors": channel},
+        {"Name": "node", "FieldSelectors": node}]
+    return {"TrailARN": TRAIL_ARN, "AdvancedEventSelectors": chosen}
+
+
+def healthy_state(**changes):
+    def host(active, enabled, procs, conns, log, beats):
+        return {"unit_active": active, "unit_enabled": enabled, "processes": procs,
+                "ssm_connections": conns, "last_log": log, "local_heartbeats": beats}
+
+    def service(status, last):
+        return {"ping_status": status, "last_ping": last}
+
+    rows = [
+        {"at": "2026-12-17T11:40:00Z", "host": host("active", "enabled", 3, 2, "2026-12-17T11:39:40Z", 10),
+         "service": service("Online", "2026-12-17T11:39:45Z")},
+        {"at": "2026-12-17T11:55:00Z", "host": host("active", "enabled", 3, 2, "2026-12-17T11:54:40Z", 12),
+         "service": service("Online", "2026-12-17T11:54:45Z")}]
+    for step in range(0, 1201, 60):
+        at = _stamp(T_MASK, step)
+        rows.append({"at": at, "host": host("inactive", "masked", 0, 0, "2026-12-17T11:59:58Z", 12),
+                     "service": service("ConnectionLost" if step > 900 else "Online",
+                                        "2026-12-17T11:59:50Z")})
+    rows += [
+        {"at": "2026-12-17T12:31:00Z", "host": host("active", "enabled", 3, 2, "2026-12-17T12:30:50Z", 13),
+         "service": service("Online", "2026-12-17T12:30:55Z")},
+        {"at": "2026-12-17T12:35:00Z", "host": host("active", "enabled", 3, 2, "2026-12-17T12:34:50Z", 15),
+         "service": service("Online", "2026-12-17T12:34:55Z")}]
+    rows = changes.get("rows", rows)
+    return {"schema": "bakata-a12-agent-state-v1", "node": changes.get("node", NODE),
+            "samples": rows}
+
+
+def state(doc=None):
+    return a12.AgentState.parse(json.dumps(doc or healthy_state()).encode(), SCOPE_I)
+
+
+class FullTransport:
+    """Offline CloudTrail/S3/SSM fixture; every knob is a negative scenario."""
+    def __init__(self, *, pre_beats=2, post_beats=1, window_events=(), data_pre=True,
+                 data_post=True, trail=None, selector_doc=None, status=None, objects=None,
+                 mgmt_pages=None):
+        self.calls = []
+        self.trail = trail or {"Trail": {
+            "Name": INSTRUMENT.trail_name, "S3BucketName": INSTRUMENT.trail_bucket,
+            "HomeRegion": REGION, "TrailARN": TRAIL_ARN, "IsMultiRegionTrail": False,
+            "IsOrganizationTrail": False}}
+        self.selector_doc = selector_doc or selectors()
+        self.status = status or {"IsLogging": True,
+                                 "StartLoggingTime": "2026-12-17T11:00:00.123456+00:00",
+                                 "LatestDeliveryTime": "2026-12-17T12:46:00+00:00"}
+        beats = {"pre": [heartbeat(_stamp(T_OPEN, 600 + 300 * i), f"hb-pre-{i}")
+                         for i in range(pre_beats)],
+                 "post": [heartbeat(_stamp(T_RESTORE, 60 + 300 * i), f"hb-post-{i}")
+                          for i in range(post_beats)]}
+        self.beats = beats
+        self.window_events = list(window_events)
+        self.mgmt_pages = mgmt_pages or {}
+        pre = []
+        if data_pre:
+            pre = [data_record("CreateControlChannel", "2026-12-17T11:41:00Z", "dp-1"),
+                   data_record("RequestManagedInstanceRoleToken", "2026-12-17T11:41:05Z", "dp-2")]
+        post = []
+        if data_post:
+            post = [data_record("OpenControlChannel", "2026-12-17T12:31:00Z", "dq-1"),
+                    data_record("RequestManagedInstanceRoleToken", "2026-12-17T12:31:05Z", "dq-2")]
+        self.objects = objects if objects is not None else {
+            trail_key("20261217T1145Z"): trail_gz(pre),
+            trail_key("20261217T1235Z", "e5f6a7b8"): trail_gz(post)}
+        self.window_objects = {}
+
+    def get_caller_identity(self, query):
+        return _rc(_bytes(CALLER))
+
+    def fetch(self, query, source, token):
+        rows = [row for row in self.mgmt_pages.get(source, [])]
+        return _rc(_bytes({"Events": rows}))
+
+    def fetch_named(self, query, name, token):
+        group = "pre" if query.start == T_OPEN else "post"
+        return _rc(_bytes({"Events": self.beats[group]}))
+
+    def get_trail(self, query, name):
+        return _rc(_bytes(self.trail))
+
+    def get_event_selectors(self, query, name):
+        return _rc(_bytes(self.selector_doc))
+
+    def get_trail_status(self, query, name):
+        return _rc(_bytes(self.status))
+
+    def list_trail_objects(self, query, bucket, prefix, token):
+        self.calls.append(("list", bucket, prefix))
+        contents = [{"Key": key, "Size": len(raw)} for key, raw in sorted(self.objects.items())
+                    if key.startswith(prefix)]
+        doc = {"IsTruncated": False, "KeyCount": len(contents)}
+        if contents:
+            doc["Contents"] = contents
+        return _rc(_bytes(doc))
+
+    def get_trail_object(self, query, bucket, key):
+        self.calls.append(("get", bucket, key))
+        return _rc(self.objects[key])
+
+
+def collector(transport, *, instrument=INSTRUMENT, agent_state=None, query=QL):
+    return a12.Collector(transport, query, SCOPE_I, instrument,
+                         agent_state if agent_state is not None else state())
+
+
+def verdict(transport, **kwargs):
+    col = collector(transport, **kwargs)
+    proof = col.prove_instrument()
+    try:
+        first, second = col.collect(), col.collect()
+    except meter.MeterError:
+        # Malformed evidence aborts the export: fail closed, never a verdict.
+        return col, proof, {"verdict": "FAIL", "reason": "export-aborted"}
+    return col, proof, col.compare(first, second, proof)
+
+
+class AuditCoverageTests(unittest.TestCase):
+    def test_pass_needs_coverage_and_agent_stopped_with_controls_before_and_after(self):
+        col, proof, result = verdict(FullTransport())
+        self.assertEqual((proof.verdict, proof.reason),
+                         ("PASS", "audit-coverage-and-agent-stopped-demonstrated"), proof.report)
+        self.assertEqual(result["verdict"], "PASS", result)
+        self.assertEqual(result["coverage"]["heartbeats"], {"pre": 2, "post": 1})
+        for label in ("pre", "post"):
+            self.assertEqual(result["coverage"]["data_events"][label],
+                             {"control-channel": 1, "role-token": 1})
+        self.assertEqual(result["coverage"]["agent_state"]["window"], 21)
+        self.assertIn("data_events", result["exports"][1])
+
+    def test_agent_active_without_visible_events_is_fail_not_vacuous_pass(self):
+        # Zero in the window, stable, nothing excluded: an unproven zero.
+        for knobs, reason in (
+                (dict(pre_beats=0), "instrument-blind-heartbeats-pre"),
+                (dict(pre_beats=1), "instrument-blind-heartbeats-pre"),
+                (dict(post_beats=0), "instrument-blind-heartbeats-post"),
+                (dict(data_pre=False), "instrument-blind-data-events-pre"),
+                (dict(data_post=False), "instrument-blind-data-events-post"),
+                (dict(objects={}), "instrument-blind-data-events-pre")):
+            with self.subTest(reason=reason, knobs=sorted(knobs)):
+                _col, proof, result = verdict(FullTransport(**knobs))
+                self.assertEqual((proof.verdict, proof.reason), ("FAIL", reason))
+                self.assertEqual((result["verdict"], result["reason"]),
+                                 ("FAIL", "audit-coverage-unproven"))
+                self.assertTrue(result["stable"])
+
+    def test_trail_without_coverage_fails_closed(self):
+        channel = selectors()["AdvancedEventSelectors"][0]
+        node = selectors()["AdvancedEventSelectors"][1]
+
+        def with_field(row, field, rule):
+            changed = json.loads(json.dumps(row))
+            changed["FieldSelectors"].append(dict(Field=field, **rule))
+            return changed
+
+        trail = FullTransport().trail
+        cases = {
+            "data-event-coverage-missing": [
+                dict(selector_doc={"TrailARN": TRAIL_ARN, "AdvancedEventSelectors": [channel]}),
+                dict(selector_doc={"TrailARN": TRAIL_ARN, "AdvancedEventSelectors": [node]}),
+                dict(selector_doc={"TrailARN": TRAIL_ARN, "AdvancedEventSelectors": [
+                    {"Name": "mgmt", "FieldSelectors": [
+                        {"Field": "eventCategory", "Equals": ["Management"]}]}]}),
+                dict(selector_doc={"TrailARN": TRAIL_ARN, "EventSelectors": [{}]}),
+                dict(selector_doc={"TrailARN": TRAIL_ARN, "AdvancedEventSelectors": []})],
+            "selector-filters-control-channel-arn": [dict(selector_doc=selectors(rows=[
+                with_field(channel, "resources.ARN", {"StartsWith": [
+                    f"arn:aws:ssmmessages:{REGION}:{ACCOUNT}:control-channel/"]}), node]))],
+            "selector-excludes-required-events": [dict(selector_doc=selectors(rows=[
+                channel, with_field(node, "eventName", {"Equals": ["Other"]})]))],
+            "selector-excludes-sandbox-identity": [dict(selector_doc=selectors(rows=[
+                with_field(channel, "userIdentity.arn", {"StartsWith": [
+                    f"arn:aws:sts::{ACCOUNT}:assumed-role/Other/"]}), node]))],
+            "selector-excludes-sandbox-node": [dict(selector_doc=selectors(rows=[
+                channel, with_field(node, "resources.ARN", {"StartsWith": [
+                    f"arn:aws:ssm:{REGION}:{ACCOUNT}:managed-instance/{PROD_NODE}"]})]))],
+            "selector-field-unsupported": [dict(selector_doc=selectors(rows=[
+                with_field(channel, "readOnly", {"Equals": ["true"]}), node]))],
+            "trail-not-logging": [
+                dict(status={"IsLogging": False, "StartLoggingTime": "2026-12-17T11:00:00Z"}),
+                dict(status={"IsLogging": True, "StartLoggingTime": "2026-12-17T11:00:00Z",
+                             "LatestDeliveryError": "AccessDenied"})],
+            "trail-started-late": [dict(status={
+                "IsLogging": True, "StartLoggingTime": "2026-12-17T11:45:00Z"})],
+            "trail-mismatch": [
+                dict(trail={"Trail": dict(trail["Trail"], S3BucketName="bakata-sbx-other")}),
+                dict(trail={"Trail": dict(trail["Trail"], S3KeyPrefix="foreign")}),
+                dict(trail={"Trail": dict(trail["Trail"], IsOrganizationTrail=True)}),
+                dict(trail={"Trail": dict(trail["Trail"], HomeRegion="us-west-2")})]}
+        for reason, scenarios in cases.items():
+            for index, knobs in enumerate(scenarios):
+                with self.subTest(reason=reason, index=index):
+                    _col, proof, result = verdict(FullTransport(**knobs))
+                    self.assertEqual((proof.verdict, proof.reason), ("FAIL", reason))
+                    self.assertEqual(result["verdict"], "FAIL")
+                    self.assertEqual(result["reason"], "audit-coverage-unproven")
+
+    def test_collector_without_instrument_or_proof_never_passes(self):
+        transport = FullTransport()
+        col = a12.Collector(transport, QL, SCOPE_I)
+        self.assertEqual(col.prove_instrument().reason, "instrument-not-configured")
+        first, second = col.collect(), col.collect()
+        for proof in (None, col.prove_instrument()):
+            self.assertEqual(col.compare(first, second, proof)["reason"],
+                             "audit-coverage-unproven")
+        col2 = collector(FullTransport())
+        proof = col2.prove_instrument()
+        a, b = col2.collect(), col2.collect()
+        self.assertEqual(col2.compare(a, b, proof)["verdict"], "PASS")
+        forged = a12.Proof("PASS", proof.reason, proof.report, "0" * 64)
+        tampered = a12.Proof("PASS", proof.reason, dict(proof.report, extra=1), proof.seal)
+        other = collector(FullTransport()).prove_instrument()
+        for candidate in (None, forged, tampered, other, "PASS", {"verdict": "PASS"}):
+            with self.subTest(candidate=type(candidate)):
+                self.assertEqual(col2.compare(a, b, candidate)["verdict"], "FAIL")
+
+    def test_events_in_the_window_fail_even_with_demonstrated_coverage(self):
+        transport = FullTransport()
+        transport.objects[trail_key("20261217T1210Z", "c9d0e1f2")] = trail_gz([
+            data_record("OpenControlChannel", "2026-12-17T12:10:00Z", "dw-1")])
+        _col, proof, result = verdict(transport)
+        self.assertEqual(proof.verdict, "PASS")
+        self.assertEqual((result["verdict"], result["stable"]), ("FAIL", True))
+        counts = result["exports"][1]["data_events"]["counts"]
+        self.assertEqual((counts["attributable"], counts["total"]), (1, 1))
+        # An ssm management event in the window fails too.
+        transport = FullTransport(mgmt_pages={a12.SOURCES[0]: [
+            heartbeat("2026-12-17T12:10:00Z", "hb-in-window")]})
+        self.assertEqual(verdict(transport)[2]["verdict"], "FAIL")
+
+    def test_prod_events_are_excluded_with_reason_or_unresolved_never_ignored(self):
+        prod_beat = heartbeat("2026-12-17T12:05:00Z", "prod-hb", role="BakataProdSSMRole",
+                              session=PROD_NODE)
+        _col, proof, result = verdict(FullTransport(
+            mgmt_pages={a12.SOURCES[0]: [prod_beat]}))
+        self.assertEqual(result["verdict"], "PASS", result)
+        counts = result["exports"][1]["sources"][a12.SOURCES[0]]["counts"]
+        self.assertEqual((counts["excluded"], counts["unresolved"]), (1, 0))
+        classification = result["exports"][1]["sources"][a12.SOURCES[0]]["classifications"][0]
+        self.assertEqual(classification[1:], ("excluded", ((PROD_NODE,
+                         "approved-ticket/prod-node-background-heartbeat"),)))
+        # Anything else naming PROD is unresolved -> FAIL (STOP), never excluded.
+        other_node_beat = heartbeat("2026-12-17T12:05:00Z", "other-hb",
+                                    role="BakataProdSSMRole", session="mi-0aaaaaaaaaaaaaaaa")
+        mismatch = heartbeat("2026-12-17T12:05:00Z", "spoof-hb", role="Human",
+                             session=PROD_NODE, instance=NODE.replace("0123", "0999"))
+        send = event(source=a12.SOURCES[0], event_id="prod-send", time="2026-12-17T12:05:00Z",
+                     node=PROD_NODE, actor=agent_actor("Human", "alice"))
+        for name, row in (("other-node", other_node_beat), ("session-vs-instance", mismatch)):
+            with self.subTest(name=name):
+                result = verdict(FullTransport(mgmt_pages={a12.SOURCES[0]: [row]}))[2]
+                source = result["exports"][1]["sources"][a12.SOURCES[0]]
+                self.assertEqual(result["verdict"], "FAIL")
+                self.assertGreaterEqual(
+                    source["counts"]["unresolved"] + source["counts"]["excluded"], 1)
+                self.assertEqual(source["counts"]["excluded"], 0, source)
+        # A reasoned exclusion covers only the PROD node's own background
+        # traffic; any other activity naming it (S-1) fails the measurement.
+        result = verdict(FullTransport(mgmt_pages={a12.SOURCES[0]: [send]}))[2]
+        self.assertEqual((result["verdict"], result["reason"]),
+                         ("FAIL", "prod-node-activity-in-window"))
+        self.assertEqual(result["exports"][1]["sources"][a12.SOURCES[0]]["counts"]["excluded"], 1)
+
+    def test_trail_objects_are_strict_and_tamper_evident(self):
+        def run(raw_objects):
+            return verdict(FullTransport(objects=raw_objects))
+
+        good = FullTransport().objects
+        pre_key = trail_key("20261217T1145Z")
+        bomb = gzip.compress(b"\0" * (a12.MAX_INFLATED_BYTES + 1), 1)
+        record = data_record("OpenControlChannel", "2026-12-17T11:42:00Z", "dp-1")
+        bad = {
+            "not-gzip": dict(good, **{pre_key: b"plain"}),
+            "inflation-bomb": dict(good, **{pre_key: bomb}),
+            "other-category": dict(good, **{pre_key: trail_gz([
+                data_record("OpenControlChannel", "2026-12-17T11:42:00Z", "x-1", category="Management")])}),
+            "foreign-source": dict(good, **{pre_key: trail_gz([
+                data_record("OpenControlChannel", "2026-12-17T11:42:00Z", "x-2",
+                            source="s3.amazonaws.com")])}),
+            "conflicting-duplicate": dict(good, **{pre_key: trail_gz([
+                data_record("OpenControlChannel", "2026-12-17T11:42:00Z", "dup-1"),
+                dict(data_record("OpenControlChannel", "2026-12-17T11:42:00Z", "dup-1"),
+                     eventName="CreateControlChannel")])}),
+            "extra-document-key": dict(good, **{pre_key: gzip.compress(
+                json.dumps({"Records": [], "Other": 1}).encode())}),
+            "duplicate-json-key": dict(good, **{pre_key: gzip.compress(
+                b'{"Records":[],"Records":[]}')}),
+            "unexpected-key-shape": dict(good, **{f"AWSLogs/{ACCOUNT}/CloudTrail/{REGION}/2026/12/17/x.gz": b"x"}),
+        }
+        for name, objects in bad.items():
+            with self.subTest(name=name):
+                _col, proof, result = run(objects)
+                self.assertEqual(proof.verdict, "FAIL", proof.reason)
+                self.assertNotEqual(result["verdict"], "PASS")
+        # An identical redelivery is one event, not a conflict.
+        redelivered = dict(good, **{pre_key: trail_gz([
+            data_record("CreateControlChannel", "2026-12-17T11:41:00Z", "dp-1"),
+            data_record("CreateControlChannel", "2026-12-17T11:41:00Z", "dp-1"),
+            data_record("RequestManagedInstanceRoleToken", "2026-12-17T11:41:05Z", "dp-2")])})
+        self.assertEqual(run(redelivered)[2]["verdict"], "PASS")
+        # Collected evidence cannot be swapped after collection.
+        col = collector(FullTransport())
+        proof = col.prove_instrument()
+        first, second = col.collect(), col.collect()
+        forged_pages = (a12.Page(trail_gz([]), second.data.pages[0].chain_sha256),
+                        *second.data.pages[1:]) if second.data.pages else ()
+        forged = replace_export(second, a12.DataSource(
+            forged_pages, second.data.keys, True, second.data.fingerprint,
+            second.data.counts, second.data.seal)) if forged_pages else second
+        self.assertEqual(col.compare(first, forged, proof)["reason"],
+                         "unverified-export-provenance")
+        no_data = replace_export(second, None)
+        self.assertEqual(col.compare(first, no_data, proof)["reason"],
+                         "unverified-export-provenance")
+
+    def test_agent_stopped_requires_independent_evidence_for_the_whole_window(self):
+        def mutate(index_filter, **host_or_service):
+            doc = healthy_state()
+            for row in doc["samples"]:
+                if index_filter(row):
+                    for key, value in host_or_service.items():
+                        target = "service" if key in ("ping_status", "last_ping") else "host"
+                        row[target][key] = value
+            return doc
+
+        def in_window(row):
+            return T_MASK <= row["at"] <= T_CLOSE
+
+        def late(row):
+            return row["at"] >= "2026-12-17T12:16:30Z" and row["at"] <= T_CLOSE
+
+        def at(stamp):
+            return lambda row: row["at"] == stamp
+
+        gap = healthy_state()
+        gap["samples"] = [row for row in gap["samples"]
+                          if not "2026-12-17T12:05:00Z" <= row["at"] <= "2026-12-17T12:07:00Z"]
+        no_post = healthy_state()
+        no_post["samples"] = [row for row in no_post["samples"] if row["at"] <= T_CLOSE]
+        no_pre = healthy_state()
+        no_pre["samples"] = [row for row in no_pre["samples"] if row["at"] >= T_MASK]
+        cases = {
+            "agent-running-in-window": [
+                mutate(at("2026-12-17T12:08:00Z"), unit_active="active"),
+                mutate(at("2026-12-17T12:08:00Z"), unit_enabled="enabled"),
+                mutate(at("2026-12-17T12:08:00Z"), processes=1),
+                mutate(at("2026-12-17T12:08:00Z"), ssm_connections=1)],
+            "agent-local-activity-in-window": [
+                mutate(at("2026-12-17T12:08:00Z"), last_log="2026-12-17T12:07:59Z"),
+                mutate(at("2026-12-17T12:08:00Z"), local_heartbeats=13)],
+            "agent-service-heartbeat-in-window": [
+                mutate(at("2026-12-17T12:08:00Z"), last_ping="2026-12-17T12:07:30Z")],
+            "agent-service-still-online": [mutate(late, ping_status="Online")],
+            "agent-state-gap-in-window": [gap],
+            "agent-state-controls-missing": [no_post, no_pre],
+            "agent-not-running-pre": [mutate(at("2026-12-17T11:55:00Z"), processes=0)],
+            "agent-control-without-heartbeats-pre": [
+                mutate(at("2026-12-17T11:55:00Z"), last_ping="2026-12-17T11:39:45Z")],
+            "agent-not-running-post": [mutate(at("2026-12-17T12:35:00Z"), ssm_connections=0)],
+            "agent-control-without-heartbeats-post": [
+                mutate(at("2026-12-17T12:35:00Z"), last_ping="2026-12-17T12:10:00Z")],
+        }
+        # The window with the agent stopped and CloudTrail silent is still not a
+        # PASS if the independent state evidence is contradictory or incomplete.
+        for reason, docs in cases.items():
+            for index, doc in enumerate(docs):
+                with self.subTest(reason=reason, index=index):
+                    try:
+                        evidence = state(doc)
+                    except meter.MeterError:
+                        self.fail("fixture should parse: " + reason)
+                    _col, proof, result = verdict(FullTransport(), agent_state=evidence)
+                    self.assertEqual((proof.verdict, proof.reason), ("FAIL", reason))
+                    self.assertEqual(result["verdict"], "FAIL")
+        missing = a12.Collector(FullTransport(), QL, SCOPE_I, INSTRUMENT)
+        self.assertEqual(missing.prove_instrument().reason, "agent-state-evidence-missing")
+        # Structure: bad shapes never become evidence.
+        for doc in (dict(healthy_state(), schema="x"), healthy_state(node=PROD_NODE),
+                    dict(healthy_state(), extra=1), healthy_state(rows=[])):
+            with self.subTest(doc=doc.get("schema")), self.assertRaises(meter.MeterError):
+                state(doc)
+
+    def test_window_of_900_seconds_or_less_is_never_enough(self):
+        short = a12.Query(ACCOUNT, REGION, T_MASK, "2026-12-17T12:15:00Z", 50)
+        scope = a12.Scope.parse(json.dumps({
+            "schema": "bakata-a12-scope-v1", "sandbox_node": NODE,
+            "agent_roles": [AGENT, SSM_ROLE], "excluded_nodes": {}}).encode(), short)
+        instrument = a12.Instrument.parse(json.dumps({
+            "schema": "bakata-a12-instrument-v1", "trail_name": "bakata-sbx-c8-ssm-trail",
+            "trail_bucket": "bakata-sbx-c8-ssm-trail", "trail_prefix": "",
+            "t_open": T_OPEN, "t_restore": T_RESTORE, "t_count": T_COUNT}).encode(), short)
+        evidence = a12.AgentState.parse(json.dumps(healthy_state()).encode(), scope)
+        col = a12.Collector(FullTransport(), short, scope, instrument, evidence)
+        proof = col.prove_instrument()
+        self.assertEqual((proof.verdict, proof.reason), ("FAIL", "window-not-longer-than-900s"))
+
+    def test_instrument_marks_and_trail_bucket_are_bound_to_the_sandbox(self):
+        base = {"schema": "bakata-a12-instrument-v1", "trail_name": "bakata-sbx-c8-ssm-trail",
+                "trail_bucket": "bakata-sbx-c8-ssm-trail", "trail_prefix": "",
+                "t_open": T_OPEN, "t_restore": T_RESTORE, "t_count": T_COUNT}
+        for name, change in (
+                ("prod-bucket", {"trail_bucket": "bakata-control-storage-packagebucket-e2v3ayi3y7c3"}),
+                ("open-after-mask", {"t_open": "2026-12-17T12:00:00.5Z"}),
+                ("restore-before-close", {"t_restore": "2026-12-17T12:10:00Z"}),
+                ("count-before-restore", {"t_count": "2026-12-17T12:20:00Z"}),
+                ("bad-prefix", {"trail_prefix": "../x"}), ("bad-name", {"trail_name": "a b"}),
+                ("extra", {"x": 1})):
+            with self.subTest(name=name), self.assertRaises(meter.MeterError):
+                a12.Instrument.parse(json.dumps(dict(base, **change)).encode(), QL)
+
+    def test_cli_adapter_for_coverage_is_read_only_json_and_uses_s3_endpoint(self):
+        from types import SimpleNamespace
+        calls = []
+
+        def runner(argv, **kwargs):
+            calls.append(argv)
+            if argv[2] == "get-object":
+                Path(argv[-1]).write_bytes(b"object-bytes")
+            return _rc(b'{"ok":1}')
+
+        adapter = a12.CliTransport("aws-fixture", __import__("tempfile").mkdtemp(),
+                                   SimpleNamespace(access_key="k", secret_key="s", token=None),
+                                   runner=runner)
+        adapter.get_trail(QL, "t-name")
+        adapter.get_event_selectors(QL, "t-name")
+        adapter.get_trail_status(QL, "t-name")
+        adapter.fetch_named(QL, "UpdateInstanceInformation", "tok")
+        adapter.list_trail_objects(QL, "bakata-sbx-b", "AWSLogs/", "ct")
+        got = adapter.get_trail_object(QL, "bakata-sbx-b", "AWSLogs/k.json.gz")
+        self.assertEqual(got.stdout, b"object-bytes")
+        verbs = [(argv[1], argv[2]) for argv in calls]
+        self.assertEqual(verbs, [
+            ("cloudtrail", "get-trail"), ("cloudtrail", "get-event-selectors"),
+            ("cloudtrail", "get-trail-status"), ("cloudtrail", "lookup-events"),
+            ("s3api", "list-objects-v2"), ("s3api", "get-object")])
+        for argv in calls:
+            self.assertTrue(argv[2].startswith(("get-", "list-", "lookup-")))
+            self.assertNotRegex(argv[2], r"^(put|create|delete|start|stop|update|attach)")
+            self.assertIn("https://s3." if argv[1] == "s3api" else f"https://{argv[1]}.",
+                          argv[argv.index("--endpoint-url") + 1])
+        named = json.loads(calls[3][calls[3].index("--cli-input-json") + 1])
+        self.assertEqual(named["LookupAttributes"], [
+            {"AttributeKey": "EventName", "AttributeValue": "UpdateInstanceInformation"}])
+        with self.assertRaises(meter.MeterError):
+            QL.named_parameters("SendCommand", None)
+
+
+def replace_export(export, data):
+    return replace(export, data=data)
+
+
+# ---------------------------------------------------------------------------
+# IAM isolation by OFFLINE policy simulation. The owner's rule: PROD is never
+# exercised, only simulated (simulate-principal-policy) or read. These tests
+# evaluate the policy proposed in the dossier locally; no AWS call exists here.
+# ---------------------------------------------------------------------------
+DOSSIER = Path(__file__).resolve().parents[1] / "docs/l4-test-ssm-dossier.md"
+PROD_ROLE = f"arn:aws:iam::{ACCOUNT}:role/BakataProdSSMRole"
+PROD_BUCKET = "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3"
+PROD_NODE_ARN = f"arn:aws:ssm:{REGION}:{ACCOUNT}:managed-instance/{PROD_NODE}"
+
+
+def dossier_policy(marker):
+    text = DOSSIER.read_text(encoding="utf-8")
+    match = re.search(r"<!-- " + marker + r" -->\s*```json\n(.*?)\n```", text, re.S)
+    assert match, marker
+    return json.loads(match.group(1).replace("<SANDBOX_NODE_ID>", NODE))
+
+
+def _wild(pattern, value):
+    return re.fullmatch(re.escape(pattern).replace(r"\*", ".*").replace(r"\?", "."), value) is not None
+
+
+def _match(statement, action, resource, context):
+    actions = statement["Action"] if isinstance(statement["Action"], list) else [statement["Action"]]
+    resources = statement["Resource"] if isinstance(statement["Resource"], list) else [statement["Resource"]]
+    if not any(_wild(a, action) for a in actions) or not any(_wild(r, resource) for r in resources):
+        return False
+    for operator, pairs in statement.get("Condition", {}).items():
+        assert operator == "StringEquals", operator
+        for key, value in pairs.items():
+            if context.get(key) != value:
+                return False
+    return True
+
+
+def simulate(policy, action, resource, context=None):
+    """Explicit deny > allow > implicit deny, over one identity policy."""
+    context = context or {}
+    matched = [(s["Effect"]) for s in policy["Statement"] if _match(s, action, resource, context)]
+    if "Deny" in matched:
+        return "explicitDeny"
+    return "allowed" if "Allow" in matched else "implicitDeny"
+
+
+class RoleIsolationTests(unittest.TestCase):
+    def setUp(self):
+        self.pre = dossier_policy("l4-role-policy-pre-registration")
+        self.post = dossier_policy("l4-role-policy-post-registration")
+        self.trust = dossier_policy("l4-role-trust")
+
+    def test_sandbox_identity_can_only_act_on_its_own_tagged_node(self):
+        sandbox = {"aws:ResourceTag/bakata:env": "sandbox"}
+        tagged_prod = {"aws:ResourceTag/bakata:env": "prod"}
+        # Pre-registration (node id unknown): scoped by resource tag.
+        self.assertEqual(simulate(self.pre, "ssm:UpdateInstanceInformation",
+                                  f"arn:aws:ssm:{REGION}:{ACCOUNT}:managed-instance/mi-0123456789abcdef0",
+                                  sandbox), "allowed")
+        for label, resource, context in (
+                ("prod-node-no-tag", PROD_NODE_ARN, {}),
+                ("prod-node-prod-tag", PROD_NODE_ARN, tagged_prod),
+                ("prod-node-forged-tag-is-still-denied-by-id", PROD_NODE_ARN, sandbox)):
+            with self.subTest(policy="pre", case=label):
+                result = simulate(self.pre, "ssm:UpdateInstanceInformation", resource, context)
+                if label.endswith("by-id"):
+                    # A tag alone could be forged: the Deny names the PROD node.
+                    self.assertEqual(result, "explicitDeny")
+                else:
+                    self.assertIn(result, ("implicitDeny", "explicitDeny"))
+        # Post-registration: exact node ARN, no tag dependence at all.
+        self.assertEqual(simulate(self.post, "ssm:UpdateInstanceInformation", NODE_ARN), "allowed")
+        for resource in (PROD_NODE_ARN, f"arn:aws:ssm:{REGION}:{ACCOUNT}:managed-instance/mi-0fedcba9876543210",
+                         f"arn:aws:ssm:{REGION}:{ACCOUNT}:managed-instance/*"):
+            with self.subTest(policy="post", resource=resource):
+                self.assertNotEqual(simulate(
+                    self.post, "ssm:UpdateInstanceInformation", resource, sandbox), "allowed")
+
+    def test_no_path_to_prod_resources_by_simulation(self):
+        for name, policy in (("pre", self.pre), ("post", self.post)):
+            for action, resource in (
+                    ("sts:AssumeRole", PROD_ROLE),
+                    ("sts:AssumeRole", f"arn:aws:iam::{ACCOUNT}:role/BakataHostAgentExecutor"),
+                    ("iam:PassRole", PROD_ROLE), ("iam:GetRole", PROD_ROLE),
+                    ("s3:GetObject", PROD_BUCKET + "/observability/releases/ledger.jsonl"),
+                    ("s3:PutObject", PROD_BUCKET + "/x"), ("s3:ListBucket", PROD_BUCKET),
+                    ("ssm:SendCommand", PROD_NODE_ARN), ("ssm:StartSession", PROD_NODE_ARN),
+                    ("ssm:GetParameter", f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/prod/x"),
+                    ("ssm:CreateActivation", "*"), ("ssm:DeregisterManagedInstance", PROD_NODE_ARN),
+                    ("kms:Decrypt", f"arn:aws:kms:{REGION}:{ACCOUNT}:key/k"),
+                    ("secretsmanager:GetSecretValue", "*"), ("lightsail:GetInstance", "*"),
+                    ("ec2:DescribeInstances", "*"), ("cloudtrail:LookupEvents", "*")):
+                with self.subTest(policy=name, action=action, resource=resource):
+                    self.assertNotEqual(simulate(policy, action, resource), "allowed")
+
+    def test_trust_is_account_and_service_bound_and_names_no_prod_principal(self):
+        statement, = self.trust["Statement"]
+        self.assertEqual(statement["Principal"], {"Service": "ssm.amazonaws.com"})
+        self.assertEqual(statement["Condition"]["StringEquals"]["aws:SourceAccount"], ACCOUNT)
+        blob = json.dumps(self.trust)
+        for forbidden in ("BakataProdSSMRole", PROD_NODE, "AWS\"", "Federated"):
+            self.assertNotIn(forbidden, blob)
+        for policy in (self.pre, self.post):
+            self.assertNotIn("BakataProdSSMRole", json.dumps(policy).replace("explicit-deny", ""))
+            for statement in policy["Statement"]:
+                if statement["Effect"] == "Allow":
+                    self.assertNotEqual(statement["Resource"], "*" if statement["Action"] == [
+                        "ssm:UpdateInstanceInformation"] else None)
+
+    def test_dossier_prescribes_simulation_and_reads_only_against_prod(self):
+        text = DOSSIER.read_text(encoding="utf-8")
+        self.assertIn("simulate-principal-policy", text)
+        for forbidden in ("aws ssm send-command", "aws sts assume-role --role-arn arn:aws:iam::765761474007:role/BakataProdSSMRole",
+                          "aws s3 cp", "put-object", "start-session"):
+            self.assertNotIn(forbidden, text)
+        self.assertIn("EXCLUSIVAMENTE", text)

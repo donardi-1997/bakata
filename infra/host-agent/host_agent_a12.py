@@ -1,6 +1,18 @@
-"""Collect and compare two fresh, attributable CloudTrail exports for A12-6."""
+"""Collect and compare two fresh, attributable CloudTrail exports for A12-6.
+
+A zero count is only evidence if the instrument could have seen an event.
+The collector therefore fails closed unless audit coverage is demonstrated
+(``Collector.prove_instrument``): the dedicated trail logs the SSM data-event
+resource types, and the same collector sees, with the agent alive, at least
+two ``UpdateInstanceInformation`` heartbeats before ``T_MASK`` and one after
+``T_RESTORE`` plus one control-channel and one role-token data event on each
+side. Management events come from ``lookup-events`` (event history); data events
+(``ssmmessages`` channels, ``RequestManagedInstanceRoleToken``) are never in
+event history and are read from the trail's S3 log files.
+"""
 import argparse
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+import datetime as dt
 import hashlib
 import hmac
 import json
@@ -12,6 +24,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import zlib
 
 import host_agent_ssm_meter as meter
 
@@ -21,6 +34,35 @@ MAX_PAGE_BYTES = 8 * 1024 * 1024
 MANAGED_NODE = re.compile(r"mi-[a-z0-9]{1,64}")
 NODE_IN_VALUE = re.compile(r"(?<![a-zA-Z0-9_-])mi-[a-z0-9]+(?![a-zA-Z0-9_-])")
 SHA_LINE = re.compile(rb"[0-9a-f]{64}\n")
+HEARTBEAT = "UpdateInstanceInformation"
+MIN_PRE_HEARTBEATS = 2
+MIN_POST_HEARTBEATS = 1
+# Events the agent itself emits as its own node identity; only these may be
+# excluded through the actor session name (never a human-chosen session).
+AGENT_NODE_EVENTS = frozenset((HEARTBEAT, "ListInstanceAssociations"))
+DATA_RESOURCE_TYPES = ("AWS::SSMMessages::ControlChannel", "AWS::SSM::ManagedNode")
+DATA_FAMILIES = (
+    ("control-channel", frozenset(("CreateControlChannel", "OpenControlChannel"))),
+    ("role-token", frozenset(("RequestManagedInstanceRoleToken",))))
+DATA_SOURCES = frozenset(("ssm.amazonaws.com", "ssmmessages.amazonaws.com"))
+REQUIRED_SELECTOR_NAMES = {
+    "AWS::SSMMessages::ControlChannel": frozenset(("CreateControlChannel", "OpenControlChannel")),
+    "AWS::SSM::ManagedNode": frozenset(("RequestManagedInstanceRoleToken",))}
+SELECTOR_FIELDS = frozenset((
+    "eventCategory", "resources.type", "resources.ARN", "userIdentity.arn", "eventName"))
+ADMITTING_OPERATORS = frozenset(("Equals", "StartsWith", "EndsWith"))
+MAX_TRAIL_OBJECTS = 2000
+MAX_OBJECT_BYTES = 8 * 1024 * 1024
+MAX_INFLATED_BYTES = 32 * 1024 * 1024
+MAX_LISTING_BYTES = 4 * 1024 * 1024
+MAX_LISTING_PAGES = 50
+_MICRO = dt.timedelta(microseconds=1)
+TRAIL_NAME = re.compile(r"[A-Za-z0-9._-]{3,128}")
+TRAIL_BUCKET = re.compile(r"bakata-sbx-[a-z0-9][a-z0-9-]{1,48}[a-z0-9]")
+TRAIL_PREFIX = re.compile(r"(?:[A-Za-z0-9._-]{1,64}(?:/[A-Za-z0-9._-]{1,64}){0,3})?")
+TRAIL_KEY = re.compile(
+    r"(?:.*/)?AWSLogs/([0-9]{12})/CloudTrail/([a-z0-9-]+)/[0-9]{4}/[0-9]{2}/[0-9]{2}/"
+    r"[0-9]{12}_CloudTrail_([a-z0-9-]+)_([0-9]{8}T[0-9]{4}Z)_[A-Za-z0-9]+\.json\.gz")
 
 
 def _require(condition, reason):
@@ -62,6 +104,18 @@ class Query:
         if token is not None:
             result["NextToken"] = token
         return result
+
+    def named_parameters(self, name, token):
+        """Same window, selected by ``EventName`` (positive-control reads)."""
+        _require(name == HEARTBEAT, "invalid-event-name")
+        result = self.parameters(SOURCES[0], token)
+        result["LookupAttributes"] = [{"AttributeKey": "EventName",
+                                       "AttributeValue": name}]
+        return result
+
+
+def _iso(value):
+    return value.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
 
 
 @dataclass(frozen=True)
@@ -127,9 +181,10 @@ class CliTransport:
 
     def _call(self, query, service, operation, *args):
         domain = "amazonaws.com.cn" if meter.partition_for(query.region) == "aws-cn" else "amazonaws.com"
+        host = "s3" if service == "s3api" else service
         return self.runner(
             [self.executable, service, operation, "--region", query.region,
-             "--endpoint-url", f"https://{service}.{query.region}.{domain}",
+             "--endpoint-url", f"https://{host}.{query.region}.{domain}",
              "--output", "json", "--no-cli-pager", *args],
             env=self.env, capture_output=True, stdin=subprocess.DEVNULL, timeout=45)
 
@@ -139,6 +194,41 @@ class CliTransport:
     def fetch(self, query, source, token):
         return self._call(query, "cloudtrail", "lookup-events", "--no-paginate",
                           "--cli-input-json", json.dumps(query.parameters(source, token)))
+
+    # Read-only audit-coverage proof (no mutation anywhere in this class).
+    def fetch_named(self, query, name, token):
+        return self._call(query, "cloudtrail", "lookup-events", "--no-paginate",
+                          "--cli-input-json", json.dumps(query.named_parameters(name, token)))
+
+    def get_trail(self, query, name):
+        return self._call(query, "cloudtrail", "get-trail", "--name", name)
+
+    def get_event_selectors(self, query, name):
+        return self._call(query, "cloudtrail", "get-event-selectors", "--trail-name", name)
+
+    def get_trail_status(self, query, name):
+        return self._call(query, "cloudtrail", "get-trail-status", "--name", name)
+
+    def list_trail_objects(self, query, bucket, prefix, token):
+        extra = ["--continuation-token", token] if token is not None else []
+        return self._call(query, "s3api", "list-objects-v2", "--bucket", bucket,
+                          "--prefix", prefix, "--max-keys", "1000",
+                          "--expected-bucket-owner", query.account, "--no-paginate", *extra)
+
+    def get_trail_object(self, query, bucket, key):
+        target = Path(self.env["HOME"]) / ("object-" + secrets.token_hex(8))
+        response = self._call(query, "s3api", "get-object", "--bucket", bucket,
+                              "--key", key, "--expected-bucket-owner", query.account,
+                              str(target))
+        data = b""
+        try:
+            if (response.returncode == 0 and target.is_file()
+                    and target.stat().st_size <= MAX_OBJECT_BYTES):
+                data = target.read_bytes()
+        finally:
+            target.unlink(missing_ok=True)
+        return subprocess.CompletedProcess(response.args, response.returncode, data,
+                                           response.stderr)
 
 
 @dataclass(frozen=True)
@@ -197,6 +287,16 @@ class Scope:
                 prefix, _, node = entry["resource"].partition("/")
                 if prefix in ("instance", "managed-instance") and MANAGED_NODE.fullmatch(node):
                     native.add(node)
+        # The agent's own calls (heartbeats) carry its node id as session name
+        # and as ``instanceId``; no resource list. Only these operations, and
+        # only when both agree, give a native link usable for an exclusion.
+        parameters = inner.get("requestParameters")
+        if (session and len(session) == 2 and MANAGED_NODE.fullmatch(session[1])
+                and inner.get("eventSource") == SOURCES[0]
+                and inner.get("eventName") in AGENT_NODE_EVENTS
+                and type(parameters) is dict
+                and parameters.get("instanceId") == session[1]):
+            native.add(session[1])
         # Some SSM operations name nodes only in request parameters. Match
         # those for positive attribution, but require native resource links
         # before treating a row as an approved exclusion.
@@ -235,10 +335,190 @@ class Source:
 
 
 @dataclass(frozen=True)
+class DataSource:
+    """Trail log objects (data events), sealed like a management source."""
+    pages: tuple
+    keys: tuple
+    terminated: bool
+    fingerprint: bytes
+    counts: tuple
+    seal: str
+
+
+@dataclass(frozen=True)
 class Export:
     context: Context
     ordinal: int
     sources: tuple
+    data: object = None
+
+
+@dataclass(frozen=True)
+class Instrument:
+    """Where audit coverage is proven: the dedicated trail and control marks.
+
+    ``T_MASK``/``T_CLOSE`` are the query window; the other marks bound the
+    positive controls: ``[t_open, T_MASK)`` and ``[t_restore, t_count]``.
+    """
+    trail_name: str
+    trail_bucket: str
+    trail_prefix: str
+    t_open: str
+    t_restore: str
+    t_count: str
+
+    @classmethod
+    def parse(cls, raw, query):
+        row = meter._strict_loads(raw.decode("utf-8"))
+        _require(type(row) is dict and set(row) == {
+            "schema", "trail_name", "trail_bucket", "trail_prefix", "t_open",
+            "t_restore", "t_count"} and row["schema"] == "bakata-a12-instrument-v1",
+            "invalid-instrument")
+        for name in ("trail_name", "trail_bucket", "trail_prefix"):
+            _require(type(row[name]) is str, "invalid-instrument")
+        _require(not {"." , ".."} & set(row["trail_prefix"].split("/")), "invalid-instrument")
+        _require(TRAIL_NAME.fullmatch(row["trail_name"])
+                 and TRAIL_BUCKET.fullmatch(row["trail_bucket"])
+                 and TRAIL_PREFIX.fullmatch(row["trail_prefix"]), "invalid-instrument")
+        opened = meter.exact_stamp(row["t_open"])
+        restored = meter.exact_stamp(row["t_restore"])
+        counted = meter.exact_stamp(row["t_count"])
+        _require(opened < meter.exact_stamp(query.start)
+                 and meter.exact_stamp(query.end) < restored <= counted,
+                 "invalid-instrument-marks")
+        return cls(row["trail_name"], row["trail_bucket"], row["trail_prefix"],
+                   row["t_open"], row["t_restore"], row["t_count"])
+
+    def windows(self, query):
+        """Pre control ``[t_open, T_MASK)`` and post control ``[t_restore, t_count]``."""
+        before = _iso(meter.exact_stamp(query.start) - _MICRO)
+        return (self.t_open, before), (self.t_restore, self.t_count)
+
+
+UNIT_ACTIVE = frozenset(("active", "inactive", "failed", "activating", "deactivating"))
+UNIT_ENABLED = frozenset(("enabled", "disabled", "masked", "static", "indirect"))
+PING_STATUS = frozenset(("Online", "ConnectionLost", "Inactive"))
+MAX_SAMPLE_GAP_S = 120
+MIN_WINDOW_S = 900
+MAX_SAMPLES = 2000
+
+
+def _natural(value):
+    return type(value) is int and value >= 0
+
+
+@dataclass(frozen=True)
+class AgentState:
+    """Evidence that the agent was STOPPED for the whole window.
+
+    A provoked read call proves the instrument sees events; it says nothing
+    about the agent. This bundle is sampled during the window by three
+    independent paths: the host (``systemctl``/process/socket/log), the SSM
+    service (read-only ``describe-instance-information``) and, outside this
+    file, CloudTrail. The sampler keeps the raw outputs; only its normalized
+    rows are validated here.
+    """
+    node: str
+    samples: tuple
+    sha256: str
+
+    @classmethod
+    def parse(cls, raw, scope):
+        row = meter._strict_loads(raw.decode("utf-8"))
+        _require(type(row) is dict and set(row) == {"schema", "node", "samples"}
+                 and row["schema"] == "bakata-a12-agent-state-v1"
+                 and row["node"] == scope.sandbox_node
+                 and type(row["samples"]) is list
+                 and 2 <= len(row["samples"]) <= MAX_SAMPLES, "invalid-agent-state")
+        samples = []
+        for item in row["samples"]:
+            _require(type(item) is dict and set(item) == {"at", "host", "service"}
+                     and type(item["host"]) is dict and type(item["service"]) is dict
+                     and set(item["host"]) == {
+                         "unit_active", "unit_enabled", "processes", "ssm_connections",
+                         "last_log", "local_heartbeats"}
+                     and set(item["service"]) == {"ping_status", "last_ping"},
+                     "invalid-agent-state-sample")
+            host, service = item["host"], item["service"]
+            _require(host["unit_active"] in UNIT_ACTIVE and host["unit_enabled"] in UNIT_ENABLED
+                     and _natural(host["processes"]) and _natural(host["ssm_connections"])
+                     and _natural(host["local_heartbeats"])
+                     and service["ping_status"] in PING_STATUS, "invalid-agent-state-sample")
+            samples.append({
+                "at": meter.exact_stamp(item["at"]), "active": host["unit_active"],
+                "enabled": host["unit_enabled"], "processes": host["processes"],
+                "connections": host["ssm_connections"],
+                "last_log": meter.exact_stamp(host["last_log"]),
+                "heartbeats": host["local_heartbeats"],
+                "ping": service["ping_status"],
+                "last_ping": meter.exact_stamp(service["last_ping"])})
+        times = [sample["at"] for sample in samples]
+        _require(all(a < b for a, b in zip(times, times[1:])), "agent-state-not-ordered")
+        return cls(row["node"], tuple(tuple(sorted(
+            (key, value) for key, value in sample.items())) for sample in samples),
+            _sha(meter.canonical_event(row)))
+
+    def rows(self):
+        return [dict(sample) for sample in self.samples]
+
+    def validate(self, query, instrument):
+        """Stopped for the whole window, running before and after (fail closed)."""
+        mask, close = meter.exact_stamp(query.start), meter.exact_stamp(query.end)
+        opened = meter.exact_stamp(instrument.t_open)
+        restored = meter.exact_stamp(instrument.t_restore)
+        counted = meter.exact_stamp(instrument.t_count)
+        gap = dt.timedelta(seconds=MAX_SAMPLE_GAP_S)
+        _require((close - mask).total_seconds() > MIN_WINDOW_S, "window-not-longer-than-900s")
+        rows = self.rows()
+        _require(rows[0]["at"] >= opened and rows[-1]["at"] <= counted,
+                 "agent-state-outside-marks")
+        pre = [row for row in rows if row["at"] < mask]
+        window = [row for row in rows if mask <= row["at"] <= close]
+        post = [row for row in rows if row["at"] >= restored]
+        _require(len(pre) >= 2 and len(post) >= 2, "agent-state-controls-missing")
+        # Controls before and after, through three independent observations:
+        # unit/process/socket on the host, local heartbeat log lines, and the
+        # service-side ping advancing.
+        def running(row):
+            return (row["active"] == "active" and row["enabled"] == "enabled"
+                    and row["processes"] >= 1 and row["connections"] >= 1
+                    and row["ping"] == "Online")
+
+        _require(all(running(row) for row in pre), "agent-not-running-pre")
+        _require(len({row["last_ping"] for row in pre}) >= 2
+                 and pre[-1]["heartbeats"] - pre[0]["heartbeats"] >= 1
+                 and pre[-1]["last_ping"] >= opened, "agent-control-without-heartbeats-pre")
+        # After restoration the first samples may still show the old ping; the
+        # control is the last sample: running, a new service ping, new local lines.
+        _require(running(post[-1]), "agent-not-running-post")
+        _require(post[-1]["last_ping"] >= restored, "agent-control-without-heartbeats-post")
+        # Whole window: a gapless series (first/last within one gap of the bounds).
+        _require(window and window[0]["at"] - mask <= gap and close - window[-1]["at"] <= gap
+                 and all(b["at"] - a["at"] <= gap for a, b in zip(window, window[1:])),
+                 "agent-state-gap-in-window")
+        last_pre = pre[-1]
+        for row in window:
+            _require(row["active"] == "inactive" and row["enabled"] == "masked"
+                     and row["processes"] == 0 and row["connections"] == 0,
+                     "agent-running-in-window")
+            _require(row["last_log"] <= mask and row["heartbeats"] == last_pre["heartbeats"],
+                     "agent-local-activity-in-window")
+            _require(row["last_ping"] <= mask, "agent-service-heartbeat-in-window")
+        late = [row for row in window if (row["at"] - mask).total_seconds() > MIN_WINDOW_S]
+        _require(late and late[-1]["ping"] == "ConnectionLost", "agent-service-still-online")
+        _require(post[-1]["heartbeats"] > window[-1]["heartbeats"], "agent-not-restored")
+        return {"node": self.node, "samples": len(rows), "pre": len(pre),
+                "window": len(window), "post": len(post), "sha256": self.sha256,
+                "max_gap_s": MAX_SAMPLE_GAP_S, "window_s": (close - mask).total_seconds()}
+
+
+@dataclass(frozen=True)
+class Proof:
+    """Sealed verdict on audit coverage; only ``Collector`` can mint a valid one."""
+    verdict: str
+    reason: str
+    report: dict
+    seal: str
 
 
 class _Pages:
@@ -290,15 +570,126 @@ class _Pages:
         return b"".join(meter.canonical_event(row) + b"\n" for row in self.events)
 
 
+def _inflate(raw):
+    _require(type(raw) is bytes and 0 < len(raw) <= MAX_OBJECT_BYTES, "invalid-trail-object")
+    inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        out = inflater.decompress(raw, MAX_INFLATED_BYTES + 1)
+    except zlib.error:
+        raise meter.MeterError("invalid-trail-object") from None
+    _require(len(out) <= MAX_INFLATED_BYTES and not inflater.unconsumed_tail
+             and inflater.eof and not inflater.unused_data, "invalid-trail-object")
+    return out
+
+
+def _json_doc(response, maximum):
+    try:
+        return meter._strict_loads(_direct_json(response, maximum).decode("utf-8"))
+    except (UnicodeError, ValueError):
+        raise meter.MeterError("invalid-document") from None
+
+
+class _DataPages:
+    """Strict reader of CloudTrail log objects (data events) for one window.
+
+    Only complete, gzip, single-``Records`` documents of ``Data`` events from
+    the SSM sources for this account and region are accepted; anything else in
+    a dedicated trail (another category or source) aborts the measurement.
+    """
+    def __init__(self, context, window):
+        self.context = context
+        query = context.query
+        self.window = (meter.exact_stamp(window[0]), meter.exact_stamp(window[1]))
+        self.chain = _sha(meter.canonical_event({
+            "context": asdict(context), "window": list(window), "kind": "trail-data"}))
+        self.keys, self.items, self.ids = [], [], {}
+        self.events, self.classifications = [], []
+        self.counts = {"attributable": 0, "excluded": 0, "unresolved": 0}
+        self.names = []
+        self.terminated = False
+        self._query = query
+
+    def add(self, key, raw):
+        _require(not self.terminated and len(self.items) < MAX_TRAIL_OBJECTS
+                 and type(key) is str and key not in self.keys, "invalid-trail-listing")
+        try:
+            doc = meter._strict_loads(_inflate(raw).decode("utf-8"))
+        except (UnicodeError, ValueError):
+            raise meter.MeterError("invalid-trail-object") from None
+        _require(type(doc) is dict and set(doc) == {"Records"}
+                 and type(doc["Records"]) is list, "invalid-trail-object")
+        for record in doc["Records"]:
+            self._record(record)
+        self.chain = _sha(meter.canonical_event({
+            "previous": self.chain, "object": len(self.items) + 1, "key": key,
+            "raw_sha256": _sha(raw), "records": len(doc["Records"])}))
+        self.keys.append(key)
+        self.items.append(Page(raw, self.chain))
+
+    def _record(self, record):
+        query = self._query
+        _require(type(record) is dict and {
+            "eventID", "eventTime", "eventSource", "eventName", "awsRegion",
+            "recipientAccountId", "userIdentity", "eventCategory"} <= set(record),
+            "invalid-trail-record")
+        _require(record["eventCategory"] == "Data"
+                 and record["eventSource"] in DATA_SOURCES
+                 and record["awsRegion"] == query.region
+                 and record["recipientAccountId"] == query.account
+                 and meter._clean_token(record["eventID"])
+                 and meter._clean_token(record["eventName"])
+                 and type(record["userIdentity"]) is dict
+                 and (record["userIdentity"].get("type") in ("AssumedRole", "IAMUser", "Root",
+                                                            "FederatedUser", "AWSService")),
+                 "unexpected-trail-record")
+        if "resources" in record:
+            _require(meter._resource_list_attributable(record["resources"]),
+                     "invalid-trail-record")
+        stamp = meter.exact_stamp(record["eventTime"])
+        canonical = meter.canonical_event(record)
+        known = self.ids.get(record["eventID"])
+        if known is not None:
+            # CloudTrail is at-least-once: an identical redelivery is one event.
+            _require(known == canonical, "duplicate-event-id")
+            return
+        self.ids[record["eventID"]] = canonical
+        if not self.window[0] <= stamp <= self.window[1]:
+            return
+        category, exclusions = self.context.scope.classify({"Resources": []}, record)
+        self.counts[category] += 1
+        self.classifications.append((record["eventID"], category, exclusions))
+        self.names.append((record["eventID"], record["eventName"], category))
+        self.events.append(record)
+
+    def summary(self):
+        self.terminated = True
+        counts = dict(self.counts, total=len(self.events))
+        return fingerprint(self.canonical()), tuple(sorted(counts.items()))
+
+    def canonical(self):
+        ordered = sorted(self.events, key=lambda row: (row["eventTime"], row["eventID"]))
+        return b"".join(meter.canonical_event(row) + b"\n" for row in ordered)
+
+    def attributable_names(self):
+        return [name for _id, name, category in self.names if category == "attributable"]
+
+
 class Collector:
     """Formal verifier; evidence is valid only in the collecting process.
 
     The MAC binds the transport-verified context and the entire ordered
     chain, including terminal pagination and counts. Archive reports are
     evidence for review, never inputs which this comparator can trust.
+
+    A PASS needs a sealed, passing ``Proof`` of audit coverage
+    (``prove_instrument``): a zero count from an instrument that has not been
+    shown to see the events is never reported as PASS.
     """
-    def __init__(self, transport, query, scope):
+    def __init__(self, transport, query, scope, instrument=None, agent_state=None):
+        _require(instrument is None or type(instrument) is Instrument, "invalid-instrument")
+        _require(agent_state is None or type(agent_state) is AgentState, "invalid-agent-state")
         self._transport, self._query, self._scope = transport, query, scope
+        self._instrument, self._agent_state = instrument, agent_state
         self.__key = secrets.token_bytes(32)
         self._ordinal = 0
 
@@ -310,6 +701,208 @@ class Collector:
             "counts": counts})
         return hmac.new(self.__key, raw, hashlib.sha256).hexdigest()
 
+    def __seal_data(self, pages, ordinal, line, counts):
+        raw = meter.canonical_event({
+            "context": asdict(pages.context), "source": "trail-data-events",
+            "instrument": asdict(self._instrument), "ordinal": ordinal,
+            "keys": list(pages.keys), "chain": pages.chain,
+            "terminated": pages.terminated, "fingerprint": line.decode("ascii"),
+            "counts": counts})
+        return hmac.new(self.__key, raw, hashlib.sha256).hexdigest()
+
+    def __seal_proof(self, verdict, reason, report):
+        raw = meter.canonical_event({
+            "query": asdict(self._query), "scope": asdict(self._scope),
+            "instrument": None if self._instrument is None else asdict(self._instrument),
+            "agent_state": None if self._agent_state is None else self._agent_state.sha256,
+            "verdict": verdict, "reason": reason, "report": report})
+        return hmac.new(self.__key, b"proof\n" + raw, hashlib.sha256).hexdigest()
+
+    # --- audit-coverage proof -------------------------------------------------
+    def prove_instrument(self):
+        """Prove, read-only, that this instrument would have seen SSM events."""
+        report = {}
+        try:
+            instrument = self._instrument
+            _require(instrument is not None, "instrument-not-configured")
+            caller = _caller(self._transport.get_caller_identity(self._query), self._query)
+            report["coverage"] = self._coverage(instrument)
+            pre, post = instrument.windows(self._query)
+            report["heartbeats"] = {}
+            report["data_events"] = {}
+            for label, window, minimum in (("pre", pre, MIN_PRE_HEARTBEATS),
+                                           ("post", post, MIN_POST_HEARTBEATS)):
+                count = self._heartbeats(caller, window)
+                report["heartbeats"][label] = count
+                _require(count >= minimum, "instrument-blind-heartbeats-" + label)
+            for label, window in (("pre", pre), ("post", post)):
+                names = self._data_names(caller, instrument, window)
+                found = {family: sum(1 for name in names if name in members)
+                         for family, members in DATA_FAMILIES}
+                report["data_events"][label] = found
+                _require(all(found.values()), "instrument-blind-data-events-" + label)
+            # Coverage proves the instrument can see events; it does NOT prove
+            # the agent was stopped. That needs its own, independent evidence.
+            _require(self._agent_state is not None, "agent-state-evidence-missing")
+            report["agent_state"] = self._agent_state.validate(self._query, instrument)
+            verdict, reason = "PASS", "audit-coverage-and-agent-stopped-demonstrated"
+        except meter.MeterError as error:
+            verdict, reason = "FAIL", str(error)
+        except Exception:
+            verdict, reason = "FAIL", "instrument-validation-failed"
+        return Proof(verdict, reason, report, self.__seal_proof(verdict, reason, report))
+
+    def _valid_proof(self, proof):
+        return (type(proof) is Proof and proof.verdict == "PASS"
+                and type(proof.report) is dict and type(proof.seal) is str
+                and hmac.compare_digest(
+                    proof.seal, self.__seal_proof(proof.verdict, proof.reason, proof.report)))
+
+    def _coverage(self, instrument):
+        query = self._query
+        trail = _json_doc(self._transport.get_trail(query, instrument.trail_name), 65536)
+        row = trail.get("Trail") if type(trail) is dict else None
+        _require(type(row) is dict and row.get("Name") == instrument.trail_name
+                 and row.get("S3BucketName") == instrument.trail_bucket
+                 and (row.get("S3KeyPrefix") or "") == instrument.trail_prefix
+                 and row.get("HomeRegion") == query.region
+                 and row.get("IsOrganizationTrail") is not True, "trail-mismatch")
+        arn = meter._parse_arn(row.get("TrailARN"))
+        _require(arn is not None and arn["service"] == "cloudtrail"
+                 and arn["account"] == query.account and arn["region"] == query.region,
+                 "trail-mismatch")
+        selectors = _json_doc(
+            self._transport.get_event_selectors(query, instrument.trail_name), 262144)
+        _require(type(selectors) is dict and selectors.get("TrailARN") == row["TrailARN"]
+                 and not selectors.get("EventSelectors")
+                 and type(selectors.get("AdvancedEventSelectors")) is list
+                 and selectors["AdvancedEventSelectors"], "data-event-coverage-missing")
+        covered = self._selectors_cover(selectors["AdvancedEventSelectors"])
+        status = _json_doc(self._transport.get_trail_status(query, instrument.trail_name), 65536)
+        _require(type(status) is dict and status.get("IsLogging") is True
+                 and not status.get("LatestDeliveryError")
+                 and not status.get("LatestDigestDeliveryError"), "trail-not-logging")
+        started = meter.exact_stamp(status.get("StartLoggingTime"))
+        _require(started <= meter.exact_stamp(instrument.t_open), "trail-started-late")
+        return {"trail": instrument.trail_name, "logging": True, "types": sorted(covered)}
+
+    def _selectors_cover(self, selectors):
+        query, node = self._query, self._scope.sandbox_node
+        partition = meter.partition_for(query.region)
+        sessions = []
+        for role in self._scope.agent_roles:
+            name = meter._parse_arn(role)["resource"].rsplit("/", 1)[-1]
+            sessions.append(f"arn:{partition}:sts::{query.account}:assumed-role/{name}/{node}")
+        node_arn = f"arn:{partition}:ssm:{query.region}:{query.account}:managed-instance/{node}"
+        covered = set()
+        for selector in selectors:
+            _require(type(selector) is dict and type(selector.get("FieldSelectors")) is list,
+                     "invalid-selector")
+            fields = {}
+            for item in selector["FieldSelectors"]:
+                _require(type(item) is dict and type(item.get("Field")) is str, "invalid-selector")
+                rule = {key: value for key, value in item.items() if key != "Field"}
+                _require(rule and all(type(values) is list and values and all(
+                    type(value) is str for value in values) for values in rule.values()),
+                    "invalid-selector")
+                fields.setdefault(item["Field"], []).append(rule)
+            if fields.get("eventCategory") != [{"Equals": ["Data"]}]:
+                continue
+            kind = fields.get("resources.type")
+            if (kind is None or len(kind) != 1 or set(kind[0]) != {"Equals"}
+                    or len(kind[0]["Equals"]) != 1
+                    or kind[0]["Equals"][0] not in DATA_RESOURCE_TYPES):
+                continue
+            resource_type = kind[0]["Equals"][0]
+            _require(set(fields) <= SELECTOR_FIELDS, "selector-field-unsupported")
+            for rule in fields.get("eventName", ()):
+                _require(set(rule) == {"Equals"}
+                         and REQUIRED_SELECTOR_NAMES[resource_type] <= set(rule["Equals"]),
+                         "selector-excludes-required-events")
+            for rule in fields.get("userIdentity.arn", ()):
+                _require(len(rule) == 1 and set(rule) <= ADMITTING_OPERATORS
+                         and any(_admits(rule, session) for session in sessions),
+                         "selector-excludes-sandbox-identity")
+            for rule in fields.get("resources.ARN", ()):
+                if resource_type == "AWS::SSMMessages::ControlChannel":
+                    # Channel ARNs carry a random id, never the node id: a
+                    # channel ARN filter can only hide events. Scope channels by
+                    # userIdentity.arn instead.
+                    raise meter.MeterError("selector-filters-control-channel-arn")
+                else:
+                    _require(len(rule) == 1 and set(rule) <= ADMITTING_OPERATORS
+                             and _admits(rule, node_arn), "selector-excludes-sandbox-node")
+            covered.add(resource_type)
+        _require(covered == set(DATA_RESOURCE_TYPES), "data-event-coverage-missing")
+        return covered
+
+    def _heartbeats(self, caller, window):
+        query = replace(self._query, start=window[0], end=window[1])
+        context = Context(query, caller, self._scope)
+        pages = _Pages(context, SOURCES[0])
+        while not pages.terminated:
+            _require(len(pages.items) < meter.MAX_EXPORT_PAGES, "unbounded-pagination")
+            response = self._transport.fetch_named(query, HEARTBEAT, pages.token)
+            pages.add(_direct_json(response, MAX_PAGE_BYTES))
+        _require(pages.terminated, "unterminated-export")
+        return sum(1 for event, (_id, category, _x) in zip(pages.events, pages.classifications)
+                   if category == "attributable" and event["EventName"] == HEARTBEAT)
+
+    def _data_names(self, caller, instrument, window):
+        query = replace(self._query, start=window[0], end=window[1])
+        pages = self._read_data(Context(query, caller, self._scope), instrument, window)
+        return pages.attributable_names()
+
+    def _list_keys(self, query, instrument, window):
+        first = (meter.exact_stamp(window[0]) - dt.timedelta(hours=1))
+        last = meter.exact_stamp(window[1]).date() + dt.timedelta(days=1)
+        span = (last - first.date()).days
+        _require(0 <= span <= 4, "invalid-trail-window")
+        base = instrument.trail_prefix + "/" if instrument.trail_prefix else ""
+        floor = first.strftime("%Y%m%dT%H%MZ")
+        keys = set()
+        for offset in range(span + 1):
+            day = first.date() + dt.timedelta(days=offset)
+            prefix = (f"{base}AWSLogs/{query.account}/CloudTrail/{query.region}/"
+                      f"{day:%Y/%m/%d}/")
+            token, seen = None, set()
+            for _ in range(MAX_LISTING_PAGES):
+                doc = _json_doc(self._transport.list_trail_objects(
+                    query, instrument.trail_bucket, prefix, token), MAX_LISTING_BYTES)
+                _require(type(doc) is dict, "invalid-trail-listing")
+                contents = doc.get("Contents", [])
+                _require(type(contents) is list, "invalid-trail-listing")
+                for item in contents:
+                    key = item.get("Key") if type(item) is dict else None
+                    shape = TRAIL_KEY.fullmatch(key) if type(key) is str else None
+                    _require(shape is not None and key.startswith(prefix)
+                             and shape.group(1) == query.account
+                             and shape.group(2) == shape.group(3) == query.region,
+                             "invalid-trail-listing")
+                    if shape.group(4) >= floor:
+                        keys.add(key)
+                    _require(len(keys) <= MAX_TRAIL_OBJECTS, "invalid-trail-listing")
+                if doc.get("IsTruncated") is not True:
+                    break
+                token = doc.get("NextContinuationToken")
+                _require(meter._clean_token(token) and token not in seen, "invalid-trail-listing")
+                seen.add(token)
+            else:
+                raise meter.MeterError("invalid-trail-listing")
+        return sorted(keys)
+
+    def _read_data(self, context, instrument, window):
+        pages = _DataPages(context, window)
+        for key in self._list_keys(context.query, instrument, window):
+            response = self._transport.get_trail_object(
+                context.query, instrument.trail_bucket, key)
+            _require(type(response.returncode) is int and response.returncode == 0
+                     and type(response.stdout) is bytes, "transport-command-failed")
+            pages.add(key, response.stdout)
+        pages.terminated = True
+        return pages
+
+    # --- exports --------------------------------------------------------------
     def collect(self):
         self._ordinal += 1
         ordinal = self._ordinal
@@ -329,7 +922,14 @@ class Collector:
                 line, counts = pages.summary()
                 sources.append(Source(name, tuple(pages.items), True, line, counts,
                                       self.__seal(pages, ordinal, line, counts)))
-            return Export(context, ordinal, tuple(sources))
+            data = None
+            if self._instrument is not None:
+                data_pages = self._read_data(
+                    context, self._instrument, (self._query.start, self._query.end))
+                line, counts = data_pages.summary()
+                data = DataSource(tuple(data_pages.items), tuple(data_pages.keys), True, line,
+                                  counts, self.__seal_data(data_pages, ordinal, line, counts))
+            return Export(context, ordinal, tuple(sources), data)
         except meter.MeterError:
             raise
         except Exception:
@@ -362,12 +962,37 @@ class Collector:
             _require(ids.isdisjoint(pages.ids), "duplicate-export-event-id")
             ids.update(pages.ids)
             verified.append(pages)
-        return verified
+        data = export.data
+        if self._instrument is None:
+            _require(data is None, "invalid-source-provenance")
+            return verified, None
+        _require(type(data) is DataSource and data.terminated is True
+                 and type(data.pages) is tuple and type(data.keys) is tuple
+                 and len(data.pages) == len(data.keys)
+                 and type(data.fingerprint) is bytes and SHA_LINE.fullmatch(data.fingerprint),
+                 "invalid-source-provenance")
+        rebuilt = _DataPages(export.context, (self._query.start, self._query.end))
+        for key, page in zip(data.keys, data.pages):
+            _require(type(page) is Page and type(page.raw) is bytes
+                     and len(page.raw) <= MAX_OBJECT_BYTES, "invalid-page-evidence")
+            rebuilt.add(key, page.raw)
+            _require(rebuilt.chain == page.chain_sha256, "invalid-page-chain")
+        line, counts = rebuilt.summary()
+        _require(data.fingerprint == line and data.counts == counts
+                 and type(data.seal) is str and hmac.compare_digest(
+                     data.seal, self.__seal_data(rebuilt, export.ordinal, line, counts)),
+                 "unaccredited-source-provenance")
+        return verified, rebuilt
 
-    def compare(self, first, second):
-        """Verify both sources of both exports before deciding A12-6."""
+    def compare(self, first, second, proof=None):
+        """Verify both sources of both exports before deciding A12-6.
+
+        ``proof`` is the sealed result of :meth:`prove_instrument`. Without a
+        passing proof no export can yield PASS: zero events seen by an
+        instrument of unproven coverage is not evidence of silence.
+        """
         try:
-            before, after = self._verify(first), self._verify(second)
+            (before, data_before), (after, data_after) = self._verify(first), self._verify(second)
             _require(first.context == second.context
                      and type(first.ordinal) is int and type(second.ordinal) is int
                      and second.ordinal == first.ordinal + 1 == self._ordinal,
@@ -377,13 +1002,35 @@ class Collector:
         stable = all(a.canonical() == b.canonical() for a, b in zip(before, after))
         zero = all(not (pages.counts["attributable"] or pages.counts["unresolved"])
                    for pages in after)
-        return {"verdict": "PASS" if stable and zero else "FAIL", "stable": stable,
-                "context": asdict(second.context),
-                "exports": [self._report(first, before), self._report(second, after)]}
+        if data_before is not None:
+            stable = stable and data_before.canonical() == data_after.canonical()
+            zero = zero and not (data_after.counts["attributable"]
+                                 or data_after.counts["unresolved"])
+        covered = self._instrument is not None and self._valid_proof(proof)
+        # An exclusion is a reasoned way to ignore a PROD node's own background
+        # traffic (heartbeats), never other activity naming it: that is a STOP.
+        background = all(
+            event["EventName"] in AGENT_NODE_EVENTS
+            for pages in after
+            for event, (_id, category, _x) in zip(pages.events, pages.classifications)
+            if category == "excluded")
+        if data_after is not None:
+            background = background and not data_after.counts["excluded"]
+        result = {"verdict": "PASS" if stable and zero and covered and background else "FAIL",
+                  "stable": stable, "context": asdict(second.context),
+                  "exports": [self._report(first, before, data_before),
+                              self._report(second, after, data_after)]}
+        if not covered:
+            result["reason"] = "audit-coverage-unproven"
+        else:
+            result["coverage"] = proof.report
+            if not background:
+                result["reason"] = "prod-node-activity-in-window"
+        return result
 
     @staticmethod
-    def _report(export, pages_by_source):
-        return {"ordinal": export.ordinal, "sources": {
+    def _report(export, pages_by_source, data_pages=None):
+        report = {"ordinal": export.ordinal, "sources": {
             source.name: {
                 "fingerprint": source.fingerprint.decode("ascii"),
                 "counts": dict(source.counts), "terminated": source.terminated,
@@ -393,6 +1040,26 @@ class Collector:
                            for row in pages.events],
                 "classifications": pages.classifications,
             } for source, pages in zip(export.sources, pages_by_source)}}
+        if data_pages is not None:
+            data = export.data
+            report["data_events"] = {
+                "fingerprint": data.fingerprint.decode("ascii"),
+                "counts": dict(data.counts), "terminated": data.terminated,
+                "keys": list(data.keys),
+                "chain_sha256": [page.chain_sha256 for page in data.pages],
+                "object_sha256": [_sha(page.raw) for page in data.pages],
+                "events": [{"EventId": row["eventID"], "EventName": row["eventName"],
+                            "EventTime": row["eventTime"]} for row in data_pages.events],
+                "classifications": data_pages.classifications}
+        return report
+
+
+def _admits(rule, value):
+    operator, = rule
+    return any((operator == "Equals" and value == item)
+               or (operator == "StartsWith" and value.startswith(item))
+               or (operator == "EndsWith" and value.endswith(item))
+               for item in rule[operator])
 
 
 def main(argv=None):
@@ -403,23 +1070,34 @@ def main(argv=None):
     parser.add_argument("--t-close", required=True)
     parser.add_argument("--page-size", type=int, default=50)
     parser.add_argument("--scope", type=Path, required=True)
+    parser.add_argument("--instrument", type=Path, required=True)
+    parser.add_argument("--agent-state", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         query = Query(args.account, args.region, args.t_mask, args.t_close, args.page_size)
         scope = Scope.parse(args.scope.read_bytes(), query)
+        instrument = Instrument.parse(args.instrument.read_bytes(), query)
+        agent_state = AgentState.parse(args.agent_state.read_bytes(), scope)
         executable = shutil.which("aws")
         _require(executable, "aws-cli-unavailable")
         from host_agent_operator_session import frozen_credentials
         with tempfile.TemporaryDirectory(prefix="bakata-a12-") as home:
-            collector = Collector(CliTransport(executable, home, frozen_credentials()), query, scope)
-            previous = collector.collect()
-            for _ in range(4):
-                time.sleep(300)
-                current = collector.collect()
-                result = collector.compare(previous, current)
-                if result.get("stable") is not False:
-                    break
-                previous = current
+            collector = Collector(CliTransport(executable, home, frozen_credentials()),
+                                  query, scope, instrument, agent_state)
+            proof = collector.prove_instrument()
+            if proof.verdict != "PASS":
+                # Blind or unproven instrument: stop before any measurement.
+                result = {"verdict": "FAIL", "reason": proof.reason,
+                          "instrument": proof.report}
+            else:
+                previous = collector.collect()
+                for _ in range(4):
+                    time.sleep(300)
+                    current = collector.collect()
+                    result = collector.compare(previous, current, proof)
+                    if result.get("stable") is not False:
+                        break
+                    previous = current
     except Exception:
         result = {"verdict": "FAIL", "reason": "export-aborted"}
     print(json.dumps(result, sort_keys=True, allow_nan=False))
