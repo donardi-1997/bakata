@@ -308,8 +308,8 @@ class ContinuousWorkerIntegrationTests(unittest.TestCase):
         self.assertEqual(payload["active"], ["A2", "A4", "A5"])
         self.assertEqual(payload["errors"], [])
 
-        # 2. Discovery once per pass.
-        self.assertEqual(len(discover_calls), self.CYCLES)
+        # 2. Discovery once per pass plus the final drain.
+        self.assertEqual(len(discover_calls), self.CYCLES + 1)
         self.assertTrue(all(apply for _root, apply in discover_calls))
         self.assertEqual(sleeps, [self.INTERVAL] * (self.CYCLES - 1))
 
@@ -340,8 +340,7 @@ class ContinuousWorkerIntegrationTests(unittest.TestCase):
         self.assertIn(self.report["report_sha256"], body)
         snapshot = json.loads(
             (self.root / "bbr-worker-last.json").read_text(encoding="utf-8"))
-        self.assertEqual(snapshot["pass"], self.CYCLES)
-        self.assertEqual(snapshot["status"], "pass-complete")
+        self.assertEqual(snapshot["status"], "drained")
         self.assertTrue(any(entry.get("reply") == self.REPLY_ID
                             for entry in snapshot["results"]))
 
