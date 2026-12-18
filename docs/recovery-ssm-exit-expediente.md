@@ -249,6 +249,28 @@ Orden mínimo seguro. Cada fila requiere autorización explícita y evidencia pr
 | 9 | Reserva Gen16 por CAS único `If-Match` (transporte pull) y, después, admisión CID16 y emisión L16 | `VersionId`/ETag nuevos verificados | PENDIENTE autorización |
 | 10 | Entorno GitHub `production`: required reviewers y prevent self-review | `gh api .../environments/production` | HOY AUSENTE (solo branch_policy) |
 
+## Cierre del bloque host-pull (en curso)
+
+- Consolidación `recovery/prod-ssm-exit` = a5b3e050 (WIP): allowlist
+  explícita stage/install, `install_binding` (stage exacto, mismo host y
+  mismo `parameters_sha256`), admisión de recibos v2 y E2E Ed25519 de Sol
+  75c46e20 integrados. Línea base: Host 634 OK, E2E contrato 25 OK,
+  rollback 47 OK, dispatch 47 OK, admisión 43 OK.
+- Pendiente de admisión: acreditación de INSTALACIÓN
+  (`bakata-host-agent-installation-accreditation-v1`, espejo cerrado del
+  validador del Host) sin mezclarla con staging ni desbloquear el latch.
+  Subagente `ses_d773837a3ffeJJYn3sWBc27M2I` (worktree
+  `control-install-accreditation`, solo release_receipt_admission.py + su test).
+  COMPLETADO e5e5fbcf: 56 tests de admisión OK (13 nuevos), integrado por
+  fast-forward en `recovery/prod-ssm-exit`; proyección `verifying`,
+  `deployment_verified=false`, latch nunca escrito.
+- Pendiente de E2E: flujo integral Control → dispatcher → Host →
+  release.install → recibo autenticado → Control, con rollback y negativos.
+  Subagente `ses_d773837a1ffezvD7K5VaQEbQNh` (worktree `host-pull-e2e-integral`,
+  solo test_bci_host_pull_e2e_integral.py nuevo + corrección del rollback).
+- Después: integrar ambas entregas, revisión independiente de Sol High del
+  candidato consolidado, corregir hallazgos y Full CI único del SHA final.
+
 ## Próximas acciones
 
 - Recibir el fix de Sol High, re-ejecutar suites Host + E2E + regresiones Control.
