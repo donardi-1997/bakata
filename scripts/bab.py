@@ -557,7 +557,7 @@ def _directory_mutex(path, timeout, parent_fd=None):
             time.sleep(0.05)
         except FileExistsError:
             if time.monotonic() >= deadline:
-                raise TimeoutError("directory mutex timeout")
+                raise TimeoutError("directory mutex timeout: " + guard.name)
             time.sleep(0.05)
         else:
             # A successful mkdir is not sufficient if custody changed.
