@@ -1,0 +1,1071 @@
+"""Control-side host-pull projection for the production dispatcher (offline).
+
+The pull protocol replaces only the transport that carries an approved
+release to the host: the host agent reads the slot, claims, executes and
+seals a receipt. This module is the Control-side *writer* contract for that
+transport:
+
+- :class:`SlotProjection` projects one dispatcher decision into the fixed
+  host-agent slot key with an exact S3 conditional write (``If-Match`` on the
+  last verified ETag, or ``If-None-Match: *`` for first creation). It writes
+  the ``ready`` operation or the ``idle``/``suspended`` slot state and always
+  requires a strictly newer ``(host_epoch, sequence)`` than the document it
+  replaces. There is no unconditional write path.
+- :class:`OwnerApprovalPublisher` publishes the authenticated owner's
+  approval as a create-only object from a dedicated worker identity. It never
+  overwrites. The read-only portal does not import this module and does not
+  hold that identity: approval publication belongs to a separate worker.
+- :func:`dispatch_host_pull` is the workflow adapter. It is doubly opt-in
+  (the ``dispatch`` input is exactly ``True`` *and* the
+  ``BCO_DISPATCH_ENABLED`` repository variable is exactly ``"true"``),
+  serializes per target and has no SSM client, no ``send_command`` and no
+  command id: an SSM sender passed to it is rejected.
+
+No AWS SDK, credentials or network access live here. Clients are injected by
+the workflow adapter and tests use in-memory fakes. Nothing here activates
+the production adapter or authorizes a deployment.
+
+The Host Agent wire schemas are mirrored locally on purpose: Control must not
+import the host runtime. ``scripts/test_bakata_ops_host_pull.py`` pins every
+mirrored constant against ``infra/host-agent`` so a drift fails a test.
+"""
+import datetime as dt
+import hashlib
+import re
+
+import release_center as center
+import release_request_api as requests
+
+ACCOUNT = "765761474007"
+REGION = "us-east-1"
+BUCKET = "bakata-control-storage-packagebucket-e2v3ayi3y7c3"
+HOST_ID = "bakata-prod-4gb"
+PREFIX = "observability/host-agent/" + HOST_ID + "/"
+SLOT_KEY = PREFIX + "slot.json"
+
+PLAN_SCHEMA = "bakata-control-release-plan-v1"
+BINDING_SCHEMA = "bakata-bco-preparation-binding-v1"
+
+# Host Agent wire contracts (mirrored; pinned by tests).
+OPERATION_SCHEMA = "bakata-host-agent-operation-v1"
+SLOT_SCHEMA = "bakata-host-agent-slot-v1"
+APPROVAL_SCHEMA = "bakata-host-agent-approval-v1"
+MAX_BYTES = 8192
+MAX_WINDOW = dt.timedelta(minutes=15)
+ETAG = re.compile(r'"[0-9a-f]{32}"')
+
+SLOT_STATES = ("ready", "idle", "suspended")
+# ``ready`` is an operation envelope; these two are the slot-state document.
+HOST_STATES = ("idle", "suspended")
+
+OBSERVE = "observe"
+RELEASE_STAGE = "release.stage"
+IMPLEMENTED_OPERATIONS = (RELEASE_STAGE,)
+DECLARED_OPERATIONS = ("backup.capture", "backup.publish", "release.install")
+OBSERVE_PROFILES = ("backup-status", "host-health", "release-state",
+                    "bcs", "scheduler-counts")
+RELEASE_STAGE_PARAMETERS = frozenset((
+    "sha",
+    "ci_run_id", "ci_run_attempt",
+    "bpr_run_id", "bpr_run_attempt", "bpr_artifact_id", "bpr_artifact_digest",
+    "composite_digest", "composite_version", "composite_bytes",
+    "manifest_digest", "migration_policy_digest", "executor_package_digest",
+    "correlation_id", "operation_id"))
+
+OPERATION_FIELDS = frozenset((
+    "schema", "operation_id", "nonce", "host_id", "host_epoch", "sequence",
+    "type", "parameters", "parameters_sha256", "not_before", "claim_before",
+    "approval"))
+APPROVAL_REF_FIELDS = frozenset(("version_id", "sha256"))
+APPROVAL_FIELDS = frozenset((
+    "schema", "operation_id", "type", "parameters_sha256", "host_id",
+    "host_epoch", "sequence", "owner_sub", "not_before", "claim_before",
+    "approved_at"))
+SLOT_FIELDS = frozenset((
+    "schema", "state", "host_id", "host_epoch", "sequence", "updated_at"))
+
+# Control-side owner act: the exact approval record the authenticated owner
+# surface produces before the worker turns it into the host approval object.
+OWNER_ACT_SCHEMA = "bakata-control-host-pull-owner-approval-v1"
+OWNER_ACT_FIELDS = frozenset((
+    "schema", "owner_sub", "plan_sha256", "sha", "artifact_id",
+    "artifact_sha256", "host_id", "host_epoch", "sequence", "operation_id",
+    "not_before", "claim_before", "approved_at", "authorization"))
+
+RECEIPT_SCHEMA = "bakata-control-host-pull-dispatch-receipt-v1"
+HOST_RECEIPT_SCHEMA = "bakata-host-agent-receipt-v1"
+STAGING_FIELDS = frozenset((
+    "composite_digest", "composite_version", "composite_bytes",
+    "manifest_digest", "migration_policy_digest", "executor_package_digest"))
+CLAIM_FIELDS = frozenset(("state", "row", "etag", "version_id", "sha256"))
+PIN_FIELDS = frozenset(("version_id", "sha256"))
+# Identity a Host receipt repeats for one projected delivery. It is read from
+# the host receipt, never fabricated into it.
+DELIVERY_FIELDS = (
+    "operation_id", "nonce", "host_id", "host_epoch", "sequence",
+    "slot_version_id", "slot_sha256", "approval_version_id",
+    "approval_sha256")
+
+# Control pin name -> Host release.stage parameter name. This is the single
+# explicit adapter for the divergences in
+# docs/host-pull-e2e-contract-matrix.md: no silent rename anywhere else.
+CONTROL_TO_HOST = {
+    "ci_run": "ci_run_id",
+    "ci_attempt": "ci_run_attempt",
+    "publisher_run": "bpr_run_id",
+    "publisher_attempt": "bpr_run_attempt",
+    "artifact_id": "bpr_artifact_id",
+    "github_digest": "bpr_artifact_digest",
+    "runtime_digest": "manifest_digest",
+}
+HOST_TO_CONTROL = {value: key for key, value in CONTROL_TO_HOST.items()}
+
+DISPATCH_TRANSPORT = "host-pull"
+DISPATCH_VARIABLE = "BCO_DISPATCH_ENABLED"
+CONCURRENCY_PREFIX = "host-pull-"
+# The slot writer is the already-proposed dispatcher identity
+# (infra/host-agent/host_agent_bucket_guards.py pins the same ARN for the slot
+# overwrite guard). The approval writer is a separate least-privilege identity;
+# it is proposed here, not created.
+SLOT_WRITER_ROLE = "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher"
+APPROVAL_WRITER_ROLE = "arn:aws:iam::765761474007:role/BakataControlHostPullApproval"
+
+
+class Blocked(RuntimeError):
+    """Uncertain write/read: never retry automatically, never claim ownership."""
+
+
+class Rejected(ValueError):
+    """Contract violation; fail closed before any write."""
+
+
+# --- shared primitives -----------------------------------------------------
+
+def _matches(value, regex):
+    return requests._matches(value, regex)
+
+
+def _positive(value):
+    return requests._positive(value)
+
+
+def _digest(value):
+    raw = value if type(value) is bytes else requests._canonical(value)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _opaque(value):
+    """S3 VersionId: opaque, 1-1024 printable ASCII, never ``null``."""
+    if (not isinstance(value, str) or not 0 < len(value) <= 1024
+            or value == "null"
+            or any(not 33 <= ord(c) <= 126 for c in value)):
+        raise Rejected("invalid-version-id")
+    return value
+
+
+def _stored_version(value):
+    try:
+        return _opaque(value)
+    except Rejected:
+        raise Blocked("version-unverified") from None
+
+
+def _time(value):
+    """Canonical UTC ISO text from a datetime or an ISO-8601 string."""
+    if isinstance(value, dt.datetime):
+        if value.tzinfo is None:
+            raise Rejected("invalid-time")
+        return value.astimezone(dt.timezone.utc).isoformat()
+    if not isinstance(value, str):
+        raise Rejected("invalid-time")
+    try:
+        stamp = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (TypeError, ValueError, OverflowError):
+        raise Rejected("invalid-time") from None
+    if stamp.tzinfo is None:
+        raise Rejected("invalid-time")
+    try:
+        return stamp.astimezone(dt.timezone.utc).isoformat()
+    except (TypeError, ValueError, OverflowError):
+        raise Rejected("invalid-time") from None
+
+
+def _stored_time(value):
+    """Stored rows must already be canonical, exactly like the host parser."""
+    if _time(value) != value:
+        raise Rejected("noncanonical-time")
+    return value
+
+
+def _pin(value):
+    if type(value) is not dict or set(value) != PIN_FIELDS:
+        raise Rejected("invalid-approval-reference")
+    _opaque(value.get("version_id"))
+    if not _matches(value.get("sha256"), requests.CID):
+        raise Rejected("invalid-approval-reference")
+    return value
+
+
+# --- plan binding ----------------------------------------------------------
+
+def plan_pins(plan):
+    """Validate the prepared plan and return its exact release pins.
+
+    The plan must still be preparation-only (NO-GO, nothing authorized or
+    performed) and every derived pin must agree across plan, binding and
+    receipt. No pin is ever substituted from a newer observation.
+    """
+    if (type(plan) is not dict or plan.get("schema") != PLAN_SCHEMA
+            or plan.get("target") != "production"
+            or plan.get("component") != "store"
+            or plan.get("decision") != "NO-GO"
+            or plan.get("deployment_authorized") is not False
+            or plan.get("deployment_performed") is not False):
+        raise Rejected("invalid-plan")
+    sha = plan.get("candidate_sha")
+    if not _matches(sha, center.SHA):
+        raise Rejected("invalid-plan")
+    ci = plan.get("ci")
+    if (type(ci) is not dict or ci.get("source_commit") != sha
+            or not _positive(ci.get("run_id"))
+            or not _positive(ci.get("run_attempt"))):
+        raise Rejected("plan-ci-mismatch")
+    binding = plan.get("preparation_binding")
+    receipt = plan.get("artifact_receipt")
+    pin = plan.get("selected_artifact_pin")
+    if (type(binding) is not dict or binding.get("schema") != BINDING_SCHEMA
+            or binding.get("source_commit") != sha
+            or binding.get("target") != "production"
+            or binding.get("ci_run_id") != ci["run_id"]
+            or binding.get("ci_run_attempt") != ci["run_attempt"]
+            or binding.get("deployment_authorized") is not False
+            or not all(_positive(binding.get(key)) for key in
+                       ("publisher_run_id", "publisher_run_attempt",
+                        "github_artifact_id"))
+            or not all(_matches(binding.get(key), requests.CID) for key in
+                       ("github_artifact_sha256", "receipt_sha256",
+                        "binding_sha256"))):
+        raise Rejected("plan-binding-mismatch")
+    core = {key: value for key, value in binding.items()
+            if key != "binding_sha256"}
+    if binding["binding_sha256"] != _digest(core):
+        raise Rejected("plan-binding-digest-mismatch")
+    if (type(pin) is not dict
+            or pin.get("github_artifact_id") != binding["github_artifact_id"]
+            or pin.get("github_artifact_sha256")
+            != "sha256:" + binding["github_artifact_sha256"]):
+        raise Rejected("plan-artifact-pin-mismatch")
+    if (type(receipt) is not dict
+            or receipt.get("deployment_authorized") is not False
+            or receipt.get("deployment_performed") is not False
+            or receipt.get("source_commit") != sha
+            or receipt.get("ci_run_id") != ci["run_id"]
+            or receipt.get("ci_run_attempt") != ci["run_attempt"]
+            or receipt.get("github_artifact_id")
+            != binding["github_artifact_id"]
+            or receipt.get("github_artifact_sha256")
+            != binding["github_artifact_sha256"]):
+        raise Rejected("plan-receipt-mismatch")
+    if binding["receipt_sha256"] != _digest(receipt):
+        raise Rejected("plan-receipt-mismatch")
+    return sha, ci, binding, pin, receipt
+
+
+def plan_correlation_id(plan):
+    """Same correlation contract as the reviewed deploy request."""
+    sha, ci, binding, _pin, _receipt = plan_pins(plan)
+    return center.correlation_id(sha, "production", ci["run_id"],
+                                 ci["run_attempt"], binding["github_artifact_id"])
+
+
+# --- explicit Control <-> Host pin names -----------------------------------
+
+def control_to_host(pins):
+    """Map Control pin names to Host ``release.stage`` parameter names.
+
+    The digest prefix is dropped here and only here:
+    ``github_digest`` (``sha256:<64hex>``) -> ``bpr_artifact_digest`` (64 hex).
+    Every other pair is a name-only mapping. Nothing is renamed silently.
+    """
+    if type(pins) is not dict or set(pins) != set(CONTROL_TO_HOST):
+        raise Rejected("invalid-control-pins")
+    for name in ("ci_run", "ci_attempt", "publisher_run",
+                 "publisher_attempt", "artifact_id"):
+        if not _positive(pins.get(name)):
+            raise Rejected("invalid-control-pins")
+    if not _matches(pins.get("github_digest"), center.GITHUB_DIGEST):
+        raise Rejected("invalid-github-digest")
+    if not _matches(pins.get("runtime_digest"), requests.CID):
+        raise Rejected("invalid-runtime-digest")
+    host = {CONTROL_TO_HOST[name]: value for name, value in pins.items()}
+    host["bpr_artifact_digest"] = pins["github_digest"].split(":", 1)[1]
+    _parameter_pins(host)
+    return host
+
+
+def host_to_control(parameters):
+    """Inverse of :func:`control_to_host`; one adapter, both directions."""
+    if type(parameters) is not dict or set(parameters) != set(HOST_TO_CONTROL):
+        raise Rejected("invalid-host-pins")
+    _parameter_pins(parameters)
+    if not _matches(parameters.get("bpr_artifact_digest"), requests.CID):
+        raise Rejected("invalid-bpr-artifact-digest")
+    control = {HOST_TO_CONTROL[name]: value
+               for name, value in parameters.items()}
+    control["github_digest"] = "sha256:" + parameters["bpr_artifact_digest"]
+    if not _matches(control.get("runtime_digest"), requests.CID):
+        raise Rejected("invalid-runtime-digest")
+    return control
+
+
+def _parameter_pins(row):
+    for name in ("ci_run_id", "ci_run_attempt", "bpr_run_id",
+                 "bpr_run_attempt", "bpr_artifact_id"):
+        if not _positive(row.get(name)):
+            raise Rejected("invalid-host-pins")
+    if not _matches(row.get("manifest_digest"), requests.CID):
+        raise Rejected("invalid-manifest-digest")
+    return row
+
+
+# --- operation envelope ----------------------------------------------------
+
+def _parameters(kind, value):
+    """Only the exact parameter bag of the catalog entry is admitted."""
+    if type(value) is not dict:
+        raise Rejected("invalid-parameters")
+    if kind == OBSERVE:
+        if (set(value) != {"profile"}
+                or value.get("profile") not in OBSERVE_PROFILES):
+            raise Rejected("invalid-parameters")
+    elif kind == RELEASE_STAGE:
+        if set(value) != RELEASE_STAGE_PARAMETERS:
+            raise Rejected("invalid-parameters")
+        if not _matches(value.get("sha"), center.SHA):
+            raise Rejected("invalid-sha")
+        for name in ("ci_run_id", "ci_run_attempt", "bpr_run_id",
+                     "bpr_run_attempt", "bpr_artifact_id", "composite_bytes"):
+            if not _positive(value.get(name)):
+                raise Rejected("invalid-" + name.replace("_", "-"))
+        for name in ("bpr_artifact_digest", "composite_digest",
+                     "manifest_digest", "migration_policy_digest",
+                     "executor_package_digest", "correlation_id",
+                     "operation_id"):
+            if not _matches(value.get(name), requests.CID):
+                raise Rejected("invalid-" + name.replace("_", "-"))
+        try:
+            _opaque(value.get("composite_version"))
+        except Rejected:
+            raise Rejected("invalid-composite-version") from None
+    elif kind in DECLARED_OPERATIONS:
+        if value:
+            raise Rejected("invalid-parameters")
+    else:
+        raise Rejected("unsupported-operation")
+    return value
+
+
+def stage_parameters(plan, *, operation_id, staging):
+    """Closed ``release.stage`` bag for the exact plan and staging pins.
+
+    SHA, CI run/attempt, BPR run/attempt, artifact id/digest and correlation
+    id come only from the validated plan. The composite/manifest/policy/
+    executor pins are supplied by the staging authority and are never
+    invented here.
+    """
+    sha, ci, binding, _pin, _receipt = plan_pins(plan)
+    if not _matches(operation_id, requests.CID):
+        raise Rejected("invalid-operation-id")
+    if type(staging) is not dict or set(staging) != STAGING_FIELDS:
+        raise Rejected("invalid-staging-pins")
+    host = control_to_host({
+        "ci_run": ci["run_id"], "ci_attempt": ci["run_attempt"],
+        "publisher_run": binding["publisher_run_id"],
+        "publisher_attempt": binding["publisher_run_attempt"],
+        "artifact_id": binding["github_artifact_id"],
+        "github_digest": "sha256:" + binding["github_artifact_sha256"],
+        "runtime_digest": staging["manifest_digest"]})
+    parameters = {
+        "sha": sha,
+        **host,
+        "composite_digest": staging["composite_digest"],
+        "composite_version": staging["composite_version"],
+        "composite_bytes": staging["composite_bytes"],
+        "migration_policy_digest": staging["migration_policy_digest"],
+        "executor_package_digest": staging["executor_package_digest"],
+        "correlation_id": plan_correlation_id(plan),
+        "operation_id": operation_id,
+    }
+    return _parameters(RELEASE_STAGE, parameters)
+
+
+def validate_operation(row):
+    """Closed operation envelope, ready or not, exactly as the host parses it."""
+    if (type(row) is not dict or set(row) != OPERATION_FIELDS
+            or row.get("schema") != OPERATION_SCHEMA):
+        raise Rejected("invalid-operation")
+    for key in ("operation_id", "nonce"):
+        if not _matches(row.get(key), requests.CID):
+            raise Rejected("invalid-" + key)
+    if row.get("host_id") != HOST_ID:
+        raise Rejected("invalid-host-id")
+    if not _positive(row.get("host_epoch")) or not _positive(row.get("sequence")):
+        raise Rejected("invalid-identity")
+    kind = row.get("type")
+    if not isinstance(kind, str):
+        raise Rejected("unsupported-operation")
+    parameters = _parameters(kind, row.get("parameters"))
+    if kind == RELEASE_STAGE and parameters.get("operation_id") \
+            != row["operation_id"]:
+        raise Rejected("operation-id-mismatch")
+    if row.get("parameters_sha256") != _digest(parameters):
+        raise Rejected("parameters-hash-mismatch")
+    start = _stored_time(row.get("not_before"))
+    end = _stored_time(row.get("claim_before"))
+    if (not dt.datetime.fromisoformat(start)
+            < dt.datetime.fromisoformat(end)
+            or dt.datetime.fromisoformat(end) - dt.datetime.fromisoformat(start)
+            > MAX_WINDOW):
+        raise Rejected("invalid-operation-window")
+    if row.get("approval") is not None:
+        _pin(row.get("approval"))
+    return row
+
+
+def build_operation(kind, parameters, *, operation_id, nonce, host_epoch,
+                    sequence, not_before, claim_before, approval=None):
+    """Canonical operation envelope; approval is pinned only when published."""
+    if not _matches(operation_id, requests.CID):
+        raise Rejected("invalid-operation-id")
+    if not _matches(nonce, requests.CID):
+        raise Rejected("invalid-nonce")
+    if not _positive(host_epoch) or not _positive(sequence):
+        raise Rejected("invalid-identity")
+    row = {
+        "schema": OPERATION_SCHEMA,
+        "operation_id": operation_id,
+        "nonce": nonce,
+        "host_id": HOST_ID,
+        "host_epoch": host_epoch,
+        "sequence": sequence,
+        "type": kind,
+        "parameters": _parameters(kind, parameters),
+        "parameters_sha256": _digest(parameters),
+        "not_before": _time(not_before),
+        "claim_before": _time(claim_before),
+        "approval": approval,
+    }
+    return validate_operation(row)
+
+
+# --- idle / suspended slot state ------------------------------------------
+
+def validate_slot_state(row):
+    if (type(row) is not dict or set(row) != SLOT_FIELDS
+            or row.get("schema") != SLOT_SCHEMA
+            or row.get("state") not in HOST_STATES
+            or row.get("host_id") != HOST_ID):
+        raise Rejected("invalid-slot-state")
+    if not _positive(row.get("host_epoch")) or not _positive(row.get("sequence")):
+        raise Rejected("invalid-identity")
+    _stored_time(row.get("updated_at"))
+    return row
+
+
+def build_slot_state(state, *, host_epoch, sequence, now):
+    """``idle``/``suspended`` document; ``ready`` is always an operation."""
+    if state not in HOST_STATES:
+        raise Rejected("invalid-slot-state")
+    if not _positive(host_epoch) or not _positive(sequence):
+        raise Rejected("invalid-identity")
+    return validate_slot_state({
+        "schema": SLOT_SCHEMA, "state": state, "host_id": HOST_ID,
+        "host_epoch": host_epoch, "sequence": sequence,
+        "updated_at": _time(now)})
+
+
+def _identity(row):
+    if type(row) is not dict:
+        raise Rejected("invalid-slot-document")
+    return row.get("host_epoch"), row.get("sequence")
+
+
+def _newer(document, previous):
+    """Strict lexicographic order, the host's own high-water rule."""
+    new, old = _identity(document), _identity(previous)
+    if (not _positive(new[0]) or not _positive(new[1])
+            or not _positive(old[0]) or not _positive(old[1])):
+        raise Rejected("invalid-identity")
+    return new > old
+
+
+# --- owner approval --------------------------------------------------------
+
+def approval_key(operation_id):
+    if not _matches(operation_id, requests.CID):
+        raise Rejected("invalid-operation-id")
+    return PREFIX + "approvals/" + operation_id + ".json"
+
+
+def _owner_act_shape(act):
+    if (type(act) is not dict or set(act) != OWNER_ACT_FIELDS
+            or act.get("schema") != OWNER_ACT_SCHEMA):
+        raise Rejected("invalid-owner-act")
+    if (not _matches(act.get("owner_sub"), requests.SUB)
+            or not _matches(act.get("plan_sha256"), requests.CID)
+            or not _matches(act.get("artifact_sha256"), requests.CID)
+            or not _matches(act.get("sha"), center.SHA)
+            or act.get("host_id") != HOST_ID
+            or not _positive(act.get("artifact_id"))
+            or not _positive(act.get("host_epoch"))
+            or not _positive(act.get("sequence"))
+            or not _matches(act.get("operation_id"), requests.CID)):
+        raise Rejected("invalid-owner-act")
+    if act.get("authorization") != center.PROD_AUTHORIZATION:
+        raise Rejected("authorization-required")
+    start = _stored_time(act.get("not_before"))
+    end = _stored_time(act.get("claim_before"))
+    approved = _stored_time(act.get("approved_at"))
+    if not (dt.datetime.fromisoformat(start)
+            <= dt.datetime.fromisoformat(approved)
+            <= dt.datetime.fromisoformat(end)):
+        raise Rejected("approval-outside-window")
+    return act
+
+
+def build_owner_act(plan, operation, *, owner_sub, approved_at,
+                    authorization):
+    """Owner act bound to the exact plan, operation identity and window.
+
+    ``owner_sub`` must come from an authenticated owner surface (Cognito
+    access token). This module cannot verify a JWT; it enforces that only the
+    configured exact owner is accepted and that the act cannot be replayed
+    onto another plan, SHA, artifact, host, epoch or sequence.
+    """
+    operation = validate_operation(operation)
+    if operation.get("approval") is not None:
+        raise Rejected("operation-already-approved")
+    sha, _ci, binding, _pin, _receipt = plan_pins(plan)
+    if not _matches(owner_sub, requests.SUB):
+        raise Rejected("invalid-owner")
+    act = {
+        "schema": OWNER_ACT_SCHEMA,
+        "owner_sub": owner_sub,
+        "plan_sha256": _digest(plan),
+        "sha": sha,
+        "artifact_id": binding["github_artifact_id"],
+        "artifact_sha256": binding["github_artifact_sha256"],
+        "host_id": operation["host_id"],
+        "host_epoch": operation["host_epoch"],
+        "sequence": operation["sequence"],
+        "operation_id": operation["operation_id"],
+        "not_before": operation["not_before"],
+        "claim_before": operation["claim_before"],
+        "approved_at": _time(approved_at),
+        "authorization": authorization,
+    }
+    return _owner_act_shape(act)
+
+
+def validate_owner_act(act, *, plan, operation, owner_sub):
+    """Only the exact configured owner and the exact plan/operation pass."""
+    act = _owner_act_shape(act)
+    operation = validate_operation(operation)
+    sha, _ci, binding, _pin, _receipt = plan_pins(plan)
+    if not _matches(owner_sub, requests.SUB) or act["owner_sub"] != owner_sub:
+        raise Rejected("owner-mismatch")
+    if act["plan_sha256"] != _digest(plan):
+        raise Rejected("owner-act-plan-mismatch")
+    if act["sha"] != sha:
+        raise Rejected("owner-act-sha-mismatch")
+    if (act["artifact_id"] != binding["github_artifact_id"]
+            or act["artifact_sha256"]
+            != binding["github_artifact_sha256"]):
+        raise Rejected("owner-act-artifact-mismatch")
+    for key in ("host_id", "host_epoch", "sequence", "operation_id",
+                "not_before", "claim_before"):
+        if act[key] != operation[key]:
+            raise Rejected("owner-act-operation-mismatch")
+    if operation["type"] == RELEASE_STAGE:
+        parameters = operation["parameters"]
+        if (parameters["sha"] != act["sha"]
+                or parameters["bpr_artifact_id"] != act["artifact_id"]):
+            raise Rejected("owner-act-operation-mismatch")
+    return act
+
+
+def validate_approval(row, operation=None):
+    """Closed host approval object; optionally crossed with its operation."""
+    if (type(row) is not dict or set(row) != APPROVAL_FIELDS
+            or row.get("schema") != APPROVAL_SCHEMA):
+        raise Rejected("invalid-approval")
+    if not _matches(row.get("owner_sub"), requests.SUB):
+        raise Rejected("invalid-approval-owner")
+    if (not _matches(row.get("operation_id"), requests.CID)
+            or not isinstance(row.get("type"), str)
+            or not _matches(row.get("parameters_sha256"), requests.CID)
+            or row.get("host_id") != HOST_ID
+            or not _positive(row.get("host_epoch"))
+            or not _positive(row.get("sequence"))):
+        raise Rejected("invalid-approval")
+    start = _stored_time(row.get("not_before"))
+    end = _stored_time(row.get("claim_before"))
+    approved = _stored_time(row.get("approved_at"))
+    if not (dt.datetime.fromisoformat(start)
+            <= dt.datetime.fromisoformat(approved)
+            <= dt.datetime.fromisoformat(end)):
+        raise Rejected("approval-outside-window")
+    if operation is not None:
+        operation = validate_operation(operation)
+        for key in ("operation_id", "type", "parameters_sha256", "host_id",
+                    "host_epoch", "sequence", "not_before", "claim_before"):
+            if row.get(key) != operation.get(key):
+                raise Rejected("approval-operation-mismatch")
+    return row
+
+
+def build_approval(operation, act):
+    """The host approval object for one exact operation and owner act."""
+    operation = validate_operation(operation)
+    act = _owner_act_shape(act)
+    for key in ("host_id", "host_epoch", "sequence", "operation_id",
+                "not_before", "claim_before"):
+        if act[key] != operation[key]:
+            raise Rejected("owner-act-operation-mismatch")
+    if operation["type"] == RELEASE_STAGE:
+        parameters = operation["parameters"]
+        if (parameters["sha"] != act["sha"]
+                or parameters["bpr_artifact_id"] != act["artifact_id"]):
+            raise Rejected("owner-act-operation-mismatch")
+    row = {
+        "schema": APPROVAL_SCHEMA,
+        "operation_id": operation["operation_id"],
+        "type": operation["type"],
+        "parameters_sha256": operation["parameters_sha256"],
+        "host_id": operation["host_id"],
+        "host_epoch": operation["host_epoch"],
+        "sequence": operation["sequence"],
+        "owner_sub": act["owner_sub"],
+        "not_before": operation["not_before"],
+        "claim_before": operation["claim_before"],
+        "approved_at": act["approved_at"],
+    }
+    return validate_approval(row, operation)
+
+
+# --- slot projection -------------------------------------------------------
+
+def _validate_document(row):
+    if type(row) is not dict:
+        raise Rejected("invalid-slot-document")
+    if row.get("schema") == OPERATION_SCHEMA:
+        return validate_operation(row)
+    if row.get("schema") == SLOT_SCHEMA:
+        return validate_slot_state(row)
+    raise Rejected("invalid-slot-document")
+
+
+def slot_summary(claim):
+    if type(claim) is not dict or set(claim) != CLAIM_FIELDS:
+        raise Rejected("invalid-slot-claim")
+    return {"state": claim["state"], "version_id": claim["version_id"],
+            "etag": claim["etag"], "sha256": claim["sha256"]}
+
+
+class SlotProjection:
+    """CAS writer for the one fixed slot key.
+
+    ``previous`` is the exact claim returned by :meth:`read` (or ``None`` for
+    a proven-absent slot). A write is always conditional: ``If-Match`` on the
+    previous ETag, or ``If-None-Match: *`` on first creation. A lost CAS or a
+    lost response raises :class:`Blocked`; it is never retried and never
+    treated as ownership.
+    """
+
+    ROLE = SLOT_WRITER_ROLE
+
+    def __init__(self, client, *, role):
+        if role != self.ROLE:
+            raise Rejected("worker-identity-mismatch")
+        if client is None:
+            raise Rejected("invalid-client")
+        self.client = client
+
+    def read(self):
+        """Current slot claim, or ``None`` only on an explicit NoSuchKey."""
+        body = None
+        try:
+            obj = self.client.get_object(
+                Bucket=BUCKET, Key=SLOT_KEY, ExpectedBucketOwner=ACCOUNT,
+                ChecksumMode="ENABLED")
+            body = obj.get("Body")
+            size = obj.get("ContentLength")
+            version = _stored_version(obj.get("VersionId"))
+            etag = obj.get("ETag")
+            if (type(size) is not int or not 0 < size <= MAX_BYTES
+                    or obj.get("ContentType") != "application/json"
+                    or obj.get("ServerSideEncryption") != "AES256"
+                    or obj.get("DeleteMarker") is True
+                    or not _matches(etag, ETAG)):
+                raise Blocked("slot-invalid")
+            raw = body.read(MAX_BYTES + 1) if body is not None else None
+            if (type(raw) is not bytes or len(raw) != size
+                    or obj.get("ChecksumSHA256") != requests._checksum(raw)):
+                raise Blocked("slot-invalid")
+            row = requests._json(raw)
+            if requests._canonical(row) != raw:
+                raise Blocked("slot-invalid")
+            try:
+                if row.get("schema") == SLOT_SCHEMA:
+                    row = validate_slot_state(row)
+                    state = row["state"]
+                else:
+                    row = validate_operation(row)
+                    state = "ready"
+            except Rejected:
+                raise Blocked("slot-invalid") from None
+            return {"state": state, "row": row, "etag": etag,
+                    "version_id": version, "sha256": _digest(raw)}
+        except Blocked:
+            raise
+        except Exception as exc:
+            # A missing key is only trusted as absence for the read that
+            # chooses the CAS condition; the conditional write still decides.
+            # Access denied/timeouts are never treated as empty.
+            if requests._error_code(exc) == "NoSuchKey" and body is None:
+                return None
+            raise Blocked("slot-read-unverified") from None
+        finally:
+            if body is not None:
+                body.close()
+
+    def _put(self, row, *, previous):
+        raw = requests._canonical(row)
+        checksum = requests._checksum(raw)
+        condition = ({"IfNoneMatch": "*"} if previous is None
+                     else {"IfMatch": previous["etag"]})
+        try:
+            obj = self.client.put_object(
+                Bucket=BUCKET, Key=SLOT_KEY, Body=raw,
+                ExpectedBucketOwner=ACCOUNT, ContentType="application/json",
+                ServerSideEncryption="AES256", ChecksumAlgorithm="SHA256",
+                ChecksumSHA256=checksum, **condition)
+        except Exception:
+            raise Blocked("slot-reconciliation-required") from None
+        try:
+            version = _stored_version(obj.get("VersionId"))
+        except Blocked:
+            raise Blocked("slot-write-unverified") from None
+        etag = obj.get("ETag")
+        if (obj.get("ChecksumSHA256") != checksum
+                or obj.get("ServerSideEncryption") != "AES256"
+                or not _matches(etag, ETAG)
+                or (previous is not None
+                    and (etag == previous["etag"]
+                         or version == previous["version_id"]))):
+            raise Blocked("slot-write-unverified")
+        return {"state": row.get("state", "ready"), "row": row, "etag": etag,
+                "version_id": version, "sha256": _digest(raw)}
+
+    def write(self, document, *, previous):
+        """One conditional write of a closed document over ``previous``."""
+        document = _validate_document(document)
+        if document.get("schema") == OPERATION_SCHEMA \
+                and document.get("approval") is None:
+            raise Rejected("approval-reference-required")
+        if previous is not None:
+            if type(previous) is not dict or set(previous) != CLAIM_FIELDS:
+                raise Rejected("invalid-slot-claim")
+            _validate_document(previous["row"])
+            if not _newer(document, previous["row"]):
+                raise Rejected("stale-slot-identity")
+        return self._put(document, previous=previous)
+
+    def write_state(self, state, *, previous, host_epoch, sequence, now):
+        return self.write(build_slot_state(state, host_epoch=host_epoch,
+                                           sequence=sequence, now=now),
+                          previous=previous)
+
+    def write_ready(self, operation, *, previous):
+        operation = validate_operation(operation)
+        if operation.get("approval") is None:
+            raise Rejected("approval-reference-required")
+        return self.write(operation, previous=previous)
+
+
+def delivery_binding(claim):
+    """Persisted identity of one projected delivery, for matching a receipt.
+
+    Latch v1 has no ``operation_id``, ``host_epoch`` or ``sequence``. The
+    projection persists them in the slot under its own CAS; this row is the
+    exact identity a Host receipt must repeat. It is read from the projection,
+    never invented in the Host receipt.
+    """
+    if type(claim) is not dict or set(claim) != CLAIM_FIELDS:
+        raise Rejected("invalid-slot-claim")
+    row = claim["row"]
+    if type(row) is not dict or row.get("schema") != OPERATION_SCHEMA:
+        raise Rejected("slot-not-ready")
+    _pin(row.get("approval"))
+    return {"operation_id": row["operation_id"], "nonce": row["nonce"],
+            "host_id": row["host_id"], "host_epoch": row["host_epoch"],
+            "sequence": row["sequence"],
+            "slot_version_id": claim["version_id"],
+            "slot_sha256": claim["sha256"],
+            "approval_version_id": row["approval"]["version_id"],
+            "approval_sha256": row["approval"]["sha256"]}
+
+
+def matches_host_receipt(binding, receipt):
+    """Consume (never define) a Host receipt: does it belong to this delivery?
+
+    Only the delivery identity is compared. The Host receipt is not a Control
+    receipt and no Control receipt schema is produced here.
+    """
+    if type(binding) is not dict or set(binding) != set(DELIVERY_FIELDS):
+        raise Rejected("invalid-delivery-binding")
+    if (type(receipt) is not dict
+            or receipt.get("schema") != HOST_RECEIPT_SCHEMA
+            or receipt.get("deployment_verified") is not False
+            or receipt.get("execution_authorized") is not False):
+        raise Rejected("invalid-host-receipt")
+    return all(receipt.get(field) == binding[field]
+               for field in DELIVERY_FIELDS)
+
+
+# --- owner approval publication ------------------------------------------
+
+class OwnerApprovalPublisher:
+    """Create-only approval writer for the dedicated approval worker.
+
+    It is never the portal: the read-only portal has no PutObject identity
+    and does not import this module. A conflicting existing object is a
+    reconciliation conflict, never an overwrite; an identical one is
+    idempotent and returns its exact pin.
+    """
+
+    ROLE = APPROVAL_WRITER_ROLE
+
+    def __init__(self, client, *, role):
+        if role != self.ROLE:
+            raise Rejected("worker-identity-mismatch")
+        if client is None:
+            raise Rejected("invalid-client")
+        self.client = client
+
+    def read(self, operation_id, *, version_id=None, sha256=None):
+        key = approval_key(operation_id)
+        body = None
+        try:
+            request = {"Bucket": BUCKET, "Key": key,
+                       "ExpectedBucketOwner": ACCOUNT, "ChecksumMode": "ENABLED"}
+            if version_id is not None:
+                try:
+                    request["VersionId"] = _opaque(version_id)
+                except Rejected:
+                    raise Blocked("approval-version-unverified") from None
+            obj = self.client.get_object(**request)
+            body = obj.get("Body")
+            size = obj.get("ContentLength")
+            version = _stored_version(obj.get("VersionId"))
+            if (version_id is not None and version != version_id):
+                raise Blocked("approval-version-mismatch")
+            etag = obj.get("ETag")
+            if (type(size) is not int or not 0 < size <= MAX_BYTES
+                    or obj.get("ContentType") != "application/json"
+                    or obj.get("ServerSideEncryption") != "AES256"
+                    or obj.get("DeleteMarker") is True
+                    or not _matches(etag, ETAG)):
+                raise Blocked("approval-invalid")
+            raw = body.read(MAX_BYTES + 1) if body is not None else None
+            if (type(raw) is not bytes or len(raw) != size
+                    or obj.get("ChecksumSHA256") != requests._checksum(raw)):
+                raise Blocked("approval-invalid")
+            try:
+                row = validate_approval(requests._json(raw))
+            except Rejected:
+                raise Blocked("approval-invalid") from None
+            if requests._canonical(row) != raw:
+                raise Blocked("approval-invalid")
+            observed = _digest(raw)
+            if sha256 is not None and observed != sha256:
+                raise Blocked("approval-digest-mismatch")
+            return {"row": row, "etag": etag, "version_id": version,
+                    "sha256": observed}
+        except Blocked:
+            raise
+        except Exception as exc:
+            if (version_id is None and body is None
+                    and requests._error_code(exc) == "NoSuchKey"):
+                return None
+            raise Blocked("approval-read-unverified") from None
+        finally:
+            if body is not None:
+                body.close()
+
+    def _existing(self, operation_id, approval):
+        existing = self.read(operation_id)
+        if existing is None:
+            raise Blocked("approval-reconciliation-required")
+        if requests._canonical(existing["row"]) \
+                != requests._canonical(approval):
+            raise Blocked("approval-conflict")
+        return {"version_id": existing["version_id"],
+                "sha256": existing["sha256"]}
+
+    def publish(self, approval, *, operation_id):
+        """One create-only PUT; returns the exact ``{version_id, sha256}`` pin."""
+        approval = validate_approval(approval)
+        if approval["operation_id"] != operation_id:
+            raise Rejected("approval-operation-mismatch")
+        key = approval_key(operation_id)
+        raw = requests._canonical(approval)
+        checksum = requests._checksum(raw)
+        try:
+            obj = self.client.put_object(
+                Bucket=BUCKET, Key=key, Body=raw,
+                ExpectedBucketOwner=ACCOUNT, ContentType="application/json",
+                ServerSideEncryption="AES256", ChecksumAlgorithm="SHA256",
+                ChecksumSHA256=checksum, IfNoneMatch="*")
+        except Exception as exc:
+            if requests._error_code(exc) == "PreconditionFailed":
+                return self._existing(operation_id, approval)
+            raise Blocked("approval-reconciliation-required") from None
+        try:
+            version = _stored_version(obj.get("VersionId"))
+        except Blocked:
+            raise Blocked("approval-write-unverified") from None
+        if (obj.get("ChecksumSHA256") != checksum
+                or obj.get("ServerSideEncryption") != "AES256"):
+            raise Blocked("approval-write-unverified")
+        return {"version_id": version, "sha256": _digest(raw)}
+
+    def verify(self, pin, *, operation_id, operation=None):
+        """Re-read the exact pinned approval and cross it with the operation."""
+        if type(pin) is not dict or set(pin) != PIN_FIELDS:
+            raise Rejected("invalid-approval-pin")
+        existing = self.read(operation_id, version_id=pin["version_id"],
+                             sha256=pin["sha256"])
+        if existing is None:
+            raise Blocked("approval-missing")
+        if (existing["version_id"] != pin["version_id"]
+                or existing["sha256"] != pin["sha256"]):
+            raise Blocked("approval-pin-mismatch")
+        if operation is not None:
+            try:
+                validate_approval(existing["row"], operation)
+            except Rejected:
+                raise Blocked("approval-operation-mismatch") from None
+        return existing
+
+
+# --- workflow adapter ------------------------------------------------------
+
+def concurrency_group(target="production"):
+    """One serialized lane per target; a second request waits, never forks."""
+    if target != "production":
+        raise Rejected("unsupported-target")
+    return CONCURRENCY_PREFIX + target
+
+
+def _concurrency(target, state):
+    return {"group": concurrency_group(target), "cancel-in-progress": False,
+            "state": state}
+
+
+def _receipt(state, *, now, plan=None, operation=None, approval=None,
+             slot=None, concurrency=None, delivery=None, reason=None):
+    sha = plan.get("candidate_sha") if type(plan) is dict else None
+    correlation = None
+    if _matches(sha, center.SHA):
+        try:
+            correlation = plan_correlation_id(plan)
+        except Rejected:
+            correlation = None
+    return {
+        "schema": RECEIPT_SCHEMA,
+        "state": state,
+        "transport": DISPATCH_TRANSPORT,
+        "target": "production",
+        "sha": sha,
+        "correlation_id": correlation,
+        "operation_id": (operation.get("operation_id")
+                         if type(operation) is dict else None),
+        "host_id": HOST_ID,
+        "host_epoch": (operation.get("host_epoch")
+                       if type(operation) is dict else None),
+        "sequence": (operation.get("sequence")
+                     if type(operation) is dict else None),
+        "approval": approval,
+        "slot": slot,
+        "delivery": delivery,
+        "concurrency": concurrency,
+        "command_id": None,
+        "ssm_invoked": False,
+        "deployment_verified": False,
+        "execution_authorized": False,
+        "reason": reason,
+        "created": _time(now),
+    }
+
+
+def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
+                       bco_dispatch_enabled, slot, approval, now,
+                       operation_id, nonce, host_epoch, sequence,
+                       not_before, claim_before, staging,
+                       active_targets=(), send=None):
+    """Publish the owner approval, then project the ready operation.
+
+    Double opt-in is mandatory and negative by default: ``dispatch_input``
+    must be the boolean ``True`` and ``bco_dispatch_enabled`` the exact
+    string ``"true"``. ``send`` exists only to be rejected: the host-pull
+    branch can never invoke SSM. A lost CAS returns a
+    ``reconciliation-required`` receipt and is never retried here.
+    """
+    if send is not None:
+        raise Rejected("ssm-not-allowed-on-host-pull")
+    if not isinstance(slot, SlotProjection) \
+            or not isinstance(approval, OwnerApprovalPublisher):
+        raise Rejected("invalid-worker")
+    if dispatch_input is not True or bco_dispatch_enabled != "true":
+        return _receipt("blocked", now=now, reason="dispatch-disabled",
+                        concurrency={"group": concurrency_group(),
+                                     "cancel-in-progress": False,
+                                     "state": "not-acquired"})
+    if "production" in {str(target) for target in (active_targets or ())}:
+        return _receipt("blocked", now=now, reason="concurrency-busy",
+                        concurrency=_concurrency("production", "busy"))
+    parameters = stage_parameters(plan, operation_id=operation_id,
+                                  staging=staging)
+    core = build_operation(
+        RELEASE_STAGE, parameters, operation_id=operation_id, nonce=nonce,
+        host_epoch=host_epoch, sequence=sequence, not_before=not_before,
+        claim_before=claim_before)
+    stamp = dt.datetime.fromisoformat(_time(now))
+    if not (dt.datetime.fromisoformat(core["not_before"]) <= stamp
+            <= dt.datetime.fromisoformat(core["claim_before"])):
+        raise Rejected("operation-window-not-current")
+    validate_owner_act(owner_act, plan=plan, operation=core,
+                       owner_sub=owner_sub)
+    document = build_approval(core, owner_act)
+    pin = None
+    ready = None
+    try:
+        pin = approval.publish(document, operation_id=operation_id)
+        approval.verify(pin, operation_id=operation_id, operation=core)
+        previous = slot.read()
+        ready = build_operation(
+            RELEASE_STAGE, parameters, operation_id=operation_id, nonce=nonce,
+            host_epoch=host_epoch, sequence=sequence, not_before=not_before,
+            claim_before=claim_before, approval=pin)
+        claim = slot.write_ready(ready, previous=previous)
+    except Blocked as exc:
+        return _receipt("reconciliation-required", now=now, plan=plan,
+                        operation=ready if ready is not None else core,
+                        approval=pin,
+                        concurrency=_concurrency("production", "acquired"),
+                        reason=str(exc))
+    return _receipt("dispatched", now=now, plan=plan, operation=ready,
+                    approval=pin, slot=slot_summary(claim),
+                    delivery=delivery_binding(claim),
+                    concurrency=_concurrency("production", "acquired"))

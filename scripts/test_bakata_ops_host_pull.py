@@ -1,0 +1,718 @@
+"""Offline tests for the Control-side host-pull projection.
+
+No AWS, SSM, Docker or network: every client is an in-memory fake with real
+versioned-object and If-Match/If-None-Match CAS semantics. The Host Agent
+parsers are imported only to prove the projected documents are consumable by
+the host; the production module never imports them.
+"""
+import ast
+import datetime as dt
+import hashlib
+import io
+import json
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+for folder in ("infra/ops-control", "scripts", "infra/host-agent"):
+    sys.path.insert(0, str(ROOT / folder))
+
+import bakata_ops_deploy as deploy  # noqa: E402
+import host_agent_bucket_guards as host_guards  # noqa: E402
+import host_agent_catalog  # noqa: E402
+import host_agent_envelope  # noqa: E402
+import host_agent_receipt  # noqa: E402
+import host_agent_slot  # noqa: E402
+import release_center as center  # noqa: E402
+import release_dispatch  # noqa: E402
+import release_host_pull as hp  # noqa: E402
+import release_recovery_iam as recovery_iam  # noqa: E402
+import release_request_api as api  # noqa: E402
+
+SHA = "a" * 40
+OTHER_SHA = "b" * 40
+SUB = "12345678-1234-1234-1234-123456789abc"
+OTHER_SUB = "87654321-4321-4321-4321-cba987654321"
+OP = "d" * 64
+NONCE = "e" * 64
+COMMAND = "12345678-1234-1234-1234-123456789abc"
+START = dt.datetime(2026, 12, 17, 12, 0, tzinfo=dt.timezone.utc)
+NOW = START + dt.timedelta(minutes=1)
+END = START + dt.timedelta(minutes=10)
+STAGING = {"composite_digest": "1" * 64, "composite_version": "release-version-1",
+           "composite_bytes": 4096, "manifest_digest": "2" * 64,
+           "migration_policy_digest": "3" * 64,
+           "executor_package_digest": "4" * 64}
+
+
+def digest(value):
+    raw = value if isinstance(value, bytes) else json.dumps(
+        value, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def receipt(sha=SHA):
+    return {"source_commit": sha, "ci_run_id": 5, "ci_run_attempt": 2,
+            "github_artifact_id": 11, "github_artifact_sha256": "c" * 64,
+            "deployment_authorized": False, "deployment_performed": False}
+
+
+def plan(sha=SHA, **overrides):
+    artifact = receipt(sha)
+    binding = {"schema": deploy.BINDING_SCHEMA, "source_commit": sha,
+               "target": "production", "target_ref_sha256": "f" * 64,
+               "ci_run_id": 5, "ci_run_attempt": 2,
+               "publisher_run_id": 7, "publisher_run_attempt": 1,
+               "github_artifact_id": 11,
+               "github_artifact_sha256": artifact["github_artifact_sha256"],
+               "receipt_sha256": digest(artifact),
+               "deployment_authorized": False}
+    row = {"schema": deploy.PLAN_SCHEMA, "candidate_sha": sha,
+           "target": "production", "component": "store", "decision": "NO-GO",
+           "ci": {"run_id": 5, "run_attempt": 2, "source_commit": sha},
+           "preparation_binding": dict(binding,
+                                       binding_sha256=digest(binding)),
+           "artifact_receipt": artifact,
+           "selected_artifact_pin": {
+               "github_artifact_id": 11,
+               "github_artifact_sha256":
+                   "sha256:" + artifact["github_artifact_sha256"]},
+           "deployment_authorized": False, "deployment_performed": False}
+    row.update(overrides)
+    return row
+
+
+def core(plan_row=None, **overrides):
+    plan_row = plan_row or plan()
+    parameters = hp.stage_parameters(plan_row, operation_id=OP,
+                                     staging=STAGING)
+    kwargs = {"operation_id": OP, "nonce": NONCE, "host_epoch": 1,
+              "sequence": 1, "not_before": START, "claim_before": END}
+    kwargs.update(overrides)
+    return hp.build_operation(hp.RELEASE_STAGE, parameters, **kwargs)
+
+
+def owner_act(plan_row=None, operation=None, owner=SUB, approved_at=NOW,
+              **overrides):
+    row = hp.build_owner_act(plan_row or plan(), operation or core(plan_row),
+                             owner_sub=owner, approved_at=approved_at,
+                             authorization=center.PROD_AUTHORIZATION)
+    row.update(overrides)
+    return row
+
+
+def approval(operation=None, owner=SUB, approved_at=NOW):
+    operation = operation or core()
+    return hp.build_approval(operation, owner_act(operation=operation,
+                                                  owner=owner,
+                                                  approved_at=approved_at))
+
+
+class _Missing(Exception):
+    response = {"Error": {"Code": "NoSuchKey"}}
+
+
+class _Conflict(Exception):
+    response = {"Error": {"Code": "PreconditionFailed"}}
+
+
+class FakeS3:
+    """Versioned object store with exact CAS and injectable faults."""
+
+    def __init__(self):
+        self.versions = {}
+        self.puts = []
+        self.version = 0
+        self.lose_next = False
+        self.before_put = None
+
+    def seed(self, key, raw):
+        self.version += 1
+        obj = {"raw": raw, "ETag": '"' + hashlib.md5(raw).hexdigest() + '"',
+               "VersionId": "v%d" % self.version, "ContentLength": len(raw),
+               "ContentType": "application/json",
+               "ServerSideEncryption": "AES256",
+               "ChecksumSHA256": api._checksum(raw)}
+        self.versions.setdefault(key, []).append(obj)
+        return obj
+
+    def current(self, key):
+        rows = self.versions.get(key, [])
+        return rows[-1] if rows else None
+
+    def get_object(self, **kw):
+        rows = self.versions.get(kw["Key"], [])
+        if "VersionId" in kw:
+            rows = [row for row in rows if row["VersionId"] == kw["VersionId"]]
+        obj = rows[-1] if rows else None
+        if obj is None or obj.get("DeleteMarker") is True:
+            raise _Missing()
+        return dict(obj, Body=io.BytesIO(obj["raw"]))
+
+    def put_object(self, **kw):
+        if self.before_put is not None:
+            self.before_put(self, kw)
+        self.puts.append(dict(kw))
+        key = kw["Key"]
+        old = self.current(key)
+        if old is None:
+            if kw.get("IfNoneMatch") != "*":
+                raise _Conflict()
+        elif kw.get("IfMatch") != old["ETag"]:
+            raise _Conflict()
+        raw = kw["Body"]
+        self.version += 1
+        obj = {"raw": raw, "ETag": '"' + hashlib.md5(raw).hexdigest() + '"',
+               "VersionId": "v%d" % self.version, "ContentLength": len(raw),
+               "ContentType": "application/json",
+               "ServerSideEncryption": "AES256",
+               "ChecksumSHA256": kw.get("ChecksumSHA256")}
+        self.versions.setdefault(key, []).append(obj)
+        if self.lose_next:
+            self.lose_next = False
+            raise TimeoutError("lost response")
+        return {key: obj[key] for key in
+                ("ETag", "VersionId", "ChecksumSHA256", "ServerSideEncryption")}
+
+
+class HostContractParityTests(unittest.TestCase):
+    """The mirrored Control constants must match the Host Agent exactly."""
+
+    def test_fixed_keys_and_wire_schemas(self):
+        self.assertEqual(hp.PREFIX, host_agent_slot.PREFIX + hp.HOST_ID + "/")
+        self.assertEqual(hp.SLOT_KEY, host_agent_slot.slot_key(hp.HOST_ID))
+        self.assertEqual(hp.approval_key(OP),
+                         host_agent_slot.approval_key(hp.HOST_ID, OP))
+        self.assertEqual(hp.OPERATION_SCHEMA, host_agent_envelope.SCHEMA)
+        self.assertEqual(hp.SLOT_SCHEMA, host_agent_envelope.SLOT_SCHEMA)
+        self.assertEqual(hp.APPROVAL_SCHEMA, host_agent_envelope.APPROVAL_SCHEMA)
+        self.assertEqual(hp.MAX_BYTES, host_agent_envelope.MAX_BYTES)
+        self.assertEqual(hp.MAX_BYTES, api.MAX_BYTES)
+        self.assertEqual(hp.OPERATION_FIELDS, host_agent_envelope.FIELDS)
+        self.assertEqual(hp.APPROVAL_REF_FIELDS,
+                         host_agent_envelope.APPROVAL_REF_FIELDS)
+        self.assertEqual(hp.APPROVAL_FIELDS, host_agent_envelope.APPROVAL_FIELDS)
+        self.assertEqual(hp.SLOT_FIELDS, host_agent_envelope.SLOT_FIELDS)
+        self.assertEqual(set(hp.HOST_STATES),
+                         set(host_agent_envelope.SLOT_STATES))
+        self.assertEqual(hp.RELEASE_STAGE_PARAMETERS,
+                         host_agent_catalog.RELEASE_STAGE_PARAMETERS)
+        self.assertEqual(set(hp.IMPLEMENTED_OPERATIONS),
+                         set(host_agent_catalog.IMPLEMENTED_OPERATIONS))
+        self.assertEqual(set(hp.DECLARED_OPERATIONS),
+                         set(host_agent_catalog.DECLARED_OPERATIONS))
+        self.assertEqual(set(hp.OBSERVE_PROFILES),
+                         set(host_agent_catalog.IMPLEMENTED_OBSERVE_PROFILES)
+                         | set(host_agent_catalog.DECLARED_OBSERVE_PROFILES))
+
+    def test_plan_and_worker_identity_constants(self):
+        self.assertEqual(hp.PLAN_SCHEMA, deploy.PLAN_SCHEMA)
+        self.assertEqual(hp.BINDING_SCHEMA, deploy.BINDING_SCHEMA)
+        self.assertEqual(hp.HOST_RECEIPT_SCHEMA, host_agent_receipt.SCHEMA)
+        self.assertLessEqual(set(hp.DELIVERY_FIELDS),
+                             set(host_agent_receipt.FIELDS))
+        self.assertEqual(hp.SLOT_WRITER_ROLE, host_guards.DISPATCHER_ROLE_ARN)
+        self.assertEqual(hp.SLOT_WRITER_ROLE, recovery_iam.DISPATCHER_ROLE)
+        self.assertNotEqual(hp.SLOT_WRITER_ROLE, hp.APPROVAL_WRITER_ROLE)
+
+    def test_host_agent_consumes_the_projected_documents(self):
+        core_operation = core()
+        approval_row = approval(operation=core_operation)
+        pin = {"version_id": "approval-v1", "sha256": digest(approval_row)}
+        ready = hp.build_operation(
+            hp.RELEASE_STAGE, core_operation["parameters"],
+            operation_id=OP, nonce=NONCE, host_epoch=1, sequence=1,
+            not_before=START, claim_before=END, approval=pin)
+        parsed = host_agent_envelope.parse_operation(api._canonical(ready))
+        self.assertEqual(parsed, ready)
+        self.assertEqual(host_agent_envelope.parse_approval(
+            api._canonical(approval_row), parsed), approval_row)
+        for state in hp.HOST_STATES:
+            row = hp.build_slot_state(state, host_epoch=3, sequence=9, now=NOW)
+            self.assertEqual(host_agent_envelope.parse_slot_state(
+                api._canonical(row)), row)
+
+
+class SlotProjectionTests(unittest.TestCase):
+    def setUp(self):
+        self.client = FakeS3()
+        self.slot = hp.SlotProjection(self.client, role=hp.SLOT_WRITER_ROLE)
+
+    def test_first_write_is_create_only_and_next_is_if_match(self):
+        self.assertIsNone(self.slot.read())
+        first = self.slot.write_state("idle", previous=None, host_epoch=1,
+                                      sequence=1, now=NOW)
+        self.assertEqual(self.client.puts[0]["IfNoneMatch"], "*")
+        self.assertNotIn("IfMatch", self.client.puts[0])
+        self.slot.write_state("idle", previous=first, host_epoch=1, sequence=2,
+                              now=NOW)
+        self.assertEqual(self.client.puts[1]["IfMatch"], first["etag"])
+        self.assertNotIn("IfNoneMatch", self.client.puts[1])
+        self.assertEqual(self.slot.read()["row"]["sequence"], 2)
+
+    def test_every_write_is_conditional(self):
+        claim = self.slot.write_state("idle", previous=None, host_epoch=1,
+                                      sequence=1, now=NOW)
+        self.slot.write_state("suspended", previous=claim, host_epoch=2,
+                              sequence=1, now=NOW)
+        for put in self.client.puts:
+            self.assertFalse("IfMatch" in put and "IfNoneMatch" in put)
+            self.assertTrue("IfMatch" in put or "IfNoneMatch" in put)
+
+    def test_old_epoch_is_rejected_without_a_write(self):
+        claim = self.slot.write_state("idle", previous=None, host_epoch=2,
+                                      sequence=5, now=NOW)
+        with self.assertRaisesRegex(hp.Rejected, "stale-slot-identity"):
+            self.slot.write_state("idle", previous=claim, host_epoch=1,
+                                  sequence=9, now=NOW)
+        self.assertEqual(len(self.client.puts), 1)
+
+    def test_repeated_sequence_is_rejected_without_a_write(self):
+        claim = self.slot.write_state("idle", previous=None, host_epoch=2,
+                                      sequence=5, now=NOW)
+        with self.assertRaisesRegex(hp.Rejected, "stale-slot-identity"):
+            self.slot.write_state("idle", previous=claim, host_epoch=2,
+                                  sequence=5, now=NOW)
+        self.assertEqual(len(self.client.puts), 1)
+
+    def test_lost_cas_blocks_without_retry(self):
+        stale = self.slot.write_state("idle", previous=None, host_epoch=1,
+                                      sequence=1, now=NOW)
+        self.slot.write_state("idle", previous=stale, host_epoch=1,
+                              sequence=2, now=NOW)
+        with self.assertRaisesRegex(hp.Blocked,
+                                    "slot-reconciliation-required"):
+            self.slot.write_state("idle", previous=stale, host_epoch=1,
+                                  sequence=2, now=NOW)
+        # Two successful writes plus exactly one failed CAS attempt: no retry.
+        self.assertEqual(len(self.client.puts), 3)
+
+    def test_lost_write_response_is_never_claimed(self):
+        self.client.lose_next = True
+        with self.assertRaisesRegex(hp.Blocked,
+                                    "slot-reconciliation-required"):
+            self.slot.write_state("idle", previous=None, host_epoch=1,
+                                  sequence=1, now=NOW)
+        # The object is durable, but the caller cannot infer that it owns it.
+        self.assertIsNotNone(self.client.current(hp.SLOT_KEY))
+
+    def test_untrusted_read_blocks(self):
+        row = hp.build_slot_state("idle", host_epoch=1, sequence=1, now=NOW)
+        obj = self.client.seed(hp.SLOT_KEY, api._canonical(row))
+        obj["ChecksumSHA256"] = "invalid"
+        with self.assertRaisesRegex(hp.Blocked, "slot-invalid"):
+            self.slot.read()
+
+    def test_wrong_worker_identity_is_rejected(self):
+        for role in (None, hp.APPROVAL_WRITER_ROLE,
+                     "arn:aws:iam::765761474007:role/Other"):
+            with self.assertRaisesRegex(hp.Rejected,
+                                        "worker-identity-mismatch"):
+                hp.SlotProjection(self.client, role=role)
+
+    def test_ready_requires_a_published_approval(self):
+        with self.assertRaisesRegex(hp.Rejected,
+                                    "approval-reference-required"):
+            self.slot.write_ready(core(), previous=None)
+        self.assertEqual(self.client.puts, [])
+
+    def test_projection_states(self):
+        self.assertEqual(set(hp.SLOT_STATES),
+                         {"ready", "idle", "suspended"})
+        self.assertLess(set(hp.HOST_STATES), set(hp.SLOT_STATES))
+        for state in ("ready", "running", None):
+            with self.assertRaises(hp.Rejected):
+                hp.build_slot_state(state, host_epoch=1, sequence=1, now=NOW)
+
+    def test_ready_projection_pins_the_approval(self):
+        operation = core()
+        pin = {"version_id": "approval-v1", "sha256": digest(approval())}
+        ready = hp.build_operation(
+            hp.RELEASE_STAGE, operation["parameters"],
+            operation_id=OP, nonce=NONCE, host_epoch=1, sequence=1,
+            not_before=START, claim_before=END, approval=pin)
+        claim = self.slot.write_ready(ready, previous=None)
+        self.assertEqual(claim["state"], "ready")
+        self.assertEqual(self.slot.read()["row"]["approval"], pin)
+
+
+class PinNameAdapterTests(unittest.TestCase):
+    """One explicit adapter for every Control/Host naming divergence."""
+
+    CONTROL = {"ci_run": 5, "ci_attempt": 2, "publisher_run": 7,
+               "publisher_attempt": 1, "artifact_id": 11,
+               "github_digest": "sha256:" + "c" * 64,
+               "runtime_digest": "2" * 64}
+    HOST = {"ci_run_id": 5, "ci_run_attempt": 2, "bpr_run_id": 7,
+            "bpr_run_attempt": 1, "bpr_artifact_id": 11,
+            "bpr_artifact_digest": "c" * 64, "manifest_digest": "2" * 64}
+
+    def test_the_one_adapter_lists_every_divergence(self):
+        self.assertEqual(hp.CONTROL_TO_HOST, {
+            "ci_run": "ci_run_id", "ci_attempt": "ci_run_attempt",
+            "publisher_run": "bpr_run_id",
+            "publisher_attempt": "bpr_run_attempt",
+            "artifact_id": "bpr_artifact_id",
+            "github_digest": "bpr_artifact_digest",
+            "runtime_digest": "manifest_digest"})
+        self.assertEqual(hp.HOST_TO_CONTROL,
+                         {value: key for key, value in
+                          hp.CONTROL_TO_HOST.items()})
+
+    def test_round_trip_in_both_directions(self):
+        self.assertEqual(hp.control_to_host(self.CONTROL), self.HOST)
+        self.assertEqual(hp.host_to_control(self.HOST), self.CONTROL)
+        self.assertEqual(
+            hp.host_to_control(hp.control_to_host(self.CONTROL)),
+            self.CONTROL)
+        self.assertEqual(
+            hp.control_to_host(hp.host_to_control(self.HOST)), self.HOST)
+
+    def test_no_silent_rename_and_no_prefix_leak(self):
+        for bad in (dict(self.CONTROL, github_digest="c" * 64),
+                    dict(self.CONTROL, ci_run=True),
+                    {"ci_run": 5}):
+            with self.assertRaises(hp.Rejected):
+                hp.control_to_host(bad)
+        for bad in (dict(self.HOST, bpr_artifact_digest="sha256:" + "c" * 64),
+                    dict(self.HOST, extra=1),
+                    {"ci_run_id": 5}):
+            with self.assertRaises(hp.Rejected):
+                hp.host_to_control(bad)
+
+    def test_stage_parameters_use_the_adapter(self):
+        parameters = hp.stage_parameters(plan(), operation_id=OP,
+                                         staging=STAGING)
+        self.assertEqual(parameters["ci_run_id"], 5)
+        self.assertEqual(parameters["ci_run_attempt"], 2)
+        self.assertEqual(parameters["bpr_run_id"], 7)
+        self.assertEqual(parameters["bpr_run_attempt"], 1)
+        self.assertEqual(parameters["bpr_artifact_id"], 11)
+        self.assertEqual(parameters["bpr_artifact_digest"], "c" * 64)
+        self.assertEqual(parameters["manifest_digest"], STAGING["manifest_digest"])
+
+
+class DeliveryBindingTests(unittest.TestCase):
+    """operation_id/host_epoch/sequence live in the projection, not latch v1."""
+
+    def setUp(self):
+        self.client = FakeS3()
+        self.slot = hp.SlotProjection(self.client, role=hp.SLOT_WRITER_ROLE)
+        operation = core()
+        pin = {"version_id": "approval-v1", "sha256": digest(approval())}
+        ready = hp.build_operation(
+            hp.RELEASE_STAGE, operation["parameters"], operation_id=OP,
+            nonce=NONCE, host_epoch=4, sequence=2, not_before=START,
+            claim_before=END, approval=pin)
+        self.claim = self.slot.write_ready(ready, previous=None)
+
+    def test_binding_persists_the_identity_the_latch_lacks(self):
+        binding = hp.delivery_binding(self.claim)
+        self.assertEqual(set(binding), set(hp.DELIVERY_FIELDS))
+        self.assertEqual(binding["operation_id"], OP)
+        self.assertEqual(binding["host_epoch"], 4)
+        self.assertEqual(binding["sequence"], 2)
+        self.assertEqual(binding["slot_version_id"],
+                         self.claim["version_id"])
+        self.assertEqual(binding["slot_sha256"], self.claim["sha256"])
+        self.assertEqual(binding["approval_version_id"], "approval-v1")
+
+    def test_host_receipt_must_repeat_the_exact_delivery(self):
+        binding = hp.delivery_binding(self.claim)
+        receipt = dict(binding, schema=hp.HOST_RECEIPT_SCHEMA,
+                       deployment_verified=False, execution_authorized=False)
+        self.assertTrue(hp.matches_host_receipt(binding, receipt))
+        for field in ("operation_id", "nonce", "host_epoch", "sequence",
+                      "slot_version_id", "slot_sha256", "approval_sha256"):
+            self.assertFalse(hp.matches_host_receipt(
+                binding, dict(receipt, **{field: "other"})))
+        with self.assertRaises(hp.Rejected):
+            hp.matches_host_receipt(binding,
+                                    dict(receipt, deployment_verified=True))
+        with self.assertRaises(hp.Rejected):
+            hp.matches_host_receipt(
+                binding, dict(receipt,
+                              schema="bakata-control-prod-receipt-v1"))
+
+    def test_idle_slot_has_no_delivery_binding(self):
+        self.slot.write_state("idle", previous=self.claim, host_epoch=4,
+                              sequence=3, now=NOW)
+        with self.assertRaisesRegex(hp.Rejected, "slot-not-ready"):
+            hp.delivery_binding(self.slot.read())
+
+
+class OwnerApprovalTests(unittest.TestCase):
+    def setUp(self):
+        self.client = FakeS3()
+        self.publisher = hp.OwnerApprovalPublisher(
+            self.client, role=hp.APPROVAL_WRITER_ROLE)
+        self.operation = core()
+        self.act = owner_act(operation=self.operation)
+        self.document = hp.build_approval(self.operation, self.act)
+
+    def test_only_the_exact_owner_is_accepted(self):
+        with self.assertRaisesRegex(hp.Rejected, "owner-mismatch"):
+            hp.validate_owner_act(self.act, plan=plan(),
+                                  operation=self.operation,
+                                  owner_sub=OTHER_SUB)
+        for owner in (None, "owner", SUB.upper()):
+            with self.assertRaises(hp.Rejected):
+                hp.validate_owner_act(dict(self.act, owner_sub=owner),
+                                      plan=plan(),
+                                      operation=self.operation,
+                                      owner_sub=SUB)
+
+    def test_approval_is_bound_to_the_plan(self):
+        with self.assertRaisesRegex(hp.Rejected,
+                                    "owner-act-plan-mismatch"):
+            hp.validate_owner_act(self.act, plan=plan(sha=OTHER_SHA),
+                                  operation=self.operation, owner_sub=SUB)
+
+    def test_approval_is_bound_to_sha_and_artifact(self):
+        tampered = dict(self.act, artifact_id=self.act["artifact_id"] + 1)
+        with self.assertRaisesRegex(hp.Rejected,
+                                    "owner-act-artifact-mismatch"):
+            hp.validate_owner_act(tampered, plan=plan(),
+                                  operation=self.operation, owner_sub=SUB)
+        moved_sha = dict(self.act, sha=OTHER_SHA)
+        with self.assertRaisesRegex(hp.Rejected, "owner-act-sha-mismatch"):
+            hp.validate_owner_act(moved_sha, plan=plan(),
+                                  operation=self.operation, owner_sub=SUB)
+        other = core()
+        parameters = dict(other["parameters"], sha=OTHER_SHA)
+        moved = hp.build_operation(
+            hp.RELEASE_STAGE, parameters, operation_id=OP, nonce=NONCE,
+            host_epoch=1, sequence=1, not_before=START, claim_before=END)
+        with self.assertRaisesRegex(hp.Rejected,
+                                    "owner-act-operation-mismatch"):
+            hp.validate_owner_act(self.act, plan=plan(), operation=moved,
+                                  owner_sub=SUB)
+
+    def test_approval_cannot_move_to_another_epoch_or_sequence(self):
+        with self.assertRaisesRegex(hp.Rejected,
+                                    "owner-act-operation-mismatch"):
+            hp.validate_owner_act(self.act, plan=plan(),
+                                  operation=core(sequence=2), owner_sub=SUB)
+
+    def test_owner_act_requires_the_exact_authorization(self):
+        for authorization in (None, "deploy", deploy.AUTHORIZATION["qa"]):
+            with self.assertRaisesRegex(hp.Rejected,
+                                        "authorization-required"):
+                hp.build_owner_act(plan(), core(), owner_sub=SUB,
+                                   approved_at=NOW,
+                                   authorization=authorization)
+
+    def test_approval_outside_the_operation_window_is_rejected(self):
+        for approved_at in (START - dt.timedelta(seconds=1),
+                            END + dt.timedelta(seconds=1)):
+            with self.assertRaisesRegex(hp.Rejected,
+                                        "approval-outside-window"):
+                hp.build_owner_act(plan(), core(), owner_sub=SUB,
+                                   approved_at=approved_at,
+                                   authorization=center.PROD_AUTHORIZATION)
+
+    def test_publish_is_create_only(self):
+        pin = self.publisher.publish(self.document, operation_id=OP)
+        self.assertEqual(self.publisher.publish(self.document,
+                                                operation_id=OP), pin)
+        self.assertEqual(len(self.client.puts), 2)
+        for put in self.client.puts:
+            self.assertEqual(put["IfNoneMatch"], "*")
+            self.assertNotIn("IfMatch", put)
+        self.assertEqual(pin["sha256"], digest(self.document))
+
+    def test_conflicting_approval_is_never_overwritten(self):
+        self.publisher.publish(self.document, operation_id=OP)
+        other = approval(operation=self.operation,
+                         approved_at=NOW + dt.timedelta(seconds=30))
+        self.assertNotEqual(other, self.document)
+        with self.assertRaisesRegex(hp.Blocked, "approval-conflict"):
+            self.publisher.publish(other, operation_id=OP)
+        self.assertEqual(self.client.current(
+            hp.approval_key(OP))["raw"], api._canonical(self.document))
+
+    def test_lost_approval_response_blocks(self):
+        self.client.lose_next = True
+        with self.assertRaisesRegex(hp.Blocked,
+                                    "approval-reconciliation-required"):
+            self.publisher.publish(self.document, operation_id=OP)
+
+    def test_verify_pins_exact_version_and_digest(self):
+        pin = self.publisher.publish(self.document, operation_id=OP)
+        self.publisher.verify(pin, operation_id=OP,
+                              operation=self.operation)
+        with self.assertRaisesRegex(hp.Blocked,
+                                    "approval-digest-mismatch"):
+            self.publisher.verify({"version_id": pin["version_id"],
+                                   "sha256": "0" * 64},
+                                  operation_id=OP)
+
+    def test_wrong_worker_identity_is_rejected(self):
+        with self.assertRaisesRegex(hp.Rejected,
+                                    "worker-identity-mismatch"):
+            hp.OwnerApprovalPublisher(self.client,
+                                      role=hp.SLOT_WRITER_ROLE)
+
+
+class HostPullDispatchTests(unittest.TestCase):
+    def setUp(self):
+        self.client = FakeS3()
+        self.slot = hp.SlotProjection(self.client, role=hp.SLOT_WRITER_ROLE)
+        self.approval = hp.OwnerApprovalPublisher(
+            self.client, role=hp.APPROVAL_WRITER_ROLE)
+
+    def dispatch(self, **overrides):
+        kwargs = {"plan": plan(), "owner_act": owner_act(), "owner_sub": SUB,
+                  "dispatch_input": True, "bco_dispatch_enabled": "true",
+                  "slot": self.slot, "approval": self.approval, "now": NOW,
+                  "operation_id": OP, "nonce": NONCE, "host_epoch": 1,
+                  "sequence": 1, "not_before": START, "claim_before": END,
+                  "staging": STAGING}
+        kwargs.update(overrides)
+        return hp.dispatch_host_pull(**kwargs)
+
+    def test_dispatch_is_negative_by_default(self):
+        for overrides in ({"dispatch_input": False},
+                          {"dispatch_input": None},
+                          {"bco_dispatch_enabled": "false"},
+                          {"bco_dispatch_enabled": True},
+                          {"bco_dispatch_enabled": "True"}):
+            receipt_row = self.dispatch(**overrides)
+            self.assertEqual(receipt_row["state"], "blocked")
+            self.assertEqual(receipt_row["reason"], "dispatch-disabled")
+            self.assertFalse(receipt_row["deployment_verified"])
+            self.assertFalse(receipt_row["ssm_invoked"])
+        self.assertEqual(self.client.puts, [])
+
+    def test_ssm_sender_is_rejected_on_the_host_pull_branch(self):
+        with self.assertRaisesRegex(hp.Rejected,
+                                    "ssm-not-allowed-on-host-pull"):
+            self.dispatch(send=lambda payload: COMMAND)
+        self.assertEqual(self.client.puts, [])
+
+    def test_dispatch_publishes_approval_then_ready_slot(self):
+        receipt_row = self.dispatch()
+        self.assertEqual(receipt_row["state"], "dispatched")
+        self.assertEqual(receipt_row["transport"], "host-pull")
+        self.assertIsNone(receipt_row["command_id"])
+        self.assertFalse(receipt_row["ssm_invoked"])
+        self.assertFalse(receipt_row["deployment_verified"])
+        self.assertFalse(receipt_row["execution_authorized"])
+        self.assertEqual([put["Key"] for put in self.client.puts],
+                         [hp.approval_key(OP), hp.SLOT_KEY])
+        self.assertEqual(self.client.puts[1]["IfNoneMatch"], "*")
+        ready = self.slot.read()
+        self.assertEqual(ready["state"], "ready")
+        self.assertEqual(ready["row"]["approval"], receipt_row["approval"])
+        self.assertEqual(ready["row"]["parameters"]["sha"], SHA)
+        self.assertEqual(ready["row"]["parameters"]["bpr_artifact_id"], 11)
+        self.assertEqual(ready["row"]["parameters"]["correlation_id"],
+                         center.correlation_id(SHA, "production", 5, 2, 11))
+        self.assertEqual(receipt_row["delivery"]["operation_id"], OP)
+        self.assertEqual(receipt_row["delivery"]["host_epoch"], 1)
+        self.assertEqual(receipt_row["delivery"]["sequence"], 1)
+        self.assertEqual(receipt_row["delivery"]["slot_version_id"],
+                         receipt_row["slot"]["version_id"])
+
+    def test_concurrency_is_per_target(self):
+        blocked = self.dispatch(active_targets={"production"})
+        self.assertEqual(blocked["state"], "blocked")
+        self.assertEqual(blocked["reason"], "concurrency-busy")
+        self.assertEqual(blocked["concurrency"]["group"],
+                         "host-pull-production")
+        self.assertEqual(self.client.puts, [])
+        self.assertEqual(self.dispatch(active_targets={"qa"})["state"],
+                         "dispatched")
+
+    def test_repeated_sequence_is_rejected_after_a_dispatch(self):
+        self.dispatch()
+        with self.assertRaisesRegex(hp.Rejected, "stale-slot-identity"):
+            self.dispatch()
+
+    def test_owner_mismatch_is_rejected_without_a_write(self):
+        with self.assertRaisesRegex(hp.Rejected, "owner-mismatch"):
+            self.dispatch(owner_sub=OTHER_SUB)
+        with self.assertRaisesRegex(hp.Rejected, "owner-mismatch"):
+            self.dispatch(owner_act=owner_act(owner=OTHER_SUB))
+        self.assertEqual(self.client.puts, [])
+
+    def test_approval_for_another_plan_is_rejected(self):
+        with self.assertRaisesRegex(hp.Rejected,
+                                    "owner-act-plan-mismatch"):
+            self.dispatch(owner_act=owner_act(plan_row=plan(sha=OTHER_SHA)))
+        self.assertEqual(self.client.puts, [])
+
+    def test_lost_slot_cas_returns_reconciliation_without_retry(self):
+        def compete(fake, put):
+            if put["Key"] == hp.SLOT_KEY and not fake.versions.get(
+                    hp.SLOT_KEY):
+                fake.seed(hp.SLOT_KEY, api._canonical(hp.build_slot_state(
+                    "suspended", host_epoch=1, sequence=1, now=NOW)))
+        self.client.before_put = compete
+        receipt_row = self.dispatch()
+        self.assertEqual(receipt_row["state"], "reconciliation-required")
+        self.assertIn("slot-reconciliation-required",
+                      receipt_row["reason"])
+        self.assertIsNotNone(receipt_row["approval"])
+        self.assertEqual(len([put for put in self.client.puts
+                              if put["Key"] == hp.SLOT_KEY]), 1)
+
+
+class TransportSeparationTests(unittest.TestCase):
+    def test_module_has_no_ssm_surface(self):
+        source = (ROOT / "infra/ops-control/release_host_pull.py").read_text(
+            encoding="utf-8")
+        names = set()
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Import):
+                names.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                names.add(node.module or "")
+            elif isinstance(node, ast.Attribute):
+                names.add(node.attr)
+            elif isinstance(node, ast.Name):
+                names.add(node.id)
+        self.assertNotIn("send_command", names)
+        for forbidden in ("boto3", "botocore", "ssm"):
+            self.assertNotIn(forbidden, {name.split(".")[-1]
+                                         for name in names})
+
+    def test_portal_is_read_only_and_does_not_import_the_worker(self):
+        source = (ROOT / "infra/ops-control/portal.py").read_text(
+            encoding="utf-8")
+        self.assertNotIn("release_host_pull", source)
+        self.assertNotIn("put_object", source)
+
+    def test_existing_ssm_dispatch_path_still_records_its_command(self):
+        class Durable:
+            def __init__(self):
+                self.phases = []
+
+            def advance(self, claim, phase, *, now, command_id=None):
+                self.phases.append(phase)
+                row = dict(claim["row"], phase=phase)
+                if phase == "command-recorded":
+                    row["command_id"] = command_id
+                return {"row": row, "etag": '"%s"' % ("a" * 32),
+                        "version_id": "v%d" % len(self.phases)}
+
+        claim = {"row": {"phase": "reserved", "command_id": None,
+                         "generation": 1},
+                 "etag": '"%s"' % ("0" * 32), "version_id": "v0"}
+        durable, sent = Durable(), []
+        outcome = release_dispatch.dispatch_once(
+            durable, claim,
+            send=lambda row: (sent.append(row), COMMAND)[1], now=NOW)
+        self.assertEqual(outcome["state"], "dispatched")
+        self.assertTrue(outcome["dispatched"])
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(durable.phases, ["send-intent", "command-recorded"])
+
+    def test_release_center_production_adapter_stays_blocked(self):
+        self.assertEqual(center.ADAPTERS["production"]["activation"],
+                         "blocked")
+
+
+if __name__ == "__main__":
+    unittest.main()
