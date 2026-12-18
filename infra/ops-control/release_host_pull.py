@@ -55,6 +55,8 @@ SIGNED_APPROVAL_FIELDS = frozenset(("schema", "approval", "owner_act"))
 SIGNATURE_FIELDS = frozenset(("schema", "purpose", "key_id", "alg",
                               "signed_at", "sequence", "payload",
                               "signature_ed25519"))
+INSTALL_APPROVAL_FIELDS = frozenset(("latch_generation", "latch_nonce",
+                                     "reserve_pins"))
 OWNER_KEY_ID = re.compile(r"owner-authorization-[0-9]{1,6}-[a-f0-9]{12}")
 ED25519_SIGNATURE = re.compile(r"[A-Za-z0-9_-]{86}")
 MAX_BYTES = 8192
@@ -79,6 +81,7 @@ RELEASE_STAGE_PARAMETERS = frozenset((
     "composite_digest", "composite_version", "composite_bytes",
     "manifest_digest", "migration_policy_digest", "executor_package_digest",
     "correlation_id", "operation_id"))
+CANDIDATE_PARAMETERS = RELEASE_STAGE_PARAMETERS - {"operation_id"}
 
 OPERATION_FIELDS = frozenset((
     "schema", "operation_id", "nonce", "host_id", "host_epoch", "sequence",
@@ -661,12 +664,31 @@ def build_approval(operation, act):
     return validate_approval(row, operation)
 
 
-def _approval_document(document, operation=None):
+def _install_approval_pins(pins):
+    if pins is None:
+        raise Rejected("install-approval-pins-required")
+    if (type(pins) is not dict or set(pins) != INSTALL_APPROVAL_FIELDS
+            or not _positive(pins["latch_generation"])
+            or not _matches(pins["latch_nonce"], requests.CID)):
+        raise Rejected("invalid-install-approval-pins")
+    reserve = pins["reserve_pins"]
+    if (type(reserve) is not list or len(reserve) != 1
+            or not _matches(reserve[0], requests.CID)):
+        raise Rejected("invalid-install-approval-pins")
+    return pins
+
+
+def _approval_document(document, operation=None, *, install_pins=None):
     """Validate the projection; the Host verifies the signature with its registry."""
     if type(document) is not dict:
         raise Rejected("invalid-approval")
     if document.get("schema") == APPROVAL_SCHEMA:
-        return validate_approval(document, operation)
+        inner = validate_approval(document, operation)
+        if inner["type"] == RELEASE_INSTALL:
+            raise Rejected("signed-approval-required")
+        if install_pins is not None:
+            raise Rejected("unexpected-install-approval-pins")
+        return inner
     if (document.get("schema") != SIGNED_APPROVAL_SCHEMA
             or set(document) != SIGNED_APPROVAL_FIELDS):
         raise Rejected("invalid-signed-approval")
@@ -682,17 +704,29 @@ def _approval_document(document, operation=None):
             or not _matches(act["signature_ed25519"], ED25519_SIGNATURE)
             or type(act["payload"]) is not dict):
         raise Rejected("invalid-signed-approval")
-    if operation is not None:
-        expected = {name: operation[name] for name in (
-            "operation_id", "type", "parameters_sha256", "host_id",
-            "host_epoch", "sequence", "nonce")}
-        expected.update(
-            not_before=int(dt.datetime.fromisoformat(inner["not_before"]).timestamp()),
-            claim_before=int(dt.datetime.fromisoformat(inner["claim_before"]).timestamp()),
-            destination="s3://" + BUCKET + "/" + approval_key(inner["operation_id"]),
-            approval_sha256=_digest(inner))
-        if requests._canonical(act["payload"]) != requests._canonical(expected):
-            raise Rejected("signed-approval-binding-mismatch")
+    payload = act["payload"]
+    nonce = payload.get("nonce") if operation is None else operation["nonce"]
+    if not _matches(nonce, requests.CID):
+        raise Rejected("signed-approval-binding-mismatch")
+    expected = {name: inner[name] for name in (
+        "operation_id", "type", "parameters_sha256", "host_id",
+        "host_epoch", "sequence")}
+    expected.update(
+        nonce=nonce,
+        not_before=int(dt.datetime.fromisoformat(inner["not_before"]).timestamp()),
+        claim_before=int(dt.datetime.fromisoformat(inner["claim_before"]).timestamp()),
+        destination="s3://" + BUCKET + "/" + approval_key(inner["operation_id"]),
+        approval_sha256=_digest(inner))
+    if inner["type"] == RELEASE_INSTALL:
+        # A standalone read can validate the payload's shape. With an
+        # operation, the expected pins must come from the latch reservation.
+        if operation is None and install_pins is None:
+            install_pins = payload.get("install")
+        expected["install"] = _install_approval_pins(install_pins)
+    elif install_pins is not None:
+        raise Rejected("unexpected-install-approval-pins")
+    if requests._canonical(payload) != requests._canonical(expected):
+        raise Rejected("signed-approval-binding-mismatch")
     return inner
 
 
@@ -988,7 +1022,7 @@ class OwnerApprovalPublisher:
             raise Blocked("approval-write-unverified")
         return {"version_id": version, "sha256": _digest(raw)}
 
-    def verify(self, pin, *, operation_id, operation=None):
+    def verify(self, pin, *, operation_id, operation=None, install_pins=None):
         """Re-read the exact pinned approval and cross it with the operation."""
         if type(pin) is not dict or set(pin) != PIN_FIELDS:
             raise Rejected("invalid-approval-pin")
@@ -999,9 +1033,10 @@ class OwnerApprovalPublisher:
         if (existing["version_id"] != pin["version_id"]
                 or existing["sha256"] != pin["sha256"]):
             raise Blocked("approval-pin-mismatch")
-        if operation is not None:
+        if operation is not None or install_pins is not None:
             try:
-                _approval_document(existing["row"], operation)
+                _approval_document(existing["row"], operation,
+                                   install_pins=install_pins)
             except Rejected:
                 raise Blocked("approval-operation-mismatch") from None
         return existing
@@ -1060,17 +1095,21 @@ def _receipt(state, *, now, plan=None, operation=None, approval=None,
 def install_binding(previous, operation):
     """True only when the slot holds the exact staged candidate for install.
 
-    ``install`` is the consuming step: it may only be projected over a
-    ``release.stage`` operation of the same host and the same closed
-    parameter bag (same ``parameters_sha256``). A foreign host, a different
-    candidate or an install-over-install is never a valid predecessor.
+    The validated stage and install envelopes bind all the same candidate
+    pins. Their operation IDs must differ: approvals, claims and receipts
+    are create-only and keyed by operation ID.
     """
-    prior = previous.get("operation")
+    if previous is None or previous["state"] != "ready":
+        return False
+    prior = previous["row"]
     return (type(prior) is dict
             and prior.get("type") == RELEASE_STAGE
+            and prior.get("approval") is not None
+            and operation.get("type") == RELEASE_INSTALL
             and prior.get("host_id") == operation["host_id"]
-            and prior.get("parameters_sha256")
-            == operation["parameters_sha256"])
+            and prior["operation_id"] != operation["operation_id"]
+            and all(prior["parameters"][name] == operation["parameters"][name]
+                    for name in CANDIDATE_PARAMETERS))
 
 
 def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
@@ -1078,7 +1117,7 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
                        operation_id, nonce, host_epoch, sequence,
                        not_before, claim_before, staging,
                        active_targets=(), send=None, signed_approval=None,
-                       operation_type=RELEASE_STAGE):
+                       operation_type=RELEASE_STAGE, install_pins=None):
     """Publish the owner approval, then project the ready operation.
 
     Double opt-in is mandatory and negative by default: ``dispatch_input``
@@ -1088,6 +1127,8 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
     ``reconciliation-required`` receipt and is never retried here.
     The external owner signs the exact projected approval; the worker only
     checks its binding and publishes it. The Host owns signature verification.
+    Install requires explicit pins from the verified latch reservation:
+    its ``generation``, ``nonce`` and single ``request_sha256`` digest.
     """
     if send is not None:
         raise Rejected("ssm-not-allowed-on-host-pull")
@@ -1118,19 +1159,24 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
     if (type(signed_approval) is not dict
             or signed_approval.get("schema") != SIGNED_APPROVAL_SCHEMA):
         raise Rejected("signed-approval-required")
-    if _approval_document(signed_approval, core) != inner:
+    if operation_type == RELEASE_INSTALL:
+        previous = slot.read()
+        # Keep the precondition receipt stable: install needs both the
+        # matching stage and the independent pins for its latch reservation.
+        if not install_binding(previous, core) or install_pins is None:
+            return _receipt(
+                "blocked", now=now, reason="install-requires-staged-candidate",
+                concurrency=_concurrency("production", "not-acquired"))
+    if _approval_document(signed_approval, core, install_pins=install_pins) != inner:
         raise Rejected("signed-approval-binding-mismatch")
+    if operation_type != RELEASE_INSTALL:
+        previous = slot.read()
     pin = None
     ready = None
-    previous = slot.read()
-    if operation_type == RELEASE_INSTALL and not install_binding(
-            previous, core):
-        return _receipt(
-            "blocked", now=now, reason="install-requires-staged-candidate",
-            concurrency=_concurrency("production", "not-acquired"))
     try:
         pin = approval.publish(signed_approval, operation_id=operation_id)
-        approval.verify(pin, operation_id=operation_id, operation=core)
+        approval.verify(pin, operation_id=operation_id, operation=core,
+                        install_pins=install_pins)
         ready = build_operation(
             operation_type, parameters, operation_id=operation_id, nonce=nonce,
             host_epoch=host_epoch, sequence=sequence, not_before=not_before,

@@ -37,14 +37,18 @@ SUB = "12345678-1234-1234-1234-123456789abc"
 OTHER_SUB = "87654321-4321-4321-4321-cba987654321"
 OP = "d" * 64
 NONCE = "e" * 64
+INSTALL_OP = "f" * 64
+INSTALL_NONCE = "0" * 64
 COMMAND = "12345678-1234-1234-1234-123456789abc"
 START = dt.datetime(2026, 12, 17, 12, 0, tzinfo=dt.timezone.utc)
 NOW = START + dt.timedelta(minutes=1)
 END = START + dt.timedelta(minutes=10)
 STAGING = {"composite_digest": "1" * 64, "composite_version": "release-version-1",
-           "composite_bytes": 4096, "manifest_digest": "2" * 64,
-           "migration_policy_digest": "3" * 64,
-           "executor_package_digest": "4" * 64}
+            "composite_bytes": 4096, "manifest_digest": "2" * 64,
+            "migration_policy_digest": "3" * 64,
+            "executor_package_digest": "4" * 64}
+INSTALL_PINS = {"latch_generation": 3, "latch_nonce": "5" * 64,
+                "reserve_pins": ["6" * 64]}
 
 
 def digest(value):
@@ -84,14 +88,14 @@ def plan(sha=SHA, **overrides):
     return row
 
 
-def core(plan_row=None, **overrides):
+def core(plan_row=None, *, kind=hp.RELEASE_STAGE, staging=STAGING, **overrides):
     plan_row = plan_row or plan()
-    parameters = hp.stage_parameters(plan_row, operation_id=OP,
-                                     staging=STAGING)
     kwargs = {"operation_id": OP, "nonce": NONCE, "host_epoch": 1,
-              "sequence": 1, "not_before": START, "claim_before": END}
+               "sequence": 1, "not_before": START, "claim_before": END}
     kwargs.update(overrides)
-    return hp.build_operation(hp.RELEASE_STAGE, parameters, **kwargs)
+    parameters = hp.stage_parameters(
+        plan_row, operation_id=kwargs["operation_id"], staging=staging, kind=kind)
+    return hp.build_operation(kind, parameters, **kwargs)
 
 
 def owner_act(plan_row=None, operation=None, owner=SUB, approved_at=NOW,
@@ -586,6 +590,23 @@ class HostPullDispatchTests(unittest.TestCase):
         kwargs.update(overrides)
         return hp.dispatch_host_pull(**kwargs)
 
+    def dispatch_install(self, *, plan_row=None, staging=STAGING,
+                         signed_pins=INSTALL_PINS, **overrides):
+        plan_row = plan_row or plan()
+        operation = core(plan_row, kind=hp.RELEASE_INSTALL, staging=staging,
+                         operation_id=INSTALL_OP, nonce=INSTALL_NONCE, sequence=2)
+        act = owner_act(plan_row, operation)
+        kwargs = {key: operation[key] for key in
+                  ("operation_id", "nonce", "host_epoch", "sequence",
+                   "not_before", "claim_before")}
+        kwargs.update(
+            plan=plan_row, owner_act=act, staging=staging,
+            operation_type=hp.RELEASE_INSTALL,
+            signed_approval=ed_fixtures.signed_approval(
+                operation, hp.build_approval(operation, act), install_pins=signed_pins))
+        kwargs.update(overrides)
+        return self.dispatch(**kwargs)
+
     def test_dispatch_is_negative_by_default(self):
         for overrides in ({"dispatch_input": False},
                           {"dispatch_input": None},
@@ -694,7 +715,6 @@ class HostPullDispatchTests(unittest.TestCase):
         self.assertEqual(len([put for put in self.client.puts
                               if put["Key"] == hp.SLOT_KEY]), 1)
 
-
     def test_install_operation_is_explicitly_admitted(self):
         parameters = hp.stage_parameters(
             plan(), operation_id=OP, staging=STAGING, kind=hp.RELEASE_INSTALL)
@@ -708,21 +728,93 @@ class HostPullDispatchTests(unittest.TestCase):
             hp.validate_operation(foreign)
 
     def test_install_binding_requires_the_exact_staged_candidate(self):
-        prior = {"operation": {"type": hp.RELEASE_STAGE,
-                               "host_id": hp.HOST_ID,
-                               "parameters_sha256": "a" * 64}}
-        install = {"host_id": hp.HOST_ID, "parameters_sha256": "a" * 64}
+        self.dispatch()
+        prior = self.slot.read()
+        install = core(kind=hp.RELEASE_INSTALL, operation_id=INSTALL_OP, sequence=2)
+        self.assertNotEqual(prior["row"]["parameters_sha256"],
+                            install["parameters_sha256"])
         self.assertTrue(hp.install_binding(prior, install))
-        self.assertFalse(hp.install_binding({"operation": None}, install))
         self.assertFalse(hp.install_binding(
-            {"operation": dict(prior["operation"],
-                               type=hp.RELEASE_INSTALL)}, install))
+            prior, core(kind=hp.RELEASE_INSTALL, sequence=2)))
         self.assertFalse(hp.install_binding(
-            {"operation": dict(prior["operation"],
-                               parameters_sha256="b" * 64)}, install))
+            dict(prior, row=dict(prior["row"], type=hp.RELEASE_INSTALL)), install))
         self.assertFalse(hp.install_binding(
-            {"operation": dict(prior["operation"], host_id="other-host")},
-            install))
+            dict(prior, row=dict(prior["row"], host_id="other-host")), install))
+
+    def test_install_is_blocked_without_a_ready_stage(self):
+        for state in (None, "idle", "suspended"):
+            with self.subTest(state=state):
+                previous = self.slot.read()
+                if state is not None:
+                    self.slot.write_state(state, previous=previous, host_epoch=1,
+                                          sequence=len(self.client.puts) + 1, now=NOW)
+                before = list(self.client.puts)
+                receipt_row = self.dispatch_install(install_pins=INSTALL_PINS)
+                self.assertEqual(receipt_row["state"], "blocked")
+                self.assertEqual(receipt_row["reason"],
+                                 "install-requires-staged-candidate")
+                self.assertEqual(self.client.puts, before)
+
+    def test_install_is_blocked_for_another_candidate(self):
+        self.dispatch()
+        before = list(self.client.puts)
+        for overrides in (
+                {"plan_row": plan(sha=OTHER_SHA)},
+                {"staging": dict(STAGING, composite_digest="8" * 64)},
+                {"staging": dict(STAGING, composite_version="release-version-2")},
+                {"staging": dict(STAGING, manifest_digest="8" * 64)},
+                {"staging": dict(STAGING, migration_policy_digest="8" * 64)},
+                {"staging": dict(STAGING, executor_package_digest="8" * 64)}):
+            with self.subTest(overrides=overrides):
+                receipt_row = self.dispatch_install(install_pins=INSTALL_PINS,
+                                                     **overrides)
+                self.assertEqual(receipt_row["state"], "blocked")
+                self.assertEqual(receipt_row["reason"],
+                                 "install-requires-staged-candidate")
+                self.assertEqual(self.client.puts, before)
+
+    def test_install_requires_the_exact_signed_latch_pins(self):
+        self.dispatch()
+        before = list(self.client.puts)
+        receipt_row = self.dispatch_install()
+        self.assertEqual(receipt_row["state"], "blocked")
+        self.assertEqual(receipt_row["reason"], "install-requires-staged-candidate")
+        for signed_pins in (None, dict(INSTALL_PINS, latch_generation=True),
+                            dict(INSTALL_PINS, latch_nonce="7" * 64),
+                            dict(INSTALL_PINS, reserve_pins=["7" * 64])):
+            with self.subTest(signed_pins=signed_pins):
+                with self.assertRaisesRegex(hp.Rejected, "signed-approval-binding-mismatch"):
+                    self.dispatch_install(signed_pins=signed_pins,
+                                          install_pins=INSTALL_PINS)
+        with self.assertRaisesRegex(hp.Rejected, "invalid-install-approval-pins"):
+            self.dispatch_install(install_pins=dict(INSTALL_PINS, reserve_pins=[]))
+        self.assertEqual(self.client.puts, before)
+
+    def test_stage_never_accepts_install_pins(self):
+        signed = ed_fixtures.signed_approval(
+            core(), approval(), install_pins=INSTALL_PINS)
+        with self.assertRaisesRegex(hp.Rejected, "signed-approval-binding-mismatch"):
+            self.dispatch(signed_approval=signed)
+        with self.assertRaisesRegex(hp.Rejected, "unexpected-install-approval-pins"):
+            self.dispatch(install_pins=INSTALL_PINS)
+        self.assertEqual(self.client.puts, [])
+
+    def test_install_projects_a_separate_delivery_accepted_by_the_host(self):
+        stage = self.dispatch()
+        install = self.dispatch_install(install_pins=INSTALL_PINS)
+        self.assertEqual(install["state"], "dispatched")
+        self.assertEqual(install["delivery"]["operation_id"], INSTALL_OP)
+        self.assertEqual([put["Key"] for put in self.client.puts],
+                         [hp.approval_key(OP), hp.SLOT_KEY,
+                          hp.approval_key(INSTALL_OP), hp.SLOT_KEY])
+        self.assertEqual(self.client.puts[2]["IfNoneMatch"], "*")
+        self.assertEqual(self.client.puts[3]["IfMatch"], stage["slot"]["etag"])
+        ready = host_agent_slot.SlotReader(self.client, hp.HOST_ID).read()
+        verified = host_agent_slot.ApprovalReader(
+            self.client, hp.HOST_ID, load_owner_keys=ed_fixtures.owner_fixture_registry,
+            now=lambda: NOW).read(ready.operation)
+        self.assertEqual(verified["type"], hp.RELEASE_INSTALL)
+        self.assertEqual(verified["install"], INSTALL_PINS)
 
 
 class TransportSeparationTests(unittest.TestCase):
