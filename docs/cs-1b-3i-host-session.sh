@@ -1,6 +1,8 @@
 # CS-1B-3i - sesion en el host PROD por ssh -t -a: extraccion literal de docs/cs-1b-3i-host-install.md
-# Origen: 1022509e (docs/cs-1b-3i-host-install.md)
-# NO EJECUTAR sin GO escrito del propietario sobre el SHA exacto del documento y Full CI verde para ese mismo SHA.
+# Origen: 1022509e (docs/cs-1b-3i-host-install.md). SHA OPERATIVO: 14be6b07 (candidato con Full CI); SHA DOCUMENTAL: commit de estos scripts.
+# Ejecutar desde el worktree del candidato 14be6b07, no desde el documental: run.ps1 (lineas 13-14)
+# compara el HEAD del worktree operativo con GO_SHA antes de abrir esta sesion.
+# NO EJECUTAR sin GO escrito del propietario sobre el SHA OPERATIVO exacto y Full CI verde para ese mismo SHA.
 
 HDIR="/home/ubuntu/.cs-1b-3i-<STAMP>"   # sustituir <STAMP>; las comillas evitan que < > se interpreten
 set +o history 2>/dev/null || true
@@ -11,6 +13,12 @@ set -euo pipefail
 ulimit -c 0
 test "$(set -o | awk '$1 == "xtrace" { print $2 }')" = off || { echo 'STOP: xtrace activo'; exit 1; }
 echo 'PASS xtrace off'
+case "$HDIR" in *'<'*|*'>'*) echo 'STOP: HDIR sin sustituir'; exit 1;; esac
+test -d "$HDIR" || { echo "STOP: HDIR no existe: $HDIR"; exit 1; }
+for f in broker-ca.pem broker-client.pem broker-client.key.pem; do
+  test -f "$HDIR/$f" || { echo "STOP: falta $HDIR/$f"; exit 1; }
+done
+echo 'PASS hdir y ficheros'
 rc=0
 sudo -n test ! -e /etc/bakata/host-agent-broker/pki/broker-client.key || rc=$?
 test "$rc" -eq 0 || { echo "STOP: key ya existe o sudo -n falló (rc=$rc)"; exit 1; }
@@ -122,27 +130,3 @@ rm -rf -- "$HDIR"
 test ! -e "$HDIR" || { echo 'STOP: temporal del host presente'; exit 1; }
 echo 'PASS host temp removed'
 exit
-
-sudo -n bash -s <<'ROOT'
-set -eu
-LC_ALL=C
-export LC_ALL
-if systemctl is-active --quiet bakata-host-agent-sts-broker.socket; then echo 'STOP: socket del broker activo'; exit 1; fi
-if systemctl is-active --quiet bakata-host-agent-sts-broker.service; then echo 'STOP: servicio del broker activo'; exit 1; fi
-if systemctl is-enabled --quiet bakata-host-agent-sts-broker.socket; then echo 'STOP: socket del broker habilitado'; exit 1; fi
-if systemctl is-enabled --quiet bakata-host-agent-sts-broker.service; then echo 'STOP: servicio del broker habilitado'; exit 1; fi
-test ! -S /run/bakata-host-agent-sts-broker/sts.sock
-test ! -e /etc/bakata/runtime-consumes-current
-if pgrep -f 'host_agent_sts_broker\.py' > /dev/null; then echo 'STOP: proceso del broker vivo'; exit 1; fi
-echo 'PASS: broker inactive, no socket, no activation marker, no process'
-ROOT
-
-sudo -n rm -rf -- /etc/bakata/host-agent-broker/pki
-sudo -n test ! -e /etc/bakata/host-agent-broker/pki || { echo 'STOP: pki presente'; exit 1; }
-echo 'PASS pki removed'
-
-case "$HDIR" in /home/ubuntu/.cs-1b-3i-*) ;; *) echo 'STOP'; exit 1 ;; esac
-rm -f -- "$HDIR/broker-client.key.pem"
-rm -rf -- "$HDIR"
-test ! -e "$HDIR" || { echo 'STOP: temporal del host presente'; exit 1; }
-echo 'PASS host temp removed'

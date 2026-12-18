@@ -1,6 +1,6 @@
 # CS-1B-3i - parte local (Windows/PowerShell): extraccion literal de docs/cs-1b-3i-host-install.md
-# Origen: 1022509e (docs/cs-1b-3i-host-install.md)
-# NO EJECUTAR sin GO escrito del propietario sobre el SHA exacto del documento y Full CI verde para ese mismo SHA.
+# Origen: 1022509e (docs/cs-1b-3i-host-install.md). SHA OPERATIVO: 14be6b07 (candidato con Full CI); SHA DOCUMENTAL: commit de estos scripts.
+# Las lineas 13-14 comparan el HEAD del worktree operativo con GO_SHA: ejecutar desde el worktree del candidato 14be6b07, no desde el documental. NO EJECUTAR sin GO escrito del propietario sobre el SHA OPERATIVO exacto y Full CI verde para ese mismo SHA.
 
 $LocalScript = @'
 GO_SHA="<SHA git autorizado por el GO escrito>"
@@ -142,12 +142,6 @@ ssh -t -a -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KH" \
     -o IdentitiesOnly=yes -o ConnectTimeout=15 \
     -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
     -o ForwardAgent=no -i "$LKEY" ubuntu@98.86.5.107
-
-test -s "$EV/custody-ack.txt" || { echo 'STOP: copia offline custodiada sin confirmar'; exit 1; }
-case "$STAGE" in "$HOME"/.bakata-cs-1b-3i/stage) ;; *) echo 'STOP'; exit 1 ;; esac
-rm -rf -- "$STAGE"
-test ! -e "$STAGE" || { echo 'STOP: temporal local presente'; exit 1; }
-echo 'PASS local stage removed'
 
 test -s "$EV/custody-ack.txt" || { echo 'STOP: copia offline custodiada sin confirmar'; exit 1; }
 case "$STAGE" in "$HOME"/.bakata-cs-1b-3i/stage) ;; *) echo 'STOP'; exit 1 ;; esac
