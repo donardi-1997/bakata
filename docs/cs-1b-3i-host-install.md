@@ -33,9 +33,13 @@ Ficheros que instala este procedimiento, y ningún otro:
 | Ruta | Propietario | Modo |
 |---|---|---|
 | `/etc/bakata/host-agent-broker/pki/` | `root:root` | `0700` |
-| `/etc/bakata/host-agent-broker/pki/ca.pem` | `root:root` | `0644` |
-| `/etc/bakata/host-agent-broker/pki/broker-client.pem` | `root:root` | `0644` |
+| `/etc/bakata/host-agent-broker/pki/broker-ca.pem` | `root:root` | `0400` |
+| `/etc/bakata/host-agent-broker/pki/broker-client.pem` | `root:root` | `0400` |
 | `/etc/bakata/host-agent-broker/pki/broker-client.key` | `root:root` | `0600` |
+
+Los modos son los que exige `validate_broker_pki_custody`
+(`infra/host-agent/host_agent_credentials.py:457-461`): certificado y ancla de
+confianza `0400`/`0600`, clave `0600`.
 
 ### 0.1 CERO SSM (cláusula explícita)
 
@@ -61,7 +65,32 @@ se modifica en este procedimiento.
 
 ## 1. Precondiciones e identidad
 
-### 1.1 Estación local
+### 1.1 Autorización escrita GO y Full CI (antes de abrir SSH)
+
+No se abre ninguna sesión SSH con propósito de instalación sin GO escrito del
+propietario sobre el SHA exacto de este documento y Full CI verde para ese
+mismo SHA, con su registro de GitHub. Se sustituyen los valores literalmente;
+no se interpretan:
+
+```bash
+GO_SHA="<SHA git autorizado por el GO escrito>"
+GO_REF="<referencia del registro GitHub del GO>"
+CI_SHA="<SHA git del Full CI verde>"
+CI_REF="<run/URL del Full CI>"
+for v in "$GO_SHA" "$GO_REF" "$CI_SHA" "$CI_REF"; do
+  case "$v" in ''|*'<'*|*'>'*) echo 'STOP: dato de autorización sin sustituir'; exit 1 ;; esac
+done
+test "$(git rev-parse HEAD)" = "$GO_SHA" || { echo 'STOP: HEAD no es el SHA autorizado'; exit 1; }
+test "$CI_SHA" = "$GO_SHA" || { echo 'STOP: Full CI no es del SHA exacto'; exit 1; }
+test -z "$(git status --porcelain)" || { echo 'STOP: árbol con cambios locales'; exit 1; }
+echo "PASS authorization GO=$GO_SHA CI=$CI_REF"
+```
+
+Si falta cualquiera de los cuatro datos, si el GO no cubre el SHA actual, si
+el Full CI no es de ese mismo SHA o si el árbol tiene cambios locales: **STOP**
+sin abrir SSH.
+
+### 1.2 Estación local
 
 Sesión local **bash** (WSL Ubuntu recomendado; Git Bash solo si `ssh`, `scp`,
 `openssl` y `sed` son los esperados y aceptan las rutas POSIX). La clave SSH no
@@ -94,7 +123,7 @@ openssl x509 -help 2>&1 | grep -q -- '-ext'   # si falla: STOP, openssl sin -ext
 `$STAMP` y `$HDIR` se sustituyen literalmente en todos los pasos siguientes.
 No se usan globs ni «el directorio más reciente».
 
-### 1.2 Host key fijada
+### 1.3 Host key fijada
 
 La conocida solo puede contener la clave fijada. Nunca se acepta
 `StrictHostKeyChecking=no`, `accept-new` ni `UserKnownHostsFile=/dev/null`.
@@ -135,7 +164,7 @@ lscp() {
 }
 ```
 
-### 1.3 Clave e identidad SSH
+### 1.4 Clave e identidad SSH
 
 ```bash
 test -f "$LKEY"
@@ -157,7 +186,7 @@ lssh 'id -un; hostname -s; uname -sr; date -u +%FT%TZ'
 Si `id -un` no es `ubuntu` o `hostname -s` no es `ip-172-26-7-217`: **STOP**.
 No se prueba otra IP, otro nombre ni otro usuario.
 
-### 1.4 Nodo y región: solo el fichero local por SSH
+### 1.5 Nodo y región: solo el fichero local por SSH
 
 El nodo **no se consulta a la API**. Se lee únicamente
 `/var/lib/amazon/ssm/registration` en el host:
@@ -190,13 +219,27 @@ AWS para verificarla en este procedimiento.
 
 En `$STAGE` están, procedentes de la custodia offline de la CA, exactamente:
 
-- `ca.pem` — certificado público de la CA (PEM).
+- `broker-ca.pem` — certificado público de la CA (PEM).
 - `broker-client.pem` — certificado público de la hoja (PEM).
 - `broker-client.key.pem` — clave privada de la hoja **aún cifrada** (PKCS#8,
   PEM `BEGIN ENCRYPTED PRIVATE KEY`).
 
+Custodia (cláusulas vinculantes):
+
+- **No se regenera** el material ya emitido (CA, hoja ni clave). Si falta o no
+  coincide, **STOP** y se vuelve a la custodia offline: no se emiten una CA ni
+  una hoja nuevas en este acto.
+- La **copia offline custodiada** se confirma por escrito **antes** de
+  cualquier `rm -rf "$STAGE"` (§4.5, §6.2): `$EV/custody-ack.txt` registra
+  fecha UTC, custodio y referencia del soporte, sin secretos. Sin esa
+  confirmación no se borra el temporal local.
+- La **passphrase** llega por un canal **distinto** del que transporta el blob
+  cifrado `broker-client.key.pem`: nunca en el mismo soporte, mensaje,
+  directorio ni entorno que el blob, y nunca se registra.
+
 ```bash
-for f in ca.pem broker-client.pem broker-client.key.pem; do
+test -s "$EV/custody-ack.txt" || { echo 'STOP: copia offline custodiada sin confirmar'; exit 1; }
+for f in broker-ca.pem broker-client.pem broker-client.key.pem; do
   test -f "$STAGE/$f"
   test ! -L "$STAGE/$f"
 done
@@ -205,11 +248,11 @@ test "$(grep -c '^-----BEGIN PRIVATE KEY-----$' "$STAGE/broker-client.key.pem")"
 test -z "$(grep -RIl -- 'BEGIN PRIVATE KEY' "$LROOT" || true)"
 # esperado: sin salida (no hay ninguna clave privada en claro en $LROOT)
 
-openssl verify -purpose sslclient -CAfile "$STAGE/ca.pem" "$STAGE/broker-client.pem"
+openssl verify -purpose sslclient -CAfile "$STAGE/broker-ca.pem" "$STAGE/broker-client.pem"
 # esperado: .../broker-client.pem: OK
 test "$(openssl x509 -in "$STAGE/broker-client.pem" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr '[:lower:]' '[:upper:]')" = FC1C842FB6F31688A6F59B096295EEF18C16C8E6A9FB7E4058A515D52B5E827E
 test "$(openssl x509 -in "$STAGE/broker-client.pem" -noout -subject -nameopt RFC2253)" = "subject=CN=bakata-host-agent-broker-bakata-prod-4gb"
-openssl x509 -in "$STAGE/ca.pem" -noout -subject -issuer -fingerprint -sha256
+openssl x509 -in "$STAGE/broker-ca.pem" -noout -subject -issuer -fingerprint -sha256
 # registrar en evidencia
 ```
 
@@ -219,8 +262,13 @@ coinciden, o `openssl verify` falla: **STOP** sin tocar el host.
 ### 2.2 Directorio temporal en el host (0700)
 
 ```bash
-test -z "$(lssh "test -e '$HDIR' && echo EXISTS" || true)"
-# esperado: sin salida (no existe)
+if lssh "test -e '$HDIR'"; then
+  echo "STOP: $HDIR ya existe"; exit 1
+else
+  rc=$?
+  test "$rc" -eq 1 || { echo "STOP: SSH falló (rc=$rc)"; exit 1; }
+fi
+echo 'PASS hdir absent'
 lssh "umask 077; mkdir -m 0700 '$HDIR'"
 lssh "stat -c '%U:%G %a %F %n' '$HDIR'"
 # esperado: ubuntu:ubuntu 700 directory /home/ubuntu/.cs-1b-3i-<STAMP>
@@ -233,19 +281,19 @@ ningún otro directorio.
 ### 2.3 Copia por scp sobre la SSH fijada
 
 ```bash
-lscp "$STAGE/ca.pem" "$STAGE/broker-client.pem" "$STAGE/broker-client.key.pem" \
+lscp "$STAGE/broker-ca.pem" "$STAGE/broker-client.pem" "$STAGE/broker-client.key.pem" \
      "ubuntu@98.86.5.107:$HDIR/"
 lssh "chmod 0600 '$HDIR'/*; stat -c '%U:%G %a %F %n' '$HDIR'/*"
-# esperado, tres líneas: ubuntu:ubuntu 600 regular file ... (ca.pem, broker-client.pem, broker-client.key.pem)
+# esperado, tres líneas: ubuntu:ubuntu 600 regular file ... (broker-ca.pem, broker-client.pem, broker-client.key.pem)
 ```
 
 Integridad de la transferencia (solo hashes públicos o de la clave cifrada):
 
 ```bash
-( cd "$STAGE" && sha256sum ca.pem broker-client.pem broker-client.key.pem ) > "$EV/transfer.sha256"
+( cd "$STAGE" && sha256sum broker-ca.pem broker-client.pem broker-client.key.pem ) > "$EV/transfer.sha256"
 lssh "cd '$HDIR' && sha256sum -c -" < "$EV/transfer.sha256"
 # esperado:
-# ca.pem: OK
+# broker-ca.pem: OK
 # broker-client.pem: OK
 # broker-client.key.pem: OK
 ```
@@ -275,13 +323,17 @@ set +o history 2>/dev/null || true
 HISTFILE=/dev/null
 export HISTFILE
 umask 077
+set -euo pipefail
 ulimit -c 0
 test "$(set -o | awk '$1 == "xtrace" { print $2 }')" = off || { echo 'STOP: xtrace activo'; exit 1; }
 echo 'PASS xtrace off'
 test ! -e /etc/bakata/host-agent-broker/pki/broker-client.key || { echo 'STOP: key ya existe'; exit 1; }
 echo 'PASS key absent'
-sudo -n install -d -m 0700 -o root -g root /etc/bakata/host-agent-broker
-sudo -n install -d -m 0700 -o root -g root /etc/bakata/host-agent-broker/pki
+sudo -n install -d -m 0700 -o root -g root /etc/bakata/host-agent-broker || { echo 'STOP: install -d broker'; exit 1; }
+sudo -n install -d -m 0700 -o root -g root /etc/bakata/host-agent-broker/pki || { echo 'STOP: install -d pki'; exit 1; }
+test "$(sudo -n stat -c '%U:%G %a' /etc/bakata/host-agent-broker)" = 'root:root 700' || { echo 'STOP: padre broker'; exit 1; }
+test "$(sudo -n stat -c '%U:%G %a' /etc/bakata/host-agent-broker/pki)" = 'root:root 700' || { echo 'STOP: pki'; exit 1; }
+echo 'PASS dirs root:root 700'
 ```
 
 Si `set -x` está activo, si el historial no se puede desactivar, si
@@ -336,21 +388,18 @@ Cualquier incumplimiento: **STOP**, tratar la clave como expuesta y aplicar §6.
 Dentro de la misma sesión de §3:
 
 ```bash
-sudo -n install -m 0644 -o root -g root "$HDIR/ca.pem" /etc/bakata/host-agent-broker/pki/ca.pem
-sudo -n install -m 0644 -o root -g root "$HDIR/broker-client.pem" /etc/bakata/host-agent-broker/pki/broker-client.pem
+sudo -n install -m 0400 -o root -g root "$HDIR/broker-ca.pem" /etc/bakata/host-agent-broker/pki/broker-ca.pem || { echo 'STOP: install broker-ca.pem'; exit 1; }
+sudo -n install -m 0400 -o root -g root "$HDIR/broker-client.pem" /etc/bakata/host-agent-broker/pki/broker-client.pem || { echo 'STOP: install broker-client.pem'; exit 1; }
 ```
 
 No se instala ningún otro fichero. No se toca `broker.json`.
 
-**Nota de contrato (no resolver por iniciativa propia).** El descriptor del
-broker en el runtime referencia
+**Nota de contrato.** El descriptor del broker en el runtime referencia
 `trust_anchor: /etc/bakata/host-agent-broker/pki/broker-ca.pem`
 (`infra/host-agent/host_agent_credentials.py:82`,
-`infra/host-agent/broker-base-signer.template.json:17`). Este CS instala el
-bundle público como `ca.pem`, el nombre exigido por este procedimiento. Si en
-el mismo acto se instala o valida el descriptor `broker-base-signer`, **STOP**:
-el nombre debe reconciliarse por decisión escrita antes de continuar. No se
-crean dos copias ni symlinks por iniciativa propia.
+`infra/host-agent/broker-base-signer.template.json:17`), que es exactamente el
+nombre que instala este procedimiento. No se crean copias adicionales ni
+symlinks.
 
 ### 4.2 Verificación del padre y de los permisos
 
@@ -374,8 +423,8 @@ test "$(stat -c '%a' /etc/bakata/host-agent-broker/pki)" = 700
 for d in /etc/bakata /etc/bakata/host-agent-broker; do
   test -z "$(find "$d" -maxdepth 0 -perm /022)"
 done
-test "$(stat -c '%U:%G %a' /etc/bakata/host-agent-broker/pki/ca.pem)" = 'root:root 644'
-test "$(stat -c '%U:%G %a' /etc/bakata/host-agent-broker/pki/broker-client.pem)" = 'root:root 644'
+test "$(stat -c '%U:%G %a' /etc/bakata/host-agent-broker/pki/broker-ca.pem)" = 'root:root 400'
+test "$(stat -c '%U:%G %a' /etc/bakata/host-agent-broker/pki/broker-client.pem)" = 'root:root 400'
 test "$(stat -c '%U:%G %a' /etc/bakata/host-agent-broker/pki/broker-client.key)" = 'root:root 600'
 echo 'PASS parent and modes'
 ROOT
@@ -390,12 +439,12 @@ LC_ALL=C
 export LC_ALL
 cd /etc/bakata/host-agent-broker/pki
 test -d . && test ! -L .
-for f in ca.pem broker-client.pem broker-client.key; do
+for f in broker-ca.pem broker-client.pem broker-client.key; do
   test -f "$f"
   test ! -L "$f"
 done
 
-openssl verify -purpose sslclient -CAfile ca.pem broker-client.pem
+openssl verify -purpose sslclient -CAfile broker-ca.pem broker-client.pem
 # esperado exacto: broker-client.pem: OK
 
 FP=$(openssl x509 -in broker-client.pem -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr '[:lower:]' '[:upper:]')
@@ -426,13 +475,13 @@ echo "PASS key/cert public match $CERT_PUB"
 openssl pkey -in broker-client.key -noout -check < /dev/null
 echo 'PASS key parses unencrypted'
 
-openssl x509 -in ca.pem -noout -subject -nameopt RFC2253
+openssl x509 -in broker-ca.pem -noout -subject -nameopt RFC2253
 # registrar (el nombre de la CA no se fija en este contrato)
-openssl x509 -in ca.pem -noout -ext basicConstraints | grep -q 'CA:TRUE'
+openssl x509 -in broker-ca.pem -noout -ext basicConstraints | grep -q 'CA:TRUE'
 echo 'PASS CA TRUE'
 
 openssl x509 -in broker-client.pem -noout -serial -dates -issuer -subject -fingerprint -sha256
-openssl x509 -in ca.pem -noout -fingerprint -sha256
+openssl x509 -in broker-ca.pem -noout -fingerprint -sha256
 ROOT
 ```
 
@@ -471,6 +520,7 @@ exit
 En la estación local:
 
 ```bash
+test -s "$EV/custody-ack.txt" || { echo 'STOP: copia offline custodiada sin confirmar'; exit 1; }
 case "$STAGE" in "$HOME"/.bakata-cs-1b-3i/stage) ;; *) echo 'STOP'; exit 1 ;; esac
 rm -rf -- "$STAGE"
 test ! -e "$STAGE" || { echo 'STOP: temporal local presente'; exit 1; }
@@ -577,6 +627,7 @@ rm -rf -- "$HDIR"
 test ! -e "$HDIR" || { echo 'STOP: temporal del host presente'; exit 1; }
 echo 'PASS host temp removed'
 
+test -s "$EV/custody-ack.txt" || { echo 'STOP: copia offline custodiada sin confirmar'; exit 1; }
 case "$STAGE" in "$HOME"/.bakata-cs-1b-3i/stage) ;; *) echo 'STOP'; exit 1 ;; esac
 rm -rf -- "$STAGE"
 test ! -e "$STAGE" || { echo 'STOP: temporal local presente'; exit 1; }
@@ -623,6 +674,10 @@ fue inesperado:
   nodo ≠ `mi-00a0a0f9c8820db5c`; región ≠ `us-east-1`; más de una ocurrencia.
 - Se necesita o se usa AWS CLI, API SSM, Session Manager, `SendCommand` o el
   agente SSM para cualquier comprobación.
+- Falta el GO escrito, `HEAD` no es el SHA autorizado, el Full CI no es de ese
+  SHA o el árbol tiene cambios locales (§1.1).
+- La copia offline custodiada no está confirmada antes de borrar `$STAGE`
+  (§2.1, §4.5, §6.2).
 - `$HDIR` ya existe, su propietario/modo no es `ubuntu:ubuntu 700`, o hay
   ficheros extra.
 - El hash transferido no coincide (`sha256sum -c` con `FAILED`).
@@ -634,8 +689,9 @@ fue inesperado:
   `clientAuth` exacto; clave y certificado no coinciden; la clave sigue cifrada.
 - `pki/` o `broker-client.key` ya existen con contenido inesperado, o el padre
   tiene escritura de grupo/otros.
-- La passphrase se pide fuera del prompt de `openssl pkey`, o se usa
-  `-passin`/variable/`set -x`/historial.
+- La passphrase se pide fuera del prompt de `openssl pkey`, se usa
+  `-passin`/variable/`set -x`/historial, o viaja en el mismo soporte, mensaje,
+  directorio o entorno que el blob cifrado.
 - Un usuario no-root puede leer la clave o atravesar `pki/`.
 - Al revertir: unit activa/habilitada, socket presente, marcador de activación
   presente o proceso del broker vivo.
@@ -654,12 +710,13 @@ autorización: GO del propietario + SHA de este documento + Full CI del SHA exac
 host key observada: SHA256:9JM9BqKAhO1NDg5EysCQzZtdIRyQUYuksOibvCf38JI
 hostname: ip-172-26-7-217
 registration: node=mi-00a0a0f9c8820db5c region=us-east-1 sha256=<hash público del fichero>
-transferencia: ca.pem OK / broker-client.pem OK / broker-client.key.pem OK
+transferencia: broker-ca.pem OK / broker-client.pem OK / broker-client.key.pem OK
 instalación:
   /etc/bakata/host-agent-broker/pki            root:root 700
-  .../ca.pem                                  root:root 644  sha256=<hash>
-  .../broker-client.pem                       root:root 644  sha256=<hash>  serial=<serial>
+  .../broker-ca.pem                           root:root 400  sha256=<hash>
+  .../broker-client.pem                       root:root 400  sha256=<hash>  serial=<serial>
   .../broker-client.key                       root:root 600  (sin hash registrado)
+custodia offline: copia confirmada antes de borrar $STAGE (ref <ref>)
 openssl verify -purpose sslclient: broker-client.pem: OK
 huella hoja SHA-256: FC1C842FB6F31688A6F59B096295EEF18C16C8E6A9FB7E4058A515D52B5E827E
 CN: bakata-host-agent-broker-bakata-prod-4gb
