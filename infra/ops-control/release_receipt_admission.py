@@ -42,6 +42,8 @@ MAX_BYTES = transport.MAX_BYTES
 
 RECEIPT_SCHEMA = "bakata-host-agent-receipt-v1"
 ACCREDITATION_SCHEMA = "bakata-host-agent-staging-accreditation-v1"
+INSTALL_ACCREDITATION_SCHEMA = "bakata-host-agent-installation-accreditation-v1"
+INSTALLER_SCHEMA = "bakata-prod-release-cli-v1"
 APPROVAL_SCHEMA = "bakata-host-agent-approval-v1"
 SIGNED_APPROVAL_SCHEMA = "bakata-host-agent-signed-approval-v1"
 PROJECTION_SCHEMA = "bakata-control-receipt-projection-v1"
@@ -62,6 +64,7 @@ RELEASE_NAME = re.compile(r"[0-9a-f]{40}-[0-9a-f]{64}")
 REASON = re.compile(r"[a-z0-9-]{1,40}")
 JOURNAL_STATE = re.compile(r"[a-z0-9-]{1,64}")
 BACKUP_ID = re.compile(r"backup-[0-9]{8}T[0-9]{6}Z")
+ETAG = re.compile(r'"[0-9a-f]{32}"')
 ZERO = "0" * 64
 MAX_INT = 10 ** 16 - 1
 MAX_COMPOSITE = 64 * 1024 * 1024
@@ -69,6 +72,10 @@ MAX_EXPANDED = 256 * 1024 * 1024
 MAX_FILES = 4096
 POLICIES = ("no-data-change", "backward-compatible")
 BLOCKING_JOURNAL_STATES = ("switching", "verifying", "reconciliation-required")
+# Latch phases a release.install may consume and the only successor it writes
+# (mirrors host_agent_install.LATCH_ADMISSIBLE/LATCH_SUCCESSOR).
+INSTALL_LATCH_ADMISSIBLE = frozenset(("send-intent", "command-recorded"))
+INSTALL_LATCH_SUCCESSOR = "reconciliation-required"
 
 # Exact producer schemas, duplicated on purpose (Control must not import the
 # Host Agent package). scripts/test_bakata_ops_receipt_admission.py compares
@@ -85,6 +92,23 @@ ACCREDITATION_FIELDS = frozenset((
     "release_digest", "composite", "bpr", "migration_policy",
     "executor_package_sha256", "predecessor", "file_count", "content_bytes",
     "staged_at", "deployment_verified", "execution_authorized", "operations"))
+# release.install consumes a staged release: the producer accredits the
+# consumed release, the successor latch and the installer, not the prepared
+# artifact. These sets mirror host_agent_install.validate_accreditation.
+INSTALL_ACCREDITATION_FIELDS = frozenset((
+    "schema", "operation_id", "correlation_id", "sha", "release_name",
+    "release_digest", "predecessor", "backup", "operations", "latch",
+    "installer", "installed_at", "deployment_verified",
+    "execution_authorized"))
+INSTALL_OPERATIONS_FIELDS = frozenset((
+    "lock_path", "lock_held", "journal_path", "journal_state",
+    "activation_path", "activation_state", "releases_root",
+    "installation_marker"))
+INSTALL_LATCH_FIELDS = frozenset((
+    "generation", "phase_before", "phase_after", "version_id_before",
+    "etag_before", "version_id_after", "etag_after"))
+INSTALL_INSTALLER_FIELDS = frozenset((
+    "schema", "state", "verified", "returncode"))
 APPROVAL_FIELDS = frozenset((
     "schema", "operation_id", "type", "parameters_sha256", "host_id",
     "host_epoch", "sequence", "owner_sub", "not_before", "claim_before",
@@ -392,6 +416,94 @@ def _validate_accreditation(row):
     return row
 
 
+def _validate_install_accreditation(row):
+    """Closed installation accreditation (producer-owned shape, re-checked).
+
+    Mirrors ``host_agent_install.validate_accreditation``: the consumed release
+    (name/digest), its predecessor runtime, the verified backup, the successor
+    latch and the installer outcome. It deliberately does not reuse the staging
+    shape: there is no composite/BPR/migration/executor pin here, and the
+    predecessor is the consumed runtime (the producer does not require the
+    staging suffix relation).
+    """
+    if (type(row) is not dict or set(row) != INSTALL_ACCREDITATION_FIELDS
+            or row.get("schema") != INSTALL_ACCREDITATION_SCHEMA):
+        raise ReceiptRejected("invalid-observation")
+    for key in ("operation_id", "correlation_id", "release_digest"):
+        if not _hex(row.get(key)):
+            raise ReceiptRejected("invalid-observation")
+    if not _matches(row.get("sha"), SHA):
+        raise ReceiptRejected("invalid-observation")
+    name = row.get("release_name")
+    if (not isinstance(name, str) or not RELEASE_NAME.fullmatch(name)
+            or name != row["sha"] + "-" + row["release_digest"]):
+        raise ReceiptRejected("invalid-observation")
+    predecessor = row.get("predecessor")
+    if (type(predecessor) is not dict
+            or set(predecessor) != {"release_name", "runtime_sha256"}
+            or not isinstance(predecessor.get("release_name"), str)
+            or not RELEASE_NAME.fullmatch(predecessor["release_name"])
+            or not _hex(predecessor.get("runtime_sha256"))):
+        raise ReceiptRejected("invalid-observation")
+    backup = row.get("backup")
+    if (type(backup) is not dict or set(backup) != BACKUP_FIELDS
+            or not isinstance(backup.get("directory"), str)
+            or not BACKUP_ID.fullmatch(backup["directory"])
+            or not _hex(backup.get("database_sha256"))
+            or not _hex(backup.get("wordpress_sha256"))):
+        raise ReceiptRejected("invalid-observation")
+    _canonical_time(backup.get("captured"), "backup-captured")
+    operations = row.get("operations")
+    if (type(operations) is not dict
+            or set(operations) != INSTALL_OPERATIONS_FIELDS
+            or operations.get("lock_held") is not True
+            or operations.get("installation_marker") != "absent"
+            or operations.get("journal_state") != "succeeded"
+            or operations.get("activation_state") not in ("active", "pending")):
+        raise ReceiptRejected("invalid-observation")
+    for key in ("lock_path", "journal_path", "activation_path",
+                "releases_root"):
+        value = operations.get(key)
+        if (not isinstance(value, str) or not 0 < len(value) <= 1024
+                or "\x00" in value):
+            raise ReceiptRejected("invalid-observation")
+    latch = row.get("latch")
+    if (type(latch) is not dict or set(latch) != INSTALL_LATCH_FIELDS
+            or type(latch.get("generation")) is not int
+            or latch["generation"] <= 0
+            or latch.get("phase_before") not in INSTALL_LATCH_ADMISSIBLE
+            or latch.get("phase_after") != INSTALL_LATCH_SUCCESSOR
+            or not _matches(latch.get("etag_before"), ETAG)
+            or not _matches(latch.get("etag_after"), ETAG)
+            or latch["etag_before"] == latch["etag_after"]):
+        raise ReceiptRejected("invalid-observation")
+    for key in ("version_id_before", "version_id_after"):
+        _version(latch.get(key))
+    if latch["version_id_before"] == latch["version_id_after"]:
+        raise ReceiptRejected("invalid-observation")
+    installer = row.get("installer")
+    if (type(installer) is not dict
+            or set(installer) != INSTALL_INSTALLER_FIELDS
+            or installer.get("schema") != INSTALLER_SCHEMA
+            or installer.get("state") != "succeeded"
+            or installer.get("verified") is not True
+            or type(installer.get("returncode")) is not int
+            or installer["returncode"] != 0):
+        raise ReceiptRejected("invalid-observation")
+    _canonical_time(row.get("installed_at"), "installed-at")
+    if (row.get("deployment_verified") is not False
+            or row.get("execution_authorized") is not False):
+        raise ReceiptRejected("observation-declares-success")
+    return row
+
+
+def _validate_observation(operation, row):
+    """Dispatch by receipt operation; the two schemas never interchange."""
+    if operation == RELEASE_INSTALL:
+        return _validate_install_accreditation(row)
+    return _validate_accreditation(row)
+
+
 def validate_receipt(row):
     """Closed Host Agent receipt, re-validated independently of the producer."""
     if type(row) is not dict:
@@ -437,7 +549,7 @@ def validate_receipt(row):
         raise ReceiptRejected("invalid-receipt")
     if row["state"] == "succeeded":
         observation = row.get("observation")
-        _validate_accreditation(observation)
+        _validate_observation(row["type"], observation)
         if (observation["operation_id"] != row["operation_id"]
                 or observation["release_name"] != row["release_name"]
                 or observation["release_digest"] != row["release_digest"]):
@@ -530,6 +642,13 @@ def _bind(receipt, plan, approval, approval_version, approval_sha,
         raise ReceiptRejected("correlation-mismatch")
     if observation["sha"] != plan["sha"]:
         raise ReceiptRejected("candidate-sha-mismatch")
+    if receipt["type"] == RELEASE_INSTALL:
+        # The installation accreditation describes the consumed release, not
+        # the prepared artifact: it has no BPR/composite/migration/executor
+        # pins to map. Identity is bound by sha/correlation above, the closed
+        # schema and the receipt's own release name/digest; the v2 host-pull
+        # projection is staging-shaped and is never fabricated for install.
+        return observation, None
     pins = host_pins(observation)
     codes = {"ci_run": "ci-pin-mismatch", "ci_attempt": "ci-pin-mismatch",
              "publisher_run": "bpr-pin-mismatch",
@@ -857,16 +976,21 @@ def admit(client, *, plan, approval, host, reference, evidence=None,
     completed = _canonical_time(receipt["completed_at"], "completed-at")
     if started < created or completed > stamp:
         raise ReceiptRejected("receipt-time-outside-request")
+    # The v2 host-pull projection is staging-shaped. An install accreditation
+    # has no BPR/composite pins, so no control receipt is built for it (never a
+    # fabricated one) and its admission never promotes through that missing
+    # match: it stays ``verifying`` with ``deployment_verified`` false.
     matched = (control_receipt(receipt, plan, pins, approval_row,
                                approval_version, approval_sha, host_id,
                                host_epoch, stamp)
-               if receipt["state"] == "succeeded" else None)
+               if receipt["state"] == "succeeded" and pins is not None
+               else None)
     if evidence is not None:
         if receipt["state"] != "succeeded":
             raise ReceiptRejected("unexpected-evidence")
         evidence = validate_evidence(evidence, plan=plan, receipt=receipt,
                                      now=stamp)
-    state = _release_state(receipt, evidence is not None)
+    state = _release_state(receipt, evidence is not None and matched is not None)
     _history_guard(records, receipt=receipt, digest=digest, plan=plan,
                    state=state)
     record = _record(plan=plan, receipt=receipt, version=version,

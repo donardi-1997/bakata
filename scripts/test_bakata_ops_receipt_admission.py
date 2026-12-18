@@ -1,8 +1,11 @@
+import ast
 import base64
 import datetime as dt
 import hashlib
+import inspect
 import json
 import sys
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -41,6 +44,18 @@ def digest(raw):
 
 def checksum(raw):
     return base64.b64encode(hashlib.sha256(raw).digest()).decode("ascii")
+
+
+def producer_fields(function):
+    """The closed ``fields`` frozenset the Host validator actually enforces."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == "fields"
+                and isinstance(node.value, ast.Call) and node.value.args):
+            return frozenset(ast.literal_eval(node.value.args[0]))
+    raise AssertionError("fields assignment not found")
 
 
 class FakeError(Exception):
@@ -194,12 +209,53 @@ def accreditation(plan_row, *, operation_id=OP, sha=SHA, manifest=MANIFEST,
     return row
 
 
+def install_accreditation(plan_row, *, operation_id=OP, sha=SHA,
+                          manifest=MANIFEST, **overrides):
+    """Valid ``release.install`` accreditation (consumed release + successor)."""
+    row = {
+        "schema": "bakata-host-agent-installation-accreditation-v1",
+        "operation_id": operation_id,
+        "correlation_id": plan_row["correlation_id"],
+        "sha": sha, "release_name": sha + "-" + manifest,
+        "release_digest": manifest,
+        "predecessor": {"release_name": "8" * 40 + "-" + "7" * 64,
+                        "runtime_sha256": "7" * 64},
+        "backup": {"directory": "backup-20261217T103000Z",
+                   "captured": "2026-12-17T10:30:00+00:00",
+                   "database_sha256": "b" * 64,
+                   "wordpress_sha256": "c" * 64},
+        "operations": {
+            "lock_path": "/run/lock/bakata-candidate-ops.lock",
+            "lock_held": True,
+            "journal_path": "/var/lib/bakata/production/release-journal.json",
+            "journal_state": "succeeded",
+            "activation_path": "/etc/bakata/runtime-consumes-current",
+            "activation_state": "active",
+            "releases_root": "/srv/bakata/releases",
+            "installation_marker": "absent"},
+        "latch": {"generation": 5,
+                  "phase_before": "command-recorded",
+                  "phase_after": "reconciliation-required",
+                  "version_id_before": "latch-version-1",
+                  "etag_before": '"' + "a" * 32 + '"',
+                  "version_id_after": "latch-version-2",
+                  "etag_after": '"' + "b" * 32 + '"'},
+        "installer": {"schema": "bakata-prod-release-cli-v1",
+                      "state": "succeeded", "verified": True,
+                      "returncode": 0},
+        "installed_at": "2026-12-17T10:38:00+00:00",
+        "deployment_verified": False, "execution_authorized": False}
+    row.update(overrides)
+    return row
+
+
 def make_receipt(plan_row, *, operation_id=OP, host_id=HOST, host_epoch=3,
                  sequence=7, state="succeeded", reason=None,
-                 approval_row_value=None, observation=None, **overrides):
+                 approval_row_value=None, observation=None,
+                 operation_type="release.stage", **overrides):
     approval_row_value = approval_row_value or approval_row(
         operation_id=operation_id, host_id=host_id, host_epoch=host_epoch,
-        sequence=sequence)
+        sequence=sequence, type=operation_type)
     approval_sha = digest(canonical(approval_row_value))
     if state == "succeeded":
         obs = observation if observation is not None else accreditation(
@@ -215,7 +271,7 @@ def make_receipt(plan_row, *, operation_id=OP, host_id=HOST, host_epoch=3,
         "schema": "bakata-host-agent-receipt-v1",
         "operation_id": operation_id, "nonce": "b" * 64, "host_id": host_id,
         "host_epoch": host_epoch, "sequence": sequence,
-        "type": "release.stage", "profile": None, "state": state,
+        "type": operation_type, "profile": None, "state": state,
         "reason": reason, "slot_version_id": "slot-version-1",
         "slot_sha256": "c" * 64, "claim_version_id": "claim-version-1",
         "claim_sha256": "d" * 64,
@@ -378,6 +434,25 @@ class ProducerContractTests(unittest.TestCase):
         self.assertEqual(transport.HOST_PREFIX, slot.PREFIX)
         self.assertEqual(transport.host_receipt_key(HOST, OP),
                          slot.receipt_key(HOST, OP))
+
+    def test_install_accreditation_constants_match_host_agent(self):
+        """Anti-drift: the mirrored install contract equals its producer."""
+        sys.path.insert(0, str(ROOT / "infra/host-agent"))
+        try:
+            import host_agent_install as install
+            import host_agent_slot as slot
+        finally:
+            sys.path.remove(str(ROOT / "infra/host-agent"))
+        self.assertEqual(admission.INSTALL_ACCREDITATION_SCHEMA,
+                         install.ACCREDITATION_SCHEMA)
+        self.assertEqual(admission.INSTALLER_SCHEMA, install.INSTALLER_SCHEMA)
+        self.assertEqual(admission.INSTALL_LATCH_ADMISSIBLE,
+                         install.LATCH_ADMISSIBLE)
+        self.assertEqual(admission.INSTALL_LATCH_SUCCESSOR,
+                         install.LATCH_SUCCESSOR)
+        self.assertEqual(admission.ETAG.pattern, slot.ETAG.pattern)
+        self.assertEqual(admission.INSTALL_ACCREDITATION_FIELDS,
+                         producer_fields(install.validate_accreditation))
 
 
 class AdmissionTests(unittest.TestCase):
@@ -825,6 +900,174 @@ class HostPullProjectionTests(unittest.TestCase):
         self.assertIsNone(result["control_receipt"])
         self.assertIsNone(result["ssm_identity"])
         self.assertFalse(result["verified"])
+
+
+class InstallAccreditationTests(unittest.TestCase):
+    """release.install: consumed release, successor latch and installer."""
+
+    def setUp(self):
+        self.fake = FakeS3()
+        self.plan = make_plan()
+
+    def approve(self, **kwargs):
+        return approval(type=admission.RELEASE_INSTALL, **kwargs)
+
+    def admit_install(self, *, observation=None, approval_obj=None, host=None,
+                      history=(), row=None, key=None, now=NOW):
+        if row is None:
+            obs = (observation if observation is not None
+                   else install_accreditation(self.plan))
+            row = make_receipt(self.plan,
+                               operation_type=admission.RELEASE_INSTALL,
+                               observation=obs)
+        reference, _, _ = publish(self.fake, self.plan, row, key=key)
+        return admission.admit(
+            self.fake, plan=self.plan,
+            approval=approval_obj or self.approve(),
+            host=host or {"host_id": HOST, "host_epoch": 3},
+            reference=reference, history=history, now=now)
+
+    def rejected(self, code="invalid-observation", **kwargs):
+        with self.assertRaises(admission.ReceiptRejected) as caught:
+            self.admit_install(**kwargs)
+        self.assertEqual(caught.exception.code, code)
+
+    def test_valid_install_is_admitted_as_verifying_only(self):
+        result = self.admit_install()
+        self.assertEqual(result["state"], "verifying")
+        self.assertEqual(result["result"], "admitted")
+        self.assertFalse(result["verified"])
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["record"]["state"], "verifying")
+        self.assertFalse(result["record"]["verified"])
+        self.assertEqual(result["record"]["release_name"], SHA + "-" + MANIFEST)
+        # No v2 control receipt is fabricated for install, and the matching
+        # receipt alone never projects success.
+        self.assertIsNone(result["control_receipt"])
+        self.assertIsNone(result["receipt"]["control_receipt_state"])
+        self.assertFalse(result["receipt"]["deployment_verified"])
+        # Latch retention: admission never writes (no put_object, no unlock).
+        self.assertEqual(self.fake.writes, 0)
+        self.assertEqual({key for key, _ in self.fake.reads},
+                         {transport.host_receipt_key(HOST, OP)})
+
+    def test_install_field_set_is_exact(self):
+        self.rejected(observation=install_accreditation(self.plan, extra="x"))
+        missing = install_accreditation(self.plan)
+        missing.pop("installer")
+        self.rejected(observation=missing)
+
+    def test_staging_and_install_schemas_never_interchange(self):
+        # An install receipt carrying the staging accreditation ...
+        self.rejected(row=make_receipt(
+            self.plan, operation_type=admission.RELEASE_INSTALL,
+            observation=accreditation(self.plan)))
+        # ... and a staging receipt carrying the installation accreditation.
+        self.rejected(row=make_receipt(
+            self.plan, observation=install_accreditation(self.plan)))
+
+    def test_release_name_sha_and_digest_must_agree(self):
+        for observation in (
+                install_accreditation(self.plan, sha=OTHER_SHA,
+                                      release_name=SHA + "-" + MANIFEST),
+                install_accreditation(self.plan, release_name="not-a-release"),
+                install_accreditation(self.plan, release_digest="5" * 64),
+                install_accreditation(self.plan, sha="1" * 39)):
+            self.rejected(observation=observation)
+        # A coherent but foreign candidate is caught by the plan binding.
+        self.rejected(code="candidate-sha-mismatch",
+                      observation=install_accreditation(self.plan,
+                                                        sha=OTHER_SHA))
+        self.rejected(code="correlation-mismatch",
+                      observation=install_accreditation(self.plan,
+                                                        correlation_id="f" * 64))
+
+    def test_latch_must_be_the_successor_of_an_admissible_phase(self):
+        cases = ({"phase_after": "command-recorded"},
+                 {"phase_after": None},
+                 {"phase_before": "reserved"},
+                 {"phase_before": "reconciliation-required"},
+                 {"etag_after": '"' + "a" * 32 + '"'},
+                 {"etag_before": "a" * 32},
+                 {"version_id_after": "latch-version-1"},
+                 {"generation": 0},
+                 {"generation": True})
+        for override in cases:
+            latch = dict(install_accreditation(self.plan)["latch"], **override)
+            self.rejected(observation=install_accreditation(self.plan,
+                                                            latch=latch))
+
+    def test_installer_must_be_the_verified_fixed_installer(self):
+        for override in ({"verified": False}, {"state": "failed"},
+                         {"returncode": 1}, {"returncode": False},
+                         {"schema": "other-installer-v1"}):
+            installer = dict(install_accreditation(self.plan)["installer"],
+                             **override)
+            self.rejected(observation=install_accreditation(
+                self.plan, installer=installer))
+
+    def test_operations_describe_the_consumed_state(self):
+        for override in ({"installation_marker": "present"},
+                         {"lock_held": False},
+                         {"journal_state": "switching"},
+                         {"activation_state": "inactive"}):
+            operations = dict(
+                install_accreditation(self.plan)["operations"], **override)
+            self.rejected(observation=install_accreditation(
+                self.plan, operations=operations))
+        operations = install_accreditation(self.plan)["operations"]
+        operations.pop("installation_marker")
+        self.rejected(observation=install_accreditation(self.plan,
+                                                        operations=operations))
+
+    def test_backup_and_installed_at_are_canonical(self):
+        backup = dict(install_accreditation(self.plan)["backup"],
+                      captured="2026-12-17T10:30:00")
+        self.rejected(code="invalid-backup-captured",
+                      observation=install_accreditation(self.plan,
+                                                        backup=backup))
+        self.rejected(code="invalid-installed-at",
+                      observation=install_accreditation(
+                          self.plan, installed_at="2026-12-17T10:38:00"))
+
+    def test_install_accreditation_cannot_declare_success(self):
+        for override in ({"deployment_verified": True},
+                         {"execution_authorized": True}):
+            with self.assertRaises(admission.ReceiptRejected) as caught:
+                self.admit_install(observation=install_accreditation(
+                    self.plan, **override))
+            self.assertEqual(caught.exception.code,
+                             "observation-declares-success")
+
+    def test_foreign_host_is_rejected(self):
+        row = make_receipt(self.plan, host_id="other-host",
+                           operation_type=admission.RELEASE_INSTALL,
+                           observation=install_accreditation(self.plan))
+        with self.assertRaises(admission.ReceiptRejected) as caught:
+            self.admit_install(row=row,
+                               key=transport.host_receipt_key(HOST, OP))
+        self.assertEqual(caught.exception.code, "foreign-host")
+
+    def test_install_requires_install_approval(self):
+        with self.assertRaises(admission.ReceiptRejected) as caught:
+            self.admit_install(approval_obj=approval())
+        self.assertEqual(caught.exception.code, "approval-mismatch")
+
+    def test_ambiguous_install_publication_is_fail_closed(self):
+        row = make_receipt(self.plan, operation_type=admission.RELEASE_INSTALL,
+                           observation=install_accreditation(self.plan))
+        reference, _, _ = publish(self.fake, self.plan, row)
+        self.fake.seed(transport.host_receipt_key(HOST, OP), b"{}")
+        result = admission.reconcile(
+            self.fake, plan=self.plan, approval=self.approve(),
+            host={"host_id": HOST, "host_epoch": 3}, reference=reference,
+            now=NOW)
+        self.assertEqual(result["state"], "verifying")
+        self.assertEqual(result["result"], "reconciliation-required")
+        self.assertEqual(result["error"], "receipt-version-ambiguous")
+        self.assertFalse(result["verified"])
+        self.assertIsNone(result["record"])
+        self.assertIsNone(result["control_receipt"])
 
 
 if __name__ == "__main__":
