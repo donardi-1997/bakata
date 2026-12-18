@@ -60,8 +60,9 @@ HOST_STATES = ("idle", "suspended")
 
 OBSERVE = "observe"
 RELEASE_STAGE = "release.stage"
-IMPLEMENTED_OPERATIONS = (RELEASE_STAGE,)
-DECLARED_OPERATIONS = ("backup.capture", "backup.publish", "release.install")
+RELEASE_INSTALL = "release.install"
+IMPLEMENTED_OPERATIONS = (RELEASE_STAGE, RELEASE_INSTALL)
+DECLARED_OPERATIONS = ("backup.capture", "backup.publish")
 OBSERVE_PROFILES = ("backup-status", "host-health", "release-state",
                     "bcs", "scheduler-counts")
 RELEASE_STAGE_PARAMETERS = frozenset((
