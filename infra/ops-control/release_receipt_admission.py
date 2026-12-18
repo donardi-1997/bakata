@@ -768,8 +768,10 @@ def validate_evidence(value, *, plan, receipt, now):
 
     Runtime expected/observed must agree, all required production checks must
     pass, backup and restore receipts must be real (non-zero) digests, and the
-    observation must fall inside the request lifetime. Provenance is the
-    caller's responsibility: this validator only proves binding and shape.
+    observation must fall inside the request lifetime and strictly after the
+    install completed. Provenance (who observed) is the caller's
+    responsibility: this validator only proves binding, shape and order; the
+    pull closeout authenticates the observer separately.
     """
     if (type(value) is not dict or set(value) != EVIDENCE_FIELDS
             or value.get("schema") != EVIDENCE_SCHEMA):
@@ -792,6 +794,11 @@ def validate_evidence(value, *, plan, receipt, now):
     created = _canonical_time(plan["created"], "plan-created")
     if not created <= observed <= now:
         raise ReceiptRejected("evidence-time-outside-request")
+    # An observation older than (or simultaneous with) the end of the install
+    # describes the previous release, not the deployed one.
+    completed = _canonical_time(receipt.get("completed_at"), "completed-at")
+    if observed <= completed:
+        raise ReceiptRejected("evidence-before-install")
     return value
 
 

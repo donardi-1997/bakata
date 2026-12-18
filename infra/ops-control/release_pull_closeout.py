@@ -60,6 +60,9 @@ ROLLBACK_REASONS = {"failed": "install-failed", "blocked": "install-blocked",
                     "absent": "receipt-absent"}
 PURPOSE_ROLLBACK_OWNER = "pull-rollback-release-owner"
 PURPOSE_ROLLBACK_VERIFIER = "pull-rollback-release-verifier"
+# Independent observer of the post-install evidence (role ``observer`` of
+# ``release_dual_approval``): a pinned person/key other than the install owner.
+PURPOSE_EVIDENCE_OBSERVER = "pull-closeout-evidence-observer"
 HOST_RECOVERY_FIELDS = frozenset((
     "schema", "correlation_id", "operation_id", "host_id", "journal_state",
     "installation_marker", "current_release", "observed_at", "observer"))
@@ -369,7 +372,32 @@ class PullDispatchLatch(latch.DispatchLatch):
     logic (``closed is not None`` + generation + ``command_id`` match) release
     the generation. A rollback release additionally pins the only successor
     request that may reserve. Everything else defers to the base class.
+
+    The consumer authenticates what it consumes: a rollback release is only
+    honored after both Ed25519 approvals verify against ``pinned_keys`` (keys
+    pinned outside the dossier and outside whoever published the record). With
+    no pins the release is never trusted. ``reserve`` validates the pull pins
+    and performs the CAS against one single latch snapshot.
     """
+
+    def __init__(self, client, *, pinned_keys=None, verifier=None, now=None):
+        super().__init__(client)
+        self.pinned_keys = pinned_keys
+        self.verifier = verifier
+        self._now = now
+        self._snapshot = None
+
+    def _clock(self):
+        return self._now if self._now is not None else dt.datetime.now(
+            dt.timezone.utc)
+
+    def inspect(self):
+        # While ``reserve`` runs, the base logic and the CAS must act on the
+        # exact snapshot whose pins were validated; a latch that moved meanwhile
+        # fails the If-Match instead of being validated against another row.
+        if self._snapshot is not None:
+            return self._snapshot
+        return super().inspect()
 
     def _read_pull_closeout(self, correlation_id):
         body = None
@@ -430,32 +458,49 @@ class PullDispatchLatch(latch.DispatchLatch):
                 raise base_error
             try:
                 self._pinned_successor(record)
+                if record["schema"] == ROLLBACK_SCHEMA:
+                    # Never trust the publisher of the slot: the two human
+                    # signatures are verified here, by the consumer.
+                    if self.pinned_keys is None:
+                        raise Blocked("approval-key-unpinned")
+                    verify_rollback_release(
+                        {name: record[name] for name in ROLLBACK_FIELDS},
+                        pinned_keys=self.pinned_keys, now=self._clock(),
+                        verifier=self.verifier)
             except (Blocked, latch.Blocked):
                 raise latch.Blocked("closeout-unverified") from None
             return record
 
     def reserve(self, correlation_id, *, version_id, request_sha256, run_id,
                 run_attempt, now, **kwargs):
-        previous = self.inspect()
-        if (previous is not None
-                and previous["row"]["phase"] == "reconciliation-required"
-                and previous["row"]["command_id"] is None):
-            closed = self.read_closeout(previous["row"]["correlation_id"])
-            if closed is not None and closed.get("schema") in PULL_SCHEMAS:
-                # Recovery/extraordinary lanes belong to the SSM generations.
-                if any(kwargs.get(name) is not None for name in LANES):
-                    raise latch.Blocked("target-held")
-                if (closed["latch_version_id"] != previous["version_id"]
-                        or closed["latch_etag"] != previous["etag"]
-                        or closed["latch_sha256"] != _sha(previous["row"])):
-                    raise latch.Blocked("target-held")
-                if closed["schema"] == ROLLBACK_SCHEMA and (
-                        correlation_id != closed["successor_correlation_id"]
-                        or request_sha256 != closed["successor_request_sha256"]):
-                    raise latch.Blocked("target-held")
-        return super().reserve(correlation_id, version_id=version_id,
-                               request_sha256=request_sha256, run_id=run_id,
-                               run_attempt=run_attempt, now=now, **kwargs)
+        previous = latch.DispatchLatch.inspect(self)
+        self._snapshot = previous
+        previous_now = self._now
+        self._now = now if isinstance(now, dt.datetime) else previous_now
+        try:
+            if (previous is not None
+                    and previous["row"]["phase"] == "reconciliation-required"
+                    and previous["row"]["command_id"] is None):
+                closed = self.read_closeout(previous["row"]["correlation_id"])
+                if closed is not None and closed.get("schema") in PULL_SCHEMAS:
+                    # Recovery/extraordinary lanes belong to the SSM
+                    # generations.
+                    if any(kwargs.get(name) is not None for name in LANES):
+                        raise latch.Blocked("target-held")
+                    if (closed["latch_version_id"] != previous["version_id"]
+                            or closed["latch_etag"] != previous["etag"]
+                            or closed["latch_sha256"] != _sha(previous["row"])):
+                        raise latch.Blocked("target-held")
+                    if closed["schema"] == ROLLBACK_SCHEMA and (
+                            correlation_id != closed["successor_correlation_id"]
+                            or request_sha256 != closed["successor_request_sha256"]):
+                        raise latch.Blocked("target-held")
+            return super().reserve(correlation_id, version_id=version_id,
+                                   request_sha256=request_sha256, run_id=run_id,
+                                   run_attempt=run_attempt, now=now, **kwargs)
+        finally:
+            self._snapshot = None
+            self._now = previous_now
 
     # -- create-only terminal write ---------------------------------------------
 
@@ -491,19 +536,72 @@ class PullDispatchLatch(latch.DispatchLatch):
         return existing
 
 
+def evidence_sha256(evidence):
+    """Digest of the exact independent evidence an observer attests."""
+    return _sha(evidence)
+
+
+def evidence_attestation_payload(*, plan, operation_id, receipt_reference,
+                                 evidence):
+    """What the independent observer signs: evidence bound to one install."""
+    return {"correlation_id": plan["correlation_id"],
+            "operation_id": operation_id,
+            "receipt_sha256": receipt_reference["receipt_sha256"],
+            "evidence_sha256": evidence_sha256(evidence)}
+
+
+def verify_evidence_attestation(attestation, *, payload, pinned_keys,
+                                owner_sub, observed_at, completed_at, now,
+                                verifier=None):
+    """Authenticate who observed the deployment and when they vouched for it.
+
+    The observer is an independently pinned Ed25519 key (role ``observer``),
+    never the person who authorized the install, and the signature must come
+    after both the install finished and the observation was taken.
+    """
+    try:
+        row = dual.verify_one(
+            attestation, role="observer", purpose=PURPOSE_EVIDENCE_OBSERVER,
+            expected_payload_sha256=dual.payload_sha256(payload),
+            pinned_keys=pinned_keys, verifier=verifier, now=now)
+    except dual.ApprovalBlocked as exc:
+        raise Blocked("evidence-" + str(exc)) from None
+    if row["signer_id"] == owner_sub:
+        raise Blocked("evidence-observer-not-independent")
+    signed = dt.datetime.fromisoformat(row["signed_at"])
+    if (signed <= completed_at or signed < observed_at
+            or signed > dt.datetime.fromisoformat(_stamp(now))):
+        raise Blocked("evidence-attestation-outside-window")
+    return row
+
+
 def close(client, *, plan, approval, host, receipt_reference, reservation_pin,
-          evidence, now):
+          evidence, evidence_attestation, pinned_keys, now, verifier=None):
     """Close one pull generation as ``succeeded-verified`` or block.
 
     ``client`` must be the closeout role's S3 client. Every input pin is
-    independently supplied; nothing is taken from the newest object.
+    independently supplied; nothing is taken from the newest object. The
+    independent evidence must be observed after the install completed and be
+    attested by a pinned observer who did not authorize the install.
+
+    A closeout that already exists is re-verified against every pin but not
+    against the *current* latch: once a verified closeout released the next
+    generation the latch has legitimately moved on, and an operator who lost the
+    ledger write must still be able to project it.
     """
     stamp = _stamp(now)
-    store = PullDispatchLatch(client)
+    store = PullDispatchLatch(client, pinned_keys=pinned_keys,
+                              verifier=verifier, now=now)
     try:
         plan = admission.validate_plan(plan)
         approval_row, approval_version, _ = admission.validate_approval(approval)
         reservation = _reservation(store, plan, reservation_pin)
+        try:
+            prior = store.read_closeout(plan["correlation_id"])
+        except latch.Blocked:
+            raise Blocked("closeout-unverified") from None
+        if prior is not None and prior.get("schema") != SCHEMA:
+            raise Blocked("closeout-conflict")
         receipt, _ = _receipt_row(client, host, receipt_reference, plan,
                                   approval, approval_row["operation_id"], now)
         if receipt["state"] != "succeeded":
@@ -521,7 +619,8 @@ def close(client, *, plan, approval, host, receipt_reference, reservation_pin,
             before={"version_id": accredited["version_id_before"],
                     "etag": accredited["etag_before"]},
             after={"version_id": accredited["version_id_after"],
-                   "etag": accredited["etag_after"]})
+                   "etag": accredited["etag_after"]},
+            require_current=prior is None)
         # The host CAS precedes the receipt it publishes afterwards.
         if (_canonical_time(successor["row"]["updated_at"])
                 > _canonical_time(receipt["completed_at"])):
@@ -530,7 +629,18 @@ def close(client, *, plan, approval, host, receipt_reference, reservation_pin,
             admission.validate_evidence(evidence, plan=plan, receipt=receipt,
                                         now=admission._clock(now))
         except admission.ReceiptRejected as exc:
-            raise Blocked("evidence-" + exc.code) from None
+            code = exc.code
+            raise Blocked(code if code.startswith("evidence-")
+                          else "evidence-" + code) from None
+        verify_evidence_attestation(
+            evidence_attestation,
+            payload=evidence_attestation_payload(
+                plan=plan, operation_id=receipt["operation_id"],
+                receipt_reference=receipt_reference, evidence=evidence),
+            pinned_keys=pinned_keys, owner_sub=approval_row["owner_sub"],
+            observed_at=_canonical_time(evidence["observed_at"]),
+            completed_at=_canonical_time(receipt["completed_at"]),
+            now=now, verifier=verifier)
         record = {
             "schema": SCHEMA, "transport": TRANSPORT,
             "correlation_id": plan["correlation_id"],
@@ -640,7 +750,8 @@ def release_rollback(client, *, plan, approval, host, reservation_pin,
     release is rolled back by an ordinary new generation, not by this path.
     """
     stamp = _stamp(now)
-    store = PullDispatchLatch(client)
+    store = PullDispatchLatch(client, pinned_keys=pinned_keys,
+                              verifier=verifier, now=now)
     try:
         record = validate_rollback_release(record)
         plan = admission.validate_plan(plan)
@@ -700,6 +811,47 @@ def release_rollback(client, *, plan, approval, host, reservation_pin,
         raise Blocked(str(exc)) from None
     except admission.AdmissionError as exc:
         raise Blocked("receipt-" + exc.code) from None
+
+
+def verify_rollback_grant(store, *, predecessor_correlation_id, claim):
+    """Prove ``claim`` is the one rollback successor a signed release allows.
+
+    This is the transport/authorization proof an ordinary pull install needs
+    after a rollback release (the Gen16 extraordinary grant only exists for
+    that one succession). ``store`` must be a ``PullDispatchLatch`` holding the
+    independently pinned keys: reading the predecessor closeout verifies both
+    Ed25519 approvals again. The claim must be the *reserved* latch of exactly
+    the successor request the humans signed, one generation after the released
+    one, with no SSM command. Nothing is written and nothing is authorized
+    here; the install still needs its own signed approval, claim and receipt.
+    """
+    if (not isinstance(store, PullDispatchLatch) or store.pinned_keys is None
+            or not _hex(predecessor_correlation_id)):
+        raise Blocked("rollback-grant-unverifiable")
+    try:
+        closed = store.read_closeout(predecessor_correlation_id)
+    except latch.Blocked:
+        raise Blocked("rollback-grant-unverifiable") from None
+    if closed is None or closed.get("schema") != ROLLBACK_SCHEMA:
+        raise Blocked("rollback-grant-missing")
+    if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
+        raise Blocked("rollback-grant-claim-invalid")
+    row = claim["row"]
+    if (row.get("phase") != "reserved" or row.get("command_id") is not None
+            or row.get("execution_authorized") is not False
+            or row.get("generation") != closed["generation"] + 1
+            or row.get("correlation_id") != closed["successor_correlation_id"]
+            or row.get("request_sha256") != closed["successor_request_sha256"]
+            or row.get("correlation_id") == predecessor_correlation_id):
+        raise Blocked("rollback-grant-mismatch")
+    return {"transport": closed["transport"],
+            "predecessor_correlation_id": predecessor_correlation_id,
+            "predecessor_generation": closed["generation"],
+            "successor_correlation_id": row["correlation_id"],
+            "successor_request_sha256": row["request_sha256"],
+            "successor_generation": row["generation"],
+            "release_version_id": closed["version_id"],
+            "execution_authorized": False}
 
 
 def _listed_receipt_versions(client, host_id, operation_id):

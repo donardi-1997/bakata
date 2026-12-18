@@ -23,9 +23,18 @@ Cuando la fuente de claves es el cargador real `load_registry` (o se inyecta un
    del registro igual al anclado **y** al esperado, `updated_at` ≥ floor
    (rechazo de registro restaurado), antigüedad ≤ máximo, no del futuro, cadena
    por hash/secuencia/tiempo con la ancla previa;
-4. época: una entrega de época menor que la del trust se rechaza; una mayor
-   inicia un watermark vacío; la misma aplica el watermark por clave
-   (`sequence-replay`);
+4. época: el set de custodia queda **ligado a la época del Host que firma el
+   propietario** (la época viaja en la aprobación fresca de Control, que un
+   restore del host no puede rehacer): una entrega de época menor que la del
+   trust se rechaza (`owner-watermark-epoch-regression`) y una **mayor también**
+   (`owner-trust-stale-epoch`): registro, trust y ancla restaurados juntos son
+   mutuamente coherentes y recientes, pero no fueron instalados para la época
+   vigente. La misma época aplica el watermark por clave (`sequence-replay`).
+   Toda rotación o revocación **avanza la época** e instala un set nuevo; el
+   helper offline `owner_approval.check_trust_succession(anterior, nuevo)` exige
+   que un trust con registro/floor/edad máxima distintos tenga época estrictamente
+   mayor, que floor y época no retrocedan y que, dentro de una época, el
+   watermark solo crezca;
 5. recién entonces `verify_act(..., watermark, live=True)`.
 
 Cualquier fallo de 1-4 es **`RegistryUnavailable`**: el reclamo se rechaza y
@@ -104,11 +113,16 @@ verificador.
   conserva en el registro; firmas anteriores a la revocación conservan validez
   histórica, pero el reclamo fresco exige clave vigente (`live=True`).
 - **Revocación inmediata** (sospecha, cambio de persona o de máquina): registro
-  nuevo con `revoked_at`, trust nuevo (floor/digest) y ancla nueva; después
-  suspender la época. La revocación **no** revoca sesiones AWS vivas.
+  nuevo con `revoked_at`, trust nuevo (floor/digest) con **época avanzada**
+  (comprobado con `check_trust_succession`) y ancla nueva; Control opera ya con
+  esa época. La revocación **no** revoca sesiones AWS vivas.
 - **Rollback**: no se restaura una versión anterior del registro: se publica
-  uno nuevo. Restaurar un registro viejo es exactamente lo que el floor y el
-  digest rechazan.
+  uno nuevo. Restaurar un registro viejo es exactamente lo que el floor, el
+  digest y —para un restore completo del set— la época firmada por el
+  propietario rechazan. **Límite residual**: un restore completo dentro de la
+  *misma* época (sin que ninguna rotación la haya avanzado) sigue siendo
+  coherente; por eso toda revocación debe avanzar la época, y el ancla no puede
+  tener más de `max_anchor_age` (≤ 7 días).
 - Cambiar de PKI de AWS y de clave Ed25519 son actos distintos (D-E7).
 
 ## 4. Qué está implementado y verificado
@@ -118,6 +132,8 @@ verificador.
 | Ancla, floor, digest y watermark antes de cada claim | `OwnerAnchorGateTests` |
 | Cargador real estricto sin trust inyectado | `test_production_loader_is_strict_without_any_injected_trust` |
 | Rechazo de registro restaurado/editado/rollback | `test_restored_registry_*`, `test_registry_edited_*`, `test_registry_rollback_*` |
+| Restore completo del set de custodia de una época anterior | `test_a_restored_custody_set_from_an_older_epoch_is_refused` |
+| Sucesión de trust (época avanza si cambia el registro) | `test_trust_successor_must_advance_the_epoch_when_the_registry_changes` |
 | Sucesión del registro sin levantar revocaciones | `RegistryCeremonyTests` |
 | Vinculación host↔pines de Control en ambos sentidos | `test_binding_failures_are_specific` |
 

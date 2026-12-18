@@ -173,9 +173,43 @@ def verified_trust(registry, trust, *, operation, now):
         raise RegistryUnavailable("owner-anchor-" + str(exc)) from None
     epoch = operation["host_epoch"]
     if epoch < trust["host_epoch"]:
-        # A restored trust file or a delivery from an older epoch.
+        # A delivery from an older epoch than the custody set was written for.
         raise RegistryUnavailable("owner-watermark-epoch-regression")
-    return dict(trust["watermark"]) if epoch == trust["host_epoch"] else {}
+    if epoch > trust["host_epoch"]:
+        # The owner-signed approval (fresh, from Control) names an epoch the
+        # custody set was not installed for. A full restore of registry, trust
+        # and anchor is self-consistent, so only this externally supplied
+        # epoch can expose it: every rotation/revocation advances the epoch
+        # and installs a new set (``check_trust_succession``).
+        raise RegistryUnavailable("owner-trust-stale-epoch")
+    return dict(trust["watermark"])
+
+
+def check_trust_succession(previous_raw, new_raw):
+    """Offline ceremony check that a new trust file really succeeds the old.
+
+    A changed registry digest or a lowered floor can never keep the epoch: that
+    is what makes a restored older custody set detectable. Within one epoch
+    the watermark may only grow. Raises ``ed25519.Invalid``.
+    """
+    try:
+        previous, new = parse_trust(previous_raw), parse_trust(new_raw)
+    except RegistryUnavailable:
+        raise ed25519.Invalid("invalid-owner-trust") from None
+    if (new["host_epoch"] < previous["host_epoch"]
+            or new["registry_updated_at_floor"]
+            < previous["registry_updated_at_floor"]):
+        raise ed25519.Invalid("trust-regression")
+    changed = (new["registry_sha256"] != previous["registry_sha256"]
+               or new["registry_updated_at_floor"]
+               != previous["registry_updated_at_floor"]
+               or new["max_anchor_age"] != previous["max_anchor_age"])
+    if changed and new["host_epoch"] <= previous["host_epoch"]:
+        raise ed25519.Invalid("trust-epoch-not-advanced")
+    if new["host_epoch"] == previous["host_epoch"]:
+        for key_id, sequence in previous["watermark"].items():
+            if new["watermark"].get(key_id, 0) < sequence:
+                raise ed25519.Invalid("trust-watermark-regression")
 
 
 def verify(raw, operation, *, destination, load_keys, now, load_trust=None):
