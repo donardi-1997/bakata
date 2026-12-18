@@ -71,14 +71,23 @@ def plan(state, *, max_per_agent=MAX_PER_AGENT, max_global=MAX_GLOBAL):
 
 def serve(root, *, state, launch, stop, passes, sleep,
           max_per_agent=MAX_PER_AGENT, max_global=MAX_GLOBAL,
-          interval=INTERVAL_SECONDS):
+          interval=INTERVAL_SECONDS, prepare=None, publish=None, record=None):
     """Run bounded passes of admission + launch.
 
     ``stop()`` is checked before every pass and before every launch (a stop
     takes effect immediately). ``state()`` is re-read every pass, so
     concurrency is dynamic. A request id launched once is never launched
     again in this run (idempotency); ``launch`` returns True when the launch
-    was accepted. Returns a bounded summary.
+    was accepted.
+
+    Optional per-pass hooks integrate the existing Worker stages without a
+    second scheduler: ``prepare()`` runs before admission (remote discovery/
+    import), ``publish(prepared)`` runs every pass independently of agent
+    execution (reply review/publication; it receives the value returned by
+    ``prepare``) and ``record(report)`` receives one bounded report per pass.
+    A hook failure is isolated in that pass report; it never aborts the loop.
+
+    Returns a bounded summary.
     """
     _int(passes, 1, MAX_PASSES)
     _int(interval, 1, 3600)
@@ -86,6 +95,10 @@ def serve(root, *, state, launch, stop, passes, sleep,
                                  ("stop", stop), ("sleep", sleep)):
         if not callable(callable_value):
             raise ValueError("Scheduler dependency must be callable: " + name)
+    for name, callable_value in (("prepare", prepare), ("publish", publish),
+                                 ("record", record)):
+        if callable_value is not None and not callable(callable_value):
+            raise ValueError("Scheduler hook must be callable: " + name)
     from concurrent.futures import ThreadPoolExecutor
 
     def guarded(item):
@@ -96,10 +109,13 @@ def serve(root, *, state, launch, stop, passes, sleep,
 
     launched = []
     errors = []
+    stage_errors = []
     seen = set()
     in_flight = {}
     passes_run = 0
     stopped = False
+    ever_active = set()
+    active_max = 0
 
     def collect(future):
         item, accepted, error = future.result()
@@ -108,9 +124,15 @@ def serve(root, *, state, launch, stop, passes, sleep,
             errors.append({"agent": item["agent"],
                            "request_id": item["request_id"],
                            "error": error})
-        elif accepted:
+            return {"request": item["request_id"], "agent": item["agent"],
+                    "error_type": error}
+        if accepted:
             seen.add(item["request_id"])
             launched.append(dict(item))
+            return {"request": item["request_id"], "agent": item["agent"],
+                    "dispatch": "accepted"}
+        return {"request": item["request_id"], "agent": item["agent"],
+                "dispatch": "not-accepted"}
 
     # One persistent pool for the whole run: new requests are admitted while
     # previous executions are still alive (never a batch barrier).
@@ -119,11 +141,20 @@ def serve(root, *, state, launch, stop, passes, sleep,
             if stop():
                 stopped = True
                 break
+            completed = []
             for future in list(in_flight):
                 if future.done():
-                    collect(future)
+                    completed.append(collect(future))
+            pass_errors = []
+            prepared = None
+            if prepare is not None:
+                try:
+                    prepared = prepare()
+                except Exception as exc:  # discovery failure never aborts the loop
+                    pass_errors.append({"stage": "prepare", "error": type(exc).__name__})
             current = state()
             admitted = plan(current, max_per_agent=max_per_agent, max_global=max_global)
+            submitted = []
             for item in admitted["launch"]:
                 if stop():
                     stopped = True
@@ -135,7 +166,52 @@ def serve(root, *, state, launch, stop, passes, sleep,
                 if len(in_flight) >= max_global:
                     break
                 in_flight[pool.submit(guarded, item)] = item
+                submitted.append(dict(item))
+            published = []
+            if publish is not None:
+                try:
+                    outcome = publish(prepared)
+                    if isinstance(outcome, dict) and isinstance(outcome.get("results"), list):
+                        published = [entry for entry in outcome["results"]
+                                     if isinstance(entry, dict)]
+                except Exception as exc:  # publication is independent and isolated
+                    pass_errors.append({"stage": "publish", "error": type(exc).__name__})
             passes_run += 1
+            active = sorted({pending["agent"] for pending in in_flight.values()})
+            ever_active.update(active)
+            active_max = max(active_max, len(active))
+            counters = {
+                "pass": passes_run,
+                "queued": sum(len(entry["queue"]) for entry in current.values()),
+                "available": sum(1 for entry in current.values() if entry["available"]),
+                "admitted": len(admitted["launch"]),
+                "submitted": len(submitted),
+                "completed": len(completed),
+                "accepted": sum(1 for entry in completed
+                                if entry.get("dispatch") == "accepted"),
+                "active": len(active),
+                "errors": len(pass_errors) + sum(1 for entry in completed
+                                                if "error_type" in entry),
+            }
+            report = {
+                "status": "stopped" if stopped else "pass-complete",
+                "pass": passes_run,
+                "scan": prepared if isinstance(prepared, dict) else {"results": []},
+                "results": (completed + [
+                    {"request": item["request_id"], "agent": item["agent"],
+                     "dispatch": "submitted"} for item in submitted] + published)[:200],
+                "launched": submitted[:200],
+                "errors": (pass_errors + [entry for entry in completed
+                                          if "error_type" in entry])[:200],
+                "active": active[:20],
+                "counters": counters,
+            }
+            if record is not None:
+                try:
+                    record(report)
+                except Exception as exc:  # a failed snapshot never aborts the loop
+                    pass_errors.append({"stage": "record", "error": type(exc).__name__})
+            stage_errors.extend(pass_errors)
             if stopped or index + 1 == passes:
                 break
             sleep(interval)
@@ -143,7 +219,11 @@ def serve(root, *, state, launch, stop, passes, sleep,
             collect(future)
     return {"status": "stopped" if stopped else "bounded",
             "passes": passes_run, "launched": launched,
-            "launched_count": len(launched), "errors": errors}
+            "launched_count": len(launched), "errors": errors,
+            "active": sorted(ever_active), "active_count": len(ever_active),
+            "counters": {"passes": passes_run, "launched": len(launched),
+                         "errors": len(errors), "active_max": active_max},
+            "stage_errors": stage_errors[:200]}
 
 
 def load_session_routes(root):
@@ -204,17 +284,20 @@ def worker_launcher(root, *, cli, session_routes, dispatch=None):
     return launch
 
 
-def worker_state(root, *, running=None):
+def worker_state(root, *, running=None, in_flight=None):
     """Per-agent scheduler state from the real BAB mailboxes.
 
     ``queue`` holds the pending (unacked) A0 request ids per agent, in
-    deterministic order; ``running`` defaults to zero because a synchronous
-    worker cannot have two executions in flight in the same process, and an
-    operator may pass known in-flight counts. Unreadable mailboxes are
-    reported as unavailable instead of silently empty.
+    deterministic order, excluding requests that already have a dispatch
+    intent (``bbr-dispatch/<request_id>.json``) or that are in flight (the
+    caller passes their ids). ``running`` defaults to zero because a
+    synchronous worker cannot have two executions in flight in the same
+    process, and an operator may pass known in-flight counts. Unreadable
+    mailboxes are reported as unavailable instead of silently empty.
     """
     import bab
     import bbr
+    from pathlib import Path
 
     if running is None:
         running = {}
@@ -222,6 +305,13 @@ def worker_state(root, *, running=None):
             not isinstance(agent, str) or type(count) is not int or count < 0
             for agent, count in running.items()):
         raise ValueError("Invalid running map")
+    if in_flight is None:
+        in_flight = ()
+    if (not isinstance(in_flight, (set, frozenset, list, tuple))
+            or any(not isinstance(item, str) or not item for item in in_flight)):
+        raise ValueError("Invalid in-flight set")
+    in_flight = set(in_flight)
+    dispatch_dir = Path(root) / "bbr-dispatch"
     state = {}
     for agent in sorted(bbr.REMOTE_AGENTS):
         try:
@@ -233,26 +323,60 @@ def worker_state(root, *, running=None):
         queue = sorted(
             message["id"] for message in messages
             if isinstance(message, dict) and message.get("type") == "request"
-            and message.get("sender") == "A0" and isinstance(message.get("id"), str))
+            and message.get("sender") == "A0" and isinstance(message.get("id"), str)
+            and message["id"] not in in_flight
+            and not (dispatch_dir / (message["id"] + ".json")).is_file())
         state[agent] = {"running": running.get(agent, 0), "available": True, "queue": queue}
     return state
 
 
 def serve_worker(root, *, launcher, stop, passes, sleep,
                  running=None, max_per_agent=MAX_PER_AGENT,
-                 max_global=MAX_GLOBAL, interval=INTERVAL_SECONDS):
+                 max_global=MAX_GLOBAL, interval=INTERVAL_SECONDS,
+                 prepare=None, publish=None, record=None):
     """Continuous dispatch over the real bus with an injected launcher.
 
     ``launcher(agent, request_id) -> bool`` performs the actual dispatch
     (e.g. the BBR worker cycle) elsewhere; this function only decides and
-    enforces caps, safe stop and idempotency. Export/publish independence is
-    preserved because launches never publish.
+    enforces caps, safe stop and idempotency. Requests already dispatched or
+    in flight are excluded from the queue, and in-flight executions count as
+    running, so the same agent is never admitted twice. Export/publish
+    independence is preserved because launches never publish and ``publish``
+    runs on its own every pass (see ``serve``).
     """
+    import threading
+
+    lock = threading.Lock()
+    in_flight = {}
+
+    def tracked_launch(agent, request_id):
+        with lock:
+            in_flight[request_id] = agent
+        try:
+            return launcher(agent, request_id)
+        finally:
+            with lock:
+                in_flight.pop(request_id, None)
+
+    def current_state():
+        with lock:
+            pending = dict(in_flight)
+        base = running() if callable(running) else running
+        if base is None:
+            base = {}
+        if not isinstance(base, dict):
+            raise ValueError("Invalid running map")
+        counts = dict(base)
+        for agent in pending.values():
+            counts[agent] = counts.get(agent, 0) + 1
+        return worker_state(root, running=counts, in_flight=set(pending))
+
     return serve(
         root,
-        state=lambda: worker_state(root, running=running() if callable(running) else running),
-        launch=launcher, stop=stop, passes=passes, sleep=sleep,
-        max_per_agent=max_per_agent, max_global=max_global, interval=interval)
+        state=current_state,
+        launch=tracked_launch, stop=stop, passes=passes, sleep=sleep,
+        max_per_agent=max_per_agent, max_global=max_global, interval=interval,
+        prepare=prepare, publish=publish, record=record)
 
 
 def main():

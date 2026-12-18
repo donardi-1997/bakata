@@ -1,10 +1,15 @@
 # BBR MVP: Windows scheduled worker (registration is explicit).
-[CmdletBinding(SupportsShouldProcess)]
+[CmdletBinding(SupportsShouldProcess, DefaultParameterSetName = 'Single')]
 param(
     [Parameter(Mandatory)][string]$Root,
     [Parameter(Mandatory)][string]$Python,
-    [Parameter(Mandatory)][string]$Session,
-    [Parameter(Mandatory)][string]$Model,
+    [Parameter(Mandatory, ParameterSetName = 'Single')]
+    [Parameter(ParameterSetName = 'Continuous')]
+    [string]$Session,
+    [Parameter(Mandatory, ParameterSetName = 'Single')]
+    [Parameter(ParameterSetName = 'Continuous')]
+    [string]$Model,
+    [Parameter(ParameterSetName = 'Continuous')][switch]$Continuous,
     [switch]$EnableDispatch,
     [switch]$PublishStructured,
     [switch]$Replace,
@@ -18,13 +23,24 @@ foreach ($p in @($Root,$Python,$worker,$cli)) {
         throw 'Invalid local path'
     }
 }
-if ($Session -notmatch '^ses_[A-Za-z0-9]+$' -or $Model -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(#[A-Za-z0-9_.-]+)?$') {
+if ($Continuous) {
+    if ($PSBoundParameters.ContainsKey('Session') -or $PSBoundParameters.ContainsKey('Model')) {
+        throw 'Continuous mode uses per-agent routes from bbr-sessions.json: remove -Session and -Model'
+    }
+    if (-not $EnableDispatch) {
+        throw 'Continuous mode requires -EnableDispatch'
+    }
+} elseif ($Session -notmatch '^ses_[A-Za-z0-9]+$' -or $Model -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(#[A-Za-z0-9_.-]+)?$') {
     throw 'Invalid session or model'
 }
 $name = 'Bakata-BBR-MVP'
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-$workerArgs = '--root "{0}" --cli "{1}" --session "{2}" --model "{3}" --apply-import' -f $Root,$cli,$Session,$Model
-if ($EnableDispatch) { $workerArgs += ' --enable-dispatch' }
+if ($Continuous) {
+    $workerArgs = '--root "{0}" --cli "{1}" --apply-import --enable-dispatch --continuous' -f $Root,$cli
+} else {
+    $workerArgs = '--root "{0}" --cli "{1}" --session "{2}" --model "{3}" --apply-import' -f $Root,$cli,$Session,$Model
+    if ($EnableDispatch) { $workerArgs += ' --enable-dispatch' }
+}
 if ($PublishStructured) { $workerArgs += ' --publish-structured' }
 $action = New-ScheduledTaskAction -Execute $Python -Argument ('"{0}" {1}' -f $worker,$workerArgs) -WorkingDirectory $PSScriptRoot
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user

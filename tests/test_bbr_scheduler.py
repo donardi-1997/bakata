@@ -1,16 +1,38 @@
 """Scheduler core: bounded admission, safe stop, dynamic state, idempotency."""
+import json
 import sys
 import tempfile
+import threading
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import bab  # noqa: E402
 import bbr_scheduler as scheduler  # noqa: E402
+import bbr_worker  # noqa: E402
 
 REQ_A2 = "11111111-1111-4111-8111-111111111111"
 REQ_A4 = "22222222-2222-4222-8222-222222222222"
+REQ_A5 = "55555555-5555-4555-8555-555555555555"
+
+
+def deliver_message(root, request_id, recipient, *, mtype="request", sender="A0",
+                    references=(), content="Synthetic"):
+    message = {
+        "schema": bab.MESSAGE_SCHEMA, "id": request_id,
+        "correlation_id": request_id,
+        "sender": sender,
+        "recipient": recipient,
+        "timestamp": "2026-12-17T12:00:00Z",
+        "type": mtype, "subject": "Synthetic", "content": content,
+        "priority": "normal", "references": list(references),
+    }
+    bab.validate_message(message)
+    bab.publish_json(
+        bab.inbox_dir(root, recipient) / bab.message_filename(message), message)
+    return message
 
 
 def entry(running=0, available=True, queue=()):
@@ -126,9 +148,112 @@ class ServeTests(unittest.TestCase):
 
     def test_dependencies_and_bounds_are_strict(self):
         for kwargs in ({"passes": 0}, {"passes": True}, {"interval": 0},
-                       {"state": None}, {"launch": "x"}, {"stop": 1}, {"sleep": None}):
+                       {"state": None}, {"launch": "x"}, {"stop": 1}, {"sleep": None},
+                       {"prepare": 1}, {"publish": "x"}, {"record": 2}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 self.serve(**kwargs)
+
+
+class ServeHookTests(unittest.TestCase):
+    """Per-pass import, independent publication and bounded recording."""
+
+    def idle_state(self):
+        return {"A1": entry(), "A2": entry()}
+
+    def serve(self, **kwargs):
+        options = {"state": self.idle_state, "launch": lambda agent, rid: True,
+                   "stop": lambda: False, "passes": 1,
+                   "sleep": lambda seconds: None}
+        options.update(kwargs)
+        return scheduler.serve("root", **options)
+
+    def test_prepare_runs_once_per_pass_before_admission(self):
+        order = []
+
+        def prepare():
+            order.append("prepare")
+            return {"status": "scan-complete", "results": []}
+
+        def state():
+            order.append("state")
+            return self.idle_state()
+
+        self.serve(passes=2, prepare=prepare, state=state)
+        self.assertEqual(order, ["prepare", "state", "prepare", "state"])
+
+    def test_prepare_error_is_isolated_in_the_pass_report(self):
+        reports = []
+        calls = {"n": 0}
+
+        def prepare():
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("synthetic discovery failure")
+            return {"status": "scan-complete",
+                    "results": [{"id": REQ_A2, "agent": "A2", "status": "imported"}]}
+
+        result = self.serve(passes=3, prepare=prepare, record=reports.append)
+        self.assertEqual(result["passes"], 3)
+        self.assertEqual(len(reports), 3)
+        self.assertEqual([report["errors"] for report in reports],
+                         [[], [{"stage": "prepare", "error": "RuntimeError"}], []])
+        self.assertEqual(reports[0]["scan"]["results"],
+                         [{"id": REQ_A2, "agent": "A2", "status": "imported"}])
+        self.assertEqual(result["stage_errors"],
+                         [{"stage": "prepare", "error": "RuntimeError"}])
+
+    def test_publish_runs_each_pass_without_active_agents(self):
+        calls = []
+        prepared = {"status": "scan-complete", "results": []}
+
+        def publish(scan):
+            calls.append(scan)
+            return {"status": "publication-complete",
+                    "results": [{"request": REQ_A2, "export": "published"}]}
+
+        result = self.serve(passes=2, prepare=lambda: prepared, publish=publish)
+        self.assertEqual(calls, [prepared, prepared])
+        self.assertEqual(result["launched"], [])
+        self.assertEqual(result["active"], [])
+
+    def test_publish_error_is_isolated(self):
+        reports = []
+
+        def publish(scan):
+            raise OSError("synthetic publication failure")
+
+        result = self.serve(passes=2, publish=publish, record=reports.append)
+        self.assertEqual(result["passes"], 2)
+        self.assertEqual([report["errors"] for report in reports],
+                         [[{"stage": "publish", "error": "OSError"}]] * 2)
+
+    def test_record_receives_one_bounded_report_per_pass(self):
+        reports = []
+        self.serve(passes=2, record=reports.append)
+        self.assertEqual([report["pass"] for report in reports], [1, 2])
+        for report in reports:
+            self.assertEqual(report["status"], "pass-complete")
+            for key in ("scan", "results", "launched", "errors", "active", "counters"):
+                self.assertIn(key, report)
+
+    def test_record_error_is_isolated(self):
+        def record(report):
+            raise OSError("synthetic record failure")
+
+        result = self.serve(passes=2, record=record)
+        self.assertEqual(result["passes"], 2)
+        self.assertEqual(result["stage_errors"],
+                         [{"stage": "record", "error": "OSError"}] * 2)
+
+    def test_summary_counts_active_agents_not_all_registered(self):
+        state = {agent: entry(queue=[agent + "-req"] if agent in ("A2", "A4") else [])
+                 for agent in ("A1", "A2", "A3", "A4", "A5")}
+        reports = []
+        result = self.serve(passes=1, state=lambda: state, record=reports.append)
+        self.assertEqual(reports[0]["active"], ["A2", "A4"])
+        self.assertEqual(reports[0]["counters"]["active"], 2)
+        self.assertEqual(result["active"], ["A2", "A4"])
+        self.assertEqual(result["active_count"], 2)
 
 
 class WorkerIntegrationTests(unittest.TestCase):
@@ -139,18 +264,10 @@ class WorkerIntegrationTests(unittest.TestCase):
         bab.init_bus(self.root, agents=["A0", "A2", "A4", "A5"])
 
     def deliver(self, request_id, recipient, mtype="request"):
-        message = {
-            "schema": bab.MESSAGE_SCHEMA, "id": request_id,
-            "correlation_id": request_id,
-            "sender": "A0" if mtype == "request" else "A2",
-            "recipient": recipient if mtype == "request" else "A0",
-            "timestamp": "2026-12-17T12:00:00Z",
-            "type": mtype, "subject": "Synthetic", "content": "Synthetic",
-            "priority": "normal", "references": [],
-        }
-        bab.validate_message(message)
-        bab.publish_json(
-            bab.inbox_dir(self.root, recipient) / bab.message_filename(message), message)
+        if mtype == "request":
+            deliver_message(self.root, request_id, recipient)
+        else:
+            deliver_message(self.root, request_id, "A0", mtype=mtype, sender="A2")
 
     def test_state_reads_queued_requests_per_agent(self):
         self.deliver(REQ_A2, "A2")
@@ -165,6 +282,24 @@ class WorkerIntegrationTests(unittest.TestCase):
         for bad in ({"A2": -1}, {"A2": True}, {"A2": "1"}, []):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 scheduler.worker_state(self.root, running=bad)
+
+    def test_state_excludes_dispatched_and_in_flight_requests(self):
+        self.deliver(REQ_A2, "A2")
+        self.deliver(REQ_A4, "A4")
+        (self.root / "bbr-dispatch").mkdir()
+        (self.root / "bbr-dispatch" / (REQ_A2 + ".json")).write_text(
+            "{}", encoding="utf-8")
+        state = scheduler.worker_state(self.root, in_flight={REQ_A4})
+        self.assertEqual(state["A2"]["queue"], [])
+        self.assertEqual(state["A4"]["queue"], [])
+        self.assertEqual(scheduler.worker_state(self.root)["A4"]["queue"], [REQ_A4])
+        (self.root / "bbr-dispatch" / (REQ_A2 + ".json")).unlink()
+        self.assertEqual(scheduler.worker_state(self.root)["A2"]["queue"], [REQ_A2])
+
+    def test_in_flight_set_is_validated(self):
+        for bad in ({"A2": 1}, [1], "request", {""}, [None]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                scheduler.worker_state(self.root, in_flight=bad)
 
     def test_serve_worker_dispatches_free_agents_once(self):
         self.deliver(REQ_A2, "A2")
@@ -363,6 +498,150 @@ class WorkerIntegrationTests(unittest.TestCase):
         self.assertEqual(launches, [])
 
 
+class ServeWorkerInFlightTests(unittest.TestCase):
+    def test_same_agent_is_not_admitted_twice_while_in_flight(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bab.init_bus(root, agents=["A0", "A4"])
+            deliver_message(root, REQ_A4, "A4")
+            deliver_message(root, REQ_A5, "A4")  # second order for the same agent
+            started = threading.Event()
+            release = threading.Event()
+            passes_done = threading.Event()
+            calls = []
+            sleeps = []
+
+            def launcher(agent, request_id):
+                calls.append(request_id)
+                started.set()
+                release.wait(10)
+                return True
+
+            def sleep(seconds):
+                sleeps.append(seconds)
+                if len(sleeps) >= 2:  # admission of passes 1 and 2 already ran
+                    passes_done.set()
+
+            thread = threading.Thread(target=lambda: scheduler.serve_worker(
+                root, launcher=launcher, stop=lambda: False, passes=3,
+                sleep=sleep))
+            thread.start()
+            try:
+                self.assertTrue(started.wait(10))
+                self.assertTrue(passes_done.wait(10))
+                # While the first execution is in flight, the second order of
+                # the same agent must not be admitted.
+                self.assertEqual(calls, [REQ_A4])
+            finally:
+                release.set()
+                thread.join(20)
+            self.assertFalse(thread.is_alive())
+
+
+class PublicationPassTests(unittest.TestCase):
+    """The existing reply review path runs with no agent execution at all."""
+
+    REPLY = "33333333-3333-4333-8333-333333333333"
+    POLICY = {"repository": "owner/repo", "repository_id": 1,
+              "author_id": 2, "publisher_id": 2}
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        bab.init_bus(self.root, agents=["A0", "A2"])
+        deliver_message(self.root, REQ_A2, "A2")
+        deliver_message(self.root, self.REPLY, "A0", mtype="response",
+                        sender="A2", references=[REQ_A2])
+
+    def run_pass(self, scan, **kwargs):
+        calls = []
+
+        def publish(root, **options):
+            calls.append(options)
+            return {"status": "published"}
+
+        with patch.object(bbr_worker.bbr_identity, "load_policy",
+                          return_value=self.POLICY), \
+             patch.object(bbr_worker.bbr_publish, "preview",
+                          return_value={"sha256": "digest"}), \
+             patch.object(bbr_worker.bbr_publish, "publish", side_effect=publish):
+            result = bbr_worker.publication_pass(self.root, scan=scan, **kwargs)
+        return result, calls
+
+    def test_compact_reply_publishes_without_agents(self):
+        scan = {"results": [{"id": REQ_A2, "agent": "A2", "issue": 7,
+                             "status": "already-imported"}]}
+        result, calls = self.run_pass(scan, publish_structured=True)
+        self.assertEqual(result["status"], "publication-complete")
+        self.assertEqual(result["results"],
+                         [{"request": REQ_A2, "reply": self.REPLY,
+                           "export": "published", "sha256": "digest"}])
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0]["apply"])
+        self.assertTrue(calls[0]["structured"])
+        self.assertEqual(calls[0]["issue_number"], 7)
+
+    def test_full_text_reply_waits_for_exact_approval(self):
+        scan = {"results": [{"id": REQ_A2, "agent": "A2", "issue": 7,
+                             "status": "already-imported"}]}
+        _result, calls = self.run_pass(scan)
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(calls[0]["apply"])
+        self.assertFalse(calls[0]["structured"])
+        (self.root / "bbr-approved").mkdir()
+        (self.root / "bbr-approved" / (self.REPLY + ".sha256")).write_text(
+            "digest\n", encoding="ascii")
+        _result, calls = self.run_pass(scan, publish_reviewed=True)
+        self.assertTrue(calls[0]["apply"])
+
+
+class WorkerLastRecordTests(unittest.TestCase):
+    def test_record_cycle_persists_bounded_pass_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bbr_worker.record_cycle(root, {
+                "status": "pass-complete", "pass": 3,
+                "scan": {"results": [{"issue": 1, "id": REQ_A2, "agent": "A2",
+                                      "status": "imported"}]},
+                "results": [{"request": REQ_A2, "agent": "A2",
+                             "dispatch": "submitted"}],
+                "launched": [{"request": REQ_A2, "agent": "A2",
+                              "dispatch": "submitted"}],
+                "errors": [{"stage": "prepare", "error": "RuntimeError"}],
+                "active": ["A2"],
+                "counters": {"queued": 1, "active": 1},
+            })
+            snapshot = json.loads(
+                (root / "bbr-worker-last.json").read_text(encoding="utf-8"))
+            self.assertEqual(snapshot["status"], "pass-complete")
+            self.assertEqual(snapshot["pass"], 3)
+            self.assertEqual(snapshot["launched"],
+                             [{"request": REQ_A2, "agent": "A2",
+                               "dispatch": "submitted"}])
+            self.assertEqual(snapshot["errors"],
+                             [{"stage": "prepare", "error": "RuntimeError"}])
+            self.assertEqual(snapshot["counters"], {"active": 1, "queued": 1})
+            self.assertEqual(snapshot["active"], ["A2"])
+
+    def test_serve_records_last_json_each_pass(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            snapshots = []
+
+            def record(report):
+                bbr_worker.record_cycle(root, report)
+                snapshots.append(json.loads(
+                    (root / "bbr-worker-last.json").read_text(encoding="utf-8")))
+
+            scheduler.serve(
+                root, state=lambda: {"A1": entry()},
+                launch=lambda agent, rid: True, stop=lambda: False,
+                passes=2, sleep=lambda seconds: None, record=record)
+            self.assertEqual([snapshot["pass"] for snapshot in snapshots], [1, 2])
+            self.assertTrue(all("counters" in snapshot for snapshot in snapshots))
+
+
 class ContinuousEntrypointTests(unittest.TestCase):
     """bbr_worker.main --continuous: argument gates and fail-closed blocked."""
 
@@ -402,6 +681,29 @@ class ContinuousEntrypointTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('"status": "blocked"', out)
         self.assertIn('"error": "ValueError"', out)
+
+    def test_continuous_wires_import_publication_and_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            captured = {}
+
+            def fake_serve(root, **kwargs):
+                captured.update(kwargs)
+                return {"status": "bounded"}
+
+            with patch.object(scheduler, "load_session_routes",
+                              return_value={"A2": ("ses_a2", "opencode/model-free")}), \
+                 patch.object(scheduler, "serve_worker", side_effect=fake_serve):
+                code, out = self.run_main(["--root", tmp, "--cli", "cli", "--continuous",
+                                           "--apply-import", "--enable-dispatch"])
+            self.assertEqual(code, 0)
+            self.assertIn('"status": "bounded"', out)
+            for hook in ("prepare", "publish", "record"):
+                self.assertTrue(callable(captured[hook]), hook)
+            captured["record"]({"status": "pass-complete", "pass": 1,
+                                "scan": {"results": []}, "results": [],
+                                "launched": [], "errors": [], "active": [],
+                                "counters": {"passes": 1}})
+            self.assertTrue((Path(tmp) / "bbr-worker-last.json").is_file())
 
 
 if __name__ == "__main__":

@@ -43,21 +43,20 @@ def session_route(root, agent, session, model):
     return (route["session"], route["model"]) if route else None
 
 
-def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, publish_status=False, publish_reviewed=False, publish_structured=False, export_only=False):
-    root = bab.validate_root(bbr_fs.check_tree(Path(root)))
-    if (root / "bbr.stop").exists():
-        return {"status": "stopped"}
-    policy = bbr_identity.load_policy(root)
-    scan = bbr_discover.discover(root, apply=apply)
-    if scan["status"] != "scan-complete":
-        return scan
-    results = []
-    pending = []
-    selected = set()
-    if not apply:
-        return {"status": "cycle-complete", "scan": scan, "results": results}
-    # Imported requests retain reply custody after their dispatch TTL expires.
-    items = list(scan["results"])
+def _request_replies(root, rid, agent):
+    """A0-mailbox replies to one request, including acked messages."""
+    messages, invalid = bab.read_inbox(root, "A0", include_acked=True)
+    if invalid:
+        raise ValueError("invalid A0 mailbox")
+    return [m for m in messages if m["sender"] == agent
+            and m["recipient"] == "A0" and m["type"] in ("response", "blocker", "handoff")
+            and rid in m["references"]]
+
+
+def _collect_items(root, scan, policy):
+    """Imported requests plus reply-only receipts retained after dispatch TTL."""
+    raw = scan.get("results") if isinstance(scan, dict) else None
+    items = [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
     known = {item.get("id") for item in items}
     receipts = root / "bbr-receipts"
     if receipts.is_dir():
@@ -85,6 +84,68 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
                         break
             except (ValueError, OSError, KeyError, TypeError):
                 continue
+    return items
+
+
+def _publish_reply(root, item, reply, *, policy, publish_status,
+                   publish_reviewed, publish_structured):
+    """Review (and only with approval publish) one reply.
+
+    Returns a bounded result entry, or None when a stop was requested.
+    """
+    rid = item["id"]
+    reply_id = reply["id"]
+    intent = root / "bbr-exports" / (reply_id + ".json")
+    if intent.exists():
+        return {"request": rid, "reply": reply_id, "export": "existing-intent"}
+    structured = False
+    if publish_structured:
+        try:
+            reviewed = bbr_publish.preview(root, rid, reply_id, structured=True)
+            structured = True
+        except ValueError:
+            pass
+    if not structured:
+        try:
+            reviewed = bbr_publish.preview(root, rid, reply_id, full_text=True)
+        except ValueError:
+            return {"request": rid, "reply": reply_id, "export": "review-blocked"}
+    approved = structured
+    if publish_reviewed and not structured:
+        approval = bbr_fs.check_path(root / "bbr-approved" / (reply_id + ".sha256"))
+        if approval.is_file() and approval.stat().st_size <= 66:
+            approved = approval.read_text(encoding="ascii").strip() == reviewed["sha256"]
+    if publish_status and not approved:
+        return {"request": rid, "reply": reply_id, "export": "review-required",
+                "sha256": reviewed["sha256"]}
+    if (root / "bbr.stop").exists():
+        return None
+    result = bbr_publish.publish(
+        root, repository=policy["repository"], repository_id=policy["repository_id"],
+        author_id=policy["author_id"], publisher_id=policy["publisher_id"],
+        issue_number=item["issue"], request_id=rid, reply_id=reply_id,
+        approved_sha256=reviewed["sha256"], now=datetime.now(timezone.utc),
+        apply=approved, full_text=not structured, structured=structured)
+    # Publish only an independently approved exact digest.
+    return {"request": rid, "reply": reply_id, "export": result["status"],
+            "sha256": reviewed["sha256"]}
+
+
+def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, publish_status=False, publish_reviewed=False, publish_structured=False, export_only=False):
+    root = bab.validate_root(bbr_fs.check_tree(Path(root)))
+    if (root / "bbr.stop").exists():
+        return {"status": "stopped"}
+    policy = bbr_identity.load_policy(root)
+    scan = bbr_discover.discover(root, apply=apply)
+    if scan["status"] != "scan-complete":
+        return scan
+    results = []
+    pending = []
+    selected = set()
+    if not apply:
+        return {"status": "cycle-complete", "scan": scan, "results": results}
+    # Imported requests retain reply custody after their dispatch TTL expires.
+    items = _collect_items(root, scan, policy)
     for item in items:
         if (root / "bbr.stop").exists():
             break
@@ -92,12 +153,7 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
             continue
         rid = item["id"]
         agent = item["agent"]
-        messages, invalid = bab.read_inbox(root, "A0", include_acked=True)
-        if invalid:
-            raise ValueError("invalid A0 mailbox")
-        replies = [m for m in messages if m["sender"] == agent
-                   and m["recipient"] == "A0" and m["type"] in ("response", "blocker", "handoff")
-                   and rid in m["references"]]
+        replies = _request_replies(root, rid, agent)
         if not replies:
             if export_only or item["status"] == "reply-only":
                 continue
@@ -121,44 +177,12 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
         for reply in replies:
             if (root / "bbr.stop").exists():
                 break
-            reply_id = reply["id"]
-            intent = root / "bbr-exports" / (reply_id + ".json")
-            if intent.exists():
-                results.append({"request": rid, "reply": reply_id, "export": "existing-intent"})
-                continue
-            structured = False
-            if publish_structured:
-                try:
-                    reviewed = bbr_publish.preview(root, rid, reply_id, structured=True)
-                    structured = True
-                except ValueError:
-                    pass
-            if not structured:
-                try:
-                    reviewed = bbr_publish.preview(root, rid, reply_id, full_text=True)
-                except ValueError:
-                    results.append({"request": rid, "reply": reply_id, "export": "review-blocked"})
-                    continue
-            approved = structured
-            if publish_reviewed and not structured:
-                approval = bbr_fs.check_path(root / "bbr-approved" / (reply_id + ".sha256"))
-                if approval.is_file() and approval.stat().st_size <= 66:
-                    approved = approval.read_text(encoding="ascii").strip() == reviewed["sha256"]
-            if publish_status and not approved:
-                results.append({"request": rid, "reply": reply_id, "export": "review-required",
-                                "sha256": reviewed["sha256"]})
-                continue
-            if (root / "bbr.stop").exists():
-                break
-            result = bbr_publish.publish(
-                root, repository=policy["repository"], repository_id=policy["repository_id"],
-                author_id=policy["author_id"], publisher_id=policy["publisher_id"],
-                issue_number=item["issue"], request_id=rid, reply_id=reply_id,
-                approved_sha256=reviewed["sha256"], now=datetime.now(timezone.utc),
-                apply=approved, full_text=not structured, structured=structured)
-            # Publish only an independently approved exact digest.
-            results.append({"request": rid, "reply": reply_id, "export": result["status"],
-                            "sha256": reviewed["sha256"]})
+            outcome = _publish_reply(
+                root, item, reply, policy=policy, publish_status=publish_status,
+                publish_reviewed=publish_reviewed,
+                publish_structured=publish_structured)
+            if outcome is not None:
+                results.append(outcome)
     def run_dispatch(job):
         rid, agent, route = job
         try:
@@ -195,6 +219,38 @@ def cycle(root, *, cli, session, model, apply=False, dispatch_enabled=False, pub
     return {"status": "cycle-complete", "scan": scan, "results": results}
 
 
+def publication_pass(root, *, scan=None, publish_status=False,
+                      publish_reviewed=False, publish_structured=False):
+    """Review/publish replies without dispatching any agent.
+
+    Reuses the same item collection and reply path as ``cycle`` so compact
+    (structured) and full-text replies are exported independently of agent
+    execution. ``scan`` is the optional discovery result of the pass; reply
+    custody from receipts is still considered without it.
+    """
+    root = bab.validate_root(bbr_fs.check_tree(Path(root)))
+    if (root / "bbr.stop").exists():
+        return {"status": "stopped", "results": []}
+    policy = bbr_identity.load_policy(root)
+    items = _collect_items(root, scan if isinstance(scan, dict) else {"results": []}, policy)
+    results = []
+    for item in items:
+        if (root / "bbr.stop").exists():
+            break
+        if item.get("status") not in ("imported", "already-imported", "reply-only"):
+            continue
+        for reply in _request_replies(root, item["id"], item["agent"]):
+            if (root / "bbr.stop").exists():
+                break
+            outcome = _publish_reply(
+                root, item, reply, policy=policy, publish_status=publish_status,
+                publish_reviewed=publish_reviewed,
+                publish_structured=publish_structured)
+            if outcome is not None:
+                results.append(outcome)
+    return {"status": "publication-complete", "results": results}
+
+
 def record_cycle(root, result):
     """Persist only bounded operational metadata, never message bodies."""
     root = bab.validate_root(bbr_fs.check_tree(Path(root)))
@@ -202,13 +258,32 @@ def record_cycle(root, result):
     allowed = {"issue", "id", "agent", "status", "request", "reply", "dispatch", "export", "sha256", "error_type"}
     def project(items):
         return [{k: v for k, v in item.items() if k in allowed}
-                for item in items[:200]]
+                for item in items[:200] if isinstance(item, dict)]
+    scan = result.get("scan")
+    scan_results = scan.get("results") if isinstance(scan, dict) else None
+    results = result.get("results")
     snapshot = {
         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "status": result["status"],
-        "scan": project(result.get("scan", result).get("results", [])),
-        "results": project(result.get("results", [])),
+        "scan": project(scan_results if isinstance(scan_results, list) else []),
+        "results": project(results if isinstance(results, list) else []),
     }
+    if type(result.get("pass")) is int and 1 <= result["pass"] <= 10000:
+        snapshot["pass"] = result["pass"]
+    if isinstance(result.get("active"), list):
+        snapshot["active"] = [agent for agent in result["active"][:20]
+                              if isinstance(agent, str)]
+    if isinstance(result.get("launched"), list):
+        snapshot["launched"] = project(result["launched"])
+    if isinstance(result.get("errors"), list):
+        snapshot["errors"] = [
+            {key: value for key, value in entry.items()
+             if key in ("agent", "request", "request_id", "stage", "error", "error_type")}
+            for entry in result["errors"][:200] if isinstance(entry, dict)]
+    if isinstance(result.get("counters"), dict):
+        snapshot["counters"] = {
+            key: value for key, value in sorted(result["counters"].items())
+            if isinstance(key, str) and type(value) is int and 0 <= value <= 10 ** 9}
     with bab.file_lock(root / ".bbr-worker-log.lock"):
         bbr_fs.check_path(path)
         bab.write_json_atomic(path, snapshot)
@@ -240,11 +315,25 @@ def main():
         import bbr_scheduler
         try:
             routes = bbr_scheduler.load_session_routes(a.root)
+
+            def prepare():
+                # One bounded remote import per pass (errors are isolated by serve).
+                return bbr_discover.discover(a.root, apply=True)
+
+            def publish(scan):
+                # Reply review/publication is independent of agent dispatch.
+                return publication_pass(
+                    a.root, scan=scan, publish_status=a.publish_status,
+                    publish_reviewed=a.publish_reviewed,
+                    publish_structured=a.publish_structured)
+
             result = bbr_scheduler.serve_worker(
                 a.root,
                 launcher=bbr_scheduler.worker_launcher(a.root, cli=a.cli, session_routes=routes),
                 stop=lambda: (Path(a.root) / "bbr.stop").exists(),
-                passes=a.cycles, sleep=time.sleep, interval=a.interval)
+                passes=a.cycles, sleep=time.sleep, interval=a.interval,
+                prepare=prepare, publish=publish,
+                record=lambda report: record_cycle(a.root, report))
         except Exception as exc:
             print(json.dumps({"status": "blocked", "error": type(exc).__name__}), flush=True)
             return 2
