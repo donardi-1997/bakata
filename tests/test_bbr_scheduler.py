@@ -179,7 +179,7 @@ class ServeHookTests(unittest.TestCase):
             return self.idle_state()
 
         self.serve(passes=2, prepare=prepare, state=state)
-        self.assertEqual(order, ["prepare", "state", "prepare", "state"])
+        self.assertEqual(order, ["prepare", "state", "prepare", "state", "prepare"])
 
     def test_prepare_error_is_isolated_in_the_pass_report(self):
         reports = []
@@ -194,8 +194,9 @@ class ServeHookTests(unittest.TestCase):
 
         result = self.serve(passes=3, prepare=prepare, record=reports.append)
         self.assertEqual(result["passes"], 3)
-        self.assertEqual(len(reports), 3)
-        self.assertEqual([report["errors"] for report in reports],
+        self.assertEqual(len(reports), 4)
+        self.assertEqual(reports[-1]["status"], "drained")
+        self.assertEqual([report["errors"] for report in reports[:-1]],
                          [[], [{"stage": "prepare", "error": "RuntimeError"}], []])
         self.assertEqual(reports[0]["scan"]["results"],
                          [{"id": REQ_A2, "agent": "A2", "status": "imported"}])
@@ -212,7 +213,7 @@ class ServeHookTests(unittest.TestCase):
                     "results": [{"request": REQ_A2, "export": "published"}]}
 
         result = self.serve(passes=2, prepare=lambda: prepared, publish=publish)
-        self.assertEqual(calls, [prepared, prepared])
+        self.assertEqual(calls, [prepared, prepared, prepared])
         self.assertEqual(result["launched"], [])
         self.assertEqual(result["active"], [])
 
@@ -230,8 +231,9 @@ class ServeHookTests(unittest.TestCase):
     def test_record_receives_one_bounded_report_per_pass(self):
         reports = []
         self.serve(passes=2, record=reports.append)
-        self.assertEqual([report["pass"] for report in reports], [1, 2])
-        for report in reports:
+        self.assertEqual([report["pass"] for report in reports[:-1]], [1, 2])
+        self.assertEqual(reports[-1]["status"], "drained")
+        for report in reports[:-1]:
             self.assertEqual(report["status"], "pass-complete")
             for key in ("scan", "results", "launched", "errors", "active", "counters"):
                 self.assertIn(key, report)
@@ -243,7 +245,8 @@ class ServeHookTests(unittest.TestCase):
         result = self.serve(passes=2, record=record)
         self.assertEqual(result["passes"], 2)
         self.assertEqual(result["stage_errors"],
-                         [{"stage": "record", "error": "OSError"}] * 2)
+                         [{"stage": "record", "error": "OSError"}] * 2
+                         + [{"stage": "drain", "error": "OSError"}])
 
     def test_summary_counts_active_agents_not_all_registered(self):
         state = {agent: entry(queue=[agent + "-req"] if agent in ("A2", "A4") else [])
@@ -638,8 +641,9 @@ class WorkerLastRecordTests(unittest.TestCase):
                 root, state=lambda: {"A1": entry()},
                 launch=lambda agent, rid: True, stop=lambda: False,
                 passes=2, sleep=lambda seconds: None, record=record)
-            self.assertEqual([snapshot["pass"] for snapshot in snapshots], [1, 2])
-            self.assertTrue(all("counters" in snapshot for snapshot in snapshots))
+            self.assertEqual([snapshot["pass"] for snapshot in snapshots[:-1]], [1, 2])
+            self.assertEqual(snapshots[-1]["status"], "drained")
+            self.assertTrue(all("counters" in snapshot for snapshot in snapshots[:-1]))
 
 
 class ContinuousEntrypointTests(unittest.TestCase):
