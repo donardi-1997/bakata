@@ -222,13 +222,36 @@ Actos de autoridad (delimitados, requieren aprobación explícita):
 10. STOP condicional: si alguna fuente resulta recuperable o aparece indicio
     positivo de efecto de Gen15, detener Gen16 y volver a la vía PNE ordinaria.
 
-## Escalamientos a Claude
+## Escalamientos
 
-- Ninguno todavía. El techo de modelos disponible en esta sesión son los
-  subagentes nativos `explore` y `general`; no se fijan IDs de modelo no
-  verificados.
+- Frente Ed25519/E2E: Sol High (`openai/gpt-6.2-sol#high`) en
+  `ses_d774df6a7ffemqcM58fW1t5LRB`, tras el merge WIP a88fdc79
+  (19 fallos de suite Host + 6/7 errores E2E por fixtures de aprobación
+  anteriores a la firma obligatoria). Claude queda en reserva ≥50%.
+- Modelos verificados en esta sesión: proveedor `openai`
+  (`gpt-6.2-sol#high`), `amazon-bedrock` (Sol/Sonnet/Opus) y `opencode`
+  (modelos gratuitos). No se inventan identificadores.
+
+## Requisitos operativos para la ventana viva (preparados, no ejecutados)
+
+Orden mínimo seguro. Cada fila requiere autorización explícita y evidencia propia.
+
+| # | Requisito | Evidencia que lo cierra | Estado |
+|---|---|---|---|
+| 1 | Credencial AWS de lectura: `aws sso login --profile bakata` | `aws sts get-caller-identity` OK | BLOQUEADO (SSO expirado) |
+| 2 | Lectura del latch L15 y estado del comando | `scripts/gen16-owner-evidence.ps1` con perfil dedicado | PENDIENTE credencial |
+| 3 | PKI del Host Agent: CA offline, hoja del broker `CN bakata-host-agent-broker-bakata-prod-4gb`, trust anchor y perfil Roles Anywhere | certificados y ARNs efectivos, sin claves privadas en Git | PENDIENTE autorización |
+| 4 | IAM: crear `BakataHostAgentBroker` desde `bakata-host-agent-broker.proposed.json`, reemplazar trusts destino de forma atómica, re-verificar Deny del bucket | readback IAM + pruebas negativas de permisos efectivos | PENDIENTE autorización |
+| 5 | Gen16: pines reales L15/C15, decisión `baseline=irreconstructible` firmada, claves Ed25519 de propietario/verificador | expediente firmado + versiones/digests | PENDIENTE autorización/datos |
+| 6 | Cercado IAM y drenaje del epoch (emisores, sesiones, host, publicador) | evidencia de exclusión efectiva y `t_corte` | PENDIENTE autorización |
+| 7 | Unidades del Host Agent instaladas (broker socket/service, poller, stage/install executor) | unidades activas + A-2 | PENDIENTE autorización |
+| 8 | Ventana A-12: SSM enmascarado >900 s, cero eventos SSM en CloudTrail, rollback/rescate ensayados | evidencia JSON de la ventana | PENDIENTE ventana |
+| 9 | Reserva Gen16 por CAS único `If-Match` (transporte pull) y, después, admisión CID16 y emisión L16 | `VersionId`/ETag nuevos verificados | PENDIENTE autorización |
+| 10 | Entorno GitHub `production`: required reviewers y prevent self-review | `gh api .../environments/production` | HOY AUSENTE (solo branch_policy) |
 
 ## Próximas acciones
 
-- Consolidar los tres informes de auditoría.
-- Elegir el camino crítico más corto y abrir implementaciones en worktrees.
+- Recibir el fix de Sol High, re-ejecutar suites Host + E2E + regresiones Control.
+- Revisión independiente del candidato consolidado.
+- Full CI único sobre el SHA definitivo antes de fusionar.
+- Solicitar al operador SSO y las autorizaciones de la tabla anterior.
