@@ -19,11 +19,14 @@ from weakref import WeakKeyDictionary
 
 import host_agent_envelope as envelope
 import host_agent_owner_approval as owner_approval
+import host_agent_target as host_target
 
-# Must match scripts/bakata_ops_targets.py; a test enforces it.
-ACCOUNT = "765761474007"
-REGION = "us-east-1"
-BUCKET = "bakata-control-storage-packagebucket-e2v3ayi3y7c3"
+# The production values must match scripts/bakata_ops_targets.py; a test
+# enforces it. They come from host_agent_target, which yields exactly the
+# production target unless an isolated sandbox is explicitly selected.
+ACCOUNT = host_target.TARGET.account
+REGION = host_target.TARGET.region
+BUCKET = host_target.TARGET.bucket
 PREFIX = "observability/host-agent/"
 
 POLL_SECONDS = 120
