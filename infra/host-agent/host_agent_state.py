@@ -211,11 +211,34 @@ class LocalState:
             return
         self._chown(path, self._delivery_uid, gid)
 
+    @staticmethod
+    def _reject_redirected_ancestors(path):
+        """Refuse a path whose existing prefix resolves through a redirect.
+
+        ``_ensure`` creates directories with ``parents=True``; an ancestor
+        symlink/junction would redirect that creation outside the intended
+        state root (A5 HA-NEW-01). ``abspath`` keeps the caller's components
+        while ``resolve`` follows redirects, so any difference means an
+        existing ancestor is not a real directory. Case and separators are
+        normalized on Windows. The check runs before and after ``mkdir``; a
+        swap between both remains a residual race left to descriptor-based
+        custody.
+        """
+        expected = Path(os.path.abspath(str(path)))
+        try:
+            resolved = path.resolve(strict=False)
+        except OSError:
+            raise StateInvalid("unsafe-state-directory") from None
+        if os.path.normcase(str(resolved)) != os.path.normcase(str(expected)):
+            raise StateInvalid("unsafe-state-directory")
+
     def _ensure(self, path):
+        self._reject_redirected_ancestors(path)
         if path.is_symlink():
             raise StateInvalid("unsafe-state-directory")
         try:
             path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self._reject_redirected_ancestors(path)
             info = path.stat()
         except OSError:
             raise StateInvalid("unsafe-state-directory") from None
