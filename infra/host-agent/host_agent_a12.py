@@ -51,6 +51,13 @@ REQUIRED_SELECTOR_NAMES = {
 SELECTOR_FIELDS = frozenset((
     "eventCategory", "resources.type", "resources.ARN", "userIdentity.arn", "eventName"))
 ADMITTING_OPERATORS = frozenset(("Equals", "StartsWith", "EndsWith"))
+TRAIL_SOURCE = "cloudtrail.amazonaws.com"
+# CloudTrail delivers in ~5 min blocks and may lag up to ~15 min: a count taken
+# sooner than this after T_CLOSE can miss events still in flight.
+MIN_COUNT_MARGIN_S = 900
+# Unobserved gap tolerated between the stop command and T_MASK (M-3 .. M-5).
+MAX_TRANSITION_S = 300
+SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 MAX_TRAIL_OBJECTS = 2000
 MAX_OBJECT_BYTES = 8 * 1024 * 1024
 MAX_INFLATED_BYTES = 32 * 1024 * 1024
@@ -111,6 +118,13 @@ class Query:
         result = self.parameters(SOURCES[0], token)
         result["LookupAttributes"] = [{"AttributeKey": "EventName",
                                        "AttributeValue": name}]
+        return result
+
+    def trail_parameters(self, token):
+        """Management events of CloudTrail itself (changes to the trail)."""
+        result = self.parameters(SOURCES[0], token)
+        result["LookupAttributes"] = [{"AttributeKey": "EventSource",
+                                       "AttributeValue": TRAIL_SOURCE}]
         return result
 
 
@@ -200,6 +214,15 @@ class CliTransport:
         return self._call(query, "cloudtrail", "lookup-events", "--no-paginate",
                           "--cli-input-json", json.dumps(query.named_parameters(name, token)))
 
+    def fetch_trail_events(self, query, token):
+        return self._call(query, "cloudtrail", "lookup-events", "--no-paginate",
+                          "--cli-input-json", json.dumps(query.trail_parameters(token)))
+
+    def describe_node(self, query, node):
+        """Service-side view of the node (read-only, independent of the host)."""
+        return self._call(query, "ssm", "describe-instance-information",
+                          "--filters", f"Key=InstanceIds,Values={node}")
+
     def get_trail(self, query, name):
         return self._call(query, "cloudtrail", "get-trail", "--name", name)
 
@@ -236,13 +259,25 @@ class Scope:
     sandbox_node: str
     agent_roles: tuple
     exclusions: tuple
+    excluded_roles: tuple = ()
 
     @classmethod
     def parse(cls, raw, query):
         row = meter._strict_loads(raw.decode("utf-8"))
-        _require(type(row) is dict and set(row) == {
-            "schema", "sandbox_node", "agent_roles", "excluded_nodes"}
-            and row["schema"] == "bakata-a12-scope-v1", "invalid-scope")
+        required = {"schema", "sandbox_node", "agent_roles", "excluded_nodes"}
+        _require(type(row) is dict and required <= set(row) <= required | {"excluded_roles"}
+                 and row["schema"] == "bakata-a12-scope-v1", "invalid-scope")
+        # The only role allowed to speak as an excluded node's own agent.
+        excluded_roles = row.get("excluded_roles", [])
+        _require(type(excluded_roles) is list
+                 and len(excluded_roles) == len(set(excluded_roles)), "invalid-scope-role")
+        for value in excluded_roles:
+            arn = meter._parse_arn(value)
+            parts = meter._arn_resource_parts(arn, "iam", "role/") if arn else None
+            _require(parts and meter._iam_path(parts)
+                     and arn["partition"] == meter.partition_for(query.region)
+                     and arn["account"] == query.account
+                     and value not in row.get("agent_roles", ()), "invalid-scope-role")
         node = row["sandbox_node"]
         _require(type(node) is str and MANAGED_NODE.fullmatch(node), "invalid-sandbox-node")
         roles = row["agent_roles"]
@@ -258,7 +293,18 @@ class Scope:
         _require(type(exclusions) is dict and node not in exclusions and all(
             MANAGED_NODE.fullmatch(key) and meter._clean_token(reference)
             for key, reference in exclusions.items()), "invalid-exclusions")
-        return cls(node, tuple(sorted(roles)), tuple(sorted(exclusions.items())))
+        return cls(node, tuple(sorted(roles)), tuple(sorted(exclusions.items())),
+                   tuple(sorted(excluded_roles)))
+
+    def _excluded_role(self, arn, role_name, linked):
+        """Actor assumed one of ``excluded_roles`` (issuer and ARN must agree)."""
+        for role in self.excluded_roles:
+            target = meter._parse_arn(role)
+            if (linked == role and (arn["partition"], arn["account"], role_name)
+                    == (target["partition"], target["account"],
+                        target["resource"].rsplit("/", 1)[-1])):
+                return True
+        return False
 
     def classify(self, row, inner):
         actor = inner["userIdentity"]
@@ -290,8 +336,12 @@ class Scope:
         # The agent's own calls (heartbeats) carry its node id as session name
         # and as ``instanceId``; no resource list. Only these operations, and
         # only when both agree, give a native link usable for an exclusion.
+        # The actor's role must be the expected role of the excluded node
+        # (``excluded_roles``): a human or another role using that session name
+        # is never taken for the node's own agent.
         parameters = inner.get("requestParameters")
         if (session and len(session) == 2 and MANAGED_NODE.fullmatch(session[1])
+                and self._excluded_role(arn, session[0], linked)
                 and inner.get("eventSource") == SOURCES[0]
                 and inner.get("eventName") in AGENT_NODE_EVENTS
                 and type(parameters) is dict
@@ -364,6 +414,7 @@ class Instrument:
     trail_bucket: str
     trail_prefix: str
     t_open: str
+    t_stop: str
     t_restore: str
     t_count: str
 
@@ -371,7 +422,7 @@ class Instrument:
     def parse(cls, raw, query):
         row = meter._strict_loads(raw.decode("utf-8"))
         _require(type(row) is dict and set(row) == {
-            "schema", "trail_name", "trail_bucket", "trail_prefix", "t_open",
+            "schema", "trail_name", "trail_bucket", "trail_prefix", "t_open", "t_stop",
             "t_restore", "t_count"} and row["schema"] == "bakata-a12-instrument-v1",
             "invalid-instrument")
         for name in ("trail_name", "trail_bucket", "trail_prefix"):
@@ -381,13 +432,21 @@ class Instrument:
                  and TRAIL_BUCKET.fullmatch(row["trail_bucket"])
                  and TRAIL_PREFIX.fullmatch(row["trail_prefix"]), "invalid-instrument")
         opened = meter.exact_stamp(row["t_open"])
+        stopped = meter.exact_stamp(row["t_stop"])
         restored = meter.exact_stamp(row["t_restore"])
         counted = meter.exact_stamp(row["t_count"])
-        _require(opened < meter.exact_stamp(query.start)
-                 and meter.exact_stamp(query.end) < restored <= counted,
-                 "invalid-instrument-marks")
+        mask, close = meter.exact_stamp(query.start), meter.exact_stamp(query.end)
+        # t_open < t_stop <= T_MASK <= T_CLOSE < t_restore <= t_count: the stop
+        # command (M-3) is issued no more than MAX_TRANSITION_S before T_MASK.
+        _require(opened < stopped <= mask
+                 and (mask - stopped).total_seconds() <= MAX_TRANSITION_S
+                 and close < restored <= counted, "invalid-instrument-marks")
+        # CloudTrail latency race: counting sooner than 15 min after T_CLOSE
+        # can miss events still in flight.
+        _require((counted - close).total_seconds() >= MIN_COUNT_MARGIN_S,
+                 "count-before-delivery-margin")
         return cls(row["trail_name"], row["trail_bucket"], row["trail_prefix"],
-                   row["t_open"], row["t_restore"], row["t_count"])
+                   row["t_open"], row["t_stop"], row["t_restore"], row["t_count"])
 
     def windows(self, query):
         """Pre control ``[t_open, T_MASK)`` and post control ``[t_restore, t_count]``."""
@@ -415,8 +474,17 @@ class AgentState:
     about the agent. This bundle is sampled during the window by three
     independent paths: the host (``systemctl``/process/socket/log), the SSM
     service (read-only ``describe-instance-information``) and, outside this
-    file, CloudTrail. The sampler keeps the raw outputs; only its normalized
-    rows are validated here.
+    file, CloudTrail. The sampler starts at M-1 (``t_open``) and keeps the raw
+    outputs; every sample carries the SHA-256 of the raw host and service
+    outputs (unique per sample) so a reviewer can check the normalized rows
+    against the kept files, and the collector adds its own read of the service
+    side at proof time (``validate(..., service_read)``): rows alone are
+    self-declared.
+
+    Sampling runs from ``t_open`` to ``t_count``; samples in
+    ``[t_stop, T_MASK)`` are the stop transition (no state required, at most
+    ``MAX_TRANSITION_S`` long); everything before ``t_stop`` must show the
+    agent running and everything in ``[T_MASK, T_CLOSE]`` stopped.
     """
     node: str
     samples: tuple
@@ -430,20 +498,25 @@ class AgentState:
                  and row["node"] == scope.sandbox_node
                  and type(row["samples"]) is list
                  and 2 <= len(row["samples"]) <= MAX_SAMPLES, "invalid-agent-state")
-        samples = []
+        samples, hashes = [], set()
         for item in row["samples"]:
             _require(type(item) is dict and set(item) == {"at", "host", "service"}
                      and type(item["host"]) is dict and type(item["service"]) is dict
                      and set(item["host"]) == {
                          "unit_active", "unit_enabled", "processes", "ssm_connections",
-                         "last_log", "local_heartbeats"}
-                     and set(item["service"]) == {"ping_status", "last_ping"},
+                         "last_log", "local_heartbeats", "raw_sha256"}
+                     and set(item["service"]) == {"ping_status", "last_ping", "raw_sha256"},
                      "invalid-agent-state-sample")
             host, service = item["host"], item["service"]
             _require(host["unit_active"] in UNIT_ACTIVE and host["unit_enabled"] in UNIT_ENABLED
                      and _natural(host["processes"]) and _natural(host["ssm_connections"])
                      and _natural(host["local_heartbeats"])
                      and service["ping_status"] in PING_STATUS, "invalid-agent-state-sample")
+            for digest in (host["raw_sha256"], service["raw_sha256"]):
+                _require(type(digest) is str and SHA256_HEX.fullmatch(digest),
+                         "invalid-agent-state-raw-hash")
+                _require(digest not in hashes, "agent-state-raw-hash-repeated")
+                hashes.add(digest)
             samples.append({
                 "at": meter.exact_stamp(item["at"]), "active": host["unit_active"],
                 "enabled": host["unit_enabled"], "processes": host["processes"],
@@ -461,10 +534,17 @@ class AgentState:
     def rows(self):
         return [dict(sample) for sample in self.samples]
 
-    def validate(self, query, instrument):
-        """Stopped for the whole window, running before and after (fail closed)."""
+    def validate(self, query, instrument, service_read=None):
+        """Stopped for the whole window, running before and after (fail closed).
+
+        ``service_read`` is the collector's own read of the node on the service
+        side (``{"ping": ..., "last_ping": datetime}``); without it the rows are
+        merely self-declared and nothing is proven.
+        """
+        _require(type(service_read) is dict, "agent-service-read-missing")
         mask, close = meter.exact_stamp(query.start), meter.exact_stamp(query.end)
         opened = meter.exact_stamp(instrument.t_open)
+        stopped = meter.exact_stamp(instrument.t_stop)
         restored = meter.exact_stamp(instrument.t_restore)
         counted = meter.exact_stamp(instrument.t_count)
         gap = dt.timedelta(seconds=MAX_SAMPLE_GAP_S)
@@ -472,10 +552,25 @@ class AgentState:
         rows = self.rows()
         _require(rows[0]["at"] >= opened and rows[-1]["at"] <= counted,
                  "agent-state-outside-marks")
-        pre = [row for row in rows if row["at"] < mask]
+        # Sampling starts at M-1: the first sample is within one gap of t_open.
+        _require(rows[0]["at"] - opened <= gap, "agent-state-late-start")
+        pre = [row for row in rows if row["at"] < stopped]
+        transition = [row for row in rows if stopped <= row["at"] < mask]
         window = [row for row in rows if mask <= row["at"] <= close]
         post = [row for row in rows if row["at"] >= restored]
         _require(len(pre) >= 2 and len(post) >= 2, "agent-state-controls-missing")
+        # The last running sample is immediately before the stop command.
+        _require(stopped - pre[-1]["at"] <= gap, "agent-state-gap-before-stop")
+        # Counters never go back while the agent runs up to T_MASK (a reset
+        # means a restart); inside the window any change is local activity.
+        _require(all(b["heartbeats"] >= a["heartbeats"]
+                     for a, b in zip(rows, rows[1:]) if b["at"] < mask),
+                 "agent-local-counter-regressed")
+        # Independent service-side read, taken by the collector after restore.
+        _require(service_read.get("ping") == "Online"
+                 and service_read["last_ping"] >= restored
+                 and service_read["last_ping"] >= max(row["last_ping"] for row in rows),
+                 "agent-service-read-contradicts-evidence")
         # Controls before and after, through three independent observations:
         # unit/process/socket on the host, local heartbeat log lines, and the
         # service-side ping advancing.
@@ -496,7 +591,8 @@ class AgentState:
         _require(window and window[0]["at"] - mask <= gap and close - window[-1]["at"] <= gap
                  and all(b["at"] - a["at"] <= gap for a, b in zip(window, window[1:])),
                  "agent-state-gap-in-window")
-        last_pre = pre[-1]
+        # Baseline for "no local activity": the last sample before T_MASK.
+        last_pre = (pre + transition)[-1]
         for row in window:
             _require(row["active"] == "inactive" and row["enabled"] == "masked"
                      and row["processes"] == 0 and row["connections"] == 0,
@@ -508,7 +604,9 @@ class AgentState:
         _require(late and late[-1]["ping"] == "ConnectionLost", "agent-service-still-online")
         _require(post[-1]["heartbeats"] > window[-1]["heartbeats"], "agent-not-restored")
         return {"node": self.node, "samples": len(rows), "pre": len(pre),
-                "window": len(window), "post": len(post), "sha256": self.sha256,
+                "transition": len(transition), "window": len(window), "post": len(post),
+                "service_read_last_ping": _iso(service_read["last_ping"]),
+                "sha256": self.sha256,
                 "max_gap_s": MAX_SAMPLE_GAP_S, "window_s": (close - mask).total_seconds()}
 
 
@@ -727,6 +825,7 @@ class Collector:
             _require(instrument is not None, "instrument-not-configured")
             caller = _caller(self._transport.get_caller_identity(self._query), self._query)
             report["coverage"] = self._coverage(instrument)
+            report["trail_changes"] = self._trail_unchanged(caller, instrument)
             pre, post = instrument.windows(self._query)
             report["heartbeats"] = {}
             report["data_events"] = {}
@@ -744,7 +843,8 @@ class Collector:
             # Coverage proves the instrument can see events; it does NOT prove
             # the agent was stopped. That needs its own, independent evidence.
             _require(self._agent_state is not None, "agent-state-evidence-missing")
-            report["agent_state"] = self._agent_state.validate(self._query, instrument)
+            report["agent_state"] = self._agent_state.validate(
+                self._query, instrument, self._service_read())
             verdict, reason = "PASS", "audit-coverage-and-agent-stopped-demonstrated"
         except meter.MeterError as error:
             verdict, reason = "FAIL", str(error)
@@ -784,7 +884,44 @@ class Collector:
                  and not status.get("LatestDigestDeliveryError"), "trail-not-logging")
         started = meter.exact_stamp(status.get("StartLoggingTime"))
         _require(started <= meter.exact_stamp(instrument.t_open), "trail-started-late")
-        return {"trail": instrument.trail_name, "logging": True, "types": sorted(covered)}
+        # Latency race: the trail must have delivered after t_count, or events
+        # of the window may still be in flight (absent or stale = not proven).
+        _require(status.get("LatestDeliveryTime") is not None, "trail-delivery-unproven")
+        delivered = meter.exact_stamp(status["LatestDeliveryTime"])
+        _require(delivered >= meter.exact_stamp(instrument.t_count), "trail-delivery-stale")
+        return {"trail": instrument.trail_name, "logging": True, "types": sorted(covered),
+                "latest_delivery": _iso(delivered)}
+
+    def _trail_unchanged(self, caller, instrument):
+        """Zero trail mutations in ``[t_open, t_count]`` (coverage held throughout).
+
+        ``get-trail*`` reads happen once, at the end; this closes the gap before
+        them: a ``StopLogging``/``UpdateTrail``/``PutEventSelectors`` and its
+        reversal inside the window would leave the final read looking healthy.
+        Read-only calls (our own reads) are counted but never fail.
+        """
+        query = replace(self._query, start=instrument.t_open, end=instrument.t_count)
+        pages = _Pages(Context(query, caller, self._scope), TRAIL_SOURCE)
+        while not pages.terminated:
+            _require(len(pages.items) < meter.MAX_EXPORT_PAGES, "unbounded-pagination")
+            pages.add(_direct_json(self._transport.fetch_trail_events(query, pages.token),
+                                   MAX_PAGE_BYTES))
+        changes = [event["EventName"] for event in pages.events
+                   if event.get("ReadOnly") != "true"]
+        _require(not changes, "trail-changed-in-window")
+        return {"events": len(pages.events), "mutations": 0}
+
+    def _service_read(self):
+        """Own, read-only view of the node on the SSM service side."""
+        doc = _json_doc(self._transport.describe_node(self._query, self._scope.sandbox_node),
+                        262144)
+        rows = doc.get("InstanceInformationList") if type(doc) is dict else None
+        _require(type(rows) is list and len(rows) == 1 and type(rows[0]) is dict
+                 and rows[0].get("InstanceId") == self._scope.sandbox_node
+                 and rows[0].get("ResourceType") == "ManagedInstance"
+                 and rows[0].get("PingStatus") in PING_STATUS, "service-read-mismatch")
+        return {"ping": rows[0]["PingStatus"],
+                "last_ping": meter.exact_stamp(rows[0].get("LastPingDateTime"))}
 
     def _selectors_cover(self, selectors):
         query, node = self._query, self._scope.sandbox_node

@@ -43,7 +43,13 @@ enmascarado **más de 900 s**, obtener **cero eventos SSM atribuibles** en Cloud
 6. **Fallos de modo común** relevantes: misma cuenta y mismo CloudTrail que PROD,
    misma persona que configura, ejecuta y cuenta, y huérfanos si el sandbox caduca
    registrado (§10.1).
-7. Esta revisión la hace **el mismo autor**: cumple como revisión crítica, **no**
+7. **Segunda revisión independiente (NO-GO de `63f72969`), corregida:** la carrera de
+   latencia de CloudTrail se **aplica** en el colector (`LatestDeliveryTime ≥ T_COUNT`
+   y `T_COUNT ≥ T_CLOSE + 900 s`); el muestreo del agente arranca en M-1 con la marca
+   `t_stop`; la evidencia del agente lleva hash crudo por muestra y una lectura propia
+   del servicio; el trail se vigila en `[T_OPEN, T_COUNT]`; la exclusión del nodo PROD
+   queda atada a su rol esperado (§3.3–3.6).
+8. Esta revisión la hace **el mismo autor**: cumple como revisión crítica, **no**
    como la revisión independiente que exige el runbook §3.6 (§10.5).
 
 ## 1. Aislamiento IAM: rol `bakata-sbx-c8-ssm`
@@ -195,7 +201,7 @@ es un `mi-…` de tipo `ManagedInstance`.
 | R-5 | Sin credenciales de PROD en el host: `! -e /root/.aws`, sin variables `AWS_*`, sin SSO, sin IMDS (Lightsail no ofrece rol de instancia); la única identidad AWS del agente es la sesión de `bakata-sbx-c8-ssm` |
 | R-7 | Antes de crear la activación: inventario base de `describe-activations`, `describe-instance-information` y `list-associations`; tras la reversión, diferencia contra ese inventario. Todo recurso creado lleva `bakata:component=c8-sandbox` y `bakata:temporary=true` (huérfanos localizables por etiqueta común) |
 | R-8 | `iam:PassRole` sobre `bakata-sbx-c8-ssm` y `ssm:CreateActivation` solo para la identidad que ejecuta `L4-b`, medido con IV-4; sin Default Host Management ni Quick Setup (IV-5: no están configurados) |
-| R-6 | El `mi-…` obtenido se escribe en el fichero de alcance `bakata-a12-scope-v1` (`sandbox_node`) y el nodo PROD en `excluded_nodes` con su registro de exclusión |
+| R-6 | El `mi-…` obtenido se escribe en el fichero de alcance `bakata-a12-scope-v1` (`sandbox_node`) y el nodo PROD en `excluded_nodes` con su registro de exclusión; el rol PROD esperado (`BakataProdSSMRole`) en `excluded_roles` |
 
 ### 2.2 Qué no hace el registro
 
@@ -298,10 +304,12 @@ medirlo sin tocar infraestructura de PROD; el coste es marginal.
 |---|---|---|
 | Gestión `ssm`/`ssmmessages` | `lookup-events` (historial) | Eventos de gestión |
 | Datos (`ssmmessages`, `RequestManagedInstanceRoleToken`) | Lector del trail: `list-objects-v2` + `get-object` sobre el bucket del trail | Eventos de datos; límites estrictos de objetos, bytes y descompresión; solo `eventCategory=Data` de fuentes SSM, cuenta y región propias; id duplicado distinto = abortar |
-| Cobertura | `get-trail`, `get-event-selectors`, `get-trail-status` (solo lectura) | Trail del sandbox, `IsLogging`, sin `LatestDeliveryError`, `StartLoggingTime ≤ T_OPEN`, selectores que cubren ambos tipos y la identidad/nodo del sandbox |
+| Cobertura | `get-trail`, `get-event-selectors`, `get-trail-status` (solo lectura) | Trail del sandbox, `IsLogging`, sin `LatestDeliveryError`, `StartLoggingTime ≤ T_OPEN`, **`LatestDeliveryTime` presente y ≥ `T_COUNT`**, selectores que cubren ambos tipos y la identidad/nodo del sandbox |
+| Cobertura sostenida | `lookup-events` con `EventSource=cloudtrail.amazonaws.com` en `[T_OPEN, T_COUNT]` | **Cero** eventos que no sean de solo lectura (`StopLogging`, `StartLogging`, `UpdateTrail`, `PutEventSelectors`, `DeleteTrail`…): una parada y reposición del trail dentro de la ventana dejaría sana la lectura final; si hay alguno, FAIL `trail-changed-in-window`. Las lecturas propias del colector no cuentan |
+| Estado del servicio | `ssm describe-instance-information` filtrado por el nodo (solo lectura), tomado por el colector | `ManagedInstance`, `Online` tras `T_RESTORE`, `LastPingDateTime ≥ T_RESTORE` y ≥ cualquier último latido declarado en la evidencia del agente |
 
-Todas las operaciones del transporte son lecturas (`get-`, `list-`, `lookup-`);
-una prueba lo verifica. Las exportaciones llevan sello HMAC, cadena de hashes por
+Todas las operaciones del transporte son lecturas (`get-`, `list-`, `lookup-`,
+`describe-`); una prueba lo verifica. Las exportaciones llevan sello HMAC, cadena de hashes por
 objeto y lista de claves S3; dos exportaciones consecutivas deben ser idénticas.
 
 ### 3.4 Cobertura del instrumento frente a agente detenido
@@ -319,9 +327,12 @@ Son **dos pruebas distintas** y el colector exige las dos
 
 **(B) Agente detenido durante TODA la ventana (evidencia complementaria).**
 Una lectura provocada prueba (A), **no** la ausencia de actividad del agente. Por
-eso el operador muestrea, a ≤ 120 s, un registro `bakata-a12-agent-state-v1`
-(copia cruda de cada salida fuera de Git, hash en el acta) con tres vías
-independientes:
+eso el operador muestrea, a ≤ 120 s, **desde M-1 (`T_OPEN`) hasta `T_COUNT`**, un
+registro `bakata-a12-agent-state-v1` (copia cruda de cada salida fuera de Git) con
+tres vías independientes. Cada muestra lleva el SHA-256 de la salida cruda del host
+y de la del servicio (`raw_sha256`, único por muestra): el revisor las contrasta con
+los ficheros guardados. Como las filas normalizadas son **autodeclaradas**, el
+colector añade su **propia lectura** del servicio (§3.3) y la cruza con la evidencia:
 
 | Vía | Dato muestreado | Durante la ventana debe ser |
 |---|---|---|
@@ -331,19 +342,34 @@ independientes:
 
 Además, controles positivos **antes y después por vías independientes**: unidad
 `active` + procesos + conexiones + `Online` + avance de `LastPingDateTime` y de
-los latidos locales en ambos lados. El colector rechaza series con huecos
-> 120 s, ventana ≤ 900 s, cualquier muestra con agente vivo, actividad local o
-latido de servicio dentro de `[T_MASK, T_CLOSE]`, y la ausencia de controles.
+los latidos locales en ambos lados.
+
+**Transición de parada.** El muestreo corre desde M-1, de modo que hay muestras con
+el agente vivo, otras mientras se detiene y otras ya detenido. La marca `t_stop`
+(instante inmediatamente anterior a emitir M-3, en el fichero
+`bakata-a12-instrument-v1`) separa las fases: antes de `t_stop` todas las muestras
+muestran el agente corriendo; entre `t_stop` y `T_MASK` (como máximo 300 s) es la
+**transición** y no se exige estado; desde `T_MASK` hasta `T_CLOSE` todas deben
+mostrarlo detenido y sin actividad. El contador de latidos locales de referencia es
+el de la última muestra anterior a `T_MASK`.
+
+El colector rechaza: series con huecos > 120 s en la ventana, primera muestra a más
+de 120 s de `T_OPEN`, última muestra con el agente vivo a más de 120 s de `t_stop`,
+ventana ≤ 900 s, cualquier muestra con agente vivo, actividad local o latido de
+servicio dentro de `[T_MASK, T_CLOSE]`, contador local que retrocede, hashes crudos
+ausentes, mal formados o repetidos, la ausencia de controles y una lectura propia del
+servicio que contradiga la evidencia.
 
 ### 3.5 Tratamiento de eventos de PROD y `unresolved` (sin contradicción S-1/MC-1)
 
 | Evento | Tratamiento | Efecto |
 |---|---|---|
-| Latido de fondo del propio nodo PROD (`UpdateInstanceInformation`, `ListInstanceAssociations`) con el nodo en `excluded_nodes` y motivo | `excluded` con motivo, listado en el informe | No cuenta; **no** es STOP |
+| Latido de fondo del propio nodo PROD (`UpdateInstanceInformation`, `ListInstanceAssociations`) con el nodo en `excluded_nodes` y motivo, **emitido por el rol PROD esperado** (`excluded_roles`: emisor de la sesión y ARN del actor coinciden, misma cuenta) y con `instanceId` igual al nombre de sesión | `excluded` con motivo, listado en el informe | No cuenta; **no** es STOP |
+| El mismo latido emitido por **otro rol** (humano o de otra cuenta) con el nombre de sesión del nodo PROD, o sin `excluded_roles` en el alcance | `unresolved`: el nombre de sesión no basta | FAIL / STOP S-6 |
 | Cualquier **otro** evento que nombre un nodo excluido (p. ej. `SendCommand` sobre PROD) | Sigue `excluded` en el recuento, pero el veredicto es **FAIL `prod-node-activity-in-window`** | STOP S-1 |
 | `unresolved` (no atribuible a sandbox ni a un nodo excluido) | Cuenta como no cero | FAIL / STOP S-6 |
 
-`excluded_nodes` y su motivo se congelan (digest en el acta) **antes de `T_OPEN`**;
+`excluded_nodes`, `excluded_roles` y el motivo se congelan (digest en el acta) **antes de `T_OPEN`**;
 una exclusión añadida después invalida la medición. Así MC-1 (ruido de PROD) no
 produce falsos FAIL, S-1 (actividad de PROD) sigue deteniendo, y una exclusión mal
 escrita queda visible en el informe.
@@ -353,13 +379,18 @@ escrita queda visible en el informe.
 | Artefacto | Destino | Regla |
 |---|---|---|
 | JSON del colector (dos exportaciones), páginas, objetos S3 del trail y cadenas de hashes | Expediente privado **fuera de Git** en el equipo del propietario | Hash en el acta; **antes de V-5** (el trail y su bucket se borran) y nunca solo en la instancia |
-| Marcas `T_OPEN`, `T_MASK`, `T_FLOW`, `T_CLOSE`, `T_RESTORE`, `T_COUNT` | Mismo expediente | Persistidas **antes** de reponer SSM |
-| Registros `bakata-a12-agent-state-v1` y salidas crudas | Mismo expediente | Sin código de activación |
+| Marcas `T_OPEN`, `t_stop`, `T_MASK`, `T_FLOW`, `T_CLOSE`, `T_RESTORE`, `T_COUNT` | Mismo expediente | Persistidas **antes** de reponer SSM; orden `T_OPEN < t_stop ≤ T_MASK ≤ T_CLOSE < T_RESTORE ≤ T_COUNT`, `T_MASK − t_stop ≤ 300 s` |
+| Registros `bakata-a12-agent-state-v1` y salidas crudas (cuyo SHA-256 va en cada muestra) | Mismo expediente | Sin código de activación |
 | `describe-instance-information` en cada hito | Mismo expediente | Sin código de activación |
 
-**Carrera de latencia de CloudTrail:** `T_COUNT ≥ T_CLOSE + 15 min`; el trail
-entrega en bloques de ~5 min y el estado `LatestDeliveryTime` debe ser ≥ `T_COUNT`
-(el colector lo exige) antes de contar. Un cero tomado antes de esa entrega no vale.
+**Carrera de latencia de CloudTrail (aplicada por el colector):**
+`Instrument.parse` rechaza `T_COUNT < T_CLOSE + 900 s` (`count-before-delivery-margin`);
+el trail entrega en bloques de ~5 min y `get-trail-status` debe dar un
+`LatestDeliveryTime` **presente y ≥ `T_COUNT`** (`trail-delivery-unproven` si falta,
+`trail-delivery-stale` si es anterior) antes de contar. Un cero tomado antes de esa
+entrega no vale. Con la entrega posterior a `T_COUNT` y 900 s de margen, un evento
+de la ventana ya habría sido entregado salvo un retraso mayor, que sigue siendo un
+riesgo residual no eliminado (`T_COUNT` más tardío lo reduce).
 
 ## 4. Enmascarar o parar el agente más de 900 s, y restaurar
 
@@ -368,15 +399,15 @@ Se ejecuta **solo en el sandbox** y, dentro de A-12, es el acto `ACT-A12-MASK-SB
 
 | Paso | Acción | Verificación |
 |---|---|---|
-| M-1 | Registrar `T_OPEN`; estado: `is-active`, `is-enabled`, `pgrep -a ssm`, reloj `chronyc tracking` ≤ 5 s; **reiniciar el agente** para provocar eventos de datos de control | Marca persistida; `StartLoggingTime ≤ T_OPEN` |
+| M-1 | Registrar `T_OPEN`; estado: `is-active`, `is-enabled`, `pgrep -a ssm`, reloj `chronyc tracking` ≤ 5 s; **arrancar el muestreo `bakata-a12-agent-state-v1` (§3.4 B), que ya no se interrumpe hasta `T_COUNT`**; **reiniciar el agente** para provocar eventos de datos de control | Marca persistida; primera muestra ≤ 120 s después de `T_OPEN`; `StartLoggingTime ≤ T_OPEN` |
 | M-2 | Control positivo (§3.4 A): latidos y eventos de datos | ≥ 2 latidos y ≥ 1 evento de cada familia de datos |
-| M-3 | `systemctl stop amazon-ssm-agent`; `systemctl mask amazon-ssm-agent` | `inactive` + `masked`; **ningún** proceso `amazon-ssm-agent`, `ssm-agent-worker` ni `ssm-session-worker` |
+| M-3 | Registrar `t_stop`; `systemctl stop amazon-ssm-agent`; `systemctl mask amazon-ssm-agent` | `inactive` + `masked`; **ningún** proceso `amazon-ssm-agent`, `ssm-agent-worker` ni `ssm-session-worker` |
 | M-4 | Retirar y sellar las credenciales SSM de disco (A12-2) | `! -r` en verde |
-| M-5 | `T_MASK` = instante en que M-3 y M-4 verifican; arrancar el muestreo `bakata-a12-agent-state-v1` (§3.4 B); persistir | Marca anterior a cualquier espera |
+| M-5 | `T_MASK` = instante en que M-3 y M-4 verifican (≤ 300 s tras `t_stop`); el muestreo **continúa** (no se arranca aquí: ya corre desde M-1); persistir | Marca anterior a cualquier espera |
 | M-6 | Esperar `T_MASK + 901 s` como mínimo (referencia 1171 s) | `T_FLOW − T_MASK > 900` |
 | M-7 | `T_CLOSE`; persistir marca y muestreo **antes** de reponer | `is-active` = inactive hasta aquí |
 | M-8 | `systemctl unmask amazon-ssm-agent`; `systemctl start amazon-ssm-agent` (genera de nuevo eventos de datos); reponer credenciales; `T_RESTORE` | `PingStatus = Online`; latido atribuible y eventos de datos posteriores |
-| M-9 | Esperar a `T_COUNT ≥ T_CLOSE + 15 min` y a la entrega del trail; exportar (§3.6) | `LatestDeliveryTime ≥ T_COUNT` |
+| M-9 | Fijar `T_COUNT ≥ T_CLOSE + 900 s` y `≥ T_RESTORE`; esperar a la entrega del trail; detener el muestreo; exportar (§3.6) | `LatestDeliveryTime ≥ T_COUNT`; sin eventos de cambio del trail en `[T_OPEN, T_COUNT]` |
 
 Sin impacto en PROD por construcción: el nodo PROD `mi-00a0a0f9c8820db5c` no se
 toca; solo se leen sus digests (IV-3). Eventos en `[T_RESTORE, …)` quedan fuera
