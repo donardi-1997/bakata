@@ -36,7 +36,7 @@ if ($Continuous) {
 $name = 'Bakata-BBR-MVP'
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 if ($Continuous) {
-    $workerArgs = '--root "{0}" --cli "{1}" --apply-import --enable-dispatch --continuous' -f $Root,$cli
+    $workerArgs = '--root "{0}" --cli "{1}" --apply-import --enable-dispatch --continuous --cycles 60 --interval 30' -f $Root,$cli
 } else {
     $workerArgs = '--root "{0}" --cli "{1}" --session "{2}" --model "{3}" --apply-import' -f $Root,$cli,$Session,$Model
     if ($EnableDispatch) { $workerArgs += ' --enable-dispatch' }
@@ -47,7 +47,7 @@ $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $repeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 2)
 $repeat.Repetition.StopAtDurationEnd = $false
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 40) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 3) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
 $task = New-ScheduledTask -Action $action -Trigger @($trigger,$repeat) -Principal $principal -Settings $settings
 if (-not $Install) {
     Write-Output ('Preview only: dispatch={0}; structured publication={1}' -f $EnableDispatch,$PublishStructured)
