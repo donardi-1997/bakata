@@ -34,6 +34,8 @@ import hashlib
 import re
 
 import release_center as center
+import release_dispatch_latch as dispatch_latch
+import release_recovery_coordinator as recovery_coordinator
 import release_request_api as requests
 
 ACCOUNT = "765761474007"
@@ -134,10 +136,8 @@ HOST_TO_CONTROL = {value: key for key, value in CONTROL_TO_HOST.items()}
 DISPATCH_TRANSPORT = "host-pull"
 DISPATCH_VARIABLE = "BCO_DISPATCH_ENABLED"
 CONCURRENCY_PREFIX = "host-pull-"
-# The slot writer is the already-proposed dispatcher identity
-# (infra/host-agent/host_agent_bucket_guards.py pins the same ARN for the slot
-# overwrite guard). The approval writer is a separate least-privilege identity;
-# it is proposed here, not created.
+# IAM admits only the purpose-tagged dispatcher session to write the slot.
+# Approvals are published by a separate role.
 SLOT_WRITER_ROLE = "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher"
 APPROVAL_WRITER_ROLE = "arn:aws:iam::765761474007:role/BakataControlHostPullApproval"
 
@@ -705,7 +705,115 @@ def _install_reservation(latch, pins, correlation_id):
                 "latch_nonce": row["nonce"],
                 "reserve_pins": [row["request_sha256"]]}:
         raise Rejected("install-latch-pin-mismatch")
+    if (row.get("phase") != "reserved" or "command_id" not in row
+            or row["command_id"] is not None
+            or not _matches(latch["etag"], ETAG)):
+        raise Rejected("install-latch-not-admissible")
+    _opaque(latch["version_id"])
     return pins
+
+
+def _verify_intake(store, *, row, version_id, operation):
+    intake = store.read_reservation(
+        row["correlation_id"], version_id=version_id,
+        request_sha256=row["request_sha256"])
+    parameters = operation["parameters"]
+    if (intake["sha"] != parameters["sha"]
+            or intake["github_digest"] != "sha256:" + parameters["bpr_artifact_digest"]
+            or any(intake[control] != parameters[host]
+                   for control, host in CONTROL_TO_HOST.items()
+                   if control not in ("github_digest", "runtime_digest"))):
+        raise Rejected("pull-reservation-intake-mismatch")
+
+
+def _require_pull_grant(coordinator, case_pin, *, latch, operation, now,
+                        rollback_grant=None):
+    """Reopen the durable, dual-signed Gen16 grant and bind it to the current L16.
+
+    Latch v1 has no transport. A reserved row or an owner-signed install
+    approval alone does not authorize Control to advance it on the pull lane.
+    A rollback instead reopens the independently pinned predecessor release.
+    """
+    if rollback_grant is not None:
+        if coordinator is not None or case_pin is not None:
+            raise Rejected("pull-reservation-proof-ambiguous")
+        _require_rollback_grant(rollback_grant, latch=latch, operation=operation)
+        return
+    if not isinstance(coordinator, recovery_coordinator.RecoveryCoordinator):
+        raise Rejected("pull-reservation-proof-required")
+    try:
+        case = coordinator._case_after(case_pin)
+        if case["state"] != "extraordinary-reserved":
+            raise Rejected("pull-reservation-not-confirmed")
+        event = case["events"][-1]
+        reservation, _ = coordinator._slot_reservation(
+            case, expected_sha256=event["reservation_sha256"])
+        if reservation["transport"] != DISPATCH_TRANSPORT:
+            raise Rejected("pull-reservation-transport-mismatch")
+        coordinator._require_reservation_binds(reservation, case, case["closeout"])
+        coordinator._require_clock(case, now)
+        start = dt.datetime.fromisoformat(reservation["window_start"])
+        end = dt.datetime.fromisoformat(reservation["window_end"])
+        if not start <= dt.datetime.fromisoformat(now) <= end:
+            raise Rejected("pull-reservation-window-not-current")
+        owner, verifier = coordinator._read_approval_pair(event)
+        coordinator._verify_reserve_approvals(owner, verifier, reservation, now,
+                                              case=case)
+        row = latch["row"]
+        if (row["generation"] != reservation["predecessor_generation"] + 1
+                or row["correlation_id"] != reservation["successor_correlation_id"]
+                or row["nonce"] != reservation["successor_nonce"]
+                or row["run_id"] != reservation["successor_run_id"]
+                or row["run_attempt"] != reservation["successor_run_attempt"]
+                or row["request_sha256"] != reservation["intake_request_sha256"]
+                or operation["parameters"]["bpr_artifact_id"]
+                != reservation["successor_artifact_id"]
+                or coordinator.store.inspect() != latch):
+            raise Rejected("pull-reservation-latch-mismatch")
+        admission = coordinator.store.read_history(
+            row["correlation_id"], version_id=event["admission_version_id"],
+            sha256=event["admission_sha256"])
+        if (admission["schema"] != dispatch_latch.HISTORY_SCHEMA_V2
+                or admission["claim"] != row
+                or admission["request_version"] != reservation["intake_version_id"]
+                or admission["preflight"]["preflight_sha256"]
+                != reservation["preflight_sha256"]):
+            raise Rejected("pull-reservation-admission-mismatch")
+        dispatch_latch._validate_preflight(
+            admission["preflight"], sha=operation["parameters"]["sha"])
+        _verify_intake(coordinator.store, row=row,
+                       version_id=reservation["intake_version_id"], operation=operation)
+    except Rejected:
+        raise
+    except (dispatch_latch.Blocked, ValueError, TypeError, KeyError):
+        raise Rejected("pull-reservation-proof-unverified") from None
+
+
+def _require_rollback_grant(grant, *, latch, operation):
+    if type(grant) is not dict or set(grant) != {
+            "store", "predecessor_correlation_id", "intake_version_id"}:
+        raise Rejected("pull-rollback-proof-invalid")
+    _opaque(grant["intake_version_id"])
+    try:
+        # The closeout reader imports this projection module. Load it only
+        # for this lane; a checkout without the consumer cannot use rollback.
+        from release_pull_closeout import Blocked as RollbackBlocked
+        from release_pull_closeout import verify_rollback_grant
+    except ImportError:
+        raise Rejected("pull-rollback-proof-unavailable") from None
+    store = grant["store"]
+    try:
+        verified = verify_rollback_grant(
+            store, predecessor_correlation_id=grant["predecessor_correlation_id"],
+            claim=latch)
+        if verified["transport"] != DISPATCH_TRANSPORT:
+            raise Rejected("pull-reservation-transport-mismatch")
+        if store.inspect() != latch:
+            raise Rejected("pull-reservation-latch-mismatch")
+        _verify_intake(store, row=latch["row"],
+                       version_id=grant["intake_version_id"], operation=operation)
+    except (RollbackBlocked, dispatch_latch.Blocked):
+        raise Rejected("pull-rollback-proof-unverified") from None
 
 
 def _approval_document(document, operation=None, *, install_pins=None):
@@ -797,8 +905,25 @@ class SlotProjection:
             raise Rejected("invalid-client")
         self.client = client
 
+    def _prove_absence(self):
+        # The slot writer has no ListBucket permission. S3 may return 403
+        # instead of NoSuchKey; only the narrowly scoped version listing can
+        # distinguish a never-created slot from an unreadable predecessor.
+        try:
+            result = self.client.list_object_versions(
+                Bucket=BUCKET, Prefix=SLOT_KEY, MaxKeys=1,
+                ExpectedBucketOwner=ACCOUNT)
+            if (result.get("Prefix") != SLOT_KEY
+                    or result.get("IsTruncated") is not False
+                    or result.get("NextKeyMarker") or result.get("NextVersionIdMarker")
+                    or any(type(result.get(key, [])) is not list or result.get(key)
+                           for key in ("Versions", "DeleteMarkers", "CommonPrefixes"))):
+                raise ValueError("slot-absence-unverified")
+        except Exception:
+            raise Blocked("slot-read-unverified") from None
+
     def read(self):
-        """Current slot claim, or ``None`` only on an explicit NoSuchKey."""
+        """Current verified slot or absence; a denied read is never enough."""
         body = None
         try:
             obj = self.client.get_object(
@@ -835,11 +960,12 @@ class SlotProjection:
         except Blocked:
             raise
         except Exception as exc:
-            # A missing key is only trusted as absence for the read that
-            # chooses the CAS condition; the conditional write still decides.
-            # Access denied/timeouts are never treated as empty.
-            if requests._error_code(exc) == "NoSuchKey" and body is None:
-                return None
+            if body is None:
+                code = requests._error_code(exc)
+                if code == "NoSuchKey":
+                    return None
+                if code == "AccessDenied":
+                    return self._prove_absence()
             raise Blocked("slot-read-unverified") from None
         finally:
             if body is not None:
@@ -1147,7 +1273,8 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
                        not_before, claim_before, staging,
                        active_targets=(), send=None, signed_approval=None,
                        operation_type=RELEASE_STAGE, install_pins=None,
-                       latch=None):
+                       latch=None, coordinator=None, case_pin=None,
+                       intent_writer=None, rollback_grant=None):
     """Publish the owner approval, then project the ready operation.
 
     Double opt-in is mandatory and negative by default: ``dispatch_input``
@@ -1160,7 +1287,11 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
     Install requires explicit pins from the verified latch reservation:
     its ``generation``, ``nonce`` and single ``request_sha256`` digest, plus
     the latch claim (``DispatchLatch.inspect()``) they must equal and whose
-    correlation is this release request.
+    correlation is this release request. Control verifies the durable
+    extraordinary host-pull grant, or the dual-signed rollback release of the
+    predecessor, before the dedicated writer CASes the current reservation to
+    send-intent. The Host requires that phase. If the slot write is then
+    unverified, retain intent and use the separately fenced recovery procedure.
     """
     if send is not None:
         raise Rejected("ssm-not-allowed-on-host-pull")
@@ -1199,14 +1330,21 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
             return _receipt(
                 "blocked", now=now, reason="install-requires-staged-candidate",
                 concurrency=_concurrency("production", "not-acquired"))
+        if not _newer(core, previous["row"]):
+            raise Rejected("stale-slot-identity")
     if _approval_document(signed_approval, core, install_pins=install_pins) != inner:
         raise Rejected("signed-approval-binding-mismatch")
     if operation_type == RELEASE_INSTALL:
         _install_reservation(latch, install_pins, parameters["correlation_id"])
+        _require_pull_grant(coordinator, case_pin, latch=latch, operation=core,
+                            now=_time(stamp), rollback_grant=rollback_grant)
+        if not isinstance(intent_writer, dispatch_latch.DispatchLatch):
+            raise Rejected("pull-intent-writer-required")
     if operation_type != RELEASE_INSTALL:
         previous = slot.read()
     pin = None
     ready = None
+    intent_written = False
     try:
         pin = approval.publish(signed_approval, operation_id=operation_id)
         approval.verify(pin, operation_id=operation_id, operation=core,
@@ -1215,13 +1353,20 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
             operation_type, parameters, operation_id=operation_id, nonce=nonce,
             host_epoch=host_epoch, sequence=sequence, not_before=not_before,
             claim_before=claim_before, approval=pin)
+        if operation_type == RELEASE_INSTALL:
+            try:
+                intent_writer.advance(latch, "send-intent", now=stamp)
+            except dispatch_latch.Blocked:
+                raise Blocked("pull-intent-unverified") from None
+            intent_written = True
         claim = slot.write_ready(ready, previous=previous)
     except Blocked as exc:
         return _receipt("reconciliation-required", now=now, plan=plan,
                         operation=ready if ready is not None else core,
                         approval=pin,
                         concurrency=_concurrency("production", "acquired"),
-                        reason=str(exc))
+                        reason="pull-slot-after-intent-unverified" if intent_written
+                        else str(exc))
     return _receipt("dispatched", now=now, plan=plan, operation=ready,
                     approval=pin, slot=slot_summary(claim),
                     delivery=delivery_binding(claim),

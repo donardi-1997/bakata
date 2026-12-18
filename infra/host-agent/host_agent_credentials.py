@@ -55,6 +55,8 @@ import stat
 import subprocess
 import sys
 
+import host_agent_target as host_target
+
 SCHEMA = "bakata-host-agent-credentials-v1"
 META_SCHEMA = "bakata-host-agent-credentials-meta-v1"
 # BROKER-D7/D17 (pendiente Sol MAX): broker-client config schema v1 has no
@@ -71,10 +73,11 @@ META_SCHEMA_V2 = "bakata-host-agent-credentials-meta-v2"
 # accepted by the broker base path.
 BROKER_BASE_SIGNER_SCHEMA = "bakata-host-agent-broker-base-signer-v1"
 BROKER_EMITTER_ROLE = "broker"
-BROKER_EMITTER_ROLE_ARN = "arn:aws:iam::765761474007:role/BakataHostAgentBroker"
+BROKER_EMITTER_ROLE_ARN = host_target.TARGET.role_arn("BakataHostAgentBroker")
 BROKER_TRUST_ANCHOR_ARN = "${HostAgentBrokerTrustAnchorArn}"
 BROKER_PROFILE_ARN = "${HostAgentBrokerProfileArn}"
-BROKER_PROFILE_NAME = "bakata-host-agent-broker-bakata-prod-4gb"
+BROKER_PROFILE_NAME = (
+    "bakata-host-agent-broker-" + host_target.TARGET.host_id)
 BROKER_SIGNER_COMMAND = "/usr/local/lib/bakata-host-agent/aws_signing_helper"
 BROKER_PKI_DIR = "/etc/bakata/host-agent-broker/pki"
 BROKER_CERTIFICATE = BROKER_PKI_DIR + "/broker-client.pem"
@@ -100,7 +103,7 @@ BROKER_BASE_SIGNER_ARGS = (
 # or operator-provisioned Roles Anywhere ARNs for this account/region,
 # fixed at provisioning under root custody. Placeholders are rejected
 # before invoking the real helper.
-_BROKER_ACCOUNT = "765761474007"
+_BROKER_ACCOUNT = host_target.TARGET.account
 _BROKER_TRUST_ANCHOR_ARN_RE = re.compile(
     r"arn:aws:rolesanywhere:us-east-1:" + _BROKER_ACCOUNT +
     r":trust-anchor/[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
@@ -1521,9 +1524,9 @@ def revoke(config_or_path, *, fsync_dir=None):
 
 def _role_arn_for(role):
     if role == "poller":
-        return "arn:aws:iam::765761474007:role/BakataHostAgentPoller"
+        return host_target.TARGET.role_arn("BakataHostAgentPoller")
     if role == "executor":
-        return "arn:aws:iam::765761474007:role/BakataHostAgentExecutor"
+        return host_target.TARGET.role_arn("BakataHostAgentExecutor")
     raise CredentialsError("credentials-invalid")
 
 

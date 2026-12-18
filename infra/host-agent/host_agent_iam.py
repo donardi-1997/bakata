@@ -22,6 +22,7 @@ import string
 from pathlib import Path
 
 import host_agent_slot as slot
+import host_agent_target as host_target
 
 ROOT = Path(__file__).resolve().parents[2]
 PROPOSAL = "infra/iam/bakata-host-agent-identity.proposed.json"
@@ -30,12 +31,12 @@ ACCOUNT = slot.ACCOUNT
 REGION = slot.REGION
 BUCKET = slot.BUCKET
 BUCKET_ARN = "arn:aws:s3:::" + BUCKET
-HOST_ID = "bakata-prod-4gb"
+HOST_ID = host_target.TARGET.host_id
 PREFIX = slot.PREFIX + HOST_ID + "/"
 SLOT_KEY = PREFIX + "slot.json"
 SLOT_ARN = BUCKET_ARN + "/" + SLOT_KEY
-POLLER_ROLE_ARN = "arn:aws:iam::" + ACCOUNT + ":role/BakataHostAgentPoller"
-EXECUTOR_ROLE_ARN = "arn:aws:iam::" + ACCOUNT + ":role/BakataHostAgentExecutor"
+POLLER_ROLE_ARN = host_target.TARGET.role_arn("BakataHostAgentPoller")
+EXECUTOR_ROLE_ARN = host_target.TARGET.role_arn("BakataHostAgentExecutor")
 POLLER_CN = "bakata-host-agent-poller-" + HOST_ID
 EXECUTOR_CN = "bakata-host-agent-executor-" + HOST_ID
 # Effective session TTL: the Roles Anywhere profile duration and the

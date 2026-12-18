@@ -4,7 +4,50 @@
   "activation": false,
   "execution_authority": false,
   "role_arn": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher",
-  "trust_policy": null,
+  "trust_policy": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "LegacyDispatcherWithoutPullTags",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": "arn:aws:iam::765761474007:role/BakataReleaseProductionDeploy"
+        },
+        "Action": "sts:AssumeRole",
+        "Condition": {
+          "Null": {
+            "aws:TagKeys": "true",
+            "aws:PrincipalTag/bakata:purpose": "true"
+          }
+        }
+      },
+      {
+        "Sid": "OnlyPullBrokerIssuesTaggedDispatcherSessions",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": "arn:aws:iam::765761474007:role/BakataControlPullSessionBroker"
+        },
+        "Action": ["sts:AssumeRole", "sts:TagSession"],
+        "Condition": {
+          "ForAllValues:StringEquals": {
+            "aws:TagKeys": ["bakata:purpose"]
+          },
+          "StringEquals": {
+            "aws:RequestTag/bakata:purpose": [
+              "release-pull-slot-writer",
+              "release-pull-succession",
+              "release-pull-grant-reader",
+              "release-pull-intent",
+              "release-pull-intent-recovery"
+            ]
+          },
+          "Null": {
+            "sts:TransitiveTagKeys": "true"
+          }
+        }
+      }
+    ]
+  },
   "inline_policy": {
     "Version": "2012-10-17",
     "Statement": [
@@ -156,5 +199,193 @@
         }
       }
     ]
+  },
+  "host_pull_slot_writer": {
+    "role_arn": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher",
+    "session_tags": {
+      "bakata:purpose": "release-pull-slot-writer"
+    },
+    "notes": "Attach inline_policy and identity_fence_policy to the existing dispatcher role. The broker passes session_policy to STS and retains the credentials. The session policy limits actions and keys; identity and bucket policies further enforce write conditions. The explicit identity Deny statements also restrict a slot-writer session when Policy was omitted. The separate approval role owns approval writes.",
+    "session_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Action": ["s3:GetObject", "s3:GetObjectVersion"],
+          "Resource": [
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/artifacts/*.zip",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/approvals/*.json"
+          ]
+        },
+        {
+          "Effect": "Allow",
+          "Action": "s3:PutObject",
+          "Resource": [
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/artifacts/*.zip"
+          ],
+          "Condition": {
+            "StringEquals": {"s3:x-amz-server-side-encryption": "AES256"}
+          }
+        },
+        {
+          "Effect": "Allow",
+          "Action": "s3:ListBucketVersions",
+          "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3",
+          "Condition": {
+            "StringEquals": {"s3:prefix": "observability/host-agent/bakata-prod-4gb/slot.json"},
+            "NumericEquals": {"s3:max-keys": "1"},
+            "Null": {"s3:delimiter": "true"}
+          }
+        }
+      ]
+    },
+    "identity_fence_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Sid": "DenySlotWriterOtherActions",
+          "Effect": "Deny",
+          "NotAction": ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:ListBucketVersions"],
+          "Resource": "*",
+          "Condition": {
+            "StringEquals": {"aws:PrincipalTag/bakata:purpose": "release-pull-slot-writer"}
+          }
+        },
+        {
+          "Sid": "DenySlotWriterOtherReads",
+          "Effect": "Deny",
+          "Action": ["s3:GetObject", "s3:GetObjectVersion"],
+          "NotResource": [
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/artifacts/*.zip",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/approvals/*.json"
+          ],
+          "Condition": {
+            "StringEquals": {"aws:PrincipalTag/bakata:purpose": "release-pull-slot-writer"}
+          }
+        },
+        {
+          "Sid": "DenySlotWriterOtherWrites",
+          "Effect": "Deny",
+          "Action": "s3:PutObject",
+          "NotResource": [
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/artifacts/*.zip"
+          ],
+          "Condition": {
+            "StringEquals": {"aws:PrincipalTag/bakata:purpose": "release-pull-slot-writer"}
+          }
+        },
+        {
+          "Sid": "DenySlotWriterOtherListings",
+          "Effect": "Deny",
+          "Action": "s3:ListBucketVersions",
+          "Resource": "*",
+          "Condition": {
+            "StringEquals": {"aws:PrincipalTag/bakata:purpose": "release-pull-slot-writer"},
+            "StringNotEqualsIfExists": {
+              "s3:prefix": "observability/host-agent/bakata-prod-4gb/slot.json"
+            }
+          }
+        }
+      ]
+    },
+    "inline_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Sid": "ReadHostPullProjection",
+          "Effect": "Allow",
+          "Action": "s3:GetObject",
+          "Resource": [
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/artifacts/*.zip",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/approvals/*.json"
+          ],
+          "Condition": {
+            "StringEquals": {
+              "s3:ResourceAccount": "765761474007",
+              "aws:PrincipalTag/bakata:purpose": "release-pull-slot-writer"
+            }
+          }
+        },
+        {
+          "Sid": "ReadPinnedHostPullInputs",
+          "Effect": "Allow",
+          "Action": "s3:GetObjectVersion",
+          "Resource": [
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/artifacts/*.zip",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/approvals/*.json"
+          ],
+          "Condition": {
+            "StringEquals": {
+              "s3:ResourceAccount": "765761474007",
+              "aws:PrincipalTag/bakata:purpose": "release-pull-slot-writer"
+            }
+          }
+        },
+        {
+          "Sid": "ProveHostPullSlotAbsence",
+          "Effect": "Allow",
+          "Action": "s3:ListBucketVersions",
+          "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3",
+          "Condition": {
+            "StringEquals": {
+              "s3:ResourceAccount": "765761474007",
+              "aws:PrincipalTag/bakata:purpose": "release-pull-slot-writer",
+              "s3:prefix": "observability/host-agent/bakata-prod-4gb/slot.json"
+            },
+            "NumericEquals": {
+              "s3:max-keys": "1"
+            },
+            "Null": {
+              "s3:delimiter": "true"
+            }
+          }
+        },
+        {
+          "Sid": "CreateHostPullSlotOrArtifact",
+          "Effect": "Allow",
+          "Action": "s3:PutObject",
+          "Resource": [
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/artifacts/*.zip"
+          ],
+          "Condition": {
+            "StringEquals": {
+              "s3:ResourceAccount": "765761474007",
+              "aws:PrincipalTag/bakata:purpose": "release-pull-slot-writer",
+              "s3:x-amz-server-side-encryption": "AES256",
+              "s3:if-none-match": "*"
+            },
+            "Null": {
+              "s3:if-match": "true"
+            }
+          }
+        },
+        {
+          "Sid": "CompareAndSwapHostPullSlot",
+          "Effect": "Allow",
+          "Action": "s3:PutObject",
+          "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+          "Condition": {
+            "StringEquals": {
+              "s3:ResourceAccount": "765761474007",
+              "aws:PrincipalTag/bakata:purpose": "release-pull-slot-writer",
+              "s3:x-amz-server-side-encryption": "AES256"
+            },
+            "Null": {
+              "s3:if-match": "false",
+              "s3:if-none-match": "true"
+            },
+            "StringNotEquals": {
+              "s3:if-match": "*"
+            }
+          }
+        }
+      ]
+    }
   }
 }

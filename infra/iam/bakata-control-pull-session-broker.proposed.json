@@ -1,0 +1,57 @@
+{
+  "schema": "bakata-control-pull-session-broker-v1",
+  "mode": "offline-candidate",
+  "activation": false,
+  "execution_authority": false,
+  "role_arn": "arn:aws:iam::765761474007:role/BakataControlPullSessionBroker",
+  "function_arn": "arn:aws:lambda:us-east-1:765761474007:function:bakata-control-pull-session-broker",
+  "trust_policy": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Effect": "Allow",
+        "Principal": {"Service": "lambda.amazonaws.com"},
+        "Action": "sts:AssumeRole"
+      }
+    ]
+  },
+  "inline_policy": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "IssueOnlyTaggedPullDispatcherSessionsFromExactFunction",
+        "Effect": "Allow",
+        "Action": ["sts:AssumeRole", "sts:TagSession"],
+        "Resource": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher",
+        "Condition": {
+          "ArnEquals": {
+            "lambda:SourceFunctionArn": "arn:aws:lambda:us-east-1:765761474007:function:bakata-control-pull-session-broker"
+          },
+          "ForAllValues:StringEquals": {
+            "aws:TagKeys": ["bakata:purpose"]
+          },
+          "StringEquals": {
+            "aws:RequestTag/bakata:purpose": [
+              "release-pull-slot-writer",
+              "release-pull-succession",
+              "release-pull-grant-reader",
+              "release-pull-intent",
+              "release-pull-intent-recovery"
+            ]
+          },
+          "Null": {
+            "sts:TransitiveTagKeys": "true"
+          }
+        }
+      }
+    ]
+  },
+  "session_policy_documents": {
+    "release-pull-slot-writer": "bakata-prod-dispatcher.proposed.json#host_pull_slot_writer.session_policy",
+    "release-pull-succession": "bakata-prod-release-fence.proposed.json#pull_effect_epoch.dispatcher_succession_session_policy_template",
+    "release-pull-grant-reader": "bakata-prod-release-fence.proposed.json#pull_effect_epoch.dispatcher_grant_reader_policy_template (extraordinary) or #pull_effect_epoch.dispatcher_rollback_grant_policy_template (rollback)",
+    "release-pull-intent": "bakata-prod-release-fence.proposed.json#pull_effect_epoch.dispatcher_intent_session_policy_template",
+    "release-pull-intent-recovery": "bakata-prod-release-fence.proposed.json#pull_effect_epoch.orphaned_intent_recovery.session_policy_template"
+  },
+  "issuance_contract": "The protected function selects the exact policy and sole purpose tag from the verified operation and epoch; it never accepts caller-provided tags, policy, object keys or raw IAM substitutions. Use 900-second sessions, keep the credentials inside the broker, and never set TransitiveTagKeys. Only an independently reviewed production workflow may request an operation. Restrict iam:PassRole and function changes to the reviewed provisioner; protect the function code and invocation. Neither AWS trust checks that Policy was passed nor is this broker implemented or provisioned by this proposal."
+}

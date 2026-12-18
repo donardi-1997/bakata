@@ -1,0 +1,49 @@
+{
+  "schema": "bakata-control-pull-closeout-iam-delta-v1",
+  "mode": "offline-candidate",
+  "activation": false,
+  "execution_authority": false,
+  "applies_to": "infra/iam/bakata-prod-closeout.proposed.json#inline_policy",
+  "role_arn": "arn:aws:iam::765761474007:role/BakataControlProductionCloseout",
+  "notes": "Machine-readable statement of the S3 reads the pull closeout consumer performs and the current closeout proposal does not grant. scripts/test_bakata_ops_closeout_pull_review.py records every S3 call made by close(), release_rollback() and the ledger projection and requires each one to be covered by the current proposal plus these statements; it also pins that the current proposal alone is insufficient. This file does not change infra/iam/**: the owner of that tree must merge it, and a live rendering must be verified with an effective session before the pull closeout is used.",
+  "statements": [
+    {
+      "Sid": "ReadPullLatchVersions",
+      "Effect": "Allow",
+      "Action": "s3:GetObjectVersion",
+      "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+      "Condition": {"StringEquals": {"s3:ResourceAccount": "765761474007"}}
+    },
+    {
+      "Sid": "ReadAdmittedReservationVersions",
+      "Effect": "Allow",
+      "Action": "s3:GetObjectVersion",
+      "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/requests/*.json",
+      "Condition": {"StringEquals": {"s3:ResourceAccount": "765761474007"}}
+    },
+    {
+      "Sid": "ReadPullHostObjectsByVersion",
+      "Effect": "Allow",
+      "Action": "s3:GetObjectVersion",
+      "Resource": [
+        "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+        "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/approvals/*.json",
+        "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/claims/*.json",
+        "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/receipts/*.json"
+      ],
+      "Condition": {"StringEquals": {"s3:ResourceAccount": "765761474007"}}
+    },
+    {
+      "Sid": "ProveHostReceiptAbsence",
+      "Effect": "Allow",
+      "Action": "s3:ListBucketVersions",
+      "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3",
+      "Condition": {
+        "StringEquals": {"s3:ResourceAccount": "765761474007"},
+        "StringLike": {"s3:prefix": "observability/host-agent/bakata-prod-4gb/receipts/*"},
+        "NumericEquals": {"s3:max-keys": "2"},
+        "Null": {"s3:delimiter": "true", "s3:key-marker": "true", "s3:version-id-marker": "true", "s3:start-after": "true"}
+      }
+    }
+  ]
+}

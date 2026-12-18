@@ -2,7 +2,8 @@
 
 Implements the verification half of docs/host-agent-ed25519-contract.md:
 
-* three purposes, one key per purpose, closed payload schemas;
+* four purposes (owner, verifier, host-identity, observer), one key per
+  purpose, closed payload schemas;
 * domain-separated message ``bakata-ed25519-v1|<purpose>|<sha256hex>``;
 * a pinned public-key registry with validity, revocation and derived key_id;
 * per-key sequence watermark (anti-replay);
@@ -13,6 +14,7 @@ registered Ed25519 public keys.  No AWS, network or host access.
 """
 from dataclasses import dataclass
 import base64
+import datetime as dt
 import hashlib
 import re
 
@@ -23,11 +25,12 @@ REGISTRY_SCHEMA = "bakata-host-agent-ed25519-registry-v1"
 ANCHOR_SCHEMA = "bakata-host-agent-ed25519-anchor-v1"
 DOMAIN = b"bakata-ed25519-v1"
 ANCHOR_DOMAIN = b"bakata-host-agent-ed25519-anchor-v1"
-PURPOSES = frozenset(("owner-authorization", "verifier-attestation", "host-identity"))
+PURPOSES = frozenset(("owner-authorization", "verifier-attestation", "host-identity",
+                      "observer-attestation"))
 MAX_INT = 10**16 - 1
 HEX64 = re.compile(r"\A[a-f0-9]{64}\Z")
 TOKEN = re.compile(r"\A[A-Za-z0-9._-]{1,64}\Z")
-KEY_ID = re.compile(r"\A(owner-authorization|verifier-attestation|host-identity)-[0-9]{1,6}-[a-f0-9]{12}\Z")
+KEY_ID = re.compile(r"\A(owner-authorization|verifier-attestation|host-identity|observer-attestation)-[0-9]{1,6}-[a-f0-9]{12}\Z")
 DESTINATION = re.compile(r"\A[A-Za-z0-9._:/-]{1,256}\Z")
 STATES = frozenset(("pass", "fail", "manual"))
 
@@ -197,6 +200,101 @@ class Registry:
         return entry
 
 
+def check_registry_succession(previous_raw, new_raw):
+    """Ceremony-time rule: a new registry may only extend the previous one.
+
+    Offline-verifiable without any key: ``updated_at`` strictly increases, no
+    key disappears or changes (public key, purpose, validity), and a
+    revocation, once recorded, is never lifted or moved. Rotation therefore
+    adds a new ``key_id`` and revokes the old one; it can never re-enable a
+    key by restoring an older document.
+    """
+    previous = Registry.from_document(previous_raw)
+    new = Registry.from_document(new_raw)
+    if new.updated_at <= previous.updated_at:
+        raise Invalid("registry-not-newer")
+    for key_id, old in previous.keys.items():
+        current = new.keys.get(key_id)
+        if current is None:
+            raise Invalid("registry-key-removed")
+        if (current.purpose, current.public_key, current.not_before,
+                current.not_after) != (old.purpose, old.public_key,
+                                       old.not_before, old.not_after):
+            raise Invalid("registry-key-changed")
+        if old.revoked_at is not None and current.revoked_at != old.revoked_at:
+            raise Invalid("registry-revocation-lifted")
+    return new
+
+
+def _pin_time(value):
+    if type(value) is not str:
+        raise Invalid("invalid-control-pin")
+    try:
+        stamp = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise Invalid("invalid-control-pin") from None
+    if stamp.tzinfo is None:
+        raise Invalid("invalid-control-pin")
+    return int(stamp.timestamp())
+
+
+CONTROL_ROLES = {"owner-authorization": "owner", "verifier-attestation": "verifier",
+                 "observer-attestation": "observer"}
+
+
+def registry_matches_pins(registry_document, pinned_keys):
+    """Bind the Host registry to Control's independently held key pins.
+
+    ``pinned_keys`` is the ``release_dual_approval`` structure
+    ``{role: {key_id: {public_key_b64, fingerprint, revoked, valid_from,
+    valid_until}}}``. Keys are matched by public-key fingerprint (the two
+    systems name keys differently), both directions: every Host owner or
+    verifier key must be pinned in the same role with identical validity and
+    revocation state, and every unrevoked Control pin must exist in the Host
+    registry. ``host-identity`` keys are Host-only and never pinned by
+    Control (D-E4). Returns the matched fingerprints per role.
+    """
+    registry = Registry.from_document(registry_document)
+    if type(pinned_keys) is not dict:
+        raise Invalid("control-pins-unavailable")
+    seen = {role: set() for role in CONTROL_ROLES.values()}
+    for entry in registry.keys.values():
+        role = CONTROL_ROLES.get(entry.purpose)
+        if role is None:
+            continue
+        raw = _b64d(entry.public_key, size=32, name="public-key")
+        fingerprint = hashlib.sha256(raw).hexdigest()
+        pins = pinned_keys.get(role)
+        if type(pins) is not dict:
+            raise Invalid("control-pin-missing")
+        matches = [pin for pin in pins.values() if type(pin) is dict
+                   and pin.get("fingerprint") == fingerprint]
+        if len(matches) != 1:
+            raise Invalid("control-pin-missing")
+        pin = matches[0]
+        try:
+            pinned_raw = base64.b64decode(pin.get("public_key_b64"), validate=True)
+        except Exception:
+            raise Invalid("invalid-control-pin") from None
+        if pinned_raw != raw or hashlib.sha256(pinned_raw).hexdigest() != fingerprint:
+            raise Invalid("control-pin-key-mismatch")
+        if (_pin_time(pin.get("valid_from")) != entry.not_before
+                or _pin_time(pin.get("valid_until")) != entry.not_after):
+            raise Invalid("control-pin-validity-mismatch")
+        if type(pin.get("revoked")) is not bool or pin["revoked"] != (
+                entry.revoked_at is not None):
+            raise Invalid("control-pin-revocation-mismatch")
+        seen[role].add(fingerprint)
+    for role, pins in pinned_keys.items():
+        if role not in seen:
+            continue
+        for pin in (pins.values() if type(pins) is dict else ()):
+            if (type(pin) is dict and pin.get("revoked") is False
+                    and pin.get("fingerprint") not in seen[role]):
+                raise Invalid("control-pin-not-in-host-registry")
+    return {role: sorted(values) for role, values in seen.items()}
+
+
 PAYLOAD_FIELDS = {
     "owner-authorization": frozenset((
         "operation_id", "type", "parameters_sha256", "host_id", "host_epoch",
@@ -209,11 +307,15 @@ PAYLOAD_FIELDS = {
         "slot_version_id", "slot_sha256", "claim_version_id", "claim_sha256",
         "approval_version_id", "approval_sha256", "state", "reason",
         "observed_at")),
+    "observer-attestation": frozenset((
+        "correlation_id", "operation_id", "receipt_sha256", "evidence_sha256",
+        "observed_at", "observer_identity", "execution_authorized")),
 }
 OPTIONAL_PAYLOAD_FIELDS = {
     "owner-authorization": frozenset(("install", "approval_sha256", "nonce")),
     "verifier-attestation": frozenset(),
     "host-identity": frozenset(),
+    "observer-attestation": frozenset(),
 }
 
 
@@ -270,6 +372,17 @@ def _validate_payload(purpose, payload):
             if value not in ("PASS", "FAIL"):
                 raise Invalid("invalid-result-value")
         _token(payload["verifier_identity"], "verifier-identity")
+        if type(payload["execution_authorized"]) is not bool:
+            raise Invalid("invalid-execution-authorized")
+        if payload["execution_authorized"]:
+            raise Invalid("attestation-cannot-authorize-execution")
+    elif purpose == "observer-attestation":
+        _token(payload["correlation_id"], "correlation-id")
+        _hex64(payload["operation_id"], "operation-id")
+        _hex64(payload["receipt_sha256"], "receipt-sha256")
+        _hex64(payload["evidence_sha256"], "evidence-sha256")
+        _int(payload["observed_at"], "observed-at")
+        _token(payload["observer_identity"], "observer-identity")
         if type(payload["execution_authorized"]) is not bool:
             raise Invalid("invalid-execution-authorized")
         if payload["execution_authorized"]:
@@ -352,6 +465,35 @@ def verify_act(raw, registry_document, *, watermark=None, now, live=False):
     updated = dict(watermark or {})
     updated[key_id] = sequence
     return updated
+
+
+def check_observer_independence(registry_document, observer_key_id, *,
+                                observer_identity, owner_identity,
+                                verifier_identity):
+    """Observer must be a different person AND a different key than the others.
+
+    Key level: the observer ``observer-attestation`` key must resolve in the
+    registry and share its public key with no owner, verifier or host-identity
+    key (the registry already refuses reused keys; this is the explicit,
+    verifier-time statement of the same rule). Identity level: the signed
+    ``observer_identity`` must differ from the owner and verifier identities.
+    Host-identity has no human identity: its only separator is the key.
+    """
+    registry = Registry.from_document(registry_document)
+    observer = registry.keys.get(observer_key_id)
+    if observer is None:
+        raise Invalid("unknown-key-id")
+    if observer.purpose != "observer-attestation":
+        raise Invalid("key-purpose-mismatch")
+    for other in registry.keys.values():
+        if (other.key_id != observer.key_id and other.purpose != observer.purpose
+                and other.public_key == observer.public_key):
+            raise Invalid("observer-not-independent")
+    mine = _token(observer_identity, "observer-identity")
+    if mine in (_token(owner_identity, "owner-identity"),
+                _token(verifier_identity, "verifier-identity")):
+        raise Invalid("observer-not-independent")
+    return observer
 
 
 def anchor_signing_message(document):

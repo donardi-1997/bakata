@@ -29,10 +29,14 @@ import bakata_ops_deploy as deploy  # noqa: E402
 import bakata_ops_dispatch as dispatch  # noqa: E402
 import release_dispatch_latch as latch  # noqa: E402
 import release_ledger as ledger  # noqa: E402
+import release_pull_closeout as pull  # noqa: E402
 import release_receipt_transport as transport  # noqa: E402
 
 CLOSEOUT_ROLE = f"arn:aws:iam::{dispatch.ACCOUNT}:role/BakataControlProductionCloseout"
 SCHEMA = "bakata-control-dispatch-closeout-receipt-v1"
+PULL_SCHEMA = "bakata-control-pull-dispatch-closeout-receipt-v1"
+PULL_BUNDLE = frozenset(("plan", "approval", "host", "receipt_reference",
+                         "reservation_pin", "evidence", "evidence_attestation"))
 PUBLICATION_SCHEMA = "bakata-control-receipt-publication-v1"
 LEDGER_KEY = ledger.STORAGE_KEY
 LEDGER_CONTENT_TYPE = "application/json"
@@ -184,7 +188,7 @@ def append_ledger(client, entry):
         entry = ledger.validate(entry)
     except ValueError:
         raise Blocked("ledger-invalid-entry") from None
-    if set(ledger.CLOSEOUT_EVIDENCE) - set(entry):
+    if set(ledger.closeout_evidence_keys(entry)) - set(entry):
         raise Blocked("ledger-evidence-required")
     text, previous = _read_ledger(client)
     try:
@@ -290,12 +294,102 @@ def execute(*, store, pins, dispatch_receipt, receipt_version, receipt_sha256,
             "ledger_version_id": projected["version_id"]}
 
 
+def execute_pull(*, client, plan, approval, host, receipt_reference,
+                 reservation_pin, evidence, evidence_attestation, pinned_keys,
+                 now, verifier=None, ledger_client=None):
+    """Close one host-pull generation and project it into the ledger.
+
+    The terminal record is created by ``release_pull_closeout.close`` (every
+    pin independently verified, ``If-None-Match: *``). Only after it exists is
+    the verified-success row appended; no SSM identity is read or invented.
+    A rerun re-verifies, returns the stored record and dedupes the ledger.
+    """
+    try:
+        record = pull.close(client, plan=plan, approval=approval, host=host,
+                            receipt_reference=receipt_reference,
+                            reservation_pin=reservation_pin, evidence=evidence,
+                            evidence_attestation=evidence_attestation,
+                            pinned_keys=pinned_keys, now=now, verifier=verifier)
+    except pull.Blocked as exc:
+        raise Blocked(str(exc)) from None
+    stored = {name: record[name] for name in pull.FIELDS}
+    try:
+        projection = ledger.pull_closeout_entry(
+            sha=plan["sha"], correlation_id=record["correlation_id"],
+            generation=record["generation"], operation_id=record["operation_id"],
+            receipt_version=record["receipt_version"],
+            receipt_sha256=record["receipt_sha256"],
+            admission_sha256=hashlib.sha256(
+                pull.requests._canonical(stored)).hexdigest(),
+            evidence_sha256=pull.evidence_sha256(evidence),
+            closed_at=record["closed_at"], outcome=record["outcome"])
+    except (KeyError, TypeError, ValueError):
+        raise Blocked("ledger-invalid-entry") from None
+    projected = append_ledger(ledger_client if ledger_client is not None
+                              else client, projection)
+    return {"schema": PULL_SCHEMA, "state": "closed", "transport": "host-pull",
+            "deployment_verified": False, "execution_authorized": False,
+            "correlation_id": record["correlation_id"],
+            "generation": record["generation"],
+            "operation_id": record["operation_id"],
+            "receipt_version": record["receipt_version"],
+            "receipt_sha256": record["receipt_sha256"],
+            "closed_at": record["closed_at"],
+            "version_id": record.get("version_id"),
+            "ledger_state": projected["state"],
+            "ledger_version_id": projected["version_id"]}
+
+
 def _assume(sts, role, session):
     return sts.assume_role(RoleArn=role, RoleSessionName=session,
                            DurationSeconds=900)["Credentials"]
 
 
+def main_pull(argv):
+    parser = argparse.ArgumentParser(prog="bakata_ops_closeout.py pull",
+                                     description=execute_pull.__doc__)
+    parser.add_argument("--bundle", type=Path, required=True,
+                        help="JSON with plan, approval, host, receipt_reference, "
+                             "reservation_pin and evidence (independent pins)")
+    parser.add_argument("--pinned-keys", type=Path, required=True,
+                        help="JSON of owner/verifier/observer Ed25519 pins held "
+                             "outside the dossier and outside the bundle")
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        import boto3
+        bundle = json.loads(args.bundle.read_text(encoding="utf-8"))
+        if type(bundle) is not dict or set(bundle) != PULL_BUNDLE:
+            raise Blocked("invalid-bundle")
+        pinned = json.loads(args.pinned_keys.read_text(encoding="utf-8"))
+        if type(pinned) is not dict:
+            raise Blocked("invalid-pinned-keys")
+        sts = boto3.Session().client("sts")
+        credentials = _assume(sts, CLOSEOUT_ROLE, "bco-closeout-pull")
+        client = boto3.Session(
+            aws_access_key_id=credentials["AccessKeyId"],
+            aws_secret_access_key=credentials["SecretAccessKey"],
+            aws_session_token=credentials["SessionToken"]).client("s3")
+        summary = execute_pull(client=client, pinned_keys=pinned,
+                               now=dt.datetime.now(dt.timezone.utc), **bundle)
+        with args.output.open("x", encoding="utf-8") as stream:
+            json.dump(summary, stream, sort_keys=True, indent=2)
+            stream.write("\n")
+        print(json.dumps({key: summary[key] for key in
+                          ("state", "correlation_id", "generation",
+                           "operation_id", "ledger_state")}, sort_keys=True))
+        return 0
+    except (Blocked, pull.Blocked, latch.Blocked, ValueError, KeyError,
+            TypeError, OSError) as exc:
+        print(json.dumps({"state": "blocked", "reason": str(exc)[:80]},
+                         sort_keys=True))
+        return 2
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["pull"]:
+        return main_pull(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", type=Path, required=True)
     parser.add_argument("--dispatch-receipt", type=Path, required=True)
