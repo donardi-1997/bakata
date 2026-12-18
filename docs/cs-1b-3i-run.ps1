@@ -3,10 +3,10 @@
 # Las lineas 13-14 comparan el HEAD del worktree operativo con GO_SHA: ejecutar desde el worktree del candidato 14be6b07, no desde el documental. NO EJECUTAR sin GO escrito del propietario sobre el SHA OPERATIVO exacto y Full CI verde para ese mismo SHA.
 
 $LocalScript = @'
-GO_SHA="<SHA git autorizado por el GO escrito>"
-GO_REF="<referencia del registro GitHub del GO>"
-CI_SHA="<SHA git del Full CI verde>"
-CI_REF="<run/URL del Full CI>"
+GO_SHA="14be6b079c30febbcbf40f6d8b53effc20ce8407"
+GO_REF="recovery/prod-ssm-exit"
+CI_SHA="14be6b079c30febbcbf40f6d8b53effc20ce8407"
+CI_REF="https://github.com/donardi-1997/bakata/actions/runs/50309840182"
 for v in "$GO_SHA" "$GO_REF" "$CI_SHA" "$CI_REF"; do
   case "$v" in ''|*'<'*|*'>'*) echo 'STOP: dato de autorización sin sustituir'; exit 1 ;; esac
 done
@@ -79,7 +79,7 @@ lssh 'id -un; hostname -s; uname -sr; date -u +%FT%TZ'
 # Linux ... (registrar)
 # ...Z
 
-lssh 'test -f /var/lib/amazon/ssm/registration && test ! -L /var/lib/amazon/ssm/registration'
+lssh 'sudo -n test -f /var/lib/amazon/ssm/registration && sudo -n test ! -L /var/lib/amazon/ssm/registration'
 lssh 'sudo -n cat /var/lib/amazon/ssm/registration' > "$EV/registration.json"
 test -s "$EV/registration.json"
 test "$(grep -c 'ManagedInstanceID' "$EV/registration.json")" -eq 1
@@ -157,3 +157,4 @@ $wslTmp = '/mnt/' + $tmp.Substring(0, 1).ToLowerInvariant() + $tmp.Substring(2).
 $rc = $LASTEXITCODE
 if ($rc -eq 0) { Remove-Item -LiteralPath $tmp -Force } else { Write-Warning "bash rc=$rc; script conservado en $tmp" }
 exit $rc
+
