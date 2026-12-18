@@ -1,7 +1,7 @@
 # Plan de ventana — acreditación operativa Bakatá host-pull
 
 **Estado al 2026-12-18: preparación y lectura; NO-GO para ejecución.** Candidato
-`a33366713b4191f6ecd384801f389cc9a9b31d5e`, [Full CI 50295502194](https://github.com/donardi-1997/bakata/actions/runs/50295502194),
+`14be6b07`, [Full CI 50309840182](https://github.com/donardi-1997/bakata/actions/runs/50309840182),
 job `checks` `155137705575` en verde. Ese verde cubre el candidato offline; los
 cambios de integración y el SHA efectivo para desplegar requieren su propio
 Full CI, revisión independiente y BPR de `main` con pines exactos.
