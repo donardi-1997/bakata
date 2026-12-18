@@ -797,6 +797,34 @@ def _run_poll_signal(args):
     return 0
 
 
+def _run_reconcile_install(args, now=None):
+    """Local-only reconciliation of an interrupted pull install.
+
+    No S3 client, credentials, slot, claim, receipt or latch is touched, the
+    installer is never invoked and no correlation is read or consumed: the
+    executor's ``recover()`` runs under the shared operations lock and the
+    marker is removed only after the rolled-back journal and pointer verify.
+    A non-determinable state exits 2 and leaves journal and marker blocking.
+    """
+    host = identity.HostIdentity.load(args.registry)
+    executor = install.InstallExecutor(
+        None, host.host_id, state=state.LocalState(args.state_dir),
+        binding_path=Path(getattr(
+            args, "deploy_binding", install.DEFAULT_BINDING)),
+        policy_root=Path(args.policy_root or stage.DEFAULT_POLICY_ROOT),
+        executor_package=Path(args.executor_package),
+        monotonic=time.monotonic, utcnow=now or _utcnow)
+    try:
+        row = executor.reconcile()
+    except stage.StageError as exc:
+        reason = str(exc)
+        row = {"state": "blocked",
+               "reason": reason if reason in install.BLOCKED_REASONS
+               else "install-blocked"}
+    print(json.dumps(row, sort_keys=True), flush=True)
+    return 0 if row["state"] in ("clean", "reconciled") else 2
+
+
 def _add_common(parser, *, suppress=False):
     """Shared options, accepted before or after the subcommand.
 
@@ -884,6 +912,11 @@ def main(argv=None):
     poll_signal_parser.add_argument(
         "--interval", type=float, default=None,
         help="seconds between successful cycles (default: 120 +/- 15)")
+    reconcile_parser = commands.add_parser(
+        "reconcile-install",
+        help="reconcile a journal/marker left by an interrupted install "
+             "(local only: no AWS, no installer, no CID consumption)")
+    _add_common(reconcile_parser, suppress=True)
     status = commands.add_parser(
         "status",
         help="print local high-water without AWS (no --registry required)")
@@ -895,8 +928,21 @@ def main(argv=None):
         parser.error("--no-stage cannot be combined with --stage-only/--install-only")
     if getattr(args, "stage_only", False) and getattr(args, "install_only", False):
         parser.error("--stage-only and --install-only are mutually exclusive")
-    if args.command in ("poll", "run", "poll-signal") and not args.registry:
+    if args.command in ("poll", "run", "poll-signal",
+                        "reconcile-install") and not args.registry:
         parser.error("the following arguments are required: --registry")
+    if args.command == "reconcile-install":
+        if (getattr(args, "no_stage", False)
+                or getattr(args, "stage_only", False)
+                or getattr(args, "install_only", False)):
+            parser.error("reconcile-install takes no executor mode flags")
+        try:
+            return _run_reconcile_install(args)
+        except (state.StateError, ValueError) as exc:
+            print(json.dumps({"state": "blocked", "reason": "local-state-invalid",
+                              "error": str(exc) or "local-state-invalid"},
+                             sort_keys=True))
+            return 1
     # Provisioned credentials by argument: poll-signal, run (combined
     # and root stage) and a stage poll must carry --credentials-config
     # (the units always pass it), so an empty EnvironmentFile value

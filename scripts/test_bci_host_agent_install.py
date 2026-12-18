@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "infra/host-agent"))
 sys.path.insert(0, str(ROOT / "infra/ops-control"))
 
+import bakata_prod_release_executor as prod_executor  # noqa: E402
 import host_agent_catalog as catalog  # noqa: E402
 import host_agent_claim as claim  # noqa: E402
 import host_agent_cli as cli  # noqa: E402
@@ -815,6 +816,371 @@ class InstallRuntimeTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertFalse(local.consumed(OP))
         self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
+
+
+class InstallReconciliationTests(unittest.TestCase):
+    """BC-2: the Host reconciles an abandoned install via ``recover()``.
+
+    Never re-installs, never reads/consumes a CID, never touches the latch,
+    and fails closed whenever the journal/pointer state is not determinable.
+    """
+
+    def setUp(self):
+        self.h = InstallHarness(self)
+        self.previous = str(self.h.h.previous)
+        self.target = str(self.h.staged)
+        self.pointer = ("link", self.target)
+        self.recover_calls = []
+        self.recover_result = None
+        self.final_pointer = ("link", self.previous)
+        self.final_state = "rolled-back"
+
+    # -- world -------------------------------------------------------------
+
+    def journal(self, state_name, **extra):
+        row = {"schema": install.JOURNAL_SCHEMA, "state": state_name,
+               "target": self.target, "previous": self.previous,
+               "runtime_required": False, "migration_policy": "no-data-change"}
+        row.update(extra)
+        self.h.journal.write_bytes(envelope.canonical(row))
+        return row
+
+    def leave_marker(self):
+        self.h.marker.write_bytes(b"")
+
+    def fake_recover(self, **kwargs):
+        self.recover_calls.append((kwargs, self.h.h.lock_held))
+        row = prod_executor.read_journal(kwargs["journal"])
+        self.h.journal.write_bytes(envelope.canonical(
+            dict(row, state=self.final_state)))
+        self.pointer = self.final_pointer
+        return self.recover_result or {
+            "state": self.final_state, "recovery_scope": "pointer-only",
+            "commercial_recovery_verified": False}
+
+    def executor(self, **overrides):
+        options = dict(recover=self.fake_recover,
+                       pointer=lambda path: self.pointer)
+        options.update(overrides)
+        return self.h.executor(**options)
+
+    def journal_state(self):
+        return prod_executor.read_journal(self.h.journal)["state"]
+
+    def assert_refused(self, executor=None, **kwargs):
+        with self.assertRaisesRegex(install.InstallBlocked,
+                                    "^reconciliation-unverified$"):
+            (executor or self.executor()).reconcile(**kwargs)
+
+    def assert_untouched_and_blocking(self, state_name):
+        self.assertEqual(self.journal_state(), state_name)
+        self.assertTrue(self.h.marker.exists())
+        self.assertIsNone(self.h.local.read_install_cid(CID))
+        self.assertEqual(self.h.latch_client.puts, [])
+        self.assertEqual(self.h.runner.calls, [])
+
+    # -- positive ----------------------------------------------------------
+
+    def test_interrupted_install_is_rolled_back_and_marker_removed_under_lock(self):
+        for state_name in ("switching", "verifying"):
+            with self.subTest(state=state_name):
+                self.journal(state_name)
+                self.leave_marker()
+                self.pointer = ("link", self.target)
+                self.recover_calls.clear()
+                events = len(self.h.h.lock_events)
+                result = self.executor().reconcile()
+                self.assertEqual(result["state"], "reconciled")
+                self.assertEqual(result["journal"], "rolled-back")
+                self.assertEqual(result["marker"], "removed")
+                self.assertIs(result["commercial_recovery_verified"], False)
+                self.assertEqual(self.journal_state(), "rolled-back")
+                self.assertFalse(self.h.marker.exists())
+                # recover() ran exactly once, while the shared lock was held.
+                self.assertEqual(len(self.recover_calls), 1)
+                self.assertTrue(self.recover_calls[0][1])
+                self.assertEqual(self.h.h.lock_events[events:],
+                                 ["acquired", "released"])
+                # No install, no CID, no latch write: only reconciliation.
+                self.assertEqual(self.h.runner.calls, [])
+                self.assertIsNone(self.h.local.read_install_cid(CID))
+                self.assertEqual(self.h.latch_client.puts, [])
+
+    def test_real_recover_rolls_back_a_pointerless_journal(self):
+        self.journal("switching", previous=None)
+        self.leave_marker()
+        self.pointer = ("absent", None)
+        with patch.object(prod_executor, "_sync_directory"), \
+                patch.object(prod_executor.os, "O_NOFOLLOW", 0, create=True):
+            result = self.h.executor(pointer=lambda path: self.pointer).reconcile()
+        self.assertEqual(result["state"], "reconciled")
+        self.assertEqual(result["scope"], "pointer-only")
+        row = prod_executor.read_journal(self.h.journal)
+        self.assertEqual(row["state"], "rolled-back")
+        self.assertIs(row["recovered"], True)
+        self.assertFalse(self.h.marker.exists())
+
+    def test_settled_journal_with_stale_marker_drops_the_marker_only(self):
+        for name, pointer in (("succeeded", ("link", self.target)),
+                              ("rolled-back", ("link", self.previous))):
+            with self.subTest(journal=name):
+                self.journal(name)
+                self.leave_marker()
+                self.pointer = pointer
+                result = self.executor().reconcile()
+                self.assertEqual(result, {"state": "reconciled", "journal": name,
+                                          "marker": "removed"})
+                self.assertFalse(self.h.marker.exists())
+                self.assertEqual(self.recover_calls, [])
+                self.assertEqual(self.journal_state(), name)
+
+    def test_clean_host_is_a_noop(self):
+        executor = self.executor()
+        self.assertEqual(executor.reconcile()["state"], "clean")
+        self.journal("succeeded")
+        self.assertEqual(executor.reconcile()["state"], "clean")
+        self.assertEqual(self.recover_calls, [])
+
+    def test_pull_failure_reconciles_without_reinstalling_or_reconsuming(self):
+        self.h.publish()
+
+        def interrupted():
+            self.journal("switching")
+            self.leave_marker()
+
+        self.h.runner.before = interrupted
+        self.h.runner.returncode = 1
+        agent = self.h.agent(self.executor())[0]
+        result = agent.process(fixture.delivery(self.h.s3))
+        # The sealed outcome is unchanged: a failure, never a success.
+        self.assertEqual((result["state"], result["reason"]),
+                         ("failed", "install-failed"))
+        self.assertIs(result["executed"], True)
+        self.assertEqual(len(self.h.runner.calls), 1)
+        self.assertEqual(self.journal_state(), "rolled-back")
+        self.assertFalse(self.h.marker.exists())
+        self.assertEqual(len(self.recover_calls), 1)
+        self.assertEqual(len(self.h.latch_client.puts), 1)
+        self.assertEqual(self.h.local.read_install_cid(CID)["operation_id"], OP)
+        # A replay reconciles the receipt and never installs again.
+        self.assertEqual(agent.process(fixture.delivery(self.h.s3))["state"], "done")
+        self.assertEqual(len(self.h.runner.calls), 1)
+        self.assertEqual(len(self.recover_calls), 1)
+
+    def test_pull_timeout_reconciles_the_abandoned_transaction(self):
+        self.h.publish()
+
+        def hang(argv, timeout):
+            self.journal("verifying")
+            self.leave_marker()
+            raise subprocess.TimeoutExpired("install", timeout)
+
+        self.h.runner = hang
+        result = self.h.process(self.h.agent(self.executor())[0])
+        self.assertEqual(result["state"], "blocked")
+        self.assertIsNone(result["executed"])
+        self.assertEqual(self.journal_state(), "rolled-back")
+        self.assertFalse(self.h.marker.exists())
+        self.assertEqual(len(self.recover_calls), 1)
+
+    def test_executor_failure_carries_the_local_reconciliation_diagnostic(self):
+        self.h.publish()
+        self.h.runner.before = lambda: (self.journal("switching"),
+                                        self.leave_marker())
+        self.h.runner.returncode = 1
+        executor = self.executor()
+        prepared = executor.prepare(self.h.operation(),
+                                    approval={"install": install_pins()})
+        with self.assertRaises(install.InstallFailed) as caught:
+            executor.promote(prepared)
+        self.assertEqual(caught.exception.reconciliation["state"], "reconciled")
+        self.assertIs(caught.exception.executed, True)
+
+    # -- negative / fail-closed --------------------------------------------
+
+    def test_reconciliation_required_journal_is_refused_without_calling_recover(self):
+        self.journal("reconciliation-required")
+        self.leave_marker()
+        self.assert_refused()
+        self.assertEqual(self.recover_calls, [])
+        self.assert_untouched_and_blocking("reconciliation-required")
+
+    def test_unreadable_or_foreign_journal_is_refused(self):
+        self.leave_marker()
+        for raw in (b"not json", b'{"schema":"other","state":"switching"}',
+                    envelope.canonical({"schema": install.JOURNAL_SCHEMA,
+                                        "state": "mystery"})):
+            with self.subTest(raw=raw):
+                self.h.journal.write_bytes(raw)
+                self.assert_refused()
+                self.assertEqual(self.recover_calls, [])
+                self.assertTrue(self.h.marker.exists())
+
+    def test_ambiguous_pointer_is_refused_before_recover_mutates_anything(self):
+        self.journal("switching")
+        self.leave_marker()
+        for pointer in (("link", "/srv/bakata/releases/elsewhere"),
+                        ("absent", None), ("invalid", None)):
+            with self.subTest(pointer=pointer):
+                self.pointer = pointer
+                self.assert_refused()
+                self.assertEqual(self.recover_calls, [])
+                self.assert_untouched_and_blocking("switching")
+
+    def test_pointerless_journal_with_a_live_pointer_is_refused(self):
+        self.journal("switching", previous=None)
+        self.leave_marker()
+        self.assert_refused()
+        self.assertEqual(self.recover_calls, [])
+        self.assert_untouched_and_blocking("switching")
+
+    def test_runtime_transaction_without_reviewed_adapter_is_refused(self):
+        self.journal("verifying", runtime_required=True)
+        self.leave_marker()
+        self.assert_refused()
+        self.assertEqual(self.recover_calls, [])
+        self.assert_untouched_and_blocking("verifying")
+
+    def test_recover_that_stays_ambiguous_keeps_journal_and_marker_blocking(self):
+        self.journal("switching")
+        self.leave_marker()
+        self.final_state = "reconciliation-required"
+        self.recover_result = {"state": "reconciliation-required"}
+        self.assert_refused()
+        self.assertEqual(len(self.recover_calls), 1)
+        self.assertEqual(self.journal_state(), "reconciliation-required")
+        self.assertTrue(self.h.marker.exists())
+
+    def test_rolled_back_with_the_pointer_not_on_previous_is_refused(self):
+        self.journal("switching")
+        self.leave_marker()
+        self.final_pointer = ("absent", None)
+        self.assert_refused()
+        self.assertTrue(self.h.marker.exists())
+
+    def test_recover_exception_is_refused_not_propagated(self):
+        self.journal("switching")
+        self.leave_marker()
+
+        def explode(**kwargs):
+            raise OSError("boom")
+
+        self.assert_refused(self.executor(recover=explode))
+        self.assert_untouched_and_blocking("switching")
+
+    def test_marker_without_journal_or_an_unsafe_marker_is_refused(self):
+        self.leave_marker()
+        self.assert_refused()
+        self.assertTrue(self.h.marker.exists())
+        self.h.marker.unlink()
+        self.h.marker.mkdir()
+        self.journal("rolled-back")
+        self.assert_refused()
+        self.assertEqual(self.recover_calls, [])
+
+    def test_stale_marker_is_kept_when_the_pointer_contradicts_the_journal(self):
+        for name, pointer in (("succeeded", ("link", self.previous)),
+                              ("rolled-back", ("link", self.target)),
+                              ("rolled-back", ("absent", None))):
+            with self.subTest(journal=name, pointer=pointer):
+                self.journal(name)
+                self.leave_marker()
+                self.pointer = pointer
+                self.assert_refused()
+                self.assertTrue(self.h.marker.exists())
+                self.assertEqual(self.recover_calls, [])
+
+    def test_busy_operations_lock_refuses_without_recovering(self):
+        self.journal("switching")
+        self.leave_marker()
+        self.h.h.lock_held = True
+        with self.assertRaisesRegex(install.InstallBlocked,
+                                    "^operations-lock-busy$"):
+            self.executor().reconcile()
+        self.assertEqual(self.recover_calls, [])
+        self.h.h.lock_held = False
+        self.assert_untouched_and_blocking("switching")
+
+    def test_journal_of_another_release_is_not_reconciled_by_a_pull(self):
+        self.h.publish()
+        self.h.runner.before = lambda: (
+            self.journal("switching", target=self.previous, previous=None),
+            self.leave_marker())
+        self.h.runner.returncode = 1
+        self.pointer = ("absent", None)
+        result = self.h.process(self.h.agent(self.executor())[0])
+        # Outcome sealed as before; the foreign transaction stays blocking.
+        self.assertEqual((result["state"], result["reason"]),
+                         ("failed", "install-failed"))
+        self.assertEqual(self.recover_calls, [])
+        self.assertEqual(self.journal_state(), "switching")
+        self.assertTrue(self.h.marker.exists())
+
+    def test_refused_reconciliation_never_changes_the_sealed_receipt(self):
+        self.h.publish()
+        self.h.runner.before = lambda: (
+            self.journal("reconciliation-required"), self.leave_marker())
+        self.h.runner.returncode = 1
+        result = self.h.process(self.h.agent(self.executor())[0])
+        self.assertEqual((result["state"], result["reason"]),
+                         ("failed", "install-failed"))
+        self.assertIs(result["executed"], True)
+        self.assertEqual(self.recover_calls, [])
+        self.assertEqual(self.journal_state(), "reconciliation-required")
+        self.assertTrue(self.h.marker.exists())
+
+    def test_auto_reconcile_can_be_disabled(self):
+        self.h.publish()
+        self.h.runner.before = lambda: (self.journal("switching"),
+                                        self.leave_marker())
+        self.h.runner.returncode = 1
+        result = self.h.process(
+            self.h.agent(self.executor(auto_reconcile=False))[0])
+        self.assertEqual(result["reason"], "install-failed")
+        self.assertEqual(self.recover_calls, [])
+        self.assertEqual(self.journal_state(), "switching")
+        self.assertTrue(self.h.marker.exists())
+
+    # -- CLI ---------------------------------------------------------------
+
+    def _cli_args(self):
+        return types.SimpleNamespace(
+            registry="unused", state_dir=self.h.local.root,
+            policy_root=self.h.h.policy_root, executor_package=self.h.h.package,
+            deploy_binding=self.h.binding_path)
+
+    def test_cli_reconcile_install_is_local_only_and_exit_codes_are_closed(self):
+        out = io.StringIO()
+        with patch.object(cli.identity.HostIdentity, "load",
+                          return_value=cli.identity.HostIdentity(HOST, 1)), \
+                patch.object(install.InstallExecutor, "reconcile",
+                             return_value={"state": "reconciled"}), \
+                patch.object(cli, "_build_client") as build, \
+                patch("sys.stdout", out):
+            self.assertEqual(cli._run_reconcile_install(self._cli_args()), 0)
+            build.assert_not_called()
+        self.assertEqual(json.loads(out.getvalue()), {"state": "reconciled"})
+        for refusal, expected in ((install.InstallBlocked("reconciliation-unverified"),
+                                   "reconciliation-unverified"),
+                                  (stage.StageBlocked("not-a-closed-reason"),
+                                   "install-blocked")):
+            out = io.StringIO()
+            with patch.object(cli.identity.HostIdentity, "load",
+                              return_value=cli.identity.HostIdentity(HOST, 1)), \
+                    patch.object(install.InstallExecutor, "reconcile",
+                                 side_effect=refusal), \
+                    patch("sys.stdout", out):
+                self.assertEqual(cli._run_reconcile_install(self._cli_args()), 2)
+            self.assertEqual(json.loads(out.getvalue()),
+                             {"state": "blocked", "reason": expected})
+
+    def test_cli_reconcile_install_requires_the_registry_and_no_executor_mode(self):
+        for argv in (["reconcile-install"],
+                     ["--registry", "r", "reconcile-install", "--install-only"]):
+            with self.subTest(argv=argv), patch("sys.stderr", io.StringIO()):
+                with self.assertRaises(SystemExit) as caught:
+                    cli.main(argv)
+                self.assertEqual(caught.exception.code, 2)
 
 
 class InstallReceiptTests(unittest.TestCase):
