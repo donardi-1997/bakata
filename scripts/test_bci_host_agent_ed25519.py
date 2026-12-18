@@ -74,12 +74,14 @@ def owner_fixture_registry():
                            not_before=0, not_after=4102444800)])
 
 
-def signed_approval(operation, approval, *, private=None, kid=None):
+def signed_approval(operation, approval, *, private=None, kid=None,
+                    install_pins=None):
     if private is None:
         private = owner_fixture_key()
     destination = "s3://" + slot.BUCKET + "/" + slot.approval_key(
         operation["host_id"], operation["operation_id"])
-    payload = owner_approval.payload_for(approval, operation, destination)
+    payload = owner_approval.payload_for(
+        approval, operation, destination, install_pins=install_pins)
     signed_at = int(envelope._stamp(approval["approved_at"]).timestamp())
     return {"schema": owner_approval.SCHEMA, "approval": approval,
             "owner_act": json.loads(act(

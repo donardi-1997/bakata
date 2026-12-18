@@ -1157,7 +1157,9 @@ class RequestValidationTests(unittest.TestCase):
         denied = [
             ("poller", "observe/host-health"),
             ("poller", "release.stage"),
+            ("poller", "release.install"),
             ("executor", "release.stage"),
+            ("executor", "release.install"),
             ("stage", "observe/host-health"),
             ("stage", "observe/release-state"),
         ]
@@ -1172,7 +1174,7 @@ class RequestValidationTests(unittest.TestCase):
                 self.assertEqual(response["error"],
                                  "operation-not-allowed-for-service")
         for bad_label in ("observe/bcs", "observe/scheduler-counts",
-                          "release.install", "backup.capture"):
+                          "backup.capture"):
             doc = {"schema": broker_mod.REQUEST_SCHEMA,
                    "kind": "operation", "operation": bad_label,
                    "operation_id": OP_A, "pins": pins,

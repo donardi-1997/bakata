@@ -975,6 +975,15 @@ class RealTreeTests(unittest.TestCase):
 
 
 class PathRulesTests(unittest.TestCase):
+    def test_only_named_broker_reference_json_files_are_allowed(self):
+        for name in ("bakata-host-agent-broker.proposed.json",
+                     "broker-base-signer.template.json"):
+            with self.subTest(name=name):
+                self.assertTrue(pkg._path_allowed("infra/host-agent/" + name))
+                self.assertFalse(pkg._path_allowed("infra/host-agent/copy/" + name))
+        self.assertFalse(pkg._path_allowed("infra/host-agent/owner-keys.json"))
+        self.assertFalse(pkg._path_allowed("infra/host-agent/broker-base-signer.json"))
+
     def test_allowed_and_forbidden_paths(self):
         self.assertTrue(
             pkg._path_allowed("infra/host-agent/host_agent_sdk.py")

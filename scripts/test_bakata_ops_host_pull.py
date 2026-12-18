@@ -29,6 +29,7 @@ import release_dispatch  # noqa: E402
 import release_host_pull as hp  # noqa: E402
 import release_recovery_iam as recovery_iam  # noqa: E402
 import release_request_api as api  # noqa: E402
+import test_bci_host_agent_ed25519 as ed_fixtures  # noqa: E402
 
 SHA = "a" * 40
 OTHER_SHA = "b" * 40
@@ -449,7 +450,8 @@ class OwnerApprovalTests(unittest.TestCase):
             self.client, role=hp.APPROVAL_WRITER_ROLE)
         self.operation = core()
         self.act = owner_act(operation=self.operation)
-        self.document = hp.build_approval(self.operation, self.act)
+        self.inner = hp.build_approval(self.operation, self.act)
+        self.document = ed_fixtures.signed_approval(self.operation, self.inner)
 
     def test_only_the_exact_owner_is_accepted(self):
         with self.assertRaisesRegex(hp.Rejected, "owner-mismatch"):
@@ -524,8 +526,9 @@ class OwnerApprovalTests(unittest.TestCase):
 
     def test_conflicting_approval_is_never_overwritten(self):
         self.publisher.publish(self.document, operation_id=OP)
-        other = approval(operation=self.operation,
-                         approved_at=NOW + dt.timedelta(seconds=30))
+        other = ed_fixtures.signed_approval(
+            self.operation, approval(operation=self.operation,
+                                     approved_at=NOW + dt.timedelta(seconds=30)))
         self.assertNotEqual(other, self.document)
         with self.assertRaisesRegex(hp.Blocked, "approval-conflict"):
             self.publisher.publish(other, operation_id=OP)
@@ -537,6 +540,16 @@ class OwnerApprovalTests(unittest.TestCase):
         with self.assertRaisesRegex(hp.Blocked,
                                     "approval-reconciliation-required"):
             self.publisher.publish(self.document, operation_id=OP)
+
+    def test_unsigned_historical_pin_can_be_read_but_not_published(self):
+        raw = api._canonical(self.inner)
+        existing = self.client.seed(hp.approval_key(OP), raw)
+        pin = {"version_id": existing["VersionId"], "sha256": digest(raw)}
+        self.assertEqual(self.publisher.verify(
+            pin, operation_id=OP, operation=self.operation)["row"], self.inner)
+        with self.assertRaisesRegex(hp.Rejected, "signed-approval-required"):
+            self.publisher.publish(self.inner, operation_id=OP)
+        self.assertEqual(self.client.puts, [])
 
     def test_verify_pins_exact_version_and_digest(self):
         pin = self.publisher.publish(self.document, operation_id=OP)
@@ -568,7 +581,8 @@ class HostPullDispatchTests(unittest.TestCase):
                   "slot": self.slot, "approval": self.approval, "now": NOW,
                   "operation_id": OP, "nonce": NONCE, "host_epoch": 1,
                   "sequence": 1, "not_before": START, "claim_before": END,
-                  "staging": STAGING}
+                  "staging": STAGING,
+                  "signed_approval": ed_fixtures.signed_approval(core(), approval())}
         kwargs.update(overrides)
         return hp.dispatch_host_pull(**kwargs)
 
@@ -605,6 +619,10 @@ class HostPullDispatchTests(unittest.TestCase):
         ready = self.slot.read()
         self.assertEqual(ready["state"], "ready")
         self.assertEqual(ready["row"]["approval"], receipt_row["approval"])
+        verified = host_agent_slot.ApprovalReader(
+            self.client, hp.HOST_ID, load_owner_keys=ed_fixtures.owner_fixture_registry,
+            now=lambda: NOW).read(ready["row"])
+        self.assertEqual(verified, approval())
         self.assertEqual(ready["row"]["parameters"]["sha"], SHA)
         self.assertEqual(ready["row"]["parameters"]["bpr_artifact_id"], 11)
         self.assertEqual(ready["row"]["parameters"]["correlation_id"],
@@ -636,6 +654,24 @@ class HostPullDispatchTests(unittest.TestCase):
         with self.assertRaisesRegex(hp.Rejected, "owner-mismatch"):
             self.dispatch(owner_act=owner_act(owner=OTHER_SUB))
         self.assertEqual(self.client.puts, [])
+
+    def test_missing_signature_or_signature_for_another_nonce_does_not_publish(self):
+        with self.assertRaisesRegex(hp.Rejected, "signed-approval-required"):
+            self.dispatch(signed_approval=None)
+        with self.assertRaisesRegex(hp.Rejected, "signed-approval-binding-mismatch"):
+            self.dispatch(nonce="0" * 64)
+        self.assertEqual(self.client.puts, [])
+
+    def test_wrong_owner_key_in_projected_approval_is_rejected_by_host(self):
+        signed = ed_fixtures.signed_approval(
+            core(), approval(), private=ed_fixtures.Ed25519PrivateKey.generate())
+        ready = self.dispatch(signed_approval=signed)
+        self.assertEqual(ready["state"], "dispatched")
+        reader = host_agent_slot.ApprovalReader(
+            self.client, hp.HOST_ID, load_owner_keys=ed_fixtures.owner_fixture_registry,
+            now=lambda: NOW)
+        with self.assertRaisesRegex(host_agent_slot.ApprovalInvalid, "approval-invalid"):
+            reader.read(self.slot.read()["row"])
 
     def test_approval_for_another_plan_is_rejected(self):
         with self.assertRaisesRegex(hp.Rejected,

@@ -50,6 +50,13 @@ BINDING_SCHEMA = "bakata-bco-preparation-binding-v1"
 OPERATION_SCHEMA = "bakata-host-agent-operation-v1"
 SLOT_SCHEMA = "bakata-host-agent-slot-v1"
 APPROVAL_SCHEMA = "bakata-host-agent-approval-v1"
+SIGNED_APPROVAL_SCHEMA = "bakata-host-agent-signed-approval-v1"
+SIGNED_APPROVAL_FIELDS = frozenset(("schema", "approval", "owner_act"))
+SIGNATURE_FIELDS = frozenset(("schema", "purpose", "key_id", "alg",
+                              "signed_at", "sequence", "payload",
+                              "signature_ed25519"))
+OWNER_KEY_ID = re.compile(r"owner-authorization-[0-9]{1,6}-[a-f0-9]{12}")
+ED25519_SIGNATURE = re.compile(r"[A-Za-z0-9_-]{86}")
 MAX_BYTES = 8192
 MAX_WINDOW = dt.timedelta(minutes=15)
 ETAG = re.compile(r'"[0-9a-f]{32}"')
@@ -654,6 +661,41 @@ def build_approval(operation, act):
     return validate_approval(row, operation)
 
 
+def _approval_document(document, operation=None):
+    """Validate the projection; the Host verifies the signature with its registry."""
+    if type(document) is not dict:
+        raise Rejected("invalid-approval")
+    if document.get("schema") == APPROVAL_SCHEMA:
+        return validate_approval(document, operation)
+    if (document.get("schema") != SIGNED_APPROVAL_SCHEMA
+            or set(document) != SIGNED_APPROVAL_FIELDS):
+        raise Rejected("invalid-signed-approval")
+    inner = validate_approval(document["approval"], operation)
+    act = document["owner_act"]
+    signed_at = int(dt.datetime.fromisoformat(inner["approved_at"]).timestamp())
+    if (type(act) is not dict or set(act) != SIGNATURE_FIELDS
+            or act["schema"] != "bakata-host-agent-act-v1"
+            or act["purpose"] != "owner-authorization" or act["alg"] != "ed25519"
+            or type(act["signed_at"]) is not int or act["signed_at"] != signed_at
+            or type(act["sequence"]) is not int or act["sequence"] != inner["sequence"]
+            or not _matches(act["key_id"], OWNER_KEY_ID)
+            or not _matches(act["signature_ed25519"], ED25519_SIGNATURE)
+            or type(act["payload"]) is not dict):
+        raise Rejected("invalid-signed-approval")
+    if operation is not None:
+        expected = {name: operation[name] for name in (
+            "operation_id", "type", "parameters_sha256", "host_id",
+            "host_epoch", "sequence", "nonce")}
+        expected.update(
+            not_before=int(dt.datetime.fromisoformat(inner["not_before"]).timestamp()),
+            claim_before=int(dt.datetime.fromisoformat(inner["claim_before"]).timestamp()),
+            destination="s3://" + BUCKET + "/" + approval_key(inner["operation_id"]),
+            approval_sha256=_digest(inner))
+        if requests._canonical(act["payload"]) != requests._canonical(expected):
+            raise Rejected("signed-approval-binding-mismatch")
+    return inner
+
+
 # --- slot projection -------------------------------------------------------
 
 def _validate_document(row):
@@ -883,7 +925,8 @@ class OwnerApprovalPublisher:
                     or obj.get("ChecksumSHA256") != requests._checksum(raw)):
                 raise Blocked("approval-invalid")
             try:
-                row = validate_approval(requests._json(raw))
+                row = requests._json(raw)
+                _approval_document(row)
             except Rejected:
                 raise Blocked("approval-invalid") from None
             if requests._canonical(row) != raw:
@@ -915,12 +958,16 @@ class OwnerApprovalPublisher:
                 "sha256": existing["sha256"]}
 
     def publish(self, approval, *, operation_id):
-        """One create-only PUT; returns the exact ``{version_id, sha256}`` pin."""
-        approval = validate_approval(approval)
-        if approval["operation_id"] != operation_id:
+        """One create-only PUT of a signed document; pin the entire wrapper."""
+        if type(approval) is not dict or approval.get("schema") != SIGNED_APPROVAL_SCHEMA:
+            raise Rejected("signed-approval-required")
+        inner = _approval_document(approval)
+        if inner["operation_id"] != operation_id:
             raise Rejected("approval-operation-mismatch")
         key = approval_key(operation_id)
         raw = requests._canonical(approval)
+        if len(raw) > MAX_BYTES:
+            raise Rejected("invalid-signed-approval")
         checksum = requests._checksum(raw)
         try:
             obj = self.client.put_object(
@@ -954,7 +1001,7 @@ class OwnerApprovalPublisher:
             raise Blocked("approval-pin-mismatch")
         if operation is not None:
             try:
-                validate_approval(existing["row"], operation)
+                _approval_document(existing["row"], operation)
             except Rejected:
                 raise Blocked("approval-operation-mismatch") from None
         return existing
@@ -1014,7 +1061,7 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
                        bco_dispatch_enabled, slot, approval, now,
                        operation_id, nonce, host_epoch, sequence,
                        not_before, claim_before, staging,
-                       active_targets=(), send=None):
+                       active_targets=(), send=None, signed_approval=None):
     """Publish the owner approval, then project the ready operation.
 
     Double opt-in is mandatory and negative by default: ``dispatch_input``
@@ -1022,6 +1069,8 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
     string ``"true"``. ``send`` exists only to be rejected: the host-pull
     branch can never invoke SSM. A lost CAS returns a
     ``reconciliation-required`` receipt and is never retried here.
+    The external owner signs the exact projected approval; the worker only
+    checks its binding and publishes it. The Host owns signature verification.
     """
     if send is not None:
         raise Rejected("ssm-not-allowed-on-host-pull")
@@ -1048,11 +1097,16 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
         raise Rejected("operation-window-not-current")
     validate_owner_act(owner_act, plan=plan, operation=core,
                        owner_sub=owner_sub)
-    document = build_approval(core, owner_act)
+    inner = build_approval(core, owner_act)
+    if (type(signed_approval) is not dict
+            or signed_approval.get("schema") != SIGNED_APPROVAL_SCHEMA):
+        raise Rejected("signed-approval-required")
+    if _approval_document(signed_approval, core) != inner:
+        raise Rejected("signed-approval-binding-mismatch")
     pin = None
     ready = None
     try:
-        pin = approval.publish(document, operation_id=operation_id)
+        pin = approval.publish(signed_approval, operation_id=operation_id)
         approval.verify(pin, operation_id=operation_id, operation=core)
         previous = slot.read()
         ready = build_operation(

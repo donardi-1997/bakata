@@ -43,6 +43,7 @@ MAX_BYTES = transport.MAX_BYTES
 RECEIPT_SCHEMA = "bakata-host-agent-receipt-v1"
 ACCREDITATION_SCHEMA = "bakata-host-agent-staging-accreditation-v1"
 APPROVAL_SCHEMA = "bakata-host-agent-approval-v1"
+SIGNED_APPROVAL_SCHEMA = "bakata-host-agent-signed-approval-v1"
 PROJECTION_SCHEMA = "bakata-control-receipt-projection-v1"
 RECORD_SCHEMA = "bakata-control-receipt-admission-record-v1"
 EVIDENCE_SCHEMA = "bakata-control-receipt-independent-evidence-v1"
@@ -246,13 +247,21 @@ def validate_plan(plan):
 def validate_approval(approval):
     """Owner approval object: pinned version plus its canonical digest.
 
-    The row is the existing Host Agent approval schema (Cognito owner subject,
-    one-time window, exact operation pins). No signature exists in this
-    contract, so the pin is VersionId + SHA-256 of the canonical row.
+    For signed approvals the receipt repeats the digest of the entire
+    document, while the operation identity lives in the inner approval.
+    The input pin is independently trusted; signature verification belongs
+    to the Host before claim. Historical unsigned pins still match their row.
     """
     if type(approval) is not dict or set(approval) != APPROVAL_OBJECT_FIELDS:
         raise ReceiptRejected("invalid-approval")
-    row = approval.get("row")
+    document = approval.get("row")
+    row = document
+    if type(document) is dict and document.get("schema") == SIGNED_APPROVAL_SCHEMA:
+        if (set(document) != {"schema", "approval", "owner_act"}
+                or type(document["owner_act"]) is not dict
+                or document["owner_act"].get("purpose") != "owner-authorization"):
+            raise ReceiptRejected("invalid-approval")
+        row = document["approval"]
     if (type(row) is not dict or set(row) != APPROVAL_FIELDS
             or row.get("schema") != APPROVAL_SCHEMA):
         raise ReceiptRejected("invalid-approval")
@@ -275,7 +284,7 @@ def validate_approval(approval):
     digest = approval.get("sha256")
     if not _matches(digest, HEX64):
         raise ReceiptRejected("invalid-approval")
-    if _digest(_canonical(row)) != digest:
+    if _digest(_canonical(document)) != digest:
         raise ReceiptRejected("approval-digest-mismatch")
     return row, version, digest
 

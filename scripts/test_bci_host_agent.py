@@ -301,9 +301,10 @@ def approval_for(op, owner=OWNER):
     }
 
 
-def publish(s3, op, approval=None):
+def publish(s3, op, approval=None, *, install_pins=None):
     row = approval or approval_for(op)
-    raw = envelope.canonical(ed_fixtures.signed_approval(op, row))
+    raw = envelope.canonical(
+        ed_fixtures.signed_approval(op, row, install_pins=install_pins))
     result = s3.put_raw(slot.approval_key(HOST, op["operation_id"]), raw)
     op = dict(op, approval={"version_id": result["VersionId"],
                             "sha256": envelope.digest(raw)})

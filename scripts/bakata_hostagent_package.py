@@ -70,6 +70,10 @@ FORBIDDEN_BASENAMES = frozenset({
     ".env", "signal.json", "consumed-signal.json", "poller-signal.json",
     "id_rsa", "id_ed25519",
 })
+BROKER_REFERENCE_FILES = frozenset({
+    PREFIX + "bakata-host-agent-broker.proposed.json",
+    PREFIX + "broker-base-signer.template.json",
+})
 WINDOWS_INVALID_CHARS = frozenset('<>:"/\\|?*')
 WINDOWS_RESERVED_STEMS = frozenset(
     {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"}
@@ -173,7 +177,8 @@ def _path_allowed(name) -> bool:
             and not base.startswith(".")
             and base.endswith(SYSTEMD_TEMPLATE_SUFFIXES)
         )
-    return PurePosixPath(name).suffix.lower() in {".py", ".md"}
+    return (name in BROKER_REFERENCE_FILES
+            or PurePosixPath(name).suffix.lower() in {".py", ".md"})
 
 
 def _is_reparse_stat(st) -> bool:
