@@ -104,7 +104,7 @@ test -z "$(grep -RIl -- 'BEGIN PRIVATE KEY' "$LROOT" || true)"
 openssl verify -purpose sslclient -CAfile "$STAGE/broker-ca.pem" "$STAGE/broker-client.pem"
 # esperado: .../broker-client.pem: OK
 test "$(openssl x509 -in "$STAGE/broker-client.pem" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr '[:lower:]' '[:upper:]')" = FC1C842FB6F31688A6F59B096295EEF18C16C8E6A9FB7E4058A515D52B5E827E
-test "$(openssl x509 -in "$STAGE/broker-client.pem" -noout -subject -nameopt RFC2253)" = "subject=CN=bakata-host-agent-broker-bakata-prod-4gb"
+test "$(openssl x509 -in "$STAGE/broker-client.pem" -noout -subject -nameopt RFC2253)" = "subject=OU=Host Agent Broker,O=Bakata,CN=bakata-host-agent-broker-bakata-prod-4gb"
 openssl x509 -in "$STAGE/broker-ca.pem" -noout -subject -issuer -fingerprint -sha256
 # registrar en evidencia
 
