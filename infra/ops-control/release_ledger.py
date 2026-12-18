@@ -43,7 +43,8 @@ CLOSEOUT_OUTCOME = "succeeded-verified"
 # mix the two shapes.
 PULL_CLOSEOUT_EVIDENCE = ("generation", "operation_id", "transport",
                           "receipt_version", "receipt_sha256",
-                          "admission_sha256", "closed_at", "outcome")
+                          "admission_sha256", "evidence_sha256", "closed_at",
+                          "outcome")
 PULL_TRANSPORT = "host-pull"
 
 
@@ -101,7 +102,8 @@ def validate(entry):
             raise ValueError("invalid-entry") from None
         if evidence_keys is PULL_CLOSEOUT_EVIDENCE:
             if (entry["transport"] != PULL_TRANSPORT
-                    or not _hex(entry["operation_id"], CID)):
+                    or not _hex(entry["operation_id"], CID)
+                    or not _hex(entry["evidence_sha256"], CID)):
                 raise ValueError("invalid-entry")
         elif not _hex(entry["command_id"], COMMAND_ID):
             raise ValueError("invalid-entry")
@@ -186,12 +188,14 @@ def closeout_entry(*, sha, correlation_id, generation, command_id,
 
 def pull_closeout_entry(*, sha, correlation_id, generation, operation_id,
                         receipt_version, receipt_sha256, admission_sha256,
-                        closed_at, outcome=CLOSEOUT_OUTCOME):
+                        evidence_sha256, closed_at, outcome=CLOSEOUT_OUTCOME):
     """Verified-success ledger row for an admitted host-pull closeout.
 
     No ``command_id`` exists and none is accepted: the identity is the Host
     ``operation_id``. ``admission_sha256`` is the digest of the stored
-    create-only pull closeout record, so the row is derived, not asserted.
+    create-only pull closeout record, so the row is derived, not asserted;
+    ``evidence_sha256`` is the digest of the independently attested evidence the
+    closeout required.
     """
     if isinstance(closed_at, dt.datetime):
         if closed_at.tzinfo is None:
@@ -203,7 +207,8 @@ def pull_closeout_entry(*, sha, correlation_id, generation, operation_id,
         "created": closed_at, "generation": generation,
         "operation_id": operation_id, "transport": PULL_TRANSPORT,
         "receipt_version": receipt_version, "receipt_sha256": receipt_sha256,
-        "admission_sha256": admission_sha256, "closed_at": closed_at,
+        "admission_sha256": admission_sha256,
+        "evidence_sha256": evidence_sha256, "closed_at": closed_at,
         "outcome": outcome})
 
 

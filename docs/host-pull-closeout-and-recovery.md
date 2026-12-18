@@ -47,8 +47,18 @@ este orden y sin lecturas de «lo más reciente» para ningún pin:
 6. el sucesor no es posterior a `completed_at` del recibo;
 7. existe evidencia independiente (`validate_evidence`: runtime esperado =
    observado, todas las comprobaciones en `pass`, digests de backup/restore no
-   nulos, ventana de la solicitud). No se persiste en el cierre (campos
-   cerrados por el contrato) pero su ausencia o fallo impide el cierre;
+   nulos, ventana de la solicitud y **observación estrictamente posterior a
+   `completed_at` del install**: una observación anterior describe la release
+   previa) y está **atestada por un observador pinneado** (`evidence_attestation`,
+   rol `observer` de `release_dual_approval`, propósito
+   `pull-closeout-evidence-observer`, firma Ed25519 sobre
+   `{correlation_id, operation_id, receipt_sha256, evidence_sha256}`). El
+   observador no puede ser quien autorizó el install (`owner_sub`), su clave
+   está pinneada fuera del dossier y fuera del bundle (`--pinned-keys`), y la
+   firma debe ser posterior al install y a la observación y no futura. La
+   evidencia no se persiste en el cierre (campos cerrados por el contrato); su
+   digest queda en la fila de ledger (`evidence_sha256`). Su ausencia o fallo
+   impide el cierre;
 8. se escribe una vez con `If-None-Match: *`, AES256 y checksum; una respuesta
    perdida o un conflicto bloquean sin reintento, y una relectura idempotente
    devuelve el registro existente sin segunda escritura.
@@ -60,13 +70,18 @@ receipt_sha256, outcome (succeeded-verified), closed_at, execution_authorized
 `document_version`; ninguna ruta del módulo los lee ni los fabrica. Un fallo o
 evidencia insuficiente deja la generación en `reconciliation-required`.
 
-`scripts/bakata_ops_closeout.py pull --bundle <json> --output <json>` asume
-únicamente `BakataControlProductionCloseout`, ejecuta `close()` y, solo después
-de que el cierre exista, añade la fila `succeeded/verified` al ledger con
-`operation_id` y `transport: host-pull` y **sin** `command_id`
-(`release_ledger.pull_closeout_entry`; las filas SSM y pull no pueden
-mezclarse). Un fallo del ledger tras el cierre bloquea y la reejecución
-reverifica y completa.
+`scripts/bakata_ops_closeout.py pull --bundle <json> --pinned-keys <json>
+--output <json>` asume únicamente `BakataControlProductionCloseout`, ejecuta
+`close()` y, solo después de que el cierre exista, añade la fila
+`succeeded/verified` al ledger con `operation_id`, `transport: host-pull`,
+`evidence_sha256` y **sin** `command_id` (`release_ledger.pull_closeout_entry`;
+las filas SSM y pull no pueden mezclarse). Las claves pinneadas no viajan en el
+bundle. Un fallo del ledger tras el cierre bloquea, y la reejecución
+**también después de que el cierre haya liberado la generación siguiente**
+reverifica todos los pines (incluida la versión exacta del latch sucesor) sin
+exigir que ese latch siga siendo el corriente —un cierre ya existente no puede
+re-crearse, solo proyectarse— y completa el ledger. Un cierre nuevo sí exige
+que el latch corriente sea el sucesor.
 
 ### Liberación de la generación
 
@@ -75,20 +90,32 @@ La sucesión ordinaria ya exige un cierre del predecesor
 identidad SSM: `read_closeout` revalida el registro y relee la versión exacta
 del latch sucesor que fija; `reserve` además exige que esa versión/ETag/digest
 sea la fila corriente y rechaza combinarlo con los carriles de recuperación o
-sucesión extraordinaria de SSM. **El adaptador autenticado debe instanciar
-`PullDispatchLatch` en lugar de `DispatchLatch`** para el despachador de
-sucesión; con el lector estándar, un cierre pull deja la cola retenida
-(fail-closed). No se modificó `release_dispatch_latch.py`.
+sucesión extraordinaria de SSM. Las validaciones de pines y el CAS usan **un
+único snapshot** del latch (`reserve` fija la lectura que valida; si el latch
+cambia después, el `If-Match` del CAS falla en lugar de liberar contra otra
+fila). Para una liberación de rollback, el **consumidor** verifica las dos
+firmas Ed25519 contra claves pinneadas fuera del dossier
+(`PullDispatchLatch(client, pinned_keys=…)`): no confía en quien publicó el
+objeto, y sin pines nunca se confía en una liberación. **El adaptador
+autenticado debe instanciar `PullDispatchLatch` con esas claves en lugar de
+`DispatchLatch`** para el despachador de sucesión; con el lector estándar, un
+cierre pull deja la cola retenida (fail-closed). No se modificó
+`release_dispatch_latch.py`.
 
 ## 2. IAM exacta necesaria (propuesta; no aplicar sin GO de bloque 5)
 
 La propuesta vigente `infra/iam/bakata-prod-closeout.proposed.json` solo cubre
 el camino SSM: latch corriente (`GetObject`), cierres, recibos SSM por versión,
 listado de cierres con `max-keys=1`, creación de cierre y ledger. Faltan estas
-llamadas reales del módulo (todas con `s3:ResourceAccount=765761474007`; las
-condiciones `s3:VersionId`/`key-marker`/`version-id-marker`/`start-after` no se
-usan: la referencia de claves de S3 no admite las tres últimas para esta
-acción y una `s3:VersionId` ataría la política a un solo objeto):
+llamadas reales del módulo (todas con `s3:ResourceAccount=765761474007`; no se
+usa una condición `s3:VersionId`, que ataría la política a un solo objeto). La
+forma legible por máquina está en `docs/host-pull-closeout-iam-delta.json`, y
+`scripts/test_bakata_ops_closeout_pull_review.py::IamCoverageTests` registra
+cada llamada S3 de `close()`, `release_rollback()` (con recibo y con recibo
+ausente) y del ledger, exige que quede cubierta por la propuesta vigente más ese
+delta, y fija que la propuesta vigente **por sí sola no basta** (faltan
+`GetObjectVersion` sobre latch, `requests/*` y objetos del Host, y el listado de
+recibos del Host). La tabla siguiente es la explicación humana:
 
 | Llamada | Acción | Recurso | Rol |
 |---|---|---|---|
@@ -151,8 +178,9 @@ una session policy no crea un Allow de identidad (runbook, bloque 5).
   transporte a la reserva (cambio en `release_request_api.py`, fuera de este
   alcance) esa exclusión sigue siendo un control operativo: SSM de
   `SendCommand` cerrado y evidencia de ausencia de invocaciones.
-- El cierre no persiste la evidencia independiente; su digest queda en el acta
-  del operador.
+- El cierre no persiste la evidencia independiente; su digest y la atestación
+  del observador se verifican al cerrar y el digest queda en la fila de ledger
+  (`evidence_sha256`) y en el acta del operador.
 - `release_dispatch_latch.py`, `release_host_pull.py` y las plantillas IAM no se
   modificaron.
 
@@ -198,6 +226,18 @@ aprobaciones, con `signed_at` posterior al registro y no futuro. El registro fij
 rechaza cualquier otra con `target-held`. La liberación no ejecuta nada: la
 reserva del rollback es un latch `reserved` y el despliegue sigue exigiendo su
 propio install firmado, claim y recibo.
+
+**Quien consume la liberación vuelve a verificar las firmas** (§1, «Liberación de
+la generación»): ni `PullDispatchLatch.reserve` ni
+`release_pull_closeout.verify_rollback_grant` confían en que `release_rollback()`
+haya sido la que escribió el objeto. `verify_rollback_grant(store,
+predecessor_correlation_id=…, claim=…)` es la prueba de autorización/transporte
+que necesita un install pull ordinario tras un rollback: el latch `reserved`
+debe ser exactamente la solicitud sucesora firmada, una generación posterior, sin
+comando SSM. **Pendiente en `release_host_pull._require_pull_grant`** (otro
+alcance): hoy solo acepta el grant extraordinario Gen16, de modo que el sucesor
+de un rollback se reserva pero no puede instalarse; debe aceptar este grant
+como alternativa para generaciones posteriores.
 
 Un cierre `succeeded-verified` ya presente bloquea la liberación
 (`closeout-conflict`): un despliegue verificado y cerrado se revierte con una
@@ -289,4 +329,15 @@ GO.
 3. El adaptador productivo de despacho/closeout no existe: `PullDispatchLatch`
    y `bakata_ops_closeout.py pull` no están conectados a ningún workflow.
 4. IAM, bucket guards y plantilla de storage necesitan el delta de §2 (otro
-   alcance).
+   alcance); está verificado mecánicamente contra las llamadas reales del
+   consumidor (`docs/host-pull-closeout-iam-delta.json`).
+5. `release_host_pull._require_pull_grant` solo acepta el grant extraordinario
+   Gen16: el sucesor de un rollback queda reservado pero no instalable hasta
+   aceptar `verify_rollback_grant` (§4.2).
+6. La ceremonia de claves debe pinnear un observador de evidencia (rol
+   `observer`) distinto del propietario y del verificador del install, además de
+   las claves de propietario y verificador del rollback.
+7. Una creación inicial del ledger no es posible con las guardas de bucket
+   propuestas por la rama de cercado (exigen `If-Match` y prohíben
+   `If-None-Match`), mientras `append_ledger` crea con `If-None-Match: *` si no
+   existe: el ledger debe existir antes del primer cierre (otro alcance).

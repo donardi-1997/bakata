@@ -567,11 +567,46 @@ class OwnerAnchorGateTests(unittest.TestCase):
         self.unavailable("owner-watermark-epoch-regression",
                          trust=self.trust(epoch=2))
 
-    def test_new_epoch_starts_a_fresh_watermark(self):
+    def test_a_restored_custody_set_from_an_older_epoch_is_refused(self):
+        # Registry, trust and anchor restored together are mutually consistent
+        # and fresh enough, but Control (not the host) now operates at epoch 2:
+        # the owner-signed approval carries that epoch, so the restored set
+        # cannot be trusted for it. Every revocation/rotation advances the epoch.
         op = operation(epoch=2)
         raw = envelope.canonical(signed_approval(op, approval_row(op)))
-        self.verify(self.trust(epoch=1, watermark={self.owner_id: 9}),
-                    op=op, raw=raw)
+        self.unavailable("owner-trust-stale-epoch",
+                         trust=self.trust(epoch=1, watermark={self.owner_id: 9}),
+                         op=op, raw=raw)
+        # The set installed for the current epoch is accepted.
+        self.verify(self.trust(epoch=2), op=op, raw=raw)
+
+    def test_trust_successor_must_advance_the_epoch_when_the_registry_changes(self):
+        older = owner_approval.trust_document(
+            self.registry, updated_at_floor=1000, max_anchor_age=3600,
+            host_epoch=1, watermark={self.owner_id: 4})
+        revoked = registry(json.loads(self.registry)["keys"], updated_at=2000)
+
+        def successor(**kw):
+            args = dict(updated_at_floor=2000, max_anchor_age=3600, host_epoch=2)
+            args.update(kw)
+            return owner_approval.trust_document(revoked, **args)
+        owner_approval.check_trust_succession(older, successor())
+        for bad, reason in (
+                (successor(host_epoch=1), "trust-epoch-not-advanced"),
+                (owner_approval.trust_document(
+                    self.registry, updated_at_floor=900, max_anchor_age=3600,
+                    host_epoch=2), "trust-regression"),
+                (successor(host_epoch=0 + 1, updated_at_floor=1500),
+                 "trust-epoch-not-advanced")):
+            with self.assertRaisesRegex(ed.Invalid, reason):
+                owner_approval.check_trust_succession(older, bad)
+        same_registry_lower_mark = owner_approval.trust_document(
+            self.registry, updated_at_floor=1000, max_anchor_age=3600,
+            host_epoch=1, watermark={self.owner_id: 3})
+        with self.assertRaisesRegex(ed.Invalid, "trust-watermark-regression"):
+            owner_approval.check_trust_succession(older, same_registry_lower_mark)
+        with self.assertRaisesRegex(ed.Invalid, "trust-regression"):
+            owner_approval.check_trust_succession(successor(), older)
 
     def test_the_approval_still_has_to_verify_after_the_anchor(self):
         tampered = json.loads(self.raw)

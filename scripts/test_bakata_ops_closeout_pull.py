@@ -213,15 +213,61 @@ class Scenario:
         return row
 
     def close(self, **overrides):
+        evidence = overrides.get("evidence", fx.evidence(self.plan))
         args = dict(plan=self.plan, approval=self.approval, host=self.host,
                     receipt_reference=self.reference,
                     reservation_pin=self.reservation_pin,
-                    evidence=fx.evidence(self.plan), now=NOW)
+                    evidence=evidence,
+                    evidence_attestation=attest(self, evidence),
+                    pinned_keys=observer_pins(), now=NOW)
         args.update(overrides)
         return pull.close(self.fake, **args)
 
     def closeout_key(self):
         return latch.CLOSEOUT_PREFIX + self.cid + ".json"
+
+
+OBSERVER_SUB = "cccccccc-1111-2222-3333-444444444444"
+OBSERVER_KEY = Ed25519PrivateKey.generate() if Ed25519PrivateKey else None
+
+
+def _public(private):
+    return private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+
+
+def observer_pins(private=None, *, revoked=False):
+    """Observer key pinned outside the dossier (role ``observer``)."""
+    raw = _public(private or OBSERVER_KEY)
+    return {"observer": {"observer-key-1": {
+        "public_key_b64": base64.b64encode(raw).decode("ascii"),
+        "fingerprint": hashlib.sha256(raw).hexdigest(), "revoked": revoked,
+        "valid_from": "2026-01-01T00:00:00+00:00",
+        "valid_until": "2027-12-31T00:00:00+00:00"}}}
+
+
+def attest(scenario, evidence, *, private=None, signer=None,
+           signed_at="2026-12-17T10:55:00+00:00",
+           purpose=pull.PURPOSE_EVIDENCE_OBSERVER, payload=None):
+    """Independent observer attestation over the exact evidence."""
+    private = private or OBSERVER_KEY
+    payload = payload or dual.payload_sha256(pull.evidence_attestation_payload(
+        plan=scenario.plan, operation_id=fx.OP,
+        receipt_reference=scenario.reference, evidence=evidence))
+    raw = _public(private)
+    message = dual.signing_message(role="observer", purpose=purpose,
+                                   payload_sha256=payload)
+    return {"schema": dual.SCHEMA, "purpose": purpose, "role": "observer",
+            "signer_id": signer or OBSERVER_SUB, "key_id": "observer-key-1",
+            "fingerprint": hashlib.sha256(raw).hexdigest(),
+            "payload_sha256": payload,
+            "signature_b64": base64.b64encode(private.sign(message)).decode("ascii"),
+            "signed_at": signed_at, "execution_authorized": False}
+
+
+def attestation_kwargs(scenario, evidence=None):
+    evidence = evidence if evidence is not None else fx.evidence(scenario.plan)
+    return {"evidence_attestation": attest(scenario, evidence),
+            "pinned_keys": observer_pins()}
 
 
 class ContractTests(unittest.TestCase):
@@ -507,7 +553,8 @@ class LedgerProjectionTests(unittest.TestCase):
                     approval=self.s.approval, host=self.s.host,
                     receipt_reference=self.s.reference,
                     reservation_pin=self.s.reservation_pin,
-                    evidence=fx.evidence(self.s.plan), now=NOW)
+                    evidence=fx.evidence(self.s.plan), now=NOW,
+                    **attestation_kwargs(self.s))
         args.update(overrides)
         return self.closer.execute_pull(**args)
 
@@ -590,10 +637,17 @@ class LedgerProjectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             bundle = Path(directory) / "bundle.json"
             bundle.write_text('{"plan": {}}', encoding="utf-8")
+            pins = Path(directory) / "pins.json"
+            pins.write_text("{}", encoding="utf-8")
             out = Path(directory) / "out.json"
             self.assertEqual(self.closer.main(
-                ["pull", "--bundle", str(bundle), "--output", str(out)]), 2)
+                ["pull", "--bundle", str(bundle), "--pinned-keys", str(pins),
+                 "--output", str(out)]), 2)
             self.assertFalse(out.exists())
+            # The independent pins are mandatory; the bundle never carries them.
+            with self.assertRaises(SystemExit):
+                self.closer.main(["pull", "--bundle", str(bundle),
+                                  "--output", str(out)])
 
 
 def b64(raw):
@@ -702,7 +756,8 @@ class RollbackReleaseTests(unittest.TestCase):
         self.assertIs(released["execution_authorized"], False)
         self.assertEqual(scenario.fake.puts[-1]["IfNoneMatch"], "*")
         # The released latch reserves the pinned rollback request...
-        claim = pull.PullDispatchLatch(scenario.fake).reserve(
+        claim = pull.PullDispatchLatch(
+            scenario.fake, pinned_keys=self.pinned()).reserve(
             plan2["correlation_id"], run_id=303, run_attempt=1, now=NOW, **pin2)
         self.assertEqual(claim["row"]["generation"], GEN + 1)
         self.assertEqual(claim["row"]["phase"], "reserved")
@@ -715,7 +770,7 @@ class RollbackReleaseTests(unittest.TestCase):
         other_plan, _, other_pin = ReleaseTests().second_request(
             scenario, sha="7" * 40)
         with self.assertRaises(latch.Blocked) as caught:
-            pull.PullDispatchLatch(scenario.fake).reserve(
+            pull.PullDispatchLatch(scenario.fake, pinned_keys=self.pinned()).reserve(
                 other_plan["correlation_id"], run_id=404, run_attempt=1,
                 now=NOW, **other_pin)
         self.assertEqual(str(caught.exception), "target-held")
@@ -728,7 +783,7 @@ class RollbackReleaseTests(unittest.TestCase):
         self.assertEqual(released["receipt_state"], "succeeded")
         # The same slot now refuses a success closeout: terminals never coexist.
         with self.assertRaises(pull.Blocked) as caught:
-            scenario.close()
+            scenario.close(pinned_keys=dict(self.pinned(), **observer_pins()))
         self.assertEqual(str(caught.exception), "closeout-conflict")
 
     def test_success_closeout_already_present_blocks_the_release(self):

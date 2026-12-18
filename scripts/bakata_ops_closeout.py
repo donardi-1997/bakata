@@ -36,7 +36,7 @@ CLOSEOUT_ROLE = f"arn:aws:iam::{dispatch.ACCOUNT}:role/BakataControlProductionCl
 SCHEMA = "bakata-control-dispatch-closeout-receipt-v1"
 PULL_SCHEMA = "bakata-control-pull-dispatch-closeout-receipt-v1"
 PULL_BUNDLE = frozenset(("plan", "approval", "host", "receipt_reference",
-                         "reservation_pin", "evidence"))
+                         "reservation_pin", "evidence", "evidence_attestation"))
 PUBLICATION_SCHEMA = "bakata-control-receipt-publication-v1"
 LEDGER_KEY = ledger.STORAGE_KEY
 LEDGER_CONTENT_TYPE = "application/json"
@@ -295,7 +295,8 @@ def execute(*, store, pins, dispatch_receipt, receipt_version, receipt_sha256,
 
 
 def execute_pull(*, client, plan, approval, host, receipt_reference,
-                 reservation_pin, evidence, now, ledger_client=None):
+                 reservation_pin, evidence, evidence_attestation, pinned_keys,
+                 now, verifier=None, ledger_client=None):
     """Close one host-pull generation and project it into the ledger.
 
     The terminal record is created by ``release_pull_closeout.close`` (every
@@ -307,7 +308,8 @@ def execute_pull(*, client, plan, approval, host, receipt_reference,
         record = pull.close(client, plan=plan, approval=approval, host=host,
                             receipt_reference=receipt_reference,
                             reservation_pin=reservation_pin, evidence=evidence,
-                            now=now)
+                            evidence_attestation=evidence_attestation,
+                            pinned_keys=pinned_keys, now=now, verifier=verifier)
     except pull.Blocked as exc:
         raise Blocked(str(exc)) from None
     stored = {name: record[name] for name in pull.FIELDS}
@@ -319,6 +321,7 @@ def execute_pull(*, client, plan, approval, host, receipt_reference,
             receipt_sha256=record["receipt_sha256"],
             admission_sha256=hashlib.sha256(
                 pull.requests._canonical(stored)).hexdigest(),
+            evidence_sha256=pull.evidence_sha256(evidence),
             closed_at=record["closed_at"], outcome=record["outcome"])
     except (KeyError, TypeError, ValueError):
         raise Blocked("ledger-invalid-entry") from None
@@ -348,6 +351,9 @@ def main_pull(argv):
     parser.add_argument("--bundle", type=Path, required=True,
                         help="JSON with plan, approval, host, receipt_reference, "
                              "reservation_pin and evidence (independent pins)")
+    parser.add_argument("--pinned-keys", type=Path, required=True,
+                        help="JSON of owner/verifier/observer Ed25519 pins held "
+                             "outside the dossier and outside the bundle")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
@@ -355,14 +361,17 @@ def main_pull(argv):
         bundle = json.loads(args.bundle.read_text(encoding="utf-8"))
         if type(bundle) is not dict or set(bundle) != PULL_BUNDLE:
             raise Blocked("invalid-bundle")
+        pinned = json.loads(args.pinned_keys.read_text(encoding="utf-8"))
+        if type(pinned) is not dict:
+            raise Blocked("invalid-pinned-keys")
         sts = boto3.Session().client("sts")
         credentials = _assume(sts, CLOSEOUT_ROLE, "bco-closeout-pull")
         client = boto3.Session(
             aws_access_key_id=credentials["AccessKeyId"],
             aws_secret_access_key=credentials["SecretAccessKey"],
             aws_session_token=credentials["SessionToken"]).client("s3")
-        summary = execute_pull(client=client, now=dt.datetime.now(dt.timezone.utc),
-                               **bundle)
+        summary = execute_pull(client=client, pinned_keys=pinned,
+                               now=dt.datetime.now(dt.timezone.utc), **bundle)
         with args.output.open("x", encoding="utf-8") as stream:
             json.dump(summary, stream, sort_keys=True, indent=2)
             stream.write("\n")
