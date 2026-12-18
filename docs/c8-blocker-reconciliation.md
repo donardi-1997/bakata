@@ -1,5 +1,7 @@
 # Conciliación de bloqueantes de C8 contra `14be6b07` y los bloques CS-1B
 
+> **Superado en parte por** `docs/c8-installed-evidence-and-bc-status.md`: BC-4 y BC-5 resueltos; E-1…E-8 instalados (no activados).
+
 Estado: **documento de conciliación (solo lectura y pruebas offline). No autoriza
 ni ejecuta mutaciones. No acredita C8, no ratifica `C8-AMD-1` ni ninguna DS.**
 Fecha de verificación: 2026-12-18. Rama `feat/broker-a12-procedures`

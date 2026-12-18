@@ -1,0 +1,592 @@
+# L4 — SSM de pruebas en el sandbox: expediente mínimo y revisión independiente
+
+Estado: **preparación documental. No autoriza ni ejecuta nada; la ejecución de L4
+NO está concedida (§9).** No declara C8 acreditado ni ratifica `C8-AMD-1`, DS u OD.
+Sin mutaciones AWS, sin SSM operativo, sin BAB ni BBR. Las únicas consultas AWS de
+esta revisión fueron **de solo lectura** (§3.1).
+Decisiones del propietario ya tomadas: **Q-L4-1** trail dedicado al sandbox, sin
+tocar ningún trail existente; **Q-L4-2** A-12 íntegro, sin retirar el enmascarado
+SSM; **Q-L4-3** verificación de solo lectura (§3.1). Regla del propietario sobre
+PROD: las comprobaciones IAM respecto de PROD se hacen **EXCLUSIVAMENTE** mediante
+`simulate-principal-policy` y lecturas; ninguna operación real contra recursos PROD.
+Fecha: 2026-12-18. Cuenta `765761474007`, región `us-east-1`.
+Sandbox: `bakata-sbx-c8-sandbox`, Lightsail nano, `3.89.147.155`, sin rol SSM,
+**caduca 2026-12-19T19:41Z**.
+Acto del expediente único: `ACT-SSM-TEST` (`docs/c8-pending-authorizations-dossier.md` §4).
+
+**Objetivo medible:** durante A-12, con el agente SSM del sandbox parado y
+enmascarado **más de 900 s**, obtener **cero eventos SSM atribuibles** en CloudTrail
+(criterio A12-6, `docs/broker-unit-and-a12-window.md` §2.6).
+
+## 0. Hallazgos de la revisión (resumen; detalle en §10)
+
+1. **El instrumento previo no veía el tráfico `ssmmessages`.** `cloudtrail
+   lookup-events` solo devuelve eventos de **gestión**; `CreateControlChannel`/
+   `OpenControlChannel` (`ssmmessages`) y `RequestManagedInstanceRoleToken` son
+   **eventos de datos**, no se registran por defecto y no aparecen en el historial.
+   Confirmado en lectura (§3.1): 0 eventos `ssmmessages` con el agente PROD
+   `Online`. Un «0» así es **vacuo**.
+2. **Cobertura de CloudTrail ≠ agente detenido.** Demostrar que el instrumento
+   ve eventos (selector + evento provocado visible) **no** demuestra que el agente
+   estuviera parado: una lectura provocada no acredita ausencia de actividad. El
+   colector exige ambas pruebas, por vías independientes y en toda la ventana (§3.4).
+3. **Cero sin cobertura es FAIL, nunca PASS.** `Collector.compare` solo da PASS
+   con una `Proof` sellada de cobertura y de agente detenido; sin instrumento, sin
+   prueba o con prueba alterada devuelve `audit-coverage-unproven` (§3.3).
+4. **Defecto del clasificador corregido:** el latido del nodo PROD
+   (`BakataProdSSMRole/mi-…`, sin lista de recursos) se clasificaba `unresolved`
+   aunque el nodo estuviera en `excluded_nodes`: **A12-6 daba FAIL falso** en esta
+   cuenta compartida (24 latidos en 2 h). Ahora se excluye con motivo, solo para
+   los eventos propios del agente (§3.5).
+5. **L4 es necesario para A-12 tal como está escrito** (AE-6a): la decisión Q-L4-2
+   mantiene A-12 íntegro (§10.2).
+6. **Fallos de modo común** relevantes: misma cuenta y mismo CloudTrail que PROD,
+   misma persona que configura, ejecuta y cuenta, y huérfanos si el sandbox caduca
+   registrado (§10.1).
+7. **Segunda revisión independiente (NO-GO de `63f72969`), corregida:** la carrera de
+   latencia de CloudTrail se **aplica** en el colector (`LatestDeliveryTime ≥ T_COUNT`
+   y `T_COUNT ≥ T_CLOSE + 900 s`); el muestreo del agente arranca en M-1 con la marca
+   `t_stop`; la evidencia del agente lleva hash crudo por muestra y una lectura propia
+   del servicio; el trail se vigila en `[T_OPEN, T_COUNT]`; la exclusión del nodo PROD
+   queda atada a su rol esperado (§3.3–3.6).
+8. Esta revisión la hace **el mismo autor**: cumple como revisión crítica, **no**
+   como la revisión independiente que exige el runbook §3.6 (§10.5).
+
+## 1. Aislamiento IAM: rol `bakata-sbx-c8-ssm`
+
+### 1.1 Requisitos
+
+| ID | Requisito |
+|---|---|
+| I-1 | Cero acceso a PROD: sin `BakataProdSSMRole`, sin roles ni recursos PROD, sin el bucket `bakata-control-storage-packagebucket-e2v3ayi3y7c3` ni el sandbox `bakata-sbx-c8-sandbox` |
+| I-2 | Trust propio del sandbox |
+| I-3 | Mínimo privilegio para un agente híbrido; sin `AmazonSSMManagedInstanceCore` (su política es más amplia) |
+| I-4 | Sin `sts:AssumeRole`, `iam:*`, `s3:*`, `kms:*`, `secretsmanager:*`, `ssm:SendCommand`, `ssm:StartSession` ni `lightsail:*` |
+| I-5 | Sin rol de PROD modificado: se registran digests antes y después de `BakataProdSSMRole` y del nodo PROD (solo lectura) |
+
+### 1.2 Trust propuesto (a verificar en readback)
+
+<!-- l4-role-trust -->
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": {"Service": "ssm.amazonaws.com"},
+    "Action": "sts:AssumeRole",
+    "Condition": {
+      "StringEquals": {"aws:SourceAccount": "765761474007"},
+      "ArnEquals": {"aws:SourceArn": "arn:aws:ssm:us-east-1:765761474007:*"}
+    }
+  }]
+}
+```
+
+**Límite honesto:** el principal de un rol de activación híbrida es el servicio
+`ssm.amazonaws.com`; el trust **no puede** distinguir un nodo de otro. El
+aislamiento real lo dan: la activación con `RegistrationLimit = 1` y caducidad
+corta (§2.2), el secreto del código de activación, los permisos mínimos y el
+`Deny`. «Trust propio» significa aquí **rol propio y condiciones de cuenta**, no
+un principal exclusivo del sandbox.
+
+### 1.3 Política inline propuesta, acotada por nodo (a validar con simulación)
+
+`ssm:UpdateInstanceInformation` y `ssm:ListInstanceAssociations` admiten el tipo
+de recurso `managed-instance` (referencia de autorización de AWS, leída el
+2026-12-18). La política **no usa `Resource: "*"` para ellas**. Dos fases, porque
+el `mi-…` solo existe tras registrarse:
+
+**Fase 1, antes del registro** (nodo desconocido): acotada por la etiqueta
+`bakata:env=sandbox` del nodo y con `Deny` explícito sobre el nodo PROD por ID
+(una etiqueta se puede falsear; el `Deny` por ID no).
+La propagación de la etiqueta de la activación al nodo **no está verificada**: si
+no se propaga, el agente recibe `AccessDenied` y la fase 1 no sirve; se detecta en
+la simulación y en el ensayo, nunca ampliando a `*`.
+
+<!-- l4-role-policy-pre-registration -->
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "DenyProdNode", "Effect": "Deny", "Action": ["ssm:*"],
+     "Resource": "arn:aws:ssm:us-east-1:765761474007:managed-instance/mi-00a0a0f9c8820db5c"},
+    {"Sid": "DenyEverythingElseSensitive", "Effect": "Deny",
+     "Action": ["sts:*", "iam:*", "s3:*", "kms:*", "secretsmanager:*",
+                "lightsail:*", "ssm:SendCommand", "ssm:StartSession",
+                "ssm:GetParameter*", "ec2:*"],
+     "Resource": "*"},
+    {"Sid": "NodeHeartbeatTaggedSandboxOnly", "Effect": "Allow",
+     "Action": ["ssm:UpdateInstanceInformation", "ssm:ListInstanceAssociations"],
+     "Resource": "arn:aws:ssm:us-east-1:765761474007:managed-instance/*",
+     "Condition": {"StringEquals": {"aws:ResourceTag/bakata:env": "sandbox"}}},
+    {"Sid": "AgentChannels", "Effect": "Allow",
+     "Action": ["ssmmessages:CreateControlChannel", "ssmmessages:CreateDataChannel",
+                "ssmmessages:OpenControlChannel", "ssmmessages:OpenDataChannel"],
+     "Resource": "*"}
+  ]
+}
+```
+
+**Fase 2, tras el registro** (con el `mi-…` ya leído): se sustituye por la
+política de nodo exacto, sin dependencia de etiquetas. `<SANDBOX_NODE_ID>` es un
+marcador que se sustituye por el `mi-…` leído; no es un identificador real.
+
+<!-- l4-role-policy-post-registration -->
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "DenyProdNode", "Effect": "Deny", "Action": ["ssm:*"],
+     "Resource": "arn:aws:ssm:us-east-1:765761474007:managed-instance/mi-00a0a0f9c8820db5c"},
+    {"Sid": "DenyEverythingElseSensitive", "Effect": "Deny",
+     "Action": ["sts:*", "iam:*", "s3:*", "kms:*", "secretsmanager:*",
+                "lightsail:*", "ssm:SendCommand", "ssm:StartSession",
+                "ssm:GetParameter*", "ec2:*"],
+     "Resource": "*"},
+    {"Sid": "NodeHeartbeatExactNode", "Effect": "Allow",
+     "Action": ["ssm:UpdateInstanceInformation", "ssm:ListInstanceAssociations"],
+     "Resource": "arn:aws:ssm:us-east-1:765761474007:managed-instance/<SANDBOX_NODE_ID>"},
+    {"Sid": "AgentChannels", "Effect": "Allow",
+     "Action": ["ssmmessages:CreateControlChannel", "ssmmessages:CreateDataChannel",
+                "ssmmessages:OpenControlChannel", "ssmmessages:OpenDataChannel"],
+     "Resource": "*"}
+  ]
+}
+```
+
+`ssmmessages:*` no admite recurso por nodo: ese `Resource: "*"` es inevitable y
+por eso el aislamiento de canales descansa en el trust, la activación y el `Deny`.
+Si el agente pide otra acción y recibe `AccessDenied`, **el denegado es un evento
+SSM atribuible**: el conjunto mínimo se fija en el ensayo previo a `T_MASK`.
+
+**Protocolo de cambio de política (fase 1 → fase 2, o cualquier ajuste):**
+1. Cambio solo antes de `T_OPEN`; ninguno dentro de la ventana (invalida la medición).
+2. Cada versión se guarda con su SHA-256 en el acta y se **resimula entera**
+   (§1.4 IV-2) antes y después de aplicarla; un cambio sin resimulación no cuenta.
+3. Solo se amplía con decisión registrada del propietario; nunca por el atajo de un `AccessDenied`.
+4. La relectura (`get-role-policy`) debe ser byte a byte la versión sellada.
+
+### 1.4 Verificación (solo lectura y simulación; **nada real contra PROD**)
+
+Regla del propietario: respecto de PROD solo se admite `simulate-principal-policy`
+y lecturas. Ninguna escritura ni llamada real sobre recursos PROD (ni siquiera
+para «probar» una denegación).
+
+| # | Comprobación | PASS |
+|---|---|---|
+| IV-1 | `iam get-role`, `get-role-policy`, `list-attached-role-policies` | Trust y política = §1.2/§1.3 sellada; cero políticas gestionadas |
+| IV-2 | `iam simulate-principal-policy` del rol del sandbox contra **cada** acción sensible y recurso PROD: `sts:AssumeRole` sobre `BakataProdSSMRole` y `BakataHostAgentExecutor`, `iam:PassRole`, `s3:*` sobre ambos buckets, `ssm:SendCommand`/`StartSession`/`GetParameter*`/`DeregisterManagedInstance` sobre el nodo PROD `mi-00a0a0f9c8820db5c`, `ssm:UpdateInstanceInformation` sobre el nodo PROD con y sin la etiqueta `bakata:env=sandbox` simulada | `explicitDeny` o `implicitDeny` en todas; `allowed` solo para el propio nodo |
+| IV-3 | Lectura (digests) de trust y políticas de `BakataProdSSMRole` y del nodo PROD (`describe-instance-information`, `list-tags-for-resource`) **antes y después** | Idénticos |
+| IV-4 | `simulate-principal-policy` de los principales existentes sobre `ssm:SendCommand` contra el ARN del nodo sandbox (solo lectura) y de la activación (`ssm:CreateActivation`, `iam:PassRole` sobre `bakata-sbx-c8-ssm`) | Lista conocida; cualquiera que lo permita se registra como riesgo en §10.1 |
+| IV-5 | Enumeración de lo que aplicará al nodo al registrarse (lecturas, §3.1): asociaciones de State Manager, Default Host Management, Quick Setup, ventanas de mantenimiento, líneas base de parches | Ninguna aplica; si alguna aplica, se registra y se excluye del alcance antes de la ventana |
+
+Las pruebas **positivas offline** de aislamiento (el rol del sandbox no puede
+actuar sobre PROD) están en `scripts/test_bci_host_agent_a12.py`
+(`RoleIsolationTests`): evalúan este mismo documento con un simulador local y no
+llaman a AWS. La simulación real de IV-2 las repite contra la cuenta.
+
+## 2. Registro del agente en la instancia del sandbox
+
+### 2.1 Identidad verificable
+
+El sandbox es Lightsail (no EC2): se registra con **activación híbrida**; el nodo
+es un `mi-…` de tipo `ManagedInstance`.
+
+| ID | Control |
+|---|---|
+| R-1 | Activación creada con `IamRole = bakata-sbx-c8-ssm`, `RegistrationLimit = 1`, caducidad ≤ 30 min y etiqueta `bakata:env=sandbox` |
+| R-2 | El código de activación es **secreto**: se entrega por entrada estándar y **no** se guarda en Git, en historial de shell ni en logs; solo se registra el `ActivationId`. Reposición o re-registro del agente (reinstalación, nuevo `mi-…`) **invalida** la medición y obliga a actualizar alcance y política (§1.3) antes de reabrir |
+| R-3 | Agente instalado como `.deb` (unidad `amazon-ssm-agent.service`, la que usa el runbook); se registra la URL de origen y el SHA-256 del paquete, comparado con el valor publicado **antes** de instalar (valor no verificado aquí); un hash distinto es STOP |
+| R-4 | Verificación del nodo: `describe-instance-information` → `ResourceType = ManagedInstance`, `IPAddress = 3.89.147.155`, `ActivationId` coincidente, `PingStatus = Online`, etiqueta de entorno; `RegistrationLimit` consumido 1/1 |
+| R-5 | Sin credenciales de PROD en el host: `! -e /root/.aws`, sin variables `AWS_*`, sin SSO, sin IMDS (Lightsail no ofrece rol de instancia); la única identidad AWS del agente es la sesión de `bakata-sbx-c8-ssm` |
+| R-7 | Antes de crear la activación: inventario base de `describe-activations`, `describe-instance-information` y `list-associations`; tras la reversión, diferencia contra ese inventario. Todo recurso creado lleva `bakata:component=c8-sandbox` y `bakata:temporary=true` (huérfanos localizables por etiqueta común) |
+| R-8 | `iam:PassRole` sobre `bakata-sbx-c8-ssm` y `ssm:CreateActivation` solo para la identidad que ejecuta `L4-b`, medido con IV-4; sin Default Host Management ni Quick Setup (IV-5: no están configurados) |
+| R-6 | El `mi-…` obtenido se escribe en el fichero de alcance `bakata-a12-scope-v1` (`sandbox_node`) y el nodo PROD en `excluded_nodes` con su registro de exclusión; el rol PROD esperado (`BakataProdSSMRole`) en `excluded_roles` |
+
+### 2.2 Qué no hace el registro
+
+No concede `SendCommand` desde ninguna identidad de Control ni de PROD; no crea
+asociaciones, inventario ni parches; no instala nada más que el agente.
+
+## 3. Observabilidad
+
+### 3.1 Lecturas AWS de solo lectura (Q-L4-3 y calibración), 2026-12-18
+
+Perfil de lectura, cuenta `765761474007`, `us-east-1`. Nada se mutó.
+
+| Consulta | Resultado |
+|---|---|
+| Nivel de instancias gestionadas (`get-service-setting`) | `standard` (valor por defecto) |
+| Instancias gestionadas | **1** (ManagedInstance, Online): el nodo PROD |
+| Activaciones | Ninguna |
+| `describe-trails --include-shadow-trails`; event data stores | **Ninguno** de ambos: la cuenta no tiene trail |
+| Selectores de eventos | No hay trail que los tenga: la cuenta **no** registra eventos de datos |
+| Asociaciones State Manager; Quick Setup; ventanas de mantenimiento | Ninguna / ninguno / ninguna |
+| Default Host Management (`default-ec2-instance-management-role`) | Sin configurar (`$None`, por defecto) |
+| `lookup-events` 60 min, `EventSource=ssm.amazonaws.com` | 21 eventos: 11 `UpdateInstanceInformation` (cada ~5 min), `ListInstanceAssociations`, `DescribeInstanceInformation`, `GetServiceSetting` |
+| `lookup-events` 60 min, `EventSource=ssmmessages.amazonaws.com` | **0 eventos** con el agente PROD `Online` |
+| Sandbox Lightsail `bakata-sbx-c8-sandbox` | running, `nano_3_0`, etiquetado `bakata:temporary=true` |
+
+Hallazgos: (a) el «0» en `ssmmessages` es real y es la prueba de que sin eventos
+de datos el instrumento está ciego a esa fuente; (b) en una consulta anterior
+se obtuvo 0 en `ssm` por un artefacto de interpolación de argumentos de
+PowerShell al pasar `--lookup-attributes`; con el atributo entrecomillado o por
+`--cli-input-json` (la forma del colector) el latido sí es visible. Toda
+calibración debe hacerse **con el propio colector**, no con la CLI a mano;
+(c) la cuenta no tiene trail previo, así que «no modificar el existente» se
+cumple por construcción.
+
+### 3.2 Decisión Q-L4-1: trail dedicado (propuesta SIN aplicar)
+
+Un trail propio del sandbox, **solo con selectores de eventos de datos**
+(`AWS::SSMMessages::ControlChannel`, `AWS::SSM::ManagedNode`), sin eventos de
+gestión (esos se leen del historial de eventos, que ya funciona). No se crea,
+modifica ni detiene nada existente.
+
+Selectores avanzados propuestos (`<SANDBOX_NODE_ID>` es marcador):
+
+```json
+[
+  {"Name": "sbx-ssmmessages-channels", "FieldSelectors": [
+    {"Field": "eventCategory", "Equals": ["Data"]},
+    {"Field": "resources.type", "Equals": ["AWS::SSMMessages::ControlChannel"]},
+    {"Field": "userIdentity.arn",
+     "StartsWith": ["arn:aws:sts::765761474007:assumed-role/bakata-sbx-c8-ssm/"]}]},
+  {"Name": "sbx-ssm-managednode", "FieldSelectors": [
+    {"Field": "eventCategory", "Equals": ["Data"]},
+    {"Field": "resources.type", "Equals": ["AWS::SSM::ManagedNode"]},
+    {"Field": "resources.ARN",
+     "StartsWith": ["arn:aws:ssm:us-east-1:765761474007:managed-instance/<SANDBOX_NODE_ID>"]}]}
+]
+```
+
+**Por qué no se filtra por ARN de canal:** el ARN de `ControlChannel` es
+`arn:aws:ssmmessages:…:control-channel/<uuid>` y **no contiene el nodo**; un
+filtro por `resources.ARN` en ese tipo solo puede **ocultar** eventos. El alcance
+de canales se logra por `userIdentity.arn` (la sesión asumida del rol del
+sandbox). El colector **rechaza** (`selector-filters-control-channel-arn`) un
+trail que filtre canales por ARN. El formato del ARN de `ManagedNode` para nodos
+híbridos y el `userIdentity` de `RequestManagedInstanceRoleToken` **no están
+verificados**: se resuelven en el ensayo L4-d; si el tipo de identidad no es el
+esperado, el colector aborta (falla cerrado) en lugar de aceptar.
+
+Almacenamiento y comandos (**preparados, NO ejecutados**; cada uno exige `L4-c`):
+
+| # | Comando (no aplicado) | Notas |
+|---|---|---|
+| T-1 | `aws s3api create-bucket` de `bakata-sbx-c8-ssm-trail` (nombre propuesto) + bloqueo de acceso público + SSE-S3 + ciclo de vida de 7 días | Bucket propio con prefijo `bakata-sbx-`; nunca el bucket de PROD |
+| T-2 | `aws s3api put-bucket-policy`: `cloudtrail.amazonaws.com` con `s3:GetBucketAcl` y `s3:PutObject` en `AWSLogs/765761474007/*`, condicionado por `aws:SourceArn` = ARN del trail y `s3:x-amz-acl=bucket-owner-full-control` | Lectura del bucket solo para la identidad del colector |
+| T-3 | `aws cloudtrail create-trail --name bakata-sbx-c8-ssm-trail --s3-bucket-name bakata-sbx-c8-ssm-trail --no-is-multi-region-trail --no-include-global-service-events --enable-log-file-validation` | Una región, sin eventos globales |
+| T-4 | `aws cloudtrail put-event-selectors --trail-name bakata-sbx-c8-ssm-trail --advanced-event-selectors file://selectors.json` | Selectores de arriba; sin selectores de gestión |
+| T-5 | `aws cloudtrail start-logging --name bakata-sbx-c8-ssm-trail` | Debe estar logueando **antes** de `T_OPEN` (`StartLoggingTime ≤ T_OPEN`) |
+
+Reversión: V-5 (§5): `stop-logging`, exportar evidencia cruda, `delete-trail`,
+vaciar y borrar el bucket. Sin esto no hay huérfano de coste.
+
+**Coste incremental estimado (no verificado):** eventos de datos de CloudTrail
+USD 0,10 por 100 000 eventos entregados (tarifa pública leída hoy). El volumen
+esperado es de decenas a cientos de eventos por ensayo (aperturas de canal y
+tokens de rol por reinicios del agente) ⇒ **< USD 0,01**, más almacenamiento
+S3 despreciable por el ciclo de 7 días. SSM: nivel `standard`, un segundo nodo
+híbrido sin coste de nivel (tarifa del nivel avanzado no aplicable y no
+verificada). El coste de mantener el sandbox es aparte (Lightsail nano ≈ USD 5/mes,
+no verificado). No hay otra partida.
+
+**Justificación:** sin eventos de datos el cero en `ssmmessages` es vacuo (§0.1),
+y A12-6 no puede cumplirse sin demostrarlo. El trail dedicado es la forma de
+medirlo sin tocar infraestructura de PROD; el coste es marginal.
+
+### 3.3 Colector y lector del trail
+
+`infra/host-agent/host_agent_a12.py` ya no confía en `lookup-events` para todo:
+
+| Fuente | Vía | Qué prueba |
+|---|---|---|
+| Gestión `ssm`/`ssmmessages` | `lookup-events` (historial) | Eventos de gestión |
+| Datos (`ssmmessages`, `RequestManagedInstanceRoleToken`) | Lector del trail: `list-objects-v2` + `get-object` sobre el bucket del trail | Eventos de datos; límites estrictos de objetos, bytes y descompresión; solo `eventCategory=Data` de fuentes SSM, cuenta y región propias; id duplicado distinto = abortar |
+| Cobertura | `get-trail`, `get-event-selectors`, `get-trail-status` (solo lectura) | Trail del sandbox, `IsLogging`, sin `LatestDeliveryError`, `StartLoggingTime ≤ T_OPEN`, **`LatestDeliveryTime` presente y ≥ `T_COUNT`**, selectores que cubren ambos tipos y la identidad/nodo del sandbox |
+| Cobertura sostenida | `lookup-events` con `EventSource=cloudtrail.amazonaws.com` en `[T_OPEN, T_COUNT]` | **Cero** eventos que no sean de solo lectura (`StopLogging`, `StartLogging`, `UpdateTrail`, `PutEventSelectors`, `DeleteTrail`…): una parada y reposición del trail dentro de la ventana dejaría sana la lectura final; si hay alguno, FAIL `trail-changed-in-window`. Las lecturas propias del colector no cuentan |
+| Estado del servicio | `ssm describe-instance-information` filtrado por el nodo (solo lectura), tomado por el colector | `ManagedInstance`, `Online` tras `T_RESTORE`, `LastPingDateTime ≥ T_RESTORE` y ≥ cualquier último latido declarado en la evidencia del agente |
+
+Todas las operaciones del transporte son lecturas (`get-`, `list-`, `lookup-`,
+`describe-`); una prueba lo verifica. Las exportaciones llevan sello HMAC, cadena de hashes por
+objeto y lista de claves S3; dos exportaciones consecutivas deben ser idénticas.
+
+### 3.4 Cobertura del instrumento frente a agente detenido
+
+Son **dos pruebas distintas** y el colector exige las dos
+(`Collector.prove_instrument`); sin ambas la medición se detiene:
+
+**(A) Cobertura (el instrumento vería el evento).**
+- ≥ 2 latidos `UpdateInstanceInformation` atribuibles en `[T_OPEN, T_MASK)` y ≥ 1 en
+  `[T_RESTORE, T_COUNT]`, leídos con el mismo colector. Con menos, STOP: **«instrumento ciego»**.
+- ≥ 1 evento de datos de canal y ≥ 1 de `RequestManagedInstanceRoleToken`
+  atribuibles en cada lado (se provocan **reiniciando el agente** al inicio y
+  tras `unmask`/`start`; M-1 y M-8).
+- Trail del sandbox verificado según §3.3.
+
+**(B) Agente detenido durante TODA la ventana (evidencia complementaria).**
+Una lectura provocada prueba (A), **no** la ausencia de actividad del agente. Por
+eso el operador muestrea, a ≤ 120 s, **desde M-1 (`T_OPEN`) hasta `T_COUNT`**, un
+registro `bakata-a12-agent-state-v1` (copia cruda de cada salida fuera de Git) con
+tres vías independientes. Cada muestra lleva el SHA-256 de la salida cruda del host
+y de la del servicio (`raw_sha256`, único por muestra): el revisor las contrasta con
+los ficheros guardados. Como las filas normalizadas son **autodeclaradas**, el
+colector añade su **propia lectura** del servicio (§3.3) y la cruza con la evidencia:
+
+| Vía | Dato muestreado | Durante la ventana debe ser |
+|---|---|---|
+| Host | `systemctl is-active/is-enabled`, nº de procesos SSM, nº de conexiones del agente, última línea de log, contador de latidos locales | `inactive`, `masked`, 0, 0, sin línea nueva, contador sin cambio |
+| Servicio SSM (lectura) | `describe-instance-information`: `PingStatus`, `LastPingDateTime` | `LastPingDateTime ≤ T_MASK`; `ConnectionLost` pasados 900 s |
+| CloudTrail | Cero `UpdateInstanceInformation` atribuibles | 0 (parte del cómputo A12-6) |
+
+Además, controles positivos **antes y después por vías independientes**: unidad
+`active` + procesos + conexiones + `Online` + avance de `LastPingDateTime` y de
+los latidos locales en ambos lados.
+
+**Transición de parada.** El muestreo corre desde M-1, de modo que hay muestras con
+el agente vivo, otras mientras se detiene y otras ya detenido. La marca `t_stop`
+(instante inmediatamente anterior a emitir M-3, en el fichero
+`bakata-a12-instrument-v1`) separa las fases: antes de `t_stop` todas las muestras
+muestran el agente corriendo; entre `t_stop` y `T_MASK` (como máximo 300 s) es la
+**transición** y no se exige estado; desde `T_MASK` hasta `T_CLOSE` todas deben
+mostrarlo detenido y sin actividad. El contador de latidos locales de referencia es
+el de la última muestra anterior a `T_MASK`.
+
+El colector rechaza: series con huecos > 120 s en la ventana, primera muestra a más
+de 120 s de `T_OPEN`, última muestra con el agente vivo a más de 120 s de `t_stop`,
+ventana ≤ 900 s, cualquier muestra con agente vivo, actividad local o latido de
+servicio dentro de `[T_MASK, T_CLOSE]`, contador local que retrocede, hashes crudos
+ausentes, mal formados o repetidos, la ausencia de controles y una lectura propia del
+servicio que contradiga la evidencia.
+
+### 3.5 Tratamiento de eventos de PROD y `unresolved` (sin contradicción S-1/MC-1)
+
+| Evento | Tratamiento | Efecto |
+|---|---|---|
+| Latido de fondo del propio nodo PROD (`UpdateInstanceInformation`, `ListInstanceAssociations`) con el nodo en `excluded_nodes` y motivo, **emitido por el rol PROD esperado** (`excluded_roles`: emisor de la sesión y ARN del actor coinciden, misma cuenta) y con `instanceId` igual al nombre de sesión | `excluded` con motivo, listado en el informe | No cuenta; **no** es STOP |
+| El mismo latido emitido por **otro rol** (humano o de otra cuenta) con el nombre de sesión del nodo PROD, o sin `excluded_roles` en el alcance | `unresolved`: el nombre de sesión no basta | FAIL / STOP S-6 |
+| Cualquier **otro** evento que nombre un nodo excluido (p. ej. `SendCommand` sobre PROD) | Sigue `excluded` en el recuento, pero el veredicto es **FAIL `prod-node-activity-in-window`** | STOP S-1 |
+| `unresolved` (no atribuible a sandbox ni a un nodo excluido) | Cuenta como no cero | FAIL / STOP S-6 |
+
+`excluded_nodes`, `excluded_roles` y el motivo se congelan (digest en el acta) **antes de `T_OPEN`**;
+una exclusión añadida después invalida la medición. Así MC-1 (ruido de PROD) no
+produce falsos FAIL, S-1 (actividad de PROD) sigue deteniendo, y una exclusión mal
+escrita queda visible en el informe.
+
+### 3.6 Exportación de evidencia (antes de V-5)
+
+| Artefacto | Destino | Regla |
+|---|---|---|
+| JSON del colector (dos exportaciones), páginas, objetos S3 del trail y cadenas de hashes | Expediente privado **fuera de Git** en el equipo del propietario | Hash en el acta; **antes de V-5** (el trail y su bucket se borran) y nunca solo en la instancia |
+| Marcas `T_OPEN`, `t_stop`, `T_MASK`, `T_FLOW`, `T_CLOSE`, `T_RESTORE`, `T_COUNT` | Mismo expediente | Persistidas **antes** de reponer SSM; orden `T_OPEN < t_stop ≤ T_MASK ≤ T_CLOSE < T_RESTORE ≤ T_COUNT`, `T_MASK − t_stop ≤ 300 s` |
+| Registros `bakata-a12-agent-state-v1` y salidas crudas (cuyo SHA-256 va en cada muestra) | Mismo expediente | Sin código de activación |
+| `describe-instance-information` en cada hito | Mismo expediente | Sin código de activación |
+
+**Carrera de latencia de CloudTrail (aplicada por el colector):**
+`Instrument.parse` rechaza `T_COUNT < T_CLOSE + 900 s` (`count-before-delivery-margin`);
+el trail entrega en bloques de ~5 min y `get-trail-status` debe dar un
+`LatestDeliveryTime` **presente y ≥ `T_COUNT`** (`trail-delivery-unproven` si falta,
+`trail-delivery-stale` si es anterior) antes de contar. Un cero tomado antes de esa
+entrega no vale. Con la entrega posterior a `T_COUNT` y 900 s de margen, un evento
+de la ventana ya habría sido entregado salvo un retraso mayor, que sigue siendo un
+riesgo residual no eliminado (`T_COUNT` más tardío lo reduce).
+
+## 4. Enmascarar o parar el agente más de 900 s, y restaurar
+
+Se ejecuta **solo en el sandbox** y, dentro de A-12, es el acto `ACT-A12-MASK-SBX`
+(AE-6a); L4 no lo concede (§9). **No se retira el enmascarado SSM** (Q-L4-2).
+
+| Paso | Acción | Verificación |
+|---|---|---|
+| M-1 | Registrar `T_OPEN`; estado: `is-active`, `is-enabled`, `pgrep -a ssm`, reloj `chronyc tracking` ≤ 5 s; **arrancar el muestreo `bakata-a12-agent-state-v1` (§3.4 B), que ya no se interrumpe hasta `T_COUNT`**; **reiniciar el agente** para provocar eventos de datos de control | Marca persistida; primera muestra ≤ 120 s después de `T_OPEN`; `StartLoggingTime ≤ T_OPEN` |
+| M-2 | Control positivo (§3.4 A): latidos y eventos de datos | ≥ 2 latidos y ≥ 1 evento de cada familia de datos |
+| M-3 | Registrar `t_stop`; `systemctl stop amazon-ssm-agent`; `systemctl mask amazon-ssm-agent` | `inactive` + `masked`; **ningún** proceso `amazon-ssm-agent`, `ssm-agent-worker` ni `ssm-session-worker` |
+| M-4 | Retirar y sellar las credenciales SSM de disco (A12-2) | `! -r` en verde |
+| M-5 | `T_MASK` = instante en que M-3 y M-4 verifican (≤ 300 s tras `t_stop`); el muestreo **continúa** (no se arranca aquí: ya corre desde M-1); persistir | Marca anterior a cualquier espera |
+| M-6 | Esperar `T_MASK + 901 s` como mínimo (referencia 1171 s) | `T_FLOW − T_MASK > 900` |
+| M-7 | `T_CLOSE`; persistir marca y muestreo **antes** de reponer | `is-active` = inactive hasta aquí |
+| M-8 | `systemctl unmask amazon-ssm-agent`; `systemctl start amazon-ssm-agent` (genera de nuevo eventos de datos); reponer credenciales; `T_RESTORE` | `PingStatus = Online`; latido atribuible y eventos de datos posteriores |
+| M-9 | Fijar `T_COUNT ≥ T_CLOSE + 900 s` y `≥ T_RESTORE`; esperar a la entrega del trail; detener el muestreo; exportar (§3.6) | `LatestDeliveryTime ≥ T_COUNT`; sin eventos de cambio del trail en `[T_OPEN, T_COUNT]` |
+
+Sin impacto en PROD por construcción: el nodo PROD `mi-00a0a0f9c8820db5c` no se
+toca; solo se leen sus digests (IV-3). Eventos en `[T_RESTORE, …)` quedan fuera
+de la ventana contada.
+
+**Contingencia** (restauración fuera de plan): `unmask` y `start` por el canal
+SSH del sandbox; la autoridad `SendCommand` sigue cerrada.
+
+## 5. Reversión (independiente de que exista la instancia)
+
+Orden obligatorio; todo es del sandbox:
+
+| # | Paso | Readback |
+|---|---|---|
+| V-1 | `ssm deregister-managed-instance` del `mi-…` del sandbox | Ausente en `describe-instance-information` |
+| V-2 | `ssm delete-activation` (si no caducó) | `describe-activations` sin ella |
+| V-3 | En el host: `systemctl stop`, `unmask`, `apt purge amazon-ssm-agent`; borrar el estado de registro (`/var/lib/amazon/ssm`) | Unidad ausente |
+| V-4 | Retirar `bakata-sbx-c8-ssm`: borrar política inline, luego rol | `get-role` → `NoSuchEntity` |
+| V-4b | **Exportar la evidencia cruda** (§3.6) y verificar su hash | Hash en el acta **antes** de V-5 |
+| V-5 | Trail dedicado (Q-L4-1): `stop-logging`, `delete-trail`, vaciar y borrar el bucket del trail | `describe-trails` sin él; bucket ausente |
+| V-6 | Verificar PROD sin cambios (IV-3) | Digests idénticos |
+| V-7 | Diferencia contra el inventario base (R-7) y búsqueda por etiqueta común `bakata:component=c8-sandbox` | Cero huérfanos (activaciones, nodos, rol, trail, bucket) |
+
+**Huérfanos:** si el sandbox caduca con el agente registrado, el registro, la
+activación y el rol **quedan en la cuenta**. V-1, V-2, V-4 y V-5 se hacen por API
+y **no dependen del host**; se programan **antes** de la caducidad y se verifican
+después. Reposición o re-registro del agente deja un `mi-…` nuevo: el inventario
+base (R-7) los detecta por diferencia.
+
+## 6. Criterios PASS / FAIL
+
+| ID | Condición | PASS | FAIL |
+|---|---|---|---|
+| L4-1 | Aislamiento IAM | IV-1…IV-4 conformes; rol sin acceso a PROD | Cualquier `allowed` sobre recurso PROD; política gestionada adjunta |
+| L4-2 | Registro | R-1…R-6 conformes; 1/1 registro | Nodo no identificable, segundo registro, credencial PROD hallada |
+| L4-3 | Instrumento válido | `prove_instrument` PASS: cobertura del trail, ≥ 2 latidos antes y ≥ 1 después, eventos de datos de ambos tipos a ambos lados, **y** evidencia de agente detenido toda la ventana | Cualquiera de ellos ausente: «instrumento ciego», sin medición |
+| L4-4 | Enmascarado | `inactive` + `masked`, sin procesos, credenciales selladas, > 900 s | Reactivación, proceso residual, espera ≤ 900 s |
+| L4-5 | Cero eventos | `attributable = 0` y `unresolved = 0`, ambas fuentes, páginas completas, dos exportaciones idénticas | Algún evento atribuible o no resuelto; página fallida; exportaciones distintas |
+| L4-6 | Restauración | `Online` y latido posterior; tiempo medido | Sin latido tras `T_RESTORE` |
+| L4-7 | Reversión | V-1…V-6 verificados | Recurso sandbox residual o PROD alterado |
+
+Resultado global: **PASS solo si L4-1…L4-7 son PASS.** Un cero sin cobertura
+demostrada es **FAIL**, no PASS parcial: ya no existe un PASS con `ssmmessages`
+sin medir.
+
+## 7. Criterios STOP
+
+| # | STOP |
+|---|---|
+| S-1 | Cualquier evento, error o referencia que implique el nodo PROD, `BakataProdSSMRole` o un recurso PROD, **salvo** el latido de fondo del nodo PROD ya excluido con motivo (§3.5) |
+| S-2 | Los digests PROD (IV-3) cambian |
+| S-3 | Control positivo = 0 o evidencia de agente detenido incompleta (instrumento ciego) |
+| S-4 | El código de activación aparece en un log, historial o ruta persistente |
+| S-5 | `RegistrationLimit` superado o segundo nodo registrado |
+| S-6 | `unresolved > 0` por ruido de otros nodos que no se puede excluir con motivo |
+| S-7 | Skew de reloj > 5 s |
+| S-8 | Margen hasta la caducidad insuficiente: quedan menos de 90 min tras `T_COUNT` para la reversión |
+| S-9 | Cualquier uso de SSM por operadores durante `[T_MASK, T_CLOSE]` |
+| S-11 | Cambio de política, re-registro o reposición del agente dentro de la ventana |
+| S-10 | El propietario interrumpe, o falla un paso de reversión: se detiene y se escala, sin reintento ciego |
+
+## 8. Cronología y límite de caducidad
+
+Duración mínima estimada de un **ensayo L4 autónomo** (calibración, sin flujo
+del Host Agent): control positivo 15 min, ventana ≥ 20 min, latencia CloudTrail
+≥ 15 min, dos exportaciones separadas 300 s, restauración y reversión ≈ **2 h**
+(estimación no verificada). La ventana A-12 completa presupuesta 3 h
+(`T_CLOSE = T0 + 3 h`) más conteo. Con la caducidad en `2026-12-19T19:41Z`, el
+inicio de cualquier ejecución debe dejar ≥ 90 min tras `T_COUNT` (S-8). Un
+ensayo L4 autónomo **no sustituye** A-12 y su resultado **no cuenta** como
+evidencia de A-12.
+
+## 9. Autorización de EJECUCIÓN de L4 (NO CONCEDIDA)
+
+Cada sub-acto es un límite independiente, con su propio registro. Aprobar uno no
+aprueba otro. Todas las casillas están **en blanco**.
+
+| Sub-acto | Alcance cerrado | Excluye | Reversión | Decisión |
+|---|---|---|---|---|
+| `L4-a` Rol IAM | Crear `bakata-sbx-c8-ssm` con §1.2/§1.3 | Cualquier recurso o rol PROD; políticas gestionadas | V-4 | ☐ Autorizo ☐ No ☐ Con cambios |
+| `L4-b` Activación y registro | §2 en `3.89.147.155` | Otros nodos, `SendCommand`, asociaciones | V-1…V-3 | ☐ Autorizo ☐ No ☐ Con cambios |
+| `L4-c` Observabilidad | Trail dedicado al sandbox (Q-L4-1, §3.2, T-1…T-5) | Modificar cualquier trail existente | V-5 | ☐ Autorizo ☐ No ☐ Con cambios |
+| `L4-d` Ensayo de enmascarado autónomo | §4 sin flujo del Host Agent, solo calibración | Contar como evidencia A-12; PROD | M-8, V-* | ☐ Autorizo ☐ No ☐ Con cambios |
+| `L4-e` Retirada | §5 completa | — | n/a | ☐ Autorizo ☐ No ☐ Con cambios |
+
+El enmascarado **dentro de A-12** es `ACT-A12-MASK-SBX` (AE-6a), con sus gates
+propios (suplente, C8) que **L4 no levanta**.
+
+Registro por sub-acto (en blanco): ID, autoriza/ejecuta/verifica, cuenta, región,
+host, SHA y digest del insumo, intervalo UTC, rollback autorizado. Un silencio no
+aprueba. Esta tabla no es una autorización.
+
+## 10. Revisión crítica independiente del plan
+
+### 10.1 Fallos de modo común
+
+| # | Fallo | Efecto | Mitigación |
+|---|---|---|---|
+| MC-1 | Misma cuenta y mismo CloudTrail que PROD | Ruido del nodo PROD produce `unresolved` → falso FAIL; una exclusión mal escrita produce falso PASS | `excluded_nodes` con motivo; revisión de la lista antes de abrir; congelación de uso de SSM (S-9) |
+| MC-2 | Instrumento ciego a eventos de datos | «Cero» vacuo en `ssmmessages` | Trail dedicado, cobertura demostrada y control positivo (§3.2–3.4) |
+| MC-10 | Agente vivo pero invisible, o cobertura sin agente parado | Un evento provocado no prueba silencio del agente | Evidencia de estado del agente por tres vías en toda la ventana (§3.4 B) |
+| MC-3 | Latencia o pérdida de CloudTrail | Falso PASS por eventos aún no entregados | `T_COUNT` ≥ `T_CLOSE` + 15 min, dos exportaciones; control positivo posterior |
+| MC-4 | La misma persona configura, ejecuta y cuenta, con la misma raíz administrativa (RT-1/RT-5) | Independencia de herramienta, no de voluntad; un error de alcance no lo detecta nadie | Acta con verificador distinto cuando exista suplente; hasta entonces **declarado como límite** |
+| MC-5 | El trust no distingue nodos | Cualquier activación con ese rol da identidad al nodo | `RegistrationLimit = 1`, caducidad corta, secreto, etiqueta; **no** se crean otras activaciones |
+| MC-6 | Principales existentes con `ssm:SendCommand` sobre `*` | Un nodo nuevo queda direccionable por identidades ajenas | IV-4; registrar y, si procede, cerrar fuera de L4 |
+| MC-7 | Nombre de unidad o procesos distintos del esperado (`snap`, binario lanzado a mano) | Enmascarar la unidad equivocada: el agente sigue activo | M-3 exige ausencia de procesos, no solo `masked` |
+| MC-8 | Caducidad del sandbox con recursos registrados | Huérfanos en la cuenta | §5, V-1…V-5 por API antes del vencimiento |
+| MC-9 | Reloj y `T_MASK` | Evento en vuelo justo en el límite | `T_MASK` solo tras verificar M-3/M-4; eventos con `eventTime` previo se anotan como frontera, no como fallo |
+
+### 10.2 ¿Es L4 necesario para acreditar A-12?
+
+- **Según el texto vigente, sí.** AE-6a exige parar y enmascarar el agente en el
+  sandbox entre `T_MASK` y `T_CLOSE`; sin agente no hay nada que enmascarar ni
+  restaurar, y A12-1 («SSM parado y enmascarado») no es ejecutable.
+- **Evitable solo enmendando A-12**: p. ej. «sandbox sin agente SSM desde el
+  inicio». El cero sería trivial y **no probaría** el procedimiento de enmascarar
+  y restaurar (el que se aplicaría en PROD con RS-1, no recomendada) ni la
+  validez del instrumento. Esa enmienda la decide el propietario; este documento
+  no la propone como equivalente.
+- **Si se adopta RS-0** (retirada funcional, `SendCommand` cerrado y medido), el
+  enmascarado de PROD deja de ser necesario, pero A-12 sigue exigiendo la fila
+  A12-1 mientras no se enmiende.
+
+### 10.3 Qué evidencia no se obtiene sin ejecutar L4
+
+| Evidencia | ¿Sin L4? |
+|---|---|
+| Aislamiento IAM del rol (simulación) | Parcial: solo diseño y simulación, rol aún inexistente |
+| Cero eventos con agente real parado > 900 s | **No** |
+| Control positivo del instrumento con un nodo del sandbox | **No** |
+| Calibración parcial con el latido del nodo PROD (solo lectura) | **Sí**, para `ssm.amazonaws.com`; no cubre `ssmmessages` |
+| `mi-…` del sandbox para el fichero de alcance | **No** |
+| Comportamiento del agente en Ubuntu/nano: unidad, procesos, tiempo de reconexión | **No** |
+| Restauración (`Online`, tiempo) | **No** |
+| Visibilidad de eventos de datos | **No** (requiere trail dedicado y agente vivo) |
+
+### 10.4 Pruebas offline sin L4
+
+El clasificador, el comparador, la cobertura, el lector del trail, la evidencia
+de agente detenido y el aislamiento IAM tienen pruebas offline en
+`scripts/test_bci_host_agent_a12.py`, incluidas las negativas contra falsos PASS
+(agente activo sin eventos visibles; trail sin cobertura; sello alterado; objeto
+del trail manipulado). Lo que ninguna prueba offline puede cubrir es qué eventos
+produce el servicio real, su identidad en `RequestManagedInstanceRoleToken` y su
+latencia: eso solo lo resuelve el ensayo L4-d.
+
+### 10.5 Límite de esta revisión
+
+La revisión crítica la realiza el **mismo agente que redactó el plan**: encuentra
+fallos de diseño, pero no sustituye la revisión independiente del runbook §3.6 ni
+elimina el sesgo de autoría. Debe repetirse por quien no lo redactó antes de
+cualquier ejecución.
+
+### 10.6 Decisiones y comprobaciones previas
+
+| ID | Qué | Quién |
+|---|---|---|
+| Q-L4-1 | Trail dedicado al sandbox, sin tocar el existente | **Resuelta por el propietario** (propuesta en §3.2; ejecución no concedida) |
+| Q-L4-2 | A-12 íntegro, sin retirar el enmascarado SSM | **Resuelta por el propietario** |
+| Q-L4-3 | Verificación de solo lectura (nivel `standard`, 1 instancia, ningún trail; §3.1) | **Resuelta**; coste de SSM no verificado |
+| Q-L4-4 | Mecanismo y hora de la caducidad del sandbox y plan de V-1…V-5 antes de ella | Operador |
+| P-1 | Lectura: `describe-trails` y `get-event-selectors` | **Hecha** (§3.1): sin trails |
+| P-2 | Revisión independiente del plan | Persona distinta del autor |
+
+## 11. Qué NO hace este documento
+
+No crea roles, activaciones, trails ni instancias; no registra ni enmascara
+agentes; no toca PROD; no declara C8 ni A-12 acreditados; no concede ninguna
+autorización de ejecución; no sustituye el Full CI del SHA exacto ni la revisión
+independiente.
+
+## 12. Fuentes
+
+`docs/broker-unit-and-a12-window.md` (§2.4.A, §2.5, §2.6, §2.9, §4.1);
+`docs/c8-pending-authorizations-dossier.md` (§4);
+`infra/host-agent/host_agent_a12.py` (`Instrument`, `AgentState`, `Collector.prove_instrument`, `Scope.classify`);
+`scripts/test_bci_host_agent_a12.py`;
+AWS Systems Manager: «Logging AWS Systems Manager API calls with AWS CloudTrail»
+(eventos de datos `ssmmessages` y `RequestManagedInstanceRoleToken`, no incluidos
+en el historial de eventos) y «Reference: ec2messages, ssmmessages, and other API
+operations» (latido `UpdateInstanceInformation` cada 5 min). Contenido AWS leído
+el 2026-12-18; no re-verificado contra la cuenta.
