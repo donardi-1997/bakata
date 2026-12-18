@@ -2,7 +2,8 @@
 
 Implements the verification half of docs/host-agent-ed25519-contract.md:
 
-* three purposes, one key per purpose, closed payload schemas;
+* four purposes (owner, verifier, host-identity, observer), one key per
+  purpose, closed payload schemas;
 * domain-separated message ``bakata-ed25519-v1|<purpose>|<sha256hex>``;
 * a pinned public-key registry with validity, revocation and derived key_id;
 * per-key sequence watermark (anti-replay);
@@ -24,11 +25,12 @@ REGISTRY_SCHEMA = "bakata-host-agent-ed25519-registry-v1"
 ANCHOR_SCHEMA = "bakata-host-agent-ed25519-anchor-v1"
 DOMAIN = b"bakata-ed25519-v1"
 ANCHOR_DOMAIN = b"bakata-host-agent-ed25519-anchor-v1"
-PURPOSES = frozenset(("owner-authorization", "verifier-attestation", "host-identity"))
+PURPOSES = frozenset(("owner-authorization", "verifier-attestation", "host-identity",
+                      "observer-attestation"))
 MAX_INT = 10**16 - 1
 HEX64 = re.compile(r"\A[a-f0-9]{64}\Z")
 TOKEN = re.compile(r"\A[A-Za-z0-9._-]{1,64}\Z")
-KEY_ID = re.compile(r"\A(owner-authorization|verifier-attestation|host-identity)-[0-9]{1,6}-[a-f0-9]{12}\Z")
+KEY_ID = re.compile(r"\A(owner-authorization|verifier-attestation|host-identity|observer-attestation)-[0-9]{1,6}-[a-f0-9]{12}\Z")
 DESTINATION = re.compile(r"\A[A-Za-z0-9._:/-]{1,256}\Z")
 STATES = frozenset(("pass", "fail", "manual"))
 
@@ -236,7 +238,8 @@ def _pin_time(value):
     return int(stamp.timestamp())
 
 
-CONTROL_ROLES = {"owner-authorization": "owner", "verifier-attestation": "verifier"}
+CONTROL_ROLES = {"owner-authorization": "owner", "verifier-attestation": "verifier",
+                 "observer-attestation": "observer"}
 
 
 def registry_matches_pins(registry_document, pinned_keys):
@@ -304,11 +307,15 @@ PAYLOAD_FIELDS = {
         "slot_version_id", "slot_sha256", "claim_version_id", "claim_sha256",
         "approval_version_id", "approval_sha256", "state", "reason",
         "observed_at")),
+    "observer-attestation": frozenset((
+        "correlation_id", "operation_id", "receipt_sha256", "evidence_sha256",
+        "observed_at", "observer_identity", "execution_authorized")),
 }
 OPTIONAL_PAYLOAD_FIELDS = {
     "owner-authorization": frozenset(("install", "approval_sha256", "nonce")),
     "verifier-attestation": frozenset(),
     "host-identity": frozenset(),
+    "observer-attestation": frozenset(),
 }
 
 
@@ -365,6 +372,17 @@ def _validate_payload(purpose, payload):
             if value not in ("PASS", "FAIL"):
                 raise Invalid("invalid-result-value")
         _token(payload["verifier_identity"], "verifier-identity")
+        if type(payload["execution_authorized"]) is not bool:
+            raise Invalid("invalid-execution-authorized")
+        if payload["execution_authorized"]:
+            raise Invalid("attestation-cannot-authorize-execution")
+    elif purpose == "observer-attestation":
+        _token(payload["correlation_id"], "correlation-id")
+        _hex64(payload["operation_id"], "operation-id")
+        _hex64(payload["receipt_sha256"], "receipt-sha256")
+        _hex64(payload["evidence_sha256"], "evidence-sha256")
+        _int(payload["observed_at"], "observed-at")
+        _token(payload["observer_identity"], "observer-identity")
         if type(payload["execution_authorized"]) is not bool:
             raise Invalid("invalid-execution-authorized")
         if payload["execution_authorized"]:
@@ -447,6 +465,35 @@ def verify_act(raw, registry_document, *, watermark=None, now, live=False):
     updated = dict(watermark or {})
     updated[key_id] = sequence
     return updated
+
+
+def check_observer_independence(registry_document, observer_key_id, *,
+                                observer_identity, owner_identity,
+                                verifier_identity):
+    """Observer must be a different person AND a different key than the others.
+
+    Key level: the observer ``observer-attestation`` key must resolve in the
+    registry and share its public key with no owner, verifier or host-identity
+    key (the registry already refuses reused keys; this is the explicit,
+    verifier-time statement of the same rule). Identity level: the signed
+    ``observer_identity`` must differ from the owner and verifier identities.
+    Host-identity has no human identity: its only separator is the key.
+    """
+    registry = Registry.from_document(registry_document)
+    observer = registry.keys.get(observer_key_id)
+    if observer is None:
+        raise Invalid("unknown-key-id")
+    if observer.purpose != "observer-attestation":
+        raise Invalid("key-purpose-mismatch")
+    for other in registry.keys.values():
+        if (other.key_id != observer.key_id and other.purpose != observer.purpose
+                and other.public_key == observer.public_key):
+            raise Invalid("observer-not-independent")
+    mine = _token(observer_identity, "observer-identity")
+    if mine in (_token(owner_identity, "owner-identity"),
+                _token(verifier_identity, "verifier-identity")):
+        raise Invalid("observer-not-independent")
+    return observer
 
 
 def anchor_signing_message(document):

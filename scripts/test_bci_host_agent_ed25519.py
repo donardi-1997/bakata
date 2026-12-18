@@ -818,5 +818,188 @@ class RegistryCeremonyTests(unittest.TestCase):
             [dict(self.entries[0], revoked_at=600)] + self.entries[1:]))
 
 
+def observer_payload(**overrides):
+    payload = {"correlation_id": "gen15-review", "operation_id": "a" * 64,
+               "receipt_sha256": "b" * 64, "evidence_sha256": "c" * 64,
+               "observed_at": 450, "observer_identity": "obs-1",
+               "execution_authorized": False}
+    payload.update(overrides)
+    return payload
+
+
+@unittest.skipIf(Ed25519PrivateKey is None, "cryptography unavailable")
+class ObserverPurposeTests(unittest.TestCase):
+    """BC-7: ``observer-attestation`` is an independent purpose and key."""
+
+    def setUp(self):
+        self.owner = Ed25519PrivateKey.generate()
+        self.verifier = Ed25519PrivateKey.generate()
+        self.host = Ed25519PrivateKey.generate()
+        self.observer = Ed25519PrivateKey.generate()
+        self.entries = [entry("owner-authorization", self.owner),
+                        entry("verifier-attestation", self.verifier),
+                        entry("host-identity", self.host),
+                        entry("observer-attestation", self.observer)]
+        self.registry = registry(self.entries)
+        self.kid = key_id("observer-attestation", self.observer)
+
+    def verify(self, raw, reg=None, **kw):
+        kw.setdefault("now", 1000)
+        return ed.verify_act(raw, reg or self.registry, **kw)
+
+    def reason(self, raw, reg=None, **kw):
+        with self.assertRaises(ed.Invalid) as caught:
+            self.verify(raw, reg, **kw)
+        return str(caught.exception)
+
+    def test_purpose_set_is_closed_and_includes_the_observer(self):
+        self.assertEqual(ed.PURPOSES, {
+            "owner-authorization", "verifier-attestation", "host-identity",
+            "observer-attestation"})
+        self.assertEqual(set(ed.PAYLOAD_FIELDS), set(ed.PURPOSES))
+        self.assertEqual(set(ed.OPTIONAL_PAYLOAD_FIELDS), set(ed.PURPOSES))
+        with self.assertRaises(ed.Invalid):
+            ed.key_id_for("observer", public_b64(self.observer))
+
+    def test_observer_act_valid(self):
+        result = self.verify(act("observer-attestation", self.observer,
+                                 observer_payload()))
+        self.assertEqual(result, {self.kid: 1})
+
+    def test_observer_act_cannot_authorize_execution_or_extend_the_payload(self):
+        self.assertEqual(
+            self.reason(act("observer-attestation", self.observer,
+                            observer_payload(execution_authorized=True))),
+            "attestation-cannot-authorize-execution")
+        self.assertEqual(
+            self.reason(act("observer-attestation", self.observer,
+                            observer_payload(deployment_verified=True))),
+            "invalid-payload-fields")
+
+    def test_each_other_key_cannot_sign_as_observer(self):
+        for private, purpose in ((self.owner, "owner-authorization"),
+                                 (self.verifier, "verifier-attestation"),
+                                 (self.host, "host-identity")):
+            raw = act("observer-attestation", private, observer_payload(),
+                      kid=key_id(purpose, private))
+            self.assertEqual(self.reason(raw), "key-purpose-mismatch")
+
+    def test_observer_key_cannot_sign_any_other_purpose(self):
+        cases = ((owner_payload(), "owner-authorization"),
+                 (verifier_payload(), "verifier-attestation"),
+                 (host_payload(), "host-identity"))
+        for payload, purpose in cases:
+            raw = act(purpose, self.observer, payload, kid=self.kid)
+            self.assertEqual(self.reason(raw), "key-purpose-mismatch")
+
+    def test_other_purposes_payloads_are_not_observer_payloads(self):
+        for payload in (owner_payload(), verifier_payload(), host_payload()):
+            raw = act("observer-attestation", self.observer, payload)
+            self.assertEqual(self.reason(raw), "invalid-payload-fields")
+
+    def test_domain_separation_blocks_purpose_relabelling(self):
+        raw = json.loads(act("observer-attestation", self.observer,
+                             observer_payload()))
+        raw["purpose"] = "verifier-attestation"
+        raw["payload"] = verifier_payload()
+        self.assertIn(self.reason(envelope.canonical(raw)),
+                      ("key-purpose-mismatch", "invalid-signature"))
+
+    def test_invalid_signature_rejected(self):
+        raw = json.loads(act("observer-attestation", self.observer,
+                             observer_payload()))
+        raw["payload"]["evidence_sha256"] = "d" * 64
+        self.assertEqual(self.reason(envelope.canonical(raw)), "invalid-signature")
+        self.assertEqual(self.reason(act("observer-attestation", self.observer,
+                                         observer_payload(), sign=False)),
+                         "invalid-signature")
+
+    def test_revoked_observer_key_rejected_but_history_survives(self):
+        revoked = registry([dict(item, revoked_at=400)
+                            if item["purpose"] == "observer-attestation" else item
+                            for item in self.entries], updated_at=2000)
+        self.assertEqual(
+            self.reason(act("observer-attestation", self.observer,
+                            observer_payload(), signed_at=500), revoked),
+            "key-revoked-at-signed-at")
+        self.assertEqual(self.verify(
+            act("observer-attestation", self.observer, observer_payload(),
+                signed_at=300), revoked), {self.kid: 1})
+
+    def test_replayed_observer_act_rejected(self):
+        raw = act("observer-attestation", self.observer, observer_payload())
+        watermark = self.verify(raw)
+        self.assertEqual(self.reason(raw, watermark=watermark), "sequence-replay")
+
+    def test_registry_refuses_the_same_key_under_observer_and_another_purpose(self):
+        for other in ("owner-authorization", "verifier-attestation",
+                      "host-identity"):
+            clash = registry(self.entries + [
+                entry(other, self.observer, generation=2)], updated_at=1500)
+            with self.assertRaisesRegex(ed.Invalid, "reused-public-key"):
+                ed.Registry.from_document(clash)
+
+    def independent(self, **overrides):
+        args = {"observer_identity": "obs-1", "owner_identity": "own-1",
+                "verifier_identity": "ver-1"}
+        args.update(overrides)
+        return ed.check_observer_independence(self.registry, self.kid, **args)
+
+    def test_independent_observer_accepted(self):
+        self.assertEqual(self.independent().key_id, self.kid)
+
+    def test_observer_equal_to_owner_or_verifier_identity_rejected(self):
+        for overrides in ({"owner_identity": "obs-1"},
+                          {"verifier_identity": "obs-1"}):
+            with self.assertRaisesRegex(ed.Invalid, "observer-not-independent"):
+                self.independent(**overrides)
+
+    def test_observer_key_equal_to_other_purpose_key_rejected(self):
+        # The registry loader forbids this shape; the verifier-time check must
+        # hold even for a registry object built by other means.
+        for purpose in ("owner-authorization", "verifier-attestation",
+                        "host-identity"):
+            registry_object = ed.Registry.from_document(self.registry)
+            twin = ed.RegisteredKey(purpose + "-9-" + "0" * 12, purpose,
+                                    public_b64(self.observer), 100, 10000, None)
+            registry_object.keys[twin.key_id] = twin
+            with patch.object(ed.Registry, "from_document",
+                              return_value=registry_object):
+                with self.assertRaisesRegex(ed.Invalid, "observer-not-independent"):
+                    self.independent()
+
+    def test_independence_requires_an_observer_purpose_key(self):
+        for private, purpose in ((self.owner, "owner-authorization"),
+                                 (self.verifier, "verifier-attestation"),
+                                 (self.host, "host-identity")):
+            with self.assertRaisesRegex(ed.Invalid, "key-purpose-mismatch"):
+                ed.check_observer_independence(
+                    self.registry, key_id(purpose, private),
+                    observer_identity="obs-1", owner_identity="own-1",
+                    verifier_identity="ver-1")
+        with self.assertRaisesRegex(ed.Invalid, "unknown-key-id"):
+            ed.check_observer_independence(
+                self.registry, "observer-attestation-7-" + "0" * 12,
+                observer_identity="obs-1", owner_identity="own-1",
+                verifier_identity="ver-1")
+
+    def test_control_pins_bind_the_observer_role_both_ways(self):
+        pins = pins_for(self.entries)
+        raw = base64.urlsafe_b64decode(self.entries[3]["public_key"] + "==")
+        pins["observer"] = {"observer-key-1": {
+            "public_key_b64": base64.b64encode(raw).decode("ascii"),
+            "fingerprint": hashlib.sha256(raw).hexdigest(), "revoked": False,
+            "valid_from": datetime.datetime.fromtimestamp(
+                100, datetime.timezone.utc).isoformat(),
+            "valid_until": datetime.datetime.fromtimestamp(
+                10000, datetime.timezone.utc).isoformat()}}
+        matched = ed.registry_matches_pins(self.registry, pins)
+        self.assertEqual(len(matched["observer"]), 1)
+        # Host-identity stays Host-only; the observer must be pinned by Control.
+        pins["observer"] = {}
+        with self.assertRaisesRegex(ed.Invalid, "control-pin-missing"):
+            ed.registry_matches_pins(self.registry, pins)
+
+
 if __name__ == "__main__":
     unittest.main()

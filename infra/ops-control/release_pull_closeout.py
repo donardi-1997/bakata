@@ -550,14 +550,44 @@ def evidence_attestation_payload(*, plan, operation_id, receipt_reference,
             "evidence_sha256": evidence_sha256(evidence)}
 
 
+def _fingerprints(pinned_keys, role, *, required):
+    """Fingerprints pinned under ``role``; ``host-identity`` is exclusion-only."""
+    pins = pinned_keys.get(role) if type(pinned_keys) is dict else None
+    found = set()
+    for pin in (pins.values() if type(pins) is dict else ()):
+        if type(pin) is dict and requests._matches(pin.get("fingerprint"),
+                                                   requests.CID):
+            found.add(pin["fingerprint"])
+    if required and not found:
+        raise Blocked("evidence-observer-independence-unavailable")
+    return found
+
+
+def _require_observer_independence(row, pinned_keys):
+    """The observer key is none of the owner, verifier or host-identity keys.
+
+    ``pinned_keys["verifier"]`` and ``pinned_keys["host-identity"]`` must both
+    be supplied independently of the dossier (the latter is an exclusion list
+    of Host identity fingerprints, never a trust root: Control does not trust
+    host-identity keys, D-E4). Missing either fails closed. Owner key
+    fingerprints are excluded too when the owner role is pinned.
+    """
+    verifier = _fingerprints(pinned_keys, "verifier", required=True)
+    host_identity = _fingerprints(pinned_keys, "host-identity", required=True)
+    owner = _fingerprints(pinned_keys, "owner", required=False)
+    if row["fingerprint"] in verifier | host_identity | owner:
+        raise Blocked("evidence-observer-not-independent")
+
+
 def verify_evidence_attestation(attestation, *, payload, pinned_keys,
                                 owner_sub, observed_at, completed_at, now,
                                 verifier=None):
     """Authenticate who observed the deployment and when they vouched for it.
 
     The observer is an independently pinned Ed25519 key (role ``observer``),
-    never the person who authorized the install, and the signature must come
-    after both the install finished and the observation was taken.
+    never the person who authorized the install, never a key pinned for the
+    verifier, owner or Host identity, and the signature must come after both
+    the install finished and the observation was taken.
     """
     try:
         row = dual.verify_one(
@@ -568,6 +598,7 @@ def verify_evidence_attestation(attestation, *, payload, pinned_keys,
         raise Blocked("evidence-" + str(exc)) from None
     if row["signer_id"] == owner_sub:
         raise Blocked("evidence-observer-not-independent")
+    _require_observer_independence(row, pinned_keys)
     signed = dt.datetime.fromisoformat(row["signed_at"])
     if (signed <= completed_at or signed < observed_at
             or signed > dt.datetime.fromisoformat(_stamp(now))):

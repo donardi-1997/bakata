@@ -235,14 +235,30 @@ def _public(private):
     return private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 
 
-def observer_pins(private=None, *, revoked=False):
-    """Observer key pinned outside the dossier (role ``observer``)."""
-    raw = _public(private or OBSERVER_KEY)
-    return {"observer": {"observer-key-1": {
-        "public_key_b64": base64.b64encode(raw).decode("ascii"),
-        "fingerprint": hashlib.sha256(raw).hexdigest(), "revoked": revoked,
-        "valid_from": "2026-01-01T00:00:00+00:00",
-        "valid_until": "2027-12-31T00:00:00+00:00"}}}
+VERIFIER_KEY = Ed25519PrivateKey.generate() if Ed25519PrivateKey else None
+HOST_IDENTITY_KEY = Ed25519PrivateKey.generate() if Ed25519PrivateKey else None
+
+
+def _pin(private, *, revoked=False):
+    raw = _public(private)
+    return {"public_key_b64": base64.b64encode(raw).decode("ascii"),
+            "fingerprint": hashlib.sha256(raw).hexdigest(), "revoked": revoked,
+            "valid_from": "2026-01-01T00:00:00+00:00",
+            "valid_until": "2027-12-31T00:00:00+00:00"}
+
+
+def observer_pins(private=None, *, revoked=False, verifier=None,
+                  host_identity=None):
+    """Observer key pinned outside the dossier (role ``observer``).
+
+    Also carries the independence exclusions the closeout requires: the
+    verifier pins and the Host-identity fingerprints (exclusion list only).
+    """
+    return {"observer": {"observer-key-1": _pin(private or OBSERVER_KEY,
+                                                revoked=revoked)},
+            "verifier": {"verifier-key-1": _pin(verifier or VERIFIER_KEY)},
+            "host-identity": {"host-identity-1": _pin(
+                host_identity or HOST_IDENTITY_KEY)}}
 
 
 def attest(scenario, evidence, *, private=None, signer=None,
@@ -268,6 +284,82 @@ def attestation_kwargs(scenario, evidence=None):
     evidence = evidence if evidence is not None else fx.evidence(scenario.plan)
     return {"evidence_attestation": attest(scenario, evidence),
             "pinned_keys": observer_pins()}
+
+
+@unittest.skipIf(Ed25519PrivateKey is None, "cryptography unavailable")
+class ObserverIndependenceTests(unittest.TestCase):
+    """BC-7: the observer is not the owner, the verifier nor the Host identity."""
+
+    def setUp(self):
+        self.s = Scenario()
+        self.evidence = fx.evidence(self.s.plan)
+
+    def rejects(self, reason, *, pinned=None, attestation=None):
+        kwargs = {"evidence": self.evidence,
+                  "evidence_attestation": (attestation if attestation is not None
+                                           else attest(self.s, self.evidence)),
+                  "pinned_keys": pinned if pinned is not None else observer_pins()}
+        before = len(self.s.fake.puts)
+        with self.assertRaises(pull.Blocked) as caught:
+            self.s.close(**kwargs)
+        self.assertEqual(str(caught.exception), reason)
+        self.assertEqual(len(self.s.fake.puts), before)
+        self.assertNotIn(self.s.closeout_key(), self.s.fake.keys)
+
+    def test_the_distinct_observer_closes(self):
+        self.assertEqual(self.s.close()["outcome"], "succeeded-verified")
+
+    def test_observer_equal_to_owner_is_rejected(self):
+        owner = admission.validate_approval(self.s.approval)[0]["owner_sub"]
+        self.rejects("evidence-observer-not-independent",
+                     attestation=attest(self.s, self.evidence, signer=owner))
+        # Same key as the pinned owner is rejected even under another identity.
+        pinned = dict(observer_pins(), owner=observer_pins()["observer"])
+        self.rejects("evidence-observer-not-independent", pinned=pinned)
+
+    def test_observer_equal_to_verifier_is_rejected(self):
+        self.rejects("evidence-observer-not-independent",
+                     pinned=observer_pins(verifier=OBSERVER_KEY))
+
+    def test_observer_equal_to_host_identity_is_rejected(self):
+        self.rejects("evidence-observer-not-independent",
+                     pinned=observer_pins(host_identity=OBSERVER_KEY))
+
+    def test_missing_verifier_or_host_identity_exclusions_fail_closed(self):
+        for role in ("verifier", "host-identity"):
+            pins = {name: value for name, value in observer_pins().items()
+                    if name != role}
+            self.rejects("evidence-observer-independence-unavailable", pinned=pins)
+            self.rejects("evidence-observer-independence-unavailable",
+                         pinned=dict(pins, **{role: {}}))
+
+    def test_exclusions_apply_only_after_the_signature_is_authentic(self):
+        good = attest(self.s, self.evidence)
+        self.rejects("evidence-approval-signature-invalid",
+                     attestation=dict(good, signature_b64=b64(b"\x00" * 64)))
+        self.rejects("evidence-approval-key-revoked",
+                     pinned=observer_pins(revoked=True))
+
+    def test_observer_signature_cannot_be_replayed_on_other_evidence(self):
+        other = fx.evidence(self.s.plan, observed_at="2026-12-17T10:51:00+00:00")
+        before = len(self.s.fake.puts)
+        with self.assertRaises(pull.Blocked) as caught:
+            self.s.close(evidence=other,
+                         evidence_attestation=attest(self.s, self.evidence),
+                         pinned_keys=observer_pins())
+        self.assertEqual(str(caught.exception), "evidence-approval-invalid")
+        self.assertEqual(len(self.s.fake.puts), before)
+
+    def test_purpose_is_accepted_only_for_the_observer_role(self):
+        for purpose in (pull.PURPOSE_ROLLBACK_OWNER, pull.PURPOSE_ROLLBACK_VERIFIER):
+            with self.assertRaises(pull.Blocked):
+                self.s.close(evidence_attestation=attest(
+                    self.s, self.evidence, purpose=purpose))
+        # An owner/verifier-role approval never validates as the observer's.
+        forged = dict(attest(self.s, self.evidence), role="verifier")
+        with self.assertRaises(pull.Blocked):
+            self.s.close(evidence_attestation=forged)
+        self.assertNotIn(self.s.closeout_key(), self.s.fake.keys)
 
 
 class ContractTests(unittest.TestCase):
@@ -783,7 +875,7 @@ class RollbackReleaseTests(unittest.TestCase):
         self.assertEqual(released["receipt_state"], "succeeded")
         # The same slot now refuses a success closeout: terminals never coexist.
         with self.assertRaises(pull.Blocked) as caught:
-            scenario.close(pinned_keys=dict(self.pinned(), **observer_pins()))
+            scenario.close(pinned_keys=dict(observer_pins(), **self.pinned()))
         self.assertEqual(str(caught.exception), "closeout-conflict")
 
     def test_success_closeout_already_present_blocks_the_release(self):
