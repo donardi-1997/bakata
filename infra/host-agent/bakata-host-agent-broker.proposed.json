@@ -11,7 +11,7 @@
   "blocked_by": [
     "Owner authorization is required before creating any role, Roles Anywhere trust anchor/profile, certificate, broker root custody, host unit or socket; none is granted by this proposal.",
     "A dedicated broker PKI leaf (CN bakata-host-agent-broker-bakata-prod-4gb) and its own Roles Anywhere trust anchor/profile must be issued and enabled only in an authorized sandbox window (signer doc ┬º1/┬º2).",
-    "Destination role trusts must be replaced atomically with OnlyHostAgentBrokerAssume and the existing approved bucket Deny guards re-verified live; no live enforcement is accredited by this file.",
+    "Apply the tagged STS replacement policies together with the existing approved bucket Deny guards; never deploy the unconditioned compatibility documents. No live enforcement is accredited by this file.",
     "Pull install additionally requires owner authorization for the tagged executor latch addendum, effective bucket-policy verification and a Control pull closeout consumer. The recovery identity and broker base role have no latch write grant.",
     "The broker service, socket, client configs and units are implemented offline only; live A-2/A-5/A-12 accreditation remains pending and no unit is installed or enabled.",
     "ExternalId and PermissionsBoundary (D-5) are optional defence-in-depth proposals and are not assumed by the default broker protocol/config; if Sol MAX confirms them their custody and capture tests must be closed first."
@@ -169,6 +169,156 @@
           }
         ]
       }
+    }
+  },
+  "tagged_sts_rollout": {
+    "notes": "The broker runtime still validates the v1 compatibility layout above. Deploy only these replacement STS documents: replace (do not retain or attach alongside) role.inline_policy and both destination_roles.*.trust_policy documents. Keep the Roles Anywhere source role trust and the executor install-latch grant intact. The runtime verifies hexadecimal operation IDs; IAM glob matching can enforce their length and distinguish them from the literal slot tag.",
+    "broker_inline_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Sid": "ReadExactSlotForPinRecheck",
+          "Effect": "Allow",
+          "Action": "s3:GetObject",
+          "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+          "Condition": {
+            "StringEquals": {
+              "s3:ResourceAccount": "765761474007"
+            }
+          }
+        },
+        {
+          "Sid": "AssumeOnlyTaggedHostAgentRoles",
+          "Effect": "Allow",
+          "Action": ["sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"],
+          "Resource": [
+            "arn:aws:iam::765761474007:role/BakataHostAgentPoller",
+            "arn:aws:iam::765761474007:role/BakataHostAgentExecutor"
+          ],
+          "Condition": {
+            "ForAllValues:StringEquals": {
+              "aws:TagKeys": ["bakata:host", "bakata:service", "bakata:purpose", "bakata:operation_id"]
+            },
+            "StringEquals": {
+              "aws:RequestTag/bakata:host": "bakata-prod-4gb",
+              "aws:RequestTag/bakata:service": ["poller", "executor", "stage"],
+              "aws:RequestTag/bakata:purpose": ["slot-read", "observe", "release-stage", "release-install-latch"]
+            },
+            "StringLike": {
+              "aws:RequestTag/bakata:operation_id": ["slot", "????????????????????????????????????????????????????????????????"]
+            },
+            "Null": {
+              "sts:TransitiveTagKeys": "true"
+            }
+          }
+        }
+      ]
+    },
+    "poller_trust_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Sid": "OnlyTaggedBrokerPollerSlotRead",
+          "Effect": "Allow",
+          "Principal": {"AWS": "arn:aws:iam::765761474007:role/BakataHostAgentBroker"},
+          "Action": ["sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"],
+          "Condition": {
+            "ArnEquals": {
+              "aws:PrincipalArn": "arn:aws:iam::765761474007:role/BakataHostAgentBroker"
+            },
+            "ForAllValues:StringEquals": {
+              "aws:TagKeys": ["bakata:host", "bakata:service", "bakata:purpose", "bakata:operation_id"]
+            },
+            "StringEquals": {
+              "aws:RequestTag/bakata:host": "bakata-prod-4gb",
+              "aws:RequestTag/bakata:service": "poller",
+              "aws:RequestTag/bakata:purpose": "slot-read",
+              "aws:RequestTag/bakata:operation_id": "slot"
+            },
+            "Null": {
+              "sts:TransitiveTagKeys": "true"
+            }
+          }
+        }
+      ]
+    },
+    "executor_trust_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Sid": "OnlyTaggedBrokerExecutorSlotRead",
+          "Effect": "Allow",
+          "Principal": {"AWS": "arn:aws:iam::765761474007:role/BakataHostAgentBroker"},
+          "Action": ["sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"],
+          "Condition": {
+            "ArnEquals": {
+              "aws:PrincipalArn": "arn:aws:iam::765761474007:role/BakataHostAgentBroker"
+            },
+            "ForAllValues:StringEquals": {
+              "aws:TagKeys": ["bakata:host", "bakata:service", "bakata:purpose", "bakata:operation_id"]
+            },
+            "StringEquals": {
+              "aws:RequestTag/bakata:host": "bakata-prod-4gb",
+              "aws:RequestTag/bakata:service": ["executor", "stage"],
+              "aws:RequestTag/bakata:purpose": "slot-read",
+              "aws:RequestTag/bakata:operation_id": "slot"
+            },
+            "Null": {
+              "sts:TransitiveTagKeys": "true"
+            }
+          }
+        },
+        {
+          "Sid": "OnlyTaggedBrokerExecutorObservation",
+          "Effect": "Allow",
+          "Principal": {"AWS": "arn:aws:iam::765761474007:role/BakataHostAgentBroker"},
+          "Action": ["sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"],
+          "Condition": {
+            "ArnEquals": {
+              "aws:PrincipalArn": "arn:aws:iam::765761474007:role/BakataHostAgentBroker"
+            },
+            "ForAllValues:StringEquals": {
+              "aws:TagKeys": ["bakata:host", "bakata:service", "bakata:purpose", "bakata:operation_id"]
+            },
+            "StringEquals": {
+              "aws:RequestTag/bakata:host": "bakata-prod-4gb",
+              "aws:RequestTag/bakata:service": "executor",
+              "aws:RequestTag/bakata:purpose": "observe"
+            },
+            "StringLike": {
+              "aws:RequestTag/bakata:operation_id": "????????????????????????????????????????????????????????????????"
+            },
+            "Null": {
+              "sts:TransitiveTagKeys": "true"
+            }
+          }
+        },
+        {
+          "Sid": "OnlyTaggedBrokerStageOrInstall",
+          "Effect": "Allow",
+          "Principal": {"AWS": "arn:aws:iam::765761474007:role/BakataHostAgentBroker"},
+          "Action": ["sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"],
+          "Condition": {
+            "ArnEquals": {
+              "aws:PrincipalArn": "arn:aws:iam::765761474007:role/BakataHostAgentBroker"
+            },
+            "ForAllValues:StringEquals": {
+              "aws:TagKeys": ["bakata:host", "bakata:service", "bakata:purpose", "bakata:operation_id"]
+            },
+            "StringEquals": {
+              "aws:RequestTag/bakata:host": "bakata-prod-4gb",
+              "aws:RequestTag/bakata:service": "stage",
+              "aws:RequestTag/bakata:purpose": ["release-stage", "release-install-latch"]
+            },
+            "StringLike": {
+              "aws:RequestTag/bakata:operation_id": "????????????????????????????????????????????????????????????????"
+            },
+            "Null": {
+              "sts:TransitiveTagKeys": "true"
+            }
+          }
+        }
+      ]
     }
   },
   "prohibited": [

@@ -1,9 +1,8 @@
 """Offline tests for the Control-side host-pull projection.
 
-No AWS, SSM, Docker or network: every client is an in-memory fake with real
-versioned-object and If-Match/If-None-Match CAS semantics. The Host Agent
-parsers are imported only to prove the projected documents are consumable by
-the host; the production module never imports them.
+The dispatch tests replay checked-in identity, session and bucket policies
+before each in-memory S3 operation. The Host Agent parsers verify that the
+resulting objects are consumable by the host.
 """
 import ast
 import datetime as dt
@@ -22,14 +21,20 @@ import bakata_ops_deploy as deploy  # noqa: E402
 import host_agent_bucket_guards as host_guards  # noqa: E402
 import host_agent_catalog  # noqa: E402
 import host_agent_envelope  # noqa: E402
+import host_agent_install  # noqa: E402
 import host_agent_receipt  # noqa: E402
 import host_agent_slot  # noqa: E402
 import release_center as center  # noqa: E402
 import release_dispatch  # noqa: E402
+import release_dispatch_latch  # noqa: E402
 import release_host_pull as hp  # noqa: E402
+import release_recovery  # noqa: E402
+import release_recovery_coordinator  # noqa: E402
 import release_recovery_iam as recovery_iam  # noqa: E402
 import release_request_api as api  # noqa: E402
 import test_bci_host_agent_ed25519 as ed_fixtures  # noqa: E402
+import test_bci_host_agent_release_policy as effective  # noqa: E402
+import test_bakata_ops_extraordinary_succession as extraordinary  # noqa: E402
 
 SHA = "a" * 40
 OTHER_SHA = "b" * 40
@@ -52,6 +57,7 @@ INSTALL_PINS = {"latch_generation": 3, "latch_nonce": "5" * 64,
 LATCH = {"row": {"generation": INSTALL_PINS["latch_generation"],
                  "nonce": INSTALL_PINS["latch_nonce"],
                  "request_sha256": INSTALL_PINS["reserve_pins"][0],
+                 "phase": "reserved", "command_id": None,
                  "correlation_id": center.correlation_id(
                      SHA, "production", 5, 2, 11)},
          "etag": '"' + "a" * 32 + '"', "version_id": "latch-version-1"}
@@ -63,30 +69,32 @@ def digest(value):
     return hashlib.sha256(raw).hexdigest()
 
 
-def receipt(sha=SHA):
-    return {"source_commit": sha, "ci_run_id": 5, "ci_run_attempt": 2,
-            "github_artifact_id": 11, "github_artifact_sha256": "c" * 64,
+def receipt(sha=SHA, *, ci_run=5, ci_attempt=2, artifact_id=11, artifact_digest="c" * 64):
+    return {"source_commit": sha, "ci_run_id": ci_run, "ci_run_attempt": ci_attempt,
+            "github_artifact_id": artifact_id, "github_artifact_sha256": artifact_digest,
             "deployment_authorized": False, "deployment_performed": False}
 
 
-def plan(sha=SHA, **overrides):
-    artifact = receipt(sha)
+def plan(sha=SHA, *, ci_run=5, ci_attempt=2, publisher_run=7, publisher_attempt=1,
+         artifact_id=11, artifact_digest="c" * 64, **overrides):
+    artifact = receipt(sha, ci_run=ci_run, ci_attempt=ci_attempt,
+                       artifact_id=artifact_id, artifact_digest=artifact_digest)
     binding = {"schema": deploy.BINDING_SCHEMA, "source_commit": sha,
                "target": "production", "target_ref_sha256": "f" * 64,
-               "ci_run_id": 5, "ci_run_attempt": 2,
-               "publisher_run_id": 7, "publisher_run_attempt": 1,
-               "github_artifact_id": 11,
+               "ci_run_id": ci_run, "ci_run_attempt": ci_attempt,
+               "publisher_run_id": publisher_run, "publisher_run_attempt": publisher_attempt,
+               "github_artifact_id": artifact_id,
                "github_artifact_sha256": artifact["github_artifact_sha256"],
                "receipt_sha256": digest(artifact),
                "deployment_authorized": False}
     row = {"schema": deploy.PLAN_SCHEMA, "candidate_sha": sha,
            "target": "production", "component": "store", "decision": "NO-GO",
-           "ci": {"run_id": 5, "run_attempt": 2, "source_commit": sha},
+           "ci": {"run_id": ci_run, "run_attempt": ci_attempt, "source_commit": sha},
            "preparation_binding": dict(binding,
                                        binding_sha256=digest(binding)),
            "artifact_receipt": artifact,
            "selected_artifact_pin": {
-               "github_artifact_id": 11,
+               "github_artifact_id": artifact_id,
                "github_artifact_sha256":
                    "sha256:" + artifact["github_artifact_sha256"]},
            "deployment_authorized": False, "deployment_performed": False}
@@ -582,9 +590,16 @@ class OwnerApprovalTests(unittest.TestCase):
 class HostPullDispatchTests(unittest.TestCase):
     def setUp(self):
         self.client = FakeS3()
-        self.slot = hp.SlotProjection(self.client, role=hp.SLOT_WRITER_ROLE)
+        dispatcher = effective.DISPATCHER["inline_policy"]
+        slot = effective.SLOT_WRITER
+        self.slot = hp.SlotProjection(
+            effective.PolicyS3(self.client, hp.SLOT_WRITER_ROLE, dispatcher,
+                               slot["inline_policy"], tags=slot["session_tags"]),
+            role=hp.SLOT_WRITER_ROLE)
         self.approval = hp.OwnerApprovalPublisher(
-            self.client, role=hp.APPROVAL_WRITER_ROLE)
+            effective.PolicyS3(self.client, hp.APPROVAL_WRITER_ROLE,
+                               effective.APPROVAL["inline_policy"]),
+            role=hp.APPROVAL_WRITER_ROLE)
 
     def dispatch(self, **overrides):
         kwargs = {"plan": plan(), "owner_act": owner_act(), "owner_sub": SUB,
@@ -827,22 +842,166 @@ class HostPullDispatchTests(unittest.TestCase):
             self.dispatch(install_pins=INSTALL_PINS)
         self.assertEqual(self.client.puts, [])
 
-    def test_install_projects_a_separate_delivery_accepted_by_the_host(self):
-        stage = self.dispatch()
-        install = self.dispatch_install(install_pins=INSTALL_PINS)
+    def test_install_cannot_infer_transport_from_a_latch_and_install_approval(self):
+        self.dispatch()
+        before = list(self.client.puts)
+        with self.assertRaisesRegex(hp.Rejected, "pull-reservation-proof-required"):
+            self.dispatch_install(install_pins=INSTALL_PINS)
+        self.assertEqual(self.client.puts, before)
+
+
+class AuthorizedPullEffectTests(extraordinary.ExtraordinaryHarness):
+    """Use the real dual-signed dossier and IAM-scoped clients for pull effect."""
+
+    def _deliver(self, transport):
+        now = extraordinary.NOW
+        pin, _, _, closed = self.full_closed_case()
+        self._revalidation = self.revalidation_manifest()
+        row, intake, intake_pins = self.reservation(closed)
+        row = self.coord.prepare_extraordinary_reservation(
+            pin, reservation=dict(row, transport=transport), now=now)
+        self.grant(pin, closed, row=row)
+        dispatcher = effective.DISPATCHER["inline_policy"]
+        role = effective.DISPATCHER["role_arn"]
+        epoch = effective.PULL_EPOCH
+        if transport == "host-pull":
+            session = effective.render_policy(epoch["dispatcher_succession_session_policy_template"],
+                                              predecessor_cid=pin["correlation_id"],
+                                              successor_cid=intake["correlation_id"],
+                                              verified_predecessor_latch_etag=self.old["etag"])
+            readback = effective.render_policy(epoch["dispatcher_succession_readback_policy_template"],
+                                               successor_cid=intake["correlation_id"])
+            self.assertLessEqual(len(json.dumps(session, separators=(",", ":"))), 2048)
+            reservation_fence = effective.render_policy(
+                epoch["bucket_reservation_fence_statements_template"],
+                verified_predecessor_latch_etag=self.old["etag"])
+            self.dispatcher = release_dispatch_latch.DispatchLatch(effective.PolicyS3(
+                self.client, role, dispatcher, readback, session=session,
+                tags={"bakata:purpose": "release-pull-succession"}, bucket_extra=reservation_fence))
+        delivered = self.deliver(pin, (intake, intake_pins))
+        if transport == "host-pull":
+            before = self.put_count()
+            self.assertEqual(self.deliver(pin, (intake, intake_pins)), delivered)
+            self.assertEqual(self.put_count(), before)
+        claim = self.dispatcher.inspect()
+        self.plan_row = plan(
+            intake["sha"], ci_run=intake["ci_run"], ci_attempt=intake["ci_attempt"],
+            publisher_run=intake["publisher_run"], publisher_attempt=intake["publisher_attempt"],
+            artifact_id=intake["artifact_id"], artifact_digest=intake["github_digest"][7:])
+        bucket_extra = (epoch["bucket_dispatcher_fence_statement"],)
+        reader_policy = effective.render_policy(
+            epoch["dispatcher_grant_reader_policy_template"],
+            predecessor_cid=pin["correlation_id"], successor_cid=intake["correlation_id"])
+        reader = effective.PolicyS3(
+            self.client, role, dispatcher, reader_policy,
+            tags={"bakata:purpose": "release-pull-grant-reader"}, session=reader_policy,
+            bucket_extra=bucket_extra, hide_missing=True)
+        session = effective.render_policy(epoch["dispatcher_intent_session_policy_template"],
+                                          verified_reserved_latch_etag=claim["etag"])
+        intent = effective.PolicyS3(
+            self.client, role, dispatcher, session=session,
+            tags={"bakata:purpose": "release-pull-intent"}, bucket_extra=bucket_extra)
+        self.pull_coord = release_recovery_coordinator.RecoveryCoordinator(
+            store=release_dispatch_latch.DispatchLatch(reader),
+            dossier=release_recovery.RecoveryDossier(reader), pinned_keys=self.pinned)
+        self.intent_writer = release_dispatch_latch.DispatchLatch(intent)
+        self.slot = hp.SlotProjection(
+            effective.PolicyS3(self.client, role, dispatcher, effective.SLOT_WRITER["inline_policy"],
+                               tags=effective.SLOT_WRITER["session_tags"],
+                               bucket_extra=bucket_extra, hide_missing=True), role=role)
+        self.approval = hp.OwnerApprovalPublisher(
+            effective.PolicyS3(self.client, hp.APPROVAL_WRITER_ROLE,
+                               effective.APPROVAL["inline_policy"]),
+            role=hp.APPROVAL_WRITER_ROLE)
+        self.case_pin, self.pending = pin, claim
+        self.install_pins = {"latch_generation": claim["row"]["generation"],
+                             "latch_nonce": claim["row"]["nonce"],
+                             "reserve_pins": [claim["row"]["request_sha256"]]}
+        self.ssm_dispatcher = release_dispatch_latch.DispatchLatch(effective.PolicyS3(
+            self.client, role, dispatcher, bucket_extra=bucket_extra))
+
+    def _dispatch(self, kind, *, install_pins=None):
+        now = extraordinary.NOW
+        sequence = 1 if kind == hp.RELEASE_STAGE else 2
+        operation = core(self.plan_row, kind=kind, sequence=sequence,
+                         operation_id=OP if sequence == 1 else INSTALL_OP,
+                         nonce=NONCE if sequence == 1 else INSTALL_NONCE,
+                         not_before=now - dt.timedelta(minutes=1),
+                         claim_before=now + dt.timedelta(minutes=5))
+        act = owner_act(self.plan_row, operation, approved_at=now)
+        signed = ed_fixtures.signed_approval(
+            operation, hp.build_approval(operation, act), install_pins=install_pins)
+        return hp.dispatch_host_pull(
+            plan=self.plan_row, owner_act=act, owner_sub=SUB, dispatch_input=True,
+            bco_dispatch_enabled="true", slot=self.slot, approval=self.approval,
+            now=now, operation_id=operation["operation_id"], nonce=operation["nonce"],
+            host_epoch=operation["host_epoch"], sequence=sequence,
+            not_before=operation["not_before"], claim_before=operation["claim_before"],
+            staging=STAGING, signed_approval=signed, operation_type=kind,
+            install_pins=install_pins, latch=self.pending, coordinator=self.pull_coord,
+            case_pin=self.case_pin, intent_writer=self.intent_writer)
+
+    def test_pull_reservation_blocks_legacy_ssm_cas_and_reaches_host_install(self):
+        self._deliver("host-pull")
+        sent = []
+        with self.assertRaisesRegex(release_dispatch_latch.Blocked, "reconciliation-required"):
+            release_dispatch.dispatch_once(self.ssm_dispatcher, self.pending,
+                                           send=sent.append, now=extraordinary.NOW)
+        self.assertEqual(sent, [])
+        stage = self._dispatch(hp.RELEASE_STAGE)
+        install = self._dispatch(hp.RELEASE_INSTALL, install_pins=self.install_pins)
         self.assertEqual(install["state"], "dispatched")
         self.assertEqual(install["delivery"]["operation_id"], INSTALL_OP)
-        self.assertEqual([put["Key"] for put in self.client.puts],
-                         [hp.approval_key(OP), hp.SLOT_KEY,
-                          hp.approval_key(INSTALL_OP), hp.SLOT_KEY])
-        self.assertEqual(self.client.puts[2]["IfNoneMatch"], "*")
-        self.assertEqual(self.client.puts[3]["IfMatch"], stage["slot"]["etag"])
-        ready = host_agent_slot.SlotReader(self.client, hp.HOST_ID).read()
+        self.assertEqual([put["Key"] for put in self.client.puts[-5:]],
+                         [hp.approval_key(OP), hp.SLOT_KEY, hp.approval_key(INSTALL_OP),
+                          release_dispatch_latch.KEY, hp.SLOT_KEY])
+        self.assertEqual(self.client.puts[-1]["IfMatch"], stage["slot"]["etag"])
+        self.assertEqual(self.client.puts[-2]["IfMatch"], self.pending["etag"])
+        intent = self.store.inspect()
+        self.assertEqual(intent["row"]["phase"], "send-intent")
+        self.assertIsNone(intent["row"]["command_id"])
+
+        operation = self.slot.read()["row"]
+        executor = effective.BROKER["destination_roles"]["executor"]
+        identity = effective.broker.iam.load_proposal()
+        role = executor["role_arn"]
+        session, _ = effective.broker.derive_install_policy(operation, identity)
+        tags = {row["Key"]: row["Value"] for row in effective.broker._tags(
+            "stage", "operation", hp.RELEASE_INSTALL, INSTALL_OP)}
+        host = effective.PolicyS3(
+            self.client, role, identity["roles"]["executor"]["inline_policy"],
+            executor["install_latch_inline_policy"], tags=tags, session=session)
         verified = host_agent_slot.ApprovalReader(
-            self.client, hp.HOST_ID, load_owner_keys=ed_fixtures.owner_fixture_registry,
-            now=lambda: NOW).read(ready.operation)
-        self.assertEqual(verified["type"], hp.RELEASE_INSTALL)
-        self.assertEqual(verified["install"], INSTALL_PINS)
+            host, hp.HOST_ID, load_owner_keys=ed_fixtures.owner_fixture_registry,
+            now=lambda: extraordinary.NOW).read(operation)
+        self.assertEqual(verified["install"], self.install_pins)
+        host_latch = host_agent_install.ReleaseLatch(host)
+        self.assertEqual(host_latch.read(), intent)
+        successor = host_latch.advance_successor(intent, now=extraordinary.NOW)
+        self.assertEqual(successor["row"]["phase"], "reconciliation-required")
+
+    def test_ssm_reservation_cannot_be_consumed_on_pull_lane(self):
+        self._deliver("ssm")
+        self._dispatch(hp.RELEASE_STAGE)
+        before = list(self.client.puts)
+        with self.assertRaisesRegex(hp.Rejected, "pull-reservation-transport-mismatch"):
+            self._dispatch(hp.RELEASE_INSTALL, install_pins=self.install_pins)
+        self.assertEqual(self.client.puts, before)
+        self.assertEqual(self.store.inspect(), self.pending)
+
+    def test_lost_intent_ack_does_not_project_or_retry(self):
+        self._deliver("host-pull")
+        stage = self._dispatch(hp.RELEASE_STAGE)
+        self.client.lose_next = ("put_object", self.client.counts["put_object"] + 2)
+        result = self._dispatch(hp.RELEASE_INSTALL, install_pins=self.install_pins)
+        self.assertEqual(result["state"], "reconciliation-required")
+        self.assertEqual(result["reason"], "pull-intent-unverified")
+        self.assertEqual(self.slot.read()["version_id"], stage["slot"]["version_id"])
+        self.assertEqual(self.store.inspect()["row"]["phase"], "send-intent")
+        before = list(self.client.puts)
+        with self.assertRaisesRegex(hp.Rejected, "pull-reservation-latch-mismatch"):
+            self._dispatch(hp.RELEASE_INSTALL, install_pins=self.install_pins)
+        self.assertEqual(self.client.puts, before)
 
 
 class TransportSeparationTests(unittest.TestCase):
