@@ -88,7 +88,8 @@ echo "PASS authorization GO=$GO_SHA CI=$CI_REF"
 
 Si falta cualquiera de los cuatro datos, si el GO no cubre el SHA actual, si
 el Full CI no es de ese mismo SHA o si el árbol tiene cambios locales: **STOP**
-sin abrir SSH.
+sin abrir SSH. `CI_REF` no se valida en el bloque: lo verifica manualmente el
+propietario contra el run/URL del Full CI.
 
 ### 1.2 Estación local
 
@@ -296,6 +297,12 @@ lssh "cd '$HDIR' && sha256sum -c -" < "$EV/transfer.sha256"
 # broker-ca.pem: OK
 # broker-client.pem: OK
 # broker-client.key.pem: OK
+
+# contenido exacto de $HDIR: solo los tres ficheros transferidos
+actual=$(lssh "cd '$HDIR' && find . -mindepth 1 -maxdepth 1 -printf '%f\n' | sort")
+expected=$(printf '%s\n' broker-ca.pem broker-client.pem broker-client.key.pem | sort)
+test "$actual" = "$expected" || { echo "STOP: contenido de $HDIR distinto del esperado"; exit 1; }
+echo 'PASS hdir contents exact'
 ```
 
 Cualquier `FAILED` o cualquier fichero extra en `$HDIR`: **STOP**. La clave SSH
@@ -327,7 +334,9 @@ set -euo pipefail
 ulimit -c 0
 test "$(set -o | awk '$1 == "xtrace" { print $2 }')" = off || { echo 'STOP: xtrace activo'; exit 1; }
 echo 'PASS xtrace off'
-test ! -e /etc/bakata/host-agent-broker/pki/broker-client.key || { echo 'STOP: key ya existe'; exit 1; }
+rc=0
+sudo -n test ! -e /etc/bakata/host-agent-broker/pki/broker-client.key || rc=$?
+test "$rc" -eq 0 || { echo "STOP: key ya existe o sudo -n falló (rc=$rc)"; exit 1; }
 echo 'PASS key absent'
 sudo -n install -d -m 0700 -o root -g root /etc/bakata/host-agent-broker || { echo 'STOP: install -d broker'; exit 1; }
 sudo -n install -d -m 0700 -o root -g root /etc/bakata/host-agent-broker/pki || { echo 'STOP: install -d pki'; exit 1; }
@@ -488,8 +497,10 @@ ROOT
 Comprobación de no-legibilidad por un usuario sin privilegios (fuera de sudo):
 
 ```bash
-test ! -x /etc/bakata/host-agent-broker/pki && echo 'PASS pki not traversable'
-test ! -r /etc/bakata/host-agent-broker/pki/broker-client.key && echo 'PASS key not readable'
+if [ -x /etc/bakata/host-agent-broker/pki ]; then echo 'STOP: pki atravesable por no-root'; exit 1; fi
+echo 'PASS pki not traversable'
+if [ -r /etc/bakata/host-agent-broker/pki/broker-client.key ]; then echo 'STOP: clave legible por no-root'; exit 1; fi
+echo 'PASS key not readable'
 # esperado: ambas líneas PASS
 ```
 
@@ -599,13 +610,13 @@ sudo -n bash -s <<'ROOT'
 set -eu
 LC_ALL=C
 export LC_ALL
-! systemctl is-active --quiet bakata-host-agent-sts-broker.socket
-! systemctl is-active --quiet bakata-host-agent-sts-broker.service
-! systemctl is-enabled --quiet bakata-host-agent-sts-broker.socket
-! systemctl is-enabled --quiet bakata-host-agent-sts-broker.service
+if systemctl is-active --quiet bakata-host-agent-sts-broker.socket; then echo 'STOP: socket del broker activo'; exit 1; fi
+if systemctl is-active --quiet bakata-host-agent-sts-broker.service; then echo 'STOP: servicio del broker activo'; exit 1; fi
+if systemctl is-enabled --quiet bakata-host-agent-sts-broker.socket; then echo 'STOP: socket del broker habilitado'; exit 1; fi
+if systemctl is-enabled --quiet bakata-host-agent-sts-broker.service; then echo 'STOP: servicio del broker habilitado'; exit 1; fi
 test ! -S /run/bakata-host-agent-sts-broker/sts.sock
 test ! -e /etc/bakata/runtime-consumes-current
-! pgrep -f 'host_agent_sts_broker\.py'
+if pgrep -f 'host_agent_sts_broker\.py' > /dev/null; then echo 'STOP: proceso del broker vivo'; exit 1; fi
 echo 'PASS: broker inactive, no socket, no activation marker, no process'
 ROOT
 ```
