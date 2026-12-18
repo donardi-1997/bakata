@@ -1,8 +1,8 @@
 """Offline tests for the owner-registry signing tool.
 
 Every generated key lives only in a temporary custody directory for the
-duration of the test class, and the custody passphrase is injected through
-the module API. No AWS, network, host, real custody or persistent key
+duration of the test class, and the per-identity custody passphrases are
+injected through the module API. No AWS, network, host, real custody or persistent key
 material is touched.
 """
 import contextlib
@@ -10,10 +10,14 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
 from unittest import mock
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -24,7 +28,17 @@ import host_agent_envelope as envelope  # noqa: E402
 import offline_key_ceremony as key_ceremony  # noqa: E402
 import offline_registry_sign as registry_sign  # noqa: E402
 
-PASSPHRASE = "correct horse battery staple 7"
+OWNER = "owner-authorization"
+VERIFIER = "verifier-attestation"
+HOST = "host-identity"
+OBSERVER = "observer-attestation"
+PASSPHRASES = {
+    OWNER: "correct horse battery staple 7",
+    VERIFIER: "violet harbor lantern quiver 22",
+    HOST: "granite meadow whistle copper 91",
+    OBSERVER: "saffron ladder monsoon pebble 48",
+}
+PASSPHRASE = PASSPHRASES[OWNER]
 NOW = 1_800_000_000
 MAX_AGE = registry_sign.DEFAULT_VALID_DAYS * 86400
 
@@ -34,9 +48,14 @@ class RegistrySignTests(unittest.TestCase):
     def setUpClass(cls):
         cls._temporary = tempfile.TemporaryDirectory()
         cls.root = Path(cls._temporary.name)
-        cls.custody = cls.root / "custody"
+        cls.public = cls.root / "ceremony"
+        cls.owner_custody = cls.root / "disk-d" / "owner"
         with contextlib.redirect_stdout(io.StringIO()):
-            key_ceremony.ceremony(cls.custody, passphrase=PASSPHRASE)
+            result = key_ceremony.ceremony(
+                cls.public, passphrases=dict(PASSPHRASES),
+                custody_dirs={OWNER: cls.owner_custody})
+        cls.custody_dirs = result["custody"]
+        cls.custody = cls.owner_custody
 
     @classmethod
     def tearDownClass(cls):
@@ -48,11 +67,13 @@ class RegistrySignTests(unittest.TestCase):
         self.case = Path(self._case.name)
 
     def sign(self, name, *, now=NOW, previous=None, revoke=(),
-             passphrase=PASSPHRASE, revoke_at=None, valid_days=7):
+             passphrase=PASSPHRASE, revoke_at=None, valid_days=7,
+             public=None):
         out = self.case / name
         with contextlib.redirect_stdout(io.StringIO()) as printed:
             result = registry_sign.build(
-                self.custody, out, passphrase=passphrase, now=now,
+                self.custody, out, public_dir=public or self.public,
+                passphrase=passphrase, now=now,
                 valid_days=valid_days, previous_dir=previous, revoke=revoke,
                 revoke_at=revoke_at)
         return out, result, printed.getvalue()
@@ -69,6 +90,7 @@ class RegistrySignTests(unittest.TestCase):
 
     def test_roundtrip_is_valid_and_public_only(self):
         custody_before = self.read(self.custody, key_ceremony.CUSTODY_FILE)
+        public_before = self.read(self.public, key_ceremony.PUBLIC_FILE)
         out, _, printed = self.sign("out")
         registry_raw = self.read(out, registry_sign.REGISTRY_FILE)
         anchor_raw = self.read(out, registry_sign.ANCHOR_FILE)
@@ -115,6 +137,8 @@ class RegistrySignTests(unittest.TestCase):
 
         self.assertEqual(self.read(self.custody, key_ceremony.CUSTODY_FILE),
                          custody_before)
+        self.assertEqual(self.read(self.public, key_ceremony.PUBLIC_FILE),
+                         public_before)
         for raw in (registry_raw, anchor_raw, floor_raw, sums_raw):
             self.assertNotIn(PASSPHRASE.encode("utf-8"), raw)
             self.assertNotIn(b"private_raw_b64", raw)
@@ -235,7 +259,8 @@ class RegistrySignTests(unittest.TestCase):
         with mock.patch("offline_registry_sign.getpass.getpass",
                         return_value=PASSPHRASE) as prompt:
             with contextlib.redirect_stdout(io.StringIO()):
-                registry_sign.main(["--custody", str(self.custody),
+                registry_sign.main(["--owner-custody", str(self.custody),
+                                    "--public", str(self.public),
                                     "--out", str(out), "--now", str(NOW)])
         self.assertEqual(prompt.call_count, 1)
         self.assertNotIn(PASSPHRASE, prompt.call_args.args[0])
@@ -252,6 +277,12 @@ class RegistrySignTests(unittest.TestCase):
         with self.assertRaisesRegex(registry_sign.RegistrySignError,
                                     "must differ"):
             registry_sign.build(self.custody, self.custody,
+                                public_dir=self.public,
+                                passphrase=PASSPHRASE, now=NOW)
+        with self.assertRaisesRegex(registry_sign.RegistrySignError,
+                                    "must differ"):
+            registry_sign.build(self.custody, self.public,
+                                public_dir=self.public,
                                 passphrase=PASSPHRASE, now=NOW)
 
     def test_custody_inside_git_worktree_refused(self):
@@ -260,8 +291,207 @@ class RegistrySignTests(unittest.TestCase):
         with self.assertRaisesRegex(registry_sign.RegistrySignError,
                                     "git worktree"):
             registry_sign.build(repository / "custody", self.case / "out",
+                                public_dir=self.public,
                                 passphrase=PASSPHRASE, now=NOW)
         self.assertFalse((self.case / "out").exists())
+
+    # -- four identities --------------------------------------------------
+
+    def test_four_key_registry_is_accepted_by_the_runtime(self):
+        out, _, _ = self.sign("four")
+        registry_raw = self.read(out, registry_sign.REGISTRY_FILE)
+        anchor_raw = self.read(out, registry_sign.ANCHOR_FILE)
+        floor_raw = self.read(out, registry_sign.FLOOR_FILE)
+        registry = ed.Registry.from_document(registry_raw)
+        by_purpose = {key.purpose: key for key in registry.keys.values()}
+        self.assertEqual(len(registry.keys), 4)
+        self.assertEqual(set(by_purpose),
+                         {OWNER, VERIFIER, HOST, OBSERVER})
+        self.assertEqual(set(by_purpose), set(key_ceremony.PURPOSES))
+        publics = {key.public_key for key in registry.keys.values()}
+        self.assertEqual(len(publics), 4)
+        self.assertNotEqual(by_purpose[OBSERVER].public_key,
+                            by_purpose[HOST].public_key)
+        self.assertTrue(by_purpose[OBSERVER].key_id.startswith(
+            "observer-attestation-1-"))
+        # the registry keys are exactly the ceremony's published keys
+        published = key_ceremony.load_published(self.public)
+        for purpose, raw in published.items():
+            self.assertEqual(by_purpose[purpose].public_key,
+                             registry_sign._public_b64(raw))
+        # the runtime independence rule holds on the signed registry
+        ed.check_observer_independence(
+            registry_raw, by_purpose[OBSERVER].key_id,
+            observer_identity="observer-1", owner_identity="owner-1",
+            verifier_identity="verifier-1")
+
+        # anchor and floor are coherent and signed by the owner key
+        floor = registry_sign.parse_floor(floor_raw)
+        anchor = ed.verify_anchor(
+            anchor_raw, registry_raw, updated_at_floor=floor,
+            max_age=MAX_AGE, now=NOW)
+        self.assertEqual(anchor["key_id"], by_purpose[OWNER].key_id)
+        self.assertEqual(floor, registry.updated_at)
+        self.assertEqual(anchor["anchored_at"], registry.updated_at)
+        self.assertEqual(anchor["keys_sha256"],
+                         hashlib.sha256(registry_raw).hexdigest())
+        with self.assertRaisesRegex(ed.Invalid, "registry-rollback"):
+            ed.verify_anchor(anchor_raw, registry_raw,
+                             updated_at_floor=floor + 1, max_age=MAX_AGE,
+                             now=NOW)
+
+    def test_signer_only_opens_the_owner_custody(self):
+        opened = []
+        real = key_ceremony.open_custody
+
+        def spy(directory, purpose, passphrase, published):
+            opened.append((Path(directory), purpose))
+            return real(directory, purpose, passphrase, published)
+
+        with mock.patch.object(key_ceremony, "open_custody", spy):
+            self.sign("spy")
+        self.assertEqual(opened, [(self.custody, OWNER)])
+        for purpose in (VERIFIER, HOST, OBSERVER):
+            self.assertNotIn(self.custody_dirs[purpose],
+                             [item[0] for item in opened])
+
+    def test_signer_works_without_the_other_identities_custody(self):
+        # a machine holding only the owner custody + the public bundle
+        isolated = self.case / "owner-machine"
+        isolated.mkdir()
+        shutil.copytree(self.custody, isolated / "owner")
+        shutil.copy(self.public / key_ceremony.PUBLIC_FILE, isolated)
+        shutil.copy(self.public / key_ceremony.SUMS_FILE, isolated)
+        out = self.case / "out"
+        with contextlib.redirect_stdout(io.StringIO()):
+            registry_sign.build(isolated / "owner", out, public_dir=isolated,
+                                passphrase=PASSPHRASE, now=NOW)
+        self.assertEqual(len(self.registry(out).keys), 4)
+
+    def test_other_identity_passphrase_cannot_sign(self):
+        for purpose in (VERIFIER, HOST, OBSERVER):
+            with self.subTest(purpose=purpose):
+                with self.assertRaisesRegex(
+                        registry_sign.RegistrySignError,
+                        "CUSTODY FAILED: wrong passphrase or corrupted"):
+                    self.sign("cross-" + purpose,
+                              passphrase=PASSPHRASES[purpose])
+                self.assertFalse((self.case / ("cross-" + purpose)).exists())
+
+    def test_other_identity_custody_cannot_stand_in_for_the_owner(self):
+        for purpose in (VERIFIER, HOST, OBSERVER):
+            with self.subTest(purpose=purpose):
+                slot = self.case / ("owner-as-" + purpose)
+                slot.mkdir()
+                shutil.copy(self.custody_dirs[purpose]
+                            / key_ceremony.CUSTODY_FILE, slot)
+                with self.assertRaisesRegex(
+                        registry_sign.RegistrySignError,
+                        "CUSTODY FAILED: custody file does not belong to "
+                        + OWNER):
+                    registry_sign.build(
+                        slot, self.case / ("out-" + purpose),
+                        public_dir=self.public,
+                        passphrase=PASSPHRASES[purpose], now=NOW)
+                self.assertFalse((self.case / ("out-" + purpose)).exists())
+
+    def test_observer_reusing_the_host_key_is_refused(self):
+        bundle = self.case / "bundle"
+        shutil.copytree(self.public, bundle,
+                        ignore=shutil.ignore_patterns(
+                            key_ceremony.CUSTODY_SUBDIR))
+        public = json.loads(self.read(bundle, key_ceremony.PUBLIC_FILE))
+        host = next(item for item in public["keys"]
+                    if item["purpose"] == HOST)
+        for item in public["keys"]:
+            if item["purpose"] == OBSERVER:
+                item["public_key_b64"] = host["public_key_b64"]
+                item["fingerprint_sha256"] = host["fingerprint_sha256"]
+        raw = json.dumps(public, sort_keys=True, indent=2).encode() + b"\n"
+        (bundle / key_ceremony.PUBLIC_FILE).write_bytes(raw)
+        (bundle / key_ceremony.SUMS_FILE).write_text(
+            hashlib.sha256(raw).hexdigest() + "  "
+            + key_ceremony.PUBLIC_FILE + "\n", encoding="ascii")
+        with self.assertRaisesRegex(registry_sign.RegistrySignError,
+                                    "reused under another purpose"):
+            self.sign("reuse", public=bundle)
+        self.assertFalse((self.case / "reuse").exists())
+
+    def test_three_key_evidence_is_kept_and_succeeded(self):
+        evidence = self.make_three_key_evidence("evidence-3key", NOW - 1000)
+        before = {name: self.read(evidence, name) for name in
+                  (registry_sign.REGISTRY_FILE, registry_sign.ANCHOR_FILE,
+                   registry_sign.FLOOR_FILE, registry_sign.SUMS_FILE)}
+        old = ed.Registry.from_document(before[registry_sign.REGISTRY_FILE])
+        self.assertEqual(len(old.keys), 3)
+        self.assertNotIn(OBSERVER, {key.purpose for key in old.keys.values()})
+
+        out, result, _ = self.sign("four-after-three", previous=evidence)
+        registry = ed.Registry.from_document(result["registry"])
+        self.assertEqual(len(registry.keys), 7)
+        self.assertEqual(
+            sum(1 for key in registry.keys.values()
+                if key.purpose == OBSERVER), 1)
+        for key_id in old.keys:
+            self.assertIn(key_id, registry.keys)
+        registry_sign.check_registry_succession(
+            before[registry_sign.REGISTRY_FILE], result["registry"])
+        self.assertEqual(result["ledger_seq"], 2)
+        floor = registry_sign.parse_floor(result["floor"])
+        self.assertGreaterEqual(
+            floor, registry_sign.parse_floor(before[registry_sign.FLOOR_FILE]))
+        registry_sign.validate_artifacts(
+            result["registry"], result["anchor"], result["floor"],
+            previous_anchor_raw=before[registry_sign.ANCHOR_FILE], now=NOW,
+            max_age=MAX_AGE)
+        # evidence untouched, output in a NEW directory, never overwritten
+        for name, raw in before.items():
+            self.assertEqual(self.read(evidence, name), raw)
+        self.assertNotEqual(out.resolve(), evidence.resolve())
+        with self.assertRaisesRegex(registry_sign.RegistrySignError,
+                                    "refusing to overwrite existing"):
+            self.sign("four-after-three", now=NOW + 1, previous=evidence)
+        with self.assertRaisesRegex(registry_sign.RegistrySignError,
+                                    "refusing to overwrite existing"):
+            registry_sign.build(
+                self.custody, evidence, public_dir=self.public,
+                passphrase=PASSPHRASE, now=NOW + 2, previous_dir=evidence)
+        for name, raw in before.items():
+            self.assertEqual(self.read(evidence, name), raw)
+
+    def make_three_key_evidence(self, name, now):
+        """Legacy signed set with the three historical purposes only."""
+        directory = self.case / name
+        directory.mkdir()
+        entries, owner = [], None
+        for purpose in (OWNER, VERIFIER, HOST):
+            private = Ed25519PrivateKey.generate()
+            public_key = registry_sign._public_b64(
+                private.public_key().public_bytes(
+                    serialization.Encoding.Raw,
+                    serialization.PublicFormat.Raw))
+            key_id = ed.key_id_for(purpose, public_key, 1)
+            entries.append({"key_id": key_id, "purpose": purpose,
+                            "public_key": public_key,
+                            "not_before": now - 300,
+                            "not_after": now + 7 * 86400,
+                            "revoked_at": None})
+            if purpose == OWNER:
+                owner = (private, key_id)
+        registry_raw = envelope.canonical(
+            {"schema": ed.REGISTRY_SCHEMA, "updated_at": now,
+             "keys": entries})
+        anchor_raw = registry_sign._sign_anchor(
+            owner[0], owner[1], registry_raw, ledger_seq=1,
+            previous_anchor_raw=None, anchored_at=now)
+        floor_raw = registry_sign.floor_document(now)
+        artifacts = {registry_sign.REGISTRY_FILE: registry_raw,
+                     registry_sign.ANCHOR_FILE: anchor_raw,
+                     registry_sign.FLOOR_FILE: floor_raw}
+        artifacts[registry_sign.SUMS_FILE] = registry_sign._sums(artifacts)
+        for file_name, raw in artifacts.items():
+            (directory / file_name).write_bytes(raw)
+        return directory
 
 
 if __name__ == "__main__":

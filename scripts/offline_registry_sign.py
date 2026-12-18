@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """Offline owner-registry signing for the Host Agent Ed25519 trust set.
 
-Run this YOURSELF on the offline machine that holds the block 1-A custody.
-The passphrase is asked exactly once with getpass and is never echoed,
-printed, logged or written anywhere. This tool never generates keys: it
-decrypts the existing custody, derives nothing new and only uses the
-owner-authorization private key to sign the registry anchor.
+Run this YOURSELF on the offline machine that holds the OWNER custody. The
+owner passphrase is asked exactly once with getpass and is never echoed,
+printed, logged or written anywhere. This tool never generates keys and
+never opens the verifier, host-identity or observer custody: it decrypts
+only the owner-authorization custody (one file, one passphrase), takes the
+four PUBLIC keys from the ceremony public bundle and uses the owner private
+key to sign the registry anchor. The registry covers the four purposes
+(owner-authorization, verifier-attestation, host-identity,
+observer-attestation).
 
 Usage:
-  python scripts/offline_registry_sign.py --custody DIR --out DIR
-  python scripts/offline_registry_sign.py --custody DIR --out DIR \
-      --previous DIR [--revoke PURPOSE] [--revoke-at EPOCH]
+  python scripts/offline_registry_sign.py --owner-custody DIR --public DIR \
+      --out DIR
+  python scripts/offline_registry_sign.py --owner-custody DIR --public DIR \
+      --out DIR --previous DIR [--revoke PURPOSE] [--revoke-at EPOCH]
 
 Artifacts written to --out (all public, no private material):
   owner-keys.json        registry with the exact Host contract schema
@@ -47,11 +52,6 @@ import host_agent_ed25519 as ed  # noqa: E402
 import host_agent_envelope as envelope  # noqa: E402
 import offline_key_ceremony as key_ceremony  # noqa: E402
 
-from cryptography.fernet import Fernet, InvalidToken  # noqa: E402
-from cryptography.hazmat.primitives import serialization  # noqa: E402
-from cryptography.hazmat.primitives.asymmetric.ed25519 import (  # noqa: E402
-    Ed25519PrivateKey)
-
 REGISTRY_FILE = "owner-keys.json"
 ANCHOR_FILE = "anchor.json"
 FLOOR_FILE = "updated_at_floor.json"
@@ -73,7 +73,7 @@ def _fail(message):
     raise RegistrySignError(message)
 
 
-# -- custody (block 1-A format, read only) ---------------------------------
+# -- custody (per-identity format, owner key only) ---------------------------
 
 def _reject_git_worktree(directory):
     resolved = Path(directory).resolve()
@@ -90,76 +90,29 @@ def _read_bytes(path, name):
         _fail("cannot read " + name)
 
 
-def _load_custody(directory, passphrase):
-    """Decrypt the 1-A custody and return purpose -> (private, public raw).
+def _load_identities(owner_custody_dir, public_dir, passphrase):
+    """Return (owner private key, purpose -> public raw for all four).
 
-    The custody format is owned by scripts/offline_key_ceremony.py; its
-    helpers are reused so both tools stay byte-compatible.
+    Only the owner-authorization custody is decrypted: the other three
+    identities contribute their verified PUBLIC keys from the public bundle
+    and their private custody is never read by this tool. The custody format
+    is owned by scripts/offline_key_ceremony.py.
     """
-    directory = Path(directory)
-    _reject_git_worktree(directory)
+    owner_custody_dir = Path(owner_custody_dir)
+    public_dir = Path(public_dir)
+    _reject_git_worktree(owner_custody_dir)
+    _reject_git_worktree(public_dir)
     if type(passphrase) is not str or not passphrase:
         _fail("CUSTODY FAILED: empty passphrase")
     try:
-        public_raw, public = key_ceremony._read_json(
-            directory / key_ceremony.PUBLIC_FILE, key_ceremony.PUBLIC_FILE)
-        key_ceremony._verify_sums(directory, public_raw)
-        published = key_ceremony._published_public_keys(public)
-
-        _, payload = key_ceremony._read_json(
-            directory / key_ceremony.CUSTODY_FILE, key_ceremony.CUSTODY_FILE)
-        if (type(payload) is not dict
-                or set(payload) != {"schema", "kdf", "token"}
-                or payload.get("schema") != key_ceremony.SCHEMA_ENC):
-            _fail("CUSTODY FAILED: invalid custody file")
-        iterations, salt = key_ceremony._kdf_parameters(payload.get("kdf"))
-        token = payload.get("token")
-        if type(token) is not str or not token:
-            _fail("CUSTODY FAILED: invalid custody token")
-        try:
-            token_bytes = token.encode("ascii")
-        except UnicodeError:
-            _fail("CUSTODY FAILED: invalid custody token")
-        try:
-            clear = Fernet(key_ceremony._derive(
-                passphrase, salt, iterations)).decrypt(token_bytes)
-        except InvalidToken:
-            _fail("CUSTODY FAILED: wrong passphrase or corrupted custody file")
-        try:
-            material = json.loads(clear)
-        except (UnicodeError, ValueError):
-            _fail("CUSTODY FAILED: invalid custody payload")
-        if type(material) is not dict or set(material) != set(PURPOSES):
-            _fail("CUSTODY FAILED: custody purposes do not match the contract")
-        loaded = {}
-        for purpose in PURPOSES:
-            item = material[purpose]
-            if (type(item) is not dict
-                    or set(item) != {"private_raw_b64", "public_raw_b64"}):
-                _fail("CUSTODY FAILED: invalid custody entry for " + purpose)
-            private_raw = key_ceremony._unb64(
-                item["private_raw_b64"], "private key")
-            stored_public = key_ceremony._unb64(
-                item["public_raw_b64"], "public key")
-            if len(private_raw) != 32 or len(stored_public) != 32:
-                _fail("CUSTODY FAILED: invalid key length for " + purpose)
-            try:
-                private = Ed25519PrivateKey.from_private_bytes(private_raw)
-                derived = private.public_key().public_bytes(
-                    serialization.Encoding.Raw,
-                    serialization.PublicFormat.Raw)
-            except ValueError:
-                _fail("CUSTODY FAILED: invalid private key for " + purpose)
-            if derived != stored_public:
-                _fail("CUSTODY FAILED: custody public key does not match "
-                      "private key for " + purpose)
-            if derived != published[purpose]:
-                _fail("CUSTODY FAILED: fingerprint mismatch for " + purpose)
-            loaded[purpose] = {"private": private, "public_raw": derived}
-        return loaded
+        published = key_ceremony.load_published(public_dir)
+        owner = key_ceremony.open_custody(
+            owner_custody_dir, key_ceremony.OWNER, passphrase, published)
     except key_ceremony.CeremonyError as error:
-        raise RegistrySignError(str(error)) from None
-
+        raise RegistrySignError(
+            str(error).replace("RESTORE FAILED", "CUSTODY FAILED", 1)) \
+            from None
+    return owner, published
 
 # -- floor document ---------------------------------------------------------
 
@@ -239,7 +192,7 @@ def _plan_entries(previous, material, *, not_before, not_after,
         entries = [_entry_dict(key) for key in previous.keys.values()]
     seen = {entry["public_key"] for entry in entries}
     for purpose in PURPOSES:
-        public_key = _public_b64(material[purpose]["public_raw"])
+        public_key = _public_b64(material[purpose])
         if public_key in seen:
             continue
         generation = 1 + max(
@@ -346,12 +299,17 @@ def _sums(artifacts):
 
 # -- build ------------------------------------------------------------------
 
-def build(custody_dir, out_dir, *, passphrase, now=None,
+def build(custody_dir, out_dir, *, public_dir, passphrase, now=None,
           valid_days=DEFAULT_VALID_DAYS, previous_dir=None, revoke=(),
           revoke_at=None):
-    """Sign and verify one registry set; writes only after full validation."""
+    """Sign and verify one registry set; writes only after full validation.
+
+    ``custody_dir`` is the OWNER identity's custody only; ``public_dir`` is
+    the ceremony public bundle with the four public keys.
+    """
     try:
-        return _build(custody_dir, out_dir, passphrase=passphrase, now=now,
+        return _build(custody_dir, out_dir, public_dir=public_dir,
+                      passphrase=passphrase, now=now,
                       valid_days=valid_days, previous_dir=previous_dir,
                       revoke=revoke, revoke_at=revoke_at)
     except RegistrySignError:
@@ -371,13 +329,18 @@ def build(custody_dir, out_dir, *, passphrase, now=None,
             "UNEXPECTED FAILED: %s" % type(error).__name__) from None
 
 
-def _build(custody_dir, out_dir, *, passphrase, now, valid_days,
+def _build(custody_dir, out_dir, *, public_dir, passphrase, now, valid_days,
            previous_dir, revoke, revoke_at):
     custody_dir = Path(custody_dir)
     out_dir = Path(out_dir)
     if custody_dir.resolve() == out_dir.resolve():
-        _fail("--out must differ from --custody: public artifacts never "
-              "share the custody directory")
+        _fail("--out must differ from --owner-custody: public artifacts "
+              "never share the custody directory")
+    if public_dir is None:
+        _fail("--public is required")
+    if Path(public_dir).resolve() == out_dir.resolve():
+        _fail("--out must differ from --public: signed artifacts are a "
+              "new directory")
     now = int(time.time()) if now is None else int(now)
     if not 0 <= now <= ed.MAX_INT:
         _fail("invalid --now")
@@ -392,7 +355,8 @@ def _build(custody_dir, out_dir, *, passphrase, now, valid_days,
     if not 0 <= revoke_at <= ed.MAX_INT:
         _fail("invalid --revoke-at")
 
-    material = _load_custody(custody_dir, passphrase)
+    owner_private, material = _load_identities(
+        custody_dir, public_dir, passphrase)
 
     previous = previous_raw = previous_anchor_raw = None
     previous_floor = 0
@@ -425,7 +389,7 @@ def _build(custody_dir, out_dir, *, passphrase, now, valid_days,
     floor = max(now, previous_floor)
     floor_raw = floor_document(floor)
 
-    owner_public = _public_b64(material["owner-authorization"]["public_raw"])
+    owner_public = _public_b64(material["owner-authorization"])
     owner = [key for key in registry.keys.values()
              if key.purpose == "owner-authorization"
              and key.public_key == owner_public]
@@ -444,7 +408,7 @@ def _build(custody_dir, out_dir, *, passphrase, now, valid_days,
             _fail("invalid previous anchor ledger_seq")
         ledger_seq = seq + 1
     anchor_raw = _sign_anchor(
-        material["owner-authorization"]["private"], owner[0].key_id,
+        owner_private, owner[0].key_id,
         registry_raw, ledger_seq=ledger_seq,
         previous_anchor_raw=previous_anchor_raw, anchored_at=now)
 
@@ -455,7 +419,7 @@ def _build(custody_dir, out_dir, *, passphrase, now, valid_days,
     artifacts = {REGISTRY_FILE: registry_raw, ANCHOR_FILE: anchor_raw,
                  FLOOR_FILE: floor_raw}
     sums_raw = _sums(artifacts)
-    del material
+    del owner_private, material
 
     out_dir.mkdir(parents=True, exist_ok=True)
     for name in (REGISTRY_FILE, ANCHOR_FILE, FLOOR_FILE, SUMS_FILE):
@@ -476,7 +440,11 @@ def _build(custody_dir, out_dir, *, passphrase, now, valid_days,
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--custody", required=True)
+    parser.add_argument("--owner-custody", required=True,
+                        help="directory with the owner-authorization "
+                        "private-key.enc only")
+    parser.add_argument("--public", required=True,
+                        help="ceremony public bundle (public-keys.json)")
     parser.add_argument("--out", required=True)
     parser.add_argument("--previous")
     parser.add_argument("--revoke", action="append", default=[],
@@ -487,8 +455,10 @@ def main(argv=None):
     parser.add_argument("--now", type=int)
     args = parser.parse_args(argv)
     try:
-        passphrase = getpass.getpass("Custody passphrase (not echoed): ")
-        build(args.custody, args.out, passphrase=passphrase, now=args.now,
+        passphrase = getpass.getpass(
+            "Owner custody passphrase (not echoed): ")
+        build(args.owner_custody, args.out, public_dir=args.public,
+              passphrase=passphrase, now=args.now,
               valid_days=args.valid_days, previous_dir=args.previous,
               revoke=tuple(args.revoke), revoke_at=args.revoke_at)
     except RegistrySignError as error:
