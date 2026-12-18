@@ -122,12 +122,13 @@ modelo no verificados.
   host-pull o fuente verificada alternativa; nunca fabricar SSM).
   Correcciones enviadas a los implementadores de install, dispatch y
   admisión de recibos; Ed25519 queda en el frente de Sol.
-- `feat/control-receipt-admission` en
+- `feat/control-receipt-admission` COMPLETADA en
   `C:\Users\25fel\.local\share\opencode\worktree\846971\control-receipt-admission`
-  (subagente `ses_d78ee9459ffeBXGA3mqd0XlkIW`): admisión autenticada de
-  recibos del Host Agent en Control, reconciliación de escrituras ambiguas,
-  nunca éxito optimista. Archivos: release_receipt_admission.py (nuevo),
-  release_receipt_transport.py, test_bakata_ops_receipt_admission.py.
+  (subagente `ses_d78ee9459ffeBXGA3mqd0XlkIW`, SHA 5f4ef5f7): recibo v2
+  host-pull con esquema cerrado, adaptador único Host→Control, evidencia
+  independiente, anti-replay/downgrade y reconciliación fail-closed; 43
+  tests nuevos. Integrada en `recovery/prod-ssm-exit`; regresiones de las 9
+  suites de Control verdes y E2E 25 OK/4 skips.
 - `feat/host-pull-e2e-rollback` COMPLETADA en
   `C:\Users\25fel\.local\share\opencode\worktree\846971\host-pull-e2e-rollback`
   (subagente `ses_d78ee9457ffenlO5QhusdcXcFS`, SHA 2a76fece): 50 tests
@@ -151,8 +152,8 @@ modelo no verificados.
 | 2 | Digest `sha256:` vs hex | RESUELTA (round-trip en adaptador) |
 | 3 | `operation_id` ausente del latch | RESUELTA (delivery_binding CAS) |
 | 4 | `host_epoch`/`sequence` ausentes del latch | RESUELTA (slot CAS) |
-| 5 | Recibo v1 exige campos SSM | EN CURSO (admisión de recibos, D) |
-| 6 | Esquemas/estados de recibo distintos | EN CURSO (admisión de recibos, D) |
+| 5 | Recibo v1 exige campos SSM | RESUELTA (recibo v2 host-pull sin campos SSM, 5f4ef5f7) |
+| 6 | Esquemas/estados de recibo distintos | RESUELTA (esquema cerrado v2 + matcher `verifying`) |
 | 7 | `owner_sub` solo se autentica en Control | PARCIAL (Control lado B; Cognito efectivo es gate externo) |
 | 8 | Firmas Ed25519 solo documento | CANDIDATA (Sol 22dbe4b6, en revisión independiente) |
 | 9 | Pins composite/manifest solo-Host | DOCUMENTADA en matriz; proyección explícita |
