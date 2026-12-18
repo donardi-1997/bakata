@@ -359,13 +359,13 @@ def main():
             if i + 1 < a.cycles:
                 time.sleep(a.interval)
         return 0
-    except Exception:
+    except Exception as exc:
         if a.apply_import:
             try:
-                record_cycle(a.root, {"status": "blocked"})
+                record_cycle(a.root, {"status": "blocked", "results": [{"error_type": type(exc).__name__}]})
             except Exception:
                 pass
-        print(json.dumps({"status": "blocked"}), flush=True)
+        print(json.dumps({"status": "blocked", "error_type": type(exc).__name__}), flush=True)
         return 2
 
 
