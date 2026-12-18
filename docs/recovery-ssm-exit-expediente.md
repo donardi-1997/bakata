@@ -224,10 +224,18 @@ Actos de autoridad (delimitados, requieren aprobación explícita):
 
 ## Escalamientos
 
-- Frente Ed25519/E2E: Sol High (`openai/gpt-6.2-sol#high`) en
-  `ses_d774df6a7ffemqcM58fW1t5LRB`, tras el merge WIP a88fdc79
-  (19 fallos de suite Host + 6/7 errores E2E por fixtures de aprobación
-  anteriores a la firma obligatoria). Claude queda en reserva ≥50%.
+- Política vigente: SubQ Savant 1.4 Free Max orquesta y ejecuta. Sol (GPT-6.2
+  High) y Claude Sonnet comparten nivel de escalamiento: Sol para
+  arquitectura, seguridad, criptografía, contratos, concurrencia e
+  integración; Sonnet para implementación compleja, depuración,
+  refactorización, regresiones y optimización. Ambos pueden correr en
+  paralelo si los problemas son independientes; revisión cruzada en cambios
+  críticos. Claude Opus solo para bloqueantes persistentes. No se escalan
+  tareas rutinarias.
+- En curso: Sol High (`openai/gpt-6.2-sol#high`) en
+  `ses_d77142895ffeRGAHKzqfmO6scY` corrigiendo la proyección `install`
+  (slot real, binding al candidato sin colisión de operation_id, pines
+  install en la aprobación firmada).
 - Modelos verificados en esta sesión: proveedor `openai`
   (`gpt-6.2-sol#high`), `amazon-bedrock` (Sol/Sonnet/Opus) y `opencode`
   (modelos gratuitos). No se inventan identificadores.
