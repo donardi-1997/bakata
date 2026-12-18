@@ -456,22 +456,25 @@ class IamCoverageTests(unittest.TestCase):
             h.release(scenario, record, recovery)
         return calls
 
-    def test_the_delta_is_exactly_what_the_current_proposal_lacks(self):
+    def test_the_proposal_alone_covers_the_consumer_and_absorbs_the_delta(self):
         calls = self.consumer_calls()
         current = _policy_statements("infra/iam/bakata-prod-closeout.proposed.json",
                                      "inline_policy", "Statement")
         delta = _policy_statements("docs/host-pull-closeout-iam-delta.json",
                                    "statements")
         self.assertTrue(calls)
-        missing_today = [call for call in calls if not _allowed(current, *call)]
-        # The finding: the proposal alone does not grant what the consumer reads.
-        self.assertTrue(missing_today)
-        self.assertEqual({call[0] for call in missing_today},
-                         {"s3:GetObjectVersion", "s3:ListBucketVersions"})
-        # With the delta every call is covered.
-        uncovered = [call for call in calls
-                     if not _allowed(current + delta, *call)]
+        # The versioned reads and absence listings that motivated the delta are
+        # still exercised, so the coverage check below cannot pass vacuously.
+        self.assertEqual({call[0] for call in calls},
+                         {"s3:GetObject", "s3:GetObjectVersion",
+                          "s3:ListBucketVersions", "s3:PutObject"})
+        # The proposal now grants every call the consumer makes on its own.
+        uncovered = [call for call in calls if not _allowed(current, *call)]
         self.assertEqual(uncovered, [], uncovered)
+        # The historical delta adds nothing the proposal does not already grant.
+        changed = [call for call in calls
+                   if _allowed(current, *call) != _allowed(current + delta, *call)]
+        self.assertEqual(changed, [], changed)
 
     def test_the_delta_grants_nothing_beyond_reads_of_pinned_objects(self):
         delta = _policy_statements("docs/host-pull-closeout-iam-delta.json",

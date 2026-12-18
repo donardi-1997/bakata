@@ -2144,9 +2144,10 @@ class ReleaseRequestIntegrationTests(unittest.TestCase):
             ("DenyForeignHostPullApprovalWriter","s3:PutObject",approvals,{"ArnNotEquals":{"aws:PrincipalArn":approval}}),
             ("DenyNonConditionalHostPullInputWrite","s3:PutObject",[approvals,artifacts],{"StringNotEqualsIfExists":{"s3:if-none-match":"*"}}),
             ("DenyUnencryptedHostPullProjectionWrite","s3:PutObject",[approvals,artifacts,slot],{"StringNotEqualsIfExists":{"s3:x-amz-server-side-encryption":"AES256"}}),
-            ("DenyLedgerWriteWithoutMatch","s3:PutObject",ledger,{"Null":{"s3:if-match":"true"}}),
+            ("DenyUnconditionalLedgerWrite","s3:PutObject",ledger,{"Null":{"s3:if-match":"true","s3:if-none-match":"true"}}),
             ("DenyWildcardLedgerMatch","s3:PutObject",ledger,{"StringEquals":{"s3:if-match":"*"}}),
-            ("DenyLedgerWriteWithCreateCondition","s3:PutObject",ledger,{"Null":{"s3:if-none-match":"false"}}),
+            ("DenyDualLedgerConditions","s3:PutObject",ledger,{"Null":{"s3:if-match":"false","s3:if-none-match":"false"}}),
+            ("DenyInvalidLedgerCreate","s3:PutObject",ledger,{"Null":{"s3:if-none-match":"false"},"StringNotEquals":{"s3:if-none-match":"*"}}),
             ("DenyLedgerDeletion",["s3:DeleteObject","s3:DeleteObjectVersion"],ledger,None),
         ]
         guards=[]
