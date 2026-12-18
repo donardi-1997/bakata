@@ -1,0 +1,72 @@
+# PROPOSED template for the root host-local Host Agent STS broker service.
+# NOT installed, NOT enabled and NOT started by this change (interim design
+# D-1..D-18 pending Sol MAX confirmation; live enforcement A-2/A-5/A-12 is
+# still an accreditation gate, not claimed here).
+#
+# The broker is the sole holder of the Roles Anywhere base session
+# (BakataHostAgentBroker) and of the exact per-operation session Policy
+# derivation. It validates SO_PEERCRED, re-reads the slot with its own base
+# session, calls sts:AssumeRole exactly once with DurationSeconds=900 and
+# writes the narrowed terna atomically into each service's 0600 managed
+# file; the socket response carries metadata only. Capabilities are kept
+# minimal for service-directory delivery: CAP_CHOWN (fchown to the service
+# UID/GID), CAP_DAC_OVERRIDE (write in the service 0700 dir) and CAP_FOWNER
+# (fchmod/fstat ownership checks). No shell, no network listener.
+# BROKER-D2 (pendiente Sol MAX): minimal capabilities for service-dir
+# delivery: CAP_CHOWN (fchown UID/GID service), CAP_DAC_OVERRIDE (write in
+# service 0700 dir) and CAP_FOWNER (fchmod/fstat ownership). No shell, no
+# network listener. BROKER-D1/D3/D11/D15.
+[Unit]
+Description=Bakata Host Agent STS broker (PROPOSAL, not installed)
+Documentation=file:/opt/bakata-host-agent/infra/host-agent/README.md
+Requires=bakata-host-agent-sts-broker.socket
+After=network-online.target bakata-host-agent-sts-broker.socket
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+Environment=PYTHONPATH=/opt/bakata-host-agent/infra/host-agent
+# BROKER-D11 (pendiente Sol MAX): explicit neutral AWS env for the broker's
+# strict environment/loader pinning; the code neutralizes the process env
+# again before building any client. UnsetEnvironment=AWS_* is omitted so
+# it cannot erase these neutral values.
+Environment=AWS_EC2_METADATA_DISABLED=true
+Environment=AWS_CONFIG_FILE=/dev/null
+Environment=AWS_SHARED_CREDENTIALS_FILE=/dev/null
+ExecStart=/usr/bin/python3 /opt/bakata-host-agent/infra/host-agent/host_agent_sts_broker.py --config /etc/bakata/host-agent-broker/broker.json
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+SystemCallArchitectures=native
+LimitCORE=0
+LimitNOFILE=1024
+UMask=0077
+MemoryMax=192M
+TasksMax=32
+CPUQuota=25%
+# Only the broker root state and the three exact managed service
+# directories are writable; the broker never creates/deletes those
+# service dirs. Staging is a root:root 0700 directory (".bakata-broker-staging")
+# INSIDE each destination directory's own mount, anchored by descriptor and
+# checked before emission, so rename never crosses a ReadWritePaths bind
+# mount boundary (same st_dev, different mnt_id => EXDEV).
+ReadWritePaths=/var/lib/bakata/host-agent-broker /var/lib/bakata/host-agent-poller /var/lib/bakata/host-agent /var/lib/bakata/host-agent-stage
+ReadOnlyPaths=/opt/bakata-host-agent /etc/bakata/host-agent /etc/bakata/host-agent-broker
+
+[Install]
+WantedBy=multi-user.target

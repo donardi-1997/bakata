@@ -1,19 +1,122 @@
 """Use the SDK's models and TLS bundle for provisioned AWS clients."""
+import math
 from pathlib import Path
 import sys
+import threading
 
 from host_agent_credentials import CredentialsError
 
 
-def pinned_config():
+class DeadlineExpired(CredentialsError):
+    """A transport/SDK operation did not finish inside its deadline.
+
+    ``invoked`` records whether the underlying operation was started: a
+    pre-dispatch expiry is a definitive no-call, while an expiry after the
+    operation started is ambiguous (the remote side may have acted).
+    """
+
+    def __init__(self, code="request-deadline-exceeded", *, invoked=False):
+        super().__init__(code)
+        self.invoked = bool(invoked)
+
+
+def pinned_config(deadline_remaining=None):
     from botocore.config import Config
+    from host_agent_credentials import (
+        SDK_CONNECT_TIMEOUT_SECONDS, SDK_READ_TIMEOUT_SECONDS)
+
+    connect_timeout = SDK_CONNECT_TIMEOUT_SECONDS
+    read_timeout = SDK_READ_TIMEOUT_SECONDS
+    if deadline_remaining is not None:
+        # BROKER-D11 (pendiente Sol MAX): the per-request deadline caps the
+        # SDK connect/read timeouts too; a small remaining budget is never
+        # replaced by the fixed 5/10 s defaults.
+        remaining = float(deadline_remaining)
+        if not math.isfinite(remaining) or remaining <= 0:
+            raise DeadlineExpired("request-deadline-exceeded", invoked=False)
+        connect_timeout = min(connect_timeout, remaining)
+        read_timeout = min(read_timeout, remaining)
 
     return Config(
-        connect_timeout=5, read_timeout=10,
+        connect_timeout=connect_timeout,
+        read_timeout=read_timeout,
         retries={"total_max_attempts": 1},
         use_fips_endpoint=False, use_dualstack_endpoint=False,
         ignore_configured_endpoint_urls=True,
         proxies={}, proxies_config={"proxy_ca_bundle": False})
+
+
+def _close_late_result(result):
+    if type(result) is dict:
+        body = result.get("Body")
+        close = getattr(body, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
+
+
+def call_with_deadline(fn, *, deadline, monotonic, args=(), kwargs=None,
+                       closer=None, late_result_check=True):
+    """Run ``fn(*args, **kwargs)`` bounded by one absolute deadline.
+
+    The deadline is checked before launch (no call at all when already
+    expired), the operation is bounded by the remaining budget (the SDK
+    transport itself gets the min() timeouts via ``pinned_config``), and a
+    late result is discarded rather than returned. A late body is closed.
+    ``DeadlineExpired.invoked`` distinguishes "never dispatched" from
+    "possibly reached the remote side".
+    """
+    kwargs = {} if kwargs is None else dict(kwargs)
+    if deadline is None:
+        return fn(*args, **kwargs)
+    left = deadline - monotonic()
+    if not math.isfinite(left) or left <= 0:
+        raise DeadlineExpired("request-deadline-exceeded", invoked=False)
+
+    box = {}
+    done = threading.Event()
+    timed_out = threading.Event()
+
+    def target():
+        try:
+            result = fn(*args, **kwargs)
+            if timed_out.is_set():
+                _close_late_result(result)
+            else:
+                box["value"] = result
+        except BaseException as exc:  # propagate original exception type
+            if not timed_out.is_set():
+                box["exc"] = exc
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    if not done.wait(max(0.0, left)):
+        timed_out.set()
+        if closer is not None:
+            try:
+                closer()
+            except Exception:
+                pass
+        raise DeadlineExpired("request-deadline-exceeded", invoked=True)
+    # A fake/advanced clock may have crossed the deadline while the call
+    # completed: the result is late and must not be accepted. Callers that
+    # need to classify the late response (e.g. window expiry) can disable
+    # this check and enforce the deadline themselves before acting.
+    if late_result_check and monotonic() >= deadline:
+        if closer is not None:
+            try:
+                closer()
+            except Exception:
+                pass
+        _close_late_result(box.get("value"))
+        raise DeadlineExpired("request-deadline-exceeded", invoked=True)
+    if "exc" in box:
+        raise box["exc"]
+    return box.get("value")
 
 
 def _real_botocore_modules():
