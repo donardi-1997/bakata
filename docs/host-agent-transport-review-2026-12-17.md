@@ -45,6 +45,28 @@ in the 381).
 - The live SSM-disabled proof and the real signer remain accreditation
   gates, not something this offline order can execute.
 
+## Addendum 2026-12-18: conformity with the Ed25519 verifier `ad70fb1a`
+
+Order A0 `a3f9c921`: compare this transport evidence (`bfe70aad`) with A1's
+verifier commit `ad70fb1a` and correct own incompatibilities offline.
+
+- `git merge-base bfe70aad ad70fb1a` = `efe974ef` (same base).
+- `git diff --name-only bfe70aad ad70fb1a` = only three paths: this document
+  (present only on the A3 side), `infra/host-agent/host_agent_ed25519.py`
+  (new, 418 lines) and `scripts/test_bci_host_agent_ed25519.py` (new, 351
+  lines). Every transport module is byte-identical between both commits.
+- Combined offline suite at `ad70fb1a` (WSL Ubuntu, Python 3.12):
+  `Ran 418 tests in 18.911s` / `OK (skipped=7)` (381 previous + 37 new
+  Ed25519 assertions; the 7 skips are the same platform-only ones).
+- Interface check: no transport module imports `verify_act`/`verify_anchor`
+  or `host_agent_ed25519` yet (`git grep` at `ad70fb1a` finds the names only in
+  the new module itself). There is therefore no code-level incompatibility to
+  correct on the transport side; integration of the verifier into the runtime
+  is a separate future step.
+- Own corrections made: none to the transport; this addendum is the only
+  change. The Ed25519 verifier's own semantics (registry, rotation,
+  watermark, anchor chain) remain A1's lane and are not re-certified here.
+
 ## Boundaries respected
 
 No AWS CLI, no PROD/TEST access, no pull activation, no SSM change, no unit
