@@ -77,7 +77,7 @@ POLICIES = ("no-data-change", "backward-compatible")
 BLOCKING_JOURNAL_STATES = ("switching", "verifying", "reconciliation-required")
 # Latch phases a release.install may consume and the only successor it writes
 # (mirrors host_agent_install.LATCH_ADMISSIBLE/LATCH_SUCCESSOR).
-INSTALL_LATCH_ADMISSIBLE = frozenset(("send-intent", "command-recorded"))
+INSTALL_LATCH_ADMISSIBLE = frozenset(("send-intent",))
 INSTALL_LATCH_SUCCESSOR = "reconciliation-required"
 
 # Exact producer schemas, duplicated on purpose (Control must not import the
