@@ -30,6 +30,10 @@ on:
       - 'infra/ops-control/prod_staging_observe.py'
       - 'infra/ops-control/prod-staging-observe-binding.json'
       - 'infra/ssm/Bakata-Prod-Staging-Observe.json'
+      - 'infra/ops-control/release_host_pull.py'
+      - 'scripts/test_bakata_ops_host_pull.py'
+      - 'scripts/test_bci_host_pull_e2e.py'
+      - 'scripts/test_bci_host_pull_e2e_rollback.py'
       - '.github/workflows/ops-control-validation.yml'
   push:
     branches: [main]
@@ -59,6 +63,10 @@ on:
       - 'infra/ops-control/prod_staging_observe.py'
       - 'infra/ops-control/prod-staging-observe-binding.json'
       - 'infra/ssm/Bakata-Prod-Staging-Observe.json'
+      - 'infra/ops-control/release_host_pull.py'
+      - 'scripts/test_bakata_ops_host_pull.py'
+      - 'scripts/test_bci_host_pull_e2e.py'
+      - 'scripts/test_bci_host_pull_e2e_rollback.py'
       - '.github/workflows/ops-control-validation.yml'
 permissions:
   contents: read
@@ -78,3 +86,6 @@ jobs:
       - run: python3 scripts/test_bakata_ops_backup_receipts.py
       - run: python3 scripts/test_bakata_prod_release_executor.py
       - run: python3 scripts/test_bci_prod_deploy_document.py
+      - run: python3 scripts/test_bakata_ops_host_pull.py
+      - run: python3 scripts/test_bci_host_pull_e2e.py
+      - run: python3 scripts/test_bci_host_pull_e2e_rollback.py
