@@ -108,7 +108,8 @@ BLOCKED_REASONS = frozenset((
     "binding-unavailable", "correlation-already-consumed",
     "install-blocked", "install-unavailable",
     "installation-marker-present", "journal-blocked",
-    "latch-busy", "latch-changed", "latch-invalid", "latch-mismatch",
+    "latch-approval-mismatch", "latch-busy", "latch-changed", "latch-invalid",
+    "latch-mismatch",
     "latch-reconciliation-required", "latch-unavailable",
     "local-custody-failed", "operation-id-mismatch", "operation-mismatch",
     "operations-changed", "operations-lock-busy",
@@ -130,8 +131,8 @@ PREPARE_UNAVAILABLE_REASONS = frozenset((
     "operations-lock-unavailable", "predecessor-unverified",
     "releases-root-unverified"))
 PREPARE_INVALID_REASONS = frozenset((
-    "correlation-already-consumed", "operation-id-mismatch",
-    "operation-mismatch", "parameters-invalid", "release-pin-conflict",
+    "correlation-already-consumed", "latch-approval-mismatch",
+    "operation-id-mismatch", "operation-mismatch", "parameters-invalid", "release-pin-conflict",
     "release-selection-ambiguous", "release-verify-failed"))
 
 
@@ -535,7 +536,7 @@ class InstallExecutor:
             reason = "install-blocked"
         return InstallBlocked(reason)
 
-    def prepare(self, operation):
+    def prepare(self, operation, *, approval):
         """Read-only gates before the claim: binding, release, custody, latch.
 
         Nothing is consumed here. Every gate is repeated under the lock in
@@ -561,6 +562,14 @@ class InstallExecutor:
                 self._marker(binding)
                 operations = custody._operations_snapshot()
                 latch_claim = self._latch_claim(params)
+                latch_row = latch_claim["row"]
+                # DispatchLatch.reserve commits the canonical reservation
+                # digest in request_sha256; v1 exposes no other reserve pin.
+                if approval.get("install") != {
+                        "latch_generation": latch_row["generation"],
+                        "latch_nonce": latch_row["nonce"],
+                        "reserve_pins": [latch_row["request_sha256"]]}:
+                    raise InstallBlocked("latch-approval-mismatch")
             return PreparedInstall(
                 operation=operation, params=params,
                 binding_sha256=binding.raw_sha256, custody=custody,

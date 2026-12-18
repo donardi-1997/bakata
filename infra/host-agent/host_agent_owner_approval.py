@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import stat
 
+import host_agent_catalog as catalog
 import host_agent_ed25519 as ed25519
 import host_agent_envelope as envelope
 
@@ -45,7 +46,7 @@ def load_registry():
         raise RegistryUnavailable("owner-registry-unavailable") from None
 
 
-def payload_for(approval, operation, destination):
+def payload_for(approval, operation, destination, *, install_pins=None):
     """Derive the complete signed payload from the approval and its delivery."""
     payload = {name: operation[name] for name in OPERATION_PINS}
     payload.update(
@@ -54,6 +55,8 @@ def payload_for(approval, operation, destination):
         destination=destination,
         approval_sha256=envelope.digest(envelope.canonical(approval)),
     )
+    if install_pins is not None:
+        payload["install"] = install_pins
     return payload
 
 
@@ -65,8 +68,15 @@ def verify(raw, operation, *, destination, load_keys, now):
         raise envelope.Invalid("noncanonical-signed-approval")
     approval = envelope.parse_approval(envelope.canonical(row["approval"]), operation)
     act = row["owner_act"]
-    if (type(act) is not dict or act.get("purpose") != PURPOSE
-            or act.get("payload") != payload_for(approval, operation, destination)):
+    if type(act) is not dict or act.get("purpose") != PURPOSE:
+        raise envelope.Invalid("owner-approval-binding-mismatch")
+    signed_payload = act.get("payload")
+    if type(signed_payload) is not dict:
+        raise envelope.Invalid("owner-approval-binding-mismatch")
+    install_pins = (signed_payload.get("install")
+                    if operation["type"] == catalog.RELEASE_INSTALL else None)
+    if signed_payload != payload_for(approval, operation, destination,
+                                     install_pins=install_pins):
         raise envelope.Invalid("owner-approval-binding-mismatch")
     approved_at = envelope._stamp(approval["approved_at"], "approved-at")
     if act.get("signed_at") != int(approved_at.timestamp()):
@@ -79,4 +89,8 @@ def verify(raw, operation, *, destination, load_keys, now):
     # in-memory replay state is consumed here before the claim succeeds.
     ed25519.verify_act(envelope.canonical(act), registry,
                        now=int(wall.timestamp()), live=True)
+    if operation["type"] == catalog.RELEASE_INSTALL:
+        # The installer must match these authenticated pins to the same
+        # latch snapshot it will later use for CAS.
+        return dict(approval, install=install_pins)
     return approval

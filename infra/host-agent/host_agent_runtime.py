@@ -981,7 +981,10 @@ class Agent:
 
         if preparer is not None:
             try:
-                prepared = preparer.prepare(operation)
+                if install_operation:
+                    prepared = preparer.prepare(operation, approval=approval)
+                else:
+                    prepared = preparer.prepare(operation)
             except stage.StageUnavailable as exc:
                 reason = str(exc)
                 return _pending(

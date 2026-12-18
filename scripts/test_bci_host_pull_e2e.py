@@ -14,13 +14,6 @@ transport is an in-memory versioned double with conditional writes; the
 release wrapper execution is mocked because that is the implementers' unit,
 not the shared channel contract.
 
-Parts that depend on the two parallel branches are discovered at run time and
-skipped with an explicit reason until integrated:
-
-- ``release.install`` (``feat/host-pull-install``)
-- the Control host-pull slot dispatcher / receipt projection
-  (``feat/control-host-pull-dispatch``)
-
 Shared-name matrix: ``docs/host-pull-e2e-contract-matrix.md``.
 """
 import base64
@@ -48,10 +41,14 @@ import host_agent_stage as stage  # noqa: E402
 import host_agent_state as local_state  # noqa: E402
 import release_dispatch as dispatch  # noqa: E402
 import release_dispatch_latch as latch  # noqa: E402
+import release_host_pull as control_pull  # noqa: E402
 import release_ledger as ledger  # noqa: E402
-import release_receipt as control_receipt  # noqa: E402
+import release_receipt_admission as admission  # noqa: E402
 import release_recovery as recovery  # noqa: E402
 import release_request_api as request_api  # noqa: E402
+import test_bakata_ops_receipt_admission as control_fixtures  # noqa: E402
+import test_bci_host_agent_ed25519 as ed_fixtures  # noqa: E402
+from test_bci_host_agent_install import InstallHarness  # noqa: E402
 
 NOW = dt.datetime(2026, 12, 17, 12, 0, tzinfo=dt.timezone.utc)
 HOST = "bakata-prod-4gb"
@@ -172,8 +169,8 @@ class ControlSlotWriter:
         self.etag = None
         self.version_id = None
 
-    def publish_approval(self, approval):
-        raw = envelope.canonical(approval)
+    def publish_approval(self, operation, approval):
+        raw = envelope.canonical(ed_fixtures.signed_approval(operation, approval))
         result = self.s3.put_raw(
             slot.approval_key(self.host_id, approval["operation_id"]), raw)
         return {"version_id": result["VersionId"],
@@ -181,7 +178,7 @@ class ControlSlotWriter:
 
     def write_operation(self, operation, approval_row=None):
         row = approval_row if approval_row is not None else approval_for(operation)
-        pin = self.publish_approval(row)
+        pin = self.publish_approval(operation, row)
         operation = dict(operation, approval=pin)
         raw = envelope.canonical(envelope.parse_operation(
             envelope.canonical(operation)))
@@ -330,7 +327,9 @@ def host_delivery(s3, host_id=HOST):
 
 
 def host_approval(s3, operation_row, host_id=HOST):
-    return slot.ApprovalReader(s3, host_id).read(operation_row)
+    return slot.ApprovalReader(
+        s3, host_id, load_owner_keys=ed_fixtures.owner_fixture_registry,
+        now=lambda: NOW).read(operation_row)
 
 
 def host_claim(s3, operation_row, delivery_row, approval_row, now=NOW,
@@ -369,7 +368,7 @@ def host_receipt_store(s3, host_id=HOST):
 
 def discover_host_pull_callables():
     found = []
-    for module in (dispatch, latch, recovery):
+    for module in (control_pull, dispatch, latch, recovery):
         for name, value in vars(module).items():
             if (callable(value) and not isinstance(value, type)
                     and "host" in name.lower() and "pull" in name.lower()):
@@ -385,27 +384,6 @@ def install_fields():
             if isinstance(value, (frozenset, set, tuple, list)):
                 names |= {item for item in value if isinstance(item, str)}
     return names
-
-
-def install_value(name):
-    pins = release_pins()
-    if name in pins:
-        return pins[name]
-    if name.endswith(("_digest", "_sha256")):
-        return "8" * 64
-    if name.endswith("_bytes"):
-        return 64
-    if name.endswith("_version"):
-        return "install-v1"
-    if name.endswith(("_attempt", "_run_id", "_run_attempt", "_artifact_id")):
-        return 1
-    if name == "correlation_id":
-        return "7" * 64
-    if name == "operation_id":
-        return OP
-    if name == "sha":
-        return SHA
-    return UNKNOWN
 
 
 # ---------------------------------------------------------------------------
@@ -560,47 +538,28 @@ class SharedContractMatrixTests(unittest.TestCase):
 
     def test_control_host_pull_dispatcher_when_integrated(self):
         found = discover_host_pull_callables()
-        if not found:
-            self.skipTest(
-                "Control host-pull dispatcher no integrado en esta base: "
-                "release_dispatch/latch/recovery no exponen todavía una función "
-                "host-pull (feat/control-host-pull-dispatch)")
+        self.assertIn(("release_host_pull", "dispatch_host_pull",
+                       control_pull.dispatch_host_pull), found)
         for module_name, name, function in found:
             parameters = set(inspect.signature(function).parameters)
             forbidden = {p for p in parameters
                          if p.lower() in ("send", "ssm", "ssm_sender")
                          or "ssm" in p.lower()}
+            # The dispatcher has an explicit reject-only compatibility
+            # argument, exercised by the rollback E2E.
+            if function is control_pull.dispatch_host_pull:
+                forbidden.discard("send")
             self.assertFalse(
                 forbidden,
                 "%s.%s acepta %s: el canal host-pull no puede enviar SSM"
                 % (module_name, name, sorted(forbidden)))
 
     def test_release_install_contract_when_integrated(self):
-        kind = getattr(catalog, "RELEASE_INSTALL", INSTALL)
-        if kind not in catalog.IMPLEMENTED_OPERATIONS:
-            self.skipTest(
-                "release.install aún declarado pero no implementado "
-                "(host_agent_catalog.py:19-21); se activa al integrar "
-                "feat/host-pull-install")
-        fields = install_fields()
-        if not fields:
-            self.skipTest(
-                "release.install implementado pero sin bolsa de parámetros "
-                "descubrible en host_agent_catalog; actualizar el fixture")
-        parameters = {}
-        for name in sorted(fields):
-            value = install_value(name)
-            if value is UNKNOWN:
-                self.skipTest(
-                    "release.install: sin valor de fixture compartido para "
-                    "el pin %r; actualizar la matriz" % name)
-            parameters[name] = value
-        operation_id = parameters.get("operation_id", OP)
-        row = operation(kind=kind, parameters=parameters,
-                        operation_id=operation_id)
+        self.assertEqual(install_fields(), set(release_pins()))
+        row = operation(kind=INSTALL, parameters=release_pins())
         parsed = envelope.parse_operation(envelope.canonical(row))
-        self.assertEqual(parsed["type"], kind)
-        self.assertTrue(catalog.operation_supported(kind))
+        self.assertEqual(parsed["type"], INSTALL)
+        self.assertTrue(catalog.operation_supported(INSTALL))
 
 
 # ---------------------------------------------------------------------------
@@ -846,45 +805,16 @@ class PullChannelEndToEndTests(unittest.TestCase):
             host_delivery(self.s3)
 
     def test_install_slot_cycle_when_integrated(self):
-        kind = getattr(catalog, "RELEASE_INSTALL", INSTALL)
-        if kind not in catalog.IMPLEMENTED_OPERATIONS:
-            self.skipTest(
-                "release.install no implementado: ciclo de instalación "
-                "omitido hasta integrar feat/host-pull-install")
-        fields = install_fields()
-        if not fields:
-            self.skipTest(
-                "release.install sin bolsa de parámetros descubrible")
-        parameters = {}
-        for name in sorted(fields):
-            value = install_value(name)
-            if value is UNKNOWN:
-                self.skipTest("sin fixture para el pin %r" % name)
-            parameters[name] = value
-        op = self.writer.write_operation(operation(
-            kind=kind, parameters=parameters,
-            operation_id=parameters.get("operation_id", OP)))
-        delivery = host_delivery(self.s3)
-        self.assertEqual(delivery.operation["type"], kind)
-        approval = host_approval(self.s3, delivery.operation)
-        claimed = host_claim(self.s3, delivery.operation, delivery, approval)
-        self.assertEqual(claimed["row"]["type"], kind)
-        host_entry(self.local, delivery.operation, delivery, claimed)
-        try:
-            row = receipt.build(
-                delivery.operation, claim_for_receipt(claimed),
-                state="succeeded", reason=None,
-                started_at=NOW, completed_at=NOW + dt.timedelta(seconds=5),
-                observation=accreditation(parameters),
-                release_name=accreditation(parameters)["release_name"],
-                release_digest=accreditation(parameters)["release_digest"])
-        except (KeyError, ValueError) as exc:
-            self.skipTest(
-                "recibo release.install no construible con el fixture "
-                "compartido (%s): la rama define su propia acreditación de "
-                "instalación" % exc)
-        store = host_receipt_store(self.s3)
-        store.publish(row)
+        harness = InstallHarness(self)
+        op = harness.publish()
+        delivery = host_delivery(harness.s3)
+        self.assertEqual(delivery.operation["type"], INSTALL)
+        harness.runner.before = harness.on_install
+        self.assertEqual(harness.process()["state"], "succeeded")
+        claimed = claim.ClaimStore(harness.s3, HOST).read(op["operation_id"])
+        self.assertEqual(claimed["row"]["type"], INSTALL)
+        self.assertIsNotNone(harness.local.read_consumed(op["operation_id"]))
+        store = host_receipt_store(harness.s3)
         self.assertTrue(receipt.matches_delivery(
             store.read(op["operation_id"])["row"], delivery.operation,
             slot_version_id=delivery.version_id,
@@ -893,38 +823,40 @@ class PullChannelEndToEndTests(unittest.TestCase):
             claim_sha256=claimed["sha256"]))
 
     def test_control_projection_of_host_receipt(self):
-        # The Control host-pull projection is a parallel branch. Until it
-        # exists, prove which v1 Control binding fields cannot come from a
-        # Host receipt and skip the full match.
-        projected = {
-            "sha": SHA, "correlation_id": "7" * 64,
-            "ci_run": 11, "ci_attempt": 1, "artifact_id": 31,
-            "github_digest": "sha256:" + "2" * 64,
-            "runtime_digest": "4" * 64,
-            "previous_runtime_digest": "0" * 64,
-        }
-        missing = sorted(set(ledger.PROD_BINDING) - set(projected))
-        if missing:
-            self.skipTest(
-                "proyección Control host-pull no integrada: faltan %s en el "
-                "binding v1; el recibo de Host no fabrica campos SSM "
-                "(host_agent_receipt.py:1-9)" % missing)
-        control = control_receipt.build(
-            sha=SHA, correlation_id="7" * 64, ci_run=11, ci_attempt=1,
-            artifact_id=31, github_digest="sha256:" + "2" * 64,
-            runtime_digest="4" * 64, previous_runtime_digest="0" * 64,
-            run_id=1, run_attempt=1, command_id="0" * 8 + "-0000-0000-0000-" + "0" * 12,
-            managed_node=ledger.PROD_NODE, document=ledger.PROD_DOCUMENT,
-            document_version="2", observed_at=NOW.isoformat(),
-            observed_runtime_digest="4" * 64,
-            backup_receipt_sha256="e" * 64,
-            restore_receipt_sha256="f" * 64,
-            checks={name: "pass" for name in ledger.PROD_CHECKS})
-        matched = ledger.match_production_receipt(
-            control, control_receipt.expected(control),
-            started_at=NOW - dt.timedelta(minutes=1), now=NOW)
-        self.assertEqual(matched["state"], "verifying")
-        self.assertFalse(matched["deployment_verified"])
+        plan = control_fixtures.make_plan()
+        pins = release_pins(
+            sha=plan["sha"], correlation_id=plan["correlation_id"],
+            ci_run_id=plan["ci_run"], ci_run_attempt=plan["ci_attempt"],
+            bpr_run_id=plan["publisher_run"], bpr_run_attempt=plan["publisher_attempt"],
+            bpr_artifact_id=plan["artifact_id"],
+            bpr_artifact_digest=plan["github_digest"].removeprefix("sha256:"))
+        core = stage_operation(pins)
+        op = self.writer.write_operation(core)
+        current = host_delivery(self.s3)
+        approval = host_approval(self.s3, current.operation)
+        claimed = host_claim(self.s3, current.operation, current, approval)
+        badge = accreditation(pins)
+        row = receipt.build(
+            current.operation, claim_for_receipt(claimed),
+            state="succeeded", reason=None, started_at=NOW, completed_at=NOW,
+            observation=badge, release_name=badge["release_name"],
+            release_digest=badge["release_digest"])
+        published = host_receipt_store(self.s3).publish(row)
+        publisher = control_pull.OwnerApprovalPublisher(
+            self.s3, role=control_pull.APPROVAL_WRITER_ROLE)
+        pinned = publisher.verify(op["approval"], operation_id=op["operation_id"],
+                                  operation=current.operation)
+        approval_ref = dict(op["approval"], row=pinned["row"])
+        context = dict(plan=plan, host={"host_id": HOST, "host_epoch": 1},
+                       reference={"version_id": published["version_id"],
+                                  "receipt_sha256": published["receipt_sha256"]},
+                       now=NOW)
+        result = admission.admit(self.s3, approval=approval_ref, **context)
+        self.assertEqual(result["control_receipt"]["state"], "verifying")
+        self.assertFalse(result["control_receipt"]["deployment_verified"])
+        self.assertIsNone(result["ssm_identity"])
+        with self.assertRaisesRegex(admission.ReceiptRejected, "approval-digest-mismatch"):
+            admission.admit(self.s3, approval=dict(approval_ref, row=approval), **context)
 
 
 if __name__ == "__main__":

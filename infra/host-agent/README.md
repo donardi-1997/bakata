@@ -328,10 +328,22 @@ verifier and host signing custody/scope (D-E3/D-E4). They must approve the
 registry publication/rotation/revocation channel and historical policy
 (D-E6); stop/drain in-flight claims before emergency trust replacement.
 Roles Anywhere certificates authenticate AWS sessions and are separate from
-Ed25519 keys and ceremonies (D-E7). `release.install` additionally needs
-the final latch/reservation pin mapping and remains outside this approval
-adapter. The unsigned Control publisher and fixtures owned by other work
-must migrate before integration. No live accreditation is claimed.
+Ed25519 keys and ceremonies (D-E7). For the current latch v1, a signed
+`release.install` payload must also carry `install.latch_generation` and
+`install.latch_nonce` from the latch, and `install.reserve_pins` must be the
+single-element list containing its `request_sha256` (the canonical
+reservation digest written by `DispatchLatch.reserve`). The installer
+compares all three before claiming and requires the same latch snapshot at
+the conditional write. The Control stage projection accepts a document
+signed externally by the owner, publishes and pins the full wrapper; v2
+stage receipt admission compares that same wrapper digest. The Host is
+responsible for cryptographic verification against its provisioned registry.
+There is no live signing workflow or Control install dispatch/admission in
+this increment. No live accreditation is claimed.
+
+The package allowlist includes the two checked-in broker reference JSON files
+by exact path. Provisioned broker configuration and owner key registries
+remain outside the package.
 
 Merge coordination: `host_agent_runtime.py:436–467` only adds the delivery
 binder to `_narrowed_client`; line 785 passes `delivery` at its invocation.

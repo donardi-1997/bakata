@@ -59,6 +59,12 @@ def latch_row(**overrides):
     return install._validate_latch(row)
 
 
+def install_pins(**overrides):
+    row = latch_row()
+    return {"latch_generation": row["generation"], "latch_nonce": row["nonce"],
+            "reserve_pins": [row["request_sha256"]], **overrides}
+
+
 class LatchS3:
     """Versioned latch object that *enforces* the exact predecessor CAS.
 
@@ -143,7 +149,7 @@ class FakeRunner:
 class InstallHarness:
     """Real temp FS (binding, releases, journal, marker) + injected boundaries."""
 
-    def __init__(self, test):
+    def __init__(self, test, *, staged=True):
         self.h = fixture.StageHarness(test)
         self.h.publish()
         self.params = dict(self.h.params)
@@ -154,9 +160,9 @@ class InstallHarness:
         self.h.journal = self.journal
         self.binding_path = self.h.root / "prod-deploy-adapter-binding.json"
         self.staged = self.h.releases / (SHA + "-" + self.manifest_digest)
-        fixture._posix_mkdir(self.staged)
-        (self.staged / "runtime-manifest.json").write_bytes(
-            self.h.manifest_raw)
+        if staged:
+            fixture._posix_mkdir(self.staged)
+            (self.staged / "runtime-manifest.json").write_bytes(self.h.manifest_raw)
         self.current_target = self.h.previous
         self.latch_client = LatchS3(latch_row())
         self.latch = install.ReleaseLatch(self.latch_client)
@@ -233,8 +239,10 @@ class InstallHarness:
         row.update(overrides)
         return row
 
-    def publish(self, operation=None):
-        return fixture.publish(self.h.s3, operation or self.operation())
+    def publish(self, operation=None, *, owner_pins=None):
+        return fixture.publish(
+            self.h.s3, operation or self.operation(),
+            install_pins=owner_pins if owner_pins is not None else install_pins())
 
     def agent(self, executor=None, **overrides):
         return fixture.make_agent(
@@ -474,6 +482,25 @@ class InstallRuntimeTests(unittest.TestCase):
         self.assertEqual(len(self.h.latch_client.puts), latch_writes)
         self.assertIsNone(self.h.local.read_install_cid(CID))
         self.assertNotIn(slot.receipt_key(HOST, OP), self.h.s3.objects)
+
+    def test_signed_install_without_latch_pins_never_claims(self):
+        fixture.publish(self.h.s3, self.h.operation())
+        result = self.h.process()
+        self.assertEqual((result["state"], result["reason"]),
+                         ("quarantined", "approval-unverified"))
+        self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
+        self._assert_no_install()
+
+    def test_signed_install_with_different_latch_pins_never_claims(self):
+        for overrides in ({"latch_generation": 4}, {"latch_nonce": "0" * 64},
+                          {"reserve_pins": ["0" * 64]}):
+            with self.subTest(overrides=overrides):
+                self.h.publish(owner_pins=install_pins(**overrides))
+                result = self.h.process()
+                self.assertEqual((result["state"], result["reason"]),
+                                 ("quarantined", "latch-approval-mismatch"))
+                self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
+                self._assert_no_install()
 
     def test_foreign_host_never_invokes(self):
         self.h.publish(self.h.operation(host_id="other-host"))

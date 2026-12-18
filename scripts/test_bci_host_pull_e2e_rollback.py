@@ -15,24 +15,6 @@ This file covers the rollback half of the host-pull end-to-end contract
   after a CAS, an ambiguous receipt, replay, an old epoch and a different
   owner all fail closed.
 
-Activation
-----------
-The pull channel is being integrated in separate branches. Contract tests
-that only need code present on this base run now. Every scenario that needs
-an integration which is not on this base uses ``unittest.SkipTest`` with an
-explicit reason, so the suite turns green and the scenario activates by
-itself once the branch lands. The probes below look for capabilities (not
-just one file name) in the real modules:
-
-* host side: ``release.install`` supported by the closed catalog and an
-  install executor exposing ``install``/``rollback``;
-* Control side: a host-pull dispatch entry point and a host-pull receipt
-  admission entry point.
-
-When a probe finds the capability but its callable does not match the
-minimal protocol this harness documents, the scenario skips with
-``interfaz no reconocida`` instead of asserting against a guess.
-
 Nothing here talks to AWS, SSM, Docker or the network: stores are in-memory
 or temporary directories and every external client is a double.
 
@@ -45,7 +27,6 @@ import contextlib
 import datetime as dt
 import gzip
 import hashlib
-import importlib
 import io
 import json
 import os
@@ -70,20 +51,30 @@ import host_agent_slot as slot  # noqa: E402
 import bakata_prod_release_executor as executor  # noqa: E402
 import release_dispatch as dispatch  # noqa: E402
 import release_dispatch_latch as latch  # noqa: E402
+import release_host_pull as control_pull  # noqa: E402
 import release_ledger as ledger  # noqa: E402
+import release_receipt_admission as admission  # noqa: E402
 import release_request_api as requests  # noqa: E402
+import test_bakata_ops_host_pull as control_fixtures  # noqa: E402
+import test_bakata_ops_receipt_admission as admission_fixtures  # noqa: E402
+import test_bci_host_agent_ed25519 as ed_fixtures  # noqa: E402
+from test_bci_host_agent_install import InstallHarness  # noqa: E402
 
 # Shared offline doubles already used by the host-agent suite (real versioned
 # FakeS3, canonical clock, envelope/approval builders). Importing them keeps
 # this E2E on the same fakes as the unit contracts instead of a parallel copy.
 from test_bci_host_agent import (  # noqa: E402
-    FakeClock, FakeError, FakeS3, HOST, NOW, OP, OWNER, approval_for, delivery,
-    make_agent, operation, publish)
+    FakeClock, FakeError, FakeS3, HOST, NOW, OP, OTHER_OP, OWNER, approval_for,
+    composite_files, delivery, make_agent, operation, publish)
 
 AGENT_DIR = ROOT / "infra/host-agent"
-CONTROL_DIR = ROOT / "infra/ops-control"
 COMMAND_ID = "12345678-1234-1234-1234-123456789abc"
 OTHER_OWNER = "87654321-4321-4321-4321-cba987654321"
+
+
+def read_approval(s3, operation_row):
+    return slot.ApprovalReader(s3, HOST, load_owner_keys=ed_fixtures.owner_fixture_registry,
+                               now=lambda: NOW).read(operation_row)
 
 
 # ---------------------------------------------------------------------------
@@ -293,15 +284,15 @@ class HostPullNoSsmTests(unittest.TestCase):
         self.assertFalse(row["deployment_verified"])
         self.assertFalse(row["execution_authorized"])
 
-    def test_declared_install_is_refused_closed_until_integrated(self):
-        if catalog.operation_supported("release.install"):
-            self.skipTest("release.install ya integrado: lo cubre la E2E de rollback")
-        s3 = FakeS3()
-        op = publish(s3, operation(kind="release.install", parameters={},
-                                   operation_id="e" * 64, nonce="f" * 64))
+    def test_install_without_executor_is_refused_before_claim(self):
+        harness = InstallHarness(self)
+        harness.publish()
+        s3 = harness.s3
         with tempfile.TemporaryDirectory() as root:
             agent, _local, _clock, calls = make_agent(s3, root)
-            agent.process(delivery(s3))
+            result = agent.process(delivery(s3))
+        self.assertEqual((result["state"], result["reason"]),
+                         ("quarantined", "operation-declared-not-implemented"))
         self.assertEqual(calls, [])
         self.assertEqual(sum("/claims/" in put["Key"] for put in s3.puts), 0)
         self.assertEqual(sum("/receipts/" in put["Key"] for put in s3.puts), 0)
@@ -373,7 +364,7 @@ class ClaimCasTests(unittest.TestCase):
     def test_second_claim_loses_cas_without_retry(self):
         s3 = FakeS3()
         op, current = self._delivery(s3)
-        approval = slot.ApprovalReader(s3, HOST).read(op)
+        approval = read_approval(s3, op)
         store = claim_module.ClaimStore(s3, HOST)
         first = store.claim(op, current, approval, NOW)
         puts = len(s3.puts)
@@ -385,7 +376,7 @@ class ClaimCasTests(unittest.TestCase):
     def test_lost_claim_ack_never_grants_authority(self):
         s3 = FakeS3()
         op, current = self._delivery(s3)
-        approval = slot.ApprovalReader(s3, HOST).read(op)
+        approval = read_approval(s3, op)
         store = claim_module.ClaimStore(s3, HOST)
         s3.fail_after_put = 1  # durable write happened, ACK was lost
         with self.assertRaisesRegex(claim_module.ClaimNotOwned, "claim-not-owned"):
@@ -403,7 +394,7 @@ class ReceiptTests(unittest.TestCase):
     def _claim_and_receipt(self, s3):
         op = publish(s3, operation())
         current = delivery(s3)
-        approval = slot.ApprovalReader(s3, HOST).read(op)
+        approval = read_approval(s3, op)
         claim = claim_module.ClaimStore(s3, HOST).claim(op, current, approval, NOW)
         row = receipt_for(op, claim)
         return op, claim, row
@@ -950,25 +941,61 @@ class InstallRollbackTests(unittest.TestCase):
         return backup, first, second
 
     def test_failed_verification_rolls_back_and_restores_verification(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            backup, first, second = self._env(root)
-            applied, smoke_calls = [], []
+        for failure in ("runtime", "smoke"):
+            with self.subTest(failure=failure):
+                harness = InstallHarness(self)
+                first, second = harness.h.previous, harness.staged
+                current = harness.h.current
+                for release_dir in (first, second):
+                    for name, body in composite_files().items():
+                        path = release_dir / name
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(body)
+                    for path in release_dir.rglob("*"):
+                        path.chmod(0o555 if path.is_dir() else 0o444)
+                    release_dir.chmod(0o555)
+                executor._point(current, first)
+                backup = backup_fixture(harness.h.root)
+                applied, smoke_calls = [], []
+                failures = []
 
-            def smoke():
-                smoke_calls.append(True)
-                if len(smoke_calls) == 1:
-                    raise RuntimeError("wordpress-down")
+                def apply(release_dir):
+                    applied.append(release_dir)
+                    if release_dir == second and failure == "runtime":
+                        raise RuntimeError("runtime-apply-failed")
 
-            with self.assertRaisesRegex(ValueError, "smoke-failed-rolled-back"):
-                self._run(root, second, backup, smoke, runtime_apply=applied.append)
-            self.assertEqual(Path(os.readlink(root / "current")), first)
-            self.assertEqual(executor.read_journal(root / "state/journal.json")["state"],
-                             "rolled-back")
-            self.assertFalse((root / "state/installation-in-progress").exists())
-            # The previous release was re-applied and smoke-tested again.
-            self.assertEqual([Path(path) for path in applied], [second, first])
-            self.assertEqual(len(smoke_calls), 2)
+                def smoke():
+                    smoke_calls.append(Path(os.readlink(current)))
+                    if smoke_calls[-1] == second and failure == "smoke":
+                        raise RuntimeError("wordpress-down")
+
+                def run_transaction():
+                    try:
+                        executor.install(
+                            release=second, backup=backup, current=current,
+                            journal=harness.journal, marker=harness.marker,
+                            lock_factory=contextlib.nullcontext, smoke=smoke,
+                            now=NOW, runtime_apply=apply,
+                            migration_policy="no-data-change")
+                    except ValueError as exc:
+                        failures.append(str(exc))
+                        harness.runner.returncode = 1
+
+                op = harness.publish()
+                harness.runner.before = run_transaction
+                outcome = harness.process()
+                self.assertEqual(failures, ["smoke-failed-rolled-back"])
+                self.assertEqual((outcome["state"], outcome["reason"]),
+                                 ("failed", "install-failed"))
+                self.assertTrue(outcome["executed"])
+                stored = receipt.ReceiptStore(harness.s3, HOST).read(op["operation_id"])
+                self.assertEqual(stored["row"]["state"], "failed")
+                self.assertEqual(Path(os.readlink(current)), first)
+                self.assertEqual(executor.read_journal(harness.journal)["state"], "rolled-back")
+                self.assertFalse(harness.marker.exists())
+                self.assertEqual(applied, [second, first])
+                self.assertEqual(smoke_calls, [second, first] if failure == "smoke" else [first])
+                self.assertEqual(harness.latch.read()["row"]["phase"], "reconciliation-required")
 
     def test_unverified_rollback_latches_and_blocks_the_next_install(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -997,179 +1024,153 @@ class InstallRollbackTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# Host-pull integration probes (skip until the branches land)
+# Host-pull integration
 # ---------------------------------------------------------------------------
 
-class _Support:
-    """Capabilities discovered in the real modules, never guessed by name."""
-
-    def __init__(self):
-        self.install_executor = None
-        self.dispatcher = None
-        self.admission = None
-        self.install_supported = catalog.operation_supported("release.install")
-
-    def missing(self):
-        gaps = []
-        if not self.install_supported:
-            gaps.append("catalog.release.install")
-        if self.install_executor is None:
-            gaps.append("host install/rollback executor")
-        if self.dispatcher is None:
-            gaps.append("control host-pull dispatcher")
-        if self.admission is None:
-            gaps.append("control host-pull receipt admission")
-        return gaps
-
-
-def _first_attribute(directory, predicate):
-    for path in sorted(directory.glob("*.py")):
-        if path.name.startswith("test_"):
-            continue
-        try:
-            module = importlib.import_module(path.stem)
-        except Exception:
-            continue
-        for name in sorted(dir(module)):
-            if name.startswith("_"):
-                continue
-            try:
-                value = getattr(module, name)
-            except Exception:
-                continue
-            if predicate(name, value):
-                return {"module": path.stem, "name": name, "value": value}
-    return None
-
-
-def _looks_like_install_executor(name, value):
-    if not isinstance(value, type):
-        return False
-    install = getattr(value, "install", None)
-    rollback = (getattr(value, "rollback", None)
-                or getattr(value, "rollback_install", None))
-    return callable(install) and callable(rollback)
-
-
-def _looks_like_pull_dispatch(name, value):
-    lowered = name.lower()
-    if "host" not in lowered or "pull" not in lowered:
-        return False
-    return callable(value) or isinstance(value, type)
-
-
-def _looks_like_pull_admission(name, value):
-    lowered = name.lower()
-    if "host" not in lowered or "pull" not in lowered:
-        return False
-    return any(word in lowered for word in ("admit", "receipt", "reconcile",
-                                           "closeout")) and callable(value)
-
-
-def discover_support():
-    support = _Support()
-    support.install_executor = _first_attribute(AGENT_DIR,
-                                                _looks_like_install_executor)
-    support.dispatcher = _first_attribute(CONTROL_DIR,
-                                          _looks_like_pull_dispatch)
-    support.admission = _first_attribute(CONTROL_DIR,
-                                         _looks_like_pull_admission)
-    return support
-
-
 class HostPullRollbackE2ETests(unittest.TestCase):
-    """Full Control -> host-pull -> Host Agent -> install -> receipt -> Control.
-
-    Each scenario is one rollback/negative case. The bodies stay closed until
-    the integration probes find the branch; then they drive the real
-    callables through the protocol documented in each helper.
-    """
-
-    def setUp(self):
-        self.support = discover_support()
-
-    def _require(self, *capabilities):
-        missing = [name for name in capabilities
-                   if not getattr(self.support, name)]
-        if missing:
-            self.skipTest(
-                "host-pull aún no integrado en este SHA: falta "
-                + ", ".join(missing)
-                + "; la prueba se activa al integrar la rama correspondiente")
-
-    def _call(self, entry, *args, **kwargs):
-        try:
-            return entry["value"](*args, **kwargs)
-        except TypeError as exc:
-            self.skipTest("interfaz no reconocida en %s.%s: %s"
-                          % (entry["module"], entry["name"], exc))
+    def dispatch(self, s3, **overrides):
+        plan = control_fixtures.plan()
+        core = control_fixtures.core(plan)
+        owner_act = control_fixtures.owner_act(plan, core)
+        inner = control_pull.build_approval(core, owner_act)
+        kwargs = dict(
+            plan=plan, owner_act=owner_act, owner_sub=owner_act["owner_sub"],
+            signed_approval=ed_fixtures.signed_approval(core, inner),
+            dispatch_input=True, bco_dispatch_enabled="true",
+            slot=control_pull.SlotProjection(s3, role=control_pull.SLOT_WRITER_ROLE),
+            approval=control_pull.OwnerApprovalPublisher(
+                s3, role=control_pull.APPROVAL_WRITER_ROLE),
+            now=control_fixtures.NOW, operation_id=core["operation_id"],
+            nonce=core["nonce"], host_epoch=core["host_epoch"],
+            sequence=core["sequence"], not_before=core["not_before"],
+            claim_before=core["claim_before"], staging=control_fixtures.STAGING)
+        return control_pull.dispatch_host_pull(**(kwargs | overrides))
 
     def test_catalog_admits_install_and_keeps_the_catalog_closed(self):
-        self._require("install_supported")
         self.assertTrue(catalog.operation_supported("release.install"))
         with self.assertRaisesRegex(envelope.Invalid, "unsupported-operation"):
             envelope.parse_operation(envelope.canonical(operation(
                 kind="release.execute", parameters={})))
 
-    def test_install_executor_is_discovered_with_rollback(self):
-        self._require("install_executor")
-        entry = self.support.install_executor
-        value = entry["value"]
-        self.assertTrue(callable(getattr(value, "install", None)))
-        self.assertTrue(callable(getattr(value, "rollback", None))
-                        or callable(getattr(value, "rollback_install", None)))
+    def test_signed_stage_then_install_seals_host_receipt(self):
+        harness = InstallHarness(self, staged=False)
+        stage_pins = dict(harness.params, operation_id=OTHER_OP)
+        publish(harness.s3, harness.h.operation(stage_pins))
+        agent, *_ = harness.agent(stage_executor=harness.h.executor())
+        self.assertEqual(harness.process(agent)["state"], "succeeded")
+        self.assertTrue(harness.staged.is_dir())
+        self.assertEqual(harness.current_target, harness.h.previous)
 
-    def test_happy_path_stage_install_verify_receipt_admitted(self):
-        self._require("install_executor", "admission")
-        self.skipTest(
-            "adaptador E2E pendiente: el ejecutor %s.%s está integrado pero su "
-            "protocolo aún no está documentado en esta prueba"
-            % (self.support.install_executor["module"],
-               self.support.install_executor["name"]))
+        op = harness.publish(harness.operation(sequence=2))
+        harness.runner.before = harness.on_install
+        outcome = harness.process(agent)
+        self.assertEqual(outcome["state"], "succeeded")
+        self.assertTrue(outcome["executed"])
+        self.assertEqual(harness.current_target, harness.staged)
+        stored = receipt.ReceiptStore(harness.s3, HOST).read(op["operation_id"])["row"]
+        self.assertEqual(stored["type"], "release.install")
+        self.assertFalse(stored["deployment_verified"])
+        self.assertFalse(stored["execution_authorized"])
 
-    def test_failed_install_rolls_back_to_previous_verified_release(self):
-        self._require("install_executor")
-        self.skipTest(
-            "adaptador E2E pendiente: rollback del ejecutor %s.%s aún no "
-            "documentado" % (self.support.install_executor["module"],
-                             self.support.install_executor["name"]))
-
-    def test_failed_verification_rolls_back_and_restores_verification(self):
-        self._require("install_executor")
-        self.skipTest("adaptador E2E pendiente: verificación operativa del install")
-
-    def test_latch_released_only_after_reconciliation_and_admitted_receipt(self):
-        self._require("dispatcher", "admission")
-        # Durable barrier that already exists: no rewind after send intent.
+    def test_install_latch_stays_held_at_reconciliation(self):
+        harness = InstallHarness(self)
+        harness.runner.before = harness.on_install
+        op = harness.publish()
+        self.assertEqual(harness.process()["state"], "succeeded")
+        self.assertEqual(harness.latch.read()["row"]["phase"], "reconciliation-required")
         self.assertEqual(latch.NEXT["reconciliation-required"], set())
-        self.skipTest(
-            "adaptador E2E pendiente: dispatcher %s.%s y admisión %s.%s"
-            % (self.support.dispatcher["module"], self.support.dispatcher["name"],
-               self.support.admission["module"], self.support.admission["name"]))
 
-    def test_lost_ack_after_cas_reconciles_and_never_reexecutes(self):
-        self._require("dispatcher")
-        self.skipTest(
-            "adaptador E2E pendiente: dispatcher %s.%s"
-            % (self.support.dispatcher["module"], self.support.dispatcher["name"]))
+        stored = receipt.ReceiptStore(harness.s3, HOST).read(op["operation_id"])
+        pinned = harness.s3.get_object(
+            Key=slot.approval_key(HOST, op["operation_id"]),
+            VersionId=op["approval"]["version_id"])
+        with pinned["Body"] as body:
+            document = json.load(body)
+        # Admission currently handles stage only. An installation receipt
+        # cannot unlock the latch by itself.
+        with self.assertRaisesRegex(admission.ReceiptRejected, "unsupported-operation"):
+            admission.admit(
+                harness.s3, plan=admission_fixtures.make_plan(),
+                approval=dict(op["approval"], row=document),
+                host={"host_id": HOST, "host_epoch": 1},
+                reference={"version_id": stored["version_id"],
+                           "receipt_sha256": stored["sha256"]}, now=NOW)
+        self.assertEqual(len(harness.latch_client.puts), 1)
+        self.assertEqual(harness.latch.read()["row"]["phase"], "reconciliation-required")
+
+    def test_lost_ack_after_slot_cas_stays_pending_and_never_reclaims(self):
+        class LostSlotAckS3(FakeS3):
+            def put_object(self, **kwargs):
+                if kwargs["Key"] == control_pull.SLOT_KEY:
+                    self.fail_after_put = 1
+                return super().put_object(**kwargs)
+
+        s3 = LostSlotAckS3()
+        outcome = self.dispatch(s3)
+        self.assertEqual(outcome["state"], "reconciliation-required")
+        self.assertEqual(outcome["reason"], "slot-reconciliation-required")
+        self.assertEqual(len([put for put in s3.puts
+                              if put["Key"] == control_pull.SLOT_KEY]), 1)
+        current = delivery(s3)
+        approval = slot.ApprovalReader(
+            s3, HOST, load_owner_keys=ed_fixtures.owner_fixture_registry,
+            now=lambda: control_fixtures.NOW).read(current.operation)
+        store = claim_module.ClaimStore(s3, HOST)
+        store.claim(current.operation, current, approval, control_fixtures.NOW)
+        with self.assertRaises(claim_module.ClaimNotOwned):
+            store.claim(current.operation, current, approval, control_fixtures.NOW)
 
     def test_ambiguous_receipt_stays_pending_without_reinstall(self):
-        self._require("admission")
-        self.skipTest(
-            "adaptador E2E pendiente: admisión %s.%s"
-            % (self.support.admission["module"], self.support.admission["name"]))
+        harness = InstallHarness(self)
+        harness.publish()
+
+        def lose_receipt_ack():
+            harness.on_install()
+            harness.s3.fail_after_put = 1
+
+        original_get = harness.s3.get_object
+
+        def get_object(**kwargs):
+            if (harness.runner.calls
+                    and kwargs["Key"] == slot.receipt_key(HOST, OP)):
+                raise TimeoutError("receipt-read-timeout")
+            return original_get(**kwargs)
+
+        harness.runner.before = lose_receipt_ack
+        with mock.patch.object(harness.s3, "get_object", get_object):
+            blocked = harness.process()
+        self.assertEqual((blocked["state"], blocked["reason"]),
+                         ("blocked", "receipt-reconciliation-required"))
+        self.assertTrue(blocked["executed"])
+        done = harness.process()
+        self.assertEqual((done["state"], done["reason"]), ("done", "receipt-exists"))
+        self.assertEqual(len(harness.runner.calls), 1)
+        self.assertEqual(sum("/receipts/" in put["Key"] for put in harness.s3.puts), 1)
 
     def test_replay_old_epoch_and_other_owner_are_rejected(self):
-        self._require("admission")
-        self.skipTest(
-            "adaptador E2E pendiente: admisión %s.%s"
-            % (self.support.admission["module"], self.support.admission["name"]))
+        s3 = FakeS3()
+        with self.assertRaisesRegex(control_pull.Rejected, "owner-mismatch"):
+            self.dispatch(s3, owner_sub=OTHER_OWNER)
+        self.assertEqual(s3.puts, [])
+        self.assertEqual(self.dispatch(s3)["state"], "dispatched")
+        with self.assertRaisesRegex(control_pull.Rejected, "stale-slot-identity"):
+            self.dispatch(s3)
+        with self.assertRaisesRegex(envelope.Invalid, "host-epoch-mismatch"):
+            envelope.check_identity(delivery(s3).operation, HOST, 2)
+        self.assertEqual(len([put for put in s3.puts
+                              if put["Key"] == control_pull.SLOT_KEY]), 1)
 
     def test_host_pull_branch_never_invokes_ssm(self):
-        self._require("dispatcher")
+        s3 = FakeS3()
         forbidden = ForbiddenSsm()
-        self._call(self.support.dispatcher, ssm=forbidden)
+        with self.assertRaisesRegex(control_pull.Rejected, "ssm-not-allowed-on-host-pull"):
+            self.dispatch(s3, send=forbidden.send_command)
         self.assertEqual(forbidden.calls, [])
+        self.assertEqual(s3.puts, [])
+        result = self.dispatch(s3)
+        self.assertEqual(result["state"], "dispatched")
+        self.assertFalse(result["ssm_invoked"])
+        self.assertIsNone(result["command_id"])
 
 
 if __name__ == "__main__":
