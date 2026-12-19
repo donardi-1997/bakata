@@ -194,6 +194,16 @@ autorizado de antemano. **Solución real:** cambio de código + pruebas + Full C
 paquete nuevo (invalida el SHA `094e1ac2` del acta A12-3). Decisión del propietario
 (§5.4).
 
+> **Nota — superado por H-1 (en rama, no integrado):** la corrección de código
+> existe en `fix/h1-poller-renewal` (`docs/a12-h1-poller-renewal.md`): un par
+> expirado pero íntegro pide sesión nueva al broker y el reintento tras un fallo
+> de credenciales se acota a 120 s. Las cifras de ≈ 3 % / ≈ 6 % de este apartado
+> son una cota inferior de un modelo (cadencia 120 ± 15 s, ciclo instantáneo) y no
+> se contrastan con la ejecución observada (solo se conoce la brecha de 593 s);
+> véase §5 de esa nota. Sigue abierto H-2 (registro `uncertain` sin
+> autorrecuperación, BROKER-D9/D11). El texto original de este apartado no se
+> altera. Requiere Full CI del SHA exacto y paquete nuevo antes de contar con ella.
+
 ### 5.2 Paquetes de trabajo
 
 | WP | Contenido | Duración (juicio) | Depende de |

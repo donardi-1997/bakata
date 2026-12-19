@@ -67,6 +67,17 @@ reejecuta, pero el poller **no se recupera por sí solo** de esa clase de fallo.
 La corrección de H-1 elimina el punto muerto local y acota el sondeo, pero no
 puede levantar ese bloqueo: es decisión de diseño del broker/Sol MAX.
 
+**Registro de seguimiento de H-2**
+
+| Campo | Valor |
+|---|---|
+| Hallazgo | Registro `uncertain` (429/5xx/timeout en la renovación del slot) sin autorrecuperación: `operation-uncertain` indefinido hasta reconciliación explícita |
+| Estado | Abierto; **no** corregido por la rama H-1 |
+| Responsable de la decisión | Sol MAX (decisión de diseño BROKER-D9/D11, hoy «pendiente Sol MAX» en el código) |
+| Asignación de implementación y de la ventana de revisión | A designar por el orquestador/propietario del broker; esta nota no la asigna |
+| Criterio de cierre | (a) Decisión escrita D9/D11 sobre la cota/reconciliación remota defendible; (b) con esa decisión, un fallo transitorio de STS en la renovación del slot se recupera sin intervención en un plazo acotado y documentado, **o** existe un procedimiento de reconciliación autorizado y registrado de antemano; (c) pruebas deterministas que sustituyan la caracterización actual (429/5xx/timeout ⇒ `operation-uncertain` indefinido) y demuestren que no hay doble emisión; (d) Full CI del SHA exacto |
+| Mitigación hasta el cierre | Ninguna en código; la única salida hoy es la reconciliación/retirada manual del registro, que requiere autorización del operador |
+
 ## 5. Validación de la estimación «≈ 3 % por sesión, ≈ 6 % con dos renovaciones»
 
 Cálculo (enumeración exacta con fracciones, 30 000 puntos medios; ventana de
@@ -88,26 +99,25 @@ Conclusiones:
    ciclo (lectura del broker/S3, hasta 70 s de presupuesto). La cifra «6 %»
    debe leerse como «≥ 6 %, ≈ 8 % con ciclos de 2 s y hasta ≈ 15 % con 10 s»
    para dos renovaciones.
-2. **No describe la ejecución observada.** Evidencia (`closure-act` V2/V3 y
-   `a12-4` §5.1): emisión 02:14:12,75Z; réplicas 02:14:15,77 / 25,23 / 43,51;
-   tres réplicas intermedias sin hora publicada; última 02:27:10Z; siguiente
-   ciclo 02:37:03Z. Intervalos: 3,0 s, 9,5 s, 18,3 s, cuatro intervalos que
-   suman 746,5 s (media 186,6 s) y 593 s. Todos son coherentes con la curva de
-   retroceso (`[step/2, step]`, `step = 15·2^min(n,6)`, tope 900) y **no** con
-   120 ± 15 s: del intento 5 en adelante todo intervalo supera 124 s. El ciclo
-   siguiente a las 02:27:10Z (4 s antes de abrirse el margen 02:27:14–02:29:14)
-   tenía probabilidad ≈ 100 % de caer fuera de la ventana (necesitaba ≤ 124 s;
-   el rango era [450, 900] s). Es decir, en esa configuración (sin slot `idle`
-   que fije el ciclo normal) el fallo no era un evento del 3 %, sino
-   prácticamente seguro; el 3–6 % solo aplica con slot `idle` publicado (P-9).
+2. **Lo observado no permite contrastar la cifra.** El único hecho observado
+   que se usa aquí es la brecha de **593 s** entre la última réplica
+   (02:27:10Z, 4 s antes de abrirse el margen 02:27:14–02:29:14) y el siguiente
+   ciclo (02:37:03Z; `closure-act` V2/V3 y `a12-4` §5.1). Esa brecha supera con
+   mucho los 135 s máximos de la cadencia 120 ± 15 s, pero el cadenciamiento
+   del poller en ese tramo **no está explicado por los datos publicados**: solo
+   hay 3 de las 7 horas de réplica y no se sabe qué curva (retroceso de
+   `slot.backoff_delay`, cadencia normal u otra causa) gobernaba cada intervalo.
+   Por tanto no se afirma ninguna probabilidad para esa ejecución, y tampoco que
+   el 3–6 % le sea aplicable o inaplicable.
 3. **Limitación:** el `audit.jsonl` completo (SHA-256 `5663ddc8…ff61fb`) no está
-   en el repositorio; solo hay 3 de las 7 horas de réplica y la causa sigue sin
-   confirmarse experimentalmente. El recálculo valida consistencia, no causalidad.
+   en el repositorio y la causa sigue sin confirmarse experimentalmente. Este
+   documento valida solo la aritmética del modelo, no su ajuste a lo ocurrido.
 4. **Efecto de la corrección:** saltar la ventana deja de ser un FAIL. Con el
    par expirado el siguiente ciclo (≤ 135 s + duración) obtiene una sesión
    nueva antes de leer el slot; si el broker no responde, el reintento llega en
    ≤ 120 s (antes hasta 900 s). El riesgo residual de A12-3/A12-4 por esta causa
-   pasa de «≥ 6 %» a la clase H-2 (fallo transitorio de STS en la renovación).
+   pasa a la clase H-2 (fallo transitorio de STS en la renovación), sin cifra
+   de probabilidad asociada.
 
 ## 6. Verificación
 
