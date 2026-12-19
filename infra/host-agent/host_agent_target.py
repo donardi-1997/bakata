@@ -24,7 +24,9 @@ file with the optional fields ``broker_role_name``, ``broker_cn`` and
 production role, certificate or profile. The destination roles accept the same
 kind of override (``poller_role_name``, ``executor_role_name`` and
 ``closeout_role_name``) with the same validation; an undeclared one keeps the
-derived ``Base + suffix`` name, so production is unaffected.
+derived ``Base + suffix`` name, so production is unaffected. The Control-side
+``slot_writer_role_name``/``approval_publisher_role_name`` are accepted and
+ignored: Control may declare them in the same document.
 
 The module performs no network access and no AWS call.
 """
@@ -38,9 +40,13 @@ ENV_VAR = "BAKATA_HOST_AGENT_SANDBOX_TARGET"
 SCHEMA = "bakata-host-agent-sandbox-target-v1"
 REQUIRED_FIELDS = frozenset(
     ("schema", "account", "bucket", "host_id", "role_suffix"))
-OPTIONAL_FIELDS = frozenset(("broker_role_name", "broker_cn", "broker_profile",
-                             "poller_role_name", "executor_role_name",
-                             "closeout_role_name"))
+OPTIONAL_FIELDS = frozenset((
+    "broker_role_name", "broker_cn", "broker_profile",
+    "poller_role_name", "executor_role_name", "closeout_role_name",
+    # Control-side writer identities (infra/ops-control/release_host_pull.py)
+    # may share the same selection document; the Host validates their names
+    # like every other sandbox literal but never uses them.
+    "slot_writer_role_name", "approval_publisher_role_name"))
 FIELDS = REQUIRED_FIELDS | OPTIONAL_FIELDS
 BROKER_BASE = "BakataHostAgentBroker"
 POLLER_BASE = "BakataHostAgentPoller"

@@ -335,6 +335,22 @@ class SandboxSelection(TargetFiles):
         self.assertEqual(out["guards"][3], prefix + "bakata-sbx-c8-executor")
         self.assertNotIn("SbxC8", json.dumps(out))
 
+    def test_control_writer_role_names_are_accepted_and_ignored(self):
+        # The same selection document declares the Control-side writer
+        # identities; the Host validates them as sandbox literals and never
+        # uses them.
+        row = dict(RECONCILED, slot_writer_role_name="bakata-sbx-c8-slot-writer",
+                   approval_publisher_role_name="bakata-sbx-c8-approval")
+        chosen = target.parse_sandbox(json.dumps(row).encode("utf-8"))
+        self.assertEqual(chosen.host_id, "bakata-sbx-c8-sandbox")
+        self.assertEqual(chosen.role_name("BakataHostAgentBroker"),
+                         "bakata-sbx-c8-broker")
+        for bad in ("BakataControlProductionDispatcher", "bakata-sbx-C8", "", 7):
+            with self.subTest(bad=bad):
+                with self.assertRaises(target.TargetError):
+                    target.parse_sandbox(json.dumps(dict(
+                        row, slot_writer_role_name=bad)).encode("utf-8"))
+
     def test_destination_roles_stay_derived_without_overrides_and_in_prod(self):
         chosen = target.parse_sandbox(json.dumps(RECONCILED).encode("utf-8"))
         self.assertEqual(chosen.role_name("BakataHostAgentPoller"),
