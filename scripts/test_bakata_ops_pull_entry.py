@@ -26,6 +26,8 @@ import test_bci_host_agent_ed25519 as ed_fixtures  # noqa: E402
 import test_bci_host_agent_release_policy as effective  # noqa: E402
 
 WORKFLOW = ROOT / ".github/workflows/ops-deploy.yml"
+GRANT_READER_PURPOSE = "release-pull-grant-reader"
+INTENT_PURPOSE = "release-pull-intent"
 
 
 class FakeSession:
@@ -40,27 +42,35 @@ class FakeSession:
 
 
 class SessionFactory:
-    """Role-scoped S3 sessions backed by one store; records every request."""
+    """Role- and purpose-scoped S3 sessions backed by one store."""
 
     def __init__(self, store):
         self.store = store
         self.requests = []
         self.clients = []
+        self.purpose_clients = {}
 
     def __call__(self, role, name, *, tags, policy):
         self.requests.append({"role": role, "name": name, "tags": tags,
                               "policy": policy})
-        if role == hp.SLOT_WRITER_ROLE:
+        purpose = dict(tags).get(entry.SESSION_TAG)
+        if role == hp.SLOT_WRITER_ROLE and purpose == entry.SLOT_PURPOSE:
             slot = effective.SLOT_WRITER
             client = effective.PolicyS3(
                 self.store, role, effective.DISPATCHER["inline_policy"],
                 slot["inline_policy"], slot["identity_fence_policy"],
                 tags=dict(tags), session=policy)
+        elif role == hp.SLOT_WRITER_ROLE and purpose in (
+                GRANT_READER_PURPOSE, INTENT_PURPOSE):
+            client = effective.PolicyS3(
+                self.store, role, effective.DISPATCHER["inline_policy"],
+                tags=dict(tags), session=policy)
+            self.purpose_clients[purpose] = client
         elif role == hp.APPROVAL_WRITER_ROLE:
             client = effective.PolicyS3(
                 self.store, role, effective.APPROVAL["inline_policy"])
         else:
-            raise AssertionError("unexpected role: " + role)
+            raise AssertionError("unexpected session: %s %s" % (role, tags))
         return FakeSession(self, role, client)
 
 
@@ -103,13 +113,50 @@ class EntryCase(unittest.TestCase):
     def write_bundle(self, row):
         (self.dir / "bundle.json").write_text(json.dumps(row))
 
+    def install_operation(self, *, plan_row=None, staging=None, **overrides):
+        kwargs = {"operation_id": base.INSTALL_OP, "nonce": base.INSTALL_NONCE,
+                  "host_epoch": 1, "sequence": 2,
+                  "not_before": base.START, "claim_before": base.END}
+        kwargs.update(overrides)
+        return base.core(plan_row or base.plan(), kind=hp.RELEASE_INSTALL,
+                         staging=staging or base.STAGING, **kwargs)
+
+    def install_bundle(self, *, grant="case_pin", plan_row=None, staging=None,
+                       **overrides):
+        plan_row = plan_row or base.plan()
+        staging = staging or base.STAGING
+        operation = self.install_operation(plan_row=plan_row, staging=staging)
+        act = base.owner_act(plan_row, operation)
+        row = {"owner_act": act,
+               "signed_approval": ed_fixtures.signed_approval(
+                   operation, hp.build_approval(operation, act),
+                   install_pins=base.INSTALL_PINS),
+               "staging": staging, "operation_id": operation["operation_id"],
+               "nonce": operation["nonce"],
+               "host_epoch": operation["host_epoch"],
+               "sequence": operation["sequence"],
+               "not_before": operation["not_before"],
+               "claim_before": operation["claim_before"],
+               "install_pins": base.INSTALL_PINS, "latch": base.LATCH}
+        if grant == "case_pin":
+            row["case_pin"] = {"correlation_id": "7" * 64,
+                               "claim_version_id": "claim-version-1",
+                               "claim_sha256": "8" * 64}
+        elif grant == "rollback":
+            row["rollback"] = {"predecessor_correlation_id": "9" * 64,
+                               "intake_version_id": "intake-version-1"}
+        row.update(overrides)
+        return row
+
     def run_main(self, *, dispatch="true", enabled="true", owner=base.SUB,
-                 factory=None, observe=None):
+                 factory=None, observe=None, operation=None):
         self.n += 1
         output = self.dir / ("receipt-%d.json" % self.n)
         argv = ["--bundle", str(self.dir / "bundle.json"),
                 "--dispatch", dispatch, "--dispatch-enabled", enabled,
                 "--output", str(output)]
+        if operation is not None:
+            argv += ["--operation", operation]
         if observe is None:
             argv += ["--plan", str(self.dir / "plan.json"),
                      "--owner-sub", owner]
@@ -121,6 +168,25 @@ class EntryCase(unittest.TestCase):
                               clock=lambda: base.NOW)
         receipt = json.loads(output.read_text()) if output.exists() else None
         return code, receipt, json.loads(out.getvalue().splitlines()[-1])
+
+    def stage(self):
+        self.write_bundle(self.bundle())
+        code, receipt, summary = self.run_main()
+        self.assertEqual((code, receipt["state"]), (0, "dispatched"))
+        return receipt
+
+    def execute_install(self, *, workers=None, **overrides):
+        self.install_workers = workers or entry.build_workers(
+            self.factory, enabled=True)
+        workers = self.install_workers
+        kwargs = {"plan": base.plan(), "bundle": self.install_bundle(),
+                  "owner_sub": base.SUB, "dispatch_input": True,
+                  "bco_dispatch_enabled": "true", "slot": workers.slot,
+                  "approval": workers.approval, "latch_writer": workers.latch,
+                  "coordinator": workers.coordinator,
+                  "rollback_store": workers.rollback_store, "now": base.NOW}
+        kwargs.update(overrides)
+        return entry.execute_install(**kwargs)
 
     def slot_puts(self):
         return [put for put in self.store.puts if put["Key"] == hp.SLOT_KEY]
@@ -179,7 +245,8 @@ class DispatchEntryTests(EntryCase):
         self.assertEqual(self.store.puts, [])
 
     def test_ssm_sender_is_rejected_and_no_flag_can_supply_one(self):
-        slot, approval = entry.build_workers(self.factory, enabled=True)
+        workers = entry.build_workers(self.factory, enabled=True)
+        slot, approval = workers.slot, workers.approval
         with self.assertRaisesRegex(hp.Rejected, "ssm-not-allowed-on-host-pull"):
             entry.execute(plan=base.plan(), bundle=self.bundle(),
                           owner_sub=base.SUB, dispatch_input=True,
@@ -203,7 +270,8 @@ class DispatchEntryTests(EntryCase):
             session.client("ssm")
 
     def test_tampered_dispatcher_receipt_with_ssm_fields_blocks(self):
-        slot, approval = entry.build_workers(self.factory, enabled=True)
+        workers = entry.build_workers(self.factory, enabled=True)
+        slot, approval = workers.slot, workers.approval
         for field, value in (("ssm_invoked", True), ("command_id", base.COMMAND),
                              ("deployment_verified", True),
                              ("execution_authorized", True)):
@@ -218,7 +286,8 @@ class DispatchEntryTests(EntryCase):
                                   approval=approval, now=base.NOW)
 
     def test_busy_target_blocks_without_a_write(self):
-        slot, approval = entry.build_workers(self.factory, enabled=True)
+        workers = entry.build_workers(self.factory, enabled=True)
+        slot, approval = workers.slot, workers.approval
         receipt = entry.execute(
             plan=base.plan(), bundle=self.bundle(), owner_sub=base.SUB,
             dispatch_input=True, bco_dispatch_enabled="true", slot=slot,
@@ -229,15 +298,21 @@ class DispatchEntryTests(EntryCase):
         self.assertEqual(entry.exit_code(receipt), 2)
         self.assertEqual(self.store.puts, [])
 
-    def test_bundle_is_closed_and_cannot_request_install(self):
+    def test_stage_bundle_is_closed_and_rejects_install_fields(self):
         for row in ({**self.bundle(), "operation_type": hp.RELEASE_INSTALL},
                     {**self.bundle(), "install_pins": base.INSTALL_PINS},
+                    {**self.bundle(), "latch": base.LATCH},
                     {key: value for key, value in self.bundle().items()
                      if key != "nonce"}):
             self.write_bundle(row)
             code, receipt, summary = self.run_main()
             self.assertEqual((code, summary["reason"]), (2, "invalid-bundle"))
             self.assertEqual(receipt["state"], "blocked")
+        # The install bundle is only admitted with an explicit --operation.
+        self.write_bundle(self.install_bundle())
+        code, receipt, summary = self.run_main()
+        self.assertEqual((code, summary["reason"]), (2, "invalid-bundle"))
+        self.assertEqual(receipt["state"], "blocked")
         self.assertEqual(self.factory.requests, [])
         self.assertEqual(self.store.puts, [])
 
@@ -255,6 +330,84 @@ class DispatchEntryTests(EntryCase):
         self.assertEqual((code, summary["reason"]), (2, "stale-slot-identity"))
         self.assertEqual(receipt["state"], "blocked")
         self.assertEqual(len(self.slot_puts()), 1)
+
+
+class PurposeSessionTests(EntryCase):
+    def test_enabled_workers_use_purpose_sessions_only_for_the_install_context(self):
+        workers = entry.build_workers(self.factory, enabled=True)
+        # Stage/observe never touch the install context: only their two roles.
+        self.assertEqual([request["role"] for request in self.factory.requests],
+                         [hp.SLOT_WRITER_ROLE, hp.APPROVAL_WRITER_ROLE])
+        latch = workers.latch
+        coordinator = workers.coordinator
+        rollback_store = workers.rollback_store
+        by_purpose = {dict(request["tags"]).get(entry.SESSION_TAG): request
+                      for request in self.factory.requests}
+        for purpose, block in ((GRANT_READER_PURPOSE, "host_pull_grant_reader"),
+                               (INTENT_PURPOSE, "host_pull_intent")):
+            reviewed = effective.DISPATCHER[block]
+            self.assertEqual(dict(by_purpose[purpose]["tags"]),
+                             reviewed["session_tags"])
+            self.assertEqual(by_purpose[purpose]["policy"],
+                             reviewed["session_policy"])
+        self.assertIs(coordinator.store.client,
+                      self.factory.purpose_clients[GRANT_READER_PURPOSE])
+        self.assertIs(coordinator.dossier.client,
+                      self.factory.purpose_clients[GRANT_READER_PURPOSE])
+        self.assertIs(rollback_store.client,
+                      self.factory.purpose_clients[GRANT_READER_PURPOSE])
+        self.assertIs(latch.client,
+                      self.factory.purpose_clients[INTENT_PURPOSE])
+        self.assertEqual(entry.GRANT_READER_PURPOSE, GRANT_READER_PURPOSE)
+        self.assertEqual(entry.INTENT_PURPOSE, INTENT_PURPOSE)
+        with self.assertRaises(entry.Blocked):
+            entry._purpose_block("missing-purpose")
+
+    def test_offline_install_context_makes_no_network_call(self):
+        calls = []
+
+        def factory(*args, **kwargs):
+            calls.append((args, kwargs))
+            raise AssertionError("offline mode must not assume a role")
+
+        workers = entry.build_workers(factory, enabled=False)
+        for client in (workers.slot.client, workers.approval.client,
+                       workers.latch.client,
+                       workers.coordinator.store.client,
+                       workers.coordinator.dossier.client,
+                       workers.rollback_store.client):
+            self.assertIsInstance(client, entry._OfflineClient)
+        self.assertEqual(calls, [])
+
+    def test_purpose_sessions_cannot_cross_their_scope(self):
+        dispatcher = effective.DISPATCHER
+        role, bucket = dispatcher["role_arn"], effective.BUCKET
+        latch_key = "observability/releases/production/dispatch-latch.json"
+        recovery_key = ("observability/releases/production/dispatch-closeout/"
+                        "recovery/" + "7" * 64 + "/claim.json")
+        slot = effective.SLOT_WRITER
+        slot_client = effective.PolicyS3(
+            self.store, role, dispatcher["inline_policy"], slot["inline_policy"],
+            slot["identity_fence_policy"], tags=slot["session_tags"],
+            session=slot["session_policy"])
+        with self.assertRaises(effective.AccessDenied):
+            slot_client.get_object(Bucket=bucket, Key=latch_key)
+        reader = dispatcher["host_pull_grant_reader"]
+        reader_client = effective.PolicyS3(
+            self.store, role, dispatcher["inline_policy"],
+            tags=reader["session_tags"], session=reader["session_policy"])
+        with self.assertRaises(effective.AccessDenied):
+            reader_client.put_object(Bucket=bucket, Key=latch_key, Body=b"{}",
+                                     IfMatch='"' + "a" * 32 + '"',
+                                     ServerSideEncryption="AES256")
+        intent = dispatcher["host_pull_intent"]
+        intent_client = effective.PolicyS3(
+            self.store, role, dispatcher["inline_policy"],
+            tags=intent["session_tags"], session=intent["session_policy"])
+        with self.assertRaises(effective.AccessDenied):
+            intent_client.get_object(Bucket=bucket, Key=recovery_key,
+                                     VersionId="version-1")
+        self.assertEqual(self.store.puts, [])
 
 
 class ObserveEntryTests(EntryCase):
@@ -286,7 +439,8 @@ class ObserveEntryTests(EntryCase):
         self.assertEqual(self.store.puts, [])
 
     def test_observe_rejects_an_ssm_sender(self):
-        slot, approval = entry.build_workers(self.factory, enabled=True)
+        workers = entry.build_workers(self.factory, enabled=True)
+        slot, approval = workers.slot, workers.approval
         with self.assertRaisesRegex(hp.Rejected, "ssm-not-allowed-on-host-pull"):
             entry.execute_observe(
                 profile="host-health", bundle=self.observe_bundle(),
@@ -308,6 +462,146 @@ class ObserveEntryTests(EntryCase):
         tags, policy = entry.slot_session_scope(hp.PROD_TARGET)
         self.assertEqual(dict(tags), effective.SLOT_WRITER["session_tags"])
         self.assertEqual(policy, effective.SLOT_WRITER["session_policy"])
+
+
+class InstallEntryTests(EntryCase):
+    def assert_install_blocked(self, summary, reason, *, puts_before):
+        self.assertEqual((summary["state"], summary["reason"]),
+                         ("blocked", reason))
+        self.assertEqual(self.store.puts, puts_before)
+
+    def test_install_bundle_is_closed(self):
+        valid = self.install_bundle()
+        for row in (
+                {**valid, "extra": 1},
+                {key: value for key, value in valid.items()
+                 if key != "install_pins"},
+                {key: value for key, value in valid.items() if key != "latch"},
+                {key: value for key, value in valid.items() if key != "case_pin"},
+                {**valid, "rollback": {"predecessor_correlation_id": "9" * 64,
+                                       "intake_version_id": "intake-version-1"}},
+                {**valid, "install_pins": {**base.INSTALL_PINS, "extra": 1}},
+                {**valid, "install_pins": {key: value for key, value in
+                                           base.INSTALL_PINS.items()
+                                           if key != "reserve_pins"}},
+                {**valid, "latch": {"row": base.LATCH["row"],
+                                    "etag": base.LATCH["etag"]}},
+                {**valid, "case_pin": {**valid["case_pin"], "extra": "1"}},
+                {**valid, "case_pin": {"correlation_id": "7" * 64}},
+                {**valid, "rollback": {"predecessor_correlation_id": "9" * 64}}):
+            with self.subTest(row=sorted(row)):
+                self.write_bundle(row)
+                code, receipt, summary = self.run_main(operation="install")
+                self.assertEqual((code, summary["reason"]), (2, "invalid-bundle"))
+                self.assertEqual(receipt["state"], "blocked")
+        self.assertEqual(self.factory.requests, [])
+        self.assertEqual(self.store.puts, [])
+
+    def test_install_requires_a_matching_ready_stage(self):
+        self.write_bundle(self.install_bundle())
+        code, receipt, summary = self.run_main(operation="install")
+        self.assertEqual(code, 2)
+        self.assertEqual(receipt["state"], "blocked")
+        self.assert_install_blocked(summary, "install-requires-staged-candidate",
+                                    puts_before=[])
+        # A ready stage for another candidate is not the install target.
+        self.stage()
+        before = list(self.store.puts)
+        self.write_bundle(self.install_bundle(
+            staging=dict(base.STAGING, composite_digest="8" * 64)))
+        code, receipt, summary = self.run_main(operation="install")
+        self.assertEqual(code, 2)
+        self.assert_install_blocked(summary, "install-requires-staged-candidate",
+                                    puts_before=before)
+
+    def test_install_with_a_mismatched_case_pin_blocks_unverified(self):
+        self.stage()
+        before = list(self.store.puts)
+        self.write_bundle(self.install_bundle(
+            case_pin={"correlation_id": "not-a-correlation",
+                      "claim_version_id": "claim-version-1",
+                      "claim_sha256": "8" * 64}))
+        code, receipt, summary = self.run_main(operation="install")
+        self.assertEqual(code, 2)
+        self.assertEqual(receipt["state"], "blocked")
+        self.assert_install_blocked(summary, "pull-reservation-proof-unverified",
+                                    puts_before=before)
+
+    def test_install_with_an_unreadable_case_pin_blocks_and_writes_nothing(self):
+        self.stage()
+        before = list(self.store.puts)
+        self.write_bundle(self.install_bundle())
+        code, receipt, summary = self.run_main(operation="install")
+        self.assertEqual(code, 2)
+        self.assertEqual(receipt["state"], "blocked")
+        # The pinned case claim is absent from the dossier: fail closed.
+        self.assert_install_blocked(summary, "recovery-pin-unverified",
+                                    puts_before=before)
+
+    def test_install_without_a_coordinator_requires_the_grant(self):
+        self.stage()
+        before = list(self.store.puts)
+        with self.assertRaisesRegex(hp.Rejected, "pull-reservation-proof-required"):
+            self.execute_install(coordinator=None)
+        self.assertEqual(self.store.puts, before)
+
+    def test_install_with_a_non_binding_rollback_grant_blocks(self):
+        self.stage()
+        before = list(self.store.puts)
+        self.write_bundle(self.install_bundle(grant="rollback"))
+        code, receipt, summary = self.run_main(operation="install")
+        self.assertEqual(code, 2)
+        self.assertEqual(receipt["state"], "blocked")
+        self.assert_install_blocked(summary, "pull-rollback-proof-unverified",
+                                    puts_before=before)
+
+    def test_install_rejects_an_ssm_sender(self):
+        with self.assertRaisesRegex(hp.Rejected, "ssm-not-allowed-on-host-pull"):
+            self.execute_install(send=lambda payload: base.COMMAND)
+        self.assertEqual(self.store.puts, [])
+
+    def test_install_projects_the_existing_dispatcher_context(self):
+        receipt_row = hp._receipt("dispatched", now=base.NOW)
+        with mock.patch.object(entry.hp, "dispatch_host_pull",
+                               return_value=receipt_row) as dispatch:
+            result = self.execute_install()
+        workers = self.install_workers
+        self.assertEqual(result, receipt_row)
+        kwargs = dispatch.call_args.kwargs
+        self.assertEqual(kwargs["operation_type"], hp.RELEASE_INSTALL)
+        self.assertEqual(kwargs["install_pins"], base.INSTALL_PINS)
+        self.assertEqual(kwargs["latch"], base.LATCH)
+        self.assertIs(kwargs["coordinator"], workers.coordinator)
+        self.assertIs(kwargs["intent_writer"], workers.latch)
+        self.assertEqual(kwargs["case_pin"], self.install_bundle()["case_pin"])
+        self.assertIsNone(kwargs["rollback_grant"])
+
+    def test_rollback_bundle_selects_the_rollback_store_and_no_case(self):
+        receipt_row = hp._receipt("dispatched", now=base.NOW)
+        with mock.patch.object(entry.hp, "dispatch_host_pull",
+                               return_value=receipt_row) as dispatch:
+            self.execute_install(bundle=self.install_bundle(grant="rollback"))
+        workers = self.install_workers
+        kwargs = dispatch.call_args.kwargs
+        self.assertIsNone(kwargs["coordinator"])
+        self.assertIsNone(kwargs["case_pin"])
+        self.assertIs(kwargs["rollback_grant"]["store"], workers.rollback_store)
+        self.assertEqual(kwargs["rollback_grant"]["predecessor_correlation_id"],
+                         "9" * 64)
+        self.assertEqual(kwargs["rollback_grant"]["intake_version_id"],
+                         "intake-version-1")
+
+    def test_tampered_install_receipt_with_ssm_fields_blocks(self):
+        for field, value in (("ssm_invoked", True), ("command_id", base.COMMAND),
+                             ("deployment_verified", True),
+                             ("execution_authorized", True)):
+            row = hp._receipt("dispatched", now=base.NOW)
+            row[field] = value
+            with mock.patch.object(entry.hp, "dispatch_host_pull",
+                                   return_value=row):
+                with self.assertRaisesRegex(entry.Blocked,
+                                            "invalid-dispatch-receipt"):
+                    self.execute_install()
 
 
 class ReconciliationTests(EntryCase):

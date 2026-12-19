@@ -387,5 +387,78 @@
         }
       ]
     }
+  },
+  "host_pull_grant_reader": {
+    "role_arn": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher",
+    "session_tags": {
+      "bakata:purpose": "release-pull-grant-reader"
+    },
+    "notes": "Read-only install-context session: the latch and closeout projections, the pinned history, recovery dossier and intake the grant proof reopens. Strictly a subset of inline_policy; no write is admitted and no IAM is created or widened.",
+    "session_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Action": "s3:GetObject",
+          "Resource": [
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/*.json"
+          ],
+          "Condition": {
+            "StringEquals": {"s3:ResourceAccount": "765761474007"}
+          }
+        },
+        {
+          "Effect": "Allow",
+          "Action": "s3:GetObjectVersion",
+          "Resource": [
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/recovery/*",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-history/*",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/requests/*.json"
+          ],
+          "Condition": {
+            "StringEquals": {"s3:ResourceAccount": "765761474007"}
+          }
+        }
+      ]
+    }
+  },
+  "host_pull_intent": {
+    "role_arn": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher",
+    "session_tags": {
+      "bakata:purpose": "release-pull-intent"
+    },
+    "notes": "Install intent session: reads the current latch and performs only the conditional SSE CAS CompareAndSwapLatch already allows. Strictly a subset of inline_policy; no new action, resource or role.",
+    "session_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Action": "s3:GetObject",
+          "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+          "Condition": {
+            "StringEquals": {"s3:ResourceAccount": "765761474007"}
+          }
+        },
+        {
+          "Effect": "Allow",
+          "Action": "s3:PutObject",
+          "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+          "Condition": {
+            "StringEquals": {
+              "s3:ResourceAccount": "765761474007",
+              "s3:x-amz-server-side-encryption": "AES256"
+            },
+            "Null": {
+              "s3:if-match": "false",
+              "s3:if-none-match": "true"
+            },
+            "StringNotEquals": {
+              "s3:if-match": "*"
+            }
+          }
+        }
+      ]
+    }
   }
 }
