@@ -510,7 +510,7 @@ class DocumentHygiene(unittest.TestCase):
             self.assertEqual(len(rows), 2, name)
             self.assertEqual(extra[0]["Effect"], "Allow")
             self.assertEqual(extra[0]["Action"], "sts:AssumeRole")
-            self.assertEqual(sorted(extra[0]["Condition"]["StringEquals"]["sts:RoleSessionName"]),
+            self.assertEqual(sorted([extra[0]["Condition"]["StringEquals"]["sts:RoleSessionName"]] if isinstance(extra[0]["Condition"]["StringEquals"]["sts:RoleSessionName"], str) else extra[0]["Condition"]["StringEquals"]["sts:RoleSessionName"]),
                              sessions)
             other = [r for r in rows if r is not extra[0]][0]
             self.assertEqual(other["Principal"],
