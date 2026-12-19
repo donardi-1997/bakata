@@ -67,8 +67,10 @@ class Fixture:
         (config / "roster.json").write_text("{}\n", encoding="utf-8")
         inbox = self.root / "var" / "lib" / "bakata" / "attest-inbox" / service / CID
         inbox.mkdir(parents=True)
-        for name in ("receipt", "evidence", "request"):
+        for name in ("receipt", "evidence"):
             (inbox / (name + ".json")).write_text("{}\n", encoding="utf-8")
+        (inbox / "request.json").write_text(
+            json.dumps({"correlation_id": CID}) + "\n", encoding="utf-8")
         self.outbox_dir = self.root / "var" / "lib" / "bakata" / "attest-outbox" / service
         self.outbox_dir.mkdir(parents=True)
         self.outbox = self.outbox_dir / (CID + ".json")
@@ -199,6 +201,45 @@ class EntryOutboxTests(unittest.TestCase):
             with self.assertRaises(entry.Refused) as caught:
                 entry.run("verifier", CID, base, modules={"verifier": fake})
             self.assertEqual(caught.exception.reason, "outbox-unavailable")
+            # Refused BEFORE signing: no custody commit can be burned.
+            self.assertEqual(fake.calls, [])
+
+    def test_taken_outbox_slot_refuses_before_signing(self):
+        with tempfile.TemporaryDirectory() as base:
+            fixture = Fixture(base)
+            fixture.outbox.write_text("taken\n", encoding="ascii")
+            fake = FakeService(signed("verifier"))
+            with self.assertRaises(entry.Refused) as caught:
+                entry.run("verifier", CID, base, modules={"verifier": fake})
+            self.assertEqual(caught.exception.reason, "result-exists")
+            self.assertEqual(fake.calls, [])
+            self.assertEqual(fixture.outbox.read_text(encoding="ascii"),
+                             "taken\n")
+
+    def test_signing_failure_releases_the_reservation(self):
+        class Exploding:
+            def main(self, argv, out=None):
+                raise RuntimeError("boom")
+
+        with tempfile.TemporaryDirectory() as base:
+            fixture = Fixture(base)
+            with self.assertRaises(RuntimeError):
+                entry.run("verifier", CID, base,
+                          modules={"verifier": Exploding()})
+            self.assertFalse(fixture.outbox.exists())
+
+    def test_request_correlation_must_match_the_instance(self):
+        with tempfile.TemporaryDirectory() as base:
+            fixture = Fixture(base)
+            (fixture.inbox() / "request.json").write_text(
+                json.dumps({"correlation_id": "other"}), encoding="utf-8")
+            fake = FakeService(signed("verifier"))
+            with self.assertRaises(entry.Refused) as caught:
+                entry.run("verifier", CID, base, modules={"verifier": fake})
+            self.assertEqual(caught.exception.reason,
+                             "correlation-id-mismatch")
+            self.assertEqual(fake.calls, [])
+            self.assertFalse(fixture.outbox.exists())
 
     def test_malformed_or_authorizing_results_are_refused(self):
         with tempfile.TemporaryDirectory() as base:

@@ -18,8 +18,6 @@
 [Unit]
 Description=Bakata attestor verifier one-shot (%i)
 Documentation=file:/opt/bakata-host-agent/README.md
-After=network-online.target
-Wants=network-online.target
 StartLimitIntervalSec=300
 StartLimitBurst=3
 

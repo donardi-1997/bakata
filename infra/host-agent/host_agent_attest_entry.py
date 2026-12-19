@@ -104,16 +104,29 @@ def _result(service, buffer):
     return row, raw
 
 
-def _write_once(path, line):
+def _check_request_binding(inbox, correlation_id):
+    try:
+        row = json.loads((inbox / "request.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise Refused("input-unavailable") from None
+    if type(row) is not dict or row.get("correlation_id") != correlation_id:
+        raise Refused("correlation-id-mismatch")
+
+
+def _reserve(path):
+    """Create the outbox file exclusively (empty reservation) and keep it."""
     flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL
              | getattr(os, "O_NOFOLLOW", 0)
              | getattr(os, "O_CLOEXEC", 0))
     try:
-        descriptor = os.open(str(path), flags, 0o600)
+        return os.open(str(path), flags, 0o600)
     except FileExistsError:
         raise Refused("result-exists") from None
     except OSError:
         raise Refused("outbox-unavailable") from None
+
+
+def _fill(descriptor, line):
     try:
         with os.fdopen(descriptor, "w", encoding="ascii") as stream:
             descriptor = -1
@@ -127,6 +140,13 @@ def _write_once(path, line):
             os.close(descriptor)
 
 
+def _release(path):
+    try:
+        os.unlink(str(path))
+    except OSError:
+        pass
+
+
 def run(service, correlation_id, root="/", *, modules=None):
     modules = SERVICES if modules is None else modules
     if service not in modules:
@@ -136,11 +156,29 @@ def run(service, correlation_id, root="/", *, modules=None):
         raise Refused("correlation-id-invalid")
     config, inbox, outbox = _layout(root, service, correlation_id)
     argv = _arguments(service, config, inbox)
-    buffer = io.StringIO()
-    code = modules[service].main(argv, out=buffer)
-    row, raw = _result(service, buffer)
-    if row["ok"] is True:
-        _write_once(outbox, raw)
+    _check_request_binding(inbox, correlation_id)
+    # Reserve the create-only outbox slot BEFORE signing: signing commits the
+    # replay key in custody, so an unwritable or taken slot must refuse first.
+    reservation = _reserve(outbox)
+    try:
+        buffer = io.StringIO()
+        code = modules[service].main(argv, out=buffer)
+        row, raw = _result(service, buffer)
+        if row["ok"] is True:
+            _fill(reservation, raw)
+            reservation = None
+        else:
+            os.close(reservation)
+            reservation = None
+            _release(outbox)
+    except BaseException:
+        if reservation is not None:
+            try:
+                os.close(reservation)
+            except OSError:
+                pass
+        _release(outbox)
+        raise
     sys.stdout.write(raw + "\n")
     return code if type(code) is int and code in (0, 2) else 2
 
