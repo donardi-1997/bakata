@@ -34,7 +34,11 @@ class OwnerSignHostApprovalTests(unittest.TestCase):
             operation=operation, approval=approval, private=self.private,
             key_id=self.key_id, **kwargs)
 
-    def prove(self, document, operation, **kwargs):
+    def prove(self, document, operation, install_pins=None, **kwargs):
+        # The proof reads the pins that were signed, never the raw request.
+        if install_pins is not None:
+            document = copy.deepcopy(document)
+            document["owner_act"]["payload"]["install"] = install_pins
         signer.prove(document, operation=operation,
                      registry_raw=self.registry, now=self.clock, **kwargs)
 
@@ -53,9 +57,10 @@ class OwnerSignHostApprovalTests(unittest.TestCase):
         self.prove(document, operation, install_pins=base.INSTALL_PINS)
         self.assertEqual(document["owner_act"]["payload"]["install"],
                          hp.install_approval_pins(base.INSTALL_PINS))
-        with self.assertRaises(hp.Rejected):
+        with self.assertRaises((hp.Rejected, ed.Invalid)):
             self.prove(document, operation,
-                       install_pins=dict(base.INSTALL_PINS, latch_generation=4))
+                       install_pins=dict(hp.install_approval_pins(
+                           base.INSTALL_PINS), latch_generation=4))
 
     def test_install_without_pins_and_stage_with_pins_are_refused(self):
         install = base.core(kind=hp.RELEASE_INSTALL, operation_id=base.INSTALL_OP,
@@ -107,6 +112,72 @@ class OwnerSignHostApprovalTests(unittest.TestCase):
         document = self.sign(operation, base.approval(operation))
         with self.assertRaises((hp.Rejected, envelope.Invalid)):
             self.prove(document, other)
+
+    def request_file(self, directory, operation, approval, **extra):
+        path = Path(directory) / "request.json"
+        path.write_text(json.dumps(dict(operation=operation, approval=approval,
+                                        **extra)), encoding="utf-8")
+        return path
+
+    def run_main(self, directory, *flags, answer="x", now=NOW, request=None):
+        import contextlib
+        import io
+        operation = base.core()
+        request = request or self.request_file(
+            directory, operation, base.approval(operation))
+        argv = ["--custody", directory, "--public", directory,
+                "--registry", str(Path(directory) / "reg"),
+                "--request", str(request),
+                "--output", str(Path(directory) / "out.json")]
+        argv += list(flags)
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(err):
+            code = signer.main(argv, now=now, ask=lambda _prompt: answer)
+        return code, err.getvalue()
+
+    def test_target_flag_must_match_the_environment(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            code, err = self.run_main(directory, "--target", "sandbox")
+            self.assertEqual(code, 2)
+            self.assertIn("target-flag-does-not-match-environment", err)
+
+    def test_window_closed_or_unconfirmed_or_existing_output_refuses(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            late = base.END + dt.timedelta(minutes=1)
+            code, err = self.run_main(directory, "--target", "prod", now=late)
+            self.assertIn("operation-window-not-open-now", err)
+            code, err = self.run_main(directory, "--target", "prod",
+                                      answer="wrong")
+            self.assertEqual((code, "not-confirmed" in err), (2, True))
+            (Path(directory) / "out.json").write_text("x")
+            code, err = self.run_main(directory, "--target", "prod")
+            self.assertIn("output-exists", err)
+
+    def test_trust_requires_its_anchor_and_bad_request_is_refused(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            code, err = self.run_main(directory, "--target", "prod",
+                                      "--trust", str(Path(directory) / "t"))
+            self.assertIn("trust-and-anchor-go-together", err)
+            bad = Path(directory) / "bad.json"
+            bad.write_text(json.dumps({"operation": {}, "approval": {},
+                                       "extra": 1}))
+            code, err = self.run_main(directory, "--target", "prod",
+                                      request=bad)
+            self.assertIn("invalid-request", err)
+            self.assertFalse((Path(directory) / "out.json").exists())
+
+    def test_summary_names_target_destination_and_pins(self):
+        operation = base.core(kind=hp.RELEASE_INSTALL, operation_id=base.INSTALL_OP,
+                              nonce=base.INSTALL_NONCE)
+        text = signer.summary(operation, base.approval(operation),
+                              hp.install_approval_pins(base.INSTALL_PINS))
+        for needle in ("PRODUCTION", hp.BUCKET, operation["operation_id"],
+                       signer.destination_for(operation), "latch_generation"):
+            self.assertIn(needle, text)
 
     def test_output_is_canonical_json(self):
         operation = base.core()
