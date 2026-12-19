@@ -85,7 +85,7 @@ FP=$(openssl x509 -in broker-client.pem -noout -fingerprint -sha256 | cut -d= -f
 test "$FP" = FC1C842FB6F31688A6F59B096295EEF18C16C8E6A9FB7E4058A515D52B5E827E
 echo "PASS leaf fingerprint $FP"
 
-test "$(openssl x509 -in broker-client.pem -noout -subject -nameopt RFC2253)" = 'subject=CN=bakata-host-agent-broker-bakata-prod-4gb'
+test "$(openssl x509 -in broker-client.pem -noout -subject -nameopt RFC2253)" = 'subject=OU=Host Agent Broker,O=Bakata,CN=bakata-host-agent-broker-bakata-prod-4gb'
 echo 'PASS CN'
 
 openssl x509 -in broker-client.pem -noout -ext basicConstraints
