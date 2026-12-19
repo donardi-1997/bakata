@@ -11,6 +11,7 @@ import zlib
 
 # Adds the Host Agent directory to sys.path for the offline test runner.
 import test_bci_host_agent_bucket_guards  # noqa: F401
+import test_bci_host_agent_ssm_meter_identity as sso_fixtures
 
 import host_agent_a12 as a12
 import host_agent_ssm_meter as meter
@@ -1516,9 +1517,152 @@ class DossierSyncTests(unittest.TestCase):
                 ).read_text(encoding="utf-8")
         for token in ("ActivationId", "172.26.6.183", "ssm.amazonaws.com",
                       "exempt", "userIdentity.type", "Unknown", "SELECTOR_ACTIVATION_S",
-                      "instrument-blind-first-restart", "await-selectors"):
+                      "instrument-blind-first-restart", "await-selectors",
+                      "onBehalfOf", "inScopeOf", "invalid-identity-on-behalf-of",
+                      "invalid-identity-in-scope-of", "invalid-identity-unknown-field"):
             with self.subTest(token=token):
                 self.assertIn(token, text)
+
+
+# ---------------------------------------------------------------------------
+# fix/a12-meter-identity: the operator is an IAM Identity Center (SSO) session.
+# Its events carry ``userIdentity.onBehalfOf``; the node's channel events carry
+# ``userIdentity.inScopeOf``. Real shapes (identifiers synthetic) live in
+# test_bci_host_agent_ssm_meter_identity.
+# ---------------------------------------------------------------------------
+SSO_ROLE_NAME = "AWSReservedSSO_Operator_0123456789abcdef"
+SSO_SESSION = "operator"
+SSO_CALLER = {"Arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/{SSO_ROLE_NAME}/{SSO_SESSION}",
+              "Account": ACCOUNT, "UserId": ROLE + ":" + SSO_SESSION}
+
+
+def sso_read(time, event_id, *, session=SSO_SESSION, on_behalf_of=True, node=NODE, **kwargs):
+    """``describe_read`` by an Identity Center session (``onBehalfOf`` as CloudTrail records it)."""
+    row = describe_read(time, event_id, role=SSO_ROLE_NAME, session=session, node=node, **kwargs)
+    inner = json.loads(row["CloudTrailEvent"])
+    if on_behalf_of is True:
+        on_behalf_of = {"userId": "01234567-89ab-4cde-8f01-23456789abcd",
+                        "identityStoreArn": f"arn:aws:identitystore::{ACCOUNT}:identitystore/d-0123456789",
+                        "identityCenterInstanceArn": "arn:aws:sso:::instance/ssoins-0123456789abcdef"}
+    if on_behalf_of is not False:
+        inner["userIdentity"]["onBehalfOf"] = on_behalf_of
+    return dict(row, CloudTrailEvent=json.dumps(inner))
+
+
+class SsoTransport(FullTransport):
+    def get_caller_identity(self, query):
+        return _rc(_bytes(SSO_CALLER))
+
+
+class OperatorSessionIdentityTests(unittest.TestCase):
+    SSO_OWN = a12.Caller(ACCOUNT, SSO_CALLER["Arn"], SSO_CALLER["UserId"])
+
+    def test_own_identity_center_reads_are_read_and_exempt_not_discarded(self):
+        rows = [sso_read("2026-12-17T12:05:00Z", "sso-1"),
+                sso_read("2026-12-17T12:06:00Z", "sso-2", node=None)]
+        _col, proof, result = verdict(SsoTransport(mgmt_pages={a12.SOURCES[0]: rows}))
+        self.assertEqual(proof.verdict, "PASS", proof.reason)
+        self.assertEqual((result["verdict"], result["stable"]), ("PASS", True), result)
+        source = result["exports"][1]["sources"][a12.SOURCES[0]]
+        self.assertEqual(source["counts"], dict(total=2, exempt=2, attributable=0,
+                                                unresolved=0, excluded=0))
+
+    def test_other_identity_center_sessions_are_still_classified(self):
+        for name, row, category in (
+                ("other-user-names-sandbox", sso_read("2026-12-17T12:05:00Z", "o-1",
+                                                      session="intruder"), "attributable"),
+                ("other-user-unfiltered", sso_read("2026-12-17T12:05:00Z", "o-2",
+                                                   session="intruder", node=None), "unresolved"),
+                ("same-role-other-account", sso_read("2026-12-17T12:05:00Z", "o-3",
+                                                     account=OTHER), "attributable"),
+                ("own-session-not-read-only", sso_read("2026-12-17T12:05:00Z", "o-4",
+                                                       read_only=False), "attributable"),
+                ("own-session-mutation", sso_read("2026-12-17T12:05:00Z", "o-5",
+                                                  name="SendCommand"), "attributable")):
+            with self.subTest(name=name):
+                result = verdict(SsoTransport(mgmt_pages={a12.SOURCES[0]: [row]}))[2]
+                counts = result["exports"][1]["sources"][a12.SOURCES[0]]["counts"]
+                self.assertEqual((result["verdict"], counts[category], counts["exempt"]),
+                                 ("FAIL", 1, 0))
+        # The exemption stays bound to the verified caller: the same row under another caller.
+        row = sso_read("2026-12-17T12:05:00Z", "o-6")
+        other = a12.Caller(ACCOUNT, f"arn:aws:sts::{ACCOUNT}:assumed-role/{SSO_ROLE_NAME}/someone",
+                           ROLE + ":someone")
+        self.assertEqual(classify(row, caller=other)[0], "attributable")
+        self.assertEqual(classify(row, caller=self.SSO_OWN)[0], "exempt")
+
+    def test_a_malformed_identity_member_aborts_with_its_reason_never_exempts(self):
+        bad = {"userId": "operator", "identityStoreArn": "x", "identityCenterInstanceArn": "y"}
+        for name, row, reason in (
+                ("invalid-on-behalf-of", sso_read("2026-12-17T12:05:00Z", "b-1", on_behalf_of=bad),
+                 "invalid-identity-on-behalf-of-user-id"),
+                ("not-an-object", sso_read("2026-12-17T12:05:00Z", "b-2", on_behalf_of="x"),
+                 "invalid-identity-on-behalf-of-shape")):
+            with self.subTest(name=name):
+                col = collector(SsoTransport(mgmt_pages={a12.SOURCES[0]: [row]}))
+                with self.assertRaises(meter.MeterError) as caught:
+                    col.collect()
+                self.assertEqual(str(caught.exception), reason)
+        # An unknown member is refused too, with its own reason.
+        row = sso_read("2026-12-17T12:05:00Z", "b-3")
+        inner = json.loads(row["CloudTrailEvent"])
+        inner["userIdentity"]["unexpected"] = "x"
+        row = dict(row, CloudTrailEvent=json.dumps(inner))
+        with self.assertRaises(meter.MeterError) as caught:
+            collector(SsoTransport(mgmt_pages={a12.SOURCES[0]: [row]})).collect()
+        self.assertEqual(str(caught.exception), "invalid-identity-unknown-field")
+
+    def test_await_selectors_reads_the_operators_own_sso_events_without_discarding_the_page(self):
+        def operator_event(name, event_id, when, *, read_only=True, **changes):
+            identity = sso_fixtures.sso_identity()
+            if "on_behalf_of" in changes:
+                identity["onBehalfOf"] = changes.pop("on_behalf_of")
+            return sso_fixtures.native_row(
+                identity, name=name, source="cloudtrail.amazonaws.com", event_id=event_id,
+                when=when, read_only=read_only)
+        reads = [operator_event("GetTrailStatus", f"aaaaaaaa-0000-4000-8000-00000000000{i}",
+                                f"2026-12-17T12:5{i}:00Z") for i in range(5)]
+        change = operator_event("PutEventSelectors", "bbbbbbbb-0000-4000-8000-000000000000",
+                                "2026-12-17T12:59:00Z", read_only=False)
+        waiter = AwaitSelectorActivationTests()
+        # Only reads by the SSO operator: the page is kept, nothing to wait for.
+        clock = _Clock("2026-12-17T13:00:00Z")
+        result = a12.await_selector_activation(
+            waiter.transport("2026-12-17T12:00:00Z", reads), QUERY, "bakata-sbx-c8-ssm-trail",
+            clock=clock, sleep=clock.sleep)
+        self.assertEqual((clock.slept, result["selectors_active_since"]),
+                         ([], "2026-12-17T12:10:00.000000Z"))
+        # A real mutation by the same SSO operator inside the lookback still restarts the count.
+        clock = _Clock("2026-12-17T13:00:00Z")
+        result = a12.await_selector_activation(
+            waiter.transport("2026-12-17T12:00:00Z", reads + [change]), QUERY,
+            "bakata-sbx-c8-ssm-trail", clock=clock, sleep=clock.sleep, timeout_s=900)
+        self.assertEqual(result["selectors_active_since"], "2026-12-17T13:09:00.000000Z")
+        # A malformed member aborts the wait with its precise reason.
+        broken = operator_event("GetTrail", "cccccccc-0000-4000-8000-000000000000",
+                                "2026-12-17T12:58:00Z", on_behalf_of={"userId": "x"})
+        clock = _Clock("2026-12-17T13:00:00Z")
+        with self.assertRaises(meter.MeterError) as caught:
+            a12.await_selector_activation(
+                waiter.transport("2026-12-17T12:00:00Z", [broken]), QUERY,
+                "bakata-sbx-c8-ssm-trail", clock=clock, sleep=clock.sleep)
+        self.assertEqual(str(caught.exception), "invalid-identity-on-behalf-of-shape")
+    def test_trail_records_with_in_scope_of_keep_attributing_to_the_sandbox(self):
+        def with_scope(record):
+            record["userIdentity"]["inScopeOf"] = {"issuerType": "AWS::SSM::ManagedInstance",
+                                                   "credentialsIssuedTo": NODE_ARN}
+            return record
+        objects = {
+            trail_key("20261217T1145Z"): trail_gz([
+                with_scope(data_record("CreateControlChannel", "2026-12-17T11:31:00Z", "dp-1")),
+                with_scope(data_record("OpenControlChannel", "2026-12-17T11:32:00Z", "dp-3")),
+                data_record("RequestManagedInstanceRoleToken", "2026-12-17T11:41:05Z", "dp-2")]),
+            trail_key("20261217T1235Z", "e5f6a7b8"): trail_gz([
+                with_scope(data_record("OpenControlChannel", "2026-12-17T12:31:00Z", "dq-1")),
+                data_record("RequestManagedInstanceRoleToken", "2026-12-17T12:31:05Z", "dq-2")])}
+        _col, proof, result = verdict(FullTransport(objects=objects))
+        self.assertEqual(proof.verdict, "PASS", proof.reason)
+        self.assertEqual(result["verdict"], "PASS", result)
 
 
 # ---------------------------------------------------------------------------

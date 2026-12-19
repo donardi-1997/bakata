@@ -242,8 +242,27 @@ _PROVIDER_ALIASES = (
 _ROLE_TYPES = ("AssumedRole", "WebIdentityUser")
 _ROLE_FIELDS = {"role", "roleArn", "roleId", "roleName", "sessionName"}
 _WEB_FIELDS = {"issuer", "subjectFromWebIdentityToken", *_PROVIDER_ALIASES}
-_IDENTITY_FIELDS = {"type", *_IDENTITY_TOKEN_FIELDS, "sessionContext", "invokedBy"}
+# ``onBehalfOf`` (IAM Identity Center sessions) and ``inScopeOf`` (credentials
+# issued to a hybrid managed node) are real CloudTrail members observed in
+# native LookupEvents/trail output. They are NOT identifying fields: they only
+# ever annotate a role session, so they are admitted ONLY after their closed
+# shape is validated by :func:`_identity_extension_reason`.
+_IDENTITY_EXTENSIONS = ("onBehalfOf", "inScopeOf")
+_IDENTITY_FIELDS = {"type", *_IDENTITY_TOKEN_FIELDS, "sessionContext", "invokedBy",
+                    *_IDENTITY_EXTENSIONS}
 _ACCOUNT12 = re.compile(r"[0-9]{12}")
+# Identity Center user id: a UUID (older instances prefix it with 10 hex + '-').
+_IDC_USER_ID = re.compile(
+    r"(?:[0-9a-f]{10}-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_IDENTITYSTORE_ARN = re.compile(
+    r"arn:(aws|aws-cn|aws-us-gov):identitystore::([0-9]{12}):identitystore/d-[0-9a-f]{10}")
+_IDC_INSTANCE_ARN = re.compile(
+    r"arn:(aws|aws-cn|aws-us-gov):sso:::instance/ssoins-[0-9a-f]{16}")
+_MANAGED_INSTANCE_ARN = re.compile(
+    r"arn:(aws|aws-cn|aws-us-gov):ssm:([a-z]{2}-[a-z]+-[0-9]+|us-gov-[a-z]+-[0-9]+)"
+    r":([0-9]{12}):managed-instance/(mi-[0-9a-f]{17})")
+# Closed set of ``inScopeOf.issuerType`` values seen in real events.
+_IN_SCOPE_ISSUER_TYPES = frozenset(("AWS::SSM::ManagedInstance",))
 _USER_UID = re.compile(r"AIDA[A-Z0-9]{17}")
 _ROLE_UID = re.compile(r"AROA[A-Z0-9]{17}")
 # Native assumed-role/web-identity principalId: the role unique id
@@ -369,6 +388,72 @@ def _provider_matches(value, issuer, actor_arn, *, arn_required=False):
             and value.removeprefix("https://") == authority)
 
 
+def _identity_extension_reason(identity):
+    """Precise reason when ``userIdentity`` carries an unadmitted member.
+
+    Returns ``None`` when every member is either a known identity field or a
+    validated extension. ``onBehalfOf`` must be exactly the Identity Center
+    triple ``{userId, identityStoreArn, identityCenterInstanceArn}`` on an
+    ``AssumedRole`` session, with native shapes and one partition. ``inScopeOf``
+    must be exactly ``{issuerType, credentialsIssuedTo}`` on an ``AssumedRole``
+    session: the issuer type is in a closed set and the credentials were issued
+    to the managed node that IS the session (``assumed-role/<role>/<mi-id>``),
+    in the session's own account and partition. Anything else -- including any
+    unknown member -- is refused with a constant reason (values are never echoed).
+    """
+    if type(identity) is not dict:
+        return "invalid-identity-shape"
+    if any(type(key) is not str for key in identity):
+        return "invalid-identity-unknown-field"
+    if set(identity) - _IDENTITY_FIELDS:
+        return "invalid-identity-unknown-field"
+    kind = identity.get("type")
+    actor = _parse_arn(identity.get("arn")) if "arn" in identity else None
+    if "onBehalfOf" in identity:
+        value = identity["onBehalfOf"]
+        if kind != "AssumedRole":
+            return "invalid-identity-on-behalf-of-type"
+        if type(value) is not dict or set(value) != {
+                "userId", "identityStoreArn", "identityCenterInstanceArn"}:
+            return "invalid-identity-on-behalf-of-shape"
+        user = value["userId"]
+        if not (type(user) is str and _IDC_USER_ID.fullmatch(user)):
+            return "invalid-identity-on-behalf-of-user-id"
+        store = value["identityStoreArn"]
+        store_match = (_IDENTITYSTORE_ARN.fullmatch(store) if type(store) is str else None)
+        if store_match is None:
+            return "invalid-identity-on-behalf-of-identity-store-arn"
+        instance = value["identityCenterInstanceArn"]
+        instance_match = (_IDC_INSTANCE_ARN.fullmatch(instance)
+                          if type(instance) is str else None)
+        if instance_match is None:
+            return "invalid-identity-on-behalf-of-instance-arn"
+        if actor is not None and not (
+                store_match.group(1) == instance_match.group(1) == actor["partition"]):
+            return "invalid-identity-on-behalf-of-partition"
+    if "inScopeOf" in identity:
+        value = identity["inScopeOf"]
+        if kind != "AssumedRole":
+            return "invalid-identity-in-scope-of-type"
+        if type(value) is not dict or set(value) != {"issuerType", "credentialsIssuedTo"}:
+            return "invalid-identity-in-scope-of-shape"
+        if type(value["issuerType"]) is not str \
+                or value["issuerType"] not in _IN_SCOPE_ISSUER_TYPES:
+            return "invalid-identity-in-scope-of-issuer-type"
+        issued = value["credentialsIssuedTo"]
+        match = _MANAGED_INSTANCE_ARN.fullmatch(issued) if type(issued) is str else None
+        if match is None:
+            return "invalid-identity-in-scope-of-credentials-issued-to"
+        partition, _region, account, node = match.groups()
+        segments = (_arn_resource_parts(actor, "sts", "assumed-role/")
+                    if actor is not None else None)
+        if (actor is None or not segments or len(segments) != 2
+                or partition != actor["partition"] or account != actor["account"]
+                or segments[1] != node):
+            return "invalid-identity-in-scope-of-session-mismatch"
+    return None
+
+
 def _identity_native_fields(identity):
     """Every identifying field present has its type's native shape.
 
@@ -380,7 +465,7 @@ def _identity_native_fields(identity):
     here and are left to their own validators.
     """
     kind = identity.get("type")
-    if (set(identity) - _IDENTITY_FIELDS
+    if (_identity_extension_reason(identity) is not None
             or (kind not in _ROLE_TYPES and _ROLE_FIELDS & identity.keys())
             or (kind != "WebIdentityUser" and _WEB_FIELDS & identity.keys())
             or (kind not in ("Root", "IAMUser", "FederatedUser") and "userName" in identity)):
@@ -904,6 +989,20 @@ def _event_attributable(row, *, region=None, window=None):
     return True
 
 
+def _attribution_failure_reason(row):
+    """Constant reason for an event that failed attribution.
+
+    Identity members the meter does not admit (or admits only in a validated
+    shape) get their own reason; every other failure keeps the generic one.
+    """
+    try:
+        inner = _strict_loads(row["CloudTrailEvent"])
+        reason = _identity_extension_reason(inner["userIdentity"])
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return "invalid-page-event-attribution"
+    return reason or "invalid-page-event-attribution"
+
+
 def parse_cloudtrail_page(raw, *, source=None, region=None, window=None):
     """Validate one exported CloudTrail page; return ``(events, token)``.
 
@@ -947,8 +1046,9 @@ def parse_cloudtrail_page(raw, *, source=None, region=None, window=None):
     if type(events) is not list or any(type(row) is not dict for row in events):
         raise MeterError("invalid-page-events")
     try:
-        if any(not _event_attributable(row, region=region, window=window) for row in events):
-            raise MeterError("invalid-page-event-attribution")
+        for row in events:
+            if not _event_attributable(row, region=region, window=window):
+                raise MeterError(_attribution_failure_reason(row))
     except (TypeError, OverflowError, RecursionError):
         raise MeterError("invalid-page-event-attribution") from None
     if source is not None and any(
