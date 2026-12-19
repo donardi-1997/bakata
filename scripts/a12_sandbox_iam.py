@@ -53,7 +53,7 @@ ROLES = {"poller": "bakata-sbx-c8-poller", "executor": "bakata-sbx-c8-executor",
          "slot-writer": "bakata-sbx-c8-slot-writer", "approval": "bakata-sbx-c8-approval"}
 APPLY_ROLE_ORDER = ("poller", "executor", "approval", "slot-writer")
 TRUST_ROLES = ("approval", "slot-writer")
-KNOWN_POLICY_NAMES = {"poller": "ReadSandboxSlotOnly", "slot-writer": "sandbox-slot-writer"}
+KNOWN_POLICY_NAMES = {"poller": "sandbox-slot-read", "slot-writer": "sandbox-slot-writer"}
 POLICY_FILES = {role: role + ".json" for role in ROLES}
 TRUST_FILES = {role: role + "-trust.json" for role in TRUST_ROLES}
 BUCKET_FILE = "bucket-policy.json"

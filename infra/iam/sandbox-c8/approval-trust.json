@@ -2,7 +2,7 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "AllowSandboxBroker",
+      "Sid": "OnlySandboxC8BrokerExactArn",
       "Effect": "Allow",
       "Principal": {
         "AWS": "arn:aws:iam::765761474007:role/bakata-sbx-c8-broker"
@@ -11,7 +11,12 @@
         "sts:AssumeRole",
         "sts:TagSession",
         "sts:SetSourceIdentity"
-      ]
+      ],
+      "Condition": {
+        "ArnEquals": {
+          "aws:PrincipalArn": "arn:aws:iam::765761474007:role/bakata-sbx-c8-broker"
+        }
+      }
     },
     {
       "Sid": "AllowOperatorSsoNamedPullSessions",

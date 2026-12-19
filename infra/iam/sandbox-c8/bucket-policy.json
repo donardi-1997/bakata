@@ -5,8 +5,11 @@
       "Sid": "DenyForeignAccountWriters",
       "Effect": "Deny",
       "Principal": "*",
-      "Action": "s3:PutObject",
-      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/*",
+      "Action": "s3:*",
+      "Resource": [
+        "arn:aws:s3:::bakata-sbx-c8-storage",
+        "arn:aws:s3:::bakata-sbx-c8-storage/*"
+      ],
       "Condition": {
         "StringNotEquals": {
           "aws:PrincipalAccount": "765761474007"
@@ -35,7 +38,9 @@
       "Action": [
         "s3:DeleteObject",
         "s3:DeleteObjectVersion",
-        "s3:PutBucketVersioning"
+        "s3:DeleteBucket",
+        "s3:PutBucketVersioning",
+        "s3:PutLifecycleConfiguration"
       ],
       "Resource": [
         "arn:aws:s3:::bakata-sbx-c8-storage",

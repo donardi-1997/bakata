@@ -229,7 +229,7 @@ def old_world():
         return {"Version": doc["Version"], "Statement": [doc["Statement"][0]]}
 
     return FakeAws(raw, {
-        "bakata-sbx-c8-poller": role(trust("approval-trust.json"), "ReadSandboxSlotOnly"),
+        "bakata-sbx-c8-poller": role(trust("approval-trust.json"), "sandbox-slot-read"),
         "bakata-sbx-c8-executor": role(trust("approval-trust.json"), "sandbox-executor"),
         "bakata-sbx-c8-approval": role(trust("approval-trust.json"), "sandbox-approval"),
         "bakata-sbx-c8-slot-writer": role(trust("slot-writer-trust.json"),
@@ -596,7 +596,7 @@ class ToolBehaviour(unittest.TestCase):
         self.assertIn("verified", out)
         # Overwrites the existing policy names (no new names, nothing removed).
         self.assertEqual(sorted(self.world.roles["bakata-sbx-c8-poller"]["policies"]),
-                         ["ReadSandboxSlotOnly"])
+                         ["sandbox-slot-read"])
         self.assertEqual(sorted(self.world.roles["bakata-sbx-c8-slot-writer"]["policies"]),
                          ["sandbox-slot-writer"])
 
