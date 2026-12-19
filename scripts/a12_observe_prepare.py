@@ -158,6 +158,13 @@ def _dispatch(args):
     workers = entry.build_workers(entry.boto3_session_factory(), enabled=True)
     now = dt.datetime.now(dt.timezone.utc)
     previous = workers.slot.read()
+    row = previous["row"] if previous else None
+    if (row and row.get("schema") == hp.SLOT_SCHEMA and row["state"] == "idle"
+            and row["sequence"] == args.sequence
+            and row["host_epoch"] == args.host_epoch):
+        print(json.dumps(hp.slot_summary(previous), sort_keys=True))
+        print("already idle at this identity; nothing written", file=sys.stderr)
+        return 0
     claim = workers.slot.write_state(
         "idle", previous=previous, host_epoch=args.host_epoch,
         sequence=args.sequence, now=now)

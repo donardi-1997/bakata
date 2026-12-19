@@ -206,10 +206,17 @@ class Window:
                 "systemctl start bakata-host-agent-signal@%s.path; "
                 "systemctl is-active bakata-host-agent-signal@%s.path"
                 % (INSTANCE, INSTANCE, INSTANCE)).strip())
-            self.mark("T_POLL", env.host(
-                "systemctl start bakata-host-agent-poller@%s.service; sleep 2; "
-                "systemctl is-active bakata-host-agent-poller@%s.service"
-                % (INSTANCE, INSTANCE)).strip())
+            polled = env.host(
+                "systemctl start bakata-host-agent-poller@%s.service; sleep 3; "
+                "systemctl is-active bakata-host-agent-poller@%s.service; true"
+                % (INSTANCE, INSTANCE)).strip()
+            self.mark("T_POLL", polled)
+            if polled.splitlines()[-1:] != ["active"]:
+                (env.evidence / "poller-start-failure.txt").write_text(env.host(
+                    "journalctl -u bakata-host-agent-poller@%s.service --no-pager "
+                    "-o short-iso | tail -n 60" % INSTANCE, check=False),
+                    encoding="utf-8")
+                raise Stop("poller-did-not-start")
             not_before = t_mask + dt.timedelta(seconds=SIGN_OFFSET)
             request = env.evidence / "request.json"
             env.local([sys.executable, "scripts/a12_observe_prepare.py", "request",
