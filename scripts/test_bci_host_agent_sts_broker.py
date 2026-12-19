@@ -1737,12 +1737,26 @@ class ClientInvariantTests(unittest.TestCase):
         # put valid pair back for read_managed_credentials_v2 negatives
         rewrite(target, original_ini)
         rewrite(sidecar, original_sidecar)
-        # expired managed pair: rejected locally (no socket), not unlinked
+        # H-1: an intact but expired pair is NOT a local dead end any
+        # more: it is never used and never unlinked, but the broker is
+        # asked for a new session (broker down => fail closed).
         row = json.loads(original_sidecar.decode())
         row["expires_at"] = (h.clock.now() - dt.timedelta(seconds=1)
                              ).isoformat()
         rewrite(sidecar, json.dumps(row, sort_keys=True).encode())
-        expect_no_socket(("credentials-expired",))
+        expired_calls = []
+
+        def broker_down(socket_path, frame):
+            expired_calls.append(frame)
+            raise client.BrokerClientError("broker-unavailable")
+
+        with clean_env():
+            with self.assertRaises(client.BrokerClientError) as caught:
+                client.ensure_slot_credentials(
+                    h.client_config("poller"), now=h.clock.now(),
+                    transport=broker_down)
+        self.assertEqual(caught.exception.code, "broker-unavailable")
+        self.assertEqual(len(expired_calls), 1)
         self.assertTrue(target.exists())
         self.assertTrue(sidecar.exists())
         rewrite(target, original_ini)
@@ -5739,6 +5753,372 @@ class PosixReviewCorrectionTests(unittest.TestCase):
         self.assertEqual(row["private"]["calls"], 0)
         self.assertIs(row["missing"]["ok"], True)
         self.assertEqual(row["missing"]["calls"], 1)
+
+
+class PollerRenewalH1Tests(unittest.TestCase):
+    """H-1: the poller session (900 s) renews on time and, once expired,
+    asks the broker for a NEW session instead of dying locally.
+
+    Everything runs on the injected ``TestClock`` shared by broker and
+    client; nothing sleeps and no network, AWS or real clock is used.
+    """
+
+    def _harness(self):
+        return Harness(self, fake_writer=False, validate_directories=False)
+
+    def _rotating(self, h):
+        """Each emission gets a distinct access key so sessions differ."""
+        counter = {"n": 0}
+        original = h.sts.assume_role
+
+        def assume_role(**kwargs):
+            counter["n"] += 1
+            h.sts.access_key_id = "ASIA-SESSION-%d" % counter["n"]
+            return original(**kwargs)
+
+        h.sts.assume_role = assume_role
+
+    def _transport(self, h, calls):
+        inner = h.transport("poller")
+
+        def wired(socket_path, frame):
+            calls.append(h.clock.now())
+            return inner(socket_path, frame)
+
+        return wired
+
+    def _ensure(self, h, transport, *, now=None):
+        with clean_env():
+            return client.ensure_slot_credentials(
+                h.client_config("poller"),
+                now=h.clock.now if now is None else now,
+                transport=transport)
+
+    def _pair_bytes(self, h):
+        target = Path(h.files["poller"]["slot"])
+        return (target.read_bytes(),
+                Path(str(target) + ".metadata.json").read_bytes())
+
+    def test_constants_match_broker_contract(self):
+        self.assertEqual(client.TTL_SECONDS, 900)
+        self.assertEqual(client.REFRESH_MARGIN_SECONDS, 120)
+        self.assertEqual(broker_mod.REFRESH_MARGIN_SECONDS, 120)
+        self.assertEqual(slot.CREDENTIAL_RETRY_CAP, 120)
+
+    def test_renewal_on_time_inside_margin_issues_new_session(self):
+        h = self._harness()
+        self._rotating(h)
+        calls = []
+        wire = self._transport(h, calls)
+        first = self._ensure(h, wire)
+        self.assertEqual(first["access_key_id"], "ASIA-SESSION-1")
+        self.assertEqual(client.slot_pair_state(
+            h.client_config("poller"), h.clock.now())[0], "fresh")
+        # 779 s: margin not open yet => idempotent replay, no new STS call.
+        h.clock.advance(779)
+        again = self._ensure(h, wire)
+        self.assertEqual(again["generation"], first["generation"])
+        self.assertEqual(len(h.sts.calls), 1)
+        self.assertEqual(client.slot_pair_state(
+            h.client_config("poller"), h.clock.now())[0], "fresh")
+        # 780 s: margin opens (expires - 120) => a new session on time.
+        h.clock.advance(1)
+        self.assertEqual(client.slot_pair_state(
+            h.client_config("poller"), h.clock.now())[0], "renew")
+        renewed = self._ensure(h, wire)
+        self.assertEqual(len(h.sts.calls), 2)
+        self.assertEqual(renewed["access_key_id"], "ASIA-SESSION-2")
+        self.assertGreater(renewed["expires_at"], first["expires_at"])
+        self.assertEqual((renewed["expires_at"] - h.clock.now()).total_seconds(),
+                         900)
+
+    def test_expired_pair_requests_new_session_and_never_serves_old(self):
+        h = self._harness()
+        self._rotating(h)
+        calls = []
+        wire = self._transport(h, calls)
+        first = self._ensure(h, wire)
+        old_files = self._pair_bytes(h)
+        # Skip the whole margin window: the poller missed every cycle.
+        h.clock.advance(901)
+        state, stale = client.slot_pair_state(
+            h.client_config("poller"), h.clock.now())
+        self.assertEqual(state, "expired")
+        self.assertEqual(stale["generation"], first["generation"])
+        before = len(calls)
+        fresh = self._ensure(h, wire)
+        # The expired pair DID reach the broker (H-1) exactly once and the
+        # caller got a different, still-valid session.
+        self.assertEqual(len(calls) - before, 1)
+        self.assertEqual(len(h.sts.calls), 2)
+        self.assertEqual(fresh["access_key_id"], "ASIA-SESSION-2")
+        self.assertNotEqual(fresh["generation"], first["generation"])
+        self.assertGreater(fresh["expires_at"], h.clock.now())
+        self.assertNotEqual(self._pair_bytes(h), old_files)
+
+    def test_expiry_boundary_is_inclusive_of_expired(self):
+        h = self._harness()
+        self._rotating(h)
+        calls = []
+        wire = self._transport(h, calls)
+        self._ensure(h, wire)
+        h.clock.advance(900)  # exactly at expiry: not usable any more
+        self.assertEqual(client.slot_pair_state(
+            h.client_config("poller"), h.clock.now())[0], "expired")
+        renewed = self._ensure(h, wire)
+        self.assertEqual(renewed["access_key_id"], "ASIA-SESSION-2")
+        self.assertEqual(len(h.sts.calls), 2)
+
+    def test_expired_pair_never_used_when_broker_unavailable(self):
+        h = self._harness()
+        self._rotating(h)
+        self._ensure(h, self._transport(h, []))
+        h.clock.advance(901)
+        before_files = self._pair_bytes(h)
+        down_calls = []
+
+        def down(socket_path, frame):
+            down_calls.append(frame)
+            raise client.BrokerClientError("broker-unavailable")
+
+        with self.assertRaises(client.BrokerClientError) as caught:
+            self._ensure(h, down)
+        self.assertEqual(caught.exception.code, "broker-unavailable")
+        # One attempt, no retry/re-execution, no unlink, no STS call and
+        # the stale pair was not returned to the caller.
+        self.assertEqual(len(down_calls), 1)
+        self.assertEqual(len(h.sts.calls), 1)
+        self.assertEqual(self._pair_bytes(h), before_files)
+
+    def test_replayed_old_response_for_expired_pair_is_rejected(self):
+        h = self._harness()
+        self._rotating(h)
+        captured = []
+        inner = h.transport("poller")
+
+        def capture(socket_path, frame):
+            raw = inner(socket_path, frame)
+            captured.append(raw)
+            return raw
+
+        self._ensure(h, capture)
+        h.clock.advance(901)
+        stale_reply = captured[0]
+
+        def replay_old(socket_path, frame):
+            return stale_reply
+
+        with self.assertRaises(client.BrokerClientError) as caught:
+            self._ensure(h, replay_old)
+        self.assertEqual(caught.exception.code, "credentials-expired")
+
+    def test_corrupt_expired_pair_still_rejected_before_socket(self):
+        h = self._harness()
+        self._ensure(h, self._transport(h, []))
+        target = Path(h.files["poller"]["slot"])
+        sidecar = Path(str(target) + ".metadata.json")
+        row = json.loads(sidecar.read_text(encoding="utf-8"))
+        row["generation"] = "0" * 64
+        sidecar.write_text(json.dumps(row, sort_keys=True), encoding="utf-8")
+        os.chmod(sidecar, 0o600)
+        h.clock.advance(901)
+        calls = []
+
+        def spy(socket_path, frame):
+            calls.append(frame)
+            raise AssertionError("socket contacted")
+
+        with self.assertRaises(client.BrokerClientError) as caught:
+            self._ensure(h, spy)
+        self.assertEqual(caught.exception.code, "credentials-invalid")
+        self.assertEqual(calls, [])
+
+    def test_future_dated_expired_state_cannot_be_forged(self):
+        # A pair whose expiry is NOT in the past must never be classified
+        # "expired" (and so skip validation) through the relaxed read.
+        h = self._harness()
+        self._ensure(h, self._transport(h, []))
+        config = h.client_config("poller")
+        with patch.object(
+                creds, "read_managed_credentials_v2",
+                side_effect=[creds.CredentialsError("credentials-expired"),
+                             {"expires_at": h.clock.now()
+                              + dt.timedelta(seconds=500),
+                              "generation": "1" * 64}]):
+            with self.assertRaises(client.BrokerClientError) as caught:
+                client.slot_pair_state(config, h.clock.now())
+        self.assertEqual(caught.exception.code, "credentials-invalid")
+
+    def test_broker_latency_before_and_after_issue(self):
+        h = self._harness()
+        self._rotating(h)
+        self._ensure(h, self._transport(h, []))
+        h.clock.advance(901)
+        inner = h.transport("poller")
+
+        def slow(socket_path, frame):
+            h.clock.advance(25)  # client waits before the broker answers
+            raw = inner(socket_path, frame)
+            h.clock.advance(20)  # and after it published the pair
+            return raw
+
+        fresh = self._ensure(h, slow)
+        self.assertEqual(fresh["access_key_id"], "ASIA-SESSION-2")
+        self.assertGreater(fresh["expires_at"], h.clock.now())
+        self.assertEqual(len(h.sts.calls), 2)
+        # Latency so large that the new session ends before the client
+        # finishes: no terna is returned, the caller fails closed.
+        h.clock.advance(901)
+        inner2 = h.transport("poller")
+
+        def stalled(socket_path, frame):
+            raw = inner2(socket_path, frame)
+            h.clock.advance(900)
+            return raw
+
+        with self.assertRaises(client.BrokerClientError) as caught:
+            self._ensure(h, stalled)
+        self.assertEqual(caught.exception.code, "credentials-expired")
+
+    def test_renewal_failure_fails_closed_without_reexecution(self):
+        # (behavior, first code, outcome of the next cycle). 403/400 are
+        # definitive denials: the next cycle recovers with a new session.
+        # 429/5xx/timeout are broker-side ``uncertain`` records: the
+        # broker (BROKER-D9/D11, pendiente Sol MAX) refuses to re-emit
+        # without reconciliation. That broker contract is NOT changed
+        # here; the test pins it so the client never papers over it.
+        matrix = (("403", "sts-denied", True),
+                  ("400", "sts-denied", True),
+                  ("429", "sts-uncertain", False),
+                  ("500", "sts-uncertain", False),
+                  ("timeout", "sts-uncertain", False))
+        for behavior, first_code, recovers in matrix:
+            with self.subTest(behavior=behavior):
+                h = self._harness()
+                self._rotating(h)
+                self._ensure(h, self._transport(h, []))
+                old_files = self._pair_bytes(h)
+                h.clock.advance(901)
+                h.sts.behavior = behavior
+                calls = []
+                with self.assertRaises(client.BrokerClientError) as caught:
+                    self._ensure(h, self._transport(h, calls))
+                self.assertEqual(caught.exception.code, first_code)
+                # One request to the broker, one STS attempt (no client
+                # retry loop); the expired pair is neither served nor
+                # deleted.
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(len(h.sts.calls), 2)
+                self.assertEqual(self._pair_bytes(h), old_files)
+                h.sts.behavior = "ok"
+                h.clock.advance(120)
+                if recovers:
+                    fresh = self._ensure(h, self._transport(h, calls))
+                    self.assertGreater(fresh["expires_at"], h.clock.now())
+                    self.assertNotEqual(self._pair_bytes(h), old_files)
+                    self.assertEqual(len(h.sts.calls), 3)
+                else:
+                    with self.assertRaises(client.BrokerClientError) as again:
+                        self._ensure(h, self._transport(h, calls))
+                    self.assertEqual(again.exception.code,
+                                     "operation-uncertain")
+                    self.assertEqual(len(h.sts.calls), 2)
+                    self.assertEqual(self._pair_bytes(h), old_files)
+
+    def test_credential_backoff_is_capped_below_session_lifetime(self):
+        top = lambda low, high: high  # noqa: E731
+        low = lambda low, high: low  # noqa: E731
+        delays = [slot.credential_backoff_delay(i, top) for i in range(12)]
+        self.assertEqual(delays[:4], [15, 30, 60, 120])
+        self.assertTrue(all(d <= 120 for d in delays))
+        self.assertTrue(all(slot.credential_backoff_delay(i, low) <= 120
+                            for i in range(12)))
+        # The generic curve is untouched (still reaches 900 s).
+        self.assertEqual(slot.backoff_delay(11, top), 900)
+
+    def test_poll_loops_use_bounded_backoff_only_for_credential_failures(self):
+        top = lambda low, high: high  # noqa: E731
+
+        def boom():
+            raise creds.CredentialsError("signer-failed")
+
+        sleeps = []
+
+        class Reader:
+            def read(self):
+                raise slot.SlotUnavailable("slot-unavailable")
+
+        results = slot.run_poll(
+            Reader(), lambda delivery: {}, cycles=10, before_cycle=boom,
+            sleeper=sleeps.append, rand=top)
+        self.assertEqual(len(results), 10)
+        self.assertLessEqual(max(sleeps), 120)
+        self.assertEqual(sleeps[:4], [15, 30, 60, 120])
+        # Slot-read unavailability keeps the generic curve.
+        sleeps.clear()
+        slot.run_poll(Reader(), lambda delivery: {}, cycles=10,
+                      sleeper=sleeps.append, rand=top)
+        self.assertEqual(max(sleeps), 900)
+        # The signal poller (the real systemd unit) follows the same rule.
+        sleeps.clear()
+
+        class Signaler:
+            def signal_once(self):
+                return {"state": "blocked", "signaled": False,
+                        "rearmed": False, "reason": "slot-unavailable"}
+
+        poll_signal_mod.run_poll_signal(
+            Signaler(), cycles=10, before_cycle=boom,
+            sleeper=sleeps.append, rand=top)
+        self.assertLessEqual(max(sleeps), 120)
+        sleeps.clear()
+        poll_signal_mod.run_poll_signal(
+            Signaler(), cycles=10, sleeper=sleeps.append, rand=top)
+        self.assertEqual(max(sleeps), 900)
+
+    def test_unbounded_blind_window_regression_timeline(self):
+        """Deterministic replay of the retry timeline (see docs).
+
+        Cycles follow the real backoff curve (rand = upper bound) with
+        the broker unreachable for the first 3 cycles after expiry. The
+        poller must probe the broker within 120 s of each failure and
+        obtain a new session on the first cycle after the broker returns.
+        """
+        h = self._harness()
+        self._rotating(h)
+        inner = h.transport("poller")
+        up = {"value": True}
+        probes = []
+
+        def wire(socket_path, frame):
+            probes.append(h.clock.now())
+            if not up["value"]:
+                raise client.BrokerClientError("broker-unavailable")
+            return inner(socket_path, frame)
+
+        self._ensure(h, wire)
+        h.clock.advance(901)
+        up["value"] = False
+        attempt = 0
+        gaps = []
+        recovered = None
+        for _cycle in range(8):
+            if _cycle == 3:
+                up["value"] = True
+            try:
+                recovered = self._ensure(h, wire)
+                break
+            except client.BrokerClientError:
+                delay = slot.credential_backoff_delay(
+                    attempt, lambda low, high: high)
+                attempt += 1
+                gaps.append(delay)
+                h.clock.advance(delay)
+        self.assertIsNotNone(recovered)
+        self.assertEqual(gaps, [15, 30, 60])
+        self.assertLessEqual(max(gaps), 120)
+        self.assertEqual(recovered["access_key_id"], "ASIA-SESSION-2")
+        self.assertGreater(recovered["expires_at"], h.clock.now())
 
 
 if __name__ == "__main__":

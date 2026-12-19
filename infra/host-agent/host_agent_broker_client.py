@@ -411,6 +411,43 @@ def _existing_pair_state(config, purpose):
     return (os.path.lexists(path), os.path.lexists(_meta_path(path)))
 
 
+def slot_pair_state(config, wall):
+    """Classify the managed slot pair against an injected wall clock.
+
+    Returns ``(state, snapshot)``:
+
+    * ``("fresh", snapshot)``: more than ``REFRESH_MARGIN_SECONDS`` left.
+    * ``("renew", snapshot)``: inside the refresh margin but still valid.
+    * ``("expired", snapshot)``: coherent pair whose expiry has passed.
+      The snapshot is only used to prove a later reply is a NEW session;
+      it is never returned to a caller and never used for SDK clients.
+
+    A corrupt, mismatched or ambiguous pair raises (fail closed, no
+    unlink); only the single ``credentials-expired`` code is relaxed, and
+    only after the same custody/schema/generation checks succeed with the
+    expiry window disabled and the expiry is confirmed to be in the past.
+    """
+    try:
+        snapshot = creds.read_managed_credentials_v2(
+            config, purpose="slot", role=config["role"], now=wall)
+    except creds.CredentialsError as exc:
+        if exc.code != "credentials-expired":
+            raise _reject(config, "slot", exc.code) from None
+        try:
+            snapshot = creds.read_managed_credentials_v2(
+                config, purpose="slot", role=config["role"], now=wall,
+                check_expiry=False)
+        except creds.CredentialsError as inner:
+            raise _reject(config, "slot", inner.code) from None
+        if snapshot["expires_at"] > wall:
+            raise BrokerClientError("credentials-invalid") from None
+        return "expired", snapshot
+    margin = dt.timedelta(seconds=REFRESH_MARGIN_SECONDS)
+    if snapshot["expires_at"] - wall <= margin:
+        return "renew", snapshot
+    return "fresh", snapshot
+
+
 def _clock_for(now):
     if callable(now):
         def read():
@@ -442,22 +479,22 @@ def _ensure(config, *, purpose_file, request, now=None, expected_role=None,
     clock = _clock_for(now)
     wall_pre = clock()
     request_kind = request["kind"]
+    stale_slot = None
     if purpose_file == "slot":
         cred_exists, meta_exists = _existing_pair_state(config, "slot")
         if cred_exists != meta_exists:
             raise BrokerClientError("credentials-invalid")
         if cred_exists:
-            # Local validation before any socket: a corrupt, mismatched,
-            # ambiguous or expired pair is rejected locally (never used and
-            # never unlinked by the client). A still-valid pair proceeds to
-            # the broker so broker-down fails closed and margin renewal is
-            # requested there.
-            try:
-                creds.read_managed_credentials_v2(
-                    config, purpose="slot", role=config["role"],
-                    now=wall_pre)
-            except creds.CredentialsError as exc:
-                raise _reject(config, "slot", exc.code) from None
+            # Local validation before any socket: a corrupt, mismatched or
+            # ambiguous pair is rejected locally (never used and never
+            # unlinked by the client). H-1: an INTACT but expired pair is
+            # no longer a dead end; it is never used, and a fresh session
+            # is requested from the broker (see ``slot_pair_state``). A
+            # still-valid pair proceeds to the broker so broker-down fails
+            # closed and margin renewal is requested there.
+            state, pair = slot_pair_state(config, wall_pre)
+            if state == "expired":
+                stale_slot = pair
     if purpose_file == "operation":
         cred_exists, meta_exists = _existing_pair_state(config, "operation")
         if cred_exists != meta_exists:
@@ -504,7 +541,7 @@ def _ensure(config, *, purpose_file, request, now=None, expected_role=None,
         raise BrokerClientError(row["error"])
     try:
         clock = _clock_for(now)
-        return _validate_ok_response(
+        snapshot = _validate_ok_response(
             row, config, request_kind=request_kind,
             operation_id=operation_id, slot_sha256=slot_sha256,
             clock=clock)
@@ -512,6 +549,14 @@ def _ensure(config, *, purpose_file, request, now=None, expected_role=None,
         if isinstance(exc, BrokerClientError):
             raise
         raise BrokerClientError(exc.code) from None
+    if stale_slot is not None:
+        # H-1: the previous (expired) pair must never be what we hand
+        # out; only a genuinely new session with a strictly later expiry
+        # counts (defense in depth: ``_validate_ok_response`` already
+        # rejects any pair whose expiry is not in the future).
+        if snapshot["expires_at"] <= stale_slot["expires_at"]:
+            raise BrokerClientError("credentials-expired")
+    return snapshot
 
 
 def ensure_slot_credentials(config_or_path, *, expected_role=None, now=None,

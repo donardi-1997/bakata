@@ -33,6 +33,7 @@ POLL_SECONDS = 120
 POLL_JITTER = 15
 BASE_BACKOFF = 15
 MAX_BACKOFF = 900
+CREDENTIAL_RETRY_CAP = 120
 ETAG = re.compile(r'"[0-9a-f]{32}"')
 
 
@@ -403,6 +404,18 @@ def backoff_delay(attempt, rand=random.uniform):
     return rand(step / 2, step)
 
 
+def credential_backoff_delay(attempt, rand=random.uniform):
+    """Backoff for a failed credential renewal (H-1): never above 120 s.
+
+    A broker-managed session lives 900 s and the broker only reissues
+    inside its 120 s margin or after expiry; a 900 s wait after a failed
+    renewal would leave the poller blind for a whole session lifetime.
+    The generic ``backoff_delay`` curve is unchanged for every other
+    failure; only credential-renewal failures use this bounded curve.
+    """
+    return min(backoff_delay(attempt, rand), CREDENTIAL_RETRY_CAP)
+
+
 def poll_once(reader):
     """One GET; returns a closed outcome instead of raising transport errors."""
     try:
@@ -456,7 +469,7 @@ def run_poll(reader, process, *, cycles=1, sleeper=time.sleep, rand=random.unifo
             except Exception:
                 results.append({"state": "unavailable",
                                 "reason": "credentials-unavailable"})
-                delay = backoff_delay(attempt, rand)
+                delay = credential_backoff_delay(attempt, rand)
                 attempt += 1
                 if cycles is None or completed < cycles:
                     sleeper(delay)
