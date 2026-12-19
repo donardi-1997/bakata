@@ -63,9 +63,10 @@ H=/var/lib/bakata/a12-held; C=/root/.aws/credentials
 if [ -e $H/credentials ]; then
   if [ -e $C ]; then echo "cred-conflict"; else mv $H/credentials $C; fi
 fi
+# Verify BEFORE the agent starts: on start it rotates the file on its own.
+if [ -f $H/credentials.sha256 ]; then (cd /; sha256sum -c $H/credentials.sha256 2>&1 | sed 's/^/sha /'); fi
 systemctl unmask amazon-ssm-agent; systemctl start amazon-ssm-agent; sleep 3
 echo "ssm active=$(systemctl is-active amazon-ssm-agent) enabled=$(systemctl is-enabled amazon-ssm-agent) cred_present=$([ -e $C ] && echo yes || echo no)"
-if [ -f $H/credentials.sha256 ]; then (cd /; sha256sum -c $H/credentials.sha256 2>&1 | sed 's/^/sha /'); fi
 """
 STOP = r"""
 systemctl stop %(units)s 2>&1
@@ -152,6 +153,8 @@ class Window:
             remaining = (moment - self.env.now()).total_seconds()
             if remaining <= 0:
                 return
+            if int(remaining) % 120 < 15:
+                print("%s waiting, %d s to go" % (self.env.now().isoformat(), remaining))
             self.env.sleep(min(remaining, 15))
 
     def preflight(self):
@@ -224,6 +227,7 @@ class Window:
                        "--not-before", not_before.isoformat(),
                        "--sequence", "2", "--output", str(request)])
             self.wait_until(not_before)
+            print("\a=== ACTION REQUIRED NOW: confirm and sign within %d minutes ===" % 14)
             signed = env.evidence / "signed-approval.json"
             sign(request, signed)
             self.mark("SIGNED", {"file": signed.name})

@@ -203,8 +203,12 @@ def _run(args, *, now, ask):
     print(summary(operation, approval, pins))
     if args.trust is None:
         print("  WARNING: Host trust floor (anchor/epoch/watermark) NOT checked")
-    if ask("type the first 12 characters of operation_id to continue: ") \
-            != operation["operation_id"][:12]:
+    expected = operation["operation_id"][:12]
+    for attempt in range(3):
+        if ask("type %s to continue (attempt %d/3): " % (expected, attempt + 1)
+               ).strip().lower() == expected:
+            break
+    else:
         raise Refused("not-confirmed")
     registry_raw = args.registry.read_bytes()
     published = key_ceremony.load_published(args.public)

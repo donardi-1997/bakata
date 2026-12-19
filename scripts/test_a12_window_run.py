@@ -174,6 +174,10 @@ class WindowRunTests(unittest.TestCase):
         self.assertFalse(any("systemctl stop amazon-ssm-agent" in s
                              for s in window.env.host_scripts))
 
+    def test_credentials_are_verified_before_the_agent_rotates_them(self):
+        self.assertLess(run.RESTORE.index("sha256sum -c"),
+                        run.RESTORE.index("systemctl start amazon-ssm-agent"))
+
     def test_install_unit_is_never_started(self):
         window, _ = self.window()
         window.run(sign=self.sign(window.env, []))
