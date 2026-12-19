@@ -182,3 +182,30 @@ instalación» a **instalados** (no activados); BC-7 no es «no verificado» sin
 Ninguna de estas piezas es necesaria para `ACT-SBX-UNITS`, `ACT-IAM-PROV` ni
 `ACT-IDENTITY-SMOKE`; sí lo son BC-1…BC-3 y BC-7 para A-12 de extremo a extremo
 (despacho, rollback y closeout).
+
+## 7. Adenda 2026-12-19: estado real de las unidades (el §3 no se modifica)
+
+El §3 («Unidades systemd y servicio del broker: Instalado **No**, Activado
+**No**; AE-1 pendiente») refleja el estado a 2026-12-18 y se conserva como
+registro. Lectura de solo lectura del sandbox el 2026-12-19T11:38Z:
+
+- Las **7 unidades** están **instaladas** desde 2026-12-18T22:33:11Z, con SHA-256
+  idéntico al del árbol del paquete (7 de 7), más el drop-in
+  `sts-broker.service.d/10-sandbox-target.conf`.
+- **Activas desde 2026-12-19:** `sts-broker.socket` 02:14:09Z,
+  `sts-broker.service` 02:14:10Z, `poller@sandbox.service` 02:14:12Z.
+  `signal@sandbox.path`, `executor@`, `stage@` e `install@` (`static`) siguen
+  `inactive`. Ninguna unidad está `enabled`.
+- Las filas «Trust anchor / Perfil … **No** activado» del §3 describen el
+  conjunto **PROD** (E-1, E-5). Lectura de solo lectura de AWS el 2026-12-19
+  (`rolesanywhere list-trust-anchors/list-profiles`, evidencia en
+  `l4-evidence\iv5-20261219T1137Z\ra-*.json`): el conjunto PROD
+  (`bakata-host-agent-broker` `9a2adb76-…`, perfil
+  `bakata-host-agent-broker-bakata-prod-4gb`) sigue **`enabled=false`**; el
+  conjunto **sandbox** (`bakata-sbx-c8-broker`: ancla `ae246e60-…`, perfil, 900 s)
+  está **`enabled=true`** desde el retry del 2026-12-19
+  (`docs/a12-3-closure-act.md`: sesión STS real de 900 s para
+  `bakata-sbx-c8-poller`) y **no se ha revertido**.
+- Sigue cierto: A-12 no se ha ejecutado y C8 no está acreditado.
+
+Conciliación completa: `docs/a12-4-readiness-and-t0.md` §4.

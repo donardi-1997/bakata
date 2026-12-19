@@ -136,3 +136,15 @@ CloudTrail `AssumeRole` de `dbda02f3-…`, y readback IAM/`simulate-principal-po
 | N abiertos aceptados explícitamente | ⟨N2 ☐ N3 ☐ N4 ☐ N5 ☐ N6 ☐ N7 ☐⟩ |
 | Fecha y hora UTC de la firma | ⟨YYYY-MM-DDThh:mm:ssZ⟩ |
 | Firma / huella de la firma | ⟨…⟩ |
+
+## 10. Adenda 2026-12-19T11:45Z (conciliación; el texto anterior no se modifica)
+
+Lectura de solo lectura al sandbox `ip-172-26-6-183` (11:38Z) y a AWS. Detalle y
+fuentes en `docs/a12-4-readiness-and-t0.md`.
+
+| Punto | Adenda |
+|---|---|
+| N8 (hashes de unidades) | **Cotejados:** las 7 unidades instaladas (2026-12-18T22:33:11Z) tienen SHA-256 idéntico al del árbol `/opt/bakata-host-agent/infra/host-agent/systemd/` (7 de 7). El texto «PROPOSAL, not installed» de `sts-broker.socket`, `sts-broker.service` y `stage@.service` es un literal del fichero de unidad, no un estado. Contenido del drop-in `10-sandbox-target.conf` (98 B) no leído |
+| §5 (estado de unidades) | **Sin cambios** a las 11:38Z: socket, broker y `poller@sandbox` `active` desde 02:14:09/10/12Z; `.path`, ejecutor, stage e install `inactive`; ninguna `enabled`; `amazon-ssm-agent` `active` desde 11:00:21Z. Sin unidades ni procesos de verifier/observer |
+| N1, N2, N4, N5, N6, N7 | **Reasignados por etapa**, sin cambiar criterios: N1 → ventana A12-4; N2 y N4 → lecturas previas; N5 y N6 → puertas previas (AE-S); N7 → firma (`docs/a12-final-signature-dossier.md`). Ver `a12-4-readiness-and-t0.md` §2 |
+| **N9 (nuevo)** | La renovación de sesión del poller **no está garantizada tras 900 s**: tras la última réplica (02:27:10Z, 4 s antes del margen de 120 s) el ciclo de 02:37:03Z devolvió `credentials-unavailable` sin tráfico del broker. Es coherente con `host_agent_broker_client.py:445-460` (par expirado rechazado localmente) y con el retroceso de 15–900 s de `host_agent_slot.py:33-36` ante `slot-unavailable`. Causa **no confirmada experimentalmente**. Afecta a A12-4 (`a12-4-readiness-and-t0.md` §5.1) y **no** modifica el dictamen propuesto del §8 (la emisión de 900 s sí se verificó) |

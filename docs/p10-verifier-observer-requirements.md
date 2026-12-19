@@ -5,6 +5,17 @@ documento no crea, instala, habilita ni arranca servicios, no toca el sandbox,
 no escribe claves ni pines y no concede ninguna autorización. Solo lee evidencia
 existente y propone el camino mínimo.
 
+> **Actualización 2026-12-19 (decisión del propietario): el §3 queda
+> DESCARTADO.** La sustitución de verifier y observer por firmantes humanos fuera
+> de línea **no** se adopta; se conserva C8-AMD-1 ratificado. La solución vigente
+> es la de servicios deterministas independientes, con claves separadas y
+> custodia fuera del host del ejecutor: ver
+> `docs/p10-independent-services-design.md` (resuelve R-2 y R-5 y fija las ocho
+> autorizaciones, §6) y `docs/a12-final-signature-dossier.md`. Los §1 (hechos E1–E9),
+> §2 (requisitos R-1…R-7, con los matices de la tabla de §0 del nuevo documento),
+> §5 y §6 siguen vigentes. Este texto original no se reescribe: se conserva como
+> registro.
+
 **Nombre `P-10`.** En `docs/broker-unit-and-a12-window.md` §1.2, *P-10* es la
 «revisión independiente del SHA integrado y del diff de IAM/bucket». Aquí
 *P-10* es el prerrequisito homónimo de la captura
@@ -50,7 +61,7 @@ captura, no ausencia del ancla (E4). No debe citarse como hallazgo.
 | R-6 | **Evidencia**: prueba de que registro, pines y firmantes funcionan juntos (reclamo válido pasa; registro antiguo, ancla caducada, clave revocada, propósito cruzado y secuencia repetida fallan) | Parcial | Hay vectores offline (`test_bci_host_agent_ed25519.py`) y la comprobación de §6; falta la prueba en sandbox con pines de Control reales (`host-agent-ed25519-custody.md`, paso 8 «Probar en sandbox») |
 | R-7 | **Formato de los pines**: el registro usa base64 URL-safe sin relleno y epoch; los pines esperan base64 estándar, ISO-8601 con zona y `revoked` booleano | Resuelto en offline | La conversión de §6 satisface `registry_matches_pins`; no se ejercitó `release_dual_approval._pinned_entry` con ellos |
 
-## 3. Solución mínima sin infraestructura nueva
+## 3. Solución mínima sin infraestructura nueva (DESCARTADA el 2026-12-19; registro histórico)
 
 Principio: **verifier y observer son roles de firma humanos fuera de línea, no
 servicios**. No se instala ninguna unidad, daemon, bucket, rol, cuenta ni host.
@@ -87,6 +98,11 @@ servicios**. No se instala ninguna unidad, daemon, bucket, rol, cuenta ni host.
    decisión con diseño y autorización propios (§4, punto 7).
 
 ## 4. Autorización adicional necesaria antes de activar cualquier servicio
+
+> Reformulada para el modelo de servicios, agrupada y justificada (ratificación
+> de diseño frente a mutación real) en `docs/p10-independent-services-design.md`
+> §6; la tabla siguiente se conserva como registro original. La fila 1 queda
+> decidida (servicio) y la fila 7 se activa.
 
 Ningún elemento de esta lista está concedido. Cada acto es un límite
 independiente; aprobar uno no aprueba otro, y un GO de sandbox no se traslada a

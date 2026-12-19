@@ -518,6 +518,45 @@ inicio de cualquier ejecución debe dejar ≥ 90 min tras `T_COUNT` (S-8). Un
 ensayo L4 autónomo **no sustituye** A-12 y su resultado **no cuenta** como
 evidencia de A-12.
 
+### 8.1 Desviaciones observadas en la ejecución L4 (run4, 2026-12-19)
+
+Registro de lo ocurrido; **no modifica ningún criterio de §6/§7** ni rebaja
+umbrales. Evidencia fuera de Git en `%TEMP%\opencode\l4-evidence\` (`run4/`,
+manifiesto `run4-evidence-manifest.sha256`). Colector: `3ad63a1c`. Resultado de
+run4: L4-a…L4-e en PASS. Reconstruido de los ficheros de evidencia; donde la
+causa raíz no consta en ellos se indica.
+
+| # | Desviación | Qué ocurrió | Por qué no flexibiliza un criterio | Efecto en A12-4 |
+|---|---|---|---|---|
+| D-1 | `T_MASK` en segundo entero | `LookupEvents` resuelve a segundos. `T_MASK` real = `04:46:47.907523Z`; la consulta del colector usó `start = 04:46:48.000000Z` (redondeo **hacia arriba**, ventana más corta). La ejecución con el `T_MASK` fraccionario (`run4/L4c-collector-result-strict-tmask-04-46-47.907523.json`) devolvió `FAIL` (`invalid-page-event-attribution`) y **se conserva como evidencia**; no se borró ni se reinterpretó | `T_CLOSE − T_MASK` real = 1300,0 s > 900 s; el redondeo no recorta la espera medida y el intervalo contado `[T_MASK, T_CLOSE]` queda **contenido** en el consultado (el límite superior `05:08:27.918150Z` no se redondeó). Los criterios L4-4/L4-5 se evalúan sobre los marcadores reales | La ventana A12-4 debe fijar `T_MASK` y `T_CLOSE` con redondeo explícito en el acta (inicio ↑, fin sin ampliar) y conservar toda ejecución `FAIL` del colector |
+| D-2 | Normalización de decimales (Python 3.10) | El agente emite `last_log` con fracciones de segundo recortadas (p. ej. `…40.4068Z`). Python 3.10.6 (`datetime.fromisoformat`) no admite 4 dígitos fraccionarios (se comprobó: `ERR Invalid isoformat string`). Se rellenó a 6 dígitos (`…40.406800Z`) en `agent-state.json` | Se **preservó el original** (`agent-state.original-unpadded.json`, SHA-256 `056a0baf…3f36`) junto al normalizado (`agent-state.json`, `ee39e2fd…3289`); difieren solo en 73 valores de `last_log` (146 líneas) y el `raw_sha256` de cada muestra sigue apuntando al crudo. Misma instantánea, mismos 73 muestreos, `max_gap_s = 120` | En la ventana: el normalizador debe ser determinista, hacerse **antes** de `prove_instrument` y archivar ambos ficheros con su hash; el colector en 3.10 requiere 3 o 6 dígitos |
+| D-3 | Primer intento abortado | Antes de run4 hubo intentos que no completaron L4-d: `retry` (calibración sin parar el agente; `data_names_pre/post: FAIL MeterError: unexpected-trail-record`, 02:36–03:09Z) y `run3` (sin registro del orquestador L4-d; ficheros de depuración `dbg_attrib.py`/`dbg2.py`; retirada completa a 03:47Z). Causa raíz de `run3` **no consta** en la evidencia más allá de la depuración de la atribución de eventos | Un FAIL no se convirtió en PASS por repetir: cada intento se retiró (V-1…V-6) y run4 es un **acto nuevo** con trail, activación y muestreo propios; los resultados de `retry`/`run3` se conservan y no se mezclan con run4 (`broker-unit…` §4.3 punto 6) | Ningún dato de `retry`/`run3` cuenta como evidencia. Todo intento previo de la ventana se archiva y declara |
+
+**Consecuencia para A12-4 (verificada en vivo el 2026-12-19):** L4-e retiró por
+completo el instrumento (`describe-trails` = `[]`, rol `bakata-sbx-c8-ssm` →
+`NoSuchEntity`, único nodo SSM = PROD, agente `.deb` purgado). La ventana A12-4
+no puede abrirse sobre la evidencia de L4: exige recrear rol, registro y trail
+(L4-a…L4-c, cada uno con su propia autorización, §9) y **repetir
+`prove_instrument` dentro de la ventana** (P-4). L4 acredita el método, no el
+estado actual.
+
+### 8.2 IV-5 completada sobre el nodo registrado (2026-12-19T11:37–11:39Z)
+
+La lectura original de IV-5 (`L4a-iv5.txt`, ≈02:24Z, **previa** al registro) se
+conserva sin cambios. Se repitió, solo lectura (`get/list/describe`), sobre el
+nodo `mi-07ab148bcec2eab4d` ya registrado: **PASS**. Asociaciones (incluidas las
+efectivas del nodo), ventanas de mantenimiento, Quick Setup, grupos y estado de
+parches, sincronizaciones de datos, órdenes/sesiones/automatizaciones del nodo
+y cumplimiento: todos `[]`; Default Host Management `$None`; nivel `standard`;
+las 18 líneas base de parches son **gestionadas por AWS** (ninguna propia) y no
+se aplican sin asociación, ventana u orden; la única regla EventBridge es la de
+ECS; el rol `bakata-sbx-c8-ssm` tiene 0 políticas gestionadas. Tabla,
+precisiones y evidencia (`iv5-20261219T1137Z\`, `SHA256SUMS`
+`01f2feb3…c671`) en `docs/a12-4-readiness-and-t0.md` §3. **Debe repetirse antes
+de `T_MASK` y nunca dentro de `[T_MASK, T_CLOSE]`**: el colector clasifica toda
+llamada de gestión SSM como `unresolved` (`retry-classify-check.txt`). No cambia
+ningún criterio de §6/§7.
+
 ## 9. Autorización de EJECUCIÓN de L4 (NO CONCEDIDA)
 
 Cada sub-acto es un límite independiente, con su propio registro. Aprobar uno no
