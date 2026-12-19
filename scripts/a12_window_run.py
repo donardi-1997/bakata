@@ -134,6 +134,37 @@ class Env:
         return (run.stdout or "") if not interactive else ""
 
 
+def _json_lines(text):
+    for line in text.splitlines():
+        start = line.find("{")
+        if start < 0:
+            continue
+        try:
+            row = json.loads(line[start:])
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            yield row
+
+
+def executor_outcome(journal):
+    """Last structured executor outcome (state/reason/executed/receipt)."""
+    rows = [r for r in _json_lines(journal) if "state" in r]
+    if not rows:
+        return {"state": None, "reason": "no-structured-outcome"}
+    row = rows[-1]
+    return {"state": row.get("state"), "reason": row.get("reason"),
+            "executed": row.get("executed"),
+            "receipt": bool(row.get("receipt")),
+            "sequence": row.get("sequence")}
+
+
+def poller_outcomes(journal):
+    return [{"state": r.get("state"), "sequence": r.get("sequence"),
+             "signaled": r.get("signaled"), "rearmed": r.get("rearmed")}
+            for r in _json_lines(journal) if "signaled" in r]
+
+
 class Window:
     def __init__(self, env):
         self.env, self.marks = env, {}
@@ -268,28 +299,31 @@ class Window:
                 "journalctl -u bakata-host-agent-executor@%s.service "
                 "--since '%s' --no-pager -o short-iso | tail -n 80"
                 % (INSTANCE, since.replace("+00:00", "Z")), check=False)
-            if re.search(r"succeeded|Deactivated successfully", journal):
+            if "Deactivated successfully" in journal or "Failed with result" in journal:
                 done = True
                 break
             env.sleep(10)
         (env.evidence / "executor-journal.txt").write_text(journal, encoding="utf-8")
+        outcome = executor_outcome(journal)
         self.mark("T_OBS", {"executor_finished_after_flow": done,
-                            "journal_lines": len(journal.splitlines())})
+                            "journal_lines": len(journal.splitlines()),
+                            "outcome": outcome})
         versions = env.local(
             ["aws", "s3api", "list-object-versions", "--bucket",
              "bakata-sbx-c8-storage", "--prefix",
              "observability/host-agent/bakata-sbx-c8-sandbox/", "--query",
              "Versions[].[Key,VersionId,LastModified,Size]", "--output", "json"])
         (env.evidence / "s3-versions.json").write_text(versions, encoding="utf-8")
+        if not done or outcome.get("state") != "succeeded":
+            # No point holding the window open for a second cycle.
+            raise Stop("executor-outcome-%s-%s" % (
+                outcome.get("state"), outcome.get("reason")))
         env.sleep(180)
         poller = env.host("journalctl -u bakata-host-agent-poller@%s.service "
                           "--no-pager -o short-iso | tail -n 200" % INSTANCE,
                           check=False)
         (env.evidence / "poller-journal.txt").write_text(poller, encoding="utf-8")
-        self.mark("T_SECOND", {"signal_already_consumed":
-                               "signal-already-consumed" in poller})
-        if not done:
-            raise Stop("executor-did-not-finish")
+        self.mark("T_SECOND", {"poller_tail": poller_outcomes(poller)[-3:]})
 
     def close_and_restore(self):
         env = self.env

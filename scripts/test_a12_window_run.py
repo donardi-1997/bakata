@@ -23,6 +23,8 @@ class FakeEnv:
         self.calls, self.host_scripts = [], []
         self.mask_ok, self.dispatch = mask_ok, dispatch
         self.restore_failures = restore_failures
+        self.executor_row = {"state": "succeeded", "executed": True,
+                             "reason": None, "receipt": {"version_id": "v"}}
         self.stop_state = "inactive"
         self.restore_output = ("ssm active=active enabled=enabled cred_present=yes\n"
                                "sha /root/.aws/credentials: OK")
@@ -51,9 +53,12 @@ class FakeEnv:
             return ("System time     : 0.000001 seconds fast of NTP time\n"
                     "ssm=active\nfiles=ok\n")
         if "journalctl" in script and "executor" in script:
-            return "Dec 19 succeeded\n"
+            return ("Dec 19 systemd[1]: Starting x\n"
+                    "Dec 19 python3[1]: " + json.dumps(self.executor_row) + "\n"
+                    "Dec 19 systemd[1]: x: Deactivated successfully.\n")
         if "journalctl" in script:
-            return "skipped signal-already-consumed\n"
+            return ('Dec 19 python3[2]: {"state": "ready", "sequence": 2, '
+                    '"signaled": false, "rearmed": false}\n')
         return "active"
 
     def local(self, argv, *, interactive=False, check=True):
@@ -96,6 +101,25 @@ class WindowRunTests(unittest.TestCase):
         self.assertGreaterEqual((flow - t_mask).total_seconds(), 901)
         self.assertGreaterEqual((times[0] - t_mask).total_seconds(),
                                 run.SIGN_OFFSET)
+
+    def test_blocked_executor_outcome_stops_early_and_still_restores(self):
+        window, _ = self.window()
+        window.env.executor_row = {"state": "blocked", "executed": False,
+                                   "reason": "claim-not-owned", "receipt": None}
+        with self.assertRaises(run.Stop) as ctx:
+            window.run(sign=self.sign(window.env, []))
+        self.assertIn("claim-not-owned", str(ctx.exception))
+        self.assertNotIn("T_SECOND", window.marks)
+        self.assertIn("T_RESTORE", window.marks)
+
+    def test_succeeded_outcome_is_recorded_with_the_receipt_flag(self):
+        window, _ = self.window()
+        window.run(sign=self.sign(window.env, []))
+        marks = [json.loads(line) for line in
+                 (window.env.evidence / "marks.jsonl").read_text().splitlines()]
+        obs = next(m for m in marks if m["mark"] == "T_OBS")["value"]
+        self.assertEqual(obs["outcome"]["state"], "succeeded")
+        self.assertTrue(obs["outcome"]["receipt"])
 
     def test_mask_failure_still_restores_and_never_publishes(self):
         window, _ = self.window(mask_ok=False)
