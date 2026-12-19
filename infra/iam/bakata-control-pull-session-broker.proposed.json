@@ -43,6 +43,26 @@
             "sts:TransitiveTagKeys": "true"
           }
         }
+      },
+      {
+        "Sid": "IssueOnlyTaggedCloseoutSessionsFromExactFunction",
+        "Effect": "Allow",
+        "Action": ["sts:AssumeRole", "sts:TagSession"],
+        "Resource": "arn:aws:iam::765761474007:role/BakataControlProductionCloseout",
+        "Condition": {
+          "ArnEquals": {
+            "lambda:SourceFunctionArn": "arn:aws:lambda:us-east-1:765761474007:function:bakata-control-pull-session-broker"
+          },
+          "ForAllValues:StringEquals": {
+            "aws:TagKeys": ["bakata:purpose"]
+          },
+          "StringEquals": {
+            "aws:RequestTag/bakata:purpose": "release-pull-closeout"
+          },
+          "Null": {
+            "sts:TransitiveTagKeys": "true"
+          }
+        }
       }
     ]
   },

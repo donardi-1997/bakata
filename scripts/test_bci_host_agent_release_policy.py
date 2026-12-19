@@ -356,6 +356,27 @@ class ReleasePolicyTests(unittest.TestCase):
             self.assertEqual(decision(*identities, action="sts:AssumeRole", resource=role,
                                       context=context), "explicitDeny")
 
+    def test_control_broker_is_the_only_issuer_of_tagged_closeout_sessions(self):
+        role = CLOSEOUT["role_arn"]
+        trust = CLOSEOUT["trust_policy"]
+        issuer = PULL_BROKER["inline_policy"]
+        context = {"aws:PrincipalArn": PULL_BROKER["role_arn"],
+                   "lambda:SourceFunctionArn": PULL_BROKER["function_arn"],
+                   "aws:TagKeys": ["bakata:purpose"],
+                   "aws:RequestTag/bakata:purpose": "release-pull-closeout"}
+        for action in ("sts:AssumeRole", "sts:TagSession"):
+            request = dict(action=action, resource=role)
+            self.assertEqual(decision(trust, context=context, **request), "allowed")
+            self.assertEqual(decision(issuer, context=context, **request), "allowed")
+            for changes in ({"aws:TagKeys": ["bakata:purpose", "other"]},
+                            {"aws:RequestTag/bakata:purpose": "wrong"},
+                            {"sts:TransitiveTagKeys": ["bakata:purpose"]}):
+                spoofed = dict(context, **changes)
+                self.assertEqual(decision(trust, context=spoofed, **request), "implicitDeny")
+                self.assertEqual(decision(issuer, context=spoofed, **request), "implicitDeny")
+            self.assertEqual(decision(issuer, context=dict(
+                context, **{"lambda:SourceFunctionArn": "wrong"}), **request), "implicitDeny")
+
     def test_closeout_can_read_only_pinned_pull_inputs_and_list_receipt_versions(self):
         policy = CLOSEOUT["inline_policy"]
         context = s3_context(CLOSEOUT["role_arn"])
