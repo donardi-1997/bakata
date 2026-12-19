@@ -37,3 +37,24 @@ Entorno: sandbox `bakata-sbx-c8-sandbox` (`ubuntu@3.89.147.155`). Candidato de c
 Titular: Ardi. Propietario: ⟨nombre⟩. ¿Titular = propietario?: ⟨sí/no⟩. **Suplente: NO DESIGNADO; el requisito de suplente NO se declara cumplido por esta acta.** Límites: no cubre PROD, no acredita el canal pull ni el rollback pull fuera de lo medido en el ensayo. Desviaciones declaradas: (a) sin suplente; (b) clave persistente con custodia ⟨…⟩; (c) firma en dos capacidades ⟨sí/no⟩; (d) `cloudtrail:LookupEvents` sin restricción por recurso (R-B). Cierre: regla de firewall restaurada y verificada ⟨sí/no⟩.
 
 Firma del titular: ⟨…⟩  Firma del propietario: ⟨…⟩  Revisión independiente: ⟨nombre / «NO DISPONIBLE»⟩.
+
+## Evidencia A12-4 por la ruta pull real (sandbox, ventana `obs8`, 2026-12-19)
+
+Evidencia retenida fuera de Git: `D:\Bakata-Evidence\a12-4-20261219-obs8\` (`marks.jsonl`, `executor-journal.txt`, `poller-journal*.txt`, `s3-versions.json`, `signed-approval.json`, `request.json`). Intentos previos `obs1`–`obs7` abortaron o fallaron por defectos de entorno corregidos uno a uno (ver `odd/tasks/mvp-technical-blockers.md` T25); su evidencia se conserva en los directorios `obs1`–`obs7`.
+
+| Fila | Estado | Evidencia |
+|---|---|---|
+| A12-1 SSM `inactive`+`masked` toda la ventana | **PASS (host)** | `T_MASK` 23:21:59Z → `T_CLOSE` 23:49:16Z; `T_MASKED`: `ssm active=inactive enabled=masked cred_present=no`; lecturas negativas de poller y ejecutor `PASS`; restauración con `sha256sum -c` OK y SSM `active/enabled` |
+| A12-2 ventana >900 s | **PASS** | 27 min 17 s con SSM enmascarado |
+| A12-3 ≥2 ciclos del poller | **PASS** | 12 ciclos `idle` seq 9 (23:22:13Z–23:43:55Z, uno cada ~2 min), más allá del TTL de sesión (900 s): renovación H-1 funcionando |
+| A12-4 ruta firmada y publicada | **PASS** | firma del propietario `owner-authorization-1-e431a1ee26ae` (operation `a0a200aa…2710`, seq 10, `observe/host-health`), aprobación `AgdOwZS9…` publicada 23:45:46Z, slot `ready` `jBiGa.e9…` |
+| A12-5 claim/recibo/ejecución ≤180 s | **PASS** | `ready` 23:45:46Z → poller `signaled=true` 23:45:58Z → claim `J6sa157q…` 23:46:07Z (≈21 s); 1 claim y 1 recibo `f01qSIQU…` (`state=succeeded`, `executed=true`, `observation.profile=host-health`); ejecutor `Deactivated successfully` |
+| A12-5 sin replay / segundo ciclo | **PASS** | poller 23:47:50Z: `ready` seq 10 `signaled=false`, `rearmed=false` (operación consumida, no se reactiva) |
+| A12-6 conteo CloudTrail formal (`host_agent_a12.py`) | **PENDIENTE** | requiere `agent-state` muestreado durante la ventana y controles positivos pre/post que el runner de `obs8` no recogió; no se reconstruye a posteriori. Muestreador en desarrollo; se repite en una ventana posterior |
+| A12-7 | ver T25 | — |
+
+Observación `host-health` del sandbox: `wordpress=unknown`, `database=unknown` (el sandbox no tiene Docker/WordPress); es evidencia honesta, no salud comercial.
+
+Residuales declarados (sin simulación de dos personas): `release.stage` por pull (A12-8), `release.install` por pull (requiere subvención de dos firmantes, Gen16), rollback pull con dos personas distintas, E-CLOSEOUT con observador distinto.
+
+Hallazgo para PROD: la imagen del host trae boto3 1.34.46, sin `PutObject IfNoneMatch`; cualquier claim por pull falla ahí con `claim-not-owned` hasta aprovisionar un boto3 ≥ 1.35 (en el sandbox: boto3 1.43.72 aislado en `/opt/bakata-host-agent-deps-boto3-1.43.72`).
