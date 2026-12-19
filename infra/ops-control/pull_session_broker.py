@@ -6,6 +6,7 @@ free inputs are the purpose (already verified) and the session policy text
 selected by the trusted function.
 """
 import json
+import os
 from pathlib import Path
 
 SESSION_TAG = "bakata:purpose"
@@ -86,10 +87,15 @@ def issue_session(sts, purpose, *, policy, session_name="bakata-control-pull"):
     if type(credentials) is not dict or not all(
             credentials.get(field) for field in CREDENTIAL_FIELDS):
         raise Refused("session-credentials-unavailable")
+    expiration = credentials.get("Expiration")
+    if hasattr(expiration, "isoformat"):
+        credentials = dict(credentials)
+        credentials["Expiration"] = expiration.isoformat()
     return credentials
 
 
-IAM_ROOT = Path(__file__).resolve().parents[1] / "iam"
+IAM_ROOT = Path(os.environ.get("BAKATA_IAM_ROOT")
+                or Path(__file__).resolve().parents[1] / "iam")
 
 
 def _document(reference):
@@ -117,3 +123,9 @@ def lambda_handler(event, sts):
         raise Refused("invalid-broker-event")
     purpose = event["purpose"]
     return issue_session(sts, purpose, policy=render_policy(purpose))
+
+
+def aws_lambda_handler(event, context=None):
+    """AWS entrypoint: the STS client is created here, never passed by a caller."""
+    import boto3
+    return lambda_handler(event, boto3.client("sts"))

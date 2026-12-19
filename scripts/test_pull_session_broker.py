@@ -54,15 +54,18 @@ class BrokerCoreTests(unittest.TestCase):
 
     def test_issue_session_uses_the_exact_request_and_refuses_partial(self):
         from unittest import mock
+        import datetime as dt
         sts = mock.Mock()
         sts.assume_role.return_value = {"Credentials": {
             "AccessKeyId": "A", "SecretAccessKey": "S",
-            "SessionToken": "T", "Expiration": "2026-12-19T18:00:00Z"}}
+            "SessionToken": "T",
+            "Expiration": dt.datetime.now(dt.timezone.utc)}}
         credentials = broker.issue_session(
             sts, "release-pull-intent", policy="{}")
         sts.assume_role.assert_called_once_with(**broker.build_assume_request(
             "release-pull-intent", policy="{}"))
         self.assertEqual(credentials["AccessKeyId"], "A")
+        self.assertIsInstance(credentials["Expiration"], str)
         sts.assume_role.return_value = {"Credentials": {"AccessKeyId": "A"}}
         with self.assertRaises(broker.Refused):
             broker.issue_session(sts, "release-pull-intent", policy="{}")
@@ -87,6 +90,19 @@ class BrokerCoreTests(unittest.TestCase):
         with self.assertRaises(broker.Refused):
             broker.lambda_handler({"purpose": "release-pull-closeout",
                                    "tags": [{"Key": "x", "Value": "y"}]}, sts)
+
+    def test_aws_entry_creates_its_own_sts_client(self):
+        from unittest import mock
+        sts = mock.Mock()
+        sts.assume_role.return_value = {"Credentials": {
+            "AccessKeyId": "A", "SecretAccessKey": "S",
+            "SessionToken": "T", "Expiration": "2026-12-19T18:00:00Z"}}
+        fake = mock.Mock()
+        fake.client.return_value = sts
+        with mock.patch.dict(sys.modules, {"boto3": fake}):
+            broker.aws_lambda_handler({"purpose": "release-pull-intent"}, None)
+        fake.client.assert_called_once_with("sts")
+        sts.assume_role.assert_called_once()
 
 
 if __name__ == "__main__":
