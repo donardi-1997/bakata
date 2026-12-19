@@ -13,6 +13,12 @@ runs in a ``finally`` and is retried; SSM is never left masked by a failure.
 It touches only the sandbox host and the sandbox bucket. It never runs the
 install unit, never forges a second approver and does not write production.
 The CloudTrail count (A12-6) is a separate read-only step after ``T_CLOSE``.
+Evidence only: this runner records journals and S3 versions; the poller-cycle
+count (>= 2), ready->claim <= 180 s and "1 claim / 1 receipt" are judged from
+``poller-journal-preflow.txt``, ``executor-journal.txt`` and ``s3-versions.json``
+after the run, never asserted here. ``T_MASK`` is marked before the stop (a
+conservative CloudTrail start); the actual stop time is ``stopped_at`` in
+``T_MASKED``.
 """
 import argparse
 import datetime as dt
@@ -40,21 +46,32 @@ UNITS = ("bakata-host-agent-signal@{i}.path", "bakata-host-agent-poller@{i}.serv
 MASK = r"""
 set -u
 H=/var/lib/bakata/a12-held; install -d -m 0700 $H
-systemctl stop amazon-ssm-agent && systemctl mask amazon-ssm-agent
-[ -e /root/.aws/credentials ] && mv /root/.aws/credentials $H/credentials
-echo "ssm active=$(systemctl is-active amazon-ssm-agent) enabled=$(systemctl is-enabled amazon-ssm-agent) cred_present=$([ -e /root/.aws/credentials ] && echo yes || echo no)"
+C=/root/.aws/credentials
+[ -e $C ] || { echo "cred-missing"; exit 0; }
 for u in bakata-poller bakata-executor; do
-  sudo -u $u test ! -r /root/.aws/credentials && echo "neg-read $u PASS" || echo "neg-read $u FAIL"
+  sudo -u $u test ! -r $C && echo "neg-read $u PASS" || echo "neg-read $u FAIL"
 done
+sha256sum $C > $H/credentials.sha256
+echo "stopped_at=$(date -u +%FT%TZ)"
+systemctl stop amazon-ssm-agent && systemctl mask amazon-ssm-agent
+mv $C $H/credentials
+echo "ssm active=$(systemctl is-active amazon-ssm-agent) enabled=$(systemctl is-enabled amazon-ssm-agent) cred_present=$([ -e $C ] && echo yes || echo no)"
 """
 RESTORE = r"""
 set -u
-H=/var/lib/bakata/a12-held
-[ -e $H/credentials ] && [ ! -e /root/.aws/credentials ] && mv $H/credentials /root/.aws/credentials
+H=/var/lib/bakata/a12-held; C=/root/.aws/credentials
+if [ -e $H/credentials ]; then
+  if [ -e $C ]; then echo "cred-conflict"; else mv $H/credentials $C; fi
+fi
 systemctl unmask amazon-ssm-agent; systemctl start amazon-ssm-agent; sleep 3
-echo "ssm active=$(systemctl is-active amazon-ssm-agent) enabled=$(systemctl is-enabled amazon-ssm-agent) cred_present=$([ -e /root/.aws/credentials ] && echo yes || echo no)"
+echo "ssm active=$(systemctl is-active amazon-ssm-agent) enabled=$(systemctl is-enabled amazon-ssm-agent) cred_present=$([ -e $C ] && echo yes || echo no)"
+if [ -f $H/credentials.sha256 ]; then (cd /; sha256sum -c $H/credentials.sha256 2>&1 | sed 's/^/sha /'); fi
 """
-
+STOP = r"""
+systemctl stop %(units)s 2>&1
+for u in %(units)s; do echo "$u=$(systemctl is-active $u)"; done
+true
+"""
 
 class Stop(RuntimeError):
     """A window criterion failed; the caller restores and reports."""
@@ -149,8 +166,9 @@ class Window:
             t_mask = dt.datetime.fromisoformat(self.mark("T_MASK", "begin"))
             masked = env.host(MASK).strip()
             self.mark("T_MASKED", masked)
-            if "inactive" not in masked or "masked" not in masked \
-                    or "FAIL" in masked or "cred_present=no" not in masked:
+            if ("inactive" not in masked or "enabled=masked" not in masked
+                    or "FAIL" in masked or "cred_present=no" not in masked
+                    or masked.count("PASS") != 2):
                 raise Stop("mask-criteria-failed")
             self.mark("T_ARM", env.host(
                 "systemctl stop bakata-host-agent-poller@%s.service "
@@ -175,6 +193,10 @@ class Window:
             sign(request, signed)
             self.mark("SIGNED", {"file": signed.name})
             self.wait_until(t_mask + dt.timedelta(seconds=FLOW_OFFSET))
+            (env.evidence / "poller-journal-preflow.txt").write_text(env.host(
+                "journalctl -u bakata-host-agent-poller@%s.service --no-pager "
+                "-o short-iso | tail -n 200" % INSTANCE, check=False),
+                encoding="utf-8")
             bundle = env.evidence / "bundle.json"
             env.local([sys.executable, "scripts/a12_observe_prepare.py", "bundle",
                        "--request", str(request), "--signed", str(signed),
@@ -194,17 +216,29 @@ class Window:
             self.close_and_restore()
 
     def await_host(self):
-        env, deadline = self.env, self.env.now() + dt.timedelta(seconds=CLAIM_WAIT)
+        env = self.env
+        since = self.marks["T_FLOW"]
+        deadline = env.now() + dt.timedelta(seconds=CLAIM_WAIT)
         journal = ""
+        done = False
         while env.now() < deadline:
             journal = env.host(
                 "journalctl -u bakata-host-agent-executor@%s.service "
-                "--no-pager -o short-iso | tail -n 60" % INSTANCE, check=False)
-            if re.search(r"succeeded|Succeeded|Deactivated successfully", journal):
+                "--since '%s' --no-pager -o short-iso | tail -n 80"
+                % (INSTANCE, since.replace("+00:00", "Z")), check=False)
+            if re.search(r"succeeded|Deactivated successfully", journal):
+                done = True
                 break
             env.sleep(10)
-        self.mark("T_OBS", {"executor_journal_lines": len(journal.splitlines())})
         (env.evidence / "executor-journal.txt").write_text(journal, encoding="utf-8")
+        self.mark("T_OBS", {"executor_finished_after_flow": done,
+                            "journal_lines": len(journal.splitlines())})
+        versions = env.local(
+            ["aws", "s3api", "list-object-versions", "--bucket",
+             "bakata-sbx-c8-storage", "--prefix",
+             "observability/host-agent/bakata-sbx-c8-sandbox/", "--query",
+             "Versions[].[Key,VersionId,LastModified,Size]", "--output", "json"])
+        (env.evidence / "s3-versions.json").write_text(versions, encoding="utf-8")
         env.sleep(180)
         poller = env.host("journalctl -u bakata-host-agent-poller@%s.service "
                           "--no-pager -o short-iso | tail -n 200" % INSTANCE,
@@ -212,27 +246,44 @@ class Window:
         (env.evidence / "poller-journal.txt").write_text(poller, encoding="utf-8")
         self.mark("T_SECOND", {"signal_already_consumed":
                                "signal-already-consumed" in poller})
+        if not done:
+            raise Stop("executor-did-not-finish")
 
     def close_and_restore(self):
         env = self.env
-        for attempt in range(3):
+        units = " ".join(u.format(i=INSTANCE) for u in UNITS)
+        closed = False
+        for _ in range(3):
             try:
-                env.host("systemctl stop %s 2>&1; true" % " ".join(
-                    u.format(i=INSTANCE) for u in UNITS), check=False)
-                break
-            except Exception:  # noqa: BLE001 - keep trying to restore SSM
-                env.sleep(5)
-        self.mark("T_CLOSE", "units stopped")
-        for attempt in range(3):
+                out = env.host(STOP % {"units": units})
+                states = [line.split("=", 1)[1] for line in out.splitlines()
+                          if re.match(r"^bakata-host-agent-\S+=", line)]
+                if states and all(state != "active" for state in states):
+                    closed = True
+                    break
+            except BaseException:  # noqa: BLE001 - never abandon the restore
+                pass
+            env.sleep(5)
+        self.mark("T_CLOSE" if closed else "CLOSE_UNVERIFIED",
+                  "units inactive" if closed else "manual check required")
+        for _ in range(3):
             try:
-                out = env.host(RESTORE)
-                self.mark("T_RESTORE", out.strip())
-                return
-            except Exception as exc:  # noqa: BLE001
+                out = env.host(RESTORE).strip()
+            except BaseException as exc:  # noqa: BLE001
                 self.mark("RESTORE_RETRY", str(exc)[:120])
                 env.sleep(10)
+                continue
+            healthy = ("active=active" in out and "enabled=enabled" in out
+                       and "cred_present=yes" in out
+                       and "cred-conflict" not in out and "FAILED" not in out
+                       and ("sha /root/.aws/credentials: OK" in out
+                            or "sha " not in out))
+            if healthy:
+                self.mark("T_RESTORE", out)
+                return
+            self.mark("RESTORE_RETRY", out[:160])
+            env.sleep(10)
         self.mark("RESTORE_FAILED", "manual intervention required")
-
 
 def interactive_sign(env):
     def sign(request, signed):

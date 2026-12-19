@@ -23,6 +23,9 @@ class FakeEnv:
         self.calls, self.host_scripts = [], []
         self.mask_ok, self.dispatch = mask_ok, dispatch
         self.restore_failures = restore_failures
+        self.stop_state = "inactive"
+        self.restore_output = ("ssm active=active enabled=enabled cred_present=yes\n"
+                               "sha /root/.aws/credentials: OK")
 
     def now(self):
         return self.clock
@@ -33,7 +36,7 @@ class FakeEnv:
     def host(self, script, check=True):
         self.host_scripts.append(script)
         if script is run.MASK:
-            return ("ssm active=inactive enabled=masked cred_present=no\n"
+            return ("stopped_at=x\nssm active=inactive enabled=masked cred_present=no\n"
                     "neg-read bakata-poller PASS\nneg-read bakata-executor PASS"
                     if self.mask_ok else "ssm active=active enabled=enabled "
                     "cred_present=yes\nneg-read bakata-poller FAIL")
@@ -41,7 +44,9 @@ class FakeEnv:
             if self.restore_failures:
                 self.restore_failures -= 1
                 raise run.Stop("ssh down")
-            return "ssm active=active enabled=enabled cred_present=yes"
+            return self.restore_output
+        if "systemctl stop" in script and "is-active $u" in script:
+            return "bakata-host-agent-x@sandbox.service=%s\n" % self.stop_state
         if "chronyc" in script:
             return ("System time     : 0.000001 seconds fast of NTP time\n"
                     "ssm=active\nfiles=ok\n")
@@ -52,6 +57,8 @@ class FakeEnv:
         return "active"
 
     def local(self, argv, *, interactive=False, check=True):
+        if argv[0] == "aws":
+            return "[]"
         self.calls.append(argv[1] if len(argv) > 1 else argv[0])
         if "dispatch-receipt" in " ".join(map(str, argv)) or \
                 "bakata_ops_pull_entry" in " ".join(map(str, argv)):
@@ -118,6 +125,30 @@ class WindowRunTests(unittest.TestCase):
         with self.assertRaises(run.Stop):
             window.run(sign=refuse)
         self.assertIn("T_RESTORE", window.marks)
+
+    def test_unverified_stop_or_restore_is_not_reported_as_done(self):
+        window, _ = self.window()
+        window.env.stop_state = "active"
+        window.run(sign=self.sign(window.env, []))
+        self.assertIn("CLOSE_UNVERIFIED", window.marks)
+        self.assertNotIn("T_CLOSE", window.marks)
+        window, _ = self.window()
+        window.env.restore_output = "ssm active=failed enabled=enabled cred_present=yes"
+        window.run(sign=self.sign(window.env, []))
+        self.assertIn("RESTORE_FAILED", window.marks)
+        self.assertNotIn("T_RESTORE", window.marks)
+        window, _ = self.window()
+        window.env.restore_output = ("ssm active=active enabled=enabled cred_present=yes\n"
+                                     "sha /root/.aws/credentials: FAILED")
+        window.run(sign=self.sign(window.env, []))
+        self.assertIn("RESTORE_FAILED", window.marks)
+
+    def test_executor_journal_is_read_only_since_flow(self):
+        window, _ = self.window()
+        window.run(sign=self.sign(window.env, []))
+        scripts = [s for s in window.env.host_scripts if "executor@" in s and "journalctl" in s]
+        self.assertTrue(scripts and all("--since" in s for s in scripts))
+        self.assertTrue((window.env.evidence / "s3-versions.json").exists())
 
     def test_install_unit_is_never_started(self):
         window, _ = self.window()
