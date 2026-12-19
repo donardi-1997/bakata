@@ -1,0 +1,90 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadHostPullProjection",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": [
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/slot.json",
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/artifacts/*.zip",
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/approvals/*.json"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007"
+        }
+      }
+    },
+    {
+      "Sid": "ReadPinnedHostPullInputs",
+      "Effect": "Allow",
+      "Action": "s3:GetObjectVersion",
+      "Resource": [
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/artifacts/*.zip",
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/approvals/*.json"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007"
+        }
+      }
+    },
+    {
+      "Sid": "ProveHostPullSlotAbsence",
+      "Effect": "Allow",
+      "Action": "s3:ListBucketVersions",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007",
+          "s3:prefix": "observability/host-agent/bakata-sbx-c8-sandbox/slot.json"
+        },
+        "NumericEquals": {
+          "s3:max-keys": "1"
+        },
+        "Null": {
+          "s3:delimiter": "true"
+        }
+      }
+    },
+    {
+      "Sid": "CreateHostPullSlotOrArtifact",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": [
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/slot.json",
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/artifacts/*.zip"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007",
+          "s3:if-none-match": "*",
+          "s3:x-amz-server-side-encryption": "AES256"
+        },
+        "Null": {
+          "s3:if-match": "true"
+        }
+      }
+    },
+    {
+      "Sid": "CompareAndSwapHostPullSlot",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/slot.json",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007",
+          "s3:x-amz-server-side-encryption": "AES256"
+        },
+        "Null": {
+          "s3:if-match": "false",
+          "s3:if-none-match": "true"
+        },
+        "StringNotEquals": {
+          "s3:if-match": "*"
+        }
+      }
+    }
+  ]
+}
