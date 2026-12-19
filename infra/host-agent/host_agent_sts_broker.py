@@ -162,7 +162,15 @@ LEGACY_RETRY_SECONDS = (LEGACY_PREPARATION_BUDGET_SECONDS
 # H-2 (bounded reconciliation of ``uncertain``/``pending`` records, see
 # docs/a12-h2-uncertain-reconciliation.md). The local clock still never
 # releases an unreconciled emission; it only delays a release that durable
-# evidence already justifies. Evidence tags stored in the record:
+# evidence already justifies.
+# PENDING RATIFICATION (Sol MAX, BROKER-D9/D11): treating an explicit STS
+# HTTP 429 / ``Throttling*`` rejection as ``not-emitted`` is a proposed
+# design decision, NOT an established or ratified fact. Until MAX ratifies
+# it, the release path is an implementation proposal; ``MAX_RECONCILE_RETRIES
+# = 0`` disables it (see the doc, section 3). Everything else (503
+# ``ServiceUnavailable``, ``RequestTimeTooSkewed``, 5xx, timeouts, malformed
+# answers) is ambiguous and stays ``uncertain``. Evidence tags stored in the
+# record:
 EVIDENCE_NOT_EMITTED = "not-emitted"            # STS rejected explicitly
 EVIDENCE_EMITTED_UNPUBLISHED = "emitted-unpublished"  # STS answered, no pair
 EVIDENCE_UNKNOWN = "unknown"                    # timeout/5xx/malformed/legacy
@@ -974,17 +982,24 @@ def _classify_sts_exception(exc):
 
 
 def _sts_not_emitted(details):
-    """True only for an explicit STS rejection that issues nothing.
+    """True only for an explicit STS throttling rejection (PENDING Sol MAX
+    ratification, BROKER-D9/D11; see the H-2 doc).
 
-    Requires a structured error response carrying an HTTP status: 429 or a
-    throttling/availability code. Timeouts, 500/502/504, malformed bodies
-    and anything without a response stay ambiguous (the request may have
-    been served and the answer lost).
+    Deliberately narrow: a structured error response carrying an HTTP
+    status that is 429 or whose code starts with ``Throttling``
+    (``Throttling``, ``ThrottlingException``). ``ServiceUnavailable`` (503),
+    ``RequestTimeTooSkewed``, ``TooManyRequestsException``, other 5xx,
+    timeouts, malformed bodies and anything without a response stay
+    ambiguous (the request may have been served and the answer lost).
+    ``_THROTTLE_CODES`` keeps its separate meaning: not a definitive
+    denial.
     """
     status = details.get("sts_http_status")
     if type(status) is not int or isinstance(status, bool):
         return False
-    return status == 429 or details.get("sts_error_code") in _THROTTLE_CODES
+    code = details.get("sts_error_code")
+    return status == 429 or (isinstance(code, str)
+                             and code.startswith("Throttling"))
 
 
 class ReplayState:

@@ -6300,6 +6300,52 @@ class UncertainReconciliationH2Tests(unittest.TestCase):
                                  ["emission-ambiguous"])
                 self.assertEqual(self._record(h)["state"], "uncertain")
 
+    def _fail_with(self, h, status, code):
+        def assume_role(**kwargs):
+            h.sts.calls.append(copy.deepcopy(kwargs))
+            raise FakeClientError(status, code, "req-%d" % status)
+
+        h.sts.assume_role = assume_role
+
+    def test_only_429_and_throttling_prefix_count_as_not_emitted(self):
+        # (HTTP status, code, expected evidence). 503 ServiceUnavailable,
+        # RequestTimeTooSkewed and TooManyRequestsException are NOT proof
+        # of non-emission: PENDING Sol MAX ratification keeps them manual.
+        cases = ((429, "Throttling", "not-emitted"),
+                 (400, "Throttling", "not-emitted"),
+                 (400, "ThrottlingException", "not-emitted"),
+                 (503, "ServiceUnavailable", "unknown"),
+                 (400, "RequestTimeTooSkewed", "unknown"),
+                 (400, "TooManyRequestsException", "unknown"),
+                 (500, "InternalFailure", "unknown"),
+                 (502, "BadGateway", "unknown"),
+                 (504, "GatewayTimeout", "unknown"))
+        for status, code, expected in cases:
+            with self.subTest(status=status, code=code):
+                h = self._harness()
+                self._fail_with(h, status, code)
+                failed = h.slot_read("poller")
+                self.assertEqual(failed["error"], "sts-uncertain", failed)
+                self.assertEqual(self._record(h)["emission_evidence"],
+                                 expected)
+                self.assertEqual(len(h.sts.calls), 1)
+
+    def test_503_service_unavailable_stays_ambiguous_and_blocked(self):
+        h = self._harness()
+        self._fail_with(h, 503, "ServiceUnavailable")
+        self.assertEqual(h.slot_read("poller")["error"], "sts-uncertain")
+        h.sts.behavior = "ok"
+        del h.sts.assume_role  # back to the class implementation
+        for delta in (30, 900, 100000):
+            h.clock.advance(delta)
+            self.assertEqual(h.slot_read("poller")["error"],
+                             "operation-uncertain")
+        self.assertEqual(len(h.sts.calls), 1)
+        alerts = self._events(h, "sts-broker-reconcile-alert")
+        self.assertEqual([a["reason"] for a in alerts],
+                         ["emission-ambiguous"])
+        self.assertEqual(self._record(h)["state"], "uncertain")
+
     def test_legacy_records_without_evidence_stay_blocked(self):
         h = self._harness()
         h.sts.behavior = "500"
@@ -6478,7 +6524,10 @@ class UncertainReconciliationH2Tests(unittest.TestCase):
 
     # -- operations are covered by the same rule ----------------------------
     def test_operation_explicit_rejection_single_retry_no_double_session(self):
-        h = Harness(self, fake_writer=False, validate_directories=False)
+        h = Harness(self)
+        if h.fake_writer:
+            self.skipTest("non-root POSIX fake writer pair custody cannot "
+                          "satisfy configured service uid; covered as root")
         operation = observe_operation(
             OP_A, sequence=1, not_before=h.clock.now(),
             claim_before=h.clock.now() + MAX_WINDOW)
