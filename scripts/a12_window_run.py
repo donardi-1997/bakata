@@ -192,8 +192,10 @@ class Window:
         try:
             self.preflight()
             env.local([sys.executable, "scripts/a12_observe_prepare.py", "idle",
-                       "--sequence", "1", "--confirm", "bakata-sbx-c8-storage"])
-            self.mark("IDLE_PUBLISHED", {"sequence": 1})
+                       "--sequence", str(args_state.get("base_sequence", 1)),
+                       "--confirm", "bakata-sbx-c8-storage"])
+            self.mark("IDLE_PUBLISHED",
+                      {"sequence": args_state.get("base_sequence", 1)})
             t_mask = dt.datetime.fromisoformat(self.mark("T_MASK", "begin"))
             masked = env.host(MASK).strip()
             self.mark("T_MASKED", masked)
@@ -225,7 +227,8 @@ class Window:
             env.local([sys.executable, "scripts/a12_observe_prepare.py", "request",
                        "--registry", str(env.evidence / "owner-keys.json"),
                        "--not-before", not_before.isoformat(),
-                       "--sequence", "2", "--output", str(request)])
+                       "--sequence", str(args_state.get("base_sequence", 1) + 1),
+                       "--output", str(request)])
             self.wait_until(not_before)
             print("\a=== ACTION REQUIRED NOW: confirm and sign within %d minutes ===" % 14)
             signed = env.evidence / "signed-approval.json"
@@ -352,6 +355,8 @@ def main(argv=None):
     parser.add_argument("--anchor", type=Path, required=True)
     parser.add_argument("--previous-anchor", type=Path, required=True)
     parser.add_argument("--target-file", type=Path, required=True)
+    parser.add_argument("--base-sequence", type=int, default=1,
+                        help="idle sequence; observe uses base+1; must be strictly newer than the live slot")
     args = parser.parse_args(argv)
     args.evidence.mkdir(parents=True)
     for name, source in (("owner-keys.json", args.owner_keys),
@@ -359,7 +364,8 @@ def main(argv=None):
                          ("anchor.json", args.anchor),
                          ("anchor-previous.json", args.previous_anchor)):
         (args.evidence / name).write_bytes(source.read_bytes())
-    args_state.update(custody=args.custody, public=args.public)
+    args_state.update(custody=args.custody, public=args.public,
+                       base_sequence=args.base_sequence)
     env = Env(args.evidence, args.target_file)
     window = Window(env)
     try:
