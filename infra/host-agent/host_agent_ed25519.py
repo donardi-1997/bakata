@@ -295,6 +295,41 @@ def registry_matches_pins(registry_document, pinned_keys):
     return {role: sorted(values) for role, values in seen.items()}
 
 
+PIN_ROLES = dict(CONTROL_ROLES, **{"host-identity": "host-identity"})
+
+
+def _pin_stamp(epoch):
+    return dt.datetime.fromtimestamp(epoch, dt.timezone.utc).isoformat()
+
+
+def control_pins_from_registry(registry_document):
+    """Project Control's own signed registry onto the Control key pins.
+
+    Returns the ``release_dual_approval`` layout ``{role: {key_id:
+    {public_key_b64, fingerprint, revoked, valid_from, valid_until}}}`` for the
+    Control signer roles (owner, verifier, observer). ``host-identity`` entries
+    are projected only as the independent exclusion list the closeout consumer
+    requires (``pinned_keys["host-identity"]``); they are never a trust root
+    (D-E4). Validity and revocation are copied exactly from the registry, so
+    ``registry_matches_pins`` accepts the projection bidirectionally.
+    """
+    registry = Registry.from_document(registry_document)
+    pins = {role: {} for role in PIN_ROLES.values()}
+    for entry in registry.keys.values():
+        role = PIN_ROLES.get(entry.purpose)
+        if role is None:
+            continue
+        raw = _b64d(entry.public_key, size=32, name="public-key")
+        pins[role][entry.key_id] = {
+            "public_key_b64": base64.b64encode(raw).decode("ascii"),
+            "fingerprint": hashlib.sha256(raw).hexdigest(),
+            "revoked": entry.revoked_at is not None,
+            "valid_from": _pin_stamp(entry.not_before),
+            "valid_until": _pin_stamp(entry.not_after),
+        }
+    return pins
+
+
 PAYLOAD_FIELDS = {
     "owner-authorization": frozenset((
         "operation_id", "type", "parameters_sha256", "host_id", "host_epoch",

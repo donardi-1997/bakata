@@ -1001,5 +1001,73 @@ class ObserverPurposeTests(unittest.TestCase):
             ed.registry_matches_pins(self.registry, pins)
 
 
+@unittest.skipIf(Ed25519PrivateKey is None, "cryptography unavailable")
+class ControlPinsFromRegistryTests(unittest.TestCase):
+    """Control derives its pins from its own registry, never from the Host copy."""
+
+    def setUp(self):
+        self.owner = Ed25519PrivateKey.generate()
+        self.verifier = Ed25519PrivateKey.generate()
+        self.observer = Ed25519PrivateKey.generate()
+        self.host = Ed25519PrivateKey.generate()
+        self.entries = [
+            entry("owner-authorization", self.owner, not_before=100,
+                  not_after=9000),
+            entry("verifier-attestation", self.verifier, not_before=200,
+                  not_after=8000),
+            entry("observer-attestation", self.observer, not_before=300,
+                  not_after=7000, revoked_at=600),
+            entry("host-identity", self.host, not_before=400, not_after=6000)]
+
+    def test_projects_every_role_with_exact_validity_and_revocation(self):
+        pins = ed.control_pins_from_registry(registry(self.entries))
+        self.assertEqual(set(pins),
+                         {"owner", "verifier", "observer", "host-identity"})
+        expected = {"owner": self.entries[0], "verifier": self.entries[1],
+                    "observer": self.entries[2],
+                    "host-identity": self.entries[3]}
+        for role, item in expected.items():
+            projected = pins[role][item["key_id"]]
+            raw = base64.urlsafe_b64decode(item["public_key"] + "==")
+            self.assertEqual(projected["public_key_b64"],
+                             base64.b64encode(raw).decode("ascii"))
+            self.assertEqual(projected["fingerprint"],
+                             hashlib.sha256(raw).hexdigest())
+            self.assertEqual(projected["revoked"],
+                             item["revoked_at"] is not None)
+            self.assertEqual(
+                projected["valid_from"],
+                datetime.datetime.fromtimestamp(
+                    item["not_before"], datetime.timezone.utc).isoformat())
+            self.assertEqual(
+                projected["valid_until"],
+                datetime.datetime.fromtimestamp(
+                    item["not_after"], datetime.timezone.utc).isoformat())
+
+    def test_projection_binds_bidirectionally_to_the_registry(self):
+        document = registry(self.entries)
+        matched = ed.registry_matches_pins(
+            document, ed.control_pins_from_registry(document))
+        self.assertEqual(len(matched["owner"]), 1)
+        self.assertEqual(len(matched["verifier"]), 1)
+        self.assertEqual(len(matched["observer"]), 1)
+
+    def test_invalid_registry_is_rejected(self):
+        with self.assertRaises(ed.Invalid):
+            ed.control_pins_from_registry(registry([{"key_id": "orphan"}]))
+
+    def test_projection_excludes_host_identity_from_control_binding(self):
+        pins = ed.control_pins_from_registry(registry(self.entries))
+        pins["host-identity"].clear()
+        ed.registry_matches_pins(registry(self.entries), pins)
+
+    def test_tampered_projection_is_rejected(self):
+        pins = ed.control_pins_from_registry(registry(self.entries))
+        pins["owner"][self.entries[0]["key_id"]]["valid_until"] = (
+            "2099-01-01T00:00:00+00:00")
+        with self.assertRaises(ed.Invalid):
+            ed.registry_matches_pins(registry(self.entries), pins)
+
+
 if __name__ == "__main__":
     unittest.main()
