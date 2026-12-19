@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""One-command A12 observe window on the sandbox (owner terminal, one passphrase).
+
+Runs, in order and with every mark persisted to an evidence directory outside
+Git: preflight (read-only) -> publish ``idle`` -> ``T_MASK`` (stop+mask SSM,
+retire credentials, negative reads) -> arm ``.path`` then poller -> owner
+signature at ``T_NB`` (interactive: ``owner_sign_host_approval.py``) ->
+publication only after ``T_FLOW`` (>= ``T_MASK`` + 1171 s) -> wait for the
+host to claim and receipt through the ``.path``-activated executor -> evidence
+-> ``T_CLOSE`` (stop every unit, persist the mark) -> restore SSM. The restore
+runs in a ``finally`` and is retried; SSM is never left masked by a failure.
+
+It touches only the sandbox host and the sandbox bucket. It never runs the
+install unit, never forges a second approver and does not write production.
+The CloudTrail count (A12-6) is a separate read-only step after ``T_CLOSE``.
+"""
+import argparse
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+HOST = "ubuntu@3.89.147.155"
+INSTANCE = "sandbox"
+FLOW_OFFSET = 1171            # seconds after T_MASK (reference of the plan)
+SIGN_OFFSET = 1100            # window start: signature allowed from here
+CLAIM_WAIT = 600
+UNITS = ("bakata-host-agent-signal@{i}.path", "bakata-host-agent-poller@{i}.service",
+         "bakata-host-agent-executor@{i}.service",
+         "bakata-host-agent-stage@{i}.service",
+         "bakata-host-agent-install@{i}.service",
+         "bakata-host-agent-sts-broker.socket",
+         "bakata-host-agent-sts-broker.service")
+
+MASK = r"""
+set -u
+H=/var/lib/bakata/a12-held; install -d -m 0700 $H
+systemctl stop amazon-ssm-agent && systemctl mask amazon-ssm-agent
+[ -e /root/.aws/credentials ] && mv /root/.aws/credentials $H/credentials
+echo "ssm active=$(systemctl is-active amazon-ssm-agent) enabled=$(systemctl is-enabled amazon-ssm-agent) cred_present=$([ -e /root/.aws/credentials ] && echo yes || echo no)"
+for u in bakata-poller bakata-executor; do
+  sudo -u $u test ! -r /root/.aws/credentials && echo "neg-read $u PASS" || echo "neg-read $u FAIL"
+done
+"""
+RESTORE = r"""
+set -u
+H=/var/lib/bakata/a12-held
+[ -e $H/credentials ] && [ ! -e /root/.aws/credentials ] && mv $H/credentials /root/.aws/credentials
+systemctl unmask amazon-ssm-agent; systemctl start amazon-ssm-agent; sleep 3
+echo "ssm active=$(systemctl is-active amazon-ssm-agent) enabled=$(systemctl is-enabled amazon-ssm-agent) cred_present=$([ -e /root/.aws/credentials ] && echo yes || echo no)"
+"""
+
+
+class Stop(RuntimeError):
+    """A window criterion failed; the caller restores and reports."""
+
+
+class Env:
+    """Side effects (ssh, local processes, clock) so tests can replace them."""
+
+    def __init__(self, evidence, target_file):
+        self.evidence, self.target_file = Path(evidence), Path(target_file)
+        self.key = Path.home() / ".ssh" / "LightsailDefaultKey-us-east-1.pem"
+
+    def now(self):
+        return dt.datetime.now(dt.timezone.utc)
+
+    def sleep(self, seconds):
+        time.sleep(seconds)
+
+    def host(self, script, check=True):
+        run = subprocess.run(
+            ["ssh", "-i", str(self.key), "-o", "IdentitiesOnly=yes",
+             "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", HOST,
+             "sudo bash -s"], input=script.replace("\r", ""), text=True,
+            capture_output=True, timeout=300, check=False)
+        if check and run.returncode:
+            raise Stop("host-command-failed rc=%d %s" % (
+                run.returncode, run.stderr.strip()[:200]))
+        return run.stdout
+
+    def local(self, argv, *, interactive=False, check=True):
+        env = dict(os.environ, BAKATA_HOST_AGENT_SANDBOX_TARGET=str(self.target_file))
+        run = subprocess.run(argv, cwd=ROOT, env=env, text=True, check=False,
+                             capture_output=not interactive)
+        if check and run.returncode:
+            raise Stop("local-command-failed rc=%d %s" % (
+                run.returncode, (run.stderr or "")[:200]))
+        return (run.stdout or "") if not interactive else ""
+
+
+class Window:
+    def __init__(self, env):
+        self.env, self.marks = env, {}
+        self.log = env.evidence / "marks.jsonl"
+
+    def mark(self, name, value=None):
+        stamp = self.env.now().isoformat()
+        self.marks[name] = stamp
+        with self.log.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"mark": name, "at": stamp, "value": value},
+                                    sort_keys=True) + "\n")
+        print("%s %s %s" % (stamp, name, value if value is not None else ""))
+        return stamp
+
+    def wait_until(self, moment):
+        while True:
+            remaining = (moment - self.env.now()).total_seconds()
+            if remaining <= 0:
+                return
+            self.env.sleep(min(remaining, 15))
+
+    def preflight(self):
+        out = self.env.host(
+            "chronyc tracking | grep 'System time'; "
+            "echo ssm=$(systemctl is-active amazon-ssm-agent); "
+            "for u in %s; do echo $u=$(systemctl is-active $u); done; "
+            "ls /etc/bakata/host-agent/owner-trust.json "
+            "/etc/bakata/host-agent/owner-anchor.json "
+            "/usr/local/lib/bakata/control-runtime-package-v1.json "
+            "/var/lib/bakata/status/host-evidence.json >/dev/null && echo files=ok"
+            % " ".join(u.format(i=INSTANCE) for u in UNITS))
+        match = re.search(r"System time\s*:\s*([0-9.]+) seconds", out)
+        if not match or float(match.group(1)) > 5:
+            raise Stop("clock-offset")
+        if "ssm=active" not in out or "files=ok" not in out:
+            raise Stop("preflight-state")
+        # The poller and the STS broker may be left running from the earlier
+        # A12-3 work; T_ARM restarts them under the installed package. Anything
+        # that executes (executor, stage, install, .path) must be quiescent.
+        quiet = ("signal@", "executor@", "stage@", "install@")
+        if any(line.endswith("=active") and any(q in line for q in quiet)
+               for line in out.splitlines()):
+            raise Stop("units-already-active")
+        self.mark("PREFLIGHT", {"chrony_offset_s": float(match.group(1))})
+
+    def run(self, *, sign):
+        env = self.env
+        try:
+            self.preflight()
+            env.local([sys.executable, "scripts/a12_observe_prepare.py", "idle",
+                       "--sequence", "1", "--confirm", "bakata-sbx-c8-storage"])
+            self.mark("IDLE_PUBLISHED", {"sequence": 1})
+            t_mask = dt.datetime.fromisoformat(self.mark("T_MASK", "begin"))
+            masked = env.host(MASK).strip()
+            self.mark("T_MASKED", masked)
+            if "inactive" not in masked or "masked" not in masked \
+                    or "FAIL" in masked or "cred_present=no" not in masked:
+                raise Stop("mask-criteria-failed")
+            self.mark("T_ARM", env.host(
+                "systemctl stop bakata-host-agent-poller@%s.service "
+                "bakata-host-agent-sts-broker.service "
+                "bakata-host-agent-sts-broker.socket; "
+                "systemctl start bakata-host-agent-sts-broker.socket; "
+                "systemctl start bakata-host-agent-signal@%s.path; "
+                "systemctl is-active bakata-host-agent-signal@%s.path"
+                % (INSTANCE, INSTANCE, INSTANCE)).strip())
+            self.mark("T_POLL", env.host(
+                "systemctl start bakata-host-agent-poller@%s.service; sleep 2; "
+                "systemctl is-active bakata-host-agent-poller@%s.service"
+                % (INSTANCE, INSTANCE)).strip())
+            not_before = t_mask + dt.timedelta(seconds=SIGN_OFFSET)
+            request = env.evidence / "request.json"
+            env.local([sys.executable, "scripts/a12_observe_prepare.py", "request",
+                       "--registry", str(env.evidence / "owner-keys.json"),
+                       "--not-before", not_before.isoformat(),
+                       "--sequence", "2", "--output", str(request)])
+            self.wait_until(not_before)
+            signed = env.evidence / "signed-approval.json"
+            sign(request, signed)
+            self.mark("SIGNED", {"file": signed.name})
+            self.wait_until(t_mask + dt.timedelta(seconds=FLOW_OFFSET))
+            bundle = env.evidence / "bundle.json"
+            env.local([sys.executable, "scripts/a12_observe_prepare.py", "bundle",
+                       "--request", str(request), "--signed", str(signed),
+                       "--output", str(bundle)])
+            self.mark("T_FLOW", {"seconds_after_mask": FLOW_OFFSET})
+            receipt = env.evidence / "dispatch-receipt.json"
+            env.local([sys.executable, "scripts/bakata_ops_pull_entry.py",
+                       "--observe-profile", "host-health", "--bundle", str(bundle),
+                       "--dispatch", "true", "--dispatch-enabled", "true",
+                       "--output", str(receipt)], check=False)
+            state = json.loads(receipt.read_text(encoding="utf-8")).get("state")
+            self.mark("DISPATCH", {"state": state})
+            if state != "dispatched":
+                raise Stop("dispatch-" + str(state))
+            self.await_host()
+        finally:
+            self.close_and_restore()
+
+    def await_host(self):
+        env, deadline = self.env, self.env.now() + dt.timedelta(seconds=CLAIM_WAIT)
+        journal = ""
+        while env.now() < deadline:
+            journal = env.host(
+                "journalctl -u bakata-host-agent-executor@%s.service "
+                "--no-pager -o short-iso | tail -n 60" % INSTANCE, check=False)
+            if re.search(r"succeeded|Succeeded|Deactivated successfully", journal):
+                break
+            env.sleep(10)
+        self.mark("T_OBS", {"executor_journal_lines": len(journal.splitlines())})
+        (env.evidence / "executor-journal.txt").write_text(journal, encoding="utf-8")
+        env.sleep(180)
+        poller = env.host("journalctl -u bakata-host-agent-poller@%s.service "
+                          "--no-pager -o short-iso | tail -n 200" % INSTANCE,
+                          check=False)
+        (env.evidence / "poller-journal.txt").write_text(poller, encoding="utf-8")
+        self.mark("T_SECOND", {"signal_already_consumed":
+                               "signal-already-consumed" in poller})
+
+    def close_and_restore(self):
+        env = self.env
+        for attempt in range(3):
+            try:
+                env.host("systemctl stop %s 2>&1; true" % " ".join(
+                    u.format(i=INSTANCE) for u in UNITS), check=False)
+                break
+            except Exception:  # noqa: BLE001 - keep trying to restore SSM
+                env.sleep(5)
+        self.mark("T_CLOSE", "units stopped")
+        for attempt in range(3):
+            try:
+                out = env.host(RESTORE)
+                self.mark("T_RESTORE", out.strip())
+                return
+            except Exception as exc:  # noqa: BLE001
+                self.mark("RESTORE_RETRY", str(exc)[:120])
+                env.sleep(10)
+        self.mark("RESTORE_FAILED", "manual intervention required")
+
+
+def interactive_sign(env):
+    def sign(request, signed):
+        env.local([sys.executable, "scripts/owner_sign_host_approval.py",
+                   "--custody", args_state["custody"], "--public", args_state["public"],
+                   "--registry", str(env.evidence / "owner-keys.json"),
+                   "--target", "sandbox", "--trust", str(env.evidence / "owner-trust.json"),
+                   "--anchor", str(env.evidence / "anchor.json"),
+                   "--previous-anchor", str(env.evidence / "anchor-previous.json"),
+                   "--request", str(request), "--output", str(signed)],
+                  interactive=True)
+    return sign
+
+
+args_state = {}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--custody", required=True)
+    parser.add_argument("--public", required=True)
+    parser.add_argument("--evidence", type=Path, required=True,
+                        help="new directory outside Git; must not exist")
+    parser.add_argument("--owner-keys", type=Path, required=True)
+    parser.add_argument("--trust", type=Path, required=True)
+    parser.add_argument("--anchor", type=Path, required=True)
+    parser.add_argument("--previous-anchor", type=Path, required=True)
+    parser.add_argument("--target-file", type=Path, required=True)
+    args = parser.parse_args(argv)
+    args.evidence.mkdir(parents=True)
+    for name, source in (("owner-keys.json", args.owner_keys),
+                         ("owner-trust.json", args.trust),
+                         ("anchor.json", args.anchor),
+                         ("anchor-previous.json", args.previous_anchor)):
+        (args.evidence / name).write_bytes(source.read_bytes())
+    args_state.update(custody=args.custody, public=args.public)
+    env = Env(args.evidence, args.target_file)
+    window = Window(env)
+    try:
+        window.run(sign=interactive_sign(env))
+    except Stop as exc:
+        window.mark("STOP", str(exc))
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

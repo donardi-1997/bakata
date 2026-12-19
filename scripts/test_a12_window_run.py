@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Sequencing and fail-safe tests for the A12 window runner (no ssh, no AWS)."""
+import datetime as dt
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import a12_window_run as run  # noqa: E402
+
+T0 = dt.datetime(2026, 12, 19, 21, 0, tzinfo=dt.timezone.utc)
+
+
+class FakeEnv:
+    def __init__(self, evidence, *, mask_ok=True, dispatch="dispatched",
+                 restore_failures=0):
+        self.evidence = Path(evidence)
+        self.clock = T0
+        self.calls, self.host_scripts = [], []
+        self.mask_ok, self.dispatch = mask_ok, dispatch
+        self.restore_failures = restore_failures
+
+    def now(self):
+        return self.clock
+
+    def sleep(self, seconds):
+        self.clock += dt.timedelta(seconds=seconds)
+
+    def host(self, script, check=True):
+        self.host_scripts.append(script)
+        if script is run.MASK:
+            return ("ssm active=inactive enabled=masked cred_present=no\n"
+                    "neg-read bakata-poller PASS\nneg-read bakata-executor PASS"
+                    if self.mask_ok else "ssm active=active enabled=enabled "
+                    "cred_present=yes\nneg-read bakata-poller FAIL")
+        if script is run.RESTORE:
+            if self.restore_failures:
+                self.restore_failures -= 1
+                raise run.Stop("ssh down")
+            return "ssm active=active enabled=enabled cred_present=yes"
+        if "chronyc" in script:
+            return ("System time     : 0.000001 seconds fast of NTP time\n"
+                    "ssm=active\nfiles=ok\n")
+        if "journalctl" in script and "executor" in script:
+            return "Dec 19 succeeded\n"
+        if "journalctl" in script:
+            return "skipped signal-already-consumed\n"
+        return "active"
+
+    def local(self, argv, *, interactive=False, check=True):
+        self.calls.append(argv[1] if len(argv) > 1 else argv[0])
+        if "dispatch-receipt" in " ".join(map(str, argv)) or \
+                "bakata_ops_pull_entry" in " ".join(map(str, argv)):
+            out = Path(argv[argv.index("--output") + 1])
+            out.write_text(json.dumps({"state": self.dispatch}))
+        return ""
+
+
+class WindowRunTests(unittest.TestCase):
+    def window(self, **kwargs):
+        directory = tempfile.mkdtemp()
+        return run.Window(FakeEnv(directory, **kwargs)), directory
+
+    def sign(self, env, signed_at):
+        def sign(request, signed):
+            signed_at.append(env.clock)
+            signed.write_text("{}")
+        return sign
+
+    def test_happy_path_order_and_timing(self):
+        window, _ = self.window()
+        times = []
+        window.run(sign=self.sign(window.env, times))
+        names = list(window.marks)
+        self.assertEqual(names[:5], ["PREFLIGHT", "IDLE_PUBLISHED", "T_MASK",
+                                     "T_MASKED", "T_ARM"])
+        self.assertLess(names.index("T_ARM"), names.index("T_POLL"))
+        self.assertLess(names.index("SIGNED"), names.index("T_FLOW"))
+        self.assertLess(names.index("T_OBS"), names.index("T_CLOSE"))
+        self.assertLess(names.index("T_CLOSE"), names.index("T_RESTORE"))
+        t_mask = dt.datetime.fromisoformat(window.marks["T_MASK"])
+        flow = dt.datetime.fromisoformat(window.marks["T_FLOW"])
+        self.assertGreaterEqual((flow - t_mask).total_seconds(), 901)
+        self.assertGreaterEqual((times[0] - t_mask).total_seconds(),
+                                run.SIGN_OFFSET)
+
+    def test_mask_failure_still_restores_and_never_publishes(self):
+        window, _ = self.window(mask_ok=False)
+        with self.assertRaises(run.Stop):
+            window.run(sign=self.sign(window.env, []))
+        self.assertIn("T_RESTORE", window.marks)
+        self.assertNotIn("T_FLOW", window.marks)
+        self.assertNotIn("bakata_ops_pull_entry.py", window.env.calls)
+
+    def test_failed_dispatch_restores(self):
+        window, _ = self.window(dispatch="blocked")
+        with self.assertRaises(run.Stop):
+            window.run(sign=self.sign(window.env, []))
+        self.assertIn("T_RESTORE", window.marks)
+
+    def test_restore_is_retried_and_failure_is_reported(self):
+        window, _ = self.window(restore_failures=2)
+        window.run(sign=self.sign(window.env, []))
+        self.assertIn("T_RESTORE", window.marks)
+        window, _ = self.window(restore_failures=9)
+        window.run(sign=self.sign(window.env, []))
+        self.assertIn("RESTORE_FAILED", window.marks)
+
+    def test_signing_failure_restores(self):
+        window, _ = self.window()
+
+        def refuse(request, signed):
+            raise run.Stop("not-confirmed")
+        with self.assertRaises(run.Stop):
+            window.run(sign=refuse)
+        self.assertIn("T_RESTORE", window.marks)
+
+    def test_install_unit_is_never_started(self):
+        window, _ = self.window()
+        window.run(sign=self.sign(window.env, []))
+        for script in window.env.host_scripts:
+            self.assertNotIn("systemctl start bakata-host-agent-install", script)
+
+
+if __name__ == "__main__":
+    unittest.main()
