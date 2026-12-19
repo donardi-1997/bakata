@@ -58,6 +58,17 @@ on:
         required: false
         type: string
         default: ""
+      operation:
+        description: Host-pull operation; observe uses the read-only profile below
+        required: false
+        type: choice
+        options: [stage, install, observe]
+        default: stage
+      observe_profile:
+        description: Observe profile (required only when operation is observe)
+        required: false
+        type: string
+        default: ""
 permissions:
   contents: read
   actions: read
@@ -202,10 +213,12 @@ jobs:
             --authorization "$AUTHORIZATION" --owner-sub "$OWNER_SUB" \
             --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
             --output "$RUNNER_TEMP/ops-dispatch-receipt.json"
-      - name: Dispatch host-pull once (stage only; never verifies deployment)
+      - name: Dispatch host-pull once (operation-scoped; never verifies deployment)
         if: inputs.transport == 'host-pull'
         env:
           OWNER_SUB: ${{ inputs.owner_sub }}
+          OPERATION: ${{ inputs.operation }}
+          OBSERVE_PROFILE: ${{ inputs.observe_profile }}
           DISPATCH_INPUT: ${{ inputs.dispatch }}
           DISPATCH_ENABLED: ${{ vars.BCO_DISPATCH_ENABLED }}
           PULL_BUNDLE_B64: ${{ inputs.pull_bundle }}
@@ -214,10 +227,20 @@ jobs:
           [[ "$OWNER_SUB" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
           [[ -n "$PULL_BUNDLE_B64" && ${#PULL_BUNDLE_B64} -le 49152 ]]
           printf '%s' "$PULL_BUNDLE_B64" | base64 --decode > "$RUNNER_TEMP/ops-pull-bundle.json"
+          OP_ARGS=()
+          case "$OPERATION" in
+            stage) ;;
+            install) OP_ARGS=(--operation install) ;;
+            observe)
+              [[ -n "$OBSERVE_PROFILE" ]] || { echo "observe_profile required for observe" >&2; exit 1; }
+              OP_ARGS=(--observe-profile "$OBSERVE_PROFILE") ;;
+            *) echo "unsupported operation: $OPERATION" >&2; exit 1 ;;
+          esac
           "$RUNNER_TEMP/bco-venv/bin/python3" scripts/bakata_ops_pull_entry.py \
             --plan "$RUNNER_TEMP/bco-request/ops-release-plan.json" \
             --bundle "$RUNNER_TEMP/ops-pull-bundle.json" --owner-sub "$OWNER_SUB" \
             --dispatch "$DISPATCH_INPUT" --dispatch-enabled "$DISPATCH_ENABLED" \
+            "${OP_ARGS[@]}" \
             --output "$RUNNER_TEMP/ops-pull-dispatch-receipt.json"
       - name: Declare host-pull dispatch scope (never a deployment)
         if: always() && inputs.transport == 'host-pull'
