@@ -282,6 +282,20 @@ generación ordinaria nueva, no con este camino.
 7. Verificar el rollback con evidencia independiente y cerrarlo como cualquier
    generación (§1). Restaurar datos solo con autorización adicional.
 
+La parte local del paso 3 tiene ahora herramienta en el Host:
+`host_agent_cli.py rollback-release --registry … --correlation-id …
+--operation-id … --observer …` (`host_agent_rollback.py`). Bajo el lock de
+operaciones compartido completa el journal `switching`/`verifying` con
+`recover()`, ejecuta el procedimiento manual de `reconciliation-required`
+(solo si target/previous son releases verificadas del releases root y el
+puntero apunta exactamente a una de ellas; mueve el puntero a la previa y
+reescribe el journal terminal) o atestigua un journal terminal
+`succeeded`/`rolled-back`, y emite exactamente la fila
+`bakata-control-pull-host-recovery-evidence-v1` (`marcador absent`, release
+actual, observador) que Control valida y firma en la liberación. Nunca invoca
+el instalador, no lee ni consume CID y no toca el latch; cualquier ambigüedad
+se rechaza sin más mutaciones y deja el journal bloqueando.
+
 STOP: cualquier ambigüedad de journal/puntero, firma ausente o de la misma
 persona, ACK perdido (releer, no reintentar), clave revocada, recibo inesperado
 al afirmar `absent`.
@@ -324,8 +338,10 @@ GO.
 ## 7. Hallazgos abiertos
 
 1. La reserva no lleva `transport` (§3).
-2. El Host no llama `recover()` ni existe herramienta que limpie un journal
-   `reconciliation-required` (§4.3).
+2. El Host tiene `reconcile-install` para `switching`/`verifying` y, desde
+   `host_agent_rollback.py`, `rollback-release` para el procedimiento de
+   `reconciliation-required` y la evidencia de recuperación (§4.3); falta su
+   acreditación viva y el adaptador de runtime del install.
 3. El adaptador productivo de despacho/closeout no existe: `PullDispatchLatch`
    y `bakata_ops_closeout.py pull` no están conectados a ningún workflow.
 4. IAM, bucket guards y plantilla de storage necesitan el delta de §2 (otro

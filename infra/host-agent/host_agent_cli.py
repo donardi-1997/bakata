@@ -78,6 +78,7 @@ import host_agent_install as install
 import host_agent_observe as observe
 import host_agent_poll_signal as poll_signal
 import host_agent_receipt as receipt
+import host_agent_rollback as rollback
 import host_agent_runtime as runtime
 from host_agent_sdk import pinned_config as _pinned_sdk_config
 from host_agent_sdk import provisioned_session as _provisioned_boto3_session
@@ -797,6 +798,37 @@ def _run_poll_signal(args):
     return 0
 
 
+def _run_rollback_release(args, now=None):
+    """Host side of a rollback release: local recovery plus Control evidence.
+
+    No S3 client, credentials, slot, claim, receipt or latch is touched, the
+    installer is never invoked and no correlation id is read or consumed: the
+    executor finishes the journal under the shared operations lock and prints
+    the exact ``bakata-control-pull-host-recovery-evidence-v1`` row that
+    Control validates and signs into the rollback release.
+    """
+    host = identity.HostIdentity.load(args.registry)
+    executor = rollback.RollbackExecutor(
+        host.host_id,
+        binding_path=Path(getattr(
+            args, "deploy_binding", install.DEFAULT_BINDING)),
+        utcnow=now or _utcnow)
+    try:
+        result = executor.execute(
+            correlation_id=args.correlation_id,
+            operation_id=args.operation_id,
+            observer=args.observer)
+    except rollback.RollbackBlocked as exc:
+        row = {"state": "blocked", "reason": str(exc)}
+    else:
+        row = {"state": "recovered", "journal_state": result.journal_state,
+               "pointer_reverted": result.pointer_reverted,
+               "marker_removed": result.marker_removed,
+               "evidence": result.evidence}
+    print(json.dumps(row, sort_keys=True), flush=True)
+    return 0 if row["state"] == "recovered" else 2
+
+
 def _run_reconcile_install(args, now=None):
     """Local-only reconciliation of an interrupted pull install.
 
@@ -917,6 +949,15 @@ def main(argv=None):
         help="reconcile a journal/marker left by an interrupted install "
              "(local only: no AWS, no installer, no CID consumption)")
     _add_common(reconcile_parser, suppress=True)
+    rollback_parser = commands.add_parser(
+        "rollback-release",
+        help="execute the Host side of a pull rollback release and print "
+             "bakata-control-pull-host-recovery-evidence-v1 (local only: no "
+             "AWS, no installer, no CID consumption, no latch write)")
+    _add_common(rollback_parser, suppress=True)
+    rollback_parser.add_argument("--correlation-id", required=True)
+    rollback_parser.add_argument("--operation-id", required=True)
+    rollback_parser.add_argument("--observer", required=True)
     status = commands.add_parser(
         "status",
         help="print local high-water without AWS (no --registry required)")
@@ -929,7 +970,8 @@ def main(argv=None):
     if getattr(args, "stage_only", False) and getattr(args, "install_only", False):
         parser.error("--stage-only and --install-only are mutually exclusive")
     if args.command in ("poll", "run", "poll-signal",
-                        "reconcile-install") and not args.registry:
+                        "reconcile-install", "rollback-release") \
+            and not args.registry:
         parser.error("the following arguments are required: --registry")
     if args.command == "reconcile-install":
         if (getattr(args, "no_stage", False)
@@ -938,6 +980,18 @@ def main(argv=None):
             parser.error("reconcile-install takes no executor mode flags")
         try:
             return _run_reconcile_install(args)
+        except (state.StateError, ValueError) as exc:
+            print(json.dumps({"state": "blocked", "reason": "local-state-invalid",
+                              "error": str(exc) or "local-state-invalid"},
+                             sort_keys=True))
+            return 1
+    if args.command == "rollback-release":
+        if (getattr(args, "no_stage", False)
+                or getattr(args, "stage_only", False)
+                or getattr(args, "install_only", False)):
+            parser.error("rollback-release takes no executor mode flags")
+        try:
+            return _run_rollback_release(args)
         except (state.StateError, ValueError) as exc:
             print(json.dumps({"state": "blocked", "reason": "local-state-invalid",
                               "error": str(exc) or "local-state-invalid"},
