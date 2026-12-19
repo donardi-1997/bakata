@@ -77,7 +77,8 @@ dependen de reloj y estado; ambos se autentican en el mensaje firmado
 
 ### 1.3 Identidades de servicio
 
-`verifier_identity = svc:bakata-verifier-1`, `observer_identity = svc:bakata-observer-1`
+`verifier_identity = svc-bakata-verifier-1`, `observer_identity = svc-bakata-observer-1`
+(sin `:`: el token de identidad del código es `[A-Za-z0-9._-]{1,64}`)
 (valores propuestos; fijarlos en PA-1). `check_observer_independence` compara
 los tres tokens (`owner_identity` ≠ `verifier_identity` ≠ `observer_identity`) y
 la clave: con servicios, la independencia es **de proceso y de clave, no de
@@ -224,7 +225,7 @@ figura en la columna final.
 
 | ID | Qué se ratifica | Por qué es necesaria | Si falta | M-n |
 |---|---|---|---|---|
-| **PA-1** *(fila 1)* | Modelo de servicios deterministas independientes + host atestador; texto de §2.5 (enmienda de custodia/CL-2.5) en sustitución de DS-3 «medio offline»; identidades `svc:*` (§1.3); decisiones K (K2) y D-P10-1 | La decisión ya está tomada, pero DS-3 recomendaba medio offline y CL-2.5 exige enmienda separada para claves en línea. Sin registro escrito, el diseño contradice el contrato vigente | STOP: no se puede crear ninguna clave ni host (PA-2, PA-7b) | M-6 (texto), RG-2 |
+| **PA-1** *(fila 1)* | Modelo de servicios deterministas independientes + host atestador; texto de §2.5 (enmienda de custodia/CL-2.5) en sustitución de DS-3 «medio offline»; identidades `svc-*` (§1.3); decisiones K (K2) y D-P10-1 | La decisión ya está tomada, pero DS-3 recomendaba medio offline y CL-2.5 exige enmienda separada para claves en línea. Sin registro escrito, el diseño contradice el contrato vigente | STOP: no se puede crear ninguna clave ni host (PA-2, PA-7b) | M-6 (texto), RG-2 |
 | **PA-7a** *(fila 7, parte diseño)* | Este diseño revisado, la especificación de unidades/usuarios/identidades de lectura y el dictamen de **P-10 homónimo** (revisión independiente del SHA y del diff de IAM/bucket), en su forma de revisión mecánica independiente con CL-6 | Un servicio sin revisión independiente del programa y de su IAM repite RT-6 (sesgo de autorrevisión) sin mitigación | STOP de PA-7b | M-4 (revisión) |
 | **PA-8** *(fila 8)* | Declaración de **no traslado a PROD**: todo lo aquí descrito es solo sandbox (DS-7); PROD exige acto separado, nuevo SHA, nueva ventana y readback | Evita que un GO de sandbox se lea como GO de PROD | Riesgo de alcance, no bloquea el sandbox | M-8 |
 
