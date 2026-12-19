@@ -28,7 +28,7 @@ Entorno: sandbox `bakata-sbx-c8-sandbox` (`ubuntu@3.89.147.155`). Candidato de c
 | Código pull/closeout/rollback/pines | Full CI `50528093962` en `43b50b71` | Engram #14 |
 | PA-7b lado host | Unidades `bakata-attest-{verifier,observer}@`, entry cerrado y plan de aprovisionamiento en `25765c37`; `systemd-analyze verify` rc 0 (WSL); 12+8 pruebas OK | este bloque |
 | PA-7b acto en el host / K2 | PENDIENTE: crear host atestador, aplicar el plan, ceremonia gen-2, registro/ancla/pines nuevos | acto del propietario con sus claves |
-| Ancla | vigente hasta ≈2026-12-19T21:51Z con política de 24 h; renovación por el propietario | `registry/anchor.json` anchored_at 1797630700 |
+| Ancla | **Renovada** 2026-12-19T~20:05Z (anchored_at 1797710715, ledger_seq 2, `prev_anchor_sha256` = `b9769687…2353` del ancla anterior, claves idénticas, `updated_at` 1797630700→1797710715). Firmada por el propietario; instalada en `/etc/bakata-sbx/registry` (sha anchor `00037b93…1278`, `sha256sum -c` OK, root 0400) y en `/etc/bakata/host-agent/owner-keys.json` (sha `bdd1277a…ac3d`). Copias previas conservadas como `*.pre-renewal-20261219`. Próxima renovación: ≤24 h | salida en `D:\Bakata-KeyCustody\block-c8-sandbox-v2-renewal-20261219` |
 
 ## Plantilla Anexo B (campos a completar con las evidencias retenidas)
 
