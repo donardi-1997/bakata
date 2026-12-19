@@ -15,7 +15,8 @@ Usage:
   python scripts/offline_registry_sign.py --owner-custody DIR --public DIR \
       --out DIR
   python scripts/offline_registry_sign.py --owner-custody DIR --public DIR \
-      --out DIR --previous DIR [--revoke PURPOSE] [--revoke-at EPOCH]
+      --out DIR --previous DIR [--revoke PURPOSE] [--revoke-at EPOCH] \
+      [--retire-superseded]
 
 Artifacts written to --out (all public, no private material):
   owner-keys.json        registry with the exact Host contract schema
@@ -28,8 +29,26 @@ Artifacts written to --out (all public, no private material):
 carried over byte-for-byte (validity and revocations are never rewritten),
 updated_at and the anchor chain advance, and the succession rule rejects
 removed/changed keys or a lifted revocation. The result is verified offline
-with the real runtime functions (Registry.from_document, verify_anchor or
-verify_anchor_chain, updated_at_floor) before anything is written.
+with the real runtime functions (Registry.from_document, verify_anchor with
+the previous anchor link, updated_at_floor) before anything is written.
+
+Retiring a superseded key set (rotation to NEW custody keys):
+  * Succession never removes entries, so after rotating a purpose the old key
+    stays in the registry. Without revocation it remains active (for example 7
+    active keys after succeeding a three-key set with four new keys).
+  * --revoke PURPOSE revokes only the entries carried from --previous for that
+    purpose, except the key currently in custody; successors added by the same
+    run are never revoked. It fails if there is nothing to retire.
+  * --retire-superseded does that for every purpose that received a new key in
+    this run (the usual way to retire the whole old set at once). Revocation
+    takes effect at --revoke-at (default: now + one hour grace) and is never
+    liftable (succession rule), while updated_at and the floor only advance, so
+    anti-rollback is unchanged: the old registry stays refused by the floor.
+  * The head anchor is signed by the owner key in custody, so rotate the owner
+    first or in the same run; an owner custody key that is itself revoked or
+    expired is refused.
+Renewals are verified as a single anchor link (previous -> new head), not as a
+chain from genesis, so any number of consecutive renewals works.
 
 No AWS, network, host, BAB or real custody is touched by this increment.
 """
@@ -185,12 +204,21 @@ def _public_b64(raw):
 
 
 def _plan_entries(previous, material, *, not_before, not_after,
-                  revoke, revoke_at):
-    """Carry previous entries unchanged, add custody keys, apply revocations."""
+                  revoke, revoke_at, retire_superseded=False):
+    """Carry previous entries unchanged, add custody keys, apply revocations.
+
+    Revocation only ever targets entries CARRIED from ``previous`` whose public
+    key is not the custody key being rotated to: the successor keys added by
+    this very run (and the key now in custody) are never revoked.
+    ``retire_superseded`` additionally revokes, for every purpose that received
+    a new key in this run, all previously active entries of that purpose.
+    """
     entries = []
     if previous is not None:
         entries = [_entry_dict(key) for key in previous.keys.values()]
+    carried = {entry["key_id"] for entry in entries}
     seen = {entry["public_key"] for entry in entries}
+    added = set()
     for purpose in PURPOSES:
         public_key = _public_b64(material[purpose])
         if public_key in seen:
@@ -209,14 +237,28 @@ def _plan_entries(previous, material, *, not_before, not_after,
             "revoked_at": None,
         })
         seen.add(public_key)
+        added.add(purpose)
+
+    def old_active(purpose):
+        current = _public_b64(material[purpose])
+        return [entry for entry in entries
+                if entry["key_id"] in carried
+                and entry["purpose"] == purpose
+                and entry["revoked_at"] is None
+                and entry["public_key"] != current]
+
     for purpose in revoke:
-        targets = [entry for entry in entries
-                   if entry["purpose"] == purpose
-                   and entry["revoked_at"] is None]
+        targets = old_active(purpose)
         if not targets:
-            _fail("cannot revoke %s: no active entry" % purpose)
+            _fail("cannot revoke %s: no previous active entry besides the "
+                  "key in custody" % purpose)
         for entry in targets:
             entry["revoked_at"] = revoke_at
+    if retire_superseded:
+        for purpose in PURPOSES:
+            if purpose in added:
+                for entry in old_active(purpose):
+                    entry["revoked_at"] = revoke_at
     return entries
 
 
@@ -250,18 +292,43 @@ def _sign_anchor(owner_private, owner_key_id, registry_raw, *,
 
 
 def validate_artifacts(registry_raw, anchor_raw, floor_raw, *,
-                       previous_anchor_raw=None, now,
-                       max_age=DEFAULT_VALID_DAYS * 86400):
-    """Verify the signed set with the real runtime, offline."""
+                       previous_anchor_raw=None, previous_registry_raw=None,
+                       now, max_age=DEFAULT_VALID_DAYS * 86400):
+    """Verify the signed set with the real runtime, offline.
+
+    A renewal is checked as ONE link: the new head anchor against the current
+    registry and the exact previous anchor (hash, ledger and time monotonicity).
+    The previous anchor may itself have a non-genesis predecessor from earlier
+    renewals, so the whole chain from genesis is NOT re-verified here (that
+    needs every historical anchor and is the runtime ledger's job); passing
+    ``[previous, new]`` to ``verify_anchor_chain`` would wrongly demand a
+    genesis ``previous`` and fail from the third renewal on.
+    The previous anchor is itself verified (closed schema, owner signature and
+    registry digest) against ``previous_registry_raw``, which is therefore
+    required with it, so a tampered or mismatched ``--previous`` is refused.
+    """
     registry = ed.Registry.from_document(registry_raw)
     floor = parse_floor(floor_raw)
-    if previous_anchor_raw is None:
-        ed.verify_anchor(anchor_raw, registry_raw, updated_at_floor=floor,
-                         max_age=max_age, now=now)
-    else:
-        ed.verify_anchor_chain([previous_anchor_raw, anchor_raw],
-                               registry_raw, updated_at_floor=floor,
-                               max_age=max_age, now=now)
+    if previous_anchor_raw is not None:
+        if previous_registry_raw is None:
+            _fail("previous registry is required to verify the previous anchor")
+        previous_anchor = envelope.json_object(_bounded(
+            previous_anchor_raw, ANCHOR_FILE))
+        anchored_at = previous_anchor.get("anchored_at")
+        if type(anchored_at) is not int:
+            raise ed.Invalid("invalid-anchored-at")
+        try:
+            # Everything but the genesis link, which an earlier renewal's
+            # anchor legitimately does not have (its own predecessor is not
+            # available here).
+            ed.verify_anchor(previous_anchor_raw, previous_registry_raw,
+                             max_age=ed.MAX_INT, now=anchored_at)
+        except ed.Invalid as error:
+            if str(error) != "anchor-chain-missing":
+                raise
+    ed.verify_anchor(anchor_raw, registry_raw,
+                     previous_raw=previous_anchor_raw,
+                     updated_at_floor=floor, max_age=max_age, now=now)
     return registry
 
 
@@ -301,7 +368,7 @@ def _sums(artifacts):
 
 def build(custody_dir, out_dir, *, public_dir, passphrase, now=None,
           valid_days=DEFAULT_VALID_DAYS, previous_dir=None, revoke=(),
-          revoke_at=None):
+          revoke_at=None, retire_superseded=False):
     """Sign and verify one registry set; writes only after full validation.
 
     ``custody_dir`` is the OWNER identity's custody only; ``public_dir`` is
@@ -311,7 +378,8 @@ def build(custody_dir, out_dir, *, public_dir, passphrase, now=None,
         return _build(custody_dir, out_dir, public_dir=public_dir,
                       passphrase=passphrase, now=now,
                       valid_days=valid_days, previous_dir=previous_dir,
-                      revoke=revoke, revoke_at=revoke_at)
+                      revoke=revoke, revoke_at=revoke_at,
+                      retire_superseded=retire_superseded)
     except RegistrySignError:
         raise
     except ed.Invalid as error:
@@ -330,7 +398,7 @@ def build(custody_dir, out_dir, *, public_dir, passphrase, now=None,
 
 
 def _build(custody_dir, out_dir, *, public_dir, passphrase, now, valid_days,
-           previous_dir, revoke, revoke_at):
+           previous_dir, revoke, revoke_at, retire_superseded=False):
     custody_dir = Path(custody_dir)
     out_dir = Path(out_dir)
     if custody_dir.resolve() == out_dir.resolve():
@@ -375,7 +443,8 @@ def _build(custody_dir, out_dir, *, public_dir, passphrase, now, valid_days,
     not_after = now + valid_days * 86400
     entries = _plan_entries(previous, material, not_before=not_before,
                             not_after=not_after, revoke=revoke,
-                            revoke_at=revoke_at)
+                            revoke_at=revoke_at,
+                            retire_superseded=retire_superseded)
     registry_raw = envelope.canonical({"schema": ed.REGISTRY_SCHEMA,
                                        "updated_at": now, "keys": entries})
     registry = ed.Registry.from_document(registry_raw)
@@ -413,7 +482,8 @@ def _build(custody_dir, out_dir, *, public_dir, passphrase, now, valid_days,
         previous_anchor_raw=previous_anchor_raw, anchored_at=now)
 
     validate_artifacts(registry_raw, anchor_raw, floor_raw,
-                       previous_anchor_raw=previous_anchor_raw, now=now,
+                       previous_anchor_raw=previous_anchor_raw,
+                       previous_registry_raw=previous_raw, now=now,
                        max_age=max(valid_days * 86400, CLOCK_SKEW))
 
     artifacts = {REGISTRY_FILE: registry_raw, ANCHOR_FILE: anchor_raw,
@@ -450,6 +520,7 @@ def main(argv=None):
     parser.add_argument("--revoke", action="append", default=[],
                         choices=PURPOSES)
     parser.add_argument("--revoke-at", type=int)
+    parser.add_argument("--retire-superseded", action="store_true")
     parser.add_argument("--valid-days", type=int,
                         default=DEFAULT_VALID_DAYS)
     parser.add_argument("--now", type=int)
@@ -460,7 +531,8 @@ def main(argv=None):
         build(args.owner_custody, args.out, public_dir=args.public,
               passphrase=passphrase, now=args.now,
               valid_days=args.valid_days, previous_dir=args.previous,
-              revoke=tuple(args.revoke), revoke_at=args.revoke_at)
+              revoke=tuple(args.revoke), revoke_at=args.revoke_at,
+              retire_superseded=args.retire_superseded)
     except RegistrySignError as error:
         sys.exit(str(error))
 

@@ -68,15 +68,35 @@ class RegistrySignTests(unittest.TestCase):
 
     def sign(self, name, *, now=NOW, previous=None, revoke=(),
              passphrase=PASSPHRASE, revoke_at=None, valid_days=7,
-             public=None):
+             public=None, custody=None, retire_superseded=False):
         out = self.case / name
         with contextlib.redirect_stdout(io.StringIO()) as printed:
             result = registry_sign.build(
-                self.custody, out, public_dir=public or self.public,
+                custody or self.custody, out, public_dir=public or self.public,
                 passphrase=passphrase, now=now,
                 valid_days=valid_days, previous_dir=previous, revoke=revoke,
-                revoke_at=revoke_at)
+                revoke_at=revoke_at, retire_superseded=retire_superseded)
         return out, result, printed.getvalue()
+
+    def rotated_ceremony(self):
+        """A second, independent synthetic ceremony (the rotation target)."""
+        public = self.case / "ceremony-2"
+        custody = self.case / "disk-2" / "owner"
+        with contextlib.redirect_stdout(io.StringIO()):
+            key_ceremony.ceremony(public, passphrases=dict(PASSPHRASES),
+                                  custody_dirs={OWNER: custody})
+        return public, custody
+
+    def rotate(self, name, previous, **options):
+        public, custody = self.rotated_ceremony() if not hasattr(
+            self, "_rot") else self._rot
+        self._rot = (public, custody)
+        return self.sign(name, previous=previous, public=public,
+                         custody=custody, **options)
+
+    def active(self, registry, at):
+        return sorted((key.purpose, key.key_id) for key in
+                      registry.keys.values() if key.reason(at) is None)
 
     @staticmethod
     def read(directory, name):
@@ -184,9 +204,131 @@ class RegistrySignTests(unittest.TestCase):
                 self.read(first, registry_sign.REGISTRY_FILE),
                 updated_at_floor=NOW + 1001, max_age=MAX_AGE, now=NOW + 1000)
 
+    def test_revoke_only_retires_the_old_key_never_the_successor(self):
+        first, _, _ = self.sign("first", now=NOW)
+        old_ids = set(self.registry(first).keys)
+        grace = NOW + 100 + registry_sign.REVOKE_GRACE
+        second, result, _ = self.rotate("second", first, now=NOW + 100,
+                                        revoke=[OWNER])
+        registry = ed.Registry.from_document(result["registry"])
+        self.assertEqual(len(registry.keys), 8)
+        for key in registry.keys.values():
+            old = key.key_id in old_ids
+            if key.purpose == OWNER and old:
+                self.assertEqual(key.revoked_at, grace)
+            else:
+                self.assertIsNone(key.revoked_at, key.key_id)
+        new_owner = [k for k in registry.keys.values()
+                     if k.purpose == OWNER and k.key_id not in old_ids]
+        self.assertEqual(len(new_owner), 1)
+        self.assertEqual(json.loads(result["anchor"])["key_id"],
+                         new_owner[0].key_id)
+        # the old owner is dropped after the grace, the successor stays valid
+        self.assertEqual(
+            [p for p, _ in self.active(registry, grace + 1) if p == OWNER],
+            [OWNER])
+        registry_sign.check_registry_succession(
+            self.read(first, registry_sign.REGISTRY_FILE), result["registry"])
+
+    def test_consecutive_renewals_after_a_rotation_keep_verifying(self):
+        # P2-2 probe: the third anchor links to a non-genesis anchor.
+        first, _, _ = self.sign("first", now=NOW)
+        second, _, _ = self.rotate("second", first, now=NOW + 100,
+                                   revoke=[OWNER])
+        public, custody = self._rot
+        previous = second
+        for step in range(3, 7):
+            previous, result, _ = self.sign(
+                "step-%d" % step, now=NOW + 100 * step, previous=previous,
+                public=public, custody=custody)
+            self.assertEqual(result["ledger_seq"], step)
+            self.assertEqual(len(ed.Registry.from_document(
+                result["registry"]).keys), 8)
+        # a later revoke of the OLD set keeps working on a long chain
+        _, result, _ = self.sign(
+            "retire", now=NOW + 1000, previous=previous, public=public,
+            custody=custody, revoke=[VERIFIER], revoke_at=NOW + 1000)
+        self.assertEqual(sum(1 for key in ed.Registry.from_document(
+            result["registry"]).keys.values()
+            if key.revoked_at is not None), 2)
+
+    def test_revoke_requires_a_previous_key_other_than_the_custody_key(self):
+        with self.assertRaisesRegex(registry_sign.RegistrySignError,
+                                    "cannot revoke owner-authorization"):
+            self.sign("alone", revoke=[OWNER])
+        first, _, _ = self.sign("first")
+        with self.assertRaisesRegex(registry_sign.RegistrySignError,
+                                    "cannot revoke owner-authorization"):
+            self.sign("self-revoke", now=NOW + 100, previous=first,
+                      revoke=[OWNER])
+        self.assertFalse((self.case / "self-revoke").exists())
+
+    def test_retire_superseded_leaves_only_the_new_set_active(self):
+        # P2-3: a three-key set succeeded by four new keys leaves 7 active
+        # keys unless the superseded ones are retired.
+        evidence = self.make_three_key_evidence("evidence-3key", NOW - 1000)
+        old = ed.Registry.from_document(
+            self.read(evidence, registry_sign.REGISTRY_FILE))
+        _, kept, _ = self.sign("kept", previous=evidence)
+        after_grace = NOW + registry_sign.REVOKE_GRACE + 1
+        self.assertEqual(len(self.active(ed.Registry.from_document(
+            kept["registry"]), after_grace)), 7)
+
+        out, result, _ = self.sign("retired", previous=evidence,
+                                   retire_superseded=True)
+        registry = ed.Registry.from_document(result["registry"])
+        self.assertEqual(len(registry.keys), 7)
+        self.assertEqual(len(self.active(registry, NOW)), 7)  # grace period
+        live = self.active(registry, after_grace)
+        self.assertEqual(len(live), 4)
+        self.assertEqual({purpose for purpose, _ in live}, set(ed.PURPOSES))
+        self.assertTrue(all(key_id not in old.keys for _, key_id in live))
+        for key_id in old.keys:
+            self.assertEqual(registry.keys[key_id].revoked_at,
+                             NOW + registry_sign.REVOKE_GRACE)
+        # anti-rollback is intact: revocations are never lifted, the floor and
+        # updated_at only advance, and the old registry stays refused.
+        evidence_registry = self.read(evidence, registry_sign.REGISTRY_FILE)
+        registry_sign.check_registry_succession(
+            evidence_registry, result["registry"])
+        lifted = json.loads(result["registry"])
+        lifted["updated_at"] = NOW + 1
+        for entry in lifted["keys"]:
+            entry["revoked_at"] = None
+        with self.assertRaisesRegex(ed.Invalid, "registry-revocation-lifted"):
+            registry_sign.check_registry_succession(
+                result["registry"], envelope.canonical(lifted))
+        with self.assertRaisesRegex(ed.Invalid, "registry-rollback"):
+            ed.verify_anchor(
+                self.read(evidence, registry_sign.ANCHOR_FILE),
+                evidence_registry,
+                updated_at_floor=registry_sign.parse_floor(result["floor"]),
+                max_age=MAX_AGE, now=NOW)
+
+    def test_previous_anchor_must_match_the_previous_registry(self):
+        first, _, _ = self.sign("first", now=NOW)
+        other, _, _ = self.rotate("other", None, now=NOW)
+        with self.assertRaisesRegex(ed.Invalid, "registry-digest-mismatch"):
+            registry_sign.validate_artifacts(
+                self.read(first, registry_sign.REGISTRY_FILE),
+                self.read(first, registry_sign.ANCHOR_FILE),
+                self.read(first, registry_sign.FLOOR_FILE),
+                previous_anchor_raw=self.read(other, registry_sign.ANCHOR_FILE),
+                previous_registry_raw=self.read(first, registry_sign.REGISTRY_FILE),
+                now=NOW)
+        with self.assertRaisesRegex(registry_sign.RegistrySignError,
+                                    "previous registry is required"):
+            registry_sign.validate_artifacts(
+                self.read(first, registry_sign.REGISTRY_FILE),
+                self.read(first, registry_sign.ANCHOR_FILE),
+                self.read(first, registry_sign.FLOOR_FILE),
+                previous_anchor_raw=self.read(other, registry_sign.ANCHOR_FILE),
+                now=NOW)
+
     def test_lifted_revocation_rejected_and_never_lifted(self):
-        revoked, _, _ = self.sign(
-            "revoked", now=NOW, revoke=["owner-authorization"],
+        first, _, _ = self.sign("first", now=NOW)
+        revoked, _, _ = self.rotate(
+            "revoked", first, now=NOW + 50, revoke=["owner-authorization"],
             revoke_at=NOW + registry_sign.REVOKE_GRACE)
         registry_raw = self.read(revoked, registry_sign.REGISTRY_FILE)
         owner = [key for key in ed.Registry.from_document(
@@ -196,7 +338,8 @@ class RegistrySignTests(unittest.TestCase):
                          NOW + registry_sign.REVOKE_GRACE)
 
         renewal, _, _ = self.sign("renewal", now=NOW + 100,
-                                 previous=revoked)
+                                 previous=revoked, public=self._rot[0],
+                                 custody=self._rot[1])
         renewed_owner = [key for key in self.registry(renewal).keys.values()
                          if key.purpose == "owner-authorization"][0]
         self.assertEqual(renewed_owner.revoked_at, owner.revoked_at)
@@ -442,7 +585,8 @@ class RegistrySignTests(unittest.TestCase):
             floor, registry_sign.parse_floor(before[registry_sign.FLOOR_FILE]))
         registry_sign.validate_artifacts(
             result["registry"], result["anchor"], result["floor"],
-            previous_anchor_raw=before[registry_sign.ANCHOR_FILE], now=NOW,
+            previous_anchor_raw=before[registry_sign.ANCHOR_FILE],
+            previous_registry_raw=before[registry_sign.REGISTRY_FILE], now=NOW,
             max_age=MAX_AGE)
         # evidence untouched, output in a NEW directory, never overwritten
         for name, raw in before.items():

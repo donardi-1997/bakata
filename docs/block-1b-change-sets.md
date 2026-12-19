@@ -200,6 +200,15 @@ no posee claves privadas del propietario.
   `SHA256SUMS`. Una renovación usa `--previous <salida anterior>`; una
   revocación usa `--revoke <propósito>` (efectiva tras el ancla, por defecto
   +3600 s) y nunca se puede levantar. Verificar `SHA256SUMS` antes de copiar.
+  `--revoke` retira únicamente las claves heredadas de `--previous` para ese
+  propósito (nunca la clave en custodia ni las sucesoras añadidas en la misma
+  ejecución) y falla si no hay nada que retirar. Una sucesión (p. ej. set de 3
+  claves → 4 claves nuevas) deja ambos sets activos (7) hasta retirar el
+  antiguo: usar `--retire-superseded` (o `--revoke` por propósito) con
+  `--previous`; el anti-rollback no cambia (`updated_at` y floor solo avanzan,
+  una revocación no se levanta). Cada renovación se verifica como un enlace
+  `ancla previa → ancla nueva` (la ancla previa contra el registro previo), por lo que se
+  admiten renovaciones consecutivas ilimitadas.
 - **Instalación en `/etc/bakata/host-agent/`** (root:root; directorio `0755`
   sin escritura de grupo/otros; ficheros `0644` o `0640`):
   `owner-keys.json` (registro canónico), `owner-trust.json`
