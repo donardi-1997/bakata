@@ -57,6 +57,8 @@ class FakeEnv:
         return "active"
 
     def local(self, argv, *, interactive=False, check=True):
+        if argv[0] == sys.executable and "-c" in argv:
+            return "765761474007"
         if argv[0] == "aws":
             return "[]"
         self.calls.append(argv[1] if len(argv) > 1 else argv[0])
@@ -149,6 +151,28 @@ class WindowRunTests(unittest.TestCase):
         scripts = [s for s in window.env.host_scripts if "executor@" in s and "journalctl" in s]
         self.assertTrue(scripts and all("--since" in s for s in scripts))
         self.assertTrue((window.env.evidence / "s3-versions.json").exists())
+
+    def test_host_script_is_sent_as_lf_bytes(self):
+        from unittest import mock
+        env = run.Env(tempfile.mkdtemp(), "t.json")
+        seen = {}
+
+        def fake(argv, **kwargs):
+            seen.update(kwargs)
+            return mock.Mock(returncode=0, stdout=b"ok", stderr=b"")
+        with mock.patch.object(run.subprocess, "run", fake):
+            self.assertEqual(env.host("set -u\r\necho x\r\n"), "ok")
+        self.assertIsInstance(seen["input"], bytes)
+        self.assertNotIn(b"\r", seen["input"])
+        self.assertNotIn("text", seen)
+
+    def test_unusable_aws_session_stops_before_touching_the_host(self):
+        window, _ = self.window()
+        window.env.local = lambda argv, **kw: ""
+        with self.assertRaises(run.Stop):
+            window.run(sign=self.sign(window.env, []))
+        self.assertFalse(any("systemctl stop amazon-ssm-agent" in s
+                             for s in window.env.host_scripts))
 
     def test_install_unit_is_never_started(self):
         window, _ = self.window()

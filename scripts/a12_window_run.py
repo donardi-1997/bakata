@@ -94,15 +94,37 @@ class Env:
         run = subprocess.run(
             ["ssh", "-i", str(self.key), "-o", "IdentitiesOnly=yes",
              "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", HOST,
-             "sudo bash -s"], input=script.replace("\r", ""), text=True,
+             "sudo bash -s"], input=script.replace("\r", "").encode("utf-8"),
             capture_output=True, timeout=300, check=False)
+        run.stdout = run.stdout.decode("utf-8", "replace")
+        run.stderr = run.stderr.decode("utf-8", "replace")
         if check and run.returncode:
             raise Stop("host-command-failed rc=%d %s" % (
                 run.returncode, run.stderr.strip()[:200]))
         return run.stdout
 
+    def aws_credentials(self):
+        """Fresh short-lived credentials from the CLI session, per call.
+
+        The CLI refreshes its SSO session; the older boto3 here cannot, and a
+        cached export would expire inside the window. Nothing is stored.
+        """
+        run = subprocess.run(["aws", "configure", "export-credentials",
+                              "--format", "process"], capture_output=True,
+                             text=True, check=False)
+        try:
+            row = json.loads(run.stdout)
+            return {"AWS_ACCESS_KEY_ID": row["AccessKeyId"],
+                    "AWS_SECRET_ACCESS_KEY": row["SecretAccessKey"],
+                    "AWS_SESSION_TOKEN": row["SessionToken"]}
+        except (ValueError, KeyError):
+            raise Stop("aws-session-unusable") from None
+
     def local(self, argv, *, interactive=False, check=True):
         env = dict(os.environ, BAKATA_HOST_AGENT_SANDBOX_TARGET=str(self.target_file))
+        env.update(self.aws_credentials())
+        for name in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
+            env.pop(name, None)
         run = subprocess.run(argv, cwd=ROOT, env=env, text=True, check=False,
                              capture_output=not interactive)
         if check and run.returncode:
@@ -133,6 +155,12 @@ class Window:
             self.env.sleep(min(remaining, 15))
 
     def preflight(self):
+        account = self.env.local([
+            sys.executable, "-c",
+            "import boto3;print(boto3.client('sts').get_caller_identity()"
+            "['Account'])"]).strip()
+        if account != "765761474007":
+            raise Stop("aws-session-unusable")
         out = self.env.host(
             "chronyc tracking | grep 'System time'; "
             "echo ssm=$(systemctl is-active amazon-ssm-agent); "
