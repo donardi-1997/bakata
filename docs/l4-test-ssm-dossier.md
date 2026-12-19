@@ -195,9 +195,9 @@ es un `mi-…` de tipo `ManagedInstance`.
 | ID | Control |
 |---|---|
 | R-1 | Activación creada con `IamRole = bakata-sbx-c8-ssm`, `RegistrationLimit = 1`, caducidad ≤ 30 min y etiqueta `bakata:env=sandbox` |
-| R-2 | El código de activación es **secreto**: se entrega por entrada estándar y **no** se guarda en Git, en historial de shell ni en logs; solo se registra el `ActivationId`. Reposición o re-registro del agente (reinstalación, nuevo `mi-…`) **invalida** la medición y obliga a actualizar alcance y política (§1.3) antes de reabrir |
-| R-3 | Agente instalado como `.deb` (unidad `amazon-ssm-agent.service`, la que usa el runbook); se registra la URL de origen y el SHA-256 del paquete, comparado con el valor publicado **antes** de instalar (valor no verificado aquí); un hash distinto es STOP |
-| R-4 | Verificación del nodo: `describe-instance-information` → `ResourceType = ManagedInstance`, `IPAddress = 3.89.147.155`, `ActivationId` coincidente, `PingStatus = Online`, etiqueta de entorno; `RegistrationLimit` consumido 1/1 |
+| R-2 | El código de activación es **secreto**: se entrega por entrada estándar **a un bash raíz** (`sudo bash -s`, con el código en la línea que consume `read`; **nunca** como argumento de `sudo`, que lo vuelca a `auth.log` y al journal: S-4 observado el 2026-12-19) y **no** se guarda en Git, en historial de shell ni en logs; solo se registra el `ActivationId`. Tras registrar se hace un escaneo de fugas (`auth.log`, journal, logs del agente, `/tmp`) con el código como patrón por entrada estándar, validado con un control positivo del escáner. Reposición o re-registro del agente (reinstalación, nuevo `mi-…`) **invalida** la medición y obliga a actualizar alcance y política (§1.3) antes de reabrir |
+| R-3 | Agente instalado como `.deb` (unidad `amazon-ssm-agent.service`, la que usa el runbook); se registra la URL de origen y el SHA-256 del paquete **antes** de instalar. AWS no publica un SHA-256: el valor publicado es la **firma GPG** (`.deb.sig`) con la clave de la huella `1C5B 395C BE5E 74E2 F1CA 2159 2784 DBF3 88D1 9D46`; firma o huella no válidas = STOP. Usar la URL regional (`s3.<region>.amazonaws.com/amazon-ssm-<region>/latest/…`): el bucket legado `ec2-downloads-windows` sirve un `latest` más antiguo (observado 2026-12-19). **Hallazgo L4 2026-12-19:** el Ubuntu 24.04 de Lightsail trae el agente como **snap** (`amazon-ssm-agent` 3.3.4793.0, activo, sin registrar) y el `preinst` del `.deb` se niega a instalar mientras el snap exista: hay que `snap remove --purge amazon-ssm-agent` antes de instalar y **reinstalar el snap en la reversión** (`snap install amazon-ssm-agent --classic`) para volver a la línea base |
+| R-4 | Verificación del nodo: `describe-instance-information` → `ResourceType = ManagedInstance`, **`ActivationId` coincidente** (la identidad del nodo se valida por el `ActivationId` y el `IamRole`, no por la IP), `PingStatus = Online`, etiqueta de entorno; `RegistrationLimit` consumido 1/1. **Hallazgo L4 2026-12-19:** el agente informa su IP **privada** (`172.26.6.183`, Lightsail con NAT), no la pública `3.89.147.155`; `IPAddress` de `describe-instance-information` no sirve como control de identidad. La IP pública solo aparece como `sourceIPAddress` de los eventos de CloudTrail |
 | R-5 | Sin credenciales de PROD en el host: `! -e /root/.aws`, sin variables `AWS_*`, sin SSO, sin IMDS (Lightsail no ofrece rol de instancia); la única identidad AWS del agente es la sesión de `bakata-sbx-c8-ssm` |
 | R-7 | Antes de crear la activación: inventario base de `describe-activations`, `describe-instance-information` y `list-associations`; tras la reversión, diferencia contra ese inventario. Todo recurso creado lleva `bakata:component=c8-sandbox` y `bakata:temporary=true` (huérfanos localizables por etiqueta común) |
 | R-8 | `iam:PassRole` sobre `bakata-sbx-c8-ssm` y `ssm:CreateActivation` solo para la identidad que ejecuta `L4-b`, medido con IV-4; sin Default Host Management ni Quick Setup (IV-5: no están configurados) |
@@ -265,10 +265,19 @@ Selectores avanzados propuestos (`<SANDBOX_NODE_ID>` es marcador):
 filtro por `resources.ARN` en ese tipo solo puede **ocultar** eventos. El alcance
 de canales se logra por `userIdentity.arn` (la sesión asumida del rol del
 sandbox). El colector **rechaza** (`selector-filters-control-channel-arn`) un
-trail que filtre canales por ARN. El formato del ARN de `ManagedNode` para nodos
-híbridos y el `userIdentity` de `RequestManagedInstanceRoleToken` **no están
-verificados**: se resuelven en el ensayo L4-d; si el tipo de identidad no es el
-esperado, el colector aborta (falla cerrado) en lugar de aceptar.
+trail que filtre canales por ARN (se mantiene: en el ensayo del 2026-12-19 el ARN
+real fue `control-channel/<mi-…>`, es decir, para nodos híbridos sí contiene el id
+del nodo, pero un filtro por ARN sigue pudiendo ocultar eventos y no se relaja).
+
+**Verificado en el ensayo L4 del 2026-12-19 (trail real, `eventVersion 1.11`):**
+
+| Hecho | Observación | Tratamiento en el colector |
+|---|---|---|
+| Fuente de los eventos de canal | `CreateControlChannel` y `OpenControlChannel` llegan con **`eventSource = ssm.amazonaws.com`** (el tipo de recurso es `AWS::SSMMessages::ControlChannel`); no con `ssmmessages.amazonaws.com` | `DATA_SOURCES` admite ambas fuentes; no se filtra por `eventSource` en los selectores |
+| ARN de `ManagedNode` | `arn:aws:ssm:<región>:<cuenta>:managed-instance/<mi-…>` (el selector `StartsWith` por el nodo funciona) | — |
+| `RequestManagedInstanceRoleToken` | **`userIdentity.type = Unknown`**, solo `accountId`; sin ARN ni sesión; la evidencia nativa es `resources[0].ARN` (nodo) | Se atribuye al sandbox **solo** si es ese evento, la identidad no tiene más campos que `accountId`/`type`, la cuenta coincide con `recipientAccountId` y `resources` es exactamente un `ManagedNode` (misma región/cuenta) igual a `sandbox_node`; otro nodo excluido = `excluded` (S-1 en ventana); otro nodo = `unresolved`. Cualquier otra forma **aborta con razón precisa** (`unknown-identity-unexpected-event`, `-unexpected-fields`, `-account-mismatch`, `-no-node-evidence`); nunca se ignora. El enlace nodo→rol lo comprueba la lectura propia del servicio (`IamRole` ∈ `agent_roles`, si no `service-read-role-mismatch`) |
+| Token en el reinicio | El token del rol **no** se pidió en un reinicio con credenciales en caché (se pidió ~50 s antes, en el refresco periódico); los eventos de canal sí aparecen en cada reinicio | El control del primer reinicio exige eventos de **canal**; el de token se exige en la ventana previa completa (criterio existente). Para forzar un token se debe vaciar la caché de credenciales del agente antes del reinicio (**no verificado**: se comprueba en el siguiente ensayo) |
+| Latencia de selectores | Un reinicio ~80 s después de `put-event-selectors` **no** dejó eventos de datos; los de ~28 min después sí | `SELECTOR_ACTIVATION_S = 600`: ver §3.4 (A) |
 
 Almacenamiento y comandos (**preparados, NO ejecutados**; cada uno exige `L4-c`):
 
@@ -305,8 +314,9 @@ medirlo sin tocar infraestructura de PROD; el coste es marginal.
 | Gestión `ssm`/`ssmmessages` | `lookup-events` (historial) | Eventos de gestión |
 | Datos (`ssmmessages`, `RequestManagedInstanceRoleToken`) | Lector del trail: `list-objects-v2` + `get-object` sobre el bucket del trail | Eventos de datos; límites estrictos de objetos, bytes y descompresión; solo `eventCategory=Data` de fuentes SSM, cuenta y región propias; id duplicado distinto = abortar |
 | Cobertura | `get-trail`, `get-event-selectors`, `get-trail-status` (solo lectura) | Trail del sandbox, `IsLogging`, sin `LatestDeliveryError`, `StartLoggingTime ≤ T_OPEN`, **`LatestDeliveryTime` presente y ≥ `T_COUNT`**, selectores que cubren ambos tipos y la identidad/nodo del sandbox |
-| Cobertura sostenida | `lookup-events` con `EventSource=cloudtrail.amazonaws.com` en `[T_OPEN, T_COUNT]` | **Cero** eventos que no sean de solo lectura (`StopLogging`, `StartLogging`, `UpdateTrail`, `PutEventSelectors`, `DeleteTrail`…): una parada y reposición del trail dentro de la ventana dejaría sana la lectura final; si hay alguno, FAIL `trail-changed-in-window`. Las lecturas propias del colector no cuentan |
-| Estado del servicio | `ssm describe-instance-information` filtrado por el nodo (solo lectura), tomado por el colector | `ManagedInstance`, `Online` tras `T_RESTORE`, `LastPingDateTime ≥ T_RESTORE` y ≥ cualquier último latido declarado en la evidencia del agente |
+| Cobertura sostenida | `lookup-events` con `EventSource=cloudtrail.amazonaws.com` en `[T_OPEN, T_COUNT]` | **Cero** eventos que no sean de solo lectura (`StopLogging`, `StartLogging`, `UpdateTrail`, `PutEventSelectors`, `DeleteTrail`…): una parada y reposición del trail dentro de la ventana dejaría sana la lectura final; si hay alguno, FAIL `trail-changed-in-window`. Las lecturas propias del colector no cuentan. **Asentamiento de selectores:** ninguna mutación en `[T_OPEN − SELECTOR_ACTIVATION_S, T_OPEN)` y `StartLoggingTime ≤ T_OPEN − SELECTOR_ACTIVATION_S`, si no FAIL `selectors-not-settled-before-t-open` |
+| Estado del servicio | `ssm describe-instance-information` filtrado por el nodo (solo lectura), tomado por el colector | `ManagedInstance`, `Online` tras `T_RESTORE`, `LastPingDateTime ≥ T_RESTORE` y ≥ cualquier último latido declarado en la evidencia del agente; `IamRole` ∈ `agent_roles` (`service-read-role-mismatch`) |
+| Lecturas propias | Los eventos de gestión de las lecturas de solo lectura del propio colector/muestreador (`DescribeInstanceInformation`, `LookupEvents`, `GetTrail*`, `GetEventSelectors`, lecturas de objetos del trail) | Categoría **`exempt`** (aparece en el informe con su motivo, no en `attributable`/`unresolved`): ver §3.5 |
 
 Todas las operaciones del transporte son lecturas (`get-`, `list-`, `lookup-`,
 `describe-`); una prueba lo verifica. Las exportaciones llevan sello HMAC, cadena de hashes por
@@ -323,6 +333,21 @@ Son **dos pruebas distintas** y el colector exige las dos
 - ≥ 1 evento de datos de canal y ≥ 1 de `RequestManagedInstanceRoleToken`
   atribuibles en cada lado (se provocan **reiniciando el agente** al inicio y
   tras `unmask`/`start`; M-1 y M-8).
+- **Primer reinicio visto:** ≥ 1 evento de datos de **canal** atribuible dentro de
+  `FIRST_RESTART_WINDOW_S` = 300 s tras `T_OPEN` (el reinicio de M-1 se hace justo
+  después de registrar `T_OPEN`). Un trail cuyos selectores aún no estaban activos
+  deja ese reinicio sin rastro y es un instrumento ciego: FAIL
+  `instrument-blind-first-restart`, aunque un reinicio posterior sí se vea.
+- **Asentamiento de selectores:** `SELECTOR_ACTIVATION_S` = 600 s entre el último
+  `StartLogging`/cambio de selectores del trail y `T_OPEN` (el ensayo mostró que
+  80 s no bastan y 28 min sí; 600 s es un margen **no medido**). Antes de fijar
+  `T_OPEN` se espera, con reintentos de backoff exponencial acotados (15 s hasta
+  120 s) y un tiempo máximo, con el comando de solo lectura
+  `python infra/host-agent/host_agent_a12.py await-selectors --account <cuenta>
+  --region <región> --trail-name <trail> [--timeout-s 1800]`: devuelve PASS cuando
+  han pasado `SELECTOR_ACTIVATION_S` desde el último cambio, y FAIL
+  `selector-activation-timeout` si no se alcanza dentro del tiempo máximo. Una
+  mutación del trail durante la espera reinicia la cuenta.
 - Trail del sandbox verificado según §3.3.
 
 **(B) Agente detenido durante TODA la ventana (evidencia complementaria).**
@@ -368,6 +393,15 @@ servicio que contradiga la evidencia.
 | El mismo latido emitido por **otro rol** (humano o de otra cuenta) con el nombre de sesión del nodo PROD, o sin `excluded_roles` en el alcance | `unresolved`: el nombre de sesión no basta | FAIL / STOP S-6 |
 | Cualquier **otro** evento que nombre un nodo excluido (p. ej. `SendCommand` sobre PROD) | Sigue `excluded` en el recuento, pero el veredicto es **FAIL `prod-node-activity-in-window`** | STOP S-1 |
 | `unresolved` (no atribuible a sandbox ni a un nodo excluido) | Cuenta como no cero | FAIL / STOP S-6 |
+| **Lectura de solo lectura del propio colector/muestreador** (`DescribeInstanceInformation`, `LookupEvents`, `GetTrail`, `GetEventSelectors`, `GetTrailStatus`, lecturas de objetos del trail; lista cerrada): `userIdentity` de sesión asumida con **el ARN, el `principalId` y la cuenta exactos de la identidad que el colector verificó con `GetCallerIdentity`**, `readOnly = true`, y que no nombra más nodo que el del sandbox | Categoría **`exempt`**, con motivo en el informe (`collector-read`); no cuenta | No es STOP. **No** exime: otra identidad (aunque tenga el mismo nombre de rol o esté en otra cuenta), mutaciones (`SendCommand`…), operaciones fuera de la lista, lecturas que nombren un nodo PROD/excluido, ni el rol PROD |
+| Evento con **`userIdentity.type = Unknown`** | Solo `RequestManagedInstanceRoleToken` con evidencia de nodo (§3.2); ver allí el tratamiento | Cualquier otra forma aborta con razón precisa |
+
+**Quien muestrea el estado del servicio (§3.4 B) debe usar la misma identidad
+asumida con la que corre el colector** (misma sesión de rol/credenciales
+congeladas); un muestreo con otra identidad no es `exempt` y rompe A12-6 porque
+`DescribeInstanceInformation` queda registrado en CloudTrail dentro de la ventana
+(comprobado el 2026-12-19: sin la exención, una lectura filtrada por el nodo sale
+`attributable` y una sin filtro `unresolved`).
 
 `excluded_nodes`, `excluded_roles` y el motivo se congelan (digest en el acta) **antes de `T_OPEN`**;
 una exclusión añadida después invalida la medición. Así MC-1 (ruido de PROD) no
@@ -399,9 +433,9 @@ Se ejecuta **solo en el sandbox** y, dentro de A-12, es el acto `ACT-A12-MASK-SB
 
 | Paso | Acción | Verificación |
 |---|---|---|
-| M-1 | Registrar `T_OPEN`; estado: `is-active`, `is-enabled`, `pgrep -a ssm`, reloj `chronyc tracking` ≤ 5 s; **arrancar el muestreo `bakata-a12-agent-state-v1` (§3.4 B), que ya no se interrumpe hasta `T_COUNT`**; **reiniciar el agente** para provocar eventos de datos de control | Marca persistida; primera muestra ≤ 120 s después de `T_OPEN`; `StartLoggingTime ≤ T_OPEN` |
+| M-1 | Registrar `T_OPEN`; estado: `is-active`, `is-enabled`, `pgrep -a ssm`, reloj `chronyc tracking` ≤ 5 s; **arrancar el muestreo `bakata-a12-agent-state-v1` (§3.4 B), que ya no se interrumpe hasta `T_COUNT`**; **reiniciar el agente** (en los 300 s siguientes a `T_OPEN`) para provocar eventos de datos de control | Marca persistida; primera muestra ≤ 120 s después de `T_OPEN`; `StartLoggingTime ≤ T_OPEN − SELECTOR_ACTIVATION_S` (`await-selectors` antes de fijar `T_OPEN`); eventos de canal del primer reinicio visibles |
 | M-2 | Control positivo (§3.4 A): latidos y eventos de datos | ≥ 2 latidos y ≥ 1 evento de cada familia de datos |
-| M-3 | Registrar `t_stop`; `systemctl stop amazon-ssm-agent`; `systemctl mask amazon-ssm-agent` | `inactive` + `masked`; **ningún** proceso `amazon-ssm-agent`, `ssm-agent-worker` ni `ssm-session-worker` |
+| M-3 | Registrar `t_stop`; `systemctl stop amazon-ssm-agent`; `systemctl mask amazon-ssm-agent` | `inactive` + `masked`; **ningún** proceso `amazon-ssm-agent`, `ssm-agent-worker` ni `ssm-session-worker`. Con el snap retirado (R-3) no hay otra unidad; si el snap estuviera presente, su unidad es `snap.amazon-ssm-agent.amazon-ssm-agent.service` y `systemctl stop/mask amazon-ssm-agent` **no la afecta** (MC-7) |
 | M-4 | Retirar y sellar las credenciales SSM de disco (A12-2) | `! -r` en verde |
 | M-5 | `T_MASK` = instante en que M-3 y M-4 verifican (≤ 300 s tras `t_stop`); el muestreo **continúa** (no se arranca aquí: ya corre desde M-1); persistir | Marca anterior a cualquier espera |
 | M-6 | Esperar `T_MASK + 901 s` como mínimo (referencia 1171 s) | `T_FLOW − T_MASK > 900` |

@@ -111,7 +111,7 @@ class CollectorTests(unittest.TestCase):
                 record = export["sources"][source]
                 self.assertRegex(record["fingerprint"].encode(), a12.SHA_LINE)
                 self.assertEqual(record["counts"], dict(total=total, excluded=total,
-                                                       attributable=0, unresolved=0))
+                                                       attributable=0, unresolved=0, exempt=0))
                 self.assertTrue(record["terminated"])
 
     def test_missing_or_discordant_transport_identity_zero_pages(self):
@@ -513,7 +513,7 @@ class FullTransport:
         self.trail_events = list(trail_events)
         self.service_read = service_read or {"InstanceInformationList": [{
             "InstanceId": NODE, "ResourceType": "ManagedInstance", "PingStatus": "Online",
-            "LastPingDateTime": "2026-12-17T12:37:00.500000+00:00"}]}
+            "IamRole": SSM_ROLE_NAME, "LastPingDateTime": "2026-12-17T12:37:00.500000+00:00"}]}
         beats = {"pre": [heartbeat(_stamp(T_OPEN, 600 + 300 * i), f"hb-pre-{i}")
                          for i in range(pre_beats)],
                  "post": [heartbeat(_stamp(T_RESTORE, 60 + 300 * i), f"hb-post-{i}")
@@ -523,7 +523,8 @@ class FullTransport:
         self.mgmt_pages = mgmt_pages or {}
         pre = []
         if data_pre:
-            pre = [data_record("CreateControlChannel", "2026-12-17T11:41:00Z", "dp-1"),
+            # The first restart (M-1) happens right after T_OPEN (11:30:00).
+            pre = [data_record("CreateControlChannel", "2026-12-17T11:31:00Z", "dp-1"),
                    data_record("RequestManagedInstanceRoleToken", "2026-12-17T11:41:05Z", "dp-2")]
         post = []
         if data_post:
@@ -547,7 +548,10 @@ class FullTransport:
 
     def fetch_trail_events(self, query, token):
         self.calls.append(("trail-events", query.start, query.end))
-        return _rc(_bytes({"Events": self.trail_events}))
+        # Like lookup-events: only the events inside the queried window.
+        lo, hi = meter.exact_stamp(query.start), meter.exact_stamp(query.end)
+        return _rc(_bytes({"Events": [row for row in self.trail_events
+                                      if lo <= meter.exact_stamp(row["EventTime"]) <= hi]}))
 
     def describe_node(self, query, node):
         self.calls.append(("describe-node", node))
@@ -771,8 +775,8 @@ class AuditCoverageTests(unittest.TestCase):
                 self.assertNotEqual(result["verdict"], "PASS")
         # An identical redelivery is one event, not a conflict.
         redelivered = dict(good, **{pre_key: trail_gz([
-            data_record("CreateControlChannel", "2026-12-17T11:41:00Z", "dp-1"),
-            data_record("CreateControlChannel", "2026-12-17T11:41:00Z", "dp-1"),
+            data_record("CreateControlChannel", "2026-12-17T11:31:00Z", "dp-1"),
+            data_record("CreateControlChannel", "2026-12-17T11:31:00Z", "dp-1"),
             data_record("RequestManagedInstanceRoleToken", "2026-12-17T11:41:05Z", "dp-2")])})
         self.assertEqual(run(redelivered)[2]["verdict"], "PASS")
         # Collected evidence cannot be swapped after collection.
@@ -1035,7 +1039,7 @@ class ReviewFixTests(unittest.TestCase):
     def test_own_service_side_read_must_agree_with_the_evidence(self):
         def read(**changes):
             row = {"InstanceId": NODE, "ResourceType": "ManagedInstance", "PingStatus": "Online",
-                   "LastPingDateTime": "2026-12-17T12:37:00+00:00"}
+                   "IamRole": SSM_ROLE_NAME, "LastPingDateTime": "2026-12-17T12:37:00+00:00"}
             row.update(changes)
             return {"InstanceInformationList": [row]}
 
@@ -1124,6 +1128,397 @@ class ReviewFixTests(unittest.TestCase):
                 ("not-a-list", PROD_ROLE, (AGENT,)), ("not-an-arn", ["BakataProdSSMRole"], (AGENT,))):
             with self.subTest(name=name), self.assertRaises(meter.MeterError):
                 parse(roles, agents)
+
+
+# ---------------------------------------------------------------------------
+# fix/a12-scope-exemptions: own read-only calls, role-token events with
+# ``userIdentity.type = Unknown``, first-restart control and selector settling.
+# Real shapes come from the 2026-12-19 L4 calibration (sanitised, offline).
+# ---------------------------------------------------------------------------
+OWN = a12.Caller(ACCOUNT, CALLER["Arn"], CALLER["UserId"])
+
+
+def describe_read(time, event_id, *, role="Auditor", session="review-session", account=ACCOUNT,
+                  node=NODE, read_only=True, name="DescribeInstanceInformation", params=None):
+    actor = agent_actor(role, session, account)
+    if params is None:
+        params = ({"instanceInformationFilterList": [{"key": "InstanceIds", "valueSet": [node]}]}
+                  if node else {})
+    inner = dict(eventVersion="1.08", eventID=event_id, eventTime=time, eventSource=a12.SOURCES[0],
+                 eventName=name, awsRegion=REGION, userIdentity=actor,
+                 recipientAccountId=ACCOUNT, readOnly=read_only, eventType="AwsApiCall",
+                 managementEvent=True, eventCategory="Management", requestParameters=params)
+    return dict(EventId=event_id, EventTime=time, EventSource=a12.SOURCES[0], EventName=name,
+                ReadOnly="true" if read_only else "false", AccessKeyId=KEY, Username=session,
+                CloudTrailEvent=json.dumps(inner))
+
+
+def unknown_token(time, event_id, **changes):
+    record = {"eventVersion": "1.11", "userIdentity": {"accountId": ACCOUNT, "type": "Unknown"},
+              "eventTime": time, "eventSource": a12.SOURCES[0],
+              "eventName": "RequestManagedInstanceRoleToken", "awsRegion": REGION,
+              "eventID": event_id, "readOnly": True,
+              "requestParameters": {"fingerprint": "9b155b8d-f2bb-45bc-b670-2ecfd481ca62"},
+              "resources": [{"ARN": NODE_ARN, "accountId": ACCOUNT, "type": "AWS::SSM::ManagedNode"}],
+              "eventType": "AwsApiCall", "managementEvent": False,
+              "recipientAccountId": ACCOUNT, "eventCategory": "Data"}
+    record.update(changes)
+    return record
+
+
+def classify(row, caller=OWN, scope=SCOPE_I):
+    return scope.classify(row, json.loads(row["CloudTrailEvent"]), caller)
+
+
+class OwnReadExemptionTests(unittest.TestCase):
+    """The collector's own read-only calls are not activity of the node (item 1)."""
+
+    def test_own_read_does_not_break_a12_6_and_is_reported_as_exempt(self):
+        rows = [describe_read("2026-12-17T12:05:00Z", "own-1"),
+                describe_read("2026-12-17T12:06:00Z", "own-2", node=None)]
+        _col, proof, result = verdict(FullTransport(mgmt_pages={a12.SOURCES[0]: rows}))
+        self.assertEqual(proof.verdict, "PASS", proof.reason)
+        self.assertEqual((result["verdict"], result["stable"]), ("PASS", True), result)
+        source = result["exports"][1]["sources"][a12.SOURCES[0]]
+        self.assertEqual(source["counts"], dict(total=2, exempt=2, attributable=0,
+                                                unresolved=0, excluded=0))
+        # Never silent: each exempt event is listed with its reason.
+        self.assertEqual([c[1:] for c in source["classifications"]],
+                         [("exempt", (("collector-read", "DescribeInstanceInformation"),))] * 2)
+
+    def test_reads_of_other_identities_are_still_classified(self):
+        for name, row, category in (
+                ("other-role-names-sandbox", describe_read(
+                    "2026-12-17T12:05:00Z", "x-1", role="Other", session="alice"), "attributable"),
+                ("other-role-unfiltered", describe_read(
+                    "2026-12-17T12:05:00Z", "x-2", role="Other", session="alice", node=None),
+                 "unresolved"),
+                ("same-role-other-account", describe_read(
+                    "2026-12-17T12:05:00Z", "x-3", account=OTHER), "attributable")):
+            with self.subTest(name=name):
+                result = verdict(FullTransport(mgmt_pages={a12.SOURCES[0]: [row]}))[2]
+                counts = result["exports"][1]["sources"][a12.SOURCES[0]]["counts"]
+                self.assertEqual((result["verdict"], counts[category], counts["exempt"]),
+                                 ("FAIL", 1, 0))
+
+    def test_exemption_is_closed_read_only_and_bound_to_the_exact_identity(self):
+        when = "2026-12-17T12:05:00Z"
+        exempt = ("exempt", (("collector-read", "DescribeInstanceInformation"),))
+        self.assertEqual(classify(describe_read(when, "e-1")), exempt)
+        self.assertEqual(classify(describe_read(when, "e-2", node=None)), exempt)
+        # No caller (legacy callers/tests): never exempt.
+        row = describe_read(when, "e-3")
+        self.assertEqual(SCOPE_I.classify(row, json.loads(row["CloudTrailEvent"]))[0], "attributable")
+        # Not read-only, or not in the closed list: classified as before.
+        self.assertEqual(classify(describe_read(when, "e-4", read_only=False))[0], "attributable")
+        self.assertEqual(classify(describe_read(when, "e-5", name="GetServiceSetting",
+                                                node=None))[0], "unresolved")
+        self.assertEqual(classify(describe_read(when, "e-6", name="SendCommand"))[0], "attributable")
+        # Reads naming a PROD/other node stay classified (S-1 is not a "read").
+        self.assertEqual(classify(describe_read(when, "e-7", node=PROD_NODE))[0], "unresolved")
+        two = describe_read(when, "e-8", params={"instanceInformationFilterList": [
+            {"key": "InstanceIds", "valueSet": [NODE, PROD_NODE]}]})
+        # Naming the sandbox and PROD together is not exempt (it is attributable: names the sandbox).
+        self.assertEqual(classify(two)[0], "attributable")
+        # Same ARN but another principal id, or a different session: not the collector.
+        forged = describe_read(when, "e-9")
+        inner = json.loads(forged["CloudTrailEvent"])
+        inner["userIdentity"]["principalId"] = "AROAFFFFFFFFFFFFFFFFF:review-session"
+        self.assertEqual(SCOPE_I.classify(forged, inner, OWN)[0], "attributable")
+        self.assertEqual(classify(describe_read(when, "e-10", session="other-session"))[0],
+                         "attributable")
+        # The PROD agent role is never "the collector".
+        prod = a12.Caller(ACCOUNT, f"arn:aws:sts::{ACCOUNT}:assumed-role/BakataProdSSMRole/review",
+                          ROLE + ":review")
+        self.assertEqual(classify(describe_read(when, "e-11", role="BakataProdSSMRole",
+                                                session="review", node=None), caller=prod)[0],
+                         "unresolved")
+        # The sandbox agent role keeps being attributable, whatever the caller.
+        agent_read = describe_read(when, "e-12", role=SSM_ROLE_NAME, session=NODE)
+        caller_agent = a12.Caller(ACCOUNT, json.loads(agent_read["CloudTrailEvent"])[
+            "userIdentity"]["arn"], ROLE + ":" + NODE)
+        self.assertEqual(classify(agent_read, caller=caller_agent)[0], "attributable")
+
+    def test_own_reads_between_two_exports_do_not_make_them_unstable(self):
+        rows = [describe_read("2026-12-17T12:05:00Z", "own-1")]
+        transport = FullTransport(mgmt_pages={a12.SOURCES[0]: rows})
+        col = collector(transport)
+        proof = col.prove_instrument()
+        first, second = col.collect(), col.collect()
+        self.assertEqual(col.compare(first, second, proof)["verdict"], "PASS")
+
+
+class UnknownIdentityTests(unittest.TestCase):
+    """``RequestManagedInstanceRoleToken`` carries ``userIdentity.type = Unknown`` (item 2)."""
+
+    def objects(self, pre_token=None, post_token=None):
+        return {
+            trail_key("20261217T1145Z"): trail_gz([
+                data_record("CreateControlChannel", "2026-12-17T11:31:00Z", "dp-1"),
+                pre_token or unknown_token("2026-12-17T11:41:05Z", "dp-2")]),
+            trail_key("20261217T1235Z", "e5f6a7b8"): trail_gz([
+                data_record("OpenControlChannel", "2026-12-17T12:31:00Z", "dq-1"),
+                post_token or unknown_token("2026-12-17T12:31:05Z", "dq-2")])}
+
+    def test_unknown_token_is_attributed_by_the_sandbox_node_arn(self):
+        _col, proof, result = verdict(FullTransport(objects=self.objects()))
+        self.assertEqual(proof.verdict, "PASS", proof.reason)
+        self.assertEqual(result["verdict"], "PASS", result)
+        for label in ("pre", "post"):
+            self.assertEqual(proof.report["data_events"][label],
+                             {"control-channel": 1, "role-token": 1})
+        row = unknown_token("2026-12-17T12:05:00Z", "u-1")
+        self.assertEqual(SCOPE_I.classify({"Resources": []}, row, OWN), ("attributable", ()))
+
+    def test_unknown_token_inside_the_window_is_a_failure_not_noise(self):
+        transport = FullTransport()
+        transport.objects[trail_key("20261217T1210Z", "c9d0e1f2")] = trail_gz([
+            unknown_token("2026-12-17T12:10:00Z", "dw-1")])
+        _col, proof, result = verdict(transport)
+        self.assertEqual(proof.verdict, "PASS")
+        counts = result["exports"][1]["data_events"]["counts"]
+        self.assertEqual((result["verdict"], counts["attributable"]), ("FAIL", 1))
+
+    def test_other_nodes_are_excluded_or_unresolved_never_attributed(self):
+        prod = unknown_token("2026-12-17T12:05:00Z", "u-2", resources=[{
+            "ARN": PROD_NODE_ARN_FOR_TESTS, "accountId": ACCOUNT, "type": "AWS::SSM::ManagedNode"}])
+        self.assertEqual(SCOPE_I.classify({"Resources": []}, prod, OWN),
+                         ("excluded", ((PROD_NODE, "approved-ticket/prod-node-background-heartbeat"),)))
+        other = unknown_token("2026-12-17T12:05:00Z", "u-3", resources=[{
+            "ARN": f"arn:aws:ssm:{REGION}:{ACCOUNT}:managed-instance/mi-0aaaaaaaaaaaaaaaa",
+            "accountId": ACCOUNT, "type": "AWS::SSM::ManagedNode"}])
+        self.assertEqual(SCOPE_I.classify({"Resources": []}, other, OWN), ("unresolved", ()))
+        # An excluded-node token event in the window is S-1, not background noise.
+        transport = FullTransport()
+        transport.objects[trail_key("20261217T1210Z", "c9d0e1f2")] = trail_gz([
+            dict(prod, eventTime="2026-12-17T12:10:00Z")])
+        result = verdict(transport)[2]
+        self.assertEqual((result["verdict"], result["reason"]),
+                         ("FAIL", "prod-node-activity-in-window"))
+
+    def test_unattributable_unknown_events_fail_with_a_precise_reason(self):
+        node_resource = {"ARN": NODE_ARN, "accountId": ACCOUNT, "type": "AWS::SSM::ManagedNode"}
+        cases = (
+            ("unexpected-event", dict(eventName="OpenControlChannel"),
+             "unknown-identity-unexpected-event"),
+            ("unexpected-source", dict(eventSource="ssmmessages.amazonaws.com"),
+             "unknown-identity-unexpected-event"),
+            ("extra-identity-field", dict(userIdentity={
+                "accountId": ACCOUNT, "type": "Unknown", "arn": f"arn:aws:iam::{ACCOUNT}:root"}),
+             "unknown-identity-unexpected-fields"),
+            ("account-mismatch", dict(userIdentity={"accountId": OTHER, "type": "Unknown"}),
+             "unknown-identity-account-mismatch"),
+            ("no-resources", dict(resources=[]), "unknown-identity-no-node-evidence"),
+            ("no-resources-key", None, "unknown-identity-no-node-evidence"),
+            ("two-nodes", dict(resources=[node_resource, dict(node_resource, ARN=PROD_NODE_ARN_FOR_TESTS)]),
+             "unknown-identity-no-node-evidence"),
+            ("wrong-resource-type", dict(resources=[dict(node_resource, type="AWS::SSMMessages::ControlChannel")]),
+             "unknown-identity-no-node-evidence"),
+            ("other-region", dict(resources=[dict(node_resource, ARN=NODE_ARN.replace(REGION, "us-west-2"))]),
+             "unknown-identity-no-node-evidence"),
+            ("not-a-node-arn", dict(resources=[dict(node_resource, ARN=f"arn:aws:ssm:{REGION}:{ACCOUNT}:document/x")]),
+             "unknown-identity-no-node-evidence"))
+        for name, changes, reason in cases:
+            row = unknown_token("2026-12-17T12:05:00Z", "bad-" + name, **(changes or {}))
+            if changes is None:
+                del row["resources"]
+            with self.subTest(name=name):
+                with self.assertRaises(meter.MeterError) as caught:
+                    SCOPE_I.classify({"Resources": []}, row, OWN)
+                self.assertEqual(str(caught.exception), reason)
+                # In the trail the same record aborts the proof with that reason (never skipped).
+                bad = self.objects(pre_token=dict(row, eventTime="2026-12-17T11:41:05Z"))
+                _col, proof, result = verdict(FullTransport(objects=bad))
+                self.assertEqual((proof.verdict, proof.reason), ("FAIL", reason))
+                self.assertNotEqual(result["verdict"], "PASS")
+
+    def test_node_registered_with_another_role_cannot_be_attributed(self):
+        for knobs in ({"IamRole": "OtherRole"}, {"IamRole": None}, {}):
+            row = {"InstanceId": NODE, "ResourceType": "ManagedInstance", "PingStatus": "Online",
+                   "LastPingDateTime": "2026-12-17T12:37:00.500000+00:00", **knobs}
+            if knobs == {}:
+                pass
+            with self.subTest(knobs=knobs):
+                _col, proof, _result = verdict(FullTransport(
+                    service_read={"InstanceInformationList": [row]}))
+                self.assertEqual((proof.verdict, proof.reason),
+                                 ("FAIL", "service-read-role-mismatch"))
+
+    def test_channel_events_arrive_with_the_ssm_event_source(self):
+        # Observed in the real trail: control-channel data events carry
+        # eventSource=ssm.amazonaws.com (the resource type is ssmmessages).
+        self.assertIn("ssm.amazonaws.com", a12.DATA_SOURCES)
+        self.assertIn("ssmmessages.amazonaws.com", a12.DATA_SOURCES)
+        channel = data_record("OpenControlChannel", "2026-12-17T12:31:00Z", "dq-1")
+        channel["userIdentity"]["inScopeOf"] = {
+            "credentialsIssuedTo": NODE_ARN, "issuerType": "AWS::SSM::ManagedInstance"}
+        self.assertEqual(channel["eventSource"], "ssm.amazonaws.com")
+        self.assertEqual(SCOPE_I.classify({"Resources": []}, channel, OWN)[0], "attributable")
+        both = FullTransport().objects
+        both[trail_key("20261217T1235Z", "e5f6a7b8")] = trail_gz([
+            channel, data_record("OpenControlChannel", "2026-12-17T12:32:00Z", "dq-3",
+                                 source="ssmmessages.amazonaws.com"),
+            data_record("RequestManagedInstanceRoleToken", "2026-12-17T12:31:05Z", "dq-2")])
+        self.assertEqual(verdict(FullTransport(objects=both))[1].verdict, "PASS")
+
+
+PROD_NODE_ARN_FOR_TESTS = f"arn:aws:ssm:{REGION}:{ACCOUNT}:managed-instance/{PROD_NODE}"
+
+
+class SelectorSettlingAndFirstRestartTests(unittest.TestCase):
+    """Positive control: settled selectors and data events of the FIRST restart (item 3)."""
+
+    def proof(self, **knobs):
+        return collector(FullTransport(**knobs)).prove_instrument()
+
+    def test_first_restart_must_show_channel_events_right_after_t_open(self):
+        def pre(channel_time):
+            return {trail_key("20261217T1145Z"): trail_gz([
+                data_record("CreateControlChannel", channel_time, "dp-1"),
+                data_record("RequestManagedInstanceRoleToken", "2026-12-17T11:41:05Z", "dp-2")]),
+                trail_key("20261217T1235Z", "e5f6a7b8"): trail_gz([
+                    data_record("OpenControlChannel", "2026-12-17T12:31:00Z", "dq-1"),
+                    data_record("RequestManagedInstanceRoleToken", "2026-12-17T12:31:05Z", "dq-2")])}
+
+        ok = self.proof(objects=pre("2026-12-17T11:35:00Z"))
+        self.assertEqual(ok.verdict, "PASS", ok.reason)
+        self.assertEqual(ok.report["data_events"]["first_restart"], {"control-channel": 1})
+        # A channel event only later in the pre window (the first restart left no trace, a
+        # later one did): both families are present in the window, yet the instrument is blind.
+        late = self.proof(objects=pre("2026-12-17T11:35:01Z"))
+        self.assertEqual((late.verdict, late.reason), ("FAIL", "instrument-blind-first-restart"))
+        self.assertEqual(late.report["data_events"]["pre"], {"control-channel": 1, "role-token": 1})
+
+    def test_selectors_must_have_settled_before_t_open(self):
+        base = FullTransport().status
+        for name, start, verdict_, reason in (
+                ("exactly-600s", "2026-12-17T11:20:00+00:00", "PASS", None),
+                ("599s", "2026-12-17T11:20:01+00:00", "FAIL", "selectors-not-settled-before-t-open"),
+                ("one-minute", "2026-12-17T11:29:00+00:00", "FAIL", "selectors-not-settled-before-t-open"),
+                ("after-t-open", "2026-12-17T11:45:00+00:00", "FAIL", "trail-started-late")):
+            with self.subTest(name=name):
+                proof = self.proof(status=dict(base, StartLoggingTime=start))
+                self.assertEqual((proof.verdict, proof.reason if reason else None),
+                                 (verdict_, reason))
+
+    def test_a_selector_change_inside_the_settling_period_is_not_settled(self):
+        change = event(source="cloudtrail.amazonaws.com", name="PutEventSelectors", node=None,
+                       event_id="ct-put", time="2026-12-17T11:25:00Z", actor=role_identity())
+        proof = self.proof(trail_events=[change])
+        self.assertEqual((proof.verdict, proof.reason),
+                         ("FAIL", "selectors-not-settled-before-t-open"))
+        # Outside the period (before it) or read-only: fine.
+        old = dict(change, EventTime="2026-12-17T11:19:59Z")
+        inner = json.loads(old["CloudTrailEvent"])
+        inner["eventTime"] = "2026-12-17T11:19:59Z"
+        old["CloudTrailEvent"] = json.dumps(inner)
+        self.assertEqual(self.proof(trail_events=[old]).verdict, "PASS")
+        read = event(source="cloudtrail.amazonaws.com", name="GetEventSelectors", node=None,
+                     readonly="true", event_id="ct-get", time="2026-12-17T11:25:00Z",
+                     actor=role_identity())
+        self.assertEqual(self.proof(trail_events=[read]).verdict, "PASS")
+
+
+class _Clock:
+    def __init__(self, now):
+        self.now, self.slept = meter.exact_stamp(now), []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += __import__("datetime").timedelta(seconds=seconds)
+
+
+class AwaitSelectorActivationTests(unittest.TestCase):
+    def transport(self, start, events=(), logging=True):
+        outer = self
+
+        class T:
+            def __init__(self):
+                self.trail_events = list(events)
+
+            def get_trail_status(self, query, name):
+                return _rc(_bytes({"IsLogging": logging, "StartLoggingTime": start}))
+
+            def fetch_trail_events(self, query, token):
+                lo, hi = meter.exact_stamp(query.start), meter.exact_stamp(query.end)
+                return _rc(_bytes({"Events": [
+                    row for row in self.trail_events if lo <= meter.exact_stamp(row["EventTime"]) <= hi]}))
+        return T()
+
+    def run_wait(self, start, now="2026-12-17T13:00:00Z", **kwargs):
+        clock = _Clock(now)
+        transport = kwargs.pop("transport", None) or self.transport(start, kwargs.pop("events", ()))
+        result = a12.await_selector_activation(
+            transport, QUERY, "bakata-sbx-c8-ssm-trail", clock=clock, sleep=clock.sleep, **kwargs)
+        return result, clock
+
+    def test_already_settled_returns_without_waiting(self):
+        result, clock = self.run_wait("2026-12-17T12:40:00Z")
+        self.assertEqual(clock.slept, [])
+        self.assertEqual(result["selectors_active_since"], "2026-12-17T12:50:00.000000Z")
+
+    def test_waits_with_bounded_exponential_backoff_until_active(self):
+        result, clock = self.run_wait("2026-12-17T12:55:00Z")      # active at 13:05:00
+        # 300 s to wait: 15, 30, 60, 120 (doubling, capped), then only what is left.
+        self.assertEqual(clock.slept, [15, 30, 60, 120, 75.0])
+        self.assertGreaterEqual(clock.now, meter.exact_stamp("2026-12-17T13:05:00Z"))
+        self.assertEqual(result["selectors_active_since"], "2026-12-17T13:05:00.000000Z")
+        self.assertLessEqual(max(clock.slept), 120)
+
+    def test_a_change_while_waiting_restarts_the_count_and_the_wait_is_bounded(self):
+        change = event(source="cloudtrail.amazonaws.com", name="PutEventSelectors", node=None,
+                       event_id="ct-put", time="2026-12-17T12:59:00Z", actor=role_identity())
+        # Active at 13:09:00 > the 300 s budget: fails at once, never sleeps blindly.
+        clock = _Clock("2026-12-17T13:00:00Z")
+        with self.assertRaises(meter.MeterError) as caught:
+            a12.await_selector_activation(
+                self.transport("2026-12-17T12:00:00Z", [change]), QUERY, "bakata-sbx-c8-ssm-trail",
+                timeout_s=300, clock=clock, sleep=clock.sleep)
+        self.assertEqual((str(caught.exception), clock.slept), ("selector-activation-timeout", []))
+        # With enough budget it waits for the change plus the full period.
+        result, clock = self.run_wait("2026-12-17T12:00:00Z", events=[change], timeout_s=900)
+        self.assertEqual(result["selectors_active_since"], "2026-12-17T13:09:00.000000Z")
+        self.assertGreaterEqual(clock.now, meter.exact_stamp("2026-12-17T13:09:00Z"))
+
+    def test_not_logging_or_bad_parameters_fail_closed(self):
+        clock = _Clock("2026-12-17T13:00:00Z")
+        with self.assertRaises(meter.MeterError) as caught:
+            a12.await_selector_activation(
+                self.transport("2026-12-17T12:00:00Z", logging=False), QUERY, "t-name",
+                clock=clock, sleep=clock.sleep)
+        self.assertEqual(str(caught.exception), "trail-not-logging")
+        for kwargs in ({"timeout_s": 0}, {"base_s": 0}, {"base_s": 200, "max_s": 100}):
+            with self.assertRaises(meter.MeterError):
+                a12.await_selector_activation(
+                    self.transport("2026-12-17T12:00:00Z"), QUERY, "t-name",
+                    clock=clock, sleep=clock.sleep, **kwargs)
+
+    def test_main_reports_the_precise_reason_and_keeps_the_documented_cli(self):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = a12.main(["--account", "x", "--region", REGION, "--t-mask", T_MASK,
+                             "--t-close", T_CLOSE, "--scope", "s", "--instrument", "i",
+                             "--agent-state", "a"])
+        self.assertEqual((code, json.loads(out.getvalue())), (
+            1, {"reason": "invalid-query", "verdict": "FAIL"}))
+        with self.assertRaises(SystemExit):
+            a12.main(["await-selectors", "--help"])
+
+
+class DossierSyncTests(unittest.TestCase):
+    def test_dossier_documents_the_corrections(self):
+        text = (Path(__file__).resolve().parents[1] / "docs/l4-test-ssm-dossier.md"
+                ).read_text(encoding="utf-8")
+        for token in ("ActivationId", "172.26.6.183", "ssm.amazonaws.com",
+                      "exempt", "userIdentity.type", "Unknown", "SELECTOR_ACTIVATION_S",
+                      "instrument-blind-first-restart", "await-selectors"):
+            with self.subTest(token=token):
+                self.assertIn(token, text)
 
 
 # ---------------------------------------------------------------------------

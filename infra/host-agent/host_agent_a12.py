@@ -22,6 +22,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import zlib
@@ -58,6 +59,29 @@ MIN_COUNT_MARGIN_S = 900
 # Unobserved gap tolerated between the stop command and T_MASK (M-3 .. M-5).
 MAX_TRANSITION_S = 300
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+# Read-only operations of the collector/sampler itself, closed list. When they
+# are made by the collector's own assumed identity (``Caller``) they are not
+# activity of the node under measurement (``Scope.classify``, category
+# ``exempt``). Anything else, from any identity, is still classified.
+COLLECTOR_READS = frozenset((
+    ("ssm.amazonaws.com", "DescribeInstanceInformation"),
+    ("cloudtrail.amazonaws.com", "LookupEvents"),
+    ("cloudtrail.amazonaws.com", "GetTrail"),
+    ("cloudtrail.amazonaws.com", "GetEventSelectors"),
+    ("cloudtrail.amazonaws.com", "GetTrailStatus"),
+    ("s3.amazonaws.com", "ListObjectsV2"),
+    ("s3.amazonaws.com", "GetObject")))
+# The agent asks for its role token with the registration key pair, before it
+# has role credentials: CloudTrail records ``userIdentity.type = Unknown``.
+UNKNOWN_IDENTITY_EVENTS = frozenset(("RequestManagedInstanceRoleToken",))
+# Selector changes take time to be effective (observed 2026-12-19: events of a
+# restart 80 s after ``put-event-selectors`` were not recorded). A trail whose
+# last start/selector change is closer than this to ``t_open`` proves nothing.
+SELECTOR_ACTIVATION_S = 600
+# The first restart (M-1) is made right after ``t_open``: its channel events
+# must appear inside this window.
+FIRST_RESTART_WINDOW_S = 300
+TRAIL_MUTATIONS_LOOKBACK_S = 7200
 MAX_TRAIL_OBJECTS = 2000
 MAX_OBJECT_BYTES = 8 * 1024 * 1024
 MAX_INFLATED_BYTES = 32 * 1024 * 1024
@@ -306,8 +330,65 @@ class Scope:
                 return True
         return False
 
-    def classify(self, row, inner):
+    def _classify_unknown(self, inner):
+        """``userIdentity.type = Unknown``: only the agent's role-token request.
+
+        The event carries no role and no session; the only native evidence is
+        the managed-node ARN of the request (``resources``). It is attributed
+        to the sandbox only through that ARN and only for the closed event list;
+        every other shape fails with a precise reason, never silently ignored.
+        The node-to-role binding is checked separately against the service
+        (``Collector._service_read``: the node's registered ``IamRole``).
+        """
         actor = inner["userIdentity"]
+        _require(inner.get("eventSource") == SOURCES[0]
+                 and inner.get("eventName") in UNKNOWN_IDENTITY_EVENTS,
+                 "unknown-identity-unexpected-event")
+        _require(set(actor) == {"accountId", "type"}, "unknown-identity-unexpected-fields")
+        _require(type(actor["accountId"]) is str
+                 and actor["accountId"] == inner.get("recipientAccountId"),
+                 "unknown-identity-account-mismatch")
+        resources = inner.get("resources")
+        nodes = set()
+        if type(resources) is list and len(resources) == 1 and type(resources[0]) is dict:
+            entry = meter._parse_arn(resources[0].get("ARN"))
+            prefix, _, node = entry["resource"].partition("/") if entry else ("", "", "")
+            if (entry is not None and resources[0].get("type") == "AWS::SSM::ManagedNode"
+                    and entry["service"] == "ssm" and entry["region"] == inner.get("awsRegion")
+                    and entry["partition"] == meter.partition_for(entry["region"])
+                    and entry["account"] == actor["accountId"]
+                    and resources[0].get("accountId", entry["account"]) == entry["account"]
+                    and prefix == "managed-instance" and MANAGED_NODE.fullmatch(node)):
+                nodes.add(node)
+        _require(len(nodes) == 1, "unknown-identity-no-node-evidence")
+        node, = nodes
+        if node == self.sandbox_node:
+            return "attributable", ()
+        exclusions = dict(self.exclusions)
+        if node in exclusions:
+            return "excluded", ((node, exclusions[node]),)
+        return "unresolved", ()
+
+    @staticmethod
+    def _collector_read(actor, linked, inner, collector, excluded_roles):
+        """A read-only call of the collector's own assumed identity (closed list).
+
+        The ARN, the principal id and the account must all be the collector's:
+        another identity with the same role name, or the same ARN in another
+        account, is never exempt. Mutations are never exempt.
+        """
+        return (collector is not None and actor.get("type") == "AssumedRole"
+                and inner.get("readOnly") is True
+                and (inner.get("eventSource"), inner.get("eventName")) in COLLECTOR_READS
+                and actor.get("arn") == collector.arn
+                and actor.get("principalId") == collector.user_id
+                and actor.get("accountId") == collector.account
+                and linked not in excluded_roles)
+
+    def classify(self, row, inner, collector=None):
+        actor = inner["userIdentity"]
+        if actor.get("type") == "Unknown":
+            return self._classify_unknown(inner)
         arn = meter._parse_arn(actor.get("arn"))
         linked = actor.get("sessionContext", {}).get("sessionIssuer", {}).get("arn")
         session = meter._arn_resource_parts(arn, "sts", "assumed-role/")
@@ -353,6 +434,12 @@ class Scope:
         normalized = meter.canonical_event(inner).decode("utf-8")
         mentioned = (set(NODE_IN_VALUE.findall(normalized))
                      | set(NODE_IN_VALUE.findall(meter.canonical_event(row.get("Resources", [])).decode("utf-8"))))
+        # The collector's own read-only calls (sampling, exports) are not
+        # activity of the node. Only when they name no node but the sandbox's:
+        # a read naming an excluded or unknown node stays classified.
+        if (self._collector_read(actor, linked, inner, collector, self.excluded_roles)
+                and mentioned <= {self.sandbox_node}):
+            return "exempt", (("collector-read", inner["eventName"]),)
         if self.sandbox_node in mentioned:
             return "attributable", ()
         exclusions = dict(self.exclusions)
@@ -630,7 +717,7 @@ class _Pages:
         self.items = []
         self.events = []
         self.classifications = []
-        self.counts = {"attributable": 0, "excluded": 0, "unresolved": 0}
+        self.counts = {"attributable": 0, "excluded": 0, "unresolved": 0, "exempt": 0}
 
     def add(self, raw):
         _require(not self.terminated and len(self.items) < meter.MAX_EXPORT_PAGES,
@@ -645,7 +732,8 @@ class _Pages:
             _require(event_id not in self.ids, "duplicate-event-id")
             self.ids.add(event_id)
             inner = meter._strict_loads(event["CloudTrailEvent"])
-            category, exclusions = self.context.scope.classify(event, inner)
+            category, exclusions = self.context.scope.classify(
+                event, inner, self.context.caller)
             self.counts[category] += 1
             self.classifications.append((event_id, category, exclusions))
             self.events.append(dict(event, CloudTrailEvent=inner))
@@ -702,7 +790,7 @@ class _DataPages:
             "context": asdict(context), "window": list(window), "kind": "trail-data"}))
         self.keys, self.items, self.ids = [], [], {}
         self.events, self.classifications = [], []
-        self.counts = {"attributable": 0, "excluded": 0, "unresolved": 0}
+        self.counts = {"attributable": 0, "excluded": 0, "unresolved": 0, "exempt": 0}
         self.names = []
         self.terminated = False
         self._query = query
@@ -738,7 +826,8 @@ class _DataPages:
                  and meter._clean_token(record["eventName"])
                  and type(record["userIdentity"]) is dict
                  and (record["userIdentity"].get("type") in ("AssumedRole", "IAMUser", "Root",
-                                                            "FederatedUser", "AWSService")),
+                                                            "FederatedUser", "AWSService",
+                                                            "Unknown")),
                  "unexpected-trail-record")
         if "resources" in record:
             _require(meter._resource_list_attributable(record["resources"]),
@@ -753,10 +842,11 @@ class _DataPages:
         self.ids[record["eventID"]] = canonical
         if not self.window[0] <= stamp <= self.window[1]:
             return
-        category, exclusions = self.context.scope.classify({"Resources": []}, record)
+        category, exclusions = self.context.scope.classify(
+            {"Resources": []}, record, self.context.caller)
         self.counts[category] += 1
         self.classifications.append((record["eventID"], category, exclusions))
-        self.names.append((record["eventID"], record["eventName"], category))
+        self.names.append((record["eventID"], record["eventName"], category, stamp))
         self.events.append(record)
 
     def summary(self):
@@ -769,7 +859,12 @@ class _DataPages:
         return b"".join(meter.canonical_event(row) + b"\n" for row in ordered)
 
     def attributable_names(self):
-        return [name for _id, name, category in self.names if category == "attributable"]
+        return [name for _id, name, category, _at in self.names if category == "attributable"]
+
+    def attributable_events(self):
+        """``(eventName, instant)`` of every attributable event, in time order."""
+        return sorted(((name, at) for _id, name, category, at in self.names
+                       if category == "attributable"), key=lambda item: item[1])
 
 
 class Collector:
@@ -826,6 +921,7 @@ class Collector:
             caller = _caller(self._transport.get_caller_identity(self._query), self._query)
             report["coverage"] = self._coverage(instrument)
             report["trail_changes"] = self._trail_unchanged(caller, instrument)
+            report["selectors_settled"] = self._selectors_settled(caller, instrument)
             pre, post = instrument.windows(self._query)
             report["heartbeats"] = {}
             report["data_events"] = {}
@@ -835,11 +931,21 @@ class Collector:
                 report["heartbeats"][label] = count
                 _require(count >= minimum, "instrument-blind-heartbeats-" + label)
             for label, window in (("pre", pre), ("post", post)):
-                names = self._data_names(caller, instrument, window)
-                found = {family: sum(1 for name in names if name in members)
+                events = self._data_events(caller, instrument, window)
+                found = {family: sum(1 for name, _at in events if name in members)
                          for family, members in DATA_FAMILIES}
                 report["data_events"][label] = found
                 _require(all(found.values()), "instrument-blind-data-events-" + label)
+                if label == "pre":
+                    # The FIRST restart (M-1) must itself be seen: channel events
+                    # inside FIRST_RESTART_WINDOW_S after t_open. A selector set
+                    # that only starts recording later is a blind instrument.
+                    limit = (meter.exact_stamp(instrument.t_open)
+                             + dt.timedelta(seconds=FIRST_RESTART_WINDOW_S))
+                    first = sum(1 for name, at in events
+                                if at <= limit and name in DATA_FAMILIES[0][1])
+                    report["data_events"]["first_restart"] = {"control-channel": first}
+                    _require(first >= 1, "instrument-blind-first-restart")
             # Coverage proves the instrument can see events; it does NOT prove
             # the agent was stopped. That needs its own, independent evidence.
             _require(self._agent_state is not None, "agent-state-evidence-missing")
@@ -883,7 +989,12 @@ class Collector:
                  and not status.get("LatestDeliveryError")
                  and not status.get("LatestDigestDeliveryError"), "trail-not-logging")
         started = meter.exact_stamp(status.get("StartLoggingTime"))
-        _require(started <= meter.exact_stamp(instrument.t_open), "trail-started-late")
+        opened = meter.exact_stamp(instrument.t_open)
+        _require(started <= opened, "trail-started-late")
+        # Selector activation is not instantaneous: logging must have started
+        # (T-5, after the selectors) at least SELECTOR_ACTIVATION_S before t_open.
+        _require((opened - started).total_seconds() >= SELECTOR_ACTIVATION_S,
+                 "selectors-not-settled-before-t-open")
         # Latency race: the trail must have delivered after t_count, or events
         # of the window may still be in flight (absent or stale = not proven).
         _require(status.get("LatestDeliveryTime") is not None, "trail-delivery-unproven")
@@ -911,6 +1022,25 @@ class Collector:
         _require(not changes, "trail-changed-in-window")
         return {"events": len(pages.events), "mutations": 0}
 
+    def _selectors_settled(self, caller, instrument):
+        """No trail mutation in ``[t_open - SELECTOR_ACTIVATION_S, t_open)``.
+
+        ``StartLoggingTime`` only bounds the start; a later ``PutEventSelectors``
+        or ``UpdateTrail`` would leave the selectors unsettled at ``t_open``.
+        """
+        opened = meter.exact_stamp(instrument.t_open)
+        start = _iso(opened - dt.timedelta(seconds=SELECTOR_ACTIVATION_S))
+        query = replace(self._query, start=start, end=_iso(opened - _MICRO))
+        pages = _Pages(Context(query, caller, self._scope), TRAIL_SOURCE)
+        while not pages.terminated:
+            _require(len(pages.items) < meter.MAX_EXPORT_PAGES, "unbounded-pagination")
+            pages.add(_direct_json(self._transport.fetch_trail_events(query, pages.token),
+                                   MAX_PAGE_BYTES))
+        changes = [event["EventName"] for event in pages.events
+                   if event.get("ReadOnly") != "true"]
+        _require(not changes, "selectors-not-settled-before-t-open")
+        return {"window_s": SELECTOR_ACTIVATION_S, "mutations": 0}
+
     def _service_read(self):
         """Own, read-only view of the node on the SSM service side."""
         doc = _json_doc(self._transport.describe_node(self._query, self._scope.sandbox_node),
@@ -920,6 +1050,12 @@ class Collector:
                  and rows[0].get("InstanceId") == self._scope.sandbox_node
                  and rows[0].get("ResourceType") == "ManagedInstance"
                  and rows[0].get("PingStatus") in PING_STATUS, "service-read-mismatch")
+        # Node-to-role binding, from the service: role-token events carry no role,
+        # so they are attributable to the sandbox only if this node is registered
+        # with one of the scope's agent roles.
+        names = {meter._parse_arn(role)["resource"].rsplit("/", 1)[-1]
+                 for role in self._scope.agent_roles}
+        _require(rows[0].get("IamRole") in names, "service-read-role-mismatch")
         return {"ping": rows[0]["PingStatus"],
                 "last_ping": meter.exact_stamp(rows[0].get("LastPingDateTime"))}
 
@@ -986,9 +1122,12 @@ class Collector:
                    if category == "attributable" and event["EventName"] == HEARTBEAT)
 
     def _data_names(self, caller, instrument, window):
+        return [name for name, _at in self._data_events(caller, instrument, window)]
+
+    def _data_events(self, caller, instrument, window):
         query = replace(self._query, start=window[0], end=window[1])
         pages = self._read_data(Context(query, caller, self._scope), instrument, window)
-        return pages.attributable_names()
+        return pages.attributable_events()
 
     def _list_keys(self, query, instrument, window):
         first = (meter.exact_stamp(window[0]) - dt.timedelta(hours=1))
@@ -1199,7 +1338,86 @@ def _admits(rule, value):
                for item in rule[operator])
 
 
+def await_selector_activation(transport, query, trail_name, *, timeout_s=1800, base_s=15,
+                              max_s=120, clock=None, sleep=time.sleep):
+    """Bounded wait, before ``T_OPEN``, until the trail's selectors can be trusted.
+
+    The selectors are considered active ``SELECTOR_ACTIVATION_S`` after the
+    later of ``StartLoggingTime`` and the last trail mutation. Reads only. The
+    wait re-reads the trail with exponential backoff (``base_s`` doubling up to
+    ``max_s``) so a change made while waiting restarts the count; if the moment
+    cannot be reached inside ``timeout_s`` it fails with
+    ``selector-activation-timeout`` instead of waiting indefinitely.
+    """
+    clock = clock or (lambda: dt.datetime.now(dt.timezone.utc))
+    _require(type(timeout_s) is int and timeout_s > 0 and 0 < base_s <= max_s,
+             "invalid-selector-wait")
+    begun = clock()
+    deadline = begun + dt.timedelta(seconds=timeout_s)
+    delay = base_s
+    for _ in range(timeout_s // max(1, base_s) + 2):
+        now = clock()
+        status = _json_doc(transport.get_trail_status(query, trail_name), 65536)
+        _require(type(status) is dict and status.get("IsLogging") is True
+                 and not status.get("LatestDeliveryError"), "trail-not-logging")
+        latest = meter.exact_stamp(status.get("StartLoggingTime"))
+        span = replace(query, start=_iso(now - dt.timedelta(seconds=TRAIL_MUTATIONS_LOOKBACK_S)),
+                       end=_iso(now))
+        window = (meter.exact_stamp(span.start), meter.exact_stamp(span.end))
+        token, tokens = None, set()
+        for _page in range(meter.MAX_EXPORT_PAGES):
+            events, token = meter.parse_cloudtrail_page(
+                _direct_json(transport.fetch_trail_events(span, token), MAX_PAGE_BYTES),
+                source=TRAIL_SOURCE, region=query.region, window=window)
+            for event in events:
+                if event.get("ReadOnly") != "true":
+                    latest = max(latest, meter.exact_stamp(event["EventTime"]))
+            if token is None:
+                break
+            _require(token not in tokens, "repeated-next-token")
+            tokens.add(token)
+        else:
+            raise meter.MeterError("unbounded-pagination")
+        ready = latest + dt.timedelta(seconds=SELECTOR_ACTIVATION_S)
+        if now >= ready:
+            return {"selectors_active_since": _iso(ready), "last_change": _iso(latest),
+                    "waited_s": (now - begun).total_seconds()}
+        _require(ready <= deadline, "selector-activation-timeout")
+        sleep(max(1.0, min(delay, (ready - now).total_seconds())))
+        delay = min(delay * 2, max_s)
+    raise meter.MeterError("selector-activation-timeout")
+
+
+def _await_main(argv):
+    parser = argparse.ArgumentParser(prog="host_agent_a12.py await-selectors")
+    parser.add_argument("--account", required=True)
+    parser.add_argument("--region", required=True)
+    parser.add_argument("--trail-name", required=True)
+    parser.add_argument("--timeout-s", type=int, default=1800)
+    args = parser.parse_args(argv)
+    try:
+        stamp = _iso(dt.datetime.now(dt.timezone.utc))
+        query = Query(args.account, args.region, stamp, stamp, 50)
+        _require(TRAIL_NAME.fullmatch(args.trail_name), "invalid-instrument")
+        executable = shutil.which("aws")
+        _require(executable, "aws-cli-unavailable")
+        from host_agent_operator_session import frozen_credentials
+        with tempfile.TemporaryDirectory(prefix="bakata-a12-") as home:
+            result = {"verdict": "PASS", **await_selector_activation(
+                CliTransport(executable, home, frozen_credentials()), query, args.trail_name,
+                timeout_s=args.timeout_s)}
+    except meter.MeterError as error:
+        result = {"verdict": "FAIL", "reason": str(error)}
+    except Exception:
+        result = {"verdict": "FAIL", "reason": "selector-wait-aborted"}
+    print(json.dumps(result, sort_keys=True, allow_nan=False))
+    return 0 if result["verdict"] == "PASS" else 1
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["await-selectors"]:
+        return _await_main(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--account", required=True)
     parser.add_argument("--region", required=True)
@@ -1235,6 +1453,9 @@ def main(argv=None):
                     if result.get("stable") is not False:
                         break
                     previous = current
+    except meter.MeterError as error:
+        # Reasons are fixed tokens (never event content): keep the precise one.
+        result = {"verdict": "FAIL", "reason": str(error)}
     except Exception:
         result = {"verdict": "FAIL", "reason": "export-aborted"}
     print(json.dumps(result, sort_keys=True, allow_nan=False))
