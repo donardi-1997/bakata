@@ -87,17 +87,34 @@ class EntryCase(unittest.TestCase):
         row.update(overrides)
         return row
 
+    def observe_bundle(self, **overrides):
+        operation = base.observe_operation()
+        row = {"signed_approval": ed_fixtures.signed_approval(
+                   operation, base.observe_approval(operation)),
+               "operation_id": operation["operation_id"],
+               "nonce": operation["nonce"],
+               "host_epoch": operation["host_epoch"],
+               "sequence": operation["sequence"],
+               "not_before": operation["not_before"],
+               "claim_before": operation["claim_before"]}
+        row.update(overrides)
+        return row
+
     def write_bundle(self, row):
         (self.dir / "bundle.json").write_text(json.dumps(row))
 
     def run_main(self, *, dispatch="true", enabled="true", owner=base.SUB,
-                 factory=None):
+                 factory=None, observe=None):
         self.n += 1
         output = self.dir / ("receipt-%d.json" % self.n)
-        argv = ["--plan", str(self.dir / "plan.json"),
-                "--bundle", str(self.dir / "bundle.json"),
-                "--owner-sub", owner, "--dispatch", dispatch,
-                "--dispatch-enabled", enabled, "--output", str(output)]
+        argv = ["--bundle", str(self.dir / "bundle.json"),
+                "--dispatch", dispatch, "--dispatch-enabled", enabled,
+                "--output", str(output)]
+        if observe is None:
+            argv += ["--plan", str(self.dir / "plan.json"),
+                     "--owner-sub", owner]
+        else:
+            argv += ["--observe-profile", observe]
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = entry.main(argv, session_factory=factory or self.factory,
@@ -238,6 +255,59 @@ class DispatchEntryTests(EntryCase):
         self.assertEqual((code, summary["reason"]), (2, "stale-slot-identity"))
         self.assertEqual(receipt["state"], "blocked")
         self.assertEqual(len(self.slot_puts()), 1)
+
+
+class ObserveEntryTests(EntryCase):
+    def test_observe_projects_only_the_profile_and_no_ssm(self):
+        operation = base.observe_operation()
+        self.write_bundle(self.observe_bundle())
+        code, receipt, summary = self.run_main(observe="host-health")
+        self.assertEqual(code, 0)
+        self.assertEqual(receipt["state"], "dispatched")
+        self.assertEqual(summary["state"], "dispatched")
+        self.assertIsNone(receipt["command_id"])
+        self.assertFalse(receipt["ssm_invoked"])
+        self.assertEqual([put["Key"] for put in self.store.puts],
+                         [hp.approval_key(operation["operation_id"]),
+                          hp.SLOT_KEY])
+        written = json.loads(self.store.current(hp.SLOT_KEY)["raw"])
+        self.assertEqual(written["type"], hp.OBSERVE)
+        self.assertEqual(written["parameters"], {"profile": "host-health"})
+
+    def test_observe_bundle_is_closed(self):
+        for row in ({**self.observe_bundle(), "staging": base.STAGING},
+                    {key: value for key, value in self.observe_bundle().items()
+                     if key != "nonce"}):
+            self.write_bundle(row)
+            code, receipt, summary = self.run_main(observe="host-health")
+            self.assertEqual((code, summary["reason"]), (2, "invalid-bundle"))
+            self.assertEqual(receipt["state"], "blocked")
+        self.assertEqual(self.factory.requests, [])
+        self.assertEqual(self.store.puts, [])
+
+    def test_observe_rejects_an_ssm_sender(self):
+        slot, approval = entry.build_workers(self.factory, enabled=True)
+        with self.assertRaisesRegex(hp.Rejected, "ssm-not-allowed-on-host-pull"):
+            entry.execute_observe(
+                profile="host-health", bundle=self.observe_bundle(),
+                dispatch_input=True, bco_dispatch_enabled="true", slot=slot,
+                approval=approval, now=base.NOW,
+                send=lambda payload: base.COMMAND)
+        self.assertEqual(self.store.puts, [])
+
+    def test_sandbox_slot_session_has_no_production_policy(self):
+        path = self.dir / "target.json"
+        path.write_text(json.dumps({
+            "schema": "bakata-host-agent-sandbox-target-v1",
+            "account": "765761474007", "bucket": "bakata-sbx-c8-sandbox",
+            "host_id": "bakata-sbx-c8-sandbox", "role_suffix": "SbxC8",
+            "slot_writer_role_name": "bakata-sbx-c8-slot-writer",
+            "approval_publisher_role_name": "bakata-sbx-c8-approval-publisher"}))
+        sandbox = hp.resolve_target({hp.TARGET_ENV: str(path)})
+        self.assertEqual(entry.slot_session_scope(sandbox), ((), None))
+        tags, policy = entry.slot_session_scope(hp.PROD_TARGET)
+        self.assertEqual(dict(tags), effective.SLOT_WRITER["session_tags"])
+        self.assertEqual(policy, effective.SLOT_WRITER["session_policy"])
 
 
 class ReconciliationTests(EntryCase):

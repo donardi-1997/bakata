@@ -31,17 +31,161 @@ mirrored constant against ``infra/host-agent`` so a drift fails a test.
 """
 import datetime as dt
 import hashlib
+import json
+import os
 import re
+import stat
+from dataclasses import dataclass
 
 import release_center as center
 import release_dispatch_latch as dispatch_latch
 import release_recovery_coordinator as recovery_coordinator
 import release_request_api as requests
 
-ACCOUNT = "765761474007"
-REGION = "us-east-1"
-BUCKET = "bakata-control-storage-packagebucket-e2v3ayi3y7c3"
-HOST_ID = "bakata-prod-4gb"
+
+# --- target selection (closed mirror of infra/host-agent/host_agent_target) --
+#
+# Control must not import the host runtime, so this is a closed local mirror of
+# ``host_agent_target``: same environment variable, same JSON schema, same
+# validation and the same production defaults. ``scripts/test_bakata_ops_host_pull.py``
+# imports the real host module and pins every shared value against it, so a
+# drift fails a test. The only extension is the pair of Control writer role
+# names: the host selection file does not need them, and a sandbox without them
+# fails closed instead of borrowing a production identity.
+
+TARGET_ENV = "BAKATA_HOST_AGENT_SANDBOX_TARGET"
+TARGET_SCHEMA = "bakata-host-agent-sandbox-target-v1"
+TARGET_REQUIRED_FIELDS = frozenset(
+    ("schema", "account", "bucket", "host_id", "role_suffix"))
+TARGET_HOST_OPTIONAL_FIELDS = frozenset(
+    ("broker_role_name", "broker_cn", "broker_profile", "poller_role_name",
+     "executor_role_name", "closeout_role_name"))
+TARGET_CONTROL_OPTIONAL_FIELDS = frozenset(
+    ("slot_writer_role_name", "approval_publisher_role_name"))
+TARGET_FIELDS = (TARGET_REQUIRED_FIELDS | TARGET_HOST_OPTIONAL_FIELDS
+                 | TARGET_CONTROL_OPTIONAL_FIELDS)
+TARGET_MAX_BYTES = 4096
+TARGET_NAME = re.compile(r"bakata-sbx-[a-z0-9][a-z0-9-]{1,48}[a-z0-9]")
+TARGET_ACCOUNT = re.compile(r"[0-9]{12}")
+TARGET_SUFFIX = re.compile(r"Sbx[A-Za-z0-9]{1,24}")
+
+PROD_ACCOUNT = "765761474007"
+PROD_REGION = "us-east-1"
+PROD_BUCKET = "bakata-control-storage-packagebucket-e2v3ayi3y7c3"
+PROD_HOST_ID = "bakata-prod-4gb"
+PROD_SLOT_WRITER_ROLE_NAME = "BakataControlProductionDispatcher"
+PROD_APPROVAL_PUBLISHER_ROLE_NAME = "BakataControlHostPullApproval"
+
+
+class TargetError(ValueError):
+    """The sandbox selection is malformed or unsafe; never fall back to PROD."""
+
+
+@dataclass(frozen=True)
+class Target:
+    mode: str
+    account: str
+    region: str
+    bucket: str
+    host_id: str
+    role_suffix: str = ""
+    slot_writer_role_name: str = PROD_SLOT_WRITER_ROLE_NAME
+    approval_publisher_role_name: str = PROD_APPROVAL_PUBLISHER_ROLE_NAME
+
+    @property
+    def sandbox(self):
+        return self.mode == "sandbox"
+
+    def role_arn(self, name):
+        return "arn:aws:iam::" + self.account + ":role/" + name
+
+
+PROD_TARGET = Target("prod", PROD_ACCOUNT, PROD_REGION, PROD_BUCKET, PROD_HOST_ID,
+                     "", PROD_SLOT_WRITER_ROLE_NAME,
+                     PROD_APPROVAL_PUBLISHER_ROLE_NAME)
+
+
+def _target_pairs(pairs):
+    row = {}
+    for key, value in pairs:
+        if key in row:
+            raise TargetError("duplicate-key")
+        row[key] = value
+    return row
+
+
+def _target_file(path):
+    if not isinstance(path, str) or not os.path.isabs(path):
+        raise TargetError("path-not-absolute")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(
+        os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        raise TargetError("file-unavailable") from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > TARGET_MAX_BYTES:
+            raise TargetError("file-invalid")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            raw = handle.read(TARGET_MAX_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > TARGET_MAX_BYTES:
+        raise TargetError("file-invalid")
+    return raw
+
+
+def parse_sandbox_target(raw):
+    """Validate one selection document and return the sandbox ``Target``."""
+    try:
+        row = json.loads(raw.decode("utf-8"), object_pairs_hook=_target_pairs)
+    except (UnicodeDecodeError, ValueError):
+        raise TargetError("json-invalid") from None
+    if (type(row) is not dict or not TARGET_REQUIRED_FIELDS <= set(row) <= TARGET_FIELDS
+            or row["schema"] != TARGET_SCHEMA):
+        raise TargetError("schema-invalid")
+    for name in set(row):
+        if type(row[name]) is not str:
+            raise TargetError("field-invalid")
+    for name in (TARGET_HOST_OPTIONAL_FIELDS | TARGET_CONTROL_OPTIONAL_FIELDS) & set(row):
+        if TARGET_NAME.fullmatch(row[name]) is None:
+            raise TargetError("field-invalid")
+    if (TARGET_ACCOUNT.fullmatch(row["account"]) is None
+            or TARGET_NAME.fullmatch(row["bucket"]) is None
+            or TARGET_NAME.fullmatch(row["host_id"]) is None
+            or TARGET_SUFFIX.fullmatch(row["role_suffix"]) is None):
+        raise TargetError("field-invalid")
+    if row["bucket"] == PROD_BUCKET or row["host_id"] == PROD_HOST_ID:
+        raise TargetError("collides-with-prod")
+    slot = row.get("slot_writer_role_name")
+    approval = row.get("approval_publisher_role_name")
+    # No IAM is created here: without both declared writer identities the
+    # sandbox cannot write the slot and must fail closed.
+    if slot is None or approval is None:
+        raise TargetError("control-role-required")
+    if slot == approval:
+        raise TargetError("control-role-conflict")
+    return Target("sandbox", row["account"], PROD_REGION, row["bucket"],
+                  row["host_id"], row["role_suffix"], slot, approval)
+
+
+def resolve_target(environ=None):
+    """The production target unless the sandbox variable is explicitly set."""
+    env = os.environ if environ is None else environ
+    selected = env.get(TARGET_ENV)
+    if selected is None:
+        return PROD_TARGET
+    if selected == "":
+        raise TargetError("selection-empty")
+    return parse_sandbox_target(_target_file(selected))
+
+
+TARGET = resolve_target()
+ACCOUNT = TARGET.account
+REGION = TARGET.region
+BUCKET = TARGET.bucket
+HOST_ID = TARGET.host_id
 PREFIX = "observability/host-agent/" + HOST_ID + "/"
 SLOT_KEY = PREFIX + "slot.json"
 
@@ -137,9 +281,11 @@ DISPATCH_TRANSPORT = "host-pull"
 DISPATCH_VARIABLE = "BCO_DISPATCH_ENABLED"
 CONCURRENCY_PREFIX = "host-pull-"
 # IAM admits only the purpose-tagged dispatcher session to write the slot.
-# Approvals are published by a separate role.
-SLOT_WRITER_ROLE = "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher"
-APPROVAL_WRITER_ROLE = "arn:aws:iam::765761474007:role/BakataControlHostPullApproval"
+# Approvals are published by a separate role. Both names come from the target:
+# production keeps its exact ARNs, and a sandbox declares its own
+# ``bakata-sbx-*`` roles in the selection file (no IAM is created here).
+SLOT_WRITER_ROLE = TARGET.role_arn(TARGET.slot_writer_role_name)
+APPROVAL_WRITER_ROLE = TARGET.role_arn(TARGET.approval_publisher_role_name)
 
 
 class Blocked(RuntimeError):
@@ -467,6 +613,20 @@ def build_operation(kind, parameters, *, operation_id, nonce, host_epoch,
         "approval": approval,
     }
     return validate_operation(row)
+
+
+def observe_parameters(profile):
+    """The whole observe bag: one catalog profile and nothing else."""
+    return _parameters(OBSERVE, {"profile": profile})
+
+
+def build_observe_operation(profile, *, operation_id, nonce, host_epoch,
+                            sequence, not_before, claim_before, approval=None):
+    """Read-only observe envelope; it carries no plan, staging or command."""
+    return build_operation(
+        OBSERVE, observe_parameters(profile), operation_id=operation_id,
+        nonce=nonce, host_epoch=host_epoch, sequence=sequence,
+        not_before=not_before, claim_before=claim_before, approval=approval)
 
 
 # --- idle / suspended slot state ------------------------------------------
@@ -1201,9 +1361,11 @@ class OwnerApprovalPublisher:
 
 def concurrency_group(target="production"):
     """One serialized lane per target; a second request waits, never forks."""
-    if target != "production":
-        raise Rejected("unsupported-target")
-    return CONCURRENCY_PREFIX + target
+    if target == "production":
+        return CONCURRENCY_PREFIX + "production"
+    if target == "sandbox" and TARGET.sandbox:
+        return CONCURRENCY_PREFIX + TARGET.host_id
+    raise Rejected("unsupported-target")
 
 
 def _concurrency(target, state):
@@ -1212,7 +1374,8 @@ def _concurrency(target, state):
 
 
 def _receipt(state, *, now, plan=None, operation=None, approval=None,
-             slot=None, concurrency=None, delivery=None, reason=None):
+             slot=None, concurrency=None, delivery=None, reason=None,
+             target="production"):
     sha = plan.get("candidate_sha") if type(plan) is dict else None
     correlation = None
     if _matches(sha, center.SHA):
@@ -1224,7 +1387,7 @@ def _receipt(state, *, now, plan=None, operation=None, approval=None,
         "schema": RECEIPT_SCHEMA,
         "state": state,
         "transport": DISPATCH_TRANSPORT,
-        "target": "production",
+        "target": target,
         "sha": sha,
         "correlation_id": correlation,
         "operation_id": (operation.get("operation_id")
@@ -1371,3 +1534,65 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
                     approval=pin, slot=slot_summary(claim),
                     delivery=delivery_binding(claim),
                     concurrency=_concurrency("production", "acquired"))
+
+
+def dispatch_host_observe(*, profile, slot, approval, now, operation_id, nonce,
+                          host_epoch, sequence, not_before, claim_before,
+                          signed_approval, dispatch_input, bco_dispatch_enabled,
+                          active_targets=(), send=None):
+    """Project one read-only ``observe`` operation onto the pull slot.
+
+    There is no plan, no staging, no latch and no SSM sender: the parameter
+    bag is exactly ``{"profile": ...}`` and the only writes are the owner
+    approval and the conditional slot CAS. ``send`` exists only to be
+    rejected, exactly like :func:`dispatch_host_pull`.
+    """
+    if send is not None:
+        raise Rejected("ssm-not-allowed-on-host-pull")
+    if not isinstance(slot, SlotProjection) \
+            or not isinstance(approval, OwnerApprovalPublisher):
+        raise Rejected("invalid-worker")
+    target = "sandbox" if TARGET.sandbox else "production"
+    if dispatch_input is not True or bco_dispatch_enabled != "true":
+        return _receipt("blocked", now=now, reason="dispatch-disabled",
+                        target=target,
+                        concurrency={"group": concurrency_group(target),
+                                     "cancel-in-progress": False,
+                                     "state": "not-acquired"})
+    if target in {str(item) for item in (active_targets or ())}:
+        return _receipt("blocked", now=now, reason="concurrency-busy",
+                        target=target,
+                        concurrency=_concurrency(target, "busy"))
+    core = build_observe_operation(
+        profile, operation_id=operation_id, nonce=nonce,
+        host_epoch=host_epoch, sequence=sequence, not_before=not_before,
+        claim_before=claim_before)
+    stamp = dt.datetime.fromisoformat(_time(now))
+    if not (dt.datetime.fromisoformat(core["not_before"]) <= stamp
+            <= dt.datetime.fromisoformat(core["claim_before"])):
+        raise Rejected("operation-window-not-current")
+    if (type(signed_approval) is not dict
+            or signed_approval.get("schema") != SIGNED_APPROVAL_SCHEMA):
+        raise Rejected("signed-approval-required")
+    _approval_document(signed_approval, core)
+    previous = slot.read()
+    pin = None
+    ready = None
+    try:
+        pin = approval.publish(signed_approval, operation_id=operation_id)
+        approval.verify(pin, operation_id=operation_id, operation=core)
+        ready = build_observe_operation(
+            profile, operation_id=operation_id, nonce=nonce,
+            host_epoch=host_epoch, sequence=sequence, not_before=not_before,
+            claim_before=claim_before, approval=pin)
+        claim = slot.write_ready(ready, previous=previous)
+    except Blocked as exc:
+        return _receipt("reconciliation-required", now=now, target=target,
+                        operation=ready if ready is not None else core,
+                        approval=pin,
+                        concurrency=_concurrency(target, "acquired"),
+                        reason=str(exc))
+    return _receipt("dispatched", now=now, target=target, operation=ready,
+                    approval=pin, slot=slot_summary(claim),
+                    delivery=delivery_binding(claim),
+                    concurrency=_concurrency(target, "acquired"))

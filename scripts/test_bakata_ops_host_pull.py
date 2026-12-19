@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -26,6 +27,7 @@ import host_agent_envelope  # noqa: E402
 import host_agent_install  # noqa: E402
 import host_agent_receipt  # noqa: E402
 import host_agent_slot  # noqa: E402
+import host_agent_target as host_target  # noqa: E402
 import release_center as center  # noqa: E402
 import release_dispatch  # noqa: E402
 import release_dispatch_latch  # noqa: E402
@@ -129,6 +131,29 @@ def approval(operation=None, owner=SUB, approved_at=NOW):
     return hp.build_approval(operation, owner_act(operation=operation,
                                                   owner=owner,
                                                   approved_at=approved_at))
+
+
+def observe_operation(profile="host-health", **overrides):
+    kwargs = {"operation_id": "1" * 64, "nonce": "2" * 64, "host_epoch": 1,
+              "sequence": 1, "not_before": START, "claim_before": END}
+    kwargs.update(overrides)
+    return hp.build_operation(hp.OBSERVE, {"profile": profile}, **kwargs)
+
+
+def observe_approval(operation=None, owner=SUB, approved_at=NOW):
+    operation = operation or observe_operation()
+    row = {"schema": hp.APPROVAL_SCHEMA,
+           "operation_id": operation["operation_id"],
+           "type": operation["type"],
+           "parameters_sha256": operation["parameters_sha256"],
+           "host_id": operation["host_id"],
+           "host_epoch": operation["host_epoch"],
+           "sequence": operation["sequence"],
+           "owner_sub": owner,
+           "not_before": operation["not_before"],
+           "claim_before": operation["claim_before"],
+           "approved_at": hp._time(approved_at)}
+    return hp.validate_approval(row, operation)
 
 
 class _Missing(Exception):
@@ -254,6 +279,191 @@ class HostContractParityTests(unittest.TestCase):
             row = hp.build_slot_state(state, host_epoch=3, sequence=9, now=NOW)
             self.assertEqual(host_agent_envelope.parse_slot_state(
                 api._canonical(row)), row)
+
+
+SANDBOX_TARGET = {
+    "schema": "bakata-host-agent-sandbox-target-v1",
+    "account": "765761474007",
+    "bucket": "bakata-sbx-c8-sandbox",
+    "host_id": "bakata-sbx-c8-sandbox",
+    "role_suffix": "SbxC8",
+}
+SANDBOX_CONTROL = {
+    "slot_writer_role_name": "bakata-sbx-c8-slot-writer",
+    "approval_publisher_role_name": "bakata-sbx-c8-approval-publisher",
+}
+
+
+class SandboxTargetTests(unittest.TestCase):
+    """Control's closed target mirror, pinned against the real Host Agent one."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def selection(self, row=None, name="target.json"):
+        path = self.dir / name
+        path.write_text(json.dumps(SANDBOX_TARGET if row is None else row))
+        return str(path)
+
+    def test_prod_defaults_are_byte_identical_to_the_host_target(self):
+        host = host_target.resolve({})
+        self.assertEqual((hp.ACCOUNT, hp.REGION, hp.BUCKET, hp.HOST_ID),
+                         (host.account, host.region, host.bucket, host.host_id))
+        self.assertEqual(hp.ACCOUNT, "765761474007")
+        self.assertEqual(hp.REGION, "us-east-1")
+        self.assertEqual(hp.BUCKET,
+                         "bakata-control-storage-packagebucket-e2v3ayi3y7c3")
+        self.assertEqual(hp.HOST_ID, "bakata-prod-4gb")
+        self.assertEqual(hp.PREFIX, "observability/host-agent/bakata-prod-4gb/")
+        self.assertEqual(hp.SLOT_KEY, hp.PREFIX + "slot.json")
+        self.assertEqual(
+            hp.SLOT_WRITER_ROLE,
+            "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher")
+        self.assertEqual(
+            hp.APPROVAL_WRITER_ROLE,
+            "arn:aws:iam::765761474007:role/BakataControlHostPullApproval")
+        self.assertIs(hp.resolve_target({}), hp.PROD_TARGET)
+        self.assertFalse(hp.resolve_target({}).sandbox)
+
+    def test_sandbox_selection_agrees_with_the_host_on_shared_identity(self):
+        # The host schema is closed and does not know the Control writer roles;
+        # the host-local file and Control's copy share every identity field.
+        host = host_target.resolve(
+            {hp.TARGET_ENV: self.selection(SANDBOX_TARGET, "host.json")})
+        control = hp.resolve_target(
+            {hp.TARGET_ENV: self.selection(
+                dict(SANDBOX_TARGET, **SANDBOX_CONTROL))})
+        self.assertTrue(control.sandbox)
+        self.assertEqual((control.account, control.region, control.bucket,
+                          control.host_id, control.role_suffix),
+                         (host.account, host.region, host.bucket, host.host_id,
+                          host.role_suffix))
+        for name in (control.slot_writer_role_name,
+                     control.approval_publisher_role_name):
+            self.assertRegex(name, r"^bakata-sbx-")
+        self.assertEqual(
+            control.role_arn(control.slot_writer_role_name),
+            "arn:aws:iam::765761474007:role/bakata-sbx-c8-slot-writer")
+        self.assertNotEqual(control.role_arn(control.slot_writer_role_name),
+                            hp.SLOT_WRITER_ROLE)
+
+    def test_sandbox_selection_rejects_prod_names(self):
+        for field, value in (("bucket", hp.PROD_BUCKET),
+                             ("host_id", hp.PROD_HOST_ID),
+                             ("bucket", "bakata-control"),
+                             ("host_id", "prod-host")):
+            with self.subTest(field=field, value=value):
+                with self.assertRaisesRegex(
+                        hp.TargetError, "field-invalid|collides-with-prod"):
+                    hp.resolve_target({hp.TARGET_ENV: self.selection(
+                        dict(SANDBOX_TARGET, **SANDBOX_CONTROL,
+                             **{field: value}))})
+
+    def test_sandbox_without_control_roles_fails_closed(self):
+        for missing in ("slot_writer_role_name", "approval_publisher_role_name"):
+            row = dict(SANDBOX_TARGET, **SANDBOX_CONTROL)
+            row.pop(missing)
+            with self.subTest(missing=missing):
+                with self.assertRaisesRegex(hp.TargetError,
+                                            "control-role-required"):
+                    hp.resolve_target({hp.TARGET_ENV: self.selection(row)})
+        # The host-only C8 file never borrows the production writer identity.
+        with self.assertRaisesRegex(hp.TargetError, "control-role-required"):
+            hp.resolve_target({hp.TARGET_ENV: self.selection(SANDBOX_TARGET)})
+
+    def test_control_roles_must_be_sandbox_names_and_distinct(self):
+        for row in (
+                dict(SANDBOX_CONTROL,
+                     slot_writer_role_name="BakataControlProductionDispatcher"),
+                dict(SANDBOX_CONTROL,
+                     approval_publisher_role_name="bakata-sbx-Prod"),
+                dict(SANDBOX_CONTROL,
+                     slot_writer_role_name="bakata-sbx-c8-same",
+                     approval_publisher_role_name="bakata-sbx-c8-same")):
+            with self.subTest(row=row):
+                with self.assertRaises(hp.TargetError):
+                    hp.resolve_target({hp.TARGET_ENV: self.selection(
+                        dict(SANDBOX_TARGET, **row))})
+
+    def test_selection_is_absolute_and_never_empty(self):
+        with self.assertRaisesRegex(hp.TargetError, "selection-empty"):
+            hp.resolve_target({hp.TARGET_ENV: ""})
+        with self.assertRaisesRegex(hp.TargetError, "path-not-absolute"):
+            hp.resolve_target({hp.TARGET_ENV: "target.json"})
+        with self.assertRaisesRegex(hp.TargetError, "file-unavailable"):
+            hp.resolve_target({hp.TARGET_ENV: str(self.dir / "absent.json")})
+
+
+class ObserveProjectionTests(unittest.TestCase):
+    """The observe bag is one profile; the lane writes approval plus slot."""
+
+    def setUp(self):
+        self.client = FakeS3()
+        self.slot = hp.SlotProjection(self.client, role=hp.SLOT_WRITER_ROLE)
+        self.publisher = hp.OwnerApprovalPublisher(
+            self.client, role=hp.APPROVAL_WRITER_ROLE)
+        self.operation = observe_operation()
+        self.document = ed_fixtures.signed_approval(
+            self.operation, observe_approval(self.operation))
+
+    def dispatch(self, **overrides):
+        kwargs = {"profile": "host-health", "slot": self.slot,
+                  "approval": self.publisher, "now": NOW,
+                  "operation_id": self.operation["operation_id"],
+                  "nonce": self.operation["nonce"], "host_epoch": 1,
+                  "sequence": 1, "not_before": START, "claim_before": END,
+                  "signed_approval": self.document, "dispatch_input": True,
+                  "bco_dispatch_enabled": "true"}
+        kwargs.update(overrides)
+        return hp.dispatch_host_observe(**kwargs)
+
+    def test_observe_bag_is_exactly_the_profile(self):
+        self.assertEqual(self.operation["parameters"], {"profile": "host-health"})
+        self.assertEqual(hp.validate_operation(self.operation), self.operation)
+        for profile in hp.OBSERVE_PROFILES:
+            self.assertEqual(hp.observe_parameters(profile), {"profile": profile})
+        for bad in ({}, {"profile": "unknown"},
+                    {"profile": "host-health", "sha": SHA}, {"profile": True}):
+            with self.assertRaises(hp.Rejected):
+                hp._parameters(hp.OBSERVE, bad)
+
+    def test_dispatch_projects_the_observe_slot_without_ssm(self):
+        receipt = self.dispatch()
+        self.assertEqual(receipt["state"], "dispatched")
+        self.assertEqual(receipt["target"], "production")
+        self.assertEqual([put["Key"] for put in self.client.puts],
+                         [hp.approval_key(self.operation["operation_id"]),
+                          hp.SLOT_KEY])
+        ready = self.slot.read()
+        self.assertEqual(ready["state"], "ready")
+        self.assertEqual(ready["row"]["type"], hp.OBSERVE)
+        self.assertEqual(ready["row"]["parameters"], {"profile": "host-health"})
+        self.assertEqual(receipt["delivery"]["operation_id"],
+                         self.operation["operation_id"])
+        self.assertIsNone(receipt["command_id"])
+        self.assertFalse(receipt["ssm_invoked"])
+        with self.assertRaisesRegex(hp.Rejected, "ssm-not-allowed-on-host-pull"):
+            self.dispatch(send=lambda payload: COMMAND)
+
+    def test_observe_dispatch_is_negative_by_default(self):
+        for overrides in ({"dispatch_input": False},
+                          {"bco_dispatch_enabled": "false"},
+                          {"bco_dispatch_enabled": True}):
+            receipt = self.dispatch(**overrides)
+            self.assertEqual(receipt["state"], "blocked")
+            self.assertEqual(receipt["reason"], "dispatch-disabled")
+        self.assertEqual(self.client.puts, [])
+
+    def test_observe_requires_a_signed_approval_bound_to_it(self):
+        with self.assertRaisesRegex(hp.Rejected, "signed-approval-required"):
+            self.dispatch(signed_approval=None)
+        other = observe_operation(profile="release-state")
+        with self.assertRaises(hp.Rejected):
+            self.dispatch(signed_approval=ed_fixtures.signed_approval(
+                other, observe_approval(other)))
+        self.assertEqual(self.client.puts, [])
 
 
 class SlotProjectionTests(unittest.TestCase):
