@@ -56,7 +56,7 @@ Remaining true preconditions (technical, not administrative): P-10 homonymous ve
 - [x] T15: AWS reconciliation (read-only, 2026-12-19): broker Lambda `Active` (modified 18:58Z), Closeout trust = broker only with sole tag `release-pull-closeout`, inline `ProductionCloseoutCustodyOnly` present, Lightsail 22/tcp only `181.55.70.30/32`. T12 closed except the live ceremony. Engram dictamen #17 items B4 superseded.
 - [x] T16: PA-7b host side: identity tokens fixed to `svc-*` (code token forbids `:`), `host_agent_attest_entry.py`, `host_agent_attest_provision.py`, two `bakata-attest-*@.service`; RED (4 ERROR/3 FAIL) then GREEN 12 + 8 tests; package 69 OK; verifier/observer 29 OK on WSL; `systemd-analyze verify` rc 0 (WSL Ubuntu-24.04); commit `25765c37`. Independent review could not run (subagent provider error: SSO expired); self-review recorded in Log L12.
 - [ ] T17: anchor renewal (owner act, command delivered in session), K2 + PA-7b act on host, GA-4/GA-6/GA-10, GA-11 signature (`docs/c8-ga11-acta.md`).
-- [ ] T18: Full CI of the block head, then seal the candidate SHA in the acta.
+- [x] T18: Full CI of the block head `a0dbd1f0` (after the Sonnet review fix: outbox reserved before signing, request bound to `%i`): run `50532925221` **success**, attempt 1; SHA sealed in `docs/c8-ga11-acta.md`. GA-6 ratified (API-channel equivalence); GA-10 authorized as an automated rehearsal. Owner key found at `D:\Bakata-KeyCustody\c8-owner-custody`; anchor renewal command delivered.
 
 ## A12-4 operational review (prepared for the owner; nothing executed)
 

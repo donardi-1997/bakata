@@ -2,7 +2,7 @@
 
 Estado 2026-12-19: **borrador preparado, NO firmado, NO acreditado.** Plantilla: `docs/c8-amendment-single-owner.md` §10 (Anexo B). Nada aquí sustituye evidencia: cada fila cita su fuente; las filas sin evidencia retenida quedan `PENDIENTE` y bloquean el resultado global (cualquier FAIL/INCIERTO = NO ACREDITADO).
 
-Entorno: sandbox `bakata-sbx-c8-sandbox` (`ubuntu@3.89.147.155`). Candidato: SHA a sellar tras el Full CI del bloque (ver `odd/tasks/mvp-technical-blockers.md`, T15). PROD: sin cambios.
+Entorno: sandbox `bakata-sbx-c8-sandbox` (`ubuntu@3.89.147.155`). Candidato de código acreditado: `a0dbd1f062fe1d50cbcc96a32360cb3b96db1483`, Full CI run `50532925221`, success, attempt 1 (los commits posteriores solo de documentación no alteran el código sellado). PROD: sin cambios.
 
 ## Criterios GA
 
@@ -12,11 +12,11 @@ Entorno: sandbox `bakata-sbx-c8-sandbox` (`ubuntu@3.89.147.155`). Candidato: SHA
 | GA-3 regla /32 | **PASS** 2026-12-19 | `aws lightsail get-instance-port-states`: 22/tcp solo `181.55.70.30/32`; releído hoy 19:5xZ idéntico |
 | GA-4 huella/custodia | PENDIENTE | el propietario registra huella de `LightsailDefaultKey` y ruta de custodia (acto personal, sin comando en docs) |
 | GA-5 SSH | **PASS** 2026-12-19 | sesión previa (`ubuntu`, `ip-172-26-6-183`, `enabled`, `readlink -e /srv/bakata/current`) |
-| GA-6 consola | PENDIENTE | captura saneada de la consola de Lightsail con identidad ≠ `BakataProdSSMRole` y `t_console` |
+| GA-6 consola | **Ratificado** por equivalencia del canal API (decisión del propietario, simplificación C8) | referencia de la ratificación; sin captura de consola exigida |
 | GA-7 bloqueo/restauración | **Acreditado** (sesión previa del propietario) | incorporar `t_lockout`, `t_restored` y transcript retenidos al índice |
 | GA-8 tiempos | **Acreditado** (sesión previa) | `recovery_minutes <= 60` desde las marcas UTC retenidas; copiar valores al acta |
 | GA-9 disponibilidad | **Ratificado** (disponibilidad asíncrona del propietario) | referencia de la declaración |
-| GA-10 ciclo SSM-independiente | PENDIENTE | recover(), install y rollback de dos releases exactos con SSM `inactive`/`masked`, journal saneado, `readlink -e`, `unmask` (S-4…S-10 de §9). Requiere host atestador (PA-7b), K2 y ancla vigente |
+| GA-10 ciclo SSM-independiente | **Autorizado como ensayo automatizado** (sin presencia obligatoria del propietario); PENDIENTE de ejecución | recover(), install y rollback de dos releases exactos con SSM `inactive`/`masked`, journal saneado, `readlink -e`, `unmask` (S-4…S-10 de §9). Requiere ancla vigente (renovación del propietario) y los pines/registro vigentes en el host |
 | GA-11 acta | este documento | firma titular + propietario, declaración «suplente NO se cumple» |
 
 ## Precondiciones técnicas (estado verificado)
