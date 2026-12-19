@@ -157,7 +157,7 @@ recoger A-2 en vivo por `.path`.
 |---|---|
 | `/etc/systemd/system/bakata-host-agent-*` | root:root 0644 |
 | `/opt/bakata-host-agent` | root:root 0755 (enlace/directorio inmutable) |
-| `/etc/bakata/host-agent` | root:root 0751 (solo travesía) |
+| `/etc/bakata/host-agent` | root:root 0755 (el código abre cada directorio con `O_RDONLY\|O_DIRECTORY`; con 0751 el executor no puede cargar owner-keys; los ficheros conservan 0440/0640 por grupo) |
 | `/etc/bakata/host-agent/policy` | root:root 0700; ficheros root 0400/0600 |
 | `/etc/bakata/host-agent-broker` | root:root 0700 (propuesta de custodia a ratificar); `broker.json` 0600 exacto |
 | `/run/bakata-host-agent-sts-broker` / `sts.sock` | root:root 0755 / 0666 (solo `connect()`; autorización por `SO_PEERCRED` en código) |
