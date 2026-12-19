@@ -723,8 +723,10 @@ def _agent(args, client, now, *, session_policy_client_factory=None):
         claim.ClaimStore(client, host.host_id),
         local, receipt.ReceiptStore(client, host.host_id),
         lambda operation: observe.execute(
-            operation, observe.ObservePaths(status_root=args.status_root,
-                                            backup_evidence_root=args.backup_evidence),
+            operation, observe.ObservePaths(
+                status_root=Path(args.status_root),
+                backup_evidence_root=(None if args.backup_evidence is None
+                                      else Path(args.backup_evidence))),
             now=now()),
         now=now, monotonic=time.monotonic, stage_executor=stage_executor,
         install_executor=install_executor,

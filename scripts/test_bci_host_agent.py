@@ -5328,6 +5328,24 @@ class StageRuntimeTests(unittest.TestCase):
         self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
         self.assertNotIn(slot.receipt_key(HOST, OP), self.h.s3.objects)
 
+    def test_cli_observe_accepts_string_paths_from_the_real_parser(self):
+        # The CLI parser yields str for --status-root/--backup-evidence;
+        # observe must take them as paths (a str / str TypeError was swallowed
+        # as observe-failed on the first real host run).
+        args = types.SimpleNamespace(
+            registry="unused-registry", state_dir=str(self.state_root),
+            no_stage=True, stage_only=False,
+            status_root=str(self.state_root / "no-such-status"),
+            backup_evidence=None)
+        with patch.object(cli.identity.HostIdentity, "load",
+                          return_value=identity.HostIdentity(HOST, 1)), \
+                patch.object(cli.state, "LocalState", state.LocalState):
+            agent = cli._agent(args, self.h.s3, FakeClock().now)
+        with self.assertRaises(observe.ObserveBlocked) as raised:
+            agent.observe({"type": "observe",
+                           "parameters": {"profile": "host-health"}})
+        self.assertEqual(str(raised.exception), "evidence-unavailable")
+
     def test_cli_main_poll_no_stage_parser_wires_stage_none_without_polling(self):
         # m1 (parser->agent): drive cli.main(["poll", "--no-stage", ...])
         # end to end and assert the agent it constructs has stage is None.
