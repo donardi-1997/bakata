@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Admit one verified closeout for a consumed dispatch latch generation.
 
-Operator-run only. Assumes exactly the closeout role, inspects the latch
+Operator-run only. Uses exactly the broker-issued closeout session, inspects the latch
 fresh, builds the expected binding from the authenticated preparation plan
 and the latch row, and admits the pinned host receipt through
 ``DispatchLatch.closeout``. The runtime digest is an explicit operator
@@ -345,6 +345,36 @@ def _assume(sts, role, session):
                            DurationSeconds=900)["Credentials"]
 
 
+CLOSEOUT_ROLE_NAME = "BakataControlProductionCloseout"
+
+
+def _boto3_session():
+    import boto3
+    return boto3.Session()
+
+
+def closeout_session():
+    """S3 client under the broker-issued Closeout session.
+
+    The Closeout role trusts only the pull session broker, so an operator
+    session can never assume it directly: use the ambient (broker-issued)
+    session only when it already is exactly the Closeout role, and fail
+    closed otherwise.
+    """
+    session = _boto3_session()
+    sts = session.client("sts")
+    try:
+        identity = sts.get_caller_identity()
+    except Exception:
+        raise Blocked("closeout-session-unavailable") from None
+    arn = identity.get("Arn") if type(identity) is dict else None
+    prefix = "arn:aws:sts::%s:assumed-role/%s/" % (
+        dispatch.ACCOUNT, CLOSEOUT_ROLE_NAME)
+    if type(arn) is not str or not arn.startswith(prefix):
+        raise Blocked("closeout-session-unavailable")
+    return session.client("s3")
+
+
 def main_pull(argv):
     parser = argparse.ArgumentParser(prog="bakata_ops_closeout.py pull",
                                      description=execute_pull.__doc__)
@@ -357,19 +387,13 @@ def main_pull(argv):
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        import boto3
         bundle = json.loads(args.bundle.read_text(encoding="utf-8"))
         if type(bundle) is not dict or set(bundle) != PULL_BUNDLE:
             raise Blocked("invalid-bundle")
         pinned = json.loads(args.pinned_keys.read_text(encoding="utf-8"))
         if type(pinned) is not dict:
             raise Blocked("invalid-pinned-keys")
-        sts = boto3.Session().client("sts")
-        credentials = _assume(sts, CLOSEOUT_ROLE, "bco-closeout-pull")
-        client = boto3.Session(
-            aws_access_key_id=credentials["AccessKeyId"],
-            aws_secret_access_key=credentials["SecretAccessKey"],
-            aws_session_token=credentials["SessionToken"]).client("s3")
+        client = closeout_session()
         summary = execute_pull(client=client, pinned_keys=pinned,
                                now=dt.datetime.now(dt.timezone.utc), **bundle)
         with args.output.open("x", encoding="utf-8") as stream:

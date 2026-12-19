@@ -67,6 +67,7 @@
     ]
   },
   "session_policy_documents": {
+    "release-pull-closeout": "bakata-prod-closeout.proposed.json#inline_policy",
     "release-pull-slot-writer": "bakata-prod-dispatcher.proposed.json#host_pull_slot_writer.session_policy",
     "release-pull-succession": "bakata-prod-release-fence.proposed.json#pull_effect_epoch.dispatcher_succession_session_policy_template",
     "release-pull-grant-reader": "bakata-prod-release-fence.proposed.json#pull_effect_epoch.dispatcher_grant_reader_policy_template (extraordinary) or #pull_effect_epoch.dispatcher_rollback_grant_policy_template (rollback)",

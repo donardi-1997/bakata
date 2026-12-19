@@ -308,7 +308,9 @@ class ReleasePolicyTests(unittest.TestCase):
         trust = DISPATCHER["trust_policy"]
         issuer = PULL_BROKER["inline_policy"]
         legacy = "arn:aws:iam::765761474007:role/BakataReleaseProductionDeploy"
-        for purpose in PULL_BROKER["session_policy_documents"]:
+        dispatcher_purposes = issuer["Statement"][0]["Condition"][
+            "StringEquals"]["aws:RequestTag/bakata:purpose"]
+        for purpose in dispatcher_purposes:
             context = {"aws:PrincipalArn": PULL_BROKER["role_arn"],
                        "lambda:SourceFunctionArn": PULL_BROKER["function_arn"],
                        "aws:TagKeys": ["bakata:purpose"], "aws:RequestTag/bakata:purpose": purpose}
@@ -360,6 +362,9 @@ class ReleasePolicyTests(unittest.TestCase):
         role = CLOSEOUT["role_arn"]
         trust = CLOSEOUT["trust_policy"]
         issuer = PULL_BROKER["inline_policy"]
+        self.assertEqual(
+            PULL_BROKER["session_policy_documents"]["release-pull-closeout"],
+            "bakata-prod-closeout.proposed.json#inline_policy")
         context = {"aws:PrincipalArn": PULL_BROKER["role_arn"],
                    "lambda:SourceFunctionArn": PULL_BROKER["function_arn"],
                    "aws:TagKeys": ["bakata:purpose"],
