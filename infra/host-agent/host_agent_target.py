@@ -21,7 +21,10 @@ Roles Anywhere certificate CN and the profile name are
 broker was provisioned under other names declares them in the same selection
 file with the optional fields ``broker_role_name``, ``broker_cn`` and
 ``broker_profile``; each must start with ``bakata-sbx-`` so it can never name a
-production role, certificate or profile.
+production role, certificate or profile. The destination roles accept the same
+kind of override (``poller_role_name``, ``executor_role_name`` and
+``closeout_role_name``) with the same validation; an undeclared one keeps the
+derived ``Base + suffix`` name, so production is unaffected.
 
 The module performs no network access and no AWS call.
 """
@@ -35,9 +38,13 @@ ENV_VAR = "BAKATA_HOST_AGENT_SANDBOX_TARGET"
 SCHEMA = "bakata-host-agent-sandbox-target-v1"
 REQUIRED_FIELDS = frozenset(
     ("schema", "account", "bucket", "host_id", "role_suffix"))
-OPTIONAL_FIELDS = frozenset(("broker_role_name", "broker_cn", "broker_profile"))
+OPTIONAL_FIELDS = frozenset(("broker_role_name", "broker_cn", "broker_profile",
+                             "poller_role_name", "executor_role_name",
+                             "closeout_role_name"))
 FIELDS = REQUIRED_FIELDS | OPTIONAL_FIELDS
 BROKER_BASE = "BakataHostAgentBroker"
+POLLER_BASE = "BakataHostAgentPoller"
+EXECUTOR_BASE = "BakataHostAgentExecutor"
 BROKER_IDENTITY_PREFIX = "bakata-host-agent-broker-"
 MAX_BYTES = 4096
 
@@ -72,6 +79,12 @@ class Target:
     broker_role_name: str = ""
     broker_cn_override: str = ""
     broker_profile_override: str = ""
+    # Optional destination role overrides; empty means "derive base + suffix".
+    # The closeout role has no production base: it is addressable only when the
+    # selection declares it.
+    poller_role_name: str = ""
+    executor_role_name: str = ""
+    closeout_role_name: str = ""
 
     @property
     def sandbox(self):
@@ -82,7 +95,17 @@ class Target:
             raise TargetError("unknown-role")
         if base == BROKER_BASE and self.broker_role_name:
             return self.broker_role_name
+        if base == POLLER_BASE and self.poller_role_name:
+            return self.poller_role_name
+        if base == EXECUTOR_BASE and self.executor_role_name:
+            return self.executor_role_name
         return base + self.role_suffix
+
+    def closeout_role_arn(self):
+        """ARN of the declared closeout destination role, or ``""``."""
+        if not self.closeout_role_name:
+            return ""
+        return "arn:aws:iam::" + self.account + ":role/" + self.closeout_role_name
 
     def broker_cn(self):
         """Certificate subject CN the broker trust is bound to."""
@@ -155,7 +178,10 @@ def parse_sandbox(raw):
     return Target("sandbox", row["account"], PROD_REGION, row["bucket"],
                   row["host_id"], row["role_suffix"],
                   row.get("broker_role_name", ""), row.get("broker_cn", ""),
-                  row.get("broker_profile", ""))
+                  row.get("broker_profile", ""),
+                  row.get("poller_role_name", ""),
+                  row.get("executor_role_name", ""),
+                  row.get("closeout_role_name", ""))
 
 
 def resolve(environ=None):

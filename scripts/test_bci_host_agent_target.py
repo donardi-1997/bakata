@@ -306,6 +306,64 @@ class SandboxSelection(TargetFiles):
         self.assertEqual(chosen.broker_cn(),
                          "bakata-host-agent-broker-bakata-sbx-c8-sandbox")
 
+    def test_destination_role_overrides_drive_the_broker_and_the_proposal(self):
+        row = dict(RECONCILED, poller_role_name="bakata-sbx-c8-poller",
+                   executor_role_name="bakata-sbx-c8-executor",
+                   closeout_role_name="bakata-sbx-c8-closeout")
+        chosen = target.parse_sandbox(json.dumps(row).encode("utf-8"))
+        prefix = "arn:aws:iam::765761474007:role/"
+        self.assertEqual(chosen.role_arn("BakataHostAgentPoller"),
+                         prefix + "bakata-sbx-c8-poller")
+        self.assertEqual(chosen.role_arn("BakataHostAgentExecutor"),
+                         prefix + "bakata-sbx-c8-executor")
+        self.assertEqual(chosen.closeout_role_arn(), prefix + "bakata-sbx-c8-closeout")
+        text = (ROOT / PROPOSALS[2]).read_text(encoding="utf-8")
+        flat = target.render_text(text, chosen)
+        doc = json.loads(flat)
+        self.assertNotIn("SbxC8", flat)
+        self.assertNotIn("BakataHostAgent", flat)
+        self.assertEqual(doc["destination_roles"]["poller"]["role_arn"],
+                         prefix + "bakata-sbx-c8-poller")
+        self.assertEqual(doc["destination_roles"]["executor"]["role_arn"],
+                         prefix + "bakata-sbx-c8-executor")
+        # The same declared names reach the broker module in a fresh process.
+        out = run_probe({target.ENV_VAR: self.write(row, "dest.json")})
+        self.assertEqual(out["iam"][1], prefix + "bakata-sbx-c8-poller")
+        self.assertEqual(out["iam"][2], prefix + "bakata-sbx-c8-executor")
+        self.assertEqual(out["creds"][2:], [prefix + "bakata-sbx-c8-poller",
+                                            prefix + "bakata-sbx-c8-executor"])
+        self.assertEqual(out["guards"][3], prefix + "bakata-sbx-c8-executor")
+        self.assertNotIn("SbxC8", json.dumps(out))
+
+    def test_destination_roles_stay_derived_without_overrides_and_in_prod(self):
+        chosen = target.parse_sandbox(json.dumps(RECONCILED).encode("utf-8"))
+        self.assertEqual(chosen.role_name("BakataHostAgentPoller"),
+                         "BakataHostAgentPollerSbxC8")
+        self.assertEqual(chosen.closeout_role_arn(), "")
+        # Production defaults are identical to the former literals.
+        self.assertEqual((target.PROD.poller_role_name, target.PROD.executor_role_name,
+                          target.PROD.closeout_role_name), ("", "", ""))
+        self.assertEqual(target.PROD.role_name("BakataHostAgentPoller"),
+                         "BakataHostAgentPoller")
+        self.assertEqual(target.PROD.role_name("BakataHostAgentExecutor"),
+                         "BakataHostAgentExecutor")
+        self.assertEqual(target.PROD.closeout_role_arn(), "")
+        out = run_probe()
+        self.assertEqual(out["iam"][1:3], [
+            "arn:aws:iam::765761474007:role/BakataHostAgentPoller",
+            "arn:aws:iam::765761474007:role/BakataHostAgentExecutor"])
+
+    def test_destination_role_overrides_are_validated(self):
+        for field in ("poller_role_name", "executor_role_name", "closeout_role_name"):
+            for name, value in (("prod", "BakataHostAgentPoller"),
+                                ("not-sbx", "c8-poller"), ("upper", "bakata-sbx-C8"),
+                                ("slash", "bakata-sbx-c8/x"), ("empty", ""),
+                                ("number", 7)):
+                with self.subTest(field=field, case=name):
+                    with self.assertRaises(target.TargetError):
+                        target.resolve({target.ENV_VAR: self.write(
+                            dict(RECONCILED, **{field: value}), field + name + ".json")})
+
     def test_invalid_selection_fails_closed_at_import(self):
         bad = self.write(dict(SANDBOX, bucket=PROD_BUCKET))
         done = run_probe({target.ENV_VAR: bad}, expect_ok=False)
