@@ -500,7 +500,7 @@ class DocumentHygiene(unittest.TestCase):
 
     def test_trusts_add_exactly_one_statement_scoped_by_session_name(self):
         expected = {
-            "slot-writer-trust.json": ["bco-pull-grant-reader", "bco-pull-intent", "bco-pull-slot"],
+            "slot-writer-trust.json": ["bco-pull-slot"],
             "approval-trust.json": ["bco-pull-approval"],
         }
         for name, sessions in expected.items():

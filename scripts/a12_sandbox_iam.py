@@ -28,8 +28,8 @@ reverse: trusts, role policies, bucket policy last.
 Trust choice for the operator: STS assumed-role session ARNs cannot appear in a
 ``Principal``; the narrowest valid construct is the SSO *role* ARN as principal
 plus ``StringEquals sts:RoleSessionName`` limited to the exact session names
-``scripts/bakata_ops_pull_entry.py`` uses (the slot writer: ``bco-pull-slot``,
-``bco-pull-grant-reader``, ``bco-pull-intent``; the approval role:
+``scripts/bakata_ops_pull_entry.py`` uses (the slot writer: ``bco-pull-slot`` only; the install-only sessions
+``bco-pull-grant-reader``/``bco-pull-intent`` are out of scope here; the approval role:
 ``bco-pull-approval``), action ``sts:AssumeRole`` only, no wildcards.
 Any session of that SSO role that picks one of those names qualifies; the
 condition limits names, not individual humans.
@@ -59,7 +59,7 @@ TRUST_FILES = {role: role + "-trust.json" for role in TRUST_ROLES}
 BUCKET_FILE = "bucket-policy.json"
 GENERIC_SIDS = ("DenyForeignAccountWriters", "DenyInsecureTransport",
                 "DenyDeletionAndVersioningSuspension", "DenyNonAES256Write")
-SSO_ROLE_ARN = ("arn:aws:iam::765761474007:role/aws-reserved/sso.amazonaws.com/"
+SSO_ROLE_ARN = ("arn:aws:iam::765761474007:role/aws-reserved/sso.amazonaws.com/us-east-2/"
                 "AWSReservedSSO_CodexAdmin_417a2623f73c16e0")
 FORBIDDEN = ("bakata-prod", "bakatahostagent", "bakatacontrol", "bakata-control",
              "e2v3ayi3y7c3", "packagebucket")

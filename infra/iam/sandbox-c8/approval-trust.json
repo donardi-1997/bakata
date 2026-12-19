@@ -22,7 +22,7 @@
       "Sid": "AllowOperatorSsoNamedPullSessions",
       "Effect": "Allow",
       "Principal": {
-        "AWS": "arn:aws:iam::765761474007:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_CodexAdmin_417a2623f73c16e0"
+        "AWS": "arn:aws:iam::765761474007:role/aws-reserved/sso.amazonaws.com/us-east-2/AWSReservedSSO_CodexAdmin_417a2623f73c16e0"
       },
       "Action": "sts:AssumeRole",
       "Condition": {
