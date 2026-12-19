@@ -1,0 +1,37 @@
+# Acta C8-AMD-1 (GA-11): borrador definitivo para una única ratificación
+
+Estado 2026-12-19: **borrador preparado, NO firmado, NO acreditado.** Plantilla: `docs/c8-amendment-single-owner.md` §10 (Anexo B). Nada aquí sustituye evidencia: cada fila cita su fuente; las filas sin evidencia retenida quedan `PENDIENTE` y bloquean el resultado global (cualquier FAIL/INCIERTO = NO ACREDITADO).
+
+Entorno: sandbox `bakata-sbx-c8-sandbox` (`ubuntu@3.89.147.155`). Candidato: SHA a sellar tras el Full CI del bloque (ver `odd/tasks/mvp-technical-blockers.md`, T15). PROD: sin cambios.
+
+## Criterios GA
+
+| Gate | Estado | Evidencia / acción restante |
+|---|---|---|
+| GA-1, GA-2 | Según C8-AMD-1 ratificada | referencia de la ratificación (no re-explorada) |
+| GA-3 regla /32 | **PASS** 2026-12-19 | `aws lightsail get-instance-port-states`: 22/tcp solo `181.55.70.30/32`; releído hoy 19:5xZ idéntico |
+| GA-4 huella/custodia | PENDIENTE | el propietario registra huella de `LightsailDefaultKey` y ruta de custodia (acto personal, sin comando en docs) |
+| GA-5 SSH | **PASS** 2026-12-19 | sesión previa (`ubuntu`, `ip-172-26-6-183`, `enabled`, `readlink -e /srv/bakata/current`) |
+| GA-6 consola | PENDIENTE | captura saneada de la consola de Lightsail con identidad ≠ `BakataProdSSMRole` y `t_console` |
+| GA-7 bloqueo/restauración | **Acreditado** (sesión previa del propietario) | incorporar `t_lockout`, `t_restored` y transcript retenidos al índice |
+| GA-8 tiempos | **Acreditado** (sesión previa) | `recovery_minutes <= 60` desde las marcas UTC retenidas; copiar valores al acta |
+| GA-9 disponibilidad | **Ratificado** (disponibilidad asíncrona del propietario) | referencia de la declaración |
+| GA-10 ciclo SSM-independiente | PENDIENTE | recover(), install y rollback de dos releases exactos con SSM `inactive`/`masked`, journal saneado, `readlink -e`, `unmask` (S-4…S-10 de §9). Requiere host atestador (PA-7b), K2 y ancla vigente |
+| GA-11 acta | este documento | firma titular + propietario, declaración «suplente NO se cumple» |
+
+## Precondiciones técnicas (estado verificado)
+
+| Precondición | Estado | Fuente |
+|---|---|---|
+| Broker Lambda `bakata-control-pull-session-broker` | **Desplegado**, `Active`, modificado 2026-12-19T18:58Z | `aws lambda get-function-configuration` (lectura) |
+| Trust de `BakataControlProductionCloseout` | **Aplicado**: único principal el rol broker, tag `bakata:purpose=release-pull-closeout`, sin transitive tags | `aws iam get-role` (lectura); inline `ProductionCloseoutCustodyOnly` presente |
+| Código pull/closeout/rollback/pines | Full CI `50528093962` en `43b50b71` | Engram #14 |
+| PA-7b lado host | Unidades `bakata-attest-{verifier,observer}@`, entry cerrado y plan de aprovisionamiento en `25765c37`; `systemd-analyze verify` rc 0 (WSL); 12+8 pruebas OK | este bloque |
+| PA-7b acto en el host / K2 | PENDIENTE: crear host atestador, aplicar el plan, ceremonia gen-2, registro/ancla/pines nuevos | acto del propietario con sus claves |
+| Ancla | vigente hasta ≈2026-12-19T21:51Z con política de 24 h; renovación por el propietario | `registry/anchor.json` anchored_at 1797630700 |
+
+## Plantilla Anexo B (campos a completar con las evidencias retenidas)
+
+Titular: Ardi. Propietario: ⟨nombre⟩. ¿Titular = propietario?: ⟨sí/no⟩. **Suplente: NO DESIGNADO; el requisito de suplente NO se declara cumplido por esta acta.** Límites: no cubre PROD, no acredita el canal pull ni el rollback pull fuera de lo medido en el ensayo. Desviaciones declaradas: (a) sin suplente; (b) clave persistente con custodia ⟨…⟩; (c) firma en dos capacidades ⟨sí/no⟩; (d) `cloudtrail:LookupEvents` sin restricción por recurso (R-B). Cierre: regla de firewall restaurada y verificada ⟨sí/no⟩.
+
+Firma del titular: ⟨…⟩  Firma del propietario: ⟨…⟩  Revisión independiente: ⟨nombre / «NO DISPONIBLE»⟩.
