@@ -175,17 +175,28 @@ class ProductionDefault(unittest.TestCase):
         text = (ROOT / PROPOSALS[0]).read_text(encoding="utf-8")
         self.assertEqual(target.render_text(text, target.PROD), text)
 
+    # Documented closed mirrors of host_agent_target may read the sandbox
+    # selector: Control must not import the host runtime, and
+    # scripts/test_bakata_ops_host_pull.py pins every mirrored value.
+    SANDBOX_SELECTOR_MIRRORS = {
+        "host-agent/host_agent_target.py",
+        "ops-control/release_host_pull.py",
+    }
+
     def test_no_production_artifact_selects_the_sandbox(self):
         offenders = []
         for path in (ROOT / "infra").rglob("*"):
-            if (path.is_file() and path.name != "host_agent_target.py"
+            if (path.is_file()
                     and path.suffix in {".py", ".json", ".service", ".path",
                                         ".timer", ".socket", ".conf", ".env",
                                         ".sh", ".yml", ".yaml", ".md", ".template"}):
                 if target.ENV_VAR in path.read_text(
                         encoding="utf-8", errors="replace"):
-                    offenders.append(str(path.relative_to(ROOT)))
-        self.assertEqual(offenders, [])
+                    offenders.append(
+                        path.relative_to(ROOT / "infra").as_posix())
+        unexpected = [o for o in offenders
+                      if o not in self.SANDBOX_SELECTOR_MIRRORS]
+        self.assertEqual(unexpected, [])
 
 
 class SandboxSelection(TargetFiles):
