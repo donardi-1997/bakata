@@ -79,6 +79,7 @@ Decision markers (all pending Sol MAX confirmation, interim implementation):
 """
 import argparse
 from collections import deque
+import copy
 import datetime as dt
 import hashlib
 import json
@@ -158,6 +159,17 @@ LEGACY_RETRY_SECONDS = (LEGACY_PREPARATION_BUDGET_SECONDS
 # releases an unreconciled pending/uncertain emission. Issuance capacity was
 # extended so crossing 999 does not exhaust the deterministic session name
 # (still <=64 STS chars).
+# H-2 (bounded reconciliation of ``uncertain``/``pending`` records, see
+# docs/a12-h2-uncertain-reconciliation.md). The local clock still never
+# releases an unreconciled emission; it only delays a release that durable
+# evidence already justifies. Evidence tags stored in the record:
+EVIDENCE_NOT_EMITTED = "not-emitted"            # STS rejected explicitly
+EVIDENCE_EMITTED_UNPUBLISHED = "emitted-unpublished"  # STS answered, no pair
+EVIDENCE_UNKNOWN = "unknown"                    # timeout/5xx/malformed/legacy
+MAX_RECONCILE_RETRIES = 1
+RECONCILE_BACKOFF_BASE_SECONDS = 30
+RECONCILE_BACKOFF_CAP_SECONDS = 120
+MAX_RECORD_TRANSITIONS = 8
 SERVICES = ("poller", "executor", "stage")
 OBSERVE_OPERATIONS = frozenset((
     "observe/host-health", "observe/release-state", "observe/backup-status"))
@@ -961,6 +973,20 @@ def _classify_sts_exception(exc):
     return BrokerError("sts-uncertain", "uncertain"), details
 
 
+def _sts_not_emitted(details):
+    """True only for an explicit STS rejection that issues nothing.
+
+    Requires a structured error response carrying an HTTP status: 429 or a
+    throttling/availability code. Timeouts, 500/502/504, malformed bodies
+    and anything without a response stay ambiguous (the request may have
+    been served and the answer lost).
+    """
+    status = details.get("sts_http_status")
+    if type(status) is not int or isinstance(status, bool):
+        return False
+    return status == 429 or details.get("sts_error_code") in _THROTTLE_CODES
+
+
 class ReplayState:
     """Durable root-only anti-replay ledger with lifetime process lock.
 
@@ -1686,6 +1712,151 @@ class Broker:
         del wall
         raise BrokerError("operation-uncertain", "uncertain")
 
+    # -- H-2: bounded reconciliation of pending/uncertain records ---------
+    def _note_transition(self, record, new_state, reason, wall):
+        """Bounded durable transition log (in the record) + audit event."""
+        old_state = record.get("state")
+        log = list(record.get("transitions") or ())[
+            -(MAX_RECORD_TRANSITIONS - 1):]
+        stamp = wall.astimezone(dt.timezone.utc).isoformat()
+        log.append({"at": stamp, "from": old_state, "to": new_state,
+                    "reason": reason})
+        record["transitions"] = log
+        record["state"] = new_state
+        self._emit_audit({
+            "event": "sts-broker-reconcile", "time_utc": stamp,
+            "service": record.get("service"), "kind": record.get("kind"),
+            "operation_id": record.get("operation_id"),
+            "issuance": record.get("issuance"),
+            "from": old_state, "to": new_state, "reason": reason,
+            "reconcile_retries": record.get("reconcile_retries", 0)})
+
+    def _reconcile_alert(self, record, reason, wall):
+        """One alert per (record, reason); manual procedure in the doc."""
+        if record.get("alert_reason") == reason:
+            return
+        stamp = wall.astimezone(dt.timezone.utc).isoformat()
+        record["alert_reason"] = reason
+        self._emit_audit({
+            "event": "sts-broker-reconcile-alert", "time_utc": stamp,
+            "service": record.get("service"), "kind": record.get("kind"),
+            "operation_id": record.get("operation_id"),
+            "issuance": record.get("issuance"),
+            "state": record.get("state"), "reason": reason,
+            "action": "manual-reconciliation-required"})
+        try:
+            self.state.save()
+        except BrokerError:
+            pass
+
+    def _published_emission(self, service, request, record):
+        """Return the on-disk pair snapshot IF it is this record's session.
+
+        Read-only evidence that the emission happened AND was published:
+        the managed pair is fully custody-validated (expiry check off, an
+        expired session still proves it was emitted) and its sidecar
+        ``session_name`` equals the record's deterministic session name.
+        """
+        if not record.get("session_name"):
+            return None
+        kind = request["kind"]
+        try:
+            snapshot = creds.read_managed_credentials_v2(
+                self._client_config_view(service),
+                purpose=("slot" if kind == "slot.read" else "operation"),
+                role=_service_role(service),
+                operation_id=(None if kind == "slot.read"
+                              else request["operation_id"]),
+                slot_sha256=(None if kind == "slot.read"
+                             else request["pins"]["slot"]["sha256"]),
+                check_expiry=False)
+        except creds.CredentialsError:
+            return None
+        if snapshot.get("session_name") != record.get("session_name"):
+            return None
+        return snapshot
+
+    @staticmethod
+    def _reconcile_backoff(retries):
+        return min(RECONCILE_BACKOFF_BASE_SECONDS * (2 ** retries),
+                   RECONCILE_BACKOFF_CAP_SECONDS)
+
+    def _reconcile_record(self, service, request, key, record, wall, audit):
+        """BROKER-D9/D11 H-2: decide a pending/uncertain record durably.
+
+        1. Emission recorded as published -> adopt it (never re-emit).
+        2. Explicit STS rejection recorded (``not-emitted``) -> release to
+           ``failed`` once the bounded backoff passed, at most
+           ``MAX_RECONCILE_RETRIES`` times per episode.
+        3. Anything else stays blocked (alert; manual procedure).
+        The local clock alone never releases; it only delays case 2.
+        """
+        if record.get("state") not in ("pending", "uncertain"):
+            return record
+        snapshot_before = copy.deepcopy(record)
+
+        def commit(candidate):
+            self.state.records[key] = candidate
+            try:
+                self.state.save()
+            except BrokerError:
+                self.state.records[key] = snapshot_before
+                raise
+            return candidate
+
+        published = self._published_emission(service, request, record)
+        if published is not None:
+            candidate = copy.deepcopy(record)
+            self._note_transition(
+                candidate, "issued", "reconcile-adopted-published", wall)
+            candidate.update({
+                "expires_at": published["expires_at"].astimezone(
+                    dt.timezone.utc).isoformat(),
+                "generation": published["generation"],
+                "access_key_id": published["access_key_id"],
+                "error": None})
+            candidate.pop("reconcile_retries", None)
+            candidate.pop("alert_reason", None)
+            audit["reconciliation"] = "adopted"
+            return commit(candidate)
+        if (record["state"] == "uncertain"
+                and record.get("emission_evidence") == EVIDENCE_NOT_EMITTED):
+            retries = record.get("reconcile_retries", 0)
+            if not _is_int(retries, nonnegative=True) \
+                    or retries >= MAX_RECONCILE_RETRIES:
+                audit["reconciliation"] = "retries-exhausted"
+                self._reconcile_alert(
+                    record, "reconcile-retries-exhausted", wall)
+                raise BrokerError("operation-uncertain", "uncertain")
+            try:
+                marked = ReplayState._parse_record_time(
+                    record.get("uncertain_at"))
+            except BrokerError:
+                audit["reconciliation"] = "evidence-incomplete"
+                self._reconcile_alert(record, "evidence-incomplete", wall)
+                raise BrokerError("operation-uncertain", "uncertain") \
+                    from None
+            if wall < marked + dt.timedelta(
+                    seconds=self._reconcile_backoff(retries)):
+                audit["reconciliation"] = "backoff"
+                raise BrokerError("operation-uncertain", "uncertain")
+            candidate = copy.deepcopy(record)
+            self._note_transition(
+                candidate, "failed", "reconcile-released-not-emitted", wall)
+            candidate["error"] = "reconcile-released"
+            candidate["reconcile_retries"] = retries + 1
+            candidate.pop("alert_reason", None)
+            audit["reconciliation"] = "released"
+            return commit(candidate)
+        reason = ("emitted-credentials-unrecoverable"
+                  if record.get("emission_evidence")
+                  == EVIDENCE_EMITTED_UNPUBLISHED
+                  else "emission-ambiguous")
+        audit["reconciliation"] = reason
+        self._reconcile_alert(record, reason, wall)
+        self._check_record_horizon(record, wall)
+        return record
+
     def _stabilize_uncertain_bound(self, pending, fallback_wall=None):
         # BROKER-D9/D11 (pendiente Sol MAX): fill a missing conservative
         # informational bound once; never extend an existing fixed bound
@@ -1863,6 +2034,8 @@ class Broker:
         snapshot = dict(barrier_snapshot)
         pending["state"] = "failed"
         pending["error"] = code
+        # A definitive failure ends the uncertain episode (H-2 retry budget).
+        pending.pop("reconcile_retries", None)
         self.state.records[key] = pending
         try:
             self.state.save()
@@ -1871,10 +2044,24 @@ class Broker:
             self.state.records[key] = snapshot
             return False
 
-    def _set_pending_uncertain(self, key, pending, barrier_snapshot, code):
+    def _set_pending_uncertain(self, key, pending, barrier_snapshot, code,
+                               evidence=EVIDENCE_UNKNOWN):
         snapshot = dict(barrier_snapshot)
         pending["state"] = "uncertain"
         pending["error"] = code
+        # H-2 durable evidence for the bounded reconciliation.
+        pending["emission_evidence"] = evidence
+        try:
+            pending["uncertain_at"] = self._now().astimezone(
+                dt.timezone.utc).isoformat()
+        except Exception:
+            pass
+        log = list(pending.get("transitions") or ())[
+            -(MAX_RECORD_TRANSITIONS - 1):]
+        log.append({"at": pending.get("uncertain_at"), "from": "pending",
+                    "to": "uncertain", "reason": code,
+                    "evidence": evidence})
+        pending["transitions"] = log
         self._stabilize_uncertain_bound(pending)
         self.state.records[key] = pending
         try:
@@ -1903,8 +2090,11 @@ class Broker:
             if not self._record_pins_match(record, service, request):
                 raise BrokerError("operation-id-reused")
             # Pending/uncertain record: no local-clock release without a
-            # defensible remote bound/reconciliation (BROKER-D9/D11).
-            self._check_record_horizon(record, wall)
+            # defensible remote bound/reconciliation (BROKER-D9/D11). H-2:
+            # bounded reconciliation adopts a published emission, releases
+            # an explicitly rejected one once, or stays blocked (alert).
+            record = self._reconcile_record(
+                service, request, key, record, wall, audit)
         operation = None
         registry = None
         base = None
@@ -2040,6 +2230,13 @@ class Broker:
         if record is not None:
             pending["first_attempt_at"] = record.get(
                 "first_attempt_at", record.get("attempt_at"))
+            # H-2: the single reconciliation retry budget and the bounded
+            # transition log follow the record across the retry.
+            if record.get("reconcile_retries"):
+                pending["reconcile_retries"] = record["reconcile_retries"]
+            if record.get("transitions"):
+                pending["transitions"] = list(
+                    record["transitions"])[-(MAX_RECORD_TRANSITIONS - 1):]
         self.state.records[key] = pending
         try:
             # ALTA 4: mandatory durable barrier before any STS call.
@@ -2098,8 +2295,11 @@ class Broker:
                 self._set_pending_failed(key, pending, pending_barrier,
                                          error.code)
             else:
-                self._set_pending_uncertain(key, pending, pending_barrier,
-                                            error.code)
+                self._set_pending_uncertain(
+                    key, pending, pending_barrier, error.code,
+                    evidence=(EVIDENCE_NOT_EMITTED
+                              if _sts_not_emitted(details)
+                              else EVIDENCE_UNKNOWN))
             raise error from None
         response_wall = None
         try:
@@ -2161,7 +2361,8 @@ class Broker:
                                 "staging-mount-mismatch"):
                     code = "credentials-write-failed"
                 self._set_pending_uncertain(
-                    key, pending, pending_barrier, code)
+                    key, pending, pending_barrier, code,
+                    evidence=EVIDENCE_EMITTED_UNPUBLISHED)
                 raise BrokerError(code, "unavailable") from None
         # Pre-FIRST-RENAME barrier: after STS, response validation and
         # staging preparation; before any publication rename. Checks
@@ -2178,7 +2379,8 @@ class Broker:
             if prepared is not None:
                 prepared.abort()
             self._set_pending_uncertain(
-                key, pending, pending_barrier, exc.code)
+                key, pending, pending_barrier, exc.code,
+                evidence=EVIDENCE_EMITTED_UNPUBLISHED)
             raise
         try:
             if prepared is not None:
@@ -2194,8 +2396,13 @@ class Broker:
             if prepared is not None:
                 prepared.abort()
             self._set_pending_uncertain(
-                key, pending, pending_barrier, code)
+                key, pending, pending_barrier, code,
+                evidence=EVIDENCE_EMITTED_UNPUBLISHED)
             raise BrokerError(code, "unavailable") from None
+        # Emission published: the uncertain episode (if any) is over.
+        for stale in ("reconcile_retries", "emission_evidence",
+                      "uncertain_at", "alert_reason"):
+            pending.pop(stale, None)
         pending.update({
             "state": "issued",
             "expires_at": sidecar["expires_at"],
@@ -2376,6 +2583,12 @@ class Broker:
                 and record.get("generation") == ctx.get("owned_generation"):
             record["state"] = "uncertain"
             record["error"] = error_code
+            record["emission_evidence"] = EVIDENCE_EMITTED_UNPUBLISHED
+            try:
+                record["uncertain_at"] = self._now().astimezone(
+                    dt.timezone.utc).isoformat()
+            except Exception:
+                pass
             self._stabilize_uncertain_bound(record)
             self.state.records[key] = record
             try:

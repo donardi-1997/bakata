@@ -5983,13 +5983,15 @@ class PollerRenewalH1Tests(unittest.TestCase):
     def test_renewal_failure_fails_closed_without_reexecution(self):
         # (behavior, first code, outcome of the next cycle). 403/400 are
         # definitive denials: the next cycle recovers with a new session.
-        # 429/5xx/timeout are broker-side ``uncertain`` records: the
-        # broker (BROKER-D9/D11, pendiente Sol MAX) refuses to re-emit
-        # without reconciliation. That broker contract is NOT changed
-        # here; the test pins it so the client never papers over it.
+        # 429 is an explicit STS rejection: the broker records
+        # ``not-emitted`` evidence and (H-2) releases it after the bounded
+        # backoff, so the next cycle recovers. 5xx/timeout stay ambiguous
+        # ``uncertain`` records: the broker refuses to re-emit without
+        # manual reconciliation; the test pins it so the client never
+        # papers over it.
         matrix = (("403", "sts-denied", True),
                   ("400", "sts-denied", True),
-                  ("429", "sts-uncertain", False),
+                  ("429", "sts-uncertain", True),
                   ("500", "sts-uncertain", False),
                   ("timeout", "sts-uncertain", False))
         for behavior, first_code, recovers in matrix:
@@ -6119,6 +6121,385 @@ class PollerRenewalH1Tests(unittest.TestCase):
         self.assertLessEqual(max(gaps), 120)
         self.assertEqual(recovered["access_key_id"], "ASIA-SESSION-2")
         self.assertGreater(recovered["expires_at"], h.clock.now())
+
+
+class UncertainReconciliationH2Tests(unittest.TestCase):
+    """H-2: bounded reconciliation of ``uncertain``/``pending`` records.
+
+    Deterministic: shared injected ``TestClock`` (broker + client), the
+    durable ledger (``replay.json`` + the managed pair on disk) is the only
+    evidence, no sleeps, no network/AWS.
+    """
+
+    KEY = "slot:poller"
+
+    def _harness(self):
+        return Harness(self, fake_writer=False, validate_directories=False)
+
+    def _rotating(self, h):
+        counter = {"n": 0}
+        original = h.sts.assume_role
+
+        def assume_role(**kwargs):
+            counter["n"] += 1
+            h.sts.access_key_id = "ASIA-SESSION-%d" % counter["n"]
+            return original(**kwargs)
+
+        h.sts.assume_role = assume_role
+
+    def _events(self, h, name):
+        return [e for e in h.audit if e.get("event") == name]
+
+    def _restart(self, h):
+        h.broker.close()
+        h.build_broker()
+        h.sts.behavior = "ok"
+
+    def _record(self, h):
+        return h.state.records[self.KEY]
+
+    def _pair_bytes(self, h):
+        target = Path(h.files["poller"]["slot"])
+        return (target.read_bytes(),
+                Path(str(target) + ".metadata.json").read_bytes())
+
+    # -- not emitted ------------------------------------------------------
+    def test_explicit_rejection_released_after_backoff_single_retry(self):
+        h = self._harness()
+        self._rotating(h)
+        h.sts.behavior = "429"
+        failed = h.slot_read("poller")
+        self.assertEqual(failed["status"], "uncertain")
+        self.assertEqual(failed["error"], "sts-uncertain")
+        rec = self._record(h)
+        self.assertEqual(rec["state"], "uncertain")
+        self.assertEqual(rec["emission_evidence"], "not-emitted")
+        self.assertEqual(len(h.sts.calls), 1)
+        h.sts.behavior = "ok"
+        # Still inside the bounded backoff (30 s): blocked, zero STS.
+        for delta in (0, 10, 19):
+            h.clock.advance(delta)
+            blocked = h.slot_read("poller")
+            self.assertEqual(blocked["error"], "operation-uncertain")
+            self.assertEqual(len(h.sts.calls), 1)
+        self.assertEqual(self._record(h)["state"], "uncertain")
+        h.clock.advance(1)  # exactly 30 s after the uncertain mark
+        released = h.slot_read("poller")
+        self.assertEqual(released["status"], "ok", released)
+        self.assertEqual(len(h.sts.calls), 2)
+        self.assertTrue(released["session_name"].endswith("-2"))
+        rec = self._record(h)
+        self.assertEqual(rec["state"], "issued")
+        self.assertEqual(rec["issuance"], 2)
+        for stale in ("reconcile_retries", "emission_evidence",
+                      "uncertain_at", "alert_reason"):
+            self.assertNotIn(stale, rec)
+        steps = [(t["from"], t["to"]) for t in rec["transitions"]]
+        self.assertEqual(steps, [("pending", "uncertain"),
+                                 ("uncertain", "failed")])
+        self.assertLessEqual(len(rec["transitions"]),
+                             broker_mod.MAX_RECORD_TRANSITIONS)
+        kinds = [(e["from"], e["to"], e["reason"])
+                 for e in self._events(h, "sts-broker-reconcile")]
+        self.assertEqual(kinds, [("uncertain", "failed",
+                                  "reconcile-released-not-emitted")])
+        self.assertEqual(self._events(h, "sts-broker-reconcile-alert"), [])
+
+    def test_only_one_retry_then_blocked_with_alert(self):
+        h = self._harness()
+        h.sts.behavior = "429"
+        h.slot_read("poller")
+        h.clock.advance(30)
+        second = h.slot_read("poller")  # the single permitted retry
+        self.assertEqual(second["error"], "sts-uncertain")
+        self.assertEqual(len(h.sts.calls), 2)
+        self.assertEqual(self._record(h)["reconcile_retries"], 1)
+        self.assertEqual(self._record(h)["emission_evidence"], "not-emitted")
+        h.sts.behavior = "ok"
+        for delta in (30, 120, 900, 5000):
+            h.clock.advance(delta)
+            blocked = h.slot_read("poller")
+            self.assertEqual(blocked["error"], "operation-uncertain")
+            self.assertEqual(len(h.sts.calls), 2)
+        alerts = self._events(h, "sts-broker-reconcile-alert")
+        self.assertEqual([a["reason"] for a in alerts],
+                         ["reconcile-retries-exhausted"])
+        self.assertEqual(alerts[0]["action"],
+                         "manual-reconciliation-required")
+
+    def test_definitive_failure_or_success_resets_retry_budget(self):
+        h = self._harness()
+        h.sts.behavior = "429"
+        h.slot_read("poller")
+        h.clock.advance(30)
+        h.sts.behavior = "403"
+        denied = h.slot_read("poller")
+        self.assertEqual(denied["error"], "sts-denied")
+        self.assertNotIn("reconcile_retries", self._record(h))
+        h.sts.behavior = "429"
+        h.slot_read("poller")  # failed -> new uncertain episode
+        h.clock.advance(30)
+        h.sts.behavior = "ok"
+        again = h.slot_read("poller")
+        self.assertEqual(again["status"], "ok", again)
+        self.assertEqual(len(h.sts.calls), 4)
+
+    def test_backoff_is_bounded_and_survives_restart(self):
+        self.assertEqual(
+            [broker_mod.Broker._reconcile_backoff(i) for i in range(6)],
+            [30, 60, 120, 120, 120, 120])
+        h = self._harness()
+        h.sts.behavior = "429"
+        h.slot_read("poller")
+        h.clock.advance(20)
+        self._restart(h)
+        self.assertEqual(h.slot_read("poller")["error"],
+                         "operation-uncertain")
+        self.assertEqual(len(h.sts.calls), 1)
+        h.clock.advance(10)  # 30 s measured from the persisted mark
+        self.assertEqual(h.slot_read("poller")["status"], "ok")
+        self.assertEqual(len(h.sts.calls), 2)
+
+    def test_release_save_failure_keeps_record_and_never_emits(self):
+        h = self._harness()
+        h.sts.behavior = "429"
+        h.slot_read("poller")
+        h.sts.behavior = "ok"
+        h.clock.advance(30)
+        real_save = h.state.save
+
+        def failing_save():
+            raise broker_mod.BrokerError("state-invalid", "unavailable")
+
+        h.state.save = failing_save
+        response = h.slot_read("poller")
+        self.assertNotEqual(response["status"], "ok")
+        self.assertEqual(len(h.sts.calls), 1)
+        self.assertEqual(self._record(h)["state"], "uncertain")
+        h.state.save = real_save
+        self.assertEqual(h.slot_read("poller")["status"], "ok")
+        self.assertEqual(len(h.sts.calls), 2)
+
+    # -- ambiguous ----------------------------------------------------------
+    def test_ambiguous_failures_stay_uncertain_with_single_alert(self):
+        for behavior in ("500", "timeout", "missing_creds", "wrong_arn"):
+            with self.subTest(behavior=behavior):
+                h = self._harness()
+                h.sts.behavior = behavior
+                h.slot_read("poller")
+                self.assertEqual(self._record(h)["emission_evidence"],
+                                 "unknown")
+                h.sts.behavior = "ok"
+                for delta in (30, 900, 5000, 50000):
+                    h.clock.advance(delta)
+                    blocked = h.slot_read("poller")
+                    self.assertEqual(blocked["error"], "operation-uncertain")
+                self.assertEqual(len(h.sts.calls), 1)
+                alerts = self._events(h, "sts-broker-reconcile-alert")
+                self.assertEqual([a["reason"] for a in alerts],
+                                 ["emission-ambiguous"])
+                self.assertEqual(self._record(h)["state"], "uncertain")
+
+    def test_legacy_records_without_evidence_stay_blocked(self):
+        h = self._harness()
+        h.sts.behavior = "500"
+        h.slot_read("poller")
+        legacy = dict(self._record(h))
+        for field in ("emission_evidence", "uncertain_at", "transitions"):
+            legacy.pop(field)
+        h.state.records[self.KEY] = legacy
+        h.state.save()
+        self._restart(h)
+        h.clock.advance(100000)
+        self.assertEqual(h.slot_read("poller")["error"],
+                         "operation-uncertain")
+        self.assertEqual(len(h.sts.calls), 1)
+
+    def test_emitted_but_unpublished_never_reemitted(self):
+        h = Harness(self)  # default writer: fake/real as the host allows
+
+        def failing_writer(path, ini_bytes, sidecar_row, **kw):
+            raise creds.CredentialsError("credentials-write-failed")
+
+        h.broker.pair_writer = failing_writer
+        self.assertEqual(h.slot_read("poller")["error"],
+                         "credentials-write-failed")
+        self.assertEqual(self._record(h)["emission_evidence"],
+                         "emitted-unpublished")
+        h.broker.pair_writer = None
+        h.sts.behavior = "ok"
+        for delta in (30, 900, 100000):
+            h.clock.advance(delta)
+            self.assertEqual(h.slot_read("poller")["error"],
+                             "operation-uncertain")
+        self.assertEqual(len(h.sts.calls), 1)
+        alerts = self._events(h, "sts-broker-reconcile-alert")
+        self.assertEqual([a["reason"] for a in alerts],
+                         ["emitted-credentials-unrecoverable"])
+
+    # -- emitted and published ------------------------------------------------
+    def _strand(self, h, state_name):
+        """Leave the ledger as a crash/rollback would, keeping the pair."""
+        rec = dict(self._record(h))
+        rec.update({"state": state_name, "expires_at": None,
+                    "generation": None, "access_key_id": None,
+                    "error": "stranded"})
+        h.state.records[self.KEY] = rec
+        h.state.save()
+        self._restart(h)
+
+    def test_published_emission_is_adopted_not_reemitted(self):
+        for state_name in ("pending", "uncertain"):
+            with self.subTest(state=state_name):
+                h = self._harness()
+                first = h.slot_read("poller")
+                self.assertEqual(first["status"], "ok", first)
+                disk = self._pair_bytes(h)
+                self._strand(h, state_name)
+                again = h.slot_read("poller")
+                self.assertEqual(again["status"], "ok", again)
+                self.assertEqual(again["generation"], first["generation"])
+                self.assertEqual(again["session_name"],
+                                 first["session_name"])
+                self.assertEqual(len(h.sts.calls), 1)
+                self.assertEqual(self._pair_bytes(h), disk)
+                rec = self._record(h)
+                self.assertEqual(rec["state"], "issued")
+                self.assertEqual(rec["generation"], first["generation"])
+                self.assertEqual(rec["issuance"], 1)
+                self.assertEqual(rec["transitions"][-1]["reason"],
+                                 "reconcile-adopted-published")
+                events = self._events(h, "sts-broker-reconcile")
+                self.assertEqual(
+                    [(e["from"], e["to"]) for e in events],
+                    [(state_name, "issued")])
+
+    def test_adopted_but_expired_emission_renews_with_new_issuance(self):
+        h = self._harness()
+        first = h.slot_read("poller")
+        self._strand(h, "uncertain")
+        h.clock.advance(901)
+        renewed = h.slot_read("poller")
+        self.assertEqual(renewed["status"], "ok", renewed)
+        # Adopted issuance 1 (no second emission of it), then one normal
+        # renewal as issuance 2.
+        self.assertEqual(len(h.sts.calls), 1 + 1)
+        self.assertTrue(first["session_name"].endswith("-1"))
+        self.assertTrue(renewed["session_name"].endswith("-2"))
+        self.assertEqual(self._record(h)["issuance"], 2)
+
+    def test_foreign_or_tampered_pair_is_not_adopted(self):
+        h = self._harness()
+        h.slot_read("poller")
+        self._strand(h, "uncertain")
+        rec = dict(self._record(h))
+        rec["session_name"] = rec["session_name"][:-1] + "9"
+        h.state.records[self.KEY] = rec
+        h.state.save()
+        self._restart(h)
+        self.assertEqual(h.slot_read("poller")["error"],
+                         "operation-uncertain")
+        self.assertEqual(len(h.sts.calls), 1)
+        # Corrupt pair: generation mismatch also stays blocked.
+        h2 = self._harness()
+        h2.slot_read("poller")
+        self._strand(h2, "uncertain")
+        sidecar = Path(str(h2.files["poller"]["slot"]) + ".metadata.json")
+        row = json.loads(sidecar.read_text(encoding="utf-8"))
+        row["generation"] = "0" * 64
+        sidecar.write_text(json.dumps(row, sort_keys=True), encoding="utf-8")
+        os.chmod(sidecar, 0o600)
+        self.assertEqual(h2.slot_read("poller")["error"],
+                         "operation-uncertain")
+        self.assertEqual(len(h2.sts.calls), 1)
+
+    # -- poller recovery through the real client ------------------------------
+    def test_poller_recovers_after_not_emitted_renewal_failure(self):
+        h = self._harness()
+        self._rotating(h)
+        calls = []
+        inner = h.transport("poller")
+
+        def wire(socket_path, frame):
+            calls.append(h.clock.now())
+            return inner(socket_path, frame)
+
+        def ensure():
+            with clean_env():
+                return client.ensure_slot_credentials(
+                    h.client_config("poller"), now=h.clock.now,
+                    transport=wire)
+
+        first = ensure()
+        old = self._pair_bytes(h)
+        h.clock.advance(800)  # inside the 120 s margin, session still valid
+        h.sts.behavior = "429"
+        with self.assertRaises(client.BrokerClientError) as caught:
+            ensure()
+        self.assertEqual(caught.exception.code, "sts-uncertain")
+        self.assertEqual(self._pair_bytes(h), old)  # old pair untouched
+        h.sts.behavior = "ok"
+        # The poller backoff for credential failures (<= 120 s) outlasts
+        # the 30 s broker backoff: the next cycle self-recovers.
+        delay = slot.credential_backoff_delay(0, lambda low, high: low)
+        self.assertLessEqual(delay, 120)
+        h.clock.advance(max(delay, 30))
+        fresh = ensure()
+        self.assertNotEqual(fresh["generation"], first["generation"])
+        # Call 2 was the rejected 429 (it consumed a rotating key); call 3
+        # is the single retry. No further emission happened.
+        self.assertEqual(fresh["access_key_id"], "ASIA-SESSION-3")
+        self.assertGreater(fresh["expires_at"], h.clock.now())
+        self.assertEqual(len(h.sts.calls), 3)  # 1 + 429 + one retry only
+
+    def test_poller_stays_failed_closed_for_ambiguous_failures(self):
+        h = self._harness()
+        self._rotating(h)
+        inner = h.transport("poller")
+
+        def ensure():
+            with clean_env():
+                return client.ensure_slot_credentials(
+                    h.client_config("poller"), now=h.clock.now,
+                    transport=inner)
+
+        ensure()
+        h.clock.advance(901)
+        h.sts.behavior = "500"
+        with self.assertRaises(client.BrokerClientError):
+            ensure()
+        h.sts.behavior = "ok"
+        for delta in (120, 900, 100000):
+            h.clock.advance(delta)
+            with self.assertRaises(client.BrokerClientError) as caught:
+                ensure()
+            self.assertEqual(caught.exception.code, "operation-uncertain")
+        self.assertEqual(len(h.sts.calls), 2)
+
+    # -- operations are covered by the same rule ----------------------------
+    def test_operation_explicit_rejection_single_retry_no_double_session(self):
+        h = Harness(self, fake_writer=False, validate_directories=False)
+        operation = observe_operation(
+            OP_A, sequence=1, not_before=h.clock.now(),
+            claim_before=h.clock.now() + MAX_WINDOW)
+        pins = h.publish_operation(operation)
+        h.sts.behavior = "429"
+        first = h.operation_request("executor", operation, pins)
+        self.assertEqual(first["error"], "sts-uncertain")
+        h.sts.behavior = "ok"
+        self.assertEqual(
+            h.operation_request("executor", operation, pins)["error"],
+            "operation-uncertain")
+        self.assertEqual(len(h.sts.calls), 1)
+        h.clock.advance(30)
+        ok = h.operation_request("executor", operation, pins)
+        self.assertEqual(ok["status"], "ok", ok)
+        self.assertEqual(len(h.sts.calls), 2)
+        # Replay of the issued operation is idempotent: no third session.
+        replay = h.operation_request("executor", operation, pins)
+        self.assertEqual(replay["status"], "ok", replay)
+        self.assertEqual(replay["generation"], ok["generation"])
+        self.assertEqual(len(h.sts.calls), 2)
 
 
 if __name__ == "__main__":
