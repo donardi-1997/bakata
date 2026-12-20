@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Sequencing and fail-safe tests for the A12 window runner (no ssh, no AWS)."""
 import datetime as dt
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+import hashlib
 import io
 import json
 import subprocess
@@ -656,6 +657,336 @@ class WindowRunTests(unittest.TestCase):
         window.run(sign=self.sign(window.env, []))
         for script in window.env.host_scripts:
             self.assertNotIn("systemctl start bakata-host-agent-install", script)
+
+
+class StageSegmentEnv(FakeEnv):
+    """Fake all process and host calls, including the owner prompt."""
+
+    def __init__(self, evidence, target):
+        super().__init__(evidence)
+        self.target = target
+        self.events = []
+        self.commands = []
+        self.fail_dispatch = None
+        self.missing_receipt = None
+        self.wrong_outcome_id = None
+        self.wrong_outcome_sequence = None
+        self.receipt_missing_id = None
+        self.receipt_wrong_id = None
+        self.stage_active = "active"
+        self.stage_stop_state = "inactive"
+        self.failed_unit = None
+        self.interrupt = None
+        self.deliveries = []
+
+    def local(self, argv, *, interactive=False, check=True):
+        self.commands.append(argv)
+
+        def arg(name):
+            return argv[argv.index(name) + 1]
+
+        script = argv[1]
+        if script in ("scripts/a12_observe_prepare.py", "scripts/a12_stage_prepare.py"):
+            if argv[2] == "request":
+                if script == "scripts/a12_stage_prepare.py":
+                    operation = json.loads(Path(arg("--identity")).read_bytes())
+                else:
+                    before, sequence = arg("--not-before"), int(arg("--sequence"))
+                    operation = {"sequence": sequence, "not_before": before,
+                                 "operation_id": hashlib.sha256(
+                                     f"a12-observe|{before}|{sequence}".encode()).hexdigest()}
+                Path(arg("--output")).write_text(json.dumps({"operation": operation}))
+                return ""
+            if argv[2] == "bundle":
+                Path(arg("--output")).write_bytes(Path(arg("--signed")).read_bytes())
+                return ""
+        if script == "scripts/bakata_ops_pull_entry.py":
+            kind = "stage" if "--operation" in argv else "observe"
+            operation = json.loads(Path(arg("--bundle")).read_bytes())
+            sequence = operation["sequence"]
+            self.events.append(("dispatch", kind, sequence, self.now()))
+            self.deliveries.append(operation)
+            receipt = dict(operation, state="dispatched")
+            if sequence == self.fail_dispatch:
+                receipt = {"state": "reconciliation-required", "reason": "lost-cas"}
+            if sequence == self.receipt_missing_id:
+                receipt.pop("operation_id", None)
+            if sequence == self.receipt_wrong_id:
+                receipt["operation_id"] = "unrelated-operation"
+            Path(arg("--output")).write_text(json.dumps(receipt))
+            return ""
+        return super().local(argv, interactive=interactive, check=check)
+
+    def sign(self, request, signed):
+        operation = json.loads(request.read_bytes())["operation"]
+        sequence = operation["sequence"]
+        if sequence == self.interrupt:
+            raise KeyboardInterrupt
+        self.events.append(("sign", sequence, self.now()))
+        signed.write_text(json.dumps(operation))
+
+    def host(self, script, check=True, *, timeout=300):
+        if "systemctl start bakata-host-agent-stage@" in script:
+            self.events.append(("stage-start", len(self.deliveries)))
+            self.host_scripts.append(script)
+            return self.stage_active
+        stage_unit = f"bakata-host-agent-stage@{run.INSTANCE}.service"
+        if script == run.STOP % {"units": stage_unit}:
+            self.events.append(("stage-stop", len(self.deliveries)))
+            return f"{stage_unit}={self.stage_stop_state}"
+        journal = "journalctl" in script
+        stage = "bakata-host-agent-stage@" in script
+        if journal and (stage or "bakata-host-agent-executor@" in script) and self.deliveries:
+            self.host_scripts.append(script)
+            operation = self.deliveries[-1]
+            sequence = operation["sequence"]
+            self.events.append(("await", "stage" if stage else "observe", sequence))
+            prior = dict(self.deliveries[0], state="succeeded", executed=True,
+                         receipt={"version_id": "prior"})
+            row = dict(operation, state="succeeded", executed=True,
+                       receipt=None if self.missing_receipt == sequence else {"version_id": "v"})
+            if self.wrong_outcome_id == sequence:
+                row["operation_id"] = "unrelated-operation"
+            if self.wrong_outcome_sequence == sequence:
+                row["sequence"] = 999
+            terminal = ("Failed with result 'exit-code'.\n" if self.failed_unit == sequence
+                        else "Deactivated successfully.\n")
+            return ((json.dumps(prior) + "\nDeactivated successfully.\n" if sequence != 23 else "") +
+                    json.dumps(row) + "\n" + ("" if stage else terminal))
+        return super().host(script, check=check, timeout=timeout)
+
+
+class StageSegmentTests(unittest.TestCase):
+    def setUp(self):
+        from a12_observe_prepare import hp
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.evidence = self.root / "evidence"
+        self.target = self.root / "target.json"
+        self.env = StageSegmentEnv(self.evidence, self.target)
+        self.argv = ["--custody", "fake-custody", "--public", "fake-public",
+                     "--evidence", str(self.evidence), "--target-file", str(self.target),
+                     "--base-sequence", "22"]
+        for name in ("owner-keys", "trust", "anchor", "previous-anchor"):
+            path = self.root / (name + ".json")
+            path.write_bytes(b"{}\n")
+            self.argv.extend(("--" + name, str(path)))
+        self.owner_sub = "84f1d5a7-d472-4230-9057-255c7c20ea22"
+        self.config = self.root / "stage.json"
+        self.config_fields = {
+            "plan": "plan.json", "fixture": "fixture.json", "auxiliary": "fonts",
+            "staging_pins": "pins.json", "migration_policy": "policy.json",
+            "executor_package": "executor.json",
+        }
+        self.config.write_text(json.dumps(self.config_fields))
+        self.authorization = hp.center.PROD_AUTHORIZATION
+        self.stdout, self.stderr = io.StringIO(), io.StringIO()
+
+    def main(self, *, enabled=True):
+        import a12_observe_prepare as observe
+
+        def window(env, **kwargs):
+            return real_window(env, sampler_factory=FakeSampler, **kwargs)
+
+        real_window = run.Window
+        self.argv += ["--stage-segment-config", str(self.config)] if enabled else []
+        with (mock.patch.object(run, "Env", return_value=self.env) as env_factory,
+              mock.patch.object(run, "Window", side_effect=window),
+              mock.patch.object(run, "interactive_sign", return_value=self.env.sign),
+              mock.patch.object(observe, "derive_owner_sub",
+                                return_value=self.owner_sub) as self.derive,
+              mock.patch.dict(run.args_state, clear=True),
+              mock.patch.object(run.subprocess, "run", side_effect=AssertionError("real process")),
+              redirect_stdout(self.stdout), redirect_stderr(self.stderr)):
+            rc = run.main(self.argv)
+        if self.evidence.exists():
+            env_factory.assert_called_once_with(self.evidence, self.target)
+        return rc
+
+    def marks(self):
+        return {row["mark"]: row for row in map(
+            json.loads, (self.evidence / "marks.jsonl").read_text().splitlines())}
+
+    def dispatches(self):
+        return [event[1:3] for event in self.env.events if event[0] == "dispatch"]
+
+    def test_disabled_flag_preserves_the_single_observe_evidence_and_route(self):
+        self.assertEqual(self.main(enabled=False), 0)
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual(self.dispatches(), [("observe", 23)])
+        self.assertEqual([event[1] for event in self.env.events if event[0] == "sign"], [23])
+        self.assertTrue({"SIGNED", "DISPATCH", "T_OBS", "T_SECOND"} <= self.marks().keys())
+        self.assertNotIn("OBS1_SIGNED", self.marks())
+        self.assertTrue((self.evidence / "request.json").is_file())
+        self.assertTrue((self.evidence / "dispatch-receipt.json").is_file())
+        self.assertFalse(any("a12_stage_prepare" in cmd[1] for cmd in self.env.commands))
+        self.derive.assert_not_called()
+
+    def test_opt_in_signs_and_dispatches_each_operation_after_flow(self):
+        self.assertEqual(self.main(), 0, self.stdout.getvalue().splitlines()[-3:])
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual(self.dispatches(), [("observe", 23), ("stage", 24), ("observe", 25)])
+        self.assertEqual([(event[0], event[1] if event[0] == "sign" else event[2])
+                          for event in self.env.events if event[0] in ("sign", "dispatch")],
+                         [(verb, seq) for seq in (23, 24, 25) for verb in ("sign", "dispatch")])
+        self.assertIn(("stage-start", 2), self.env.events)
+        self.assertIn(("await", "stage", 24), self.env.events)
+        self.assertIn(("stage-stop", 2), self.env.events)
+        marks = self.marks()
+        times = {name: dt.datetime.fromisoformat(row["at"]) for name, row in marks.items()}
+        self.assertEqual((times["T_FLOW"] - times["T_MASK"]).total_seconds(), run.FLOW_OFFSET)
+        self.assertEqual(times["T_COUNT"], max(times["T_CLOSE"] + dt.timedelta(seconds=960),
+                                              times["T_RESTORE_VERIFIED"] +
+                                              dt.timedelta(seconds=run.POST_SECONDS)))
+        self.assertTrue(all(event[2] >= times["T_FLOW"]
+                            for event in self.env.events if event[0] == "sign"))
+        for label, operation in zip(("OBS1", "STAGE", "OBS2"), self.env.deliveries):
+            for suffix in ("SIGNED", "DISPATCH", "OUTCOME"):
+                value = marks[f"{label}_{suffix}"]["value"]
+                self.assertEqual((value["sequence"], value["operation_id"]),
+                                 (operation["sequence"], operation["operation_id"]))
+            self.assertEqual(marks[f"{label}_DISPATCH"]["value"]["state"], "dispatched")
+            self.assertTrue(marks[f"{label}_OUTCOME"]["value"]["outcome"]["receipt"])
+
+        stage = self.env.deliveries[1]
+        seed = hashlib.sha256(f"a12-stage|{stage['not_before']}|24".encode())
+        self.assertEqual(stage["operation_id"], seed.hexdigest())
+        self.assertEqual(stage["nonce"], hashlib.sha256(seed.digest()).hexdigest())
+        self.assertEqual(stage["host_epoch"], 1)
+        self.assertEqual(stage["owner_sub"], self.owner_sub)
+        self.assertEqual(stage["authorization"], self.authorization)
+        self.assertEqual(stage["approved_at"], stage["not_before"])
+        self.assertEqual(dt.datetime.fromisoformat(stage["claim_before"]) -
+                         dt.datetime.fromisoformat(stage["not_before"]),
+                         dt.timedelta(minutes=14, seconds=30))
+        self.derive.assert_called_once_with(b"{}\n")
+        prep = [cmd for cmd in self.env.commands if cmd[1] == "scripts/a12_stage_prepare.py"]
+        self.assertEqual([cmd[2] for cmd in prep], ["request", "bundle"])
+        for command in prep:
+            for field, path in self.config_fields.items():
+                option = "--" + ("pins" if field == "staging_pins" else field.replace("_", "-"))
+                self.assertEqual(command[command.index(option) + 1], str(self.root / path))
+        dispatch = next(cmd for cmd in self.env.commands if "--operation" in cmd)
+        self.assertEqual(dispatch[dispatch.index("--owner-sub") + 1], self.owner_sub)
+        self.assertEqual(dispatch[dispatch.index("--plan") + 1], str(self.root / "plan.json"))
+
+    def test_missing_first_receipt_stops_before_second_dispatch_and_restores(self):
+        self.env.missing_receipt = 23
+        self.assertEqual(self.main(), 2)
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual(self.dispatches(), [("observe", 23)])
+        self.assertEqual(self.marks()["STOP"]["value"], "obs1-outcome: executor-receipt-unverified")
+        self.assertIn("T_RESTORE_VERIFIED", self.marks())
+        self.assertNotIn("T_COUNT", self.marks())
+
+    def test_second_dispatch_failure_stops_before_third_and_restores(self):
+        self.env.fail_dispatch = 24
+        self.assertEqual(self.main(), 2)
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual(self.dispatches(), [("observe", 23), ("stage", 24)])
+        self.assertEqual(self.marks()["STOP"]["value"], "stage-dispatch: dispatch-reconciliation-required")
+        self.assertIn("T_RESTORE_VERIFIED", self.marks())
+        self.assertNotIn("T_COUNT", self.marks())
+        self.assertFalse(any(event[0] == "stage-start" for event in self.env.events))
+
+    def test_failed_observe_unit_does_not_advance_even_with_a_receipt(self):
+        self.env.failed_unit = 23
+        self.assertEqual(self.main(), 2)
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual(self.dispatches(), [("observe", 23)])
+        self.assertEqual(self.marks()["STOP"]["value"], "obs1-outcome: executor-unit-failed")
+        self.assertIn("T_RESTORE_VERIFIED", self.marks())
+
+    def test_stale_or_unrelated_outcome_cannot_unblock_third_operation(self):
+        self.env.wrong_outcome_id = 24
+        self.assertEqual(self.main(), 2)
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual(self.dispatches(), [("observe", 23), ("stage", 24)])
+        self.assertEqual(self.marks()["STOP"]["value"],
+                         "stage-outcome: executor-outcome-None-no-structured-outcome")
+        self.assertIn("T_RESTORE_VERIFIED", self.marks())
+
+    def test_right_operation_id_with_wrong_sequence_cannot_unblock_third_operation(self):
+        self.env.wrong_outcome_sequence = 24
+        self.assertEqual(self.main(), 2)
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual(self.dispatches(), [("observe", 23), ("stage", 24)])
+        self.assertEqual(self.marks()["STOP"]["value"],
+                         "stage-outcome: executor-outcome-None-no-structured-outcome")
+        rows = [json.loads(line) for line in
+                (self.evidence / "stage-journal.txt").read_text().splitlines()
+                if line.startswith("{")]
+        stage = self.env.deliveries[1]
+        row = next(r for r in rows if r["operation_id"] == stage["operation_id"])
+        self.assertEqual((row["sequence"], row["state"]), (999, "succeeded"))
+        self.assertIn("T_RESTORE_VERIFIED", self.marks())
+        self.assertNotIn("T_COUNT", self.marks())
+
+    def test_dispatch_receipt_without_the_operation_identity_never_starts_the_stage_unit(self):
+        for variant, knob in (("missing", "receipt_missing_id"),
+                              ("different", "receipt_wrong_id")):
+            with self.subTest(variant=variant):
+                # Each variant needs its own window, evidence directory and argv.
+                self.setUp()
+                setattr(self.env, knob, 24)
+                self.assertEqual(self.main(), 2)
+                self.assertEqual(self.stderr.getvalue(), "")
+                self.assertEqual(self.dispatches(), [("observe", 23), ("stage", 24)])
+                self.assertEqual(self.marks()["STOP"]["value"],
+                                 "stage-dispatch: dispatch-identity-mismatch")
+                receipt = json.loads(
+                    (self.evidence / "stage-dispatch-receipt.json").read_text())
+                self.assertNotEqual(receipt.get("operation_id"),
+                                    self.env.deliveries[1]["operation_id"])
+                self.assertFalse(any(event[0] == "stage-start" for event in self.env.events))
+                self.assertIn("T_RESTORE_VERIFIED", self.marks())
+                self.assertNotIn("T_COUNT", self.marks())
+
+    def test_stage_unit_that_does_not_report_active_blocks_the_second_observe(self):
+        self.env.stage_active = "activating"
+        self.assertEqual(self.main(), 2)
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual(self.dispatches(), [("observe", 23), ("stage", 24)])
+        self.assertEqual(self.marks()["STOP"]["value"], "stage-start: stage-unit-not-active")
+        self.assertIn(("stage-start", 2), self.env.events)
+        self.assertIn("T_RESTORE_VERIFIED", self.marks())
+        self.assertNotIn("T_COUNT", self.marks())
+
+    def test_unverified_stage_unit_stop_blocks_the_second_observe(self):
+        self.env.stage_stop_state = "active"
+        self.assertEqual(self.main(), 2)
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual(self.dispatches(), [("observe", 23), ("stage", 24)])
+        self.assertEqual(self.marks()["STOP"]["value"],
+                         "stage-stop: stage-unit-stop-unverified")
+        self.assertIn(("stage-stop", 2), self.env.events)
+        self.assertIn("T_RESTORE_VERIFIED", self.marks())
+        self.assertNotIn("T_COUNT", self.marks())
+
+    def test_interrupt_between_operations_still_marks_restore(self):
+        self.env.interrupt = 24
+        with self.assertRaises(KeyboardInterrupt):
+            self.main()
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual(self.dispatches(), [("observe", 23)])
+        marks = self.marks()
+        self.assertTrue({"OBS1_OUTCOME", "T_CLOSE", "T_RESTORE", "T_RESTORE_VERIFIED"} <= marks.keys())
+        self.assertEqual(marks["A12_6"]["value"], {"verdict": "FAIL", "reason": "KeyboardInterrupt"})
+        self.assertNotIn("T_COUNT", marks)
+
+    def test_invalid_config_is_rejected_before_any_window_side_effect(self):
+        self.config.write_text("{}")
+        with self.assertRaises(SystemExit) as exc:
+            self.main()
+        self.assertEqual(exc.exception.code, 2)
+        self.assertEqual(self.stdout.getvalue(), "")
+        self.assertTrue(self.stderr.getvalue().endswith(
+            "error: --stage-segment-config: expected six non-empty stage input paths\n"))
+        self.assertFalse(self.evidence.exists())
+        self.assertEqual(self.env.events, [])
+        self.assertEqual(self.env.commands, [])
 
 
 if __name__ == "__main__":

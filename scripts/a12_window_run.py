@@ -25,6 +25,7 @@ after the run, never asserted here. The host's stop initiation time is
 import argparse
 import configparser
 import datetime as dt
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -54,6 +55,14 @@ LOCAL_TIMEOUT = 600
 COLLECTOR_TIMEOUT = 3000  # the collector itself waits up to 4 x 300 s between exports
 DELIVERY_WAIT = 2400         # covers the next 30-min role-token refresh after T_COUNT
 DELIVERY_GRACE = 300          # additional fixed wait after sampling, never moves T_COUNT
+STAGE_INPUTS = {"plan": "--plan", "fixture": "--fixture",
+                "auxiliary": "--auxiliary", "staging_pins": "--pins",
+                "migration_policy": "--migration-policy",
+                "executor_package": "--executor-package"}
+OBSERVE_PREPARE = "scripts/a12_observe_prepare.py"
+STAGE_PREPARE = "scripts/a12_stage_prepare.py"
+STAGE_UNIT = f"bakata-host-agent-stage@{INSTANCE}.service"
+EXECUTOR_UNIT = f"bakata-host-agent-executor@{INSTANCE}.service"
 UNITS = ("bakata-host-agent-signal@{i}.path", "bakata-host-agent-poller@{i}.service",
          "bakata-host-agent-executor@{i}.service",
          "bakata-host-agent-stage@{i}.service",
@@ -322,7 +331,31 @@ def executor_outcome(journal):
     return {"state": row.get("state"), "reason": row.get("reason"),
             "executed": row.get("executed"),
             "receipt": bool(row.get("receipt")),
-            "sequence": row.get("sequence")}
+             "sequence": row.get("sequence")}
+
+
+def stage_inputs(path):
+    row = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(row, dict) or row.keys() != STAGE_INPUTS.keys()
+            or any(not isinstance(value, str) or not value.strip() for value in row.values())):
+        raise ValueError("expected six non-empty stage input paths")
+    return {name: str(path.absolute().parent / row[name]) for name in STAGE_INPUTS}
+
+
+def stage_identity(registry, not_before, sequence):
+    # Import only for the opt-in segment. "authorization" is the existing
+    # wire label in the unsigned owner act, not an approval or a target.
+    from a12_observe_prepare import WINDOW, derive_owner_sub, hp
+
+    stamp = not_before.isoformat()
+    seed = hashlib.sha256(f"a12-stage|{stamp}|{sequence}".encode())
+    return {"operation_id": seed.hexdigest(),
+            "nonce": hashlib.sha256(seed.digest()).hexdigest(),
+            "host_epoch": 1, "sequence": sequence,
+            "owner_sub": derive_owner_sub(registry.read_bytes()),
+            "authorization": hp.center.PROD_AUTHORIZATION,
+            "not_before": stamp, "approved_at": stamp,
+            "claim_before": (not_before + WINDOW).isoformat()}
 
 
 def poller_outcomes(journal):
@@ -333,12 +366,14 @@ def poller_outcomes(journal):
 
 class Window:
     def __init__(self, env, *, node=a12.NODE, lead_seconds=LEAD_SECONDS,
-                 post_seconds=POST_SECONDS, sampler_factory=a12.Sampler):
+                 post_seconds=POST_SECONDS, sampler_factory=a12.Sampler,
+                 stage_config=None):
         self.env, self.marks = env, {}
         self.log = env.evidence / "marks.jsonl"
         self.scope = a12.build_scope(node)
         self.lead_seconds, self.post_seconds = lead_seconds, post_seconds
         self.sampler_factory = sampler_factory
+        self.stage_config = stage_config
 
     def mark(self, name, value=None, *, at=None):
         stamp = (at if at is not None else self.env.now()).isoformat()
@@ -561,7 +596,7 @@ class Window:
                 sampler.stop()
 
     def publish_idle(self):
-        self.env.local([sys.executable, "scripts/a12_observe_prepare.py", "idle",
+        self.env.local([sys.executable, OBSERVE_PREPARE, "idle",
                         "--sequence", str(args_state.get("base_sequence", 1)),
                         "--confirm", "bakata-sbx-c8-storage"])
         self.mark("IDLE_PUBLISHED", {"sequence": args_state.get("base_sequence", 1)})
@@ -604,69 +639,180 @@ class Window:
                 "-o short-iso | tail -n 60" % INSTANCE, check=False),
                 encoding="utf-8")
             raise Stop("poller-did-not-start")
+        if self.stage_config is not None:
+            self.wait_until(t_mask + dt.timedelta(seconds=FLOW_OFFSET))
+            self.capture_preflow()
+            self.mark("T_FLOW", {"seconds_after_mask": FLOW_OFFSET})
+            base = args_state.get("base_sequence", 1)
+            for label, sequence in zip(("OBS1", "STAGE", "OBS2"), range(base + 1, base + 4)):
+                self.segment_operation(label, sequence, sign)
+            return
         not_before = t_mask + dt.timedelta(seconds=SIGN_OFFSET)
         request = env.evidence / "request.json"
-        env.local([sys.executable, "scripts/a12_observe_prepare.py", "request",
-                   "--registry", str(env.evidence / "owner-keys.json"),
-                   "--not-before", not_before.isoformat(),
-                   "--sequence", str(args_state.get("base_sequence", 1) + 1),
-                   "--output", str(request)])
+        self.observe_request(request, not_before, args_state.get("base_sequence", 1) + 1)
         self.wait_until(not_before)
         print("\a=== ACTION REQUIRED NOW: confirm and sign within %d minutes ===" % 14)
         signed = env.evidence / "signed-approval.json"
         sign(request, signed)
         self.mark("SIGNED", {"file": signed.name})
         self.wait_until(t_mask + dt.timedelta(seconds=FLOW_OFFSET))
-        (env.evidence / "poller-journal-preflow.txt").write_text(env.host(
-            "journalctl -u bakata-host-agent-poller@%s.service --no-pager "
-            "-o short-iso | tail -n 200" % INSTANCE, check=False),
-            encoding="utf-8")
+        self.capture_preflow()
         bundle = env.evidence / "bundle.json"
-        env.local([sys.executable, "scripts/a12_observe_prepare.py", "bundle",
-                   "--request", str(request), "--signed", str(signed),
-                   "--output", str(bundle)])
+        self.prepare_bundle(OBSERVE_PREPARE, ("--request", str(request)), signed, bundle)
         self.mark("T_FLOW", {"seconds_after_mask": FLOW_OFFSET})
         receipt = env.evidence / "dispatch-receipt.json"
-        env.local([sys.executable, "scripts/bakata_ops_pull_entry.py",
-                   "--observe-profile", "host-health", "--bundle", str(bundle),
-                   "--dispatch", "true", "--dispatch-enabled", "true",
-                   "--output", str(receipt)], check=False)
-        state = json.loads(receipt.read_text(encoding="utf-8")).get("state")
+        state = self.dispatch(bundle, receipt).get("state")
         self.mark("DISPATCH", {"state": state})
         if state != "dispatched":
             raise Stop("dispatch-" + str(state))
         self.await_host()
 
-    def await_host(self):
+    def capture_preflow(self):
         env = self.env
-        since = self.marks["T_FLOW"]
+        (env.evidence / "poller-journal-preflow.txt").write_text(env.host(
+            "journalctl -u bakata-host-agent-poller@%s.service --no-pager "
+            "-o short-iso | tail -n 200" % INSTANCE, check=False),
+            encoding="utf-8")
+
+    def observe_request(self, request, not_before, sequence):
+        self.env.local([sys.executable, OBSERVE_PREPARE, "request",
+                        "--registry", str(self.env.evidence / "owner-keys.json"),
+                        "--not-before", not_before.isoformat(), "--sequence", str(sequence),
+                        "--output", str(request)])
+
+    def prepare_bundle(self, script, inputs, signed, bundle):
+        self.env.local([sys.executable, script, "bundle", *inputs, "--signed", str(signed),
+                        "--output", str(bundle)])
+
+    def dispatch(self, bundle, receipt, *, stage_args=None):
+        options = ["--observe-profile", "host-health"] if stage_args is None else stage_args
+        self.env.local([sys.executable, "scripts/bakata_ops_pull_entry.py", *options,
+                        "--bundle", str(bundle), "--dispatch", "true", "--dispatch-enabled", "true",
+                        "--output", str(receipt)], check=False)
+        return json.loads(receipt.read_text(encoding="utf-8"))
+
+    def segment_operation(self, label, sequence, sign):
+        env = self.env
+        stage = label == "STAGE"
+        prefix = label.lower()
+        phase = "request"
+        try:
+            not_before = env.now()
+            request = env.evidence / f"{prefix}-request.json"
+            signed = env.evidence / f"{prefix}-signed-approval.json"
+            bundle = env.evidence / f"{prefix}-bundle.json"
+            receipt = env.evidence / f"{prefix}-dispatch-receipt.json"
+            stage_args = None
+            if stage:
+                identity = stage_identity(env.evidence / "owner-keys.json", not_before, sequence)
+                identity_path = env.evidence / "stage-identity.json"
+                with identity_path.open("x", encoding="utf-8") as stream:
+                    json.dump(identity, stream, sort_keys=True)
+                inputs = ["--identity", str(identity_path)]
+                for name, option in STAGE_INPUTS.items():
+                    inputs.extend((option, self.stage_config[name]))
+                env.local([sys.executable, STAGE_PREPARE, "request", *inputs,
+                           "--output", str(request)])
+                stage_args = ["--operation", "stage", "--plan", self.stage_config["plan"],
+                              "--owner-sub", identity["owner_sub"]]
+            else:
+                self.observe_request(request, not_before, sequence)
+                inputs = ["--request", str(request)]
+            operation = json.loads(request.read_text(encoding="utf-8"))["operation"]
+            binding = {"sequence": sequence, "operation_id": operation["operation_id"]}
+            phase = "sign"
+            print(f"\a=== ACTION REQUIRED NOW: confirm and sign {label} (sequence {sequence}) ===")
+            sign(request, signed)
+            self.mark(f"{label}_SIGNED", {**binding, "file": signed.name})
+            phase = "bundle"
+            self.prepare_bundle(STAGE_PREPARE if stage else OBSERVE_PREPARE, inputs, signed, bundle)
+            phase = "dispatch"
+            since = env.now().isoformat()
+            dispatched = self.dispatch(bundle, receipt, stage_args=stage_args)
+            state = dispatched.get("state")
+            self.mark(f"{label}_DISPATCH", {**binding, "state": state})
+            if state != "dispatched":
+                raise Stop("dispatch-" + str(state))
+            if any(dispatched.get(name) != value for name, value in binding.items()):
+                raise Stop("dispatch-identity-mismatch")
+            if stage:
+                phase = "start"
+                # The signal .path only starts the unprivileged observe executor.
+                if env.host(f"systemctl start {STAGE_UNIT} && "
+                            f"systemctl is-active {STAGE_UNIT}").strip() != "active":
+                    raise Stop("stage-unit-not-active")
+            phase = "outcome"
+            self.await_host(since=since, label=label, binding=binding)
+            if stage:
+                phase = "stop"
+                if not self.stop_units([STAGE_UNIT]):
+                    raise Stop("stage-unit-stop-unverified")
+        except Stop as exc:
+            raise Stop(f"{prefix}-{phase}: {exc}", exit_code=exc.exit_code) from exc
+        except (OSError, ValueError, KeyError, TypeError, AttributeError,
+                subprocess.SubprocessError) as exc:
+            raise Stop(f"{prefix}-{phase}: {type(exc).__name__}") from exc
+
+    def await_host(self, *, since=None, label=None, binding=None):
+        env = self.env
+        since = self.marks["T_FLOW"] if since is None else since
+        unit = STAGE_UNIT if label == "STAGE" else EXECUTOR_UNIT
         deadline = env.now() + dt.timedelta(seconds=CLAIM_WAIT)
         journal = ""
         done = False
+        unit_failed = False
+        matched = ""
         while env.now() < deadline:
             journal = env.host(
-                "journalctl -u bakata-host-agent-executor@%s.service "
+                "journalctl -u %s "
                 "--since '%s' --no-pager -o short-iso | tail -n 80"
-                % (INSTANCE, since.replace("+00:00", "Z")), check=False)
-            if "Deactivated successfully" in journal or "Failed with result" in journal:
-                done = True
+                % (unit, since.replace("+00:00", "Z")), check=False)
+            if binding is not None:
+                # Only this delivery can unblock the next publish. For observe,
+                # require systemd to finish this invocation after its outcome.
+                matched = ""
+                for line in journal.splitlines():
+                    if any("state" in row and all(row.get(key) == value
+                                                 for key, value in binding.items())
+                           for row in _json_lines(line)):
+                        matched = line
+                    elif matched and ("Deactivated successfully" in line
+                                      or "Failed with result" in line):
+                        done = True
+                        unit_failed = "Failed with result" in line
+                        break
+                if label == "STAGE":
+                    done = bool(matched)  # The stage unit is a continuous worker.
+            else:
+                done = "Deactivated successfully" in journal or "Failed with result" in journal
+            if done:
                 break
             env.sleep(10)
-        (env.evidence / "executor-journal.txt").write_text(journal, encoding="utf-8")
-        outcome = executor_outcome(journal)
-        self.mark("T_OBS", {"executor_finished_after_flow": done,
-                            "journal_lines": len(journal.splitlines()),
-                            "outcome": outcome})
+        journal_file = "executor-journal.txt" if label is None else f"{label.lower()}-journal.txt"
+        (env.evidence / journal_file).write_text(journal, encoding="utf-8")
+        outcome = executor_outcome(journal if binding is None else matched)
+        value = {"executor_finished_after_flow": done,
+                 "journal_lines": len(journal.splitlines()), "outcome": outcome}
+        if label is None:
+            self.mark("T_OBS", value)
+        else:
+            self.mark(f"{label}_OUTCOME", {**binding, **value})
         versions = env.local(
             ["aws", "s3api", "list-object-versions", "--bucket",
              "bakata-sbx-c8-storage", "--prefix",
              "observability/host-agent/bakata-sbx-c8-sandbox/", "--query",
              "Versions[].[Key,VersionId,LastModified,Size]", "--output", "json"])
         (env.evidence / "s3-versions.json").write_text(versions, encoding="utf-8")
+        if unit_failed:
+            raise Stop("executor-unit-failed")
         if not done or outcome.get("state") != "succeeded":
             # No point holding the window open for a second cycle.
             raise Stop("executor-outcome-%s-%s" % (
                 outcome.get("state"), outcome.get("reason")))
+        if binding is not None and (outcome["executed"] is not True or not outcome["receipt"]):
+            raise Stop("executor-receipt-unverified")
+        if label in ("OBS1", "STAGE"):
+            return
         env.sleep(180)
         poller = env.host("journalctl -u bakata-host-agent-poller@%s.service "
                           "--no-pager -o short-iso | tail -n 200" % INSTANCE,
@@ -776,6 +922,10 @@ def main(argv=None):
     parser.add_argument("--target-file", type=Path, required=True)
     parser.add_argument("--base-sequence", type=int, default=1,
                         help="idle sequence; observe uses base+1; must be strictly newer than the live slot")
+    parser.add_argument("--stage-segment-config", type=Path,
+                        help="opt in to observe/stage/observe (base+1/+2/+3), only after "
+                             "runbook §3.7 gates; JSON paths relative to the config: "
+                             "plan, fixture, auxiliary, staging_pins, migration_policy, executor_package")
     parser.add_argument("--ssm-node", default=a12.NODE,
                         help="sandbox SSM managed-node ID (default: %(default)s)")
     parser.add_argument("--lead-seconds", type=int, default=LEAD_SECONDS,
@@ -791,6 +941,12 @@ def main(argv=None):
     if args.lead_seconds < MIN_LEAD_SECONDS or args.post_seconds < 1:
         parser.error("--lead-seconds must be >= %d and --post-seconds must be positive"
                      % MIN_LEAD_SECONDS)
+    stage_config = None
+    if args.stage_segment_config is not None:
+        try:
+            stage_config = stage_inputs(args.stage_segment_config)
+        except (OSError, ValueError) as exc:
+            parser.error(f"--stage-segment-config: {exc}")
     args.evidence.mkdir(parents=True)
     for name, source in (("owner-keys.json", args.owner_keys),
                          ("owner-trust.json", args.trust),
@@ -801,7 +957,7 @@ def main(argv=None):
                        base_sequence=args.base_sequence)
     env = Env(args.evidence, args.target_file)
     window = Window(env, node=args.ssm_node, lead_seconds=args.lead_seconds,
-                    post_seconds=args.post_seconds)
+                     post_seconds=args.post_seconds, stage_config=stage_config)
     try:
         window.run(sign=interactive_sign(env))
     except Stop as exc:
