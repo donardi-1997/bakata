@@ -234,10 +234,11 @@ haya sido la que escribió el objeto. `verify_rollback_grant(store,
 predecessor_correlation_id=…, claim=…)` es la prueba de autorización/transporte
 que necesita un install pull ordinario tras un rollback: el latch `reserved`
 debe ser exactamente la solicitud sucesora firmada, una generación posterior, sin
-comando SSM. **Pendiente en `release_host_pull._require_pull_grant`** (otro
-alcance): hoy solo acepta el grant extraordinario Gen16, de modo que el sucesor
-de un rollback se reserva pero no puede instalarse; debe aceptar este grant
-como alternativa para generaciones posteriores.
+comando SSM. `release_host_pull._require_pull_grant` ya acepta este grant como
+alternativa al Gen16 (`rollback_grant`, `_require_rollback_grant`; exclusivos:
+coordinador/caso Gen16 y grant de rollback a la vez se rechazan con
+`pull-reservation-proof-ambiguous`), de modo que el sucesor firmado de un
+rollback puede instalarse por el camino pull ordinario.
 
 Un cierre `succeeded-verified` ya presente bloquea la liberación
 (`closeout-conflict`): un despliegue verificado y cerrado se revierte con una
