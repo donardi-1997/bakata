@@ -89,3 +89,72 @@ ratification.
    second person.
 2. Authorize the IAM delta and the broker handler deployment.
 3. Authorize the PROD runtime upgrade and the custody ceremony date.
+
+## 9. IAM delta (prepared, not applied)
+
+Role: `arn:aws:iam::765761474007:role/BakataControlPullSessionBroker`. The exact
+inline policy is `infra/iam/bakata-control-pull-session-broker.proposed.json`
+field `inline_policy`: two statements (`IssueOnlyTaggedPullDispatcherSessionsFromExactFunction`
+with purposes `release-pull-slot-writer/succession/grant-reader/intent/intent-recovery`,
+and `IssueOnlyTaggedCloseoutSessionsFromExactFunction` with `release-pull-closeout`),
+both restricted to the exact function ARN and non-transitive tags.
+
+Because the live inline policy name is not recorded in the repository, the
+procedure starts with a read-only discovery, then applies the exact document:
+
+```powershell
+$role = 'BakataControlPullSessionBroker'
+aws iam list-role-policies --role-name $role --profile bakata --output json
+aws iam get-role-policy --role-name $role --policy-name <NOMBRE_LEÍDO> --profile bakata --query PolicyDocument --output json
+$doc = (Get-Content 'infra\iam\bakata-control-pull-session-broker.proposed.json' -Raw | ConvertFrom-Json).inline_policy | ConvertTo-Json -Depth 12
+$doc | Set-Content "$env:TEMP\broker-inline.json" -Encoding UTF8
+aws iam put-role-policy --role-name $role --policy-name <NOMBRE_LEÍDO> --policy-document "file://$env:TEMP\broker-inline.json" --profile bakata
+```
+
+`<NOMBRE_LEÍDO>` is filled from the first command, never guessed. After applying,
+re-read with `get-role-policy` and compare byte-for-byte with the proposed
+document. This is an OWNER ACT and is not executed here.
+
+## 10. Broker package (prepared, not built)
+
+- Handler core: `infra/ops-control/pull_session_broker.py` (its docstring says the
+  AWS Lambda wiring is not part of the unit: purpose -> exact role, tagged).
+- Tests: `scripts/test_pull_session_broker.py` (offline; run with
+  `python scripts/test_pull_session_broker.py`).
+- Deployed function: `bakata-control-pull-session-broker`, `Active`
+  (2026-12-19T18:58Z, acta).
+- **Gap:** the repository does not contain the Lambda packaging or deployment
+  procedure, so none is invented here. Read-only verification before any deploy:
+  `aws lambda get-function-configuration --function-name bakata-control-pull-session-broker --profile bakata`
+  and `aws lambda get-function --function-name bakata-control-pull-session-broker --profile bakata --query Code.Sha256`.
+  The owner must confirm the handler entry and the packaging procedure.
+
+## 11. Reproducible boto3 update (prepared, not applied)
+
+PROD's host image has boto3 1.34.46 (`docs/bba-acceptance-matrix.md:34`), which
+cannot do `PutObject IfNoneMatch`; the sandbox already used an isolated
+1.43.72. The exact wheel hashes are recorded in `odd/tasks/mvp-technical-blockers.md`
+T25: boto3-1.43.72 `f1bbbad5…5f00`, botocore-1.43.72 `de5a1bcf…ea47`,
+s3transfer-0.19.2 `d8168ecc…8ba25`, jmespath-1.1.0 `a5663118…97c64`,
+python_dateutil-2.9.0.post0 `a8b2bc7b…0427`, six-1.17.0 `4721f391…274`,
+urllib3-2.7.0 `9fb4c81e…6897`.
+
+Procedure (on the target host, as root; shown for the sandbox layout, PROD needs
+its own authorization and path):
+
+```bash
+d=$(mktemp -d) && cd "$d"
+python3 -m pip download --no-deps boto3==1.43.72 botocore==1.43.72 s3transfer==0.19.2 \
+  jmespath==1.1.0 python-dateutil==2.9.0.post0 six==1.17.0 urllib3==2.7.0
+sha256sum *.whl   # must equal every hash above; any mismatch stops
+python3 -m pip install --no-index --find-links . --target \
+  /opt/bakata-host-agent-deps-boto3-1.43.72 \
+  boto3==1.43.72 botocore==1.43.72 s3transfer==0.19.2 jmespath==1.1.0 \
+  python-dateutil==2.9.0.post0 six==1.17.0 urllib3==2.7.0
+PYTHONPATH=/opt/bakata-host-agent-deps-boto3-1.43.72 python3 -c 'import boto3; print(boto3.__version__)'
+```
+
+Then prepend that path to `PYTHONPATH` in the host environment file and re-run
+the read-only claim probe. The full hashes are copied from T25, never retyped
+from memory; a hash mismatch is a STOP. This is an OWNER ACT on PROD.
+

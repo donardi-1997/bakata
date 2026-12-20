@@ -6,87 +6,98 @@ the additional deviations that the A12-4 pull path needs and that C8-AMD-1
 explicitly does not amend (§2, §7). No independence is simulated: one human
 holding several role keys is declared as such, never presented as two people.
 
-Sources read for this proposal: `docs/c8-amendment-single-owner.md` §2, §6,
-§7 and Anexo B; `docs/broker-unit-and-a12-window.md` §2.4 and §2.9;
-`docs/host-pull-closeout-and-recovery.md` §4.2 and §7;
-`infra/ops-control/release_host_pull.py:889-976`;
-`infra/ops-control/release_pull_closeout.py:566-601,699-720`.
+Sources read: `docs/c8-amendment-single-owner.md` §2, §6, §7, §10;
+`docs/broker-unit-and-a12-window.md` §2.4; `docs/host-pull-closeout-and-recovery.md`
+§4.2, §5, §7; `infra/ops-control/release_host_pull.py:889-976`;
+`infra/ops-control/release_pull_closeout.py:566-601,699-720`;
+`infra/ops-control/release_dual_approval.py:209-211`.
 
-## 1. What C8-AMD-1 already decides
+## 1. Fact that frames every deviation
 
-C8-AMD-1 accepts single-owner operation for the C8 sandbox rehearsal, with the
-declared residual risks R-1..R-9 (§6), including R-8 ("no independent review of
-the owner's own accreditation: an error by the holder is caught by nobody").
-Its Anexo B asks, among other fields, `Titular = propietario` and
-`firma en dos capacidades ¿sí/no?`. It does **not** amend the two-person gates
-of §2, and §7 says it does not accredit the pull channel or any PROD effect.
+The code enforces distinct **identities and keys**, not distinct humans:
 
-## 2. Guarantees preserved by one-person operation
+- `release_dual_approval.py:209-211` rejects `approval-not-independent` when
+  `signer_id` or `fingerprint` coincide.
+- `release_pull_closeout.py:599-601` rejects an observer whose `signer_id` is
+  the owner's; `:578` rejects one whose `fingerprint` is in verifier,
+  host-identity or owner.
 
-These hold regardless of how many humans hold the keys, because they are
-cryptographic or machine-checked:
+One person can satisfy that only with separate pinned keys per capacity
+(owner, verifier, observer). "Two capacities" means exactly this; it does not
+mean two people. Whether three such keys exist and are pinned is not verified
+here.
 
-- Every signature binds one exact operation, its pins, its role purpose and
-  its window; a substituted plan or pin is rejected (`release_host_pull.py`
-  `_require_pull_grant` and the approval validators).
-- Two required signatures remain two distinct Ed25519 signatures over the
-  same message, produced by two distinct key purposes. One human can produce
-  both, but cannot turn them into one signature or reuse one for the other.
-- Fail-closed admission: the Host verifies approval, pins, latch and custody
-  before claiming; the Control verifies the receipt and ledger.
-- Exact-CAS latch, append-only ledger, anchor/floor anti-rollback and evidence
-  digests (no silent rewrite of a past window).
-- Declared deviations in the acta: the risk is written down by the person who
-  takes it, instead of being hidden.
+## 2. Guarantees preserved
+
+- Each signature binds one exact operation, its pins, purpose and window;
+  substituted plans or pins are rejected.
+- Two required signatures remain two distinct Ed25519 signatures from two
+  distinct key purposes over the same message. One human can produce both but
+  cannot merge them or reuse one as the other.
+- Fail-closed admission, exact-CAS latch, append-only ledger, anchor/floor
+  anti-rollback, evidence digests.
+- Deviations are written down and attributed to the person who accepts them.
 
 ## 3. Guarantees lost
 
-- **Human independence** between the two signers: both signatures can be made
-  by the same person in one act.
-- **Four-eyes review** of the install, the rollback release and the closeout:
-  nobody checks the owner's mistake or malice.
-- **Witness separation**: the observer of the closeout can be the same person
-  who executed the window.
-- **Act separation**: the final A-12 acta can be signed by the implementer.
-- **Availability**: if the owner is unavailable, no other person can sign
-  (C8-AMD-1 R-1).
+- Human independence between signers; four-eyes review; witness separation
+  for rollback and closeout; separation of the final A-12 acta from the
+  implementer; availability if the owner is unavailable (R-1).
 
-## 4. Deviations needing express ratification
+## 4. Deviations with exact ratification clauses
 
-| ID | Requirement (source) | One person possible? | Ratification needed |
-|---|---|---|---|
-| D-1 | Gen16 extraordinary grant signed by owner **and** verifier purposes (`release_host_pull.py:889-949`) | Only by one human holding both keys | "Firmo en dos capacidades el grant Gen16, con la desviación declarada" |
-| D-2 | Rollback release with two Ed25519 approvals of **distinct persons** (`release_pull_closeout.py:699-720`) | Only by one human holding both keys | same declaration for the rollback release |
-| D-3 | Closeout observer **distinct** from owner and install verifier (`release_pull_closeout.py:566-601`) | No, unless declared | "Acepto que el observador del closeout sea la misma persona" |
-| D-4 | Final A-12 acta signed by someone **other than** the implementer (`c8-amendment-single-owner.md` §2) | No, unless declared | "Acepto firmar el acta A-12 como titular e implementador" |
-| D-5 | "Two persons present" at window opening (`broker-unit-and-a12-window.md` §2.4 step 0) | No, unless declared | "Acepto abrir la ventana con una sola persona presente" |
+Each clause is non-transferable: it covers one operation, one window and one
+deviation. It is never cumulative with another window.
 
-D-1 and D-2 are cryptographic acts: they can be honestly executed by one
-person with a declared deviation. D-3, D-4 and D-5 are review/witness gates:
-ratifying them removes the only check that is not the owner's own.
+### D-1 Gen16 extraordinary grant, signed in two capacities
+- Covered by C8-AMD-1: **no** (§2 does not list it; §7.4 excludes the pull channel; Anexo B §7c only declares the deviation for the C8 rehearsal).
+- Clause: «Yo, ⟨propietario⟩, firmo en dos capacidades (clave owner y clave verifier, con `signer_id` y fingerprint distintos) el grant extraordinario Gen16 de la operación ⟨op_id⟩, ventana ⟨UTC⟩, SHA ⟨…⟩. Declaro que el requisito de dos firmantes de personas distintas NO se cumple: es una desviación declarada, no una acreditación.»
+- Consequence: no cross-review of the install; one person's error or intent can authorize it.
+- Scope limit: only that operation and window; never D-2, the observer, the acta, PROD or A12-6.
+- Residual risk: high. Useful control: time separation with UTC marks and digests frozen before the second signature.
 
-## 5. Compensating controls that do not fake independence
+### D-2 Rollback release, two approvals
+- Covered by C8-AMD-1: **no** (§2 row 2 and §7.3 exclude it; §7.6 says the C8 rehearsal credits direct recovery only).
+- Clause: «Firmo en dos capacidades (`pull-rollback-release-owner` y `-verifier`) la liberación `rollback-release-v1` de ⟨CID⟩, sobre la evidencia de recuperación ya congelada. Declaro que el requisito de dos personas distintas y de «dos personas presentes» (§4.3 pasos 3-4) NO se cumple: es una desviación declarada.»
+- Consequence: no independent validation that the rollback is correct; a wrong or malicious rollback is signed by one hand.
+- Scope limit: only that release; no latch reset, installer retry or data restore.
+- Residual risk: high. Useful controls: cool-down before execution; `signed_at` after the record (already enforced, `release_pull_closeout.py:718`); never pre-sign (AE-4).
 
-If the owner ratifies any of D-1..D-5, these reduce (never eliminate) the risk:
+### D-3 Closeout observer
+- Covered by C8-AMD-1: **no** (§2 row 3).
+- Correction: "the same person" is not enough. The code needs a third pinned `observer` key, distinct from owner, verifier and host-identity; without it the closeout is blocked (`evidence-observer-independence-unavailable`).
+- Clause: «Acepto que el observador de evidencia del closeout de ⟨CID⟩ sea yo mismo, con una clave `observer` propia y pinneada, distinta de mis claves owner y verifier. Declaro que el requisito de observador distinto del propietario y del verificador NO se cumple como independencia humana: es una desviación declarada.»
+- Consequence: a terminal closeout is attested by whoever executed it; no human contrast on a biased or false closeout.
+- Residual risk: high. Useful control: post-hoc audit over frozen, digested evidence; a third key only satisfies the form.
 
-- Time separation: signatures in separate acts, each recorded with UTC marks.
-- Evidence digests and an external timestamp before the second signature.
-- A post-hoc independent audit of the window by a different model or person,
-  with the evidence frozen first (this is audit, not a signer).
-- A mandatory cool-down between rollback release and its execution.
-- Keep the non-ratified gates for the irreversible steps and postpone them
-  until a second real person exists.
+### D-4 Final A-12 acta signed by the implementer
+- Covered by C8-AMD-1: **no** (§3 keeps the separation; §2 rows 1 and 4).
+- Correction: the requirement comes from the runbook (line 843), signer §2.6, `broker-unit-and-a12-window.md` `T_ACTA` (line 485) and closeout §5 (line 298), not only from §2; the titular/implementer separation clause must be named too.
+- Clause: «Firmo el acta A-12 de la ventana ⟨id⟩ como propietario, titular e implementador. Declaro que NO se cumple que la firme una persona distinta de quien instaló o ejecutó, ni la separación titular/implementador de §5: es una desviación declarada.»
+- Consequence: no independent review of the PASS/FAIL table (R-8). Residual risk: medium-high. Useful control: independent post-hoc review of the frozen evidence (meaningful for a document, unlike a cryptographic signature).
 
-## 6. Proposed owner decision
+### D-5 One person present at the opening
+- Covered by C8-AMD-1: **no** (§2 row 5; affects AE-6a and AE-2..AE-5).
+- Clause: «Abro la ventana A-12 ⟨id⟩ con una sola persona presente (yo). Declaro que el requisito de dos personas presentes de `broker-unit-and-a12-window.md` §2.4 paso 0 y `T_PRE` NO se cumple: es una desviación declarada.»
+- Consequence: nobody can intervene if the holder fails while SSM is masked (adds to R-1).
+- Residual risk: high; no §5 control substitutes presence. Note: `T_PRE` still requires titular and substitute in writing, which C8-AMD-1 defers but does not satisfy.
 
-1. Ratify D-1 and D-2 with the exact statement and the residual risk recorded
-   in the acta; or designate a second real person and keep them unratified.
-2. Do not ratify D-3, D-4 or D-5 silently: either accept them in writing or
-   leave closeout/final acta pending.
-3. Never present a ratified deviation as a satisfied requirement.
+## 5. Corrections to the first version of this proposal
+
+1. `T_PRE` (titular and substitute in writing) was missing: ratifying D-5 does not unblock it.
+2. The rollback release (D-2) is a separate gate; a D-1 ratification never extends to it.
+3. The titular/implementer separation clause belongs to D-4 explicitly.
+4. Two signatures from one person are cryptographically distinct but this does not mitigate D-1 or D-2.
+5. Ratifications are not transferable across windows or accumulated.
+
+## 6. Would-be ratifier statement
+
+Any of the clauses above must be copied verbatim into the acta, next to
+`Anexo B` field c (`firma en dos capacidades: sí/no`), and the acta must say
+which requirement is declared and which remains unsatisfied.
 
 ## 7. What this document does not do
 
-It does not sign, apply IAM, change keys, touch production or accredit A12-4
-or A12-6. A12-6 remains deferred and unaccredited by the owner's 2026-12-20
-ratification.
+No signature, no IAM change, no key change, no production action, no
+accreditation of A12-4 or A12-6. A12-6 remains deferred and unaccredited by
+the owner's 2026-12-20 ratification.
