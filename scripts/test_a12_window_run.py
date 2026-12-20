@@ -227,7 +227,7 @@ class WindowRunTests(unittest.TestCase):
         restored = dt.datetime.fromisoformat(window.marks["T_RESTORE"])
         closed = dt.datetime.fromisoformat(window.marks["T_CLOSE"])
         self.assertEqual(restored.microsecond, 0)
-        self.assertGreaterEqual(restored, closed.replace(microsecond=0))
+        self.assertGreater(restored, closed)
         self.assertLessEqual(restored, closed + dt.timedelta(seconds=1))
 
     def test_control_failure_never_masks(self):

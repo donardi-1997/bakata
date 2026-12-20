@@ -540,7 +540,12 @@ class Window:
         # SSM's own restart events (control channel, role token) happen while the
         # restore command runs, and CloudTrail stamps whole seconds: T_RESTORE is
         # the floored instant the first restore attempt began, never its return.
-        began = env.now().replace(microsecond=0)
+        # The collector needs T_CLOSE < T_RESTORE strictly, so begin on the first
+        # whole second after T_CLOSE.
+        began = (dt.datetime.fromisoformat(self.marks["T_CLOSE"] if closed else
+                                           self.marks["CLOSE_UNVERIFIED"])
+                 + dt.timedelta(seconds=1)).replace(microsecond=0)
+        self.wait_until(began)
         for _ in range(3):
             try:
                 out = env.host(RESTORE).strip()
