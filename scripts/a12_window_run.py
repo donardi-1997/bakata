@@ -63,12 +63,26 @@ OBSERVE_PREPARE = "scripts/a12_observe_prepare.py"
 STAGE_PREPARE = "scripts/a12_stage_prepare.py"
 STAGE_UNIT = f"bakata-host-agent-stage@{INSTANCE}.service"
 EXECUTOR_UNIT = f"bakata-host-agent-executor@{INSTANCE}.service"
+SIGNAL_UNIT = f"bakata-host-agent-signal@{INSTANCE}.path"
+POLLER_UNIT = f"bakata-host-agent-poller@{INSTANCE}.service"
 UNITS = ("bakata-host-agent-signal@{i}.path", "bakata-host-agent-poller@{i}.service",
          "bakata-host-agent-executor@{i}.service",
          "bakata-host-agent-stage@{i}.service",
          "bakata-host-agent-install@{i}.service",
          "bakata-host-agent-sts-broker.socket",
          "bakata-host-agent-sts-broker.service")
+
+# Closed journal contract: host_agent_runtime's guard contention and pending
+# operation/approval/receipt reads, plus host_agent_stage's prepare-unavailable
+# reasons. The same reason on a row with a receipt is not a pending result.
+STAGE_RETRYABLE = {
+    "busy": frozenset(("guard-busy",)),
+    "blocked": frozenset((
+        "operation-not-yet-valid", "clock-not-synchronized", "approval-unavailable",
+        "receipt-unreadable", "artifact-unavailable", "stage-timeout", "disk-space-insufficient",
+        "migration-policy-custody", "executor-package-custody",
+        "predecessor-unverified", "releases-root-unverified")),
+}
 
 MASK = r"""
 set -u
@@ -726,6 +740,13 @@ class Window:
             self.mark(f"{label}_SIGNED", {**binding, "file": signed.name})
             phase = "bundle"
             self.prepare_bundle(STAGE_PREPARE if stage else OBSERVE_PREPARE, inputs, signed, bundle)
+            if stage:
+                phase = "poller-stop"
+                # The split poller signals any ready slot, so isolate the stage
+                # worker before publishing STAGE, not merely before starting it.
+                if not self.stop_units([SIGNAL_UNIT, POLLER_UNIT]):
+                    raise Stop("stage-poller-stop-unverified")
+                self.mark("STAGE_POLLER_STOPPED", binding)
             phase = "dispatch"
             since = env.now().isoformat()
             dispatched = self.dispatch(bundle, receipt, stage_args=stage_args)
@@ -741,6 +762,10 @@ class Window:
                 if env.host(f"systemctl start {STAGE_UNIT} && "
                             f"systemctl is-active {STAGE_UNIT}").strip() != "active":
                     raise Stop("stage-unit-not-active")
+            elif label == "OBS2":
+                phase = "poller-restart"
+                # OBS2 now owns the slot. Rearming any earlier would signal STAGE.
+                self.restart_stage_poller(binding)
             phase = "outcome"
             self.await_host(since=since, label=label, binding=binding)
             if stage:
@@ -753,6 +778,34 @@ class Window:
                 subprocess.SubprocessError) as exc:
             raise Stop(f"{prefix}-{phase}: {type(exc).__name__}") from exc
 
+    def restart_stage_poller(self, binding):
+        env = self.env
+        poller_start_attempted = False
+        try:
+            path = env.host(f"systemctl start {SIGNAL_UNIT} && "
+                            f"systemctl is-active {SIGNAL_UNIT}")
+            if path.strip() != "active":
+                raise Stop("signal-path-not-active")
+            poller_start_attempted = True
+            both = env.host(f"systemctl start {POLLER_UNIT} && sleep 3 && "
+                            f"systemctl is-active {SIGNAL_UNIT} {POLLER_UNIT}")
+            if both.splitlines() != ["active", "active"]:
+                raise Stop("observe-units-not-active")
+            self.mark("STAGE_POLLER_RESTARTED", binding)
+        except (Stop, OSError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
+            failure = {**binding, "poller_start_attempted": poller_start_attempted}
+            reason = "stage-poller-restart-unverified"
+            if poller_start_attempted:
+                # A lost ACK or a crash after start cannot prove that the
+                # executor did not consume the published OBS2 operation.
+                failure.update(consumption="UNKNOWN",
+                               action="Reconcile OBS2 before the next idle publish.")
+                reason = "obs2-consumption-unknown"
+            self.mark("STAGE_POLLER_RESTART_FAILED", failure)
+            if isinstance(exc, KeyboardInterrupt):
+                raise
+            raise Stop(reason) from exc
+
     def await_host(self, *, since=None, label=None, binding=None):
         env = self.env
         since = self.marks["T_FLOW"] if since is None else since
@@ -762,12 +815,35 @@ class Window:
         done = False
         unit_failed = False
         matched = ""
+        stage_retry_seen = False
         while env.now() < deadline:
             journal = env.host(
                 "journalctl -u %s "
                 "--since '%s' --no-pager -o short-iso | tail -n 80"
                 % (unit, since.replace("+00:00", "Z")), check=False)
-            if binding is not None:
+            if label == "STAGE" and binding is not None:
+                # The stage unit is continuous. Its first matching non-pending
+                # result is decisive, even if another poll has already logged
+                # a replay/reconciliation row for the same delivery.
+                for line in journal.splitlines():
+                    if matched and "Failed with result" in line:
+                        done = unit_failed = True
+                        break
+                    if done:
+                        continue
+                    row = next(_json_lines(line), {})
+                    if "state" not in row or not all(
+                            row.get(key) == value for key, value in binding.items()):
+                        continue
+                    matched = line
+                    state, reason = row["state"], row.get("reason")
+                    if ("receipt" in row and row["receipt"] is None
+                            and isinstance(state, str) and isinstance(reason, str)
+                            and reason in STAGE_RETRYABLE.get(state, ())):
+                        stage_retry_seen = True
+                    else:
+                        done = True
+            elif binding is not None:
                 # Only this delivery can unblock the next publish. For observe,
                 # require systemd to finish this invocation after its outcome.
                 matched = ""
@@ -781,8 +857,6 @@ class Window:
                         done = True
                         unit_failed = "Failed with result" in line
                         break
-                if label == "STAGE":
-                    done = bool(matched)  # The stage unit is a continuous worker.
             else:
                 done = "Deactivated successfully" in journal or "Failed with result" in journal
             if done:
@@ -805,6 +879,8 @@ class Window:
         (env.evidence / "s3-versions.json").write_text(versions, encoding="utf-8")
         if unit_failed:
             raise Stop("executor-unit-failed")
+        if label == "STAGE" and not done and stage_retry_seen:
+            raise Stop("executor-outcome-timeout")
         if not done or outcome.get("state") != "succeeded":
             # No point holding the window open for a second cycle.
             raise Stop("executor-outcome-%s-%s" % (
@@ -924,7 +1000,9 @@ def main(argv=None):
                         help="idle sequence; observe uses base+1; must be strictly newer than the live slot")
     parser.add_argument("--stage-segment-config", type=Path,
                         help="opt in to observe/stage/observe (base+1/+2/+3), only after "
-                             "runbook §3.7 gates; JSON paths relative to the config: "
+                             "runbook §3.7 gates; poller paused before STAGE publication and "
+                             "restarted after OBS2 publication; reconcile OBS2 before publishing "
+                             "idle if its consumption is unknown. JSON paths relative to the config: "
                              "plan, fixture, auxiliary, staging_pins, migration_policy, executor_package")
     parser.add_argument("--ssm-node", default=a12.NODE,
                         help="sandbox SSM managed-node ID (default: %(default)s)")

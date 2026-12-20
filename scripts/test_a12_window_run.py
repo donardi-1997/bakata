@@ -675,6 +675,14 @@ class StageSegmentEnv(FakeEnv):
         self.receipt_wrong_id = None
         self.stage_active = "active"
         self.stage_stop_state = "inactive"
+        self.signal_unit = f"bakata-host-agent-signal@{run.INSTANCE}.path"
+        self.poller_unit = f"bakata-host-agent-poller@{run.INSTANCE}.service"
+        self.stage_signal_stop_state = "inactive"
+        self.signal_restart_state = "active"
+        self.poller_restart_state = "active"
+        self.stage_outcomes = []
+        self.stage_poll_times = []
+        self.stage_rows = []
         self.failed_unit = None
         self.interrupt = None
         self.deliveries = []
@@ -726,6 +734,21 @@ class StageSegmentEnv(FakeEnv):
         signed.write_text(json.dumps(operation))
 
     def host(self, script, check=True, *, timeout=300):
+        stop_line = (
+            f"systemctl stop {self.signal_unit} {self.poller_unit} 2>&1")
+        if stop_line in script.splitlines():
+            self.events.append(("stage-poller-stop", len(self.deliveries)))
+            self.host_scripts.append(script)
+            return (f"{self.signal_unit}={self.stage_signal_stop_state}\n"
+                    f"{self.poller_unit}=inactive")
+        if script.startswith(f"systemctl start {self.signal_unit} "):
+            self.events.append(("signal-restart", len(self.deliveries)))
+            self.host_scripts.append(script)
+            return self.signal_restart_state
+        if self.deliveries and script.startswith(f"systemctl start {self.poller_unit}"):
+            self.events.append(("poller-restart", len(self.deliveries)))
+            self.host_scripts.append(script)
+            return f"{self.signal_restart_state}\n{self.poller_restart_state}"
         if "systemctl start bakata-host-agent-stage@" in script:
             self.events.append(("stage-start", len(self.deliveries)))
             self.host_scripts.append(script)
@@ -733,6 +756,7 @@ class StageSegmentEnv(FakeEnv):
         stage_unit = f"bakata-host-agent-stage@{run.INSTANCE}.service"
         if script == run.STOP % {"units": stage_unit}:
             self.events.append(("stage-stop", len(self.deliveries)))
+            self.host_scripts.append(script)
             return f"{stage_unit}={self.stage_stop_state}"
         journal = "journalctl" in script
         stage = "bakata-host-agent-stage@" in script
@@ -745,14 +769,24 @@ class StageSegmentEnv(FakeEnv):
                          receipt={"version_id": "prior"})
             row = dict(operation, state="succeeded", executed=True,
                        receipt=None if self.missing_receipt == sequence else {"version_id": "v"})
+            if stage:
+                poll = len(self.stage_poll_times)
+                self.stage_poll_times.append(self.now())
+                if self.stage_outcomes:
+                    row.update(self.stage_outcomes[min(poll, len(self.stage_outcomes) - 1)])
             if self.wrong_outcome_id == sequence:
                 row["operation_id"] = "unrelated-operation"
             if self.wrong_outcome_sequence == sequence:
                 row["sequence"] = 999
             terminal = ("Failed with result 'exit-code'.\n" if self.failed_unit == sequence
                         else "Deactivated successfully.\n")
+            rows = json.dumps(row) + "\n"
+            if stage and self.stage_outcomes:
+                if not self.stage_rows or self.stage_rows[-1] != rows:
+                    self.stage_rows.append(rows)
+                rows = "".join(self.stage_rows)
             return ((json.dumps(prior) + "\nDeactivated successfully.\n" if sequence != 23 else "") +
-                    json.dumps(row) + "\n" + ("" if stage else terminal))
+                    rows + (terminal if not stage or self.failed_unit == sequence else ""))
         return super().host(script, check=check, timeout=timeout)
 
 
@@ -811,6 +845,11 @@ class StageSegmentTests(unittest.TestCase):
 
     def dispatches(self):
         return [event[1:3] for event in self.env.events if event[0] == "dispatch"]
+
+    def assert_stop_output(self, marks, reason):
+        self.assertEqual(marks["STOP"]["value"], reason)
+        self.assertEqual(self.stdout.getvalue().splitlines()[-1],
+                         f"{marks['STOP']['at']} STOP {reason}")
 
     def test_disabled_flag_preserves_the_single_observe_evidence_and_route(self):
         self.assertEqual(self.main(enabled=False), 0)
@@ -871,6 +910,146 @@ class StageSegmentTests(unittest.TestCase):
         dispatch = next(cmd for cmd in self.env.commands if "--operation" in cmd)
         self.assertEqual(dispatch[dispatch.index("--owner-sub") + 1], self.owner_sub)
         self.assertEqual(dispatch[dispatch.index("--plan") + 1], str(self.root / "plan.json"))
+
+    def test_stage_poller_is_stopped_before_publication_and_restarted_after_obs2_dispatch(self):
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(self.stderr.getvalue(), "")
+        events = self.env.events
+        stage_dispatch = next(event for event in events if event[:3] == ("dispatch", "stage", 24))
+        obs2_dispatch = next(event for event in events if event[:3] == ("dispatch", "observe", 25))
+        ordered = [("stage-poller-stop", 1), stage_dispatch, ("stage-start", 2),
+                   ("stage-stop", 2), obs2_dispatch, ("signal-restart", 3),
+                   ("poller-restart", 3), ("await", "observe", 25)]
+        self.assertEqual([event for event in events if event in ordered], ordered)
+        signal, poller = self.env.signal_unit, self.env.poller_unit
+        scripts = self.env.host_scripts
+        stop = next(i for i, script in enumerate(scripts)
+                    if f"systemctl stop {signal} {poller} 2>&1" in script.splitlines())
+        start = next(i for i, script in enumerate(scripts)
+                     if script.startswith(f"systemctl start {run.STAGE_UNIT}"))
+        path = next(i for i, script in enumerate(scripts)
+                    if script.startswith(f"systemctl start {signal} && "))
+        poll = next(i for i, script in enumerate(scripts) if i > path and
+                    script.startswith(f"systemctl start {poller}"))
+        self.assertLess(stop, start)
+        self.assertIn(f"systemctl is-active {signal}", scripts[path])
+        self.assertIn(f"systemctl is-active {signal} {poller}", scripts[poll])
+        names = list(self.marks())
+        ordered_marks = ["OBS1_OUTCOME", "STAGE_POLLER_STOPPED", "STAGE_DISPATCH",
+                         "STAGE_OUTCOME", "OBS2_DISPATCH", "STAGE_POLLER_RESTARTED", "OBS2_OUTCOME"]
+        self.assertEqual([name for name in names if name in ordered_marks], ordered_marks)
+
+    def test_retryable_stage_outcome_then_success_records_receipt_and_dispatches_obs2(self):
+        self.env.stage_outcomes = [
+            {"state": "busy", "reason": "guard-busy", "executed": False, "receipt": None},
+            {"state": "succeeded", "reason": None, "executed": True, "receipt": {"version_id": "v"}},
+        ]
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual(self.dispatches(), [("observe", 23), ("stage", 24), ("observe", 25)])
+        self.assertEqual(len(self.env.stage_poll_times), 2)
+        self.assertEqual(self.marks()["STAGE_OUTCOME"]["value"]["outcome"],
+                         {"state": "succeeded", "reason": None, "executed": True,
+                          "receipt": True, "sequence": 24})
+        journal = (self.evidence / "stage-journal.txt").read_text()
+        self.assertIn('"reason": "guard-busy"', journal)
+
+    def test_retryable_stage_outcome_exhausts_the_existing_deadline(self):
+        self.env.stage_outcomes = [
+            {"state": "busy", "reason": "guard-busy", "executed": False, "receipt": None},
+        ]
+        self.assertEqual(self.main(), 2)
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual(self.dispatches(), [("observe", 23), ("stage", 24)])
+        polls = self.env.stage_poll_times
+        self.assertEqual([(at - polls[0]).total_seconds() for at in polls],
+                         list(range(0, run.CLAIM_WAIT, 10)))
+        marks = self.marks()
+        self.assert_stop_output(marks, "stage-outcome: executor-outcome-timeout")
+        self.assertFalse(marks["STAGE_OUTCOME"]["value"]["executor_finished_after_flow"])
+        self.assertEqual(marks["STAGE_OUTCOME"]["value"]["outcome"]["reason"], "guard-busy")
+        self.assertIn("T_RESTORE_VERIFIED", marks)
+        self.assertNotIn("STAGE_POLLER_RESTARTED", marks)
+
+    def test_unverified_stage_poller_stop_prevents_stage_publication(self):
+        self.env.stage_signal_stop_state = "active"
+        self.assertEqual(self.main(), 2)
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual(self.dispatches(), [("observe", 23)])
+        marks = self.marks()
+        self.assert_stop_output(marks, "stage-poller-stop: stage-poller-stop-unverified")
+        self.assertNotIn("STAGE_POLLER_STOPPED", marks)
+        self.assertNotIn(("stage-start", 2), self.env.events)
+        self.assertIn("T_RESTORE_VERIFIED", marks)
+
+    def test_obs2_dispatch_identity_is_checked_before_restart(self):
+        self.env.receipt_wrong_id = 25
+        self.assertEqual(self.main(), 2)
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual(self.dispatches(), [("observe", 23), ("stage", 24), ("observe", 25)])
+        marks = self.marks()
+        self.assert_stop_output(marks, "obs2-dispatch: dispatch-identity-mismatch")
+        self.assertNotIn(("signal-restart", 3), self.env.events)
+        self.assertNotIn(("await", "observe", 25), self.env.events)
+        self.assertIn("T_RESTORE_VERIFIED", marks)
+
+    def test_failed_restart_reports_unknown_only_after_poller_start_was_attempted(self):
+        for attempted in (False, True):
+            with self.subTest(attempted=attempted):
+                self.setUp()
+                if attempted:
+                    self.env.poller_restart_state = "failed"
+                else:
+                    self.env.signal_restart_state = "failed"
+                self.assertEqual(self.main(), 2)
+                self.assertEqual(self.stderr.getvalue(), "")
+                self.assertEqual(self.dispatches(), [("observe", 23), ("stage", 24), ("observe", 25)])
+                self.assertNotIn(("await", "observe", 25), self.env.events)
+                self.assertEqual(("poller-restart", 3) in self.env.events, attempted)
+                marks = self.marks()
+                self.assertNotIn("STAGE_POLLER_RESTARTED", marks)
+                self.assertIn("T_CLOSE", marks)
+                self.assertIn("T_RESTORE_VERIFIED", marks)
+                reason = "obs2-consumption-unknown" if attempted else "stage-poller-restart-unverified"
+                self.assert_stop_output(marks, f"obs2-poller-restart: {reason}")
+                failure = marks["STAGE_POLLER_RESTART_FAILED"]["value"]
+                self.assertEqual(failure["operation_id"], self.env.deliveries[-1]["operation_id"])
+                self.assertEqual(failure["sequence"], 25)
+                self.assertEqual(failure["poller_start_attempted"], attempted)
+                if attempted:
+                    self.assertEqual(failure["consumption"], "UNKNOWN")
+                    self.assertEqual(failure["action"], "Reconcile OBS2 before the next idle publish.")
+                else:
+                    self.assertNotIn("consumption", failure)
+                    self.assertNotIn("action", failure)
+
+    def test_nonretryable_stage_outcome_does_not_advance_the_segment(self):
+        for row, reason in (
+                ({"state": "blocked", "reason": "guard-unavailable", "executed": False,
+                  "receipt": None}, "executor-outcome-blocked-guard-unavailable"),
+                ({"state": "blocked", "reason": "stage-timeout", "executed": False,
+                  "receipt": {"version_id": "blocked"}}, "executor-outcome-blocked-stage-timeout"),
+                ({"executed": False}, "executor-receipt-unverified"),
+                ({"receipt": None}, "executor-receipt-unverified")):
+            with self.subTest(row=row):
+                self.setUp()
+                self.env.stage_outcomes = [row]
+                self.assertEqual(self.main(), 2)
+                self.assertEqual(self.stderr.getvalue(), "")
+                self.assertEqual(self.dispatches(), [("observe", 23), ("stage", 24)])
+                self.assertEqual(len(self.env.stage_poll_times), 1)
+                marks = self.marks()
+                self.assert_stop_output(marks, f"stage-outcome: {reason}")
+                self.assertIn("T_RESTORE_VERIFIED", marks)
+
+    def test_failed_stage_unit_does_not_advance_even_with_a_receipt(self):
+        self.env.failed_unit = 24
+        self.assertEqual(self.main(), 2)
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual(self.dispatches(), [("observe", 23), ("stage", 24)])
+        marks = self.marks()
+        self.assert_stop_output(marks, "stage-outcome: executor-unit-failed")
+        self.assertIn("T_RESTORE_VERIFIED", marks)
 
     def test_missing_first_receipt_stops_before_second_dispatch_and_restores(self):
         self.env.missing_receipt = 23
