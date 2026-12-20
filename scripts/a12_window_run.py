@@ -537,6 +537,10 @@ class Window:
             env.sleep(5)
         self.mark("T_CLOSE" if closed else "CLOSE_UNVERIFIED",
                   "units inactive" if closed else "manual check required")
+        # SSM's own restart events (control channel, role token) happen while the
+        # restore command runs, and CloudTrail stamps whole seconds: T_RESTORE is
+        # the floored instant the first restore attempt began, never its return.
+        began = env.now().replace(microsecond=0)
         for _ in range(3):
             try:
                 out = env.host(RESTORE).strip()
@@ -550,7 +554,7 @@ class Window:
                        and ("sha /root/.aws/credentials: OK" in out
                             or "sha " not in out))
             if healthy:
-                self.mark("T_RESTORE", out)
+                self.mark("T_RESTORE", out, at=began)
                 return
             self.mark("RESTORE_RETRY", out[:160])
             env.sleep(10)

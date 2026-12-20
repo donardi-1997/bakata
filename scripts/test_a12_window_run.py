@@ -221,6 +221,15 @@ class WindowRunTests(unittest.TestCase):
         window.run(sign=self.sign(window.env, []))
         self.assertEqual(dt.datetime.fromisoformat(window.marks["T_OPEN"]).microsecond, 0)
 
+    def test_t_restore_is_when_the_restore_began(self):
+        window, _ = self.window()
+        window.run(sign=self.sign(window.env, []))
+        restored = dt.datetime.fromisoformat(window.marks["T_RESTORE"])
+        closed = dt.datetime.fromisoformat(window.marks["T_CLOSE"])
+        self.assertEqual(restored.microsecond, 0)
+        self.assertGreaterEqual(restored, closed.replace(microsecond=0))
+        self.assertLessEqual(restored, closed + dt.timedelta(seconds=1))
+
     def test_control_failure_never_masks(self):
         window, _ = self.window()
         window.env.control_ready = False
