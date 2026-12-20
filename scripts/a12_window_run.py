@@ -41,10 +41,11 @@ FLOW_OFFSET = 1171            # seconds after T_MASK (reference of the plan)
 SIGN_OFFSET = 1100            # window start: signature allowed from here
 CLAIM_WAIT = 600
 LEAD_SECONDS = 780
-POST_SECONDS = 1200
+POST_SECONDS = 1920  # > 30 min: the agent's role-token event recurs 30 min after (re)start
 CONTROL_TIMEOUT = 90  # measured from the restart command returning
 LOCAL_TIMEOUT = 600
 COLLECTOR_TIMEOUT = 3000  # the collector itself waits up to 4 x 300 s between exports
+DELIVERY_WAIT = 1200         # max wait for the trail to deliver past T_COUNT (T_COUNT never moves)
 DELIVERY_GRACE = 300          # additional fixed wait after sampling, never moves T_COUNT
 UNITS = ("bakata-host-agent-signal@{i}.path", "bakata-host-agent-poller@{i}.service",
          "bakata-host-agent-executor@{i}.service",
@@ -196,6 +197,15 @@ def _json_lines(text):
             yield row
 
 
+def trail_delivery_time(raw):
+    try:
+        value = json.loads(raw).get("LatestDeliveryTime")
+        return None if not value else dt.datetime.fromisoformat(
+            str(value).replace("Z", "+00:00")).astimezone(dt.timezone.utc)
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
 def executor_outcome(journal):
     """Last structured executor outcome (state/reason/executed/receipt)."""
     rows = [r for r in _json_lines(journal) if "state" in r]
@@ -345,12 +355,26 @@ class Window:
         # Give the trail a fixed chance to deliver past T_COUNT. The collector
         # still checks delivery itself; no retry or timestamp adjustment.
         self.wait_until(counted + dt.timedelta(seconds=DELIVERY_GRACE))
-        status = env.local_result(["aws", "cloudtrail", "get-trail-status",
-                                   "--name", a12.TRAIL, "--region", a12.REGION,
-                                   "--output", "json", "--no-cli-pager"])
-        (env.evidence / "cloudtrail-trail-status.json").write_bytes(status.stdout)
-        if status.returncode:
-            raise Stop("cloudtrail-trail-status-failed")
+        # CloudTrail only delivers when events exist, and the collector needs a
+        # delivery at or after T_COUNT. Poll (never moving T_COUNT) until the
+        # trail has delivered past it or the bounded wait ends; the collector
+        # then decides, so a silent trail still FAILs honestly.
+        give_up = counted + dt.timedelta(seconds=DELIVERY_GRACE + DELIVERY_WAIT)
+        polls = []
+        while True:
+            status = env.local_result(["aws", "cloudtrail", "get-trail-status",
+                                       "--name", a12.TRAIL, "--region", a12.REGION,
+                                       "--output", "json", "--no-cli-pager"])
+            (env.evidence / "cloudtrail-trail-status.json").write_bytes(status.stdout)
+            if status.returncode:
+                raise Stop("cloudtrail-trail-status-failed")
+            delivered = trail_delivery_time(status.stdout)
+            polls.append({"at": env.now().isoformat(),
+                          "latest_delivery": None if delivered is None else delivered.isoformat()})
+            if (delivered is not None and delivered >= counted) or env.now() >= give_up:
+                break
+            env.sleep(60)
+        (env.evidence / "cloudtrail-delivery-polls.json").write_bytes(a12.json_bytes(polls))
         rc, result = a12.run_collector(
             env.evidence, t_mask=mask, t_close=close,
             run=lambda argv: env.local_result(argv, timeout=COLLECTOR_TIMEOUT))

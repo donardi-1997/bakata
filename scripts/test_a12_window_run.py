@@ -35,6 +35,8 @@ class FakeEnv:
         self.collector_rc = 0
         self.control_ready = True
         self.timeouts = []
+        self.status_polls = 0
+        self.stale_polls = 0
         self.selectors_ready = True
         self.masked_at = None
         self.sampler_error = None
@@ -94,6 +96,12 @@ class FakeEnv:
                         "--region", run.a12.REGION, "--output", "json", "--no-cli-pager"]:
                 raise AssertionError(f"invalid trail-status invocation: {argv!r}")
             kind, rc = "trail-status", 0
+            self.status_polls += 1
+            late = self.status_polls <= self.stale_polls
+            delivered = (self.now() - dt.timedelta(days=1)) if late else self.now()
+            self.calls.append((kind, self.now()))
+            return SimpleNamespace(returncode=0, stdout=json.dumps(
+                {"LatestDeliveryTime": delivered.isoformat()}).encode())
         else:
             kind, rc = "collector", self.collector_rc
         self.calls.append((kind, self.now()))
@@ -180,7 +188,7 @@ class WindowRunTests(unittest.TestCase):
         self.assertGreaterEqual(marks["T_COUNT"] - marks["T_CLOSE"],
                                 dt.timedelta(seconds=900))
         self.assertGreaterEqual(marks["T_COUNT"] - marks["T_RESTORE"],
-                                dt.timedelta(seconds=1200))
+                                dt.timedelta(seconds=1800))
         self.assertLess(env.calls.index(("count", marks["T_COUNT"])),
                         env.calls.index(("sampler-stop", marks["T_COUNT"])))
         collect_at = marks["T_COUNT"] + dt.timedelta(seconds=run.DELIVERY_GRACE)
@@ -189,6 +197,24 @@ class WindowRunTests(unittest.TestCase):
                      "cloudtrail-trail-status.json", "a12-6-result.json"):
             self.assertIsInstance(json.loads((env.evidence / name).read_bytes()), dict)
         self.assertIn("A12_6", marks)
+
+    def test_waits_for_trail_delivery_past_the_frozen_count(self):
+        window, _ = self.window()
+        window.env.stale_polls = 3
+        window.run(sign=self.sign(window.env, []))
+        count = dt.datetime.fromisoformat(window.marks["T_COUNT"])
+        polls = json.loads((window.env.evidence / "cloudtrail-delivery-polls.json").read_bytes())
+        self.assertEqual(len(polls), 4)
+        self.assertEqual(dt.datetime.fromisoformat(window.marks["T_COUNT"]), count)
+        self.assertEqual(window.env.calls[-1][0], "collector")
+
+    def test_silent_trail_stops_waiting_and_lets_the_collector_decide(self):
+        window, _ = self.window()
+        window.env.stale_polls = 10 ** 6
+        window.run(sign=self.sign(window.env, []))
+        polls = json.loads((window.env.evidence / "cloudtrail-delivery-polls.json").read_bytes())
+        self.assertLessEqual(len(polls), (run.DELIVERY_WAIT // 60) + 2)
+        self.assertEqual(window.env.calls[-1][0], "collector")
 
     def test_control_failure_never_masks(self):
         window, _ = self.window()
