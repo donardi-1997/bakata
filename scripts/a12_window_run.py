@@ -289,7 +289,11 @@ class Window:
 
     def open_control(self, sampler):
         env = self.env
-        opened = dt.datetime.fromisoformat(self.mark("T_OPEN"))
+        # CloudTrail stamps events to the whole second, so an event inside the
+        # opening second would fall before a fractional T_OPEN. Floor it: the
+        # pre-mask control window then contains the whole opening second.
+        opened = dt.datetime.fromisoformat(
+            self.mark("T_OPEN", at=env.now().replace(microsecond=0)))
         first = sampler.sample()
         if first is None or not a12.running(first):
             raise Stop("control-initial-sample-not-running")

@@ -216,6 +216,11 @@ class WindowRunTests(unittest.TestCase):
         self.assertLessEqual(len(polls), (run.DELIVERY_WAIT // 60) + 2)
         self.assertEqual(window.env.calls[-1][0], "collector")
 
+    def test_t_open_is_floored_to_the_whole_second(self):
+        window, _ = self.window()
+        window.run(sign=self.sign(window.env, []))
+        self.assertEqual(dt.datetime.fromisoformat(window.marks["T_OPEN"]).microsecond, 0)
+
     def test_control_failure_never_masks(self):
         window, _ = self.window()
         window.env.control_ready = False
