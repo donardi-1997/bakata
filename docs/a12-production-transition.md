@@ -28,9 +28,10 @@ custody); **SECOND SIGNER**; **LIVE TEST** pending; **UNVERIFIED** in this block
 
 | Item | Status | Evidence |
 |---|---|---|
-| Broker Lambda deployed | **DONE** | `Active`, modified 2026-12-19T18:58Z (acta) |
+| Broker Lambda deployed | **DONE** | `Active`, modified 2026-12-19T18:58:43Z; handler `pull_session_broker.aws_lambda_handler`, python3.12, `CodeSha256 7hFrrM88…u/n4=`, 30 s, x86_64; deployed package byte-identical to the repo handler and to the 23 `infra/iam` proposals (verified 2026-12-20) |
 | Closeout role trust and session policy | **DONE (code)**; broker handler deploy OWNER ACT | L10; `session_policy_documents["release-pull-closeout"]` |
-| IAM delta for grant-reader / intent sessions | OWNER ACT | L10, L21; `infra/iam/bakata-control-pull-session-broker.proposed.json:73-74` |
+| IAM delta for grant-reader / intent sessions | **DONE** (verified 2026-12-20) | Broker inline `PullSessionBrokerIssuance`, Closeout inline `ProductionCloseoutCustodyOnly` (12 Sids) and both trusts are identical to the proposals; no managed policies attached. The broker selects the session policy text from the packaged `release-fence` proposal, which matches the repo |
+| SSM sender fence (`DenySsmSendDuringPullEpoch`) | OWNER ACT for the PROD cutover | Not attached to `BakataReleaseProductionDeploy`/`Execution` (their inline policies only Allow the fixed document and PROD node); `BakataReleaseProductionStagingObserve` does not exist under that name. Sandbox A12-4 does not use these sender identities |
 | PA-7b attestor identities (verifier/observer) | OWNER ACT | acta: host side done, IAM/host pending |
 | Ledger exists before the first closeout | OWNER ACT / setup | `docs/host-pull-closeout-and-recovery.md` §7.7 |
 
