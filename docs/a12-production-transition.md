@@ -159,3 +159,33 @@ Then prepend that path to `PYTHONPATH` in the host environment file and re-run
 the read-only claim probe. The full hashes are copied from T25, never retyped
 from memory; a hash mismatch is a STOP. This is an OWNER ACT on PROD.
 
+## 12. SSM sender fence (prepared, not applied)
+
+Source: `infra/iam/bakata-prod-release-fence.proposed.json#pull_effect_epoch.ssm_sender_deny_policy`.
+An identity policy only denies the roles it is attached to, so it must be attached to
+every SSM sender identity that can reach the PROD node. The proposal names
+`BakataReleaseProductionDeploy`, `BakataReleaseProductionExecution` and
+`BakataReleaseProductionStagingObserve`.
+
+```json
+{"Version": "2012-10-17", "Statement": [
+ {"Sid": "DenySsmSendDuringPullEpoch", "Effect": "Deny",
+  "Action": "ssm:SendCommand", "Resource": "*"},
+ {"Sid": "DenyDirectDispatcherAssumptionDuringPullEpoch", "Effect": "Deny",
+  "Action": ["sts:AssumeRole", "sts:TagSession"],
+  "Resource": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher"}]}
+```
+
+Read-only state (2026-12-20): **not attached** to Deploy or Execution (their only inline
+policies are `FixedProductionDeployDocumentOnly` and `SendOnlyReviewedProductionDocument`,
+both Allow statements for the fixed document and the PROD node);
+`BakataReleaseProductionStagingObserve` does not exist under that name; the Dispatcher has no
+permissions boundary and its trust already limits the broker (exact purposes) and the Deploy role.
+
+To apply (OWNER ACT, not executed): create one customer-managed policy from the JSON above,
+attach it to each existing sender identity, and verify with
+`aws iam list-attached-role-policies --role-name <role>` plus a `simulate-principal-policy`
+deny check. Per the fence notes, first prove there is no other effective `SendCommand` path
+to the node (Session Manager, State Manager, Automation, break-glass, root, service-linked
+roles), or fence each one independently; keep it attached only during the pull epoch.
+
