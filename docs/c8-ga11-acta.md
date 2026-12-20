@@ -2,7 +2,7 @@
 
 Estado 2026-12-19: **borrador preparado, NO firmado, NO acreditado.** Plantilla: `docs/c8-amendment-single-owner.md` §10 (Anexo B). Nada aquí sustituye evidencia: cada fila cita su fuente; las filas sin evidencia retenida quedan `PENDIENTE` y bloquean el resultado global (cualquier FAIL/INCIERTO = NO ACREDITADO).
 
-Entorno: sandbox `bakata-sbx-c8-sandbox` (`ubuntu@3.89.147.155`). Candidato de código acreditado: `a4225844112ea53353abd551591b4387b0708572`, Full CI run `50665414813`, success, attempt 1 (los commits posteriores solo de documentación no alteran el código sellado; el intento previo `50664979537` falló por un 403 externo de `packages.microsoft.com` al instalar dependencias del navegador, no por el código). PROD: sin cambios.
+Entorno: sandbox `bakata-sbx-c8-sandbox` (`ubuntu@3.89.147.155`). Candidato de código acreditado: `48cdd6ef847c20842dffd602aff3f4f05f18d72d`, Full CI run `50666664868`, success, attempt 1 (los commits posteriores solo de documentación no alteran el código sellado; el intento previo `50664979537` falló por un 403 externo de `packages.microsoft.com` al instalar dependencias del navegador, no por el código). PROD: sin cambios.
 
 ## Criterios GA
 
