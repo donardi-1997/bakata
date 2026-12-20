@@ -23,6 +23,7 @@ after the run, never asserted here. The host's stop initiation time is
 ``stopped_at`` in ``T_MASKED``; ``T_MASK`` requires a verified stop and mask.
 """
 import argparse
+import configparser
 import datetime as dt
 import json
 import os
@@ -40,12 +41,18 @@ INSTANCE = "sandbox"
 FLOW_OFFSET = 1171            # seconds after T_MASK (reference of the plan)
 SIGN_OFFSET = 1100            # window start: signature allowed from here
 CLAIM_WAIT = 600
-LEAD_SECONDS = 780
-POST_SECONDS = 1920  # > 30 min: the agent's role-token event recurs 30 min after (re)start
+# The role-token event is requested by the agent's periodic credential refresh
+# (measured 30 min on 2026-12-20, obs14); a restart with cached credentials emits
+# none. The pre window must cross that cycle by a bounded margin.
+MIN_LEAD_SECONDS = 1860
+LEAD_SECONDS = 1920
+POST_SECONDS = 2100  # > 30 min + delivery margin: role-token recurs every 30 min
+QUIET_SECONDS = 10   # collector needs last agent log <= T_MASK; obs14 margin was 3.1 s
+ANCHOR_MARGIN = 1800  # owner anchor must outlive preflight + flow + margin
 CONTROL_TIMEOUT = 90  # measured from the restart command returning
 LOCAL_TIMEOUT = 600
 COLLECTOR_TIMEOUT = 3000  # the collector itself waits up to 4 x 300 s between exports
-DELIVERY_WAIT = 1200         # max wait for the trail to deliver past T_COUNT (T_COUNT never moves)
+DELIVERY_WAIT = 2400         # covers the next 30-min role-token refresh after T_COUNT
 DELIVERY_GRACE = 300          # additional fixed wait after sampling, never moves T_COUNT
 UNITS = ("bakata-host-agent-signal@{i}.path", "bakata-host-agent-poller@{i}.service",
          "bakata-host-agent-executor@{i}.service",
@@ -58,6 +65,7 @@ MASK = r"""
 set -u
 H=/var/lib/bakata/a12-held; install -d -m 0700 $H
 C=/root/.aws/credentials
+[ -e $H/credentials ] && { echo "held-exists"; exit 0; }
 [ -e $C ] || { echo "cred-missing"; exit 0; }
 for u in bakata-poller bakata-executor; do
   sudo -u $u test ! -r $C && echo "neg-read $u PASS" || echo "neg-read $u FAIL"
@@ -84,6 +92,66 @@ systemctl stop %(units)s 2>&1
 for u in %(units)s; do echo "$u=$(systemctl is-active $u)"; done
 true
 """
+
+def _stamp(text):
+    """Parse an SSO cache timestamp, including the UTC/Z suffix."""
+    text = str(text)
+    for suffix in ("UTC", "Z"):
+        if text.endswith(suffix):
+            return dt.datetime.fromisoformat(text[:-len(suffix)] + "+00:00")
+    return dt.datetime.fromisoformat(text)
+
+
+def sso_session_info(home=None, profile=None):
+    """Expiry and refresh data of the profile's SSO token, when it uses SSO.
+
+    Reads only startUrl/expiresAt/registrationExpiresAt and whether a refresh
+    token and client id exist; the token values themselves are never copied.
+    A short-lived access token is normal: the CLI refreshes it while the
+    registration and refresh token are valid.
+    """
+    home = Path(home) if home is not None else Path.home()
+    profile = profile or os.environ.get("AWS_PROFILE", "default")
+    parser = configparser.RawConfigParser()
+    try:
+        parser.read(home / ".aws" / "config", encoding="utf-8")
+    except OSError:
+        return None
+    section = next((parser[name] for name in ("profile " + profile, profile)
+                    if parser.has_section(name)), None)
+    if section is None:
+        return None
+    start = section.get("sso_start_url")
+    named = section.get("sso_session")
+    if named and parser.has_section("sso-session " + named):
+        session = parser["sso-session " + named]
+        start = session.get("sso_start_url") or start
+    if not start:
+        return None
+    best = None
+    for token in (home / ".aws" / "sso" / "cache").glob("*.json"):
+        try:
+            row = json.loads(token.read_text(encoding="utf-8"))
+            if row.get("startUrl") != start:
+                continue
+            expiry = _stamp(row["expiresAt"])
+            if expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=dt.timezone.utc)
+            registration = None
+            if row.get("registrationExpiresAt"):
+                registration = _stamp(row["registrationExpiresAt"])
+                if registration.tzinfo is None:
+                    registration = registration.replace(tzinfo=dt.timezone.utc)
+            candidate = {"expires_at": expiry,
+                         "registration_expires_at": registration,
+                         "refreshable": bool(row.get("refreshToken")
+                                             and row.get("clientId"))}
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if best is None or candidate["expires_at"] > best["expires_at"]:
+            best = candidate
+    return best
+
 
 class Stop(RuntimeError):
     """A window criterion failed; the caller restores and reports."""
@@ -121,8 +189,33 @@ class Env:
         return self._host_result(script, timeout=timeout, check=check).stdout.decode(
             "utf-8", "replace")
 
+    def host_retry(self, script, *, timeout=300):
+        """Host command for idempotent starts: one retry on transport failure only."""
+        for attempt in (1, 2):
+            try:
+                result = self._host_result(script, timeout=timeout, check=False)
+            except subprocess.TimeoutExpired:
+                if attempt == 2:
+                    raise Stop("host-command-timeout") from None
+                continue
+            if result.returncode == 255 and attempt == 1:
+                continue
+            if result.returncode:
+                raise Stop("host-command-failed rc=%d %s" % (
+                    result.returncode,
+                    result.stderr.decode("utf-8", "replace").strip()[:200]))
+            return result.stdout.decode("utf-8", "replace")
+
     def host_bytes(self, script, *, timeout):
-        return self._host_result(script, timeout=timeout, check=True).stdout
+        try:
+            result = self._host_result(script, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired:
+            raise a12.HostProbeTransport("ssh-timeout") from None
+        if result.returncode == 255:
+            raise a12.HostProbeTransport("ssh-exit-255")
+        if result.returncode:
+            raise Stop("host-probe-command-failed")
+        return result.stdout
 
     def aws_credentials(self, *, timeout=None):
         """Fresh short-lived credentials from the CLI session, per call.
@@ -130,16 +223,30 @@ class Env:
         The CLI refreshes its SSO session; the older boto3 here cannot, and a
         cached export would expire inside the window. Nothing is stored.
         """
+        row = self.aws_export(timeout=timeout)
+        return {"AWS_ACCESS_KEY_ID": row["AccessKeyId"],
+                "AWS_SECRET_ACCESS_KEY": row["SecretAccessKey"],
+                "AWS_SESSION_TOKEN": row["SessionToken"]}
+
+    def aws_export(self, *, timeout=None):
         run = subprocess.run(["aws", "configure", "export-credentials",
                               "--format", "process"], capture_output=True,
                              text=True, check=False, timeout=timeout)
         try:
-            row = json.loads(run.stdout)
-            return {"AWS_ACCESS_KEY_ID": row["AccessKeyId"],
-                    "AWS_SECRET_ACCESS_KEY": row["SecretAccessKey"],
-                    "AWS_SESSION_TOKEN": row["SessionToken"]}
-        except (ValueError, KeyError):
+            return json.loads(run.stdout)
+        except ValueError:
             raise Stop("aws-session-unusable") from None
+
+    def aws_credential_expiry(self):
+        """The CLI session expiry when reported; never stored or exported."""
+        stamp = self.aws_export(timeout=60).get("Expiration")
+        try:
+            return dt.datetime.fromisoformat(stamp.replace("Z", "+00:00")) if stamp else None
+        except (AttributeError, ValueError):
+            return None
+
+    def sso_session_info(self):
+        return sso_session_info()
 
     def describe_node(self, node):
         import boto3
@@ -162,7 +269,7 @@ class Env:
 
     def _local_env(self):
         env = dict(os.environ, BAKATA_HOST_AGENT_SANDBOX_TARGET=str(self.target_file))
-        env.update(self.aws_credentials())
+        env.update(self.aws_credentials(timeout=60))
         for name in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
             env.pop(name, None)
         return env
@@ -251,6 +358,22 @@ class Window:
                 print("%s waiting, %d s to go" % (self.env.now().isoformat(), remaining))
             self.env.sleep(min(remaining, 15))
 
+    @staticmethod
+    def anchor_deadline():
+        """Owner anchor expiry (anchored_at + max_anchor_age) when its files are known."""
+        anchor_path, trust_path = args_state.get("anchor"), args_state.get("trust")
+        if not anchor_path or not trust_path:
+            return None
+        try:
+            anchored = int(json.loads(
+                Path(anchor_path).read_text(encoding="utf-8"))["anchored_at"])
+            max_age = int(json.loads(
+                Path(trust_path).read_text(encoding="utf-8"))["max_anchor_age"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return (dt.datetime.fromtimestamp(anchored, dt.timezone.utc)
+                + dt.timedelta(seconds=max_age))
+
     def preflight(self):
         account = self.env.local([
             sys.executable, "-c",
@@ -258,6 +381,20 @@ class Window:
             "['Account'])"]).strip()
         if account != a12.ACCOUNT:
             raise Stop("aws-session-unusable")
+        now = self.env.now()
+        sso = self.env.sso_session_info()
+        if sso is not None:
+            # A short-lived access token is normal: the CLI refreshes it. Only
+            # an expiring registration or a token that cannot refresh blocks.
+            if (sso["registration_expires_at"] is not None
+                    and sso["registration_expires_at"] <= now + dt.timedelta(hours=2)):
+                raise Stop("aws-session-expiring")
+            if not sso["refreshable"] and sso["expires_at"] <= now + dt.timedelta(hours=2):
+                raise Stop("aws-session-expiring")
+        else:
+            expiry = self.env.aws_credential_expiry()
+            if expiry is not None and expiry <= now + dt.timedelta(minutes=45):
+                raise Stop("aws-session-expiring")
         out = self.env.host(
             "chronyc tracking | grep 'System time'; "
             "echo ssm=$(systemctl is-active amazon-ssm-agent); "
@@ -279,10 +416,23 @@ class Window:
         if any(line.endswith("=active") and any(q in line for q in quiet)
                for line in out.splitlines()):
             raise Stop("units-already-active")
-        self.mark("PREFLIGHT", {"chrony_offset_s": float(match.group(1))})
+        deadline = self.anchor_deadline()
+        if deadline is not None and deadline <= (
+                self.env.now() + dt.timedelta(
+                    seconds=self.lead_seconds + FLOW_OFFSET + ANCHOR_MARGIN)):
+            raise Stop("anchor-expiry-margin")
+        sign_at = self.env.now() + dt.timedelta(seconds=self.lead_seconds + SIGN_OFFSET)
+        self.mark("PREFLIGHT", {
+            "chrony_offset_s": float(match.group(1)),
+            "sign_at_utc": sign_at.replace(microsecond=0).isoformat(),
+            "sign_at_local": sign_at.astimezone().isoformat(timespec="seconds"),
+            "sso_expiry": None if sso is None else sso["expires_at"].isoformat(),
+            "sso_refreshable": None if sso is None else sso["refreshable"],
+            "anchor_deadline": None if deadline is None else deadline.isoformat()})
         result = self.env.local_result([sys.executable, str(a12.COLLECTOR), "await-selectors",
                                         "--account", a12.ACCOUNT, "--region", a12.REGION,
-                                        "--trail-name", a12.TRAIL])
+                                        "--trail-name", a12.TRAIL, "--timeout-s", "1800"],
+                                       timeout=1810)
         (self.env.evidence / "cloudtrail-selectors.json").write_bytes(result.stdout)
         if result.returncode or a12.collector_verdict(result).get("verdict") != "PASS":
             raise Stop("cloudtrail-selectors-unverified")
@@ -333,13 +483,14 @@ class Window:
 
     def collect_a12(self, sampler):
         env = self.env
-        if "T_CLOSE" not in self.marks or "T_RESTORE" not in self.marks:
+        if not {"T_CLOSE", "T_RESTORE", "T_RESTORE_VERIFIED"} <= self.marks.keys():
             raise Stop("close-or-restore-unverified")
-        opened, stopped, mask, close, restored = (
+        opened, stopped, mask, close, restored, healthy = (
             dt.datetime.fromisoformat(self.marks[key])
-            for key in ("T_OPEN", "T_STOP", "T_MASK", "T_CLOSE", "T_RESTORE"))
+            for key in ("T_OPEN", "T_STOP", "T_MASK", "T_CLOSE", "T_RESTORE",
+                        "T_RESTORE_VERIFIED"))
         counted = max(close + dt.timedelta(seconds=960),
-                      restored + dt.timedelta(seconds=self.post_seconds))
+                      healthy + dt.timedelta(seconds=self.post_seconds))
         sampler.set_count(counted)
         self.wait_until(counted)
         self.mark("T_COUNT", at=counted)
@@ -426,12 +577,15 @@ class Window:
             raise Stop("mask-criteria-failed")
         # Capture the final local counter in the transition, before T_MASK;
         # a probe failure is recorded but does not move or bypass cleanup.
+        # The quiet margin keeps the last agent log clearly before T_MASK
+        # (obs14 had only 3.1 s), still inside the 300 s transition limit.
+        env.sleep(QUIET_SECONDS)
         sampler.sample()
         confirmed = env.now()
         if not 0 <= (confirmed - t_stop).total_seconds() <= 300:
             raise Stop("mask-transition-outside-limit")
         t_mask = dt.datetime.fromisoformat(self.mark("T_MASK", "confirmed", at=confirmed))
-        self.mark("T_ARM", env.host(
+        self.mark("T_ARM", env.host_retry(
             "systemctl stop bakata-host-agent-poller@%s.service "
             "bakata-host-agent-sts-broker.service "
             "bakata-host-agent-sts-broker.socket; "
@@ -439,7 +593,7 @@ class Window:
             "systemctl start bakata-host-agent-signal@%s.path; "
             "systemctl is-active bakata-host-agent-signal@%s.path"
             % (INSTANCE, INSTANCE, INSTANCE)).strip())
-        polled = env.host(
+        polled = env.host_retry(
             "systemctl start bakata-host-agent-poller@%s.service; sleep 3; "
             "systemctl is-active bakata-host-agent-poller@%s.service; true"
             % (INSTANCE, INSTANCE)).strip()
@@ -520,50 +674,77 @@ class Window:
         (env.evidence / "poller-journal.txt").write_text(poller, encoding="utf-8")
         self.mark("T_SECOND", {"poller_tail": poller_outcomes(poller)[-3:]})
 
-    def close_and_restore(self):
+    def stop_units(self, units):
         env = self.env
-        units = " ".join(u.format(i=INSTANCE) for u in UNITS)
-        closed = False
+        expected = {f"{unit}=inactive" for unit in units}
         for _ in range(3):
             try:
-                out = env.host(STOP % {"units": units})
-                states = [line.split("=", 1)[1] for line in out.splitlines()
+                out = env.host(STOP % {"units": " ".join(units)})
+                states = [line for line in out.splitlines()
                           if re.match(r"^bakata-host-agent-\S+=", line)]
-                if states and all(state != "active" for state in states):
-                    closed = True
-                    break
+                if len(states) == len(expected) and set(states) == expected:
+                    return True
             except BaseException:  # noqa: BLE001 - never abandon the restore
                 pass
             env.sleep(5)
-        self.mark("T_CLOSE" if closed else "CLOSE_UNVERIFIED",
-                  "units inactive" if closed else "manual check required")
-        # SSM's own restart events (control channel, role token) happen while the
-        # restore command runs, and CloudTrail stamps whole seconds: T_RESTORE is
-        # the floored instant the first restore attempt began, never its return.
-        # The collector needs T_CLOSE < T_RESTORE strictly, so begin on the first
-        # whole second after T_CLOSE.
-        began = (dt.datetime.fromisoformat(self.marks["T_CLOSE"] if closed else
-                                           self.marks["CLOSE_UNVERIFIED"])
-                 + dt.timedelta(seconds=1)).replace(microsecond=0)
-        self.wait_until(began)
+        return False
+
+    def restore_ssm(self):
+        env = self.env
+        retries = []
         for _ in range(3):
             try:
                 out = env.host(RESTORE).strip()
-            except BaseException as exc:  # noqa: BLE001
-                self.mark("RESTORE_RETRY", str(exc)[:120])
+            except BaseException as exc:  # noqa: BLE001 - never abandon the restore
+                retries.append((env.now(), str(exc)[:120]))
                 env.sleep(10)
                 continue
-            healthy = ("active=active" in out and "enabled=enabled" in out
-                       and "cred_present=yes" in out
-                       and "cred-conflict" not in out and "FAILED" not in out
-                       and ("sha /root/.aws/credentials: OK" in out
-                            or "sha " not in out))
+            lines = out.splitlines()
+            healthy = "ssm active=active enabled=enabled cred_present=yes" in lines
+            clean = "cred-conflict" not in out and "FAILED" not in out
+            if healthy and "sha /root/.aws/credentials: OK" in lines and clean:
+                return retries, (env.now(), out)
             if healthy:
-                self.mark("T_RESTORE", out, at=began)
-                return
-            self.mark("RESTORE_RETRY", out[:160])
+                # The agent is up, so another mutating restore cannot re-prove
+                # the bytes it already restored (it may even rotate them).
+                # Report the state for manual verification instead of retrying.
+                return retries, (None, out)
+            retries.append((env.now(), out[:160]))
             env.sleep(10)
-        self.mark("RESTORE_FAILED", "manual intervention required")
+        return retries, None
+
+    def close_and_restore(self):
+        env = self.env
+        units = [unit.format(i=INSTANCE) for unit in UNITS]
+        closed = False
+        # SSM's own restart events (control channel, role token) happen while the
+        # restore command runs. Align its start to a second strictly after close.
+        # Defer evidence writes until after restoration so a failed log write
+        # cannot prevent the host recovery.
+        try:
+            closed = self.stop_units(units)
+        finally:
+            close_at = env.now()
+            next_second = (close_at + dt.timedelta(seconds=1)).replace(microsecond=0)
+            try:
+                self.wait_until(next_second)
+            finally:
+                began = env.now().replace(microsecond=0)
+                retries, verified = self.restore_ssm()
+                self.mark("T_CLOSE" if closed else "CLOSE_UNVERIFIED",
+                          "units inactive" if closed else "manual check required", at=close_at)
+                for at, reason in retries:
+                    self.mark("RESTORE_RETRY", reason, at=at)
+                if verified is None:
+                    self.mark("RESTORE_FAILED", "manual intervention required")
+                elif verified[0] is None:
+                    self.mark("RESTORE_UNVERIFIED", verified[1][:160])
+                elif began <= close_at:
+                    self.mark("RESTORE_FAILED", "manual verification required")
+                else:
+                    healthy_at, out = verified
+                    self.mark("T_RESTORE", out, at=began)
+                    self.mark("T_RESTORE_VERIFIED", at=healthy_at)
 
 def interactive_sign(env):
     def sign(request, signed):
@@ -598,7 +779,8 @@ def main(argv=None):
     parser.add_argument("--ssm-node", default=a12.NODE,
                         help="sandbox SSM managed-node ID (default: %(default)s)")
     parser.add_argument("--lead-seconds", type=int, default=LEAD_SECONDS,
-                        help="pre-mask lead from T_OPEN, at least 660 s (default: %(default)s)")
+                        help="pre-mask lead from T_OPEN, at least %d s (default: %%(default)s)"
+                             % MIN_LEAD_SECONDS)
     parser.add_argument("--post-seconds", type=int, default=POST_SECONDS,
                         help="minimum dwell after healthy restore (default: %(default)s)")
     args = parser.parse_args(argv)
@@ -606,8 +788,9 @@ def main(argv=None):
         a12.build_scope(args.ssm_node)
     except ValueError as exc:
         parser.error(f"--ssm-node: {exc}")
-    if args.lead_seconds < 660 or args.post_seconds < 1:
-        parser.error("--lead-seconds must be >= 660 and --post-seconds must be positive")
+    if args.lead_seconds < MIN_LEAD_SECONDS or args.post_seconds < 1:
+        parser.error("--lead-seconds must be >= %d and --post-seconds must be positive"
+                     % MIN_LEAD_SECONDS)
     args.evidence.mkdir(parents=True)
     for name, source in (("owner-keys.json", args.owner_keys),
                          ("owner-trust.json", args.trust),

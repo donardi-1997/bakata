@@ -4,6 +4,7 @@ import datetime as dt
 from contextlib import redirect_stdout
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -19,6 +20,72 @@ import a12_window_run as run  # noqa: E402
 T0 = dt.datetime(2026, 12, 19, 21, 0, tzinfo=dt.timezone.utc)
 
 
+class HostProbeTransportTests(unittest.TestCase):
+    def test_only_ssh_transport_errors_are_retryable(self):
+        env = run.Env(".", "unused-target")
+        for outcome, error, reason in (
+                (subprocess.TimeoutExpired("ssh", 15), run.a12.HostProbeTransport, "ssh-timeout"),
+                (SimpleNamespace(returncode=255), run.a12.HostProbeTransport, "ssh-exit-255"),
+                (SimpleNamespace(returncode=1), run.Stop, "host-probe-command-failed")):
+            with self.subTest(reason=reason), mock.patch.object(
+                    env, "_host_result", side_effect=[outcome]) as host:
+                with self.assertRaisesRegex(error, reason):
+                    env.host_bytes("probe", timeout=15)
+                host.assert_called_once_with("probe", timeout=15, check=False)
+
+    def test_host_retry_retries_only_transport_failures(self):
+        env = run.Env(".", "unused-target")
+        ok = SimpleNamespace(returncode=0, stdout=b"active", stderr=b"")
+        with mock.patch.object(env, "_host_result", side_effect=[
+                SimpleNamespace(returncode=255, stdout=b"", stderr=b""), ok]) as host:
+            self.assertEqual(env.host_retry("start"), "active")
+            self.assertEqual(host.call_count, 2)
+        with mock.patch.object(env, "_host_result", side_effect=[
+                SimpleNamespace(returncode=1, stdout=b"", stderr=b"boom")]) as host:
+            with self.assertRaisesRegex(run.Stop, "host-command-failed"):
+                env.host_retry("start", timeout=5)
+            self.assertEqual(host.call_count, 1)
+
+
+class SsoSessionTests(unittest.TestCase):
+    def home(self, config, tokens):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        home = Path(directory.name)
+        (home / ".aws" / "sso" / "cache").mkdir(parents=True)
+        (home / ".aws" / "config").write_text(config, encoding="utf-8")
+        for name, row in tokens.items():
+            (home / ".aws" / "sso" / "cache" / name).write_text(
+                json.dumps(row), encoding="utf-8")
+        return home
+
+    def test_sso_session_expiry_uses_only_the_matching_token(self):
+        home = self.home(
+            "[profile bakata]\nsso_session = bakata\n"
+            "[sso-session bakata]\nsso_start_url = https://example.awsapps.com/start\n",
+            {"client.json": {"startUrl": "https://other.awsapps.com/start",
+                             "expiresAt": "2030-01-01T00:00:00UTC"},
+             "token.json": {"startUrl": "https://example.awsapps.com/start",
+                            "expiresAt": "2026-12-20T23:17:50UTC",
+                            "registrationExpiresAt": "2027-03-12T13:35:34Z",
+                            "refreshToken": "never-read", "clientId": "never-read",
+                            "accessToken": "never-read"},
+             "zulu.json": {"startUrl": "https://example.awsapps.com/start",
+                           "expiresAt": "2026-12-21T01:00:00Z",
+                           "registrationExpiresAt": "2027-03-12T13:35:34Z",
+                           "refreshToken": "never-read", "clientId": "never-read"}})
+        info = run.sso_session_info(home=home, profile="bakata")
+        self.assertEqual(info["expires_at"],
+                         dt.datetime(2026, 12, 21, 1, 0, tzinfo=dt.timezone.utc))
+        self.assertEqual(info["registration_expires_at"],
+                         dt.datetime(2027, 3, 12, 13, 35, 34, tzinfo=dt.timezone.utc))
+        self.assertTrue(info["refreshable"])
+
+    def test_profile_without_sso_has_no_session_expiry(self):
+        home = self.home("[profile plain]\nregion = us-east-1\n", {})
+        self.assertIsNone(run.sso_session_info(home=home, profile="plain"))
+
+
 class FakeEnv:
     def __init__(self, evidence, *, mask_ok=True, dispatch="dispatched",
                  restore_failures=0):
@@ -30,6 +97,8 @@ class FakeEnv:
         self.executor_row = {"state": "succeeded", "executed": True,
                              "reason": None, "receipt": {"version_id": "v"}}
         self.stop_state = "inactive"
+        self.stop_output = None
+        self.restore_delay = 0
         self.restore_output = ("ssm active=active enabled=enabled cred_present=yes\n"
                                 "sha /root/.aws/credentials: OK")
         self.collector_rc = 0
@@ -40,6 +109,25 @@ class FakeEnv:
         self.selectors_ready = True
         self.masked_at = None
         self.sampler_error = None
+        self.expiry_hours = 4
+        self.sso_expiry_hours = 4
+        self.sso_refreshable = True
+        self.sso_registration_hours = 24
+
+    def aws_credential_expiry(self):
+        return self.clock + dt.timedelta(hours=self.expiry_hours)
+
+    def sso_session_info(self):
+        if self.sso_expiry_hours is None:
+            return None
+        return {"expires_at": self.clock + dt.timedelta(hours=self.sso_expiry_hours),
+                "registration_expires_at": (
+                    None if self.sso_registration_hours is None
+                    else self.clock + dt.timedelta(hours=self.sso_registration_hours)),
+                "refreshable": self.sso_refreshable}
+
+    def host_retry(self, script, *, timeout=300):
+        return self.host(script, timeout=timeout)
 
     def now(self):
         return self.clock
@@ -57,12 +145,17 @@ class FakeEnv:
                     if self.mask_ok else "ssm active=active enabled=enabled "
                     "cred_present=yes\nneg-read bakata-poller FAIL")
         if script is run.RESTORE:
+            self.sleep(self.restore_delay)
+            self.calls.append(("restore-response", self.now()))
             if self.restore_failures:
                 self.restore_failures -= 1
                 raise run.Stop("ssh down")
             return self.restore_output
         if "systemctl stop" in script and "is-active $u" in script:
-            return "bakata-host-agent-x@sandbox.service=%s\n" % self.stop_state
+            if self.stop_output is not None:
+                return self.stop_output
+            return "\n".join(f"{unit.format(i=run.INSTANCE)}={self.stop_state}"
+                             for unit in run.UNITS)
         if "chronyc" in script:
             return ("System time     : 0.000001 seconds fast of NTP time\n"
                     "ssm=active\nfiles=ok\n")
@@ -175,14 +268,108 @@ class WindowRunTests(unittest.TestCase):
         self.assertGreaterEqual((times[0] - t_mask).total_seconds(),
                                  run.SIGN_OFFSET)
 
+    def test_pre_window_covers_the_credential_refresh_cycle(self):
+        window, _ = self.window()
+        window.run(sign=self.sign(window.env, []))
+        opened = dt.datetime.fromisoformat(window.marks["T_OPEN"])
+        masked = dt.datetime.fromisoformat(window.marks["T_MASK"])
+        self.assertGreater((masked - opened).total_seconds(), 1800)
+        self.assertGreater(run.MIN_LEAD_SECONDS, 1800)
+        self.assertGreaterEqual(run.LEAD_SECONDS, run.MIN_LEAD_SECONDS)
+
+    def test_mask_refuses_a_preexisting_held_credential(self):
+        self.assertIn('held-exists', run.MASK)
+        self.assertLess(run.MASK.index('held-exists'), run.MASK.index('systemctl stop'))
+
+    def test_post_wait_covers_the_refresh_cycle_and_delivery(self):
+        self.assertGreaterEqual(run.POST_SECONDS, 2040)
+        self.assertGreaterEqual(run.DELIVERY_WAIT, 2100)
+
+    def test_t_mask_keeps_a_quiet_margin_after_the_agent_stopped(self):
+        window, _ = self.window()
+        window.run(sign=self.sign(window.env, []))
+        masked = dt.datetime.fromisoformat(window.marks["T_MASK"])
+        self.assertGreaterEqual((masked - window.env.masked_at).total_seconds(),
+                                run.QUIET_SECONDS)
+
+    def test_preflight_records_the_signature_time_and_anchor_deadline(self):
+        window, _ = self.window()
+        window.run(sign=self.sign(window.env, []))
+        log = window.log.read_text(encoding="utf-8")
+        self.assertIn("sign_at_utc", log)
+        self.assertIn("anchor_deadline", log)
+
+    def test_anchor_expiry_margin_stops_before_opening(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        anchor = Path(directory.name) / "anchor.json"
+        trust = Path(directory.name) / "trust.json"
+        anchor.write_text(json.dumps({"anchored_at": int(T0.timestamp()) - 86400}),
+                          encoding="utf-8")
+        trust.write_text(json.dumps({"max_anchor_age": 86400}), encoding="utf-8")
+        window, _ = self.window()
+        with mock.patch.dict(run.args_state,
+                            {"anchor": str(anchor), "trust": str(trust)}):
+            with self.assertRaisesRegex(run.Stop, "anchor-expiry-margin"):
+                window.run(sign=self.sign(window.env, []))
+        self.assertNotIn("T_OPEN", window.marks)
+
+    def test_expiring_cli_session_stops_before_opening(self):
+        window, _ = self.window()
+        window.env.sso_expiry_hours = None
+        window.env.expiry_hours = 0.5
+        with self.assertRaisesRegex(run.Stop, "aws-session-expiring"):
+            window.run(sign=self.sign(window.env, []))
+        self.assertNotIn("T_OPEN", window.marks)
+
+    def test_expiring_sso_without_refresh_stops_before_opening(self):
+        window, _ = self.window()
+        window.env.sso_expiry_hours = 1
+        window.env.sso_refreshable = False
+        with self.assertRaisesRegex(run.Stop, "aws-session-expiring"):
+            window.run(sign=self.sign(window.env, []))
+        self.assertNotIn("T_OPEN", window.marks)
+
+    def test_short_lived_sso_token_with_refresh_does_not_stop(self):
+        window, _ = self.window()
+        window.env.sso_expiry_hours = 1
+        window.env.sso_refreshable = True
+        window.run(sign=self.sign(window.env, []))
+        self.assertIn("T_OPEN", window.marks)
+
+    def test_expiring_sso_registration_stops_before_opening(self):
+        window, _ = self.window()
+        window.env.sso_registration_hours = 1
+        with self.assertRaisesRegex(run.Stop, "aws-session-expiring"):
+            window.run(sign=self.sign(window.env, []))
+        self.assertNotIn("T_OPEN", window.marks)
+
+    def test_selector_wait_allows_the_collector_timeout(self):
+        window, _ = self.window()
+        window.run(sign=self.sign(window.env, []))
+        self.assertIn(("1800", 1810), window.env.timeouts)
+
+    def test_restore_reports_unverified_when_checksum_cannot_be_reproved(self):
+        window, _ = self.window()
+        window.env.restore_output = "ssm active=active enabled=enabled cred_present=yes"
+        with self.assertRaisesRegex(run.Stop, "close-or-restore-unverified"):
+            window.run(sign=self.sign(window.env, []))
+        self.assertIn("RESTORE_UNVERIFIED", window.marks)
+        self.assertNotIn("T_RESTORE", window.marks)
+        restores = [call for call in window.env.calls
+                    if isinstance(call, tuple) and call[0] == "restore-response"]
+        self.assertEqual(len(restores), 1)
+
     def test_a12_evidence_runs_after_verified_restore_and_frozen_count(self):
         window, _ = self.window()
         window.run(sign=self.sign(window.env, []))
         env = window.env
         marks = {key: dt.datetime.fromisoformat(value) for key, value in window.marks.items()}
-        self.assertIn(("sample", env.masked_at), env.calls)
+        self.assertTrue(any(call[0] == "sample" and env.masked_at <= call[1] <= marks["T_MASK"]
+                            for call in env.calls if isinstance(call, tuple)))
         self.assertGreater(marks["T_MASK"], env.masked_at)
-        self.assertEqual(marks["T_MASK"] - marks["T_STOP"], dt.timedelta(seconds=5))
+        self.assertGreaterEqual(marks["T_MASK"] - marks["T_STOP"], dt.timedelta(seconds=5))
+        self.assertLessEqual(marks["T_MASK"] - marks["T_STOP"], dt.timedelta(seconds=300))
         self.assertLess(env.calls.index(("selectors", T0)),
                         env.calls.index(("sample", marks["T_OPEN"])))
         self.assertGreaterEqual(marks["T_COUNT"] - marks["T_CLOSE"],
@@ -338,6 +525,53 @@ class WindowRunTests(unittest.TestCase):
             window.run(sign=refuse)
         self.assertIn("T_RESTORE", window.marks)
 
+    def test_close_log_write_failure_does_not_prevent_restore(self):
+        window, _ = self.window()
+        mark = window.mark
+
+        def failing_mark(name, *args, **kwargs):
+            if name == "T_CLOSE":
+                raise OSError("disk unavailable")
+            return mark(name, *args, **kwargs)
+
+        with mock.patch.object(window, "mark", side_effect=failing_mark):
+            with self.assertRaises(OSError):
+                window.run(sign=self.sign(window.env, []))
+        self.assertIn(run.RESTORE, window.env.host_scripts)
+        self.assertFalse((window.env.evidence / "a12-6-result.json").exists())
+
+    def test_close_requires_every_unit_to_be_explicitly_inactive(self):
+        for output in (
+                f"{run.UNITS[0].format(i=run.INSTANCE)}=inactive",
+                "\n".join(f"{unit.format(i=run.INSTANCE)}=failed" for unit in run.UNITS)):
+            with self.subTest(output=output):
+                window, _ = self.window()
+                window.env.stop_output = output
+                with self.assertRaisesRegex(run.Stop, "unverified"):
+                    window.run(sign=self.sign(window.env, []))
+                self.assertIn("CLOSE_UNVERIFIED", window.marks)
+                self.assertNotIn("T_CLOSE", window.marks)
+                self.assertIn(run.RESTORE, window.env.host_scripts)
+
+    def test_missing_checksum_does_not_certify_restore(self):
+        window, _ = self.window()
+        window.env.restore_output = "ssm active=active enabled=enabled cred_present=yes"
+        with self.assertRaisesRegex(run.Stop, "unverified"):
+            window.run(sign=self.sign(window.env, []))
+        self.assertNotIn("T_RESTORE", window.marks)
+        self.assertIn("RESTORE_UNVERIFIED", window.marks)
+
+    def test_post_dwell_starts_when_restore_is_verified(self):
+        window, _ = self.window(restore_failures=2)
+        window.env.restore_delay = 300
+        window.run(sign=self.sign(window.env, []))
+        healthy = [at for kind, at in (call for call in window.env.calls
+                                      if isinstance(call, tuple))
+                   if kind == "restore-response"][-1]
+        counted = dt.datetime.fromisoformat(window.marks["T_COUNT"])
+        self.assertEqual(counted - healthy, dt.timedelta(seconds=window.post_seconds))
+        self.assertEqual(dt.datetime.fromisoformat(window.marks["T_RESTORE_VERIFIED"]), healthy)
+
     def test_unverified_stop_or_restore_is_not_reported_as_done(self):
         window, _ = self.window()
         window.env.stop_state = "active"
@@ -356,7 +590,9 @@ class WindowRunTests(unittest.TestCase):
                                      "sha /root/.aws/credentials: FAILED")
         with self.assertRaisesRegex(run.Stop, "unverified"):
             window.run(sign=self.sign(window.env, []))
-        self.assertIn("RESTORE_FAILED", window.marks)
+        self.assertIn("RESTORE_UNVERIFIED", window.marks)
+        self.assertNotIn("T_RESTORE", window.marks)
+        self.assertNotIn("RESTORE_FAILED", window.marks)
 
     def test_executor_journal_is_read_only_since_flow(self):
         window, _ = self.window()

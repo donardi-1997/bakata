@@ -467,7 +467,7 @@ al asignarla (`date -u +%Y-%m-%dT%H:%M:%SZ`) y se copia al expediente.
 |---|---|---|---|---|
 | `T_PRE` | antes de `T0` | Comprobar titular **y suplente** vigentes por escrito, RTO ratificado, canal independiente autenticado, dos personas presentes, alcance CloudTrail aprobado | Acto firmado; prueba de canal (sin tocar SSM) | **Suplente nombrado.** Suplente pendiente = **STOP**: no se abre la ventana ni se enmascara |
 | `T_OPEN` | `T0` | Paso 1 de §2.4: reloj, SHA, hashes, estado de SSM, listado `.aws` | `chronyc tracking` ≤5 s; hashes = acto | A12-7 y SHA exacto |
-| `T_MASK` | ≤ `T0`+15 min | Parar y enmascarar SSM; retirar credenciales; tests `! -r` | `is-active`=inactive, `is-enabled`=masked; negativos en verde | A12-1/A12-2; **desde aquí corre el reloj de A12-6** |
+| `T_MASK` | ≤ `T0`+33 min (espera previa 1920 s; mínimo 1860 s) | Parar y enmascarar SSM; retirar credenciales; tests `! -r` | `is-active`=inactive, `is-enabled`=masked; negativos en verde | A12-1/A12-2; **desde aquí corre el reloj de A12-6** |
 | `T_ARM` | ≤ `T_MASK`+120 s | `.path` activa (`active (waiting)`) **antes** del poller | `systemctl is-active` | Orden `.path` → poller |
 | `T_POLL` | ≤ `T_ARM`+30 s | Arrancar poller; guardar journal | Ciclos `signaled`/`idle` | Poller activo antes del `sleep` |
 | `T_FLOW` | ≥ `T_MASK`+**901 s fijo** y ≥2 ciclos; referencia `T_MASK`+1171 s (≈19,5 min) | Publicar `observe/host-health` aprobada (VersionId+SHA-256) | Slot, aprobación, `T_FLOW - T_MASK > 900 s` | A12-3 |
@@ -595,6 +595,37 @@ Evidencia adicional del bundle (runbook §3.5 + signer §2):
   del rollback ensayado y tabla §2.6 firmada.
 
 ### 2.6 PASS/FAIL
+
+For sandbox A12-6, `a12_window_run.py` retries the read-only host probe
+once on SSH exit 255 or timeout, recording the attempt in
+`sample-retries.jsonl`. Other probe failures and a failed retry still
+invalidate evidence. Coverage limits, boundary checks, and the collector
+verdict remain unchanged.
+
+The sandbox runner requires explicit `inactive` status for every managed
+unit at close and a matching credential checksum before certifying SSM
+restoration. It attempts restoration before writing the closure evidence.
+`T_RESTORE` anchors the first restore attempt for CloudTrail;
+`T_RESTORE_VERIFIED` records the healthy response and starts the minimum
+post-restore dwell.
+
+The runner's default pre-mask lead is 1920 s (minimum 1860 s), longer than
+the agent's 30-min periodic credential-refresh cycle measured on 2026-12-20
+(obs14). A restart with cached role credentials emits no
+`RequestManagedInstanceRoleToken`; the pre window `[T_OPEN, T_MASK)` must
+therefore cross one periodic refresh, matching the existing 1920 s
+post-restore dwell. This moves `T_MASK` to about `T0`+32 min without changing
+the collector or M-1 restart semantics.
+
+The same run preflights the owner-anchor deadline and the SSO session expiry
+(blocking only on an expiring registration or a token that cannot refresh;
+falling back to the CLI credential expiry for non-SSO profiles), keeps a 10 s
+quiet margin before `T_MASK` (the collector rejects any agent log later than
+`T_MASK`; obs14's margin was 3.1 s), retries one transport failure for the
+idempotent arm/poll starts, and waits up to 2400 s for trail delivery because
+the next 30-min refresh can fall after `T_COUNT`. A restore that leaves SSM
+healthy but cannot re-prove the credential checksum is reported
+`RESTORE_UNVERIFIED` instead of retrying mutating restores.
 
 Tabla A-12 del signer doc §2.5 (obligatoria):
 

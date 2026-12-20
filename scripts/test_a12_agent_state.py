@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "infra" / "host-agent"))
@@ -121,6 +122,35 @@ class AgentStateTests(unittest.TestCase):
         self.assertNotIn("must not", (self.env.evidence / "sample-failures.jsonl").read_text())
         with self.assertRaisesRegex(ValueError, "probe-failures: 1"):
             self.sampler.finish(at(0), at(120))
+
+    def test_host_transport_retry_uses_a_fresh_probe_and_records_attempt(self):
+        self.assertIsNotNone(self.sample(0))
+        host = self.env.host_bytes
+        self.env.time = 30
+        with patch.object(self.env, "host_bytes", side_effect=[
+                evidence.HostProbeTransport("ssh-exit-255"), host("", timeout=15),
+        ]) as probe:
+            self.assertIsNotNone(self.sample(30))
+            self.assertEqual(probe.call_count, 2)
+        self.assertIsNotNone(self.sample(60))
+        self.assertEqual(len(self.sampler.finish(at(0), at(60))["samples"]), 3)
+        event = json.loads((self.env.evidence / "sample-retries.jsonl").read_bytes())
+        self.assertEqual((event["index"], event["reason"]), (1, "ssh-exit-255"))
+        self.assertFalse((self.env.evidence / "sample-failures.jsonl").exists())
+
+    def test_two_host_transport_failures_remain_fatal(self):
+        self.assertIsNotNone(self.sample(0))
+        with patch.object(self.env, "host_bytes", side_effect=[
+                evidence.HostProbeTransport("ssh-timeout"),
+                evidence.HostProbeTransport("ssh-exit-255"),
+        ]) as probe:
+            self.assertIsNone(self.sample(60))
+            self.assertEqual(probe.call_count, 2)
+        self.assertFalse((self.env.evidence / "sample-0001-host.raw").exists())
+        failure = json.loads((self.env.evidence / "sample-failures.jsonl").read_bytes())
+        self.assertEqual(failure["reason"], "ssh-exit-255")
+        with self.assertRaisesRegex(ValueError, "probe-failures: 1"):
+            self.sampler.finish(at(0), at(60))
 
 
     def test_daemon_waits_on_injected_clock_and_joins(self):

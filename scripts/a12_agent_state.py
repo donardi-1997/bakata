@@ -148,6 +148,10 @@ def running(row):
             and service["ping_status"] == "Online")
 
 
+class HostProbeTransport(RuntimeError):
+    """A retryable SSH transport failure with a fixed, non-sensitive reason."""
+
+
 class Sampler:
     """Serialize scheduled and explicit boundary probes; failures are never evidence."""
 
@@ -167,12 +171,29 @@ class Sampler:
         with self._lock:
             self._failures += 1
         # Do not log stdout, stderr, exception messages or API response bodies.
+        row = {"at": stamp(at) if at is not None else None,
+               "index": index, "error": type(exc).__name__}
+        if isinstance(exc, HostProbeTransport):
+            row["reason"] = self._transport_reason(exc)
         try:
             with (self.env.evidence / "sample-failures.jsonl").open("ab") as log:
-                log.write(json_bytes({"at": stamp(at) if at is not None else None,
-                                      "index": index, "error": type(exc).__name__}))
+                log.write(json_bytes(row))
         except OSError:
             pass
+
+    @staticmethod
+    def _transport_reason(exc):
+        reason = str(exc)
+        return reason if reason in {"ssh-exit-255", "ssh-timeout"} else "ssh-transport"
+
+    def _read_host(self, probe, index):
+        try:
+            return self.env.host_bytes(probe, timeout=15)
+        except HostProbeTransport as exc:
+            with (self.env.evidence / "sample-retries.jsonl").open("ab") as log:
+                log.write(json_bytes({"at": stamp(self.env.now()), "index": index,
+                                      "reason": self._transport_reason(exc)}))
+        return self.env.host_bytes(probe, timeout=15)
 
     def _sample(self, running_after):
         at = index = None
@@ -186,7 +207,7 @@ class Sampler:
                 index = self._index
                 self._index += 1
             probe = HOST_PROBE % self._opened.strftime("%Y-%m-%d %H:%M:%S")
-            host_raw = self.env.host_bytes(probe, timeout=15)
+            host_raw = self._read_host(probe, index)
             host = _host_fields(host_raw)
             prefix = self.env.evidence / f"sample-{index:04d}"
             prefix.with_name(prefix.name + "-host.raw").write_bytes(host_raw)
