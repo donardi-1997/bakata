@@ -75,6 +75,8 @@ class AgentStateTests(unittest.TestCase):
         scope = collector.Scope.parse(evidence.json_bytes(evidence.build_scope()), query)
         self.assertEqual(dict(scope.exclusions)[evidence.EXCLUDED_NODE],
                          "foreign-node-not-sandbox")
+        self.assertEqual(scope.excluded_roles,
+                         ("arn:aws:iam::%s:role/BakataProdSSMRole" % evidence.ACCOUNT,))
         instrument = collector.Instrument.parse(evidence.json_bytes(
             evidence.build_instrument(t_open=at(0), t_stop=at(655),
                                       t_restore=at(1680), t_count=at(2580))), query)

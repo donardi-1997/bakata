@@ -11,6 +11,7 @@ ACCOUNT = "765761474007"
 REGION = "us-east-1"
 NODE = "mi-07ab148bcec2eab4d"
 EXCLUDED_NODE = "mi-00a0a0f9c8820db5c"
+EXCLUDED_ROLE = "BakataProdSSMRole"
 TRAIL = "bakata-sbx-c8-ssm-trail"
 COLLECTOR = Path(__file__).resolve().parents[1] / "infra" / "host-agent" / "host_agent_a12.py"
 CADENCE = 45
@@ -67,7 +68,10 @@ def build_scope(node=NODE):
         raise ValueError("invalid-sandbox-node")
     return {"schema": "bakata-a12-scope-v1", "sandbox_node": node,
             "agent_roles": [f"arn:aws:iam::{ACCOUNT}:role/bakata-sbx-c8-ssm"],
-            "excluded_nodes": {EXCLUDED_NODE: "foreign-node-not-sandbox"}}
+            "excluded_nodes": {EXCLUDED_NODE: "foreign-node-not-sandbox"},
+            # The foreign node's own agent role: without it the collector cannot
+            # link that node's heartbeats to the exclusion and leaves them unresolved.
+            "excluded_roles": [f"arn:aws:iam::{ACCOUNT}:role/{EXCLUDED_ROLE}"]}
 
 
 def build_instrument(*, t_open, t_stop, t_restore, t_count):
