@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Sequencing and fail-safe tests for the A12 window runner (no ssh, no AWS)."""
 import datetime as dt
+from contextlib import redirect_stdout
+import io
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -27,7 +31,12 @@ class FakeEnv:
                              "reason": None, "receipt": {"version_id": "v"}}
         self.stop_state = "inactive"
         self.restore_output = ("ssm active=active enabled=enabled cred_present=yes\n"
-                               "sha /root/.aws/credentials: OK")
+                                "sha /root/.aws/credentials: OK")
+        self.collector_rc = 0
+        self.control_ready = True
+        self.selectors_ready = True
+        self.masked_at = None
+        self.sampler_error = None
 
     def now(self):
         return self.clock
@@ -35,9 +44,11 @@ class FakeEnv:
     def sleep(self, seconds):
         self.clock += dt.timedelta(seconds=seconds)
 
-    def host(self, script, check=True):
+    def host(self, script, check=True, *, timeout=300):
         self.host_scripts.append(script)
         if script is run.MASK:
+            self.sleep(4)
+            self.masked_at = self.now() if self.mask_ok else None
             return ("stopped_at=x\nssm active=inactive enabled=masked cred_present=no\n"
                     "neg-read bakata-poller PASS\nneg-read bakata-executor PASS"
                     if self.mask_ok else "ssm active=active enabled=enabled "
@@ -73,11 +84,62 @@ class FakeEnv:
             out.write_text(json.dumps({"state": self.dispatch}))
         return ""
 
+    def local_result(self, argv):
+        if "await-selectors" in argv:
+            kind, rc = "selectors", 0 if self.selectors_ready else 1
+        elif "get-trail-status" in argv:
+            if argv != ["aws", "cloudtrail", "get-trail-status", "--name", run.a12.TRAIL,
+                        "--region", run.a12.REGION, "--output", "json", "--no-cli-pager"]:
+                raise AssertionError(f"invalid trail-status invocation: {argv!r}")
+            kind, rc = "trail-status", 0
+        else:
+            kind, rc = "collector", self.collector_rc
+        self.calls.append((kind, self.now()))
+        return SimpleNamespace(returncode=rc, stdout=json.dumps(
+            {"verdict": "FAIL" if rc else "PASS"}).encode())
+
+
+class FakeSampler:
+    def __init__(self, env, node):
+        self.env, self.node = env, node
+
+    def sample(self, *, running_after=None):
+        self.env.calls.append(("sample", self.env.now()))
+        if self.env.now() == self.env.masked_at:
+            self.env.sleep(1)
+        if running_after is not None and not self.env.control_ready:
+            return None
+        return {"host": {"unit_active": "active", "unit_enabled": "enabled",
+                         "processes": 1, "ssm_connections": 1},
+                "service": {"last_ping": self.env.now().isoformat(), "ping_status": "Online"}}
+
+    def start(self, *, first_at):
+        self.env.calls.append(("sampling", first_at))
+
+    def set_count(self, counted):
+        self.env.calls.append(("count", counted))
+
+    def stop(self):
+        if not any(isinstance(call, tuple) and call[0] == "sampler-stop" for call in self.env.calls):
+            self.env.calls.append(("sampler-stop", self.env.now()))
+
+    def finish(self, opened, counted, *, boundaries=()):
+        if self.env.sampler_error:
+            raise ValueError(self.env.sampler_error)
+        return {"schema": "bakata-a12-agent-state-v1", "node": self.node, "samples": []}
+
 
 class WindowRunTests(unittest.TestCase):
+    def setUp(self):
+        output = redirect_stdout(io.StringIO())
+        output.__enter__()
+        self.addCleanup(output.__exit__, None, None, None)
+
     def window(self, **kwargs):
-        directory = tempfile.mkdtemp()
-        return run.Window(FakeEnv(directory, **kwargs)), directory
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return run.Window(FakeEnv(directory.name, **kwargs),
+                          sampler_factory=FakeSampler), directory.name
 
     def sign(self, env, signed_at):
         def sign(request, signed):
@@ -90,17 +152,78 @@ class WindowRunTests(unittest.TestCase):
         times = []
         window.run(sign=self.sign(window.env, times))
         names = list(window.marks)
-        self.assertEqual(names[:5], ["PREFLIGHT", "IDLE_PUBLISHED", "T_MASK",
-                                     "T_MASKED", "T_ARM"])
+        self.assertEqual(names[:9], ["PREFLIGHT", "IDLE_PUBLISHED", "T_OPEN",
+                                     "T_CONTROL_RESTART", "T_STOP", "T_MASKED",
+                                     "T_MASK", "T_ARM", "T_POLL"])
         self.assertLess(names.index("T_ARM"), names.index("T_POLL"))
         self.assertLess(names.index("SIGNED"), names.index("T_FLOW"))
         self.assertLess(names.index("T_OBS"), names.index("T_CLOSE"))
         self.assertLess(names.index("T_CLOSE"), names.index("T_RESTORE"))
         t_mask = dt.datetime.fromisoformat(window.marks["T_MASK"])
         flow = dt.datetime.fromisoformat(window.marks["T_FLOW"])
-        self.assertGreaterEqual((flow - t_mask).total_seconds(), 901)
+        self.assertGreaterEqual((flow - t_mask).total_seconds(), 1171)
         self.assertGreaterEqual((times[0] - t_mask).total_seconds(),
-                                run.SIGN_OFFSET)
+                                 run.SIGN_OFFSET)
+
+    def test_a12_evidence_runs_after_verified_restore_and_frozen_count(self):
+        window, _ = self.window()
+        window.run(sign=self.sign(window.env, []))
+        env = window.env
+        marks = {key: dt.datetime.fromisoformat(value) for key, value in window.marks.items()}
+        self.assertIn(("sample", env.masked_at), env.calls)
+        self.assertGreater(marks["T_MASK"], env.masked_at)
+        self.assertEqual(marks["T_MASK"] - marks["T_STOP"], dt.timedelta(seconds=5))
+        self.assertLess(env.calls.index(("selectors", T0)),
+                        env.calls.index(("sample", marks["T_OPEN"])))
+        self.assertGreaterEqual(marks["T_COUNT"] - marks["T_CLOSE"],
+                                dt.timedelta(seconds=900))
+        self.assertGreaterEqual(marks["T_COUNT"] - marks["T_RESTORE"],
+                                dt.timedelta(seconds=1200))
+        self.assertLess(env.calls.index(("count", marks["T_COUNT"])),
+                        env.calls.index(("sampler-stop", marks["T_COUNT"])))
+        collect_at = marks["T_COUNT"] + dt.timedelta(seconds=run.DELIVERY_GRACE)
+        self.assertEqual(env.calls[-2:], [("trail-status", collect_at), ("collector", collect_at)])
+        for name in ("scope.json", "instrument.json", "agent-state.json",
+                     "cloudtrail-trail-status.json", "a12-6-result.json"):
+            self.assertIsInstance(json.loads((env.evidence / name).read_bytes()), dict)
+        self.assertIn("A12_6", marks)
+
+    def test_control_failure_never_masks(self):
+        window, _ = self.window()
+        window.env.control_ready = False
+        with self.assertRaisesRegex(run.Stop, "control-restart"):
+            window.run(sign=self.sign(window.env, []))
+        self.assertNotIn(run.MASK, window.env.host_scripts)
+        self.assertNotIn("T_MASK", window.marks)
+
+    def test_unsettled_selectors_never_open(self):
+        window, _ = self.window()
+        window.env.selectors_ready = False
+        with self.assertRaisesRegex(run.Stop, "selectors"):
+            window.run(sign=self.sign(window.env, []))
+        self.assertNotIn(run.MASK, window.env.host_scripts)
+        self.assertNotIn("T_OPEN", window.marks)
+
+    def test_collector_failure_is_marked_and_preserves_exit_code(self):
+        window, _ = self.window()
+        window.env.collector_rc = 1
+        with self.assertRaises(run.Stop) as caught:
+            window.run(sign=self.sign(window.env, []))
+        self.assertEqual(caught.exception.exit_code, 1)
+        self.assertLess(window.marks["T_RESTORE"], window.marks["A12_6"])
+        row = json.loads(window.log.read_bytes().splitlines()[-1])
+        self.assertEqual((row["mark"], row["value"]["verdict"]), ("A12_6", "FAIL"))
+
+    def test_sampler_failure_cannot_skip_restore_or_run_collector(self):
+        window, _ = self.window()
+        window.env.sampler_error = "probe-failures: 1"
+        with self.assertRaisesRegex(run.Stop, "a12-sampler: probe-failures: 1"):
+            window.run(sign=self.sign(window.env, []))
+        self.assertIn("T_RESTORE", window.marks)
+        self.assertIn("T_COUNT", window.marks)
+        self.assertFalse((window.env.evidence / "a12-6-result.json").exists())
+        row = json.loads(window.log.read_bytes().splitlines()[-1])
+        self.assertEqual((row["mark"], row["value"]["verdict"]), ("A12_6", "FAIL"))
 
     def test_blocked_executor_outcome_stops_early_and_still_restores(self):
         window, _ = self.window()
@@ -140,7 +263,8 @@ class WindowRunTests(unittest.TestCase):
         window.run(sign=self.sign(window.env, []))
         self.assertIn("T_RESTORE", window.marks)
         window, _ = self.window(restore_failures=9)
-        window.run(sign=self.sign(window.env, []))
+        with self.assertRaisesRegex(run.Stop, "unverified"):
+            window.run(sign=self.sign(window.env, []))
         self.assertIn("RESTORE_FAILED", window.marks)
 
     def test_signing_failure_restores(self):
@@ -155,18 +279,21 @@ class WindowRunTests(unittest.TestCase):
     def test_unverified_stop_or_restore_is_not_reported_as_done(self):
         window, _ = self.window()
         window.env.stop_state = "active"
-        window.run(sign=self.sign(window.env, []))
+        with self.assertRaisesRegex(run.Stop, "unverified"):
+            window.run(sign=self.sign(window.env, []))
         self.assertIn("CLOSE_UNVERIFIED", window.marks)
         self.assertNotIn("T_CLOSE", window.marks)
         window, _ = self.window()
         window.env.restore_output = "ssm active=failed enabled=enabled cred_present=yes"
-        window.run(sign=self.sign(window.env, []))
+        with self.assertRaisesRegex(run.Stop, "unverified"):
+            window.run(sign=self.sign(window.env, []))
         self.assertIn("RESTORE_FAILED", window.marks)
         self.assertNotIn("T_RESTORE", window.marks)
         window, _ = self.window()
         window.env.restore_output = ("ssm active=active enabled=enabled cred_present=yes\n"
                                      "sha /root/.aws/credentials: FAILED")
-        window.run(sign=self.sign(window.env, []))
+        with self.assertRaisesRegex(run.Stop, "unverified"):
+            window.run(sign=self.sign(window.env, []))
         self.assertIn("RESTORE_FAILED", window.marks)
 
     def test_executor_journal_is_read_only_since_flow(self):
@@ -176,9 +303,33 @@ class WindowRunTests(unittest.TestCase):
         self.assertTrue(scripts and all("--since" in s for s in scripts))
         self.assertTrue((window.env.evidence / "s3-versions.json").exists())
 
+    def test_describe_node_uses_bounded_sdk_read_without_context_manager(self):
+        env = run.Env("evidence", "target")
+        env.aws_credentials = mock.Mock(return_value={"AWS_ACCESS_KEY_ID": "fixture",
+                                                     "AWS_SECRET_ACCESS_KEY": "fixture",
+                                                     "AWS_SESSION_TOKEN": "fixture"})
+        response = {"ResponseMetadata": {"RequestId": "fixture"}}
+        describe = mock.Mock(return_value=response)
+        close = mock.Mock()
+        client = mock.Mock(return_value=SimpleNamespace(
+            describe_instance_information=describe, close=close))
+        config = mock.Mock()
+        modules = {"boto3": SimpleNamespace(client=client),
+                   "botocore": SimpleNamespace(),
+                   "botocore.config": SimpleNamespace(Config=config)}
+        with mock.patch.dict(sys.modules, modules):
+            self.assertIs(env.describe_node(run.a12.NODE), response)
+        env.aws_credentials.assert_called_once_with(timeout=10)
+        config.assert_called_once_with(connect_timeout=5, read_timeout=5,
+                                       retries={"total_max_attempts": 1})
+        describe.assert_called_once_with(InstanceInformationFilterList=[
+            {"key": "InstanceIds", "valueSet": [run.a12.NODE]}])
+        close.assert_called_once_with()
+
     def test_host_script_is_sent_as_lf_bytes(self):
-        from unittest import mock
-        env = run.Env(tempfile.mkdtemp(), "t.json")
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        env = run.Env(directory.name, "t.json")
         seen = {}
 
         def fake(argv, **kwargs):
