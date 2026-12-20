@@ -12,6 +12,12 @@ Subcommands (all wrap existing functions; none adds authority):
   host-recovery evidence and the successor pin. Prints the digest the two
   approvers must sign and writes the UNSIGNED record to a new file.
 
+- ``deploy``: offline wrapper over ``a12_stage_prepare`` / ``a12_install_prepare``;
+  prints the summary, the bundle and the pull-entry command (NOT EXECUTED).
+- ``revert``: ``build_rollback_release`` + ``verify_rollback_release`` over a
+  signed rollback release, then the rollback install bundle through
+  ``a12_install_prepare``. Both use no S3 client at all.
+
 It never signs, never calls an S3 write (the client is wrapped so only read
 calls pass), never sends SSM and never overwrites a file. S3 access needs an
 injected client or the explicit ``--ambient-session`` flag, which accepts only
@@ -41,6 +47,8 @@ import release_recovery as recovery  # noqa: E402
 
 SCHEMA = "bakata-control-cli-status-v1"
 PLAN_SCHEMA = "bakata-control-cli-rollback-plan-v1"
+DEPLOY_SCHEMA = "bakata-control-cli-deploy-v1"
+REVERT_SCHEMA = "bakata-control-cli-revert-v1"
 READ_CALLS = frozenset(("get_object", "head_object", "list_object_versions",
                         "list_objects_v2"))
 SECTION_ERRORS = (latch.Blocked, recovery.Blocked, pull.Blocked,
@@ -257,6 +265,198 @@ def _rollback_plan(client, args):
             "next": "both approvers sign dual.signing_message over the digest"}
 
 
+# -- deploy / revert (offline orchestration; no S3 client at all) ------------
+
+NOT_EXECUTED = "NOT EXECUTED - run it yourself, after review"
+STAGE_INPUTS = ("plan", "approval", "staging", "fixture", "auxiliary",
+                "migration_policy", "executor_package", "identity")
+INSTALL_INPUTS = ("plan", "approval", "grant", "staging", "request",
+                  "registry", "owner_act", "latch")
+REVERT_INPUTS = ("host_recovery", "successor_pin", "release", "grant",
+                 "predecessor_plan", "predecessor_latch", "pinned_keys", "now",
+                 "plan", "approval", "staging", "request", "registry",
+                 "owner_act", "latch")
+
+
+def _flag(name):
+    return "--" + name.replace("_", "-")
+
+
+def _require(args, names):
+    for name in names:
+        if getattr(args, name, None) is None:
+            raise Blocked(name.replace("_", "-") + "-required")
+
+
+def _prepare(module_name, argv):
+    """Run an existing offline preparer into scratch; return its bytes."""
+    import contextlib
+    import importlib
+    import io
+    import tempfile
+    module = importlib.import_module(module_name)
+    with tempfile.TemporaryDirectory() as scratch:
+        target = Path(scratch) / "bundle.json"
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(
+                stderr):
+            code = module.main(list(argv) + ["--output", str(target)])
+        if code != 0:
+            reason = stderr.getvalue().strip().replace("refused: ", "", 1)
+            raise Blocked(reason[:80] or "preparer-refused")
+        return target.read_bytes()
+
+
+def _paths(args, names, **renames):
+    argv = []
+    for name in names:
+        flag = renames.get(name, name)
+        argv += [_flag(flag), str(getattr(args, name))]
+    return argv
+
+
+def _plan_sha(plan):
+    return host_pull.plan_pins(_load(plan))[0]
+
+
+def _owner_sub(bundle):
+    try:
+        return bundle["signed_approval"]["approval"]["owner_sub"]
+    except (KeyError, TypeError):
+        raise Blocked("owner-sub-unavailable") from None
+
+
+def _assemble(args, *, operation, raw, summary):
+    import base64
+    import shlex
+    bundle = json.loads(raw.decode("ascii"))
+    encoded = base64.b64encode(raw).decode("ascii")
+    out = Path(args.out) if args.out else None
+    if out is not None:
+        if (out / "bundle.json").exists() or (out / "bundle.b64").exists():
+            raise Blocked("output-exists")
+    bundle_path = str(out / "bundle.json") if out else "bundle.json"
+    command = " ".join(["python", "scripts/bakata_ops_pull_entry.py",
+                        "--plan", shlex.quote(str(args.plan)),
+                        "--bundle", shlex.quote(bundle_path),
+                        "--operation", operation,
+                        "--owner-sub", shlex.quote(_owner_sub(bundle)),
+                        "--dispatch true --dispatch-enabled true",
+                        "--output receipt.json"])
+    result = dict(summary, executed=False, next=command,
+                  next_label=NOT_EXECUTED, bundle_sha256=_sha256(raw))
+    if out is None:
+        result.update(bundle=raw.decode("ascii").rstrip("\n"), bundle_b64=encoded)
+        return result, None
+    out.mkdir(parents=True, exist_ok=True)
+    with (out / "bundle.json").open("xb") as stream:
+        stream.write(raw)
+    with (out / "bundle.b64").open("x", encoding="ascii") as stream:
+        stream.write(encoded + "\n")
+    result["out"] = str(out)
+    return result, None
+
+
+def _sha256(raw):
+    import hashlib
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _deploy(args):
+    if args.operation == "stage":
+        if args.grant is not None:
+            raise Blocked("grant-not-applicable-to-stage")
+        _require(args, STAGE_INPUTS)
+        raw = _prepare("a12_stage_prepare", ["bundle"] + _paths(
+            args, ("plan", "fixture", "auxiliary", "identity",
+                   "migration_policy", "executor_package"))
+            + ["--pins", str(args.staging), "--signed", str(args.approval)])
+        bundle = json.loads(raw.decode("ascii"))
+        pins = bundle["staging"]
+    else:
+        _require(args, INSTALL_INPUTS)
+        raw = _prepare("a12_install_prepare", _paths(
+            args, ("plan", "request", "registry", "owner_act", "staging",
+                   "latch", "grant"))
+            + ["--signed", str(args.approval)])
+        bundle = json.loads(raw.decode("ascii"))
+        pins = bundle["install_pins"]
+    summary = {"schema": DEPLOY_SCHEMA, "operation": args.operation,
+               "sha": _plan_sha(args.plan), "sequence": bundle["sequence"],
+               "operation_id": bundle["operation_id"], "pins": pins}
+    return _assemble(args, operation=args.operation, raw=raw,
+                     summary=summary)[0]
+
+
+def _successor(pin):
+    parts = str(pin).split(":")
+    if len(parts) != 2 or not all(pull._hex(part) for part in parts):
+        raise Blocked("successor-pin-invalid")
+    return {"correlation_id": parts[0], "request_sha256": parts[1]}
+
+
+def _revert(args):
+    _require(args, REVERT_INPUTS)
+    evidence, release = _load(args.host_recovery), _load(args.release)
+    if type(release) is not dict or not (
+            release.get("owner_approval") and release.get("verifier_approval")):
+        raise Blocked("release-not-signed")
+    grant = _load(args.grant)
+    if (type(grant) is not dict or set(grant) != {"rollback"}
+            or type(grant["rollback"]) is not dict
+            or set(grant["rollback"]) != {"predecessor_correlation_id",
+                                          "intake_version_id"}
+            or not all(grant["rollback"].values())):
+        raise Blocked("rollback-grant-required")
+    successor = _successor(args.successor_pin)
+    now = parse_now(args.now)
+    state = release.get("receipt_state")
+    reference = None if state == "absent" else {
+        "version_id": release.get("receipt_version"),
+        "receipt_sha256": release.get("receipt_sha256")}
+    unsigned, _ = pull.build_rollback_release(
+        plan=_load(args.predecessor_plan), operation_id=release.get(
+            "operation_id"), latch_claim=_load(args.predecessor_latch),
+        receipt_state=state, receipt_reference=reference,
+        host_recovery=evidence, successor=successor,
+        now=parse_now(release.get("closed_at")))
+    stripped = {key: value for key, value in release.items()
+                if key not in ("owner_approval", "verifier_approval")}
+    if unsigned != stripped:
+        raise Blocked("release-mismatch")
+    payload = pull.verify_rollback_release(
+        release, pinned_keys=_load(args.pinned_keys), now=now)
+    if grant["rollback"]["predecessor_correlation_id"] != release[
+            "correlation_id"]:
+        raise Blocked("grant-release-mismatch")
+    raw = _prepare("a12_install_prepare", _paths(
+        args, ("plan", "request", "registry", "owner_act", "staging",
+               "latch", "grant")) + ["--signed", str(args.approval)])
+    bundle = json.loads(raw.decode("ascii"))
+    summary = {"schema": REVERT_SCHEMA, "operation": "install-rollback",
+               "sha": _plan_sha(args.plan), "sequence": bundle["sequence"],
+               "operation_id": bundle["operation_id"],
+               "pins": bundle["install_pins"],
+               "release_payload_sha256": payload,
+               "predecessor_correlation_id": release["correlation_id"],
+               "successor_correlation_id": successor["correlation_id"]}
+    return _assemble(args, operation="install", raw=raw, summary=summary)[0]
+
+
+def _render(result):
+    lines = ["%s: %s" % (key, result[key]) for key in (
+        "operation", "sha", "sequence", "operation_id")]
+    lines.append("pins: " + json.dumps(result["pins"], sort_keys=True))
+    lines += ["bundle_sha256: " + result["bundle_sha256"],
+              "NEXT (%s):" % result["next_label"], "  " + result["next"]]
+    if "out" in result:
+        lines.append("written: %s/bundle.json, bundle.b64" % result["out"])
+    else:
+        lines += ["bundle:", result["bundle"], "bundle_b64:",
+                  result["bundle_b64"]]
+    return "\n".join(lines)
+
+
 # -- entry ------------------------------------------------------------------
 
 def _client(injected, args):
@@ -301,6 +501,26 @@ def _parser():
     plan.add_argument("--out", required=True,
                       help="new file for the unsigned record")
     plan.add_argument("--ambient-session", action="store_true")
+
+    deploy = sub.add_parser("deploy", help="offline stage/install bundle + "
+                            "the dispatch command (never executed)")
+    deploy.add_argument("--operation", choices=("stage", "install"),
+                        default="stage")
+    for name in ("plan", "approval", "grant", "staging", "fixture",
+                 "auxiliary", "migration-policy", "executor-package",
+                 "identity", "request", "registry", "owner-act", "latch"):
+        deploy.add_argument("--" + name)
+    deploy.add_argument("--out")
+    deploy.add_argument("--json", action="store_true")
+
+    revert = sub.add_parser("revert", help="verify a signed rollback release "
+                            "and assemble the rollback install bundle")
+    for name in ("host-recovery", "successor-pin", "release", "grant",
+                 "predecessor-plan", "predecessor-latch", "pinned-keys", "now",
+                 "plan", "approval", "staging", "request", "registry",
+                 "owner-act", "latch", "out"):
+        revert.add_argument("--" + name)
+    revert.add_argument("--json", action="store_true")
     return parser
 
 
@@ -311,6 +531,12 @@ def main(argv=None, *, github=None, closeout_client=None):
             result = _commit_rows(github or _public_github, args)
             print(json.dumps(result, sort_keys=True) if args.json
                   else _table(result))
+            return 0
+        if args.command in ("deploy", "revert"):
+            result = _deploy(args) if args.command == "deploy" else _revert(
+                args)
+            print(json.dumps(result, sort_keys=True) if args.json
+                  else _render(result))
             return 0
         client = _client(closeout_client, args)
         result = (_status(client, args) if args.command == "status"

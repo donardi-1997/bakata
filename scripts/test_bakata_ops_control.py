@@ -309,6 +309,313 @@ class RollbackPlanTests(unittest.TestCase):
         self.assertFalse(out.exists())
 
 
+def install_fixture(case):
+    """Reuse the install-prepare fixture (files in a temp dir, fake verify)."""
+    import test_a12_install_prepare as prep
+    base = prep.PrepareTests("test_missing_signed_approval")
+    base.setUp()
+    case.addCleanup(base.doCleanups)
+    return prep, base
+
+
+class DeployTests(unittest.TestCase):
+    def setUp(self):
+        self.prep, self.base = install_fixture(self)
+        self.out = self.base.root / "out"
+        self.base.write("grant", {"case_pin": self.prep.CASE})
+
+    def argv(self, *, omit=(), extra=()):
+        flags = {"plan": "plan", "approval": "signed", "grant": "grant",
+                 "staging": "staging", "request": "request",
+                 "registry": "registry", "owner-act": "owner-act",
+                 "latch": "latch"}
+        argv = ["deploy", "--operation", "install"]
+        for flag, name in flags.items():
+            if flag not in omit:
+                argv += ["--" + flag, str(self.base.path(name))]
+        return argv + ["--out", str(self.out), "--json"] + list(extra)
+
+    def reference(self):
+        code, _, err = self.base.run_cli()
+        self.assertEqual((code, err), (0, ""))
+        return self.base.output.read_bytes()
+
+    def test_install_happy_path_reuses_the_preparer_bundle(self):
+        expected = self.reference()
+        code, stdout, err = run(self.argv())
+        self.assertEqual((code, err), (0, ""))
+        summary = json.loads(stdout)
+        self.assertEqual((self.out / "bundle.json").read_bytes(), expected)
+        self.assertEqual(
+            (self.out / "bundle.b64").read_text("ascii").strip(),
+            __import__("base64").b64encode(expected).decode("ascii"))
+        self.assertEqual(summary["operation"], "install")
+        self.assertEqual(summary["sha"], "a" * 40)
+        self.assertEqual(summary["sequence"], self.base.op["sequence"])
+        self.assertEqual(summary["pins"], self.base.pins)
+        self.assertIs(summary["executed"], False)
+        self.assertIn("NOT EXECUTED", summary["next_label"])
+        self.assertTrue(summary["next"].startswith(
+            "python scripts/bakata_ops_pull_entry.py "))
+        self.assertIn("--operation install", summary["next"])
+        self.assertIn(str(self.out / "bundle.json"), summary["next"])
+
+    def test_without_out_prints_bundle_and_base64(self):
+        argv = [x for x in self.argv() if x not in ("--out", str(self.out))]
+        code, stdout, _ = run(argv)
+        summary = json.loads(stdout)
+        self.assertEqual(code, 0)
+        self.assertEqual(summary["bundle"] + "\n",
+                         self.reference().decode("ascii"))
+        self.assertFalse(self.out.exists())
+
+    def refused(self, reason, argv):
+        before = self.base.snapshot()
+        code, stdout, _ = run(argv)
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(stdout),
+                         {"reason": reason, "state": "blocked"})
+        self.assertEqual(self.base.snapshot(), before)
+        self.assertFalse(self.out.exists())
+
+    def test_missing_approval_is_refused_before_writing(self):
+        self.refused("approval-required", self.argv(omit=("approval",)))
+
+    def test_missing_grant_is_refused_before_writing(self):
+        self.refused("grant-required", self.argv(omit=("grant",)))
+
+    def test_plan_mismatch_is_refused_before_writing(self):
+        self.base.write("plan", self.prep.fixtures.plan(artifact_id=12))
+        self.refused("plan-pin-mismatch", self.argv())
+
+    def test_existing_out_files_are_never_overwritten(self):
+        self.out.mkdir()
+        (self.out / "bundle.json").write_text("keep", encoding="utf-8")
+        code, stdout, _ = run(self.argv())
+        self.assertEqual(code, 2)
+        self.assertEqual((self.out / "bundle.json").read_text("utf-8"), "keep")
+        self.assertFalse((self.out / "bundle.b64").exists())
+
+    def test_output_is_deterministic(self):
+        first = run(self.argv())
+        self.out = self.base.root / "out2"
+        second = run(self.argv())
+        self.assertEqual(first[0], second[0])
+        self.assertEqual(
+            (self.base.root / "out" / "bundle.json").read_bytes(),
+            (self.out / "bundle.json").read_bytes())
+        one, two = json.loads(first[1]), json.loads(second[1])
+        for key in ("out", "next"):
+            one.pop(key), two.pop(key)
+        self.assertEqual(one, two)
+
+    def test_no_s3_write_no_signing_no_dispatch(self):
+        import bakata_ops_pull_entry as entry
+        import owner_sign_host_approval as signer
+        forbidden = AssertionError("deploy must stay offline and unsigned")
+        with (mock.patch.object(control, "ReadOnlyClient",
+                                side_effect=forbidden) as client,
+              mock.patch.object(control.closeout, "closeout_session",
+                                side_effect=forbidden) as session,
+              mock.patch.object(entry, "boto3_session_factory",
+                                side_effect=forbidden) as aws,
+              mock.patch.object(entry, "execute_install",
+                                side_effect=forbidden) as send,
+              mock.patch.object(signer, "build_signed_approval",
+                                side_effect=forbidden) as sign,
+              mock.patch.object(signer.key_ceremony, "open_custody",
+                                side_effect=forbidden) as custody):
+            code, _, _ = run(self.argv())
+        self.assertEqual(code, 0)
+        for check in (client, session, aws, send, sign, custody):
+            check.assert_not_called()
+
+    def test_stage_uses_the_stage_preparer_and_requires_its_inputs(self):
+        import a12_stage_prepare
+        base = self.base
+        sub = self.prep.fixtures.SUB
+        seen = []
+
+        def fake_main(argv):
+            seen.append(list(argv))
+            out = Path(argv[argv.index("--output") + 1])
+            bundle = {"owner_act": {}, "signed_approval": {
+                "approval": {"owner_sub": sub}},
+                "staging": self.prep.fixtures.STAGING,
+                "operation_id": "d" * 64, "nonce": "e" * 64,
+                "host_epoch": 1, "sequence": 7,
+                "not_before": "x", "claim_before": "y"}
+            out.write_bytes(json.dumps(bundle, sort_keys=True).encode() + b"\n")
+            return 0
+        names = ("fixture", "auxiliary", "migration-policy",
+                 "executor-package", "identity")
+        argv = ["deploy", "--operation", "stage", "--plan",
+                str(base.path("plan")), "--approval", str(base.path("signed")),
+                "--staging", str(base.path("staging")), "--out", str(self.out),
+                "--json"]
+        for name in names:
+            argv += ["--" + name, str(base.path("latch"))]
+        with mock.patch.object(a12_stage_prepare, "main", fake_main):
+            code, stdout, err = run(argv)
+            self.assertEqual((code, err), (0, ""))
+            summary = json.loads(stdout)
+            self.assertEqual(summary["operation"], "stage")
+            self.assertEqual(summary["sequence"], 7)
+            self.assertEqual(summary["pins"], self.prep.fixtures.STAGING)
+            self.assertEqual(seen[0][0], "bundle")
+            self.assertIn("--operation stage", summary["next"])
+            self.assertIn("--owner-sub " + sub, summary["next"])
+            for name in names:
+                argv2 = list(argv)
+                i = argv2.index("--" + name)
+                del argv2[i:i + 2]
+                argv2[argv2.index(str(self.out))] = str(base.root / "o2")
+                code, stdout, _ = run(argv2)
+                self.assertEqual(code, 2, name)
+                self.assertEqual(json.loads(stdout)["reason"],
+                                 name + "-required")
+            code, stdout, _ = run(argv + ["--grant", str(base.path("grant"))])
+            self.assertEqual(json.loads(stdout)["reason"],
+                             "grant-not-applicable-to-stage")
+
+
+class RevertTests(unittest.TestCase):
+    def setUp(self):
+        self.prep, self.base = install_fixture(self)
+        self.rt = fixtures.RollbackReleaseTests(
+            "test_failed_install_is_released_for_exactly_one_rollback_request")
+        self.rt.setUp()
+        self.scenario = fixtures.Scenario(receipt_state="failed")
+        self.release, self.evidence, plan2, pin2 = self.rt.prepare(
+            self.scenario, recovery=self.rt.recovery(
+                self.scenario, host_id=self.prep.hp.HOST_ID))
+        self.pin = plan2["correlation_id"] + ":" + pin2["request_sha256"]
+        base = self.base
+        self.out = base.root / "out"
+        base.write("evidence", self.evidence)
+        base.write("release", self.release)
+        base.write("predecessor-plan", self.scenario.plan)
+        base.write("predecessor-latch",
+                   latch.DispatchLatch(self.scenario.fake).inspect())
+        base.write("pinned", self.rt.pinned())
+        base.write("grant", {"rollback": {
+            "predecessor_correlation_id": self.scenario.plan["correlation_id"],
+            "intake_version_id": "intake-version"}})
+        self.now = "2026-12-17T11:40:00+00:00"
+
+    def argv(self, *, omit=(), **overrides):
+        base = self.base
+        values = {"host-recovery": base.path("evidence"),
+                  "successor-pin": self.pin,
+                  "release": base.path("release"),
+                  "grant": base.path("grant"),
+                  "predecessor-plan": base.path("predecessor-plan"),
+                  "predecessor-latch": base.path("predecessor-latch"),
+                  "pinned-keys": base.path("pinned"), "now": self.now,
+                  "plan": base.path("plan"), "approval": base.path("signed"),
+                  "staging": base.path("staging"),
+                  "request": base.path("request"),
+                  "registry": base.path("registry"),
+                  "owner-act": base.path("owner-act"),
+                  "latch": base.path("latch"), "out": self.out}
+        values.update(overrides)
+        argv = ["revert"]
+        for flag, value in values.items():
+            if flag not in omit:
+                argv += ["--" + flag, str(value)]
+        return argv + ["--json"]
+
+    def refused(self, reason, argv):
+        before = self.base.snapshot()
+        code, stdout, _ = run(argv)
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(stdout),
+                         {"reason": reason, "state": "blocked"})
+        self.assertEqual(self.base.snapshot(), before)
+        self.assertFalse(self.out.exists())
+
+    def test_happy_path_verifies_the_release_and_assembles_the_bundle(self):
+        code, stdout, err = run(self.argv())
+        self.assertEqual((code, err), (0, ""))
+        summary = json.loads(stdout)
+        self.assertEqual(summary["operation"], "install-rollback")
+        self.assertEqual(summary["release_payload_sha256"],
+                         dual.payload_sha256(pull.rollback_payload(
+                             self.release)))
+        bundle = json.loads((self.out / "bundle.json").read_text("ascii"))
+        self.assertEqual(bundle["rollback"]["intake_version_id"],
+                         "intake-version")
+        self.assertIs(summary["executed"], False)
+        self.assertIn("NOT EXECUTED", summary["next_label"])
+        self.assertIn("--operation install", summary["next"])
+        self.assertTrue((self.out / "bundle.b64").exists())
+
+    def test_output_is_deterministic(self):
+        first = run(self.argv())
+        self.out = self.base.root / "out2"
+        second = run(self.argv(out=self.out))
+        self.assertEqual((first[0], second[0]), (0, 0))
+        self.assertEqual((self.base.root / "out/bundle.json").read_bytes(),
+                         (self.out / "bundle.json").read_bytes())
+
+    def test_unsigned_release_is_refused(self):
+        for key in ("owner_approval", "verifier_approval"):
+            release = dict(self.release)
+            del release[key]
+            self.base.write("release", release)
+            self.refused("release-not-signed", self.argv())
+
+    def test_missing_grant_is_refused(self):
+        self.refused("grant-required", self.argv(omit=("grant",)))
+        self.base.write("grant", {"rollback": {}})
+        self.refused("rollback-grant-required", self.argv())
+
+    def test_evidence_mismatch_is_refused(self):
+        evidence = dict(self.evidence, observer="operator-two")
+        self.base.write("evidence", evidence)
+        self.refused("release-mismatch", self.argv())
+        self.base.write("evidence", dict(self.evidence,
+                                         correlation_id="1" * 64))
+        self.refused("host-recovery-invalid", self.argv())
+
+    def test_successor_pin_mismatch_is_refused(self):
+        self.pin = "1" * 64 + ":" + self.pin.split(":")[1]
+        self.refused("release-mismatch", self.argv())
+        self.refused("successor-pin-invalid",
+                     self.argv(**{"successor-pin": "nonsense"}))
+
+    def test_wrong_keys_are_refused(self):
+        other = fixtures.RollbackReleaseTests(
+            "test_failed_install_is_released_for_exactly_one_rollback_request")
+        other.setUp()
+        self.base.write("pinned", other.pinned())
+        before = self.base.snapshot()
+        code, stdout, _ = run(self.argv())
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(stdout)["state"], "blocked")
+        self.assertEqual(self.base.snapshot(), before)
+        self.assertFalse(self.out.exists())
+
+    def test_no_s3_no_signing_no_dispatch(self):
+        import bakata_ops_pull_entry as entry
+        import owner_sign_host_approval as signer
+        forbidden = AssertionError("revert must stay offline and unsigned")
+        with (mock.patch.object(control, "ReadOnlyClient",
+                                side_effect=forbidden) as client,
+              mock.patch.object(control.closeout, "closeout_session",
+                                side_effect=forbidden) as session,
+              mock.patch.object(entry, "boto3_session_factory",
+                                side_effect=forbidden) as aws,
+              mock.patch.object(entry, "execute_install",
+                                side_effect=forbidden) as send,
+              mock.patch.object(signer, "build_signed_approval",
+                                side_effect=forbidden) as sign):
+            code, _, _ = run(self.argv())
+        self.assertEqual(code, 0)
+        for check in (client, session, aws, send, sign):
+            check.assert_not_called()
+
+
 class PreserveTests(unittest.TestCase):
     def test_recovery_status_cli_keeps_its_contract(self):
         import bakata_ops_recovery as recovery
