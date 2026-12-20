@@ -55,6 +55,6 @@ Evidencia retenida fuera de Git: `D:\Bakata-Evidence\a12-4-20261219-obs8\` (`mar
 
 Observación `host-health` del sandbox: `wordpress=unknown`, `database=unknown` (el sandbox no tiene Docker/WordPress); es evidencia honesta, no salud comercial.
 
-Residuales declarados (sin simulación de dos personas): `release.stage` por pull (A12-8), `release.install` por pull (requiere subvención de dos firmantes, Gen16), rollback pull con dos personas distintas, E-CLOSEOUT con observador distinto.
+Residuales declarados (sin simulación de dos personas): `release.stage` por pull (A12-8), `release.install` por pull (requiere subvención de dos firmantes, Gen16), rollback pull con dos personas distintas, E-CLOSEOUT con observador distinto. El propietario ratificó el 2026-12-20 firmar en dos capacidades el grant Gen16 (D-1, desviación declarada, no requisito cumplido); las demás puertas siguen pendientes.
 
 Hallazgo para PROD: la imagen del host trae boto3 1.34.46, sin `PutObject IfNoneMatch`; cualquier claim por pull falla ahí con `claim-not-owned` hasta aprovisionar un boto3 ≥ 1.35 (en el sandbox: boto3 1.43.72 aislado en `/opt/bakata-host-agent-deps-boto3-1.43.72`).
