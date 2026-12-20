@@ -34,6 +34,7 @@ class FakeEnv:
                                 "sha /root/.aws/credentials: OK")
         self.collector_rc = 0
         self.control_ready = True
+        self.timeouts = []
         self.selectors_ready = True
         self.masked_at = None
         self.sampler_error = None
@@ -84,7 +85,8 @@ class FakeEnv:
             out.write_text(json.dumps({"state": self.dispatch}))
         return ""
 
-    def local_result(self, argv):
+    def local_result(self, argv, timeout=None):
+        self.timeouts.append((argv[-1] if argv else None, timeout))
         if "await-selectors" in argv:
             kind, rc = "selectors", 0 if self.selectors_ready else 1
         elif "get-trail-status" in argv:
@@ -195,6 +197,26 @@ class WindowRunTests(unittest.TestCase):
             window.run(sign=self.sign(window.env, []))
         self.assertNotIn(run.MASK, window.env.host_scripts)
         self.assertNotIn("T_MASK", window.marks)
+
+    def test_control_failure_recovers_ssm_before_giving_up(self):
+        window, _ = self.window()
+        window.env.control_ready = False
+        with self.assertRaises(run.Stop):
+            window.run(sign=self.sign(window.env, []))
+        recover = [s for s in window.env.host_scripts
+                   if "systemctl start amazon-ssm-agent" in s and s is not run.RESTORE]
+        self.assertTrue(recover, "no best-effort SSM start after a failed control restart")
+        self.assertIn("unmask amazon-ssm-agent", recover[-1])
+        self.assertIn("CONTROL_RECOVERY", window.marks)
+        self.assertNotIn("T_MASK", window.marks)
+
+    def test_collector_and_local_calls_have_timeouts(self):
+        window, _ = self.window()
+        window.run(sign=self.sign(window.env, []))
+        collector = [t for arg, t in window.env.timeouts if arg == "--agent-state" or t]
+        self.assertTrue(any(t is not None and t >= 2400 for t in collector))
+        self.assertGreaterEqual(run.COLLECTOR_TIMEOUT, 2400)
+        self.assertEqual(run.LOCAL_TIMEOUT, 600)
 
     def test_unsettled_selectors_never_open(self):
         window, _ = self.window()

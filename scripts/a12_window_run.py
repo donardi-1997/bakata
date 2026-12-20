@@ -42,7 +42,9 @@ SIGN_OFFSET = 1100            # window start: signature allowed from here
 CLAIM_WAIT = 600
 LEAD_SECONDS = 780
 POST_SECONDS = 1200
-CONTROL_TIMEOUT = 60
+CONTROL_TIMEOUT = 90  # measured from the restart command returning
+LOCAL_TIMEOUT = 600
+COLLECTOR_TIMEOUT = 3000  # the collector itself waits up to 4 x 300 s between exports
 DELIVERY_GRACE = 300          # additional fixed wait after sampling, never moves T_COUNT
 UNITS = ("bakata-host-agent-signal@{i}.path", "bakata-host-agent-poller@{i}.service",
          "bakata-host-agent-executor@{i}.service",
@@ -164,9 +166,13 @@ class Env:
             env.pop(name, None)
         return env
 
-    def local_result(self, argv):
-        return subprocess.run(argv, cwd=ROOT, env=self._local_env(), check=False,
-                              capture_output=True)
+    def local_result(self, argv, timeout=LOCAL_TIMEOUT):
+        try:
+            return subprocess.run(argv, cwd=ROOT, env=self._local_env(), check=False,
+                                  capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # A hung local call must fail the evidence, never block the run.
+            return subprocess.CompletedProcess(argv, 124, b"", b"timeout")
 
     def local(self, argv, *, interactive=False, check=True):
         run = subprocess.run(argv, cwd=ROOT, env=self._local_env(), text=True, check=False,
@@ -278,17 +284,38 @@ class Window:
         if first is None or not a12.running(first):
             raise Stop("control-initial-sample-not-running")
         self.mark("T_CONTROL_RESTART")
-        env.host("timeout 25s systemctl restart amazon-ssm-agent\n", timeout=30)
-        deadline = opened + dt.timedelta(seconds=CONTROL_TIMEOUT)
-        while env.now() < deadline:
-            begun = env.now()
-            ready = sampler.sample(running_after=first["service"]["last_ping"])
-            if ready is not None and env.now() <= deadline:
-                sampler.start(first_at=begun)
-                self.wait_until(opened + dt.timedelta(seconds=self.lead_seconds))
-                return
-            env.sleep(2)
-        raise Stop("control-restart-readiness-timeout")
+        try:
+            env.host("timeout 25s systemctl restart amazon-ssm-agent\n", timeout=30)
+            deadline = env.now() + dt.timedelta(seconds=CONTROL_TIMEOUT)
+            while env.now() < deadline:
+                begun = env.now()
+                ready = sampler.sample(running_after=first["service"]["last_ping"])
+                if ready is not None and env.now() <= deadline:
+                    sampler.start(first_at=begun)
+                    self.wait_until(opened + dt.timedelta(seconds=self.lead_seconds))
+                    return
+                env.sleep(2)
+            raise Stop("control-restart-readiness-timeout")
+        except BaseException:
+            # Nothing is masked yet, but the restart may have left SSM stopped:
+            # best-effort start (retried), recorded, then the original error.
+            self.recover_ssm_before_mask()
+            raise
+
+    def recover_ssm_before_mask(self):
+        outcome = "unverified"
+        for _ in range(3):
+            try:
+                out = self.env.host(
+                    "systemctl unmask amazon-ssm-agent; systemctl start amazon-ssm-agent; "
+                    "sleep 2; echo ssm=$(systemctl is-active amazon-ssm-agent) "
+                    "$(systemctl is-enabled amazon-ssm-agent)\n", timeout=60)
+                if "ssm=active enabled" in out:
+                    outcome = "ssm active/enabled"
+                    break
+            except BaseException:  # noqa: BLE001 - keep trying, never mask the cause
+                self.env.sleep(2)
+        self.mark("CONTROL_RECOVERY", outcome)
 
     def collect_a12(self, sampler):
         env = self.env
@@ -324,8 +351,9 @@ class Window:
         (env.evidence / "cloudtrail-trail-status.json").write_bytes(status.stdout)
         if status.returncode:
             raise Stop("cloudtrail-trail-status-failed")
-        rc, result = a12.run_collector(env.evidence, t_mask=mask, t_close=close,
-                                       run=env.local_result)
+        rc, result = a12.run_collector(
+            env.evidence, t_mask=mask, t_close=close,
+            run=lambda argv: env.local_result(argv, timeout=COLLECTOR_TIMEOUT))
         passed = rc == 0 and result.get("verdict") == "PASS"
         self.mark("A12_6", {"verdict": "PASS" if passed else "FAIL",
                            "reason": result.get("reason"), "exit_code": rc})
