@@ -4363,6 +4363,29 @@ class StageHarnessTests(unittest.TestCase):
                 self.assertEqual(caught.exception.reason,
                                  "executor-package-invalid")
 
+    def test_checked_in_runtime_manifest_accepts_only_the_pinned_wrapper(self):
+        path = ROOT / "infra" / "ops-control" / "control-runtime-package-v1.json"
+        row = json.loads(path.read_text(encoding="utf-8"))
+        self.assertTrue(stage._valid_package(row))
+        wrapper = [entry for entry in row["files"]
+                   if entry["destination"] == stage.EXECUTOR_WRAPPER]
+        self.assertEqual(len(wrapper), 1)
+        for change in ({"mode": "0644"}, {"source": "infra/ops-control/other.sh"},
+                       {"destination": "/usr/local/sbin/other-release"}):
+            mutated = json.loads(json.dumps(row))
+            next(entry for entry in mutated["files"]
+                 if entry["destination"] == stage.EXECUTOR_WRAPPER).update(change)
+            with self.subTest(change=change):
+                self.assertFalse(stage._valid_package(mutated))
+        second = json.loads(json.dumps(row))
+        second["files"].append(dict(wrapper[0], destination="/usr/local/sbin/another",
+                                    source="infra/ops-control/another.sh"))
+        self.assertFalse(stage._valid_package(second))
+
+    def test_executor_wrapper_constant_matches_install_executable(self):
+        import host_agent_install as install
+        self.assertEqual(stage.EXECUTOR_WRAPPER, install.EXECUTABLE)
+
     def test_operations_gates_block_promotion(self):
         # Lock busy: no snapshot, no promotion, incoming cleaned up.
         harness = StageHarness(self)
