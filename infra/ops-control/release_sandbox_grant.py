@@ -39,14 +39,15 @@ def key_signer_id(fingerprint):
     return str(uuid.uuid5(uuid.NAMESPACE_OID, SCHEMA + ":" + fingerprint))
 
 
-def build_payload(*, target, operation, latch, intake_version_id):
+def build_payload(*, target, operation, latch, intake_version_id, resume=False):
     """Project the exact target, Host operation, and first reservation."""
     row = latch["row"]
     if (not target.sandbox or target.bucket == requests.BUCKET
             or operation["host_id"] != target.host_id
             or operation["type"] != "release.install"
             or type(row["generation"]) is not int or row["generation"] != 1
-            or row["phase"] != "reserved"):
+            or row["phase"] != ("send-intent" if resume else "reserved")
+            or "command_id" not in row or row["command_id"] is not None):
         raise Blocked("sandbox-grant-binding-mismatch")
     return dict(
         {key: operation[key] for key in OPERATION_FIELDS},
@@ -59,14 +60,25 @@ def build_payload(*, target, operation, latch, intake_version_id):
         deviation=DEVIATION)
 
 
-def verify(grant, *, target, operation, latch, intake_version_id, trust, now):
-    """Reuse single-approval validation twice; assert keys, not two people."""
+def verify(grant, *, target, operation, latch, intake_version_id, trust, now,
+           resume=False, latch_store=None):
+    """Verify both capabilities; resume requires a version-pinned current read."""
     from host_agent_ed25519 import control_pins_from_registry, verify_anchor
 
     if not grant_shape(grant):
         raise Blocked("sandbox-grant-unverified")
+    if resume:
+        from release_dispatch_latch import Blocked as LatchBlocked, DispatchLatch
+
+        try:
+            if (not isinstance(latch_store, DispatchLatch)
+                    or (latch_store.bucket, latch_store.owner) != (target.bucket, target.account)
+                    or latch_store.current_matches_version(latch["version_id"]) != latch):
+                raise ValueError
+        except (LatchBlocked, ValueError, TypeError, KeyError):
+            raise Blocked("sandbox-grant-binding-mismatch") from None
     expected = build_payload(target=target, operation=operation, latch=latch,
-                             intake_version_id=intake_version_id)
+                              intake_version_id=intake_version_id, resume=resume)
     if requests._canonical(grant["payload"]) != requests._canonical(expected):
         raise Blocked("sandbox-grant-binding-mismatch")
     try:

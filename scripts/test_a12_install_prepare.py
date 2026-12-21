@@ -92,7 +92,7 @@ class PrepareTests(unittest.TestCase):
     def write(self, name, row):
         self.path(name).write_text(json.dumps(row), encoding="utf-8")
 
-    def run_cli(self, *, omit=()):
+    def run_cli(self, *, omit=(), resume=False):
         import a12_install_prepare
 
         argv = []
@@ -101,6 +101,8 @@ class PrepareTests(unittest.TestCase):
             if name not in omit:
                 argv += ["--" + name, str(self.path(name))]
         argv += ["--output", str(self.output)]
+        if resume:
+            argv += ["--resume"]
         stdout, stderr = io.StringIO(), io.StringIO()
         with redirect_stdout(stdout), redirect_stderr(stderr):
             code = a12_install_prepare.main(argv)
@@ -115,7 +117,7 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertFalse(self.output.exists())
 
-    def check_bundle(self, grant):
+    def check_bundle(self, grant, **kwargs):
         expected = {
             "owner_act": self.act, "signed_approval": self.signed, "staging": self.staging,
             "install_pins": self.pins, "latch": self.latch, **grant,
@@ -126,7 +128,7 @@ class PrepareTests(unittest.TestCase):
         raw = text.encode("ascii")
         encoded = base64.b64encode(raw).decode("ascii")
         before = self.snapshot()
-        self.assertEqual(self.run_cli(), (0, text + encoded + "\n", ""))
+        self.assertEqual(self.run_cli(**kwargs), (0, text + encoded + "\n", ""))
         self.assertEqual(self.snapshot(), {**before, self.output.name: raw})
         self.assertEqual(entry.load_install_bundle(self.output), expected)
         return raw
@@ -164,10 +166,17 @@ class PrepareTests(unittest.TestCase):
         self.write("grant", grant)
         self.check_bundle(grant)
         self.assertTrue(entry.install_bundle_shape(entry.load_install_bundle(self.output)))
+        self.output = self.path("resume-output")
+        self.refused("install-latch-not-admissible", resume=True)
+        self.latch["row"]["phase"] = "send-intent"
+        self.latch["version_id"] = "current-send-intent"
+        self.write("latch", self.latch)
+        self.refused("install-latch-not-admissible")
+        self.check_bundle(grant, resume=True)
         self.output = self.path("wrong-target")
         payload["bucket"] = hp.PROD_BUCKET
         self.write("grant", grant)
-        self.refused("sandbox-grant-binding-mismatch")
+        self.refused("sandbox-grant-binding-mismatch", resume=True)
 
     def test_production_selected_is_refused(self):
         os.environ.pop(hp.TARGET_ENV)

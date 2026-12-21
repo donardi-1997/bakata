@@ -862,6 +862,20 @@ class HostPullDispatchTests(unittest.TestCase):
             self.dispatch(send=lambda payload: COMMAND)
         self.assertEqual(self.client.puts, [])
 
+    def test_resume_is_rejected_before_worker_validation_outside_sandbox_install(self):
+        before = self.client.version
+        calls = (lambda: self.dispatch(resume=True, slot=None),
+                 lambda: self.dispatch_install(resume=True, slot=None),
+                 lambda: hp.dispatch_host_observe(
+                     resume=True, slot=None, approval=None, profile="host-health", now=NOW,
+                     operation_id=OP, nonce=NONCE, host_epoch=1, sequence=1,
+                     not_before=START, claim_before=END, signed_approval=None,
+                     dispatch_input=True, bco_dispatch_enabled="true"))
+        for call in calls:
+            with self.assertRaisesRegex(hp.Rejected, "^resume-requires-sandbox-install$"):
+                call()
+        self.assertEqual((self.client.puts, self.client.version), ([], before))
+
     def test_dispatch_publishes_approval_then_ready_slot(self):
         receipt_row = self.dispatch()
         self.assertEqual(receipt_row["state"], "dispatched")

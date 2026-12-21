@@ -465,6 +465,38 @@ class ObserveEntryTests(EntryCase):
 
 
 class InstallEntryTests(EntryCase):
+    def test_resume_guard_precedes_output_and_worker_creation(self):
+        expected = '{"reason": "resume-requires-sandbox-install", "state": "blocked"}\n'
+        sandbox = hp.parse_sandbox_target(b"""{
+            "schema":"bakata-host-agent-sandbox-target-v1",
+            "account":"123456789012","bucket":"bakata-sbx-test-bucket",
+            "host_id":"bakata-sbx-test-host","role_suffix":"SbxTest",
+            "slot_writer_role_name":"bakata-sbx-test-slot",
+            "approval_publisher_role_name":"bakata-sbx-test-approval"
+        }""")
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "output"
+            argv = ["--resume", "--bundle", "not-read", "--plan", "not-read",
+                    "--owner-sub", "not-read", "--dispatch", "true",
+                    "--dispatch-enabled", "true", "--output", str(output)]
+            for target, flags in ((hp.TARGET, ["--operation", "install"]),
+                                  (sandbox, ["--operation", "stage"]),
+                                  (sandbox, ["--observe-profile", "host-health"]),
+                                  (sandbox, ["--operation", "sandbox-reserve",
+                                             "--run-id", "1", "--run-attempt", "1"])):
+                if "sandbox-reserve" in flags:
+                    attempt = argv[:3] + argv[5:]
+                else:
+                    attempt = argv
+                with self.subTest(flags=flags), mock.patch.object(hp, "TARGET", target):
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        self.assertEqual(entry.main(attempt + flags, session_factory=self.factory), 2)
+                    self.assertEqual((stdout.getvalue(), stderr.getvalue()), (expected, ""))
+                    self.assertFalse(output.exists())
+                    self.assertEqual((self.factory.requests, self.factory.clients, self.store.puts),
+                                     ([], [], []))
+
     def assert_install_blocked(self, summary, reason, *, puts_before):
         self.assertEqual((summary["state"], summary["reason"]),
                          ("blocked", reason))

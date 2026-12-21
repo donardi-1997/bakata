@@ -17,6 +17,11 @@ against the latch, requires the exact staged candidate and verifies the
 durable grant before the intent writer advances the reservation. ``stage`` is
 the default, so an invocation without ``--operation`` is unchanged.
 
+``--resume`` is sandbox install only. Supply a bundle with the exact current
+``send-intent`` latch snapshot; the same signed grant and approval must match
+the recorded intent. Resume never advances the latch. If the current anchor
+digest is independently pinned, pass it as ``--anchor-head-sha256``.
+
 ``--observe-profile`` selects the read-only observe operation whose whole
 parameter bag is ``{"profile": ...}``. It needs no plan and no staging; the
 target (production by default, or the explicitly selected sandbox) supplies
@@ -209,13 +214,15 @@ def execute_observe(*, profile, bundle, dispatch_input, bco_dispatch_enabled,
 def execute_install(*, plan, bundle, owner_sub, dispatch_input,
                     bco_dispatch_enabled, slot, approval, latch_writer,
                     coordinator, rollback_store, now, active_targets=(),
-                    send=None, sandbox_trust=None):
+                    send=None, sandbox_trust=None, resume=False,
+                    sandbox_head_sha256=None):
     """One ``release.install`` dispatcher call; the receipt is authoritative.
 
     The install bundle is re-checked here so a direct caller cannot bypass the
     loader. The dispatcher owns the latch reservation, staged-candidate and
     grant checks; this adapter only chooses the grant proof the bundle names.
     """
+    hp.sandbox_install_mode(resume, hp.RELEASE_INSTALL)
     if send is not None:
         raise hp.Rejected("ssm-not-allowed-on-host-pull")
     if not install_bundle_shape(bundle):
@@ -236,6 +243,9 @@ def execute_install(*, plan, bundle, owner_sub, dispatch_input,
         coordinator_arg = coordinator
         case_pin = bundle["case_pin"]
         rollback_grant = None
+    options = {"resume": True} if resume else {}
+    if sandbox_head_sha256 is not None:
+        options["sandbox_head_sha256"] = sandbox_head_sha256
     receipt = hp.dispatch_host_pull(
         plan=plan, owner_act=bundle["owner_act"], owner_sub=owner_sub,
         dispatch_input=dispatch_input, bco_dispatch_enabled=bco_dispatch_enabled,
@@ -249,7 +259,7 @@ def execute_install(*, plan, bundle, owner_sub, dispatch_input,
         install_pins=bundle["install_pins"], latch=bundle["latch"],
         coordinator=coordinator_arg, case_pin=case_pin,
         intent_writer=latch_writer, rollback_grant=rollback_grant,
-        sandbox_grant=bundle.get("sandbox_grant"), sandbox_trust=sandbox_trust)
+        sandbox_grant=bundle.get("sandbox_grant"), sandbox_trust=sandbox_trust, **options)
     if (receipt.get("schema") != hp.RECEIPT_SCHEMA
             or receipt.get("transport") != hp.DISPATCH_TRANSPORT
             or receipt.get("ssm_invoked") is not False
@@ -439,7 +449,7 @@ def _slot_session_policy():
     return _purpose_block(SLOT_BLOCK)[1]
 
 
-def boto3_session_factory():
+def boto3_session_factory(*, sandbox_install=False):
     """Assume one worker role per session; S3/STS only, never SSM."""
     import boto3
     sts = boto3.Session().client("sts")
@@ -465,7 +475,7 @@ def boto3_session_factory():
         session = boto3.Session(aws_access_key_id=credentials["AccessKeyId"],
                                 aws_secret_access_key=credentials["SecretAccessKey"],
                                 aws_session_token=credentials["SessionToken"])
-        if hp.TARGET.sandbox and name == "bco-pull-intent":
+        if hp.TARGET.sandbox and (sandbox_install or name == "bco-pull-intent"):
             return SingleAttemptSandboxSession(session)
         return session
     return factory
@@ -479,12 +489,16 @@ def _parse(argv):
     parser.add_argument("--operation", choices=("stage", "install", "sandbox-reserve"),
                         default="stage",
                         help="stage (default), install, or sandbox-only intake/reserve")
+    parser.add_argument("--resume", action="store_true",
+                        help="resume publication from the current sandbox install send-intent")
     parser.add_argument("--run-id", type=int, help="run ID for sandbox-reserve")
     parser.add_argument("--run-attempt", type=int, help="run attempt for sandbox-reserve")
     parser.add_argument("--registry", type=Path, help="public registry for sandbox grant")
     parser.add_argument("--anchor", type=Path, help="current signed sandbox registry anchor")
     parser.add_argument("--previous-anchor", type=Path,
                         help="previous anchor (required for a non-genesis anchor)")
+    parser.add_argument("--anchor-head-sha256",
+                        help="independently pinned SHA-256 of the current sandbox anchor")
     parser.add_argument("--owner-sub",
                         help="authenticated owner subject; required for stage/install")
     parser.add_argument("--observe-profile", choices=hp.OBSERVE_PROFILES,
@@ -508,6 +522,12 @@ def _parse(argv):
 
 def main(argv=None, *, session_factory=None, clock=None):
     args = _parse(sys.argv[1:] if argv is None else list(argv))
+    kind = hp.RELEASE_INSTALL if args.operation == "install" else args.operation
+    try:
+        hp.sandbox_install_mode(args.resume, kind)
+    except hp.Rejected as exc:
+        print(json.dumps({"state": "blocked", "reason": str(exc)}, sort_keys=True))
+        return EXIT_BLOCKED
     # Create-only output is claimed before any AWS call: a pre-existing file
     # must never be discovered after the slot was already written.
     try:
@@ -540,15 +560,18 @@ def _run(args, stream, session_factory, clock):
             sys.path.append(str(ROOT / "infra/host-agent"))
             trust = (args.registry.read_bytes(), args.anchor.read_bytes(),
                      args.previous_anchor.read_bytes() if args.previous_anchor else None)
-        elif any(path is not None for path in (args.registry, args.anchor, args.previous_anchor)):
+        elif any(path is not None for path in (args.registry, args.anchor, args.previous_anchor,
+                                                args.anchor_head_sha256)):
             raise Blocked("sandbox-grant-trust-not-applicable")
         dispatch_input = args.dispatch == "true"
         enabled = args.dispatch_enabled
         opted_in = dispatch_input and enabled == "true"
         if args.operation == "sandbox-reserve" and not opted_in:
             raise Blocked("dispatch-disabled")
+        sandbox_install = hp.TARGET.sandbox and args.operation == "install"
         if opted_in and session_factory is None:
-            session_factory = boto3_session_factory()
+            session_factory = (boto3_session_factory(sandbox_install=True) if sandbox_install
+                               else boto3_session_factory())
         now = clock() if clock is not None else dt.datetime.now(dt.timezone.utc)
         if args.operation != "sandbox-reserve":
             workers = build_workers(session_factory, enabled=opted_in)
@@ -565,12 +588,15 @@ def _run(args, stream, session_factory, clock):
                 dispatch_input=dispatch_input, bco_dispatch_enabled=enabled,
                 slot=workers.slot, approval=workers.approval, now=now)
         elif args.operation == "install":
+            options = {"resume": True} if args.resume else {}
+            if args.anchor_head_sha256 is not None:
+                options["sandbox_head_sha256"] = args.anchor_head_sha256
             receipt = execute_install(
                 plan=plan, bundle=bundle, owner_sub=args.owner_sub,
                 dispatch_input=dispatch_input, bco_dispatch_enabled=enabled,
                 slot=workers.slot, approval=workers.approval,
                 latch_writer=workers.latch, coordinator=workers.coordinator,
-                rollback_store=workers.rollback_store, now=now, sandbox_trust=trust)
+                rollback_store=workers.rollback_store, now=now, sandbox_trust=trust, **options)
         else:
             receipt = execute(plan=plan, bundle=bundle, owner_sub=args.owner_sub,
                               dispatch_input=dispatch_input,

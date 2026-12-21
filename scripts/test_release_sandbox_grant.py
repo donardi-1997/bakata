@@ -1,6 +1,7 @@
 """Offline sandbox first-install contract; only synthetic keys and fake S3."""
 import datetime as dt
 from contextlib import redirect_stderr, redirect_stdout
+from copy import deepcopy
 import hashlib
 import io
 import json
@@ -30,25 +31,36 @@ class S3(f.FakeS3):
         super().__init__()
         self.calls = []
         self.reject_intent = False
+        self.fault = None
+        self.ambiguous = None
 
     def get_object(self, **kw):
         self.calls.append(("get", kw))
+        if kw["Key"] == self.ambiguous:
+            raise TimeoutError("ambiguous read")
         return super().get_object(**kw)
 
     def put_object(self, **kw):
         self.calls.append(("put", kw))
         if self.reject_intent and kw["Key"] == latch.KEY:
             raise f._Conflict()
+        if self.fault and kw["Key"] == self.fault[0]:
+            _, lost = self.fault
+            self.fault = None
+            if not lost:
+                raise TimeoutError("write did not commit")
+            self.lose_next = True
         return super().put_object(**kw)
 
     def list_object_versions(self, **kw):
         self.calls.append(("list", kw))
-        self.assert_absent(kw["Prefix"])
-        return {"IsTruncated": False, "Prefix": kw["Prefix"]}
-
-    def assert_absent(self, prefix):
-        if any(key.startswith(prefix) for key in self.versions):
-            raise AssertionError("cannot prove absence")
+        versions = [{"Key": key, "VersionId": row["VersionId"], "ETag": row["ETag"],
+                     "IsLatest": index == 0}
+                    for key, rows in sorted(self.versions.items()) if key.startswith(kw["Prefix"])
+                    for index, row in enumerate(reversed(rows))]
+        limit = kw["MaxKeys"]
+        return {"IsTruncated": len(versions) > limit, "Prefix": kw["Prefix"],
+                **({"Versions": versions[:limit]} if versions else {})}
 
 
 class SandboxTests(unittest.TestCase):
@@ -119,8 +131,9 @@ class SandboxTests(unittest.TestCase):
     def bundle(self, operation, pins=None):
         act = f.owner_act(self.plan, operation)
         return dict(owner_act=act, staging=f.STAGING,
-                    signed_approval=e.signed_approval(
-                        operation, hp.build_approval(operation, act), install_pins=pins),
+                     signed_approval=e.signed_approval(
+                         operation, hp.build_approval(operation, act), install_pins=pins,
+                         private=self.keys["owner"] if pins else None),
                     **{key: operation[key] for key in
                        ("operation_id", "nonce", "host_epoch", "sequence",
                         "not_before", "claim_before")})
@@ -134,7 +147,8 @@ class SandboxTests(unittest.TestCase):
                           now + offset, e.ed.GENESIS)
         return registry, anchor, None
 
-    def proof(self, *, changes=None, purpose=None, repeated_key=False, repeated_id=False):
+    def proof(self, *, changes=None, purpose=None, repeated_key=False, repeated_id=False,
+              signed_at=f.NOW):
         import release_sandbox_grant as grant
         payload = grant.build_payload(target=TARGET, operation=self.install,
                                       latch=self.claim, intake_version_id=self.version)
@@ -148,7 +162,7 @@ class SandboxTests(unittest.TestCase):
                 private=self.keys[source], key_id=self.entries[source]["key_id"],
                 signer_id=grant.key_signer_id(
                     self.fingerprints["owner" if repeated_id else source]),
-                signed_at=f.NOW.isoformat())
+                signed_at=signed_at.isoformat())
         return dict(payload=payload, **approvals)
 
     def install_bundle(self, proof, extra=None):
@@ -160,12 +174,217 @@ class SandboxTests(unittest.TestCase):
         bundle.update(extra or {})
         return bundle
 
-    def install_with(self, proof, *, trust=None, writer=None, extra=None, now=f.NOW):
+    def install_with(self, proof, *, trust=None, writer=None, extra=None, now=f.NOW, **kwargs):
         return entry.execute_install(
             plan=self.plan, bundle=self.install_bundle(proof, extra),
             latch_writer=writer or self.work.latch,
             coordinator=None, rollback_store=None,
-            sandbox_trust=self.trust() if trust is None else trust, **self.dispatch_args(now=now))
+            sandbox_trust=self.trust() if trust is None else trust,
+            **self.dispatch_args(now=now), **kwargs)
+
+    def resume(self, proof, *, extra=None, **kwargs):
+        return self.install_with(proof, extra={"latch": self.work.latch.inspect(), **(extra or {})},
+                                 resume=True, **kwargs)
+
+    def published_approval(self):
+        return hp.approval_key(self.install["operation_id"])
+
+    def intent_key(self):
+        return "dispatch/pull-install-intents/" + self.claim["row"]["correlation_id"] + ".json"
+
+    def assert_reconcile(self, receipt, reason):
+        self.assertEqual((receipt["state"], receipt["reason"]),
+                         ("reconciliation-required", reason))
+
+    def exercise_interruption(self, stage, lost):
+        self.prepare()
+        proof = self.proof()
+        stage_delivery = self.work.slot.read()
+        approval = self.published_approval()
+        keys = [self.intent_key(), latch.KEY, approval, hp.SLOT_KEY]
+        self.s3.fault = (keys[stage], lost)
+        start = len(self.s3.calls)
+        self.assertEqual(self.install_with(proof)["state"], "reconciliation-required")
+        self.assertEqual([kw["Key"] for name, kw in self.s3.calls[start:] if name == "put"],
+                         keys[:stage + 1])
+        snapshot = self.work.latch.inspect()
+        if snapshot["row"]["phase"] == "reserved":
+            self.assert_no_write("install-latch-not-admissible", lambda: self.resume(proof))
+            start = len(self.s3.calls)
+            result = self.install_with(proof)
+            remaining = keys if stage == 0 and not lost else keys[1:]
+            self.assertEqual([kw["Key"] for name, kw in self.s3.calls[start:] if name == "put"],
+                             remaining)
+            snapshot = self.work.latch.inspect()
+        else:
+            start = len(self.s3.calls)
+            result = self.resume(proof)
+            first = max(2, stage + int(lost))
+            self.assertEqual([kw["Key"] for name, kw in self.s3.calls[start:] if name == "put"],
+                             keys[first:])
+        self.assertEqual(result["state"], "dispatched")
+        self.assertEqual(self.work.latch.inspect(), snapshot)
+        self.assertEqual(len(self.s3.versions[approval]), 1)
+        self.assertEqual(len(self.s3.versions[self.intent_key()]), 1)
+        intent = self.s3.current(self.intent_key())
+        frozen = json.loads(intent["raw"])
+        self.assertEqual(frozen["grant"], proof)
+        self.assertEqual(frozen["signed_approval"], self.install_bundle(proof)["signed_approval"])
+        self.assertEqual(frozen["stage"], {k: stage_delivery[k] for k in ("version_id", "sha256")})
+        self.assertEqual(frozen["reserved"], {k: self.claim[k] for k in ("version_id", "etag")})
+        self.assertEqual(intent["ChecksumSHA256"], api._checksum(intent["raw"]))
+        self.assertEqual(intent["VersionId"], result["install_intent_version_id"])
+        self.assertEqual(next(kw for kw in self.s3.puts if kw["Key"] == self.intent_key())[
+            "IfNoneMatch"], "*")
+        self.assertEqual(len(self.s3.versions[hp.SLOT_KEY]), 2)
+        self.assertEqual(self.work.slot.read()["row"]["approval"], result["approval"])
+        self.assertEqual(self.work.slot.read()["row"]["operation_id"], self.install["operation_id"])
+        start = len(self.s3.calls)
+        self.assertEqual(self.resume(proof), result)
+        self.assertNotIn("put", [name for name, _ in self.s3.calls[start:]])
+
+    def test_before_and_after_each_publication_write(self):
+        for stage in range(4):
+            for lost in (False, True):
+                with self.subTest(stage=stage, lost=lost):
+                    self.setUp()
+                    self.exercise_interruption(stage, lost)
+
+    def pause_at_send_intent(self):
+        self.prepare()
+        proof = self.proof()
+        self.s3.fault = (latch.KEY, True)
+        self.assert_reconcile(self.install_with(proof), "pull-intent-unverified")
+        return proof
+
+    def test_invalid_host_signature_cannot_freeze_intent(self):
+        self.prepare()
+        proof = self.proof()
+        wrapper = self.install_bundle(proof)["signed_approval"]
+        wrapper["owner_act"]["signature_ed25519"] = "A" * 86
+        self.assert_no_write("sandbox-host-approval-unverified", lambda: self.install_with(
+            proof, extra={"signed_approval": wrapper}))
+
+    def test_resume_rejects_changed_inputs_and_expired_or_superseded_trust(self):
+        proof = self.pause_at_send_intent()
+        self.assert_no_write("pull-reservation-latch-mismatch", lambda: self.resume(
+            proof, extra={"latch": dict(self.work.latch.inspect(), version_id="foreign")}))
+        self.assert_no_write("operation-window-not-current", lambda: self.resume(
+            proof, now=f.END + dt.timedelta(seconds=1)))
+        self.assert_no_write("sandbox-anchor-head-mismatch", lambda: self.resume(
+            proof, sandbox_head_sha256="a" * 64))
+        self.assert_no_write("signed-approval-binding-mismatch", lambda: self.resume(
+            proof, extra={"nonce": f.NONCE}))
+        wrapper = deepcopy(self.install_bundle(proof)["signed_approval"])
+        wrapper["owner_act"]["signature_ed25519"] = "A" * 86
+        self.assert_no_write("sandbox-install-intent-conflict", lambda: self.resume(
+            proof, extra={"signed_approval": wrapper}))
+        from release_sandbox_grant import Blocked, verify
+        now = f.NOW + dt.timedelta(seconds=1)
+        altered = self.proof(signed_at=now)
+        context = dict(target=TARGET, operation=self.install, latch=self.work.latch.inspect(),
+                       intake_version_id=self.version, trust=self.trust(), now=now.isoformat())
+        self.assertEqual(verify(altered, resume=True, latch_store=self.work.latch,
+                                **context)["payload_sha256"],
+                         verify(proof, resume=True, latch_store=self.work.latch,
+                                **context)["payload_sha256"])
+        with self.assertRaisesRegex(Blocked, "^sandbox-grant-binding-mismatch$"):
+            verify(proof, **context)
+        with self.assertRaisesRegex(Blocked, "^sandbox-grant-binding-mismatch$"):
+            verify(proof, resume=True, **context)
+        self.assert_no_write("sandbox-install-intent-conflict", lambda: self.resume(altered, now=now))
+        for name, value in (("bucket", hp.PROD_BUCKET), ("account", "999999999999"),
+                            ("host_id", hp.PROD_HOST_ID)):
+            self.assert_no_write("sandbox-install-intent-conflict", lambda: self.resume(
+                self.proof(changes={name: value})))
+        self.assert_no_write("sandbox-storage-target-mismatch", lambda: self.resume(
+            proof, writer=latch.DispatchLatch(self.s3, bucket="other-sandbox", owner=TARGET.account)))
+
+    def test_resume_requires_intent_and_exact_latch_successor(self):
+        self.prepare()
+        proof = self.proof()
+        self.work.latch.advance(self.claim, "send-intent", now=f.NOW)
+        before = len(self.s3.calls)
+        current = self.work.latch.inspect()
+        receipt = self.resume(proof)
+        self.assert_reconcile(receipt, "sandbox-install-intent-missing")
+        self.assertEqual(receipt["latch_version_id"], current["version_id"])
+        self.assertEqual(self.work.latch.inspect(), current)
+        self.assertNotIn("put", [name for name, _ in self.s3.calls[before:]])
+        self.work.latch.advance(self.work.latch.inspect(), "command-recorded", now=f.NOW,
+                                command_id="11111111-1111-4111-8111-111111111111")
+        self.assert_no_write("install-latch-not-admissible", lambda: self.resume(proof))
+
+    def test_resume_rejects_copied_latch_and_replaced_stage_versions(self):
+        proof = self.pause_at_send_intent()
+        stage = self.s3.current(hp.SLOT_KEY)
+        self.s3.seed(hp.SLOT_KEY, stage["raw"])
+        self.assert_no_write("sandbox-install-stage-mismatch", lambda: self.resume(proof))
+        self.s3.seed(latch.KEY, self.s3.current(latch.KEY)["raw"])
+        self.assert_no_write("sandbox-install-latch-lineage-unverified", lambda: self.resume(proof))
+
+    def test_resume_refuses_claim_or_ambiguous_read_before_latch_transition(self):
+        proof = self.pause_at_send_intent()
+        key = e.slot.claim_key(TARGET.host_id, f.INSTALL_OP)
+        self.s3.ambiguous = key
+        self.assert_no_write("sandbox-install-claim-unverified", lambda: self.resume(proof))
+        self.s3.ambiguous = None
+        result = self.resume(proof)
+        self.assertEqual(result["state"], "dispatched")
+        self.s3.seed(key, b"{}")
+        self.assertEqual(self.work.latch.inspect()["row"]["phase"], "send-intent")
+        self.assert_no_write("sandbox-install-already-claimed", lambda: self.resume(proof))
+
+    def test_claim_before_any_publication_and_ambiguous_intent_refuse_without_writes(self):
+        proof = self.pause_at_send_intent()
+        self.s3.ambiguous = self.intent_key()
+        self.assert_no_write("sandbox-install-intent-read-unverified", lambda: self.resume(proof))
+        self.s3.ambiguous = None
+        key = e.slot.claim_key(TARGET.host_id, f.INSTALL_OP)
+        self.s3.seed(key, b"{}")
+        self.assert_no_write("sandbox-install-already-claimed", lambda: self.resume(proof))
+        self.assertIsNone(self.s3.current(self.published_approval()))
+
+    def test_resume_refuses_malformed_stored_intent_without_writes(self):
+        proof = self.pause_at_send_intent()
+        key = self.intent_key()
+        canonical = self.s3.current(key)["raw"]
+        valid = json.loads(canonical)
+        missing_stage = {name: value for name, value in valid.items() if name != "stage"}
+        cases = (
+            ("extra field", api._canonical(dict(valid, extra=True))),
+            ("missing stage pin", api._canonical(missing_stage)),
+            ("pretty printed with matching checksum", json.dumps(valid, indent=2).encode("ascii")),
+            ("canonical with incorrect checksum", canonical),
+        )
+        for name, raw in cases:
+            with self.subTest(name=name):
+                stored = self.s3.seed(key, raw)
+                if name == "canonical with incorrect checksum":
+                    stored["ChecksumSHA256"] = api._checksum(canonical + b"\n")
+                self.assert_no_write("sandbox-install-intent-read-unverified",
+                                     lambda: self.resume(proof))
+
+    def test_resume_refuses_conflicting_approval_and_wrong_ready_approval_version(self):
+        proof = self.pause_at_send_intent()
+        self.assertEqual(self.resume(proof)["state"], "dispatched")
+        key = self.published_approval()
+        raw = self.s3.current(key)["raw"]
+        self.s3.seed(key, raw)
+        self.assert_no_write("sandbox-install-ready-mismatch", lambda: self.resume(proof))
+        changed = json.loads(raw)
+        changed["owner_act"]["signature_ed25519"] = "A" * 86
+        self.s3.seed(key, api._canonical(changed))
+        self.assert_no_write("approval-conflict", lambda: self.resume(proof))
+
+    def test_resume_does_not_certify_ready_from_a_different_stage_delivery(self):
+        proof = self.pause_at_send_intent()
+        stage = self.s3.current(hp.SLOT_KEY)
+        self.assertEqual(self.resume(proof)["state"], "dispatched")
+        ready = self.s3.current(hp.SLOT_KEY)
+        self.s3.seed(hp.SLOT_KEY, stage["raw"])
+        self.s3.seed(hp.SLOT_KEY, ready["raw"])
+        self.assert_no_write("sandbox-install-stage-mismatch", lambda: self.resume(proof))
 
     def cli(self, root, operation, bundle, extras=(), *, output="output", dispatch="true"):
         data, plan, destination = (root / name for name in ("input", "plan", output))
@@ -321,9 +540,9 @@ class SandboxTests(unittest.TestCase):
         result = self.install_with(self.proof())
         self.assertEqual((result["state"], result["reason"]),
                          ("reconciliation-required", "pull-intent-unverified"))
-        self.assertEqual(self.s3.version, before)
+        self.assertEqual(self.s3.version, before + 1)
         self.assertEqual([kw["Key"] for name, kw in self.s3.calls[first:] if name == "put"],
-                         [latch.KEY])
+                         [self.intent_key(), latch.KEY])
 
     def test_cli_reserve_and_anchored_install(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -365,6 +584,13 @@ class SandboxTests(unittest.TestCase):
                 "correlation_id": reserve["correlation_id"], "operation_id": f.INSTALL_OP
             }, sort_keys=True) + "\n", ""))
             self.assertFalse(result["sandbox_grant"]["independence_asserted"])
+            before = len(self.s3.calls)
+            bundle["latch"] = self.work.latch.inspect()
+            args = opts + ("--previous-anchor", str(root / "previous"), "--resume",
+                           "--anchor-head-sha256", hashlib.sha256(anchor).hexdigest())
+            self.assertEqual(self.cli(root, "install", bundle, args, output="resume"),
+                             (code, out, err, result))
+            self.assertNotIn("put", [name for name, _ in self.s3.calls[before:]])
 
 
 if __name__ == "__main__":

@@ -838,7 +838,7 @@ def install_approval_pins(pins):
     return pins
 
 
-def _install_reservation(latch, pins, correlation_id):
+def _install_reservation(latch, pins, correlation_id, *, resume=False):
     """The signed install pins must be exactly the latch reservation.
 
     The Host re-reads the latch under its lock and refuses an approval whose
@@ -865,7 +865,7 @@ def _install_reservation(latch, pins, correlation_id):
                 "latch_nonce": row["nonce"],
                 "reserve_pins": [row["request_sha256"]]}:
         raise Rejected("install-latch-pin-mismatch")
-    if (row.get("phase") != "reserved" or "command_id" not in row
+    if (row.get("phase") != ("send-intent" if resume else "reserved") or "command_id" not in row
             or row["command_id"] is not None
             or not _matches(latch["etag"], ETAG)):
         raise Rejected("install-latch-not-admissible")
@@ -886,44 +886,63 @@ def _verify_intake(store, *, row, version_id, operation):
         raise Rejected("pull-reservation-intake-mismatch")
 
 
+def _sandbox_latch(writer, supplied, *, resume):
+    if (not isinstance(writer, dispatch_latch.DispatchLatch)
+            or (writer.bucket, writer.owner) != (TARGET.bucket, TARGET.account)
+            or writer.bucket == PROD_BUCKET):
+        raise Rejected("sandbox-storage-target-mismatch")
+    try:
+        current = (writer.current_matches_version(supplied["version_id"])
+                   if resume else writer.inspect())
+    except dispatch_latch.Blocked:
+        raise Rejected("pull-reservation-latch-mismatch") from None
+    if current != supplied:
+        raise Rejected("pull-reservation-latch-mismatch")
+    return current
+
+
+def _verify_sandbox_install(grant, signed, *, operation, latch, writer, stamp,
+                            trust, head_sha256, resume):
+    from host_agent_owner_approval import verify as verify_host_approval
+    from release_sandbox_grant import Blocked as SandboxGrantBlocked, verify
+
+    try:
+        intake_version = _opaque(grant["payload"]["intake_version_id"])
+        _verify_intake(writer, row=latch["row"],
+                       version_id=intake_version, operation=operation)
+    except Rejected:
+        raise
+    except (dispatch_latch.Blocked, ValueError, KeyError, TypeError):
+        raise Rejected("sandbox-grant-binding-mismatch") from None
+    if head_sha256 is not None and (
+            not _matches(head_sha256, requests.CID)
+            or type(trust) not in (tuple, list) or len(trust) != 3
+            or type(trust[1]) is not bytes or _digest(trust[1]) != head_sha256):
+        raise Rejected("sandbox-anchor-head-mismatch")
+    try:
+        evidence = verify(grant, target=TARGET, operation=operation, latch=latch,
+                          intake_version_id=intake_version, trust=trust, now=_time(stamp),
+                          resume=resume, latch_store=writer)
+    except SandboxGrantBlocked as exc:
+        raise Rejected(str(exc)) from None
+    try:
+        verify_host_approval(
+            requests._canonical(signed), operation,
+            destination="s3://" + BUCKET + "/" + approval_key(operation["operation_id"]),
+            load_keys=lambda: trust[0], now=lambda: stamp)
+    except (ValueError, RuntimeError, TypeError):
+        raise Rejected("sandbox-host-approval-unverified") from None
+    return evidence
+
+
 def _require_pull_grant(coordinator, case_pin, *, latch, operation, now,
-                        rollback_grant=None, sandbox_grant=None,
-                        sandbox_trust=None, intent_writer=None):
+                        rollback_grant=None):
     """Reopen the durable, dual-signed Gen16 grant and bind it to the current L16.
 
     Latch v1 has no transport. A reserved row or an owner-signed install
     approval alone does not authorize Control to advance it on the pull lane.
     A rollback instead reopens the independently pinned predecessor release.
     """
-    if TARGET.sandbox:
-        if sandbox_grant is None:
-            raise Rejected("pull-reservation-proof-required")
-        if any(item is not None for item in (coordinator, case_pin, rollback_grant)):
-            raise Rejected("pull-reservation-proof-ambiguous")
-        if (not isinstance(intent_writer, dispatch_latch.DispatchLatch)
-                or (intent_writer.bucket, intent_writer.owner) != (TARGET.bucket, TARGET.account)
-                or intent_writer.bucket == PROD_BUCKET):
-            raise Rejected("sandbox-storage-target-mismatch")
-        from release_sandbox_grant import Blocked as SandboxGrantBlocked, verify
-
-        try:
-            if intent_writer.inspect() != latch:
-                raise Rejected("pull-reservation-latch-mismatch")
-            intake_version = _opaque(sandbox_grant["payload"]["intake_version_id"])
-            _verify_intake(intent_writer, row=latch["row"],
-                           version_id=intake_version, operation=operation)
-        except Rejected:
-            raise
-        except (dispatch_latch.Blocked, ValueError, KeyError, TypeError):
-            # A differently pinned VersionId is also a failed signed binding.
-            raise Rejected("sandbox-grant-binding-mismatch") from None
-        try:
-            return verify(sandbox_grant, target=TARGET, operation=operation, latch=latch,
-                          intake_version_id=intake_version, trust=sandbox_trust, now=now)
-        except SandboxGrantBlocked as exc:
-            raise Rejected(str(exc)) from None
-    if sandbox_grant is not None:
-        raise Rejected("invalid-bundle")
     if rollback_grant is not None:
         if coordinator is not None or case_pin is not None:
             raise Rejected("pull-reservation-proof-ambiguous")
@@ -1460,6 +1479,142 @@ def install_binding(previous, operation):
                     for name in CANDIDATE_PARAMETERS))
 
 
+def _dispatch_sandbox_install(*, plan, core, signed, inner, stamp, grant, trust,
+                              head_sha256, supplied_latch, install_pins, writer,
+                              slot, approval, resume):
+    from host_agent_slot import claim_key
+
+    operation_id = core["operation_id"]
+    cid = core["parameters"]["correlation_id"]
+    _install_reservation(supplied_latch, install_pins, cid, resume=resume)
+    current = _sandbox_latch(writer, supplied_latch, resume=resume)
+    if _approval_document(signed, core, install_pins=install_pins) != inner:
+        raise Rejected("signed-approval-binding-mismatch")
+
+    def receipt(state, *, reason=None, pin=None, delivery=None, intent=None):
+        result = _receipt(
+            state, now=stamp, plan=plan,
+            operation=delivery["row"] if delivery else core, approval=pin,
+            slot=slot_summary(delivery) if delivery else None,
+            delivery=delivery_binding(delivery) if delivery else None,
+            reason=reason, target="sandbox",
+            concurrency=_concurrency("production", "acquired"))
+        result["latch_version_id"] = current["version_id"]
+        if intent is not None:
+            result["install_intent_version_id"] = intent["version_id"]
+        return result
+
+    intent = writer.read_sandbox_pull_intent(cid)
+    if resume and intent is None:
+        return receipt("reconciliation-required", reason="sandbox-install-intent-missing")
+    frozen = intent["row"] if intent is not None else None
+    if frozen is not None:
+        if any(requests._canonical(frozen[name]) != requests._canonical(supplied)
+               for name, supplied in (("grant", grant), ("signed_approval", signed))):
+            raise Rejected("sandbox-install-intent-conflict")
+        if dt.datetime.fromisoformat(frozen["advance_at"]) > stamp:
+            raise Rejected("sandbox-install-intent-clock-regressed")
+        if resume:
+            writer.verify_sandbox_pull_successor(current, frozen)
+
+    evidence = _verify_sandbox_install(
+        grant, signed, operation=core, latch=current, writer=writer, stamp=stamp,
+        trust=trust, head_sha256=head_sha256, resume=resume)
+    key = claim_key(TARGET.host_id, operation_id)
+    writer.prove_sandbox_install_unclaimed(key)
+    previous = slot.read()
+    stage_matches = install_binding(previous, core)
+    is_install = (previous is not None and previous["state"] == "ready"
+                  and previous["row"]["type"] == RELEASE_INSTALL)
+    if not resume and not stage_matches:
+        return _receipt("blocked", now=stamp, reason="install-requires-staged-candidate",
+                        concurrency=_concurrency("production", "not-acquired"))
+    if stage_matches:
+        if not _newer(core, previous["row"]):
+            raise Rejected("stale-slot-identity")
+        candidate = {
+            "schema": dispatch_latch.PULL_INTENT_SCHEMA,
+            "reserved": (frozen["reserved"] if resume else
+                         {name: current[name] for name in ("version_id", "etag")}),
+            "stage": {name: previous[name] for name in ("version_id", "sha256")},
+            "advance_at": frozen["advance_at"] if intent is not None else _time(stamp),
+            "grant": grant, "signed_approval": signed,
+        }
+        if intent is not None and requests._canonical(frozen) != requests._canonical(candidate):
+            raise Rejected("sandbox-install-stage-mismatch")
+    elif not is_install:
+        raise Rejected("sandbox-install-stage-mismatch")
+
+    # Observe the current approval before any PUT. The ready row must point to
+    # this exact version, not merely to identical approval bytes.
+    existing = approval.read(operation_id)
+    pin = None
+    if existing is not None:
+        if requests._canonical(existing["row"]) != requests._canonical(signed):
+            raise Rejected("approval-conflict")
+        pin = {name: existing[name] for name in ("version_id", "sha256")}
+    if is_install and (pin is None or previous["row"] != dict(core, approval=pin)):
+        raise Rejected("sandbox-install-ready-mismatch")
+    if is_install:
+        try:
+            # The prior object's immutable VersionId is the exact delivery
+            # whose bytes were checked and digested before freezing intent.
+            dispatch_latch.require_current_version_pair(
+                slot.client, bucket=BUCKET, owner=ACCOUNT, key=SLOT_KEY,
+                current=previous, prior=frozen["stage"])
+        except Exception:
+            raise Rejected("sandbox-install-stage-mismatch") from None
+
+    try:
+        if not resume:
+            if slot.read() != previous:
+                raise Rejected("sandbox-install-stage-mismatch")
+            writer.prove_sandbox_install_unclaimed(key)
+            if intent is None:
+                intent = writer.create_sandbox_pull_intent(cid, candidate)
+            try:
+                current = writer.advance(current, "send-intent",
+                                         now=dt.datetime.fromisoformat(intent["row"]["advance_at"]))
+            except dispatch_latch.Blocked:
+                raise Blocked("pull-intent-unverified") from None
+            writer.verify_sandbox_pull_successor(current, intent["row"])
+        # Bracket publication with current-latch and claim checks. A Host
+        # claim precedes the local CID burn and latch promotion.
+        _sandbox_latch(writer, current, resume=resume)
+        writer.prove_sandbox_install_unclaimed(key)
+        if pin is None:
+            pin = approval.publish(signed, operation_id=operation_id)
+        approval.verify(pin, operation_id=operation_id, operation=core,
+                        install_pins=install_pins)
+        if is_install:
+            if slot.read() != previous:
+                raise Blocked("pull-slot-after-intent-unverified")
+            delivery = previous
+        else:
+            _sandbox_latch(writer, current, resume=resume)
+            writer.prove_sandbox_install_unclaimed(key)
+            if slot.read() != previous:
+                raise Blocked("pull-slot-after-intent-unverified")
+            delivery = slot.write_ready(dict(core, approval=pin), previous=previous)
+    except (Blocked, dispatch_latch.Blocked) as exc:
+        reason = str(exc)
+        if reason not in ("pull-intent-unverified", "sandbox-install-intent-write-unverified",
+                          "sandbox-install-latch-lineage-unverified",
+                          "sandbox-install-already-claimed", "sandbox-install-claim-unverified"):
+            reason = "pull-slot-after-intent-unverified"
+        result = receipt("reconciliation-required", reason=reason, pin=pin, intent=intent)
+    else:
+        result = receipt("dispatched", pin=pin, delivery=delivery, intent=intent)
+    return dict(result, sandbox_grant=evidence)
+
+
+def sandbox_install_mode(resume, operation_type):
+    if type(resume) is not bool or (resume and (
+            not TARGET.sandbox or TARGET.bucket == PROD_BUCKET
+            or operation_type != RELEASE_INSTALL)):
+        raise Rejected("resume-requires-sandbox-install")
+
+
 def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
                        bco_dispatch_enabled, slot, approval, now,
                        operation_id, nonce, host_epoch, sequence,
@@ -1468,7 +1623,7 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
                        operation_type=RELEASE_STAGE, install_pins=None,
                        latch=None, coordinator=None, case_pin=None,
                        intent_writer=None, rollback_grant=None, sandbox_grant=None,
-                       sandbox_trust=None):
+                        sandbox_trust=None, resume=False, sandbox_head_sha256=None):
     """Publish the owner approval, then project the ready operation.
 
     Double opt-in is mandatory and negative by default: ``dispatch_input``
@@ -1477,7 +1632,8 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
     branch can never invoke SSM. A lost CAS returns a
     ``reconciliation-required`` receipt and is never retried here.
     The external owner signs the exact projected approval; the worker only
-    checks its binding and publishes it. The Host owns signature verification.
+    checks its binding and publishes it. In the sandbox first-install lane,
+    Control also verifies the Host signature before durably freezing intent.
     Install requires explicit pins from the verified latch reservation:
     its ``generation``, ``nonce`` and single ``request_sha256`` digest, plus
     the latch claim (``DispatchLatch.inspect()``) they must equal and whose
@@ -1485,12 +1641,17 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
     extraordinary host-pull grant, or the dual-signed rollback release of the
     predecessor, before the dedicated writer CASes the current reservation to
     send-intent. The Host requires that phase. If the slot write is then
-    unverified, retain intent and use the separately fenced recovery procedure.
+    unverified, retain intent. Only sandbox install may explicitly resume
+    publication from a verified send-intent for that exact frozen attempt.
     """
+    sandbox_install_mode(resume, operation_type)
     if send is not None:
         raise Rejected("ssm-not-allowed-on-host-pull")
     if sandbox_grant is not None and (not TARGET.sandbox or operation_type != RELEASE_INSTALL):
         raise Rejected("invalid-bundle")
+    if sandbox_head_sha256 is not None and (
+            not TARGET.sandbox or operation_type != RELEASE_INSTALL):
+        raise Rejected("sandbox-grant-trust-not-applicable")
     if not isinstance(slot, SlotProjection) \
             or not isinstance(approval, OwnerApprovalPublisher):
         raise Rejected("invalid-worker")
@@ -1518,13 +1679,16 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
     if (type(signed_approval) is not dict
             or signed_approval.get("schema") != SIGNED_APPROVAL_SCHEMA):
         raise Rejected("signed-approval-required")
-    sandbox_evidence = None
     if operation_type == RELEASE_INSTALL and TARGET.sandbox:
-        _install_reservation(latch, install_pins, parameters["correlation_id"])
-        sandbox_evidence = _require_pull_grant(
-            coordinator, case_pin, latch=latch, operation=core, now=_time(stamp),
-            rollback_grant=rollback_grant, sandbox_grant=sandbox_grant,
-            sandbox_trust=sandbox_trust, intent_writer=intent_writer)
+        if sandbox_grant is None:
+            raise Rejected("pull-reservation-proof-required")
+        if any(item is not None for item in (coordinator, case_pin, rollback_grant)):
+            raise Rejected("pull-reservation-proof-ambiguous")
+        return _dispatch_sandbox_install(
+            plan=plan, core=core, signed=signed_approval, inner=inner, stamp=stamp,
+            grant=sandbox_grant, trust=sandbox_trust, head_sha256=sandbox_head_sha256,
+            supplied_latch=latch, install_pins=install_pins, writer=intent_writer,
+            slot=slot, approval=approval, resume=resume)
     if operation_type == RELEASE_INSTALL:
         previous = slot.read()
         # Keep the precondition receipt stable: install needs both the
@@ -1551,12 +1715,6 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
     ready = None
     intent_written = False
     try:
-        if sandbox_evidence is not None:
-            try:
-                intent_writer.advance(latch, "send-intent", now=stamp)
-            except dispatch_latch.Blocked:
-                raise Blocked("pull-intent-unverified") from None
-            intent_written = True
         pin = approval.publish(signed_approval, operation_id=operation_id)
         approval.verify(pin, operation_id=operation_id, operation=core,
                         install_pins=install_pins)
@@ -1564,7 +1722,7 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
             operation_type, parameters, operation_id=operation_id, nonce=nonce,
             host_epoch=host_epoch, sequence=sequence, not_before=not_before,
             claim_before=claim_before, approval=pin)
-        if operation_type == RELEASE_INSTALL and sandbox_evidence is None:
+        if operation_type == RELEASE_INSTALL:
             try:
                 intent_writer.advance(latch, "send-intent", now=stamp)
             except dispatch_latch.Blocked:
@@ -1582,15 +1740,13 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
                           approval=pin, slot=slot_summary(claim),
                           delivery=delivery_binding(claim),
                           concurrency=_concurrency("production", "acquired"))
-    if sandbox_evidence is not None:
-        result.update(target="sandbox", sandbox_grant=sandbox_evidence)
     return result
 
 
 def dispatch_host_observe(*, profile, slot, approval, now, operation_id, nonce,
                           host_epoch, sequence, not_before, claim_before,
                           signed_approval, dispatch_input, bco_dispatch_enabled,
-                          active_targets=(), send=None):
+                          active_targets=(), send=None, resume=False):
     """Project one read-only ``observe`` operation onto the pull slot.
 
     There is no plan, no staging, no latch and no SSM sender: the parameter
@@ -1598,6 +1754,7 @@ def dispatch_host_observe(*, profile, slot, approval, now, operation_id, nonce,
     approval and the conditional slot CAS. ``send`` exists only to be
     rejected, exactly like :func:`dispatch_host_pull`.
     """
+    sandbox_install_mode(resume, "observe")
     if send is not None:
         raise Rejected("ssm-not-allowed-on-host-pull")
     if not isinstance(slot, SlotProjection) \
