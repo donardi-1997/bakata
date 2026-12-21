@@ -182,18 +182,18 @@ jobs:
     outputs:
       artifact_sha256: ${{ steps.digest.outputs.artifact_sha256 }}
     steps:
+      # The tooling always comes from main; only the target SHA's blobs are read.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ needs.plan.outputs.target_sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: The checkout is the requested SHA and is on main
+      - name: The requested SHA is a commit on main
         env:
           SHA: ${{ needs.plan.outputs.target_sha }}
         run: |
           set -euo pipefail
-          got="$(git rev-parse HEAD)"
-          [ "$got" = "$SHA" ] || { echo "checkout $got != requested $SHA"; exit 2; }
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "invalid sha"; exit 2; }
+          git cat-file -e "$SHA^{commit}" || { echo "$SHA is not a commit here"; exit 2; }
           git merge-base --is-ancestor "$SHA" origin/main || { echo "$SHA is not an ancestor of main"; exit 2; }
       - name: Its Full CI already passed
         env:
@@ -202,17 +202,17 @@ jobs:
           SHA: ${{ needs.plan.outputs.target_sha }}
         run: |
           set -euo pipefail
-          gh run list --repo "$REPO" --commit "$SHA" \
-            --json workflowName,status,conclusion --limit 100 > "$RUNNER_TEMP/runs.json"
-          python3 - "$RUNNER_TEMP/runs.json" <<'PY'
+          gh run list --repo "$REPO" --workflow ci.yml --commit "$SHA" \
+            --json headSha,event,status,conclusion --limit 100 > "$RUNNER_TEMP/runs.json"
+          python3 - "$RUNNER_TEMP/runs.json" "$SHA" <<'PY'
           import json, sys
           runs = json.load(open(sys.argv[1], encoding="utf-8"))
-          green = [r for r in runs if r["workflowName"] == "Foundation checks"
+          sha = sys.argv[2]
+          green = [r for r in runs if r.get("headSha") == sha
                    and r["status"] == "completed" and r["conclusion"] == "success"]
-          failed = sorted({r["workflowName"] for r in runs if r["conclusion"] == "failure"})
           if not green:
-              sys.exit("no successful Foundation checks run for this SHA")
-          print("Foundation checks green; other failed workflows for this SHA:", ", ".join(failed) or "none")
+              sys.exit("no successful ci.yml run for this exact SHA")
+          print("ci.yml green for", sha)
           PY
       - name: Build the artifact once from Git blobs and compute its digest once
         id: digest
@@ -221,7 +221,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/release"
-          python3 scripts/bpr_qa_artifact.py package --commit "$SHA" --output "$RUNNER_TEMP/release/release.zip"
+          python3 scripts/bpr_qa_artifact.py package \
+            --repository-root "$GITHUB_WORKSPACE" --commit "$SHA" \
+            --output "$RUNNER_TEMP/release/release.zip"
           digest="$(sha256sum "$RUNNER_TEMP/release/release.zip" | cut -d' ' -f1)"
           [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
           echo "artifact_sha256=$digest" >> "$GITHUB_OUTPUT"
