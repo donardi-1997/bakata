@@ -247,7 +247,7 @@ jobs:
     # Environment secrets are only released to main.
     if: github.ref == 'refs/heads/main'
     environment: ${{ inputs.environment }}
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, owner-pc]
     timeout-minutes: 45
     defaults:
       run:
