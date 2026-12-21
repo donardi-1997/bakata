@@ -39,6 +39,9 @@ import offline_key_ceremony as key_ceremony  # noqa: E402
 import release_host_pull as hp  # noqa: E402
 
 CUSTODY_PURPOSE = owner_approval.PURPOSE
+PASSPHRASE_ATTEMPTS = 3
+# The one ceremony failure a re-typed passphrase can fix; all others are final.
+DECRYPTION_FAILURE = "RESTORE FAILED: wrong passphrase or corrupted custody file"
 
 
 class Refused(ValueError):
@@ -135,6 +138,20 @@ def check_window(operation, approval, now):
         raise Refused("approved-at-in-future")
 
 
+def unlock_custody(custody_dir, published):
+    """Prompt until the owner key decrypts, at most ``PASSPHRASE_ATTEMPTS``."""
+    for attempt in range(1, PASSPHRASE_ATTEMPTS + 1):
+        try:
+            return key_ceremony.open_custody(
+                custody_dir, CUSTODY_PURPOSE,
+                getpass.getpass("owner custody passphrase: "), published)
+        except key_ceremony.CeremonyError as exc:
+            if str(exc) != DECRYPTION_FAILURE or attempt == PASSPHRASE_ATTEMPTS:
+                raise
+        print("could not decrypt the custody file (attempt %d/%d); try again"
+              % (attempt, PASSPHRASE_ATTEMPTS), file=sys.stderr)
+
+
 def summary(operation, approval, install_pins):
     rows = [("target", "%s bucket=%s host_id=%s" % (
                 "sandbox" if hp.TARGET.sandbox else "PRODUCTION",
@@ -212,9 +229,7 @@ def _run(args, *, now, ask):
         raise Refused("not-confirmed")
     registry_raw = args.registry.read_bytes()
     published = key_ceremony.load_published(args.public)
-    passphrase = getpass.getpass("owner custody passphrase: ")
-    private = key_ceremony.open_custody(
-        args.custody, CUSTODY_PURPOSE, passphrase, published)
+    private = unlock_custody(args.custody, published)
     key_id = resolve_key_id(private, registry_raw)
     document = build_signed_approval(
         operation=operation, approval=approval, private=private,

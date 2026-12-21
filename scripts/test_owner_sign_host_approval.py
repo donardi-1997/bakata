@@ -184,6 +184,83 @@ class OwnerSignHostApprovalTests(unittest.TestCase):
         document = self.sign(operation, base.approval(operation))
         self.assertEqual(json.loads(envelope.canonical(document)), document)
 
+    def run_signing(self, directory, *entries):
+        """Run main() against a really sealed custody file; count prompts."""
+        import contextlib
+        import io
+        from unittest import mock
+        from cryptography.hazmat.primitives import serialization
+        ceremony = signer.key_ceremony
+        directory = Path(directory)
+        private_raw = self.private.private_bytes(
+            serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+            serialization.NoEncryption())
+        public_raw = signer._public_raw(self.private)
+        (directory / ceremony.CUSTODY_FILE).write_bytes(ceremony._seal(
+            ceremony.OWNER, private_raw, public_raw, self.PASSPHRASE))
+        (directory / "reg").write_bytes(self.registry)
+        operation = base.core()
+        request = self.request_file(directory, operation,
+                                    base.approval(operation))
+        argv = ["--custody", str(directory), "--public", str(directory),
+                "--registry", str(directory / "reg"), "--target", "prod",
+                "--request", str(request),
+                "--output", str(directory / "out.json")]
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(ceremony, "load_published",
+                               return_value={ceremony.OWNER: public_raw}), \
+                mock.patch.object(signer.getpass, "getpass",
+                                  side_effect=list(entries)) as prompt, \
+                contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = signer.main(
+                argv, now=NOW,
+                ask=lambda _prompt: operation["operation_id"][:12])
+        for entry in entries:
+            self.assertNotIn(entry, out.getvalue() + err.getvalue())
+        return code, err.getvalue(), prompt.call_count
+
+    PASSPHRASE = "correct horse battery staple"
+    FAILURE = ("refused: CeremonyError: RESTORE FAILED: "
+               "wrong passphrase or corrupted custody file")
+
+    def test_a_wrong_passphrase_can_be_re_entered(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            code, err, prompts = self.run_signing(
+                directory, "mistyped passphrase", self.PASSPHRASE)
+            self.assertEqual((code, prompts), (0, 2))
+            self.assertIn("attempt 1/3", err)
+            operation = base.core()
+            document = self.sign(operation, base.approval(operation))
+            self.assertEqual((Path(directory) / "out.json").read_bytes(),
+                             envelope.canonical(document) + b"\n")
+
+    def test_three_wrong_passphrases_fail_as_before(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            code, err, prompts = self.run_signing(
+                directory, "mistyped one", "mistyped two", "mistyped three",
+                self.PASSPHRASE)
+            self.assertEqual((code, prompts), (2, 3))
+            self.assertEqual(err.splitlines()[-1], self.FAILURE)
+            self.assertFalse((Path(directory) / "out.json").exists())
+            self.assertFalse((Path(directory) / "out.json.partial").exists())
+
+    def test_other_custody_errors_do_not_retry(self):
+        import tempfile
+        from unittest import mock
+        other = signer.key_ceremony.CeremonyError(
+            "RESTORE FAILED: fingerprint mismatch for owner-authorization")
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(signer.key_ceremony, "open_custody",
+                                   side_effect=other):
+                code, err, prompts = self.run_signing(
+                    directory, "first entry", self.PASSPHRASE)
+            self.assertEqual((code, prompts), (2, 1))
+            self.assertIn("fingerprint mismatch", err)
+            self.assertFalse((Path(directory) / "out.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
