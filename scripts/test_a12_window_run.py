@@ -1179,6 +1179,9 @@ class InstallSegmentEnv(StageSegmentEnv):
         self.install_stop_state = "inactive"
         self.install_start_state = "activating"
         self.install_row = {}
+        self.install_pending_polls = 0
+        self.grant_instructions = 2
+        self.fail_grant_payload = False
 
     def local(self, argv, *, interactive=False, check=True):
         script = argv[1]
@@ -1198,11 +1201,13 @@ class InstallSegmentEnv(StageSegmentEnv):
         if script == "scripts/sandbox_grant_prepare.py":
             self.commands.append(argv)
             self.events.append(("grant-payload", len(self.deliveries)))
+            if self.fail_grant_payload:
+                raise subprocess.CalledProcessError(2, argv)
             Path(arg("--output")).write_text(json.dumps({"payload": True}))
             return "\n".join(json.dumps([
                 "owner_sign_approval.py", "--payload", arg("--output"), "--role", role,
                 "--purpose", "sandbox-first-install-" + role, "--signer-id", role + "-id"])
-                for role in ("owner", "verifier")) + "\n"
+                for role in ("owner", "verifier")[:self.grant_instructions]) + "\n"
         if script == "scripts/owner_sign_approval.py":
             self.commands.append(argv)
             role = arg("--role")
@@ -1232,7 +1237,11 @@ class InstallSegmentEnv(StageSegmentEnv):
         if "journalctl" in script and self.install_unit in script and self.deliveries:
             self.host_scripts.append(script)
             operation = self.deliveries[-1]
-            self.events.append(("await", "install", operation["sequence"]))
+            if "--since" in script:
+                self.events.append(("await", "install", operation["sequence"]))
+            if self.install_pending_polls:
+                self.install_pending_polls -= 1
+                return json.dumps({"pending": True}) + "\n"
             row = dict(operation, state="succeeded", executed=True,
                        receipt={"version_id": "v"})
             row.update(self.install_row)
@@ -1251,6 +1260,8 @@ class InstallSegmentTests(unittest.TestCase):
     def setUp(self):
         StageSegmentTests.setUp(self)
         self.env = InstallSegmentEnv(self.evidence, self.target)
+        (self.root / "latch.json").write_text(json.dumps({"row": {}}))
+        (self.root / "pins-install.json").write_text(json.dumps({"latch_generation": 1}))
         self.install_config = self.root / "install.json"
         self.install_config.write_text(json.dumps({
             "latch": "latch.json", "install_pins": "pins-install.json",
@@ -1310,6 +1321,10 @@ class InstallSegmentTests(unittest.TestCase):
         dispatch = next(c for c in self.env.commands
                         if "--operation" in c and c[c.index("--operation") + 1] == "install")
         self.assertEqual(dispatch[dispatch.index("--plan") + 1], str(self.root / "plan.json"))
+        for option, source in (("--registry", "owner-keys.json"), ("--anchor", "anchor.json"),
+                               ("--previous-anchor", "anchor-previous.json")):
+            self.assertEqual(dispatch[dispatch.index(option) + 1],
+                             str(self.evidence / source))
 
     def test_install_flag_requires_the_stage_segment(self):
         with self.assertRaises(SystemExit) as exc:
@@ -1366,13 +1381,64 @@ class InstallSegmentTests(unittest.TestCase):
         self.assert_stop_output(marks, "install-stop: install-unit-stop-unverified")
         self.assertIn("T_RESTORE_VERIFIED", marks)
 
-    def test_install_unit_that_never_starts_is_a_failure(self):
+    def test_install_unit_that_never_starts_is_a_failure_with_its_journal(self):
         self.env.install_start_state = "failed"
         self.assertEqual(self.main(), 2)
         marks = self.marks()
         self.assert_stop_output(marks, "install-start: install-unit-not-active")
+        self.assertEqual(marks["INSTALL_STARTED"]["value"]["unit"], "failed")
+        self.assertIn("INSTALL_OUTCOME", marks)
+        self.assertTrue((self.evidence / "install-journal.txt").is_file())
         self.assertNotIn(("await", "install", 25), self.env.events)
         self.assertIn("T_RESTORE_VERIFIED", marks)
+
+    def test_install_wait_outlives_the_executor_claim_wait(self):
+        self.env.install_pending_polls = run.CLAIM_WAIT // 10 + 5
+        self.assertEqual(self.main(), 0)
+        pending = run.CLAIM_WAIT // 10 + 5
+        reads = [script for script in self.env.host_scripts
+                 if "journalctl" in script and self.env.install_unit in script
+                 and "--since" in script]
+        self.assertEqual(len(reads), pending + 1)
+        self.assertGreater(pending * 10, run.CLAIM_WAIT)
+        self.assertLess(pending * 10, run.INSTALL_WAIT)
+        self.assertIn("INSTALL_OUTCOME", self.marks())
+
+    def test_install_timeout_records_the_interruption(self):
+        self.env.install_pending_polls = 10 ** 6
+        self.assertEqual(self.main(), 2)
+        marks = self.marks()
+        self.assert_stop_output(marks, "install-outcome: executor-outcome-None-no-structured-outcome")
+        self.assertEqual(marks["INSTALL_INTERRUPTED"]["value"]["unit"], "active")
+        self.assertIn("Reconcile", marks["INSTALL_INTERRUPTED"]["value"]["action"])
+        self.assertIn("T_RESTORE_VERIFIED", marks)
+
+    def test_unexpected_grant_role_set_stops_before_signing(self):
+        self.env.grant_instructions = 1
+        self.assertEqual(self.main(), 2)
+        marks = self.marks()
+        self.assert_stop_output(marks, "install-grant: install-grant-roles-unexpected")
+        self.assertNotIn("INSTALL_SIGNED", marks)
+        self.assert_no_install_effect(marks)
+
+    def test_grant_payload_refusal_stops_before_signing(self):
+        self.env.fail_grant_payload = True
+        self.assertEqual(self.main(), 2)
+        marks = self.marks()
+        self.assert_stop_output(marks, "install-grant-payload: CalledProcessError")
+        self.assertNotIn("INSTALL_SIGNED", marks)
+        self.assert_no_install_effect(marks)
+
+    def test_verifier_custody_must_differ_from_the_owner_custody(self):
+        self.install_config.write_text(json.dumps({
+            "latch": "latch.json", "install_pins": "pins-install.json",
+            "intake_version_id": "intake-version",
+            "verifier_custody": str(Path("fake-custody").resolve())}))
+        with self.assertRaises(SystemExit) as exc:
+            self.main()
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn("verifier_custody must differ", self.stderr.getvalue())
+        self.assertFalse(self.evidence.exists())
 
 
 if __name__ == "__main__":

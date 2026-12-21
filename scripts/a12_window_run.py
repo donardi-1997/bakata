@@ -46,6 +46,7 @@ INSTANCE = "sandbox"
 FLOW_OFFSET = 1171            # seconds after T_MASK (reference of the plan)
 SIGN_OFFSET = 1100            # window start: signature allowed from here
 CLAIM_WAIT = 600
+INSTALL_WAIT = 2700  # the install unit is oneshot with TimeoutStartSec=40min
 # The role-token event is requested by the agent's periodic credential refresh
 # (measured 30 min on 2026-12-20, obs14); a restart with cached credentials emits
 # none. The pre window must cross that cycle by a bounded margin.
@@ -389,6 +390,9 @@ def install_inputs(path):
             or any(not isinstance(value, str) or not value.strip() for value in row.values())):
         raise ValueError("expected four non-empty install inputs")
     base = path.absolute().parent
+    for name in ("latch", "install_pins"):
+        if not (base / row[name]).is_file():
+            raise ValueError(f"{name} is not a file")
     return {"latch": str(base / row["latch"]),
             "install_pins": str(base / row["install_pins"]),
             "intake_version_id": row["intake_version_id"],
@@ -847,11 +851,8 @@ class Window:
             document = json.loads(request.read_text(encoding="utf-8"))
             operation = document["operation"]
             binding = {"sequence": sequence, "operation_id": operation["operation_id"]}
-            phase = "sign"
-            print(f"\a=== ACTION REQUIRED NOW: confirm and sign INSTALL (sequence {sequence}) ===")
-            sign(request, signed)
-            self.mark("INSTALL_SIGNED", {**binding, "file": signed.name})
-            phase = "grant"
+            # Everything the grant preparation can refuse runs before the first prompt.
+            phase = "grant-payload"
             operation_file.write_text(json.dumps(operation, sort_keys=True), encoding="utf-8")
             printed = env.local([
                 sys.executable, INSTALL_GRANT_PREPARE, "payload",
@@ -864,8 +865,13 @@ class Window:
             for argv in instructions:
                 option = lambda name: argv[argv.index(name) + 1]  # noqa: E731
                 roles[option("--role")] = argv
+            phase = "grant"
             if set(roles) != set(INSTALL_GRANT_ROLES) or len(instructions) != 2:
                 raise Stop("install-grant-roles-unexpected")
+            phase = "sign"
+            print(f"\a=== ACTION REQUIRED NOW: confirm and sign INSTALL (sequence {sequence}) ===")
+            sign(request, signed)
+            self.mark("INSTALL_SIGNED", {**binding, "file": signed.name})
             rows = {}
             for role in INSTALL_GRANT_ROLES:
                 phase = f"grant-{role}"
@@ -894,7 +900,10 @@ class Window:
             phase = "dispatch"
             since = env.now().isoformat()
             dispatched = self.dispatch(bundle, receipt, stage_args=[
-                "--operation", "install", "--plan", plan, "--owner-sub", identity["owner_sub"]])
+                "--operation", "install", "--plan", plan, "--owner-sub", identity["owner_sub"],
+                "--registry", str(evidence / "owner-keys.json"),
+                "--anchor", str(evidence / "anchor.json"),
+                "--previous-anchor", str(evidence / "anchor-previous.json")])
             state = dispatched.get("state")
             self.mark("INSTALL_DISPATCH", {**binding, "state": state})
             if state != "dispatched":
@@ -905,7 +914,16 @@ class Window:
             # The root unit is a oneshot: start it without blocking on its 40 min budget.
             started = env.host(f"systemctl start --no-block {INSTALL_UNIT}; sleep 1; "
                                f"systemctl is-active {INSTALL_UNIT}; true").strip()
-            if started.splitlines()[-1:] not in (["active"], ["activating"]):
+            unit_state = started.splitlines()[-1:] or ["unknown"]
+            self.mark("INSTALL_STARTED", {**binding, "unit": unit_state[-1]})
+            if unit_state not in (["active"], ["activating"]):
+                journal = env.host(f"journalctl -u {INSTALL_UNIT} --no-pager "
+                                   "-o short-iso | tail -n 80", check=False)
+                (evidence / "install-journal.txt").write_text(journal, encoding="utf-8")
+                self.mark("INSTALL_OUTCOME", {
+                    **binding, "executor_finished_after_flow": False,
+                    "journal_lines": len(journal.splitlines()),
+                    "outcome": executor_outcome(journal)})
                 raise Stop("install-unit-not-active")
             phase = "outcome"
             self.await_host(since=since, label="INSTALL", binding=binding)
@@ -950,7 +968,8 @@ class Window:
         env = self.env
         since = self.marks["T_FLOW"] if since is None else since
         unit = {"STAGE": STAGE_UNIT, "INSTALL": INSTALL_UNIT}.get(label, EXECUTOR_UNIT)
-        deadline = env.now() + dt.timedelta(seconds=CLAIM_WAIT)
+        deadline = env.now() + dt.timedelta(
+            seconds=INSTALL_WAIT if label == "INSTALL" else CLAIM_WAIT)
         journal = ""
         done = False
         unit_failed = False
@@ -1017,6 +1036,10 @@ class Window:
              "observability/host-agent/bakata-sbx-c8-sandbox/", "--query",
              "Versions[].[Key,VersionId,LastModified,Size]", "--output", "json"])
         (env.evidence / "s3-versions.json").write_text(versions, encoding="utf-8")
+        if label == "INSTALL" and not done:
+            self.mark("INSTALL_INTERRUPTED", {
+                "unit": env.host(f"systemctl is-active {INSTALL_UNIT}; true").strip(),
+                "action": "Reconcile the install latch and slot before any next publish."})
         if unit_failed:
             raise Stop("executor-unit-failed")
         if label == "STAGE" and not done and stage_retry_seen:
@@ -1178,6 +1201,10 @@ def main(argv=None):
             parser.error("--install-segment-config requires --stage-segment-config")
         try:
             install_config = install_inputs(args.install_segment_config)
+            if (Path(install_config["verifier_custody"]).resolve()
+                    == Path(args.custody).resolve()):
+                parser.error("--install-segment-config: verifier_custody must differ "
+                             "from --custody (separate identities)")
         except (OSError, ValueError) as exc:
             parser.error(f"--install-segment-config: {exc}")
     args.evidence.mkdir(parents=True)
