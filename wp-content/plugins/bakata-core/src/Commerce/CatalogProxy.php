@@ -22,7 +22,10 @@ final class CatalogProxy
     private const MAX_HEADER_VALUE = 8192;
     private const MAX_CA_BYTES = 1048576;
     private const DROPI_HEADERS = ['accept', 'content-type', 'dropi-integration-key'];
-    private const MERCADO_PAGO_HEADERS = ['accept', 'authorization'];
+    // The plugin's request context adds its platform, product and integrator ids
+    // and a JSON content type for the preference creation.
+    private const MERCADO_PAGO_HEADERS = ['accept', 'authorization', 'content-type',
+        'x-platform-id', 'x-product-id', 'x-integrator-id'];
 
     public static function register(): void
     {
@@ -76,9 +79,12 @@ final class CatalogProxy
             if ($method === 'GET' && $query === null && $path === '/users/me') {
                 return true;
             }
-            // The gateway lists payment methods per site (for example MCO).
+            // The gateway lists payment methods per site (for example MCO) and
+            // the method thumbnails; the settings page reads the seller app.
             if ($method === 'GET' && $query === null
-                && preg_match('~\A/sites/[A-Z]{3}/payment_methods\z~D', $path) === 1) {
+                && (preg_match('~\A/sites/[A-Z]{3}/payment_methods\z~D', $path) === 1
+                    || $path === '/v1/asgard/payment-methods'
+                    || preg_match('~\A/applications/[1-9][0-9]{0,17}\z~D', $path) === 1)) {
                 return true;
             }
             if ($method === 'POST' && $query === null
