@@ -73,8 +73,12 @@ final class CatalogProxy
             // use. Refunds and account mutations stay denied. TEST- is the
             // public-key prefix, not the TEST environment, and a public key is
             // not a secret.
+            if ($method === 'GET' && $query === null && $path === '/users/me') {
+                return true;
+            }
+            // The gateway lists payment methods per site (for example MCO).
             if ($method === 'GET' && $query === null
-                && in_array($path, ['/users/me', '/v1/payment_methods'], true)) {
+                && preg_match('~\A/sites/[A-Z]{3}/payment_methods\z~D', $path) === 1) {
                 return true;
             }
             if ($method === 'POST' && $query === null
@@ -91,10 +95,13 @@ final class CatalogProxy
                 && preg_match('/\Apreference_id=[A-Za-z0-9-]{1,64}\z/D', $query) === 1) {
                 return true;
             }
-            return $method === 'GET'
-                && $path === '/plugins-credentials-wrapper/credentials'
-                && is_string($query)
-                && preg_match('/\Apublic_key=(?:APP_USR|TEST)-[A-Za-z0-9_-]{8,256}\z/D', $query) === 1;
+            // Credential validation: the bearer token travels in the header (no
+            // query), or one validated public key in the query.
+            if ($method === 'GET' && $path === '/plugins-credentials-wrapper/credentials') {
+                return $query === null
+                    || preg_match('/\Apublic_key=(?:APP_USR|TEST)-[A-Za-z0-9_-]{8,256}\z/D', $query) === 1;
+            }
+            return false;
         }
         return false;
     }
