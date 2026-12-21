@@ -922,6 +922,17 @@ class Window:
                 raise Stop("dispatch-" + str(state))
             if any(dispatched.get(name) != value for name, value in binding.items()):
                 raise Stop("dispatch-identity-mismatch")
+            phase = "broker"
+            # T_ARM stopped the broker with the SSM cut, but the install unit's
+            # per-operation session comes from it (a cached terna expires in
+            # 900 s). Bring the socket back before the root unit runs; the
+            # close still stops it with every other unit.
+            broker = env.host_retry(
+                "systemctl start bakata-host-agent-sts-broker.socket; sleep 1; "
+                "systemctl is-active bakata-host-agent-sts-broker.socket; true").strip()
+            self.mark("INSTALL_BROKER", broker.splitlines()[-1:] or ["unknown"])
+            if broker.splitlines()[-1:] != ["active"]:
+                raise Stop("install-broker-not-active")
             phase = "start"
             # The root unit is a oneshot: start it without blocking on its 40 min budget.
             started = env.host(f"systemctl start --no-block {INSTALL_UNIT}; sleep 1; "

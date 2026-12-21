@@ -1192,6 +1192,7 @@ class InstallSegmentEnv(StageSegmentEnv):
         self.grant_instructions = 2
         self.fail_grant_payload = False
         self.install_journal_override = None
+        self.broker_state = "active"
 
     def local(self, argv, *, interactive=False, check=True):
         script = argv[1]
@@ -1239,6 +1240,10 @@ class InstallSegmentEnv(StageSegmentEnv):
         return super().local(argv, interactive=interactive, check=check)
 
     def host(self, script, check=True, *, timeout=300):
+        if script.startswith("systemctl start bakata-host-agent-sts-broker.socket"):
+            self.events.append(("broker-start", len(self.deliveries)))
+            self.host_scripts.append(script)
+            return self.broker_state
         if script.startswith(f"systemctl start --no-block {self.install_unit}"):
             self.events.append(("install-start", len(self.deliveries)))
             self.host_scripts.append(script)
@@ -1301,6 +1306,7 @@ class InstallSegmentTests(unittest.TestCase):
         install = next(i for i, e in enumerate(events) if e[:3] == ("dispatch", "install", 25))
         self.assertLess(position[("grant-sign", "verifier", 2)], install)
         self.assertLess(install, position[("install-start", 3)])
+        self.assertLess(position[("broker-start", 3)], position[("install-start", 3)])
         self.assertLess(position[("install-start", 3)], position[("await", "install", 25)])
         self.assertLess(position[("await", "install", 25)], position[("install-stop", 3)])
         self.assertEqual([e[1] for e in events if e[0] == "sign"], [23, 24, 25])
@@ -1351,6 +1357,15 @@ class InstallSegmentTests(unittest.TestCase):
         self.assertFalse(marks["STAGE_OUTCOME"]["value"]["outcome"]["executed"])
         self.assertIn("STAGE_NOOP", marks)
         self.assertIn("INSTALL_OUTCOME", marks)
+
+    def test_inactive_broker_blocks_the_install_unit(self):
+        self.env.broker_state = "inactive"
+        self.assertEqual(self.main(), 2)
+        marks = self.marks()
+        self.assert_stop_output(marks, "install-broker: install-broker-not-active")
+        self.assertEqual(marks["INSTALL_BROKER"]["value"], ["inactive"])
+        self.assertNotIn(("install-start", 3), self.env.events)
+        self.assertIn("T_RESTORE_VERIFIED", marks)
 
     def test_install_flag_requires_the_stage_segment(self):
         with self.assertRaises(SystemExit) as exc:
