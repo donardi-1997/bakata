@@ -1,0 +1,409 @@
+# Deploy or revert one already-staged release over SSH (qa or production).
+#
+# Manual dispatch only, and only from main (the deploy job refuses any other
+# ref, so a branch dispatch can validate and build but never reaches the
+# environment secrets).
+#
+# What this workflow does and does not do (honest scope):
+#   * The host transaction is the FIXED, root-installed wrapper
+#     /usr/local/sbin/bakata-prod-release (infra/ops-control/bakata-prod-release.sh,
+#     bound in infra/ops-control/prod-deploy-adapter-binding.json). It takes exactly
+#     `<40-hex sha> <64-hex correlation id>`, shares the operations lock with the pull
+#     path and runs the verified executor (backup, immutable release, atomic pointer
+#     switch, smoke, receipt, journal, ledger). No caller-chosen executor path exists.
+#   * The wrapper does NOT stage a release. It requires exactly one
+#     /srv/bakata/releases/<sha>-<digest> directory (composite runtime release with
+#     runtime-manifest.json, or a release-manifest.json release) created beforehand,
+#     for example by the reviewed pull `stage` operation. This workflow cannot create
+#     it without widening privilege (no `sudo bash -s`), so the operator supplies the
+#     staged release digest and the workflow only checks that the directory exists.
+#   * The BPR QA ZIP built here is first-party code, not a runtime release. It is
+#     built once, its digest is computed once, passed as a job output and verified in
+#     the deploy job. It proves the exact SHA content and is recorded with the receipt;
+#     it is not installed.
+#
+# Host prerequisites (operator, outside this workflow): a dedicated deploy user whose
+# authorized key is restricted, sudoers limited to
+# `/usr/local/sbin/bakata-prod-release` with no other command, a readable
+# /srv/bakata/releases, and the runner able to reach tcp/22 (the sandbox firewall
+# currently allows only the owner address, so GitHub-hosted runners are blocked).
+#
+# Per-environment secrets (GitHub Environments `qa` and `production`, each with its
+# own protection rules): DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY_B64,
+# DEPLOY_KNOWN_HOSTS (pinned host key line, never trust-on-first-use).
+name: Deploy Release (SSH)
+run-name: SSH ${{ inputs.operation }} ${{ inputs.environment }} ${{ inputs.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: deploy a staged release, or revert to a previously verified one
+        type: choice
+        options: [deploy, revert]
+        default: deploy
+        required: true
+      environment:
+        description: Target environment
+        type: choice
+        options: [qa, production]
+        default: qa
+        required: true
+      sha:
+        description: Full 40-hex commit SHA (deploy - release to install; revert - release being rolled back, recorded only)
+        type: string
+        required: true
+      release_digest:
+        description: 64-hex digest of the staged release directory name (/srv/bakata/releases/<sha>-<digest>); required for deploy
+        type: string
+        required: false
+        default: ""
+      base_sha:
+        description: Revert only - the previously verified 40-hex SHA to restore
+        type: string
+        required: false
+        default: ""
+      confirm:
+        description: Type the environment name to confirm the target
+        type: string
+        required: true
+
+concurrency:
+  # One release per environment: a second request waits, never runs in parallel.
+  group: deploy-release-ssh-${{ inputs.environment }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    name: Validate inputs and resolve the target
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      target_sha: ${{ steps.resolve.outputs.target_sha }}
+      target_digest: ${{ steps.resolve.outputs.target_digest }}
+      correlation_id: ${{ steps.resolve.outputs.correlation_id }}
+    steps:
+      - name: Validate inputs and, for a revert, the prior successful record
+        id: resolve
+        env:
+          OPERATION: ${{ inputs.operation }}
+          TARGET_ENV: ${{ inputs.environment }}
+          SHA: ${{ inputs.sha }}
+          RELEASE_DIGEST: ${{ inputs.release_digest }}
+          BASE_SHA: ${{ inputs.base_sha }}
+          CONFIRM: ${{ inputs.confirm }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, io, json, os, re, subprocess, sys, zipfile
+
+          env = os.environ
+          operation, target_env = env["OPERATION"], env["TARGET_ENV"]
+          sha, digest, base = env["SHA"], env["RELEASE_DIGEST"], env["BASE_SHA"]
+          if operation not in ("deploy", "revert") or target_env not in ("qa", "production"):
+              sys.exit("invalid operation or environment")
+          if env["CONFIRM"] != target_env:
+              sys.exit("confirm must equal the environment name")
+          if not re.fullmatch(r"[0-9a-f]{40}", sha):
+              sys.exit("sha must be 40 lowercase hex characters")
+          if digest and not re.fullmatch(r"[0-9a-f]{64}", digest):
+              sys.exit("release_digest must be 64 lowercase hex characters")
+          if base and not re.fullmatch(r"[0-9a-f]{40}", base):
+              sys.exit("base_sha must be 40 lowercase hex characters")
+
+          if operation == "deploy":
+              if base:
+                  sys.exit("base_sha is only valid for a revert")
+              if not digest:
+                  sys.exit("release_digest is required for a deploy")
+              target, target_digest = sha, digest
+          else:
+              if not base:
+                  sys.exit("base_sha is required for a revert")
+              if base == sha:
+                  sys.exit("base_sha must differ from sha")
+              target = base
+              prefix = "deploy-record-%s-%s-" % (target_env, target)
+              listing = subprocess.run(
+                  ["gh", "api", "--paginate", "repos/%s/actions/artifacts?per_page=100" % env["REPO"],
+                   "--jq", ".artifacts[] | select(.expired == false) | "
+                           "{id, name, created_at, branch: .workflow_run.head_branch}"],
+                  check=True, capture_output=True, text=True).stdout
+              candidates = []
+              for line in listing.splitlines():
+                  item = json.loads(line)
+                  if item["name"].startswith(prefix) and item["branch"] == "main":
+                      candidates.append(item)
+              candidates.sort(key=lambda item: item["created_at"], reverse=True)
+              target_digest = None
+              for item in candidates:
+                  raw = subprocess.run(
+                      ["gh", "api", "repos/%s/actions/artifacts/%s/zip" % (env["REPO"], item["id"])],
+                      check=True, capture_output=True).stdout
+                  try:
+                      record = json.loads(zipfile.ZipFile(io.BytesIO(raw)).read("deploy-record.json"))
+                      row = record["executor"]
+                      release = os.path.basename(row["release"])
+                  except (KeyError, ValueError, TypeError, zipfile.BadZipFile):
+                      continue
+                  found = re.fullmatch(re.escape(target) + r"-([0-9a-f]{64})", release)
+                  if (record.get("schema") == "bakata-ssh-deploy-record-v1"
+                          and record.get("outcome") == "succeeded"
+                          and record.get("environment") == target_env
+                          and row.get("state") == "succeeded" and row.get("verified") is True
+                          and row.get("sha") == target and found):
+                      target_digest = found.group(1)
+                      break
+              if not target_digest:
+                  sys.exit("no prior successful deploy record for %s in %s; refusing the revert" % (target, target_env))
+              if digest and digest != target_digest:
+                  sys.exit("release_digest does not match the recorded release")
+
+          correlation = hashlib.sha256("|".join(
+              [operation, target_env, target, env["RUN_ID"], env["RUN_ATTEMPT"]]).encode()).hexdigest()
+          with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("target_sha=%s\ntarget_digest=%s\ncorrelation_id=%s\n" % (target, target_digest, correlation))
+          print("operation=%s environment=%s target=%s correlation=%s" % (operation, target_env, target, correlation))
+          PY
+
+  artifact:
+    name: Build and verify the exact-SHA artifact once
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      artifact_sha256: ${{ steps.digest.outputs.artifact_sha256 }}
+    steps:
+      # The tooling always comes from main; only the target SHA's blobs are read.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The requested SHA is a commit on main
+        env:
+          SHA: ${{ needs.plan.outputs.target_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "invalid sha"; exit 2; }
+          git cat-file -e "$SHA^{commit}" || { echo "$SHA is not a commit here"; exit 2; }
+          git merge-base --is-ancestor "$SHA" origin/main || { echo "$SHA is not an ancestor of main"; exit 2; }
+      - name: Its Full CI already passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ needs.plan.outputs.target_sha }}
+        run: |
+          set -euo pipefail
+          gh run list --repo "$REPO" --workflow ci.yml --commit "$SHA" \
+            --json headSha,event,status,conclusion --limit 100 > "$RUNNER_TEMP/runs.json"
+          python3 - "$RUNNER_TEMP/runs.json" "$SHA" <<'PY'
+          import json, sys
+          runs = json.load(open(sys.argv[1], encoding="utf-8"))
+          sha = sys.argv[2]
+          green = [r for r in runs if r.get("headSha") == sha
+                   and r["status"] == "completed" and r["conclusion"] == "success"]
+          if not green:
+              sys.exit("no successful ci.yml run for this exact SHA")
+          print("ci.yml green for", sha)
+          PY
+      - name: Build the artifact once from Git blobs and compute its digest once
+        id: digest
+        env:
+          SHA: ${{ needs.plan.outputs.target_sha }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/release"
+          python3 scripts/bpr_qa_artifact.py package \
+            --repository-root "$GITHUB_WORKSPACE" --commit "$SHA" \
+            --output "$RUNNER_TEMP/release/release.zip"
+          digest="$(sha256sum "$RUNNER_TEMP/release/release.zip" | cut -d' ' -f1)"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          echo "artifact_sha256=$digest" >> "$GITHUB_OUTPUT"
+      - name: Verify it against that digest
+        env:
+          SHA: ${{ needs.plan.outputs.target_sha }}
+          DIGEST: ${{ steps.digest.outputs.artifact_sha256 }}
+        run: |
+          python3 scripts/bpr_qa_artifact.py verify \
+            --artifact "$RUNNER_TEMP/release/release.zip" --sha256 "$DIGEST" --commit "$SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-${{ needs.plan.outputs.target_sha }}
+          path: ${{ runner.temp }}/release/release.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    name: ${{ inputs.operation }} on ${{ inputs.environment }}
+    needs: [plan, artifact]
+    # Environment secrets are only released to main.
+    if: github.ref == 'refs/heads/main'
+    environment: ${{ inputs.environment }}
+    runs-on: [self-hosted, owner-pc]
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET_SHA: ${{ needs.plan.outputs.target_sha }}
+      TARGET_DIGEST: ${{ needs.plan.outputs.target_digest }}
+      CORRELATION_ID: ${{ needs.plan.outputs.correlation_id }}
+      ARTIFACT_SHA256: ${{ needs.artifact.outputs.artifact_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-${{ needs.plan.outputs.target_sha }}
+          path: ${{ runner.temp }}/artifact
+      - name: Verify the downloaded artifact against the digest computed once
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ && "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
+          python3 scripts/bpr_qa_artifact.py verify \
+            --artifact "$RUNNER_TEMP/artifact/release.zip" --sha256 "$ARTIFACT_SHA256" --commit "$TARGET_SHA"
+      - name: Install the pinned SSH identity
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          KEY_B64: ${{ secrets.DEPLOY_SSH_KEY_B64 }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9.:-]+$ ]] || { echo "invalid DEPLOY_HOST"; exit 2; }
+          [[ "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo "invalid DEPLOY_USER"; exit 2; }
+          [ -n "$KNOWN_HOSTS" ] && [ -n "$KEY_B64" ] || { echo "missing key or known_hosts secret"; exit 2; }
+          SSH_DIR="$RUNNER_TEMP/ssh"
+          mkdir -p "$SSH_DIR"
+          printf '%s' "$KEY_B64" | base64 --decode > "$SSH_DIR/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$SSH_DIR/known_hosts"
+          chmod 600 "$SSH_DIR/key" "$SSH_DIR/known_hosts"
+          {
+            echo "SSH_DIR=$SSH_DIR"
+            echo "SSH_TARGET=${DEPLOY_USER}@${DEPLOY_HOST}"
+          } >> "$GITHUB_ENV"
+      - name: Check the staged release exists (unprivileged, read-only)
+        run: |
+          set -euo pipefail
+          [[ "$TARGET_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          ssh -i "$SSH_DIR/key" -o IdentitiesOnly=yes -o IdentityAgent=none \
+            -o UserKnownHostsFile="$SSH_DIR/known_hosts" -o StrictHostKeyChecking=yes \
+            -o BatchMode=yes -o ConnectTimeout=20 \
+            "$SSH_TARGET" test -d "/srv/bakata/releases/${TARGET_SHA}-${TARGET_DIGEST}" \
+            || { echo "staged release /srv/bakata/releases/${TARGET_SHA}-<digest> not found; stage it first"; exit 2; }
+      - name: Run the fixed host wrapper
+        id: run
+        run: |
+          set -euo pipefail
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ && "$CORRELATION_ID" =~ ^[0-9a-f]{64}$ ]]
+          set +e
+          timeout 1800 ssh -i "$SSH_DIR/key" -o IdentitiesOnly=yes -o IdentityAgent=none \
+            -o UserKnownHostsFile="$SSH_DIR/known_hosts" -o StrictHostKeyChecking=yes \
+            -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 \
+            "$SSH_TARGET" sudo -n /usr/local/sbin/bakata-prod-release "$TARGET_SHA" "$CORRELATION_ID" \
+            > "$RUNNER_TEMP/executor.out" 2> "$RUNNER_TEMP/executor.err"
+          rc=$?
+          set -e
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+      - name: Remove the decoded key and known_hosts
+        if: always()
+        run: |
+          set -u
+          dir="$RUNNER_TEMP/ssh"
+          if [ -d "$dir" ]; then
+            shred -u "$dir/key" 2>/dev/null || rm -f "$dir/key"
+            rm -f "$dir/known_hosts"
+          fi
+      - name: Parse and assert the executor receipt (also when it failed)
+        if: always()
+        env:
+          SSH_RC: ${{ steps.run.outputs.rc }}
+          OPERATION: ${{ inputs.operation }}
+          TARGET_ENV: ${{ inputs.environment }}
+          REQUESTED_SHA: ${{ inputs.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -u
+          python3 - <<'PY'
+          import json, os, pathlib, re, sys
+
+          env = os.environ
+          tmp = pathlib.Path(env["RUNNER_TEMP"])
+          out = tmp / "executor.out"
+          err = tmp / "executor.err"
+          rc = env.get("SSH_RC", "")
+          row = {}
+          if out.is_file():
+              for line in out.read_text(encoding="utf-8", errors="replace").splitlines():
+                  if line.startswith("{"):
+                      try:
+                          candidate = json.loads(line)
+                      except ValueError:
+                          continue
+                      if isinstance(candidate, dict):
+                          row = candidate
+          release = os.path.basename(str(row.get("release") or ""))
+          expected_release = "%s-%s" % (env["TARGET_SHA"], env["TARGET_DIGEST"])
+          checks = {
+              "ran": rc != "",
+              "exit_zero": rc == "0",
+              "schema": row.get("schema") == "bakata-prod-release-cli-v1",
+              "sha": row.get("sha") == env["TARGET_SHA"],
+              "correlation": row.get("correlation_id") == env["CORRELATION_ID"],
+              "state_succeeded": row.get("state") == "succeeded",
+              "verified": row.get("verified") is True,
+              "release": release == expected_release,
+          }
+          outcome = "succeeded" if all(checks.values()) else "failed"
+          receipt_published = not (err.is_file() and "receipt-unavailable" in err.read_text(errors="replace"))
+          record = {
+              "schema": "bakata-ssh-deploy-record-v1",
+              "outcome": outcome,
+              "operation": env["OPERATION"],
+              "environment": env["TARGET_ENV"],
+              "requested_sha": env["REQUESTED_SHA"],
+              "target_sha": env["TARGET_SHA"],
+              "correlation_id": env["CORRELATION_ID"],
+              "run_id": env["RUN_ID"],
+              "run_attempt": env["RUN_ATTEMPT"],
+              "artifact_sha256": env["ARTIFACT_SHA256"],
+              "ssh_exit_code": rc,
+              "receipt_published": receipt_published,
+              "checks": checks,
+              "executor": row,
+          }
+          (tmp / "deploy-record.json").write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+          lines = [
+              "### SSH %s %s" % (env["OPERATION"], env["TARGET_ENV"]),
+              "- outcome: **%s**" % outcome,
+              "- target sha: `%s`" % env["TARGET_SHA"],
+              "- correlation id: `%s`" % env["CORRELATION_ID"],
+              "- executor state: `%s` reason: `%s`" % (row.get("state"), row.get("reason")),
+              "- ssh exit code: `%s`; receipt published off-host: %s" % (rc or "not-run", receipt_published),
+              "- failed checks: %s" % (", ".join(k for k, v in checks.items() if not v) or "none"),
+          ]
+          with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          sys.exit(0 if outcome == "succeeded" else 1)
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: deploy-record-${{ inputs.environment }}-${{ needs.plan.outputs.target_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/deploy-record.json
+            ${{ runner.temp }}/executor.out
+          if-no-files-found: warn
+          retention-days: 90
