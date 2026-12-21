@@ -1306,7 +1306,9 @@ class InstallSegmentTests(unittest.TestCase):
         install = next(i for i, e in enumerate(events) if e[:3] == ("dispatch", "install", 25))
         self.assertLess(position[("grant-sign", "verifier", 2)], install)
         self.assertLess(install, position[("install-start", 3)])
-        self.assertLess(position[("broker-start", 3)], position[("install-start", 3)])
+        # The broker comes up before the dispatch freezes the lineage.
+        self.assertLess(position[("broker-start", 2)], install)
+        self.assertLess(position[("broker-start", 2)], position[("install-start", 3)])
         self.assertLess(position[("install-start", 3)], position[("await", "install", 25)])
         self.assertLess(position[("await", "install", 25)], position[("install-stop", 3)])
         self.assertEqual([e[1] for e in events if e[0] == "sign"], [23, 24, 25])
