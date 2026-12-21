@@ -5,8 +5,9 @@ use Bakata\Core\Commerce\CatalogProxy;
 
 // Each entry groups URLs that share one policy rule. Reviewed Dropi catalog
 // reads are allowed; mutations, unreviewed reads, queries, scheme/port,
-// authority changes and unrelated hosts are denied. Mercado Pago is limited to
-// the read-only probe and the single validated credentials parameter.
+// authority changes and unrelated hosts are denied. Mercado Pago allows the
+// Checkout Pro creation, the reconciling reads and the single validated
+// credentials parameter; refunds and account mutations stay denied.
 $cases = [
     [[
         'https://api.dropi.co/integrations/products/v2/1',
@@ -60,7 +61,15 @@ $cases = [
         'https://api.dropi.co/integrations/products/index?x=1',
         'https://api.dropi.co/integrations/products/index?',
     ], 'POST', false],
-    [['https://api.mercadopago.com/users/me', 'https://api.mercadopago.com:443/users/me'], 'GET', true],
+    [['https://api.mercadopago.com/users/me', 'https://api.mercadopago.com:443/users/me',
+       'https://api.mercadopago.com/v1/payment_methods',
+       'https://api.mercadopago.com/v1/payments/123',
+       'https://api.mercadopago.com/v1/payments/123456789012345678',
+       'https://api.mercadopago.com/merchant_orders/123',
+       'https://api.mercadopago.com/merchant_orders/search?preference_id=123456789-abcdef12-3456'],
+      'GET', true],
+    [['https://api.mercadopago.com/checkout/preferences',
+       'https://api.mercadopago.com/v1/asgard/preferences'], 'POST', true],
     [[
         'https://api.mercadopago.com/plugins-credentials-wrapper/credentials?public_key=APP_USR-abcdefgh',
         'https://api.mercadopago.com/plugins-credentials-wrapper/credentials?public_key=TEST-abc_123-XYZ',
@@ -78,7 +87,9 @@ $cases = [
     ], 'GET', false],
     [[
         'https://api.mercadopago.com/v1/payments',
+        'https://api.mercadopago.com/v1/payments/123',
         'https://api.mercadopago.com/users/me',
+        'https://api.mercadopago.com/merchant_orders/123',
         'https://api.mercadopago.com/plugins-credentials-wrapper/credentials?public_key=APP_USR-abcdefgh',
     ], 'POST', false],
     [[
@@ -90,7 +101,16 @@ $cases = [
         'https://api.mercadopago.com/users/me/',
         'https://api.mercadopago.com/users/me?x=1',
         'https://api.mercadopago.com/plugins-credentials-wrapper/credentials/',
-        'https://api.mercadopago.com/v1/payments/123',
+        'https://api.mercadopago.com/v1/payments',
+        'https://api.mercadopago.com/v1/payments/abc',
+        'https://api.mercadopago.com/v1/payments/123?x=1',
+        'https://api.mercadopago.com/v1/payments/0123',
+        'https://api.mercadopago.com/merchant_orders/search',
+        'https://api.mercadopago.com/merchant_orders/search?x=1',
+        'https://api.mercadopago.com/merchant_orders/search?preference_id=',
+        'https://api.mercadopago.com/merchant_orders/search?preference_id=a&preference_id=b',
+        'https://api.mercadopago.com/checkout/preferences',
+        'https://api.mercadopago.com/v1/payment_methods?x=1',
         'http://api.mercadopago.com/users/me',
         'https://api.mercadopago.com:8443/users/me',
         'https://user@api.mercadopago.com/users/me',
