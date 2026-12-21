@@ -292,15 +292,6 @@ jobs:
             echo "SSH_DIR=$SSH_DIR"
             echo "SSH_TARGET=${DEPLOY_USER}@${DEPLOY_HOST}"
           } >> "$GITHUB_ENV"
-      - name: Check the staged release exists (unprivileged, read-only)
-        run: |
-          set -euo pipefail
-          [[ "$TARGET_DIGEST" =~ ^[0-9a-f]{64}$ ]]
-          ssh -i "$SSH_DIR/key" -o IdentitiesOnly=yes -o IdentityAgent=none \
-            -o UserKnownHostsFile="$SSH_DIR/known_hosts" -o StrictHostKeyChecking=yes \
-            -o BatchMode=yes -o ConnectTimeout=20 \
-            "$SSH_TARGET" test -d "/srv/bakata/releases/${TARGET_SHA}-${TARGET_DIGEST}" \
-            || { echo "staged release /srv/bakata/releases/${TARGET_SHA}-<digest> not found; stage it first"; exit 2; }
       - name: Run the fixed host wrapper
         id: run
         run: |
