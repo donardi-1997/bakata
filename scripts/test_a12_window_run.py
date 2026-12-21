@@ -1155,6 +1155,15 @@ class StageSegmentTests(unittest.TestCase):
         self.assertEqual(marks["A12_6"]["value"], {"verdict": "FAIL", "reason": "KeyboardInterrupt"})
         self.assertNotIn("T_COUNT", marks)
 
+    def test_preflight_receives_the_anchor_and_trust_paths(self):
+        # The expiry margin is only checked when main() hands the paths over;
+        # obs25 recorded anchor_deadline null, so the check was silently off.
+        self.root.joinpath("anchor.json").write_text(
+            json.dumps({"anchored_at": int(T0.timestamp())}))
+        self.root.joinpath("trust.json").write_text(json.dumps({"max_anchor_age": 10 ** 9}))
+        self.assertEqual(self.main(), 0)
+        self.assertIsNotNone(self.marks()["PREFLIGHT"]["value"]["anchor_deadline"])
+
     def test_invalid_config_is_rejected_before_any_window_side_effect(self):
         self.config.write_text("{}")
         with self.assertRaises(SystemExit) as exc:

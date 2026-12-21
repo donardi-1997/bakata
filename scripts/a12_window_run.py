@@ -1240,7 +1240,8 @@ def main(argv=None):
                          ("anchor-previous.json", args.previous_anchor)):
         (args.evidence / name).write_bytes(source.read_bytes())
     args_state.update(custody=args.custody, public=args.public,
-                       base_sequence=args.base_sequence, target_file=args.target_file)
+                       base_sequence=args.base_sequence, target_file=args.target_file,
+                       anchor=str(args.anchor), trust=str(args.trust))
     env = Env(args.evidence, args.target_file)
     window = Window(env, node=args.ssm_node, lead_seconds=args.lead_seconds,
                      post_seconds=args.post_seconds, stage_config=stage_config,
