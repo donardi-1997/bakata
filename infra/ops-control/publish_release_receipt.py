@@ -49,6 +49,12 @@ CONTEXT = {"SSM_Sha": SHA, "SSM_CorrelationId": CID, "SSM_CiRun": DIGITS,
 
 def context(environ):
     """Normalize the document-supplied context; any missing value blocks."""
+    if environ.get("BAKATA_DEPLOY_TRANSPORT") == "ssh":
+        # The receipt contract is bound to an SSM command (command_id, document,
+        # managed node) and to the Control ledger. An SSH deploy has no command
+        # to authenticate, so it must not mint one: admission for SSH provenance
+        # is a Control-side contract change, not a host-side value.
+        raise ValueError("ssh-transport-control-admission-pending")
     values = {}
     for key, pattern in CONTEXT.items():
         value = environ.get(key)

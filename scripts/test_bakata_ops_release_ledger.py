@@ -2476,6 +2476,13 @@ class HostReceiptPublisherTests(unittest.TestCase):
         values.update(changes)
         return values
 
+    def test_ssh_transport_is_refused_without_minting_a_command_id(self):
+        env = self.env(SSM_Sha=None, SSM_CorrelationId=None, SSM_COMMAND_ID=None)
+        env["BAKATA_DEPLOY_TRANSPORT"] = "ssh"
+        with self.assertRaisesRegex(ValueError,
+                                    "ssh-transport-control-admission-pending"):
+            self.publisher.context(env)
+
     def test_context_requires_every_document_value(self):
         values = self.publisher.context(self.env())
         self.assertEqual((values["sha"], values["ci_run"], values["document_version"]),
