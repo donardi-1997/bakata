@@ -41,6 +41,35 @@ agent does. The workflow is `.github/workflows/deploy-release-ssh.yml`
 - The release already staged for the exact SHA and digest.
 - A recent backup for the executor and the runtime activation contract.
 
+
+## Recovered environment data (documented, not revalidated here)
+
+| Item | Value | Source |
+|---|---|---|
+| Production host (Lightspeed/Lightsail, historical name) | `bakata-dev-2gb`, us-east-1, IP `98.86.5.107`, SSM node `mi-03c850e1e5e8f0cc5` | `docs/bpr-production-readiness.md:24`, `docs/prod-candidate-cutover-plan-2026-12-08.md:9`, `docs/aws-operational-readiness.md:43` |
+| QA host | `bakata-qa-2gb`, IP `34.197.184.42` | `docs/bpr-production-readiness.md:24` |
+| Sandbox host | `bakata-sbx-c8-sandbox`, `ubuntu@3.89.147.155` | `docs/c8-ga11-acta.md:5` |
+| Production classification | `bakata-dev-2gb` is production by the owner-approved association with the public domains (its name is historical) | `docs/infrastructure.md:3` |
+
+These are documented values, not live reads: ports, keys, installed wrappers, release store and backup timer on production are UNVERIFIED.
+
+## Wrapper contract (from the repo)
+
+`infra/ops-control/bakata-prod-release.sh` (installed as `/usr/local/sbin/bakata-prod-release`):
+- exactly two arguments; `sha` must be 40 lowercase hex, `cid` 64 lowercase hex, or it exits non-zero without running anything;
+- runs `/usr/local/lib/bakata/release_executor.py --sha --correlation-id` (the reviewed entrypoint with the runtime adapter), never an arbitrary command;
+- publishes evidence afterwards without changing the transaction's exit status; stdout is the receipt JSON.
+
+The installed copy on each host must be compared byte for byte with this file before it is trusted (unverified on the sandbox and on production).
+
+## Sandbox checks to run once (root)
+
+```bash
+ls -l /usr/local/sbin/bakata-prod-release
+sudo -l -U ubuntu | grep bakata-prod-release
+sudo ls /srv/bakata/releases/ | tail -5
+sudo cat /srv/bakata/releases/<sha>-<digest>/runtime-manifest.json | head -5
+```
 ## Hard rules
 
 - One deploy channel at a time. Never `idle` over the frozen sandbox lineage.
