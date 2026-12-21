@@ -2,10 +2,13 @@
 """One reproducible, verified production recovery point (root on the host).
 
 Takes the shared operations lock, refuses an unreconciled installation, stops
-the WordPress writer for at most 30 s, dumps the application database and
-archives the WordPress volume, restarts WordPress on every path, then writes a
-receipt and SHA256SUMS inside a staging directory and renames it atomically to
-``/var/backups/bakata-prod-candidate/backup-<UTC stamp>``.
+the running WordPress writer (graceful stop, 30 s), dumps the application
+database and archives the WordPress volume, restarts WordPress on every path
+and fails loudly if it cannot, then writes a receipt and SHA256SUMS inside a
+staging directory, verifies them with the release executor's own
+``verify_backup`` and renames the directory atomically to
+``/var/backups/bakata-prod-candidate/backup-<UTC stamp>``. WordPress is down
+for the dump plus the archive: the receipt records the measured seconds.
 
 The result is accepted by the release executor's own ``verify_backup``: fresh
 folder name, exactly ``database.sql.gz`` and ``wordpress.tar.gz`` with matching
@@ -27,6 +30,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 ROOT = Path("/var/backups/bakata-prod-candidate")
 LOCK = Path("/run/lock/bakata-candidate-ops.lock")
@@ -60,6 +65,11 @@ def _fsync(path):
         os.close(descriptor)
 
 
+def verify_backup(folder, *, now):
+    from bakata_prod_release_executor import verify_backup as executor_verify
+    return executor_verify(folder, now=now)
+
+
 def _checksums(stage):
     rows = {}
     for name in FILES:
@@ -77,16 +87,32 @@ def dump_database(target):
                'test -n "$MARIADB_ROOT_PASSWORD"; export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"; '
                'exec mariadb-dump --protocol=socket --user=root --single-transaction '
                '--quick --routines --events --triggers --databases bakata']
+    deadline = time.monotonic() + 180
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        errors = []
+        reader = threading.Thread(target=lambda: errors.append(proc.stderr.read(4096)))
+        reader.start()
         try:
             with gzip.open(target, "wb", compresslevel=6) as zipped:
-                shutil.copyfileobj(proc.stdout, zipped, 1024 * 1024)
-            if proc.wait(timeout=180) != 0:
+                while True:
+                    block = proc.stdout.read(1024 * 1024)
+                    if not block:
+                        break
+                    if time.monotonic() > deadline:
+                        raise BackupError("database-dump-timeout")
+                    zipped.write(block)
+            if proc.wait(timeout=max(1, deadline - time.monotonic())) != 0:
                 raise BackupError("database-dump-failed")
+            reader.join(timeout=5)
         except BaseException:
             proc.kill()
             proc.wait()
             raise
+
+
+def container_running(name=WP):
+    result = run(DOCKER, "inspect", "--format", "{{.State.Running}}", name, timeout=15)
+    return result.stdout.decode().strip() == "true"
 
 
 def archive_wordpress(target, volume_data):
@@ -128,19 +154,31 @@ def backup(*, now=None, root=ROOT, lock=LOCK, marker=MARKER, volume_data=None):
         if destination.exists() or destination.is_symlink():
             raise BackupError("backup-already-exists")
         with tempfile.TemporaryDirectory(prefix=".partial-", dir=root) as temporary:
-            stage = Path(temporary)
-            stopped = False
+            stage = Path(temporary) / destination.name
+            stage.mkdir(mode=0o700)
+            was_running = container_running()
+            restart_failed = False
+            began = None
             try:
-                run(DOCKER, "stop", "--time", "30", WP, timeout=45)
-                stopped = True
+                if was_running:
+                    began = time.monotonic()
+                    try:
+                        run(DOCKER, "stop", "--time", "30", WP, timeout=45)
+                    except subprocess.TimeoutExpired:
+                        # The stop was issued; the container may already be down.
+                        pass
                 dump_database(stage / FILES[0])
                 archive_wordpress(stage / FILES[1], volume_data)
             finally:
-                if stopped:
+                if was_running:
                     try:
                         run(DOCKER, "start", WP, timeout=60)
-                    except BackupError:
-                        pass
+                    except (BackupError, subprocess.TimeoutExpired):
+                        restart_failed = True
+            stopped_seconds = None if began is None else round(time.monotonic() - began, 1)
+            if restart_failed:
+                # Never report a recovery point while the storefront may be down.
+                raise BackupError("wordpress-restart-failed")
             sums = _checksums(stage)
             for name in FILES:
                 _fsync(stage / name)
@@ -149,16 +187,20 @@ def backup(*, now=None, root=ROOT, lock=LOCK, marker=MARKER, volume_data=None):
             receipt = {"schema": "bakata-prod-backup-receipt-v1",
                        "captured_at": now.isoformat(),
                        "files": sums,
-                       "wordpress_stopped_seconds_max": 30}
+                       "wordpress_stopped_seconds": stopped_seconds}
             (stage / "receipt.json").write_text(json.dumps(receipt, sort_keys=True) + "\n",
                                                 encoding="utf-8")
             for name in ("SHA256SUMS", "receipt.json"):
                 _fsync(stage / name)
+            _fsync(stage)
+            # The executor is the authority on what a recovery point is.
+            verify_backup(stage, now=now)
             os.replace(stage, destination)
             _fsync(root)
         return {"status": "backup-created", "backup_name": destination.name,
                 "database_sha256": sums[FILES[0]],
-                "wordpress_sha256": sums[FILES[1]]}
+                "wordpress_sha256": sums[FILES[1]],
+                "wordpress_stopped_seconds": stopped_seconds}
 
 
 if __name__ == "__main__":
