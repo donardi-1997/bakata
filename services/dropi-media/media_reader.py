@@ -5,6 +5,7 @@ import re
 import socket
 import ssl
 import sys
+import time
 from urllib.parse import urlsplit, unquote, quote
 
 HOST = "d39ru7awumhhs2.cloudfront.net"
@@ -37,26 +38,42 @@ class PinnedHTTPS(http.client.HTTPSConnection):
             raw.close()
             raise
 
+FETCH_SECONDS = 20
+
+def _download(conn, path):
+    conn.request("GET",path,headers={"Accept":"image/jpeg,image/png,image/webp","Accept-Encoding":"identity","User-Agent":"Bakata-Media/1.0"})
+    r = conn.getresponse()
+    if r.status!=200 or r.getheader("Content-Type","").split(";")[0].strip().lower() not in ("image/jpeg","image/png","image/webp") or r.getheader("Content-Encoding","identity").lower()!="identity":
+        raise ValueError("not supported image")
+    length=r.getheader("Content-Length")
+    if length is not None and not 0<int(length)<=MAX_BYTES:
+        raise ValueError("image too large")
+    data=r.read(MAX_BYTES+1)
+    if not 0<len(data)<=MAX_BYTES or (length is not None and len(data)!=int(length)):
+        raise ValueError("invalid length")
+    return data
+
 def fetch(url):
     path = path_for(url)
     ips = sorted({x[4][0] for x in socket.getaddrinfo(HOST,443,socket.AF_INET,socket.SOCK_STREAM)})
     if not ips or len(ips)>32 or any(not ipaddress.ip_address(x).is_global or ipaddress.ip_address(x).is_multicast for x in ips):
         raise ValueError("unsafe DNS answer")
-    conn = PinnedHTTPS(ips[0])
-    try:
-        conn.request("GET",path,headers={"Accept":"image/jpeg,image/png,image/webp","Accept-Encoding":"identity","User-Agent":"Bakata-Media/1.0"})
-        r = conn.getresponse()
-        if r.status!=200 or r.getheader("Content-Type","").split(";")[0].strip().lower() not in ("image/jpeg","image/png","image/webp") or r.getheader("Content-Encoding","identity").lower()!="identity":
-            raise ValueError("not supported image")
-        length=r.getheader("Content-Length")
-        if length is not None and not 0<int(length)<=MAX_BYTES:
-            raise ValueError("image too large")
-        data=r.read(MAX_BYTES+1)
-        if not 0<len(data)<=MAX_BYTES or (length is not None and len(data)!=int(length)):
-            raise ValueError("invalid length")
-        return data
-    finally:
-        conn.close()
+    # Every answer was validated: a transport failure on one address must not
+    # hide another. Content errors do not fail over. One bounded deadline.
+    deadline = time.monotonic() + FETCH_SECONDS
+    for ip in ips:
+        remaining = deadline - time.monotonic()
+        if remaining <= 1:
+            break
+        conn = PinnedHTTPS(ip)
+        conn.timeout = min(5, remaining)
+        try:
+            return _download(conn, path)
+        except (OSError, ssl.SSLError, http.client.HTTPException):
+            continue
+        finally:
+            conn.close()
+    raise ValueError("cdn unavailable")
 
 def main():
     try:
