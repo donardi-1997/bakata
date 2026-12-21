@@ -269,7 +269,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ && "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
-          python3 scripts/bpr_qa_artifact.py verify \
+          python scripts/bpr_qa_artifact.py verify \
             --artifact "$RUNNER_TEMP/artifact/release.zip" --sha256 "$ARTIFACT_SHA256" --commit "$TARGET_SHA"
       - name: Install the pinned SSH identity
         env:
@@ -335,7 +335,7 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -u
-          python3 - <<'PY'
+          python - <<'PY'
           import json, os, pathlib, re, sys
 
           env = os.environ
