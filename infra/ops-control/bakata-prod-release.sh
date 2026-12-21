@@ -16,5 +16,6 @@ receipt_python=/usr/bin/python3
 if [ -x /opt/bakata/receipt-publisher/venv/bin/python3 ]; then
   receipt_python=/opt/bakata/receipt-publisher/venv/bin/python3
 fi
-"$receipt_python" /usr/local/lib/bakata/scripts/publish_release_receipt.py 1>&2 || echo "receipt-unavailable" >&2
+"$receipt_python" /usr/local/lib/bakata/scripts/publish_release_receipt.py \
+  --ssh-sha "$sha" --ssh-cid "$cid" 1>&2 || echo "receipt-unavailable" >&2
 exit "$status"

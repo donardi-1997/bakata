@@ -2483,6 +2483,47 @@ class HostReceiptPublisherTests(unittest.TestCase):
                                     "ssh-transport-control-admission-pending"):
             self.publisher.context(env)
 
+    def test_ssh_transport_publishes_its_own_receipt_from_the_ledger(self):
+        import tempfile
+        from unittest import mock
+        row = {"sha": SHA, "correlation_id": "c" * 64,
+               "release": "/srv/bakata/releases/" + SHA + "-" + "d" * 64,
+               "state": "succeeded", "verification_scope": "runtime-callback"}
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory) / "ledger.jsonl"
+            ledger.write_text(json.dumps(row) + "\n")
+            store = mock.Mock()
+            store.put_object.return_value = {"VersionId": "v1"}
+            session = mock.Mock()
+            session.client.side_effect = lambda service: (
+                mock.Mock(assume_role=lambda **kwargs: {"Credentials": {
+                    "AccessKeyId": "a", "SecretAccessKey": "b", "SessionToken": "c"}})
+                if service == "sts" else store)
+            output = Path(directory) / "out.json"
+            with mock.patch.object(self.publisher, "LEDGER", ledger), \
+                 mock.patch.dict(self.publisher.os.environ, {}, clear=True), \
+                 mock.patch("boto3.Session", return_value=session):
+                code = self.publisher.main(["--ssh-sha", SHA, "--ssh-cid", "c" * 64,
+                                            "--output", str(output)])
+            self.assertEqual(code, 0)
+            written = store.put_object.call_args.kwargs
+            self.assertEqual(written["Key"],
+                             "observability/releases/production/ssh-receipts/"
+                             + "c" * 64 + ".json")
+            self.assertEqual(written["IfNoneMatch"], "*")
+            self.assertIsNone(json.loads(written["Body"])["github"])
+            self.assertEqual(json.loads(output.read_text())["state"], "published")
+
+    def test_ssh_transport_needs_exactly_one_ledger_row(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory) / "ledger.jsonl"
+            ledger.write_text("")
+            with mock.patch.object(self.publisher, "LEDGER", ledger):
+                with self.assertRaisesRegex(ValueError, "ssh-ledger-not-unique"):
+                    self.publisher.ssh_receipt(SHA, "c" * 64, {})
+
     def test_context_requires_every_document_value(self):
         values = self.publisher.context(self.env())
         self.assertEqual((values["sha"], values["ci_run"], values["document_version"]),

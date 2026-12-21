@@ -24,10 +24,12 @@ sys.path.insert(0, str(ROOT))
 
 import release_receipt as builder  # noqa: E402
 import release_receipt_transport as transport  # noqa: E402
+import ssh_deploy_receipt  # noqa: E402
 
 NODE = "mi-00a0a0f9c8820db5c"
 DOCUMENT = "Bakata-Prod-Deploy"
 CURRENT = Path("/srv/bakata/current")
+LEDGER = Path("/var/lib/bakata/production/release-ledger.jsonl")
 JOURNAL = Path("/var/lib/bakata/production/release-journal.json")
 BACKUP_ROOT = Path("/var/backups/bakata-prod-candidate")
 POLICY = Path("/etc/bakata/migration-policy.json")
@@ -68,6 +70,50 @@ def context(environ):
                   command_id=environ["SSM_COMMAND_ID"], managed_node=NODE,
                   document=DOCUMENT, document_version="2")
     return values
+
+
+GITHUB_CONTEXT = (("repository", "GITHUB_REPOSITORY"), ("workflow_ref", "GITHUB_WORKFLOW_REF"),
+                  ("run_id", "GITHUB_RUN_ID"), ("run_attempt", "GITHUB_RUN_ATTEMPT"),
+                  ("artifact_id", "BAKATA_ARTIFACT_ID"),
+                  ("github_digest", "BAKATA_GITHUB_DIGEST"))
+
+
+def _hostname():
+    try:
+        return Path("/proc/sys/kernel/hostname").read_text().strip()
+    except OSError:
+        import socket
+        return socket.gethostname()
+
+
+def ssh_receipt(sha, correlation_id, environ, *, now=None, ledger=None):
+    """The SSH-transport receipt: bound to the host ledger row, no SSM fields."""
+    if not SHA.fullmatch(sha or "") or not CID.fullmatch(correlation_id or ""):
+        raise ValueError("invalid-ssh-context")
+    lines = [line for line in Path(ledger or LEDGER).read_text(encoding="utf-8").splitlines()
+             if line.strip()]
+    matching = [(line, row) for line in lines
+                for row in [json.loads(line)]
+                if row.get("sha") == sha and row.get("correlation_id") == correlation_id]
+    if len(matching) != 1:
+        raise ValueError("ssh-ledger-not-unique")
+    line, row = matching[0]
+    if row.get("state") not in ("succeeded", "blocked", "reconciliation-required"):
+        raise ValueError("ssh-ledger-state-invalid")
+    github = None
+    values = {name: environ.get(env) for name, env in GITHUB_CONTEXT}
+    if all(value is not None for value in values.values()):
+        github = {name: (int(value) if name in ("run_id", "run_attempt", "artifact_id")
+                         else value) for name, value in values.items()}
+    now = now or dt.datetime.now(dt.timezone.utc)
+    return ssh_deploy_receipt.build(
+        sha=sha, correlation_id=correlation_id, release=Path(row["release"]).name,
+        result={"state": row["state"],
+                "verification_scope": row.get("verification_scope") or "unknown"},
+        executor_receipt_sha256=hashlib.sha256(line.encode("utf-8")).hexdigest(),
+        host={"hostname": _hostname(),
+              "ssh_connection": environ.get("SSH_CONNECTION", "")},
+        observed_at=now.isoformat(), github=github)
 
 
 def evaluate(*, runtime_verified, wordpress_running, mariadb_ready, plugins,
@@ -287,10 +333,43 @@ def _observe(ctx):
         }
 
 
+def _publish_ssh(args):
+    try:
+        if args.ssh_sha is None or args.ssh_cid is None:
+            raise ValueError("ssh-context-incomplete")
+        receipt = ssh_receipt(args.ssh_sha, args.ssh_cid, os.environ)
+        import boto3
+        base = boto3.Session()
+        credentials = base.client("sts").assume_role(
+            RoleArn=RECEIPT_ROLE, RoleSessionName="bco-receipt",
+            DurationSeconds=900)["Credentials"]
+        client = boto3.Session(
+            aws_access_key_id=credentials["AccessKeyId"],
+            aws_secret_access_key=credentials["SecretAccessKey"],
+            aws_session_token=credentials["SessionToken"]).client("s3")
+        result = ssh_deploy_receipt.publish(client, receipt, bucket=transport.BUCKET,
+                                            owner=transport.ACCOUNT)
+    except (ValueError, OSError) as exc:
+        print(json.dumps({"state": "blocked", "reason": str(exc)[:80]}, sort_keys=True))
+        return 2
+    summary = {"schema": "bakata-ssh-receipt-publication-v1", "state": result["state"],
+               "version_id": result["version_id"],
+               "receipt_sha256": result["receipt_sha256"],
+               "correlation_id": result["correlation_id"]}
+    if args.output:
+        args.output.write_text(json.dumps(summary, sort_keys=True) + "\n")
+    print(json.dumps(summary, sort_keys=True))
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--ssh-sha", help="SSH transport: the deployed commit")
+    parser.add_argument("--ssh-cid", help="SSH transport: its correlation id")
     args = parser.parse_args(argv)
+    if args.ssh_sha is not None or args.ssh_cid is not None:
+        return _publish_ssh(args)
     try:
         ctx = context(os.environ)
         facts = _observe(ctx)
