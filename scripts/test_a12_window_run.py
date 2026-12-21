@@ -1341,6 +1341,17 @@ class InstallSegmentTests(unittest.TestCase):
             self.assertEqual(dispatch[dispatch.index(option) + 1],
                              str(self.evidence / source))
 
+    def test_stage_noop_with_receipt_still_reaches_install(self):
+        # Re-staging the same candidate promotes nothing; the slot keeps it.
+        self.env.stage_outcomes = [{"state": "succeeded", "executed": False,
+                                    "receipt": {"version_id": "v"}}]
+        self.assertEqual(self.main(), 0, self.stdout.getvalue().splitlines()[-3:])
+        self.assertEqual(self.dispatches(), [("observe", 23), ("stage", 24), ("install", 25)])
+        marks = self.marks()
+        self.assertFalse(marks["STAGE_OUTCOME"]["value"]["outcome"]["executed"])
+        self.assertIn("STAGE_NOOP", marks)
+        self.assertIn("INSTALL_OUTCOME", marks)
+
     def test_install_flag_requires_the_stage_segment(self):
         with self.assertRaises(SystemExit) as exc:
             self.main(enabled=False)

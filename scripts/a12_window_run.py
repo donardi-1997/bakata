@@ -1074,8 +1074,17 @@ class Window:
             # No point holding the window open for a second cycle.
             raise Stop("executor-outcome-%s-%s" % (
                 outcome.get("state"), outcome.get("reason")))
-        if binding is not None and (outcome["executed"] is not True or not outcome["receipt"]):
+        # A stage that finds the same release already staged promotes nothing
+        # (executed False) but still publishes its receipt and leaves the exact
+        # candidate in the slot. The install dispatcher re-validates that slot,
+        # so only the install segment accepts the no-op; observe stays strict.
+        noop = label == "STAGE" and self.install_config is not None
+        if binding is not None and (not outcome["receipt"]
+                                    or (outcome["executed"] is not True and not noop)):
             raise Stop("executor-receipt-unverified")
+        if noop and outcome["executed"] is not True:
+            self.mark("STAGE_NOOP", {**binding, "receipt": True,
+                                     "reason": outcome.get("reason")})
         if label in ("OBS1", "STAGE", "INSTALL"):
             return
         env.sleep(180)
