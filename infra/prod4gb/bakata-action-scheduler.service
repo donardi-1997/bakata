@@ -1,0 +1,14 @@
+[Unit]
+Description=Bakata WooCommerce Action Scheduler queue runner (PROD)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+# One runner at a time. Action Scheduler claims its own batches; the lock only
+# keeps a slow run from stacking up behind the next timer tick.
+ExecStart=/usr/bin/flock -n /run/lock/bakata-action-scheduler.lock /usr/bin/docker exec -u www-data bakata-cutover-wp php -r 'require "/var/www/html/wp-load.php"; ActionScheduler::runner()->run("Host timer");'
+TimeoutStartSec=120
+Nice=10
