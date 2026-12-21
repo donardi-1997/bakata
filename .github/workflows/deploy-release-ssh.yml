@@ -1,0 +1,188 @@
+# Deploy one immutable release to the sandbox, TEST or PROD over SSH.
+#
+# Manual dispatch only. The candidate is one exact 40-hex SHA whose BCI/Full CI
+# already passed; the artifact is built once from Git blobs of that SHA and
+# verified on both sides. The host transaction is the existing fixed-path
+# executor (scripts/bakata_prod_release_executor.py): operations lock, marker,
+# verified backup, immutable release, atomic pointer switch, smoke, receipt,
+# journal and ledger. It shares the lock with the pull path, so an SSH deploy
+# can never race a pending pull operation.
+#
+# Known limit (documented, not hidden): the executor CLI refuses a real
+# activation while /etc/bakata/runtime-consumes-current is absent and without
+# a reviewed runtime_apply callback. Until that runtime adapter lands, a deploy
+# stops with `runtime-activation-pending` / `runtime-adapter-required` and the
+# pointer is not switched. The workflow reports those states honestly, it does
+# not bypass them.
+#
+# Environment separation: one GitHub Environment per target (sandbox, test,
+# prod), each with its own secrets and protection rules. Required secrets per
+# environment: DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY_B64, DEPLOY_KNOWN_HOSTS.
+name: Deploy Release (SSH)
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        type: choice
+        options: [sandbox, test, prod]
+        required: true
+      sha:
+        description: Full 40-hex commit SHA to deploy
+        required: true
+      confirm:
+        description: Type the environment name to confirm the target
+        required: true
+      base_sha:
+        description: For a revert, the previously verified SHA to restore
+        required: false
+      executor_path:
+        description: Absolute path of bakata_prod_release_executor.py on the host
+        required: true
+        default: /opt/bakata/app/scripts/bakata_prod_release_executor.py
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate the exact SHA
+    if: inputs.confirm == inputs.environment
+    runs-on: [self-hosted, owner-pc]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0
+      - name: The checkout is the requested SHA
+        run: |
+          got="$(git rev-parse HEAD)"
+          [ "$got" = "${{ inputs.sha }}" ] || { echo "checkout $got != requested"; exit 2; }
+          [[ "$got" =~ ^[0-9a-f]{40}$ ]] || { echo "invalid sha"; exit 2; }
+      - name: Its CI already passed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          gh run list --repo "$GITHUB_REPOSITORY" --commit "$SHA" \
+            --json workflowName,status,conclusion --limit 50 > "$RUNNER_TEMP/runs.json"
+          python - "$RUNNER_TEMP/runs.json" <<'PY'
+          import json, sys
+          runs = json.load(open(sys.argv[1], encoding="utf-8"))
+          green = [r for r in runs if r["workflowName"] == "Foundation checks"
+                   and r["status"] == "completed" and r["conclusion"] == "success"]
+          failed = [r["workflowName"] for r in runs if r["conclusion"] == "failure"]
+          if failed:
+              sys.exit("failed workflows for this SHA: " + ", ".join(sorted(set(failed))))
+          if not green:
+              sys.exit("no successful Foundation checks run for this SHA")
+          print("CI green for", sys.argv[1])
+          PY
+      - name: Build the immutable artifact once from Git blobs
+        run: |
+          python scripts/bpr_qa_artifact.py package \
+            --commit "${{ inputs.sha }}" --output "$RUNNER_TEMP/release.zip"
+      - name: Verify it
+        run: |
+          python scripts/bpr_qa_artifact.py verify \
+            --artifact "$RUNNER_TEMP/release.zip" --commit "${{ inputs.sha }}"
+      - name: Record the artifact digest
+        run: |
+          sha256sum "$RUNNER_TEMP/release.zip" | tee "$RUNNER_TEMP/release.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ inputs.sha }}
+          path: |
+            ${{ runner.temp }}/release.zip
+            ${{ runner.temp }}/release.sha256
+          retention-days: 1
+
+  deploy:
+    name: Deploy to ${{ inputs.environment }}
+    needs: validate
+    runs-on: [self-hosted, owner-pc]
+    # Environment-scoped secrets and protection rules: sandbox, test and prod
+    # are separate identities and are never mixed in one run.
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ inputs.sha }}
+          path: ${{ runner.temp }}
+      - name: Configure SSH
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          KEY_B64: ${{ secrets.DEPLOY_SSH_KEY_B64 }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s' "$KEY_B64" | base64 --decode > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            "${{ secrets.DEPLOY_USER }}@$HOST" true
+      - name: Ship and run the fixed-path transaction
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER_NAME: ${{ secrets.DEPLOY_USER }}
+          SHA: ${{ inputs.sha }}
+          BASE_SHA: ${{ inputs.base_sha }}
+          EXECUTOR: ${{ inputs.executor_path }}
+        run: |
+          set -euo pipefail
+          CID="$(python -c 'import hashlib,sys; print(hashlib.sha256(("|".join(sys.argv[1:])).encode()).hexdigest())' \
+            "$SHA" "${{ github.run_id }}" "${{ github.run_attempt }}")"
+          echo "correlation_id=$CID" | tee -a "$GITHUB_STEP_SUMMARY"
+          EXPECTED="$(cut -d' ' -f1 "$RUNNER_TEMP/release.sha256")"
+          scp -o BatchMode=yes -o StrictHostKeyChecking=yes -i ~/.ssh/deploy_key \
+            "$RUNNER_TEMP/release.zip" "$USER_NAME@$HOST:/tmp/release-${{ github.run_id }}.zip"
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -i ~/.ssh/deploy_key \
+            "$USER_NAME@$HOST" 'sudo bash -s' <<REMOTE | tee "$RUNNER_TEMP/executor.json"
+          set -euo pipefail
+          SHA='$SHA'
+          CID='$CID'
+          BASE='$BASE_SHA'
+          EXECUTOR='$EXECUTOR'
+          EXPECTED='$EXPECTED'
+          ACTUAL="$(sha256sum "/tmp/release-${{ github.run_id }}.zip" | cut -d' ' -f1)"
+          [ "$ACTUAL" = "$EXPECTED" ] || { echo "artifact digest mismatch"; exit 2; }
+          test -x "$EXECUTOR" || { echo "executor not found: $EXECUTOR"; exit 2; }
+          test -d "/srv/bakata/releases/$SHA-1" || {
+            mkdir -p "/srv/bakata/releases/$SHA-1"
+            python3 -m zipfile -e "/tmp/release-${{ github.run_id }}.zip" "/srv/bakata/releases/$SHA-1"
+          }
+          if [ -n "$BASE" ]; then
+            test -d /srv/bakata/releases/"$BASE"-1 || { echo "base release not present"; exit 2; }
+            python3 "$EXECUTOR" --sha "$BASE" --correlation-id "$CID"
+          else
+            python3 "$EXECUTOR" --sha "$SHA" --correlation-id "$CID"
+          fi
+          REMOTE
+      - name: Report the receipt and the ledger tail
+        run: |
+          set -euo pipefail
+          python - "$RUNNER_TEMP/executor.json" <<'PY'
+          import json, sys
+          rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip().startswith("{")]
+          row = rows[-1] if rows else {}
+          print("state:", row.get("state"), "reason:", row.get("reason"),
+                "sha:", row.get("sha"), "correlation:", row.get("correlation_id"))
+          if row.get("state") != "succeeded":
+              sys.exit("the executor did not succeed: %s" % row.get("reason"))
+          PY
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -i ~/.ssh/deploy_key \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
+            "sudo tail -n 3 /var/lib/bakata/production/release-ledger.jsonl; readlink -f /srv/bakata/current"
