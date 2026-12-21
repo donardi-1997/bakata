@@ -15,8 +15,13 @@ Subcommands
             into a NEW directory outside Git (``--out``).
   apply     needs ``--snapshot-dir`` and ``--confirm <bucket>``; dry-run (prints
             every aws command) unless ``--execute``. The snapshot must contain
-            the executor base policy and ``sandbox-executor-latch-addendum``.
+            the executor base policy and either
+            ``sandbox-executor-latch-addendum`` or an explicit record that it was
+            absent (then apply creates it). With ``--execute`` the live state is
+            read first and must equal the snapshot, else nothing is written.
   revert    restores exactly the snapshot; same dry-run / ``--execute`` rule.
+            Deletes only a policy recorded as absent, and only while the live
+            document equals the reviewed one in ``--docs-dir``.
 
 Apply order (and why): (1) bucket policy first, so the new-prefix guards exist
 before any identity can touch the new prefix, and the policy is a single atomic
@@ -194,6 +199,10 @@ class Aws:
         return self.argv("iam", "put-role-policy", "--role-name", role,
                          "--policy-name", name, "--policy-document", _url(path))
 
+    def delete_role_policy(self, role, name):
+        return self.argv("iam", "delete-role-policy", "--role-name", role,
+                         "--policy-name", name)
+
     def update_trust(self, role, path):
         return self.argv("iam", "update-assume-role-policy", "--role-name", role,
                          "--policy-document", _url(path))
@@ -251,7 +260,9 @@ def cmd_snapshot(args, aws, out):
                                        "--role-name", role, "--query", "AttachedPolicies",
                                        "--output", "json")
         roles[key] = entry
-    manifest = {"schema": SCHEMA, "account": ACCOUNT, "bucket": BUCKET,
+    absent = ([] if EXECUTOR_ADDENDUM_NAME in roles["executor"]["policies"]
+              else [EXECUTOR_ADDENDUM_NAME])
+    manifest = {"schema": SCHEMA, "account": ACCOUNT, "bucket": BUCKET, "absent": absent,
                 "bucket_policy": BUCKET_FILE, "roles": roles, "sha256": files}
     (target / MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n",
                                    encoding="utf-8")
@@ -281,7 +292,18 @@ def load_snapshot(directory):
     for rel in referenced:
         if rel not in manifest["sha256"]:
             raise ToolError("snapshot file not indexed: " + rel)
-    snap = {"root": root, "manifest": manifest, "roles": {}}
+    for rel in manifest["sha256"]:
+        if rel not in referenced:
+            raise ToolError("snapshot file indexed but not referenced: " + rel)
+    # Only the latch addendum may be recorded absent: revert deletes what is listed.
+    absent = manifest.get("absent", [])
+    if absent not in ([], [EXECUTOR_ADDENDUM_NAME]):
+        raise ToolError("snapshot records an unsupported absent list")
+    if absent and EXECUTOR_ADDENDUM_NAME in manifest["roles"].get(
+            "executor", {}).get("policies", {}):
+        raise ToolError("snapshot records %s as both present and absent" % EXECUTOR_ADDENDUM_NAME)
+    snap = {"root": root, "manifest": manifest, "roles": {},
+            "absent": absent}
     snap["bucket_path"] = root / manifest["bucket_policy"]
     snap["bucket"] = parse_json(snap["bucket_path"].read_text(encoding="utf-8"), "bucket policy")
     for key in ROLES:
@@ -292,7 +314,8 @@ def load_snapshot(directory):
             "trust_path": root / entry["trust"],
             "trust": parse_json((root / entry["trust"]).read_text(encoding="utf-8"), "trust"),
             "policies": {name: (root / rel) for name, rel in entry["policies"].items()},
-            "attached": entry.get("attached", [])}
+            "attached": entry.get("attached", []),
+            "absent": absent if key == "executor" else []}
     return snap
 
 
@@ -317,7 +340,8 @@ def base_policy_names(role, snap_role):
 
 
 def policy_name(role, snap_role):
-    if role == "executor" and EXECUTOR_ADDENDUM_NAME not in snap_role["policies"]:
+    if (role == "executor" and EXECUTOR_ADDENDUM_NAME not in snap_role["policies"]
+            and EXECUTOR_ADDENDUM_NAME not in snap_role["absent"]):
         raise ToolError("executor snapshot lacks inline policy " + EXECUTOR_ADDENDUM_NAME)
     names = base_policy_names(role, snap_role)
     if len(names) != 1:
@@ -377,7 +401,8 @@ def cmd_plan(args, out):
 
     def show_policy(role, key, name, path):
         old = parse_json(path.read_text(encoding="utf-8"), "policy") if path else None
-        show("role %s inline policy %s (put-role-policy overwrite)" % (ROLES[role], name),
+        verb = "create" if snap and name in snap["roles"][role]["absent"] else "overwrite"
+        show("role %s inline policy %s (put-role-policy %s)" % (ROLES[role], name, verb),
              old, docs["policies"][key])
 
     show("bucket policy %s" % BUCKET, snap and snap["bucket"], docs["bucket"])
@@ -421,6 +446,40 @@ def cmd_plan(args, out):
 
 # --- apply / revert ------------------------------------------------------------
 
+def _inline_names(aws, role):
+    return _read_json(aws, "iam", "list-role-policies", "--role-name", ROLES[role],
+                      "--query", "PolicyNames", "--output", "json")
+
+
+def _inline_policy(aws, role, name):
+    return _read_json(aws, "iam", "get-role-policy", "--role-name", ROLES[role],
+                      "--policy-name", name, "--query", "PolicyDocument", "--output", "json")
+
+
+def live_drift(snap, aws):
+    """Read-only: everything apply is about to write must still match the snapshot."""
+    bad = []
+    live = parse_json(aws.read_argv(aws.get_bucket_policy()), "live bucket policy")
+    if canon(live) != canon(snap["bucket"]):
+        bad.append("bucket policy differs from the snapshot")
+    for role in ROLES:
+        policies = snap["roles"][role]["policies"]
+        names = _inline_names(aws, role)
+        if sorted(names) != sorted(policies):
+            bad.append("%s inline policies are %s, snapshot has %s"
+                       % (role, sorted(names), sorted(policies)))
+            continue
+        for name, path in policies.items():
+            if canon(_inline_policy(aws, role, name)) != canon(
+                    parse_json(path.read_text(encoding="utf-8"), "policy")):
+                bad.append("%s policy %s differs from the snapshot" % (role, name))
+    for role in TRUST_ROLES:
+        got = _read_json(aws, "iam", "get-role", "--role-name", ROLES[role], "--query",
+                         "Role.AssumeRolePolicyDocument", "--output", "json")
+        if canon(got) != canon(snap["roles"][role]["trust"]):
+            bad.append(role + " trust differs from the snapshot")
+    return bad
+
 def run_steps(steps, execute, runner, out):
     for label, argv in steps:
         print("+ [%s] %s" % (label, shlex.join(argv)), file=out)
@@ -454,6 +513,12 @@ def cmd_apply(args, aws, out):
             ROLES[role], name, base / POLICY_FILES[key])))
     for role in TRUST_ROLES:
         steps.append(("%s trust" % role, aws.update_trust(ROLES[role], base / TRUST_FILES[role])))
+    if args.execute:
+        drift = live_drift(snap, aws)
+        for line in drift:
+            print("REFUSED: live " + line, file=out)
+        if drift:
+            raise ToolError("live state changed since the snapshot; nothing was written")
     code = run_steps(steps, args.execute, aws.runner, out)
     if code != 0 or not args.execute:
         return code
@@ -488,6 +553,15 @@ def verify_applied(docs, snap, aws):
 def cmd_revert(args, aws, out):
     _check_confirm(args.confirm)
     snap = load_snapshot(args.snapshot_dir)
+    delete = list(snap["absent"])
+    if delete:
+        reviewed = load_docs(args.docs_dir)["policies"][EXECUTOR_ADDENDUM_KEY]
+        if args.execute:
+            if EXECUTOR_ADDENDUM_NAME not in _inline_names(aws, "executor"):
+                delete = []  # never created, or already removed
+            elif canon(_inline_policy(aws, "executor", EXECUTOR_ADDENDUM_NAME)) != canon(reviewed):
+                raise ToolError("live %s is not the document apply creates; not deleting it,"
+                                " nothing was written" % EXECUTOR_ADDENDUM_NAME)
     steps = []
     for role in TRUST_ROLES:
         steps.append(("%s trust" % role, aws.update_trust(ROLES[role],
@@ -498,10 +572,18 @@ def cmd_revert(args, aws, out):
         if role == "executor" and EXECUTOR_ADDENDUM_NAME in policies:
             steps.append((EXECUTOR_ADDENDUM_KEY + " policy", aws.put_role_policy(
                 ROLES[role], EXECUTOR_ADDENDUM_NAME, policies[EXECUTOR_ADDENDUM_NAME])))
+        if role == "executor" and delete:
+            steps.append((EXECUTOR_ADDENDUM_KEY + " policy", aws.delete_role_policy(
+                ROLES[role], EXECUTOR_ADDENDUM_NAME)))
         for name in base_policy_names(role, snap_role):
             steps.append(("%s policy" % role, aws.put_role_policy(ROLES[role], name, policies[name])))
     steps.append(("bucket policy", aws.put_bucket_policy(snap["bucket_path"])))
-    return run_steps(steps, args.execute, aws.runner, out)
+    code = run_steps(steps, args.execute, aws.runner, out)
+    if code == 0 and args.execute and delete:
+        if EXECUTOR_ADDENDUM_NAME in _inline_names(aws, "executor"):
+            print("MISMATCH: %s is still present" % EXECUTOR_ADDENDUM_NAME, file=out)
+            return 1
+    return code
 
 
 def build_parser():
@@ -519,7 +601,7 @@ def build_parser():
         cmd.add_argument("--confirm")
         cmd.add_argument("--execute", action="store_true")
         cmd.add_argument("--profile")
-    for name in ("plan", "apply"):
+    for name in ("plan", "apply", "revert"):
         sub.choices[name].add_argument("--docs-dir", default=str(DOCS_DIR))
     return parser
 

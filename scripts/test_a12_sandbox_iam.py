@@ -203,6 +203,9 @@ class FakeAws:
             role["policies"][opts["--policy-name"]] = json.loads(
                 self._file(opts["--policy-document"]))
             return 0, "", ""
+        if verb == "delete-role-policy":
+            del role["policies"][opts["--policy-name"]]
+            return 0, "", ""
         if verb == "update-assume-role-policy":
             role["trust"] = json.loads(self._file(opts["--policy-document"]))
             return 0, "", ""
@@ -215,7 +218,7 @@ class FakeAws:
 
     def mutating(self):
         return [c for c in self.calls
-                if any(w.startswith(("put-", "update-")) for w in c)]
+                if any(w.startswith(("put-", "update-", "delete-")) for w in c)]
 
 
 def old_world():
@@ -721,7 +724,7 @@ class ToolBehaviour(unittest.TestCase):
             EXECUTOR_ADDENDUM: load("executor-latch-addendum.json")})
         self.assertEqual([call[call.index("--policy-name") + 1] for call in self.world.calls
                           if "get-role-policy" in call and EXECUTOR_ROLE in call],
-                         ["sandbox-executor", EXECUTOR_ADDENDUM])
+                         ["sandbox-executor", EXECUTOR_ADDENDUM] * 2)
         self.assertEqual(self.world.roles["bakata-sbx-c8-slot-writer"]["trust"],
                          load("slot-writer-trust.json"))
         self.assertIn("verified", out)
@@ -836,8 +839,10 @@ class ToolBehaviour(unittest.TestCase):
         self.assertIn(EXECUTOR_ADDENDUM, out)
 
     def test_apply_refuses_snapshot_without_executor_addendum(self):
+        # Absence that the snapshot does not record is still a refusal.
         del self.world.roles[EXECUTOR_ROLE]["policies"][EXECUTOR_ADDENDUM]
         self.take_snapshot()
+        self.edit_manifest(lambda manifest: manifest.pop("absent", None))
         before = len(self.world.calls)
         state = json.dumps((self.world.bucket_raw, self.world.roles), sort_keys=True)
         message = "executor snapshot lacks inline policy " + EXECUTOR_ADDENDUM
@@ -882,6 +887,171 @@ class ToolBehaviour(unittest.TestCase):
                 del changed["sha256"][rel]
                 path.write_text(json.dumps(changed), encoding="utf-8")
                 self.assert_apply_refused_without_writes()
+
+    def edit_manifest(self, change):
+        path = Path(self.snap) / tool.MANIFEST
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        change(manifest)
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    def manifest(self):
+        return json.loads((Path(self.snap) / tool.MANIFEST).read_text(encoding="utf-8"))
+
+    def state(self):
+        return json.dumps((self.world.bucket_raw, self.world.roles), sort_keys=True)
+
+    def revert_args(self, *extra):
+        return ["revert", "--snapshot-dir", self.snap, "--confirm", BUCKET, *extra]
+
+    def snapshot_without_addendum(self):
+        del self.world.roles[EXECUTOR_ROLE]["policies"][EXECUTOR_ADDENDUM]
+        self.take_snapshot()
+
+    def executor_policies(self):
+        return self.world.roles[EXECUTOR_ROLE]["policies"]
+
+    def deletes(self):
+        return [c for c in self.world.calls if "delete-role-policy" in c]
+
+    def test_snapshot_records_absence_explicitly(self):
+        self.snapshot_without_addendum()
+        manifest = self.manifest()
+        self.assertEqual(manifest["absent"], [EXECUTOR_ADDENDUM])
+        self.assertNotIn(EXECUTOR_ADDENDUM, manifest["roles"]["executor"]["policies"])
+
+    def test_snapshot_records_nothing_absent_when_addendum_exists(self):
+        self.take_snapshot()
+        self.assertEqual(self.manifest()["absent"], [])
+
+    def test_plan_shows_create_for_absent_and_overwrite_for_present(self):
+        self.snapshot_without_addendum()
+        code, out, err = run_tool(["plan", "--current-dir", self.snap])
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("inline policy " + EXECUTOR_ADDENDUM + " (put-role-policy create)\n"
+                      "  statements: CasPullLatch, ReadPullLatch\n", out)
+        self.assertIn("inline policy sandbox-executor (put-role-policy overwrite)", out)
+        self.assertNotIn("PROBLEM:", out)
+
+    def test_absent_addendum_is_created_then_deleted_by_revert(self):
+        del self.executor_policies()[EXECUTOR_ADDENDUM]
+        original_bucket = self.world.bucket_raw
+        original_roles = json.loads(json.dumps(self.world.roles))
+        self.take_snapshot()
+        code, out, err = run_tool(self.apply_args("--execute"), self.world)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.executor_policies()[EXECUTOR_ADDENDUM],
+                         load("executor-latch-addendum.json"))
+        before = self.state()
+        self.world.calls.clear()
+        code, out, err = run_tool(self.revert_args())
+        self.assertEqual(code, 0, err)
+        self.assertIn("delete-role-policy", out)
+        self.assertEqual(self.state(), before)
+        code, out, err = run_tool(self.revert_args("--execute"), self.world)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual([(c[c.index("--role-name") + 1], c[c.index("--policy-name") + 1])
+                          for c in self.deletes()], [(EXECUTOR_ROLE, EXECUTOR_ADDENDUM)])
+        self.assertEqual(self.world.bucket_raw, original_bucket)
+        self.assertEqual(self.world.roles, original_roles)
+
+    def test_revert_skips_delete_when_addendum_was_never_created(self):
+        self.snapshot_without_addendum()
+        original = self.state()
+        code, out, err = run_tool(self.revert_args("--execute"), self.world)
+        self.assertEqual(code, 0, out + err)
+        self.assertFalse(self.deletes())
+        self.assertEqual(json.loads(self.state()), json.loads(original))
+
+    def test_revert_refuses_to_delete_a_policy_it_did_not_create(self):
+        self.snapshot_without_addendum()
+        run_tool(self.apply_args("--execute"), self.world)
+        self.executor_policies()[EXECUTOR_ADDENDUM] = load("poller.json")
+        before = self.state()
+        self.world.calls.clear()
+        code, out, err = run_tool(self.revert_args("--execute"), self.world)
+        self.assertEqual(code, 2, out + err)
+        self.assertIn(EXECUTOR_ADDENDUM, err)
+        self.assertFalse(self.world.mutating())
+        self.assertEqual(self.state(), before)
+
+    def test_revert_fails_when_the_deleted_policy_is_still_there(self):
+        self.snapshot_without_addendum()
+        run_tool(self.apply_args("--execute"), self.world)
+
+        def ignore_delete(argv):
+            if "delete-role-policy" in argv:
+                return 0, "", ""
+            return self.world(argv)
+
+        code, out, _ = run_tool(self.revert_args("--execute"), ignore_delete)
+        self.assertEqual(code, 1, out)
+        self.assertIn("MISMATCH", out)
+
+    def test_revert_never_deletes_a_policy_present_in_the_snapshot(self):
+        self.take_snapshot()
+        run_tool(self.apply_args("--execute"), self.world)
+        code, out, err = run_tool(self.revert_args("--execute"), self.world)
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("delete-role-policy", out)
+        self.assertFalse(self.deletes())
+
+    def test_commands_refuse_an_inconsistent_absent_record(self):
+        self.take_snapshot()
+        original = (Path(self.snap) / tool.MANIFEST).read_text(encoding="utf-8")
+
+        def drop_reference(manifest):
+            del manifest["roles"]["executor"]["policies"][EXECUTOR_ADDENDUM]
+            manifest["absent"] = [EXECUTOR_ADDENDUM]
+
+        changes = {
+            "present and absent": lambda m: m.update(absent=[EXECUTOR_ADDENDUM]),
+            "foreign name": lambda m: m.update(absent=["sandbox-executor"]),
+            "not a list": lambda m: m.update(absent=EXECUTOR_ADDENDUM),
+            "captured file disowned": drop_reference,
+        }
+        for label, change in changes.items():
+            (Path(self.snap) / tool.MANIFEST).write_text(original, encoding="utf-8")
+            self.edit_manifest(change)
+            for argv in (self.apply_args("--execute"), self.revert_args("--execute"),
+                         ["plan", "--current-dir", self.snap]):
+                with self.subTest(label=label, command=argv[0]):
+                    self.world.calls.clear()
+                    code, out, err = run_tool(argv, self.world)
+                    self.assertEqual(code, 2, out + err)
+                    self.assertFalse(self.world.calls)
+
+    def test_apply_refuses_when_live_state_differs_from_snapshot(self):
+        other = {"Version": "2012-10-17", "Statement": []}
+
+        def addendum_appeared(world):
+            world.roles[EXECUTOR_ROLE]["policies"][EXECUTOR_ADDENDUM] = other
+
+        def extra_policy(world):
+            world.roles["bakata-sbx-c8-poller"]["policies"]["extra"] = other
+
+        def changed_policy(world):
+            world.roles["bakata-sbx-c8-approval"]["policies"]["sandbox-approval"] = other
+
+        def changed_trust(world):
+            world.roles["bakata-sbx-c8-slot-writer"]["trust"] = other
+
+        def changed_bucket(world):
+            world.bucket_raw = json.dumps(other)
+
+        for number, drift in enumerate((addendum_appeared, extra_policy, changed_policy,
+                                        changed_trust, changed_bucket)):
+            with self.subTest(drift=drift.__name__):
+                self.world = old_world()
+                self.snap = str(Path(self.tmp.name) / ("snap%d" % number))
+                self.snapshot_without_addendum()
+                drift(self.world)
+                before = self.state()
+                self.world.calls.clear()
+                code, out, err = run_tool(self.apply_args("--execute"), self.world)
+                self.assertEqual(code, 2, out + err)
+                self.assertIn("REFUSED: live ", out)
+                self.assertFalse(self.world.mutating())
+                self.assertEqual(self.state(), before)
 
     def test_every_command_targets_only_sandbox_names(self):
         self.take_snapshot()
