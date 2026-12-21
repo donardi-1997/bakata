@@ -242,10 +242,13 @@ def _composite():
     return _valid, canonical
 
 
+# The reviewed pin of the historical-fonts auxiliary manifest. The release
+# builder takes it as an input; the Host verifies the release against it.
+AUXILIARY_MANIFEST_SHA256 = "5e626be625991b35e6092e53788282e06eebc9420e23dacdabba13ebbd03c48b"
+
+
 def _auxiliary_pin():
-    """The reviewed auxiliary manifest pin (scripts/bakata_candidate_runtime_layer.py)."""
-    from bakata_candidate_runtime_layer import AUX
-    return AUX
+    return AUXILIARY_MANIFEST_SHA256
 
 
 def _verify_runtime_release(path):

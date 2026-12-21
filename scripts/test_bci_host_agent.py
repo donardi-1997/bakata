@@ -456,7 +456,7 @@ def composite_files():
 def composite_manifest(files, *, sha=SHA, bpr=BPR_DIGEST, aux=None):
     return {"schema": COMPOSITE_SCHEMA, "source_commit": sha,
             "bpr_artifact_sha256": bpr,
-            "auxiliary_manifest_sha256": aux or layer.AUX,
+            "auxiliary_manifest_sha256": aux or "5e626be625991b35e6092e53788282e06eebc9420e23dacdabba13ebbd03c48b",
             "files": [{"path": name, "bytes": len(data),
                        "sha256": hashlib.sha256(data).hexdigest()}
                       for name, data in sorted(files.items())]}
