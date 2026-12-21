@@ -77,6 +77,8 @@ RELEASES = Path("/srv/bakata/releases")
 # /etc/bakata/host-agent, never under the agent-writable state directory.
 DEFAULT_POLICY_ROOT = Path("/etc/bakata/host-agent/policy")
 EXECUTOR_PACKAGE = Path("/usr/local/lib/bakata/control-runtime-package-v1.json")
+EXECUTOR_WRAPPER = "/usr/local/sbin/bakata-prod-release"  # host_agent_install.EXECUTABLE
+EXECUTOR_WRAPPER_SOURCE = "infra/ops-control/bakata-prod-release.sh"
 # Shared production operations custody; these paths must match
 # scripts/bakata_prod_release_executor.py (LOCK, JOURNAL, ACTIVATION,
 # BACKUP_ROOT), guarded by a test.
@@ -241,9 +243,9 @@ def _composite():
 
 
 def _auxiliary_pin():
-    """The reviewed auxiliary manifest pin (scripts/bakata_candidate_runtime_layer.py)."""
-    from bakata_candidate_runtime_layer import AUX
-    return AUX
+    """The reviewed auxiliary pin, shared with the release builder's callers."""
+    from bakata_prod_upstream import AUXILIARY_MANIFEST_SHA256
+    return AUXILIARY_MANIFEST_SHA256
 
 
 def _verify_runtime_release(path):
@@ -1169,6 +1171,18 @@ def _normalized_posix_absolute(value):
     return all(part not in ("", ".", "..") for part in value[1:].split("/"))
 
 
+def _pinned_executor_wrapper(entry):
+    """The one reviewed destination outside the executor tree.
+
+    ``host_agent_install`` executes exactly this wrapper path, so it is
+    allowed only with its fixed source and executable mode; every other
+    destination must stay under ``install_root``.
+    """
+    return (entry["destination"] == EXECUTOR_WRAPPER
+            and entry["mode"] == "0755"
+            and entry["source"] == EXECUTOR_WRAPPER_SOURCE)
+
+
 def _valid_package(row):
     """Closed check of the control runtime package manifest pins.
 
@@ -1193,7 +1207,8 @@ def _valid_package(row):
         if (type(entry) is not dict
                 or set(entry) != {"bytes", "destination", "mode", "sha256", "source"}
                 or not _normalized_posix_absolute(entry.get("destination"))
-                or not entry["destination"].startswith(install_root + "/")
+                or not (entry["destination"].startswith(install_root + "/")
+                        or _pinned_executor_wrapper(entry))
                 or entry["destination"] in destinations
                 or not isinstance(entry.get("source"), str)
                 or not SAFE_SOURCE.fullmatch(entry["source"])

@@ -92,3 +92,106 @@ def expected(receipt):
     if type(receipt) is not dict or set(receipt) != ledger.PROD_FIELDS:
         raise ValueError("invalid-receipt")
     return {key: receipt[key] for key in ledger.PROD_BINDING}
+
+
+# -- host-pull v2 ------------------------------------------------------------
+# The Host Agent receipt has no SSM identity (no command_id, managed_node or
+# document) and Control must never invent one. This builder produces the
+# closed v2 record from already-adapted canonical pins; the SSM fields simply
+# do not exist in its schema. It is a projection, never an authority: state is
+# always verifying and every verification flag is false.
+
+def digest_from_host(value):
+    """Single normalization point: Host bare 64-hex -> Control sha256: form."""
+    if not _hex(value, CID):
+        raise ValueError("invalid-host-digest")
+    return "sha256:" + value
+
+
+def digest_to_host(value):
+    """Single normalization point: Control sha256:<64hex> -> bare 64 hex."""
+    if not _hex(value, GITHUB_DIGEST):
+        raise ValueError("invalid-control-digest")
+    return value[len("sha256:"):]
+
+
+def host_pull(*, sha, correlation_id, ci_run, ci_attempt, publisher_run,
+              publisher_attempt, artifact_id, github_digest, host_id,
+              host_epoch, sequence, approval_version_id, approval_sha256,
+              operation_id, runtime_digest, slot_version_id, slot_sha256,
+              claim_version_id, claim_sha256, composite_digest,
+              composite_version, composite_bytes, migration_policy_digest,
+              executor_package_digest, observed_at):
+    """Closed v2 host-pull receipt; no SSM field is ever fabricated.
+
+    ``github_digest`` must already be in Control form (``sha256:<64hex>``);
+    callers adapt the Host value with :func:`digest_from_host`. The caller must
+    obtain every pin independently (release plan, pinned owner approval,
+    provisioned host identity, Host observation) and must not copy a receipt
+    reference from the browser.
+    """
+    if not _hex(sha, SHA) or not _hex(correlation_id, CID):
+        raise ValueError("invalid-receipt-reference")
+    if not _hex(github_digest, GITHUB_DIGEST):
+        raise ValueError("invalid-receipt-reference")
+    for name, value in (("ci_run", ci_run), ("ci_attempt", ci_attempt),
+                        ("publisher_run", publisher_run),
+                        ("publisher_attempt", publisher_attempt),
+                        ("artifact_id", artifact_id), ("host_epoch", host_epoch),
+                        ("sequence", sequence), ("composite_bytes", composite_bytes)):
+        if type(value) is not int or value <= 0:
+            raise ValueError("invalid-receipt-" + name)
+    if not _hex(host_id, ledger.HOST_ID) or not _hex(operation_id, CID):
+        raise ValueError("invalid-receipt-reference")
+    for name, value in (("runtime_digest", runtime_digest),
+                        ("slot_sha256", slot_sha256),
+                        ("claim_sha256", claim_sha256),
+                        ("approval_sha256", approval_sha256),
+                        ("composite_digest", composite_digest),
+                        ("migration_policy_digest", migration_policy_digest),
+                        ("executor_package_digest", executor_package_digest)):
+        _digest(value, "invalid-receipt-" + name)
+    for name, value in (("slot_version_id", slot_version_id),
+                        ("claim_version_id", claim_version_id),
+                        ("approval_version_id", approval_version_id),
+                        ("composite_version", composite_version)):
+        ledger._host_version(value)
+    stamp = observed_at.isoformat() if hasattr(observed_at, "isoformat") else str(observed_at)
+    try:
+        parsed = json.loads(json.dumps(stamp))
+    except (TypeError, ValueError):
+        raise ValueError("invalid-receipt-time") from None
+    if not isinstance(parsed, str) or "T" not in parsed:
+        raise ValueError("invalid-receipt-time")
+    receipt = {
+        "schema": ledger.PROD_RECEIPT_SCHEMA_V2, "state": "verifying",
+        "transport": ledger.HOST_TRANSPORT,
+        "sha": sha, "correlation_id": correlation_id, "target": "production",
+        "ci_run": ci_run, "ci_attempt": ci_attempt,
+        "publisher_run": publisher_run, "publisher_attempt": publisher_attempt,
+        "artifact_id": artifact_id, "github_digest": github_digest,
+        "host_id": host_id, "host_epoch": host_epoch, "sequence": sequence,
+        "approval_version_id": approval_version_id,
+        "approval_sha256": approval_sha256, "operation_id": operation_id,
+        "runtime_digest": runtime_digest,
+        "slot_version_id": slot_version_id, "slot_sha256": slot_sha256,
+        "claim_version_id": claim_version_id, "claim_sha256": claim_sha256,
+        "composite_digest": composite_digest,
+        "composite_version": composite_version,
+        "composite_bytes": composite_bytes,
+        "migration_policy_digest": migration_policy_digest,
+        "executor_package_digest": executor_package_digest,
+        "observed_at": stamp,
+        "deployment_verified": False, "execution_authorized": False,
+        "commercial_recovery_verified": False,
+    }
+    if set(receipt) != ledger.PROD_FIELDS_V2:
+        raise ValueError("invalid-receipt-fields")
+    return receipt
+
+
+def host_pull_expected(receipt):
+    """The independently authenticated binding for the v2 matcher."""
+    if type(receipt) is not dict or set(receipt) != ledger.PROD_FIELDS_V2:
+        raise ValueError("invalid-receipt")
+    return {key: receipt[key] for key in ledger.PROD_BINDING_V2}

@@ -562,14 +562,71 @@ class StorageDenyContractTests(unittest.TestCase):
                 self.assertNotIn("ExpiredObjectDeleteMarker", rule)
                 self.assertNotIn("dispatch", rule.get("Prefix", ""))
 
-    def test_host_agent_prefix_has_no_equivalent_guards_yet(self):
-        # Documented gap: the proposal declares the missing guards and does not
-        # pretend the existing closeout Denys cover the host-agent prefix.
-        rows = self.by_sid()
-        self.assertNotIn("DenyForeignHostAgentWriter", rows)
-        document = proposal("host-agent")
-        self.assertTrue(document["pending_bucket_guards_not_applied"])
-        self.assertIn("blocked_by", document)
+    def test_host_agent_prefix_guards_exist_and_are_exact(self):
+        # The consolidated host-pull design applied the guards the offline
+        # proposal once listed as pending: pin every one of them exactly.
+        arn = BASE + "/observability/host-agent/bakata-prod-4gb"
+        executor = "arn:aws:iam::765761474007:role/BakataHostAgentExecutor"
+        dispatcher = "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher"
+        approval = "arn:aws:iam::765761474007:role/BakataControlHostPullApproval"
+        claims = arn + "/claims/*"
+        receipts = arn + "/receipts/*"
+        slot = arn + "/slot.json"
+        artifacts = arn + "/artifacts/*"
+        approvals = arn + "/approvals/*"
+
+        def deny(sid, action, resource, condition=None):
+            row = {"Sid": sid, "Effect": "Deny", "Principal": "*",
+                   "Action": action, "Resource": resource}
+            if condition is not None:
+                row["Condition"] = condition
+            return row
+
+        expected = [
+            deny("DenyForeignHostAgentWriter", "s3:PutObject",
+                 [claims, receipts],
+                 {"ArnNotEquals": {"aws:PrincipalArn": executor}}),
+            deny("DenyNonConditionalHostAgentWrite", "s3:PutObject",
+                 [claims, receipts],
+                 {"StringNotEqualsIfExists": {"s3:if-none-match": "*"}}),
+            deny("DenyUnencryptedHostAgentWrite", "s3:PutObject",
+                 [claims, receipts],
+                 {"StringNotEqualsIfExists": {
+                     "s3:x-amz-server-side-encryption": "AES256"}}),
+            deny("DenyHostAgentDeletion",
+                 ["s3:DeleteObject", "s3:DeleteObjectVersion"], arn + "/*"),
+            deny("DenyHostAgentSlotOverwrite", "s3:PutObject", slot,
+                 {"ArnNotEquals": {"aws:PrincipalArn": dispatcher}}),
+            deny("DenyForeignHostAgentArtifactWriter", "s3:PutObject",
+                 artifacts,
+                 {"ArnNotEquals": {"aws:PrincipalArn": dispatcher}}),
+            deny("DenyHostPullProjectionWithoutWriterPurpose", "s3:PutObject",
+                 [slot, artifacts],
+                 {"StringNotEqualsIfExists": {
+                     "aws:PrincipalTag/bakata:purpose": "release-pull-slot-writer"}}),
+            deny("DenyUnconditionalHostPullSlotWrite", "s3:PutObject", slot,
+                 {"Null": {"s3:if-match": "true", "s3:if-none-match": "true"}}),
+            deny("DenyWildcardHostPullSlotMatch", "s3:PutObject", slot,
+                 {"StringEquals": {"s3:if-match": "*"}}),
+            deny("DenyInvalidHostPullSlotCreate", "s3:PutObject", slot,
+                 {"Null": {"s3:if-none-match": "false"},
+                  "StringNotEquals": {"s3:if-none-match": "*"}}),
+            deny("DenyDualHostPullSlotConditions", "s3:PutObject", slot,
+                 {"Null": {"s3:if-match": "false", "s3:if-none-match": "false"}}),
+            deny("DenyForeignHostPullApprovalWriter", "s3:PutObject", approvals,
+                 {"ArnNotEquals": {"aws:PrincipalArn": approval}}),
+            deny("DenyNonConditionalHostPullInputWrite", "s3:PutObject",
+                 [approvals, artifacts],
+                 {"StringNotEqualsIfExists": {"s3:if-none-match": "*"}}),
+            deny("DenyUnencryptedHostPullProjectionWrite", "s3:PutObject",
+                 [approvals, artifacts, slot],
+                 {"StringNotEqualsIfExists": {
+                     "s3:x-amz-server-side-encryption": "AES256"}}),
+        ]
+        rows = [row for row in self.rows()
+                if "observability/host-agent/bakata-prod-4gb/" in json.dumps(
+                    row.get("Resource"))]
+        self.assertEqual(rows, expected)
 
 
 class HostAgentSeparationTests(unittest.TestCase):

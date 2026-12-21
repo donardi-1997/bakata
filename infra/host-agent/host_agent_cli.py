@@ -16,15 +16,17 @@ the mark only after a definitive poll outcome. The signal payload itself
 is never authority: a consuming poll still re-reads and re-validates the
 slot and the pinned approval from S3 under the executor session. On the
 executor path (``poll``/``run``) the base client serves only the exact
-slot reads; after an operation is read from the slot, the runtime asks
-the configured session-policy client factory for a client narrowed to
-that operation (``host_agent_session_policy``) and uses it for every
-approval/claim/receipt/artifact access. The default factory lazily
-builds that session through an STS provider; if the provider in the real
-environment cannot impose the policy (the live Roles Anywhere/STS
-trust/broker is still an accreditation gate), the factory fails and the
-runtime blocks the delivery without claiming or executing -- it never
-falls back to the wider base client for executor access. The service
+slot reads; after an operation is read from the slot, the runtime binds
+the exact delivery pins to the configured session-policy client factory
+and uses the returned client for every approval/claim/receipt/artifact/latch
+access. In provisioned broker mode the factory asks the root host-local
+STS broker for ``operation`` and reads the broker-written managed file
+(no STS client or base signer session is built); if the broker/socket/
+peer/pins/policy or STS fails, the factory fails and the runtime blocks
+the delivery without claiming or executing -- it never falls back to the
+wider base client for executor access. The legacy STS-provider factory is
+only reachable through explicit manual ``--legacy-manual`` outside
+approved units (BROKER-D14/D-17 pending Sol MAX). The service
 credentials config path is passed **by CLI argument**
 (``--credentials-config``): the accredited units always pass it
 (``poll-signal``, executor ``poll``, combined ``run`` and the root
@@ -33,20 +35,20 @@ stage ``run --stage-only``), so an empty or hostile
 line fixes -- when the argument is present it wins over the
 ``BAKATA_HOST_AGENT_CREDENTIALS_CONFIG`` environment variable, and
 when it is required and absent the CLI fails closed before building
-any client. Only an explicit manual ``poll`` without the argument
-may use the legacy operator session (no provisioned config); the
-validated terna from the helper-maintained 0600 file is passed
-*explicitly* to every boto3 ``Session`` (base S3 and STS) whenever a
-provisioned config is in force -- never the default chain.
+any client. Only an explicit manual ``poll`` with ``--legacy-manual``
+and no provisioned config may use the legacy operator session. The
+validated terna from the broker-written 0600 file is passed
+*explicitly* to every boto3 ``Session`` (base S3 and narrowed S3)
+whenever a provisioned config is in force -- never the default chain.
 ``AWS_DEFAULT_PROFILE``/``AWS_PROFILE``, the environment/container/
 web-identity credential sources and every endpoint/CA-bundle
 override (``AWS_ENDPOINT_URL*``/``AWS_CA_BUNDLE``) are neutralized,
 and *both* SDK files (``AWS_SHARED_CREDENTIALS_FILE`` and
 ``AWS_CONFIG_FILE``) are pinned to the empty device file so botocore
 can never re-read the helper path behind the validated snapshot;
-IMDS stays disabled. A missing or custody-invalid managed pair is an error with
-no fallback. In ``run``/``poll-signal`` (and provisioned ``poll``)
-the base slot client is renewed before each cycle when the
+IMDS stays disabled. A missing or custody-invalid managed pair is an
+error with no fallback. In ``run``/``poll-signal`` (and provisioned
+``poll``) the base slot client is renewed before each cycle when the
 provisioned credentials rotate: the generation is updated only after
 a successful rebuild, and a failed rebuild aborts that cycle
 unavailable instead of silently reading with the previous client.
@@ -66,13 +68,17 @@ from pathlib import Path
 import sys
 import time
 
+import host_agent_broker_client as broker_client
+import host_agent_catalog as catalog
 import host_agent_claim as claim
 import host_agent_credentials as credentials_helper
 import host_agent_envelope as envelope
 import host_agent_identity as identity
+import host_agent_install as install
 import host_agent_observe as observe
 import host_agent_poll_signal as poll_signal
 import host_agent_receipt as receipt
+import host_agent_rollback as rollback
 import host_agent_runtime as runtime
 from host_agent_sdk import pinned_config as _pinned_sdk_config
 from host_agent_sdk import provisioned_session as _provisioned_boto3_session
@@ -83,6 +89,47 @@ import host_agent_stage as stage
 import host_agent_state as state
 
 CREDENTIALS_CONFIG_ENV = "BAKATA_HOST_AGENT_CREDENTIALS_CONFIG"
+# ALTA 6: --legacy-manual is only for non-provisioned hosts. Any of these
+# provisioned-host markers (broker socket/config, root marker, broker
+# client configs) forbids the legacy boto3 chain in the installed CLI.
+BROKER_SOCKET_PATH = "/run/bakata-host-agent-sts-broker/sts.sock"
+BROKER_CONFIG_PATH = "/etc/bakata/host-agent-broker/broker.json"
+BROKER_PROVISIONED_MARKER = "/etc/bakata/host-agent-broker/provisioned"
+LEGACY_MANUAL_GATE_PATHS = (
+    BROKER_SOCKET_PATH,
+    BROKER_CONFIG_PATH,
+    BROKER_PROVISIONED_MARKER,
+    "/etc/bakata/host-agent/credentials-poller.json",
+    "/etc/bakata/host-agent/credentials-executor.json",
+    "/etc/bakata/host-agent/credentials-stage.json",
+)
+
+
+def provisioned_host_detected(paths=None):
+    """True when any provisioned-host marker exists or is unreadable.
+
+    Only ``FileNotFoundError`` proves absence. ``os.path.lexists`` silently
+    returned False on every OSError (e.g. PermissionError from the real
+    poller UID under a root:root 0700 parent), so the gate must use explicit
+    ``os.lstat`` and treat any other error as uncertainty that BLOCKS the
+    legacy path.
+    """
+    candidates = LEGACY_MANUAL_GATE_PATHS if paths is None else paths
+    if paths is None:
+        # Include the current module constants too, so tests/operator code
+        # patching BROKER_SOCKET_PATH/BROKER_CONFIG_PATH are honored.
+        candidates = tuple(dict.fromkeys((
+            *candidates, BROKER_SOCKET_PATH, BROKER_CONFIG_PATH,
+            BROKER_PROVISIONED_MARKER)))
+    for path in candidates:
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        return True
+    return False
 
 # Environment credential sources that must never win over the
 # helper-maintained shared credentials file (M-1): boto3's default chain
@@ -174,21 +221,23 @@ def _neutralize_aws_env(credentials_file=None):
 
 def _provisioned_credentials(expected_role=None, credentials_config=None,
                              *, required=False, config_service=None,
-                             config_custody=None):
-    """Ensure the helper for ``expected_role``; return its terna or None.
+                             config_custody=None, purpose="slot",
+                             operation=None, pins=None, now=None):
+    """Ensure one validated credential snapshot for ``expected_role``.
 
     ``credentials_config`` (the CLI argument the units always pass)
     takes precedence over the environment variable, so an empty
     ``EnvironmentFile`` value can never annul the provisioned route.
-    With ``required`` (poll-signal/run/stage, or any explicit
-    argument) a missing/empty config raises instead of returning
-    ``None``: only an explicit manual ``poll`` without either may
-    fall back to the legacy operator session. The expected role is
-    enforced against the provisioned config (``poller`` for the
-    signaler, ``executor`` for executor/stage) before the signer
-    runs, and the returned terna is read back from the managed 0600
-    pair with full custody/generation/TTL validation. Any failure
-    raises ``CredentialsError``: there is no fallback session.
+    With ``required`` (poll-signal/run/stage, or any explicit argument)
+    a missing/empty config raises instead of returning ``None``. The
+    route is selected by the validated config schema:
+
+    - ``bakata-host-agent-broker-client-v1``: ask the root host-local
+      STS broker (``slot.read`` or ``operation`` with pins) and read the
+      broker-written 0600 pair; the config carries no signer material.
+    - ``bakata-host-agent-credentials-v1``: BROKER-D17 (pendiente Sol
+      MAX) legacy helper seam accepted only with an explicit test/manual
+      ``config_custody`` pin; production service routes fail closed on it.
     """
     # Validate argument types before anything else: a non-string
     # role/config (e.g. ``[]``) must fail closed here, never raise a
@@ -201,6 +250,9 @@ def _provisioned_credentials(expected_role=None, credentials_config=None,
             or not credentials_config):
         raise credentials_helper.CredentialsError(
             "credentials-config-required")
+    if purpose not in ("slot", "operation"):
+        raise credentials_helper.CredentialsError(
+            "invalid-provisioned-config")
     config_path = credentials_config
     if config_path is None:
         config_path = os.environ.get(CREDENTIALS_CONFIG_ENV)
@@ -209,22 +261,49 @@ def _provisioned_credentials(expected_role=None, credentials_config=None,
             raise credentials_helper.CredentialsError(
                 "credentials-config-required")
         return None
-    # Service route: the signer config's fstat must carry the exact
-    # documented custody of THIS service (``poller``/``executor``/
-    # ``stage``; derived from the expected role when the caller does
-    # not name the stage service explicitly). The effective-uid
-    # manual exception never applies here; an explicit
-    # ``config_custody`` triple is the manual/test pin only.
+    # Service route: the config's fstat must carry the exact documented
+    # custody of THIS service (``poller``/``executor``/``stage``;
+    # derived from the expected role when the caller does not name the
+    # stage service explicitly). The effective-uid manual exception
+    # never applies here; an explicit ``config_custody`` triple is the
+    # manual/test pin only.
     if config_service is not None and config_service not in (
             "poller", "executor", "stage"):
         raise credentials_helper.CredentialsError(
             "invalid-provisioned-config")
     service = config_service or {
         "poller": "poller", "executor": "executor"}.get(expected_role)
+    config = credentials_helper.load_config(
+        config_path, service=service, config_custody=config_custody)
+    if config.get("schema") == broker_client.CLIENT_CONFIG_SCHEMA:
+        try:
+            if purpose == "slot":
+                return broker_client.ensure_slot_credentials(
+                    config, expected_role=expected_role, now=now,
+                    service=service)
+            if operation is None or pins is None:
+                raise credentials_helper.CredentialsError("invalid-request")
+            return broker_client.ensure_operation_credentials(
+                config, operation, pins, expected_role=expected_role,
+                now=now, service=service)
+        except credentials_helper.CredentialsError:
+            raise
+    if type(operation) is dict and operation.get("type") == catalog.RELEASE_INSTALL:
+        raise credentials_helper.CredentialsError("broker-config-required")
+    # Legacy v1 signer helper: only the explicit test/manual custody pin
+    # reaches this branch; the service route above requires broker-client.
+    # BROKER-D14/D17 (pendiente Sol MAX): the provisioned-host gate lives in
+    # this common v1 dispatch BEFORE ensure_credentials (with or without the
+    # explicit --legacy-manual flag, and also for explicit test custody).
+    if provisioned_host_detected():
+        raise credentials_helper.CredentialsError(
+            "legacy-manual-forbidden-on-provisioned-host")
+    if config_custody is None:
+        raise credentials_helper.CredentialsError(
+            "invalid-provisioned-config")
     _neutralize_aws_env()
     meta = credentials_helper.ensure_credentials(
-        config_path, role=expected_role, service=service,
-        config_custody=config_custody)
+        config, role=expected_role)
     _neutralize_aws_env(meta["credentials_file"])
     return meta
 
@@ -291,21 +370,24 @@ def _helper_session(meta, profile=None):
     return boto3.Session()
 
 
-def _client_from_meta(meta, profile=None):
+def _client_from_meta(meta, profile=None, *, record_generation=True):
     """Build an S3 client from one already-validated snapshot.
 
     No helper/config re-read happens here: the snapshot terna is the
-    only credential material the SDK sees. The client is associated
-    with its generation only after the session/client exchange
-    succeeded, so a failed build never records a generation no live
-    client was actually built from.
+    only credential material the SDK sees. The base client's generation
+    is associated only after the session/client exchange succeeded, so a
+    failed build never records a generation no live client was actually
+    built from. Per-operation narrowed clients pass
+    ``record_generation=False`` so they do not disturb the base slot
+    client's rotation generation.
     """
     global _LAST_CLIENT_GENERATION
     session = _helper_session(meta, profile)
     client = session.client(
         "s3", region_name=slot.REGION, config=_pinned_sdk_config(),
         **_verify_kwarg())
-    _LAST_CLIENT_GENERATION = _generation_key(meta)
+    if record_generation:
+        _LAST_CLIENT_GENERATION = _generation_key(meta)
     return client
 
 
@@ -421,41 +503,107 @@ def _rotation_refresher(expected_role, profile, rebuild, *,
     return before_cycle
 
 
-def _default_session_policy_client_factory(host_id, profile=None,
-                                           expected_role="executor",
-                                           credentials_config=None,
-                                           required=False,
-                                           config_service=None,
-                                           config_custody=None):
-    """Lazy boto3-backed factory for the per-operation narrowed session.
+class _SessionPolicyClientFactory:
+    """Per-operation narrowed S3 client factory for the runtime.
 
-    Nothing here runs until the runtime asks for a narrowed client for a
-    concrete operation read from the slot. The provisioned-credentials
-    helper is re-ensured (expected role ``executor``) exactly as for the
-    base client, and the STS client is built from a session carrying
-    the helper terna explicitly -- never the default chain. The
-    factory then asks STS to impose the exact policy JSON (``Policy``
-    parameter, recorded by test fakes). That is where this CLI's part
-    ends: the Roles Anywhere signer alone does not enable the
-    subsequent ``sts:AssumeRole`` either to happen or to carry that
-    policy; effective enforcement needs a reviewed STS/broker provider
-    that chains the signer session into the narrowed AssumeRole. That
-    live provider remains an accreditation gate (runbook A-2/A-5,
-    signer doc §2), never a silent fallback to the base client.
+    In provisioned broker mode the factory binds the exact delivery
+    pins (``bind_delivery``), asks the broker for ``operation`` and
+    reads the broker-written managed file; it never builds an STS client.
+    BROKER-D14 (pendiente Sol MAX): the legacy STS-provider path is kept
+    only behind the explicit manual ``legacy_manual`` flag or an
+    explicitly pinned v1 test/manual config; production routes have no
+    STS client construction. BROKER-D18: pins/operation/window are
+    enforced by the broker, never by a client-built Policy.
     """
-    def factory(operation):
-        import boto3
-        meta = _provisioned_credentials(
-            expected_role, credentials_config,
-            required=required or credentials_config is not None,
-            config_service=config_service, config_custody=config_custody)
-        if meta is None and (required or credentials_config is not None):
-            # Provisioned mode never falls back to a default-chain
-            # session for STS/base: the runtime blocks the delivery
-            # on this failure instead of using a wider client.
-            raise credentials_helper.CredentialsError(
+
+    def __init__(self, host_id, profile=None, expected_role="executor",
+                 credentials_config=None, required=False,
+                 config_service=None, config_custody=None,
+                 legacy_manual=False):
+        self.host_id = host_id
+        self.profile = profile
+        self.expected_role = expected_role
+        self.credentials_config = credentials_config
+        self.required = required
+        self.config_service = config_service
+        self.config_custody = config_custody
+        self.legacy_manual = legacy_manual
+        self._slot_pins = None
+
+    def bind_delivery(self, delivery):
+        if delivery is None:
+            self._slot_pins = None
+            return
+        try:
+            self._slot_pins = {"version_id": delivery.version_id,
+                               "sha256": delivery.sha256,
+                               "etag": delivery.etag}
+        except Exception:
+            self._slot_pins = None
+
+    def _pins_for(self, operation):
+        if self._slot_pins is None or type(operation) is not dict:
+            raise credentials_helper.CredentialsError("invalid-request")
+        approval = operation.get("approval")
+        if type(approval) is not dict:
+            raise credentials_helper.CredentialsError("invalid-request")
+        return {"slot": dict(self._slot_pins),
+                "approval": {"version_id": approval.get("version_id"),
+                             "sha256": approval.get("sha256")}}
+
+    def __call__(self, operation):
+        # ALTA 6: gate the legacy path at the factory entry before any
+        # helper/config/signer/boto3 work. Unreadable markers block too.
+        if self.legacy_manual and provisioned_host_detected():
+            raise session_policy.SessionPolicyUnavailable(
+                "legacy-manual-forbidden-on-provisioned-host")
+        broker_only = (type(operation) is dict
+                       and operation.get("type") == catalog.RELEASE_INSTALL)
+        credentials_config = self.credentials_config \
+            or os.environ.get(CREDENTIALS_CONFIG_ENV)
+        if not credentials_config:
+            if self.legacy_manual and not broker_only:
+                return self._legacy_sts(operation, None)
+            raise session_policy.SessionPolicyUnavailable(
                 "credentials-config-required")
-        base_session = _helper_session(meta, profile)
+        pins = None
+        try:
+            if self._slot_pins is not None:
+                pins = self._pins_for(operation)
+            meta = _provisioned_credentials(
+                self.expected_role, credentials_config,
+                required=self.required or credentials_config is not None,
+                config_service=self.config_service,
+                config_custody=self.config_custody,
+                purpose="operation", operation=operation, pins=pins)
+        except credentials_helper.CredentialsError as exc:
+            if (exc.code == "invalid-provisioned-config"
+                    and self.legacy_manual and not broker_only):
+                return self._legacy_sts(operation, None)
+            raise session_policy.SessionPolicyUnavailable(exc.code) from None
+        if meta is None:
+            raise session_policy.SessionPolicyUnavailable(
+                "credentials-config-required")
+        if meta.get("source") == "sts-broker":
+            try:
+                return _client_from_meta(
+                    meta, self.profile, record_generation=False)
+            except credentials_helper.CredentialsError as exc:
+                raise session_policy.SessionPolicyUnavailable(exc.code) \
+                    from None
+        if broker_only:
+            raise session_policy.SessionPolicyUnavailable("broker-config-required")
+        return self._legacy_sts(operation, meta)
+
+    def _legacy_sts(self, operation, meta):
+        """Legacy STS-provider path (explicit manual/test v1 seam only)."""
+        if provisioned_host_detected():
+            raise session_policy.SessionPolicyUnavailable(
+                "legacy-manual-forbidden-on-provisioned-host")
+        import boto3
+        if meta is None:
+            _neutralize_aws_env()
+        base_session = _helper_session(meta, self.profile)
         # Same pinned transport for STS and the narrowed S3 client:
         # no FIPS/dualstack variant, no configured endpoint URL, no
         # ambient proxy can be selected for either.
@@ -480,11 +628,32 @@ def _default_session_policy_client_factory(host_id, profile=None,
                 **_verify_kwarg())
 
         return session_policy.narrowed_s3_client(
-            operation, host_id=host_id,
+            operation, host_id=self.host_id,
             sts_client_factory=sts_client_factory,
             s3_client_factory=s3_client_factory)
 
-    return factory
+
+def _default_session_policy_client_factory(host_id, profile=None,
+                                           expected_role="executor",
+                                           credentials_config=None,
+                                           required=False,
+                                           config_service=None,
+                                           config_custody=None,
+                                           legacy_manual=False):
+    """Return the fail-closed per-operation client factory.
+
+    Production provisioned mode goes through the broker client
+    (``host_agent_broker_client``): the factory requests the exact
+    operation with pins and builds its S3 client from the managed
+    credential file. No STS client or base signer session is built.
+    Without broker config (and without the explicit manual
+    ``legacy_manual`` flag) it fails closed.
+    """
+    return _SessionPolicyClientFactory(
+        host_id, profile, expected_role=expected_role,
+        credentials_config=credentials_config, required=required,
+        config_service=config_service, config_custody=config_custody,
+        legacy_manual=legacy_manual)
 
 
 def _agent(args, client, now, *, session_policy_client_factory=None):
@@ -494,14 +663,17 @@ def _agent(args, client, now, *, session_policy_client_factory=None):
         credentials_required = bool(
             credentials_config is not None
             or getattr(args, "stage_only", False)
+            or getattr(args, "install_only", False)
             or getattr(args, "command", None) in ("run", "poll-signal"))
         session_policy_client_factory = (
             _default_session_policy_client_factory(
                 host.host_id, getattr(args, "profile", None),
                 credentials_config=credentials_config,
                 required=credentials_required,
-                config_service=("stage" if getattr(
-                    args, "stage_only", False) else "executor")))
+                config_service=("stage" if (getattr(
+                    args, "stage_only", False) or getattr(
+                        args, "install_only", False)) else "executor"),
+                legacy_manual=bool(getattr(args, "legacy_manual", False))))
     local = state.LocalState(
         args.state_dir,
         signal_dir=getattr(args, "signal_dir", None),
@@ -518,7 +690,7 @@ def _agent(args, client, now, *, session_policy_client_factory=None):
     # --no-stage (unprivileged poller/executor units) wires no stage
     # executor at all: release.stage is refused before any claim. The
     # privileged staging unit uses --stage-only instead (see Agent).
-    if getattr(args, "no_stage", False):
+    if getattr(args, "no_stage", False) or getattr(args, "install_only", False):
         stage_executor = None
     else:
         stage_executor = stage.StageExecutor(
@@ -532,22 +704,60 @@ def _agent(args, client, now, *, session_policy_client_factory=None):
             activation_path=Path(args.activation),
             backups_root=Path(args.backups_root),
             monotonic=time.monotonic, utcnow=now)
+    # release.install shares the production operations custody but reads its
+    # coordination paths from the read-only deploy binding. Runtime binds
+    # the broker's install session; the exact-slot base client never serves
+    # latch I/O.
+    install_executor = None
+    if not getattr(args, "no_stage", False) and not getattr(args, "stage_only", False):
+        install_executor = install.InstallExecutor(
+            None, host.host_id, state=local,
+            binding_path=Path(getattr(
+                args, "deploy_binding", install.DEFAULT_BINDING)),
+            policy_root=Path(args.policy_root or stage.DEFAULT_POLICY_ROOT),
+            executor_package=Path(args.executor_package),
+            monotonic=time.monotonic, utcnow=now)
     return runtime.Agent(
         host, slot.SlotReader(client, host.host_id),
-        slot.ApprovalReader(client, host.host_id),
+        slot.ApprovalReader(client, host.host_id, now=now),
         claim.ClaimStore(client, host.host_id),
         local, receipt.ReceiptStore(client, host.host_id),
         lambda operation: observe.execute(
-            operation, observe.ObservePaths(status_root=args.status_root,
-                                            backup_evidence_root=args.backup_evidence),
+            operation, observe.ObservePaths(
+                status_root=Path(args.status_root),
+                backup_evidence_root=(None if args.backup_evidence is None
+                                      else Path(args.backup_evidence))),
             now=now()),
         now=now, monotonic=time.monotonic, stage_executor=stage_executor,
+        install_executor=install_executor,
         stage_only=getattr(args, "stage_only", False),
+        install_only=getattr(args, "install_only", False),
+        skip_install=getattr(args, "no_stage", False),
         session_policy_client_factory=session_policy_client_factory)
 
 
 def _utcnow():
     return dt.datetime.now(dt.timezone.utc)
+
+
+def _print_startup_blocked(exc):
+    """Unified startup credential failure outcome (ALTA 6).
+
+    Matches the per-operation runtime result: blocked with reason
+    ``session-policy-unavailable`` and no session/client constructed. The
+    transport/detail code is kept in ``error`` for diagnostics, never as
+    the primary outcome.
+    """
+    row = {
+        "state": "blocked",
+        "reason": "session-policy-unavailable",
+        "error": getattr(exc, "code", None) or "credentials-unavailable",
+        "executed": False,
+        "operation_id": None,
+        "receipt": None,
+    }
+    print(json.dumps(row, sort_keys=True))
+    return 1
 
 
 def _run_poll_signal(args):
@@ -588,6 +798,65 @@ def _run_poll_signal(args):
         before_cycle=before_cycle,
         emit=lambda row: print(json.dumps(row, sort_keys=True), flush=True))
     return 0
+
+
+def _run_rollback_release(args, now=None):
+    """Host side of a rollback release: local recovery plus Control evidence.
+
+    No S3 client, credentials, slot, claim, receipt or latch is touched, the
+    installer is never invoked and no correlation id is read or consumed: the
+    executor finishes the journal under the shared operations lock and prints
+    the exact ``bakata-control-pull-host-recovery-evidence-v1`` row that
+    Control validates and signs into the rollback release.
+    """
+    host = identity.HostIdentity.load(args.registry)
+    executor = rollback.RollbackExecutor(
+        host.host_id,
+        binding_path=Path(getattr(
+            args, "deploy_binding", install.DEFAULT_BINDING)),
+        utcnow=now or _utcnow)
+    try:
+        result = executor.execute(
+            correlation_id=args.correlation_id,
+            operation_id=args.operation_id,
+            observer=args.observer)
+    except rollback.RollbackBlocked as exc:
+        row = {"state": "blocked", "reason": str(exc)}
+    else:
+        row = {"state": "recovered", "journal_state": result.journal_state,
+               "pointer_reverted": result.pointer_reverted,
+               "marker_removed": result.marker_removed,
+               "evidence": result.evidence}
+    print(json.dumps(row, sort_keys=True), flush=True)
+    return 0 if row["state"] == "recovered" else 2
+
+
+def _run_reconcile_install(args, now=None):
+    """Local-only reconciliation of an interrupted pull install.
+
+    No S3 client, credentials, slot, claim, receipt or latch is touched, the
+    installer is never invoked and no correlation is read or consumed: the
+    executor's ``recover()`` runs under the shared operations lock and the
+    marker is removed only after the rolled-back journal and pointer verify.
+    A non-determinable state exits 2 and leaves journal and marker blocking.
+    """
+    host = identity.HostIdentity.load(args.registry)
+    executor = install.InstallExecutor(
+        None, host.host_id, state=state.LocalState(args.state_dir),
+        binding_path=Path(getattr(
+            args, "deploy_binding", install.DEFAULT_BINDING)),
+        policy_root=Path(args.policy_root or stage.DEFAULT_POLICY_ROOT),
+        executor_package=Path(args.executor_package),
+        monotonic=time.monotonic, utcnow=now or _utcnow)
+    try:
+        row = executor.reconcile()
+    except stage.StageError as exc:
+        reason = str(exc)
+        row = {"state": "blocked",
+               "reason": reason if reason in install.BLOCKED_REASONS
+               else "install-blocked"}
+    print(json.dumps(row, sort_keys=True), flush=True)
+    return 0 if row["state"] in ("clean", "reconciled") else 2
 
 
 def _add_common(parser, *, suppress=False):
@@ -632,14 +901,30 @@ def _add_common(parser, *, suppress=False):
     parser.add_argument("--activation", default=default(str(stage.ACTIVATION)))
     parser.add_argument("--backups-root",
                         default=default(str(stage.BACKUPS_ROOT)))
+    parser.add_argument(
+        "--deploy-binding",
+        default=default(str(install.DEFAULT_BINDING)),
+        help="read-only production deploy adapter binding (releases "
+             "root and coordination paths for release.install)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--no-stage", action="store_true",
                       default=default(False),
-                      help="wire no stage executor (unprivileged units)")
+                      help="wire no stage/install executor (unprivileged units)")
     mode.add_argument("--stage-only", action="store_true",
                       default=default(False),
                       help="execute only release.stage; skip other types "
                            "without claiming or quarantining them")
+    mode.add_argument("--install-only", action="store_true",
+                      default=default(False),
+                      help="execute only release.install; skip other types "
+                           "without claiming or quarantining them")
+    # BROKER-D14/D-17 (pendiente Sol MAX): the legacy manual operator
+    # path (no broker/credentials config) is only reachable when
+    # explicitly requested outside provisioned host units.
+    parser.add_argument(
+        "--legacy-manual", action="store_true", default=default(False),
+        help="explicit legacy manual operator route without credentials "
+             "config (never used by approved units)")
 
 
 def main(argv=None):
@@ -661,15 +946,59 @@ def main(argv=None):
     poll_signal_parser.add_argument(
         "--interval", type=float, default=None,
         help="seconds between successful cycles (default: 120 +/- 15)")
+    reconcile_parser = commands.add_parser(
+        "reconcile-install",
+        help="reconcile a journal/marker left by an interrupted install "
+             "(local only: no AWS, no installer, no CID consumption)")
+    _add_common(reconcile_parser, suppress=True)
+    rollback_parser = commands.add_parser(
+        "rollback-release",
+        help="execute the Host side of a pull rollback release and print "
+             "bakata-control-pull-host-recovery-evidence-v1 (local only: no "
+             "AWS, no installer, no CID consumption, no latch write)")
+    _add_common(rollback_parser, suppress=True)
+    rollback_parser.add_argument("--correlation-id", required=True)
+    rollback_parser.add_argument("--operation-id", required=True)
+    rollback_parser.add_argument("--observer", required=True)
     status = commands.add_parser(
         "status",
         help="print local high-water without AWS (no --registry required)")
     _add_common(status, suppress=True)
     args = parser.parse_args(argv)
-    if getattr(args, "no_stage", False) and getattr(args, "stage_only", False):
-        parser.error("--no-stage and --stage-only are mutually exclusive")
-    if args.command in ("poll", "run", "poll-signal") and not args.registry:
+    if getattr(args, "no_stage", False) and (
+            getattr(args, "stage_only", False)
+            or getattr(args, "install_only", False)):
+        parser.error("--no-stage cannot be combined with --stage-only/--install-only")
+    if getattr(args, "stage_only", False) and getattr(args, "install_only", False):
+        parser.error("--stage-only and --install-only are mutually exclusive")
+    if args.command in ("poll", "run", "poll-signal",
+                        "reconcile-install", "rollback-release") \
+            and not args.registry:
         parser.error("the following arguments are required: --registry")
+    if args.command == "reconcile-install":
+        if (getattr(args, "no_stage", False)
+                or getattr(args, "stage_only", False)
+                or getattr(args, "install_only", False)):
+            parser.error("reconcile-install takes no executor mode flags")
+        try:
+            return _run_reconcile_install(args)
+        except (state.StateError, ValueError) as exc:
+            print(json.dumps({"state": "blocked", "reason": "local-state-invalid",
+                              "error": str(exc) or "local-state-invalid"},
+                             sort_keys=True))
+            return 1
+    if args.command == "rollback-release":
+        if (getattr(args, "no_stage", False)
+                or getattr(args, "stage_only", False)
+                or getattr(args, "install_only", False)):
+            parser.error("rollback-release takes no executor mode flags")
+        try:
+            return _run_rollback_release(args)
+        except (state.StateError, ValueError) as exc:
+            print(json.dumps({"state": "blocked", "reason": "local-state-invalid",
+                              "error": str(exc) or "local-state-invalid"},
+                             sort_keys=True))
+            return 1
     # Provisioned credentials by argument: poll-signal, run (combined
     # and root stage) and a stage poll must carry --credentials-config
     # (the units always pass it), so an empty EnvironmentFile value
@@ -679,10 +1008,26 @@ def main(argv=None):
     credentials_config = getattr(args, "credentials_config", None)
     credentials_required = (
         args.command in ("poll-signal", "run")
-        or (args.command == "poll" and getattr(args, "stage_only", False)))
+        or (args.command == "poll" and (
+            getattr(args, "stage_only", False)
+            or getattr(args, "install_only", False))))
+    if getattr(args, "legacy_manual", False) and provisioned_host_detected():
+        parser.error(
+            "--legacy-manual is forbidden on a provisioned host (broker "
+            "socket/config or credential config present)")
+    if getattr(args, "legacy_manual", False) and (
+            args.command in ("poll-signal", "run") or credentials_config):
+        parser.error(
+            "--legacy-manual is only for manual poll without credentials "
+            "config outside provisioned hosts")
     if credentials_required and not credentials_config:
         parser.error(
             "the following arguments are required: --credentials-config")
+    if args.command == "poll" and not credentials_config \
+            and not getattr(args, "legacy_manual", False):
+        parser.error(
+            "the following arguments are required: --credentials-config "
+            "(or explicit --legacy-manual for manual operator runs)")
     if credentials_config == "":
         parser.error("--credentials-config must not be empty")
     if args.command == "poll-signal":
@@ -712,10 +1057,9 @@ def main(argv=None):
         try:
             return _run_poll_signal(args)
         except credentials_helper.CredentialsError as exc:
-            print(json.dumps({"error": exc.code}, sort_keys=True))
-            return 1
-    # Executor path-trigger gate (``poll`` only; ``run`` -- the combined
-    # and root stage units -- is never signal-gated). Before any client,
+            return _print_startup_blocked(exc)
+    # Executor path-trigger gate (``poll`` only; the root install
+    # oneshot reads the slot directly). Before any client,
     # session or Agent is built: a signal already named by the durable
     # consumed-signal mark is a closed no-op, and unreadable signal
     # custody fails closed. The consumed mark is read unconditionally
@@ -728,7 +1072,7 @@ def main(argv=None):
     # fall-through is manual-only.
     gate_local = None
     signal_snapshot = None
-    if args.command == "poll":
+    if args.command == "poll" and not args.install_only:
         try:
             gate_local = state.LocalState(
                 args.state_dir,
@@ -751,16 +1095,16 @@ def main(argv=None):
             return 1
     _reset_client_generation()
     # The signer-config custody service for this unit: the root
-    # stage unit is its own service (root:root 0600); every other
-    # executor path is the bakata-executor service.
-    config_service = "stage" if getattr(
-        args, "stage_only", False) else "executor"
+    # stage/install units are their own service (root:root 0600); every
+    # other executor path is the bakata-executor service.
+    root_unit = (getattr(args, "stage_only", False)
+                 or getattr(args, "install_only", False))
+    config_service = "stage" if root_unit else "executor"
     try:
         client = _build_client(args.profile, "executor", credentials_config,
                                config_service=config_service)
     except credentials_helper.CredentialsError as exc:
-        print(json.dumps({"error": exc.code}, sort_keys=True))
-        return 1
+        return _print_startup_blocked(exc)
     agent = _agent(args, client, _utcnow)
     reader = agent.slot
     if args.command == "poll":

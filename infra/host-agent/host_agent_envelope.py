@@ -143,17 +143,22 @@ def parameters(kind, value):
             raise Invalid("invalid-parameters")
         if not catalog.profile_known(value["profile"]):
             raise Invalid("unsupported-observe-profile")
-    elif kind == catalog.RELEASE_STAGE:
-        _stage_parameters(value)
+    elif kind in (catalog.RELEASE_STAGE, catalog.RELEASE_INSTALL):
+        # release.install consumes the same closed pin bag: it never adds a
+        # path, command, executable or URL of its own.
+        _release_parameters(value, kind)
     elif value:
         # Declared operations admit no parameters yet; the runtime STOPs.
         raise Invalid("invalid-parameters")
     return value
 
 
-def _stage_parameters(value):
-    """Closed Sol §3 bag for release.stage: pins only, no path or command."""
-    if set(value) != catalog.RELEASE_STAGE_PARAMETERS:
+def _release_parameters(value, kind=catalog.RELEASE_STAGE):
+    """Closed Sol §3 bag for release.stage/install: pins only, no path."""
+    expected = (catalog.RELEASE_INSTALL_PARAMETERS
+                if kind == catalog.RELEASE_INSTALL
+                else catalog.RELEASE_STAGE_PARAMETERS)
+    if set(value) != expected:
         raise Invalid("invalid-parameters")
     if not _matches(value.get("sha"), SHA40):
         raise Invalid("invalid-sha")
@@ -185,7 +190,8 @@ def parse_operation(raw):
     if not isinstance(kind, str) or not catalog.operation_known(kind):
         raise Invalid("unsupported-operation")
     params = parameters(kind, row.get("parameters"))
-    if kind == catalog.RELEASE_STAGE and params["operation_id"] != row["operation_id"]:
+    if kind in (catalog.RELEASE_STAGE, catalog.RELEASE_INSTALL) \
+            and params["operation_id"] != row["operation_id"]:
         raise Invalid("operation-id-mismatch")
     expected = hashlib.sha256(canonical(params)).hexdigest()
     if row.get("parameters_sha256") != expected:

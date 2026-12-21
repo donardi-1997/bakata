@@ -1,0 +1,77 @@
+{
+  "schema": "bakata-host-agent-executor-latch-addendum-proposal-v1",
+  "mode": "offline-candidate",
+  "activation": false,
+  "execution_authority": false,
+  "change_set": "CS-1B-4",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "bucket": "bakata-control-storage-packagebucket-e2v3ayi3y7c3",
+  "host_id": "bakata-prod-4gb",
+  "role_name": "BakataHostAgentExecutor",
+  "role_arn": "arn:aws:iam::765761474007:role/BakataHostAgentExecutor",
+  "base_policy_name": "HostAgentBaseOnly",
+  "policy_name": "HostAgentInstallLatch",
+  "notes": "Offline proposal only. Describes the single separate inline policy HostAgentInstallLatch for the broker-only BakataHostAgentExecutor role. policy_document is byte-for-byte (as parsed JSON) the destination_roles.executor.install_latch_inline_policy of infra/host-agent/bakata-host-agent-broker.proposed.json and of host_agent_sts_broker._latch_statements(identity=True); it is not a new design. It creates no role, trust, bucket policy, unit or session and attaches nothing; it is not part of the CS-1B-2b joint authorization. HostAgentBaseOnly is not modified: this is purely additive and shares no Sid or resource with it.",
+  "blocked_by": [
+    "Separate written owner authorization on the exact SHA of docs/cs-1b-4-latch-addendum.md with Full CI green for that SHA; none is granted by this file.",
+    "BakataHostAgentExecutor must already exist with the CS-1B-2b contract (broker-only trust, inline HostAgentBaseOnly only, MaxSessionDuration 3600).",
+    "Effective bucket policy readback must show every Deny guard listed in docs/cs-1b-4-latch-addendum.md section 4 before the addendum is attached.",
+    "A Control pull closeout consumer and the owner pull-epoch decision must exist before any live install is admitted; attaching the addendum does not admit one."
+  ],
+  "policy_document_canonical_sha256": "888e7d88cd848dae486b4500c29962a8bb447925b2693f3649a48f63bb8e214a",
+  "policy_document": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "ReadPullLatch",
+        "Effect": "Allow",
+        "Action": "s3:GetObject",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007",
+            "aws:PrincipalTag/bakata:host": "bakata-prod-4gb",
+            "aws:PrincipalTag/bakata:service": "stage",
+            "aws:PrincipalTag/bakata:purpose": "release-install-latch"
+          }
+        }
+      },
+      {
+        "Sid": "CasPullLatch",
+        "Effect": "Allow",
+        "Action": "s3:PutObject",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007",
+            "aws:PrincipalTag/bakata:host": "bakata-prod-4gb",
+            "aws:PrincipalTag/bakata:service": "stage",
+            "aws:PrincipalTag/bakata:purpose": "release-install-latch",
+            "s3:x-amz-server-side-encryption": "AES256"
+          },
+          "Null": {
+            "s3:if-match": "false"
+          },
+          "StringNotEquals": {
+            "s3:if-match": "*"
+          }
+        }
+      }
+    ]
+  },
+  "rollback": {
+    "operator_action": "iam:DeleteRolePolicy",
+    "role_name": "BakataHostAgentExecutor",
+    "policy_name": "HostAgentInstallLatch",
+    "retained_after_rollback": ["HostAgentBaseOnly"]
+  },
+  "prohibited": [
+    "any change to HostAgentBaseOnly, the executor trust, MaxSessionDuration or the poller/broker roles",
+    "attaching this document as a managed policy, boundary or to any role other than BakataHostAgentExecutor",
+    "s3:PutObject on the latch with s3:if-none-match (create), with s3:if-match absent or '*', without AES256 or with different tags",
+    "s3:GetObjectVersion, s3:List*, s3:Delete*, s3:CopyObject or any other action on the latch",
+    "any access to dispatch-history, ledger, closeout, backups, other host prefixes or the bucket policy",
+    "wildcards in Action or Resource"
+  ]
+}

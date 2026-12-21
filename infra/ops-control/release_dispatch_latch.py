@@ -414,37 +414,188 @@ def _validate_history(record):
     return record
 
 
+PULL_INTENT_SCHEMA = "bakata-sandbox-pull-install-intent-v1"
+PULL_INTENT_FIELDS = frozenset(("schema", "reserved", "stage", "advance_at",
+                                "grant", "signed_approval"))
+
+
+def _pull_intent_key(correlation_id):
+    if not _hex(correlation_id):
+        raise Blocked("invalid-correlation-id")
+    return "dispatch/pull-install-intents/" + correlation_id + ".json"
+
+
+def _validate_pull_intent(row):
+    if type(row) is not dict or set(row) != PULL_INTENT_FIELDS \
+            or row["schema"] != PULL_INTENT_SCHEMA:
+        raise Blocked("sandbox-install-intent-invalid")
+    reserved, stage = row["reserved"], row["stage"]
+    if (type(reserved) is not dict or set(reserved) != {"version_id", "etag"}
+            or not requests._matches(reserved["etag"], ETAG)
+            or type(stage) is not dict or set(stage) != {"version_id", "sha256"}
+            or not _hex(stage["sha256"])
+            or type(row["grant"]) is not dict or type(row["signed_approval"]) is not dict):
+        raise Blocked("sandbox-install-intent-invalid")
+    _version(reserved["version_id"])
+    _version(stage["version_id"])
+    _canonical_time(row["advance_at"])
+    return row
+
+
+def require_current_version_pair(client, *, bucket, owner, key, current, prior,
+                                 first_generation=False):
+    """Verify an adjacent current/prior pair for an exact, versioned key."""
+    found = client.list_object_versions(
+        Bucket=bucket, Prefix=key, MaxKeys=2, ExpectedBucketOwner=owner)
+    versions = found.get("Versions")
+    truncated = found.get("IsTruncated")
+    if (type(truncated) is not bool or (first_generation and truncated)
+            or found.get("Prefix") != key or type(versions) is not list or len(versions) != 2
+            or any(found.get(name, []) != [] for name in ("DeleteMarkers", "CommonPrefixes"))
+            or (not truncated and (found.get("NextKeyMarker") or found.get("NextVersionIdMarker")))):
+        raise ValueError("version-history-unverified")
+    for listed, pin, latest in zip(versions, (current, prior), (True, False)):
+        if (listed.get("Key") != key or listed.get("VersionId") != pin["version_id"]
+                or listed.get("IsLatest") is not latest
+                or ("etag" in pin and listed.get("ETag") != pin["etag"])):
+            raise ValueError("version-history-unverified")
+
+
 class DispatchLatch:
-    def __init__(self, client):
+    def __init__(self, client, *, bucket=requests.BUCKET, owner=requests.ACCOUNT):
         self.client = client
+        self.bucket = bucket
+        self.owner = owner
+
+    def _production_storage(self):
+        return (self.bucket, self.owner) == (requests.BUCKET, requests.ACCOUNT)
+
+    def _require_production_closeout(self):
+        if not self._production_storage():
+            raise Blocked("sandbox-closeout-forbidden")
 
     def _prove_absence(self):
         # No broad ListBucket permission. The trusted dispatcher may list
         # versions only under the exact latch-key prefix. A tombstone, any
         # object (including a suffix key), truncation or uncertainty blocks.
+        return self._prove_key_absence(KEY, "latch-absence-unverified")
+
+    def _prove_key_absence(self, key, reason):
         try:
             result = self.client.list_object_versions(
-                Bucket=requests.BUCKET, Prefix=KEY, MaxKeys=1,
-                ExpectedBucketOwner=requests.ACCOUNT)
+                Bucket=self.bucket, Prefix=key, MaxKeys=1,
+                ExpectedBucketOwner=self.owner)
             if (type(result) is not dict or result.get("IsTruncated") is not False
-                    or result.get("Prefix") != KEY
+                    or result.get("Prefix") != key
                     or any(type(result.get(k, [])) is not list or result.get(k)
                            for k in ("Versions", "DeleteMarkers", "CommonPrefixes"))
                     or result.get("NextKeyMarker") or result.get("NextVersionIdMarker")):
                 raise ValueError("absence-unverified")
         except Exception:
-            raise Blocked("latch-absence-unverified") from None
+            raise Blocked(reason) from None
         return None
 
+    def _require_sandbox_intent_storage(self):
+        if self.bucket == requests.BUCKET:
+            raise Blocked("resume-requires-sandbox-install")
+
+    def prove_sandbox_install_unclaimed(self, key):
+        """A claim (even unreadable or tombstoned) is not ours to reconcile."""
+        self._require_sandbox_intent_storage()
+        try:
+            result = self.client.get_object(
+                Bucket=self.bucket, Key=key, ExpectedBucketOwner=self.owner)
+        except Exception as exc:
+            if requests._error_code(exc) in ("NoSuchKey", "AccessDenied"):
+                return self._prove_key_absence(key, "sandbox-install-claim-unverified")
+            raise Blocked("sandbox-install-claim-unverified") from None
+        body = result.get("Body") if type(result) is dict else None
+        if body is not None:
+            body.close()
+        raise Blocked("sandbox-install-already-claimed")
+
+    def read_sandbox_pull_intent(self, correlation_id):
+        self._require_sandbox_intent_storage()
+        key = _pull_intent_key(correlation_id)
+        body = None
+        try:
+            obj = self.client.get_object(Bucket=self.bucket, Key=key,
+                      ExpectedBucketOwner=self.owner, ChecksumMode="ENABLED")
+            body = obj["Body"]
+            size = obj.get("ContentLength")
+            version = _version(obj.get("VersionId"))
+            if (type(size) is not int or not 0 < size <= requests.MAX_BYTES
+                    or obj.get("ContentType") != "application/json"
+                    or obj.get("ServerSideEncryption") != "AES256"
+                    or obj.get("DeleteMarker") is True):
+                raise ValueError
+            raw = body.read(requests.MAX_BYTES + 1)
+            if (type(raw) is not bytes or len(raw) != size
+                    or obj.get("ChecksumSHA256") != requests._checksum(raw)):
+                raise ValueError
+            row = _validate_pull_intent(requests._json(raw))
+            if requests._canonical(row) != raw:
+                raise ValueError
+            return {"row": row, "version_id": version}
+        except Exception as exc:
+            if body is None and requests._error_code(exc) in ("NoSuchKey", "AccessDenied"):
+                return self._prove_key_absence(key, "sandbox-install-intent-read-unverified")
+            raise Blocked("sandbox-install-intent-read-unverified") from None
+        finally:
+            if body is not None:
+                body.close()
+
+    def create_sandbox_pull_intent(self, correlation_id, row):
+        """One create-only write; any uncertain result stops this invocation."""
+        self._require_sandbox_intent_storage()
+        key = _pull_intent_key(correlation_id)
+        raw = requests._canonical(_validate_pull_intent(row))
+        checksum = requests._checksum(raw)
+        try:
+            obj = self.client.put_object(Bucket=self.bucket, Key=key, Body=raw,
+                      ExpectedBucketOwner=self.owner, ContentType="application/json",
+                      ServerSideEncryption="AES256", ChecksumAlgorithm="SHA256",
+                      ChecksumSHA256=checksum, IfNoneMatch="*")
+            version = _version(obj.get("VersionId"))
+            if (obj.get("ChecksumSHA256") != checksum
+                    or obj.get("ServerSideEncryption") != "AES256"):
+                raise ValueError
+        except Exception:
+            raise Blocked("sandbox-install-intent-write-unverified") from None
+        return {"row": row, "version_id": version}
+
+    def verify_sandbox_pull_successor(self, current, intent):
+        """Verify the exact direct successor of the frozen first reservation."""
+        self._require_sandbox_intent_storage()
+        try:
+            pin = intent["reserved"]
+            prior = self.inspect_version(pin["version_id"])
+            expected = dict(prior["row"], phase="send-intent",
+                            updated_at=intent["advance_at"], command_id=None)
+            if (prior["etag"] != pin["etag"] or prior["row"]["phase"] != "reserved"
+                    or prior["row"]["generation"] != 1 or expected != current["row"]
+                    or _canonical_time(intent["advance_at"])
+                    < _canonical_time(prior["row"]["updated_at"])):
+                raise ValueError
+            # A re-created send-intent with identical bytes is not the original
+            # successor. The first-generation key must contain only these two
+            # versions, in order, without a deletion or any ambiguous history.
+            require_current_version_pair(
+                self.client, bucket=self.bucket, owner=self.owner, key=KEY,
+                current=current, prior=prior, first_generation=True)
+        except Exception:
+            raise Blocked("sandbox-install-latch-lineage-unverified") from None
+
     def _prove_closeout_absence(self, correlation_id):
+        self._require_production_closeout()
         # Mirror _prove_absence for the exact closeout key. The closeout
         # role has no broad ListBucket permission and S3 may answer GetObject
         # on a missing key with 403, so absence requires this scoped listing.
         key = self._closeout_key(correlation_id)
         try:
             result = self.client.list_object_versions(
-                Bucket=requests.BUCKET, Prefix=key, MaxKeys=1,
-                ExpectedBucketOwner=requests.ACCOUNT)
+                Bucket=self.bucket, Prefix=key, MaxKeys=1,
+                ExpectedBucketOwner=self.owner)
             if (type(result) is not dict or result.get("IsTruncated") is not False
                     or result.get("Prefix") != key
                     or any(type(result.get(k, [])) is not list or result.get(k)
@@ -458,8 +609,8 @@ class DispatchLatch:
     def _read_latch(self, version_id=None):
         body = None
         try:
-            request = {"Bucket": requests.BUCKET, "Key": KEY,
-                       "ExpectedBucketOwner": requests.ACCOUNT,
+            request = {"Bucket": self.bucket, "Key": KEY,
+                       "ExpectedBucketOwner": self.owner,
                        "ChecksumMode": "ENABLED"}
             if version_id is not None:
                 request["VersionId"] = _version(version_id)
@@ -521,8 +672,8 @@ class DispatchLatch:
         checksum = requests._checksum(raw)
         condition = {"IfNoneMatch": "*"} if previous is None else {"IfMatch": previous["etag"]}
         try:
-            obj = self.client.put_object(Bucket=requests.BUCKET, Key=KEY, Body=raw,
-                      ExpectedBucketOwner=requests.ACCOUNT, ContentType="application/json",
+            obj = self.client.put_object(Bucket=self.bucket, Key=KEY, Body=raw,
+                      ExpectedBucketOwner=self.owner, ContentType="application/json",
                       ServerSideEncryption="AES256", ChecksumAlgorithm="SHA256",
                       ChecksumSHA256=checksum, **condition)
             version = _version(obj.get("VersionId"))
@@ -546,9 +697,9 @@ class DispatchLatch:
         version = _version(version_id)
         body = None
         try:
-            obj = self.client.get_object(Bucket=requests.BUCKET,
+            obj = self.client.get_object(Bucket=self.bucket,
                         Key=requests.PREFIX+correlation_id+".json", VersionId=version,
-                        ExpectedBucketOwner=requests.ACCOUNT, ChecksumMode="ENABLED")
+                        ExpectedBucketOwner=self.owner, ChecksumMode="ENABLED")
             body = obj["Body"]
             size = obj.get("ContentLength")
             if (obj.get("VersionId") != version or obj.get("DeleteMarker") is True
@@ -594,9 +745,9 @@ class DispatchLatch:
         raw = requests._canonical(record)
         checksum = requests._checksum(raw)
         try:
-            result = self.client.put_object(Bucket=requests.BUCKET,
+            result = self.client.put_object(Bucket=self.bucket,
                          Key=HISTORY_PREFIX+row["correlation_id"]+".json",
-                         Body=raw, ExpectedBucketOwner=requests.ACCOUNT,
+                         Body=raw, ExpectedBucketOwner=self.owner,
                          ContentType="application/json", ServerSideEncryption="AES256",
                          ChecksumAlgorithm="SHA256", ChecksumSHA256=checksum,
                          IfNoneMatch="*")
@@ -617,9 +768,9 @@ class DispatchLatch:
         version = _version(version_id)
         body = None
         try:
-            obj = self.client.get_object(Bucket=requests.BUCKET,
+            obj = self.client.get_object(Bucket=self.bucket,
                         Key=HISTORY_PREFIX+correlation_id+".json", VersionId=version,
-                        ExpectedBucketOwner=requests.ACCOUNT, ChecksumMode="ENABLED")
+                         ExpectedBucketOwner=self.owner, ChecksumMode="ENABLED")
             body = obj["Body"]
             size = obj.get("ContentLength")
             if (obj.get("VersionId") != version or obj.get("DeleteMarker") is True
@@ -646,14 +797,15 @@ class DispatchLatch:
         return CLOSEOUT_PREFIX + correlation_id + ".json"
 
     def read_closeout(self, correlation_id):
+        self._require_production_closeout()
         """Read the evidence-backed closeout for one consumed generation."""
         if not _hex(correlation_id):
             raise Blocked("closeout-invalid")
         body = None
         try:
-            obj = self.client.get_object(Bucket=requests.BUCKET,
+            obj = self.client.get_object(Bucket=self.bucket,
                         Key=self._closeout_key(correlation_id),
-                        ExpectedBucketOwner=requests.ACCOUNT, ChecksumMode="ENABLED")
+                         ExpectedBucketOwner=self.owner, ChecksumMode="ENABLED")
             body = obj["Body"]
             size = obj.get("ContentLength")
             if (obj.get("DeleteMarker") is True
@@ -693,6 +845,7 @@ class DispatchLatch:
         receipt pins are verified against the stored object; both persisted
         digests are derived here. No deployment is authorized by this method.
         """
+        self._require_production_closeout()
         if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
             raise Blocked("invalid-claim")
         row = _validate(claim["row"])
@@ -741,8 +894,8 @@ class DispatchLatch:
         checksum = requests._checksum(raw)
         try:
             written = self.client.put_object(
-                Bucket=requests.BUCKET, Key=self._closeout_key(row["correlation_id"]),
-                Body=raw, ExpectedBucketOwner=requests.ACCOUNT,
+                Bucket=self.bucket, Key=self._closeout_key(row["correlation_id"]),
+                Body=raw, ExpectedBucketOwner=self.owner,
                 ContentType="application/json", ServerSideEncryption="AES256",
                 ChecksumAlgorithm="SHA256", ChecksumSHA256=checksum, IfNoneMatch="*")
             version = _version(written.get("VersionId"))
@@ -784,8 +937,8 @@ class DispatchLatch:
             raise Blocked("closeout-invalid")
         body = None
         try:
-            obj = self.client.get_object(Bucket=requests.BUCKET, Key=manifest,
-                        VersionId=version, ExpectedBucketOwner=requests.ACCOUNT,
+            obj = self.client.get_object(Bucket=self.bucket, Key=manifest,
+                        VersionId=version, ExpectedBucketOwner=self.owner,
                         ChecksumMode="ENABLED")
             body = obj["Body"]
             size = obj.get("ContentLength")
@@ -833,6 +986,7 @@ class DispatchLatch:
         the stored closeout; any divergence or a success closeout in the
         slot is a conflict.
         """
+        self._require_production_closeout()
         import release_recovery as recovery
         if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
             raise Blocked("invalid-claim")
@@ -932,8 +1086,8 @@ class DispatchLatch:
         checksum = requests._checksum(raw)
         try:
             written = self.client.put_object(
-                Bucket=requests.BUCKET, Key=self._closeout_key(row["correlation_id"]),
-                Body=raw, ExpectedBucketOwner=requests.ACCOUNT,
+                Bucket=self.bucket, Key=self._closeout_key(row["correlation_id"]),
+                Body=raw, ExpectedBucketOwner=self.owner,
                 ContentType="application/json", ServerSideEncryption="AES256",
                 ChecksumAlgorithm="SHA256", ChecksumSHA256=checksum, IfNoneMatch="*")
             version = _version(written.get("VersionId"))
@@ -958,8 +1112,8 @@ class DispatchLatch:
             raise Blocked("closeout-invalid")
         body = None
         try:
-            obj = self.client.get_object(Bucket=requests.BUCKET, Key=manifest,
-                        VersionId=version, ExpectedBucketOwner=requests.ACCOUNT,
+            obj = self.client.get_object(Bucket=self.bucket, Key=manifest,
+                        VersionId=version, ExpectedBucketOwner=self.owner,
                         ChecksumMode="ENABLED")
             body = obj["Body"]
             size = obj.get("ContentLength")
@@ -1015,6 +1169,7 @@ class DispatchLatch:
         ``version_id`` pin is deliberately not checked before the PUT
         because S3 assigns it at write time.
         """
+        self._require_production_closeout()
         import release_recovery as recovery
         if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
             raise Blocked("invalid-claim")
@@ -1185,8 +1340,8 @@ class DispatchLatch:
         checksum = requests._checksum(raw)
         try:
             written = self.client.put_object(
-                Bucket=requests.BUCKET, Key=self._closeout_key(row["correlation_id"]),
-                Body=raw, ExpectedBucketOwner=requests.ACCOUNT,
+                Bucket=self.bucket, Key=self._closeout_key(row["correlation_id"]),
+                Body=raw, ExpectedBucketOwner=self.owner,
                 ContentType="application/json", ServerSideEncryption="AES256",
                 ChecksumAlgorithm="SHA256", ChecksumSHA256=checksum,
                 IfNoneMatch="*")
@@ -1211,6 +1366,9 @@ class DispatchLatch:
                          or extraordinary_dossier is not None
                          or extraordinary_approval_verifier is not None
                          or extraordinary_pinned_keys is not None)
+        if not self._production_storage() and (
+                extraordinary or recovery_pin is not None or recovery_dossier is not None):
+            raise Blocked("sandbox-recovery-forbidden")
         if extraordinary and (recovery_pin is not None
                               or recovery_dossier is not None):
             raise Blocked("target-held")
@@ -1221,6 +1379,8 @@ class DispatchLatch:
         reservation = self.read_reservation(correlation_id, version_id=version_id,
                                             request_sha256=request_sha256)
         previous = self.inspect()
+        if not self._production_storage() and previous is not None:
+            raise Blocked("target-held")
         recovering = recovery_pin is not None or recovery_dossier is not None
         if recovering and (previous is None or previous["row"]["phase"] not in (
                 "command-recorded", "reconciliation-required")):
@@ -1343,6 +1503,8 @@ class DispatchLatch:
         Cancellation is legal only before intent, by the current claim holder.
         After intent there is intentionally no unlock path in this increment.
         """
+        if not self._production_storage() and phase == "reconciliation-required":
+            raise Blocked("sandbox-recovery-forbidden")
         if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
             raise Blocked("invalid-claim")
         row = _validate(claim["row"])

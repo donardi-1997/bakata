@@ -26,6 +26,7 @@ import host_agent_catalog as catalog
 import host_agent_claim as claim_module
 from host_agent_clock import ClockGuard
 import host_agent_envelope as envelope
+import host_agent_install as install
 import host_agent_observe as observe
 import host_agent_receipt as receipt
 import host_agent_signal_gate as gate
@@ -90,7 +91,9 @@ class Agent:
     def __init__(self, identity, slot_reader, approval_reader, claim_store,
                  local_state, receipt_store, observe_profile, *, now, monotonic,
                  skew=dt.timedelta(0), max_skew_seconds=5.0, stage_executor=None,
-                 stage_only=False, session_policy_client_factory=None):
+                 install_executor=None, stage_only=False, install_only=False,
+                 skip_install=False,
+                 session_policy_client_factory=None):
         self.identity = identity
         self.slot = slot_reader
         self.approvals = approval_reader
@@ -99,9 +102,14 @@ class Agent:
         self.receipts = receipt_store
         self.observe = observe_profile
         self.stage = stage_executor
-        # Privileged staging unit (--stage-only): deliveries of any other
-        # type are skipped before any claim, quarantine or entry mark.
+        self.install = install_executor
+        # Privileged units (--stage-only/--install-only): deliveries of any
+        # other type are skipped before any claim, quarantine or entry mark.
+        if stage_only and install_only:
+            raise ValueError("stage-only-and-install-only")
         self.stage_only = stage_only
+        self.install_only = install_only
+        self.skip_install = skip_install
         # Required for any claimed/executed delivery (fail closed when
         # absent or failing); see module docstring. Injected so offline
         # tests can record the exact policy handed to the provider.
@@ -315,6 +323,10 @@ class Agent:
             # The owning unit re-reads the slot on its own poll.
             return _outcome("skipped", operation,
                             reason="operation-type-filtered", delivery=delivery)
+        is_install = operation.get("type") == catalog.RELEASE_INSTALL
+        if (self.install_only and not is_install) or (self.skip_install and is_install):
+            return _outcome("skipped", operation,
+                            reason="operation-type-filtered", delivery=delivery)
         # Bind the delivery to its own durable entry first, before
         # any clock/identity verdict: a wall-clock jump in this same
         # process must never quarantine (and thereby consume) an
@@ -419,6 +431,8 @@ class Agent:
         stores = [self.approvals, self.claims, self.receipts]
         if self.stage is not None and hasattr(self.stage, "client"):
             stores.append(self.stage)
+        if self.install is not None and hasattr(self.install, "client"):
+            stores.append(self.install)
         return stores
 
     def _clear_narrowed_clients(self):
@@ -433,23 +447,32 @@ class Agent:
             except Exception:
                 pass
 
-    def _narrowed_client(self, operation):
+    def _narrowed_client(self, operation, delivery=None):
         """Swap executor stores to the per-operation narrowed client.
 
         Returns the client, or ``None`` (fail closed) when no factory is
         configured, the factory fails/returns ``None``, or a store cannot
         be pointed at the narrowed client. On every failure path the
-        executor stores (and the stage executor, when it has a client)
+        executor stores (including the stage and install executors)
         are cleared first, so no later use can touch the previous
         delivery's narrowed client by accident. The slot reader is
         deliberately not swapped: it serves only the exact slot reads
         already done.
+
+        A broker-backed factory may expose ``bind_delivery(delivery)`` to
+        bind the exact slot/approval pins of this delivery before the
+        per-operation request (``host_agent_broker_client``). Failure to
+        bind is fail-closed like a factory failure; legacy factories keep
+        the one-argument contract unchanged.
         """
         factory = self.session_policy_client_factory
         if factory is None:
             self._clear_narrowed_clients()
             return None
         try:
+            binder = getattr(factory, "bind_delivery", None)
+            if callable(binder):
+                binder(delivery)
             client = factory(operation)
         except Exception:
             self._clear_narrowed_clients()
@@ -763,17 +786,26 @@ class Agent:
             self.stage is not None
             and callable(getattr(self.stage, "prepare", None))
             and callable(getattr(self.stage, "promote", None)))
+        # release.install requires the same explicit prepare/promote
+        # contract: a missing or partial installer is refused before any
+        # claim, never executed halfway.
+        install_split = (
+            self.install is not None
+            and callable(getattr(self.install, "prepare", None))
+            and callable(getattr(self.install, "promote", None)))
         if operation["type"] == catalog.OBSERVE:
             if not catalog.profile_supported(profile):
                 # bcs and scheduler-counts are declared contracts only.
                 return self._quarantine("operation-declared-not-implemented", delivery)
-        elif (not catalog.operation_supported(operation["type"])
-                or not stage_split):
-            # release.install, backup.publish and an unwired or
-            # run-only release.stage: declared contracts only.
-            # Refuse before any claim exists.
+        elif operation["type"] == catalog.RELEASE_STAGE:
+            if not catalog.operation_supported(operation["type"]) or not stage_split:
+                return self._quarantine("operation-declared-not-implemented", delivery)
+        elif operation["type"] == catalog.RELEASE_INSTALL:
+            if not catalog.operation_supported(operation["type"]) or not install_split:
+                return self._quarantine("operation-declared-not-implemented", delivery)
+        else:
             return self._quarantine("operation-declared-not-implemented", delivery)
-        if self._narrowed_client(operation) is None:
+        if self._narrowed_client(operation, delivery=delivery) is None:
             return _outcome("blocked", operation,
                             reason="session-policy-unavailable",
                             executed=_own_diag(), delivery=delivery)
@@ -933,35 +965,47 @@ class Agent:
         # the operation out of its window).
         prepared = None
         split_stage = stage_split
+        preparer = None
+        if operation["type"] == catalog.RELEASE_STAGE and split_stage:
+            preparer = self.stage
+        elif operation["type"] == catalog.RELEASE_INSTALL and install_split:
+            preparer = self.install
+        install_operation = operation["type"] == catalog.RELEASE_INSTALL
+        reasons = install if install_operation else stage
+        pending_reason = "install-blocked" if install_operation else "artifact-unavailable"
 
         def _discard_prepared():
             if prepared is not None:
-                discard = getattr(self.stage, "discard", None)
+                discard = (getattr(preparer, "discard", None)
+                           if preparer is not None else None)
                 if callable(discard):
                     try:
                         discard(prepared)
                     except Exception:
                         pass
 
-        if split_stage and operation["type"] == catalog.RELEASE_STAGE:
+        if preparer is not None:
             try:
-                prepared = self.stage.prepare(operation)
+                if install_operation:
+                    prepared = preparer.prepare(operation, approval=approval)
+                else:
+                    prepared = preparer.prepare(operation)
             except stage.StageUnavailable as exc:
                 reason = str(exc)
                 return _pending(
                     operation,
-                    reason if reason in stage.BLOCKED_REASONS
-                    else "artifact-unavailable", delivery=delivery)
+                    reason if reason in reasons.BLOCKED_REASONS
+                    else pending_reason, delivery=delivery)
             except stage.StageBlocked as exc:
                 reason = str(exc)
-                if reason in stage.PREPARE_INVALID_REASONS:
+                if reason in reasons.PREPARE_INVALID_REASONS:
                     return self._quarantine(reason, delivery)
                 return _pending(
                     operation,
-                    reason if reason in stage.BLOCKED_REASONS
-                    else "artifact-unavailable", delivery=delivery)
+                    reason if reason in reasons.BLOCKED_REASONS
+                    else pending_reason, delivery=delivery)
             except Exception:
-                return _pending(operation, "artifact-unavailable", delivery=delivery)
+                return _pending(operation, pending_reason, delivery=delivery)
             # Re-read and cotejar the slot AFTER preparation: the
             # delivery may have been replaced while the artifact was
             # downloading. A changed version/ETag/digest discards the
@@ -1073,6 +1117,36 @@ class Agent:
                                      started, executed=True, delivery=delivery)
             return self._receipt(operation, binding, "succeeded", None, started,
                                  observation=observation, executed=True, delivery=delivery)
+        if install_operation and install_split and prepared is not None:
+            # The fixed installer may or may not have run when an error is
+            # raised: InstallBlocked before the invocation is a durable
+            # False, InstallFailed after it is True/None, never a guess.
+            try:
+                installed = self.install.promote(prepared)
+            except install.InstallFailed as exc:
+                reason = (str(exc) if str(exc) in install.FAILED_REASONS
+                          else "install-failed")
+                return self._receipt(operation, binding, "failed", reason,
+                                     started, executed=exc.executed,
+                                     delivery=delivery)
+            except install.InstallBlocked as exc:
+                reason = (str(exc) if str(exc) in install.BLOCKED_REASONS
+                          else "install-blocked")
+                return self._receipt(
+                    operation, binding, "blocked", reason, started,
+                    executed=exc.executed,
+                    effect_no_mutation=(exc.executed is False),
+                    delivery=delivery)
+            except Exception:
+                return self._receipt(operation, binding, "failed",
+                                     "install-failed", started,
+                                     executed=None, delivery=delivery)
+            return self._receipt(
+                operation, binding, "succeeded", None, started,
+                observation=installed.accreditation,
+                release_name=installed.accreditation["release_name"],
+                release_digest=installed.accreditation["release_digest"],
+                executed=True, delivery=delivery)
         if split_stage and prepared is not None:
             # Promote only the bytes verified before the claim, and
             # only now that the claim/entry are confirmed. The
@@ -1116,9 +1190,10 @@ class Agent:
         # that would download after authority already exists. The
         # effect provably never dispatched: explicit no-mutation.
         _discard_prepared()
-        return self._receipt(operation, binding, "blocked", "stage-blocked",
-                             started, executed=False,
-                             effect_no_mutation=True, delivery=delivery)
+        return self._receipt(
+            operation, binding, "blocked",
+            "install-blocked" if install_operation else "stage-blocked",
+            started, executed=False, effect_no_mutation=True, delivery=delivery)
 
     def _effect_recorded(self, operation_id):
         # Compatibility wrapper: True/False/None (unknown).

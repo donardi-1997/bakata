@@ -1,0 +1,48 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "OnlySandboxC8BrokerExactArn",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::765761474007:role/bakata-sbx-c8-broker"
+      },
+      "Action": [
+        "sts:AssumeRole",
+        "sts:TagSession",
+        "sts:SetSourceIdentity"
+      ],
+      "Condition": {
+        "ArnEquals": {
+          "aws:PrincipalArn": "arn:aws:iam::765761474007:role/bakata-sbx-c8-broker"
+        }
+      }
+    },
+    {
+      "Sid": "AllowOperatorSsoNamedPullSessions",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::765761474007:role/aws-reserved/sso.amazonaws.com/us-east-2/AWSReservedSSO_CodexAdmin_417a2623f73c16e0"
+      },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": {
+          "sts:RoleSessionName": "bco-pull-slot"
+        }
+      }
+    },
+    {
+      "Sid": "AllowOperatorSsoNamedPullIntentSession",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::765761474007:role/aws-reserved/sso.amazonaws.com/us-east-2/AWSReservedSSO_CodexAdmin_417a2623f73c16e0"
+      },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": {
+          "sts:RoleSessionName": "bco-pull-intent"
+        }
+      }
+    }
+  ]
+}

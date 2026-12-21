@@ -1,0 +1,45 @@
+# PROPOSED template for the observer attestation one-shot. NOT installed.
+#
+# One OS user (bakata-observer) and one Ed25519 key of its own, read only
+# from /etc/bakata-attest/observer/custody (0700, owned by that user). This
+# is the same pattern as bakata-attest-verifier@.service: no daemon, no
+# socket, no port and no network; the owner starts
+# `bakata-attest-observer@<correlation-id>` on the attestor host. %i only
+# selects the inbox/outbox files; it is never authority.
+#
+# Inputs are placed by the owner (scp) in
+# /var/lib/bakata/attest-inbox/observer/%i/{receipt,evidence,request}.json.
+# The closed entry validates %i and the fixed layout, runs the existing
+# host_agent_observer program and writes exactly one signed result per act
+# to /var/lib/bakata/attest-outbox/observer/%i.json (create-only, fsynced).
+# A rejection is not written there and can be retried with fixed inputs.
+[Unit]
+Description=Bakata attestor observer one-shot (%i)
+Documentation=file:/opt/bakata-host-agent/README.md
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=bakata-observer
+Group=bakata-observer
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /opt/bakata-host-agent/infra/host-agent/host_agent_attest_entry.py observer %i
+TimeoutStartSec=120s
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+SystemCallArchitectures=native
+MemoryMax=256M
+CPUQuota=50%
+ReadWritePaths=/etc/bakata-attest/observer/custody /var/lib/bakata/attest-outbox/observer
+ReadOnlyPaths=/opt/bakata-host-agent /etc/bakata-attest/observer /var/lib/bakata/attest-inbox
+UMask=0077

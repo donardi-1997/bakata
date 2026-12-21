@@ -1,0 +1,391 @@
+{
+  "schema": "bakata-control-release-fence-inventory-v1",
+  "mode": "offline-candidate",
+  "activation": false,
+  "execution_authority": false,
+  "extends": "docs/bakata-gen16-extraordinary-succession.md#3-inventario-de-cercado-documento-no-ejecutado",
+  "read_only_baseline": {
+    "source": "65bdb16c:docs/accreditation-window-plan.md",
+    "observed_date": "2026-12-18",
+    "latch_generation": 15,
+    "latch_phase": "command-recorded",
+    "ssm_status": "Failed",
+    "ssm_response_code": 2,
+    "receipt_and_closeout_versions_observed": 0,
+    "limitations": "Point-in-time inventory only. The current bucket policy denies the executor latch CAS. Host Agent roles, trust anchor and profile are absent, and GitHub production lacks independent review. This establishes neither no effect nor a drained fence."
+  },
+  "inventory": [
+    {
+      "principal": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher",
+      "sessions": "SSM dispatch, succession, and bakata:purpose=release-pull-slot-writer",
+      "fence_and_drain": "Block reservation, send-intent and slot/artifact projection; capture predecessor VersionId and ETag after draining accepted writes."
+    },
+    {
+      "principal": "arn:aws:iam::765761474007:role/BakataReleaseProductionExecution",
+      "sessions": "Active and formerly issued SSM sending sessions, plus all other send paths in the existing inventory",
+      "fence_and_drain": "Fence SendCommand and reconcile accepted commands independently of the S3 latch."
+    },
+    {
+      "principal": "arn:aws:iam::765761474007:role/BakataReleaseProductionDeploy",
+      "sessions": "Historical deploy OIDC role with direct SendCommand and ability to assume dispatcher and SSM execution roles",
+      "fence_and_drain": "Fence the direct and chained send paths. Remove direct access to broad dispatcher credentials before issuing a tagged slot-writer session."
+    },
+    {
+      "principal": "arn:aws:iam::765761474007:role/BakataHostAgentBroker",
+      "sessions": "Roles Anywhere broker credentials and all destination sessions already issued",
+      "fence_and_drain": "Stop new credential issuance and independently fence already-issued sessions; reconcile pending or uncertain issuance."
+    },
+    {
+      "principal": "arn:aws:iam::765761474007:role/BakataHostAgentExecutor",
+      "sessions": "Including bakata:host=bakata-prod-4gb, bakata:service=stage and bakata:purpose=release-install-latch",
+      "fence_and_drain": "Fence the exact latch PUT and host claim/receipt writes; drain or reconcile every accepted claim, install and CAS."
+    },
+    {
+      "principal": "arn:aws:iam::765761474007:role/BakataControlHostPullApproval",
+      "sessions": "Dedicated owner approval publisher",
+      "fence_and_drain": "Fence approval publication; account for immutable approvals already accepted and still in their claim window."
+    }
+  ],
+  "bucket_fence_statement": {
+    "Sid": "DenyDispatchLatchWhileFenced",
+    "Effect": "Deny",
+    "Principal": "*",
+    "Action": "s3:PutObject",
+    "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json"
+  },
+  "pull_effect_epoch": {
+    "notes": "Apply and drain the SSM sender fence before releasing any S3 latch exception. For the single L15-to-L16 reservation, replace the full latch fence with both reservation fence statements, pinning the exact L15 ETag. Add the narrow readback policy to the dispatcher identity and use the rendered pull succession session policy. After L16 is verified, replace the reservation fence statements with the effect-phase dispatcher fence, before emitting intent or publishing the install slot. Keep SSM fenced throughout. The protected Control broker alone issues the tagged succession, reader and intent sessions, narrowing each; the intent policy pins the verified L16 ETag. IAM does not inspect the latch JSON transport.",
+    "ssm_sender_roles": [
+      "arn:aws:iam::765761474007:role/BakataReleaseProductionDeploy",
+      "arn:aws:iam::765761474007:role/BakataReleaseProductionExecution",
+      "arn:aws:iam::765761474007:role/BakataReleaseProductionStagingObserve"
+    ],
+    "ssm_fence_scope": "This identity policy only denies the roles it is attached to and their sessions. It does not fence other IAM/SSO roles, break-glass, the account root, service-linked roles or delegated automation. Before opening any pull exception, prove there are no other effective SendCommand paths to the node, or fence each one independently and verify propagation. Also close Session Manager, State Manager, Automation and other paths that can run commands on the node; drain previously accepted actions and freeze IAM/policy administration. If the account supports an Organizations SCP, use a separately reviewed node-scoped perimeter; an SCP alone does not cover a management account or service-linked roles. Any unclassified path blocks the cut.",
+    "ssm_sender_deny_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Sid": "DenySsmSendDuringPullEpoch",
+          "Effect": "Deny",
+          "Action": "ssm:SendCommand",
+          "Resource": "*"
+        },
+        {
+          "Sid": "DenyDirectDispatcherAssumptionDuringPullEpoch",
+          "Effect": "Deny",
+          "Action": ["sts:AssumeRole", "sts:TagSession"],
+          "Resource": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher"
+        }
+      ]
+    },
+    "bucket_reservation_fence_statements_template": [
+      {
+        "Sid": "DenyReservationLatchOutsidePullSuccessionSession",
+        "Effect": "Deny",
+        "Principal": "*",
+        "Action": "s3:PutObject",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+        "Condition": {
+          "StringNotEqualsIfExists": {
+            "aws:PrincipalTag/bakata:purpose": "release-pull-succession"
+          }
+        }
+      },
+      {
+        "Sid": "DenyReservationLatchOutsidePinnedPredecessor",
+        "Effect": "Deny",
+        "Principal": "*",
+        "Action": "s3:PutObject",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+        "Condition": {
+          "StringNotEqualsIfExists": {
+            "s3:if-match": "${verified_predecessor_latch_etag}"
+          }
+        }
+      }
+    ],
+    "dispatcher_succession_readback_policy_template": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Action": "s3:GetObjectVersion",
+          "Resource": [
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-history/${successor_cid}.json"
+          ],
+          "Condition": {
+            "StringEquals": {
+              "s3:ResourceAccount": "765761474007",
+              "aws:PrincipalTag/bakata:purpose": ["release-pull-succession", "release-pull-grant-reader"]
+            }
+          }
+        }
+      ]
+    },
+    "dispatcher_succession_session_policy_template": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Action": "s3:GetObject",
+          "Resource": [
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/${predecessor_cid}.json"
+          ],
+          "Condition": {"StringEquals": {"s3:ResourceAccount": "765761474007"}}
+        },
+        {
+          "Effect": "Allow",
+          "Action": "s3:GetObjectVersion",
+          "Resource": [
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-history/${successor_cid}.json",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/requests/${successor_cid}.json"
+          ],
+          "Condition": {"StringEquals": {"s3:ResourceAccount": "765761474007"}}
+        },
+        {
+          "Effect": "Allow",
+          "Action": "s3:PutObject",
+          "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-history/${successor_cid}.json",
+          "Condition": {
+            "StringEquals": {
+              "s3:ResourceAccount": "765761474007",
+              "s3:if-none-match": "*",
+              "s3:x-amz-server-side-encryption": "AES256"
+            }
+          }
+        },
+        {
+          "Effect": "Allow",
+          "Action": "s3:PutObject",
+          "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+          "Condition": {
+            "StringEquals": {
+              "s3:ResourceAccount": "765761474007",
+              "s3:if-match": "${verified_predecessor_latch_etag}",
+              "s3:x-amz-server-side-encryption": "AES256"
+            },
+            "Null": {
+              "s3:if-none-match": "true"
+            }
+          }
+        }
+      ]
+    },
+    "bucket_dispatcher_fence_statement": {
+      "Sid": "DenyDispatcherLatchOutsidePullIntentSession",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+      "Condition": {
+        "ArnEquals": {
+          "aws:PrincipalArn": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher"
+        },
+        "StringNotEqualsIfExists": {
+          "aws:PrincipalTag/bakata:purpose": "release-pull-intent"
+        }
+      }
+    },
+    "dispatcher_grant_reader_policy_template": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Action": "s3:GetObject",
+          "Resource": [
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/${predecessor_cid}.json",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/recovery/${predecessor_cid}/*"
+          ],
+          "Condition": {
+            "StringEquals": {
+              "s3:ResourceAccount": "765761474007",
+              "aws:PrincipalTag/bakata:purpose": "release-pull-grant-reader"
+            }
+          }
+        },
+        {
+          "Effect": "Allow",
+          "Action": "s3:GetObjectVersion",
+          "Resource": [
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-history/${successor_cid}.json",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/requests/${successor_cid}.json",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/recovery/${predecessor_cid}/*"
+          ],
+          "Condition": {
+            "StringEquals": {
+              "s3:ResourceAccount": "765761474007",
+              "aws:PrincipalTag/bakata:purpose": "release-pull-grant-reader"
+            }
+          }
+        },
+        {
+          "Effect": "Allow",
+          "Action": "s3:ListBucketVersions",
+          "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3",
+          "Condition": {
+            "StringEquals": {
+              "s3:ResourceAccount": "765761474007",
+              "aws:PrincipalTag/bakata:purpose": "release-pull-grant-reader"
+            },
+            "StringLike": {
+              "s3:prefix": "observability/releases/production/dispatch-closeout/recovery/${predecessor_cid}/*"
+            },
+            "NumericEquals": {
+              "s3:max-keys": "1"
+            },
+            "Null": {
+              "s3:delimiter": "true"
+            }
+          }
+        }
+      ]
+    },
+    "dispatcher_rollback_grant_policy_template": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Action": "s3:GetObject",
+          "Resource": [
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/${predecessor_cid}.json"
+          ],
+          "Condition": {
+            "StringEquals": {
+              "s3:ResourceAccount": "765761474007",
+              "aws:PrincipalTag/bakata:purpose": "release-pull-grant-reader"
+            }
+          }
+        },
+        {
+          "Effect": "Allow",
+          "Action": "s3:GetObjectVersion",
+          "Resource": [
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+            "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/requests/${successor_cid}.json"
+          ],
+          "Condition": {
+            "StringEquals": {
+              "s3:ResourceAccount": "765761474007",
+              "aws:PrincipalTag/bakata:purpose": "release-pull-grant-reader"
+            }
+          }
+        }
+      ]
+    },
+    "dispatcher_intent_session_policy_template": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Sid": "ReadCurrentLatchForIntent",
+          "Effect": "Allow",
+          "Action": "s3:GetObject",
+          "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+          "Condition": {
+            "StringEquals": {
+              "s3:ResourceAccount": "765761474007",
+              "aws:PrincipalTag/bakata:purpose": "release-pull-intent"
+            }
+          }
+        },
+        {
+          "Sid": "PersistPullIntentAgainstVerifiedReservation",
+          "Effect": "Allow",
+          "Action": "s3:PutObject",
+          "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+          "Condition": {
+            "StringEquals": {
+              "s3:ResourceAccount": "765761474007",
+              "aws:PrincipalTag/bakata:purpose": "release-pull-intent",
+              "s3:x-amz-server-side-encryption": "AES256",
+              "s3:if-match": "${verified_reserved_latch_etag}"
+            },
+            "Null": {
+              "s3:if-none-match": "true"
+            }
+          }
+        }
+      ]
+    },
+    "orphaned_intent_recovery": {
+      "procedure": [
+        "For pull-intent-unverified or pull-slot-after-intent-unverified, freeze the queue. No automatic retry, new slot delivery, or cancellation back to reserved. Read the current and pinned latch, approved operation, and slot versions to distinguish no write, accepted intent, and accepted delivery.",
+        "If intent exists, suspend the slot with a separately authorized, newer CAS. Keep SSM fenced, stop new host credential issuance, fence the Host executor and all ordinary latch writers, and drain accepted operations and sessions. Use the independent access channel to prove quiescence and check the actual journal, marker, claims, receipts, runtime, and audit trail; a missing or stale slot alone proves nothing.",
+        "If the Host already wrote reconciliation-required, retain that exact successor. Otherwise obtain the owner-approved recovery act bound to the current send-intent VersionId, literal ETag, digest, CID, operation and drained epoch. The broker then admits only the recovery session. Overlay both recovery statements in place of the normal effect-phase dispatcher fence, keeping every base storage guard. Run exactly one DispatchLatch.advance(claim, \"reconciliation-required\", now=...) with that session; its only S3 write is the pinned predecessor CAS. Keep the Host fenced.",
+        "A failed or ambiguous CAS permits only readback of the current and historical versions; never refresh the pin, retry or reopen. An accepted recovery CAS is not a closeout. If no verified success can be closed, the separate dual-signed release_rollback procedure must verify recovered host state and receipt state (including a versioned absence when applicable) and bind the exact successor before any reservation."
+      ],
+      "bucket_statements_template": [
+        {
+          "Sid": "DenyOrphanLatchOutsideRecoverySession",
+          "Effect": "Deny",
+          "Principal": "*",
+          "Action": "s3:PutObject",
+          "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+          "Condition": {
+            "StringNotEqualsIfExists": {
+              "aws:PrincipalTag/bakata:purpose": "release-pull-intent-recovery"
+            }
+          }
+        },
+        {
+          "Sid": "DenyOrphanLatchOutsidePinnedIntent",
+          "Effect": "Deny",
+          "Principal": "*",
+          "Action": "s3:PutObject",
+          "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+          "Condition": {
+            "StringNotEqualsIfExists": {
+              "s3:if-match": "${verified_intent_latch_etag}"
+            }
+          }
+        }
+      ],
+      "session_policy_template": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": "s3:GetObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007",
+                "aws:PrincipalTag/bakata:purpose": "release-pull-intent-recovery"
+              }
+            }
+          },
+          {
+            "Effect": "Allow",
+            "Action": "s3:PutObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007",
+                "aws:PrincipalTag/bakata:purpose": "release-pull-intent-recovery",
+                "s3:x-amz-server-side-encryption": "AES256",
+                "s3:if-match": "${verified_intent_latch_etag}"
+              },
+              "Null": {
+                "s3:if-none-match": "true"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "effective_exclusion_evidence": [
+    "Capture the complete rendered bucket policy and authenticated readback, plus role trusts, identity/session policies, permission boundaries, organization controls, endpoint policies and paths that can change them. Preserve all existing statements, including the approved Host Agent guards; freeze policy changes for the cut.",
+    "Replay the exact-key PutObject decisions with the actual role ARNs, session tags, bucket owner, TLS, AES256, and both valid If-Match and If-None-Match contexts. Baseline must allow dispatcher CAS and the tagged install CAS, and deny the broker, publisher, tagged slot writer and untagged or wrongly tagged executor; the universal fence must explicitly deny even previously valid sessions.",
+    "Before accrediting any live fence, reproduce those decisions in an isolated versioned S3 rehearsal under equivalent access paths using issued sessions and fresh predecessor ETags. Record denied requests with S3 request IDs, role/session and tag attribution, policy digest, and before/after VersionId and ETag. An IAM identity-policy simulation alone cannot reproduce assumed-role S3 resource-policy evaluation; a stale-ETag response is not proof of denied permission.",
+    "At the authorized cut, staged deny evidence is insufficient by itself: verify the live policy and its propagation, reconcile accepted S3 writes and SSM commands through audit and version reads, and pin the final latch version and challenge in the signed fence evidence."
+  ],
+  "pending": [
+    "The legacy SSM sender does not resolve transport; excluding it during effect requires the live epoch policy, protected Control broker and drained legacy paths. Control pull verifies the dual-signed transport before writing intent.",
+    "The first ledger write is create-only: Closeout may use If-None-Match: * on the exact key, with no If-Match. Before accrediting bootstrap, verify with a separate authorized inventory that the key has no versions or delete markers; If-None-Match only checks the current object. After reading an existing ledger every replacement requires its exact ETag and no If-None-Match. Bucket deletion stays denied."
+  ]
+}

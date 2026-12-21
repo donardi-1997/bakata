@@ -10,11 +10,15 @@ receipt contract does not apply because it is bound to SSM.
 
 ``release.stage`` receipts carry the staging accreditation in ``observation``
 and the accredited release name/digest; they still authorize no installation.
+``release.install`` receipts carry the closed installation accreditation
+(latch successor, consumed CID, verified backup/journal and installer outcome)
+under the same v1 schema and never fabricate an SSM field.
 """
 import datetime as dt
 
 import host_agent_catalog as catalog
 import host_agent_envelope as envelope
+import host_agent_install as install
 import host_agent_slot as slot
 import host_agent_stage as stage
 
@@ -82,6 +86,13 @@ def _reason(state, reason, kind):
         return None
     if kind == catalog.OBSERVE:
         allowed = BLOCKED_REASONS if state == "blocked" else FAILED_REASONS
+    elif kind == catalog.RELEASE_INSTALL:
+        # Same recovery reasons as stage (durable entry already present,
+        # local custody failure, execution deadline) plus the install
+        # executor's own closed reasons.
+        allowed = ((install.BLOCKED_REASONS | BLOCKED_REASONS)
+                   if state == "blocked"
+                   else (install.FAILED_REASONS | FAILED_REASONS))
     else:
         # A release.stage run can be blocked before the effect (durable entry
         # mark already present, local custody failure, execution deadline)
@@ -151,6 +162,37 @@ def _stage_pins_match(observation, operation):
     return all(expected)
 
 
+def _install_pins_match(observation, operation):
+    """Every accredited install pin cotejado against the operation.
+
+    The installation accreditation proves the release name/digest, SHA and
+    correlation it consumed; each must equal the operation pins. The
+    remaining stage pins are bound by the claim/approval parameter hash and
+    are deliberately not copied into the observation as if install had
+    re-verified them.
+    """
+    if type(observation) is not dict or type(operation) is not dict:
+        return False
+    params = operation.get("parameters")
+    if type(params) is not dict:
+        return False
+    try:
+        install.validate_accreditation(observation)
+    except Exception:
+        return False
+    sha, manifest_digest = params.get("sha"), params.get("manifest_digest")
+    if not isinstance(sha, str) or not isinstance(manifest_digest, str):
+        return False
+    return all((
+        observation.get("operation_id") == operation.get("operation_id"),
+        observation.get("operation_id") == params.get("operation_id"),
+        observation.get("correlation_id") == params.get("correlation_id"),
+        observation.get("sha") == sha,
+        observation.get("release_digest") == manifest_digest,
+        observation.get("release_name") == sha + "-" + manifest_digest,
+    ))
+
+
 def build(operation, claim, *, state, reason, started_at, completed_at,
           observation=None, release_name=None, release_digest=None):
     if (type(operation) is not dict or type(claim) is not dict
@@ -168,7 +210,7 @@ def build(operation, claim, *, state, reason, started_at, completed_at,
     if kind == catalog.OBSERVE:
         profile = operation["parameters"]["profile"]
         release_name = release_digest = None
-    elif kind == catalog.RELEASE_STAGE:
+    elif kind in (catalog.RELEASE_STAGE, catalog.RELEASE_INSTALL):
         profile = None
     else:
         raise ValueError("invalid-receipt-context")
@@ -185,15 +227,21 @@ def build(operation, claim, *, state, reason, started_at, completed_at,
         else:
             if type(observation) is not dict:
                 raise ValueError("invalid-observation")
-            stage.validate_accreditation(observation)
+            if kind == catalog.RELEASE_INSTALL:
+                install.validate_accreditation(observation)
+            else:
+                stage.validate_accreditation(observation)
             if (observation.get("operation_id") != operation["operation_id"]
                     or observation.get("release_name") != release_name
                     or observation.get("release_digest") != release_digest):
                 raise ValueError("invalid-observation")
             # Construction coteja EVERY accredited pin against the
             # operation parameters: a discrepant correlation (or any
-            # other pin) never builds a successful stage receipt.
-            if not _stage_pins_match(observation, operation):
+            # other pin) never builds a successful stage/install receipt.
+            matched = (_install_pins_match(observation, operation)
+                       if kind == catalog.RELEASE_INSTALL
+                       else _stage_pins_match(observation, operation))
+            if not matched:
                 raise ValueError("invalid-observation")
         raw = envelope.canonical(observation)
         if len(raw) > MAX_OBSERVATION_BYTES:
@@ -257,7 +305,7 @@ def validate(row):
                 or row["release_name"] is not None
                 or row["release_digest"] is not None):
             raise ValueError("invalid-receipt")
-    elif kind == catalog.RELEASE_STAGE:
+    elif kind in (catalog.RELEASE_STAGE, catalog.RELEASE_INSTALL):
         if row["profile"] is not None:
             raise ValueError("invalid-receipt")
         if row["state"] == "succeeded":
@@ -282,7 +330,10 @@ def validate(row):
         else:
             if type(observation) is not dict:
                 raise ValueError("invalid-observation")
-            stage.validate_accreditation(observation)
+            if kind == catalog.RELEASE_INSTALL:
+                install.validate_accreditation(observation)
+            else:
+                stage.validate_accreditation(observation)
             if (observation.get("operation_id") != row["operation_id"]
                     or observation.get("release_name") != row["release_name"]
                     or observation.get("release_digest") != row["release_digest"]):
@@ -347,6 +398,16 @@ def matches_delivery(row, operation, *, slot_version_id=None,
         # runtime: quarantined by receipt identity, never done.
         observation = row.get("observation")
         if not _stage_pins_match(observation, operation):
+            return False
+        if type(observation) is dict and (
+                row.get("release_name") != observation.get("release_name")
+                or row.get("release_digest")
+                != observation.get("release_digest")):
+            return False
+    elif row.get("type") == catalog.RELEASE_INSTALL \
+            and row.get("state") == "succeeded":
+        observation = row.get("observation")
+        if not _install_pins_match(observation, operation):
             return False
         if type(observation) is dict and (
                 row.get("release_name") != observation.get("release_name")

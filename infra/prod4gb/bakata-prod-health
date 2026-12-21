@@ -41,6 +41,8 @@ wp_ms=null
 case "$wp_secs" in
   [0-9]*.[0-9]*) wp_ms=$(awk -v s="$wp_secs" 'BEGIN{printf "%d", s*1000}') ;;
 esac
+# curl prints 000 when it cannot connect; a leading-zero integer is not valid JSON.
+case "$wp_code" in [1-5][0-9][0-9]) ;; *) wp_code=null ;; esac
 case "$wp_code" in 2*|3*|4*) wp_state=healthy ;; 5*) wp_state=unhealthy ;; *) wp_state=unknown ;; esac
 if docker exec bakata-cutover-db healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then db_ok=true; db_state=healthy; else db_ok=false; db_state=unknown; fi
 

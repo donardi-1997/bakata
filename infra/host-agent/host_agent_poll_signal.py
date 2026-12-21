@@ -258,10 +258,12 @@ def run_poll_signal(signaler, *, cycles=1, interval=None, sleeper=time.sleep,
             break
         completed += 1
         outcome = None
+        credentials_failed = False
         if before_cycle is not None:
             try:
                 before_cycle()
             except Exception:
+                credentials_failed = True
                 outcome = {"state": "blocked", "signaled": False,
                            "rearmed": False,
                            "reason": "credentials-unavailable",
@@ -284,6 +286,11 @@ def run_poll_signal(signaler, *, cycles=1, interval=None, sleeper=time.sleep,
             else:
                 attempt = 0
                 delay = slot.poll_interval(rand) if interval is None else interval
+        elif credentials_failed:
+            # H-1: a failed credential renewal retries within 120 s, never
+            # the generic 900 s curve (the session itself lives 900 s).
+            delay = slot.credential_backoff_delay(attempt, rand)
+            attempt += 1
         else:
             delay = slot.backoff_delay(attempt, rand)
             attempt += 1

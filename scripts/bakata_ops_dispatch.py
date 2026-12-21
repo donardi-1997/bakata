@@ -305,6 +305,11 @@ def main(argv=None):
     parser.add_argument("--owner-sub", required=True)
     parser.add_argument("--run-id", type=int, required=True)
     parser.add_argument("--run-attempt", type=int, required=True)
+    # The reviewed historical-fonts auxiliary manifest pin; the release
+    # builder takes the same value as an input.
+    parser.add_argument("--auxiliary-manifest-sha256",
+                        default="5e626be625991b35e6092e53788282e06eebc9420e23dacdabba13ebbd03c48b",
+                        help="sha256 of the pinned auxiliary manifest")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
@@ -337,7 +342,7 @@ def main(argv=None):
         def run_preflight():
             return staging.preflight(
                 observer, plan=plan, binding=binding,
-                auxiliary_manifest_sha256=runtime_layer.AUX,
+                auxiliary_manifest_sha256=args.auxiliary_manifest_sha256,
                 now=dt.datetime.now(dt.timezone.utc))
         def run_follow(command_id):
             return ssm.follow(follow_observer, command_id, target="production",

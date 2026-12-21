@@ -42,8 +42,30 @@ on:
         required: false
         type: boolean
         default: false
+      transport:
+        description: Dispatch transport; host-pull projects the approved stage operation into the host slot (no SSM)
+        required: false
+        type: choice
+        options: [ssm, host-pull]
+        default: ssm
+      pull_bundle:
+        description: Base64 JSON bundle for host-pull (owner act, owner-signed approval, staging pins, identity); public data only
+        required: false
+        type: string
+        default: ""
       owner_sub:
         description: Cognito subject of the release owner (required when dispatch is true)
+        required: false
+        type: string
+        default: ""
+      operation:
+        description: Host-pull operation; observe uses the read-only profile below
+        required: false
+        type: choice
+        options: [stage, install, observe]
+        default: stage
+      observe_profile:
+        description: Observe profile (required only when operation is observe)
         required: false
         type: string
         default: ""
@@ -151,6 +173,10 @@ jobs:
       && vars.BCO_DISPATCH_ENABLED == 'true'
     needs: [prepare, approve-production]
     environment: production
+    concurrency:
+      # host-pull serializes per target and never cancels a running dispatch.
+      group: ${{ inputs.transport == 'host-pull' && 'host-pull-production' || 'ops-deploy-dispatch-production' }}
+      cancel-in-progress: false
     permissions:
       id-token: write
       contents: read
@@ -175,6 +201,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/bco-venv"
           "$RUNNER_TEMP/bco-venv/bin/pip" install "boto3>=1.36,<2"
       - name: Dispatch once (does not verify deployment)
+        if: inputs.transport != 'host-pull'
         env:
           AUTHORIZATION: ${{ inputs.authorization }}
           OWNER_SUB: ${{ inputs.owner_sub }}
@@ -186,8 +213,73 @@ jobs:
             --authorization "$AUTHORIZATION" --owner-sub "$OWNER_SUB" \
             --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
             --output "$RUNNER_TEMP/ops-dispatch-receipt.json"
+      - name: Dispatch host-pull once (operation-scoped; never verifies deployment)
+        if: inputs.transport == 'host-pull'
+        env:
+          OWNER_SUB: ${{ inputs.owner_sub }}
+          OPERATION: ${{ inputs.operation }}
+          OBSERVE_PROFILE: ${{ inputs.observe_profile }}
+          DISPATCH_INPUT: ${{ inputs.dispatch }}
+          DISPATCH_ENABLED: ${{ vars.BCO_DISPATCH_ENABLED }}
+          PULL_BUNDLE_B64: ${{ inputs.pull_bundle }}
+        run: |
+          set -euo pipefail
+          [[ "$OWNER_SUB" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+          [[ -n "$PULL_BUNDLE_B64" && ${#PULL_BUNDLE_B64} -le 49152 ]]
+          printf '%s' "$PULL_BUNDLE_B64" | base64 --decode > "$RUNNER_TEMP/ops-pull-bundle.json"
+          OP_ARGS=()
+          case "$OPERATION" in
+            stage) ;;
+            install) OP_ARGS=(--operation install) ;;
+            observe)
+              [[ -n "$OBSERVE_PROFILE" ]] || { echo "observe_profile required for observe" >&2; exit 1; }
+              OP_ARGS=(--observe-profile "$OBSERVE_PROFILE") ;;
+            *) echo "unsupported operation: $OPERATION" >&2; exit 1 ;;
+          esac
+          "$RUNNER_TEMP/bco-venv/bin/python3" scripts/bakata_ops_pull_entry.py \
+            --plan "$RUNNER_TEMP/bco-request/ops-release-plan.json" \
+            --bundle "$RUNNER_TEMP/ops-pull-bundle.json" --owner-sub "$OWNER_SUB" \
+            --dispatch "$DISPATCH_INPUT" --dispatch-enabled "$DISPATCH_ENABLED" \
+            "${OP_ARGS[@]}" \
+            --output "$RUNNER_TEMP/ops-pull-dispatch-receipt.json"
+      - name: Declare host-pull dispatch scope (never a deployment)
+        if: always() && inputs.transport == 'host-pull'
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          path = Path(os.environ["RUNNER_TEMP"]) / "ops-pull-dispatch-receipt.json"
+          row = {}
+          if path.exists():
+              try:
+                  row = json.loads(path.read_text())
+              except ValueError:
+                  row = {}
+          state = row.get("state") or "unobserved"
+          line = ("HOST-PULL DISPATCH ONLY \u2014 DEPLOYMENT NOT VERIFIED: sha=%s correlation=%s "
+                  "operation=%s state=%s reason=%s"
+                  % (row.get("sha"), row.get("correlation_id"), row.get("operation_id"),
+                     state, row.get("reason")))
+          print(line)
+          if state == "reconciliation-required":
+              line = "RECONCILIATION REQUIRED (no retry; reconcile the slot first): " + line
+              print("::error::" + line)
+          elif state in ("blocked", "unobserved"):
+              print("::error::" + line)
+          else:
+              print("::warning::" + line)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
+              stream.write(line + "\n")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && inputs.transport == 'host-pull'
+        with:
+          name: ops-pull-dispatch-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ops-pull-dispatch-receipt.json
+          if-no-files-found: ignore
+          retention-days: 90
       - name: Declare dispatch scope (never a deployment)
-        if: always()
+        if: always() && inputs.transport != 'host-pull'
         run: |
           python3 - <<'PY'
           import json, os

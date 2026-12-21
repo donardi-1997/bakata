@@ -36,6 +36,7 @@ import host_agent_runtime as runtime  # noqa: E402
 import host_agent_session_policy as sp  # noqa: E402
 import host_agent_slot as slot  # noqa: E402
 import host_agent_state as state  # noqa: E402
+from test_bci_host_agent_ed25519 import owner_fixture_registry, signed_approval  # noqa: E402
 
 NOW = dt.datetime(2026, 12, 16, 12, 0, tzinfo=dt.timezone.utc)
 HOST = "bakata-prod-4gb"
@@ -649,7 +650,7 @@ def make_local(root):
 
 
 def publish(s3, op):
-    raw = envelope.canonical(approval_for(op))
+    raw = envelope.canonical(signed_approval(op, approval_for(op)))
     result = s3.put_raw(slot.approval_key(HOST, op["operation_id"]), raw)
     op = dict(op, approval={"version_id": result["VersionId"],
                             "sha256": envelope.digest(raw)})
@@ -673,7 +674,9 @@ def make_agent(s3, root, factory_marker, *, observe_calls=None):
         kwargs["session_policy_client_factory"] = factory_marker
     agent = runtime.Agent(
         identity.HostIdentity(HOST, 1),
-        slot.SlotReader(s3, HOST), slot.ApprovalReader(s3, HOST),
+        slot.SlotReader(s3, HOST),
+        slot.ApprovalReader(s3, HOST, load_owner_keys=owner_fixture_registry,
+                            now=clock.now),
         claim.ClaimStore(s3, HOST), local, receipt.ReceiptStore(s3, HOST),
         observe_fn, now=clock.now, monotonic=clock.monotonic, **kwargs)
     return agent, local, calls
@@ -862,6 +865,7 @@ class CliWiringTests(unittest.TestCase):
         with patch.object(cli.identity.HostIdentity, "load",
                           return_value=identity.HostIdentity(HOST, 1)), \
                 patch.object(cli.state, "LocalState", fake_local_state), \
+                patch.object(slot.owner_approval, "load_registry", owner_fixture_registry), \
                 patch.object(cli.observe, "execute", return_value=stub):
             agent = cli._agent(args, s3, clock.now,
                                session_policy_client_factory=factory)
@@ -872,93 +876,47 @@ class CliWiringTests(unittest.TestCase):
         self.assertEqual(policies[0],
                          sp.build_session_policy(observe_operation()))
 
-    def test_default_factory_records_policy_via_fake_boto3(self):
-        shared_s3 = FakeS3()
-        sts_calls = []
-        session_kwargs = []
+    def test_default_factory_without_broker_config_fails_closed_no_boto3(self):
+        # BROKER-D14 (pendiente Sol MAX): the provisioned default factory
+        # never constructs a boto3 STS/S3 session without a broker-client
+        # config; the legacy manual route requires the explicit
+        # --legacy-manual CLI flag and is not the default factory.
+        sessions = []
 
-        class FakeSTS:
-            def assume_role(self, **kwargs):
-                sts_calls.append(dict(kwargs))
-                return {"Credentials": {
-                    "AccessKeyId": "AKIAFAKEOFFLINE",
-                    "SecretAccessKey": "fake-secret-offline",
-                    "SessionToken": "fake-token-offline",
-                    "Expiration": "2026-12-16T12:15:00+00:00"}}
-
-        class FakeSession:
+        class ExplodingSession:
             def __init__(self, *args, **kwargs):
-                session_kwargs.append(dict(kwargs))
-
-            def client(self, service, **kwargs):
-                if service == "sts":
-                    return FakeSTS()
-                if service == "s3":
-                    return shared_s3
-                raise AssertionError("unexpected service " + service)
+                sessions.append(kwargs)
+                raise AssertionError("boto3 session built without broker")
 
         fake_boto3 = types.ModuleType("boto3")
-        fake_boto3.Session = FakeSession
-        fake_config_module = types.ModuleType("botocore.config")
-
-        class FakeConfig:
-            def __init__(self, **kwargs):
-                self.kwargs = kwargs
-
-        fake_config_module.Config = FakeConfig
-        fake_botocore = types.ModuleType("botocore")
-        fake_botocore.config = fake_config_module
+        fake_boto3.Session = ExplodingSession
         env = {k: v for k, v in os.environ.items()
                if not k.startswith("AWS_")
                and k != cli.CREDENTIALS_CONFIG_ENV}
-        with patch.dict(sys.modules, {"boto3": fake_boto3,
-                                      "botocore": fake_botocore,
-                                      "botocore.config": fake_config_module}), \
-                patch.dict(os.environ, env, clear=True):
-            factory = cli._default_session_policy_client_factory(HOST, None)
-            client = factory(observe_operation())
-        self.assertIs(client, shared_s3)
-        self.assertEqual(len(sts_calls), 1)
-        self.assertEqual(json.loads(sts_calls[0]["Policy"]),
-                         sp.build_session_policy(observe_operation()))
-        self.assertEqual(len(session_kwargs), 2)
-        self.assertEqual(session_kwargs[1]["aws_access_key_id"],
-                         "AKIAFAKEOFFLINE")
-
-    def test_default_factory_provider_failure_is_unavailable(self):
-        class FakeSession:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            def client(self, service, **kwargs):
-                if service == "sts":
-                    class Boom:
-                        def assume_role(self, **kw):
-                            raise RuntimeError(SECRET_SENTINEL)
-                    return Boom()
-                return object()
-
-        fake_boto3 = types.ModuleType("boto3")
-        fake_boto3.Session = FakeSession
-        fake_config_module = types.ModuleType("botocore.config")
-
-        class FakeConfig:
-            def __init__(self, **kwargs):
-                pass
-
-        fake_config_module.Config = FakeConfig
-        fake_botocore = types.ModuleType("botocore")
-        fake_botocore.config = fake_config_module
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith("AWS_")
-               and k != cli.CREDENTIALS_CONFIG_ENV}
-        with patch.dict(sys.modules, {"boto3": fake_boto3,
-                                      "botocore": fake_botocore,
-                                      "botocore.config": fake_config_module}), \
+        with patch.dict(sys.modules, {"boto3": fake_boto3}), \
                 patch.dict(os.environ, env, clear=True):
             factory = cli._default_session_policy_client_factory(HOST, None)
             with self.assertRaises(sp.SessionPolicyUnavailable) as caught:
                 factory(observe_operation())
+        self.assertEqual(caught.exception.code, "credentials-config-required")
+        self.assertEqual(sessions, [])
+
+    def test_default_factory_provider_failure_is_unavailable(self):
+        class FakeSession:
+            def __init__(self, *args, **kwargs):
+                raise AssertionError("boto3 session built without broker")
+
+        fake_boto3 = types.ModuleType("boto3")
+        fake_boto3.Session = FakeSession
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("AWS_")
+               and k != cli.CREDENTIALS_CONFIG_ENV}
+        with patch.dict(sys.modules, {"boto3": fake_boto3}), \
+                patch.dict(os.environ, env, clear=True):
+            factory = cli._default_session_policy_client_factory(HOST, None)
+            with self.assertRaises(sp.SessionPolicyUnavailable) as caught:
+                factory(observe_operation())
+        self.assertEqual(caught.exception.code, "credentials-config-required")
         self.assertNotIn(SECRET_SENTINEL, str(caught.exception))
 
 

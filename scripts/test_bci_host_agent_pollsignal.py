@@ -40,6 +40,7 @@ import host_agent_slot as slot  # noqa: E402
 import host_agent_ssm_meter as meter  # noqa: E402
 import host_agent_state as state  # noqa: E402
 import host_agent_claim as claim  # noqa: E402
+from test_bci_host_agent_ed25519 import owner_fixture_registry, signed_approval  # noqa: E402
 
 NOW = dt.datetime(2026, 12, 16, 12, 0, tzinfo=dt.timezone.utc)
 HOST = "bakata-prod-4gb"
@@ -171,7 +172,7 @@ def approval_for(op, owner=OWNER):
 
 def publish(s3, op, approval=None):
     row = approval or approval_for(op)
-    raw = envelope.canonical(row)
+    raw = envelope.canonical(signed_approval(op, row))
     result = s3.put_raw(slot.approval_key(HOST, op["operation_id"]), raw)
     op = dict(op, approval={"version_id": result["VersionId"],
                             "sha256": envelope.digest(raw)})
@@ -694,9 +695,11 @@ class SignalPathTriggerTests(unittest.TestCase):
                 patch.object(cli, "_agent", capturing_agent), \
                 patch.object(cli, "_utcnow", clock.now), \
                 patch.object(identity.HostIdentity, "load", load), \
+                patch.object(slot.owner_approval, "load_registry", owner_fixture_registry), \
                 patch.object(cli.state, "LocalState", fake_local_state), \
                 contextlib.redirect_stdout(stdout):
             code = cli.main(["poll", "--no-stage", "--cycles", "1",
+                             "--legacy-manual",
                              "--registry", "unused-registry",
                              "--state-dir", str(root)])
         rows = [json.loads(line) for line in stdout.getvalue().splitlines()
@@ -2432,7 +2435,9 @@ class SandboxSsmDisabledTests(unittest.TestCase):
             agent = runtime.Agent(
                 identity.HostIdentity(HOST, 1),
                 slot.SlotReader(executor_client, HOST),
-                slot.ApprovalReader(executor_client, HOST),
+                slot.ApprovalReader(executor_client, HOST,
+                                    load_owner_keys=owner_fixture_registry,
+                                    now=clock.now),
                 claim.ClaimStore(executor_client, HOST),
                 executor_local,
                 receipt.ReceiptStore(executor_client, HOST),

@@ -83,7 +83,8 @@ def validate(row):
         envelope.positive(row[key], key)
     envelope.opaque_version(row["slot_version_id"])
     envelope.opaque_version(row["approval_version_id"])
-    if row["type"] not in (catalog.OBSERVE, catalog.RELEASE_STAGE):
+    if row["type"] not in (catalog.OBSERVE, catalog.RELEASE_STAGE,
+                           catalog.RELEASE_INSTALL):
         raise ValueError("invalid-claim")
     started = envelope._stamp(row["claimed_at"], "claimed-at")
     before = envelope._stamp(row["claim_before"], "claim-before")

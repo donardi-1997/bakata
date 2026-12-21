@@ -4,7 +4,32 @@
   "activation": false,
   "execution_authority": false,
   "role_arn": "arn:aws:iam::765761474007:role/BakataControlProductionCloseout",
-  "trust_policy": null,
+  "trust_policy": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "OnlyPullBrokerIssuesTaggedCloseoutSessions",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": "arn:aws:iam::765761474007:role/BakataControlPullSessionBroker"
+        },
+        "Action": ["sts:AssumeRole", "sts:TagSession"],
+        "Condition": {
+          "ForAllValues:StringEquals": {
+            "aws:TagKeys": ["bakata:purpose"]
+          },
+          "StringEquals": {
+            "aws:RequestTag/bakata:purpose": "release-pull-closeout"
+          },
+          "Null": {
+            "sts:TransitiveTagKeys": "true"
+          }
+        }
+      }
+    ]
+  },
+  "trust_policy_basis": "Minimum real trust: a single exact principal, the protected BakataControlPullSessionBroker role (bakata-control-pull-session-broker.proposed.json), with a sole bakata:purpose=release-pull-closeout request tag, no transitive tags and no other TagKeys. No Federated, Service, SSM, Roles Anywhere, SSO/CodexAdmin or account-root principal, and no legacy untagged statement (BakataReleaseProductionDeploy cannot assume it). Closes the open item 'BakataControlProductionCloseout trusts the CodexAdmin SSO' (docs/host-pull-closeout-and-recovery.md section 6; docs/c8-blocker-reconciliation.md item 5). Offline candidate: the broker proposal does not yet map this purpose and scripts/bakata_ops_closeout.py _assume() still calls sts:AssumeRole untagged; both are tracked in docs/host-pull-closeout-iam-delta.json#trust_delta.",
+  "pull_read_scope_source": "d2bdfff0:docs/host-pull-closeout-iam-delta.json (only ListBucketVersions context keys supported by S3 are retained)",
   "inline_policy": {
     "Version": "2012-10-17",
     "Statement": [
@@ -89,6 +114,22 @@
         }
       },
       {
+        "Sid": "CreateLedger",
+        "Effect": "Allow",
+        "Action": "s3:PutObject",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/ledger.jsonl",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007",
+            "s3:x-amz-server-side-encryption": "AES256",
+            "s3:if-none-match": "*"
+          },
+          "Null": {
+            "s3:if-match": "true"
+          }
+        }
+      },
+      {
         "Sid": "WriteLedger",
         "Effect": "Allow",
         "Action": "s3:PutObject",
@@ -97,6 +138,63 @@
           "StringEquals": {
             "s3:ResourceAccount": "765761474007",
             "s3:x-amz-server-side-encryption": "AES256"
+          },
+          "Null": {
+            "s3:if-match": "false",
+            "s3:if-none-match": "true"
+          },
+          "StringNotEquals": {
+            "s3:if-match": "*"
+          }
+        }
+      },
+      {
+        "Sid": "ReadPullLatchVersions",
+        "Effect": "Allow",
+        "Action": "s3:GetObjectVersion",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+        "Condition": {
+          "StringEquals": {"s3:ResourceAccount": "765761474007"}
+        }
+      },
+      {
+        "Sid": "ReadAdmittedReservationVersions",
+        "Effect": "Allow",
+        "Action": "s3:GetObjectVersion",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/requests/*.json",
+        "Condition": {
+          "StringEquals": {"s3:ResourceAccount": "765761474007"}
+        }
+      },
+      {
+        "Sid": "ReadPullHostObjectsByVersion",
+        "Effect": "Allow",
+        "Action": "s3:GetObjectVersion",
+        "Resource": [
+          "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+          "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/approvals/*.json",
+          "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/claims/*.json",
+          "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/receipts/*.json"
+        ],
+        "Condition": {
+          "StringEquals": {"s3:ResourceAccount": "765761474007"}
+        }
+      },
+      {
+        "Sid": "ProveHostReceiptAbsence",
+        "Effect": "Allow",
+        "Action": "s3:ListBucketVersions",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3",
+        "Condition": {
+          "StringEquals": {"s3:ResourceAccount": "765761474007"},
+          "StringLike": {
+            "s3:prefix": "observability/host-agent/bakata-prod-4gb/receipts/*"
+          },
+          "NumericEquals": {
+            "s3:max-keys": "2"
+          },
+          "Null": {
+            "s3:delimiter": "true"
           }
         }
       }

@@ -30,6 +30,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "infra/host-agent"))
 
 import bakata_candidate_runtime_layer as layer  # noqa: E402
+import bakata_prod_upstream as pins  # noqa: E402
 import bakata_ops_ssm as ssm  # noqa: E402
 import bakata_prod_release_executor as prod_executor  # noqa: E402
 import bakata_ops_targets as targets  # noqa: E402
@@ -46,6 +47,7 @@ import host_agent_signal_gate as signal_gate  # noqa: E402
 import host_agent_slot as slot  # noqa: E402
 import host_agent_stage as stage  # noqa: E402
 import host_agent_state as state  # noqa: E402
+import test_bci_host_agent_ed25519 as ed_fixtures  # noqa: E402
 
 NOW = dt.datetime(2026, 12, 16, 12, 0, tzinfo=dt.timezone.utc)
 HOST = "bakata-prod-4gb"
@@ -300,9 +302,10 @@ def approval_for(op, owner=OWNER):
     }
 
 
-def publish(s3, op, approval=None):
+def publish(s3, op, approval=None, *, install_pins=None):
     row = approval or approval_for(op)
-    raw = envelope.canonical(row)
+    raw = envelope.canonical(
+        ed_fixtures.signed_approval(op, row, install_pins=install_pins))
     result = s3.put_raw(slot.approval_key(HOST, op["operation_id"]), raw)
     op = dict(op, approval={"version_id": result["VersionId"],
                             "sha256": envelope.digest(raw)})
@@ -321,12 +324,13 @@ def stub_observation(op, clock):
 
 
 def make_agent(s3, root, *, locks=None, fsync=None, observe_fn=None, clock=None,
-               stage_executor=None, stage_only=False, delivery_uid=None,
-               delivery_gid=None):
+               stage_executor=None, install_executor=None, stage_only=False,
+               install_only=False, delivery_uid=None, delivery_gid=None,
+               local_state=None):
     clock = clock or FakeClock()
     calls = []
-    local = make_state(root, locks, fsync, delivery_uid=delivery_uid,
-                       delivery_gid=delivery_gid)
+    local = local_state or make_state(
+        root, locks, fsync, delivery_uid=delivery_uid, delivery_gid=delivery_gid)
 
     def default_observe(op):
         calls.append(op)
@@ -338,12 +342,97 @@ def make_agent(s3, root, *, locks=None, fsync=None, observe_fn=None, clock=None,
     # test_bci_host_agent_session_policy.py and the poll-signal sandbox).
     agent = runtime.Agent(
         identity.HostIdentity(HOST, 1),
-        slot.SlotReader(s3, HOST), slot.ApprovalReader(s3, HOST),
+        slot.SlotReader(s3, HOST),
+        slot.ApprovalReader(s3, HOST, load_owner_keys=ed_fixtures.owner_fixture_registry,
+                            now=clock.now),
         claim.ClaimStore(s3, HOST), local, receipt.ReceiptStore(s3, HOST),
         observe_fn or default_observe, now=clock.now, monotonic=clock.monotonic,
-        stage_executor=stage_executor, stage_only=stage_only,
+        stage_executor=stage_executor, install_executor=install_executor,
+        stage_only=stage_only, install_only=install_only,
         session_policy_client_factory=lambda operation: s3)
     return agent, local, clock, calls
+
+
+class OwnerApprovalRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.s3 = FakeS3()
+        self.agent, self.local, self.clock, self.calls = make_agent(self.s3, directory.name)
+        self.op = operation()
+        self.approval = approval_for(self.op)
+
+    def publish(self, signed, op=None):
+        op = self.op if op is None else op
+        raw = envelope.canonical(signed)
+        result = self.s3.put_raw(slot.approval_key(HOST, op["operation_id"]), raw)
+        delivery_op = dict(op, approval={"version_id": result["VersionId"],
+                                        "sha256": envelope.digest(raw)})
+        self.s3.put_raw(slot.slot_key(HOST), envelope.canonical(delivery_op))
+
+    def assert_no_effect(self, op=OP, reason="approval-unverified"):
+        outcome = self.agent.process(delivery(self.s3))
+        self.assertEqual(outcome["reason"], reason, outcome)
+        self.assertNotIn(slot.claim_key(HOST, op), self.s3.objects)
+        self.assertNotIn(slot.receipt_key(HOST, op), self.s3.objects)
+
+    def test_unsigned_approval_never_claims(self):
+        self.publish(self.approval)
+        self.assert_no_effect()
+        self.assertEqual(self.calls, [])
+
+    def test_wrong_key_cannot_satisfy_owner_key_id(self):
+        key = ed_fixtures.Ed25519PrivateKey.generate()
+        owner_kid = ed_fixtures.key_id("owner-authorization", ed_fixtures.owner_fixture_key())
+        self.publish(ed_fixtures.signed_approval(self.op, self.approval,
+                                                 private=key, kid=owner_kid))
+        self.assert_no_effect()
+        self.assertEqual(self.calls, [])
+
+    def test_verifier_key_cannot_sign_owner_act(self):
+        key = ed_fixtures.Ed25519PrivateKey.generate()
+        verifier_key = ed_fixtures.entry("verifier-attestation", key, not_before=0,
+                                         not_after=4102444800)
+        keys = json.loads(ed_fixtures.owner_fixture_registry())["keys"]
+        self.agent.approvals.load_owner_keys = lambda: ed_fixtures.registry(keys + [verifier_key])
+        self.publish(ed_fixtures.signed_approval(self.op, self.approval, private=key,
+                                                 kid=verifier_key["key_id"]))
+        self.assert_no_effect()
+        self.assertEqual(self.calls, [])
+
+    def test_revocation_after_signing_blocks_fresh_claim(self):
+        signed = ed_fixtures.signed_approval(self.op, self.approval)
+        self.publish(signed)
+        keys = json.loads(ed_fixtures.owner_fixture_registry())["keys"]
+        self.clock.advance(1)
+        keys[0]["revoked_at"] = int(self.clock.now().timestamp())
+        self.agent.approvals.load_owner_keys = lambda: ed_fixtures.registry(keys)
+        self.assert_no_effect()
+        self.assertEqual(self.calls, [])
+
+    def test_reusing_owner_act_with_new_slot_nonce_fails(self):
+        self.publish(ed_fixtures.signed_approval(self.op, self.approval),
+                     dict(self.op, nonce="d" * 64))
+        self.assert_no_effect()
+        self.assertEqual(self.calls, [])
+
+    def test_unknown_contract_version_fails_closed(self):
+        signed = ed_fixtures.signed_approval(self.op, self.approval)
+        act = signed["owner_act"]
+        act["schema"] = "bakata-host-agent-act-v999"
+        message = ed_fixtures.ed.signing_message(act)
+        act["signature_ed25519"] = ed_fixtures.b64(ed_fixtures.owner_fixture_key().sign(message))
+        self.publish(signed)
+        self.assert_no_effect()
+        self.assertEqual(self.calls, [])
+
+    def test_reuse_of_consumed_sequence_with_a_new_signed_operation_fails(self):
+        self.publish(ed_fixtures.signed_approval(self.op, self.approval))
+        self.assertEqual(self.agent.process(delivery(self.s3))["state"], "succeeded")
+        next_op = dict(self.op, operation_id="e" * 64, nonce="f" * 64)
+        self.publish(ed_fixtures.signed_approval(next_op, approval_for(next_op)), next_op)
+        self.assert_no_effect(op=next_op["operation_id"], reason="replay-or-regression")
+        self.assertEqual(len(self.calls), 1)
 
 
 # ---------------------------------------------------------------------------
@@ -368,7 +457,7 @@ def composite_files():
 def composite_manifest(files, *, sha=SHA, bpr=BPR_DIGEST, aux=None):
     return {"schema": COMPOSITE_SCHEMA, "source_commit": sha,
             "bpr_artifact_sha256": bpr,
-            "auxiliary_manifest_sha256": aux or layer.AUX,
+            "auxiliary_manifest_sha256": aux or pins.AUXILIARY_MANIFEST_SHA256,
             "files": [{"path": name, "bytes": len(data),
                        "sha256": hashlib.sha256(data).hexdigest()}
                       for name, data in sorted(files.items())]}
@@ -1766,6 +1855,24 @@ class StateTests(unittest.TestCase):
             with local.guard():
                 pass
 
+    def test_state_root_through_redirected_ancestor_is_rejected(self):
+        # A5 HA-NEW-01: an ancestor symlink/junction must never let
+        # LocalState create its custody tree outside the intended root.
+        outside = Path(tempfile.mkdtemp())
+        holder = Path(tempfile.mkdtemp())
+        link = holder / "redirect"
+        if os.name == "posix":
+            link.symlink_to(outside, target_is_directory=True)
+        else:
+            made = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                capture_output=True, text=True)
+            if made.returncode != 0:
+                self.skipTest("junction creation is not permitted")
+        with self.assertRaises(state.StateInvalid):
+            state.LocalState(link / "state")
+        self.assertFalse((outside / "state").exists())
+
     def test_readme_uses_utf8_ellipsis_for_decision_range(self):
         text = (AGENT_DIR / "README.md").read_text(encoding="utf-8")
         self.assertIn("D-E1…D-E7", text)
@@ -1919,7 +2026,7 @@ class AgentRuntimeTests(unittest.TestCase):
                                           object_class="slot"))
 
     def test_out_of_catalog_and_declared_contracts_never_run(self):
-        for op in (operation(kind="release.install", parameters={}),
+        for op in (operation(kind="release.install", parameters=stage_parameters()),
                    operation(profile="bcs")):
             s3 = FakeS3()
             publish(s3, op)
@@ -3772,7 +3879,7 @@ class StageEnvelopeTests(unittest.TestCase):
         row = operation(kind="release.stage", parameters=params)
         self.assertEqual(envelope.parse_operation(envelope.canonical(row)), row)
         self.assertTrue(catalog.operation_supported(catalog.RELEASE_STAGE))
-        self.assertFalse(catalog.operation_supported("release.install"))
+        self.assertTrue(catalog.operation_supported(catalog.RELEASE_INSTALL))
         for mutate in (
                 dict(params, path="/srv/bakata/releases"),
                 dict(params, bucket=slot.BUCKET),
@@ -4256,6 +4363,29 @@ class StageHarnessTests(unittest.TestCase):
                     harness.executor().run(harness.operation())
                 self.assertEqual(caught.exception.reason,
                                  "executor-package-invalid")
+
+    def test_checked_in_runtime_manifest_accepts_only_the_pinned_wrapper(self):
+        path = ROOT / "infra" / "ops-control" / "control-runtime-package-v1.json"
+        row = json.loads(path.read_text(encoding="utf-8"))
+        self.assertTrue(stage._valid_package(row))
+        wrapper = [entry for entry in row["files"]
+                   if entry["destination"] == stage.EXECUTOR_WRAPPER]
+        self.assertEqual(len(wrapper), 1)
+        for change in ({"mode": "0644"}, {"source": "infra/ops-control/other.sh"},
+                       {"destination": "/usr/local/sbin/other-release"}):
+            mutated = json.loads(json.dumps(row))
+            next(entry for entry in mutated["files"]
+                 if entry["destination"] == stage.EXECUTOR_WRAPPER).update(change)
+            with self.subTest(change=change):
+                self.assertFalse(stage._valid_package(mutated))
+        second = json.loads(json.dumps(row))
+        second["files"].append(dict(wrapper[0], destination="/usr/local/sbin/another",
+                                    source="infra/ops-control/another.sh"))
+        self.assertFalse(stage._valid_package(second))
+
+    def test_executor_wrapper_constant_matches_install_executable(self):
+        import host_agent_install as install
+        self.assertEqual(stage.EXECUTOR_WRAPPER, install.EXECUTABLE)
 
     def test_operations_gates_block_promotion(self):
         # Lock busy: no snapshot, no promotion, incoming cleaned up.
@@ -5222,6 +5352,24 @@ class StageRuntimeTests(unittest.TestCase):
         self.assertNotIn(slot.claim_key(HOST, OP), self.h.s3.objects)
         self.assertNotIn(slot.receipt_key(HOST, OP), self.h.s3.objects)
 
+    def test_cli_observe_accepts_string_paths_from_the_real_parser(self):
+        # The CLI parser yields str for --status-root/--backup-evidence;
+        # observe must take them as paths (a str / str TypeError was swallowed
+        # as observe-failed on the first real host run).
+        args = types.SimpleNamespace(
+            registry="unused-registry", state_dir=str(self.state_root),
+            no_stage=True, stage_only=False,
+            status_root=str(self.state_root / "no-such-status"),
+            backup_evidence=None)
+        with patch.object(cli.identity.HostIdentity, "load",
+                          return_value=identity.HostIdentity(HOST, 1)), \
+                patch.object(cli.state, "LocalState", state.LocalState):
+            agent = cli._agent(args, self.h.s3, FakeClock().now)
+        with self.assertRaises(observe.ObserveBlocked) as raised:
+            agent.observe({"type": "observe",
+                           "parameters": {"profile": "host-health"}})
+        self.assertEqual(str(raised.exception), "evidence-unavailable")
+
     def test_cli_main_poll_no_stage_parser_wires_stage_none_without_polling(self):
         # m1 (parser->agent): drive cli.main(["poll", "--no-stage", ...])
         # end to end and assert the agent it constructs has stage is None.
@@ -5263,7 +5411,7 @@ class StageRuntimeTests(unittest.TestCase):
                 patch.object(cli.state, "LocalState", fake_local_state), \
                 patch.object(cli.slot, "run_poll", fake_run_poll), \
                 contextlib.redirect_stdout(io.StringIO()):
-            code = cli.main(["poll", "--no-stage",
+            code = cli.main(["poll", "--no-stage", "--legacy-manual",
                              "--registry", "unused-registry",
                              "--state-dir", str(self.state_root),
                              "--cycles", "1"])

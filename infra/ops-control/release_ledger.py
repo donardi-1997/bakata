@@ -38,6 +38,20 @@ REQUIRED = ("schema", "correlation_id", "sha", "target", "state", "verified", "c
 CLOSEOUT_EVIDENCE = ("generation", "command_id", "receipt_version",
                      "receipt_sha256", "admission_sha256", "closed_at", "outcome")
 CLOSEOUT_OUTCOME = "succeeded-verified"
+# Host-pull closeout evidence: same all-or-nothing rule, but the identity of
+# the release is the Host operation, never an SSM ``command_id``. A row cannot
+# mix the two shapes.
+PULL_CLOSEOUT_EVIDENCE = ("generation", "operation_id", "transport",
+                          "receipt_version", "receipt_sha256",
+                          "admission_sha256", "evidence_sha256", "closed_at",
+                          "outcome")
+PULL_TRANSPORT = "host-pull"
+
+
+def closeout_evidence_keys(entry):
+    """The evidence field set a closeout row of this shape must carry."""
+    pull = type(entry) is dict and ("operation_id" in entry or "transport" in entry)
+    return PULL_CLOSEOUT_EVIDENCE if pull else CLOSEOUT_EVIDENCE
 
 
 def _positive(value):
@@ -58,7 +72,8 @@ def validate(entry):
     if not isinstance(entry.get("created"), str) or not entry["created"]:
         raise ValueError("invalid-entry")
     clean = {key: entry[key] for key in REQUIRED}
-    if (set(entry) - set(REQUIRED) - set(CLOSEOUT_EVIDENCE)
+    evidence_keys = closeout_evidence_keys(entry)
+    if (set(entry) - set(REQUIRED) - set(evidence_keys)
             - {"run_id", "run_attempt", "artifact_id", "rollback_of", "note"}):
         raise ValueError("invalid-entry")
     for key in ("run_id", "run_attempt", "artifact_id"):
@@ -74,9 +89,9 @@ def validate(entry):
         if not isinstance(entry["note"], str) or not NOTE.fullmatch(entry["note"]):
             raise ValueError("invalid-entry")
         clean["note"] = entry["note"]
-    evidence = [key for key in CLOSEOUT_EVIDENCE if key in entry]
+    evidence = [key for key in evidence_keys if key in entry]
     if evidence:
-        if set(evidence) != set(CLOSEOUT_EVIDENCE):
+        if set(evidence) != set(evidence_keys):
             raise ValueError("invalid-entry")
         if entry["state"] != "succeeded" or entry["verified"] is not True:
             raise ValueError("invalid-entry")
@@ -85,8 +100,14 @@ def validate(entry):
             canonical_created = _utc_stamp(entry["closed_at"]).isoformat()
         except ValueError:
             raise ValueError("invalid-entry") from None
+        if evidence_keys is PULL_CLOSEOUT_EVIDENCE:
+            if (entry["transport"] != PULL_TRANSPORT
+                    or not _hex(entry["operation_id"], CID)
+                    or not _hex(entry["evidence_sha256"], CID)):
+                raise ValueError("invalid-entry")
+        elif not _hex(entry["command_id"], COMMAND_ID):
+            raise ValueError("invalid-entry")
         if (not _positive(entry["generation"])
-                or not _hex(entry["command_id"], COMMAND_ID)
                 or not isinstance(version, str) or not 0 < len(version) <= 1024
                 or version == "null"
                 or any(not 33 <= ord(char) <= 126 for char in version)
@@ -95,7 +116,7 @@ def validate(entry):
                 or entry["outcome"] != CLOSEOUT_OUTCOME
                 or canonical_created != entry["closed_at"]):
             raise ValueError("invalid-entry")
-        clean.update({key: entry[key] for key in CLOSEOUT_EVIDENCE})
+        clean.update({key: entry[key] for key in evidence_keys})
     return clean
 
 
@@ -165,6 +186,32 @@ def closeout_entry(*, sha, correlation_id, generation, command_id,
         "outcome": outcome})
 
 
+def pull_closeout_entry(*, sha, correlation_id, generation, operation_id,
+                        receipt_version, receipt_sha256, admission_sha256,
+                        evidence_sha256, closed_at, outcome=CLOSEOUT_OUTCOME):
+    """Verified-success ledger row for an admitted host-pull closeout.
+
+    No ``command_id`` exists and none is accepted: the identity is the Host
+    ``operation_id``. ``admission_sha256`` is the digest of the stored
+    create-only pull closeout record, so the row is derived, not asserted;
+    ``evidence_sha256`` is the digest of the independently attested evidence the
+    closeout required.
+    """
+    if isinstance(closed_at, dt.datetime):
+        if closed_at.tzinfo is None:
+            raise ValueError("invalid-entry")
+        closed_at = closed_at.astimezone(dt.timezone.utc).isoformat()
+    return validate({
+        "schema": SCHEMA, "correlation_id": correlation_id, "sha": sha,
+        "target": "production", "state": "succeeded", "verified": True,
+        "created": closed_at, "generation": generation,
+        "operation_id": operation_id, "transport": PULL_TRANSPORT,
+        "receipt_version": receipt_version, "receipt_sha256": receipt_sha256,
+        "admission_sha256": admission_sha256,
+        "evidence_sha256": evidence_sha256, "closed_at": closed_at,
+        "outcome": outcome})
+
+
 def append_closeout(text, entry):
     """Append one verified closeout projection; idempotent, fail closed.
 
@@ -176,7 +223,7 @@ def append_closeout(text, entry):
     pinned receipt, so the row may be the first stored for its correlation.
     """
     entry = validate(entry)
-    if set(CLOSEOUT_EVIDENCE) - set(entry):
+    if set(closeout_evidence_keys(entry)) - set(entry):
         raise ValueError("closeout-evidence-required")
     rows = parse(text) if text else []
     for row in rows:
@@ -318,3 +365,98 @@ def match_production_receipt(receipt, expected, *, started_at, now):
             "receipt_sha256": hashlib.sha256(canonical.encode()).hexdigest(),
             "correlation_id": correlation, "sha": receipt["sha"],
             "target": "production", "state": "verifying"}
+
+
+# Host-pull production receipt (v2). The Host Agent receipt is not the v1
+# Control receipt: it carries no SSM identity and Control must never invent
+# one. ``PROD_SSM_FIELDS`` is the exact set only a verified Control dispatch
+# record can establish; the v2 receipt excludes it by construction and a test
+# enforces the disjointness. Pin names are the canonical Control names after
+# the single Host->Control adapter (release_receipt_admission.host_pins).
+PROD_RECEIPT_SCHEMA_V2 = "bakata-control-prod-receipt-v2"
+HOST_TRANSPORT = "host-pull"
+PROD_SSM_FIELDS = frozenset(("command_id", "managed_node", "document",
+                            "document_version"))
+PROD_BINDING_V2 = frozenset((
+    "sha", "correlation_id", "target", "ci_run", "ci_attempt",
+    "publisher_run", "publisher_attempt", "artifact_id", "github_digest",
+    "host_id", "host_epoch", "sequence", "approval_version_id",
+    "approval_sha256"))
+PROD_FIELDS_V2 = PROD_BINDING_V2 | frozenset((
+    "schema", "state", "transport", "operation_id", "runtime_digest",
+    "slot_version_id", "slot_sha256", "claim_version_id", "claim_sha256",
+    "composite_digest", "composite_version", "composite_bytes",
+    "migration_policy_digest", "executor_package_digest", "observed_at",
+    "deployment_verified", "execution_authorized",
+    "commercial_recovery_verified"))
+HOST_ID = re.compile(r"[a-z0-9][a-z0-9-]{2,63}")
+OPAQUE_VERSION = re.compile(r"[\x21-\x7e]{1,1024}")
+
+
+def _host_version(value):
+    if (not isinstance(value, str) or OPAQUE_VERSION.fullmatch(value) is None
+            or value == "null"):
+        raise ValueError("invalid-receipt-version")
+    return value
+
+
+def match_host_pull_receipt(receipt, expected, *, started_at, now):
+    """Bind the v2 host-pull receipt to independently authenticated pins.
+
+    Same discipline as :func:`match_production_receipt`, but for the Host-pull
+    transport: no ``command_id``/``managed_node``/``document`` exists in the
+    receipt, so none is fabricated or defaulted. Even a perfect match stays
+    ``verifying`` with ``deployment_verified=False``; a later admission gate
+    with independent runtime/backup/restore evidence is the only path to a
+    terminal success.
+    """
+    if (type(receipt) is not dict or set(receipt) != PROD_FIELDS_V2
+            or receipt.get("schema") != PROD_RECEIPT_SCHEMA_V2
+            or type(expected) is not dict or set(expected) != PROD_BINDING_V2):
+        raise ValueError("invalid-host-pull-receipt")
+    for key in ("ci_run", "ci_attempt", "publisher_run", "publisher_attempt",
+                "artifact_id", "host_epoch", "sequence", "composite_bytes"):
+        value = receipt.get(key)
+        if type(value) is not int or not 0 < value < 10**16:
+            raise ValueError("invalid-receipt-reference")
+    if any(type(receipt[k]) is not type(expected[k]) or receipt[k] != expected[k]
+           for k in PROD_BINDING_V2):
+        raise ValueError("receipt-binding-mismatch")
+    if (receipt["target"] != "production"
+            or receipt["transport"] != HOST_TRANSPORT
+            or receipt["state"] != "verifying"
+            or receipt["deployment_verified"] is not False
+            or receipt["execution_authorized"] is not False
+            or receipt["commercial_recovery_verified"] is not False):
+        raise ValueError("host-pull-receipt-not-verifying")
+    if (not _hex(receipt["sha"], SHA)
+            or not _hex(receipt["correlation_id"], CID)
+            or not _hex(receipt["operation_id"], CID)
+            or not _hex(receipt["runtime_digest"], CID)
+            or not _hex(receipt["composite_digest"], CID)
+            or not _hex(receipt["migration_policy_digest"], CID)
+            or not _hex(receipt["executor_package_digest"], CID)
+            or not _hex(receipt["approval_sha256"], CID)
+            or not _hex(receipt["github_digest"], re.compile(r"sha256:[0-9a-f]{64}"))
+            or not _hex(receipt["slot_sha256"], CID)
+            or not _hex(receipt["claim_sha256"], CID)
+            or not _hex(receipt["host_id"], HOST_ID)):
+        raise ValueError("invalid-receipt-reference")
+    for key in ("slot_version_id", "claim_version_id", "approval_version_id",
+                "composite_version"):
+        _host_version(receipt[key])
+    identity = {key: receipt[key] for key in
+                ("sha", "target", "ci_run", "ci_attempt", "artifact_id")}
+    correlation = hashlib.sha256(json.dumps(identity, sort_keys=True,
+                              separators=(",", ":")).encode()).hexdigest()
+    if correlation != receipt["correlation_id"]:
+        raise ValueError("receipt-correlation-mismatch")
+    started, observed, current = map(_utc_stamp, (started_at, receipt["observed_at"], now))
+    if not started <= observed <= current:
+        raise ValueError("receipt-time-outside-request")
+    canonical = json.dumps(receipt, sort_keys=True, separators=(",", ":"))
+    return {"contract_matched": True, "deployment_verified": False,
+            "receipt_sha256": hashlib.sha256(canonical.encode()).hexdigest(),
+            "correlation_id": correlation, "sha": receipt["sha"],
+            "target": "production", "transport": HOST_TRANSPORT,
+            "state": "verifying"}

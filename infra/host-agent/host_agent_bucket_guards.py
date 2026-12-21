@@ -50,6 +50,8 @@ from pathlib import Path
 import sys
 import tempfile
 
+import host_agent_target as host_target
+
 REQUIRED_SIDS = (
     "DenyForeignHostAgentWriter",
     "DenyNonConditionalHostAgentWrite",
@@ -64,11 +66,11 @@ _STATEMENT_KEYS = frozenset((
     "Resource", "NotResource", "Condition"))
 _GUARD_KEYS = frozenset((
     "Sid", "Effect", "Principal", "Action", "Resource", "Condition"))
-ACCOUNT = "765761474007"
-BUCKET = "bakata-control-storage-packagebucket-e2v3ayi3y7c3"
+ACCOUNT = host_target.TARGET.account
+BUCKET = host_target.TARGET.bucket
 BUCKET_ARN = "arn:aws:s3:::" + BUCKET
-HOST_PREFIX = "observability/host-agent/bakata-prod-4gb/"
-EXECUTOR_ROLE_ARN = "arn:aws:iam::" + ACCOUNT + ":role/BakataHostAgentExecutor"
+HOST_PREFIX = "observability/host-agent/" + host_target.TARGET.host_id + "/"
+EXECUTOR_ROLE_ARN = host_target.TARGET.role_arn("BakataHostAgentExecutor")
 DISPATCHER_ROLE_ARN = (
     "arn:aws:iam::" + ACCOUNT + ":role/BakataControlProductionDispatcher")
 
