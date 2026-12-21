@@ -271,15 +271,17 @@ def _error_code(exc):
 class S3Requests:
     """Conditional create only; never mutate a reservation or retry a dispatch."""
 
-    def __init__(self, client):
+    def __init__(self, client, *, bucket=BUCKET, owner=ACCOUNT):
         self.client = client
+        self.bucket = bucket
+        self.owner = owner
 
     def get(self, cid):
         key = _key(cid)
         body = None
         try:
-            obj = self.client.get_object(Bucket=BUCKET, Key=key,
-                         ExpectedBucketOwner=ACCOUNT, ChecksumMode="ENABLED")
+            obj = self.client.get_object(Bucket=self.bucket, Key=key,
+                         ExpectedBucketOwner=self.owner, ChecksumMode="ENABLED")
             body = obj["Body"]
             size = obj.get("ContentLength")
             version = obj.get("VersionId")
@@ -306,17 +308,28 @@ class S3Requests:
                 body.close()
 
     def create(self, row):
+        stored, created, _ = self._create(row, require_new=False)
+        return stored, created
+
+    def create_sandbox_intake(self, row):
+        """Create a fresh intake and return its exact version, never latest."""
+        if self.bucket == BUCKET:
+            raise ValueError("sandbox-target-required")
+        _, _, version = self._create(row, require_new=True)
+        return version
+
+    def _create(self, row, *, require_new):
         cid = row["correlation_id"]
         _validate_stored(row, cid)
         raw = _canonical(row)
         checksum = _checksum(raw)
         try:
-            obj = self.client.put_object(Bucket=BUCKET, Key=_key(cid), Body=raw,
-                        ExpectedBucketOwner=ACCOUNT, ContentType="application/json",
+            obj = self.client.put_object(Bucket=self.bucket, Key=_key(cid), Body=raw,
+                        ExpectedBucketOwner=self.owner, ContentType="application/json",
                         ServerSideEncryption="AES256", ChecksumAlgorithm="SHA256",
                         ChecksumSHA256=checksum, IfNoneMatch="*")
         except Exception as exc:
-            if _error_code(exc) != "PreconditionFailed":
+            if require_new or _error_code(exc) != "PreconditionFailed":
                 raise Unavailable("request-reconciliation-required") from None
             previous = self.get(cid)
             if previous is None:
@@ -324,13 +337,13 @@ class S3Requests:
             if (previous["operator_sub"] != row["operator_sub"]
                     or any(previous[k] != row[k] for k in PINS)):
                 raise Conflict("request-conflict")
-            return previous, False
+            return previous, False, None
         version = obj.get("VersionId") if type(obj) is dict else None
         if (not isinstance(version, str) or not version or version == "null"
                 or obj.get("ChecksumSHA256") != checksum
                 or obj.get("ServerSideEncryption") != "AES256"):
             raise Unavailable("request-reconciliation-required")
-        return row, True
+        return row, True, version
 
 
 def _response(status, data):

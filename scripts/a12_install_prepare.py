@@ -7,9 +7,10 @@ not choose the destination. Supply the exact signer request, its signed
 approval, the corresponding public owner registry, and reviewed Control
 inputs (plan, owner act, staging pins and latch snapshot).
 
---grant supplies one existing durable grant reference: {"case_pin": { ... }}
-for Gen16 or {"rollback": { ... }} for a rollback successor. The dispatcher
-must still reopen and verify that grant and the live latch. This tool neither
+--grant supplies {"sandbox_grant": {"payload": ..., "owner": ..., "verifier": ...}}
+for the sandbox first install. Legacy Gen16 and rollback references can still
+be assembled offline, but the sandbox dispatcher will not accept them.
+The dispatcher verifies the grant, anchor and live latch. This tool neither
 issues a grant nor checks Host custody, live validity or staged state.
 Signature verification uses the supplied public registry at approved_at.
 
@@ -45,15 +46,23 @@ def _document(envelope, path, *, missing=None):
     raise Refused(missing)
 
 
-def _check_grant(entry, bundle, grant):
+def _check_grant(entry, bundle, grant, operation):
     # Never let the separate grant input override data from any other input.
     if set(grant) - entry.INSTALL_GRANT_FIELDS:
         raise Refused("invalid-bundle")
     bundle.update(grant)
-    if not entry.install_bundle_shape(bundle):
+    if not entry.install_bundle_shape(bundle, for_dispatch=False):
         raise Refused("rollback-grant-required" if set(grant) == {"rollback"}
                       and not grant["rollback"] else "invalid-bundle")
-    if "case_pin" in bundle:
+    if "sandbox_grant" in bundle:
+        from release_sandbox_grant import build_payload
+        payload = bundle["sandbox_grant"]["payload"]
+        version = entry.hp._opaque(payload.get("intake_version_id"))
+        expected = build_payload(target=entry.hp.TARGET, operation=operation,
+                                 latch=bundle["latch"], intake_version_id=version)
+        if entry.requests._canonical(payload) != entry.requests._canonical(expected):
+            raise Refused("sandbox-grant-binding-mismatch")
+    elif "case_pin" in bundle:
         entry.recovery_coordinator.validate_case(bundle["case_pin"])
     else:
         ref = bundle["rollback"]
@@ -105,7 +114,7 @@ def _run(args):
         "install_pins": pins, "latch": latch,
         **{name: operation[name] for name in OPERATION_FIELDS},
     }
-    _check_grant(entry, bundle, grant)
+    _check_grant(entry, bundle, grant, operation)
     if hp._approval_document(signed, operation, install_pins=pins) != approval:
         raise Refused("signed-approval-binding-mismatch")
     approved_at = envelope._stamp(approval["approved_at"])
@@ -136,7 +145,7 @@ def main(argv=None):
     ):
         parser.add_argument("--" + name, type=Path, required=True, help=help_text)
     parser.add_argument("--signed", type=Path, help="required external owner-signed approval JSON")
-    parser.add_argument("--grant", type=Path, help="required external Gen16 or rollback reference JSON")
+    parser.add_argument("--grant", type=Path, help="required sandbox grant or legacy reference JSON")
     args = parser.parse_args(argv)
     try:
         return _run(args)

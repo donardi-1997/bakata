@@ -415,8 +415,17 @@ def _validate_history(record):
 
 
 class DispatchLatch:
-    def __init__(self, client):
+    def __init__(self, client, *, bucket=requests.BUCKET, owner=requests.ACCOUNT):
         self.client = client
+        self.bucket = bucket
+        self.owner = owner
+
+    def _production_storage(self):
+        return (self.bucket, self.owner) == (requests.BUCKET, requests.ACCOUNT)
+
+    def _require_production_closeout(self):
+        if not self._production_storage():
+            raise Blocked("sandbox-closeout-forbidden")
 
     def _prove_absence(self):
         # No broad ListBucket permission. The trusted dispatcher may list
@@ -424,8 +433,8 @@ class DispatchLatch:
         # object (including a suffix key), truncation or uncertainty blocks.
         try:
             result = self.client.list_object_versions(
-                Bucket=requests.BUCKET, Prefix=KEY, MaxKeys=1,
-                ExpectedBucketOwner=requests.ACCOUNT)
+                Bucket=self.bucket, Prefix=KEY, MaxKeys=1,
+                ExpectedBucketOwner=self.owner)
             if (type(result) is not dict or result.get("IsTruncated") is not False
                     or result.get("Prefix") != KEY
                     or any(type(result.get(k, [])) is not list or result.get(k)
@@ -437,14 +446,15 @@ class DispatchLatch:
         return None
 
     def _prove_closeout_absence(self, correlation_id):
+        self._require_production_closeout()
         # Mirror _prove_absence for the exact closeout key. The closeout
         # role has no broad ListBucket permission and S3 may answer GetObject
         # on a missing key with 403, so absence requires this scoped listing.
         key = self._closeout_key(correlation_id)
         try:
             result = self.client.list_object_versions(
-                Bucket=requests.BUCKET, Prefix=key, MaxKeys=1,
-                ExpectedBucketOwner=requests.ACCOUNT)
+                Bucket=self.bucket, Prefix=key, MaxKeys=1,
+                ExpectedBucketOwner=self.owner)
             if (type(result) is not dict or result.get("IsTruncated") is not False
                     or result.get("Prefix") != key
                     or any(type(result.get(k, [])) is not list or result.get(k)
@@ -458,8 +468,8 @@ class DispatchLatch:
     def _read_latch(self, version_id=None):
         body = None
         try:
-            request = {"Bucket": requests.BUCKET, "Key": KEY,
-                       "ExpectedBucketOwner": requests.ACCOUNT,
+            request = {"Bucket": self.bucket, "Key": KEY,
+                       "ExpectedBucketOwner": self.owner,
                        "ChecksumMode": "ENABLED"}
             if version_id is not None:
                 request["VersionId"] = _version(version_id)
@@ -521,8 +531,8 @@ class DispatchLatch:
         checksum = requests._checksum(raw)
         condition = {"IfNoneMatch": "*"} if previous is None else {"IfMatch": previous["etag"]}
         try:
-            obj = self.client.put_object(Bucket=requests.BUCKET, Key=KEY, Body=raw,
-                      ExpectedBucketOwner=requests.ACCOUNT, ContentType="application/json",
+            obj = self.client.put_object(Bucket=self.bucket, Key=KEY, Body=raw,
+                      ExpectedBucketOwner=self.owner, ContentType="application/json",
                       ServerSideEncryption="AES256", ChecksumAlgorithm="SHA256",
                       ChecksumSHA256=checksum, **condition)
             version = _version(obj.get("VersionId"))
@@ -546,9 +556,9 @@ class DispatchLatch:
         version = _version(version_id)
         body = None
         try:
-            obj = self.client.get_object(Bucket=requests.BUCKET,
+            obj = self.client.get_object(Bucket=self.bucket,
                         Key=requests.PREFIX+correlation_id+".json", VersionId=version,
-                        ExpectedBucketOwner=requests.ACCOUNT, ChecksumMode="ENABLED")
+                        ExpectedBucketOwner=self.owner, ChecksumMode="ENABLED")
             body = obj["Body"]
             size = obj.get("ContentLength")
             if (obj.get("VersionId") != version or obj.get("DeleteMarker") is True
@@ -594,9 +604,9 @@ class DispatchLatch:
         raw = requests._canonical(record)
         checksum = requests._checksum(raw)
         try:
-            result = self.client.put_object(Bucket=requests.BUCKET,
+            result = self.client.put_object(Bucket=self.bucket,
                          Key=HISTORY_PREFIX+row["correlation_id"]+".json",
-                         Body=raw, ExpectedBucketOwner=requests.ACCOUNT,
+                         Body=raw, ExpectedBucketOwner=self.owner,
                          ContentType="application/json", ServerSideEncryption="AES256",
                          ChecksumAlgorithm="SHA256", ChecksumSHA256=checksum,
                          IfNoneMatch="*")
@@ -617,9 +627,9 @@ class DispatchLatch:
         version = _version(version_id)
         body = None
         try:
-            obj = self.client.get_object(Bucket=requests.BUCKET,
+            obj = self.client.get_object(Bucket=self.bucket,
                         Key=HISTORY_PREFIX+correlation_id+".json", VersionId=version,
-                        ExpectedBucketOwner=requests.ACCOUNT, ChecksumMode="ENABLED")
+                         ExpectedBucketOwner=self.owner, ChecksumMode="ENABLED")
             body = obj["Body"]
             size = obj.get("ContentLength")
             if (obj.get("VersionId") != version or obj.get("DeleteMarker") is True
@@ -646,14 +656,15 @@ class DispatchLatch:
         return CLOSEOUT_PREFIX + correlation_id + ".json"
 
     def read_closeout(self, correlation_id):
+        self._require_production_closeout()
         """Read the evidence-backed closeout for one consumed generation."""
         if not _hex(correlation_id):
             raise Blocked("closeout-invalid")
         body = None
         try:
-            obj = self.client.get_object(Bucket=requests.BUCKET,
+            obj = self.client.get_object(Bucket=self.bucket,
                         Key=self._closeout_key(correlation_id),
-                        ExpectedBucketOwner=requests.ACCOUNT, ChecksumMode="ENABLED")
+                         ExpectedBucketOwner=self.owner, ChecksumMode="ENABLED")
             body = obj["Body"]
             size = obj.get("ContentLength")
             if (obj.get("DeleteMarker") is True
@@ -693,6 +704,7 @@ class DispatchLatch:
         receipt pins are verified against the stored object; both persisted
         digests are derived here. No deployment is authorized by this method.
         """
+        self._require_production_closeout()
         if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
             raise Blocked("invalid-claim")
         row = _validate(claim["row"])
@@ -741,8 +753,8 @@ class DispatchLatch:
         checksum = requests._checksum(raw)
         try:
             written = self.client.put_object(
-                Bucket=requests.BUCKET, Key=self._closeout_key(row["correlation_id"]),
-                Body=raw, ExpectedBucketOwner=requests.ACCOUNT,
+                Bucket=self.bucket, Key=self._closeout_key(row["correlation_id"]),
+                Body=raw, ExpectedBucketOwner=self.owner,
                 ContentType="application/json", ServerSideEncryption="AES256",
                 ChecksumAlgorithm="SHA256", ChecksumSHA256=checksum, IfNoneMatch="*")
             version = _version(written.get("VersionId"))
@@ -784,8 +796,8 @@ class DispatchLatch:
             raise Blocked("closeout-invalid")
         body = None
         try:
-            obj = self.client.get_object(Bucket=requests.BUCKET, Key=manifest,
-                        VersionId=version, ExpectedBucketOwner=requests.ACCOUNT,
+            obj = self.client.get_object(Bucket=self.bucket, Key=manifest,
+                        VersionId=version, ExpectedBucketOwner=self.owner,
                         ChecksumMode="ENABLED")
             body = obj["Body"]
             size = obj.get("ContentLength")
@@ -833,6 +845,7 @@ class DispatchLatch:
         the stored closeout; any divergence or a success closeout in the
         slot is a conflict.
         """
+        self._require_production_closeout()
         import release_recovery as recovery
         if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
             raise Blocked("invalid-claim")
@@ -932,8 +945,8 @@ class DispatchLatch:
         checksum = requests._checksum(raw)
         try:
             written = self.client.put_object(
-                Bucket=requests.BUCKET, Key=self._closeout_key(row["correlation_id"]),
-                Body=raw, ExpectedBucketOwner=requests.ACCOUNT,
+                Bucket=self.bucket, Key=self._closeout_key(row["correlation_id"]),
+                Body=raw, ExpectedBucketOwner=self.owner,
                 ContentType="application/json", ServerSideEncryption="AES256",
                 ChecksumAlgorithm="SHA256", ChecksumSHA256=checksum, IfNoneMatch="*")
             version = _version(written.get("VersionId"))
@@ -958,8 +971,8 @@ class DispatchLatch:
             raise Blocked("closeout-invalid")
         body = None
         try:
-            obj = self.client.get_object(Bucket=requests.BUCKET, Key=manifest,
-                        VersionId=version, ExpectedBucketOwner=requests.ACCOUNT,
+            obj = self.client.get_object(Bucket=self.bucket, Key=manifest,
+                        VersionId=version, ExpectedBucketOwner=self.owner,
                         ChecksumMode="ENABLED")
             body = obj["Body"]
             size = obj.get("ContentLength")
@@ -1015,6 +1028,7 @@ class DispatchLatch:
         ``version_id`` pin is deliberately not checked before the PUT
         because S3 assigns it at write time.
         """
+        self._require_production_closeout()
         import release_recovery as recovery
         if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
             raise Blocked("invalid-claim")
@@ -1185,8 +1199,8 @@ class DispatchLatch:
         checksum = requests._checksum(raw)
         try:
             written = self.client.put_object(
-                Bucket=requests.BUCKET, Key=self._closeout_key(row["correlation_id"]),
-                Body=raw, ExpectedBucketOwner=requests.ACCOUNT,
+                Bucket=self.bucket, Key=self._closeout_key(row["correlation_id"]),
+                Body=raw, ExpectedBucketOwner=self.owner,
                 ContentType="application/json", ServerSideEncryption="AES256",
                 ChecksumAlgorithm="SHA256", ChecksumSHA256=checksum,
                 IfNoneMatch="*")
@@ -1211,6 +1225,9 @@ class DispatchLatch:
                          or extraordinary_dossier is not None
                          or extraordinary_approval_verifier is not None
                          or extraordinary_pinned_keys is not None)
+        if not self._production_storage() and (
+                extraordinary or recovery_pin is not None or recovery_dossier is not None):
+            raise Blocked("sandbox-recovery-forbidden")
         if extraordinary and (recovery_pin is not None
                               or recovery_dossier is not None):
             raise Blocked("target-held")
@@ -1221,6 +1238,8 @@ class DispatchLatch:
         reservation = self.read_reservation(correlation_id, version_id=version_id,
                                             request_sha256=request_sha256)
         previous = self.inspect()
+        if not self._production_storage() and previous is not None:
+            raise Blocked("target-held")
         recovering = recovery_pin is not None or recovery_dossier is not None
         if recovering and (previous is None or previous["row"]["phase"] not in (
                 "command-recorded", "reconciliation-required")):
@@ -1343,6 +1362,8 @@ class DispatchLatch:
         Cancellation is legal only before intent, by the current claim holder.
         After intent there is intentionally no unlock path in this increment.
         """
+        if not self._production_storage() and phase == "reconciliation-required":
+            raise Blocked("sandbox-recovery-forbidden")
         if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
             raise Blocked("invalid-claim")
         row = _validate(claim["row"])

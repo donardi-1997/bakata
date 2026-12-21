@@ -11,7 +11,8 @@ dispatchers reject any sender.
 ``--operation install`` (with ``--plan`` and ``--bundle``) dispatches the
 closed install bundle: the stage fields plus the verified latch reservation
 pins, the latch claim and exactly one grant proof (a recovery ``case_pin`` or
-a rollback release). The dispatcher, not this entry, re-validates the pins
+a rollback release in PROD; ``sandbox_grant`` with a public registry and
+anchor in the sandbox). The dispatcher, not this entry, re-validates the pins
 against the latch, requires the exact staged candidate and verifies the
 durable grant before the intent writer advances the reservation. ``stage`` is
 the default, so an invocation without ``--operation`` is unchanged.
@@ -20,6 +21,11 @@ the default, so an invocation without ``--operation`` is unchanged.
 parameter bag is ``{"profile": ...}``. It needs no plan and no staging; the
 target (production by default, or the explicitly selected sandbox) supplies
 the account, bucket, host id and writer role names.
+
+``--operation sandbox-reserve`` takes the intake pins as ``--bundle`` and
+requires ``--owner-sub``, ``--run-id``, ``--run-attempt`` and both opt-ins.
+It refuses PROD, creates the intake and reserves a never-used sandbox latch;
+it emits the exact intake version and latch claim for the offline grant.
 
 Both opt-ins are decided by the dispatcher (``--dispatch`` must be exactly
 ``true`` and ``--dispatch-enabled`` the exact repository variable ``true``).
@@ -45,6 +51,7 @@ import release_host_pull as hp  # noqa: E402
 import release_pull_closeout as pull_closeout  # noqa: E402
 import release_recovery as recovery  # noqa: E402
 import release_recovery_coordinator as recovery_coordinator  # noqa: E402
+import release_request_api as requests  # noqa: E402
 
 BUNDLE_FIELDS = frozenset((
     "owner_act", "signed_approval", "staging", "operation_id", "nonce",
@@ -54,7 +61,7 @@ OBSERVE_BUNDLE_FIELDS = frozenset((
     "signed_approval", "operation_id", "nonce", "host_epoch", "sequence",
     "not_before", "claim_before"))
 # Install keeps the stage fields and adds only the latch/grant context. The
-# bundle is closed: exactly one of the two grant proofs must be present.
+# bundle is closed: exactly one allowed grant proof must be present.
 INSTALL_PINS_FIELDS = frozenset(("latch_generation", "latch_nonce",
                                 "reserve_pins"))
 INSTALL_LATCH_FIELDS = frozenset(("row", "etag", "version_id"))
@@ -62,7 +69,7 @@ INSTALL_CASE_PIN_FIELDS = frozenset(("correlation_id", "claim_version_id",
                                     "claim_sha256"))
 INSTALL_ROLLBACK_FIELDS = frozenset(("predecessor_correlation_id",
                                     "intake_version_id"))
-INSTALL_GRANT_FIELDS = frozenset(("case_pin", "rollback"))
+INSTALL_GRANT_FIELDS = frozenset(("case_pin", "rollback", "sandbox_grant"))
 INSTALL_BUNDLE_FIELDS = (BUNDLE_FIELDS
                         | frozenset(("install_pins", "latch"))
                         | INSTALL_GRANT_FIELDS)
@@ -113,13 +120,17 @@ def load_observe_bundle(path):
     return bundle
 
 
-def install_bundle_shape(bundle):
+def install_bundle_shape(bundle, *, for_dispatch=True):
     """True only for the closed install bundle with exactly one grant proof."""
     if type(bundle) is not dict:
         return False
     keys = set(bundle)
-    if keys not in (INSTALL_BUNDLE_FIELDS - {"rollback"},
-                    INSTALL_BUNDLE_FIELDS - {"case_pin"}):
+    grants = keys & INSTALL_GRANT_FIELDS
+    allowed = {"case_pin", "rollback"}
+    if hp.TARGET.sandbox:
+        allowed = {"sandbox_grant"} if for_dispatch else allowed | {"sandbox_grant"}
+    if (len(grants) != 1 or not grants <= allowed
+            or keys - grants != INSTALL_BUNDLE_FIELDS - INSTALL_GRANT_FIELDS):
         return False
     if (type(bundle["install_pins"]) is not dict
             or set(bundle["install_pins"]) != INSTALL_PINS_FIELDS
@@ -128,14 +139,17 @@ def install_bundle_shape(bundle):
         return False
     if "case_pin" in bundle:
         grant, fields = bundle["case_pin"], INSTALL_CASE_PIN_FIELDS
+    elif "sandbox_grant" in bundle:
+        from release_sandbox_grant import grant_shape
+        return grant_shape(bundle["sandbox_grant"])
     else:
         grant, fields = bundle["rollback"], INSTALL_ROLLBACK_FIELDS
     return type(grant) is dict and set(grant) == fields
 
 
-def load_install_bundle(path):
+def load_install_bundle(path, *, for_dispatch=False):
     bundle = load_json(path)
-    if not install_bundle_shape(bundle):
+    if not install_bundle_shape(bundle, for_dispatch=for_dispatch):
         raise Blocked("invalid-bundle")
     return bundle
 
@@ -195,7 +209,7 @@ def execute_observe(*, profile, bundle, dispatch_input, bco_dispatch_enabled,
 def execute_install(*, plan, bundle, owner_sub, dispatch_input,
                     bco_dispatch_enabled, slot, approval, latch_writer,
                     coordinator, rollback_store, now, active_targets=(),
-                    send=None):
+                    send=None, sandbox_trust=None):
     """One ``release.install`` dispatcher call; the receipt is authoritative.
 
     The install bundle is re-checked here so a direct caller cannot bypass the
@@ -206,7 +220,9 @@ def execute_install(*, plan, bundle, owner_sub, dispatch_input,
         raise hp.Rejected("ssm-not-allowed-on-host-pull")
     if not install_bundle_shape(bundle):
         raise Blocked("invalid-bundle")
-    if "rollback" in bundle:
+    if "sandbox_grant" in bundle:
+        coordinator_arg = case_pin = rollback_grant = None
+    elif "rollback" in bundle:
         # A rollback grant replaces the extraordinary case proof; the
         # dispatcher rejects a bundle that supplies both.
         coordinator_arg = None
@@ -232,7 +248,8 @@ def execute_install(*, plan, bundle, owner_sub, dispatch_input,
         operation_type=hp.RELEASE_INSTALL,
         install_pins=bundle["install_pins"], latch=bundle["latch"],
         coordinator=coordinator_arg, case_pin=case_pin,
-        intent_writer=latch_writer, rollback_grant=rollback_grant)
+        intent_writer=latch_writer, rollback_grant=rollback_grant,
+        sandbox_grant=bundle.get("sandbox_grant"), sandbox_trust=sandbox_trust)
     if (receipt.get("schema") != hp.RECEIPT_SCHEMA
             or receipt.get("transport") != hp.DISPATCH_TRANSPORT
             or receipt.get("ssm_invoked") is not False
@@ -241,6 +258,33 @@ def execute_install(*, plan, bundle, owner_sub, dispatch_input,
             or receipt.get("execution_authorized") is not False):
         raise Blocked("invalid-dispatch-receipt")
     return receipt
+
+
+def execute_sandbox_reserve(*, pins, owner_sub, run_id, run_attempt, storage,
+                            latch, now):
+    """Use the normal create-only intake and first-generation latch admission."""
+    if not hp.TARGET.sandbox or hp.BUCKET == requests.BUCKET:
+        raise Blocked("sandbox-target-required")
+    chosen = hp.BUCKET, hp.ACCOUNT
+    if (not isinstance(storage, requests.S3Requests)
+            or not isinstance(latch, dispatch_latch.DispatchLatch)
+            or (storage.bucket, storage.owner) != chosen
+            or (latch.bucket, latch.owner) != chosen):
+        raise Blocked("sandbox-storage-target-mismatch")
+    if (type(pins) is not dict or set(pins) != set(requests.PINS)
+            or not requests._matches(owner_sub, requests.SUB)):
+        raise Blocked("invalid-sandbox-intake")
+    if not all(requests._positive(value) for value in (run_id, run_attempt)):
+        raise Blocked("invalid-run")
+    row = requests.reservation(pins, owner_sub, now)
+    if latch.inspect() is not None:
+        raise Blocked("target-held")
+    version = storage.create_sandbox_intake(row)
+    cid = row["correlation_id"]
+    claim = latch.reserve(cid, version_id=version, request_sha256=hp._digest(row),
+                          run_id=run_id, run_attempt=run_attempt, now=now)
+    return {"state": "reserved", "correlation_id": cid,
+            "intake_version_id": version, "latch": claim}
 
 
 def exit_code(receipt):
@@ -330,7 +374,9 @@ def build_workers(session_factory, *, enabled):
 
 
 def _offline_install_context(offline):
-    latch = dispatch_latch.DispatchLatch(offline)
+    latch = dispatch_latch.DispatchLatch(offline, bucket=hp.BUCKET, owner=hp.ACCOUNT)
+    if hp.TARGET.sandbox:
+        return _InstallContext(latch=latch, coordinator=None, rollback_store=None)
     return _InstallContext(
         latch=latch,
         coordinator=recovery_coordinator.RecoveryCoordinator(
@@ -339,6 +385,11 @@ def _offline_install_context(offline):
 
 
 def _live_install_context(session_factory):
+    if hp.TARGET.sandbox:
+        client = _purpose_client(session_factory, INTENT_BLOCK, "bco-pull-intent")
+        return _InstallContext(
+            latch=dispatch_latch.DispatchLatch(client, bucket=hp.BUCKET, owner=hp.ACCOUNT),
+            coordinator=None, rollback_store=None)
     reader_client = _purpose_client(session_factory, GRANT_READER_BLOCK,
                                     "bco-pull-grant-reader")
     intent_client = _purpose_client(session_factory, INTENT_BLOCK,
@@ -393,6 +444,15 @@ def boto3_session_factory():
     import boto3
     sts = boto3.Session().client("sts")
 
+    class SingleAttemptSandboxSession:
+        def __init__(self, session):
+            self.session = session
+
+        def client(self, service):
+            from botocore.config import Config
+            return self.session.client(service, region_name=hp.TARGET.region,
+                                       config=Config(retries={"total_max_attempts": 1}))
+
     def factory(role, name, *, tags, policy):
         request = {"RoleArn": role, "RoleSessionName": name,
                    "DurationSeconds": 900}
@@ -402,9 +462,12 @@ def boto3_session_factory():
             request["Policy"] = json.dumps(policy, sort_keys=True,
                                            separators=(",", ":"))
         credentials = sts.assume_role(**request)["Credentials"]
-        return boto3.Session(aws_access_key_id=credentials["AccessKeyId"],
-                             aws_secret_access_key=credentials["SecretAccessKey"],
-                             aws_session_token=credentials["SessionToken"])
+        session = boto3.Session(aws_access_key_id=credentials["AccessKeyId"],
+                                aws_secret_access_key=credentials["SecretAccessKey"],
+                                aws_session_token=credentials["SessionToken"])
+        if hp.TARGET.sandbox and name == "bco-pull-intent":
+            return SingleAttemptSandboxSession(session)
+        return session
     return factory
 
 
@@ -413,9 +476,15 @@ def _parse(argv):
     parser.add_argument("--plan", type=Path,
                         help="release.stage/install plan; required unless --observe-profile")
     parser.add_argument("--bundle", type=Path, required=True)
-    parser.add_argument("--operation", choices=("stage", "install"),
+    parser.add_argument("--operation", choices=("stage", "install", "sandbox-reserve"),
                         default="stage",
-                        help="host-pull operation for --plan/--bundle (default: stage)")
+                        help="stage (default), install, or sandbox-only intake/reserve")
+    parser.add_argument("--run-id", type=int, help="run ID for sandbox-reserve")
+    parser.add_argument("--run-attempt", type=int, help="run attempt for sandbox-reserve")
+    parser.add_argument("--registry", type=Path, help="public registry for sandbox grant")
+    parser.add_argument("--anchor", type=Path, help="current signed sandbox registry anchor")
+    parser.add_argument("--previous-anchor", type=Path,
+                        help="previous anchor (required for a non-genesis anchor)")
     parser.add_argument("--owner-sub",
                         help="authenticated owner subject; required for stage/install")
     parser.add_argument("--observe-profile", choices=hp.OBSERVE_PROFILES,
@@ -426,7 +495,11 @@ def _parse(argv):
                         help="BCO_DISPATCH_ENABLED; only the exact text 'true' opts in")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
-    if args.observe_profile is None and (args.plan is None or args.owner_sub is None):
+    if args.operation == "sandbox-reserve":
+        if (args.owner_sub is None or args.run_id is None or args.run_attempt is None
+                or args.plan is not None):
+            parser.error("sandbox-reserve needs --owner-sub, --run-id and --run-attempt, not --plan")
+    elif args.observe_profile is None and (args.plan is None or args.owner_sub is None):
         parser.error("--plan and --owner-sub are required without --observe-profile")
     if args.observe_profile is not None and args.operation != "stage":
         parser.error("--operation cannot be combined with --observe-profile")
@@ -449,20 +522,44 @@ def main(argv=None, *, session_factory=None, clock=None):
 
 def _run(args, stream, session_factory, clock):
     try:
+        trust = None
         if args.observe_profile is not None:
             plan, bundle = None, load_observe_bundle(args.bundle)
         elif args.operation == "install":
-            plan, bundle = load_json(args.plan), load_install_bundle(args.bundle)
+            plan, bundle = load_json(args.plan), load_install_bundle(args.bundle, for_dispatch=True)
+        elif args.operation == "sandbox-reserve":
+            if not hp.TARGET.sandbox:
+                raise Blocked("sandbox-target-required")
+            plan, bundle = None, load_json(args.bundle)
         else:
             plan, bundle = load_json(args.plan), load_bundle(args.bundle)
+        if args.operation == "install" and "sandbox_grant" in bundle:
+            if args.registry is None or args.anchor is None:
+                raise Blocked("sandbox-grant-trust-required")
+            # Only the new grant verifier imports these existing validators.
+            sys.path.append(str(ROOT / "infra/host-agent"))
+            trust = (args.registry.read_bytes(), args.anchor.read_bytes(),
+                     args.previous_anchor.read_bytes() if args.previous_anchor else None)
+        elif any(path is not None for path in (args.registry, args.anchor, args.previous_anchor)):
+            raise Blocked("sandbox-grant-trust-not-applicable")
         dispatch_input = args.dispatch == "true"
         enabled = args.dispatch_enabled
         opted_in = dispatch_input and enabled == "true"
+        if args.operation == "sandbox-reserve" and not opted_in:
+            raise Blocked("dispatch-disabled")
         if opted_in and session_factory is None:
             session_factory = boto3_session_factory()
-        workers = build_workers(session_factory, enabled=opted_in)
         now = clock() if clock is not None else dt.datetime.now(dt.timezone.utc)
-        if args.observe_profile is not None:
+        if args.operation != "sandbox-reserve":
+            workers = build_workers(session_factory, enabled=opted_in)
+        if args.operation == "sandbox-reserve":
+            client = _purpose_client(session_factory, INTENT_BLOCK, "bco-pull-intent")
+            receipt = execute_sandbox_reserve(
+                pins=bundle, owner_sub=args.owner_sub, run_id=args.run_id,
+                run_attempt=args.run_attempt, now=now,
+                storage=requests.S3Requests(client, bucket=hp.BUCKET, owner=hp.ACCOUNT),
+                latch=dispatch_latch.DispatchLatch(client, bucket=hp.BUCKET, owner=hp.ACCOUNT))
+        elif args.observe_profile is not None:
             receipt = execute_observe(
                 profile=args.observe_profile, bundle=bundle,
                 dispatch_input=dispatch_input, bco_dispatch_enabled=enabled,
@@ -473,7 +570,7 @@ def _run(args, stream, session_factory, clock):
                 dispatch_input=dispatch_input, bco_dispatch_enabled=enabled,
                 slot=workers.slot, approval=workers.approval,
                 latch_writer=workers.latch, coordinator=workers.coordinator,
-                rollback_store=workers.rollback_store, now=now)
+                rollback_store=workers.rollback_store, now=now, sandbox_trust=trust)
         else:
             receipt = execute(plan=plan, bundle=bundle, owner_sub=args.owner_sub,
                               dispatch_input=dispatch_input,
@@ -483,7 +580,7 @@ def _run(args, stream, session_factory, clock):
         stream.write("\n")
         print(json.dumps({key: receipt.get(key) for key in SUMMARY_FIELDS},
                          sort_keys=True))
-        return exit_code(receipt)
+        return EXIT_DISPATCHED if args.operation == "sandbox-reserve" else exit_code(receipt)
     except (Blocked, hp.Blocked, dispatch_latch.Blocked, recovery.Blocked,
             ValueError, KeyError, TypeError, OSError) as exc:
         failure = {"state": "blocked", "reason": str(exc)[:80]}

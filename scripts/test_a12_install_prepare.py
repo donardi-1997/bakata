@@ -46,6 +46,7 @@ class PrepareTests(unittest.TestCase):
         self.plan = fixtures.plan()
         self.staging = fixtures.STAGING.copy()
         self.pins = deepcopy(fixtures.INSTALL_PINS)
+        self.latch = deepcopy(fixtures.LATCH)
         self.op = fixtures.core(self.plan, kind=hp.RELEASE_INSTALL)
         self.act = fixtures.owner_act(self.plan, self.op)
         self.approval = hp.build_approval(self.op, self.act)
@@ -68,7 +69,7 @@ class PrepareTests(unittest.TestCase):
             "plan": self.plan, "staging": self.staging, "owner-act": self.act,
             "request": {"operation": self.op, "approval": self.approval,
                         "install_pins": self.pins},
-            "latch": fixtures.LATCH, "signed": self.signed, "grant": {"case_pin": CASE},
+            "latch": self.latch, "signed": self.signed, "grant": {"case_pin": CASE},
         }.items():
             self.write(name, row)
         self.verify = self.start(mock.patch.object(
@@ -117,7 +118,7 @@ class PrepareTests(unittest.TestCase):
     def check_bundle(self, grant):
         expected = {
             "owner_act": self.act, "signed_approval": self.signed, "staging": self.staging,
-            "install_pins": self.pins, "latch": fixtures.LATCH, **grant,
+            "install_pins": self.pins, "latch": self.latch, **grant,
             **{name: self.op[name] for name in ("operation_id", "nonce", "host_epoch",
                                                "sequence", "not_before", "claim_before")},
         }
@@ -141,6 +142,32 @@ class PrepareTests(unittest.TestCase):
         self.write("grant", {"rollback": ROLLBACK})
         self.check_bundle({"rollback": ROLLBACK})
         self.verify.assert_called_once()
+
+    def test_sandbox_first_install_bundle_round_trips_without_signing(self):
+        from release_sandbox_grant import build_payload
+        from release_dual_approval import APPROVAL_FIELDS
+
+        self.pins["latch_generation"] = self.latch["row"]["generation"] = 1
+        self.latch["row"].update(run_id=31, run_attempt=1)
+        self.signed["owner_act"]["payload"] = owner_approval.payload_for(
+            self.approval, self.op, signer.destination_for(self.op), install_pins=self.pins)
+        self.write("request", {"operation": self.op, "approval": self.approval,
+                               "install_pins": self.pins})
+        self.write("latch", self.latch)
+        self.write("signed", self.signed)
+        payload = build_payload(target=hp.TARGET, operation=self.op, latch=self.latch,
+                                intake_version_id="intake-v1")
+        # This preparer checks the bundle shape and binding; only dispatch
+        # verifies the two supplied grant signatures and signed anchor.
+        grant = {"sandbox_grant": {"payload": payload, "owner": dict.fromkeys(APPROVAL_FIELDS),
+                                   "verifier": dict.fromkeys(APPROVAL_FIELDS)}}
+        self.write("grant", grant)
+        self.check_bundle(grant)
+        self.assertTrue(entry.install_bundle_shape(entry.load_install_bundle(self.output)))
+        self.output = self.path("wrong-target")
+        payload["bucket"] = hp.PROD_BUCKET
+        self.write("grant", grant)
+        self.refused("sandbox-grant-binding-mismatch")
 
     def test_production_selected_is_refused(self):
         os.environ.pop(hp.TARGET_ENV)

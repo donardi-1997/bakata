@@ -887,13 +887,43 @@ def _verify_intake(store, *, row, version_id, operation):
 
 
 def _require_pull_grant(coordinator, case_pin, *, latch, operation, now,
-                        rollback_grant=None):
+                        rollback_grant=None, sandbox_grant=None,
+                        sandbox_trust=None, intent_writer=None):
     """Reopen the durable, dual-signed Gen16 grant and bind it to the current L16.
 
     Latch v1 has no transport. A reserved row or an owner-signed install
     approval alone does not authorize Control to advance it on the pull lane.
     A rollback instead reopens the independently pinned predecessor release.
     """
+    if TARGET.sandbox:
+        if sandbox_grant is None:
+            raise Rejected("pull-reservation-proof-required")
+        if any(item is not None for item in (coordinator, case_pin, rollback_grant)):
+            raise Rejected("pull-reservation-proof-ambiguous")
+        if (not isinstance(intent_writer, dispatch_latch.DispatchLatch)
+                or (intent_writer.bucket, intent_writer.owner) != (TARGET.bucket, TARGET.account)
+                or intent_writer.bucket == PROD_BUCKET):
+            raise Rejected("sandbox-storage-target-mismatch")
+        from release_sandbox_grant import Blocked as SandboxGrantBlocked, verify
+
+        try:
+            if intent_writer.inspect() != latch:
+                raise Rejected("pull-reservation-latch-mismatch")
+            intake_version = _opaque(sandbox_grant["payload"]["intake_version_id"])
+            _verify_intake(intent_writer, row=latch["row"],
+                           version_id=intake_version, operation=operation)
+        except Rejected:
+            raise
+        except (dispatch_latch.Blocked, ValueError, KeyError, TypeError):
+            # A differently pinned VersionId is also a failed signed binding.
+            raise Rejected("sandbox-grant-binding-mismatch") from None
+        try:
+            return verify(sandbox_grant, target=TARGET, operation=operation, latch=latch,
+                          intake_version_id=intake_version, trust=sandbox_trust, now=now)
+        except SandboxGrantBlocked as exc:
+            raise Rejected(str(exc)) from None
+    if sandbox_grant is not None:
+        raise Rejected("invalid-bundle")
     if rollback_grant is not None:
         if coordinator is not None or case_pin is not None:
             raise Rejected("pull-reservation-proof-ambiguous")
@@ -1437,7 +1467,8 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
                        active_targets=(), send=None, signed_approval=None,
                        operation_type=RELEASE_STAGE, install_pins=None,
                        latch=None, coordinator=None, case_pin=None,
-                       intent_writer=None, rollback_grant=None):
+                       intent_writer=None, rollback_grant=None, sandbox_grant=None,
+                       sandbox_trust=None):
     """Publish the owner approval, then project the ready operation.
 
     Double opt-in is mandatory and negative by default: ``dispatch_input``
@@ -1458,6 +1489,8 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
     """
     if send is not None:
         raise Rejected("ssm-not-allowed-on-host-pull")
+    if sandbox_grant is not None and (not TARGET.sandbox or operation_type != RELEASE_INSTALL):
+        raise Rejected("invalid-bundle")
     if not isinstance(slot, SlotProjection) \
             or not isinstance(approval, OwnerApprovalPublisher):
         raise Rejected("invalid-worker")
@@ -1485,6 +1518,13 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
     if (type(signed_approval) is not dict
             or signed_approval.get("schema") != SIGNED_APPROVAL_SCHEMA):
         raise Rejected("signed-approval-required")
+    sandbox_evidence = None
+    if operation_type == RELEASE_INSTALL and TARGET.sandbox:
+        _install_reservation(latch, install_pins, parameters["correlation_id"])
+        sandbox_evidence = _require_pull_grant(
+            coordinator, case_pin, latch=latch, operation=core, now=_time(stamp),
+            rollback_grant=rollback_grant, sandbox_grant=sandbox_grant,
+            sandbox_trust=sandbox_trust, intent_writer=intent_writer)
     if operation_type == RELEASE_INSTALL:
         previous = slot.read()
         # Keep the precondition receipt stable: install needs both the
@@ -1497,18 +1537,26 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
             raise Rejected("stale-slot-identity")
     if _approval_document(signed_approval, core, install_pins=install_pins) != inner:
         raise Rejected("signed-approval-binding-mismatch")
-    if operation_type == RELEASE_INSTALL:
+    if operation_type == RELEASE_INSTALL and not TARGET.sandbox:
         _install_reservation(latch, install_pins, parameters["correlation_id"])
         _require_pull_grant(coordinator, case_pin, latch=latch, operation=core,
                             now=_time(stamp), rollback_grant=rollback_grant)
         if not isinstance(intent_writer, dispatch_latch.DispatchLatch):
             raise Rejected("pull-intent-writer-required")
+        if (intent_writer.bucket, intent_writer.owner) != (PROD_BUCKET, PROD_ACCOUNT):
+            raise Rejected("pull-intent-writer-target-mismatch")
     if operation_type != RELEASE_INSTALL:
         previous = slot.read()
     pin = None
     ready = None
     intent_written = False
     try:
+        if sandbox_evidence is not None:
+            try:
+                intent_writer.advance(latch, "send-intent", now=stamp)
+            except dispatch_latch.Blocked:
+                raise Blocked("pull-intent-unverified") from None
+            intent_written = True
         pin = approval.publish(signed_approval, operation_id=operation_id)
         approval.verify(pin, operation_id=operation_id, operation=core,
                         install_pins=install_pins)
@@ -1516,7 +1564,7 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
             operation_type, parameters, operation_id=operation_id, nonce=nonce,
             host_epoch=host_epoch, sequence=sequence, not_before=not_before,
             claim_before=claim_before, approval=pin)
-        if operation_type == RELEASE_INSTALL:
+        if operation_type == RELEASE_INSTALL and sandbox_evidence is None:
             try:
                 intent_writer.advance(latch, "send-intent", now=stamp)
             except dispatch_latch.Blocked:
@@ -1524,16 +1572,19 @@ def dispatch_host_pull(*, plan, owner_act, owner_sub, dispatch_input,
             intent_written = True
         claim = slot.write_ready(ready, previous=previous)
     except Blocked as exc:
-        return _receipt("reconciliation-required", now=now, plan=plan,
-                        operation=ready if ready is not None else core,
-                        approval=pin,
-                        concurrency=_concurrency("production", "acquired"),
-                        reason="pull-slot-after-intent-unverified" if intent_written
-                        else str(exc))
-    return _receipt("dispatched", now=now, plan=plan, operation=ready,
-                    approval=pin, slot=slot_summary(claim),
-                    delivery=delivery_binding(claim),
-                    concurrency=_concurrency("production", "acquired"))
+        result = _receipt("reconciliation-required", now=now, plan=plan,
+                          operation=ready if ready is not None else core, approval=pin,
+                          concurrency=_concurrency("production", "acquired"),
+                          reason="pull-slot-after-intent-unverified" if intent_written
+                          else str(exc))
+    else:
+        result = _receipt("dispatched", now=now, plan=plan, operation=ready,
+                          approval=pin, slot=slot_summary(claim),
+                          delivery=delivery_binding(claim),
+                          concurrency=_concurrency("production", "acquired"))
+    if sandbox_evidence is not None:
+        result.update(target="sandbox", sandbox_grant=sandbox_evidence)
+    return result
 
 
 def dispatch_host_observe(*, profile, slot, approval, now, operation_id, nonce,
