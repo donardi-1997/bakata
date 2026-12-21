@@ -12,8 +12,12 @@ host to claim and receipt through the ``.path``-activated executor -> evidence
 -> ``T_CLOSE`` (stop every unit, persist the mark) -> restore SSM. The restore
 runs in a ``finally`` and is retried; SSM is never left masked by a failure.
 
-It touches only the sandbox host and the sandbox bucket. It never runs the
-install unit, never forges a second approver and does not write production.
+It touches only the sandbox host and the sandbox bucket. It never forges a
+second approver and does not write production. The install unit runs ONLY in
+the opt-in stage->install segment (``--install-segment-config``: observe,
+stage, install; no observe after STAGE because it would advance the slot and
+the dispatcher requires the staged candidate to be current). That segment
+signs the install approval and both sandbox grant rows interactively.
 After verified SSM restore, sampling continues until the fixed ``T_COUNT``
 and the unchanged CloudTrail collector records its ``A12_6`` verdict.
 Evidence only: this runner records journals and S3 versions; the poller-cycle
@@ -59,9 +63,16 @@ STAGE_INPUTS = {"plan": "--plan", "fixture": "--fixture",
                 "auxiliary": "--auxiliary", "staging_pins": "--pins",
                 "migration_policy": "--migration-policy",
                 "executor_package": "--executor-package"}
+INSTALL_INPUTS = ("latch", "install_pins", "intake_version_id", "verifier_custody")
+INSTALL_GRANT_ROLES = ("owner", "verifier")
 OBSERVE_PREPARE = "scripts/a12_observe_prepare.py"
+INSTALL_REQUEST = "scripts/a12_install_request.py"
+INSTALL_GRANT_PREPARE = "scripts/sandbox_grant_prepare.py"
+INSTALL_GRANT_SIGN = "scripts/owner_sign_approval.py"
+INSTALL_PREPARE = "scripts/a12_install_prepare.py"
 STAGE_PREPARE = "scripts/a12_stage_prepare.py"
 STAGE_UNIT = f"bakata-host-agent-stage@{INSTANCE}.service"
+INSTALL_UNIT = f"bakata-host-agent-install@{INSTANCE}.service"
 EXECUTOR_UNIT = f"bakata-host-agent-executor@{INSTANCE}.service"
 SIGNAL_UNIT = f"bakata-host-agent-signal@{INSTANCE}.path"
 POLLER_UNIT = f"bakata-host-agent-poller@{INSTANCE}.service"
@@ -372,6 +383,30 @@ def stage_identity(registry, not_before, sequence):
             "claim_before": (not_before + WINDOW).isoformat()}
 
 
+def install_inputs(path):
+    row = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(row, dict) or row.keys() != set(INSTALL_INPUTS)
+            or any(not isinstance(value, str) or not value.strip() for value in row.values())):
+        raise ValueError("expected four non-empty install inputs")
+    base = path.absolute().parent
+    return {"latch": str(base / row["latch"]),
+            "install_pins": str(base / row["install_pins"]),
+            "intake_version_id": row["intake_version_id"],
+            # The verifier key lives in its own custody root (separate identity).
+            "verifier_custody": str(base / row["verifier_custody"])}
+
+
+def install_identity(registry, not_before, sequence):
+    """Install identity: the stage identity shape under its own operation id."""
+    row = stage_identity(registry, not_before, sequence)
+    seed = hashlib.sha256(f"a12-install|{not_before.isoformat()}|{sequence}".encode())
+    row["operation_id"] = seed.hexdigest()
+    row["nonce"] = hashlib.sha256(seed.digest()).hexdigest()
+    for name in ("approved_at", "claim_before"):
+        row.pop(name)
+    return row
+
+
 def poller_outcomes(journal):
     return [{"state": r.get("state"), "sequence": r.get("sequence"),
              "signaled": r.get("signaled"), "rearmed": r.get("rearmed")}
@@ -381,7 +416,8 @@ def poller_outcomes(journal):
 class Window:
     def __init__(self, env, *, node=a12.NODE, lead_seconds=LEAD_SECONDS,
                  post_seconds=POST_SECONDS, sampler_factory=a12.Sampler,
-                 stage_config=None):
+                 stage_config=None, install_config=None):
+        self.install_config = install_config
         self.env, self.marks = env, {}
         self.log = env.evidence / "marks.jsonl"
         self.scope = a12.build_scope(node)
@@ -658,8 +694,12 @@ class Window:
             self.capture_preflow()
             self.mark("T_FLOW", {"seconds_after_mask": FLOW_OFFSET})
             base = args_state.get("base_sequence", 1)
-            for label, sequence in zip(("OBS1", "STAGE", "OBS2"), range(base + 1, base + 4)):
-                self.segment_operation(label, sequence, sign)
+            labels = ("OBS1", "STAGE", "INSTALL" if self.install_config else "OBS2")
+            for label, sequence in zip(labels, range(base + 1, base + 4)):
+                if label == "INSTALL":
+                    self.install_operation(sequence, sign)
+                else:
+                    self.segment_operation(label, sequence, sign)
             return
         not_before = t_mask + dt.timedelta(seconds=SIGN_OFFSET)
         request = env.evidence / "request.json"
@@ -778,6 +818,106 @@ class Window:
                 subprocess.SubprocessError) as exc:
             raise Stop(f"{prefix}-{phase}: {type(exc).__name__}") from exc
 
+    def install_operation(self, sequence, sign):
+        env = self.env
+        evidence = env.evidence
+        phase = "request"
+        try:
+            not_before = env.now()
+            identity = install_identity(evidence / "owner-keys.json", not_before, sequence)
+            identity_path = evidence / "install-identity.json"
+            with identity_path.open("x", encoding="utf-8") as stream:
+                json.dump(identity, stream, sort_keys=True)
+            owner_act = evidence / "install-owner-act.json"
+            request = evidence / "install-request.json"
+            signed = evidence / "install-signed-approval.json"
+            operation_file = evidence / "install-operation.json"
+            payload = evidence / "install-grant-payload.json"
+            grant = evidence / "install-grant.json"
+            bundle = evidence / "install-bundle.json"
+            receipt = evidence / "install-dispatch-receipt.json"
+            plan, staging = self.stage_config["plan"], self.stage_config["staging_pins"]
+            latch, pins = self.install_config["latch"], self.install_config["install_pins"]
+            common = ["--plan", plan, "--staging", staging, "--latch", latch,
+                      "--identity", str(identity_path), "--install-pins", pins]
+            env.local([sys.executable, INSTALL_REQUEST, *common, "--emit-owner-act",
+                       "--output", str(owner_act)])
+            env.local([sys.executable, INSTALL_REQUEST, *common,
+                       "--owner-act", str(owner_act), "--output", str(request)])
+            document = json.loads(request.read_text(encoding="utf-8"))
+            operation = document["operation"]
+            binding = {"sequence": sequence, "operation_id": operation["operation_id"]}
+            phase = "sign"
+            print(f"\a=== ACTION REQUIRED NOW: confirm and sign INSTALL (sequence {sequence}) ===")
+            sign(request, signed)
+            self.mark("INSTALL_SIGNED", {**binding, "file": signed.name})
+            phase = "grant"
+            operation_file.write_text(json.dumps(operation, sort_keys=True), encoding="utf-8")
+            printed = env.local([
+                sys.executable, INSTALL_GRANT_PREPARE, "payload",
+                "--target", str(args_state["target_file"]),
+                "--operation", str(operation_file), "--latch", latch,
+                "--intake-version-id", self.install_config["intake_version_id"],
+                "--output", str(payload)])
+            instructions = [json.loads(line) for line in printed.splitlines() if line.strip()]
+            roles = {}
+            for argv in instructions:
+                option = lambda name: argv[argv.index(name) + 1]  # noqa: E731
+                roles[option("--role")] = argv
+            if set(roles) != set(INSTALL_GRANT_ROLES) or len(instructions) != 2:
+                raise Stop("install-grant-roles-unexpected")
+            rows = {}
+            for role in INSTALL_GRANT_ROLES:
+                phase = f"grant-{role}"
+                argv = roles[role]
+                output = evidence / f"install-grant-{role}.json"
+                print(f"\a=== ACTION REQUIRED NOW: sign the INSTALL grant row ({role}) ===")
+                env.local([sys.executable, INSTALL_GRANT_SIGN,
+                           "--custody", (self.install_config["verifier_custody"]
+                                         if role == "verifier" else str(args_state["custody"])),
+                           "--public", str(args_state["public"]),
+                           "--payload", str(payload), "--role", role,
+                           "--purpose", argv[argv.index("--purpose") + 1],
+                           "--signer-id", argv[argv.index("--signer-id") + 1],
+                           "--output", str(output)], interactive=True)
+                rows[role] = json.loads(output.read_text(encoding="utf-8"))
+                self.mark(f"INSTALL_GRANT_{role.upper()}_SIGNED", {**binding, "file": output.name})
+            phase = "bundle"
+            grant.write_text(json.dumps({"sandbox_grant": {
+                "payload": json.loads(payload.read_text(encoding="utf-8")),
+                "owner": rows["owner"], "verifier": rows["verifier"]}}, sort_keys=True),
+                encoding="utf-8")
+            env.local([sys.executable, INSTALL_PREPARE, "--plan", plan,
+                       "--request", str(request), "--registry", str(evidence / "owner-keys.json"),
+                       "--owner-act", str(owner_act), "--staging", staging, "--latch", latch,
+                       "--signed", str(signed), "--grant", str(grant), "--output", str(bundle)])
+            phase = "dispatch"
+            since = env.now().isoformat()
+            dispatched = self.dispatch(bundle, receipt, stage_args=[
+                "--operation", "install", "--plan", plan, "--owner-sub", identity["owner_sub"]])
+            state = dispatched.get("state")
+            self.mark("INSTALL_DISPATCH", {**binding, "state": state})
+            if state != "dispatched":
+                raise Stop("dispatch-" + str(state))
+            if any(dispatched.get(name) != value for name, value in binding.items()):
+                raise Stop("dispatch-identity-mismatch")
+            phase = "start"
+            # The root unit is a oneshot: start it without blocking on its 40 min budget.
+            started = env.host(f"systemctl start --no-block {INSTALL_UNIT}; sleep 1; "
+                               f"systemctl is-active {INSTALL_UNIT}; true").strip()
+            if started.splitlines()[-1:] not in (["active"], ["activating"]):
+                raise Stop("install-unit-not-active")
+            phase = "outcome"
+            self.await_host(since=since, label="INSTALL", binding=binding)
+            phase = "stop"
+            if not self.stop_units([INSTALL_UNIT]):
+                raise Stop("install-unit-stop-unverified")
+        except Stop as exc:
+            raise Stop(f"install-{phase}: {exc}", exit_code=exc.exit_code) from exc
+        except (OSError, ValueError, KeyError, TypeError, AttributeError,
+                subprocess.SubprocessError) as exc:
+            raise Stop(f"install-{phase}: {type(exc).__name__}") from exc
+
     def restart_stage_poller(self, binding):
         env = self.env
         poller_start_attempted = False
@@ -809,7 +949,7 @@ class Window:
     def await_host(self, *, since=None, label=None, binding=None):
         env = self.env
         since = self.marks["T_FLOW"] if since is None else since
-        unit = STAGE_UNIT if label == "STAGE" else EXECUTOR_UNIT
+        unit = {"STAGE": STAGE_UNIT, "INSTALL": INSTALL_UNIT}.get(label, EXECUTOR_UNIT)
         deadline = env.now() + dt.timedelta(seconds=CLAIM_WAIT)
         journal = ""
         done = False
@@ -887,7 +1027,7 @@ class Window:
                 outcome.get("state"), outcome.get("reason")))
         if binding is not None and (outcome["executed"] is not True or not outcome["receipt"]):
             raise Stop("executor-receipt-unverified")
-        if label in ("OBS1", "STAGE"):
+        if label in ("OBS1", "STAGE", "INSTALL"):
             return
         env.sleep(180)
         poller = env.host("journalctl -u bakata-host-agent-poller@%s.service "
@@ -1004,6 +1144,13 @@ def main(argv=None):
                              "restarted after OBS2 publication; reconcile OBS2 before publishing "
                              "idle if its consumption is unknown. JSON paths relative to the config: "
                              "plan, fixture, auxiliary, staging_pins, migration_policy, executor_package")
+    parser.add_argument("--install-segment-config", type=Path,
+                        help="requires --stage-segment-config: run observe/stage/INSTALL "
+                             "(base+1/+2/+3, no observe after STAGE) and the root install unit. "
+                             "Signs the install approval and both sandbox grant rows "
+                             "interactively. JSON: latch and install_pins (paths relative to "
+                             "the config), intake_version_id (literal), "
+                             "verifier_custody (the separate verifier custody root)")
     parser.add_argument("--ssm-node", default=a12.NODE,
                         help="sandbox SSM managed-node ID (default: %(default)s)")
     parser.add_argument("--lead-seconds", type=int, default=LEAD_SECONDS,
@@ -1025,6 +1172,14 @@ def main(argv=None):
             stage_config = stage_inputs(args.stage_segment_config)
         except (OSError, ValueError) as exc:
             parser.error(f"--stage-segment-config: {exc}")
+    install_config = None
+    if args.install_segment_config is not None:
+        if stage_config is None:
+            parser.error("--install-segment-config requires --stage-segment-config")
+        try:
+            install_config = install_inputs(args.install_segment_config)
+        except (OSError, ValueError) as exc:
+            parser.error(f"--install-segment-config: {exc}")
     args.evidence.mkdir(parents=True)
     for name, source in (("owner-keys.json", args.owner_keys),
                          ("owner-trust.json", args.trust),
@@ -1032,10 +1187,11 @@ def main(argv=None):
                          ("anchor-previous.json", args.previous_anchor)):
         (args.evidence / name).write_bytes(source.read_bytes())
     args_state.update(custody=args.custody, public=args.public,
-                       base_sequence=args.base_sequence)
+                       base_sequence=args.base_sequence, target_file=args.target_file)
     env = Env(args.evidence, args.target_file)
     window = Window(env, node=args.ssm_node, lead_seconds=args.lead_seconds,
-                     post_seconds=args.post_seconds, stage_config=stage_config)
+                     post_seconds=args.post_seconds, stage_config=stage_config,
+                     install_config=install_config)
     try:
         window.run(sign=interactive_sign(env))
     except Stop as exc:

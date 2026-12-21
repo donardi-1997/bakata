@@ -885,6 +885,22 @@ offline es `test_root_stage_shared_state_two_uids_observe_stage_observe`
 Windows/usuario normal), procesa la misma secuencia entregando cada
 fichero al segundo UID y reabre `LocalState` como ese UID tras cada fase.
 
+### 3.8 Segmento stage -> install (ventana A12-4)
+
+`scripts/a12_window_run.py --stage-segment-config C --install-segment-config I`
+ejecuta OBS1 (base+1), STAGE (base+2) e INSTALL (base+3), sin OBS2: OBS2
+avanzaría el slot y el dispatcher respondería `install-requires-staged-candidate`.
+`I` es JSON con `latch` e `install_pins` (rutas relativas a `I`) e
+`intake_version_id` (literal) y `verifier_custody` (raíz de custodia propia del
+verifier; el owner usa `--custody`). El runner firma de forma interactiva la
+aprobación de install y las dos filas del grant sandbox (owner y verifier); si
+alguna no puede firmarse, se detiene y restaura SSM. Despacha, comprueba que el
+recibo coincide con operation_id y secuencia, y solo entonces inicia
+`bakata-host-agent-install@sandbox.service` (`--no-block`), espera su fila de
+journal (succeeded, executed, recibo) y verifica que la unit queda inactiva.
+La verificación del recibo/ledger en S3 es posterior y manual. No acredita
+A12-4 por sí solo.
+
 ## 4. Gaps abiertos (no resueltos por este incremento)
 
 1. Modo `poll-signal` del poller: **implementado offline**

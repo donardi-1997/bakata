@@ -709,7 +709,7 @@ class StageSegmentEnv(FakeEnv):
                 Path(arg("--output")).write_bytes(Path(arg("--signed")).read_bytes())
                 return ""
         if script == "scripts/bakata_ops_pull_entry.py":
-            kind = "stage" if "--operation" in argv else "observe"
+            kind = arg("--operation") if "--operation" in argv else "observe"
             operation = json.loads(Path(arg("--bundle")).read_bytes())
             sequence = operation["sequence"]
             self.events.append(("dispatch", kind, sequence, self.now()))
@@ -1166,6 +1166,213 @@ class StageSegmentTests(unittest.TestCase):
         self.assertFalse(self.evidence.exists())
         self.assertEqual(self.env.events, [])
         self.assertEqual(self.env.commands, [])
+
+
+class InstallSegmentEnv(StageSegmentEnv):
+    """Adds the install preparation scripts, grant signing and the install unit."""
+
+    def __init__(self, evidence, target):
+        super().__init__(evidence, target)
+        self.install_unit = f"bakata-host-agent-install@{run.INSTANCE}.service"
+        self.fail_grant_role = None
+        self.install_failed = False
+        self.install_stop_state = "inactive"
+        self.install_start_state = "activating"
+        self.install_row = {}
+
+    def local(self, argv, *, interactive=False, check=True):
+        script = argv[1]
+
+        def arg(name):
+            return argv[argv.index(name) + 1]
+
+        if script == "scripts/a12_install_request.py":
+            self.commands.append(argv)
+            if "--emit-owner-act" in argv:
+                document = {"authorization": "act", "claim_before": "later"}
+            else:
+                identity = json.loads(Path(arg("--identity")).read_bytes())
+                document = {"operation": dict(identity, type="release.install")}
+            Path(arg("--output")).write_text(json.dumps(document))
+            return ""
+        if script == "scripts/sandbox_grant_prepare.py":
+            self.commands.append(argv)
+            self.events.append(("grant-payload", len(self.deliveries)))
+            Path(arg("--output")).write_text(json.dumps({"payload": True}))
+            return "\n".join(json.dumps([
+                "owner_sign_approval.py", "--payload", arg("--output"), "--role", role,
+                "--purpose", "sandbox-first-install-" + role, "--signer-id", role + "-id"])
+                for role in ("owner", "verifier")) + "\n"
+        if script == "scripts/owner_sign_approval.py":
+            self.commands.append(argv)
+            role = arg("--role")
+            assert interactive
+            if role == self.fail_grant_role:
+                raise subprocess.CalledProcessError(1, argv)
+            self.events.append(("grant-sign", role, len(self.deliveries)))
+            Path(arg("--output")).write_text(json.dumps({"role": role}))
+            return ""
+        if script == "scripts/a12_install_prepare.py":
+            self.commands.append(argv)
+            operation = json.loads(Path(arg("--request")).read_bytes())["operation"]
+            grant = json.loads(Path(arg("--grant")).read_bytes())
+            Path(arg("--output")).write_text(json.dumps(dict(operation, **grant)))
+            return ""
+        return super().local(argv, interactive=interactive, check=check)
+
+    def host(self, script, check=True, *, timeout=300):
+        if script.startswith(f"systemctl start --no-block {self.install_unit}"):
+            self.events.append(("install-start", len(self.deliveries)))
+            self.host_scripts.append(script)
+            return self.install_start_state
+        if script == run.STOP % {"units": self.install_unit}:
+            self.events.append(("install-stop", len(self.deliveries)))
+            self.host_scripts.append(script)
+            return f"{self.install_unit}={self.install_stop_state}"
+        if "journalctl" in script and self.install_unit in script and self.deliveries:
+            self.host_scripts.append(script)
+            operation = self.deliveries[-1]
+            self.events.append(("await", "install", operation["sequence"]))
+            row = dict(operation, state="succeeded", executed=True,
+                       receipt={"version_id": "v"})
+            row.update(self.install_row)
+            return json.dumps(row) + "\n" + (
+                "Failed with result 'exit-code'.\n" if self.install_failed
+                else "Deactivated successfully.\n")
+        return super().host(script, check=check, timeout=timeout)
+
+
+class InstallSegmentTests(unittest.TestCase):
+    main = StageSegmentTests.main
+    marks = StageSegmentTests.marks
+    dispatches = StageSegmentTests.dispatches
+    assert_stop_output = StageSegmentTests.assert_stop_output
+
+    def setUp(self):
+        StageSegmentTests.setUp(self)
+        self.env = InstallSegmentEnv(self.evidence, self.target)
+        self.install_config = self.root / "install.json"
+        self.install_config.write_text(json.dumps({
+            "latch": "latch.json", "install_pins": "pins-install.json",
+            "intake_version_id": "intake-version",
+            "verifier_custody": "verifier-custody"}))
+        self.argv += ["--install-segment-config", str(self.install_config)]
+
+    def assert_no_install_effect(self, marks):
+        self.assertNotIn(("install-start", 3), self.env.events)
+        self.assertIn("T_RESTORE_VERIFIED", marks)
+        self.assertNotIn("T_COUNT", marks)
+
+    def test_install_follows_stage_without_a_second_observe(self):
+        self.assertEqual(self.main(), 0, self.stdout.getvalue().splitlines()[-3:])
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual(self.dispatches(), [("observe", 23), ("stage", 24), ("install", 25)])
+        events = self.env.events
+        ordered = [("stage-stop", 2), ("grant-payload", 2), ("grant-sign", "owner", 2),
+                   ("grant-sign", "verifier", 2)]
+        self.assertEqual([e for e in events if e in ordered], ordered)
+        position = {e[:3] if e[0] == "dispatch" else e: i for i, e in enumerate(events)}
+        install = next(i for i, e in enumerate(events) if e[:3] == ("dispatch", "install", 25))
+        self.assertLess(position[("grant-sign", "verifier", 2)], install)
+        self.assertLess(install, position[("install-start", 3)])
+        self.assertLess(position[("install-start", 3)], position[("await", "install", 25)])
+        self.assertLess(position[("await", "install", 25)], position[("install-stop", 3)])
+        self.assertEqual([e[1] for e in events if e[0] == "sign"], [23, 24, 25])
+        self.assertFalse([e for e in events if e[0] in ("signal-restart", "poller-restart")])
+        marks = self.marks()
+        for name in ("INSTALL_SIGNED", "INSTALL_GRANT_OWNER_SIGNED",
+                     "INSTALL_GRANT_VERIFIER_SIGNED", "INSTALL_DISPATCH", "INSTALL_OUTCOME"):
+            value = marks[name]["value"]
+            self.assertEqual((value["sequence"], value["operation_id"]),
+                             (25, self.env.deliveries[2]["operation_id"]))
+        self.assertTrue(marks["INSTALL_OUTCOME"]["value"]["outcome"]["receipt"])
+        self.assertFalse({"OBS2_SIGNED", "OBS2_DISPATCH", "STAGE_POLLER_RESTARTED"} & marks.keys())
+        self.assertIn("T_RESTORE_VERIFIED", marks)
+        bundle = self.env.deliveries[2]
+        self.assertEqual(bundle["sandbox_grant"]["owner"], {"role": "owner"})
+        self.assertEqual(bundle["sandbox_grant"]["verifier"], {"role": "verifier"})
+        self.assertEqual(bundle["sandbox_grant"]["payload"], {"payload": True})
+        stage, install = self.env.deliveries[1], bundle
+        self.assertNotEqual(stage["operation_id"], install["operation_id"])
+        self.assertEqual(install["sequence"], 25)
+        # The offline CLIs have no subcommand except sandbox_grant_prepare's "payload".
+        for script in ("a12_install_request", "a12_install_prepare"):
+            for command in (c for c in self.env.commands if c[1] == f"scripts/{script}.py"):
+                self.assertTrue(command[2].startswith("--"), command)
+        grant = next(c for c in self.env.commands if c[1] == "scripts/sandbox_grant_prepare.py")
+        self.assertEqual(grant[2], "payload")
+        signs = {c[c.index("--role") + 1]: c for c in self.env.commands
+                 if c[1] == "scripts/owner_sign_approval.py"}
+        self.assertEqual(signs["owner"][signs["owner"].index("--custody") + 1], "fake-custody")
+        self.assertEqual(signs["verifier"][signs["verifier"].index("--custody") + 1],
+                         str(self.root / "verifier-custody"))
+        self.assertEqual(grant[grant.index("--intake-version-id") + 1], "intake-version")
+        dispatch = next(c for c in self.env.commands
+                        if "--operation" in c and c[c.index("--operation") + 1] == "install")
+        self.assertEqual(dispatch[dispatch.index("--plan") + 1], str(self.root / "plan.json"))
+
+    def test_install_flag_requires_the_stage_segment(self):
+        with self.assertRaises(SystemExit) as exc:
+            self.main(enabled=False)
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn("--install-segment-config requires --stage-segment-config",
+                      self.stderr.getvalue())
+        self.assertFalse(self.evidence.exists())
+        self.assertEqual(self.env.commands, [])
+
+    def test_invalid_install_config_is_rejected_before_any_side_effect(self):
+        self.install_config.write_text(json.dumps({"latch": "latch.json"}))
+        with self.assertRaises(SystemExit) as exc:
+            self.main()
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn("--install-segment-config", self.stderr.getvalue())
+        self.assertFalse(self.evidence.exists())
+        self.assertEqual(self.env.commands, [])
+
+    def test_dispatch_identity_mismatch_never_starts_the_install_unit(self):
+        self.env.receipt_wrong_id = 25
+        self.assertEqual(self.main(), 2)
+        marks = self.marks()
+        self.assert_stop_output(marks, "install-dispatch: dispatch-identity-mismatch")
+        self.assert_no_install_effect(marks)
+
+    def test_unsignable_verifier_grant_stops_before_dispatch_and_restores(self):
+        self.env.fail_grant_role = "verifier"
+        self.assertEqual(self.main(), 2)
+        self.assertEqual(self.dispatches(), [("observe", 23), ("stage", 24)])
+        marks = self.marks()
+        self.assertEqual(marks["STOP"]["value"], "install-grant-verifier: CalledProcessError")
+        self.assertIn("INSTALL_GRANT_OWNER_SIGNED", marks)
+        self.assertNotIn("INSTALL_GRANT_VERIFIER_SIGNED", marks)
+        self.assert_no_install_effect(marks)
+
+    def test_failed_install_unit_stops_the_window_and_restores(self):
+        self.env.install_failed = True
+        self.assertEqual(self.main(), 2)
+        marks = self.marks()
+        self.assert_stop_output(marks, "install-outcome: executor-unit-failed")
+        self.assertIn(("install-start", 3), self.env.events)
+        self.assertIn("T_RESTORE_VERIFIED", marks)
+
+    def test_install_outcome_without_receipt_is_not_accepted(self):
+        self.env.install_row = {"receipt": None}
+        self.assertEqual(self.main(), 2)
+        self.assert_stop_output(self.marks(), "install-outcome: executor-receipt-unverified")
+
+    def test_unverified_install_unit_stop_is_a_failure(self):
+        self.env.install_stop_state = "active"
+        self.assertEqual(self.main(), 2)
+        marks = self.marks()
+        self.assert_stop_output(marks, "install-stop: install-unit-stop-unverified")
+        self.assertIn("T_RESTORE_VERIFIED", marks)
+
+    def test_install_unit_that_never_starts_is_a_failure(self):
+        self.env.install_start_state = "failed"
+        self.assertEqual(self.main(), 2)
+        marks = self.marks()
+        self.assert_stop_output(marks, "install-start: install-unit-not-active")
+        self.assertNotIn(("await", "install", 25), self.env.events)
+        self.assertIn("T_RESTORE_VERIFIED", marks)
 
 
 if __name__ == "__main__":
