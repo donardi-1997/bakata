@@ -14,18 +14,13 @@ import tempfile
 import zipfile
 from pathlib import PurePosixPath
 
-COMMIT = "ee6bccce3425ece18f3a9e4f3415e0e05377e47c"
-BPR = "e7361c65693ba9567e7e0c6c729d8b52b81f3fa0d5c584c540369be74067b5af"
-AUX = "5e626be625991b35e6092e53788282e06eebc9420e23dacdabba13ebbd03c48b"
+HOST = "ip-172-26-7-217"
 FONTS = {
     "inter-italic.woff2": "e564f652916db6c139570fefb9524a77c4d48f30c92928de9db19b6b5c7a262a",
     "inter.woff2": "693b77d4f32ee9b8bfc995589b5fad5e99adf2832738661f5402f9978429a8e3",
     "plus-jakarta-sans.woff2": "49c62cf1fb70f225ea113361f0134a48858c3a7d0175173aa3e38a0c6c8539d2",
 }
 ROOT = Path("/srv/bakata/releases")
-STAGING = Path("/var/lib/bakata/restore-staging")
-BASE = ROOT / (COMMIT + "-" + BPR)
-ASSETS = Path("/srv/bakata/auxiliary") / (COMMIT + "-" + AUX)
 MP_ARTIFACTS = {
     "official-8.11.0": "07e8eadb8de4cea555b471a7e821fbec4eb49bd48ec90a9695dbe761d00e3989",
     "outage-candidate-8.11.0": "789cb8aa1ae8f83c331f965585aee4ce084e7485b02afdc3b6a7ce7fa5deddf0",
@@ -177,39 +172,56 @@ def sync(path):
         os.close(fd)
 
 
-def manifest_for(files):
-    return {"schema": "bakata-composite-runtime-v1", "source_commit": COMMIT,
-            "bpr_artifact_sha256": BPR, "auxiliary_manifest_sha256": AUX,
+def manifest_for(files, *, source_commit, bpr_sha256, auxiliary_sha256):
+    return {"schema": "bakata-composite-runtime-v1", "source_commit": source_commit,
+            "bpr_artifact_sha256": bpr_sha256, "auxiliary_manifest_sha256": auxiliary_sha256,
             "files": [{"path": path, "sha256": hashlib.sha256(data).hexdigest(),
                        "bytes": len(data)} for path, data in sorted(files.items())]}
 
 
-def main():
-    result = {"source_commit": COMMIT, "bpr_artifact_sha256": BPR,
-              "auxiliary_manifest_sha256": AUX, "activated": False}
+def build(*, source_commit, bpr_artifact, bpr_sha256, auxiliary_dir, auxiliary_sha256,
+          release_root=ROOT, staging_tools, expected_hostname=HOST, verifier=None,
+          require_root=True):
+    """Compose one immutable BPR+auxiliary runtime from explicit inputs.
+
+    Every input is verified: the artifact against its SHA and commit, the base
+    release against the artifact tree, the auxiliary manifest and fonts against
+    their pins. The result is written atomically and verified after publish.
+    """
+    from bakata_release_mounts import _verify_tree
+    release_root = Path(release_root)
+    auxiliary_dir = Path(auxiliary_dir)
+    result = {"source_commit": source_commit, "bpr_artifact_sha256": bpr_sha256,
+              "auxiliary_manifest_sha256": auxiliary_sha256, "activated": False}
     incoming = None
     try:
-        if (os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip()
-                != "ip-172-26-7-217" or not ROOT.is_dir() or ROOT.is_symlink()):
+        hostname = (Path("/proc/sys/kernel/hostname").read_text().strip()
+                    if require_root else expected_hostname)
+        if ((require_root and os.geteuid()) or hostname != expected_hostname
+                or not release_root.is_dir() or release_root.is_symlink()):
             raise ValueError("candidate-or-root-mismatch")
-        sys.path.insert(0, str(STAGING / "historical-tools-42716889"))
-        from bpr_qa_artifact import canonical, read_verified
-        from bakata_release_mounts import _verify_tree
-        report, files = read_verified(STAGING / ("bpr-" + COMMIT + ".zip"), BPR, COMMIT)
+        base = release_root / (source_commit + "-" + bpr_sha256)
+        if verifier is None:
+            sys.path.insert(0, str(staging_tools))
+            from bpr_qa_artifact import canonical, read_verified
+        else:
+            canonical, read_verified = verifier
+        report, files = read_verified(Path(bpr_artifact), bpr_sha256, source_commit)
         original_receipt = {
-            "schema": "bakata-immutable-release-stage-v1", "release_id": COMMIT + "-" + BPR,
-            "source_commit": COMMIT, "artifact_sha256": BPR,
+            "schema": "bakata-immutable-release-stage-v1",
+            "release_id": source_commit + "-" + bpr_sha256,
+            "source_commit": source_commit, "artifact_sha256": bpr_sha256,
             "manifest_sha256": report["manifest_sha256"], "file_count": report["files"],
             "scope": report["scope"], "deployment_authorized": False,
             "deployment_performed": False,
         }
-        _verify_tree(BASE, dict(files, **{"stage-receipt.json": canonical(original_receipt)}))
-        manifest_bytes = (ASSETS / "auxiliary-manifest.json").read_bytes()
-        if hashlib.sha256(manifest_bytes).hexdigest() != AUX:
+        _verify_tree(base, dict(files, **{"stage-receipt.json": canonical(original_receipt)}))
+        manifest_bytes = (auxiliary_dir / "auxiliary-manifest.json").read_bytes()
+        if hashlib.sha256(manifest_bytes).hexdigest() != auxiliary_sha256:
             raise ValueError("auxiliary-manifest-drift")
         expanded = dict(files)
         for name, expected in FONTS.items():
-            path = ASSETS / name
+            path = auxiliary_dir / name
             if path.is_symlink() or stat.S_IMODE(path.stat().st_mode) != 0o444:
                 raise ValueError("unsafe-auxiliary-source")
             data = path.read_bytes()
@@ -219,17 +231,19 @@ def main():
             if relative in expanded:
                 raise ValueError("bpr-auxiliary-path-conflict")
             expanded[relative] = data
-        manifest = manifest_for(expanded)
+        manifest = manifest_for(expanded, source_commit=source_commit,
+                                bpr_sha256=bpr_sha256,
+                                auxiliary_sha256=auxiliary_sha256)
         raw = canonical(manifest)
         identity = hashlib.sha256(raw).hexdigest()
-        target = ROOT / (COMMIT + "-" + identity)
+        target = release_root / (source_commit + "-" + identity)
         payload = dict(expanded, **{"runtime-manifest.json": raw})
         if target.exists() or target.is_symlink():
             _verify_tree(target, payload)
             result.update(status="prepared", release_dir=str(target), runtime_sha256=identity,
                           verified_after_publish=True, file_count=len(expanded))
-            return 0
-        incoming = Path(tempfile.mkdtemp(prefix=".incoming-runtime-", dir=ROOT))
+            return result
+        incoming = Path(tempfile.mkdtemp(prefix=".incoming-runtime-", dir=release_root))
         for name, data in sorted(payload.items()):
             path = incoming / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -245,21 +259,44 @@ def main():
         _verify_tree(incoming, payload)
         incoming.rename(target)
         incoming = None
-        sync(ROOT)
+        sync(release_root)
         _verify_tree(target, payload)
         result.update(status="prepared", release_dir=str(target), runtime_sha256=identity,
                       verified_after_publish=True, file_count=len(expanded))
-        return 0
+        return result
     except Exception as exc:
         result.update(status="blocked", error_class=type(exc).__name__)
-        return 2
+        return result
     finally:
-        # Never delete a published release or pre-existing path.
         if incoming is not None and incoming.exists():
             for folder, _, _ in os.walk(incoming):
                 Path(folder).chmod(0o700)
             shutil.rmtree(incoming)
-        print(json.dumps(result, sort_keys=True), flush=True)
+
+
+def main(argv=None):
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-commit", required=True)
+    parser.add_argument("--bpr-artifact", type=Path, required=True)
+    parser.add_argument("--bpr-sha256", required=True)
+    parser.add_argument("--auxiliary-dir", type=Path, required=True)
+    parser.add_argument("--auxiliary-sha256", required=True)
+    parser.add_argument("--release-root", type=Path, default=ROOT)
+    parser.add_argument("--staging-tools", type=Path, required=True,
+                        help="directory holding the bpr_qa_artifact and release-mount modules")
+    parser.add_argument("--expected-hostname", default=HOST)
+    parser.add_argument("--no-root-required", action="store_true",
+                        help="offline assembly in a scratch tree only")
+    args = parser.parse_args(argv)
+    result = build(source_commit=args.source_commit, bpr_artifact=args.bpr_artifact,
+                   bpr_sha256=args.bpr_sha256, auxiliary_dir=args.auxiliary_dir,
+                   auxiliary_sha256=args.auxiliary_sha256, release_root=args.release_root,
+                   staging_tools=args.staging_tools,
+                   expected_hostname=args.expected_hostname,
+                   require_root=not args.no_root_required)
+    print(json.dumps(result, sort_keys=True), flush=True)
+    return 0 if result["status"] == "prepared" else 2
 
 
 if __name__ == "__main__":
