@@ -34,7 +34,8 @@ class MediaReaderTests(unittest.TestCase):
         second.close.assert_called_once()
 
     def test_content_error_does_not_fail_over(self):
-        dns = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.4.4", 443))]
+        dns = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443))
+               for ip in ("8.8.4.4", "8.8.8.8")]
         bad = Mock()
         response = bad.getresponse.return_value
         response.status = 500
