@@ -68,11 +68,27 @@ final class CatalogProxy
             ], true);
         }
         if ($host === 'api.mercadopago.com') {
-            // Read-only probe. The credentials wrapper is an admin read with a
-            // single validated parameter; payments are not enabled here.
-            // TEST- is the public-key prefix, not the TEST environment, and a
-            // public key is not a secret.
-            if ($method === 'GET' && $query === null && $path === '/users/me') {
+            // Checkout Pro. Creation is one operation under its two documented
+            // routes; the reads are the ones the gateway and the reconciliation
+            // use. Refunds and account mutations stay denied. TEST- is the
+            // public-key prefix, not the TEST environment, and a public key is
+            // not a secret.
+            if ($method === 'GET' && $query === null
+                && in_array($path, ['/users/me', '/v1/payment_methods'], true)) {
+                return true;
+            }
+            if ($method === 'POST' && $query === null
+                && in_array($path, ['/checkout/preferences', '/v1/asgard/preferences'], true)) {
+                return true;
+            }
+            if ($method === 'GET' && $query === null
+                && (preg_match('~\A/v1/payments/[1-9][0-9]{0,17}\z~D', $path) === 1
+                    || preg_match('~\A/merchant_orders/[1-9][0-9]{0,17}\z~D', $path) === 1)) {
+                return true;
+            }
+            if ($method === 'GET' && $path === '/merchant_orders/search'
+                && is_string($query)
+                && preg_match('/\Apreference_id=[A-Za-z0-9-]{1,64}\z/D', $query) === 1) {
                 return true;
             }
             return $method === 'GET'
