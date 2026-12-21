@@ -44,14 +44,17 @@ class BindRecoveryTests(unittest.TestCase):
         aux = hashlib.sha256(manifest).hexdigest()
         fonts = {"fixture.woff2": hashlib.sha256(b"synthetic-font").hexdigest()}
         (self.assets / "fixture.woff2").write_bytes(b"synthetic-font")
-        for obj, name, value in ((bind.runtime, "COMMIT", commit), (bind.runtime, "BPR", bpr),
-                                 (bind.runtime, "AUX", aux), (bind.runtime, "FONTS", fonts)):
+        for obj, name, value in ((bind.pins, "RECOVERY_CANDIDATE", (commit, bpr)),
+                                 (bind.pins, "AUXILIARY_MANIFEST_SHA256", aux),
+                                 (bind.runtime, "FONTS", fonts)):
             p = patch.object(obj, name, value)
             p.start()
             self.addCleanup(p.stop)
         _, files = read_verified(self.archive, bpr, commit)
         files["wp-content/themes/bakata/assets/fonts/fixture.woff2"] = b"synthetic-font"
-        expected = hashlib.sha256(canonical(bind.runtime.manifest_for(files))).hexdigest()
+        expected = hashlib.sha256(canonical(bind.runtime.manifest_for(
+            files, source_commit=commit, bpr_sha256=bpr,
+            auxiliary_sha256=aux))).hexdigest()
         p = patch.object(bind, "EXPECTED_RUNTIME", expected)
         p.start()
         self.addCleanup(p.stop)
