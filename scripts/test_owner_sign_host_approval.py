@@ -184,7 +184,7 @@ class OwnerSignHostApprovalTests(unittest.TestCase):
         document = self.sign(operation, base.approval(operation))
         self.assertEqual(json.loads(envelope.canonical(document)), document)
 
-    def run_signing(self, directory, *entries):
+    def run_signing(self, directory, *entries, now=NOW, on_prompt=None):
         """Run main() against a really sealed custody file; count prompts."""
         import contextlib
         import io
@@ -207,14 +207,21 @@ class OwnerSignHostApprovalTests(unittest.TestCase):
                 "--request", str(request),
                 "--output", str(directory / "out.json")]
         out, err = io.StringIO(), io.StringIO()
+        pending = list(entries)
+
+        def typed(_prompt):
+            if on_prompt:
+                on_prompt()
+            return pending.pop(0)
+
         with mock.patch.object(ceremony, "load_published",
                                return_value={ceremony.OWNER: public_raw}), \
                 mock.patch.object(signer.getpass, "getpass",
-                                  side_effect=list(entries)) as prompt, \
+                                  side_effect=typed) as prompt, \
                 contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(err):
             code = signer.main(
-                argv, now=NOW,
+                argv, now=now,
                 ask=lambda _prompt: operation["operation_id"][:12])
         for entry in entries:
             self.assertNotIn(entry, out.getvalue() + err.getvalue())
@@ -260,6 +267,61 @@ class OwnerSignHostApprovalTests(unittest.TestCase):
             self.assertEqual((code, prompts), (2, 1))
             self.assertIn("fingerprint mismatch", err)
             self.assertFalse((Path(directory) / "out.json").exists())
+
+    def run_on_real_clock(self, directory, start, signing):
+        """No injected ``now``: time moves while the passphrase is typed."""
+        from types import SimpleNamespace
+        from unittest import mock
+        current = [start]
+        clock = SimpleNamespace(
+            datetime=SimpleNamespace(now=lambda _zone: current[0]),
+            timezone=dt.timezone)
+        with mock.patch.object(signer, "dt", clock), \
+                mock.patch.object(
+                    signer, "build_signed_approval",
+                    wraps=signer.build_signed_approval) as build:
+            code, err, _ = self.run_signing(
+                directory, self.PASSPHRASE, now=None,
+                on_prompt=lambda: current.__setitem__(0, signing))
+        return code, err, build.call_count
+
+    def test_window_closing_at_the_prompts_refuses_without_signing(self):
+        import tempfile
+        for signing in (base.END, base.END + dt.timedelta(hours=5)):
+            with self.subTest(signing=signing), \
+                    tempfile.TemporaryDirectory() as directory:
+                code, err, signed = self.run_on_real_clock(
+                    directory, NOW, signing)
+                self.assertEqual(code, 2)
+                self.assertIn("operation-window-not-open-now", err)
+                self.assertEqual(signed, 0)
+                self.assertFalse((Path(directory) / "out.json").exists())
+                self.assertFalse(
+                    (Path(directory) / "out.json.partial").exists())
+
+    def test_window_still_open_at_signing_signs_as_before(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            code, _, signed = self.run_on_real_clock(
+                directory, NOW, base.END - dt.timedelta(seconds=1))
+            self.assertEqual((code, signed), (0, 1))
+            operation = base.core()
+            document = self.sign(operation, base.approval(operation))
+            self.assertEqual((Path(directory) / "out.json").read_bytes(),
+                             envelope.canonical(document) + b"\n")
+
+    def test_injected_now_never_reads_the_real_clock(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+        clock = SimpleNamespace(datetime=SimpleNamespace(
+            now=mock.Mock(side_effect=AssertionError("real clock read"))),
+            timezone=dt.timezone)
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(signer, "dt", clock):
+            code, _, _ = self.run_signing(directory, self.PASSPHRASE)
+            self.assertEqual(code, 0)
+            self.assertTrue((Path(directory) / "out.json").exists())
 
 
 if __name__ == "__main__":

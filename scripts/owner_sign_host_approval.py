@@ -231,6 +231,9 @@ def _run(args, *, now, ask):
     published = key_ceremony.load_published(args.public)
     private = unlock_custody(args.custody, published)
     key_id = resolve_key_id(private, registry_raw)
+    # The prompts can outlast the window: check again at the time of signing.
+    check_window(operation, approval,
+                 now or dt.datetime.now(dt.timezone.utc))
     document = build_signed_approval(
         operation=operation, approval=approval, private=private,
         key_id=key_id, install_pins=pins)
