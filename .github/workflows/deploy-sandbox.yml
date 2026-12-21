@@ -69,9 +69,14 @@ jobs:
     name: Deploy to sandbox
     needs: validate
     if: inputs.confirm == 'bakata-sbx-c8-sandbox'
-    runs-on: ubuntu-latest
+    # Self-hosted on the owner's machine: SSH leaves from the address the
+    # sandbox firewall already allows, so no inbound rule changes.
+    runs-on: [self-hosted, owner-pc]
     timeout-minutes: 20
     environment: sandbox
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
         with:
