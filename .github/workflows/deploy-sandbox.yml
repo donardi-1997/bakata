@@ -107,9 +107,9 @@ jobs:
           DESTDIR: ${{ inputs.destdir }}
         run: |
           set -euo pipefail
-          scp -i ~/.ssh/deploy_key "$RUNNER_TEMP/host-agent.zip" \
+          scp -o BatchMode=yes -i ~/.ssh/deploy_key "$RUNNER_TEMP/host-agent.zip" \
             "$USER_NAME@$HOST:/tmp/host-agent-${{ github.run_id }}.zip"
-          ssh -i ~/.ssh/deploy_key "$USER_NAME@$HOST" 'sudo bash -s' <<REMOTE
+          ssh -o BatchMode=yes -i ~/.ssh/deploy_key "$USER_NAME@$HOST" 'sudo bash -s' <<REMOTE
           set -euo pipefail
           ARTIFACT=/tmp/host-agent-${{ github.run_id }}.zip
           DESTDIR='${{ inputs.destdir }}'
@@ -130,7 +130,7 @@ jobs:
           USER_NAME: ${{ secrets.SANDBOX_USER }}
         run: |
           set -euo pipefail
-          ssh -i ~/.ssh/deploy_key "$USER_NAME@$HOST" 'sudo bash -s' <<'REMOTE'
+          ssh -o BatchMode=yes -i ~/.ssh/deploy_key "$USER_NAME@$HOST" 'sudo bash -s' <<'REMOTE'
           set -euo pipefail
           DESTDIR='${{ inputs.destdir }}'
           python3 /opt/bakata-host-agent/scripts/bakata_hostagent_package.py rollback \
