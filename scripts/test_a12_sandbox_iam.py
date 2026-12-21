@@ -53,7 +53,11 @@ import host_agent_slot as s
 import host_agent_target as t
 import host_agent_bucket_guards as g
 import host_agent_iam as iam
+import host_agent_install as install
+import host_agent_sts_broker as broker
+import release_dispatch_latch as latch
 import release_host_pull as hp
+import release_request_api as requests
 op, digest, host = "a" * 64, "b" * 64, t.TARGET.host_id
 out = {
     "host": host, "bucket": t.TARGET.bucket, "hp_bucket": hp.BUCKET,
@@ -64,6 +68,13 @@ out = {
     "slot_writer": hp.SLOT_WRITER_ROLE, "approval_writer": hp.APPROVAL_WRITER_ROLE,
     "executor": g.EXECUTOR_ROLE_ARN, "dispatcher": g.DISPATCHER_ROLE_ARN,
     "approved": list(g.APPROVED_GUARDS),
+    "latch": latch.KEY, "host_latch": install.LATCH_KEY,
+    "intent": latch._pull_intent_key(op), "intake": requests._key(op),
+    "history": latch.HISTORY_PREFIX + op + ".json",
+    "install_tag_context": {
+        "aws:PrincipalTag/" + tag["Key"]: tag["Value"]
+        for tag in broker._tags("stage", "operation", "release.install", op)
+    },
 }
 bucket = json.load(open(bucket_doc))
 rows = [r for r in bucket["Statement"] if r["Sid"] in g.REQUIRED_SIDS]
@@ -259,7 +270,7 @@ class KeyFixture(unittest.TestCase):
         env = {"BAKATA_HOST_AGENT_SANDBOX_TARGET": str(target),
                "SYSTEMROOT": __import__("os").environ.get("SYSTEMROOT", "")}
         done = subprocess.run(
-            [sys.executable, "-c", KEY_SCRIPT, str(ROOT), str(DOCS / "bucket-policy.json"),
+            [sys.executable, "-B", "-c", KEY_SCRIPT, str(ROOT), str(DOCS / "bucket-policy.json"),
              str(DOCS / "poller.json"), str(DOCS / "executor.json")],
             capture_output=True, text=True, env=env, cwd=cls.tmp.name)
         if done.returncode != 0:
@@ -339,7 +350,7 @@ class CodeKeysAgainstPolicies(KeyFixture):
         for kind in ("slot", "claim", "receipt", "artifact"):
             self.assertFalse(self.can("approval", "s3:PutObject", k[kind], CREATE), kind)
 
-    def test_slot_writer_creates_and_swaps_the_slot_only(self):
+    def test_slot_writer_preserves_slot_and_artifact_publication(self):
         k = self.keys
         put = "s3:PutObject"
         self.assertTrue(self.can("slot-writer", put, k["slot"], CREATE))
@@ -360,9 +371,89 @@ class CodeKeysAgainstPolicies(KeyFixture):
         listing = {"s3:prefix": k["slot"], "s3:max-keys": "1"}
         self.assertTrue(self.can("slot-writer", "s3:ListBucketVersions", None, listing))
         self.assertFalse(self.can("slot-writer", "s3:ListBucketVersions", None,
-                                  dict(listing, **{"s3:max-keys": "2"})))
-        self.assertFalse(self.can("slot-writer", "s3:ListBucketVersions", None,
                                   {"s3:prefix": "", "s3:max-keys": "1"}))
+
+    def test_slot_writer_install_records_are_create_only(self):
+        k = self.keys
+        for kind in ("intent", "intake", "history"):
+            key = k[kind]
+            with self.subTest(kind=kind):
+                self.assertTrue(self.can("slot-writer", "s3:PutObject", key, CREATE))
+                for bad in (CAS, {}, dict(CREATE, **{"s3:if-match": '"etag-1"'}),
+                            {"s3:if-none-match": "*"},
+                            dict(CREATE, **{"s3:if-none-match": "wrong"})):
+                    self.assertFalse(self.can("slot-writer", "s3:PutObject", key, bad))
+                self.assertFalse(self.can("slot-writer", "s3:PutObject", key + ".bak", CREATE))
+                self.assertFalse(self.can("slot-writer", "s3:DeleteObject", key))
+        self.assertTrue(self.can("slot-writer", "s3:GetObject", k["intent"]))
+        self.assertTrue(self.can("slot-writer", "s3:GetObject", k["claim"]))
+        self.assertTrue(self.can("slot-writer", "s3:GetObjectVersion", k["intake"]))
+        for kind in ("intent", "history", "claim", "slot"):
+            self.assertFalse(self.can("slot-writer", "s3:GetObjectVersion", k[kind]))
+        for kind in ("intake", "history"):
+            self.assertFalse(self.can("slot-writer", "s3:GetObject", k[kind]))
+
+    def test_slot_writer_can_bootstrap_and_cas_only_the_exact_latch(self):
+        key = self.keys["latch"]
+        self.assertTrue(self.can("slot-writer", "s3:GetObject", key))
+        self.assertTrue(self.can("slot-writer", "s3:GetObjectVersion", key))
+        for context in (CREATE, CAS):
+            self.assertTrue(self.can("slot-writer", "s3:PutObject", key, context))
+            self.assertFalse(self.can("slot-writer", "s3:PutObject", key + ".bak", context))
+        for bad in ({}, {"s3:if-match": '"etag-1"'},
+                    dict(CAS, **{"s3:if-match": "*"}),
+                    dict(CAS, **{"s3:if-none-match": "*"})):
+            self.assertFalse(self.can("slot-writer", "s3:PutObject", key, bad))
+
+    def test_slot_writer_version_listing_matches_install_requests(self):
+        for kind, limits in (("intent", {"1"}), ("claim", {"1"}),
+                             ("latch", {"1", "2"}), ("slot", {"1", "2"}),
+                             ("intake", set()), ("history", set()), ("approval", set())):
+            key = self.keys[kind]
+            for limit in ("1", "2", "3", None):
+                context = {"s3:prefix": key, "s3:max-keys": limit}
+                with self.subTest(kind=kind, limit=limit):
+                    self.assertEqual(
+                        self.can("slot-writer", "s3:ListBucketVersions", ctx=context),
+                        limit in limits)
+                    self.assertFalse(self.can("slot-writer", "s3:ListBucket", ctx=context))
+                    self.assertFalse(self.can("slot-writer", "s3:ListBucketVersions",
+                                              ctx=dict(context, **{"s3:delimiter": "/"})))
+                    self.assertFalse(self.can("slot-writer", "s3:ListBucketVersions",
+                                              ctx=dict(context, **{"s3:prefix": key + ".bak"})))
+            self.assertFalse(self.can("slot-writer", "s3:ListBucketVersions", ctx={
+                "s3:prefix": key.rsplit("/", 1)[0] + "/", "s3:max-keys": "1"}))
+
+    def test_host_install_addendum_grants_only_stage_install_latch_read_and_cas(self):
+        k = self.keys
+        self.assertEqual(k["latch"], k["host_latch"])
+        name = "executor-latch-addendum.json"
+        identity = load(name) if (DOCS / name).exists() else {"Statement": []}
+        tool.check_sandbox_only(name, identity)
+        tags = k["install_tag_context"]
+        key = k["host_latch"]
+        self.assertFalse(self.can("executor", "s3:GetObject", key, tags))
+        self.assertTrue(self.can("executor", "s3:GetObject", key, tags, identity=identity))
+        self.assertTrue(self.can("executor", "s3:PutObject", key, dict(tags, **CAS),
+                                 identity=identity))
+        for action, context in (("s3:GetObject", tags), ("s3:PutObject", dict(tags, **CAS))):
+            for tag in ("bakata:host", "bakata:service", "bakata:purpose"):
+                condition = "aws:PrincipalTag/" + tag
+                for wrong in (None, "wrong"):
+                    self.assertFalse(self.can("executor", action, key,
+                                              dict(context, **{condition: wrong}),
+                                              identity=identity))
+            self.assertFalse(self.can("executor", action, key + ".bak", context, identity=identity))
+            self.assertFalse(self.can("executor", action, key,
+                                      dict(context, **{"s3:ResourceAccount": "0" * 12}),
+                                      identity=identity))
+        for bad in (CREATE, {}, {"s3:if-match": '"etag-1"'},
+                    dict(CAS, **{"s3:if-match": "*"}),
+                    dict(CAS, **{"s3:if-none-match": "*"})):
+            self.assertFalse(self.can("executor", "s3:PutObject", key, dict(tags, **bad),
+                                      identity=identity))
+        for action in ("s3:GetObjectVersion", "s3:DeleteObject", "s3:ListBucketVersions"):
+            self.assertFalse(self.can("executor", action, key, tags, identity=identity))
 
     def test_bucket_policy_alone_fences_even_an_admin(self):
         k = self.keys
@@ -441,7 +532,8 @@ class CodeKeysAgainstPolicies(KeyFixture):
 
 class DocumentHygiene(unittest.TestCase):
     NAMES = ("bucket-policy.json", "poller.json", "executor.json", "slot-writer.json",
-             "approval.json", "slot-writer-trust.json", "approval-trust.json")
+             "approval.json", "slot-writer-trust.json", "approval-trust.json",
+             "broker-slot-read.json", "executor-latch-addendum.json")
 
     def strings(self, node):
         if isinstance(node, str):
@@ -488,7 +580,8 @@ class DocumentHygiene(unittest.TestCase):
                     self.assertIn("::" + ACCOUNT + ":", text)
 
     def test_role_policies_have_no_wildcard_actions_or_resources(self):
-        for name in ("poller", "executor", "slot-writer", "approval"):
+        for name in ("poller", "executor", "slot-writer", "approval", "broker-slot-read",
+                     "executor-latch-addendum"):
             for row in load(name + ".json")["Statement"]:
                 self.assertEqual(row["Effect"], "Allow")
                 for action in row["Action"] if isinstance(row["Action"], list) else [row["Action"]]:
@@ -498,25 +591,30 @@ class DocumentHygiene(unittest.TestCase):
                     self.assertTrue(res.startswith(BUCKET_ARN), (name, res))
                 self.assertIn("s3:ResourceAccount", row["Condition"]["StringEquals"])
 
-    def test_trusts_add_exactly_one_statement_scoped_by_session_name(self):
+    def test_trusts_allow_only_the_exact_operator_sessions_and_preserve_broker(self):
         expected = {
-            "slot-writer-trust.json": ["bco-pull-slot"],
+            "slot-writer-trust.json": ["bco-pull-slot", "bco-pull-intent"],
             "approval-trust.json": ["bco-pull-approval"],
         }
         for name, sessions in expected.items():
             rows = load(name)["Statement"]
             extra = [r for r in rows if r["Principal"] == {"AWS": tool.SSO_ROLE_ARN}]
-            self.assertEqual(len(extra), 1, name)
-            self.assertEqual(len(rows), 2, name)
-            self.assertEqual(extra[0]["Effect"], "Allow")
-            self.assertEqual(extra[0]["Action"], "sts:AssumeRole")
-            self.assertEqual(sorted([extra[0]["Condition"]["StringEquals"]["sts:RoleSessionName"]] if isinstance(extra[0]["Condition"]["StringEquals"]["sts:RoleSessionName"], str) else extra[0]["Condition"]["StringEquals"]["sts:RoleSessionName"]),
-                             sessions)
-            other = [r for r in rows if r is not extra[0]][0]
-            self.assertEqual(other["Principal"],
-                             {"AWS": role_arn("bakata-sbx-c8-broker")})
+            self.assertEqual(len(extra), len(sessions), name)
+            self.assertEqual(len(rows), len(sessions) + 1, name)
+            self.assertEqual({r["Condition"]["StringEquals"]["sts:RoleSessionName"] for r in extra},
+                             set(sessions))
+            for row in extra:
+                self.assertEqual(row["Effect"], "Allow")
+                self.assertEqual(row["Action"], "sts:AssumeRole")
+                self.assertEqual(row["Condition"], {"StringEquals": {
+                    "sts:RoleSessionName": row["Condition"]["StringEquals"]["sts:RoleSessionName"]}})
+            other = [r for r in rows if r not in extra][0]
+            broker = role_arn("bakata-sbx-c8-broker")
+            self.assertEqual(other["Effect"], "Allow")
+            self.assertEqual(other["Principal"], {"AWS": broker})
             self.assertEqual(sorted(other["Action"]),
-                             ["sts:AssumeRole", "sts:SetSourceIdentity", "sts:TagSession"])
+                              ["sts:AssumeRole", "sts:SetSourceIdentity", "sts:TagSession"])
+            self.assertEqual(other["Condition"], {"ArnEquals": {"aws:PrincipalArn": broker}})
 
 
 class ToolBehaviour(unittest.TestCase):

@@ -85,6 +85,137 @@
           "s3:if-match": "*"
         }
       }
+    },
+    {
+      "Sid": "ReadSandboxInstallState",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": [
+        "arn:aws:s3:::bakata-sbx-c8-storage/dispatch/pull-install-intents/*.json",
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/releases/production/dispatch-latch.json",
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/claims/*.json"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007"
+        }
+      }
+    },
+    {
+      "Sid": "ReadPinnedSandboxInstallState",
+      "Effect": "Allow",
+      "Action": "s3:GetObjectVersion",
+      "Resource": [
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/releases/production/dispatch-latch.json",
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/releases/production/requests/*.json"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007"
+        }
+      }
+    },
+    {
+      "Sid": "CreateSandboxInstallState",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": [
+        "arn:aws:s3:::bakata-sbx-c8-storage/dispatch/pull-install-intents/*.json",
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/releases/production/dispatch-latch.json",
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/releases/production/requests/*.json",
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/releases/production/dispatch-history/*.json"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007",
+          "s3:if-none-match": "*",
+          "s3:x-amz-server-side-encryption": "AES256"
+        },
+        "Null": {
+          "s3:if-match": "true"
+        }
+      }
+    },
+    {
+      "Sid": "CompareAndSwapSandboxInstallLatch",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/releases/production/dispatch-latch.json",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007",
+          "s3:x-amz-server-side-encryption": "AES256"
+        },
+        "Null": {
+          "s3:if-match": "false",
+          "s3:if-none-match": "true"
+        },
+        "StringNotEquals": {
+          "s3:if-match": "*"
+        }
+      }
+    },
+    {
+      "Sid": "ProveSandboxInstallLatchAbsence",
+      "Effect": "Allow",
+      "Action": "s3:ListBucketVersions",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007",
+          "s3:prefix": "observability/releases/production/dispatch-latch.json"
+        },
+        "NumericEquals": {
+          "s3:max-keys": "1"
+        },
+        "Null": {
+          "s3:delimiter": "true"
+        }
+      }
+    },
+    {
+      "Sid": "ProveSandboxInstallIntentOrClaimAbsence",
+      "Effect": "Allow",
+      "Action": "s3:ListBucketVersions",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007"
+        },
+        "StringLike": {
+          "s3:prefix": [
+            "dispatch/pull-install-intents/*.json",
+            "observability/host-agent/bakata-sbx-c8-sandbox/claims/*.json"
+          ]
+        },
+        "NumericEquals": {
+          "s3:max-keys": "1"
+        },
+        "Null": {
+          "s3:delimiter": "true"
+        }
+      }
+    },
+    {
+      "Sid": "ReadSandboxInstallVersionPair",
+      "Effect": "Allow",
+      "Action": "s3:ListBucketVersions",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007",
+          "s3:prefix": [
+            "observability/releases/production/dispatch-latch.json",
+            "observability/host-agent/bakata-sbx-c8-sandbox/slot.json"
+          ]
+        },
+        "NumericEquals": {
+          "s3:max-keys": "2"
+        },
+        "Null": {
+          "s3:delimiter": "true"
+        }
+      }
     }
   ]
 }
