@@ -168,7 +168,8 @@ class RequestTests(unittest.TestCase):
                 before = self.snapshot()
                 code, stdout, stderr = self.run_cli(omit=(name,))
                 self.assertEqual((code, stdout), (2, ""))
-                self.assertIn("required: --" + name, stderr)
+                self.assertIn("one of the arguments --owner-act --emit-owner-act is required"
+                              if name == "owner-act" else "required: --" + name, stderr)
                 self.assertEqual(self.snapshot(), before)
 
     def test_extra_inputs_are_refused(self):
@@ -231,6 +232,95 @@ class RequestTests(unittest.TestCase):
         self.output.write_bytes(b"keep")
         self.refused("output-exists")
 
+    def emit(self, **kwargs):
+        return self.run_cli(omit=("owner-act",), extra=("--emit-owner-act",), **kwargs)
+
+    def emit_refused(self, reason):
+        before = self.snapshot()
+        self.assertEqual(self.emit(), (2, "", f"refused: {reason}\n"))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_emitted_owner_act_round_trips_into_the_same_request(self):
+        import a12_observe_prepare
+
+        operation = fixtures.core(
+            self.plan, kind=hp.RELEASE_INSTALL,
+            claim_before=fixtures.START + a12_observe_prepare.WINDOW)
+        act = hp.build_owner_act(
+            self.plan, operation, owner_sub=fixtures.SUB, approved_at=fixtures.START,
+            authorization=fixtures.center.PROD_AUTHORIZATION)
+        self.path("owner-act").unlink()
+        self.output = self.path("owner-act")
+        before = self.snapshot()
+        self.assertEqual(self.emit(), (0, "", ""))
+        raw = self.output.read_bytes()
+        self.assertEqual(self.snapshot(), {**before, self.output.name: raw})
+        self.assertEqual(json.loads(raw), act)
+
+        self.output = self.path("request")
+        self.assertEqual(json.loads(self.generate()), {
+            "operation": operation, "approval": hp.build_approval(operation, act),
+            "install_pins": self.pins})
+
+    def test_both_modes_build_the_identical_operation(self):
+        real, built = hp.build_operation, []
+
+        def record(*args, **kwargs):
+            built.append(real(*args, **kwargs))
+            return built[-1]
+
+        self.output = self.path("emitted")
+        with mock.patch.object(hp, "build_operation", side_effect=record):
+            self.assertEqual(self.emit(), (0, "", ""))
+            self.path("owner-act").write_bytes(self.output.read_bytes())
+            self.output = self.path("request")
+            self.generate()
+        self.assertEqual(len(built), 2)
+        self.assertEqual(built[0], built[1])
+
+    def test_owner_act_is_deterministic_and_create_only(self):
+        self.output = self.path("first")
+        self.assertEqual(self.emit(), (0, "", ""))
+        first = self.output.read_bytes()
+        self.output = self.path("second")
+        self.assertEqual(self.emit(now=fixtures.START - dt.timedelta(hours=1)), (0, "", ""))
+        self.assertEqual(self.output.read_bytes(), first)
+        self.output.write_bytes(b"keep")
+        self.emit_refused("output-exists")
+
+    def test_owner_act_refusals(self):
+        for name, row, reason in (
+            ("plan", fixtures.plan(artifact_id=12), "install-latch-correlation-mismatch"),
+            ("install-pins", dict(self.pins, latch_nonce="7" * 64),
+             "install-latch-pin-mismatch"),
+            ("identity", dict(self.identity, operation_id="bad"), "invalid-operation-id"),
+            ("identity", dict(self.identity, owner_sub="bad"), "invalid-owner"),
+            ("identity", dict(self.identity, authorization="other"),
+             "authorization-required"),
+            ("identity", dict(self.identity, approved_at=self.identity["not_before"]),
+             "invalid-operation-identity"),
+            ("identity", dict(self.identity, not_before="soon"), "invalid-time"),
+        ):
+            original = self.path(name).read_bytes()
+            self.write(name, row)
+            with self.subTest(reason=reason):
+                self.emit_refused(reason)
+            self.path(name).write_bytes(original)
+        os.environ.pop(hp.TARGET_ENV)
+        self.emit_refused("sandbox-target-required")
+
+    def test_owner_act_for_an_expired_window_is_refused(self):
+        before = self.snapshot()
+        self.assertEqual(self.emit(now=fixtures.START + dt.timedelta(minutes=15)),
+                         (2, "", "refused: operation-window-not-open-now\n"))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_owner_act_and_emit_mode_are_mutually_exclusive(self):
+        code, stdout, stderr = self.run_cli(extra=("--emit-owner-act",))
+        self.assertEqual((code, stdout), (2, ""))
+        self.assertIn("not allowed with argument", stderr)
+        self.assertFalse(self.output.exists())
+
     def test_never_signs_or_touches_the_network(self):
         forbidden = AssertionError("must stay offline and must not sign")
         checks = [self.start(mock.patch.object(obj, name, side_effect=forbidden))
@@ -241,6 +331,9 @@ class RequestTests(unittest.TestCase):
                       (signer, "build_signed_approval"), (signer, "unlock_custody"),
                       (signer.key_ceremony, "open_custody"))]
         self.assertNotIn(b"signature", self.generate())
+        self.output = self.path("emitted")
+        self.assertEqual(self.emit(), (0, "", ""))
+        self.assertNotIn(b"signature", self.output.read_bytes())
         for check in checks:
             check.assert_not_called()
 
