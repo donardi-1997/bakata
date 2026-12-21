@@ -122,11 +122,13 @@ jobs:
           python3 /opt/bakata-host-agent/scripts/bakata_hostagent_package.py install \
             --artifact "\$ARTIFACT" --destdir "\$DESTDIR" --verify-units --activate-link
           systemctl daemon-reload
+          # The units need the broker before they start (rehearsed 2026-12-21).
+          systemctl start bakata-host-agent-sts-broker.socket
           systemctl restart bakata-host-agent-signal@sandbox.path \
-            bakata-host-agent-poller@sandbox.service bakata-host-agent-sts-broker.socket
+            bakata-host-agent-poller@sandbox.service
           sleep 3
-          systemctl is-active bakata-host-agent-signal@sandbox.path \
-            bakata-host-agent-poller@sandbox.service bakata-host-agent-sts-broker.socket
+          systemctl is-active bakata-host-agent-sts-broker.socket \
+            bakata-host-agent-signal@sandbox.path bakata-host-agent-poller@sandbox.service
           REMOTE
       - name: Roll back on failure
         if: failure()
