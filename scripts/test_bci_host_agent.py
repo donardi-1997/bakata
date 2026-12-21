@@ -30,6 +30,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "infra/host-agent"))
 
 import bakata_candidate_runtime_layer as layer  # noqa: E402
+import bakata_prod_upstream as pins  # noqa: E402
 import bakata_ops_ssm as ssm  # noqa: E402
 import bakata_prod_release_executor as prod_executor  # noqa: E402
 import bakata_ops_targets as targets  # noqa: E402
@@ -456,7 +457,7 @@ def composite_files():
 def composite_manifest(files, *, sha=SHA, bpr=BPR_DIGEST, aux=None):
     return {"schema": COMPOSITE_SCHEMA, "source_commit": sha,
             "bpr_artifact_sha256": bpr,
-            "auxiliary_manifest_sha256": aux or "5e626be625991b35e6092e53788282e06eebc9420e23dacdabba13ebbd03c48b",
+            "auxiliary_manifest_sha256": aux or pins.AUXILIARY_MANIFEST_SHA256,
             "files": [{"path": name, "bytes": len(data),
                        "sha256": hashlib.sha256(data).hexdigest()}
                       for name, data in sorted(files.items())]}

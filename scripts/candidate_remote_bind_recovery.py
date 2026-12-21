@@ -30,11 +30,12 @@ def recover(root, artifact, assets):
     artifact = Path(artifact).absolute()
     if artifact.is_symlink() or artifact.resolve(strict=True) != artifact:
         raise ValueError("unsafe artifact path")
-    _, files = read_verified(artifact, runtime.BPR, runtime.COMMIT)
+    _, files = read_verified(artifact, runtime.RECOVERY_CANDIDATE[1],
+                             runtime.RECOVERY_CANDIDATE[0])
     manifest_path = assets / "auxiliary-manifest.json"
     if manifest_path.is_symlink() or not manifest_path.is_file() or manifest_path.stat().st_size > 262144:
         raise ValueError("unsafe auxiliary manifest")
-    if hashlib.sha256(manifest_path.read_bytes()).hexdigest() != runtime.AUX:
+    if hashlib.sha256(manifest_path.read_bytes()).hexdigest() != runtime.AUXILIARY_MANIFEST_SHA256:
         raise ValueError("auxiliary manifest mismatch")
     files = dict(files)
     for name, expected in runtime.FONTS.items():

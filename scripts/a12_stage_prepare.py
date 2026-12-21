@@ -42,6 +42,7 @@ for _folder in ("infra/ops-control", "infra/host-agent", "services/intelligence"
 
 from intelligence import composite_runtime as composite
 import bakata_candidate_runtime_layer as auxiliary
+import bakata_prod_upstream as upstream_pins
 import bpr_provenance as bpr
 import bpr_qa_artifact as first_party
 import host_agent_envelope as envelope
@@ -145,7 +146,7 @@ def _render(hp, plan, fixture_path, font_dir):
     manifest = composite.canonical(composite._valid({
         "schema": composite.SCHEMA, "source_commit": sha,
         "bpr_artifact_sha256": receipt["github_artifact_sha256"],
-        "auxiliary_manifest_sha256": auxiliary.AUX,
+        "auxiliary_manifest_sha256": upstream_pins.AUXILIARY_MANIFEST_SHA256,
         "files": [{"path": name, "bytes": len(data), "sha256": _sha(data)}
                   for name, data in sorted(files.items())],
     }))

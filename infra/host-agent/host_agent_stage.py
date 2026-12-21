@@ -242,12 +242,9 @@ def _composite():
     return _valid, canonical
 
 
-# The reviewed pin of the historical-fonts auxiliary manifest. The release
-# builder takes it as an input; the Host verifies the release against it.
-AUXILIARY_MANIFEST_SHA256 = "5e626be625991b35e6092e53788282e06eebc9420e23dacdabba13ebbd03c48b"
-
-
 def _auxiliary_pin():
+    """The reviewed auxiliary pin, shared with the release builder's callers."""
+    from bakata_prod_upstream import AUXILIARY_MANIFEST_SHA256
     return AUXILIARY_MANIFEST_SHA256
 
 

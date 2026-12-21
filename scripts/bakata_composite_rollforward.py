@@ -11,7 +11,8 @@ import json
 from pathlib import Path
 import re
 
-from bakata_candidate_runtime_layer import AUX, FONTS, MP_PATH, verify_runtime_release
+from bakata_candidate_runtime_layer import FONTS, MP_PATH, verify_runtime_release
+from bakata_prod_upstream import AUXILIARY_MANIFEST_SHA256 as AUX
 from bakata_release_mounts import _root
 from bpr_qa_artifact import allowed, canonical, read_verified
 from build_technical_window_release import write_release

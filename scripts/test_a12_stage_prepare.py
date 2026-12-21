@@ -119,10 +119,14 @@ class StagePrepareTests(unittest.TestCase):
         self.font_dir.mkdir()
         fonts = {"test.woff2": digest(b"reviewed font fixture")}
         (self.font_dir / "test.woff2").write_bytes(b"reviewed font fixture")
-        for name, value in (("FONTS", fonts), ("AUX", digest(b"reviewed auxiliary fixture"))):
-            override = patch.object(layer, name, value)
-            override.start()
-            self.addCleanup(override.stop)
+        override = patch.object(layer, "FONTS", fonts)
+        override.start()
+        self.addCleanup(override.stop)
+        import bakata_prod_upstream as pins
+        override = patch.object(pins, "AUXILIARY_MANIFEST_SHA256",
+                                digest(b"reviewed auxiliary fixture"))
+        override.start()
+        self.addCleanup(override.stop)
         self.identity = dump(self.root / "identity.json", {
             "operation_id": "1" * 64, "nonce": "2" * 64,
             "host_epoch": 1, "sequence": 1, "owner_sub": channel.OWNER,
