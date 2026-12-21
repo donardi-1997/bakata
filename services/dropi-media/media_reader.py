@@ -38,7 +38,9 @@ class PinnedHTTPS(http.client.HTTPSConnection):
             raw.close()
             raise
 
-FETCH_SECONDS = 20
+# The worker unit is capped at 15 s (RuntimeMaxSec) and WordPress waits
+# 12 s for the header: the whole failover must fit well inside both.
+FETCH_SECONDS = 10
 
 def _download(conn, path):
     conn.request("GET",path,headers={"Accept":"image/jpeg,image/png,image/webp","Accept-Encoding":"identity","User-Agent":"Bakata-Media/1.0"})

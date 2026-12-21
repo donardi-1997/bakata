@@ -45,6 +45,13 @@ class MediaReaderTests(unittest.TestCase):
                 reader.fetch(f"https://{reader.HOST}/image.jpg")
         self.assertEqual(connect.call_count, 1)
 
+    def test_the_fetch_budget_fits_the_unit_runtime(self):
+        unit = Path(__file__).with_name("bakata-dropi-media@.service").read_text(encoding="utf-8")
+        limit = int(next(line.split("=", 1)[1] for line in unit.splitlines()
+                         if line.startswith("RuntimeMaxSec=")))
+        self.assertLess(reader.FETCH_SECONDS, limit)
+        self.assertLessEqual(reader.FETCH_SECONDS, 10)
+
 
 if __name__ == "__main__":
     unittest.main()
