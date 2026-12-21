@@ -1182,6 +1182,7 @@ class InstallSegmentEnv(StageSegmentEnv):
         self.install_pending_polls = 0
         self.grant_instructions = 2
         self.fail_grant_payload = False
+        self.install_journal_override = None
 
     def local(self, argv, *, interactive=False, check=True):
         script = argv[1]
@@ -1195,7 +1196,10 @@ class InstallSegmentEnv(StageSegmentEnv):
                 document = {"authorization": "act", "claim_before": "later"}
             else:
                 identity = json.loads(Path(arg("--identity")).read_bytes())
-                document = {"operation": dict(identity, type="release.install")}
+                claim_before = (dt.datetime.fromisoformat(identity["not_before"])
+                                + dt.timedelta(minutes=14, seconds=30)).isoformat()
+                document = {"operation": dict(identity, type="release.install",
+                                              claim_before=claim_before)}
             Path(arg("--output")).write_text(json.dumps(document))
             return ""
         if script == "scripts/sandbox_grant_prepare.py":
@@ -1239,6 +1243,8 @@ class InstallSegmentEnv(StageSegmentEnv):
             operation = self.deliveries[-1]
             if "--since" in script:
                 self.events.append(("await", "install", operation["sequence"]))
+            if self.install_journal_override is not None and "--since" not in script:
+                return self.install_journal_override
             if self.install_pending_polls:
                 self.install_pending_polls -= 1
                 return json.dumps({"pending": True}) + "\n"
@@ -1383,13 +1389,34 @@ class InstallSegmentTests(unittest.TestCase):
 
     def test_install_unit_that_never_starts_is_a_failure_with_its_journal(self):
         self.env.install_start_state = "failed"
+        self.env.install_journal_override = json.dumps(
+            {"state": "blocked", "reason": "credentials-unavailable"})
         self.assertEqual(self.main(), 2)
         marks = self.marks()
         self.assert_stop_output(marks, "install-start: install-unit-not-active")
         self.assertEqual(marks["INSTALL_STARTED"]["value"]["unit"], "failed")
-        self.assertIn("INSTALL_OUTCOME", marks)
-        self.assertTrue((self.evidence / "install-journal.txt").is_file())
+        # An unbound row is kept in the journal but never attributed to the attempt.
+        self.assertIsNone(marks["INSTALL_OUTCOME"]["value"]["outcome"]["state"])
+        self.assertIn("credentials-unavailable",
+                      (self.evidence / "install-journal.txt").read_text())
         self.assertNotIn(("await", "install", 25), self.env.events)
+        self.assertIn("T_RESTORE_VERIFIED", marks)
+
+    def test_finished_oneshot_is_judged_by_its_bound_journal_not_the_probe(self):
+        self.env.install_start_state = "inactive"
+        self.assertEqual(self.main(), 0, self.stdout.getvalue().splitlines()[-3:])
+        marks = self.marks()
+        self.assertEqual(marks["INSTALL_OUTCOME"]["value"]["outcome"]["state"], "succeeded")
+        self.assertTrue(marks["INSTALL_OUTCOME"]["value"]["outcome"]["receipt"])
+        self.assertIn(("install-stop", 3), self.env.events)
+
+    def test_prompt_is_never_opened_inside_the_margin(self):
+        with mock.patch.object(run, "INSTALL_PROMPT_MARGIN", 10 ** 6):
+            self.assertEqual(self.main(), 2)
+        marks = self.marks()
+        self.assert_stop_output(marks, "install-sign: install-window-expiring")
+        self.assertNotIn("INSTALL_SIGNED", marks)
+        self.assertEqual([e[1] for e in self.env.events if e[0] == "sign"], [23, 24])
         self.assertIn("T_RESTORE_VERIFIED", marks)
 
     def test_install_wait_outlives_the_executor_claim_wait(self):

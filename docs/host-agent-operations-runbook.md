@@ -901,6 +901,32 @@ journal (succeeded, executed, recibo) y verifica que la unit queda inactiva.
 La verificación del recibo/ledger en S3 es posterior y manual. No acredita
 A12-4 por sí solo.
 
+Checklist manual posterior a la ventana (el runner NO la ejecuta; sin todos los
+puntos A12-4 no se acredita):
+
+1. Journal del install (`install-journal.txt`): la fila está ligada por
+   `operation_id` y `sequence`, con `state: succeeded`, `executed: true` y recibo.
+2. Recibo en S3: localizar la version citada por el journal (o por
+   `s3-versions.json`) y comparar su contenido con la operación y el slot.
+3. Latch: leer el objeto final y comprobar la fase posterior al install
+   (`send-intent` -> estado final) y que no quede una reserva colgada.
+4. Slot: `slot.json` final en `bakata-sbx-c8-storage` (la version del install,
+   no una nueva entrega `idle`).
+5. Pointer y health del host: puntero de `/var/lib/bakata/production` a la
+   release instalada y `/var/lib/bakata/status/host-evidence.json` sano.
+6. Ledger del host: sin entradas a medias para la correlación del install.
+
+Riesgos abiertos para la ventana en vivo (señalados por la revisión
+independiente; no resueltos por este segmento):
+- La sesión acotada del broker dura 900 s (`host_agent_sts_broker.py`
+  `DURATION_SECONDS = 900`), menos que el `TimeoutStartSec=40min` de la unit:
+  un install que termine después puede cambiar la release y no sellar su recibo.
+- Un prompt interactivo (aprobación o grant) puede quedar esperando mientras
+  SSM está enmascarado; el runner ahora se niega a abrir uno con menos de 120 s
+  de ventana, pero no puede acotar un prompt ya abierto.
+- Tras un `INSTALL_INTERRUPTED`, una corrida nueva publica `idle` al inicio:
+  reconciliar latch y slot antes de volver a publicar.
+
 ## 4. Gaps abiertos (no resueltos por este incremento)
 
 1. Modo `poll-signal` del poller: **implementado offline**

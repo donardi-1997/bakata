@@ -47,6 +47,7 @@ FLOW_OFFSET = 1171            # seconds after T_MASK (reference of the plan)
 SIGN_OFFSET = 1100            # window start: signature allowed from here
 CLAIM_WAIT = 600
 INSTALL_WAIT = 2700  # the install unit is oneshot with TimeoutStartSec=40min
+INSTALL_PROMPT_MARGIN = 120  # never open an interactive prompt this close to claim_before
 # The role-token event is requested by the agent's periodic credential refresh
 # (measured 30 min on 2026-12-20, obs14); a restart with cached credentials emits
 # none. The pre window must cross that cycle by a bounded margin.
@@ -409,6 +410,11 @@ def install_identity(registry, not_before, sequence):
     for name in ("approved_at", "claim_before"):
         row.pop(name)
     return row
+
+
+def window_remaining(operation, now):
+    """Seconds left before the dispatcher rejects a publication of this operation."""
+    return (dt.datetime.fromisoformat(operation["claim_before"]) - now).total_seconds()
 
 
 def poller_outcomes(journal):
@@ -868,7 +874,12 @@ class Window:
             phase = "grant"
             if set(roles) != set(INSTALL_GRANT_ROLES) or len(instructions) != 2:
                 raise Stop("install-grant-roles-unexpected")
+            def guard_prompt():
+                if window_remaining(operation, env.now()) < INSTALL_PROMPT_MARGIN:
+                    raise Stop("install-window-expiring")
+
             phase = "sign"
+            guard_prompt()
             print(f"\a=== ACTION REQUIRED NOW: confirm and sign INSTALL (sequence {sequence}) ===")
             sign(request, signed)
             self.mark("INSTALL_SIGNED", {**binding, "file": signed.name})
@@ -877,6 +888,7 @@ class Window:
                 phase = f"grant-{role}"
                 argv = roles[role]
                 output = evidence / f"install-grant-{role}.json"
+                guard_prompt()
                 print(f"\a=== ACTION REQUIRED NOW: sign the INSTALL grant row ({role}) ===")
                 env.local([sys.executable, INSTALL_GRANT_SIGN,
                            "--custody", (self.install_config["verifier_custody"]
@@ -917,14 +929,24 @@ class Window:
             unit_state = started.splitlines()[-1:] or ["unknown"]
             self.mark("INSTALL_STARTED", {**binding, "unit": unit_state[-1]})
             if unit_state not in (["active"], ["activating"]):
+                # The oneshot may have finished before the probe: its journal,
+                # matched by the full binding, decides, never the last row.
                 journal = env.host(f"journalctl -u {INSTALL_UNIT} --no-pager "
                                    "-o short-iso | tail -n 80", check=False)
                 (evidence / "install-journal.txt").write_text(journal, encoding="utf-8")
+                rows = [row for line in journal.splitlines() for row in _json_lines(line)
+                        if "state" in row and all(row.get(name) == value
+                                                 for name, value in binding.items())]
+                row = rows[-1] if rows else {}
+                outcome = {"state": row.get("state"), "reason": row.get("reason"),
+                           "executed": row.get("executed"),
+                           "receipt": bool(row.get("receipt")), "sequence": row.get("sequence")}
                 self.mark("INSTALL_OUTCOME", {
                     **binding, "executor_finished_after_flow": False,
-                    "journal_lines": len(journal.splitlines()),
-                    "outcome": executor_outcome(journal)})
-                raise Stop("install-unit-not-active")
+                    "journal_lines": len(journal.splitlines()), "outcome": outcome})
+                if not (outcome["state"] == "succeeded" and outcome["executed"] is True
+                        and outcome["receipt"]):
+                    raise Stop("install-unit-not-active")
             phase = "outcome"
             self.await_host(since=since, label="INSTALL", binding=binding)
             phase = "stop"
@@ -1020,9 +1042,17 @@ class Window:
                 done = "Deactivated successfully" in journal or "Failed with result" in journal
             if done:
                 break
+            if label == "INSTALL" and "Failed with result" in journal:
+                break
             env.sleep(10)
         journal_file = "executor-journal.txt" if label is None else f"{label.lower()}-journal.txt"
         (env.evidence / journal_file).write_text(journal, encoding="utf-8")
+        if label == "INSTALL" and not done:
+            # Recorded before any further read can fail: stopping the unit in
+            # the cleanup does not reconcile a possibly applied install.
+            self.mark("INSTALL_INTERRUPTED", {
+                "unit": env.host(f"systemctl is-active {INSTALL_UNIT}; true").strip(),
+                "action": "Reconcile the install latch and slot before any next publish."})
         outcome = executor_outcome(journal if binding is None else matched)
         value = {"executor_finished_after_flow": done,
                  "journal_lines": len(journal.splitlines()), "outcome": outcome}
@@ -1036,10 +1066,6 @@ class Window:
              "observability/host-agent/bakata-sbx-c8-sandbox/", "--query",
              "Versions[].[Key,VersionId,LastModified,Size]", "--output", "json"])
         (env.evidence / "s3-versions.json").write_text(versions, encoding="utf-8")
-        if label == "INSTALL" and not done:
-            self.mark("INSTALL_INTERRUPTED", {
-                "unit": env.host(f"systemctl is-active {INSTALL_UNIT}; true").strip(),
-                "action": "Reconcile the install latch and slot before any next publish."})
         if unit_failed:
             raise Stop("executor-unit-failed")
         if label == "STAGE" and not done and stage_retry_seen:
