@@ -24,6 +24,8 @@ DOCS = ROOT / "infra" / "iam" / "sandbox-c8"
 ACCOUNT = "765761474007"
 BUCKET = "bakata-sbx-c8-storage"
 BUCKET_ARN = "arn:aws:s3:::" + BUCKET
+EXECUTOR_ROLE = "bakata-sbx-c8-executor"
+EXECUTOR_ADDENDUM = "sandbox-executor-latch-addendum"
 SANDBOX_TARGET = {
     "account": ACCOUNT,
     "approval_publisher_role_name": "bakata-sbx-c8-approval",
@@ -239,13 +241,15 @@ def old_world():
         doc = load(name)
         return {"Version": doc["Version"], "Statement": [doc["Statement"][0]]}
 
-    return FakeAws(raw, {
+    world = FakeAws(raw, {
         "bakata-sbx-c8-poller": role(trust("approval-trust.json"), "sandbox-slot-read"),
         "bakata-sbx-c8-executor": role(trust("approval-trust.json"), "sandbox-executor"),
         "bakata-sbx-c8-approval": role(trust("approval-trust.json"), "sandbox-approval"),
         "bakata-sbx-c8-slot-writer": role(trust("slot-writer-trust.json"),
                                           "sandbox-slot-writer"),
     })
+    world.roles[EXECUTOR_ROLE]["policies"][EXECUTOR_ADDENDUM] = old_policy("old-latch.json")
+    return world
 
 
 def run_tool(argv, aws=None):
@@ -349,6 +353,25 @@ class CodeKeysAgainstPolicies(KeyFixture):
                                   dict(CREATE, **{"s3:if-match": '"e"'})))
         for kind in ("slot", "claim", "receipt", "artifact"):
             self.assertFalse(self.can("approval", "s3:PutObject", k[kind], CREATE), kind)
+
+    def test_approval_publisher_lists_versions_only_for_one_approval_key(self):
+        key = self.keys["approval"]
+        action = "s3:ListBucketVersions"
+        exact = {"s3:prefix": key, "s3:max-keys": "1"}
+        self.assertTrue(self.can("approval", action, ctx=exact))
+        for changes in ({"s3:prefix": None}, {"s3:prefix": ""},
+                        {"s3:prefix": key.rsplit("/", 1)[0] + "/"},
+                        {"s3:prefix": key[:-6] + ".json"},
+                        {"s3:prefix": key + ".bak"}, {"s3:prefix": self.keys["claim"]},
+                        {"s3:max-keys": "2"}, {"s3:max-keys": None},
+                        {"s3:delimiter": "/"}, {"s3:ResourceAccount": "0" * 12}):
+            with self.subTest(changes=changes):
+                self.assertFalse(self.can("approval", action, ctx=dict(exact, **changes)))
+        self.assertFalse(self.can("approval", "s3:ListBucket", ctx=exact))
+        self.assertFalse(self.can("slot-writer", action, ctx=exact))
+        self.assertFalse(evaluate(self.policies["approval"], self.bucket,
+                                  role_arn("bakata-sbx-c8-approval"), action,
+                                  "arn:aws:s3:::bakata-prod-test", exact))
 
     def test_slot_writer_preserves_slot_and_artifact_publication(self):
         k = self.keys
@@ -669,7 +692,7 @@ class ToolBehaviour(unittest.TestCase):
         code, out, err = run_tool(self.apply_args())
         self.assertEqual(code, 0, err)
         self.assertIn("put-bucket-policy", out)
-        self.assertEqual(out.count("put-role-policy"), 4)
+        self.assertEqual(out.count("put-role-policy"), 5)
         self.assertEqual(out.count("update-assume-role-policy"), 2)
         self.assertIn("dry-run", out)
         self.assertLess(out.index("put-bucket-policy"), out.index("put-role-policy"))
@@ -682,13 +705,23 @@ class ToolBehaviour(unittest.TestCase):
         self.assertEqual(code, 0, out + err)
         order = [next(w for w in c if w.startswith(("put-", "update-")))
                  for c in self.world.mutating()]
-        self.assertEqual(order, ["put-bucket-policy"] + ["put-role-policy"] * 4
+        self.assertEqual(order, ["put-bucket-policy"] + ["put-role-policy"] * 5
                          + ["update-assume-role-policy"] * 2)
+        policy_names = [call[call.index("--policy-name") + 1]
+                        for call in self.world.mutating() if "put-role-policy" in call]
+        self.assertEqual(policy_names, ["sandbox-slot-read", "sandbox-executor",
+                                       EXECUTOR_ADDENDUM, "sandbox-approval",
+                                       "sandbox-slot-writer"])
         self.assertEqual(json.loads(self.world.bucket_raw), load("bucket-policy.json"))
-        for role, doc in (("poller", "poller"), ("executor", "executor"),
-                          ("approval", "approval"), ("slot-writer", "slot-writer")):
+        for role in ("poller", "approval", "slot-writer"):
             state = self.world.roles["bakata-sbx-c8-" + role]
-            self.assertEqual(list(state["policies"].values()), [load(doc + ".json")])
+            self.assertEqual(list(state["policies"].values()), [load(role + ".json")])
+        self.assertEqual(self.world.roles[EXECUTOR_ROLE]["policies"], {
+            "sandbox-executor": load("executor.json"),
+            EXECUTOR_ADDENDUM: load("executor-latch-addendum.json")})
+        self.assertEqual([call[call.index("--policy-name") + 1] for call in self.world.calls
+                          if "get-role-policy" in call and EXECUTOR_ROLE in call],
+                         ["sandbox-executor", EXECUTOR_ADDENDUM])
         self.assertEqual(self.world.roles["bakata-sbx-c8-slot-writer"]["trust"],
                          load("slot-writer-trust.json"))
         self.assertIn("verified", out)
@@ -710,6 +743,8 @@ class ToolBehaviour(unittest.TestCase):
                                   self.world)
         self.assertEqual(code, 0, err)
         self.assertNotEqual(self.world.bucket_raw, original_bucket, "dry-run must not mutate")
+        self.assertLess(out.index("--policy-name " + EXECUTOR_ADDENDUM),
+                        out.index("--policy-name sandbox-executor "))
         code, out, err = run_tool(["revert", "--snapshot-dir", self.snap, "--confirm", BUCKET,
                                    "--execute"], self.world)
         self.assertEqual(code, 0, out + err)
@@ -765,12 +800,32 @@ class ToolBehaviour(unittest.TestCase):
             self.assertNotEqual(code, 0, poison)
             self.assertFalse(self.world.mutating(), poison)
 
+    def test_plan_validates_addendum_against_production_arns(self):
+        bad = Path(self.tmp.name) / "docs"
+        bad.mkdir()
+        for name in DocumentHygiene.NAMES:
+            (bad / name).write_text((DOCS / name).read_text(encoding="utf-8"), encoding="utf-8")
+        addendum = bad / "executor-latch-addendum.json"
+        addendum.write_text(addendum.read_text(encoding="utf-8").replace(
+            BUCKET_ARN, "arn:aws:s3:::bakata-prod-test", 1), encoding="utf-8")
+        self.assertEqual(run_tool(["plan", "--docs-dir", str(bad)]), (
+            2, "", "error: executor-latch-addendum.json references production ('bakata-prod')\n"))
+
     def test_plan_is_offline_and_summarises_changes_and_the_trust_choice(self):
         self.take_snapshot()
+        self.assertEqual(sorted(call[call.index("--policy-name") + 1] for call in self.world.calls
+                                if "get-role-policy" in call and EXECUTOR_ROLE in call),
+                         ["sandbox-executor", EXECUTOR_ADDENDUM])
         before = len(self.world.calls)
         code, out, err = run_tool(["plan", "--current-dir", self.snap])
         self.assertEqual(code, 0, err)
+        self.assertEqual(err, "")
         self.assertEqual(len(self.world.calls), before)
+        self.assertIn(
+            "== role bakata-sbx-c8-executor inline policy sandbox-executor-latch-addendum"
+            " (put-role-policy overwrite)\n  added:   CasPullLatch, ReadPullLatch"
+            "\n  removed: Old\n  changed: -\n", out)
+        self.assertNotIn("PROBLEM:", out)
         for needle in ("bucket policy", "DenyHostAgentSlotOverwrite", "DenyUnconditionalClaimReceiptWrite",
                        "poller", "executor", "approval", "slot-writer", "sts:RoleSessionName",
                        "AWSReservedSSO_CodexAdmin_417a2623f73c16e0"):
@@ -778,6 +833,55 @@ class ToolBehaviour(unittest.TestCase):
         code, out, _ = run_tool(["plan"])
         self.assertEqual(code, 0)
         self.assertIn("sts:RoleSessionName", out)
+        self.assertIn(EXECUTOR_ADDENDUM, out)
+
+    def test_apply_refuses_snapshot_without_executor_addendum(self):
+        del self.world.roles[EXECUTOR_ROLE]["policies"][EXECUTOR_ADDENDUM]
+        self.take_snapshot()
+        before = len(self.world.calls)
+        state = json.dumps((self.world.bucket_raw, self.world.roles), sort_keys=True)
+        message = "executor snapshot lacks inline policy " + EXECUTOR_ADDENDUM
+        self.assertEqual(run_tool(self.apply_args(), self.world), (
+            2, "REFUSED: " + message + "\n",
+            "error: sync infra/iam/sandbox-c8 with the snapshot, re-review, retry\n"))
+        code, out, err = run_tool(["plan", "--current-dir", self.snap], self.world)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("  PROBLEM: " + message + "\n", out)
+        self.assertEqual(len(self.world.calls), before)
+        self.assertEqual(json.dumps((self.world.bucket_raw, self.world.roles), sort_keys=True),
+                         state)
+
+    def assert_apply_refused_without_writes(self):
+        root = Path(self.snap)
+        before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        self.world.calls.clear()
+        code, out, err = run_tool(self.apply_args("--execute"), self.world)
+        self.assertEqual(code, 2, out + err)
+        self.assertFalse(self.world.calls)
+        self.assertEqual({p: p.read_bytes() for p in root.rglob("*") if p.is_file()}, before)
+
+    def test_apply_refuses_executor_addendum_not_backed_by_snapshot(self):
+        self.take_snapshot()
+        root = Path(self.snap)
+        path = root / tool.MANIFEST
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        rel = manifest["roles"]["executor"]["policies"][EXECUTOR_ADDENDUM]
+        del manifest["sha256"][rel]
+        (root / rel).unlink()
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        self.assert_apply_refused_without_writes()
+
+    def test_apply_refuses_unindexed_bucket_policy_or_trust(self):
+        self.take_snapshot()
+        path = Path(self.snap) / tool.MANIFEST
+        original = path.read_text(encoding="utf-8")
+        manifest = json.loads(original)
+        for rel in (manifest["bucket_policy"], manifest["roles"]["approval"]["trust"]):
+            with self.subTest(rel=rel):
+                changed = json.loads(original)
+                del changed["sha256"][rel]
+                path.write_text(json.dumps(changed), encoding="utf-8")
+                self.assert_apply_refused_without_writes()
 
     def test_every_command_targets_only_sandbox_names(self):
         self.take_snapshot()

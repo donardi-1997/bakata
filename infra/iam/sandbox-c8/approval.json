@@ -16,6 +16,26 @@
       }
     },
     {
+      "Sid": "ProveHostPullApprovalAbsence",
+      "Effect": "Allow",
+      "Action": "s3:ListBucketVersions",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007"
+        },
+        "StringLike": {
+          "s3:prefix": "observability/host-agent/bakata-sbx-c8-sandbox/approvals/????????????????????????????????????????????????????????????????.json"
+        },
+        "NumericEquals": {
+          "s3:max-keys": "1"
+        },
+        "Null": {
+          "s3:delimiter": "true"
+        }
+      }
+    },
+    {
       "Sid": "CreateHostPullApproval",
       "Effect": "Allow",
       "Action": "s3:PutObject",

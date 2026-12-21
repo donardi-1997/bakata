@@ -11,9 +11,11 @@ Subcommands
   plan      offline; validates the documents and, given ``--current-dir`` (a
             snapshot), summarises what each one changes.
   snapshot  read-only aws calls; writes the current bucket policy, role inline
-            policies and trusts into a NEW directory outside Git (``--out``).
+            policies (including both executor policies when present) and trusts
+            into a NEW directory outside Git (``--out``).
   apply     needs ``--snapshot-dir`` and ``--confirm <bucket>``; dry-run (prints
-            every aws command) unless ``--execute``.
+            every aws command) unless ``--execute``. The snapshot must contain
+            the executor base policy and ``sandbox-executor-latch-addendum``.
   revert    restores exactly the snapshot; same dry-run / ``--execute`` rule.
 
 Apply order (and why): (1) bucket policy first, so the new-prefix guards exist
@@ -21,7 +23,8 @@ before any identity can touch the new prefix, and the policy is a single atomic
 replacement that keeps the four generic guards (nothing is ever unguarded, and
 no read is denied: the guards only deny writes/deletes/insecure transport);
 (2) role inline policies (each ``put-role-policy`` overwrite is atomic and keeps
-the existing policy name); (3) trusts last, because they are additive (the broker
+the existing policy name; executor base first, then its latch addendum);
+(3) trusts last, because they are additive (the broker
 statement is preserved) and nothing depends on them. Revert runs the exact
 reverse: trusts, role policies, bucket policy last.
 
@@ -54,7 +57,9 @@ ROLES = {"poller": "bakata-sbx-c8-poller", "executor": "bakata-sbx-c8-executor",
 APPLY_ROLE_ORDER = ("poller", "executor", "approval", "slot-writer")
 TRUST_ROLES = ("approval", "slot-writer")
 KNOWN_POLICY_NAMES = {"poller": "sandbox-slot-read", "slot-writer": "sandbox-slot-writer"}
-POLICY_FILES = {role: role + ".json" for role in ROLES}
+EXECUTOR_ADDENDUM_KEY = "executor-latch-addendum"
+EXECUTOR_ADDENDUM_NAME = "sandbox-executor-latch-addendum"
+POLICY_FILES = {key: key + ".json" for key in (*ROLES, EXECUTOR_ADDENDUM_KEY)}
 TRUST_FILES = {role: role + "-trust.json" for role in TRUST_ROLES}
 BUCKET_FILE = "bucket-policy.json"
 GENERIC_SIDS = ("DenyForeignAccountWriters", "DenyInsecureTransport",
@@ -129,7 +134,7 @@ def load_docs(docs_dir):
     docs_dir = Path(docs_dir)
     docs = {"bucket": None, "policies": {}, "trusts": {}}
     plan = [("bucket", None, BUCKET_FILE)]
-    plan += [("policies", role, POLICY_FILES[role]) for role in ROLES]
+    plan += [("policies", key, name) for key, name in POLICY_FILES.items()]
     plan += [("trusts", role, TRUST_FILES[role]) for role in TRUST_ROLES]
     for kind, role, name in plan:
         try:
@@ -270,6 +275,12 @@ def load_snapshot(directory):
                 raise ToolError("snapshot file changed since it was taken: " + rel)
         except OSError:
             raise ToolError("snapshot file missing: " + rel) from None
+    referenced = [manifest["bucket_policy"]]
+    for entry in manifest["roles"].values():
+        referenced += [entry["trust"], *entry["policies"].values()]
+    for rel in referenced:
+        if rel not in manifest["sha256"]:
+            raise ToolError("snapshot file not indexed: " + rel)
     snap = {"root": root, "manifest": manifest, "roles": {}}
     snap["bucket_path"] = root / manifest["bucket_policy"]
     snap["bucket"] = parse_json(snap["bucket_path"].read_text(encoding="utf-8"), "bucket policy")
@@ -298,14 +309,32 @@ def diff(old, new):
             sorted(k for k in set(old) & set(new) if canon(old[k]) != canon(new[k])))
 
 
-def policy_name(role, snap_role):
+def base_policy_names(role, snap_role):
     names = sorted(snap_role["policies"])
+    if role == "executor" and EXECUTOR_ADDENDUM_NAME in names:
+        names.remove(EXECUTOR_ADDENDUM_NAME)
+    return names
+
+
+def policy_name(role, snap_role):
+    if role == "executor" and EXECUTOR_ADDENDUM_NAME not in snap_role["policies"]:
+        raise ToolError("executor snapshot lacks inline policy " + EXECUTOR_ADDENDUM_NAME)
+    names = base_policy_names(role, snap_role)
     if len(names) != 1:
+        if role == "executor":
+            raise ToolError("executor must have exactly one base inline policy, found %s" % names)
         raise ToolError("%s must have exactly one inline policy, found %s" % (role, names))
     if role in KNOWN_POLICY_NAMES and names[0] != KNOWN_POLICY_NAMES[role]:
         raise ToolError("%s inline policy is %r, expected %r"
                         % (role, names[0], KNOWN_POLICY_NAMES[role]))
     return names[0]
+
+
+def policy_overwrites(snap):
+    for role in APPLY_ROLE_ORDER:
+        yield role, role, policy_name(role, snap["roles"][role])
+        if role == "executor":
+            yield role, EXECUTOR_ADDENDUM_KEY, EXECUTOR_ADDENDUM_NAME
 
 
 def invariants(docs, snap):
@@ -346,15 +375,26 @@ def cmd_plan(args, out):
         for label, rows in (("added", added), ("removed", removed), ("changed", changed)):
             print("  %-8s %s" % (label + ":", ", ".join(rows) or "-"), file=out)
 
+    def show_policy(role, key, name, path):
+        old = parse_json(path.read_text(encoding="utf-8"), "policy") if path else None
+        show("role %s inline policy %s (put-role-policy overwrite)" % (ROLES[role], name),
+             old, docs["policies"][key])
+
     show("bucket policy %s" % BUCKET, snap and snap["bucket"], docs["bucket"])
     for role in APPLY_ROLE_ORDER:
         name = KNOWN_POLICY_NAMES.get(role, "<the role's single existing inline policy>")
-        old = None
-        if snap and len(snap["roles"][role]["policies"]) == 1:
-            name, path = next(iter(snap["roles"][role]["policies"].items()))
-            old = parse_json(path.read_text(encoding="utf-8"), "policy")
-        show("role %s inline policy %s (put-role-policy overwrite)" % (ROLES[role], name),
-             old, docs["policies"][role])
+        if role == "executor":
+            name = "<the executor's existing base inline policy>"
+        path = None
+        if snap:
+            names = base_policy_names(role, snap["roles"][role])
+            if len(names) == 1:
+                name = names[0]
+                path = snap["roles"][role]["policies"][name]
+        show_policy(role, role, name, path)
+        if role == "executor":
+            path = snap and snap["roles"][role]["policies"].get(EXECUTOR_ADDENDUM_NAME)
+            show_policy(role, EXECUTOR_ADDENDUM_KEY, EXECUTOR_ADDENDUM_NAME, path)
     for role in TRUST_ROLES:
         show("role %s trust" % ROLES[role], snap and snap["roles"][role]["trust"],
              docs["trusts"][role])
@@ -374,8 +414,8 @@ def cmd_plan(args, out):
             if snap["roles"][role]["attached"]:
                 print("  note: %s has attached managed policies (untouched)" % ROLES[role],
                       file=out)
-    print("== apply order: bucket policy, role policies (poller, executor, approval,"
-          " slot-writer), trusts (approval, slot-writer)", file=out)
+    print("== apply order: bucket policy, role policies (poller, executor base, executor latch"
+          " addendum, approval, slot-writer), trusts (approval, slot-writer)", file=out)
     return 0
 
 
@@ -409,9 +449,9 @@ def cmd_apply(args, aws, out):
         raise ToolError("sync infra/iam/sandbox-c8 with the snapshot, re-review, retry")
     base = Path(args.docs_dir)
     steps = [("bucket policy", aws.put_bucket_policy(base / BUCKET_FILE))]
-    for role in APPLY_ROLE_ORDER:
-        steps.append(("%s policy" % role, aws.put_role_policy(
-            ROLES[role], policy_name(role, snap["roles"][role]), base / POLICY_FILES[role])))
+    for role, key, name in policy_overwrites(snap):
+        steps.append(("%s policy" % key, aws.put_role_policy(
+            ROLES[role], name, base / POLICY_FILES[key])))
     for role in TRUST_ROLES:
         steps.append(("%s trust" % role, aws.update_trust(ROLES[role], base / TRUST_FILES[role])))
     code = run_steps(steps, args.execute, aws.runner, out)
@@ -432,12 +472,11 @@ def verify_applied(docs, snap, aws):
     live = parse_json(aws.read_argv(aws.get_bucket_policy()), "live bucket policy")
     if canon(live) != canon(docs["bucket"]):
         bad.append("bucket policy")
-    for role in APPLY_ROLE_ORDER:
-        name = policy_name(role, snap["roles"][role])
+    for role, key, name in policy_overwrites(snap):
         got = _read_json(aws, "iam", "get-role-policy", "--role-name", ROLES[role],
                          "--policy-name", name, "--query", "PolicyDocument", "--output", "json")
-        if canon(got) != canon(docs["policies"][role]):
-            bad.append(role + " policy")
+        if canon(got) != canon(docs["policies"][key]):
+            bad.append(key + " policy")
     for role in TRUST_ROLES:
         got = _read_json(aws, "iam", "get-role", "--role-name", ROLES[role], "--query",
                          "Role.AssumeRolePolicyDocument", "--output", "json")
@@ -454,8 +493,13 @@ def cmd_revert(args, aws, out):
         steps.append(("%s trust" % role, aws.update_trust(ROLES[role],
                                                            snap["roles"][role]["trust_path"])))
     for role in reversed(APPLY_ROLE_ORDER):
-        for name, path in sorted(snap["roles"][role]["policies"].items()):
-            steps.append(("%s policy" % role, aws.put_role_policy(ROLES[role], name, path)))
+        snap_role = snap["roles"][role]
+        policies = snap_role["policies"]
+        if role == "executor" and EXECUTOR_ADDENDUM_NAME in policies:
+            steps.append((EXECUTOR_ADDENDUM_KEY + " policy", aws.put_role_policy(
+                ROLES[role], EXECUTOR_ADDENDUM_NAME, policies[EXECUTOR_ADDENDUM_NAME])))
+        for name in base_policy_names(role, snap_role):
+            steps.append(("%s policy" % role, aws.put_role_policy(ROLES[role], name, policies[name])))
     steps.append(("bucket policy", aws.put_bucket_policy(snap["bucket_path"])))
     return run_steps(steps, args.execute, aws.runner, out)
 

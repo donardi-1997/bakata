@@ -1337,9 +1337,20 @@ class OwnerApprovalPublisher:
         except Blocked:
             raise
         except Exception as exc:
-            if (version_id is None and body is None
-                    and requests._error_code(exc) == "NoSuchKey"):
-                return None
+            if version_id is None and body is None:
+                code = requests._error_code(exc)
+                if code == "NoSuchKey" and not TARGET.sandbox:
+                    return None
+                if (code in ("NoSuchKey", "AccessDenied")
+                        and TARGET.sandbox and BUCKET != PROD_BUCKET):
+                    # Use the approval client's own narrowly scoped listing;
+                    # neither a denied GET nor a 404 (possibly a tombstone)
+                    # proves absence on its own.
+                    proof = dispatch_latch.DispatchLatch(self.client, bucket=BUCKET, owner=ACCOUNT)
+                    try:
+                        return proof._prove_key_absence(key, "approval-read-unverified")
+                    except dispatch_latch.Blocked:
+                        pass
             raise Blocked("approval-read-unverified") from None
         finally:
             if body is not None:

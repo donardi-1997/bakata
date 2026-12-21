@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 for folder in ("infra/ops-control", "scripts", "infra/host-agent"):
@@ -683,6 +684,78 @@ class OwnerApprovalTests(unittest.TestCase):
         self.act = owner_act(operation=self.operation)
         self.inner = hp.build_approval(self.operation, self.act)
         self.document = ed_fixtures.signed_approval(self.operation, self.inner)
+
+    def test_missing_approval_uses_only_a_sandbox_unpinned_absence_proof(self):
+        class Denied(Exception):
+            response = {"Error": {"Code": "AccessDenied"}}
+
+        class ReadsOnly(FakeS3):
+            def get_object(self, **request):
+                self.reads.append(request)
+                raise read_error()
+
+            def list_object_versions(self, **request):
+                self.listings.append(request)
+                if listing is None:
+                    raise Denied()
+                return dict({"Prefix": key, "IsTruncated": False}, **listing)
+
+        sandbox = hp.Target(
+            "sandbox", "765761474007", "us-east-1", "bakata-sbx-c8-storage",
+            "bakata-sbx-c8-sandbox", "SbxC8", "bakata-sbx-c8-slot-writer",
+            "bakata-sbx-c8-approval")
+        class Tombstoned(Exception):
+            response = {
+                "Error": {"Code": "NoSuchKey"},
+                "ResponseMetadata": {
+                    "HTTPHeaders": {"x-amz-delete-marker": "true"},
+                },
+            }
+
+        cases = (
+            ("sandbox-404-empty", sandbox, None, _Missing, {}, True, True),
+            ("sandbox-404-unproven", sandbox, None, _Missing, None, True, False),
+            ("sandbox-404-tombstone", sandbox, None, Tombstoned,
+             {"DeleteMarkers": [{"VersionId": "marker"}]}, True, False),
+            ("empty-listing", sandbox, None, Denied, {}, True, True),
+            ("denied-listing", sandbox, None, Denied, None, True, False),
+            ("delete-marker", sandbox, None, Denied, {"DeleteMarkers": [{}]}, True, False),
+            ("old-version", sandbox, None, Denied, {"Versions": [{}]}, True, False),
+            ("wrong-prefix", sandbox, None, Denied, {"Prefix": "wrong"}, True, False),
+            ("truncated", sandbox, None, Denied, {"IsTruncated": True}, True, False),
+            ("next-marker", sandbox, None, Denied, {"NextKeyMarker": "next"}, True, False),
+            ("common-prefix", sandbox, None, Denied, {"CommonPrefixes": [{}]}, True, False),
+            ("malformed", sandbox, None, Denied, {"Versions": None}, True, False),
+            ("pinned-denial", sandbox, "v1", Denied, {}, False, False),
+            ("pinned-missing", sandbox, "v1", _Missing, {}, False, False),
+            ("prod-denial", hp.PROD_TARGET, None, Denied, {}, False, False),
+            ("prod-missing", hp.PROD_TARGET, None, _Missing, {}, False, True),
+        )
+        for label, target, version, read_error, listing, lists, absent in cases:
+            role = target.role_arn(target.approval_publisher_role_name)
+            with (self.subTest(label=label),
+                  patch.object(hp.OwnerApprovalPublisher, "ROLE", role),
+                  patch.multiple(hp, TARGET=target, BUCKET=target.bucket, ACCOUNT=target.account,
+                                 PREFIX="observability/host-agent/" + target.host_id + "/")):
+                key = hp.approval_key(OP)
+                client = ReadsOnly()
+                client.reads, client.listings = [], []
+                publisher = hp.OwnerApprovalPublisher(client, role=role)
+                if absent:
+                    self.assertIsNone(publisher.read(OP, version_id=version))
+                else:
+                    with self.assertRaisesRegex(hp.Blocked, "^approval-read-unverified$"):
+                        publisher.read(OP, version_id=version)
+                get = {"Bucket": target.bucket, "Key": key,
+                       "ExpectedBucketOwner": target.account, "ChecksumMode": "ENABLED"}
+                if version is not None:
+                    get["VersionId"] = version
+                self.assertEqual(client.reads, [get])
+                self.assertEqual(client.listings, [
+                    {"Bucket": target.bucket, "Prefix": key, "MaxKeys": 1,
+                     "ExpectedBucketOwner": target.account}
+                ] if lists else [])
+                self.assertEqual((client.puts, client.version, client.versions), ([], 0, {}))
 
     def test_only_the_exact_owner_is_accepted(self):
         with self.assertRaisesRegex(hp.Rejected, "owner-mismatch"):
