@@ -381,7 +381,7 @@ final class Store
 
     private Vault $vault;
 
-    public function __construct(public readonly Db $db, public readonly Clock $clock, private Config $config)
+    public function __construct(public readonly Db $db, public readonly Clock $clock, public readonly Config $config)
     {
         $this->vault = new Vault($config);
     }
@@ -609,9 +609,27 @@ final class Store
     {
         $set['updated_at'] = $this->now();
         $set['locked_until'] = 0;
+        // A delivery webhook can land between the network call and this write: "sent" must never
+        // overwrite delivered/read/failed, so it is applied separately and only from in-flight states.
+        $markSent = ($set['status'] ?? null) === 'sent';
+        if ($markSent) { unset($set['status']); }
         $cols = array_keys($set);
-        return $this->db->exec('UPDATE ' . $this->t('outbox') . ' SET ' . implode(',', array_map(static fn($c) => $c . '=?', $cols))
+        $ok = $this->db->exec('UPDATE ' . $this->t('outbox') . ' SET ' . implode(',', array_map(static fn($c) => $c . '=?', $cols))
             . ' WHERE id=? AND lock_token=?', [...array_values($set), (int) $job['id'], $job['lock_token']]) === 1;
+        if ($ok && $markSent) {
+            $this->db->exec('UPDATE ' . $this->t('outbox') . ' SET status=? WHERE id=? AND status IN (?,?)', ['sent', (int) $job['id'], 'sending', 'ambiguous']);
+        }
+        return $ok;
+    }
+
+    /** Apply a template_status webhook to an already synced template; unknown templates are ignored. */
+    public function applyTemplateStatus(array $event): bool
+    {
+        $status = strtoupper(mb_substr((string) ($event['status'] ?? ''), 0, 20));
+        if ($status === '' || !isset($event['name'], $event['language'])) { return false; }
+        $reason = ($event['reason'] ?? null) === null ? '' : mb_substr((string) $event['reason'], 0, 200);
+        return $this->db->exec('UPDATE ' . $this->t('templates') . ' SET status=?, reason=?, synced_at=? WHERE name=? AND language=?',
+            [$status, $reason, $this->now(), mb_substr((string) $event['name'], 0, 128), mb_substr((string) $event['language'], 0, 10)]) > 0;
     }
 
     /** Apply a delivery status webhook; states only move forward (sent < delivered < read; failed is terminal). */

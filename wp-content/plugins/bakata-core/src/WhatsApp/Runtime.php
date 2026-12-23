@@ -9,11 +9,15 @@ final class Runtime
     public const HEALTH_HOOK='bakata_bcc_health';
     public const INTELLIGENCE_HOOK='bakata_bcc_intelligence_projection';
     public const CONTROL_EXPORT_HOOK='bakata_bcs_control_export';
+    public const WORKER_HOOK='bakata_bcc_worker';
+    public const WORKER_INTERVAL='bakata_bcc_minute';
 
     public static function register(): void
     {
         add_filter('wp_privacy_personal_data_exporters',[self::class,'exporters']);
         add_filter('wp_privacy_personal_data_erasers',[self::class,'erasers']);
+        add_filter('cron_schedules',[self::class,'cronSchedules']);
+        add_action(self::WORKER_HOOK,[self::class,'runWorker']);
         add_action('init',[self::class,'schedule']);
         add_action(self::RETENTION_HOOK,[self::class,'retention']);
         add_action(self::HEALTH_HOOK,[self::class,'checkHealth']);
@@ -26,6 +30,56 @@ final class Runtime
         $db=new WpdbDb($GLOBALS['wpdb']);$config=Config::fromWordPress();$store=new Store($db,new SystemClock(),$config);
         return [$store,$config];
     }
+
+    /** Wires the inbound pipeline once; shared by the REST webhook and the queue worker. */
+    public static function inboundProcessor(Store $store,Config $config,Policy $policy): InboundProcessor
+    {
+    $commerceAgent = new \Bakata\Core\WhatsApp\Agent(
+        new \Bakata\Core\WhatsApp\CommerceAgent(
+            new \Bakata\Core\WhatsApp\IntentEngine(),
+            new \Bakata\Core\WhatsApp\CatalogResponder(
+                new \Bakata\Core\WhatsApp\CompositeCatalogGateway(
+                    new \Bakata\Core\WhatsApp\WooCatalogGateway($config),
+                    new \Bakata\Core\WhatsApp\IntelligenceCatalogSource()
+                ),
+                new \Bakata\Core\WhatsApp\GroundedRecommender($config)
+            ),
+            \Bakata\Core\WhatsApp\FaqCatalog::fromWordPress()->responder(),
+            new \Bakata\Core\WhatsApp\RuleBasedAgent(),
+            new \Bakata\Core\WhatsApp\SecureOrderLookup(
+                new \Bakata\Core\WhatsApp\OrderActions(new \Bakata\Core\WhatsApp\WooOrderGateway(), $store, $config)
+            )
+        ),
+        $config,
+        $store,
+        new \Bakata\Core\WhatsApp\RuleBasedAgent()
+    );
+    $mediaIngestor = new \Bakata\Core\WhatsApp\CloudMediaIngestor(
+        new \Bakata\Core\WhatsApp\CloudApi($config, new \Bakata\Core\WhatsApp\WpHttpTransport()),
+        new \Bakata\Core\WhatsApp\MediaProcessor($config, new \Bakata\Core\WhatsApp\DisabledMediaInterpreter())
+    );
+        return new InboundProcessor($store,$config,$policy,$commerceAgent,$mediaIngestor,new Satisfaction($store));
+    }
+
+    /** Cron entry point: one bounded worker pass. Live sending is only wired when every gate is open. */
+    public static function runWorker(): array
+    {
+        if(!isset($GLOBALS['wpdb']))return ['skipped'=>'no_database'];
+        $db=new WpdbDb($GLOBALS['wpdb']);$config=Config::fromWordPress();$clock=new SystemClock();
+        (new Migrator($db))->migrate();
+        $store=new Store($db,$clock,$config);$policy=new Policy($store,$config,$clock);
+        $dispatcher=null;
+        if($config->liveSendAllowed()){
+            $dispatcher=new Dispatcher($store,$policy,$config,$clock,new CloudSender(new CloudApi($config,new WpHttpTransport()),$config),
+                new CircuitBreaker($store,$config,$clock),new BudgetGuard($store,$config));
+        }
+        $result=(new Worker($store,self::inboundProcessor($store,$config,$policy),$dispatcher,$clock))->run();
+        if(($result['inbox_failed']??0)>0||(($result['recovered']['ambiguous']??0)>0))do_action('bakata_bcc_worker_attention',$result);
+        return $result;
+    }
+
+    public static function cronSchedules(array $schedules): array
+    { $schedules[self::WORKER_INTERVAL]=['interval'=>60,'display'=>'Cada minuto (Bakatá BCC)'];return $schedules; }
 
     public static function exporters(array $exporters): array
     { $exporters['bakata-bcc']=['exporter_friendly_name'=>'Bakatá Conversational Commerce','callback'=>[self::class,'exportPersonalData']];return $exporters; }
@@ -49,6 +103,7 @@ final class Runtime
 
     public static function schedule(): void
     {
+        if(!wp_next_scheduled(self::WORKER_HOOK))wp_schedule_event(time()+60,self::WORKER_INTERVAL,self::WORKER_HOOK);
         if(!wp_next_scheduled(self::RETENTION_HOOK))wp_schedule_event(time()+300,'daily',self::RETENTION_HOOK);
         if(!wp_next_scheduled(self::HEALTH_HOOK))wp_schedule_event(time()+600,'hourly',self::HEALTH_HOOK);
         if(!wp_next_scheduled(self::INTELLIGENCE_HOOK))wp_schedule_event(time()+900,'hourly',self::INTELLIGENCE_HOOK);

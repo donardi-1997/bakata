@@ -134,7 +134,7 @@ $nativeErase=call_user_func($erasers['bakata-bcc']['callback'],'bcc-reader@examp
 rt($nativeErase['items_removed']===true&&$store->contactById((int)$contact['id'])['bsuid']===null,'native privacy eraser anonymized');
 
 // Retention scheduling, fixed purge columns and observability alert path.
-Runtime::schedule();rt(wp_next_scheduled(Runtime::RETENTION_HOOK)!==false&&wp_next_scheduled(Runtime::HEALTH_HOOK)!==false&&wp_next_scheduled(Runtime::INTELLIGENCE_HOOK)!==false,'retention health and Intelligence cron scheduled');
+Runtime::schedule();rt(wp_next_scheduled(Runtime::RETENTION_HOOK)!==false&&wp_next_scheduled(Runtime::HEALTH_HOOK)!==false&&wp_next_scheduled(Runtime::INTELLIGENCE_HOOK)!==false&&wp_next_scheduled(Runtime::WORKER_HOOK)!==false,'retention health and Intelligence cron scheduled');
 $store->audit('runtime','old.event','fixture','old');$db->exec('UPDATE '.$db->table('audit').' SET at=1 WHERE action=?',['old.event']);
 rt((new Privacy($store,$safeConfig))->purge(2)>=1,'retention purge uses valid timestamp columns');
 $alertContact=$store->contact('CO.alert'.$suffix,null,'Runtime Alert');$alertOut=$store->enqueue('runtime-alert:'.$suffix,(int)$alertContact['id'],'utility','text',['simulation'=>true],'runtime-alert');$db->update('outbox',['status'=>'failed'],['id'=>(int)$alertOut['id']]);$GLOBALS['bcc_runtime_alert']=null;

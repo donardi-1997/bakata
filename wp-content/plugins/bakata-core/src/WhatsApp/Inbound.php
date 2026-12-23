@@ -15,9 +15,20 @@ final class InboundProcessor
         if(isset($redacted['text']))$redacted['text']=mb_substr((string)$redacted['text'],0,4096);
         return $this->store->receive($redacted);
     }
-    public function processOne(array $job): void
+    /**
+     * Processes one claimed inbox job. A failure never escapes: the job is rescheduled with backoff
+     * (dead after MAX_ATTEMPTS) and only the exception class is stored, never message content.
+     */
+    public function processOne(array $job): bool
+    {
+        try{$this->handle($job);return true;}
+        catch(\Throwable $e){$this->store->inboxFail($job,get_class($e));return false;}
+    }
+    private function handle(array $job): void
     {
         $event=Store::decode($job['payload']);
+        if(($event['kind']??'')==='status') { $this->store->applyStatus($event); $this->store->inboxDone($job);return; }
+        if(($event['kind']??'')==='template_status') { $this->store->applyTemplateStatus($event); $this->store->inboxDone($job);return; }
         if(($event['kind']??'')==='preference') { $contact=$this->store->contact($event['bsuid']??null,$event['phone']??null); if(($event['value']??'')==='stop')$this->policy->suppress((int)$contact['id'],'marketing','webhook_preference'); $this->store->inboxDone($job);return; }
         if(($event['kind']??'')!=='message'){$this->store->inboxDone($job);return;}
         $contact=$this->store->contact($event['bsuid']??null,$event['phone']??null,$event['name']??null,$event['username']??null);$conversation=$this->store->conversation((int)$contact['id']);
