@@ -26,7 +26,7 @@ autorización de gasto y validación legal.
 | G4 Legal/privacidad | Textos, plantillas, consentimiento y retención revisados para Colombia (Ley 1581/2012, 2300/2023) | Revisión documentada |
 | G5 Finanzas | Presupuesto mensual y por conversación aprobados; alarmas y breaker configurados | `monthly_budget_minor`, `ai_budget_micros_usd`, tarifas |
 | G6 Operación | Runbook: pausa, kill switch, rollback, contacto responsable, ventana | `docs/bcc-progress.md`, este plan |
-| G7 Seguridad | Revisión de firma, IDOR de pedidos, inyección de prompt, rate limits y secretos | Pruebas `test-bcc-*` + revisión |
+| G7 Seguridad | Revisión de firma, IDOR de pedidos, inyección de prompt, rate limits y secretos | Pruebas `test-bcc-*` (incl. `test-bcc-rest`, `test-bcc-meta`, `test-bcc-phone-only`) + revisión |
 
 ## Secuencia de activación propuesta
 

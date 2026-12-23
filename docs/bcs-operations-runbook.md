@@ -56,8 +56,33 @@ pantalla de configuración después de cambiarlo.
 
 ### Envío `ambiguous`
 - Timeout o corte durante el envío: el mensaje pudo entregarse.
-- **No reintentar a ciegas.** Conciliar con el `wamid`/estado de Meta o
-  contactar al cliente con el historial. El outbox queda bloqueado para revisión.
+- **No reintentar a ciegas.** El worker nunca reenvía un ambiguo.
+- Admin BCC → «Envíos con resultado desconocido» lista los casos (sin payload ni contacto).
+  Verificá en WhatsApp Business y elegí: **Llegó** (queda `sent`), **No llegó**
+  (queda `failed`, sin reenvío) o **Reenviar** (vuelve a la cola; puede duplicar el
+  mensaje). Cada decisión queda en auditoría (`outbox.resolved`) con el operador.
+
+### Worker de colas (inbox/outbox)
+- El webhook solo guarda eventos firmados. Quien los procesa es el hook
+  `bakata_bcc_worker` (cada minuto): recupera locks vencidos, procesa el inbox
+  (mensajes, estados de entrega, estados de plantilla) y, solo si todos los gates
+  de envío en vivo están abiertos, despacha el outbox.
+- WP-Cron solo corre con tráfico: en producción desactivá `wp-cron` por visita y
+  programá un cron del sistema (`wp cron event run bakata_bcc_worker`, cada minuto).
+- Un pase en curso mantiene un lease de 90 s (`worker:lease`); si otro pase llega
+  antes, se omite. El kill switch omite el pase completo.
+- Un evento que falla se reprograma con backoff y pasa a `dead` tras 5 intentos
+  (`Runtime::health()` lo cuenta). Solo se guarda la clase de la excepción, nunca el texto.
+- `bakata_bcc_worker_attention` se dispara con fallos de inbox o envíos ambiguos nuevos.
+
+### Reglas de envío que explican un `blocked` o un envío demorado
+- Texto libre y botones solo salen dentro de las 24 h desde el último mensaje del
+  cliente; si no, el intento queda `blocked` con `outside_service_window` (usar plantilla).
+- Marketing y autenticación solo se encolan como plantilla.
+- Fuera del horario de atención, o con `daily_message_cap` agotado (ventana móvil de
+  24 h), el envío se **difiere** (`queued`, sin gastar intentos) y sale cuando se abre.
+- El breaker solo cuenta throttling, 5xx y fallas de transporte; los errores de
+  política por mensaje (p. ej. 131048) no lo abren.
 
 ### Envío `failed`
 - Error definitivo de Meta (plantilla, ventana, número inválido, política).
