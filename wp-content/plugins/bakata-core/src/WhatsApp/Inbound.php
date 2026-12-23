@@ -130,6 +130,23 @@ final class Rest
     {
         if(!function_exists('register_rest_route'))return;
         register_rest_route('bakata-bcc/v1','/webhook',['methods'=>['GET','POST'],'permission_callback'=>'__return_true','callback'=>[$this,'webhook']]);
+        if(function_exists('add_filter'))add_filter('rest_pre_serve_request',[self::class,'servePlain'],10,4);
+    }
+
+    /**
+     * Meta verifies the webhook by expecting its challenge echoed back as the bare response body. WordPress REST would
+     * JSON-encode the string ("123" with quotes) and the verification would always fail, so a successful GET handshake
+     * is written out as text/plain. Only a token-shaped challenge on this route is ever echoed.
+     */
+    public static function servePlain(mixed $served,mixed $result,mixed $request,mixed $server=null): mixed
+    {
+        if($served===true||!is_object($result)||!is_object($request)||!method_exists($result,'get_data')||!method_exists($request,'get_route'))return $served;
+        if($request->get_route()!=='/bakata-bcc/v1/webhook'||strtoupper((string)$request->get_method())!=='GET'||(int)$result->get_status()!==200)return $served;
+        $challenge=$result->get_data();
+        if(!is_string($challenge)||preg_match('/\A[A-Za-z0-9_-]{1,128}\z/',$challenge)!==1)return $served;
+        if(!headers_sent()){header('Content-Type: text/plain; charset=utf-8');header('X-Content-Type-Options: nosniff');}
+        echo $challenge;
+        return true;
     }
     public function webhook(object $request): object
     {

@@ -44,6 +44,9 @@ pantalla de configuración después de cambiarlo.
 
 ## 3. Incidentes frecuentes
 
+### Meta no valida la URL del webhook
+- El GET de verificación debe responder el `hub.challenge` **tal cual, como `text/plain`**. WordPress REST lo serializaba como JSON (`"123"` con comillas) y Meta lo rechazaba siempre; `Rest::servePlain` lo corrige. Comprobación: `curl -i "<URL>?hub_mode=subscribe&hub_verify_token=<token>&hub_challenge=123"` debe devolver `123` sin comillas.
+
 ### Webhook 403
 - Firma `X-Hub-Signature-256` inválida o `APP_SECRET` distinto.
 - Confirmar que el body se lee crudo (no reserializado) y que el secreto

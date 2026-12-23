@@ -40,8 +40,9 @@ wp option update bakata_bcc_settings '{"live_send":false,"attention_window":"alw
 evalphp 'global $wpdb; $wpdb->query("UPDATE {$wpdb->prefix}bcc_outbox SET status=\"cancelled\" WHERE status IN (\"queued\",\"retry\",\"sending\")"); $wpdb->query("UPDATE {$wpdb->prefix}bcc_inbox SET status=\"done\" WHERE status IN (\"pending\",\"processing\")");' >/dev/null
 
 echo "== webhook over HTTP"
-body=$(curl -s "$rest&hub_mode=subscribe&hub_verify_token=$VERIFY&hub_challenge=abc123")
-check "$body" '"abc123"' "handshake echoes the challenge"
+body=$(curl -s -D "$WORK/hs.hdr" "$rest&hub_mode=subscribe&hub_verify_token=$VERIFY&hub_challenge=abc123")
+check "$body" 'abc123' "handshake echoes the bare challenge (Meta rejects a JSON-quoted one)"
+has "$(tr -d '\r' < "$WORK/hs.hdr")" 'text/plain' "…as text/plain"
 code=$(curl -s -o /dev/null -w '%{http_code}' "$rest&hub_mode=subscribe&hub_verify_token=wrong&hub_challenge=abc123")
 check "$code" 403 "handshake with a wrong token is refused"
 SFX=$(date +%s)$RANDOM; BSUID="CO.http$SFX"; WAMID="wamid.http.$SFX"
