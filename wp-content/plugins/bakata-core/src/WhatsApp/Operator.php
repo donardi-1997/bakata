@@ -1,0 +1,63 @@
+<?php
+declare(strict_types=1);
+namespace Bakata\Core\WhatsApp;
+
+/**
+ * Human-operator actions on the inbox, kept free of WordPress so they are testable.
+ * The admin_post handlers only add capability and nonce checks and delegate here.
+ * Nothing here talks to Meta: replies are queued and still pass every Dispatcher gate.
+ */
+final class Operator
+{
+    public const MAX_TEXT=1000;
+    private const RESOLUTIONS=['confirmed_sent','not_sent','resend'];
+
+    /**
+     * Queues a free-form reply from a human operator.
+     *
+     * @throws \InvalidArgumentException invalid conversation or text
+     * @throws \DomainException          conversation not in human mode, or outside the 24h service window
+     * @return array<string,mixed>       the outbox row (the existing one on a repeated submit)
+     */
+    public static function reply(Store $store,int $conversationId,string $text,string $actor): array
+    {
+        $body=trim($text);
+        if($body===''||mb_strlen($body)>self::MAX_TEXT)throw new \InvalidArgumentException('invalid_text');
+        $conversation=$store->conversationById($conversationId)??throw new \InvalidArgumentException('conversation_not_found');
+        if(($conversation['mode']??'')!=='human')throw new \DomainException('not_in_human_mode');
+        $contact=$store->contactById((int)$conversation['contact_id'])??throw new \InvalidArgumentException('contact_not_found');
+        $last=(int)($contact['last_inbound_at']??0);
+        if($last<=0||$store->clock->now()-$last>=Dispatcher::SERVICE_WINDOW_SECONDS)throw new \DomainException('outside_service_window');
+        // A double click inside the same 30 s bucket resolves to the same intent.
+        $key='human:'.$conversationId.':'.hash('sha256',$body).':'.intdiv($store->clock->now(),30);
+        $row=$store->enqueue($key,(int)$contact['id'],'service','text',
+            ['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'text','text'=>['preview_url'=>false,'body'=>$body]],
+            'human',null,$conversationId);
+        if($row['created']===true){
+            $store->addMessage($conversation,'out','text',$body,'human',null,null,(int)$row['id'],'queued');
+            $store->audit($actor,'conversation.reply','conversation',(string)$conversationId,['outbox_id'=>(int)$row['id']]);
+        }
+        return $row;
+    }
+
+    /**
+     * Settles an outbox row whose send outcome is unknown. Only an explicit operator decision resends.
+     * Returns false when the row is not (or no longer) ambiguous.
+     */
+    public static function resolveAmbiguous(Store $store,int $outboxId,string $resolution,string $actor): bool
+    {
+        if(!in_array($resolution,self::RESOLUTIONS,true))throw new \InvalidArgumentException('invalid_resolution');
+        $now=$store->clock->now();
+        $set=match($resolution){
+            'confirmed_sent'=>['status'=>'sent','error'=>null],
+            'not_sent'=>['status'=>'failed','error'=>'operator_not_sent'],
+            'resend'=>['status'=>'queued','error'=>null,'attempts'=>0,'next_attempt_at'=>$now,'locked_until'=>0],
+        };
+        $set['updated_at']=$now;
+        $cols=array_keys($set);
+        $changed=$store->db->exec('UPDATE '.$store->db->table('outbox').' SET '.implode(',',array_map(static fn($c)=>$c.'=?',$cols)).' WHERE id=? AND status=?',
+            [...array_values($set),$outboxId,'ambiguous'])===1;
+        if($changed)$store->audit($actor,'outbox.resolved','outbox',(string)$outboxId,['resolution'=>$resolution]);
+        return $changed;
+    }
+}

@@ -7,13 +7,56 @@ final class Admin
 {
     public const SLUG='bakata-bcc-inbox'; public const CAP='manage_woocommerce';
     public static function register(): void
-    { add_action('admin_menu',[self::class,'menu']);foreach(['mode','assign','erase','settings','faq','tag','templates'] as $action)add_action('admin_post_bakata_bcc_'.$action,[self::class,$action]); }
+    { add_action('admin_menu',[self::class,'menu']);foreach(['mode','assign','erase','settings','faq','tag','templates','reply','resolve','sync'] as $action)add_action('admin_post_bakata_bcc_'.$action,[self::class,$action]); }
     public static function menu(): void { add_submenu_page('bakata-intelligence','BCC WhatsApp','BCC WhatsApp',self::CAP,self::SLUG,[self::class,'render']); }
     private static function guard(): void { if(!current_user_can(self::CAP))wp_die('Acceso no autorizado.','',['response'=>403]); }
     private static function store(): Store { $db=new WpdbDb($GLOBALS['wpdb']);$cfg=Config::fromWordPress();(new Migrator($db))->migrate();return new Store($db,new SystemClock(),$cfg); }
     private static function redirect(int $conversationId=0): never { $url=admin_url('admin.php?page='.self::SLUG.($conversationId?'&conversation_id='.$conversationId:''));wp_safe_redirect($url);exit; }
     public static function mode(): void { self::guard();check_admin_referer('bcc_mode');$id=absint($_POST['conversation_id']??0);$mode=sanitize_key($_POST['mode']??'');if($id&&in_array($mode,['ai','human','paused'],true))self::store()->setMode($id,$mode,get_current_user_id(),'wp:'.get_current_user_id());self::redirect($id); }
     public static function assign(): void { self::guard();check_admin_referer('bcc_assign');$id=absint($_POST['conversation_id']??0);$assignee=absint($_POST['assigned_to']??0);$valid=$assignee===0||(($operator=get_user_by('id',$assignee)) instanceof \WP_User&&user_can($operator,self::CAP));if($id&&$valid)self::store()->setMode($id,'human',$assignee?:null,'wp:'.get_current_user_id());self::redirect($id); }
+    private const NOTICES=[
+        'reply_sent'=>['success','Respuesta encolada: sale cuando pasen todos los controles de envío.'],
+        'reply_invalid'=>['error','La respuesta está vacía, es demasiado larga o la conversación no existe.'],
+        'reply_not_in_human_mode'=>['error','Pasá la conversación a modo humano antes de responder.'],
+        'reply_outside_service_window'=>['error','Pasaron más de 24 h desde el último mensaje del cliente: Meta solo permite una plantilla aprobada.'],
+        'resolved'=>['success','Envío ambiguo resuelto.'],
+        'resolve_failed'=>['error','Ese envío ya no estaba ambiguo o la resolución no es válida.'],
+        'templates_synced'=>['success','Plantillas sincronizadas desde Meta.'],
+        'sync_failed'=>['error','No se pudieron sincronizar las plantillas: revisá WABA id, token y el interruptor de emergencia.'],
+    ];
+    /** Renders a flash notice only when its code is one of the given fixed keys; the code is never echoed. */
+    private static function notice(array $accept): void
+    {
+        $code=isset($_GET['bcc_notice'])&&is_string($_GET['bcc_notice'])?sanitize_key($_GET['bcc_notice']):'';
+        if($code===''||!in_array($code,$accept,true)||!isset(self::NOTICES[$code]))return;
+        echo '<div class="notice notice-'.esc_attr(self::NOTICES[$code][0]).' inline" role="status"><p>'.esc_html(self::NOTICES[$code][1]).'</p></div>';
+    }
+    private static function back(string $code,int $conversationId=0): never
+    {
+        wp_safe_redirect(admin_url('admin.php?page='.self::SLUG.($conversationId?'&conversation_id='.$conversationId:'').'&bcc_notice='.$code));exit;
+    }
+    public static function reply(): void
+    {
+        self::guard();check_admin_referer('bcc_reply');$id=absint($_POST['conversation_id']??0);$code='reply_sent';
+        try{Operator::reply(self::store(),$id,(string)wp_unslash($_POST['body']??''),'wp:'.get_current_user_id());}
+        catch(\DomainException $e){$code='reply_'.$e->getMessage();}
+        catch(\InvalidArgumentException $e){$code='reply_invalid';}
+        self::back(isset(self::NOTICES[$code])?$code:'reply_invalid',$id);
+    }
+    public static function resolve(): void
+    {
+        self::guard();check_admin_referer('bcc_resolve');
+        try{$ok=Operator::resolveAmbiguous(self::store(),absint($_POST['outbox_id']??0),sanitize_key((string)($_POST['resolution']??'')),'wp:'.get_current_user_id());}
+        catch(\InvalidArgumentException $e){$ok=false;}
+        self::back($ok?'resolved':'resolve_failed');
+    }
+    public static function sync(): void
+    {
+        self::guard();check_admin_referer('bcc_sync');
+        try{$config=Config::fromWordPress();$store=self::store();(new TemplateCatalog($store,$config))->sync(new CloudApi($config,new WpHttpTransport()));$code='templates_synced';}
+        catch(\Throwable $e){$code='sync_failed';}
+        self::back($code);
+    }
     public static function erase(): void { self::guard();check_admin_referer('bcc_erase');$id=absint($_POST['contact_id']??0);if($id)(new Privacy(self::store(),Config::fromWordPress()))->eraseContact($id,'wp:'.get_current_user_id());self::redirect(); }
     public static function settings(): void
     {
@@ -95,6 +138,8 @@ final class Admin
         $rows=$store->db->all('SELECT name,language,category,status,purpose,quality FROM '.$store->db->table('templates')
             .' ORDER BY status,name LIMIT 100');
         echo '<section class="bk-card" id="bk-bcc-templates"><h2>Plantillas</h2>';
+        self::notice(['templates_synced','sync_failed']);
+        echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_sync','_wpnonce',true,false).'<input type="hidden" name="action" value="bakata_bcc_sync"/><button type="submit" class="button">Sincronizar con Meta</button> <span class="description">Lee el inventario y el estado de aprobación; no envía mensajes.</span></form>';
         if(isset($_GET['templates_saved']))echo '<p role="status">Allowlist guardada.</p>';
         echo '<p class="bk-muted">Inventario sincronizado desde Meta (solo lectura). La allowlist restringe qué plantillas pueden encolarse; vacía = sin restricción adicional. Desde aquí nunca se envían mensajes.</p>';
         echo '<table class="widefat striped"><thead><tr><th>Nombre</th><th>Idioma</th><th>Categoría</th><th>Estado</th><th>Propósito</th><th>Calidad</th></tr></thead><tbody>';
@@ -174,6 +219,7 @@ final class Admin
         self::renderAiQueue($aiRows,$filters,$aiAvailable);
         echo '</div><div id="bk-bcc-operations">';
         self::renderStatus($config,$health,$secretStatus,$metric);
+        self::renderAmbiguous($store);
         self::renderOnboarding($config);
         self::renderFaq();
         self::renderTemplates();
@@ -205,14 +251,45 @@ final class Admin
         submit_button('Guardar configuración','secondary','',false);echo '</form><p class="description">Las banderas de envío, campañas, pedidos e IA no se activan desde esta pantalla.</p></section><section class="bk-card"><h2>Rendimiento y atribución</h2><ul><li>Ingresos atribuidos: '.esc_html(AdminCharts::money($metric['revenue_minor'])).'</li><li>Recuperado por carrito: '.esc_html(AdminCharts::money($metric['recovered_revenue_minor'])).'</li><li>Contribución antes de costos desconocidos: '.esc_html(AdminCharts::money($metric['contribution_minor'])).'</li><li>Conversaciones humanas: '.esc_html((string)$metric['conversations']['human']).' · handoffs: '.esc_html((string)$metric['conversations']['handoffs']).'</li></ul><p class="description">Rentabilidad final desconocida hasta incorporar: '.esc_html(implode(', ',$metric['unknown_inputs'])).'. Intelligence recibe únicamente esta proyección agregada.</p></section></div>';
     }
 
+    private static function replyForm(array $conversation,int $id): string
+    {
+        if(($conversation['mode']??'')!=='human')return '';
+        return '<form class="bk-reply-form" method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_reply','_wpnonce',true,false)
+            .'<input type="hidden" name="action" value="bakata_bcc_reply"/><input type="hidden" name="conversation_id" value="'.(int)$id.'"/>'
+            .'<label>Respuesta como operador <textarea name="body" rows="3" maxlength="'.(int)Operator::MAX_TEXT.'" required></textarea></label> '
+            .'<button type="submit" class="button button-primary">Enviar respuesta</button>'
+            .'<p class="description">Sale por la cola con todos los controles: ventana de 24 h, consentimiento, horario de atención y envío en vivo habilitado.</p></form>';
+    }
+
+    /** Sends whose outcome is unknown (worker died mid-send). Payloads and contacts are never shown. */
+    private static function renderAmbiguous(Store $store): void
+    {
+        $rows=$store->ambiguousOutbox();
+        echo '<section class="bk-card" id="bk-bcc-ambiguous"><h2>Envíos con resultado desconocido</h2>';
+        self::notice(['resolved','resolve_failed']);
+        if($rows===[]){echo '<p class="bk-muted">No hay envíos ambiguos.</p></section>';return;}
+        echo '<p class="bk-muted">Verificá en WhatsApp Business si el mensaje llegó antes de decidir. Reenviar puede duplicar el mensaje.</p><table class="widefat striped"><thead><tr><th>#</th><th>Propósito</th><th>Tipo</th><th>Desde</th><th>Resolver</th></tr></thead><tbody>';
+        foreach($rows as $row){
+            echo '<tr><td>'.(int)$row['id'].'</td><td>'.esc_html((string)$row['purpose']).'</td><td>'.esc_html((string)$row['kind']).'</td><td>'.esc_html(gmdate('Y-m-d H:i',(int)$row['updated_at'])).' UTC</td><td>';
+            foreach(['confirmed_sent'=>'Llegó','not_sent'=>'No llegó','resend'=>'Reenviar'] as $resolution=>$label){
+                echo '<form style="display:inline" method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_resolve','_wpnonce',true,false)
+                    .'<input type="hidden" name="action" value="bakata_bcc_resolve"/><input type="hidden" name="outbox_id" value="'.(int)$row['id'].'"/><input type="hidden" name="resolution" value="'.esc_attr($resolution).'"/>'
+                    .'<button type="submit" class="button button-small">'.esc_html($label).'</button></form> ';
+            }
+            echo '</td></tr>';
+        }
+        echo '</tbody></table></section>';
+    }
+
     private static function renderDetail(Store $store,int $id): void
     {
         $conversation=$store->conversationById($id);if(!$conversation){echo '<div class="notice notice-error"><p>Conversación no encontrada.</p></div>';return;}$messages=$store->history($id,100);$operators=get_users(['role__in'=>['administrator','shop_manager'],'fields'=>['ID','display_name']]);
         $state=self::modePresentation((string)$conversation['mode']);
-        echo '<section class="bk-card bk-bcc-detail"><div class="bk-section-heading"><div><p class="bk-eyebrow-dark">CONVERSACIÓN #'.(int)$id.'</p><h2>Historial y control</h2><p class="bk-muted">'.esc_html($state['description']).' · asignado: '.esc_html($conversation['assigned_to']?(string)$conversation['assigned_to']:'sin asignar').'</p></div>'.AdminCharts::badge($state['label'],$state['tone']).'</div><p class="bk-muted">Últimos '.count($messages).' mensajes (máximo 100). El historial no habilita envío manual.</p><div class="bk-bcc-history" role="region" aria-label="Historial de mensajes" tabindex="0">';
+        echo '<section class="bk-card bk-bcc-detail"><div class="bk-section-heading"><div><p class="bk-eyebrow-dark">CONVERSACIÓN #'.(int)$id.'</p><h2>Historial y control</h2><p class="bk-muted">'.esc_html($state['description']).' · asignado: '.esc_html($conversation['assigned_to']?(string)$conversation['assigned_to']:'sin asignar').'</p></div>'.AdminCharts::badge($state['label'],$state['tone']).'</div><p class="bk-muted">Últimos '.count($messages).' mensajes (máximo 100). '.($conversation['mode']==='human'?'Podés responder como operador mientras la ventana de 24 h esté abierta.':'Para responder manualmente pasá la conversación a modo humano.').'</p><div class="bk-bcc-history" role="region" aria-label="Historial de mensajes" tabindex="0">';
         if(!$messages)echo '<p class="bk-muted">Todavía no hay mensajes registrados.</p>';
         foreach($messages as $message)echo '<article class="bk-bcc-message bk-bcc-message--'.esc_attr((string)$message['direction']).'"><strong>'.esc_html($message['direction']==='in'?'Cliente':'Bakatá').'</strong><p>'.esc_html((string)($message['body']??'['.$message['type'].']')).'</p><small>'.esc_html(gmdate('Y-m-d H:i',(int)$message['created_at'])).' UTC · '.esc_html((string)$message['status']).'</small></article>';
-        echo '</div><div class="bk-control-bar"><form method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_mode','_wpnonce',true,false).'<input type="hidden" name="action" value="bakata_bcc_mode"/><input type="hidden" name="conversation_id" value="'.(int)$id.'"/><label>Modo de atención <select name="mode">';
+        echo '</div>';self::notice(['reply_sent','reply_invalid','reply_not_in_human_mode','reply_outside_service_window']);echo self::replyForm($conversation,$id);
+        echo '<div class="bk-control-bar"><form method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_mode','_wpnonce',true,false).'<input type="hidden" name="action" value="bakata_bcc_mode"/><input type="hidden" name="conversation_id" value="'.(int)$id.'"/><label>Modo de atención <select name="mode">';
         foreach(['ai','human','paused'] as $mode)echo '<option value="'.esc_attr($mode).'"'.selected($conversation['mode'],$mode,false).'>'.esc_html(self::modePresentation($mode)['label']).'</option>';
         echo '</select></label> <button type="submit" class="button button-primary">Guardar modo</button></form><form class="bk-assignee-form" method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_assign','_wpnonce',true,false).'<input type="hidden" name="action" value="bakata_bcc_assign"/><input type="hidden" name="conversation_id" value="'.(int)$id.'"/><label>Asignar a <select name="assigned_to"><option value="0"'.selected((int)$conversation['assigned_to'],0,false).'>Sin asignar</option>';
         foreach($operators as $operator)echo '<option value="'.(int)$operator->ID.'"'.selected((int)$conversation['assigned_to'],(int)$operator->ID,false).'>'.esc_html($operator->display_name).'</option>';

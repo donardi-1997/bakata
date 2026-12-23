@@ -638,6 +638,20 @@ final class Store
         return $ok;
     }
 
+    /** Inserts a template or refreshes every non-key column of an existing (name, language) row. */
+    public function upsertTemplate(array $row): void
+    {
+        $this->db->update('templates', array_diff_key($row, ['name' => 1, 'language' => 1]), ['name' => $row['name'], 'language' => $row['language']]);
+        $this->db->insert('templates', $row, true);
+    }
+
+    /** Outbox rows whose send outcome is unknown, oldest first; payloads are never exposed. @return list<array<string,mixed>> */
+    public function ambiguousOutbox(int $limit = 50): array
+    {
+        return $this->db->all('SELECT id,contact_id,conversation_id,purpose,kind,error,created_at,updated_at FROM ' . $this->t('outbox')
+            . ' WHERE status=? ORDER BY id LIMIT ' . max(1, min(200, $limit)), ['ambiguous']);
+    }
+
     /** Apply a template_status webhook to an already synced template; unknown templates are ignored. */
     public function applyTemplateStatus(array $event): bool
     {

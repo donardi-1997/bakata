@@ -32,6 +32,7 @@ require_once __DIR__ . '/src/WhatsApp/Outbox.php';
 require_once __DIR__ . '/src/WhatsApp/Commerce.php';
 require_once __DIR__ . '/src/WhatsApp/Inbound.php';
 require_once __DIR__ . '/src/WhatsApp/Worker.php';
+require_once __DIR__ . '/src/WhatsApp/Operator.php';
 require_once __DIR__ . '/src/WhatsApp/Marketing.php';
 require_once __DIR__ . '/src/WhatsApp/Admin.php';
 require_once __DIR__ . '/src/WhatsApp/Automation.php';
