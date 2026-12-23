@@ -22,6 +22,8 @@ final class CloudSender implements Sender
     {
         if(!$this->config->liveSendAllowed()) throw new \LogicException('Live sending is disabled.');
         $payload=$job['payload'];
+        // Lets an early delivery webhook find this row before its wamid is recorded.
+        $payload['biz_opaque_callback_data']??='outbox:'.(int)$job['id'];
         if(!isset($payload['to'],$payload['recipient']) && (($contact['phone']??null)!==null || ($contact['bsuid']??null)!==null)) {
             $payload=MessageBuilder::recipient($contact['phone']??null,$contact['bsuid']??null)+$payload;
         }

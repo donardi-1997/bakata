@@ -507,7 +507,7 @@ final class Store
 
     /** Store a message; returns 0 when the wamid was already recorded (duplicate delivery). */
     public function addMessage(array $conversation, string $direction, string $type, ?string $body, string $author,
-                               ?string $wamid = null, ?array $media = null, ?int $outboxId = null, string $status = 'received'): int
+                               ?string $wamid = null, ?array $media = null, ?int $outboxId = null, string $status = 'received', ?int $receivedAt = null): int
     {
         $now = $this->now();
         $id = $this->db->insert('messages', ['conversation_id' => (int) $conversation['id'], 'contact_id' => (int) $conversation['contact_id'],
@@ -518,7 +518,10 @@ final class Store
             $this->db->exec('UPDATE ' . $this->t('conversations') . ' SET last_message_at=?, last_preview=?, updated_at=?'
                 . ($direction === 'in' ? ', unread=unread+1' : '') . ' WHERE id=?', [$now, $preview, $now, (int) $conversation['id']]);
             if ($direction === 'in') {
-                $this->db->update('contacts', ['last_inbound_at' => $now, 'updated_at' => $now], ['id' => (int) $conversation['contact_id']]);
+                // The 24h service window starts when the customer wrote, not when we processed it, and never moves back.
+                $at = $receivedAt !== null && $receivedAt > 0 ? min($receivedAt, $now) : $now;
+                $this->db->exec('UPDATE ' . $this->t('contacts') . ' SET last_inbound_at=?, updated_at=? WHERE id=? AND (last_inbound_at IS NULL OR last_inbound_at<?)',
+                    [$at, $now, (int) $conversation['contact_id'], $at]);
             }
         }
         return $id;

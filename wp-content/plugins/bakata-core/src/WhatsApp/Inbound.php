@@ -4,6 +4,14 @@ namespace Bakata\Core\WhatsApp;
 
 final class InboundProcessor
 {
+    private const STATUS_MATCH_ATTEMPTS=3;
+    /** Event time when it is plausible, else the moment the webhook stored the event; never the processing time. */
+    private function receivedAt(array $event,array $job): int
+    {
+        $received=(int)($job['created_at']??0);
+        $ts=(int)($event['timestamp']??0);
+        return $ts>0&&$ts<=$received+300?$ts:$received;
+    }
     public function __construct(private Store $store,private Config $config,private Policy $policy,private ?Agent $agent=null,private ?MediaIngestor $media=null,private ?Satisfaction $satisfaction=null){}
     /** Verify/normalize is performed before this method. It only receives typed events. */
     public function accept(array $event): bool
@@ -13,11 +21,11 @@ final class InboundProcessor
         // Keep only bounded, operational fields in the durable receipt.
         if(isset($redacted['phone'])){
             $phone=(string)$redacted['phone'];$redacted['phone']=null;
-            // Phone-only senders (no BSUID) still need an identity at processing time: keep the number
-            // sealed (never plaintext) plus its keyed hash so an erasure can find the row.
-            if(in_array($event['kind'],['message','preference'],true)&&!Phone::isBsuid((string)($event['bsuid']??''))&&preg_match('/\A\d{8,15}\z/',$phone)===1){
+            // Phone-only senders (no BSUID) keep a keyed hash so an erasure can find every row about them.
+            // Only events that must resolve a contact also keep the number itself, sealed (never plaintext).
+            if(!Phone::isBsuid((string)($event['bsuid']??''))&&preg_match('/\A\d{8,15}\z/',$phone)===1){
                 $redacted['phone_hash']=$this->config->phoneHash($phone);
-                $redacted['phone_enc']=$this->store->sealPhone($phone);
+                if(in_array($event['kind'],['message','preference'],true))$redacted['phone_enc']=$this->store->sealPhone($phone);
             }
         }
         if(isset($redacted['text']))$redacted['text']=mb_substr((string)$redacted['text'],0,4096);
@@ -29,24 +37,29 @@ final class InboundProcessor
      */
     public function processOne(array $job): bool
     {
-        try{$this->handle($job);return true;}
+        try{return $this->handle($job);}
         catch(\Throwable $e){$this->store->inboxFail($job,get_class($e));return false;}
     }
-    private function handle(array $job): void
+    /** @return bool false only when the job failed; a receipt kept for a retry still counts as handled */
+    private function handle(array $job): bool
     {
         $event=Store::decode($job['payload']);
-        if(($event['kind']??'')==='status') { $this->store->applyStatus($event); $this->store->inboxDone($job);return; }
-        if(($event['kind']??'')==='template_status') { $this->store->applyTemplateStatus($event); $this->store->inboxDone($job);return; }
+        if(($event['kind']??'')==='status') {
+            // A receipt can beat the send settlement that records its wamid: retry a few times before giving up.
+            if($this->store->applyStatus($event)===null&&(int)$job['attempts']<self::STATUS_MATCH_ATTEMPTS) { $this->store->inboxFail($job,'status_unmatched');return true; }
+            $this->store->inboxDone($job);return true;
+        }
+        if(($event['kind']??'')==='template_status') { $this->store->applyTemplateStatus($event); $this->store->inboxDone($job);return true; }
         $phone=$this->store->openSealedPhone(isset($event['phone_enc'])?(string)$event['phone_enc']:null);
-        if(($event['kind']??'')==='preference') { $contact=$this->store->contact($event['bsuid']??null,$phone); if(($event['value']??'')==='stop')$this->policy->suppress((int)$contact['id'],'marketing','webhook_preference'); $this->store->inboxDone($job);return; }
-        if(($event['kind']??'')!=='message'){$this->store->inboxDone($job);return;}
+        if(($event['kind']??'')==='preference') { $contact=$this->store->contact($event['bsuid']??null,$phone); if(($event['value']??'')==='stop')$this->policy->suppress((int)$contact['id'],'marketing','webhook_preference'); $this->store->inboxDone($job);return true; }
+        if(($event['kind']??'')!=='message'){$this->store->inboxDone($job);return true;}
         $contact=$this->store->contact($event['bsuid']??null,$phone,$event['name']??null,$event['username']??null);$conversation=$this->store->conversation((int)$contact['id']);
         $text=(string)($event['text']??''); $preference=$text!==''?$this->policy->handleInbound((int)$contact['id'],$text):null;
-        $this->store->addMessage($conversation,'in',(string)($event['type']??'unsupported'),$text===''?null:$text,'customer',$event['wamid']??null,$event['media']??null,null,'received');
+        $this->store->addMessage($conversation,'in',(string)($event['type']??'unsupported'),$text===''?null:$text,'customer',$event['wamid']??null,$event['media']??null,null,'received',$this->receivedAt($event,$job));
         // A pending CSAT survey consumes the whole-message rating; no AI reply is needed.
         if($this->satisfaction!==null&&$this->satisfaction->record((int)$conversation['id'],$text)!==null){
             $this->store->inboxDone($job);
-            return;
+            return true;
         }
         $replyInput=$text;
         if($replyInput===''&&$this->media!==null&&is_array($event['media']??null)){
@@ -58,6 +71,7 @@ final class InboundProcessor
         }
         $this->maybeReply($conversation,$contact,$event,$job,$replyInput,$preference);
         $this->store->inboxDone($job);
+        return true;
     }
 
     /**

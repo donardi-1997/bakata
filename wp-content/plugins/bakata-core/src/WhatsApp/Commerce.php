@@ -333,12 +333,11 @@ final class Privacy
     {
         $db=$this->store->db;$meta=$db->table('meta');$now=$this->store->clock->now();$n=0;
         foreach($db->all('SELECT k,v FROM '.$meta.' WHERE k LIKE ? OR k LIKE ? OR k LIKE ?',['csat_score:%','csat_request:%','ai:cache:%']) as $row){
-            $key=(string)$row['k'];$value=(string)($row['v']??'');
-            $expired=match(true){
-                str_starts_with($key,'csat_score:')=>(int)(Store::decode($value)['at']??0)<$before,
-                str_starts_with($key,'csat_request:')=>(int)$value<$before,
-                default=>(int)(Store::decode($value)['expires_at']??0)<=$now,
-            };
+            // LIKE is only a prefilter ("_" is a wildcard): every branch re-checks the exact prefix.
+            $key=(string)$row['k'];$value=(string)($row['v']??'');$expired=false;
+            if(str_starts_with($key,'csat_score:'))$expired=(int)(Store::decode($value)['at']??0)<$before;
+            elseif(str_starts_with($key,'csat_request:'))$expired=(int)$value<$before;
+            elseif(str_starts_with($key,'ai:cache:'))$expired=(int)(Store::decode($value)['expires_at']??0)<=$now;
             if($expired)$n+=$db->exec('DELETE FROM '.$meta.' WHERE k=?',[$key]);
         }
         return $n;
