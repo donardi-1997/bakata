@@ -457,6 +457,18 @@ final class Store
         return $this->db->one('SELECT * FROM ' . $this->t('contacts') . ' WHERE phone_hash=?', [$this->config->phoneHash($phone)]);
     }
 
+    /** Seals a phone for short-lived internal queues (inbox) so no plaintext number is persisted there. */
+    public function sealPhone(string $phone): string
+    {
+        return $this->vault->seal($phone);
+    }
+
+    /** Opens a value produced by sealPhone(); null when absent or unreadable. */
+    public function openSealedPhone(?string $sealed): ?string
+    {
+        return $this->vault->open($sealed);
+    }
+
     /** Decrypted phone for sending only; never render or log it. */
     public function phoneOf(array $contact): ?string
     {

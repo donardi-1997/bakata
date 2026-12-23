@@ -11,7 +11,15 @@ final class InboundProcessor
         if(!isset($event['key'],$event['kind']))return false;
         $redacted=$event;
         // Keep only bounded, operational fields in the durable receipt.
-        if(isset($redacted['phone']))$redacted['phone']=null;
+        if(isset($redacted['phone'])){
+            $phone=(string)$redacted['phone'];$redacted['phone']=null;
+            // Phone-only senders (no BSUID) still need an identity at processing time: keep the number
+            // sealed (never plaintext) plus its keyed hash so an erasure can find the row.
+            if(in_array($event['kind'],['message','preference'],true)&&!Phone::isBsuid((string)($event['bsuid']??''))&&preg_match('/\A\d{8,15}\z/',$phone)===1){
+                $redacted['phone_hash']=$this->config->phoneHash($phone);
+                $redacted['phone_enc']=$this->store->sealPhone($phone);
+            }
+        }
         if(isset($redacted['text']))$redacted['text']=mb_substr((string)$redacted['text'],0,4096);
         return $this->store->receive($redacted);
     }
@@ -29,9 +37,10 @@ final class InboundProcessor
         $event=Store::decode($job['payload']);
         if(($event['kind']??'')==='status') { $this->store->applyStatus($event); $this->store->inboxDone($job);return; }
         if(($event['kind']??'')==='template_status') { $this->store->applyTemplateStatus($event); $this->store->inboxDone($job);return; }
-        if(($event['kind']??'')==='preference') { $contact=$this->store->contact($event['bsuid']??null,$event['phone']??null); if(($event['value']??'')==='stop')$this->policy->suppress((int)$contact['id'],'marketing','webhook_preference'); $this->store->inboxDone($job);return; }
+        $phone=$this->store->openSealedPhone(isset($event['phone_enc'])?(string)$event['phone_enc']:null);
+        if(($event['kind']??'')==='preference') { $contact=$this->store->contact($event['bsuid']??null,$phone); if(($event['value']??'')==='stop')$this->policy->suppress((int)$contact['id'],'marketing','webhook_preference'); $this->store->inboxDone($job);return; }
         if(($event['kind']??'')!=='message'){$this->store->inboxDone($job);return;}
-        $contact=$this->store->contact($event['bsuid']??null,$event['phone']??null,$event['name']??null,$event['username']??null);$conversation=$this->store->conversation((int)$contact['id']);
+        $contact=$this->store->contact($event['bsuid']??null,$phone,$event['name']??null,$event['username']??null);$conversation=$this->store->conversation((int)$contact['id']);
         $text=(string)($event['text']??''); $preference=$text!==''?$this->policy->handleInbound((int)$contact['id'],$text):null;
         $this->store->addMessage($conversation,'in',(string)($event['type']??'unsupported'),$text===''?null:$text,'customer',$event['wamid']??null,$event['media']??null,null,'received');
         // A pending CSAT survey consumes the whole-message rating; no AI reply is needed.

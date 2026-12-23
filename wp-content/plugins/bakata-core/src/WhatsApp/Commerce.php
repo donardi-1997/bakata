@@ -324,23 +324,43 @@ final class Privacy
 {
     public function __construct(private Store $store,private Config $config){}
     public function purge(int $before): int
-    { $n=0;foreach(['messages'=>'created_at','inbox'=>'created_at','outbox'=>'created_at','carts'=>'updated_at','order_events'=>'created_at','attributions'=>'created_at','audit'=>'at'] as $t=>$column) $n += $this->store->db->exec('DELETE FROM '.$this->store->db->table($t).' WHERE '.$column.'<?',[$before]);return $n; }
+    { $n=0;foreach(['messages'=>'created_at','inbox'=>'created_at','outbox'=>'created_at','carts'=>'updated_at','order_events'=>'created_at','attributions'=>'created_at','audit'=>'at'] as $t=>$column) $n += $this->store->db->exec('DELETE FROM '.$this->store->db->table($t).' WHERE '.$column.'<?',[$before]);return $n+$this->purgeMeta($before); }
+    /**
+     * The meta table has no timestamp column: expiry lives inside each value. Satisfaction scores and
+     * pending surveys older than the cutoff and expired AI cache entries are removed; other keys are kept.
+     */
+    private function purgeMeta(int $before): int
+    {
+        $db=$this->store->db;$meta=$db->table('meta');$now=$this->store->clock->now();$n=0;
+        foreach($db->all('SELECT k,v FROM '.$meta.' WHERE k LIKE ? OR k LIKE ? OR k LIKE ?',['csat_score:%','csat_request:%','ai:cache:%']) as $row){
+            $key=(string)$row['k'];$value=(string)($row['v']??'');
+            $expired=match(true){
+                str_starts_with($key,'csat_score:')=>(int)(Store::decode($value)['at']??0)<$before,
+                str_starts_with($key,'csat_request:')=>(int)$value<$before,
+                default=>(int)(Store::decode($value)['expires_at']??0)<=$now,
+            };
+            if($expired)$n+=$db->exec('DELETE FROM '.$meta.' WHERE k=?',[$key]);
+        }
+        return $n;
+    }
     public function eraseContact(int $id,string $actor): int
     {
         $c=$this->store->contactById($id);if(!$c)return 0;
         return $this->store->db->transaction(function()use($id,$actor,$c):int{
+            $conversationIds=array_column($this->store->db->all('SELECT id FROM '.$this->store->db->table('conversations').' WHERE contact_id=?',[$id]),'id');
+            foreach($conversationIds as $conversationId)foreach(['csat_score:','csat_request:'] as $prefix)$this->store->db->exec('DELETE FROM '.$this->store->db->table('meta').' WHERE k=?',[$prefix.(int)$conversationId]);
             $subjects=array_values(array_filter([(string)($c['phone_hash']??''),(string)($c['bsuid']??'')]));$n=$this->store->db->exec('DELETE FROM '.$this->store->db->table('messages').' WHERE contact_id=?',[$id]);
             foreach($subjects as $subject)$this->store->db->exec('DELETE FROM '.$this->store->db->table('suppression').' WHERE subject=?',[$subject]);
             foreach(['conversations','consents','outbox','attributions','order_events'] as $table)$this->store->db->exec('DELETE FROM '.$this->store->db->table($table).' WHERE contact_id=?',[$id]);
-            // Inbox payloads carry no contact_id: match the exact stored BSUID, never a substring.
-            $bsuid=(string)($c['bsuid']??'');
-            if($bsuid!==''){
-                $inbox=$this->store->db->table('inbox');
-                $rows=preg_match('/^[A-Za-z0-9._@-]+$/',$bsuid)
-                    ? $this->store->db->all('SELECT id,payload FROM '.$inbox.' WHERE payload LIKE ?',['%"bsuid":"'.$bsuid.'"%'])
+            // Inbox payloads carry no contact_id: match the exact stored BSUID or phone hash, never a substring.
+            $inbox=$this->store->db->table('inbox');
+            foreach(['bsuid'=>(string)($c['bsuid']??''),'phone_hash'=>(string)($c['phone_hash']??'')] as $field=>$needle){
+                if($needle==='')continue;
+                $rows=preg_match('/^[A-Za-z0-9._@-]+$/',$needle)
+                    ? $this->store->db->all('SELECT id,payload FROM '.$inbox.' WHERE payload LIKE ?',['%"'.$field.'":"'.$needle.'"%'])
                     : $this->store->db->all('SELECT id,payload FROM '.$inbox);
                 foreach($rows as $row){
-                    if((Store::decode((string)$row['payload'])['bsuid']??null)===$bsuid)$this->store->db->exec('DELETE FROM '.$inbox.' WHERE id=?',[(int)$row['id']]);
+                    if((Store::decode((string)$row['payload'])[$field]??null)===$needle)$this->store->db->exec('DELETE FROM '.$inbox.' WHERE id=?',[(int)$row['id']]);
                 }
             }
             $this->store->db->exec('UPDATE '.$this->store->db->table('carts').' SET contact_id=NULL,wp_user_id=NULL,updated_at=? WHERE contact_id=?',[time(),$id]);
