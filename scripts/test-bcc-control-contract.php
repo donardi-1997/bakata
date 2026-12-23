@@ -84,6 +84,15 @@ co($control->publish(0,$clock->now()+1)['schema']==='bakata-bcs-control-v1','pub
 $export=json_decode($control->export(0,$clock->now()+1),true);
 co(is_array($export)&&ContractValidator::validate($export,$schema)===[],'JSON export validates');
 
+// PII is rejected even when the versioned schema file is not shipped with the plugin.
+$leaky=$p;$leaky['health']['contact_phone']='573001112233';
+$threw=false;
+try{ControlProjection::assertContract($leaky,null);}
+catch(DomainException $e){$threw=true;co(!str_contains($e->getMessage(),'573001112233'),'violation message never echoes the PII value');}
+co($threw,'PII rejected without schema');
+ControlProjection::assertContract($p,null);
+co(true,'clean projection passes without schema');
+
 // Negative contract tests: the validator rejects real violations.
 $missing=$p;unset($missing['health']['ok']);
 co(ContractValidator::validate($missing,$schema)!==[],'missing required field rejected');

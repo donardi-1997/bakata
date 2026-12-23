@@ -131,6 +131,11 @@ $media=$api->media('99887766');
 $http->push(new HttpResponse(200,'OGG'));
 check($api->download($media)==='OGG','media download integrity ok');
 throws(fn()=>$api->download(['url'=>'https://evil.example/x','sha256'=>'','file_size'=>1,'mime_type'=>'']),InvalidArgumentException::class,'media host allowlist');
+foreach(['http://lookaside.fbsbx.com/x','ftp://lookaside.fbsbx.com/x','//lookaside.fbsbx.com/x','https://lookaside.fbsbx.com@evil.example/x','https://evil.example/?h=lookaside.fbsbx.com'] as $badUrl){
+    $before=count($http->requests);
+    throws(fn()=>$api->download(['url'=>$badUrl,'sha256'=>'','file_size'=>1,'mime_type'=>'']),InvalidArgumentException::class,'media url refused: '.$badUrl);
+    check(count($http->requests)===$before,'refused media url sends no request (token never leaves): '.$badUrl);
+}
 $http->push(new HttpResponse(200,'TAMPERED'));
 throws(fn()=>$api->download($media),MetaApiException::class,'media sha mismatch');
 throws(fn()=>$api->media('../me'),InvalidArgumentException::class,'media id format');

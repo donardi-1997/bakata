@@ -158,8 +158,12 @@ final class CloudApi implements MediaSource
     /** Download media bytes from Meta's CDN with the bearer token, bounded and integrity-checked. */
     public function download(array $media, int $maxBytes = 16 * 1024 * 1024): string
     {
-        $host = parse_url($media['url'], PHP_URL_HOST);
-        if (!is_string($host) || !preg_match('/(^|\.)(fbcdn\.net|fbsbx\.com|facebook\.com|whatsapp\.net)\z/', $host)
+        // The bearer token must only travel over TLS, to a bare Meta CDN host (no userinfo tricks).
+        $parts = parse_url($media['url']);
+        $host = is_array($parts) ? ($parts['host'] ?? null) : null;
+        if (!is_array($parts) || strtolower((string) ($parts['scheme'] ?? '')) !== 'https'
+            || isset($parts['user']) || isset($parts['pass'])
+            || !is_string($host) || !preg_match('/(^|\.)(fbcdn\.net|fbsbx\.com|facebook\.com|whatsapp\.net)\z/i', $host)
             || $media['file_size'] > $maxBytes) {
             throw new \InvalidArgumentException('Refusing media URL or size.');
         }
