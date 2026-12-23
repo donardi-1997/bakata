@@ -74,7 +74,7 @@ final class Runtime
                 new CircuitBreaker($store,$config,$clock),new BudgetGuard($store,$config));
         }
         $result=(new Worker($store,self::inboundProcessor($store,$config,$policy),$dispatcher,$clock))->run();
-        if(($result['inbox_failed']??0)>0||(($result['recovered']['ambiguous']??0)>0))do_action('bakata_bcc_worker_attention',$result);
+        if(($result['inbox_failed']??0)>0||($result['errors']??[])!==[]||(($result['recovered']['ambiguous']??0)>0))do_action('bakata_bcc_worker_attention',$result);
         return $result;
     }
 

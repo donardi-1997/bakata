@@ -158,7 +158,8 @@ final class AiCache
 
     public function key(string $model,array $payload): string
     {
-        return self::PREFIX.hash('sha256',$model."\n".json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES));
+        // wp_bcc_meta.k is varchar(64): 9 + 48 hex chars (192 bits of the digest) always fit; a full sha256 did not.
+        return self::PREFIX.substr(hash('sha256',$model."\n".json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)),0,48);
     }
 
     /** @return array{text:string,usage:array}|null */

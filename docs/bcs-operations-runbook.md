@@ -84,6 +84,23 @@ pantalla de configuración después de cambiarlo.
 - El breaker solo cuenta throttling, 5xx y fallas de transporte; los errores de
   política por mensaje (p. ej. 131048) no lo abren.
 
+### Prueba de concurrencia contra MariaDB real
+Las suites unitarias corren en SQLite; el locking, los conteos de filas y el modo estricto de MariaDB/MySQL
+solo se ejercitan con un servidor real. `scripts/bcc-mariadb-stress.php` (opt-in, no corre en CI) levanta
+8 procesos worker concurrentes más un alimentador y un eraser sobre un esquema descartable y verifica:
+cada fila del outbox se envía como máximo una vez, el tope diario es exacto (nunca se excede y se usa completo),
+las llamadas de envío de procesos distintos nunca se solapan (exclusión del lease) y un borrado concurrente no deja
+mensajes huérfanos (efectos persistidos cuyo evento de inbox ya fue borrado).
+
+```
+docker run -d --name bcc-mariadb-test -p 127.0.0.1:33306:3306 -e MARIADB_ROOT_PASSWORD=<descartable> \
+  -e MARIADB_DATABASE=bcc_boot <imagen mariadb fijada en compose.yaml>
+BCC_STRESS_PASS=<descartable> php scripts/bcc-mariadb-stress.php      # env: BCC_STRESS_HOST/PORT/USER/PHP_ARGS
+```
+Necesita `pdo_mysql`. Resultado de referencia: 120 enviados con cap=120, 80 diferidos, 0 duplicados, 0 huérfanos
+con 550–750 eventos y 5–18 borrados concurrentes. Con el código previo al lock de fila del inbox el mismo
+script produce 19–28 huérfanos, así que detecta la regresión.
+
 ### Envío `failed`
 - Error definitivo de Meta (plantilla, ventana, número inválido, política).
 - Corregir la causa y crear un nuevo intento con clave distinta; no reutilizar

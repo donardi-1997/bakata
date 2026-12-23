@@ -346,11 +346,8 @@ final class Privacy
     {
         $c=$this->store->contactById($id);if(!$c)return 0;
         return $this->store->db->transaction(function()use($id,$actor,$c):int{
-            $conversationIds=array_column($this->store->db->all('SELECT id FROM '.$this->store->db->table('conversations').' WHERE contact_id=?',[$id]),'id');
-            foreach($conversationIds as $conversationId)foreach(['csat_score:','csat_request:'] as $prefix)$this->store->db->exec('DELETE FROM '.$this->store->db->table('meta').' WHERE k=?',[$prefix.(int)$conversationId]);
-            $subjects=array_values(array_filter([(string)($c['phone_hash']??''),(string)($c['bsuid']??'')]));$n=$this->store->db->exec('DELETE FROM '.$this->store->db->table('messages').' WHERE contact_id=?',[$id]);
-            foreach($subjects as $subject)$this->store->db->exec('DELETE FROM '.$this->store->db->table('suppression').' WHERE subject=?',[$subject]);
-            foreach(['conversations','consents','outbox','attributions','order_events'] as $table)$this->store->db->exec('DELETE FROM '.$this->store->db->table($table).' WHERE contact_id=?',[$id]);
+            // Lock order matches inbox processing (inbox row first, then contact/conversation/messages): the
+            // opposite order produced MySQL deadlocks between an erasure and a worker handling the same contact.
             // Inbox payloads carry no contact_id: match the exact stored BSUID or phone hash, never a substring.
             $inbox=$this->store->db->table('inbox');
             foreach(['bsuid'=>(string)($c['bsuid']??''),'phone_hash'=>(string)($c['phone_hash']??'')] as $field=>$needle){
@@ -362,6 +359,11 @@ final class Privacy
                     if((Store::decode((string)$row['payload'])[$field]??null)===$needle)$this->store->db->exec('DELETE FROM '.$inbox.' WHERE id=?',[(int)$row['id']]);
                 }
             }
+            $conversationIds=array_column($this->store->db->all('SELECT id FROM '.$this->store->db->table('conversations').' WHERE contact_id=?',[$id]),'id');
+            foreach($conversationIds as $conversationId)foreach(['csat_score:','csat_request:'] as $prefix)$this->store->db->exec('DELETE FROM '.$this->store->db->table('meta').' WHERE k=?',[$prefix.(int)$conversationId]);
+            $subjects=array_values(array_filter([(string)($c['phone_hash']??''),(string)($c['bsuid']??'')]));$n=$this->store->db->exec('DELETE FROM '.$this->store->db->table('messages').' WHERE contact_id=?',[$id]);
+            foreach($subjects as $subject)$this->store->db->exec('DELETE FROM '.$this->store->db->table('suppression').' WHERE subject=?',[$subject]);
+            foreach(['conversations','consents','outbox','attributions','order_events'] as $table)$this->store->db->exec('DELETE FROM '.$this->store->db->table($table).' WHERE contact_id=?',[$id]);
             $this->store->db->exec('UPDATE '.$this->store->db->table('carts').' SET contact_id=NULL,wp_user_id=NULL,updated_at=? WHERE contact_id=?',[time(),$id]);
             $this->store->db->update('contacts',['bsuid'=>null,'phone_hash'=>null,'phone_enc'=>null,'phone_last4'=>null,'name'=>null,'username'=>null,'wp_user_id'=>null,'updated_at'=>time()],['id'=>$id]);
             $this->store->audit($actor,'contact.erase','contact',(string)$id,['records_redacted'=>true]);return $n;

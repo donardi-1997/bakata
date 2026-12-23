@@ -227,4 +227,21 @@ $e['db']->after=function(string $sql) use ($e):void{ if(str_starts_with($sql,'UP
 rr($e['store']->renewLease('lease:clock',$lease,10)===false,'a lease that expired during its own renewal is reported as lost');
 $e['db']->after=null;
 
+// 12. A transient database error (e.g. MySQL deadlock 1213) inside a pass never escapes run(): it is reported,
+//     the lease is released and the next pass carries on (an uncaught exception would abort WP-Cron).
+$e=rr_env();$c=$e['store']->contact('CO.deadlock',null);
+$e['inbound']->accept(['kind'=>'message','key'=>'dl:1','wamid'=>'w.dl.1','bsuid'=>'CO.deadlock','phone'=>null,'type'=>'text','text'=>'hola','timestamp'=>$e['clock']->now()]);
+$e['store']->enqueue('dl:out',(int)$c['id'],'utility','template',['messaging_product'=>'whatsapp','type'=>'template'],'test');
+$boom=2;
+$e['db']->before=function(string $sql) use (&$boom):void{
+    if($boom>0&&(str_starts_with($sql,'UPDATE wp_bcc_inbox SET status=?, lock_token=?')||str_starts_with($sql,'UPDATE wp_bcc_outbox SET status=?, lock_token=?'))){$boom--;throw new RuntimeException('SQLSTATE[40001]: Deadlock found when trying to get lock');}
+};
+$worker=new Worker($e['store'],$e['inbound'],$e['dispatcher'],$e['clock']);
+try{$first=$worker->run();}catch(\Throwable $t){rr(false,'run() let a database error escape: '.$t->getMessage());}
+rr(($first['errors']??[])!==[],'the transient error is reported in the pass result');
+$held=$e['store']->acquireLease(Worker::LEASE_KEY,10);rr($held!==null,'the lease was released after the failing pass');$e['store']->releaseLease(Worker::LEASE_KEY,(int)$held);
+$e['db']->before=null;$e['clock']->advance(5);
+$second=$worker->run();
+rr(($second['inbox']??0)===1&&count($e['sender']->sentJobs)===1,'the next pass processes the inbox event and sends the row');
+
 echo "BCC round-2 regression checks passed.\n";

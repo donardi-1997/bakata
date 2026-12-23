@@ -14,6 +14,9 @@ namespace Bakata\Core\WhatsApp;
  * - The kill switch skips the whole pass.
  * - Without a Dispatcher the outbox is left untouched (the WordPress factory only provides one
  *   when every live-send gate is open), so queued intents are never consumed by a non-live sender.
+ * - run() never throws: a transient database error (deadlock, lock wait, lost connection) ends the pass early, is
+ *   reported in `errors` and leaves unprocessed rows for the next pass. An exception escaping a WP-Cron callback
+ *   would abort every other hook of that request.
  */
 final class Worker
 {
@@ -31,16 +34,21 @@ final class Worker
     /** @return array<string,mixed> */
     public function run(int $limit=20): array
     {
-        if($this->store->config->killSwitch())return ['skipped'=>'kill_switch'];
-        $lease=$this->store->acquireLease(self::LEASE_KEY,self::LEASE_SECONDS);
+        try{
+            if($this->store->config->killSwitch())return ['skipped'=>'kill_switch'];
+            $lease=$this->store->acquireLease(self::LEASE_KEY,self::LEASE_SECONDS);
+        }catch(\Throwable $e){
+            return ['skipped'=>'error','errors'=>[get_class($e)]];
+        }
         if($lease===null)return ['skipped'=>'lease'];
+        $result=['recovered'=>null,'inbox'=>0,'inbox_failed'=>0,'outbox'=>null,'errors'=>[]];
         try{
             $start=$this->clock->now();
             $inboxDeadline=$start+intdiv(self::BUDGET_SECONDS,2);
             // Hard guard: the lease is extended before each job and right before each send, and the pass stops the
             // moment it is no longer the owner, however slow the database or Meta turn out to be.
             $keepLease=fn():bool=>$this->store->renewLease(self::LEASE_KEY,$lease,self::LEASE_SECONDS);
-            $result=['recovered'=>$this->store->recover(),'inbox'=>0,'inbox_failed'=>0,'outbox'=>null];
+            $result['recovered']=$this->store->recover();
             for($i=0;$i<$limit&&$this->clock->now()<$inboxDeadline;$i++){
                 if(!$keepLease()){$result['skipped_after']='lease_lost';return $result;}
                 $jobs=$this->store->claim('inbox',1);
@@ -48,9 +56,12 @@ final class Worker
                 $this->inbound->processOne($jobs[0])?$result['inbox']++:$result['inbox_failed']++;
             }
             if($this->dispatcher!==null)$result['outbox']=$this->dispatcher->run($limit,$start+self::BUDGET_SECONDS,$keepLease);
-            return $result;
+        }catch(\Throwable $e){
+            $result['errors'][]=get_class($e);
         }finally{
-            $this->store->releaseLease(self::LEASE_KEY,$lease);
+            try{$this->store->releaseLease(self::LEASE_KEY,$lease);}
+            catch(\Throwable $e){$result['errors'][]='release:'.get_class($e);} // the lease simply expires on its own
         }
+        return $result;
     }
 }
