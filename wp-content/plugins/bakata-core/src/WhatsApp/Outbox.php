@@ -52,7 +52,13 @@ final class BudgetGuard
     public function reserve(int $minor): int { return $this->store->bump('budget:month',31*86400,$minor); }
 }
 
-/** Bounded outbox worker. Timeouts remain ambiguous; only definite failures are retried. */
+/**
+ * Bounded outbox worker. Timeouts remain ambiguous; only definite failures are retried.
+ *
+ * Jobs are claimed one at a time right before they are processed, and the claim is re-validated
+ * (and its lock extended) immediately before the network call, so a slow batch, a recovery pass or an
+ * operator resolution can never leave a stale owner sending a row someone else now owns.
+ */
 final class Dispatcher
 {
     public const SENT_DAY_KEY='sent:day';
@@ -68,35 +74,47 @@ final class Dispatcher
         $this->store->settle($job,['status'=>'queued','next_attempt_at'=>$this->clock->now()+$seconds,'attempts'=>max(0,(int)$job['attempts']-1),'error'=>$reason]);
     }
 
-    public function run(int $limit=20): array
+    /** Daily cap slots are reserved atomically before sending and given back when nothing was sent. */
+    private function releaseSlot(): void { $this->store->bump(self::SENT_DAY_KEY,86400,-1); }
+
+    public function run(int $limit=20,?int $deadline=null): array
     {
-        $result=['sent'=>0,'blocked'=>0,'retry'=>0,'ambiguous'=>0,'failed'=>0,'deferred'=>0];
-        if($this->config->killSwitch() || $this->breaker->open()) return ['sent'=>0,'blocked'=>0,'retry'=>0,'ambiguous'=>0,'failed'=>0,'deferred'=>0,'stopped'=>'circuit_or_kill'];
-        foreach($this->store->claim('outbox',$limit) as $job) {
+        $result=['sent'=>0,'blocked'=>0,'retry'=>0,'ambiguous'=>0,'failed'=>0,'deferred'=>0,'lost'=>0];
+        if($this->config->killSwitch() || $this->breaker->open()) return $result+['stopped'=>'circuit_or_kill'];
+        for($i=0;$i<$limit;$i++) {
+            if($deadline!==null&&$this->clock->now()>=$deadline) { $result['stopped']='time_budget'; break; }
+            if($i>0&&$this->breaker->open()) { $result['stopped']='circuit_or_kill'; break; }
+            $claimed=$this->store->claim('outbox',1);
+            if($claimed===[]) break;
+            $job=$claimed[0];
             $contact=$this->store->contactById((int)$job['contact_id']);
             if($contact===null) { $this->store->settle($job,['status'=>'blocked','error'=>'contact_not_found']); $result['blocked']++; continue; }
             $payload=Store::decode($job['payload']); $contact['phone']=$this->store->phoneOf($contact);
             // Meta delivers free-form text/buttons only within 24h of the customer's last message.
             $inService=(int)($contact['last_inbound_at']??0)>0&&$this->clock->now()-(int)$contact['last_inbound_at']<self::SERVICE_WINDOW_SECONDS;
             if(in_array((string)$job['kind'],['text','buttons'],true)&&!$inService) { $this->store->settle($job,['status'=>'blocked','error'=>'outside_service_window']); $result['blocked']++; continue; }
-            [$allowed,$reason]=$this->policy->canSend($contact,(string)$job['purpose'],$inService);
+            [$allowed,$reason]=$this->policy->canSend($contact,(string)$job['purpose'],$inService,(int)$job['id']);
             if(!$allowed&&$reason==='outside_attention_window') { $this->defer($job,$reason,self::DEFER_ATTENTION_SECONDS); $result['deferred']++; continue; }
             if(!$allowed) { $this->store->settle($job,['status'=>'blocked','error'=>$reason]); $result['blocked']++; continue; }
-            if($this->store->counter(self::SENT_DAY_KEY)>=(int)$this->config->get('daily_message_cap')) { $this->defer($job,'daily_cap',self::DEFER_CAP_SECONDS); $result['deferred']++; continue; }
             $estimate=(int)$this->config->get('price_'.(string)$job['purpose'].'_minor');
             if(!$this->budget->allowed((string)$job['purpose'],$estimate)) { $this->store->settle($job,['status'=>'blocked','error'=>'budget']); $result['blocked']++; continue; }
+            // Last gate before the network: we must still own this exact claim.
+            if(!$this->store->renewClaim($job)) { $result['lost']++; continue; }
+            if($this->store->bump(self::SENT_DAY_KEY,86400)>(int)$this->config->get('daily_message_cap')) { $this->releaseSlot(); $this->defer($job,'daily_cap',self::DEFER_CAP_SECONDS); $result['deferred']++; continue; }
             try {
                 $sent=$this->sender->send(array_merge($job,['payload'=>$payload]),$contact);
-                $this->budget->reserve($estimate); $this->breaker->success(); $this->store->bump(self::SENT_DAY_KEY,86400);
+                $this->budget->reserve($estimate); $this->breaker->success();
                 $this->store->settle($job,['status'=>'sent','wamid'=>$sent->wamid,'error'=>null]); $result['sent']++;
             } catch(TransportException $e) {
+                // The slot stays reserved: the message may have reached Meta.
                 $this->breaker->failure(); $this->store->settle($job,['status'=>'ambiguous','error'=>'transport outcome unknown']); $result['ambiguous']++;
             } catch(MetaApiException $e) {
+                $this->releaseSlot();
                 if($e->retryable && (int)$job['attempts']<Store::MAX_ATTEMPTS) { $this->store->settle($job,['status'=>'retry','next_attempt_at'=>$this->clock->now()+Store::backoff((int)$job['attempts']),'error'=>'retryable_meta_error']); $result['retry']++; }
                 else { $this->store->settle($job,['status'=>'failed','error_code'=>$e->metaCode,'error'=>$e->getMessage()]); $result['failed']++; }
                 // Only infrastructure trouble (throttling, 5xx) trips the breaker; a bad message must not stop all sending.
                 if($e->retryable) $this->breaker->failure();
-            } catch(\Throwable $e) { $this->store->settle($job,['status'=>'failed','error'=>'sender_failure']); $result['failed']++; }
+            } catch(\Throwable $e) { $this->releaseSlot(); $this->store->settle($job,['status'=>'failed','error'=>'sender_failure']); $result['failed']++; }
         }
         return $result;
     }

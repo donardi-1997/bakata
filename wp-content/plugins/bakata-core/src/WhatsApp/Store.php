@@ -625,17 +625,47 @@ final class Store
     {
         $set['updated_at'] = $this->now();
         $set['locked_until'] = 0;
-        // A delivery webhook can land between the network call and this write: "sent" must never
-        // overwrite delivered/read/failed, so it is applied separately and only from in-flight states.
-        $markSent = ($set['status'] ?? null) === 'sent';
-        if ($markSent) { unset($set['status']); }
+        // A delivery webhook can land between the network call and this write, and an operator can resolve the
+        // row meanwhile: a worker outcome never overwrites a status that already advanced, so the status is
+        // written separately and only from in-flight states. Other columns still need the exact lock token.
+        $newStatus = $set['status'] ?? null;
+        unset($set['status']);
         $cols = array_keys($set);
         $ok = $this->db->exec('UPDATE ' . $this->t('outbox') . ' SET ' . implode(',', array_map(static fn($c) => $c . '=?', $cols))
             . ' WHERE id=? AND lock_token=?', [...array_values($set), (int) $job['id'], $job['lock_token']]) === 1;
-        if ($ok && $markSent) {
-            $this->db->exec('UPDATE ' . $this->t('outbox') . ' SET status=? WHERE id=? AND status IN (?,?)', ['sent', (int) $job['id'], 'sending', 'ambiguous']);
+        if ($ok && $newStatus !== null) {
+            $this->db->exec('UPDATE ' . $this->t('outbox') . ' SET status=? WHERE id=? AND status IN (?,?)', [$newStatus, (int) $job['id'], 'sending', 'ambiguous']);
         }
         return $ok;
+    }
+
+    /**
+     * Extends and re-checks ownership of a claimed outbox row right before the network call. False means the
+     * claim was lost (expired, recovered as ambiguous, resolved or re-claimed): the caller must not send.
+     */
+    public function renewClaim(array $job): bool
+    {
+        $this->db->exec('UPDATE ' . $this->t('outbox') . ' SET locked_until=? WHERE id=? AND lock_token=? AND status=?',
+            [$this->now() + self::LOCK_SECONDS, (int) $job['id'], $job['lock_token'], 'sending']);
+        $row = $this->db->one('SELECT lock_token,status,locked_until FROM ' . $this->t('outbox') . ' WHERE id=?', [(int) $job['id']]);
+        return $row !== null && $row['status'] === 'sending' && hash_equals((string) $job['lock_token'], (string) $row['lock_token'])
+            && (int) $row['locked_until'] > $this->now();
+    }
+
+    /** Owner-fenced lease on the counters table. Returns the owner token, or null while another owner holds it. */
+    public function acquireLease(string $key, int $ttl): ?int
+    {
+        $now = $this->now();
+        $token = random_int(1, 2147483647);
+        $won = $this->db->exec('UPDATE ' . $this->t('counters') . ' SET n=?, expires_at=? WHERE k=? AND expires_at<=?', [$token, $now + $ttl, $key, $now]) === 1
+            || $this->db->insert('counters', ['k' => $key, 'n' => $token, 'expires_at' => $now + $ttl], true) > 0;
+        return $won ? $token : null;
+    }
+
+    /** Releases only the lease this token still owns; a stale owner cannot free its successor's lease. */
+    public function releaseLease(string $key, int $token): void
+    {
+        $this->db->exec('DELETE FROM ' . $this->t('counters') . ' WHERE k=? AND n=?', [$key, $token]);
     }
 
     /** Inserts a template or refreshes every non-key column of an existing (name, language) row. */

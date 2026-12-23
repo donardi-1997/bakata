@@ -99,7 +99,8 @@ final class Policy
         return in_array($key,$fixed,true);
     }
 
-    public function canSend(array $contact,string $purpose,bool $insideServiceWindow=false): array
+    /** @param int $exceptOutboxId the intent being evaluated, which must not count against its own frequency cap */
+    public function canSend(array $contact,string $purpose,bool $insideServiceWindow=false,int $exceptOutboxId=0): array
     {
         if($this->config->killSwitch()) return [false,'kill_switch'];
         if($this->isSuppressed($contact,$purpose)) return [false,'suppressed'];
@@ -108,7 +109,7 @@ final class Policy
         if($purpose!=='marketing' && !$insideServiceWindow && !$this->withinAttentionWindow()) return [false,'outside_attention_window'];
         if($purpose==='marketing') {
             $since=$this->clock->now()-((int)$this->config->get('marketing_per_contact_days')*86400);
-            $r=$this->store->db->one('SELECT id FROM '.$this->store->db->table('outbox').' WHERE contact_id=? AND purpose=? AND created_at>=? AND status NOT IN (?,?,?) LIMIT 1',[(int)$contact['id'],'marketing',$since,'blocked','cancelled','failed']);
+            $r=$this->store->db->one('SELECT id FROM '.$this->store->db->table('outbox').' WHERE contact_id=? AND purpose=? AND created_at>=? AND status NOT IN (?,?,?) AND id<>? LIMIT 1',[(int)$contact['id'],'marketing',$since,'blocked','cancelled','failed',$exceptOutboxId]);
             if($r!==null) return [false,'frequency_cap'];
         }
         return [true,'allowed'];
