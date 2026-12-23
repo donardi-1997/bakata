@@ -43,6 +43,8 @@ final class InboundProcessor
     /** @return bool false only when the job failed; a receipt kept for a retry still counts as handled */
     private function handle(array $job): bool
     {
+        // An erasure deletes the claimed row: never create contacts or messages for a job that no longer exists.
+        if(!$this->store->inboxHolds($job))return true;
         $event=Store::decode($job['payload']);
         if(($event['kind']??'')==='status') {
             // A receipt can beat the send settlement that records its wamid: retry a few times before giving up.

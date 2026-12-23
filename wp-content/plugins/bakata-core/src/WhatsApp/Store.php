@@ -628,23 +628,55 @@ final class Store
     {
         $set['updated_at'] = $this->now();
         $set['locked_until'] = 0;
-        // A delivery webhook can land between the network call and this write, and an operator can resolve the
-        // row meanwhile: a worker outcome never overwrites a status that already advanced, so the status is
-        // written separately and only from in-flight states. Other columns still need the exact lock token.
+        // One statement, fenced by the exact lock token: a delivery webhook or an operator resolution may land
+        // meanwhile, so a worker outcome only becomes the status while the row is still in flight; every
+        // column (status included) is untouched once another owner holds the row.
         $newStatus = $set['status'] ?? null;
         unset($set['status']);
-        $cols = array_keys($set);
-        $ok = $this->db->exec('UPDATE ' . $this->t('outbox') . ' SET ' . implode(',', array_map(static fn($c) => $c . '=?', $cols))
-            . ' WHERE id=? AND lock_token=?', [...array_values($set), (int) $job['id'], $job['lock_token']]) === 1;
-        if ($ok && $newStatus !== null) {
-            $this->db->exec('UPDATE ' . $this->t('outbox') . ' SET status=? WHERE id=? AND status IN (?,?)', [$newStatus, (int) $job['id'], 'sending', 'ambiguous']);
+        $assign = implode(',', array_map(static fn($c) => $c . '=?', array_keys($set)));
+        $params = array_values($set);
+        if ($newStatus !== null) {
+            $assign .= ',status=CASE WHEN status IN (?,?) THEN ? ELSE status END';
+            array_push($params, 'sending', 'ambiguous', $newStatus);
         }
-        return $ok;
+        return $this->db->exec('UPDATE ' . $this->t('outbox') . ' SET ' . $assign . ' WHERE id=? AND lock_token=?',
+            [...$params, (int) $job['id'], $job['lock_token']]) === 1;
+    }
+
+    /** True while the claimed inbox row still exists (an erasure deletes it) with the same lock token. */
+    public function inboxHolds(array $job): bool
+    {
+        return $this->db->one('SELECT id FROM ' . $this->t('inbox') . ' WHERE id=? AND lock_token=?', [(int) $job['id'], $job['lock_token']]) !== null;
+    }
+
+    /**
+     * Atomically takes one slot of a windowed cap. Returns the window generation (to hand back to releaseSlot)
+     * or null when the cap is full. Never produces a negative or over-cap count.
+     */
+    public function reserveSlot(string $key, int $window, int $cap): ?int
+    {
+        $now = $this->now();
+        return $this->db->transaction(function () use ($key, $window, $cap, $now): ?int {
+            $t = $this->t('counters');
+            $this->db->exec('UPDATE ' . $t . ' SET n=0, expires_at=? WHERE k=? AND expires_at<=?', [$now + $window, $key, $now]);
+            $this->db->insert('counters', ['k' => $key, 'n' => 0, 'expires_at' => $now + $window], true);
+            if ($this->db->exec('UPDATE ' . $t . ' SET n=n+1 WHERE k=? AND n<?', [$key, $cap]) !== 1) {
+                return null;
+            }
+            return (int) ($this->db->one('SELECT expires_at FROM ' . $t . ' WHERE k=?', [$key])['expires_at'] ?? 0);
+        });
+    }
+
+    /** Gives a slot back only inside the window it was taken from; a rolled-over window is left alone. */
+    public function releaseSlot(string $key, int $generation): void
+    {
+        $this->db->exec('UPDATE ' . $this->t('counters') . ' SET n=n-1 WHERE k=? AND expires_at=? AND n>0', [$key, $generation]);
     }
 
     /**
      * Extends and re-checks ownership of a claimed outbox row right before the network call. False means the
-     * claim was lost (expired, recovered as ambiguous, resolved or re-claimed): the caller must not send.
+     * claim was lost (recovered as ambiguous, resolved or re-claimed under a new token): the caller must not send.
+     * A claim whose lock merely lapsed but was not yet recovered is still ours (nobody else can claim a 'sending' row).
      */
     public function renewClaim(array $job): bool
     {
@@ -699,9 +731,11 @@ final class Store
     public function applyStatus(array $event): ?array
     {
         $row = null;
-        if (is_string($event['opaque'] ?? null) && preg_match('/\Aoutbox:(\d+)\z/', $event['opaque'], $m) === 1) {
+        if (is_string($event['opaque'] ?? null) && preg_match('/\Aoutbox:(\d+)(?::([a-f0-9]{12}))?\z/', $event['opaque'], $m) === 1) {
             $row = $this->outbox((int) $m[1]);
             if ($row !== null && $row['wamid'] !== null && $row['wamid'] !== $event['wamid']) { $row = null; }
+            // The id names the row, the suffix names the attempt: a receipt from an earlier attempt must not advance a resend.
+            if ($row !== null && isset($m[2]) && !hash_equals(substr((string) $row['lock_token'], 0, 12), $m[2])) { $row = null; }
         }
         $row ??= $this->db->one('SELECT * FROM ' . $this->t('outbox') . ' WHERE wamid=?', [$event['wamid']]);
         if ($row === null) { return null; }

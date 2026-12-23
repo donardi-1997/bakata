@@ -70,7 +70,7 @@ pantalla de configuración después de cambiarlo.
 - WP-Cron solo corre con tráfico: en producción desactivá `wp-cron` por visita y
   programá un cron del sistema (`wp cron event run bakata_bcc_worker`, cada minuto).
 - Un pase en curso mantiene un lease con dueño de 150 s (`worker:lease`, mayor que el lock de 120 s por fila); si otro pase llega
-  antes, se omite, y solo su dueño puede liberarlo. Cada pase reclama una fila a la vez, revalida el lock justo antes de llamar a Meta y deja de iniciar trabajo tras 60 s. El kill switch omite el pase completo.
+  antes, se omite, y solo su dueño puede liberarlo. Cada pase reclama una fila a la vez, revalida el lock justo antes de llamar a Meta y reparte 60 s entre colas: el inbox deja de iniciar trabajo a los 30 s y el outbox hasta los 60 s, procesando siempre al menos un envío, así ninguna cola deja sin servicio a la otra. El kill switch omite el pase completo.
 - Un evento que falla se reprograma con backoff y pasa a `dead` tras 5 intentos
   (`Runtime::health()` lo cuenta). Solo se guarda la clase de la excepción, nunca el texto.
 - `bakata_bcc_worker_attention` se dispara con fallos de inbox o envíos ambiguos nuevos.
