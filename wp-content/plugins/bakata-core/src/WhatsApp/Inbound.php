@@ -21,9 +21,10 @@ final class InboundProcessor
         // Keep only bounded, operational fields in the durable receipt.
         if(isset($redacted['phone'])){
             $phone=(string)$redacted['phone'];$redacted['phone']=null;
-            // Phone-only senders (no BSUID) keep a keyed hash so an erasure can find every row about them.
-            // Only events that must resolve a contact also keep the number itself, sealed (never plaintext).
-            if(!Phone::isBsuid((string)($event['bsuid']??''))&&preg_match('/\A\d{8,15}\z/',$phone)===1){
+            // A keyed hash lets an erasure find every row about the person. Events that must resolve a contact also keep
+            // the number itself, sealed (never plaintext), even when a BSUID is present: real Meta messages carry both,
+            // and the phone is what links them to a contact first known by phone (otherwise the same person is split in two).
+            if(preg_match('/\A\d{8,15}\z/',$phone)===1){
                 $redacted['phone_hash']=$this->config->phoneHash($phone);
                 if(in_array($event['kind'],['message','preference'],true))$redacted['phone_enc']=$this->store->sealPhone($phone);
             }

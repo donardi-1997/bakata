@@ -205,3 +205,21 @@ Ver `docs/bcs-go-no-go.md` y `docs/bcs-operations-runbook.md`.
 - La disponibilidad de modelos o tarifas de Meta cambia: el rate card se
   versiona (`infra/bcs/rate-card.json`).
 - La aprobación legal de textos y plantillas es previa a cualquier campaña.
+
+## 9. Resultado de la prueba real con Meta (sandbox, 2026-12-23)
+Probado con una app de desarrollo, el número de prueba de Meta y un número personal como destinatario.
+
+| Qué | Resultado |
+|---|---|
+| Verificación del webhook por túnel HTTPS | OK (tras corregir que el desafío debe salir como `text/plain`, sin comillas) |
+| Firma `X-Hub-Signature-256` con el app secret real | OK |
+| `TemplateCatalog::sync` contra la API real | OK (5 plantillas) |
+| Registro del número de prueba (`POST /{id}/register`) | Necesario: sin él, `133010 Account not registered` (el plugin lo trata como error final, sin reintento) |
+| Envío desde el plugin | Aceptado por Meta (`sent`). La entrega exige que la cuenta tenga el negocio verificado; si no, Meta responde después con `131031` |
+| Aviso `failed` real aplicado a la fila del outbox por su `biz_opaque_callback_data` (`outbox:<id>:<token>`) | OK: `status=failed`, `error_code=131031` |
+| Mensaje entrante real (con `from` y `from_user_id`) | OK tras unificar contactos por teléfono y BSUID |
+
+Lecciones:
+- Con la app **sin publicar** Meta no entrega eventos reales al webhook; solo aparecen en la tabla *Revisa los webhooks de prueba* del panel de la app. Para recibir estados reales hay que publicar la app.
+- `health_status` del número (`GET /{phone-number-id}?fields=health_status`) explica los bloqueos (141006 pago, 141010 verificación, 131000 perfil incompleto) y no se ve desde el plugin; conviene mostrarlo en el panel de administración.
+- Una cuenta no verificada queda restringida aunque el número de prueba esté conectado: la verificación del negocio es previa a cualquier envío.

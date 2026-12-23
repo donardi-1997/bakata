@@ -22,6 +22,7 @@ function po_env(): array
     return ['db'=>$db,'clock'=>$clock,'config'=>$config,'store'=>$store,'inbound'=>new InboundProcessor($store,$config,$policy)];
 }
 function po_inbox(array $e,string $key): array { return $e['db']->one('SELECT * FROM '.$e['db']->table('inbox').' WHERE event_key=?',[$key]); }
+function df_drain_po(array $e): void { while(($jobs=$e['store']->claim('inbox',1))!==[])$e['inbound']->processOne($jobs[0]); }
 
 // 1. A sender identified only by phone (no BSUID) is processed, and the number is never stored in clear.
 $e=po_env();
@@ -86,5 +87,28 @@ po($e['store']->meta('csat_score:1')===null&&$e['store']->meta('csat_score:2')!=
 po($e['store']->meta('csat_request:1')===null&&$e['store']->meta('csat_request:2')!==null,'old csat request purged, fresh kept');
 po($e['store']->meta('ai:cache:old')===null&&$e['store']->meta('ai:cache:live')!==null,'expired ai cache purged, live kept');
 po($e['store']->meta('schema_version_probe')==='keep','unrelated meta rows untouched');
+
+// 7. Real Meta messages carry BOTH the phone and the BSUID: they must link to the contact we already know by phone (or by BSUID),
+//    never fork a second contact for the same person.
+$e=po_env();$phone='573005556677';$bsuid='CO.900000000000001';
+$known=$e['store']->contact(null,$phone,'Cliente');                       // e.g. created by an earlier template send
+$e['inbound']->accept(['kind'=>'message','key'=>'both:1','wamid'=>'w.both.1','bsuid'=>$bsuid,'phone'=>$phone,'name'=>'Cliente','type'=>'text','text'=>'Hola','timestamp'=>$e['clock']->now()]);
+$row=po_inbox($e,'both:1');
+po(!str_contains((string)$row['payload'],$phone),'the inbox payload still holds no plaintext phone when a BSUID is present');
+df_drain_po($e);
+po((int)$e['db']->one('SELECT COUNT(*) n FROM '.$e['db']->table('contacts'))['n']===1,'one person, one contact (phone-known contact is linked, not duplicated)');
+$c=$e['store']->contactById((int)$known['id']);
+po($c['bsuid']===$bsuid&&$c['phone_hash']!==null,'the contact now holds both identifiers');
+po((int)$e['db']->one('SELECT COUNT(*) n FROM '.$e['db']->table('messages').' WHERE contact_id=?',[(int)$known['id']])['n']===1,'the inbound message is stored on that contact');
+po((int)$c['last_inbound_at']>0,'the 24h window starts on the contact we can reply to');
+// BSUID-known contact that later shows its phone gets the phone attached.
+$e=po_env();$k2=$e['store']->contact($bsuid,null,'Cliente');
+$e['inbound']->accept(['kind'=>'message','key'=>'both:2','wamid'=>'w.both.2','bsuid'=>$bsuid,'phone'=>$phone,'type'=>'text','text'=>'Hola','timestamp'=>$e['clock']->now()]);
+df_drain_po($e);
+po((int)$e['db']->one('SELECT COUNT(*) n FROM '.$e['db']->table('contacts'))['n']===1&&$e['store']->contactByPhone($phone)!==null,'a BSUID-known contact learns its phone from a later message');
+// Erasure finds events by the phone hash even when a BSUID was present.
+$e['inbound']->accept(['kind'=>'status','key'=>'both:st','wamid'=>'w.both.st','status'=>'delivered','opaque'=>null,'errors'=>[],'bsuid'=>null,'phone'=>$phone]);
+(new Privacy($e['store'],$e['config']))->eraseContact((int)$k2['id'],'test');
+po($e['db']->one('SELECT id FROM '.$e['db']->table('inbox').' WHERE event_key=?',['both:st'])===null,'erasure removes phone-keyed receipts of a contact that also had a BSUID');
 
 echo "BCC phone-only and privacy checks passed.\n";
