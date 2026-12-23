@@ -159,6 +159,24 @@ responder 403.
 - [ ] Bandeja sin teléfono completo ni cuerpos en auditoría.
 - [ ] Todas las banderas comerciales en `false` antes de pedir autorización.
 
+## 5c. Verificación previa en WordPress real, sin Meta
+
+Antes de usar credenciales de sandbox conviene probar el plugin sobre una pila WordPress + WooCommerce + MariaDB
+descartable (nunca sobre una tienda real). Meta no interviene: el HTTP saliente se intercepta con `pre_http_request`
+y el envío en vivo queda apagado en la prueba HTTP.
+
+| Qué | Cómo | Cubre |
+|---|---|---|
+| Receta del CI | `docker compose run --rm -T -e BAKATA_BCC_VERIFY_TOKEN=runtime-verify -e BAKATA_BCC_APP_SECRET=runtime-secret cli wp eval "$(tail -n +2 scripts/test-bcc-runtime.php)"` | Esquema, REST, privacidad, retención, cron |
+| Worker sobre `$wpdb` | `docker compose run --rm -T cli wp eval "$(tail -n +2 scripts/test-bcc-wp-e2e.php)"` | Webhook firmado → inbox → conversación → respuesta del agente → envío (Graph interceptado) → acuse; tope diario, kill switch, pantallas de admin, eraser de WordPress |
+| Capa HTTP | `BCC_COMPOSE="docker compose …" BCC_WP_URL=… BCC_ADMIN_USER=… BCC_ADMIN_PASS=… bash scripts/bcc-wp-e2e.sh` | Apache + `wp-json`, HMAC por HTTP, `wp cron event run`, handlers `admin_post` con sesión real, nonce falso/ausente, usuario anónimo y suscriptor, UTF-8 inválido |
+| Concurrencia en MariaDB | `scripts/bcc-mariadb-stress.php` (ver runbook) | Exactly-once, tope exacto, lease, borrado concurrente |
+
+Resultado de referencia (WordPress 7.1.5, WooCommerce 11.3.1, MariaDB 11.4): receta del CI y E2E pasan; la capa HTTP
+da 36 de 36. Lo que **sigue siendo manual y necesita credenciales** es exactamente la sección 5b (F): suscripción
+del webhook en Meta, mensaje de prueba entrante/saliente con el número de test, aprobación de plantillas y la
+autorización de la etapa 3 de la activación gradual. Ningún script de este repositorio llama a Meta con un token.
+
 ## 6. Activación gradual
 
 | Etapa | Banderas | Requisito |

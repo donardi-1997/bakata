@@ -46,6 +46,8 @@ op($audit!==null&&$audit['actor']==='wp:7','reply is audited with the operator')
 op_throws(fn()=>Operator::reply($e['store'],(int)$human['id'],'   ','wp:7'),InvalidArgumentException::class,'blank text');
 op_throws(fn()=>Operator::reply($e['store'],(int)$human['id'],str_repeat('a',Operator::MAX_TEXT+1),'wp:7'),InvalidArgumentException::class,'too long');
 op_throws(fn()=>Operator::reply($e['store'],999,'hola','wp:7'),InvalidArgumentException::class,'unknown conversation');
+op_throws(fn()=>Operator::reply($e['store'],(int)$human['id'],"hola \xE1\xFF mundo",'wp:7'),InvalidArgumentException::class,'malformed UTF-8 is a validation error, not a fatal JsonException');
+op(count($e['store']->history((int)$human['id'],10))===1,'a malformed reply leaves no trace');
 $ai=op_conversation($e,'CO.ai','ai',600);
 op_throws(fn()=>Operator::reply($e['store'],(int)$ai['id'],'hola','wp:7'),DomainException::class,'AI mode conversation');
 $stale=op_conversation($e,'CO.stale','human',2*86400);

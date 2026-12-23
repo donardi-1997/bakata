@@ -44,7 +44,7 @@ $clock=new FixedClock(strtotime('2026-12-01 15:00:00 UTC'));
 $safeConfig=new Config(['monthly_budget_minor'=>1000,'price_utility_minor'=>25],static fn(string $n):?string=>$n==='HASH_KEY'?'runtime-key':null);
 $store=new Store($db,$clock,$safeConfig);$policy=new Policy($store,$safeConfig,$clock);
 $sendContact=$store->contact('CO.send'.$suffix,null,'Runtime Send');$sendConversation=$store->conversation((int)$sendContact['id']);
-$out=$store->enqueue('runtime:'.$suffix,(int)$sendContact['id'],'utility','text',['simulation'=>true,'text'=>'fixture'],'runtime',null,(int)$sendConversation['id']);
+$out=$store->enqueue('runtime:'.$suffix,(int)$sendContact['id'],'utility','template',['simulation'=>true,'text'=>'fixture'],'runtime',null,(int)$sendConversation['id']);
 $sender=new SimulatedSender();$dispatch=new Dispatcher($store,$policy,$safeConfig,$clock,$sender,new CircuitBreaker($store,$safeConfig,$clock),new BudgetGuard($store,$safeConfig));
 $dispatchResult=$dispatch->run();rt($dispatchResult['sent']===1&&count($sender->sent)===1,'simulated outbox dispatched');
 rt($store->outbox((int)$out['id'])['status']==='sent','outbox persisted sent');
