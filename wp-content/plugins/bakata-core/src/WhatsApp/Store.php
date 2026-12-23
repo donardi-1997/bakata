@@ -113,9 +113,16 @@ final class PdoDb extends SqlDb
         return (int) $this->pdo->lastInsertId();
     }
 
+    private int $depth = 0;
+
     public function transaction(callable $fn): mixed
     {
+        if ($this->depth > 0) { // nested: join the outer transaction; an exception unwinds to the outermost one
+            $this->depth++;
+            try { return $fn($this); } finally { $this->depth--; }
+        }
         $this->pdo->beginTransaction();
+        $this->depth = 1;
         try {
             $result = $fn($this);
             $this->pdo->commit();
@@ -123,6 +130,8 @@ final class PdoDb extends SqlDb
         } catch (\Throwable $e) {
             $this->pdo->rollBack();
             throw $e;
+        } finally {
+            $this->depth = 0;
         }
     }
 }
@@ -643,6 +652,29 @@ final class Store
             [...$params, (int) $job['id'], $job['lock_token']]) === 1;
     }
 
+    /**
+     * Runs $fn in one transaction that holds the claimed inbox row (FOR UPDATE on MySQL). Returns false, without
+     * running $fn, when the row is gone (erased) or no longer ours. An erasure and the effects of $fn are serialized.
+     */
+    public function withInboxLock(array $job, callable $fn): bool
+    {
+        return (bool) $this->db->transaction(function () use ($job, $fn): bool {
+            $sql = 'SELECT id FROM ' . $this->t('inbox') . ' WHERE id=? AND lock_token=?' . ($this->db->driver() === 'sqlite' ? '' : ' FOR UPDATE');
+            if ($this->db->one($sql, [(int) $job['id'], $job['lock_token']]) === null) { return false; }
+            $fn();
+            return true;
+        });
+    }
+
+    /** Owner-fenced extension of a lease this token still holds; false once it was lost to another owner. */
+    public function renewLease(string $key, int $token, int $ttl): bool
+    {
+        $now = $this->now();
+        $this->db->exec('UPDATE ' . $this->t('counters') . ' SET expires_at=? WHERE k=? AND n=? AND expires_at>?', [$now + $ttl, $key, $token, $now]);
+        $row = $this->db->one('SELECT n,expires_at FROM ' . $this->t('counters') . ' WHERE k=?', [$key]);
+        return $row !== null && (int) $row['n'] === $token && (int) $row['expires_at'] > $now;
+    }
+
     /** True while the claimed inbox row still exists (an erasure deletes it) with the same lock token. */
     public function inboxHolds(array $job): bool
     {
@@ -731,11 +763,12 @@ final class Store
     public function applyStatus(array $event): ?array
     {
         $row = null;
-        if (is_string($event['opaque'] ?? null) && preg_match('/\Aoutbox:(\d+)(?::([a-f0-9]{12}))?\z/', $event['opaque'], $m) === 1) {
+        // The id names the row, the suffix names the attempt: only a receipt carrying the current attempt token is
+        // attributed by row id. Anything else (older attempts, bare ids) falls back to the exact wamid.
+        if (is_string($event['opaque'] ?? null) && preg_match('/\Aoutbox:(\d+):([a-f0-9]{12})\z/', $event['opaque'], $m) === 1) {
             $row = $this->outbox((int) $m[1]);
             if ($row !== null && $row['wamid'] !== null && $row['wamid'] !== $event['wamid']) { $row = null; }
-            // The id names the row, the suffix names the attempt: a receipt from an earlier attempt must not advance a resend.
-            if ($row !== null && isset($m[2]) && !hash_equals(substr((string) $row['lock_token'], 0, 12), $m[2])) { $row = null; }
+            if ($row !== null && !hash_equals(substr((string) $row['lock_token'], 0, 12), $m[2])) { $row = null; }
         }
         $row ??= $this->db->one('SELECT * FROM ' . $this->t('outbox') . ' WHERE wamid=?', [$event['wamid']]);
         if ($row === null) { return null; }
@@ -750,7 +783,11 @@ final class Store
             $set['pricing_category'] = $event['pricing_category'];
             $set['cost_minor'] = (int) ($this->config->get('price_' . $event['pricing_category'] . '_minor') ?? 0);
         }
-        $this->db->update('outbox', $set, ['id' => (int) $row['id']]);
+        // Atomic with the read above: if the row changed owner meanwhile (resend claimed by a successor) nothing is written.
+        $sql = 'UPDATE ' . $this->t('outbox') . ' SET ' . implode(',', array_map(static fn($c) => $c . '=?', array_keys($set))) . ' WHERE id=?';
+        $params = [...array_values($set), (int) $row['id']];
+        if ((string) ($row['lock_token'] ?? '') !== '') { $sql .= ' AND lock_token=?'; $params[] = $row['lock_token']; }
+        if ($this->db->exec($sql, $params) === 0) { return null; }
         $this->db->exec('UPDATE ' . $this->t('messages') . ' SET status=?, updated_at=? WHERE outbox_id=?', [$set['status'] ?? $row['status'], $this->now(), (int) $row['id']]);
         return array_merge($row, $set);
     }

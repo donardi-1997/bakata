@@ -53,13 +53,28 @@ final class InboundProcessor
         }
         if(($event['kind']??'')==='template_status') { $this->store->applyTemplateStatus($event); $this->store->inboxDone($job);return true; }
         $phone=$this->store->openSealedPhone(isset($event['phone_enc'])?(string)$event['phone_enc']:null);
-        if(($event['kind']??'')==='preference') { $contact=$this->store->contact($event['bsuid']??null,$phone); if(($event['value']??'')==='stop')$this->policy->suppress((int)$contact['id'],'marketing','webhook_preference'); $this->store->inboxDone($job);return true; }
+        if(($event['kind']??'')==='preference') {
+            $this->store->withInboxLock($job,function() use($event,$phone):void{
+                $contact=$this->store->contact($event['bsuid']??null,$phone);
+                if(($event['value']??'')==='stop')$this->policy->suppress((int)$contact['id'],'marketing','webhook_preference');
+            });
+            $this->store->inboxDone($job);return true;
+        }
         if(($event['kind']??'')!=='message'){$this->store->inboxDone($job);return true;}
-        $contact=$this->store->contact($event['bsuid']??null,$phone,$event['name']??null,$event['username']??null);$conversation=$this->store->conversation((int)$contact['id']);
-        $text=(string)($event['text']??''); $preference=$text!==''?$this->policy->handleInbound((int)$contact['id'],$text):null;
-        $this->store->addMessage($conversation,'in',(string)($event['type']??'unsupported'),$text===''?null:$text,'customer',$event['wamid']??null,$event['media']??null,null,'received',$this->receivedAt($event,$job));
-        // A pending CSAT survey consumes the whole-message rating; no AI reply is needed.
-        if($this->satisfaction!==null&&$this->satisfaction->record((int)$conversation['id'],$text)!==null){
+        // Identity and message are written in one transaction that holds the inbox row: an erasure either ran first
+        // (the lock finds no row and nothing is written) or waits for the commit and then removes what was written.
+        $state=null;
+        $held=$this->store->withInboxLock($job,function() use($event,$phone,$job,&$state):void{
+            $contact=$this->store->contact($event['bsuid']??null,$phone,$event['name']??null,$event['username']??null);$conversation=$this->store->conversation((int)$contact['id']);
+            $text=(string)($event['text']??''); $preference=$text!==''?$this->policy->handleInbound((int)$contact['id'],$text):null;
+            $this->store->addMessage($conversation,'in',(string)($event['type']??'unsupported'),$text===''?null:$text,'customer',$event['wamid']??null,$event['media']??null,null,'received',$this->receivedAt($event,$job));
+            // A pending CSAT survey consumes the whole-message rating; no AI reply is needed.
+            $rated=$this->satisfaction!==null&&$this->satisfaction->record((int)$conversation['id'],$text)!==null;
+            $state=compact('contact','conversation','text','preference','rated');
+        });
+        if(!$held||$state===null)return true;
+        ['contact'=>$contact,'conversation'=>$conversation,'text'=>$text,'preference'=>$preference]=$state;
+        if($state['rated']){
             $this->store->inboxDone($job);
             return true;
         }
@@ -92,12 +107,15 @@ final class InboundProcessor
             if($body==='')return;
             // Synthetic receipt: reprocessing the same inbound event cannot duplicate the draft.
             $receipt=hash('sha256','reply:'.(string)($event['wamid']??$job['event_key']));
-            $this->store->addMessage($conversation,'out','text',$body,'agent','suggested.'.$receipt,null,null,'suggested');
-            if($this->config->get('auto_reply')===true){
-                $this->store->enqueue('reply:'.$receipt,(int)$contact['id'],'service','text',
-                    ['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'text',
-                        'text'=>['preview_url'=>false,'body'=>$body]],'agent',null,(int)$conversation['id']);
-            }
+            // Persisted under the same row lock: nothing is written for a job whose data was erased meanwhile.
+            $this->store->withInboxLock($job,function() use($conversation,$contact,$body,$receipt):void{
+                $this->store->addMessage($conversation,'out','text',$body,'agent','suggested.'.$receipt,null,null,'suggested');
+                if($this->config->get('auto_reply')===true){
+                    $this->store->enqueue('reply:'.$receipt,(int)$contact['id'],'service','text',
+                        ['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'text',
+                            'text'=>['preview_url'=>false,'body'=>$body]],'agent',null,(int)$conversation['id']);
+                }
+            });
         }catch(\Throwable $e){
             $this->store->audit('system','agent.error','conversation',(string)$conversation['id'],
                 ['reason'=>$e instanceof \LogicException?'provider_disabled_or_unconfigured':'provider_error']);

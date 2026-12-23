@@ -59,8 +59,9 @@ final class Operator
             'resend'=>['status'=>'queued','error'=>null,'attempts'=>0,'next_attempt_at'=>$now,'locked_until'=>0],
         };
         $set['updated_at']=$now;
-        // A fresh lock token fences out any worker that still holds the old claim on this row.
-        $set['lock_token']=bin2hex(random_bytes(16));
+        // Only a resend starts a new attempt: a fresh lock token fences out any worker still holding the old claim and
+        // separates its delivery receipts from the new attempt. "Arrived"/"not sent" keep the attempt identity.
+        if($resolution==='resend')$set['lock_token']=bin2hex(random_bytes(16));
         $cols=array_keys($set);
         $changed=$store->db->exec('UPDATE '.$store->db->table('outbox').' SET '.implode(',',array_map(static fn($c)=>$c.'=?',$cols)).' WHERE id=? AND status=?',
             [...array_values($set),$outboxId,'ambiguous'])===1;

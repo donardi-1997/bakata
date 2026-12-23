@@ -116,7 +116,7 @@ cc(cc_status($e,$ids[1])==='queued','remaining row stays queued');
 // 7. A late non-success settlement never demotes a status that already advanced.
 $e=cc_env();$ids=cc_jobs($e,1,'demote');
 $job=$e['store']->claim('outbox',1)[0];
-$e['store']->applyStatus(['wamid'=>'wamid.d','status'=>'delivered','opaque'=>'outbox:'.$job['id'],'errors'=>[]]);
+$e['store']->applyStatus(['wamid'=>'wamid.d','status'=>'delivered','opaque'=>'outbox:'.$job['id'].':'.substr((string)$job['lock_token'],0,12),'errors'=>[]]);
 $e['store']->settle($job,['status'=>'ambiguous','error'=>'transport outcome unknown']);
 cc(cc_status($e,$ids[0])==='delivered','delivered is not demoted to ambiguous');
 

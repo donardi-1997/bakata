@@ -164,4 +164,51 @@ rr($e['inbound']->processOne($job)===true,'the vanished job is skipped without e
 rr((int)$e['raw']->one('SELECT COUNT(*) n FROM '.$e['raw']->table('contacts').' WHERE bsuid=?',['CO.erased'])['n']===0,'no contact is recreated after erasure');
 rr((int)$e['raw']->one('SELECT COUNT(*) n FROM '.$e['raw']->table('messages'))['n']===0,'no message is stored after erasure');
 
+// 7. "Llegó" keeps the attempt identity, so the real delivery receipt still lands on the confirmed row.
+$e=rr_env();$ids=rr_jobs($e,1,'confirmed');
+$j=$e['store']->claim('outbox',1)[0];
+$opaque='outbox:'.$ids[0].':'.substr((string)$j['lock_token'],0,12);
+$e['store']->settle($j,['status'=>'ambiguous','error'=>'transport outcome unknown']);
+rr(Operator::resolveAmbiguous($e['store'],$ids[0],'confirmed_sent','wp:1')===true,'operator confirms the message arrived');
+$e['store']->applyStatus(['wamid'=>'wamid.confirmed','status'=>'delivered','opaque'=>$opaque,'errors'=>[]]);
+$row=$e['store']->outbox($ids[0]);
+rr($row['status']==='delivered'&&$row['wamid']==='wamid.confirmed','Llegó preserves receipt correlation');
+
+// 8. A receipt that read the old attempt cannot write after a resend has been claimed by a successor.
+$e=rr_env();$ids=rr_jobs($e,1,'atomic');
+$j1=$e['store']->claim('outbox',1)[0];
+$oldOpaque='outbox:'.$ids[0].':'.substr((string)$j1['lock_token'],0,12);
+$e['store']->settle($j1,['status'=>'ambiguous','error'=>'transport outcome unknown']);
+$fired=false;
+$e['db']->before=function(string $sql) use (&$e,&$fired,$ids):void{
+    if($fired||!str_starts_with($sql,'UPDATE wp_bcc_outbox SET')||!str_contains($sql,'wamid'))return;
+    $fired=true;
+    Operator::resolveAmbiguous($e['store'],$ids[0],'resend','wp:1');
+    $e['store']->claim('outbox',1);
+};
+$applied=$e['store']->applyStatus(['wamid'=>'wamid.old','status'=>'delivered','opaque'=>$oldOpaque,'errors'=>[]]);
+$e['db']->before=null;
+$row=$e['store']->outbox($ids[0]);
+rr($fired===true,'the resend was claimed between the receipt read and its write');
+rr($row['status']==='sending'&&$row['wamid']===null,'the stale receipt wrote nothing on the successor claim');
+// A bare "outbox:<id>" opaque (no attempt token) is never attributed by row id.
+$e=rr_env();$ids=rr_jobs($e,1,'bare');$e['store']->claim('outbox',1);
+rr($e['store']->applyStatus(['wamid'=>'wamid.bare','status'=>'delivered','opaque'=>'outbox:'.$ids[0],'errors'=>[]])===null&&rr_status($e,$ids[0])==='sending','bare row-id opaque does not attribute a receipt');
+
+// 9. A pass that runs far past its original lease keeps it (renewed before each job and right before the send).
+$e=rr_env();$abandoned=rr_jobs($e,1,'lease');$skips=[];
+$e=rr_with_sender($e,new RrSender(function(array $job) use (&$e,&$skips):void{
+    $e['clock']->advance(13);
+    $skips[]=(new Worker($e['store'],$e['inbound'],null,$e['clock']))->run()['skipped']??'ran';
+}));
+$e['store']->claim('outbox',1);$e['clock']->advance(Store::LOCK_SECONDS+1);   // an abandoned claim: recover() will need a write
+$due=rr_jobs($e,1,'lease2');
+$e['db']->before=function(string $sql) use ($e):void{
+    if(str_starts_with($sql,'UPDATE wp_bcc_outbox SET status=?, error=?'))$e['clock']->advance(90);                                   // slow recovery write
+    if(str_starts_with($sql,'UPDATE wp_bcc_outbox SET locked_until=? WHERE id=? AND lock_token=? AND status=?'))$e['clock']->advance(48); // slow pre-send DB work
+};
+(new Worker($e['store'],$e['inbound'],$e['dispatcher'],$e['clock']))->run();
+rr(count($e['sender']->sentJobs)===1&&rr_status($e,$due[0])==='sent','the due job was sent after a slow recovery');
+rr($skips===['lease'],'a second worker never gets in while the first pass is still working ('.json_encode($skips).')');
+
 echo "BCC round-2 regression checks passed.\n";

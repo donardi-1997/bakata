@@ -104,7 +104,7 @@ $e=wk_env();
 $c=$e['store']->contact('CO.race',null);
 $i=$e['store']->enqueue('intent:race',(int)$c['id'],'service','text',['messaging_product'=>'whatsapp','type'=>'text','text'=>['body'=>'x']],'test');
 $job=$e['store']->claim('outbox',1)[0];
-$e['store']->applyStatus(['wamid'=>'wamid.race','status'=>'read','opaque'=>'outbox:'.$job['id'],'errors'=>[]]);
+$e['store']->applyStatus(['wamid'=>'wamid.race','status'=>'read','opaque'=>'outbox:'.$job['id'].':'.substr((string)$job['lock_token'],0,12),'errors'=>[]]);
 cw($e['store']->settle($job,['status'=>'sent','wamid'=>'wamid.race','error'=>null])===true,'settle still succeeds');
 $row=$e['store']->outbox((int)$job['id']);
 cw($row['status']==='read'&&$row['wamid']==='wamid.race','settle(sent) does not overwrite read; wamid still recorded');

@@ -79,7 +79,8 @@ final class Dispatcher
     /** Daily cap slots are reserved atomically before sending and given back (same window only) when nothing was sent. */
     private function releaseSlot(int $slot): void { $this->store->releaseSlot(self::SENT_DAY_KEY,$slot); }
 
-    public function run(int $limit=20,?int $deadline=null): array
+    /** @param ?\Closure():bool $keepLease extends the caller's lease; false means it was lost and no further send may start */
+    public function run(int $limit=20,?int $deadline=null,?\Closure $keepLease=null): array
     {
         $result=['sent'=>0,'blocked'=>0,'retry'=>0,'ambiguous'=>0,'failed'=>0,'deferred'=>0,'lost'=>0];
         if($this->config->killSwitch() || $this->breaker->open()) return $result+['stopped'=>'circuit_or_kill'];
@@ -87,6 +88,7 @@ final class Dispatcher
             // The first job of a pass always runs, so a spent budget can never starve this queue entirely.
             if($i>0&&$deadline!==null&&$this->clock->now()>=$deadline) { $result['stopped']='time_budget'; break; }
             if($i>0&&$this->breaker->open()) { $result['stopped']='circuit_or_kill'; break; }
+            if($keepLease!==null&&!$keepLease()) { $result['stopped']='lease_lost'; break; }
             $claimed=$this->store->claim('outbox',1);
             if($claimed===[]) break;
             $job=$claimed[0];
@@ -105,6 +107,8 @@ final class Dispatcher
             if(!$this->store->renewClaim($job)) { $result['lost']++; continue; }
             $slot=$this->store->reserveSlot(self::SENT_DAY_KEY,86400,(int)$this->config->get('daily_message_cap'));
             if($slot===null) { $this->defer($job,'daily_cap',self::DEFER_CAP_SECONDS); $result['deferred']++; continue; }
+            // Hard boundary: never start a network call without owning the pass lease for the whole call.
+            if($keepLease!==null&&!$keepLease()) { $this->releaseSlot($slot); $this->defer($job,'lease_lost',30); $result['deferred']++; $result['stopped']='lease_lost'; break; }
             try {
                 $sent=$this->sender->send(array_merge($job,['payload'=>$payload]),$contact);
             } catch(TransportException $e) {
