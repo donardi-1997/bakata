@@ -16,10 +16,13 @@ final class Operator
      * Queues a free-form reply from a human operator.
      *
      * @throws \InvalidArgumentException invalid conversation or text
+     * @param ?string $submissionId one-time token rendered with the form: resubmitting the same form (double click,
+     *                              refresh) resolves to the same intent, a fresh form is a new message. Without a valid
+     *                              token the idempotency falls back to a coarse 30 s bucket.
      * @throws \DomainException          conversation not in human mode, or outside the 24h service window
      * @return array<string,mixed>       the outbox row (the existing one on a repeated submit)
      */
-    public static function reply(Store $store,int $conversationId,string $text,string $actor): array
+    public static function reply(Store $store,int $conversationId,string $text,string $actor,?string $submissionId=null): array
     {
         $body=trim($text);
         if($body===''||mb_strlen($body)>self::MAX_TEXT)throw new \InvalidArgumentException('invalid_text');
@@ -28,8 +31,10 @@ final class Operator
         $contact=$store->contactById((int)$conversation['contact_id'])??throw new \InvalidArgumentException('contact_not_found');
         $last=(int)($contact['last_inbound_at']??0);
         if($last<=0||$store->clock->now()-$last>=Dispatcher::SERVICE_WINDOW_SECONDS)throw new \DomainException('outside_service_window');
-        // A double click inside the same 30 s bucket resolves to the same intent.
-        $key='human:'.$conversationId.':'.hash('sha256',$body).':'.intdiv($store->clock->now(),30);
+        $digest=hash('sha256',$body);
+        $key=$submissionId!==null&&preg_match('/\A[a-f0-9]{16,64}\z/',$submissionId)===1
+            ? 'human:'.$conversationId.':'.$submissionId.':'.substr($digest,0,16)
+            : 'human:'.$conversationId.':'.$digest.':'.intdiv($store->clock->now(),30);
         $row=$store->enqueue($key,(int)$contact['id'],'service','text',
             ['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'text','text'=>['preview_url'=>false,'body'=>$body]],
             'human',null,$conversationId);

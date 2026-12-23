@@ -96,4 +96,24 @@ $http->push(new HttpResponse(200,json_encode(['data'=>[$tpl('APPROVED')]])));
 $catalog->sync($api);
 op($e['db']->one('SELECT reason FROM '.$e['db']->table('templates').' WHERE name=?',['order_update'])['reason']==='','stale rejection reason is cleared on resync');
 
+// 5. A form submission token (not a time bucket) makes double submits idempotent, even across a 30 s boundary;
+//    a deliberate repeat from a fresh form is a new message.
+$e=op_env();$conversation=op_conversation($e,'CO.token','human',600);$id=(int)$conversation['id'];
+$token=bin2hex(random_bytes(16));
+$e['clock']->advance(9);
+$first=Operator::reply($e['store'],$id,'Un momento por favor','wp:7',$token);
+$e['clock']->advance(2); // 1 s later but in the next 30 s bucket
+$second=Operator::reply($e['store'],$id,'Un momento por favor','wp:7',$token);
+op((int)$first['id']===(int)$second['id']&&count($e['store']->history($id,10))===1,'same submission token across a bucket boundary creates one intent and one message');
+$third=Operator::reply($e['store'],$id,'Un momento por favor','wp:7',bin2hex(random_bytes(16)));
+op((int)$third['id']!==(int)$first['id']&&count($e['store']->history($id,10))===2,'a fresh form with the same text is a deliberate new message');
+$bad=Operator::reply($e['store'],$id,'Otro texto','wp:7','not a token!');
+op((int)$bad['id']>0,'a malformed token falls back to the bucket key instead of failing');
+
+// 6. Template sync says when it did not run because of the kill switch.
+$killed=new Config(['waba_id'=>'123456','phone_number_id'=>'123456789'],static fn(string $n):?string=>$n==='HASH_KEY'?'k':null,true);
+$http=new FakeTransport();
+op_throws(fn()=>(new TemplateCatalog($e['store'],$killed))->sync(new CloudApi($killed,$http)),DomainException::class,'sync under kill switch');
+op($http->requests===[],'no request is made under the kill switch');
+
 echo "BCC operator checks passed.\n";

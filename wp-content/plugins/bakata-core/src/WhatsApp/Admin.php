@@ -22,6 +22,7 @@ final class Admin
         'resolved'=>['success','Envío ambiguo resuelto.'],
         'resolve_failed'=>['error','Ese envío ya no estaba ambiguo o la resolución no es válida.'],
         'templates_synced'=>['success','Plantillas sincronizadas desde Meta.'],
+        'sync_kill_switch'=>['error','El interruptor de emergencia está activo: no se consultó a Meta.'],
         'sync_failed'=>['error','No se pudieron sincronizar las plantillas: revisá WABA id, token y el interruptor de emergencia.'],
     ];
     /** Renders a flash notice only when its code is one of the given fixed keys; the code is never echoed. */
@@ -38,7 +39,7 @@ final class Admin
     public static function reply(): void
     {
         self::guard();check_admin_referer('bcc_reply');$id=absint($_POST['conversation_id']??0);$code='reply_sent';
-        try{Operator::reply(self::store(),$id,(string)wp_unslash($_POST['body']??''),'wp:'.get_current_user_id());}
+        try{Operator::reply(self::store(),$id,(string)wp_unslash($_POST['body']??''),'wp:'.get_current_user_id(),sanitize_key((string)($_POST['submission_id']??'')));}
         catch(\DomainException $e){$code='reply_'.$e->getMessage();}
         catch(\InvalidArgumentException $e){$code='reply_invalid';}
         self::back(isset(self::NOTICES[$code])?$code:'reply_invalid',$id);
@@ -54,6 +55,7 @@ final class Admin
     {
         self::guard();check_admin_referer('bcc_sync');
         try{$config=Config::fromWordPress();$store=self::store();(new TemplateCatalog($store,$config))->sync(new CloudApi($config,new WpHttpTransport()));$code='templates_synced';}
+        catch(\DomainException $e){$code='sync_kill_switch';}
         catch(\Throwable $e){$code='sync_failed';}
         self::back($code);
     }
@@ -138,7 +140,7 @@ final class Admin
         $rows=$store->db->all('SELECT name,language,category,status,purpose,quality FROM '.$store->db->table('templates')
             .' ORDER BY status,name LIMIT 100');
         echo '<section class="bk-card" id="bk-bcc-templates"><h2>Plantillas</h2>';
-        self::notice(['templates_synced','sync_failed']);
+        self::notice(['templates_synced','sync_failed','sync_kill_switch']);
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_sync','_wpnonce',true,false).'<input type="hidden" name="action" value="bakata_bcc_sync"/><button type="submit" class="button">Sincronizar con Meta</button> <span class="description">Lee el inventario y el estado de aprobación; no envía mensajes.</span></form>';
         if(isset($_GET['templates_saved']))echo '<p role="status">Allowlist guardada.</p>';
         echo '<p class="bk-muted">Inventario sincronizado desde Meta (solo lectura). La allowlist restringe qué plantillas pueden encolarse; vacía = sin restricción adicional. Desde aquí nunca se envían mensajes.</p>';
@@ -256,6 +258,7 @@ final class Admin
         if(($conversation['mode']??'')!=='human')return '';
         return '<form class="bk-reply-form" method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_reply','_wpnonce',true,false)
             .'<input type="hidden" name="action" value="bakata_bcc_reply"/><input type="hidden" name="conversation_id" value="'.(int)$id.'"/>'
+            .'<input type="hidden" name="submission_id" value="'.esc_attr(bin2hex(random_bytes(16))).'"/>'
             .'<label>Respuesta como operador <textarea name="body" rows="3" maxlength="'.(int)Operator::MAX_TEXT.'" required></textarea></label> '
             .'<button type="submit" class="button button-primary">Enviar respuesta</button>'
             .'<p class="description">Sale por la cola con todos los controles: ventana de 24 h, consentimiento, horario de atención y envío en vivo habilitado.</p></form>';

@@ -31,6 +31,11 @@ ob_start();$call('renderAmbiguous',$store);$html=ob_get_clean();ok(str_contains(
 $o=$store->enqueue('amb:smoke',(int)$c['id'],'utility','template',['secret'=>'PAYLOAD-SECRET'],'t');$db->exec('UPDATE '.$db->table('outbox').' SET status=? WHERE id=?',['ambiguous',(int)$o['id']]);
 ob_start();$call('renderAmbiguous',$store);$html=ob_get_clean();
 ok(substr_count($html,'bakata_bcc_resolve')===3&&substr_count($html,'NONCE-bcc_resolve')===3&&!str_contains($html,'PAYLOAD-SECRET'),'3 resolve forms with nonce, no payload');
+// The reply form carries a one-time submission token, different on every render.
+$a=$call('replyForm',['mode'=>'human'],7);$b=$call('replyForm',['mode'=>'human'],7);
+preg_match('/name="submission_id" value="([a-f0-9]{32})"/',$a,$ma);preg_match('/name="submission_id" value="([a-f0-9]{32})"/',$b,$mb);
+ok(isset($ma[1],$mb[1])&&$ma[1]!==$mb[1],'reply form has a fresh 32-hex submission token per render');
+$_GET['bcc_notice']='sync_kill_switch';ob_start();$call('notice',['sync_kill_switch']);$a=ob_get_clean();ok(str_contains($a,'notice-error')&&str_contains($a,'interruptor'),'kill-switch sync notice');
 // notices: only fixed codes render, unknown/hostile codes never echo
 $_GET['bcc_notice']='reply_sent';ob_start();$call('notice',['reply_sent']);$a=ob_get_clean();ok(str_contains($a,'notice-success'),'known notice');
 $_GET['bcc_notice']='<img src=x>';ob_start();$call('notice',['reply_sent']);$a=ob_get_clean();ok($a==='','hostile code renders nothing');

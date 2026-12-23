@@ -164,7 +164,7 @@ final class TemplateCatalog
     public function __construct(private Store $store,private Config $config) {}
     public function sync(CloudApi $api): int
     {
-        if($this->config->killSwitch()) return 0; $n=0;
+        if($this->config->killSwitch()) throw new \DomainException('kill_switch'); $n=0;
         foreach($api->templates() as $t) {
             if(!isset($t['name'],$t['language'])) continue;
             $this->store->upsertTemplate(['name'=>mb_substr((string)$t['name'],0,128),'language'=>mb_substr((string)$t['language'],0,10),'category'=>mb_substr((string)($t['category']??''),0,20),'status'=>mb_substr((string)($t['status']??''),0,20),'purpose'=>$this->purpose((string)($t['category']??'')),'components'=>Store::json($t['components']??[]),'quality'=>mb_substr((string)($t['quality_score']['score']??''),0,20),'meta_id'=>mb_substr((string)($t['id']??''),0,40),'reason'=>mb_substr((string)($t['rejected_reason']??''),0,200),'synced_at'=>time()]); $n++;
