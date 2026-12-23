@@ -672,7 +672,8 @@ final class Store
         $now = $this->now();
         $this->db->exec('UPDATE ' . $this->t('counters') . ' SET expires_at=? WHERE k=? AND n=? AND expires_at>?', [$now + $ttl, $key, $token, $now]);
         $row = $this->db->one('SELECT n,expires_at FROM ' . $this->t('counters') . ' WHERE k=?', [$key]);
-        return $row !== null && (int) $row['n'] === $token && (int) $row['expires_at'] > $now;
+        // Judged against the clock after both round trips: a slow database must not make an expired lease look held.
+        return $row !== null && (int) $row['n'] === $token && (int) $row['expires_at'] > $this->now();
     }
 
     /** True while the claimed inbox row still exists (an erasure deletes it) with the same lock token. */
@@ -787,7 +788,12 @@ final class Store
         $sql = 'UPDATE ' . $this->t('outbox') . ' SET ' . implode(',', array_map(static fn($c) => $c . '=?', array_keys($set))) . ' WHERE id=?';
         $params = [...array_values($set), (int) $row['id']];
         if ((string) ($row['lock_token'] ?? '') !== '') { $sql .= ' AND lock_token=?'; $params[] = $row['lock_token']; }
-        if ($this->db->exec($sql, $params) === 0) { return null; }
+        if ($this->db->exec($sql, $params) === 0) {
+            // MySQL counts changed rows, so 0 can also mean "already identical": only a lost attempt token ends the receipt here.
+            $stillOurs = (string) ($row['lock_token'] ?? '') === ''
+                || $this->db->one('SELECT id FROM ' . $this->t('outbox') . ' WHERE id=? AND lock_token=?', [(int) $row['id'], $row['lock_token']]) !== null;
+            if (!$stillOurs) { return null; }
+        }
         $this->db->exec('UPDATE ' . $this->t('messages') . ' SET status=?, updated_at=? WHERE outbox_id=?', [$set['status'] ?? $row['status'], $this->now(), (int) $row['id']]);
         return array_merge($row, $set);
     }

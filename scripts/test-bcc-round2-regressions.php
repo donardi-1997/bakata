@@ -20,6 +20,7 @@ final class HookDb implements Db
 {
     /** @var null|\Closure(string,array):void */ public ?\Closure $before=null;
     /** @var null|\Closure(string,array,int):void */ public ?\Closure $after=null;
+    /** @var null|\Closure(string,array,int):int */ public ?\Closure $rowcount=null;
     public function __construct(private Db $inner) {}
     public function table(string $name): string { return $this->inner->table($name); }
     public function driver(): string { return $this->inner->driver(); }
@@ -28,7 +29,7 @@ final class HookDb implements Db
         if($this->before!==null)($this->before)($sql,$params);
         $n=$this->inner->exec($sql,$params);
         if($this->after!==null)($this->after)($sql,$params,$n);
-        return $n;
+        return $this->rowcount!==null?($this->rowcount)($sql,$n):$n;
     }
     public function all(string $sql,array $params=[]): array { return $this->inner->all($sql,$params); }
     public function one(string $sql,array $params=[]): ?array { return $this->inner->one($sql,$params); }
@@ -210,5 +211,20 @@ $e['db']->before=function(string $sql) use ($e):void{
 (new Worker($e['store'],$e['inbound'],$e['dispatcher'],$e['clock']))->run();
 rr(count($e['sender']->sentJobs)===1&&rr_status($e,$due[0])==='sent','the due job was sent after a slow recovery');
 rr($skips===['lease'],'a second worker never gets in while the first pass is still working ('.json_encode($skips).')');
+
+// 10. MySQL reports 0 "changed rows" for an UPDATE that rewrites identical values: that must not read as "another attempt".
+$e=rr_env();$ids=rr_jobs($e,1,'rowcount');
+$j=$e['store']->claim('outbox',1)[0];$tokenOpaque='outbox:'.$ids[0].':'.substr((string)$j['lock_token'],0,12);
+$e['store']->settle($j,['status'=>'sent','wamid'=>'wamid.rc','error'=>null]);
+$e['db']->rowcount=static fn(string $sql,int $n):int=>(str_starts_with($sql,'UPDATE wp_bcc_outbox SET updated_at=?')&&str_contains($sql,'lock_token=?'))?0:$n;
+$applied=$e['store']->applyStatus(['wamid'=>'wamid.rc','status'=>'delivered','opaque'=>$tokenOpaque,'errors'=>[]]);
+$e['db']->rowcount=null;
+rr($applied!==null,'a zero changed-rows count for the current attempt is not treated as a foreign attempt');
+
+// 11. Lease ownership is judged against the clock after the database round trips, not before them.
+$e=rr_env();$lease=$e['store']->acquireLease('lease:clock',10);
+$e['db']->after=function(string $sql) use ($e):void{ if(str_starts_with($sql,'UPDATE wp_bcc_counters SET expires_at=?'))$e['clock']->advance(11); };
+rr($e['store']->renewLease('lease:clock',$lease,10)===false,'a lease that expired during its own renewal is reported as lost');
+$e['db']->after=null;
 
 echo "BCC round-2 regression checks passed.\n";
