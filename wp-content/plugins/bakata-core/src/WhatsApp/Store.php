@@ -603,6 +603,10 @@ final class Store
             || !in_array($kind, ['text', 'template', 'buttons'], true)) {
             throw new \InvalidArgumentException('Invalid outbound intent.');
         }
+        // Meta only delivers business-initiated marketing/authentication messages as approved templates.
+        if (in_array($purpose, ['marketing', 'authentication'], true) && $kind !== 'template') {
+            throw new \InvalidArgumentException('Marketing and authentication messages must be templates.');
+        }
         $now = $this->now();
         $id = $this->db->insert('outbox', ['intent_key' => $intentKey, 'contact_id' => $contactId, 'conversation_id' => $conversationId,
             'purpose' => $purpose, 'kind' => $kind, 'payload' => self::json($payload), 'source' => $source, 'order_id' => $orderId,
