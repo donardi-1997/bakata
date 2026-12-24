@@ -187,7 +187,10 @@ final class Admin
     public static function sync(): void
     {
         self::begin('sync');
-        try{$config=Config::fromWordPress();$store=self::store();(new TemplateCatalog($store,$config))->sync(new CloudApi($config,new WpHttpTransport()));$code='templates_synced';}
+        try{
+            $config=Config::fromWordPress();$api=new CloudApi($config,new WpHttpTransport());(new TemplateCatalog(self::store(),$config))->sync($api);$code='templates_synced';
+            try{AccountLimit::save($api->messagingLimit());}catch(\Throwable){} // campaigns go on with the last known limit
+        }
         catch(\DomainException){$code='sync_kill_switch';}
         catch(\Throwable){$code='sync_failed';}
         self::back($code,['view'=>'plantillas']);

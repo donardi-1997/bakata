@@ -1,6 +1,6 @@
 <?php
 declare(strict_types=1);
-require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Config.php';require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Meta.php';require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Store.php';require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Policy.php';require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Commerce.php';require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Marketing.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Config.php';require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Meta.php';require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Store.php';require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Policy.php';require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Commerce.php';require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Marketing.php';require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Assist.php';
 use Bakata\Core\WhatsApp\{Config,FixedClock,IntelligenceProjection,LifecycleMarketing,LogisticsGateway,LogisticsNotifications,Marketing,Metrics,Migrator,PdoDb,Policy,Store};
 function fm(bool $ok,string $label):void{if(!$ok)throw new RuntimeException('final BCC: '.$label);echo "ok: $label\n";}
 final class FixtureLogistics implements LogisticsGateway{public array $state=[];public function lookup(int $orderId):?array{return $this->state[$orderId]??null;}}

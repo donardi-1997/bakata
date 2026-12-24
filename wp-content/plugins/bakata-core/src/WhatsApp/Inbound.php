@@ -12,7 +12,7 @@ final class InboundProcessor
         $ts=(int)($event['timestamp']??0);
         return $ts>0&&$ts<=$received+300?$ts:$received;
     }
-    public function __construct(private Store $store,private Config $config,private Policy $policy,private ?Agent $agent=null,private ?MediaIngestor $media=null,private ?Satisfaction $satisfaction=null,private ?WorkflowEngine $workflows=null){}
+    public function __construct(private Store $store,private Config $config,private Policy $policy,private ?Agent $agent=null,private ?MediaIngestor $media=null,private ?Satisfaction $satisfaction=null,private ?WorkflowEngine $workflows=null,private ?Marketing $campaigns=null){}
     /** Verify/normalize is performed before this method. It only receives typed events. */
     public function accept(array $event): bool
     {
@@ -49,7 +49,10 @@ final class InboundProcessor
         $event=Store::decode($job['payload']);
         if(($event['kind']??'')==='status') {
             // A receipt can beat the send settlement that records its wamid: retry a few times before giving up.
-            if($this->store->applyStatus($event)===null&&(int)$job['attempts']<self::STATUS_MATCH_ATTEMPTS) { $this->store->inboxFail($job,'status_unmatched');return true; }
+            $sent=$this->store->applyStatus($event);
+            if($sent===null&&(int)$job['attempts']<self::STATUS_MATCH_ATTEMPTS) { $this->store->inboxFail($job,'status_unmatched');return true; }
+            // The person stopped the offers of this shop inside WhatsApp: Meta asks not to write them again.
+            if($sent!==null&&$sent['status']==='failed'&&(int)$sent['error_code']===131050&&$this->policy->hasConsent((int)$sent['contact_id'],'marketing'))$this->policy->suppress((int)$sent['contact_id'],'marketing','meta_131050');
             $this->store->inboxDone($job);return true;
         }
         if(($event['kind']??'')==='template_status') { $this->store->applyTemplateStatus($event); $this->store->inboxDone($job);return true; }
@@ -67,6 +70,8 @@ final class InboundProcessor
         $state=null;
         $held=$this->store->withInboxLock($job,function() use($event,$phone,$job,&$state):void{
             $contact=$this->store->contact($event['bsuid']??null,$phone,$event['name']??null,$event['username']??null);$conversation=$this->store->conversation((int)$contact['id']);
+            // Context for whoever answers. A customer's message is never lost because of it.
+            try{$this->campaigns?->showInChat($conversation);}catch(\Throwable $e){$this->store->audit('system','campaign.show_error','contact',(string)$contact['id'],['class'=>get_class($e)]);}
             $text=(string)($event['text']??''); $preference=$text!==''?$this->policy->handleInbound((int)$contact['id'],$text):null;
             $messageId=$this->store->addMessage($conversation,'in',(string)($event['type']??'unsupported'),$text===''?null:$text,'customer',$event['wamid']??null,$event['media']??null,null,'received',$this->receivedAt($event,$job));
             // A pending CSAT survey consumes the whole-message rating; no AI reply is needed.

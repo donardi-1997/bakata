@@ -71,15 +71,18 @@ final class Runtime
         new \Bakata\Core\WhatsApp\CloudApi($config, new \Bakata\Core\WhatsApp\WpHttpTransport()),
         new \Bakata\Core\WhatsApp\MediaProcessor($config, new \Bakata\Core\WhatsApp\DisabledMediaInterpreter())
     );
-        return new InboundProcessor($store,$config,$policy,$commerceAgent,$mediaIngestor,new Satisfaction($store),$workflows??self::workflows($store,$config,$policy));
+        return new InboundProcessor($store,$config,$policy,$commerceAgent,$mediaIngestor,new Satisfaction($store),$workflows??self::workflows($store,$config,$policy),self::campaigns($store,$config,$policy));
     }
 
     /** The worker and what a customer's message starts share one engine, so both keep to the same turn and lease. */
     public static function worker(Store $store,Config $config,Policy $policy,Clock $clock,?Dispatcher $dispatcher=null,?WorkflowEngine $workflows=null): Worker
     {
         $workflows??=self::workflows($store,$config,$policy);
-        return new Worker($store,self::inboundProcessor($store,$config,$policy,$workflows),$dispatcher,$clock,$workflows);
+        return new Worker($store,self::inboundProcessor($store,$config,$policy,$workflows),$dispatcher,$clock,$workflows,self::campaigns($store,$config,$policy));
     }
+
+    public static function campaigns(Store $store,Config $config,Policy $policy): Marketing
+    { return new Marketing($store,$policy,$config,$store->clock,TemplateAllowlist::fromWordPress()); }
 
     public static function workflows(Store $store,Config $config,Policy $policy): WorkflowEngine
     { return new WorkflowEngine($store,$policy,$config,$store->clock,new WpWorkflowNotifier()); }

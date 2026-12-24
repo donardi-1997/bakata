@@ -189,6 +189,13 @@ final class CloudApi implements MediaSource
         return array_values(array_filter($data['data'] ?? [], 'is_array'));
     }
 
+    /** How many different people the account may write to first in 24 hours, as Meta names it: "TIER_250". */
+    public function messagingLimit(): string
+    {
+        $data = $this->call('GET', rawurlencode((string) $this->config->get('phone_number_id')) . '?fields=whatsapp_business_manager_messaging_limit');
+        return is_string($data['whatsapp_business_manager_messaging_limit'] ?? null) ? $data['whatsapp_business_manager_messaging_limit'] : '';
+    }
+
     /** @param array<string,mixed> $definition validated by TemplateCatalog */
     public function createTemplate(array $definition): string
     {

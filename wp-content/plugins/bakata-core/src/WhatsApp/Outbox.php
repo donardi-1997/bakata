@@ -51,6 +51,13 @@ final class BudgetGuard
         if($budget<=0) return true; // no amount chosen: spending is counted, never blocked
         return $this->store->counter('budget:month')+$estimatedMinor <= $budget;
     }
+    /** How many more messages at this price fit in the monthly amount. */
+    public function room(int $estimatedMinor): int
+    {
+        $budget=(int)$this->config->get('monthly_budget_minor');if($budget<=0) return PHP_INT_MAX;
+        $left=$budget-$this->store->counter('budget:month');
+        return $left<0?0:($estimatedMinor>0?intdiv($left,$estimatedMinor):PHP_INT_MAX);
+    }
     public function reserve(int $minor): int { return $this->store->bump('budget:month',31*86400,$minor); }
 }
 

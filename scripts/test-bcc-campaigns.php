@@ -1,0 +1,128 @@
+<?php
+declare(strict_types=1);
+// Campaigns: who receives them, what each person reads, and how they leave without making any customer wait.
+$d=__DIR__.'/../wp-content/plugins/bakata-core/';$GLOBALS['options']=[];
+function get_option($k,$v=false){return $GLOBALS['options'][$k]??$v;} function update_option($k,$v,$a=null){$GLOBALS['options'][$k]=$v;return true;}
+preg_match_all('#src/WhatsApp/([A-Za-z]+)\.php#',(string)file_get_contents($d.'bakata-core.php'),$ff);foreach($ff[1] as $x)require_once $d."src/WhatsApp/$x.php";
+use Bakata\Core\WhatsApp\{AccountLimit,BudgetGuard,CampaignTemplate,CircuitBreaker,Config,Dispatcher,FixedClock,Marketing,Migrator,PdoDb,Policy,Runtime,Sender,SendResult,Store,Worker};
+function ca(bool $c,string $l):void{if(!$c){fwrite(STDERR,"BCC campaigns: $l\n");exit(1);}}
+final class SpySender implements Sender
+{
+    public array $jobs=[];public ?\Closure $before=null;
+    public function send(array $job,array $contact):SendResult{if($this->before!==null)($this->before)($job);$this->jobs[]=$job;return new SendResult('wamid.ca.'.count($this->jobs),null,null);}
+    /** @return list<string> "campaign" or the source of each message, in the order they left */
+    public function sources():array{return array_column($this->jobs,'source');}
+}
+const PROMO=[['type'=>'HEADER','format'=>'IMAGE'],['type'=>'BODY','text'=>'Hola {{1}}, hasta el {{2}} tienes {{3}} en todo para tu mascota.'],['type'=>'FOOTER','text'=>'Responde BAJA si no quieres más ofertas'],
+    ['type'=>'BUTTONS','buttons'=>[['type'=>'URL','text'=>'Ver ofertas','url'=>'https://tienda.test/{{1}}'],['type'=>'COPY_CODE','example'=>'NAVIDAD20'],['type'=>'QUICK_REPLY','text'=>'Detener promociones']]]];
+const FILLED=['params'=>['header:image'=>'https://tienda.test/navidad.jpg','body:1'=>'{{primer_nombre}}','body:2'=>'24 de diciembre','body:3'=>'20 %','button:0'=>'navidad','button:1'=>'NAVIDAD20'],'no_name'=>'cliente'];
+
+/** A shop with real sending and campaigns on, and one approved template. */
+function shop(array $settings=[]): array
+{
+    $GLOBALS['options']=[];$db=PdoDb::memory();$clock=new FixedClock(1766600000); // Wednesday, 1:13 p. m. in Bogotá
+    $config=new Config($settings+['campaigns'=>true,'live_send'=>true,'phone_number_id'=>'123456789','waba_id'=>'987654321'],static fn(string $n):?string=>['HASH_KEY'=>'k','ACCESS_TOKEN'=>'t'][$n]??null);
+    (new Migrator($db))->migrate();$store=new Store($db,$clock,$config);$policy=new Policy($store,$config,$clock);$sender=new SpySender();
+    $db->insert('templates',['name'=>'navidad','language'=>'es_CO','category'=>'MARKETING','status'=>'APPROVED','purpose'=>'marketing','components'=>Store::json(PROMO),'synced_at'=>$clock->now()]);
+    $marketing=new Marketing($store,$policy,$config,$clock);
+    $worker=new Worker($store,Runtime::inboundProcessor($store,$config,$policy),new Dispatcher($store,$policy,$config,$clock,$sender,new CircuitBreaker($store,$config,$clock),new BudgetGuard($store,$config)),$clock,null,$marketing);
+    return compact('db','clock','config','store','policy','marketing','sender','worker');
+}
+/** People who said yes. @return list<int> */
+function people(array $e,int $n,string $tags='',int $from=0): array
+{
+    $ids=[];for($i=$from+1;$i<=$from+$n;$i++){$id=(int)$e['store']->contact(null,'5730'.sprintf('%08d',$i),'Persona '.$i)['id'];if($tags!=='')$e['db']->update('contacts',['tags'=>$tags],['id'=>$id]);$e['policy']->consent($id,'marketing',true,'checkout');$ids[]=$id;}
+    return $ids;
+}
+function launch(array $e,array $more=[],?int $at=null): int { $id=$e['marketing']->createCampaign('Navidad','navidad','es_CO',$more+FILLED,7,$at);ca($e['marketing']->approve($id,7),'approved');return $id; }
+function outbox(array $e): array { return $e['db']->all('SELECT * FROM '.$e['db']->table('outbox').' ORDER BY id'); }
+
+// ---------------------------------------------------------------- What each person reads
+$t=new CampaignTemplate(['components'=>Store::json(PROMO)]);
+ca(array_column($t->fields(),'key')===['header:image','body:1','body:2','body:3','button:0','button:1'],'what has to be filled, in the order it is read');
+ca($t->read(FILLED,'Laura Méndez')===['title'=>'','image'=>'https://tienda.test/navidad.jpg','body'=>'Hola Laura, hasta el 24 de diciembre tienes 20 % en todo para tu mascota.','footer'=>'Responde BAJA si no quieres más ofertas','buttons'=>['Ver ofertas','Copiar código','Detener promociones']],'the message as the customer reads it');
+ca(str_contains($t->read([],'Laura')['body'],'{{1}}'),'what is not filled yet stays visible');
+$c=$t->components(FILLED,'Laura Méndez');
+ca($c[0]===['type'=>'header','parameters'=>[['type'=>'image','image'=>['link'=>'https://tienda.test/navidad.jpg']]]],'image');
+ca($c[1]===['type'=>'body','parameters'=>[['type'=>'text','text'=>'Laura'],['type'=>'text','text'=>'24 de diciembre'],['type'=>'text','text'=>'20 %']]],'texts, in order');
+ca($c[2]===['type'=>'button','sub_type'=>'url','index'=>0,'parameters'=>[['type'=>'text','text'=>'navidad']]]&&$c[3]===['type'=>'button','sub_type'=>'copy_code','index'=>1,'parameters'=>[['type'=>'coupon_code','coupon_code'=>'NAVIDAD20']]]&&count($c)===4,'link and discount code; a quick reply needs nothing');
+ca($t->components(FILLED,null)[1]['parameters'][0]['text']==='cliente'&&$t->components(['params'=>['body:1'=>"{{nombre}}\n  te\testá"]],'Ana  Ruiz')[1]['parameters'][0]['text']==='Ana Ruiz te está','without a name the chosen word, and no line breaks: Meta refuses them');
+$named=new CampaignTemplate(['components'=>Store::json([['type'=>'HEADER','format'=>'TEXT','text'=>'¡{{1}}!'],['type'=>'BODY','text'=>'Hola {{first_name}}']])]);
+ca($named->components(['params'=>['header:1'=>'Rebajas','body:first_name'=>'{{primer_nombre}}']],'Laura')===[['type'=>'header','parameters'=>[['type'=>'text','text'=>'Rebajas']]],['type'=>'body','parameters'=>[['type'=>'text','parameter_name'=>'first_name','text'=>'Laura']]]],'named values carry their name');
+$say=static fn(array $parts):CampaignTemplate=>new CampaignTemplate(['components'=>Store::json($parts)]);
+ca($t->unsupported()===''&&$say([['type'=>'BODY','text'=>'x']])->unsupported()===''&&$say([['type'=>'HEADER','format'=>'VIDEO'],['type'=>'BODY','text'=>'x']])->unsupported()!==''&&$say([['type'=>'BODY','text'=>'x'],['type'=>'CAROUSEL','cards'=>[]]])->unsupported()!==''&&$say([['type'=>'BODY','text'=>'x'],['type'=>'BUTTONS','buttons'=>[['type'=>'FLOW','text'=>'y']]]])->unsupported()!=='','what cannot be filled here is recognised');
+ca($t->tellsHowToStop()&&!$say([['type'=>'BODY','text'=>'Rebajas en todo']])->tellsHowToStop()&&$say([['type'=>'BODY','text'=>'x'],['type'=>'BUTTONS','buttons'=>[['type'=>'QUICK_REPLY','text'=>'No quiero más ofertas']]]])->tellsHowToStop()&&!$say([['type'=>'BODY','text'=>'x'],['type'=>'BUTTONS','buttons'=>[['type'=>'QUICK_REPLY','text'=>'Chao']]]])->tellsHowToStop(),'a way out counts only if it works here');
+
+// ---------------------------------------------------------------- Words that stop and words that do not sign anybody up
+$e=shop();[$id]=people($e,1);$yes=fn():bool=>$e['policy']->hasConsent($id,'marketing');
+foreach(['BAJA.','¡Baja!','Detener promociones','quiero darme de baja','No quiero más ofertas','STOP'] as $word){$e['policy']->consent($id,'marketing',true,'checkout');ca($e['policy']->handleInbound($id,$word)==='suppressed'&&!$yes(),"stops: $word");$e['policy']->handleInbound($id,'Suscribir.');ca($yes(),'and only the person comes back');}
+$e['policy']->consent($id,'marketing',false,'test');foreach(['si quiero','Sí, quiero','sí quiero la fuente'] as $word)ca($e['policy']->handleInbound($id,$word)===null&&!$yes(),"an ordinary answer is not a permission: $word");
+$e['policy']->consent($id,'marketing',true,'checkout');ca($e['policy']->handleInbound($id,'no quiero la azul')===null&&$yes(),'nor a goodbye');
+
+// ---------------------------------------------------------------- Drafts reach nobody
+$off=shop(['campaigns'=>false]);people($off,2);$id=$off['marketing']->createCampaign('  <b>Navidad</b> ','navidad','es_CO',FILLED,7);
+ca($off['marketing']->find($id)['name']==='Navidad'&&$off['marketing']->find($id)['segment']['params']['body:2']==='24 de diciembre'&&!$off['marketing']->approve($id,7)&&$off['marketing']->find($id)['status']==='draft','a draft can be prepared while campaigns are off, not sent');
+$e=shop();$id=$e['marketing']->createCampaign('Navidad','navidad','es_CO',FILLED,7);
+ca($e['marketing']->update($id,'Reyes',['tags_any'=>['VIP','Garantía extendida'],'other'=>1]+FILLED,null)&&$e['marketing']->find($id)['name']==='Reyes'&&$e['marketing']->find($id)['segment']['tags_any']===['vip','garantia-extendida']&&!isset($e['marketing']->find($id)['segment']['other']),'a draft changes, and labels are written as in the chats');
+ca($e['marketing']->approve($id,7)&&!$e['marketing']->approve($id,7)&&!$e['marketing']->update($id,'Otra',FILLED,null)&&$e['marketing']->find($id)['name']==='Reyes','once confirmed it is sent as it was confirmed');
+ca(!$e['marketing']->delete($id)&&$e['marketing']->delete($e['marketing']->createCampaign('x','navidad','es_CO',[],7)),'only drafts are deleted');
+
+// ---------------------------------------------------------------- Who receives it
+$e=shop();people($e,3,'vip');people($e,2,'mayorista',3);people($e,1,'',5);$e['store']->contact(null,'573099999999','Sin permiso');
+[$gone]=people($e,1,'vip',6);$e['policy']->handleInbound($gone,'BAJA');[$recent]=people($e,1,'vip',7);$e['store']->enqueue('cart:1',$recent,'marketing','template',['x'=>1],'cart_recovery');
+[$erased]=people($e,1,'vip',8);$e['db']->update('contacts',['phone_hash'=>null,'bsuid'=>null,'phone_enc'=>null],['id'=>$erased]);
+ca($e['marketing']->audience(FILLED)===['in'=>6,'no_permission'=>2,'tags'=>0,'recent'=>1,'silenced'=>0],'everybody with permission, except who just received another one');
+ca($e['marketing']->audience(['tags_any'=>['vip']])===['in'=>3,'no_permission'=>2,'tags'=>3,'recent'=>1,'silenced'=>0]&&$e['marketing']->audience(['tags_none'=>['mayorista']])['in']===4&&$e['marketing']->audience(['tags_any'=>['vip'],'tags_none'=>['vip']])['in']===0,'some labels, or all except some');
+ca($e['marketing']->audience(FILLED,$e['clock']->now()+2*86400)['in']===7,'for a later date, who received another one today is in again');
+$e['policy']->suppress((int)$e['store']->contactByPhone('573000000001')['id'],'all');ca($e['marketing']->audience(['tags_any'=>['vip']])===['in'=>2,'no_permission'=>2,'tags'=>3,'recent'=>1,'silenced'=>1],'who asked for no message at all is left out');
+ca($e['marketing']->permissions()===['yes'=>7,'no'=>1,'unknown'=>1,'sources'=>['checkout'=>7]],'who said yes, who left and who was never asked');
+
+// ---------------------------------------------------------------- In rounds, each person once
+$e=shop();$all=people($e,45);$id=launch($e);$first=$e['marketing']->expand($id,20);
+ca($first['created']===20&&$e['marketing']->find($id)['status']==='approved'&&array_map(intval(...),array_column(outbox($e),'contact_id'))===array_slice($all,0,20),'only the places given');
+$other=new Marketing($e['store'],$e['policy'],$e['config'],$e['clock']);ca($other->expand($id,20)['created']===20&&$other->expand($id,20)['created']===5&&$other->find($id)['status']==='planned'&&$other->expand($id,20)['created']===0&&count(outbox($e))===45&&count(array_unique(array_column(outbox($e),'contact_id')))===45,'another process goes on where it was, until the end, without repeating anybody');
+ca($other->find($id)['stats']['queued']===45,'and counts them');
+$e['db']->update('campaigns',['status'=>'approved','stats'=>'{}'],['id'=>$id]);ca($e['marketing']->expand($id)['created']===0&&count(outbox($e))===45,'not even if the place reached is lost');
+$payload=Store::decode((string)outbox($e)[0]['payload']);ca($payload['template']['name']==='navidad'&&$payload['template']['components'][1]['parameters'][0]['text']==='Persona'&&!isset($payload['biz_opaque_callback_data']),'each one with their own data, and delivery notices find the message');
+
+// ---------------------------------------------------------------- A customer never waits behind a campaign
+$e=shop();people($e,60);$client=$e['store']->contact(null,'573120000000','Cliente');$chat=$e['store']->conversation((int)$client['id']);$e['db']->update('contacts',['last_inbound_at'=>$e['clock']->now()],['id'=>(int)$client['id']]);
+$answer=fn(string $k)=>$e['store']->enqueue('reply:'.$k,(int)$client['id'],'service','text',['type'=>'text','text'=>['body'=>'hola']],'operator',null,(int)$chat['id']);
+$id=launch($e);$answer('1');$e['sender']->before=function(array $job) use($e,$answer):void{if(count($e['sender']->jobs)===10)$answer('2');};
+$pass=$e['worker']->run();$order=$e['sender']->sources();
+ca($order[0]==='operator'&&array_search('operator',array_slice($order,1),true)<=20,'an answer goes first, and one written during the round waits for less than one round');
+ca(count($order)===62&&$pass['outbox']['sent']===62&&$pass['errors']===[]&&$e['marketing']->find($id)['status']==='planned','with time left, the pass goes on until the end');
+
+// ---------------------------------------------------------------- What holds it, and nothing piles up meanwhile
+$held=static function(array $e,string $why,string $l):void{ca($e['marketing']->hold()===$why&&$e['worker']->run()!==[]&&outbox($e)===[]&&$e['marketing']->find(1)['status']==='approved',$l);};
+$e=shop();people($e,3);launch($e);$GLOBALS['options'][Config::KILL_OPTION]='0';ca($e['marketing']->hold()==='','nothing holds it');
+$night=shop();people($night,3);launch($night);$night['clock']->advance(8*3600);$held($night,'hours','out of hours nobody is written');$night['clock']->advance(11*3600);
+ca($night['marketing']->hold()==='hours','nor on a holiday');$night['clock']->advance(24*3600);$night['worker']->run();ca(count($night['sender']->jobs)===3,'the next working day it goes on by itself');
+$dark=shop(['live_send'=>false]);people($dark,3);launch($dark);ca($dark['marketing']->hold()==='sending_off'&&$dark['marketing']->feed(20)===0&&outbox($dark)===[],'with real sending off nothing is left waiting to leave one day');
+$poor=shop(['monthly_budget_minor'=>1000,'price_marketing_minor'=>300]);people($poor,5);$id=launch($poor);$poor['worker']->run();
+ca(count($poor['sender']->jobs)===3&&count(outbox($poor))===3&&$poor['marketing']->hold()==='budget'&&$poor['marketing']->find($id)['status']==='approved','the monthly amount stops it without losing anybody');
+$new=shop();people($new,300);$id=launch($new);AccountLimit::save('TIER_250');ca(AccountLimit::get()===250,'what Meta allows the account');$new['worker']->run();
+ca(count($new['sender']->jobs)===225&&$new['marketing']->hold()==='account_limit','it leaves a tenth free for order notices');$new['clock']->advance(2*86400);$new['worker']->run();ca(count($new['sender']->jobs)===300&&$new['marketing']->find($id)['status']==='planned','and goes on when Meta allows more');
+foreach(['TIER_2K'=>2000,'TIER_100K'=>100000,'TIER_UNLIMITED'=>0] as $tier=>$n){AccountLimit::save($tier);ca(AccountLimit::get()===$n,"limit $tier");}AccountLimit::save('');ca(AccountLimit::get()===0,'an empty answer changes nothing');
+$e=shop();people($e,2);$id=launch($e);$e['db']->update('templates',['status'=>'PAUSED'],['name'=>'navidad']);$held($e,'','a template paused by Meta');ca($e['marketing']->expand($id)['blocked']==='template_not_approved','is told');
+
+// ---------------------------------------------------------------- Dates, stopping and results
+$e=shop();people($e,30);$id=launch($e,[],$e['clock']->now()+3600);ca($e['marketing']->feed(20)===0,'not before its time');$e['clock']->advance(3601);ca($e['marketing']->feed(20)===20,'at its time');ca($e['marketing']->feed(20)===0&&$e['marketing']->feed(25)===5,'and never more than the places left by what is already waiting');
+ca($e['marketing']->stop($id,7)&&!$e['marketing']->stop($id,7)&&$e['marketing']->feed(20)===0&&$e['marketing']->results($id)['cancelled']===25,'stopped: what was waiting does not leave');$e['worker']->run();ca($e['sender']->jobs===[],'nothing left');
+$e=shop();people($e,30);$id=launch($e,['until'=>$e['clock']->now()+600]);$e['marketing']->feed(20);$e['clock']->advance(601);$e['worker']->run();
+ca($e['sender']->jobs===[]&&$e['marketing']->find($id)['status']==='expired'&&$e['marketing']->results($id)['cancelled']===20,'after its last day a promotion does not leave');
+$e=shop();$ids=people($e,6);$id=launch($e);$e['marketing']->feed(6);$set=static fn(int $i,array $v)=>$e['db']->update('outbox',$v,['id'=>(int)outbox($e)[$i]['id']]);
+$set(0,['status'=>'sent']);$set(1,['status'=>'delivered']);$set(2,['status'=>'read']);$set(3,['status'=>'failed','error_code'=>131049,'error'=>'x']);$set(4,['status'=>'blocked','error'=>'no_consent']);
+ca($e['marketing']->results($id)==['waiting'=>1,'sent'=>1,'delivered'=>1,'read'=>1,'unknown'=>0,'cancelled'=>0,'problems'=>['131049'=>1,'no_consent'=>1]],'results, with what went wrong');
+
+// ---------------------------------------------------------------- When somebody answers
+$e=shop();[$a,$b]=people($e,2);launch($e);$e['worker']->run();$phone=static fn(int $i):string=>'5730'.sprintf('%08d',$i);
+$in=static function(string $kind,array $more) use($e):void{static $n=0;$e['store']->receive(['key'=>'evt.'.++$n,'kind'=>$kind]+$more);$e['worker']->run();};
+$in('message',['phone_enc'=>$e['store']->sealPhone($phone(1)),'type'=>'text','text'=>'¿todavía hay?','wamid'=>'wamid.in.1','timestamp'=>$e['clock']->now()]);
+$chat=$e['store']->conversation($a);$thread=$e['db']->all('SELECT * FROM '.$e['db']->table('messages').' WHERE conversation_id=? ORDER BY id',[(int)$chat['id']]);
+ca(count($thread)>=2&&$thread[0]['direction']==='out'&&str_starts_with((string)$thread[0]['author'],'campaign:')&&str_contains((string)$thread[0]['body'],'Hola Persona, hasta el 24 de diciembre')&&$thread[1]['body']==='¿todavía hay?','the chat shows the promotion before the answer');
+$in('message',['phone_enc'=>$e['store']->sealPhone($phone(1)),'type'=>'text','text'=>'gracias','wamid'=>'wamid.in.2','timestamp'=>$e['clock']->now()]);ca(count($e['db']->all('SELECT id FROM '.$e['db']->table('messages').' WHERE author LIKE ?',['campaign:%']))===1,'only once');
+$e['db']->exec('ALTER TABLE '.$e['db']->table('campaigns').' RENAME TO aside');$e['db']->update('outbox',['conversation_id'=>null],['source'=>'campaign']);
+$in('message',['phone_enc'=>$e['store']->sealPhone($phone(1)),'type'=>'text','text'=>'sigo aquí','wamid'=>'wamid.in.3','timestamp'=>$e['clock']->now()]);ca($e['db']->one('SELECT id FROM '.$e['db']->table('messages').' WHERE body=?',['sigo aquí'])!==null,'a fault in campaigns never loses a message');$e['db']->exec('ALTER TABLE aside RENAME TO '.$e['db']->table('campaigns'));
+$in('status',['wamid'=>'wamid.ca.2','status'=>'failed','errors'=>[['code'=>131050,'title'=>'stopped']]]);ca(!$e['policy']->hasConsent($b,'marketing')&&$e['policy']->isSuppressed($e['store']->contactById($b),'marketing'),'who stopped the offers inside WhatsApp is not written again');
+echo "BCC campaigns checks passed.\n";

@@ -30,6 +30,7 @@ final class Worker
         private ?Dispatcher $dispatcher,
         private Clock $clock,
         private ?WorkflowEngine $workflows=null,
+        private ?Marketing $campaigns=null,
     ) {}
 
     /** @return array<string,mixed> */
@@ -61,7 +62,14 @@ final class Worker
             // Before the outbox, so an answer queued by an automation leaves in this same pass. A fault here never stops the outbox.
             try{if($this->workflows!==null)$result['workflows']=$this->workflows->tick($limit,$start+intdiv(self::BUDGET_SECONDS*3,4),$keepLease);}
             catch(\Throwable $e){$result['errors'][]='workflows:'.get_class($e);}
-            if($this->dispatcher!==null)$result['outbox']=$this->dispatcher->run($limit,$start+self::BUDGET_SECONDS,$keepLease);
+            // A campaign only takes the places that answers to customers leave free, round after round while there is time.
+            if($this->dispatcher!==null)do{
+                $fed=0;
+                try{$fed=$this->campaigns?->feed($limit)??0;}
+                catch(\Throwable $e){$result['errors'][]='campaigns:'.get_class($e);}
+                $pass=$this->dispatcher->run($limit,$start+self::BUDGET_SECONDS,$keepLease);
+                foreach($pass as $key=>$value)$result['outbox'][$key]=is_int($value)?(int)($result['outbox'][$key]??0)+$value:$value;
+            }while($fed>0&&!isset($pass['stopped'])&&$this->clock->now()<$start+self::BUDGET_SECONDS);
         }catch(\Throwable $e){
             $result['errors'][]=get_class($e);
         }finally{
