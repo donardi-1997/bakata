@@ -8,7 +8,9 @@ use Bakata\Core\WhatsApp\Tags;
 function co(bool $ok,string $label):void{if(!$ok)throw new RuntimeException('BCC tags: '.$label);}
 
 $tags=Tags::normalize(' VIP, vip , Cliente-Frecuente, con espacios, 123, a_b, ñandú ');
-co($tags===['vip','cliente-frecuente','conespacios','123','a_b','and'],'normalization: '.implode(',',$tags));
+co($tags===['vip','cliente-frecuente','con-espacios','123','a_b','nandu'],'normalization: '.implode(',',$tags));
+co(Tags::normalize('Garantía  extendida')===['garantia-extendida'],'Spanish letters and spaces keep their meaning');
+foreach(['vip','cliente-nuevo','a_b','2026','x--y'] as $stored)co(Tags::normalize($stored)===[$stored],'an already stored tag never changes');
 co(Tags::normalize('')===[],'empty input');
 co(Tags::normalize(str_repeat('x',50))===[str_repeat('x',40)],'length is bounded');
 $many=array_map(static fn(int $i):string=>'t'.$i,range(1,15));

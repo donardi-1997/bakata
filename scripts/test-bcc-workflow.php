@@ -109,7 +109,7 @@ wf(count(runs($e,$id))===1&&count(sentTexts($e))===1,'the same message never run
 $e=env();$new=flow($e,g(['a'=>['trigger.conversation',[]],'b'=>['action.tag',['operation'=>'add','tag'=>'Nuevo Cliente']]],['a>b']));$once=flow($e,g(['a'=>['trigger.message',['first_only'=>true]],'b'=>['action.tag',['operation'=>'add','tag'=>'primero']]],['a>b']));
 says($e,'hola');says($e,'sigo aquí');
 wf(count(runs($e,$new))===1&&count(runs($e,$once))===1,'both fire once per conversation');
-$tags=Tags::normalize((string)rows($e,'contacts')[0]['tags']);sort($tags);wf($tags===['nuevocliente','primero'],'tags are normalized and added');
+$tags=Tags::normalize((string)rows($e,'contacts')[0]['tags']);sort($tags);wf($tags===['nuevo-cliente','primero'],'tags are normalized and added');
 
 // 6. Conditions.
 $branch=static function(array $settings,array $condition,string $text='hola',?callable $prepare=null):string{
