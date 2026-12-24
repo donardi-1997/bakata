@@ -135,6 +135,7 @@ async function checkLayout(width) {
     await page.locator('.bk-hero__cta').focus();
     await page.keyboard.press('ArrowRight');
     assert(await page.evaluate(() => { const f = document.activeElement; return f !== document.body && !f.closest('[inert]'); }), 'Arrow keys on a slide CTA must not strand focus');
+    await openHome(page); // The checks below count Tab stops from the top of the page.
     const categoryCards = page.locator('.bk-category-grid a');
     assert(await categoryCards.count() <= 9, 'Homepage category limit exceeded');
     for (const href of await categoryCards.evaluateAll(links => links.map(link => link.href))) {
