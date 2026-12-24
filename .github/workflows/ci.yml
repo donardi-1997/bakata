@@ -497,7 +497,7 @@ jobs:
           grep -F 'fonts.css' /tmp/bakata-home.html
           grep -F 'class="bk-hero"' /tmp/bakata-home.html
           grep -F 'class="bk-button bk-hero__cta"' /tmp/bakata-home.html
-          grep -E 'hero-editorial\.webp|assets/images/home/hero-' /tmp/bakata-home.html
+          grep -E '<img src="[^"]*/assets/images/home/hero-[a-z]+-[a-z]+\.webp"[^>]* fetchpriority="high"' /tmp/bakata-home.html
       - name: BCC WordPress WooCommerce runtime E2E
         run: |
           docker compose run --rm -T \
@@ -1496,7 +1496,7 @@ jobs:
           grep -F 'fonts.css' /tmp/bakata-home.html
           grep -F 'class="bk-hero"' /tmp/bakata-home.html
           grep -F 'class="bk-button bk-hero__cta"' /tmp/bakata-home.html
-          grep -E 'hero-editorial\.webp|assets/images/home/hero-' /tmp/bakata-home.html
+          grep -E '<img src="[^"]*/assets/images/home/hero-[a-z]+-[a-z]+\.webp"[^>]* fetchpriority="high"' /tmp/bakata-home.html
       - name: BCC WordPress WooCommerce runtime E2E
         run: |
           docker compose run --rm -T \
