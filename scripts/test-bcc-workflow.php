@@ -4,7 +4,7 @@ declare(strict_types=1);
 $d=__DIR__.'/../wp-content/plugins/bakata-core/';
 preg_match_all('#src/WhatsApp/([A-Za-z]+)\.php#',(string)file_get_contents($d.'bakata-core.php'),$files);
 foreach($files[1] as $file)require_once $d."src/WhatsApp/$file.php";
-use Bakata\Core\WhatsApp\{Agent,AgentProvider,Config,FixedClock,InboundProcessor,LoopGuard,Migrator,PdoDb,Policy,Privacy,Schema,Store,Tags,Worker,WorkflowCatalog,WorkflowEngine,WorkflowGraph,WorkflowNotifier,WorkflowStore};
+use Bakata\Core\WhatsApp\{Agent,AgentProvider,Config,Db,FixedClock,InboundProcessor,LoopGuard,Migrator,PdoDb,Policy,Privacy,Schema,Store,Tags,Worker,WorkflowCatalog,WorkflowEngine,WorkflowGraph,WorkflowNotifier,WorkflowStore};
 
 function wf(bool $ok,string $label):void{if(!$ok){fwrite(STDERR,"BCC workflow: $label\n");exit(1);}}
 final class FakeNotifier implements WorkflowNotifier
@@ -16,6 +16,20 @@ final class EchoAgent implements AgentProvider
 {
     public int $calls=0;
     public function answer(array $context,string $input,array $facts): array { $this->calls++;return ['text'=>'IA: '.$input]; }
+}
+/** Lets someone else act right after the worker has picked a run, to reproduce a race for real. */
+final class RacingDb implements Db
+{
+    public ?Closure $meanwhile=null;
+    public function __construct(private Db $db) {}
+    public function table(string $name): string { return $this->db->table($name); }
+    public function driver(): string { return $this->db->driver(); }
+    public function exec(string $sql,array $params=[]): int { return $this->db->exec($sql,$params); }
+    public function all(string $sql,array $params=[]): array { return $this->db->all($sql,$params); }
+    public function one(string $sql,array $params=[]): ?array { $row=$this->db->one($sql,$params);if($this->meanwhile!==null&&str_contains($sql,'ORDER BY resume_at')){[$act,$this->meanwhile]=[$this->meanwhile,null];$act();}return $row; }
+    public function insert(string $table,array $row,bool $ignore=false): int { return $this->db->insert($table,$row,$ignore); }
+    public function update(string $table,array $set,array $where): int { return $this->db->update($table,$set,$where); }
+    public function transaction(callable $fn): mixed { return $this->db->transaction($fn); }
 }
 /** Shorthand: steps as id=>[type,config], edges as 'from>to' or 'from:out>to'. */
 function g(array $steps,array $edges): array
@@ -29,7 +43,7 @@ function g(array $steps,array $edges): array
 }
 function env(array $settings=[],bool $kill=false): array
 {
-    $db=PdoDb::memory();$clock=new FixedClock(strtotime('2026-12-01 15:00:00 UTC')); // Tuesday 10:00 in Bogotá
+    $db=new RacingDb(PdoDb::memory());$clock=new FixedClock(strtotime('2026-12-01 15:00:00 UTC')); // Tuesday 10:00 in Bogotá
     $config=new Config($settings,static fn(string $n):?string=>$n==='HASH_KEY'?'wf-key':null,$kill);
     (new Migrator($db))->migrate();
     $store=new Store($db,$clock,$config);$policy=new Policy($store,$config,$clock);$notifier=new FakeNotifier();
@@ -186,6 +200,32 @@ $e['clock']->advance(7300);$e['worker']->run();$last=runs($e,$id)[0];wf($last['s
 $e=env();$id=flow($e,$follow);says($e,'hola');$e['flows']->setActive($id,false,'wp:1');wf(runs($e,$id)[0]['status']==='cancelled','pausing cancels what was waiting');
 $e=env();$id=flow($e,$follow);says($e,'hola');wf($e['flows']->delete($id,'wp:1')&&$e['flows']->find($id)===null&&rows($e,'workflow_runs')[0]['status']==='cancelled'&&!$e['flows']->delete($id,'wp:1'),'deleting cancels what was waiting');
 
+// 12b. Off means off: neither an incomplete edit nor a pause at the worst moment lets a waiting message out.
+$later=static fn(array $extra=[]):array=>g(['a'=>$any,'w'=>['logic.wait',['amount'=>10,'unit'=>'minutes','stop_on_reply'=>false]],'b'=>$reply('Tarde')]+$extra,['a>w','w>b']);
+$e=env();$id=flow($e,$later());says($e,'hola');$e['flows']->save($id,'Rota',$later(['x'=>$reply('Suelto')]),'wp:1');
+wf($e['flows']->find($id)['status']==='inactive'&&runs($e,$id)[0]['status']==='cancelled','an edit that turns it off cancels what was waiting');
+$e['clock']->advance(700);$e['engine']->tick();wf(sentTexts($e)===[],'and nothing goes out later');
+$e=env();$id=flow($e,$later());says($e,'hola');$e['clock']->advance(700);$e['db']->meanwhile=static function()use($e,$id):void{$e['flows']->setActive($id,false,'wp:1');$e['flows']->setActive($id,true,'wp:1');};
+$e['engine']->tick();wf($e['db']->meanwhile===null&&sentTexts($e)===[]&&runs($e,$id)[0]['status']==='cancelled','a run paused while the worker was picking it says nothing');
+
+// 12c. The worker stops halfway through a message and tries again: one answer, never the automation and the AI.
+foreach(['after answering','before answering','after answering, turned off since'] as $moment){
+    $e=env(['auto_reply'=>true]);$id=flow($e,g(['a'=>$any,'b'=>$reply('Una sola vez')],['a>b']));says($e,'hola');
+    if($moment==='before answering'){$e['db']->exec('DELETE FROM '.$e['db']->table('outbox'));$e['db']->exec('DELETE FROM '.$e['db']->table('messages').' WHERE direction=?',['out']);$e['db']->update('workflow_runs',['status'=>'running','node'=>'b'],['workflow_id'=>$id]);}
+    if($moment==='after answering, turned off since')$e['flows']->setActive($id,false,'wp:1');
+    $e['db']->exec('UPDATE '.$e['db']->table('inbox').' SET status=?',['pending']);$e['worker']->run();
+    wf(count(rows($e,'outbox'))===1&&sentTexts($e)===['Una sola vez']&&$e['ai']->calls===0,"a retry $moment gives one answer");
+}
+
+// 12d. STOP also ends a wait that the customer's reply was meant to end.
+$e=env();$id=flow($e,g(['a'=>$any,'w'=>['logic.wait',['amount'=>10,'unit'=>'minutes','stop_on_reply'=>true]],'c'=>['action.close',[]]],['a>w','w>c']));says($e,'hola');says($e,'STOP');$e['clock']->advance(700);$e['engine']->tick();
+wf(runs($e,$id)[0]['status']==='cancelled'&&count(runs($e,$id))===1&&rows($e,'conversations')[0]['status']==='open','after STOP the waiting run neither closes the chat nor starts again');
+
+// 12e. However many customers are waiting, every one is attended.
+$e=env();$id=flow($e,g(['a'=>['trigger.waiting',['minutes'=>5]],'n'=>['action.notify',['user'=>1,'text'=>'Espera']]],['a>n']));
+for($i=1;$i<=205;$i++){$c=$e['store']->contact("CO.w$i",null,"Cliente $i");$e['store']->addMessage($e['store']->conversation((int)$c['id']),'in','text','hola','customer',"w$i",null,null,'received');}
+$e['clock']->advance(600);$e['engine']->tick(500);$e['engine']->tick(500);wf(count($e['notifier']->sent)===205,'205 waiting customers get their notice, once: '.count($e['notifier']->sent));
+
 // 13. The simulation explains every step and touches nothing.
 $e=env();says($e,'hola');$before=snapshot($e);
 $steps=$e['engine']->simulate(g(['a'=>['trigger.message',['words'=>'precio']],'c'=>['logic.if',['check'=>'has_tag','value'=>'vip']],'w'=>['logic.wait',['amount'=>1,'unit'=>'days']],'b'=>$reply('Hola {{primer_nombre}}, te cuento.'),'x'=>['action.close',[]]],['a>c','c:yes>w','w>b','c:no>x']),['text'=>'¿Qué precio tiene?','name'=>'Laura Méndez','tags'=>'vip']);
@@ -194,6 +234,10 @@ $no=$e['engine']->simulate(g(['a'=>['trigger.message',['words'=>'precio']],'b'=>
 wf(count($no)===1&&$no[0]['status']==='stop','a message that does not match stops at the trigger');
 wf($e['engine']->simulate(g(['a'=>$any,'b'=>$reply('Hola {{primer_nombre}}, bienvenido. {{primer_nombre}}')],['a>b']),['text'=>'x','name'=>''])[1]['detail']==='Respondería: «Hola, bienvenido.»','an unknown name leaves clean text');
 wf(snapshot($e)===$before,'the simulation changes nothing');
+
+// What an earlier step changes counts for the next one, as in a real run.
+$branch=g(['a'=>$any,'t'=>['action.tag',['operation'=>'add','tag'=>'vip']],'m'=>['action.mode',['mode'=>'human']],'c'=>['logic.if',['check'=>'has_tag','value'=>'vip']],'d'=>['logic.if',['check'=>'mode_is','value'=>'human']],'y'=>$reply('Camino real')],['a>t','t>m','m>c','c:yes>d','d:yes>y']);
+$e=env();flow($e,$branch);says($e,'hola');wf(sentTexts($e)===['Camino real']&&array_column($e['engine']->simulate($branch,['text'=>'hola']),'node')===['a','t','m','c','d','y'],'the simulation follows the same path as the worker');
 
 // 14. Privacy: runs and audit hold no message text, erasure and retention remove them.
 $e=env();$id=flow($e,g(['a'=>$any,'b'=>$reply()],['a>b']));says($e,'texto-secreto-del-cliente');

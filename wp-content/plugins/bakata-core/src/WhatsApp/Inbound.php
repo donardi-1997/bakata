@@ -75,12 +75,14 @@ final class InboundProcessor
         });
         if(!$held||$state===null)return true;
         ['contact'=>$contact,'conversation'=>$conversation,'text'=>$text,'preference'=>$preference]=$state;
+        // A rating, STOP or a suppressed contact start nothing, but they still end the waits that a reply ends.
+        $starts=!$state['rated']&&$preference===null&&!$this->policy->isSuppressed($contact,'all');
+        $answered=$this->automate($conversation,$contact,(int)$state['messageId'],(string)($event['wamid']??''),$text,$starts);
         if($state['rated']){
             $this->store->inboxDone($job);
             return true;
         }
-        if($this->workflows!==null&&$preference===null&&!$this->policy->isSuppressed($contact,'all')){
-            $answered=$this->automate($conversation,$contact,(int)$state['messageId'],(string)($event['wamid']??''),$text);
+        if($this->workflows!==null&&$starts){
             // An automation may have answered, handed the chat to a person or closed it: then the AI stays quiet.
             $conversation=$this->store->conversationById((int)$conversation['id'])??$conversation;
             if($answered||$conversation['status']!=='open'){
@@ -102,12 +104,13 @@ final class InboundProcessor
     }
 
     /** Runs the operator's automations for a stored message. A failure is audited and never breaks the inbound job. */
-    private function automate(array $conversation,array $contact,int $messageId,string $wamid,string $text): bool
+    private function automate(array $conversation,array $contact,int $messageId,string $wamid,string $text,bool $starts): bool
     {
+        if($this->workflows===null)return false;
         try{
             // A retried job finds its message already stored; the run key keeps the automation from firing twice.
             if($messageId===0&&$wamid!=='')$messageId=(int)($this->store->db->one('SELECT id FROM '.$this->store->db->table('messages').' WHERE wamid=?',[$wamid])['id']??0);
-            return $messageId>0&&$this->workflows!==null&&$this->workflows->onMessage($conversation,$this->store->contactById((int)$contact['id'])??$contact,$messageId,$text);
+            return $messageId>0&&$this->workflows->onMessage($conversation,$this->store->contactById((int)$contact['id'])??$contact,$messageId,$text,$starts);
         }catch(\Throwable $e){
             $this->store->audit('system','workflow.error','conversation',(string)$conversation['id'],['class'=>get_class($e)]);
             return false;
