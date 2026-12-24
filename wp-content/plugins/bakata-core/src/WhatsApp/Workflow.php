@@ -190,6 +190,18 @@ final class WorkflowGraph
     public static function next(array $graph,string $id,string $out='main'): ?string
     { foreach($graph['edges']??[] as $edge)if($edge['from']===$id&&$edge['out']===$out)return $edge['to'];return null; }
 
+    /** Whether a run standing at this step can still answer the customer. */
+    public static function canAnswer(array $graph,string $id): bool
+    {
+        for($queue=[$id],$seen=[];$queue!==[];){
+            $at=array_pop($queue);$node=self::node($graph,$at);
+            if($node===null||isset($seen[$at]))continue;
+            if($node['type']==='action.reply'||$node['type']==='action.template')return true;
+            $seen[$at]=true;foreach($graph['edges'] as $edge)if($edge['from']===$at)$queue[]=$edge['to'];
+        }
+        return false;
+    }
+
     /** @return list<array{node:?string,field:?string,message:string}> empty means it can be activated */
     public static function problems(array $graph): array
     {
@@ -457,11 +469,15 @@ final class RunLost extends \RuntimeException {}
 final class WorkflowEngine
 {
     private WorkflowStore $flows;
+    private ?\Closure $goOn=null;
 
     public function __construct(private Store $store,private Policy $policy,private Config $config,private Clock $clock,private ?WorkflowNotifier $notifier=null)
     { $this->flows=new WorkflowStore($store); }
 
     private function t(string $name): string { return $this->store->db->table($name); }
+
+    /** While the worker is in its pass: whether there is still time, and the lease, for one more step. */
+    public function pace(?\Closure $goOn): void { $this->goOn=$goOn; }
 
     /**
      * Runs inside the worker pass, right after the message is stored. True when an automation queued an answer to it.
@@ -485,9 +501,12 @@ final class WorkflowEngine
             if($run!==null)$this->run($run);
         }
         // Read from what is stored, so a retry also sees an answer of the first attempt, even if its automation was turned off since.
-        // One that is about to try again after a fault also counts: the AI must not answer in the meantime.
-        foreach($this->store->db->all('SELECT id,status,context FROM '.$this->t('workflow_runs').' WHERE contact_id=? AND event_key LIKE ?',[$contactId,'wf:%:'.$event]) as $run)
-            if(($run['status']==='waiting'&&isset(Store::decode((string)$run['context'])['tries']))||$this->store->db->one('SELECT id FROM '.$this->t('outbox').' WHERE intent_key LIKE ?',['wf:'.$run['id'].':%'])!==null)return true;
+        foreach($this->store->db->all('SELECT id,workflow_id,status,node,context FROM '.$this->t('workflow_runs').' WHERE contact_id=? AND event_key LIKE ?',[$contactId,'wf:%:'.$event]) as $run){
+            if($this->store->db->one('SELECT id FROM '.$this->t('outbox').' WHERE intent_key LIKE ?',['wf:'.$run['id'].':%'])!==null)return true;
+            // One cut short, by a fault or by the end of the turn, goes on by itself: if it can still answer, the AI must not do it in the meantime.
+            $cut=in_array($run['status'],['queued','running'],true)||($run['status']==='waiting'&&isset(Store::decode((string)$run['context'])['tries']));
+            if($cut&&WorkflowGraph::canAnswer($this->flows->find((int)$run['workflow_id'])['graph']??['nodes'=>[],'edges'=>[]],(string)$run['node']))return true;
+        }
         return false;
     }
 
@@ -545,11 +564,12 @@ final class WorkflowEngine
         foreach($this->flows->active('trigger.waiting') as $workflow){
             $seconds=60*(int)WorkflowGraph::trigger($workflow['graph'])['config']['minutes'];
             // m is the customer's last message: old enough to be late, but not already late when the automation was activated.
-            foreach($this->store->db->all('SELECT c.id,c.contact_id,m.id message_id FROM '.$this->t('conversations').' c JOIN '.$this->t('messages').' m ON m.conversation_id=c.id AND m.direction=?'
+            for($after=0,$page=0,$rows=[];$page===0||(count($rows)===200&&$page<10);$page++)foreach($rows=$this->store->db->all('SELECT c.id,c.contact_id,m.id message_id FROM '.$this->t('conversations').' c JOIN '.$this->t('messages').' m ON m.conversation_id=c.id AND m.direction=?'
                 .' WHERE m.created_at<=? AND m.created_at>=? AND NOT EXISTS(SELECT 1 FROM '.$this->t('messages').' z WHERE z.conversation_id=c.id AND z.direction=? AND z.id>m.id)'
                 // Messages already attended (by their own key, never by time) leave their place, so every pass goes on with the next 200.
                 .' AND NOT EXISTS(SELECT 1 FROM '.$this->t('workflow_runs').' r WHERE r.event_key='.$key.') AND '
-                .Inbox::waitingSql($this->store->db).' ORDER BY c.id LIMIT 200',['in',$now-$seconds,max($now-86400,(int)$workflow['active_since']-$seconds),'in','wf:'.$workflow['id'].':waiting:']) as $row){
+                .Inbox::waitingSql($this->store->db).' AND c.id>? ORDER BY c.id LIMIT 200',['in',$now-$seconds,max($now-86400,(int)$workflow['active_since']-$seconds),'in','wf:'.$workflow['id'].':waiting:',$after]) as $row){
+                $after=(int)$row['id'];
                 if($this->policy->isSuppressed($this->store->contactById((int)$row['contact_id'])??[],'all'))continue;
                 if($this->flows->start($workflow,'waiting:'.(int)$row['message_id'],(int)$row['contact_id'],(int)$row['id'],['message_id'=>(int)$row['message_id']])!==null)$started++;
             }
@@ -561,7 +581,7 @@ final class WorkflowEngine
     private function run(array $run,?\Closure $goOn=null): string
     {
         for($i=0;$i<=WorkflowGraph::MAX_NODES;$i++){
-            if($i>0&&$goOn!==null&&!$goOn())return 'running'; // the next pass goes on from here
+            if($i>0&&($turn=$goOn??$this->goOn)!==null&&!$turn())return 'running'; // the next pass goes on from here
             try{[$status,$run,$notice]=$this->store->db->transaction(fn():array=>$this->step($run));}
             catch(RunLost){return 'lost';}
             catch(\Throwable $e){
@@ -596,7 +616,7 @@ final class WorkflowEngine
         $now=$this->store->db->one('SELECT status,step FROM '.$this->t('workflow_runs').' WHERE id=?',[(int)$run['id']]);
         if($now===null||(int)$now['step']!==(int)$run['step']||!in_array($now['status'],['queued','running','waiting'],true))throw new RunLost();
         $node=$workflow===null?null:WorkflowGraph::node($workflow['graph'],(string)$run['node']);
-        $stop=$workflow===null?'deleted':($workflow['status']!=='active'?'paused':($node===null?'step_removed':($this->answeredMeanwhile($run)?'already_answered':null)));
+        $stop=$workflow===null?'deleted':($workflow['status']!=='active'?'paused':($node===null?'step_removed':$this->settled($run)));
         if($stop!==null){$this->flows->finish($run,'cancelled',$stop);return ['cancelled',$run,null];}
         $context=Store::decode((string)$run['context']);unset($context['stop_on_reply'],$context['tries']);
         $outcome=$this->execute($node,$run,$context,(int)$workflow['id']);
@@ -614,12 +634,18 @@ final class WorkflowEngine
         return [$status,$run,$outcome['notice']??null];
     }
 
-    /** A run for a waiting customer looks again at every step: once a person answers, or closes the chat before it began, it has nothing left to do. */
-    private function answeredMeanwhile(array $run): bool
+    /** A run for a waiting customer looks again at every step: the reason why it has nothing left to do, if any. */
+    private function settled(array $run): ?string
     {
-        if(!str_contains((string)$run['event_key'],':waiting:'))return false;
-        return ((int)$run['step']===0&&($this->store->conversationById((int)$run['conversation_id'])['status']??'')!=='open')||$this->store->db->one('SELECT r.id FROM '.$this->t('messages').' r LEFT JOIN '.$this->t('outbox').' o ON o.id=r.outbox_id WHERE r.conversation_id=? AND r.id>? AND r.author=? AND COALESCE(o.status,r.status) NOT IN (?,?,?)',
-            [(int)$run['conversation_id'],(int)(Store::decode((string)$run['context'])['message_id']??0),'human','failed','blocked','cancelled'])!==null;
+        if(!str_contains((string)$run['event_key'],':waiting:'))return null;
+        $chat=(int)$run['conversation_id'];$message=(int)(Store::decode((string)$run['context'])['message_id']??0);
+        if((int)$run['step']===0){
+            if(($this->store->conversationById($chat)['status']??'')!=='open')return 'already_answered';
+            // The customer wrote again before the turn came: the wait starts over with that message.
+            if($this->store->db->one('SELECT id FROM '.$this->t('messages').' WHERE conversation_id=? AND direction=? AND id>?',[$chat,'in',$message])!==null)return 'customer_replied';
+        }
+        return $this->store->db->one('SELECT r.id FROM '.$this->t('messages').' r LEFT JOIN '.$this->t('outbox').' o ON o.id=r.outbox_id WHERE r.conversation_id=? AND r.id>? AND r.author=? AND COALESCE(o.status,r.status) NOT IN (?,?,?)',
+            [$chat,$message,'human','failed','blocked','cancelled'])!==null?'already_answered':null;
     }
 
     /** @return array{out?:string,result?:string,wait?:int,own_mode?:bool,notice?:array,fail?:string,stop?:string} */
@@ -673,10 +699,11 @@ final class WorkflowEngine
         $key='wf:'.(int)$run['id'].':'.$node['id'];
         if($this->store->db->one('SELECT id FROM '.$this->t('outbox').' WHERE intent_key=?',[$key])!==null)return ['result'=>'queued'];
         if($conversation['mode']==='paused')return ['stop'=>'chat_paused'];
-        if(LoopGuard::held($this->store,$conversation))return ['stop'=>'loop_stopped'];
+        $loops=!str_contains((string)$run['event_key'],':order:'); // a notice about an order is not part of a conversation between two bots
+        if($loops&&LoopGuard::held($this->store,$conversation))return ['stop'=>'loop_stopped'];
         // An automation started by the customer's message does not talk over the person who attends, unless it was the one that called them.
         if($conversation['mode']==='human'&&str_contains((string)$run['event_key'],':message:')&&($context['own_mode']??false)!==true)return ['result'=>'person_attending'];
-        if(LoopGuard::tripped($this->store,$conversation)){LoopGuard::handOff($this->store,(int)$conversation['id']);return ['stop'=>'loop_stopped'];}
+        if($loops&&LoopGuard::tripped($this->store,$conversation)){LoopGuard::handOff($this->store,(int)$conversation['id']);return ['stop'=>'loop_stopped'];}
         $open=$this->windowOpen($contact);
         if($kind==='text'&&!$open)return ['fail'=>'outside_service_window'];
         [$allowed,$reason]=$this->policy->canSend($contact,$purpose,$open);
@@ -741,7 +768,9 @@ final class WorkflowEngine
         for($i=0;$node!==null&&$i<=WorkflowGraph::MAX_NODES;$i++){
             $out='main';$config=$node['config'];$text=WorkflowGraph::describe($node);
             if($node['type']==='action.reply'||$node['type']==='action.template'){
-                $silent=match(true){$facts['mode']==='paused'=>'el chat está en pausa',$node['type']==='action.reply'&&!$facts['window_open']=>'ya pasaron 24 horas desde el último mensaje del cliente',$facts['mode']==='human'&&$byMessage=>'una persona atiende el chat',default=>null};
+                $said=$node['type']==='action.reply'?WorkflowGraph::render($config['text'],$values):null;
+                $silent=match(true){$said===''=>'el mensaje quedaría vacío',mb_strlen((string)$said)>Operator::MAX_TEXT=>'el mensaje superaría los 4.096 caracteres',$facts['mode']==='paused'=>'el chat está en pausa',
+                    $facts['mode']==='human'&&$byMessage=>'una persona atiende el chat',$said!==null&&!$facts['window_open']=>'ya pasaron 24 horas desde el último mensaje del cliente',default=>null};
                 if($silent!==null){
                     $goesOn=$silent==='una persona atiende el chat';$steps[]=['node'=>$node['id'],'out'=>$goesOn?'main':null,'status'=>$goesOn?'ok':'stop','detail'=>'No respondería: '.$silent.'.'];
                     if(!$goesOn)return $steps;

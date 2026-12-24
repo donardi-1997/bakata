@@ -49,6 +49,8 @@ final class Worker
             // Hard guard: the lease is extended before each job and right before each send, and the pass stops the
             // moment it is no longer the owner, however slow the database or Meta turn out to be.
             $keepLease=fn():bool=>$this->store->renewLease(self::LEASE_KEY,$lease,self::LEASE_SECONDS);
+            // What a customer's message starts keeps to the same turn as the rest of the pass.
+            $this->workflows?->pace(fn():bool=>$this->clock->now()<$start+intdiv(self::BUDGET_SECONDS*3,4)&&$keepLease());
             $result['recovered']=$this->store->recover();
             for($i=0;$i<$limit&&$this->clock->now()<$inboxDeadline;$i++){
                 if(!$keepLease()){$result['skipped_after']='lease_lost';return $result;}
@@ -63,6 +65,7 @@ final class Worker
         }catch(\Throwable $e){
             $result['errors'][]=get_class($e);
         }finally{
+            $this->workflows?->pace(null);
             try{$this->store->releaseLease(self::LEASE_KEY,$lease);}
             catch(\Throwable $e){$result['errors'][]='release:'.get_class($e);} // the lease simply expires on its own
         }
