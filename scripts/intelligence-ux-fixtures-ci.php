@@ -45,4 +45,12 @@ foreach (['paused','ai','human'] as $mode) {
     $store->setMode((int)$conversation['id'],$mode,$mode==='human'?1:null,'ci-fixture');
     $store->addMessage($conversation,'in','text','Mensaje sintético <script>fixture</script>','customer');
 }
+// An approved advertising message and people who accepted offers, for the campaigns section.
+$policy=new \Bakata\Core\WhatsApp\Policy($store,$store->config,$store->clock);
+foreach (['paused','ai','human'] as $mode) {
+    $policy->consent((int)$store->contact('CO.UxFixture'.$mode,null)['id'],'marketing',true,'checkout');
+}
+$store->upsertTemplate(['name'=>'ux_fixture_promo','language'=>'es_CO','category'=>'MARKETING','status'=>'APPROVED','purpose'=>'marketing',
+    'components'=>\Bakata\Core\WhatsApp\Store::json([['type'=>'BODY','text'=>'Hola {{1}}, hay {{2}} en hogar.'],['type'=>'FOOTER','text'=>'Responde BAJA para no recibir más ofertas']]),
+    'quality'=>'','meta_id'=>'','reason'=>'','synced_at'=>time()]);
 echo "Intelligence UX local fixtures ready.\n";
