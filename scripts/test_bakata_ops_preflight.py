@@ -259,6 +259,21 @@ class CompareTests(unittest.TestCase):
                 with self.assertRaisesRegex(preflight.Blocked, reason):
                     self.check(row)
 
+    def test_rollback_blocks_until_the_running_release_is_verified(self):
+        # Neither pointer position proves which release the containers serve.
+        failed = "/srv/bakata/releases/" + "8" * 40 + "-" + "f" * 64
+        current = observation()["current"]["target"]
+        for name, change in {
+            "restored-pointer": dict(target=failed, previous=current),
+            "failed-release-still-current": dict(target=current, previous=failed),
+            "current-is-neither": dict(target=failed, previous=failed),
+        }.items():
+            with self.subTest(name):
+                row = observation()
+                row["journal"].update(state="rolled-back", **change)
+                with self.assertRaisesRegex(preflight.Blocked, "^journal-rollback-unverified$"):
+                    self.check(row)
+
     def test_blocked_host_evidence_propagates_fixed_reason(self):
         row = {"schema": preflight.SCHEMA, "state": "blocked",
                "reason": "staging-selection-multiple", "sha": SHA,
