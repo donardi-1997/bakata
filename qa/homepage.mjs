@@ -110,6 +110,21 @@ async function checkLayout(width) {
       assert(box && box.width >= 44 && box.height >= 44, 'Hero control is smaller than 44x44');
       assert(box.x >= heroFrame.x - 1 && box.x + box.width <= heroFrame.x + heroFrame.width + 1, 'Hero control is clipped by the frame');
     }
+    // Autoplay and its pause button follow the visitor's motion preference, also when it changes with the page open.
+    const pause = page.locator('.bk-hero__controls').getByRole('button', {name: 'Pausar', exact: true});
+    const playing = page.locator('.bk-hero__frame.is-playing');
+    assert.equal(await heroControls.count(), 5, 'Reduced motion leaves three dots, previous and next');
+    assert.equal(await playing.count(), 0, 'Reduced motion must not autoplay');
+    await page.emulateMedia({reducedMotion: 'no-preference'});
+    await pause.waitFor();
+    assert.equal(await playing.count(), 1, 'The carousel plays while motion is accepted');
+    const pauseBox = await pause.boundingBox();
+    assert(pauseBox && pauseBox.width >= 44 && pauseBox.height >= 44, 'Pause control is smaller than 44x44');
+    await pause.focus();
+    await page.emulateMedia({reducedMotion: 'reduce'});
+    await pause.waitFor({state: 'detached'});
+    assert.equal(await playing.count(), 0, 'Autoplay must stop when reduced motion is turned on');
+    assert(await page.evaluate(() => document.activeElement.matches('.bk-hero__controls button')), 'Removing the pause button must not strand focus');
     const stolen = await page.evaluate(() => [...document.querySelectorAll('.bk-hero__slide:not([inert]) .bk-hero__actions a')].filter(link => {
       link.scrollIntoView({block: 'center'});
       const r = link.getBoundingClientRect();

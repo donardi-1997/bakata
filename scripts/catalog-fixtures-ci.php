@@ -43,4 +43,32 @@ foreach ([
     if ($name === 'CI Featured Visible') { $p->set_tag_ids([(int) $collection['term_id']]); }
     $p->save();
 }
+// A hero slide links to its product only while visitors can find it in the catalog and open it; otherwise to the shop.
+$hero = new WC_Product_Simple();
+$hero->set_name('CI Hero Product');
+$hero->set_slug('ci-hero-product');
+$hero->set_regular_price('129900');
+$heroId = $hero->save();
+foreach ([
+    ['visible', 'publish', '', true],
+    ['catalog', 'publish', '', true],
+    ['hidden', 'publish', '', false],
+    ['search', 'publish', '', false],
+    ['visible', 'publish', 'ci-password', false],
+    ['visible', 'draft', '', false],
+] as [$visibility, $status, $password, $linked]) {
+    $hero = wc_get_product($heroId);
+    $hero->set_catalog_visibility($visibility);
+    $hero->set_status($status);
+    $hero->set_post_password($password);
+    $hero->save();
+    $expected = $linked ? get_permalink($heroId) : '/ci-shop/';
+    if (bakata_hero_product_url('ci-hero-product', '/ci-shop/') !== $expected) {
+        throw new RuntimeException("Wrong hero link for a product: $visibility, $status" . ($password === '' ? '' : ', with password'));
+    }
+}
+wp_delete_post($heroId, true);
+if (bakata_hero_product_url('ci-hero-product', '/ci-shop/') !== '/ci-shop/') {
+    throw new RuntimeException('Wrong hero link for a missing product.');
+}
 echo "Disposable CI catalog created.\n";
