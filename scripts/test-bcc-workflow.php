@@ -330,7 +330,8 @@ $e=env();says($e,'hola');flow($e,g(['a'=>['trigger.tag',['tag'=>'ya']]]+array_co
 $turns=0;$e['engine']->tick(5,null,static function()use(&$turns):bool{return ++$turns<=1;});wf(rows($e,'contacts')[0]['tags']==='uno','without the lease the next step waits: '.rows($e,'contacts')[0]['tags']);$e['engine']->tick();wf(rows($e,'contacts')[0]['tags']==='uno,dos','and the next pass goes on');
 // The same turn applies to what a message starts, with the worker put together as in production: the rest waits for the next pass.
 $e=env();$e['notifier']->slow=static fn()=>$e['clock']->advance(3600);flow($e,g(['a'=>$any,'n'=>['action.notify',['user'=>1,'text'=>'x']],'b'=>$reply('Hola')],['a>n','n>b']));
-$e['worker']=Runtime::worker($e['store'],$e['config'],$e['policy'],$e['clock'],null,$e['engine']);says($e,'hola');wf(count($e['notifier']->sent)===1&&sentTexts($e)===[],'the production worker and its messages share one engine');
+$e['worker']=Runtime::worker($e['store'],$e['config'],$e['policy'],$e['clock'],null,$e['engine']);says($e,'hola');wf(count($e['notifier']->sent)===1&&sentTexts($e)===[]&&rows($e,'outbox')===[],'the production worker and its messages share one engine');
+$e['notifier']->slow=null;$e['worker']->run();wf(sentTexts($e)===['Hola']&&count(rows($e,'outbox'))===1&&count($e['notifier']->sent)===1,'and its next pass gives the answer, without a second notice');
 // And the AI does not answer for it.
 $e=env(['auto_reply'=>true]);$e['notifier']->slow=static fn()=>$e['clock']->advance(3600);$id=flow($e,g(['a'=>$any,'n'=>['action.notify',['user'=>1,'text'=>'x']],'b'=>$reply('Hola')],['a>n','n>b']));says($e,'hola');
 wf(sentTexts($e)===[]&&runs($e,$id)[0]['status']==='running'&&$e['ai']->calls===0,'a slow notice does not take the whole pass');$e['notifier']->slow=null;$e['worker']->run();wf(sentTexts($e)===['Hola'],'and the answer leaves in the next one');
