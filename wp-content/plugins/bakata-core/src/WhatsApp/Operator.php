@@ -29,6 +29,7 @@ final class Operator
         // Malformed UTF-8 would otherwise surface later as a fatal JsonException while the intent is encoded.
         if($body===''||!mb_check_encoding($body,'UTF-8')||mb_strlen($body)>self::MAX_TEXT)throw new \InvalidArgumentException('invalid_text');
         $conversation=$store->conversationById($conversationId)??throw new \InvalidArgumentException('conversation_not_found');
+        if(($conversation['status']??'')!=='open')throw new \DomainException('closed');
         if(($conversation['mode']??'')!=='human')throw new \DomainException('not_in_human_mode');
         $contact=$store->contactById((int)$conversation['contact_id'])??throw new \InvalidArgumentException('contact_not_found');
         $last=(int)($contact['last_inbound_at']??0);

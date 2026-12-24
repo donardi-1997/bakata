@@ -36,7 +36,11 @@ final class Config
         'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN'];
     public const FLAGS = ['live_send', 'campaigns', 'order_writes', 'ai_external', 'media_ai'];
 
+    /** Set by the current settings form: from here on every stored value is a deliberate choice. */
+    public const SETTINGS_VERSION = 2;
+
     public const DEFAULTS = [
+        'settings_version' => 0,
         'graph_version' => 'v24.0',
         'phone_number_id' => '',
         'waba_id' => '',
@@ -116,6 +120,9 @@ final class Config
      */
     private static function withoutFormerCaps(array $stored): array
     {
+        if ((int) ($stored['settings_version'] ?? 0) >= self::SETTINGS_VERSION) {
+            return $stored;
+        }
         foreach (['daily_message_cap' => 200, 'marketing_per_contact_days' => 7] as $key => $former) {
             if (isset($stored[$key]) && (int) $stored[$key] === $former) {
                 unset($stored[$key]);

@@ -27,6 +27,8 @@ nl($stored->get('tone')==='friendly','other stored settings are kept');
 $GLOBALS['nl_options'][Config::OPTION]=['daily_message_cap'=>50,'marketing_per_contact_days'=>3];
 $chosen=Config::fromWordPress();
 nl($chosen->get('daily_message_cap')===50&&$chosen->get('marketing_per_contact_days')===3,'a deliberate value is respected');
+$GLOBALS['nl_options'][Config::OPTION]=['marketing_per_contact_days'=>7,'settings_version'=>Config::SETTINGS_VERSION];
+nl(Config::fromWordPress()->get('marketing_per_contact_days')===7,'seven days chosen in the current form are respected');
 
 // Far more messages than the former cap leave in one day, with the amount left empty and priced messages.
 $db=PdoDb::memory();(new Migrator($db))->migrate();

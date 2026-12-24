@@ -104,7 +104,10 @@ wp_set_current_user((int)$admin[0]->ID);
 $_GET=['page'=>Admin::SLUG,'conversation_id'=>(string)$conversation['id']];
 ob_start();Admin::render();$html=(string)ob_get_clean();
 e2e(str_contains($html,'bakata_bcc_reply')&&str_contains($html,'name="submission_id"')&&str_contains($html,'name="_wpnonce"'),'the human-mode detail renders the reply form with a nonce and a submission token');
-e2e(str_contains($html,'Envíos con resultado desconocido')&&str_contains($html,'Sincronizar con Meta'),'ambiguous panel and template sync button render');
+foreach(['estado'=>'Envíos sin confirmar','plantillas'=>'Traer de Meta','respuestas'=>'faq_rows[0][keywords]','ajustes'=>'monthly_budget_cop','automatizaciones'=>'bk-wa-tabs'] as $view=>$expected){
+    $_GET=['page'=>Admin::SLUG,'view'=>$view];ob_start();Admin::render();$section=(string)ob_get_clean();$html.=$section;
+    e2e(str_contains($section,$expected)&&!str_contains($section,'No se pudieron cargar los chats'),'the section renders: '.$view);
+}
 e2e(!str_contains($html,'<b>Warning</b>')&&!str_contains($html,'<b>Notice</b>')&&!str_contains($html,'Fatal error'),'no PHP warnings or notices in the rendered screen');
 wp_set_current_user(0);
 

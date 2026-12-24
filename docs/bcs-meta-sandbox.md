@@ -20,8 +20,8 @@ booleanos:
 | `webhook:public_https` | endpoint | URL HTTPS pública del webhook |
 | `webhook:subscribed`, `sandbox:test_number`, `sandbox:authorization` | manual | No verificable sin Meta/autorización |
 
-La bandeja BCC muestra «Sandbox Meta: Prerrequisitos completos / Configuración
-incompleta» con el resumen de nombres faltantes. **Nunca** muestra valores.
+El panel (Conversaciones → **Estado y conexión**) muestra la lista «Conexión con
+WhatsApp» con cada paso en *Listo*, *Pendiente* o *Se hace en Meta*. **Nunca** muestra valores.
 `ready` significa configuración presente, no credenciales válidas: validarlas
 requiere una llamada a Meta, que no se hace sin autorización.
 
@@ -51,8 +51,7 @@ ni capturas. A5 no recibe secretos y no los necesita para operar.
    # JSON con items booleanos; exit 0 solo si los prerrequisitos están completos
    ```
 
-   La bandeja muestra el mismo resumen («Sandbox Meta: Prerrequisitos
-   completos / Configuración incompleta») sin valores.
+   El panel muestra el mismo resumen en **Estado y conexión**, sin valores.
 4. Al terminar el sandbox: revoca el token en Meta, rota `APP_SECRET` si aplica y
    vuelve a verificar que el diagnóstico refleje la ausencia.
 5. Si un valor se filtró: revócalo en Meta de inmediato; no se intenta “limpiar”
@@ -115,14 +114,14 @@ define('BAKATA_BCC_APP_SECRET', '<app-secret>');
 define('BAKATA_BCC_VERIFY_TOKEN', '<verify-token>');
 ```
 
-Verificar en la bandeja: «Secretos configurados: 3 de 8» (los demás son de IA y
-hash) y que ningún valor se muestre.
+Verificar en **Estado y conexión**: «3 de 3 secretos configurados» y que ningún
+valor se muestre.
 
 ### C. Configuración no secreta
 
-Admin → **BCC WhatsApp** → Configuración segura: guardar `Phone number ID` y
-`WABA ID` (solo dígitos). El diagnóstico «Sandbox Meta» debe pasar a
-**Prerrequisitos completos** cuando el webhook HTTPS esté definido.
+Admin → **Conversaciones** → Ajustes → Datos de Meta: guardar `Phone number ID` y
+`WABA ID` (solo dígitos). Sus pasos en **Estado y conexión** deben pasar a **Listo**,
+y también el del webhook cuando su URL sea HTTPS.
 
 ### D. Webhook HTTPS
 

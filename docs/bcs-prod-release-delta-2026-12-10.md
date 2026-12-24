@@ -93,10 +93,10 @@ manuales explícitos.
 
 | Paso | Acción del operador | Estado esperado en la bandeja |
 |---:|---|---|
-| 0 | Abrir BCC WhatsApp → Conexión con WhatsApp | 0/8 |
+| 0 | Abrir Conversaciones → Estado y conexión | 0/8 |
 | 1 | Crear app Meta tipo Business + producto WhatsApp | manual pendiente |
 | 2 | Guardar `ACCESS_TOKEN`, `APP_SECRET`, `VERIFY_TOKEN` en `wp-config`/entorno | 1/8 (credenciales) |
-| 3 | Guardar Phone number ID y WABA ID en Configuración segura | 2/8, 3/8 |
+| 3 | Guardar Phone number ID y WABA ID en Ajustes → Datos de Meta | 2/8, 3/8 |
 | 4 | Publicar el webhook HTTPS | 4/8 |
 | 5 | Meta → Webhook → Verify and save + suscribir `messages` | manual pendiente |
 | 6 | Enviar mensaje desde el número de prueba | manual pendiente |

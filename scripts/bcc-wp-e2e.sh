@@ -116,7 +116,7 @@ check "$(human_count)" 1 "…and queued nothing"
 
 # A logged-in user without the capability gets the 403 from the handler guard.
 SUB="e2esub$SFX"; wp user create "$SUB" "$SUB@example.test" --role=subscriber --user_pass="e2e-sub-throwaway-$SFX" >/dev/null
-SJ="$WORK/sub.jar"
+SJ="$WORK/sub.jar"; SJ_LIVE="$WORK/none.jar"; : > "$SJ_LIVE"
 curl -s -c "$SJ" -b "wordpress_test_cookie=WP%20Cookie%20check" -o /dev/null --data-urlencode "log=$SUB" --data-urlencode "pwd=e2e-sub-throwaway-$SFX" -d "wp-submit=Log+In&testcookie=1" "$BCC_WP_URL/wp-login.php"
 scode=$(curl -s -b "$SJ" -o "$WORK/sub.out" -w '%{http_code}' --data-urlencode "action=bakata_bcc_reply" --data-urlencode "conversation_id=$CONV" --data-urlencode "body=subscriber" --data-urlencode "_wpnonce=deadbeef00" "$BCC_WP_URL/wp-admin/admin-post.php")
 check "$scode" 403 "a subscriber is refused by the capability guard"
@@ -126,18 +126,42 @@ if [ "$spage" != "200" ]; then ok "the BCC screen is not available to a subscrib
 check "$(human_count)" 1 "…and queued nothing"
 wp user delete "$SUB" --yes >/dev/null || true
 
-# Ambiguous send resolution and template sync from the list page.
-curl -s -b "$ADM" -o "$WORK/list.html" "$BCC_WP_URL/wp-admin/admin.php?page=bakata-bcc-inbox"
+echo "== chat actions and live updates"
+nonce=$(grep -o 'data-nonce="[^"]*"' "$WORK/page.html" | head -1 | cut -d'"' -f2)
+live() { curl -s -b "$1" -o "$WORK/live.out" -w '%{http_code}' --data-urlencode "action=$2" --data-urlencode "nonce=$3" --data-urlencode "chat=$CONV" --data-urlencode "last=${4:-0}" "$BCC_WP_URL/wp-admin/admin-ajax.php"; }
+check "$(live "$ADM" bakata_bcc_live "$nonce")" 200 "live updates answer the administrator"
+has "$(cat "$WORK/live.out")" '"mode":"human"' "…with the state of the open chat"
+check "$(live "$ADM" bakata_bcc_live deadbeef00)" 403 "live updates need a valid nonce"
+check "$(live "$SJ_LIVE" bakata_bcc_live "$nonce")" 400 "an anonymous request gets nothing"
+evalphp '$db=new Bakata\Core\WhatsApp\WpdbDb($GLOBALS["wpdb"]);$s=new Bakata\Core\WhatsApp\Store($db,new Bakata\Core\WhatsApp\SystemClock(),Bakata\Core\WhatsApp\Config::fromWordPress());$s->addMessage($s->conversationById('"$CONV"'),"in","text","hola","customer","e2e.".uniqid(),null,null,"received");' >/dev/null
+unread() { evalphp 'global $wpdb; echo (int)$wpdb->get_var("SELECT unread FROM {$wpdb->prefix}bcc_conversations WHERE id='"$CONV"'");'; }
+check "$(unread)" 1 "an incoming message counts as unread"
+last=$(evalphp 'global $wpdb; echo (int)$wpdb->get_var("SELECT MAX(id) FROM {$wpdb->prefix}bcc_messages WHERE conversation_id='"$CONV"'");')
+check "$(live "$ADM" bakata_bcc_read "$nonce" "$last")" 200 "the open chat can be marked as read"
+check "$(unread)" 0 "…and stops counting as unread"
+r=$(post_form "$ADM" bakata_bcc_tag "$WORK/page.html" "tag=Garantía extendida")
+has "$r" "conversation_id=$CONV" "tagging keeps the operator in the chat"
+has "$r" "bcc_notice=tagged" "…and confirms it"
+r=$(post_form "$ADM" bakata_bcc_erase "$WORK/page.html" "confirm_erase=")
+has "$r" "bcc_notice=erase_unconfirmed" "erasing without the confirmation box is refused by the server"
+r=$(post_form "$ADM" bakata_bcc_close "$WORK/page.html")
+has "$r" "bcc_notice=closed" "a chat can be closed from its header"
+r=$(post_form "$ADM" bakata_bcc_reply "$WORK/page.html" "body=Texto para un chat cerrado" "submission_id=$(printf '%032d' 7)")
+lacks "$r" "bcc_notice=reply_sent" "a closed chat accepts no reply"
+
+# Ambiguous send resolution and template sync, each from its own section.
+curl -s -b "$ADM" -o "$WORK/list.html" "$BCC_WP_URL/wp-admin/admin.php?page=bakata-bcc-inbox&view=estado"
+curl -s -b "$ADM" -o "$WORK/templates.html" "$BCC_WP_URL/wp-admin/admin.php?page=bakata-bcc-inbox&view=plantillas"
 r=$(post_form "$ADM" bakata_bcc_resolve "$WORK/list.html" "outbox_id=$AMB" "resolution=confirmed_sent")
 has "$r" "bcc_notice=resolved" "resolving an ambiguous send redirects with a success notice"
 st=$(evalphp 'global $wpdb; echo $wpdb->get_var("SELECT status FROM {$wpdb->prefix}bcc_outbox WHERE id='"$AMB"'");')
 check "$st" sent "the ambiguous row was settled as sent"
 r=$(post_form "$ADM" bakata_bcc_resolve "$WORK/list.html" "outbox_id=$AMB" "resolution=resend")
 has "$r" "bcc_notice=resolve_failed" "a settled row cannot be resolved again"
-r=$(post_form "$ADM" bakata_bcc_sync "$WORK/list.html")
+r=$(post_form "$ADM" bakata_bcc_sync "$WORK/templates.html")
 has "$r" "bcc_notice=sync_failed" "template sync without a token fails cleanly (no request, generic notice)"
 wp option update bakata_bcc_kill_switch 1 >/dev/null
-r=$(post_form "$ADM" bakata_bcc_sync "$WORK/list.html")
+r=$(post_form "$ADM" bakata_bcc_sync "$WORK/templates.html")
 has "$r" "bcc_notice=sync_kill_switch" "template sync under the kill switch says so instead of reporting success"
 wp option delete bakata_bcc_kill_switch >/dev/null
 
