@@ -67,6 +67,49 @@ pantalla de configuración después de cambiarlo.
 - Un fallo pasajero se reintenta dos veces, con un minuto entre intentos; después la
   ejecución queda «Se detuvo». Un aviso por correo que no salga no detiene el resto.
 
+## 2c. Campañas y permiso para ofertas
+
+**De dónde salen los clientes.** La compra (página por bloques), el registro y la cuenta
+preguntan si la persona quiere ofertas por WhatsApp. La casilla nunca viene marcada. Si la
+marca y el número sirve, se guarda el número cifrado con el origen, la fecha, quién lo dio y
+el texto exacto que aceptó. Sin marcarla no se guarda nada.
+
+La casilla aparece solo si se cumple todo esto; Ajustes y Campañas dicen qué falta:
+
+- «Preguntar a los clientes…» está activo en Ajustes (lo está de fábrica).
+- Hay una política de privacidad publicada y elegida en Ajustes → Privacidad de WordPress.
+  WordPress sugiere un párrafo para ella en su guía de privacidad.
+- Existe `BAKATA_BCC_HASH_KEY`. **No la cambies después:** con otra clave los números y las
+  bajas guardadas dejan de reconocerse.
+
+**Para que una campaña salga** hacen falta `live_send=true` y `campaigns=true` (se cambian en
+la configuración, no en el panel), una plantilla de marketing aprobada por Meta y la
+validación legal de los textos. Con algo de eso apagado se pueden dejar borradores.
+
+**Cómo sale.** Al confirmar, el worker alimenta la cola solo con los lugares que dejan libres
+las respuestas a clientes, en tandas de 20. Cada persona la recibe una sola vez aunque el
+proceso se reinicie. Queda «En espera», y sigue sola, cuando:
+
+| Motivo | Qué hacer |
+| --- | --- |
+| Fuera del horario de atención o festivo | Nada: sigue al abrir |
+| Se alcanzó el monto mensual | Subirlo en Ajustes; no se pierde a nadie |
+| Meta no permite escribir a más personas hoy | Nada: sigue cuando lo permita |
+| Meta pausó la plantilla | Revisar su calidad en Meta y sincronizar |
+
+El tope diario de Meta (250 personas en cuentas nuevas) se lee al sincronizar Plantillas. Las
+campañas usan hasta el 90 % y dejan el resto para avisos de pedidos.
+
+**Detener.** «Detener» en la campaña cancela lo que no ha salido. «No enviar después del» hace
+lo mismo al terminar ese día. El interruptor de emergencia detiene todo.
+
+**Bajas.** Sirven BAJA, STOP, «Detener promociones» y otras frases completas, con o sin tildes
+y signos, y la opción de WhatsApp para no recibir ofertas (error 131050). Quien se dio de baja
+por WhatsApp solo vuelve si escribe SUSCRIBIR: un formulario no lo vuelve a inscribir, porque
+cualquiera puede escribir un número ajeno. Un «sí quiero» en un chat no es un permiso.
+
+**Cuando alguien responde**, el chat muestra la promoción que recibió, con su fecha.
+
 ## 3. Incidentes frecuentes
 
 ### Meta no valida la URL del webhook
@@ -166,7 +209,10 @@ script produce 19–28 huérfanos, así que detecta la regresión.
 - Exportar: Herramientas → Exportar datos personales (integración nativa).
 - Borrar: Herramientas → Borrar datos personales o Admin BCC → anonimizar.
 - Retención: cron diario `bakata_bcc_retention` según `retention_days`.
-- Supresión: STOP/BAJA se aplica antes de IA; `RESUME` reanuda marketing.
+- Supresión: STOP/BAJA se aplica antes de IA; SUSCRIBIR reanuda marketing.
+- Permisos: tabla `consents`, solo se agrega. `actor` dice quién lo dio: `customer` (sin cuenta)
+  o `customer:<id>`. Un número escrito en un formulario nunca enlaza el contacto con una cuenta,
+  porque las exportaciones de datos confían en ese enlace.
 - Los logs y auditoría no deben contener teléfonos, correos, nombres ni
   cuerpos de mensaje. La auditoría solo guarda códigos y conteos.
 
