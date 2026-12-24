@@ -44,14 +44,18 @@ try {
   const descriptionText = (await description.getAttribute('content') ?? '').trim();
   assert(descriptionText.length > 0 && descriptionText.length <= 160, 'Homepage description must be concise');
   report.homepageDescription = descriptionText;
-  const hero = page.locator('.bk-hero__media img');
+  const hero = page.locator('.bk-hero__media img').first();
+  assert.equal(await page.locator('.bk-hero__media img[fetchpriority="high"]').count(),1,'Only the first slide image is high priority');
+  assert.equal(await page.locator('.bk-hero__slide:not(:first-child) .bk-hero__media img[loading="lazy"]').count(),2,'Later slide images must be lazy');
   assert.equal(await hero.getAttribute('fetchpriority'),'high');
   assert.equal(await hero.getAttribute('loading'),'eager');
   for (const attr of ['width','height']) assert(Number(await hero.getAttribute(attr))>0,'Hero intrinsic dimensions');
   const preload = page.locator('link[rel="preload"][as="font"][href$="/assets/fonts/inter.woff2"]');
   assert.equal(await preload.count(),1,'One local body font preload');
   assert.equal(await preload.getAttribute('crossorigin'),'anonymous');
-  const heroBytes = await bytes(await hero.getAttribute('src'));
+  // Measure the picture the browser chose for this viewport, not the desktop fallback.
+  await hero.evaluate(img => img.decode());
+  const heroBytes = await bytes(await hero.evaluate(img => img.currentSrc));
   const css = await page.locator('link[rel="stylesheet"]').evaluateAll(nodes =>
     [...new Set(nodes.map(node=>node.href).filter(href=>href.includes('/themes/bakata/assets/') && new URL(href).pathname.endsWith('.css')))]);
   assert(css.length>0,'Theme CSS loaded');
