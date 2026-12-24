@@ -3,10 +3,11 @@ declare(strict_types=1);
 
 defined('ABSPATH') || exit;
 
-/** Published product permalink by slug, or the fallback URL when the product does not exist yet. */
+/** Product permalink by slug, or the fallback URL while the product is missing, unpublished, hidden or protected. */
 function bakata_hero_product_url(string $slug, string $fallback): string {
     $post = post_type_exists('product') ? get_page_by_path($slug, OBJECT, 'product') : null;
-    if ($post instanceof WP_Post && $post->post_type === 'product' && $post->post_status === 'publish') {
+    if ($post instanceof WP_Post && $post->post_type === 'product'
+        && function_exists('wc_get_product') && bakata_is_home_product(wc_get_product($post->ID))) {
         $url = get_permalink($post);
         if (is_string($url) && $url !== '') {
             return $url;
