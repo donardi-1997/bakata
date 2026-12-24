@@ -85,15 +85,56 @@ async function checkLayout(width) {
     }
     assert.equal(await page.locator('main h1').count(), 1, 'One main H1 required');
     assert.equal(await page.locator('main h1').innerText(), 'Pequeños cambios. Grandes días.');
-    const heroSearch = page.locator('.bk-hero__search');
-    assert.equal(await heroSearch.count(), 1, 'Homepage product search');
-    assert.equal(new URL(await heroSearch.getAttribute('action'), base).origin, base.origin);
-    assert.equal(await heroSearch.locator('input[name=post_type]').inputValue(), 'product');
-    for (const control of await heroSearch.locator('input[type=search], button[type=submit]').all()) {
-      await visible(control, 'Hero search control');
+    // The hero is a product carousel; product discovery lives in the header search.
+    assert.equal(await page.locator('.bk-hero__search').count(), 0, 'Hero must not duplicate the header search');
+    const headerSearch = page.locator('.bk-header-search');
+    assert.equal(await headerSearch.count(), 1, 'Homepage product search');
+    assert.equal(new URL(await headerSearch.getAttribute('action'), base).origin, base.origin);
+    assert.equal(await headerSearch.locator('input[name=post_type]').inputValue(), 'product');
+    for (const control of await headerSearch.locator('input[type=search], button[type=submit]').all()) {
+      await visible(control, 'Header search control');
       const bounds = await control.boundingBox();
-      assert(bounds && bounds.width >= 44 && bounds.height >= 44, 'Hero search target too small');
+      assert(bounds && bounds.width >= 44 && bounds.height >= 44, 'Header search target too small');
     }
+    const slides = page.locator('.bk-hero__slide');
+    assert.equal(await slides.count(), 3, 'Hero carousel keeps three slides');
+    for (const slide of await slides.all()) {
+      assert.equal(await slide.locator('h2').count(), 1, 'Each slide has exactly one h2 title');
+      assert((await slide.locator('h2').innerText()).trim().length > 0, 'Slide title must not be empty');
+    }
+    const heroControls = page.locator('.bk-hero__controls button');
+    await heroControls.first().waitFor();
+    const heroFrame = await page.locator('.bk-hero__frame').boundingBox();
+    for (const control of await heroControls.all()) {
+      const box = await control.boundingBox();
+      assert(box && box.width >= 44 && box.height >= 44, 'Hero control is smaller than 44x44');
+      assert(box.x >= heroFrame.x - 1 && box.x + box.width <= heroFrame.x + heroFrame.width + 1, 'Hero control is clipped by the frame');
+    }
+    const stolen = await page.evaluate(() => [...document.querySelectorAll('.bk-hero__slide:not([inert]) .bk-hero__actions a')].filter(link => {
+      link.scrollIntoView({block: 'center'});
+      const r = link.getBoundingClientRect();
+      return r.width && [[.5, .5], [.06, .5], [.94, .5], [.5, .1], [.5, .9]].some(([x, y]) => !link.contains(document.elementFromPoint(r.left + r.width * x, r.top + r.height * y)));
+    }).map(link => link.textContent.trim()));
+    assert.deepEqual(stolen, [], 'Hero controls must not cover the slide actions');
+    for (const image of await page.locator('.bk-hero__media img').all()) {
+      assert((await image.getAttribute('alt') ?? '').trim().length > 0, 'Every slide picture needs its text alternative');
+    }
+    const clipped = await page.evaluate(() => {
+      const root = document.documentElement;
+      root.style.fontSize = '200%';
+      const frame = document.querySelector('.bk-hero__frame').getBoundingClientRect();
+      const out = [...document.querySelectorAll('.bk-hero__slide:not([inert]) .bk-hero__content > *')].filter(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return [...range.getClientRects()].some(r => r.width && (r.left < frame.left - 1 || r.right > frame.right + 1));
+      }).map(node => node.className);
+      root.style.fontSize = '';
+      return out;
+    });
+    assert.deepEqual(clipped, [], 'Hero copy must wrap inside the frame with 200% text');
+    await page.locator('.bk-hero__cta').focus();
+    await page.keyboard.press('ArrowRight');
+    assert(await page.evaluate(() => { const f = document.activeElement; return f !== document.body && !f.closest('[inert]'); }), 'Arrow keys on a slide CTA must not strand focus');
     const categoryCards = page.locator('.bk-category-grid a');
     assert(await categoryCards.count() <= 9, 'Homepage category limit exceeded');
     for (const href of await categoryCards.evaluateAll(links => links.map(link => link.href))) {
@@ -261,8 +302,8 @@ async function checkShopping() {
     const productUrl = new URL(await productLink.getAttribute('href'), base);
     assert.equal(productUrl.origin, base.origin);
     const search = page.locator('.bk-header-search input[type=search]');
-    // The hero search must use the same native product visibility contract as the header.
-    const heroSearch = page.locator('.bk-hero__search input[type=search]');
+    // Product search runs through the header form (the hero carousel has none).
+    const heroSearch = search;
     await heroSearch.fill('CI Featured');
     await Promise.all([
       page.waitForURL(url => url.searchParams.get('s') === 'CI Featured' && url.searchParams.get('post_type') === 'product'),

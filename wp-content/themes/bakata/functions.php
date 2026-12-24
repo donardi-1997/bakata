@@ -12,6 +12,22 @@ add_action('after_setup_theme', static function (): void {
 });
 
 /**
+ * Home-only progressive enhancement: hero carousel and product strips/scroll reveal.
+ * Both pages work without JavaScript; the scripts only add controls and autoplay.
+ */
+add_action('wp_enqueue_scripts', static function (): void {
+    if (!is_front_page()) {
+        return;
+    }
+    foreach (['bakata-home-hero' => 'assets/js/home-hero.js', 'bakata-home-strips' => 'assets/js/home-strips.js'] as $handle => $relative) {
+        $path = get_theme_file_path($relative);
+        if (is_file($path)) {
+            wp_enqueue_script($handle, get_theme_file_uri($relative), [], (string) filemtime($path), ['in_footer' => true, 'strategy' => 'defer']);
+        }
+    }
+});
+
+/**
  * Shared component styles for the storefront and block editor.
  * Files are versioned with the theme; no external font or script requests.
  */

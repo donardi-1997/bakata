@@ -5,7 +5,7 @@ El job obligatorio checks ejecuta pruebas reales con Chromium vía Playwright y 
 ## Cobertura
 - Catálogo vacío: 375 y 1440 px.
 - Catálogo poblado con datos de prueba: 320, 375, 576, 768, 1024, 1440 y 1920 px.
-- Presencia de secciones, un H1 principal, ausencia de scroll horizontal, fuentes realmente cargadas, imagen del hero, errores JS y respuestas locales HTTP >=400.
+- Presencia de secciones, un H1 principal (los títulos del carrusel son H2), el buscador único en el header (el hero ya no tiene buscador), ausencia de scroll horizontal, fuentes realmente cargadas, imagen del hero, errores JS y respuestas locales HTTP >=400.
 - Menú móvil accesible mediante Tab/Enter, foco visible, navegación de escritorio.
 - axe-core: reglas WCAG 2.0/2.1/2.2 A/AA disponibles en las etiquetas configuradas. Cualquier violación detectada bloquea checks. No implica conformidad WCAG completa.
 - Enlace al catálogo, búsqueda de un producto real del fixture, formulario de carrito y confirmación mediante Store API. No se comprueba compra completa ni medios de pago.
@@ -22,7 +22,7 @@ El nombre accesible del botón conserva el texto visible completo al inicio (`A�
 
 ## UX-09: presupuestos de recursos y SEO técnico
 
-El repositorio contiene una imagen hero WebP de 6.778 bytes y aproximadamente 58 KB de CSS de componentes (antes de las fases pendientes). Se fijan límites iniciales conservadores de 128 KiB para el hero y 96 KiB para el conjunto de hojas CSS del tema realmente enlazadas en la portada. Son tamaños de cuerpo HTTP decodificado, no bytes transferidos ni objetivos de Core Web Vitals. El control no abarca imágenes de catálogo, CSS de plugins ni JavaScript.
+El repositorio contiene una imagen hero WebP de 6.778 bytes y aproximadamente 73 KB de CSS de componentes (presupuesto 96 KB). Se fijan límites iniciales conservadores de 128 KiB para el hero y 96 KiB para el conjunto de hojas CSS del tema realmente enlazadas en la portada. Son tamaños de cuerpo HTTP decodificado, no bytes transferidos ni objetivos de Core Web Vitals. El control no abarca imágenes de catálogo, CSS de plugins ni JavaScript.
 
 El tema precarga únicamente Inter normal local en la portada si el archivo existe; se mantienen font-display: swap, dimensiones intrínsecas y prioridad alta de la imagen hero. No se desactivan scripts ni estilos de WooCommerce. La prueba qa/performance-seo.mjs comprueba estos contratos, los presupuestos y los recursos externos desde una instancia CI desechable.
 
