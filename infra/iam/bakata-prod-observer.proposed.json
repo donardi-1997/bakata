@@ -1,0 +1,64 @@
+{
+  "schema": "bakata-prod-observer-follow-proposal-v1",
+  "name": "BakataReleaseProductionObserverFollow",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "role_arn": "arn:aws:iam::765761474007:role/BakataReleaseProductionObserverFollow",
+  "role_status": "proposed-not-created",
+  "trust_policy": null,
+  "activation": false,
+  "execution_authority": false,
+  "granted_by_default": true,
+  "default_grant_note": "This follow/read-only proposal is the default cut: it grants no SendCommand. Sending the staging-observe document requires the separate BakataReleaseProductionStagingObserve proposal (granted_by_default=false) plus explicit owner authorization and a broker allowlist.",
+  "required_trust": {
+    "principal_role": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher",
+    "principal_note": "protected dispatcher/job identity, distinct from both SSM emitters (BakataReleaseProductionExecution and the historical BakataReleaseProductionDeploy); the follow role is never assumed by an emitter identity",
+    "condition": {
+      "StringEquals": {
+        "aws:RequestedRegion": "us-east-1"
+      }
+    },
+    "proposed_broker_conditions": {
+      "job_workflow_ref": "refs/heads/main",
+      "environment": "production",
+      "note": "the broker that assumes this role in a protected job must pin the workflow ref/environment and the exact CommandId allowlist; IAM alone cannot express the per-command allowlist for GetCommandInvocation"
+    }
+  },
+  "inline_policy": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "ReadInvocationStatus",
+        "Effect": "Allow",
+        "Action": "ssm:GetCommandInvocation",
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "aws:RequestedRegion": "us-east-1"
+          }
+        }
+      }
+    ]
+  },
+  "explicitly_absent": [
+    "ssm:SendCommand (any document, including Bakata-Prod-Staging-Observe and Bakata-Prod-Deploy)",
+    "ssm:StartSession",
+    "ssm:ListCommands",
+    "ssm:ListCommandInvocations",
+    "ssm:CancelCommand",
+    "s3:*",
+    "secretsmanager:*",
+    "iam:*",
+    "kms:Decrypt"
+  ],
+  "get_command_invocation_scope": {
+    "resource_level_scoping": "not-supported",
+    "service_condition_keys": "not-supported",
+    "source": "AWS Service Authorization Reference for Systems Manager: GetCommandInvocation lists no resource types and no condition keys (checked 2026-12-16)",
+    "minimum_scope_used": "Resource \"*\" with aws:RequestedRegion=us-east-1",
+    "rejected_condition": "ssm:resourceTag/bakata-role is not a supported condition key for GetCommandInvocation; keeping it would deny the call instead of narrowing it",
+    "broker_allowlist": "pending",
+    "risk": "The session can read any command invocation in us-east-1 while it lives (900 s), including stdout/stderr of unrelated commands. Compensating controls required before live use: a broker allowlist that permits only the exact CommandId(s) the protected job sent, application validation of CommandId+InstanceId, and output that is not persisted in Git. Owner authorization is required before live use; prefer the sanitized S3 receipt channel when it exists."
+  },
+  "notes": "Proposal only. No role, trust policy, document or permission is created by this file. GetCommandInvocation cannot be scoped by command id, instance, document or tag; the region condition is the only supported narrowing. This must be validated against effective IAM in an authorized environment."
+}

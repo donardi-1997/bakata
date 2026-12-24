@@ -1,0 +1,238 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyForeignAccountWriters",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:*",
+      "Resource": [
+        "arn:aws:s3:::bakata-sbx-c8-storage",
+        "arn:aws:s3:::bakata-sbx-c8-storage/*"
+      ],
+      "Condition": {
+        "StringNotEquals": {
+          "aws:PrincipalAccount": "765761474007"
+        }
+      }
+    },
+    {
+      "Sid": "DenyInsecureTransport",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:*",
+      "Resource": [
+        "arn:aws:s3:::bakata-sbx-c8-storage",
+        "arn:aws:s3:::bakata-sbx-c8-storage/*"
+      ],
+      "Condition": {
+        "Bool": {
+          "aws:SecureTransport": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DenyDeletionAndVersioningSuspension",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion",
+        "s3:DeleteBucket",
+        "s3:PutBucketVersioning",
+        "s3:PutLifecycleConfiguration"
+      ],
+      "Resource": [
+        "arn:aws:s3:::bakata-sbx-c8-storage",
+        "arn:aws:s3:::bakata-sbx-c8-storage/*"
+      ]
+    },
+    {
+      "Sid": "DenyNonAES256Write",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/*",
+      "Condition": {
+        "StringNotEqualsIfExists": {
+          "s3:x-amz-server-side-encryption": "AES256"
+        }
+      }
+    },
+    {
+      "Sid": "DenyForeignHostAgentWriter",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:PutObject",
+      "Resource": [
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/claims/*",
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/receipts/*"
+      ],
+      "Condition": {
+        "ArnNotEquals": {
+          "aws:PrincipalArn": "arn:aws:iam::765761474007:role/bakata-sbx-c8-executor"
+        }
+      }
+    },
+    {
+      "Sid": "DenyNonConditionalHostAgentWrite",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:PutObject",
+      "Resource": [
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/claims/*",
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/receipts/*"
+      ],
+      "Condition": {
+        "StringNotEqualsIfExists": {
+          "s3:if-none-match": "*"
+        }
+      }
+    },
+    {
+      "Sid": "DenyUnencryptedHostAgentWrite",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:PutObject",
+      "Resource": [
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/claims/*",
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/receipts/*"
+      ],
+      "Condition": {
+        "StringNotEqualsIfExists": {
+          "s3:x-amz-server-side-encryption": "AES256"
+        }
+      }
+    },
+    {
+      "Sid": "DenyHostAgentDeletion",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion"
+      ],
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/*"
+    },
+    {
+      "Sid": "DenyHostAgentSlotOverwrite",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/slot.json",
+      "Condition": {
+        "ArnNotEquals": {
+          "aws:PrincipalArn": "arn:aws:iam::765761474007:role/bakata-sbx-c8-slot-writer"
+        }
+      }
+    },
+    {
+      "Sid": "DenyForeignHostAgentArtifactWriter",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/artifacts/*",
+      "Condition": {
+        "ArnNotEquals": {
+          "aws:PrincipalArn": "arn:aws:iam::765761474007:role/bakata-sbx-c8-slot-writer"
+        }
+      }
+    },
+    {
+      "Sid": "DenyUnconditionalHostPullSlotWrite",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/slot.json",
+      "Condition": {
+        "Null": {
+          "s3:if-match": "true",
+          "s3:if-none-match": "true"
+        }
+      }
+    },
+    {
+      "Sid": "DenyWildcardHostPullSlotMatch",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/slot.json",
+      "Condition": {
+        "StringEquals": {
+          "s3:if-match": "*"
+        }
+      }
+    },
+    {
+      "Sid": "DenyInvalidHostPullSlotCreate",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/slot.json",
+      "Condition": {
+        "Null": {
+          "s3:if-none-match": "false"
+        },
+        "StringNotEquals": {
+          "s3:if-none-match": "*"
+        }
+      }
+    },
+    {
+      "Sid": "DenyDualHostPullSlotConditions",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/slot.json",
+      "Condition": {
+        "Null": {
+          "s3:if-match": "false",
+          "s3:if-none-match": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DenyForeignHostPullApprovalWriter",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/approvals/*",
+      "Condition": {
+        "ArnNotEquals": {
+          "aws:PrincipalArn": "arn:aws:iam::765761474007:role/bakata-sbx-c8-approval"
+        }
+      }
+    },
+    {
+      "Sid": "DenyNonConditionalHostPullInputWrite",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:PutObject",
+      "Resource": [
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/approvals/*",
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/artifacts/*"
+      ],
+      "Condition": {
+        "StringNotEqualsIfExists": {
+          "s3:if-none-match": "*"
+        }
+      }
+    },
+    {
+      "Sid": "DenyUnencryptedHostPullProjectionWrite",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:PutObject",
+      "Resource": [
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/approvals/*",
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/artifacts/*",
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/slot.json"
+      ],
+      "Condition": {
+        "StringNotEqualsIfExists": {
+          "s3:x-amz-server-side-encryption": "AES256"
+        }
+      }
+    }
+  ]
+}

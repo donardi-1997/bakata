@@ -1,0 +1,85 @@
+# PROPOSAL ONLY — NOT installed, do not enable without provisioning review.
+#
+# Privileged staging unit for `release.stage`, split from the unprivileged
+# poller (`bakata-host-agent@.service`). Staging must run as root because:
+#   - custodied policy/package documents are root-owned (st_uid == 0, file
+#     0400/0600, parent without group/other write bits; policy directory
+#     /etc/bakata/host-agent/policy provisioned root:root 0700) and
+#     `read_custodied` refuses any other
+#     owner in production;
+#   - promotion writes under /srv/bakata/releases and takes the shared
+#     operations lock /run/lock/bakata-candidate-ops.lock (root-owned 0600),
+#     the same lock the installer holds, so journal/activation/backup
+#     snapshots and the rename are serialized against installation;
+#   - a fresh verified backup under /var/backups/bakata-prod-candidate must
+#     exist before staging promotes a release.
+#
+# This unit still performs no installation: no pointer switch, no WordPress
+# start, no CID consumption, no latch change and no SSM. The poller/observe
+# path stays unprivileged; --stage-only below makes this unit execute
+# release.stage and nothing else: deliveries of any other type (observe
+# included) are skipped without claiming, quarantining or marking them, so
+# the unprivileged unit remains their sole owner. Credentials here are its
+# own short-lived ones (GetObject on the slot, approval and pinned artifact
+# keys; create-only claim/receipt writes).
+#
+# Root-exclusive credential custody: BAKATA_HOST_AGENT_CREDENTIALS_CONFIG
+# below pins the *stage* config (credentials-stage.json, role executor,
+# its own root-owned signer key copy), whose credentials_file cache
+# lives in /var/lib/bakata/host-agent-stage (root:root 0700) -- never
+# in the agent-writable shared state, whose files the executor UID
+# owns. The CLI re-ensures/renews that helper before every ``run``
+# cycle and swaps in rotated credentials, so the long-running unit
+# never keeps reading with the expired initial session.
+#
+# %i selects an optional environment file (for example "production"), not a
+# host identity: the host id and epoch come only from the root-owned registry.
+[Unit]
+Description=Bakata Host Agent privileged staging worker (%i) — PROPOSAL, not installed
+Documentation=file:/opt/bakata-host-agent/README.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=root
+Group=root
+Environment=PYTHONPATH=/opt/bakata-host-agent/infra/host-agent:/opt/bakata-host-agent/scripts
+Environment=BAKATA_HOST_AGENT_CREDENTIALS_CONFIG=/etc/bakata/host-agent/credentials-stage.json
+# Broker-client config (bakata-host-agent-broker-client-v1) carries no
+# signer key; strict client environment contract.
+Environment=AWS_EC2_METADATA_DISABLED=true
+Environment=AWS_CONFIG_FILE=/dev/null
+Environment=AWS_SHARED_CREDENTIALS_FILE=/dev/null
+EnvironmentFile=-/etc/bakata/host-agent/%i.env
+# --credentials-config in ExecStart pins the stage route: the CLI
+# argument wins over EnvironmentFile, so an empty instance env file
+# cannot annul the Environment= route above or degrade to fallback.
+ExecStart=/usr/bin/python3 /opt/bakata-host-agent/infra/host-agent/host_agent_cli.py run --stage-only --credentials-config /etc/bakata/host-agent/credentials-stage.json --registry /etc/bakata/host-agent/identity.json --state-dir /var/lib/bakata/host-agent --policy-root /etc/bakata/host-agent/policy
+Restart=on-failure
+RestartSec=30s
+TimeoutStopSec=60s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+SystemCallArchitectures=native
+# Writable only where staging custody lives: agent state (entry marks), the
+# releases tree and the pre-existing shared operations lock file. Policy
+# custody stays read-only under /etc/bakata/host-agent/policy, and the
+# production journal directory is read-only too: staging only reads the
+# journal, it never writes it. Everything else stays read-only.
+ReadWritePaths=/var/lib/bakata/host-agent /var/lib/bakata/host-agent-stage /srv/bakata/releases /run/lock/bakata-candidate-ops.lock
+ReadOnlyPaths=/var/lib/bakata/status /var/lib/bakata/production /var/backups/bakata-prod-candidate /etc/bakata /usr/local/lib/bakata
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

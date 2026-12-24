@@ -291,19 +291,34 @@ final class CommercialStage2Store
             wp_die('Acceso no autorizado.', '', ['response' => 403]);
         }
         check_admin_referer(self::NONCE_ACTION);
-        $ok = false;
+        $notice = 'invalid';
+        $simulate = isset($_POST['bk_stage2_simulate']);
         $raw = $_POST['config'] ?? null;
         if (is_string($raw) && strlen($raw) <= 262144 && function_exists('wp_unslash')) {
             $decoded = json_decode(wp_unslash($raw), true, 12);
             if (is_array($decoded)) {
-                $ok = (new CommercialStage2Store($GLOBALS['wpdb'] ?? null))->saveConfig($decoded);
+                if ($simulate) {
+                    // Read-only: the summary travels in a short-lived
+                    // per-user transient; nothing is saved.
+                    try {
+                        $summary = (new CommercialStage2Store($GLOBALS['wpdb'] ?? null))->simulateCandidate($decoded, time());
+                        if (function_exists('set_transient')) {
+                            set_transient('bakata_stage2_sim_' . get_current_user_id(), $summary, 120);
+                            $notice = 'simulated';
+                        }
+                    } catch (\Throwable) {
+                        $notice = 'invalid';
+                    }
+                } elseif ((new CommercialStage2Store($GLOBALS['wpdb'] ?? null))->saveConfig($decoded)) {
+                    $notice = 'saved';
+                }
             }
         }
         $target = function_exists('wp_get_referer') ? wp_get_referer() : false;
         if (!is_string($target) || $target === '') {
             $target = admin_url('admin.php?page=bakata-visible-catalog');
         }
-        wp_safe_redirect(add_query_arg('bk_stage2_notice', $ok ? 'saved' : 'invalid', $target), 303);
+        wp_safe_redirect(add_query_arg('bk_stage2_notice', $notice, $target), 303);
         exit;
     }
 
@@ -322,6 +337,7 @@ final class CommercialStage2Store
         }
         check_admin_referer(self::COST_NONCE_ACTION);
         $ok = false;
+        $draft = null;
         try {
             $rawValues = $_POST['bk_costs'] ?? [];
             $rawWarehouses = $_POST['bk_cost_warehouses_json'] ?? '';
@@ -337,6 +353,12 @@ final class CommercialStage2Store
                 || !is_string($rawWarehouses) || !is_string($rawUnitCosts)) {
                 throw new \InvalidArgumentException('Invalid cost declaration input.');
             }
+            // Same 256 KiB bound as the JSON config path: the structured
+            // handler must not accept unbounded payloads.
+            $encodedInput = json_encode([$rawValues, $rawWarehouses, $rawUnitCosts, $rawProvenance]);
+            if (!is_string($encodedInput) || strlen($encodedInput) > 262144) {
+                throw new \InvalidArgumentException('Cost declaration input too large.');
+            }
             $warehouses = self::decodeOptionalMap($rawWarehouses);
             $unitCosts = self::decodeOptionalMap($rawUnitCosts);
             if ($warehouses === null || $unitCosts === null) {
@@ -345,8 +367,17 @@ final class CommercialStage2Store
             $provisional = !isset($_POST['bk_cost_provisional'])
                 || (string) (function_exists('wp_unslash') ? wp_unslash($_POST['bk_cost_provisional']) : $_POST['bk_cost_provisional']) !== '0';
             $ok = self::saveCostDeclaration($rawValues, $warehouses, $unitCosts, $rawProvenance, $provisional);
+            if (!$ok) {
+                // Keep what the operator typed so the form can repopulate it.
+                $draft = ['values' => $rawValues, 'warehouses' => $rawWarehouses,
+                    'unit_costs' => $rawUnitCosts, 'provenance' => $rawProvenance,
+                    'provisional' => $provisional];
+            }
         } catch (\Throwable) {
             $ok = false;
+        }
+        if (!$ok && is_array($draft) && function_exists('set_transient')) {
+            set_transient('bakata_stage2_cost_draft_' . get_current_user_id(), $draft, 300);
         }
         $target = function_exists('wp_get_referer') ? wp_get_referer() : false;
         if (!is_string($target) || $target === '') {
@@ -704,17 +735,30 @@ final class CommercialStage2Store
     /** Reads the separately stored operator provenance; invalid data fails closed. */
     public static function loadCostProvenance(): array
     {
+        return self::costProvenanceStatus() === 'current'
+            ? (self::loadCostProvenanceEnvelope()['groups'] ?? [])
+            : [];
+    }
+
+    /**
+     * 'absent' (nothing stored), 'current' (bound to the live config) or
+     * 'stale' (kept, but the config changed afterwards, e.g. via the JSON
+     * path). The data is never silently deleted; the UI shows the state.
+     */
+    public static function costProvenanceStatus(): string
+    {
         $envelope = self::loadCostProvenanceEnvelope();
-        $config = self::loadConfig();
-        if ($envelope === null || $config === null
-            || !hash_equals(
-                (string) $envelope['profitability_config_sha256'],
-                CommercialProfitability::configSha256($config['profitability'])
-            )
-        ) {
-            return [];
+        if ($envelope === null) {
+            return get_option(self::COST_PROVENANCE_OPTION, false) === false ? 'absent' : 'stale';
         }
-        return $envelope['groups'];
+        $config = self::loadConfig();
+        if ($config === null) {
+            return 'stale';
+        }
+        return hash_equals(
+            (string) $envelope['profitability_config_sha256'],
+            CommercialProfitability::configSha256($config['profitability'])
+        ) ? 'current' : 'stale';
     }
 
     /** @return array{schema:string,profitability_config_sha256:string,groups:array}|null */
@@ -804,6 +848,13 @@ final class CommercialStage2Store
                 return false;
             }
             $current = self::defaultConfig();
+        }
+        // Keep the declared version: the structured form must not reset it.
+        $currentVersion = $current['profitability']['config_version'] ?? null;
+        if (is_string($currentVersion)
+            && preg_match('/\Aprofitability-\d+\.\d+\.\d+\z/D', $currentVersion) === 1
+        ) {
+            $profitability['config_version'] = $currentVersion;
         }
         $full = self::validateConfig([
             'schema' => self::CONFIG_SCHEMA,

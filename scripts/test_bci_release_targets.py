@@ -612,6 +612,46 @@ class MvpAdminBoundaryTests(unittest.TestCase):
                                 check=True, capture_output=True, text=True)
         self.assertIn("MVP_ADMIN_GUARD_FIXTURES_PASS", result.stdout)
 
+    def test_private_media_uses_an_existing_admin_route(self):
+        import re
+        root = Path(__file__).resolve().parents[1] / "infra/nginx"
+        public = (root / "bakata-prod-mvp-admin.conf").read_text().split("# Private preview:")[0]
+        scripts = re.search(r"location ~ \^/wp-admin/\(\?:([a-z|-]+)\)", public)
+        self.assertIsNotNone(scripts)
+        self.assertIn("index", scripts.group(1).split("|"))
+        self.assertNotIn("bakata_private_media", public)
+
+    def test_private_media_script(self):
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node unavailable; run scripts/test-private-dropi-media-script.cjs")
+        root = Path(__file__).resolve().parents[1]
+        result = subprocess.run([node, str(root / "scripts/test-private-dropi-media-script.cjs")],
+                                check=True, capture_output=True, text=True)
+        self.assertIn("PRIVATE_MEDIA_SCRIPT_PASS", result.stdout)
+
+    def test_private_media_fixtures(self):
+        import os
+        import shutil
+        import subprocess
+        php = shutil.which("php")
+        if not php:
+            self.skipTest("PHP CLI unavailable; run standalone fixtures in PHP environment")
+        root = Path(__file__).resolve().parents[1]
+        fixtures = {"test-private-dropi-media": "PRIVATE_MEDIA_FILENAME_CASES_PASS",
+                    "test-private-dropi-media-admin": "PRIVATE_MEDIA_ADMIN_PASS",
+                    "test-private-dropi-media-loader": "PRIVATE_MEDIA_LOADER_PASS"}
+        if os.name == "posix":  # needs symlinks and POSIX realpath()
+            fixtures["test-private-dropi-media-authorization"] = \
+                "PRIVATE_MEDIA_AUTHORIZATION_FIXTURES_PASS"
+        for name, marker in fixtures.items():
+            with self.subTest(name):
+                result = subprocess.run([php, str(root / "scripts" / (name + ".php"))],
+                                        check=True, capture_output=True, text=True)
+                self.assertIn(marker, result.stdout)
+
 
 if __name__=="__main__":
     unittest.main()

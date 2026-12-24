@@ -83,9 +83,11 @@ def _canonical(value):
 def report(data: dict, *, today: str) -> dict:
     """Validate and normalize one attestation; return it with its digest.
 
-    ``today`` is the caller-supplied UTC date. The authorization must be
-    dated on or before it and expire after it. Nothing is persisted,
-    authenticated or authorized here.
+    ``today`` is the caller-supplied UTC date: the attestation may not be
+    dated in its future. Whether an attestation is still in force at use
+    time (``expires_on`` vs the actual day) is a caller gate, not a property
+    of the stored document: an expired attestation remains valid history.
+    Nothing is persisted, authenticated or authorized here.
     """
     if not isinstance(data, dict):
         raise ValueError("Unexpected experiment authorization document")

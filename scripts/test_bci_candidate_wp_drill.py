@@ -4,6 +4,7 @@ import unittest
 
 import bakata_candidate_wp_drill as drill
 import bakata_candidate_runtime_layer as runtime
+import bakata_prod_upstream as upstream_pins
 import bakata_candidate_rollback_drill as rollback
 import bakata_candidate_admin_drill as admin
 import bakata_candidate_readiness as readiness
@@ -36,12 +37,15 @@ class CandidateWpDrillTests(unittest.TestCase):
         self.assertNotIn("GRANT OPTION", privileges)
 
     def test_composite_manifest_binds_both_digests_and_sorted_bytes(self):
-        manifest = runtime.manifest_for({"z.php": b"z", "a.php": b"a"})
+        manifest = runtime.manifest_for(
+            {"z.php": b"z", "a.php": b"a"}, source_commit=upstream_pins.RECOVERY_CANDIDATE[0],
+            bpr_sha256=upstream_pins.RECOVERY_CANDIDATE[1],
+            auxiliary_sha256=upstream_pins.AUXILIARY_MANIFEST_SHA256)
         self.assertEqual(manifest["bpr_artifact_sha256"], drill.ARTIFACT)
         self.assertEqual(manifest["auxiliary_manifest_sha256"], drill.AUX)
         self.assertEqual([item["path"] for item in manifest["files"]], ["a.php", "z.php"])
         self.assertEqual([item["bytes"] for item in manifest["files"]], [1, 1])
-        self.assertEqual(runtime.COMMIT, drill.COMMIT)
+        self.assertEqual(upstream_pins.RECOVERY_CANDIDATE[0], drill.COMMIT)
 
     def test_rollback_mount_contract_uses_exact_volume_and_readonly_sources(self):
         def layout(release):

@@ -24,6 +24,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "infra/ops-control"))
 
 import bakata_ops_deploy as deploy  # noqa: E402
+import bakata_ops_preflight as staging  # noqa: E402
+import bakata_ops_ssm as ssm  # noqa: E402
+import bakata_candidate_runtime_layer as runtime_layer  # noqa: E402
 import release_dispatch  # noqa: E402
 import release_dispatch_latch as latch  # noqa: E402
 import release_request_api as requests  # noqa: E402
@@ -32,7 +35,13 @@ ACCOUNT = requests.ACCOUNT
 INTAKE_ROLE = f"arn:aws:iam::{ACCOUNT}:role/BakataControlReleaseRequestIntake"
 DISPATCHER_ROLE = f"arn:aws:iam::{ACCOUNT}:role/BakataControlProductionDispatcher"
 EXECUTION_ROLE = f"arn:aws:iam::{ACCOUNT}:role/BakataReleaseProductionExecution"
-SCHEMA = "bakata-control-dispatch-receipt-v1"
+STAGING_OBSERVE_ROLE = f"arn:aws:iam::{ACCOUNT}:role/BakataReleaseProductionStagingObserve"
+OBSERVER_FOLLOW_ROLE = f"arn:aws:iam::{ACCOUNT}:role/BakataReleaseProductionObserverFollow"
+# v2 adds the live preflight digest and the bounded command observation.
+# v1 receipts remain readable by the operator follow/closeout path.
+SCHEMAS = ("bakata-control-dispatch-receipt-v1",
+           "bakata-control-dispatch-receipt-v2")
+SCHEMA = SCHEMAS[-1]
 PAYLOAD_FIELDS = ("DocumentName", "DocumentVersion", "DocumentHash", "DocumentHashType",
                   "InstanceIds", "Parameters", "TimeoutSeconds", "MaxConcurrency", "MaxErrors")
 
@@ -138,18 +147,122 @@ def publish_intake(client, row, raw):
     return version
 
 
+def _latch_summary(claim):
+    if type(claim) is not dict or type(claim.get("row")) is not dict:
+        return None
+    row = claim["row"]
+    return {"generation": row.get("generation"), "phase": row.get("phase"),
+            "command_id": row.get("command_id"), "etag": claim.get("etag"),
+            "version_id": claim.get("version_id")}
+
+
+def _latch_after(outcome):
+    """The latch pin after a dispatch: never an inferred ownership claim."""
+    pin = outcome.get("latch") if type(outcome) is dict else None
+    if type(pin) is not dict or not pin:
+        return None
+    return {key: pin.get(key) for key in
+            ("generation", "phase", "command_id", "etag", "version_id")}
+
+
+def _command(followed):
+    """Map one bounded follow result to a non-authorizing command summary.
+
+    ``follow`` returns the sanitized ``bakata_ops_ssm.follow`` row. Identity
+    fields come from SSM and are checked by the existing classify contract;
+    this never retries, never resends and never claims a deployment.
+    """
+    if type(followed) is not dict:
+        return {"state": "blocked", "deployment_verified": False,
+                "reason": "follow-unavailable"}
+    observation = {
+        "CommandId": followed.get("command_id"),
+        "InstanceId": followed.get("instance_id"),
+        "DocumentName": followed.get("document"),
+        "DocumentVersion": followed.get("document_version"),
+        "PluginName": followed.get("plugin_name"),
+        "Status": followed.get("status"),
+        "ResponseCode": followed.get("response_code")}
+    classified = deploy.classify_ssm_invocation(
+        observation, command_id=followed.get("command_id"))
+    state = {"running": "in-progress", "verifying": "success",
+             "reconciliation-required": "failed"}[classified["state"]]
+    row = {"state": state, "deployment_verified": False,
+           "status": followed.get("status"),
+           "response_code": followed.get("response_code")}
+    # A blocked follow is never progress: a Pending invocation would otherwise
+    # classify as running and make the run green. Identity mismatch keeps its
+    # own reason instead of being flattened into a generic block.
+    if followed.get("identity_mismatch") is True:
+        row.update(state="blocked", identity_mismatch=True,
+                   reason="identity-mismatch")
+    elif followed.get("state") == "blocked" or followed.get("error") is not None:
+        row.update(state="blocked", reason="follow-blocked")
+    elif followed.get("state") == "failed":
+        row.update(state="failed", reason="follow-failed")
+    elif followed.get("state") == "timeout":
+        row["reason"] = "follow-timeout"
+    return row
+
+
+def exit_code(receipt):
+    """Zero only for a dispatched command that is not known to have failed."""
+    if type(receipt) is not dict or receipt.get("state") != "dispatched":
+        return 2
+    command = receipt.get("command")
+    state = command.get("state") if type(command) is dict else None
+    return 0 if state in ("success", "in-progress") else 2
+
+
 def execute(plan, *, authorization, owner_sub, run_id, run_attempt,
-            intake, durable, send, now):
+            intake, durable, send, now, preflight=None, follow=None,
+            on_command_failure="record-only"):
+    """Preflight, then intake -> reserve -> intent -> one send -> bounded follow.
+
+    The live staging preflight is mandatory and runs before any write. A
+    successful dispatch is never a deployment: the receipt keeps
+    ``deployment_verified`` false and the exit code is red on a failed,
+    blocked or unobserved command.
+
+    ``on_command_failure`` is an owner decision and defaults to
+    ``record-only`` (STOP: no automatic latch transition). ``reconcile``
+    performs at most one CAS ``command-recorded -> reconciliation-required``
+    after a terminal failure and never retries it.
+    """
+    if on_command_failure not in ("record-only", "reconcile"):
+        raise Blocked("invalid-command-failure-mode")
     request, payload = prepare_request(plan, authorization, run_id, run_attempt)
+    if preflight is None:
+        raise Blocked("preflight-required")
+    checked = preflight()
+    staging.validate_result(checked, plan=plan)
     row, raw, request_sha256 = reservation(plan, owner_sub, now)
     if row["correlation_id"] != request.get("correlation_id"):
         raise Blocked("correlation-mismatch")
     version = publish_intake(intake, row, raw)
     claim = durable.reserve(row["correlation_id"], version_id=version,
                            request_sha256=request_sha256, run_id=run_id,
-                           run_attempt=run_attempt, now=now)
+                           run_attempt=run_attempt, now=now, preflight=checked)
     outcome = release_dispatch.dispatch_once(
         durable, claim, send=lambda _row: send(payload), now=now)
+    command, latch_after = None, _latch_after(outcome)
+    if outcome["dispatched"]:
+        followed = follow(outcome["command_id"]) if follow is not None else None
+        command = _command(followed)
+        if command["state"] == "failed" and on_command_failure == "reconcile":
+            reconcilable = outcome.get("latch_claim")
+            if type(reconcilable) is not dict:
+                command["reason"] = "latch-transition-unverified"
+            else:
+                try:
+                    reconciled = durable.advance(reconcilable,
+                                                 "reconciliation-required", now=now)
+                except Exception:
+                    # One attempt only; a lost CAS response is reconciled by
+                    # reading, never by retrying it.
+                    command["reason"] = "latch-transition-unverified"
+                else:
+                    latch_after = _latch_summary(reconciled)
     return {"schema": SCHEMA, "state": outcome["state"],
             "command_id": outcome.get("command_id"),
             "dispatched": outcome["dispatched"],
@@ -158,6 +271,8 @@ def execute(plan, *, authorization, owner_sub, run_id, run_attempt,
             "correlation_id": row["correlation_id"],
             "intake_version": version, "intake_sha256": request_sha256,
             "latch": outcome.get("latch"),
+            "preflight_sha256": checked["preflight_sha256"],
+            "command": command, "latch_after": latch_after,
             "document": payload.get("DocumentName"),
             "document_version": payload.get("DocumentVersion"),
             "created": now.astimezone(dt.timezone.utc).isoformat()}
@@ -170,14 +285,17 @@ def _assume(sts, role, session):
 
 
 def ssm_client(session):
-    """Execution SSM client pinned to exactly one SendCommand attempt.
+    """Execution SSM client pinned to exactly one transport attempt.
 
     A lost response must stay ambiguous (the latch reconciles it); the
-    transport must never silently retry the send. The pin applies only
-    to this SSM client, never to the STS/S3 clients built alongside it.
+    transport must never silently retry the send. ``total_max_attempts`` is
+    the only option that expresses total attempts in Botocore; ``max_attempts``
+    counts retries and is not sufficient. The pin applies only to this SSM
+    client, never to the STS/S3 clients built alongside it.
     """
     from botocore.config import Config
-    return session.client("ssm", config=Config(retries={"max_attempts": 1}))
+    return session.client("ssm", config=Config(
+        retries={"total_max_attempts": 1, "mode": "standard"}))
 
 
 def main(argv=None):
@@ -187,6 +305,11 @@ def main(argv=None):
     parser.add_argument("--owner-sub", required=True)
     parser.add_argument("--run-id", type=int, required=True)
     parser.add_argument("--run-attempt", type=int, required=True)
+    # The reviewed historical-fonts auxiliary manifest pin; the release
+    # builder takes the same value as an input.
+    parser.add_argument("--auxiliary-manifest-sha256",
+                        default="5e626be625991b35e6092e53788282e06eebc9420e23dacdabba13ebbd03c48b",
+                        help="sha256 of the pinned auxiliary manifest")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
@@ -206,22 +329,36 @@ def main(argv=None):
         intake = session(INTAKE_ROLE, "bco-intake").client("s3")
         dispatcher = session(DISPATCHER_ROLE, "bco-latch").client("s3")
         execution = ssm_client(session(EXECUTION_ROLE, "bco-send"))
+        # F4 split: staging observe (send) and follow (read invocation)
+        # are distinct assumed roles; the follow role holds no SendCommand.
+        observer = ssm_client(session(STAGING_OBSERVE_ROLE, "bco-observe-staging"))
+        follow_observer = ssm_client(session(OBSERVER_FOLLOW_ROLE, "bco-observe-follow"))
         def send(payload):
             response = execution.send_command(**{key: payload[key] for key in PAYLOAD_FIELDS
                                                  if key in payload})
             command = response.get("Command") if type(response) is dict else None
             return command.get("CommandId") if type(command) is dict else None
+        binding = staging.validate_offline_binding(plan=plan)
+        def run_preflight():
+            return staging.preflight(
+                observer, plan=plan, binding=binding,
+                auxiliary_manifest_sha256=args.auxiliary_manifest_sha256,
+                now=dt.datetime.now(dt.timezone.utc))
+        def run_follow(command_id):
+            return ssm.follow(follow_observer, command_id, target="production",
+                              timeout_seconds=180, interval_seconds=5)
         receipt = execute(plan, authorization=args.authorization, owner_sub=args.owner_sub,
                           run_id=args.run_id, run_attempt=args.run_attempt,
                           intake=intake, durable=latch.DispatchLatch(dispatcher),
-                          send=send, now=dt.datetime.now(dt.timezone.utc))
+                          send=send, now=dt.datetime.now(dt.timezone.utc),
+                          preflight=run_preflight, follow=run_follow)
         with args.output.open("x", encoding="utf-8") as stream:
             json.dump(receipt, stream, sort_keys=True, indent=2)
             stream.write("\n")
         print(json.dumps({key: receipt[key] for key in
                           ("state", "dispatched", "command_id", "correlation_id")},
                          sort_keys=True))
-        return 0 if receipt["state"] == "dispatched" else 2
+        return exit_code(receipt)
     except (Blocked, ValueError, KeyError, TypeError, OSError) as exc:
         print(json.dumps({"state": "blocked", "reason": str(exc)[:80]}, sort_keys=True))
         return 2

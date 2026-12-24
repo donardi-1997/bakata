@@ -18,6 +18,12 @@ defined('ABSPATH') || exit;
 require_once __DIR__ . '/src/Commerce/CatalogProxy.php';
 add_action('plugins_loaded', [\Bakata\Core\Commerce\CatalogProxy::class, 'register'], 30);
 
+// Prelaunch only: the must-use admin guard loads first and disappears at launch.
+if (\function_exists('bakata_mvp_admin_guard')) {
+    require_once __DIR__ . '/src/Commerce/bakata-private-dropi-media.php';
+    require_once __DIR__ . '/src/Commerce/bakata-private-dropi-media-admin.php';
+}
+
 require_once __DIR__ . '/src/Commerce/CategoryNameMapper.php';
 require_once __DIR__ . '/src/Commerce/DropifyCategoryNameFilter.php';
 add_action('plugins_loaded', [\Bakata\Core\Commerce\DropifyCategoryNameFilter::class, 'register'], 30);
@@ -136,6 +142,8 @@ require_once __DIR__ . '/src/Intelligence/RecommendationPolicyPublishedView.php'
 require_once __DIR__ . '/src/Intelligence/CommercialFunnelPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/CustomerServiceCatalogReader.php';
 Intelligence\VisibleCatalogPanel::register();
+require_once __DIR__ . '/src/Intelligence/VisibleCatalogMedia.php';
+add_action('plugins_loaded', [\Bakata\Core\Intelligence\VisibleCatalogMedia::class, 'register'], 30);
 require_once __DIR__ . '/src/Intelligence/SessionCatalogRelease.php';
 Intelligence\SessionCatalogRelease::register();
 require_once __DIR__ . '/src/Intelligence/DropiCredentialPanel.php';

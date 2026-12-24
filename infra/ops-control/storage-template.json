@@ -187,13 +187,97 @@
               "Effect": "Deny",
               "Principal": "*",
               "Action": "s3:PutObject",
-              "Resource": [
-                "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-history/*",
-                "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json"
-              ],
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-history/*",
               "Condition": {
                 "ArnNotEquals": {
                   "aws:PrincipalArn": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher"
+                }
+              }
+            },
+            {
+              "Sid": "DenyForeignDispatchLatchWriter",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+              "Condition": {
+                "ArnNotEquals": {
+                  "aws:PrincipalArn": [
+                    "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher",
+                    "arn:aws:iam::765761474007:role/BakataHostAgentExecutor"
+                  ]
+                }
+              }
+            },
+            {
+              "Sid": "DenyExecutorLatchWithoutInstallPurpose",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+              "Condition": {
+                "ArnEquals": {
+                  "aws:PrincipalArn": "arn:aws:iam::765761474007:role/BakataHostAgentExecutor"
+                },
+                "StringNotEqualsIfExists": {
+                  "aws:PrincipalTag/bakata:purpose": "release-install-latch"
+                }
+              }
+            },
+            {
+              "Sid": "DenyExecutorLatchWithoutStageService",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+              "Condition": {
+                "ArnEquals": {
+                  "aws:PrincipalArn": "arn:aws:iam::765761474007:role/BakataHostAgentExecutor"
+                },
+                "StringNotEqualsIfExists": {
+                  "aws:PrincipalTag/bakata:service": "stage"
+                }
+              }
+            },
+            {
+              "Sid": "DenyExecutorLatchWithoutPinnedHost",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+              "Condition": {
+                "ArnEquals": {
+                  "aws:PrincipalArn": "arn:aws:iam::765761474007:role/BakataHostAgentExecutor"
+                },
+                "StringNotEqualsIfExists": {
+                  "aws:PrincipalTag/bakata:host": "bakata-prod-4gb"
+                }
+              }
+            },
+            {
+              "Sid": "DenyExecutorLatchWithoutMatch",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+              "Condition": {
+                "ArnEquals": {
+                  "aws:PrincipalArn": "arn:aws:iam::765761474007:role/BakataHostAgentExecutor"
+                },
+                "Null": {
+                  "s3:if-match": "true"
+                }
+              }
+            },
+            {
+              "Sid": "DenyPullSlotWriterLatchWrite",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+              "Condition": {
+                "StringEquals": {
+                  "aws:PrincipalTag/bakata:purpose": "release-pull-slot-writer"
                 }
               }
             },
@@ -403,6 +487,249 @@
               "Condition": {
                 "StringNotEqualsIfExists": {
                   "s3:x-amz-server-side-encryption": "AES256"
+                }
+              }
+            },
+            {
+              "Sid": "DenyForeignHostAgentWriter",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": [
+                "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/claims/*",
+                "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/receipts/*"
+              ],
+              "Condition": {
+                "ArnNotEquals": {
+                  "aws:PrincipalArn": "arn:aws:iam::765761474007:role/BakataHostAgentExecutor"
+                }
+              }
+            },
+            {
+              "Sid": "DenyNonConditionalHostAgentWrite",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": [
+                "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/claims/*",
+                "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/receipts/*"
+              ],
+              "Condition": {
+                "StringNotEqualsIfExists": {
+                  "s3:if-none-match": "*"
+                }
+              }
+            },
+            {
+              "Sid": "DenyUnencryptedHostAgentWrite",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": [
+                "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/claims/*",
+                "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/receipts/*"
+              ],
+              "Condition": {
+                "StringNotEqualsIfExists": {
+                  "s3:x-amz-server-side-encryption": "AES256"
+                }
+              }
+            },
+            {
+              "Sid": "DenyHostAgentDeletion",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": [
+                "s3:DeleteObject",
+                "s3:DeleteObjectVersion"
+              ],
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/*"
+            },
+            {
+              "Sid": "DenyHostAgentSlotOverwrite",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+              "Condition": {
+                "ArnNotEquals": {
+                  "aws:PrincipalArn": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher"
+                }
+              }
+            },
+            {
+              "Sid": "DenyForeignHostAgentArtifactWriter",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/artifacts/*",
+              "Condition": {
+                "ArnNotEquals": {
+                  "aws:PrincipalArn": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher"
+                }
+              }
+            },
+            {
+              "Sid": "DenyHostPullProjectionWithoutWriterPurpose",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": [
+                "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+                "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/artifacts/*"
+              ],
+              "Condition": {
+                "StringNotEqualsIfExists": {
+                  "aws:PrincipalTag/bakata:purpose": "release-pull-slot-writer"
+                }
+              }
+            },
+            {
+              "Sid": "DenyUnconditionalHostPullSlotWrite",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+              "Condition": {
+                "Null": {
+                  "s3:if-match": "true",
+                  "s3:if-none-match": "true"
+                }
+              }
+            },
+            {
+              "Sid": "DenyWildcardHostPullSlotMatch",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+              "Condition": {
+                "StringEquals": {
+                  "s3:if-match": "*"
+                }
+              }
+            },
+            {
+              "Sid": "DenyInvalidHostPullSlotCreate",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+              "Condition": {
+                "Null": {
+                  "s3:if-none-match": "false"
+                },
+                "StringNotEquals": {
+                  "s3:if-none-match": "*"
+                }
+              }
+            },
+            {
+              "Sid": "DenyDualHostPullSlotConditions",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+              "Condition": {
+                "Null": {
+                  "s3:if-match": "false",
+                  "s3:if-none-match": "false"
+                }
+              }
+            },
+            {
+              "Sid": "DenyForeignHostPullApprovalWriter",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/approvals/*",
+              "Condition": {
+                "ArnNotEquals": {
+                  "aws:PrincipalArn": "arn:aws:iam::765761474007:role/BakataControlHostPullApproval"
+                }
+              }
+            },
+            {
+              "Sid": "DenyNonConditionalHostPullInputWrite",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": [
+                "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/approvals/*",
+                "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/artifacts/*"
+              ],
+              "Condition": {
+                "StringNotEqualsIfExists": {
+                  "s3:if-none-match": "*"
+                }
+              }
+            },
+            {
+              "Sid": "DenyUnencryptedHostPullProjectionWrite",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": [
+                "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/approvals/*",
+                "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/artifacts/*",
+                "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json"
+              ],
+              "Condition": {
+                "StringNotEqualsIfExists": {
+                  "s3:x-amz-server-side-encryption": "AES256"
+                }
+              }
+            },
+            {
+              "Sid": "DenyUnconditionalLedgerWrite",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/ledger.jsonl",
+              "Condition": {
+                "Null": {
+                  "s3:if-match": "true",
+                  "s3:if-none-match": "true"
+                }
+              }
+            },
+            {
+              "Sid": "DenyWildcardLedgerMatch",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/ledger.jsonl",
+              "Condition": {
+                "StringEquals": {
+                  "s3:if-match": "*"
+                }
+              }
+            },
+            {
+              "Sid": "DenyDualLedgerConditions",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/ledger.jsonl",
+              "Condition": {
+                "Null": {
+                  "s3:if-match": "false",
+                  "s3:if-none-match": "false"
+                }
+              }
+            },
+            {
+              "Sid": "DenyInvalidLedgerCreate",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/ledger.jsonl",
+              "Condition": {
+                "Null": {
+                  "s3:if-none-match": "false"
+                },
+                "StringNotEquals": {
+                  "s3:if-none-match": "*"
                 }
               }
             },

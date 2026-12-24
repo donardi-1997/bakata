@@ -9,11 +9,12 @@ sales. Missing fields stay unknown, never zero.
 import hashlib
 import json
 import re
+from datetime import datetime
 
 from . import evidence_connector as connectors
 
 SCHEMA = "bakata-mercadolibre-evidence-v1"
-SOURCE = "mercado_libre_co"
+SOURCE = "mercado_libre_api"
 SITE = "MCO"
 ENDPOINT_REF = "sites/MCO/search"
 TTL_SECONDS = 86400
@@ -24,7 +25,7 @@ _PAGE_LIMIT = 100
 
 DECLARATION = {
     "schema": connectors.SCHEMA,
-    "source_kind": "mercado_libre_co",
+    "source_kind": "mercado_libre_api",
     "access_mode": "official_api",
     "authorization_state": "requires_approval",
     "authorization_ref": None,
@@ -39,6 +40,12 @@ DECLARATION = {
 
 def _captured(value):
     if not isinstance(value, str) or _UTC.fullmatch(value) is None:
+        raise ValueError("captured_at must be an explicit UTC timestamp")
+    try:
+        parsed = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        raise ValueError("captured_at must be an explicit UTC timestamp") from None
+    if parsed.strftime("%Y-%m-%dT%H:%M:%SZ") != value:
         raise ValueError("captured_at must be an explicit UTC timestamp")
     return value
 
@@ -60,14 +67,16 @@ def _count(value):
     return value
 
 
-def normalize_search(payload, *, query_ref, captured_at, api_version):
+def normalize_search(payload, *, query_ref, captured_at, api_version, today):
     """Normalize one captured `/sites/MCO/search` response.
 
     ``payload`` is the decoded JSON (dict) captured under an authorized
-    operation, ``query_ref`` an opaque reference to the exact query and
-    ``api_version`` the documented API version. Returns
-    ``{"schema", "source", "endpoint_ref", "query_ref", "captured_at",
-    "api_version", "payload_sha256", "status", "paging", "records"}``.
+    operation, ``query_ref`` an opaque reference to the exact query,
+    ``api_version`` the documented API version and ``today`` the caller's
+    UTC reference date (never a frozen literal, so historical captures can
+    still be replayed). Returns ``{"schema", "source", "endpoint_ref",
+    "query_ref", "captured_at", "api_version", "source_url",
+    "payload_sha256", "status", "paging", "records"}``.
     """
     captured = _captured(captured_at)
     if not isinstance(query_ref, str) or re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", query_ref) is None:
@@ -92,7 +101,9 @@ def normalize_search(payload, *, query_ref, captured_at, api_version):
 
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     payload_sha = hashlib.sha256(raw.encode("ascii")).hexdigest()
-    declared = connectors.declare(DECLARATION, today="2026-12-16")
+    # Freshness of the declaration is judged against the caller's reference
+    # date, never a frozen literal.
+    declared = connectors.declare(DECLARATION, today=today)
     source_url = "https://api.mercadolibre.com/sites/MCO/search"
 
     records = []
@@ -143,6 +154,7 @@ def normalize_search(payload, *, query_ref, captured_at, api_version):
             "currency_id": currency,
             "currency_verified": currency == "COP",
             "permalink": permalink,
+            "source_url": source_url,
             # Public quantities are ranges: reference only, never real stock.
             "available_quantity_reference": available,
             "sold_quantity_reference": sold,
@@ -159,6 +171,7 @@ def normalize_search(payload, *, query_ref, captured_at, api_version):
         "query_ref": query_ref,
         "captured_at": captured,
         "api_version": api_version,
+        "source_url": source_url,
         "payload_sha256": payload_sha,
         "status": "ok" if records else "empty",
         "paging": {"total": paging["total"], "offset": paging["offset"], "limit": paging["limit"]},

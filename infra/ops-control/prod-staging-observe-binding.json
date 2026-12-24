@@ -1,0 +1,14 @@
+{
+  "schema": "bakata-prod-staging-observe-binding-v2",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "document": "Bakata-Prod-Staging-Observe",
+  "document_version": "1",
+  "document_sha256": "3b3f761ea19b3f899d5099c76aae6dcafb5a8e59cc47d2ed220db80bc1c6936a",
+  "staging_observe_role": "BakataReleaseProductionStagingObserve",
+  "follow_role": "BakataReleaseProductionObserverFollow",
+  "managed_node": "mi-00a0a0f9c8820db5c",
+  "hostname": "ip-172-26-7-217",
+  "activation": false,
+  "execution_authority": false
+}

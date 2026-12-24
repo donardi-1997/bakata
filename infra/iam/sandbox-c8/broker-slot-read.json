@@ -1,0 +1,16 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadExactSlot",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/slot.json",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007"
+        }
+      }
+    }
+  ]
+}

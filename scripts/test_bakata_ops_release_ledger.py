@@ -6,7 +6,9 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "infra/ops-control"))
+sys.path.insert(0, str(ROOT / "scripts"))
 import release_ledger as ledger  # noqa: E402
+from test_bakata_ops_preflight import admission_preflight  # noqa: E402
 
 SHA = "a" * 40
 OTHER = "b" * 40
@@ -32,6 +34,41 @@ def closeout_row(**overrides):
                 closed_at="2026-12-11T16:00:00+00:00",
                 outcome="succeeded-verified")
     row.update(overrides)
+    return row
+
+
+def recovery_evidence(*, correlation_id=CID, command_id=COMMAND, generation=1,
+                      phase="command-recorded", sha=SHA, node=None, **changes):
+    """Closed clean evidence row; one fact is changed per negative test."""
+    import release_recovery as recovery
+    import release_ledger as release_ledger
+    node = node or release_ledger.PROD_NODE
+    row = {
+        "schema": recovery.EVIDENCE_SCHEMA,
+        "latch": {"generation": generation, "phase": phase,
+                  "correlation_id": correlation_id, "command_id": command_id,
+                  "etag_pinned": True, "generation_current": True,
+                  "clock_regressed": False},
+        "ssm": {"readable": True, "status": "failed", "response_code": 2,
+                "command_id": command_id, "instance_id": node,
+                "document": "Bakata-Prod-Deploy", "document_version": "2",
+                "plugin": "installProdRelease", "sha": sha},
+        "host": {"state": "observed", "baseline_candidates": ["e" * 64],
+                 "baseline_admission_version_id": "history-v1",
+                 "baseline_admission_sha256": "e" * 64,
+                 "baseline_sha": sha, "baseline_node": node,
+                 "staging_count": 0, "staging_verified": False,
+                 "current_target": "/srv/bakata/releases/prev",
+                 "baseline_current_target": "/srv/bakata/releases/prev",
+                 "policy_sha256": "f" * 64, "baseline_policy_sha256": "f" * 64,
+                 "journal_state": "succeeded",
+                 "journal_target": "/srv/bakata/releases/prev",
+                 "baseline_journal_state": "succeeded",
+                 "baseline_journal_target": "/srv/bakata/releases/prev",
+                 "receipt_present": False, "closeout_present": False},
+        "ledger": "none", "receipt_absence_proven": True,
+        "closeout_absence_proven": True, "authorization": "approved"}
+    row.update(changes)
     return row
 
 
@@ -376,21 +413,56 @@ class DispatchLatchTests(unittest.TestCase):
         self.store=latch.DispatchLatch(self.client)
         self.obj=None
         self.objects={}
+        self.versions={}
+        self.puts=[]
         self.version=0
         self.lose=False
         self.lose_history=False
         self.fail_ledger_put=False
+        # Crash injection for the interruption matrix (M8). ``crash`` is
+        # ``(operation, n-th call, "before"|"after")``. ``Crash`` derives from
+        # BaseException on purpose: a real process death is not an Exception a
+        # production handler may translate into a retry. "after" fires once the
+        # durable write is stored but before its response is returned, i.e. a
+        # dead process that left an unacknowledged effect.
+        self.crash=None
+        self.counts={"get":0,"put":0}
+        class Crash(BaseException):
+            """Simulated process death; production code must not catch it."""
+        self.Crash=Crash
+        def crash_point(op):
+            self.counts[op]+=1
+            if self.crash is not None and self.crash[:2]==(op,self.counts[op]):
+                return self.crash[2]
+            return None
         class Missing(Exception):
             response={"Error":{"Code":"NoSuchKey"}}
         class Conflict(Exception):
             response={"Error":{"Code":"PreconditionFailed"}}
         def get(**kw):
+            # A read has no durable effect, so only "before" is meaningful.
+            if crash_point("get")=="before":
+                raise Crash()
+            if "VersionId" in kw:
+                rows=[v for v in self.versions.get(kw["Key"],[])
+                      if v["VersionId"]==kw["VersionId"]]
+                if not rows:
+                    current=self.obj if kw["Key"]==latch.KEY else self.objects.get(kw["Key"])
+                    if current is not None and current["VersionId"]==kw["VersionId"]:
+                        rows=[current]
+                if not rows:
+                    raise Missing()
+                return dict(rows[-1],Body=io.BytesIO(rows[-1]["raw"]))
             obj=self.obj if kw["Key"]==latch.KEY else self.objects.get(kw["Key"])
-            if obj is None or ("VersionId" in kw and kw["VersionId"]!=obj["VersionId"]):
+            if obj is None or ("VersionId" in kw and kw["VersionId"]!=obj["VersionId"]) or obj.get("DeleteMarker") is True:
                 raise Missing()
             return dict(obj,Body=io.BytesIO(obj["raw"]))
         def put(**kw):
             key=kw["Key"]
+            point=crash_point("put")
+            if point=="before":
+                raise Crash()
+            self.puts.append(dict(kw))
             if key==ledger.STORAGE_KEY and self.fail_ledger_put:
                 raise TimeoutError("lost ledger response")
             old=self.obj if key==latch.KEY else self.objects.get(key)
@@ -405,12 +477,15 @@ class DispatchLatchTests(unittest.TestCase):
                  "VersionId":str(self.version),"ContentLength":len(raw),
                  "ContentType":"application/json","ServerSideEncryption":"AES256",
                  "ChecksumSHA256":kw["ChecksumSHA256"]}
+            self.versions.setdefault(key,[]).append(obj)
             if key==latch.KEY:
                 self.obj=obj
             else:
                 self.objects[key]=obj
             if (key==latch.KEY and self.lose) or (key.startswith(latch.HISTORY_PREFIX) and self.lose_history):
                 raise TimeoutError("lost response")
+            if point=="after":
+                raise Crash()
             return {k:obj[k] for k in ("ETag","VersionId","ChecksumSHA256","ServerSideEncryption")}
         self.client.get_object.side_effect=get
         self.client.put_object.side_effect=put
@@ -437,26 +512,27 @@ class DispatchLatchTests(unittest.TestCase):
                                "ChecksumSHA256":self.requests._checksum(raw)}
         return cid,{"version_id":"intake-v1","request_sha256":hashlib.sha256(self.objects[key]["raw"]).hexdigest()}
 
-    def reserve(self, sha=SHA, run=101):
+    def reserve(self, sha=SHA, run=101, **changes):
         cid,pins=self.pins(sha)
-        return self.store.reserve(cid,**pins,run_id=run,run_attempt=1,now=self.now)
+        return self.store.reserve(cid,**pins,run_id=run,run_attempt=1,
+                                  now=self.now,**changes)
 
-    def receipt_for(self, cid, command):
+    def receipt_for(self, cid, command, *, sha=SHA, run_id=101):
         import hashlib
         import release_ledger as ledger
         import release_receipt as builder
         import release_receipt_transport as transport
         runtime = "c" * 64
-        expected = {"sha": SHA, "correlation_id": cid, "target": "production",
+        expected = {"sha": sha, "correlation_id": cid, "target": "production",
                     "ci_run": 5, "ci_attempt": 1, "artifact_id": 9,
                     "github_digest": "sha256:" + "b" * 64, "runtime_digest": runtime,
-                    "run_id": 101, "run_attempt": 1, "command_id": command,
+                    "run_id": run_id, "run_attempt": 1, "command_id": command,
                     "managed_node": "mi-00a0a0f9c8820db5c",
                     "document": "Bakata-Prod-Deploy", "document_version": "1"}
         receipt = builder.build(
-            sha=SHA, correlation_id=cid, ci_run=5, ci_attempt=1, artifact_id=9,
+            sha=sha, correlation_id=cid, ci_run=5, ci_attempt=1, artifact_id=9,
             github_digest=expected["github_digest"], runtime_digest=runtime,
-            previous_runtime_digest="d" * 64, run_id=101, run_attempt=1,
+            previous_runtime_digest="d" * 64, run_id=run_id, run_attempt=1,
             command_id=command, managed_node=expected["managed_node"],
             document=expected["document"], document_version="1",
             observed_at=self.now.isoformat(), observed_runtime_digest=runtime,
@@ -497,7 +573,20 @@ class DispatchLatchTests(unittest.TestCase):
 
     def test_dispatcher_proposed_policy_isolated(self):
         proposed=json.loads((ROOT/"infra/iam/bakata-prod-dispatcher.proposed.json").read_text())
-        self.assertIsNone(proposed["trust_policy"])
+        self.assertEqual(proposed["trust_policy"],{
+            "Version":"2012-10-17",
+            "Statement":[
+                {"Sid":"LegacyDispatcherWithoutPullTags","Effect":"Allow",
+                 "Principal":{"AWS":"arn:aws:iam::765761474007:role/BakataReleaseProductionDeploy"},
+                 "Action":"sts:AssumeRole",
+                 "Condition":{"Null":{"aws:TagKeys":"true","aws:PrincipalTag/bakata:purpose":"true"}}},
+                {"Sid":"OnlyPullBrokerIssuesTaggedDispatcherSessions","Effect":"Allow",
+                 "Principal":{"AWS":"arn:aws:iam::765761474007:role/BakataControlPullSessionBroker"},
+                 "Action":["sts:AssumeRole","sts:TagSession"],
+                 "Condition":{"ForAllValues:StringEquals":{"aws:TagKeys":["bakata:purpose"]},
+                              "StringEquals":{"aws:RequestTag/bakata:purpose":["release-pull-slot-writer","release-pull-succession","release-pull-grant-reader","release-pull-intent","release-pull-intent-recovery"]},
+                              "Null":{"sts:TransitiveTagKeys":"true"}}},
+            ]})
         self.assertFalse(proposed["activation"])
         self.assertFalse(proposed["execution_authority"])
         statements=proposed["inline_policy"]["Statement"]
@@ -514,10 +603,14 @@ class DispatchLatchTests(unittest.TestCase):
             allow("ReadPinnedIntake","s3:GetObjectVersion",requests,{"StringEquals":owner}),
             allow("ReadCurrentLatch","s3:GetObject",latch,{"StringEquals":owner}),
             allow("ProveLatchAbsence","s3:ListBucketVersions",arn,
-                  {"StringEquals":dict(owner,**{"s3:prefix":self.latch.KEY}),"NumericLessThanEquals":{"s3:max-keys":"1"}}),
+                  {"StringEquals":dict(owner,**{"s3:prefix":self.latch.KEY}),"NumericEquals":{"s3:max-keys":"1"},"Null":{"s3:delimiter":"true","s3:key-marker":"true","s3:version-id-marker":"true","s3:start-after":"true"}}),
             allow("CreateDispatchHistory","s3:PutObject",history,
                   {"StringEquals":dict(owner,**{"s3:if-none-match":"*","s3:x-amz-server-side-encryption":"AES256"})}),
             allow("ReadDispatchCloseout","s3:GetObject",closeout,{"StringEquals":owner}),
+            allow("ReadPinnedDispatchHistory","s3:GetObjectVersion",arn+"/"+self.latch.HISTORY_PREFIX+"*", {"StringEquals":owner}),
+            allow("ReadRecoveryDossierVersion","s3:GetObjectVersion",arn+"/"+self.latch.RECOVERY_PREFIX+"*", {"StringEquals":owner}),
+            allow("ProveCloseoutAbsence","s3:ListBucketVersions",arn,
+                  {"StringEquals":owner,"StringLike":{"s3:prefix":self.latch.CLOSEOUT_PREFIX+"*.json"},"NumericEquals":{"s3:max-keys":"1"},"Null":{"s3:delimiter":"true","s3:key-marker":"true","s3:version-id-marker":"true","s3:start-after":"true"}}),
             allow("CreateLatch","s3:PutObject",latch,
                   {"StringEquals":dict(owner,**{"s3:if-none-match":"*","s3:x-amz-server-side-encryption":"AES256"}),"Null":{"s3:if-match":"true"}}),
             allow("CompareAndSwapLatch","s3:PutObject",latch,
@@ -526,40 +619,54 @@ class DispatchLatchTests(unittest.TestCase):
 
     def test_closeout_proposed_policy_isolated(self):
         proposed=json.loads((ROOT/"infra/iam/bakata-prod-closeout.proposed.json").read_text())
-        self.assertIsNone(proposed["trust_policy"])
+        self.assertEqual(proposed["trust_policy"],{
+            "Version":"2012-10-17",
+            "Statement":[
+                {"Sid":"OnlyPullBrokerIssuesTaggedCloseoutSessions","Effect":"Allow",
+                 "Principal":{"AWS":"arn:aws:iam::765761474007:role/BakataControlPullSessionBroker"},
+                 "Action":["sts:AssumeRole","sts:TagSession"],
+                 "Condition":{"ForAllValues:StringEquals":{"aws:TagKeys":["bakata:purpose"]},
+                              "StringEquals":{"aws:RequestTag/bakata:purpose":"release-pull-closeout"},
+                              "Null":{"sts:TransitiveTagKeys":"true"}}},
+            ]})
+        trust_text=json.dumps(proposed["trust_policy"])
+        for forbidden in ("Federated","Service","ssm","rolesanywhere","sso","CodexAdmin",":root","BakataReleaseProductionDeploy"):
+            self.assertNotIn(forbidden,trust_text)
         self.assertFalse(proposed["activation"])
         self.assertFalse(proposed["execution_authority"])
         statements=proposed["inline_policy"]["Statement"]
-        self.assertEqual([s["Sid"] for s in statements],
-                         ["ReadCurrentLatch","ReadDispatchCloseout","ReadPinnedReceipt","ProveCloseoutAbsence","CreateCloseout","ReadLedger","WriteLedger"])
-        self.assertEqual(statements[2]["Action"],"s3:GetObjectVersion")
-        self.assertIn("/receipts/*.json",statements[2]["Resource"])
-        self.assertEqual(statements[3]["Sid"],"ProveCloseoutAbsence")
-        self.assertEqual(statements[3]["Effect"],"Allow")
-        self.assertEqual(statements[3]["Action"],"s3:ListBucketVersions")
-        self.assertTrue(statements[3]["Resource"].endswith("bakata-control-storage-packagebucket-e2v3ayi3y7c3"))
-        self.assertNotIn("/*",statements[3]["Resource"])
-        self.assertEqual(statements[3]["Condition"]["StringEquals"]["s3:ResourceAccount"],"765761474007")
-        self.assertEqual(statements[3]["Condition"]["StringLike"]["s3:prefix"],
-                         "observability/releases/production/dispatch-closeout/*")
-        self.assertEqual(statements[3]["Condition"]["NumericLessThanEquals"]["s3:max-keys"],"1")
-        self.assertEqual(statements[4]["Action"],"s3:PutObject")
-        self.assertIn("dispatch-closeout/*.json",statements[4]["Resource"])
-        self.assertEqual(statements[4]["Condition"]["StringEquals"]["s3:if-none-match"],"*")
-        ledger="arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/ledger.jsonl"
-        self.assertEqual(statements[5]["Sid"],"ReadLedger")
-        self.assertEqual(statements[5]["Effect"],"Allow")
-        self.assertEqual(statements[5]["Action"],"s3:GetObject")
-        self.assertEqual(statements[5]["Resource"],ledger)
-        self.assertEqual(statements[5]["Condition"],
-                         {"StringEquals":{"s3:ResourceAccount":"765761474007"}})
-        self.assertEqual(statements[6]["Sid"],"WriteLedger")
-        self.assertEqual(statements[6]["Effect"],"Allow")
-        self.assertEqual(statements[6]["Action"],"s3:PutObject")
-        self.assertEqual(statements[6]["Resource"],ledger)
-        self.assertEqual(statements[6]["Condition"],
-                         {"StringEquals":{"s3:ResourceAccount":"765761474007",
-                                          "s3:x-amz-server-side-encryption":"AES256"}})
+        arn="arn:aws:s3:::"+self.requests.BUCKET
+        latch=arn+"/"+self.latch.KEY
+        closeout=arn+"/"+self.latch.CLOSEOUT_PREFIX+"*.json"
+        requests=arn+"/"+self.requests.PREFIX+"*.json"
+        receipts=arn+"/observability/releases/production/receipts/*.json"
+        host=arn+"/observability/host-agent/bakata-prod-4gb/"
+        ledger=arn+"/observability/releases/ledger.jsonl"
+        owner={"s3:ResourceAccount":self.requests.ACCOUNT}
+        def allow(sid, action, resource, condition):
+            return {"Sid":sid,"Effect":"Allow","Action":action,
+                    "Resource":resource,"Condition":condition}
+        self.assertEqual(statements,[
+            allow("ReadCurrentLatch","s3:GetObject",latch,{"StringEquals":owner}),
+            allow("ReadDispatchCloseout","s3:GetObject",closeout,{"StringEquals":owner}),
+            allow("ReadPinnedReceipt","s3:GetObjectVersion",receipts,{"StringEquals":owner}),
+            allow("ProveCloseoutAbsence","s3:ListBucketVersions",arn,
+                  {"StringEquals":owner,"StringLike":{"s3:prefix":self.latch.CLOSEOUT_PREFIX+"*"},"NumericEquals":{"s3:max-keys":"1"},"Null":{"s3:delimiter":"true","s3:key-marker":"true","s3:version-id-marker":"true","s3:start-after":"true"}}),
+            allow("CreateCloseout","s3:PutObject",closeout,
+                  {"StringEquals":dict(owner,**{"s3:if-none-match":"*","s3:x-amz-server-side-encryption":"AES256"})}),
+            allow("ReadLedger","s3:GetObject",ledger,{"StringEquals":owner}),
+            allow("CreateLedger","s3:PutObject",ledger,
+                  {"StringEquals":dict(owner,**{"s3:x-amz-server-side-encryption":"AES256","s3:if-none-match":"*"}),"Null":{"s3:if-match":"true"}}),
+            allow("WriteLedger","s3:PutObject",ledger,
+                  {"StringEquals":dict(owner,**{"s3:x-amz-server-side-encryption":"AES256"}),"Null":{"s3:if-match":"false","s3:if-none-match":"true"},"StringNotEquals":{"s3:if-match":"*"}}),
+            allow("ReadPullLatchVersions","s3:GetObjectVersion",latch,{"StringEquals":owner}),
+            allow("ReadAdmittedReservationVersions","s3:GetObjectVersion",requests,{"StringEquals":owner}),
+            allow("ReadPullHostObjectsByVersion","s3:GetObjectVersion",
+                  [host+"slot.json",host+"approvals/*.json",host+"claims/*.json",host+"receipts/*.json"],
+                  {"StringEquals":owner}),
+            allow("ProveHostReceiptAbsence","s3:ListBucketVersions",arn,
+                  {"StringEquals":owner,"StringLike":{"s3:prefix":"observability/host-agent/bakata-prod-4gb/receipts/*"},"NumericEquals":{"s3:max-keys":"2"},"Null":{"s3:delimiter":"true"}}),
+        ])
 
     def test_read_closeout_proves_absence_on_access_denied(self):
         class Denied(Exception):
@@ -878,6 +985,670 @@ class DispatchLatchTests(unittest.TestCase):
         with self.assertRaises(self.latch.Blocked):
             self.reserve(OTHER,103)
 
+    # --- recovery: failed-verified-no-effect and append-only dossier ---
+
+    VERIFIER = "11111111-1111-4111-8111-111111111111"
+    OWNER = "22222222-2222-4222-8222-222222222222"
+    OTHER_VERIFIER = "33333333-3333-4333-8333-333333333333"
+    RECOVERY_COMMAND = "12345678-1234-1234-1234-123456789abc"
+
+    def failed_claim(self, sha=SHA, run=101):
+        first = self.reserve(sha, run, preflight=admission_preflight(sha, self.now))
+        claim = self.store.advance(first, "send-intent", now=self.now)
+        return self.store.advance(claim, "command-recorded", now=self.now,
+                                  command_id=self.RECOVERY_COMMAND), self.RECOVERY_COMMAND
+
+    def dossier(self):
+        import release_recovery as recovery
+        return recovery, recovery.RecoveryDossier(self.client)
+
+    def recovery_manifest(self, cid, *, epoch=1):
+        recovery, dossier = self.dossier()
+        blob = dossier.put_evidence(cid, b'{"stderr":"receipt-unavailable"}')
+        entries = [{"key": blob["key"], "version_id": blob["version_id"],
+                    "sha256": blob["sha256"], "size": blob["size"],
+                    "source": "ssm-invocation", "identity": cid,
+                    "captured_at": self.now.isoformat(), "challenge": "c" * 64,
+                    "evaluation": "pass"}]
+        row = recovery.build_manifest(cid, epoch=epoch, entries=entries, now=self.now)
+        written = dossier.put_manifest(row)
+        return recovery, dossier, {
+            "manifest_key": recovery.manifest_key(cid),
+            "manifest_version_id": written["version_id"],
+            "manifest_sha256": written["sha256"]}
+
+    def _failure_closeout_args(self, claim, **changes):
+        import datetime as dt
+        import hashlib
+        import release_recovery as recovery
+        recovery, dossier, pins = self.recovery_manifest(
+            claim["row"]["correlation_id"])
+        evidence = recovery_evidence(
+            correlation_id=claim["row"]["correlation_id"],
+            command_id=claim["row"]["command_id"],
+            generation=claim["row"]["generation"],
+            phase=claim["row"]["phase"])
+        # Pin the real admission history (D3/D5): sole candidate, version
+        # and digest of the stored history object for this correlation.
+        history = self.objects[self.latch.HISTORY_PREFIX
+                               + claim["row"]["correlation_id"] + ".json"]
+        admission_sha256 = hashlib.sha256(history["raw"]).hexdigest()
+        evidence["host"].update(
+            baseline_candidates=[admission_sha256],
+            baseline_admission_version_id=history["VersionId"],
+            baseline_admission_sha256=admission_sha256)
+        decision = recovery.evaluate(evidence)
+        values = dict(
+            manifest_key=pins["manifest_key"],
+            manifest_version_id=pins["manifest_version_id"],
+            manifest_sha256=pins["manifest_sha256"],
+            decision=decision, evidence=evidence,
+            verifier_id=self.VERIFIER, verifier_attestation="a" * 64,
+            owner_id=self.OWNER, owner_attestation="b" * 64,
+            exclusion_epoch=1, interval_start=self.now - dt.timedelta(hours=2),
+            interval_end=self.now, failure_reason="install-not-reached",
+            now=self.now)
+        values.update(changes)
+        return recovery, dossier, values
+
+    def failure_closeout_args(self, claim, **changes):
+        # Head/M8 name and (recovery, dossier, values) shape.
+        return self._failure_closeout_args(claim, **changes)
+
+    def recovery_closeout_args(self, claim, **changes):
+        # Coordinator name and (recovery, values) shape.
+        recovery, _dossier, values = self._failure_closeout_args(claim, **changes)
+        return recovery, values
+
+    def failed_closeout(self, claim, **changes):
+        recovery, values = self.recovery_closeout_args(claim, **changes)
+        return recovery, self.store.closeout_failed_no_effect(claim, **values)
+
+    def committed_recovery(self, claim):
+        """Prepare a real coordinator decision before the successor CAS tests."""
+        import datetime as dt
+        import hashlib
+        import release_recovery_coordinator as coordinator
+        recovery, dossier = self.dossier()
+        from test_bakata_ops_recovery_coordinator import (
+            SESSION_CONTROL_ARN, SESSION_HOST_ARN, _FakeSigner, _fake_verify,
+            fence_row, signed_authorization)
+        owner_signer = _FakeSigner("owner", self.OWNER, "owner-test-1",
+                                   "ledger-owner-seed")
+        obs_control = _FakeSigner(
+            "observer", "55555555-5555-4555-8555-555555555555",
+            "observer-control-1", "ledger-obs-control-seed")
+        obs_host = _FakeSigner(
+            "observer", "66666666-6666-4666-8666-666666666666",
+            "observer-host-1", "ledger-obs-host-seed")
+        pinned = {
+            "owner": {"owner-test-1": owner_signer.pinned_entry()},
+            "observer": {
+                "observer-control-1": obs_control.pinned_entry(),
+                "observer-host-1": obs_host.pinned_entry()}}
+        coord = coordinator.RecoveryCoordinator(
+            store=self.store, dossier=dossier,
+            approval_verifier=_fake_verify, pinned_keys=pinned)
+        old = claim["row"]
+        cid = old["correlation_id"]
+        stamp = self.now.isoformat()
+        coi = {"requester_id": self.OWNER,
+               "custodian_ids": ["77777777-7777-4777-8777-777777777777"],
+               "implementer_ids": ["88888888-8888-4888-8888-888888888888"],
+               "reviewer_ids": ["99999999-9999-4999-8999-999999999999"]}
+        pin = coord.claim(claim, exclusion_epoch=1, reason="owner-requested", now=self.now,
+                          authorization=signed_authorization(
+                              owner_signer, claim, epoch=1, now=self.now, coi=coi))
+        coord.fence(pin, command={"command_id": old["command_id"], "status": "failed"},
+                    control=fence_row(dossier, cid, "control", 1, obs_control,
+                                      SESSION_CONTROL_ARN, now=self.now),
+                    host=fence_row(dossier, cid, "host", 1, obs_host,
+                                   SESSION_HOST_ARN, now=self.now),
+                    now=self.now)
+        history = self.objects[self.latch.HISTORY_PREFIX + cid + ".json"]
+        baseline = self.requests._json(history["raw"])["preflight"]["evidence"]
+        evidence = recovery_evidence(correlation_id=cid, phase=old["phase"],
+                                     command_id=old["command_id"],
+                                     generation=old["generation"], sha=baseline["sha"])
+        current = baseline["current"]["target"]
+        policy = baseline["migration_policy"]["sha256"]
+        journal = baseline["journal"]
+        admission_sha256 = hashlib.sha256(history["raw"]).hexdigest()
+        evidence["host"].update(
+            baseline_candidates=[admission_sha256],
+            baseline_admission_version_id=history["VersionId"],
+            baseline_admission_sha256=admission_sha256,
+            current_target=current, baseline_current_target=current,
+            policy_sha256=policy, baseline_policy_sha256=policy,
+            journal_state=journal["state"], baseline_journal_state=journal["state"],
+            journal_target=journal["target"], baseline_journal_target=journal["target"])
+        entries = []
+        for source in sorted(coordinator.REQUIRED_SOURCES):
+            blob = dossier.put_evidence(cid, source.encode())
+            entries.append(dict(blob, source=source, identity=cid, captured_at=stamp,
+                                challenge=cid, evaluation="pass"))
+        verified = coord.verify(
+            pin, evidence=evidence, entries=entries, now=self.now,
+            expected_ssm={"document": ledger.PROD_DOCUMENT, "document_version": "2",
+                          "plugin": "installProdRelease"},
+            verifier={"id": self.VERIFIER, "attestation": "a" * 64, "epoch": 1})
+        binding = dict(correlation_id=cid, generation=old["generation"], latch_etag=claim["etag"],
+                       epoch=1, manifest_sha256=verified["manifest_sha256"],
+                       execution_authorized=False)
+        host_digest = next(entry["sha256"] for entry in entries
+                           if entry["source"] == "host-observation")
+        coord.release(
+            pin, now=self.now, interval_start=self.now - dt.timedelta(hours=2),
+            interval_end=self.now, failure_reason="install-not-reached",
+            evidence=evidence, decision=recovery.evaluate(evidence),
+            approval=dict(binding, schema=coordinator.APPROVAL_SCHEMA,
+                          purpose="release-closeout", owner_id=self.OWNER,
+                          owner_attestation="b" * 64, approved_at=stamp),
+            revalidation=dict(binding, schema=coordinator.REVALIDATION_SCHEMA,
+                              receipt_absence_proven=True, closeout_absence_proven=True,
+                              host_identity_sha256=host_digest, host_state_sha256=host_digest,
+                              captured_at=stamp))
+        return {"recovery_pin": pin, "recovery_dossier": dossier}
+
+    def reserve_successor(self, recovery_pins, sha=OTHER, run=102):
+        return self.reserve(sha, run, preflight=admission_preflight(sha, self.now),
+                            **recovery_pins)
+
+    def test_failed_closeout_is_terminal_and_never_a_success(self):
+        claim, command = self.failed_claim()
+        recovery, closed = self.failed_closeout(claim)
+        raw = {key: value for key, value in closed.items() if key != "version_id"}
+        self.assertEqual(closed["outcome"], "failed-verified-no-effect")
+        self.assertEqual(closed["generation"], 1)
+        self.assertEqual(closed["command_id"], command)
+        self.assertFalse(closed["execution_authorized"])
+        self.assertEqual(closed["latch_etag"], claim["etag"])
+        self.assertEqual(closed["latch_version_id"], claim["version_id"])
+        # Validate the stored row itself, without the read-only version_id
+        # (``raw`` above); the new reader accepts exactly this closed row.
+        self.assertEqual(set(raw), self.latch.FAILURE_CLOSEOUT_FIELDS)
+        self.assertEqual(self.latch._validate_failure_closeout(raw), raw)
+        for status, code in (("timedout", 2), ("cancelled", 2), ("failed", 0)):
+            with self.subTest(status=status, code=code):
+                with self.assertRaisesRegex(self.latch.Blocked, "closeout-invalid"):
+                    self.latch._validate_failure_closeout(dict(raw, ssm_status=status,
+                                                              ssm_response_code=code))
+        # The readers discriminate by schema and outcome, not by field guessing.
+        # Take an exact success-shaped row, prove it is valid, then swap each
+        # discriminator: the old reader must reject both variants.
+        success = {"schema": self.latch.CLOSEOUT_SCHEMA,
+                   "correlation_id": raw["correlation_id"],
+                   "generation": raw["generation"],
+                   "command_id": raw["command_id"],
+                   "receipt_version": "receipt-v1", "receipt_sha256": "e" * 64,
+                   "admission_sha256": "f" * 64,
+                   "outcome": "succeeded-verified", "closed_at": raw["closed_at"],
+                   "execution_authorized": False}
+        self.latch._validate_closeout(success)
+        for change in ({"schema": self.latch.FAILURE_CLOSEOUT_SCHEMA},
+                       {"outcome": self.latch.FAILURE_OUTCOME}):
+            with self.subTest(change=change):
+                with self.assertRaisesRegex(self.latch.Blocked, "closeout-invalid"):
+                    self.latch._validate_closeout(dict(success, **change))
+        # And the new reader never accepts a success-shaped row.
+        with self.assertRaisesRegex(self.latch.Blocked, "closeout-invalid"):
+            self.latch._validate_failure_closeout(success)
+        # The old success reader also rejects the failure row itself, by
+        # schema (and outcome), not by an incidental extra field.
+        for changed in (raw, dict(raw, schema=self.latch.CLOSEOUT_SCHEMA)):
+            with self.assertRaisesRegex(self.latch.Blocked, "closeout-invalid"):
+                self.latch._validate_closeout(changed)
+        # It can never become a success ledger row.
+        with self.assertRaises(ValueError):
+            ledger.closeout_entry(
+                sha=SHA, correlation_id=closed["correlation_id"],
+                generation=closed["generation"], command_id=closed["command_id"],
+                receipt_version=closed["manifest_version_id"],
+                receipt_sha256=closed["manifest_sha256"],
+                admission_sha256=closed["latch_sha256"],
+                closed_at=closed["closed_at"], outcome=closed["outcome"])
+        self.assertNotIn(ledger.STORAGE_KEY, self.objects)
+
+    def test_failed_closeout_slot_is_create_only_and_exclusive(self):
+        import datetime as dt
+        claim, _ = self.failed_claim()
+        recovery, values = self.recovery_closeout_args(claim)
+        first = self.store.closeout_failed_no_effect(claim, **values)
+        puts = len(self.puts)
+        again = self.store.closeout_failed_no_effect(claim, **values)
+        self.assertEqual(again["version_id"], first["version_id"])
+        self.assertEqual(len(self.puts), puts)
+        with self.assertRaisesRegex(self.latch.Blocked, "closeout-conflict"):
+            self.store.closeout_failed_no_effect(
+                claim, **dict(values, verifier_id=self.OTHER_VERIFIER))
+        # A success closeout can never share the slot.
+        expected, version, raw_sha = self.receipt_for(
+            claim["row"]["correlation_id"], self.RECOVERY_COMMAND)
+        with self.assertRaisesRegex(self.latch.Blocked, "closeout-conflict"):
+            self.store.closeout(claim, expected=expected, receipt_version=version,
+                                receipt_sha256=raw_sha,
+                                started_at=self.now - dt.timedelta(minutes=1),
+                                now=self.now)
+
+    def test_failure_closeout_cannot_use_a_success_slot(self):
+        import datetime as dt
+        # A v2 (preflight-bearing) admission: the failure path must reach
+        # the slot-conflict check, not stop earlier at the baseline anchor.
+        claim, command = self.failed_claim()
+        expected, version, raw_sha = self.receipt_for(
+            claim["row"]["correlation_id"], command)
+        self.store.closeout(claim, expected=expected, receipt_version=version,
+                            receipt_sha256=raw_sha,
+                            started_at=self.now - dt.timedelta(minutes=1),
+                            now=self.now)
+        recovery, values = self.recovery_closeout_args(claim)
+        with self.assertRaisesRegex(self.latch.Blocked, "closeout-conflict"):
+            self.store.closeout_failed_no_effect(claim, **values)
+
+    def test_failure_closeout_rejects_wrong_phase(self):
+        first = self.reserve()
+        recovery, values = self.recovery_closeout_args(first)
+        with self.assertRaisesRegex(self.latch.Blocked, "invalid-closeout-phase"):
+            self.store.closeout_failed_no_effect(first, **values)
+
+    def test_failure_closeout_rejects_a_stale_claim(self):
+        claim, _ = self.failed_claim()
+        recovery, values = self.recovery_closeout_args(claim)
+        stale = claim
+        self.store.advance(claim, "reconciliation-required", now=self.now)
+        with self.assertRaisesRegex(self.latch.Blocked, "stale-claim"):
+            self.store.closeout_failed_no_effect(stale, **values)
+
+    def test_failure_closeout_validates_identities_interval_and_manifest(self):
+        import datetime as dt
+        claim, _ = self.failed_claim()
+        recovery, base = self.recovery_closeout_args(claim)
+        cases = {
+            "same-identity": {"owner_id": self.VERIFIER},
+            "bad-attestation": {"verifier_attestation": "not-an-attestation"},
+            "zero-epoch": {"exclusion_epoch": 0},
+            "reversed-interval": {"interval_start": self.now,
+                                  "interval_end": self.now - dt.timedelta(hours=1)},
+            "before-command": {"interval_start": self.now - dt.timedelta(hours=2),
+                               "interval_end": self.now - dt.timedelta(hours=1)},
+            "future-interval": {"interval_end": self.now + dt.timedelta(minutes=1)},
+            "manifest-epoch": {"exclusion_epoch": 2},
+            "ssm-success-evidence": {
+                "evidence": dict(base["evidence"], ssm=dict(
+                    base["evidence"]["ssm"], status="success", response_code=0))},
+            "free-text-reason": {"failure_reason": "Failed because of things"},
+            "manifest-digest": {"manifest_sha256": "f" * 64},
+            "foreign-manifest": {"manifest_key": recovery.manifest_key("d" * 64)},
+            "tampered-decision": {"decision": dict(base["decision"],
+                                                  detail="pending")},
+            "tampered-evidence": {"evidence": dict(base["evidence"],
+                                                  authorization="missing")},
+        }
+        puts = len(self.puts)
+        for name, change in cases.items():
+            with self.subTest(name=name):
+                with self.assertRaises(self.latch.Blocked):
+                    self.store.closeout_failed_no_effect(claim, **dict(base, **change))
+        self.assertEqual(len(self.puts), puts)
+
+    def test_read_slot_access_denied_absence_uses_bounded_listing(self):
+        # D1: without ListBucket an absent key answers AccessDenied, not
+        # NoSuchKey. Absence is proven only by the exact bounded listing;
+        # truncation, tombstones, common prefixes or >1 version block.
+        recovery, dossier = self.dossier()
+        key = recovery.event_key(CID, 1)
+        class Denied(Exception):
+            response = {"Error": {"Code": "AccessDenied"}}
+        original_get = self.client.get_object.side_effect
+        def denied_current(**kw):
+            if "VersionId" not in kw:
+                raise Denied()
+            return original_get(**kw)
+        self.client.get_object.side_effect = denied_current
+        self.client.list_object_versions.side_effect = lambda **kw: {
+            "Prefix": kw["Prefix"], "IsTruncated": False, "Versions": [],
+            "DeleteMarkers": [], "CommonPrefixes": []}
+        self.assertIsNone(dossier.read_slot(key))
+        self.client.list_object_versions.assert_called_once_with(
+            Bucket=self.requests.BUCKET, Prefix=key, MaxKeys=1,
+            ExpectedBucketOwner=self.requests.ACCOUNT)
+        for changes in ({"IsTruncated": True}, {"Prefix": "x"},
+                        {"DeleteMarkers": [{"Key": key}]},
+                        {"CommonPrefixes": [{"Prefix": key}]},
+                        {"Versions": [{"Key": key, "VersionId": "v1"},
+                                      {"Key": key, "VersionId": "v2"}]}):
+            with self.subTest(changes=changes):
+                base = {"Prefix": key, "IsTruncated": False, "Versions": [],
+                        "DeleteMarkers": [], "CommonPrefixes": []}
+                base.update(changes)
+                self.client.list_object_versions.side_effect = (
+                    lambda _base=base, **kw: dict(_base))
+                with self.assertRaisesRegex(recovery.Blocked,
+                                            "recovery-slot-unverified"):
+                    dossier.read_slot(key)
+        # A single listed version is read back pinned by VersionId and
+        # verified by checksum/size.
+        blob = dossier.put_evidence(CID, b"denied-current-read")
+        self.client.list_object_versions.side_effect = lambda **kw: {
+            "Prefix": kw["Prefix"], "IsTruncated": False,
+            "Versions": [{"Key": blob["key"], "VersionId": blob["version_id"],
+                          "Size": blob["size"]}],
+            "DeleteMarkers": [], "CommonPrefixes": []}
+        slot = dossier.read_slot(blob["key"])
+        self.assertEqual(slot["version_id"], blob["version_id"])
+        self.assertEqual(slot["sha256"], blob["sha256"])
+
+    def test_failure_closeout_rejects_noncanonical_manifest_key(self):
+        # D4: any other key under the dossier prefix is not the manifest.
+        claim, _ = self.failed_claim()
+        recovery, values = self.recovery_closeout_args(claim)
+        puts = len(self.puts)
+        bad_key = recovery.evidence_key(claim["row"]["correlation_id"], "a" * 64)
+        with self.assertRaisesRegex(self.latch.Blocked, "closeout-invalid"):
+            self.store.closeout_failed_no_effect(
+                claim, **dict(values, manifest_key=bad_key))
+        self.assertEqual(len(self.puts), puts)
+        self.assertIsNone(self.store.read_closeout(claim["row"]["correlation_id"]))
+
+    def test_failure_closeout_interval_must_not_start_after_baseline_capture(self):
+        # D5: the proven interval is anchored to the pinned admission's
+        # observed_at, not merely to the latch row's updated_at.
+        import datetime as dt
+        t0 = self.now
+        observed = t0 - dt.timedelta(minutes=5)
+        cid, pins = self.pins(SHA)
+        first = self.store.reserve(
+            cid, **pins, run_id=101, run_attempt=1, now=t0,
+            preflight=admission_preflight(SHA, observed))
+        claim = self.store.advance(first, "send-intent",
+                                   now=t0 + dt.timedelta(minutes=5))
+        later = t0 + dt.timedelta(minutes=10)
+        claim = self.store.advance(claim, "command-recorded", now=later,
+                                   command_id=self.RECOVERY_COMMAND)
+        _recovery, values = self.recovery_closeout_args(claim)
+        with self.assertRaisesRegex(self.latch.Blocked, "closeout-invalid"):
+            self.store.closeout_failed_no_effect(
+                claim, **dict(values, interval_start=t0,
+                              interval_end=later, now=later))
+        self.assertIsNone(self.store.read_closeout(claim["row"]["correlation_id"]))
+        closed = self.store.closeout_failed_no_effect(
+            claim, **dict(values, interval_start=observed,
+                          interval_end=later, now=later))
+        self.assertEqual(closed["outcome"], "failed-verified-no-effect")
+
+    def test_preflight_freshness_and_precedence_at_admission(self):
+        # D6: stale (>600 s before now) and future (after the row being
+        # admitted) captures never reach the history or latch writes.
+        import datetime as dt
+        puts = len(self.puts)
+        stale = admission_preflight(SHA, self.now - dt.timedelta(seconds=601))
+        with self.assertRaisesRegex(self.latch.Blocked, "preflight-invalid"):
+            self.reserve(SHA, 101, preflight=stale)
+        future = admission_preflight(OTHER, self.now + dt.timedelta(seconds=60))
+        with self.assertRaisesRegex(self.latch.Blocked, "preflight-invalid"):
+            self.reserve(OTHER, 102, preflight=future)
+        self.assertEqual(len(self.puts), puts)
+        self.assertIsNone(self.store.inspect())
+
+    def test_failed_predecessor_succession_is_exact_and_distinct(self):
+        claim, _ = self.failed_claim()
+        recovery_pins = self.committed_recovery(claim)
+        with self.assertRaisesRegex(self.latch.Blocked, "request-already-seen"):
+            self.reserve_successor(recovery_pins, SHA, 102)
+        with self.assertRaisesRegex(self.latch.Blocked, "request-already-seen"):
+            self.reserve_successor(recovery_pins, OTHER, 101)
+        successor = self.reserve_successor(recovery_pins)
+        self.assertEqual(successor["row"]["generation"], 2)
+        self.assertEqual(successor["row"]["phase"], "reserved")
+        self.assertIsNone(successor["row"]["command_id"])
+        self.assertNotEqual(successor["row"]["correlation_id"],
+                            claim["row"]["correlation_id"])
+        self.assertNotEqual(successor["row"]["nonce"], claim["row"]["nonce"])
+
+    def test_failed_predecessor_with_changed_latch_or_phase_blocks(self):
+        claim, _ = self.failed_claim()
+        recovery_pins = self.committed_recovery(claim)
+        key = self.latch.CLOSEOUT_PREFIX + claim["row"]["correlation_id"] + ".json"
+        original = self.objects[key]
+        raw = self.requests._canonical(dict(self.requests._json(original["raw"]),
+                                            latch_sha256="f" * 64))
+        self.objects[key] = dict(original, raw=raw, ContentLength=len(raw),
+                                 ChecksumSHA256=self.requests._checksum(raw))
+        with self.assertRaisesRegex(self.latch.Blocked, "target-held"):
+            self.reserve_successor(recovery_pins)
+        self.objects[key] = original
+        self.store.advance(claim, "reconciliation-required", now=self.now)
+        with self.assertRaisesRegex(self.latch.Blocked, "target-held"):
+            self.reserve_successor(recovery_pins)
+
+    def test_reconciled_generation_is_still_recoverable(self):
+        claim, _ = self.failed_claim()
+        reconciled = self.store.advance(claim, "reconciliation-required",
+                                        now=self.now)
+        recovery_pins = self.committed_recovery(reconciled)
+        closed = self.store.read_closeout(reconciled["row"]["correlation_id"])
+        self.assertEqual(closed["generation"], 1)
+        self.assertEqual(closed["outcome"], "failed-verified-no-effect")
+        successor = self.reserve_successor(recovery_pins)
+        self.assertEqual(successor["row"]["generation"], 2)
+        self.assertEqual(successor["row"]["phase"], "reserved")
+
+    def test_two_recoverers_never_both_win(self):
+        claim, _ = self.failed_claim()
+        with patch.object(self.store, "closeout_failed_no_effect",
+                          wraps=self.store.closeout_failed_no_effect) as writer:
+            recovery_pins = self.committed_recovery(claim)
+        values = writer.call_args.kwargs
+        key = self.latch.CLOSEOUT_PREFIX + claim["row"]["correlation_id"] + ".json"
+        first = self.store.read_closeout(claim["row"]["correlation_id"])
+        # The second recoverer read the slot as empty before the winner wrote
+        # it: its create-only put is the real loser of the storage CAS.
+        with patch.object(self.store, "read_closeout", return_value=None):
+            with self.assertRaisesRegex(self.latch.Blocked,
+                                        "closeout-reconciliation-required"):
+                self.store.closeout_failed_no_effect(claim, **values)
+        self.assertEqual(len(self.versions[key]), 1)
+        # Restart with a fresh read dedupes to the stored row, never a second one.
+        second = self.store.closeout_failed_no_effect(claim, **values)
+        self.assertEqual(first["version_id"], second["version_id"])
+        self.assertEqual(len(self.versions[key]), 1)
+        # The successor CAS has one winner; a stale loser consumes its request.
+        winner = self.reserve_successor(recovery_pins)
+        with patch.object(self.store, "inspect", return_value=claim):
+            with self.assertRaisesRegex(self.latch.Blocked,
+                                        "reconciliation-required"):
+                self.reserve_successor(recovery_pins, "9" * 40, 103)
+        self.assertEqual(self.store.inspect(), winner)
+
+    def test_failed_generation_is_preserved_and_never_deleted(self):
+        claim, _ = self.failed_claim()
+        old_raw = self.requests._canonical(claim["row"])
+        old_version = claim["version_id"]
+        history_key = self.latch.HISTORY_PREFIX + claim["row"]["correlation_id"] + ".json"
+        old_history = self.objects[history_key]["raw"]
+        recovery_pins = self.committed_recovery(claim)
+        successor = self.reserve_successor(recovery_pins)
+        versions = self.versions[self.latch.KEY]
+        self.assertIn(old_version, [row["VersionId"] for row in versions])
+        old = self.client.get_object(Bucket=self.requests.BUCKET,
+                                     Key=self.latch.KEY, VersionId=old_version)
+        self.assertEqual(old["Body"].read(), old_raw)
+        self.assertEqual(self.objects[history_key]["raw"], old_history)
+        self.assertEqual(self.store.inspect(), successor)
+        self.client.delete_object.assert_not_called()
+        self.client.delete_object_tagging.assert_not_called()
+        self.client.delete_objects.assert_not_called()
+        self.client.put_bucket_policy.assert_not_called()
+        self.client.put_bucket_lifecycle_configuration.assert_not_called()
+
+    def test_recovered_generation_deploys_and_projects_one_ledger_row(self):
+        import bakata_ops_closeout as closer
+        claim, _ = self.failed_claim()
+        recovery_pins = self.committed_recovery(claim)
+        failed = self.store.read_closeout(claim["row"]["correlation_id"])
+        second = self.reserve_successor(recovery_pins)
+        second = self.store.advance(second, "send-intent", now=self.now)
+        new_command = "7b2c4d5e-2222-4222-8222-222222222216"
+        second = self.store.advance(second, "command-recorded", now=self.now,
+                                    command_id=new_command)
+        expected, version, raw_sha = self.receipt_for(
+            second["row"]["correlation_id"], new_command, sha=OTHER, run_id=102)
+        pins = {"sha": OTHER, "target": "production", "ci_run": 5, "ci_attempt": 1,
+                "publisher_run": 7, "publisher_attempt": 1, "artifact_id": 9,
+                "github_digest": "sha256:" + "b" * 64}
+        import bakata_ops_dispatch as dispatch_cli
+        receipt = {"schema": dispatch_cli.SCHEMA, "state": "dispatched",
+                   "deployment_verified": False, "sha": OTHER,
+                   "correlation_id": second["row"]["correlation_id"],
+                   "command_id": new_command, "document_version": "1",
+                   "created": self.now.isoformat()}
+        closer.execute(store=self.store, pins=pins, dispatch_receipt=receipt,
+                       receipt_version=version, receipt_sha256=raw_sha,
+                       runtime_digest=expected["runtime_digest"],
+                       started_at=None, now=self.now)
+        rows = ledger.parse(self.objects[ledger.STORAGE_KEY]["raw"].decode())
+        self.assertEqual([(row["correlation_id"], row["generation"], row["outcome"])
+                          for row in rows],
+                         [(second["row"]["correlation_id"], 2, "succeeded-verified")])
+        self.assertNotIn(claim["row"]["correlation_id"],
+                         [row["correlation_id"] for row in rows])
+        # The failed closeout is still there, unchanged, and no success
+        # closeout was projected for the failed generation.
+        stored = self.store.read_closeout(claim["row"]["correlation_id"])
+        self.assertEqual(stored["outcome"], "failed-verified-no-effect")
+        self.assertEqual(stored["version_id"], failed["version_id"])
+
+    def observation(self, **changes):
+        from test_bakata_ops_preflight import observation
+        return observation(**changes)
+
+    def checked(self, evidence):
+        import hashlib
+        raw = self.requests._canonical(evidence)
+        return {"schema": self.latch.PREFLIGHT_SCHEMA, "observation": evidence,
+                "preflight_sha256": hashlib.sha256(raw).hexdigest()}
+
+    def test_history_v2_carries_preflight_and_v1_still_reads(self):
+        import hashlib
+        first = self.reserve()
+        key = self.latch.HISTORY_PREFIX + first["row"]["correlation_id"] + ".json"
+        stored = self.objects[key]
+        v1 = self.store.read_history(first["row"]["correlation_id"],
+                                     version_id=stored["VersionId"],
+                                     sha256=hashlib.sha256(stored["raw"]).hexdigest())
+        self.assertEqual(v1["schema"], self.latch.HISTORY_SCHEMA)
+        self.store.advance(first, "cancelled-before-send", now=self.now)
+        # A hand-written minimal observation the runner parser rejects is not
+        # admitted as a v2 baseline.
+        minimal = {"schema": self.latch.PREFLIGHT_SCHEMA, "state": "observed",
+                   "sha": OTHER}
+        with self.assertRaisesRegex(self.latch.Blocked, "preflight-invalid"):
+            self.reserve(OTHER, 102, preflight=self.checked(minimal))
+        checked = self.checked(self.observation(
+            sha=OTHER, observed_at=self.now.isoformat()))
+        second = self.reserve(OTHER, 102, preflight=checked)
+        key = self.latch.HISTORY_PREFIX + second["row"]["correlation_id"] + ".json"
+        stored = self.objects[key]
+        v2 = self.store.read_history(second["row"]["correlation_id"],
+                                     version_id=stored["VersionId"],
+                                     sha256=hashlib.sha256(stored["raw"]).hexdigest())
+        self.assertEqual(v2["schema"], self.latch.HISTORY_SCHEMA_V2)
+        self.assertEqual(v2["preflight"], checked)
+        # A reader that only knows v1 rejects v2 by schema.
+        with self.assertRaisesRegex(self.latch.Blocked, "history-invalid"):
+            self.latch._validate_history(
+                {key: value for key, value in v2.items() if key != "preflight"})
+
+    def test_invalid_preflight_never_writes_history_or_latch(self):
+        evidence = self.observation()
+        checked = self.checked(evidence)
+        for changes in ({"preflight_sha256": "f" * 64},
+                        {"observation": dict(evidence, sha=OTHER)},
+                        {"observation": dict(evidence, state="blocked")},
+                        {"extra": "x"}):
+            with self.subTest(changes=changes):
+                puts = len(self.puts)
+                with self.assertRaisesRegex(self.latch.Blocked, "preflight-invalid"):
+                    self.reserve(SHA, 101, preflight=dict(checked, **changes))
+                self.assertEqual(len(self.puts), puts)
+                self.assertIsNone(self.store.inspect())
+
+    def test_recovery_dossier_writes_are_create_only_and_chained(self):
+        recovery, dossier = self.dossier()
+        self.failed_claim()
+        latch_claim = self.store.inspect()
+        record = recovery.build_claim(latch_claim, exclusion_epoch=1,
+                                      reason="owner-requested", now=self.now)
+        first = dossier.create_claim(record)
+        self.assertEqual(dossier.create_claim(record)["version_id"], first["version_id"])
+        with self.assertRaisesRegex(recovery.Blocked, "recovery-claim-conflict"):
+            dossier.create_claim(recovery.build_claim(
+                latch_claim, exclusion_epoch=2, reason="owner-requested",
+                now=self.now))
+        previous = {"ordinal": 0, "version_id": first["version_id"],
+                    "sha256": first["sha256"], "state": None}
+        event1 = recovery.build_event(
+            claim=record, previous=previous, state="recovery-claimed",
+            reason="owner-requested", detail=None, evidence=[], now=self.now)
+        written1 = dossier.append_event(record, event1, claim_version_id=first["version_id"])
+        self.assertEqual(dossier.append_event(record, event1, claim_version_id=first["version_id"])["version_id"],
+                         written1["version_id"])
+        competing = recovery.build_event(
+            claim=record, previous=previous, state="recovery-blocked",
+            reason="owner-requested", detail=None, evidence=[], now=self.now)
+        with self.assertRaisesRegex(recovery.Blocked, "recovery-event-conflict"):
+            dossier.append_event(record, competing, claim_version_id=first["version_id"])
+        second = recovery.build_event(
+            claim=record,
+            previous={"ordinal": 1, "version_id": written1["version_id"],
+                      "sha256": written1["sha256"], "state": "recovery-claimed"},
+            state="recovery-fenced", reason="exclusion-proven", detail=None,
+            evidence=[], now=self.now)
+        dossier.append_event(record, second, claim_version_id=first["version_id"])
+        _, _, pins = self.recovery_manifest(record["correlation_id"], epoch=1)
+        manifest = self.requests._json(self.objects[pins["manifest_key"]]["raw"])
+        self.assertEqual(dossier.verify_manifest(manifest)["entries"], 1)
+        tampered = dict(manifest, entries=[
+            dict(manifest["entries"][0],
+                 size=manifest["entries"][0]["size"] + 1)])
+        with self.assertRaisesRegex(recovery.Blocked, "recovery-manifest-mismatch"):
+            dossier.verify_manifest(tampered)
+        # A lost write response blocks without a retry.
+        with patch.object(self.client, "put_object", side_effect=TimeoutError()):
+            with self.assertRaisesRegex(recovery.Blocked,
+                                        "recovery-write-reconciliation-required"):
+                dossier.put_manifest(manifest)
+
+    def test_recovery_pinned_reads_are_limited_to_the_dossier(self):
+        recovery, dossier = self.dossier()
+        cid = "a" * 64
+        for key in (self.latch.KEY, cid,
+                    recovery.prefix(cid) + "other.json",
+                    recovery.prefix(cid) + "events/00000000.json",
+                    recovery.prefix(cid) + "evidence/../claim.json"):
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    dossier.read_pinned(key, version_id="v1", sha256="a" * 64)
+
+    def test_first_event_must_pin_the_written_claim(self):
+        recovery, dossier = self.dossier()
+        self.failed_claim()
+        record = recovery.build_claim(self.store.inspect(), exclusion_epoch=1,
+                                      reason="owner-requested", now=self.now)
+        first = dossier.create_claim(record)
+        for previous in (
+                {"ordinal": 0, "version_id": "999999",
+                 "sha256": first["sha256"], "state": None},
+                {"ordinal": 0, "version_id": first["version_id"],
+                 "sha256": "f" * 64, "state": None}):
+            event = recovery.build_event(
+                claim=record, previous=previous, state="recovery-claimed",
+                reason="owner-requested", detail=None, evidence=[], now=self.now)
+            with self.assertRaisesRegex(recovery.Blocked,
+                                        "recovery-event-chain-unverified"):
+                dossier.append_event(record, event,
+                                     claim_version_id=first["version_id"])
+
     def test_dispatch_once_sends_exactly_once_and_records(self):
         import release_dispatch as dispatch
         claim=self.reserve()
@@ -916,6 +1687,322 @@ class DispatchLatchTests(unittest.TestCase):
         self.assertEqual(result["state"],"reconciliation-required")
         self.assertEqual(result["reason"],"command-id-invalid")
         self.assertEqual(self.store.inspect()["row"]["phase"],"reconciliation-required")
+
+    # --- M8: interruption, concurrency and preservation matrix ---------------
+    # Declared rerun outcome for every crash point (the plan's M8 rule: the
+    # implementation states it in advance and the test enforces exactly it):
+    #   P1  read before claim               -> completes, no durable effect
+    #   P2a claim put before the write      -> completes, one claim
+    #   P2b claim put after the write       -> completes, same claim bytes
+    #   P3a event put before the write      -> completes, one event
+    #   P3b event put after the write       -> completes, same event bytes
+    #   P4a closeout put before the write   -> completes, one closeout
+    #   P4b closeout put after the write    -> completes, same closeout
+    #   P5a successor history before write -> completes, one generation
+    #   P5b successor history after write  -> blocks, request burned
+    #   P5c successor latch CAS after write -> blocks, one generation
+    #   P3c coordinator attestation event  -> same event, no grant (CrashSeamTests)
+    # A read has no durable effect, so only its "before" side is meaningful.
+
+    def _next_put_crash(self, when):
+        self.crash=("put",self.counts["put"]+1,when)
+
+    def test_p1_crash_before_first_recovery_read_has_no_durable_effect(self):
+        claim,_=self.failed_claim()
+        recovery,dossier,values=self.failure_closeout_args(claim)
+        key=self.latch.CLOSEOUT_PREFIX+claim["row"]["correlation_id"]+".json"
+        latch_versions=len(self.versions[self.latch.KEY])
+        self.crash=("get",self.counts["get"]+1,"before")
+        with self.assertRaises(self.Crash):
+            self.store.closeout_failed_no_effect(claim,**values)
+        self.assertNotIn(key,self.objects)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions)
+        self.client.send_command.assert_not_called()
+        # Restart: identical inputs reach the same decision and one closeout.
+        restarted=self.latch.DispatchLatch(self.client)
+        self.crash=None
+        closed=restarted.closeout_failed_no_effect(claim,**values)
+        self.assertEqual(closed["outcome"],"failed-verified-no-effect")
+        self.assertEqual(len(self.versions[key]),1)
+
+    def test_p2_crash_before_claim_write_retries_once(self):
+        self.failed_claim()
+        recovery,dossier=self.dossier()
+        record=recovery.build_claim(self.store.inspect(),exclusion_epoch=1,
+                                    reason="owner-requested",now=self.now)
+        key=recovery.claim_key(record["correlation_id"])
+        self._next_put_crash("before")
+        with self.assertRaises(self.Crash):
+            dossier.create_claim(record)
+        self.assertNotIn(key,self.objects)
+        written=dossier.create_claim(record)
+        self.assertEqual(len(self.versions[key]),1)
+        self.assertEqual(written["version_id"],self.versions[key][0]["VersionId"])
+
+    def test_p2_crash_after_claim_write_resumes_idempotently(self):
+        self.failed_claim()
+        recovery,dossier=self.dossier()
+        record=recovery.build_claim(self.store.inspect(),exclusion_epoch=1,
+                                    reason="owner-requested",now=self.now)
+        key=recovery.claim_key(record["correlation_id"])
+        latch_versions=len(self.versions[self.latch.KEY])
+        self._next_put_crash("after")
+        with self.assertRaises(self.Crash):
+            dossier.create_claim(record)
+        self.assertEqual(len(self.versions[key]),1)
+        restarted=recovery.RecoveryDossier(self.client)
+        again=restarted.create_claim(record)
+        self.assertEqual(again["version_id"],self.versions[key][0]["VersionId"])
+        self.assertEqual(len(self.versions[key]),1)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions)
+        self.client.send_command.assert_not_called()
+
+    def test_p3_crash_before_event_write_retries_once(self):
+        self.failed_claim()
+        recovery,dossier=self.dossier()
+        record=recovery.build_claim(self.store.inspect(),exclusion_epoch=1,
+                                    reason="owner-requested",now=self.now)
+        written=dossier.create_claim(record)
+        event=recovery.build_event(claim=record,
+                                   previous={"ordinal":0,"version_id":written["version_id"],
+                                             "sha256":written["sha256"],"state":None},
+                                   state="recovery-claimed",reason="owner-requested",
+                                   detail=None,evidence=[],now=self.now)
+        key=recovery.event_key(record["correlation_id"],1)
+        self._next_put_crash("before")
+        with self.assertRaises(self.Crash):
+            dossier.append_event(record,event,claim_version_id=written["version_id"])
+        self.assertNotIn(key,self.objects)
+        dossier.append_event(record,event,claim_version_id=written["version_id"])
+        self.assertEqual(len(self.versions[key]),1)
+
+    def test_p3_crash_after_event_write_resumes_idempotently(self):
+        claim,_=self.failed_claim()
+        recovery,dossier=self.dossier()
+        record=recovery.build_claim(self.store.inspect(),exclusion_epoch=1,
+                                    reason="owner-requested",now=self.now)
+        written=dossier.create_claim(record)
+        previous={"ordinal":0,"version_id":written["version_id"],
+                  "sha256":written["sha256"],"state":None}
+        event=recovery.build_event(claim=record,previous=previous,
+                                   state="recovery-claimed",reason="owner-requested",
+                                   detail=None,evidence=[],now=self.now)
+        key=recovery.event_key(record["correlation_id"],1)
+        latch_versions=len(self.versions[self.latch.KEY])
+        self._next_put_crash("after")
+        with self.assertRaises(self.Crash):
+            dossier.append_event(record,event,claim_version_id=written["version_id"])
+        self.assertEqual(len(self.versions[key]),1)
+        restarted=recovery.RecoveryDossier(self.client)
+        again=restarted.append_event(record,event,claim_version_id=written["version_id"])
+        self.assertEqual(again["version_id"],self.versions[key][0]["VersionId"])
+        self.assertEqual(len(self.versions[key]),1)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions)
+        competing=recovery.build_event(claim=record,previous=previous,
+                                       state="recovery-blocked",reason="owner-requested",
+                                       detail=None,evidence=[],now=self.now)
+        with self.assertRaisesRegex(recovery.Blocked,"recovery-event-conflict"):
+            restarted.append_event(record,competing,claim_version_id=written["version_id"])
+        self.assertEqual(len(self.versions[key]),1)
+
+    def test_p4_crash_before_closeout_write_retries_once(self):
+        claim,_=self.failed_claim()
+        recovery,_,values=self.failure_closeout_args(claim)
+        key=self.latch.CLOSEOUT_PREFIX+claim["row"]["correlation_id"]+".json"
+        self._next_put_crash("before")
+        with self.assertRaises(self.Crash):
+            self.store.closeout_failed_no_effect(claim,**values)
+        self.assertNotIn(key,self.objects)
+        closed=self.store.closeout_failed_no_effect(claim,**values)
+        self.assertEqual(len(self.versions[key]),1)
+        self.assertEqual(closed["version_id"],self.versions[key][0]["VersionId"])
+
+    def test_p4_crash_after_closeout_write_resumes_idempotently(self):
+        claim,_=self.failed_claim()
+        recovery,_,values=self.failure_closeout_args(claim)
+        key=self.latch.CLOSEOUT_PREFIX+claim["row"]["correlation_id"]+".json"
+        latch_versions=len(self.versions[self.latch.KEY])
+        self._next_put_crash("after")
+        with self.assertRaises(self.Crash):
+            self.store.closeout_failed_no_effect(claim,**values)
+        self.assertEqual(len(self.versions[key]),1)
+        restarted=self.latch.DispatchLatch(self.client)
+        again=restarted.closeout_failed_no_effect(claim,**values)
+        self.assertEqual(again["version_id"],self.versions[key][0]["VersionId"])
+        self.assertEqual(len(self.versions[key]),1)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions)
+        with self.assertRaisesRegex(self.latch.Blocked,"closeout-conflict"):
+            restarted.closeout_failed_no_effect(
+                claim,**dict(values,owner_attestation="c"*64))
+        self.assertEqual(len(self.versions[key]),1)
+
+    def test_p5_crash_before_successor_history_write_retries_once(self):
+        claim,_=self.failed_claim()
+        recovery_pins = self.committed_recovery(claim)
+        latch_versions=len(self.versions[self.latch.KEY])
+        self._next_put_crash("before")
+        with self.assertRaises(self.Crash):
+            self.reserve_successor(recovery_pins)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions)
+        successor = self.reserve_successor(recovery_pins)
+        self.assertEqual(successor["row"]["generation"],2)
+
+    def test_p5_crash_after_successor_history_write_burns_request(self):
+        claim,_=self.failed_claim()
+        recovery_pins = self.committed_recovery(claim)
+        cid, pins = self.pins(OTHER)
+        admission = dict(pins, run_id=102, run_attempt=1, now=self.now,
+                         preflight=admission_preflight(OTHER, self.now), **recovery_pins)
+        history_key=self.latch.HISTORY_PREFIX+cid+".json"
+        latch_versions=len(self.versions[self.latch.KEY])
+        self._next_put_crash("after")
+        with self.assertRaises(self.Crash):
+            self.store.reserve(cid, **admission)
+        self.assertEqual(len(self.versions[history_key]),1)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions)
+        restarted=self.latch.DispatchLatch(self.client)
+        with self.assertRaisesRegex(self.latch.Blocked,"request-already-seen"):
+            restarted.reserve(cid, **admission)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions)
+        successor = self.reserve_successor(recovery_pins, "9" * 40, 103)
+        self.assertEqual(successor["row"]["generation"],2)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions+1)
+
+    def test_p5_crash_after_successor_latch_write_keeps_single_authority(self):
+        claim,_=self.failed_claim()
+        recovery_pins = self.committed_recovery(claim)
+        cid, pins = self.pins(OTHER)
+        admission = dict(pins, run_id=102, run_attempt=1, now=self.now,
+                         preflight=admission_preflight(OTHER, self.now), **recovery_pins)
+        latch_versions=len(self.versions[self.latch.KEY])
+        self.crash=("put",self.counts["put"]+2,"after")  # history, then latch CAS
+        with self.assertRaises(self.Crash):
+            self.store.reserve(cid, **admission)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions+1)
+        current=self.store.inspect()
+        self.assertEqual((current["row"]["generation"],current["row"]["phase"]),
+                         (2,"reserved"))
+        restarted=self.latch.DispatchLatch(self.client)
+        with self.assertRaisesRegex(self.latch.Blocked,"target-held"):
+            restarted.reserve(cid, **admission)
+        with self.assertRaisesRegex(self.latch.Blocked,"target-held"):
+            self.reserve("8"*40,103)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions+1)
+        self.client.send_command.assert_not_called()
+
+    def test_concurrent_claims_with_distinct_epochs_single_winner(self):
+        claim,_=self.failed_claim()
+        recovery,dossier=self.dossier()
+        latch_claim=self.store.inspect()
+        first=recovery.build_claim(latch_claim,exclusion_epoch=1,
+                                   reason="owner-requested",now=self.now)
+        second=recovery.build_claim(latch_claim,exclusion_epoch=2,
+                                    reason="owner-requested",now=self.now)
+        winner=dossier.create_claim(first)
+        with self.assertRaisesRegex(recovery.Blocked,"recovery-claim-conflict"):
+            dossier.create_claim(second)
+        key=recovery.claim_key(first["correlation_id"])
+        self.assertEqual(len(self.versions[key]),1)
+        self.assertEqual(winner["version_id"],self.versions[key][0]["VersionId"])
+
+    def test_concurrent_closeouts_single_slot_winner(self):
+        claim,_=self.failed_claim()
+        _,_,values=self.failure_closeout_args(claim)
+        key=self.latch.CLOSEOUT_PREFIX+claim["row"]["correlation_id"]+".json"
+        first=self.store.closeout_failed_no_effect(claim,**values)
+        with self.assertRaisesRegex(self.latch.Blocked,"closeout-conflict"):
+            self.store.closeout_failed_no_effect(
+                claim,**dict(values,verifier_attestation="c"*64))
+        self.assertEqual(len(self.versions[key]),1)
+        self.assertEqual(first["version_id"],self.versions[key][0]["VersionId"])
+
+    def test_successor_after_recovery_closeout_is_one_generation(self):
+        claim,_=self.failed_claim()
+        recovery_pins = self.committed_recovery(claim)
+        successor = self.reserve_successor(recovery_pins)
+        self.assertEqual(successor["row"]["generation"],2)
+        self.assertNotEqual(successor["row"]["correlation_id"],
+                            claim["row"]["correlation_id"])
+        self.assertNotEqual(successor["row"]["nonce"],claim["row"]["nonce"])
+        self.assertIsNone(successor["row"]["command_id"])
+        latch_versions=len(self.versions[self.latch.KEY])
+        with self.assertRaises(self.latch.Blocked):
+            self.reserve("9"*40,103)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions)
+        self.assertEqual(self.store.inspect(),successor)
+
+    def test_latch_advance_after_recovery_closeout_blocks_succession(self):
+        claim,_=self.failed_claim()
+        recovery_pins = self.committed_recovery(claim)
+        self.store.advance(claim,"reconciliation-required",now=self.now)
+        with self.assertRaisesRegex(self.latch.Blocked,"target-held"):
+            self.reserve_successor(recovery_pins)
+        self.assertEqual(self.store.inspect()["row"]["generation"],1)
+
+    def test_dispatcher_advance_first_makes_closeout_stale(self):
+        claim,_=self.failed_claim()
+        _,_,values=self.failure_closeout_args(claim)
+        self.store.advance(claim,"reconciliation-required",now=self.now)
+        with self.assertRaisesRegex(self.latch.Blocked,"stale-claim"):
+            self.store.closeout_failed_no_effect(claim,**values)
+        self.assertIsNone(self.store.read_closeout(claim["row"]["correlation_id"]))
+        with self.assertRaisesRegex(self.latch.Blocked,"target-held"):
+            self.reserve(OTHER,102)
+
+    def test_double_reserve_loser_is_consumed_never_reused(self):
+        claim,_=self.failed_claim()
+        recovery_pins = self.committed_recovery(claim)
+        first = self.reserve_successor(recovery_pins)
+        self.assertEqual(first["row"]["generation"],2)
+        self.assertRegex(first["row"]["nonce"],r"^[0-9a-f]{64}$")
+        self.assertNotEqual(first["row"]["nonce"],claim["row"]["nonce"])
+        cid,pins=self.pins("9"*40)
+        history_key=self.latch.HISTORY_PREFIX+cid+".json"
+        latch_versions=len(self.versions[self.latch.KEY])
+        with patch.object(self.store,"inspect",return_value=claim):
+            with self.assertRaisesRegex(self.latch.Blocked,
+                                        "reconciliation-required"):
+                self.store.reserve(cid, **pins, run_id=103, run_attempt=1, now=self.now,
+                                   preflight=admission_preflight("9" * 40, self.now),
+                                   **recovery_pins)
+        self.assertEqual(len(self.versions[history_key]),1)
+        self.assertEqual(len(self.versions[self.latch.KEY]),latch_versions)
+        self.store.advance(first,"cancelled-before-send",now=self.now)
+        with self.assertRaisesRegex(self.latch.Blocked,"request-already-seen"):
+            self.reserve("9"*40,104)
+
+    def test_gen15_preserved_byte_for_byte_and_old_replay_rejected(self):
+        claim,_=self.failed_claim()
+        old_raw=self.requests._canonical(claim["row"])
+        old_version=claim["version_id"]
+        history_key=self.latch.HISTORY_PREFIX+claim["row"]["correlation_id"]+".json"
+        old_history_raw=self.objects[history_key]["raw"]
+        old_history_version=self.objects[history_key]["VersionId"]
+        recovery_pins = self.committed_recovery(claim)
+        successor = self.reserve_successor(recovery_pins)
+        self.assertEqual(successor["row"]["generation"],2)
+        versions=self.versions[self.latch.KEY]
+        self.assertIn(old_version,[row["VersionId"] for row in versions])
+        self.assertFalse(any(row.get("DeleteMarker") for row in versions))
+        preserved=self.client.get_object(Bucket=self.requests.BUCKET,
+                                         Key=self.latch.KEY,VersionId=old_version)
+        self.assertEqual(preserved["Body"].read(),old_raw)
+        history=self.client.get_object(Bucket=self.requests.BUCKET,Key=history_key,
+                                       VersionId=old_history_version)
+        self.assertEqual(history["Body"].read(),old_history_raw)
+        self.client.delete_object.assert_not_called()
+        self.client.delete_object_tagging.assert_not_called()
+        self.client.delete_objects.assert_not_called()
+        self.client.put_bucket_policy.assert_not_called()
+        self.client.put_bucket_lifecycle_configuration.assert_not_called()
+        with self.assertRaisesRegex(self.latch.Blocked,"stale-claim"):
+            self.store.closeout(claim,expected={},receipt_version="receipt-v1",
+                                receipt_sha256="a"*64,started_at=self.now,now=self.now)
+        with self.assertRaisesRegex(self.latch.Blocked,"stale-claim"):
+            self.store.advance(claim,"reconciliation-required",now=self.now)
+        self.store.advance(successor,"cancelled-before-send",now=self.now)
+        with self.assertRaisesRegex(self.latch.Blocked,"request-already-seen"):
+            self.reserve(SHA,105)
 
 
 class LedgerWriterTests(unittest.TestCase):
@@ -1138,15 +2225,19 @@ class DispatchScriptTests(unittest.TestCase):
                  "InstanceIds":["mi-00a0a0f9c8820db5c"],"Parameters":{"Sha":[SHA]}}
         durable=Durable()
         send=self.Mock(return_value=self.command)
-        with patch.object(self.dispatch,"prepare_request",return_value=(request,payload)):
+        checked={"evidence":{"sha":SHA},"preflight_sha256":"a"*64}
+        with patch.object(self.dispatch,"prepare_request",return_value=(request,payload)), \
+             patch.object(self.dispatch.staging,"validate_result",
+                          side_effect=lambda result,*,plan:result):
             receipt=self.dispatch.execute(
                 self.plan,authorization="AUTORIZO DESPLEGAR EN PRODUCCION",
                 owner_sub=self.owner,run_id=101,run_attempt=1,intake=self.intake(),
-                durable=durable,send=send,now=self.now)
+                durable=durable,send=send,now=self.now,preflight=lambda:checked)
         self.assertEqual(receipt["state"],"dispatched")
         self.assertEqual(receipt["command_id"],self.command)
         self.assertFalse(receipt["deployment_verified"])
         self.assertEqual(receipt["intake_version"],"v1")
+        self.assertEqual(receipt["preflight_sha256"],"a"*64)
         send.assert_called_once_with(payload)
         self.assertEqual([row[0] for row in durable.phases],
                          ["reserve","send-intent","command-recorded"])
@@ -1160,14 +2251,147 @@ class DispatchScriptTests(unittest.TestCase):
         import release_center
         request={"correlation_id":release_center.correlation_id(SHA,"production",5,1,9)}
         send=self.Mock(side_effect=TimeoutError("lost"))
-        with patch.object(self.dispatch,"prepare_request",return_value=(request,{})):
+        checked={"evidence":{"sha":SHA},"preflight_sha256":"a"*64}
+        with patch.object(self.dispatch,"prepare_request",return_value=(request,{})), \
+             patch.object(self.dispatch.staging,"validate_result",
+                          side_effect=lambda result,*,plan:result):
             receipt=self.dispatch.execute(
                 self.plan,authorization="AUTORIZO DESPLEGAR EN PRODUCCION",
                 owner_sub=self.owner,run_id=101,run_attempt=1,intake=self.intake(),
-                durable=Durable(),send=send,now=self.now)
+                durable=Durable(),send=send,now=self.now,preflight=lambda:checked)
         self.assertEqual(receipt["state"],"reconciliation-required")
         self.assertFalse(receipt["dispatched"])
         send.assert_called_once()
+
+    def _run_execute(self, *, durable, send, follow=None, preflight=None,
+                     on_command_failure="record-only"):
+        import release_center
+        request={"correlation_id":release_center.correlation_id(SHA,"production",5,1,9)}
+        checked={"evidence":{"sha":SHA},"preflight_sha256":"a"*64}
+        with patch.object(self.dispatch,"prepare_request",return_value=(request,{})), \
+             patch.object(self.dispatch.staging,"validate_result",
+                          side_effect=lambda result,*,plan:result):
+            return self.dispatch.execute(
+                self.plan,authorization="AUTORIZO DESPLEGAR EN PRODUCCION",
+                owner_sub=self.owner,run_id=101,run_attempt=1,intake=self.intake(),
+                durable=durable,send=send,now=self.now,
+                preflight=preflight or (lambda:checked),follow=follow,
+                on_command_failure=on_command_failure)
+
+    def _durable(self):
+        class Durable:
+            def __init__(self): self.phases=[]
+            def reserve(self,cid,**kw):
+                self.phases.append(("reserve",kw.get("preflight")))
+                return {"row":{"phase":"reserved","correlation_id":cid,
+                               "generation":1,"command_id":None},
+                        "etag":"e1","version_id":"l1"}
+            def advance(self,claim,phase,**kw):
+                self.phases.append((phase,kw.get("command_id")))
+                command=kw.get("command_id",claim["row"].get("command_id"))
+                return {"row":{"phase":phase,
+                               "correlation_id":claim["row"]["correlation_id"],
+                               "generation":claim["row"]["generation"],
+                               "command_id":command},
+                        "etag":"e"+str(len(self.phases)),"version_id":"l"+str(len(self.phases))}
+        return Durable()
+
+    def _followed(self, status, code):
+        return {"state":"succeeded" if status=="Success" else "failed",
+                "status":status,"response_code":code,"command_id":self.command,
+                "instance_id":"mi-00a0a0f9c8820db5c",
+                "document":"Bakata-Prod-Deploy","document_version":"2",
+                "plugin_name":"installProdRelease"}
+
+    def test_preflight_failure_never_writes_or_sends(self):
+        class Untouched:
+            def reserve(self,*a,**k): raise AssertionError("reserve must not run")
+            def advance(self,*a,**k): raise AssertionError("advance must not run")
+        intake=self.intake()
+        send=self.Mock()
+        def denied(): raise self.dispatch.Blocked("staging-selection-zero")
+        with self.assertRaisesRegex(self.dispatch.Blocked,"staging-selection-zero"):
+            self._run_execute(durable=Untouched(),send=send,preflight=denied)
+        intake.put_object.assert_not_called()
+        send.assert_not_called()
+
+    def test_preflight_is_required_and_binds_the_reservation(self):
+        durable=self._durable()
+        seen=[]
+        checked={"evidence":{"sha":SHA},"preflight_sha256":"a"*64}
+        receipt=self._run_execute(durable=durable,send=self.Mock(return_value=self.command),
+                                  preflight=lambda:(seen.append(checked) or checked))
+        self.assertEqual(seen,[checked])
+        self.assertEqual(durable.phases[0],("reserve",checked))
+
+    def test_failed_command_is_never_a_green_deployment(self):
+        durable=self._durable()
+        receipt=self._run_execute(
+            durable=durable,send=self.Mock(return_value=self.command),
+            follow=lambda command_id:self._followed("Failed",2))
+        self.assertEqual(receipt["state"],"dispatched")
+        self.assertEqual(receipt["command"]["state"],"failed")
+        self.assertFalse(receipt["deployment_verified"])
+        self.assertFalse(receipt["command"]["deployment_verified"])
+        self.assertEqual(self.dispatch.exit_code(receipt),2)
+        # record-only is the default: the latch is not transitioned.
+        self.assertEqual(receipt["latch_after"]["phase"],"command-recorded")
+        self.assertNotIn(("reconciliation-required",None),durable.phases)
+
+    def test_reconcile_on_failure_is_an_explicit_owner_mode(self):
+        durable=self._durable()
+        receipt=self._run_execute(
+            durable=durable,send=self.Mock(return_value=self.command),
+            follow=lambda command_id:self._followed("Failed",2),
+            on_command_failure="reconcile")
+        self.assertEqual(receipt["command"]["state"],"failed")
+        self.assertEqual(receipt["latch_after"]["phase"],"reconciliation-required")
+        self.assertEqual(durable.phases[-1][0],"reconciliation-required")
+        self.assertEqual(receipt["latch_after"]["command_id"],self.command)
+
+    def test_success_command_is_still_not_a_deployment(self):
+        receipt=self._run_execute(
+            durable=self._durable(),send=self.Mock(return_value=self.command),
+            follow=lambda command_id:self._followed("Success",0))
+        self.assertEqual(receipt["command"]["state"],"success")
+        self.assertFalse(receipt["deployment_verified"])
+        self.assertEqual(self.dispatch.exit_code(receipt),0)
+
+    def test_unobserved_or_blocked_command_is_red(self):
+        for follow in (None, lambda command_id:{"state":"blocked","status":"Mystery",
+                                                "response_code":None,
+                                                "command_id":self.command,
+                                                "instance_id":"mi-00a0a0f9c8820db5c",
+                                                "document":"Bakata-Prod-Deploy",
+                                                "document_version":"2",
+                                                "plugin_name":"installProdRelease"}):
+            with self.subTest(follow=follow):
+                receipt=self._run_execute(
+                    durable=self._durable(),send=self.Mock(return_value=self.command),
+                    follow=follow)
+                self.assertEqual(self.dispatch.exit_code(receipt),2)
+                self.assertFalse(receipt["deployment_verified"])
+
+    def test_blocked_follow_with_pending_invocation_is_never_progress(self):
+        followed=self._followed("Pending",None)
+        followed.update(state="blocked",identity_mismatch=True)
+        receipt=self._run_execute(
+            durable=self._durable(),send=self.Mock(return_value=self.command),
+            follow=lambda command_id:followed)
+        self.assertEqual(receipt["command"]["state"],"blocked")
+        self.assertTrue(receipt["command"]["identity_mismatch"])
+        self.assertEqual(receipt["command"]["reason"],"identity-mismatch")
+        self.assertEqual(self.dispatch.exit_code(receipt),2)
+
+    def test_blocked_follow_without_identity_mismatch_is_red(self):
+        followed=self._followed("Pending",None)
+        followed.update(state="blocked")
+        receipt=self._run_execute(
+            durable=self._durable(),send=self.Mock(return_value=self.command),
+            follow=lambda command_id:followed)
+        self.assertEqual(receipt["command"]["state"],"blocked")
+        self.assertEqual(receipt["command"]["reason"],"follow-blocked")
+        self.assertEqual(self.dispatch.exit_code(receipt),2)
 
 
 class ReceiptBuilderTests(unittest.TestCase):
@@ -1252,6 +2476,54 @@ class HostReceiptPublisherTests(unittest.TestCase):
         values.update(changes)
         return values
 
+    def test_ssh_transport_is_refused_without_minting_a_command_id(self):
+        env = self.env(SSM_Sha=None, SSM_CorrelationId=None, SSM_COMMAND_ID=None)
+        env["BAKATA_DEPLOY_TRANSPORT"] = "ssh"
+        with self.assertRaisesRegex(ValueError,
+                                    "ssh-transport-control-admission-pending"):
+            self.publisher.context(env)
+
+    def test_ssh_transport_publishes_its_own_receipt_from_the_ledger(self):
+        import tempfile
+        from unittest import mock
+        row = {"sha": SHA, "correlation_id": "c" * 64,
+               "release": "/srv/bakata/releases/" + SHA + "-" + "d" * 64,
+               "state": "succeeded", "verification_scope": "runtime-callback"}
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory) / "ledger.jsonl"
+            ledger.write_text(json.dumps(row) + "\n")
+            store = mock.Mock()
+            store.put_object.return_value = {"VersionId": "v1"}
+            session = mock.Mock()
+            session.client.side_effect = lambda service: (
+                mock.Mock(assume_role=lambda **kwargs: {"Credentials": {
+                    "AccessKeyId": "a", "SecretAccessKey": "b", "SessionToken": "c"}})
+                if service == "sts" else store)
+            output = Path(directory) / "out.json"
+            with mock.patch.object(self.publisher, "LEDGER", ledger), \
+                 mock.patch.dict(self.publisher.os.environ, {}, clear=True), \
+                 mock.patch("boto3.Session", return_value=session):
+                code = self.publisher.main(["--ssh-sha", SHA, "--ssh-cid", "c" * 64,
+                                            "--output", str(output)])
+            self.assertEqual(code, 0)
+            written = store.put_object.call_args.kwargs
+            self.assertEqual(written["Key"],
+                             "observability/releases/production/ssh-receipts/"
+                             + "c" * 64 + ".json")
+            self.assertEqual(written["IfNoneMatch"], "*")
+            self.assertIsNone(json.loads(written["Body"])["github"])
+            self.assertEqual(json.loads(output.read_text())["state"], "published")
+
+    def test_ssh_transport_needs_exactly_one_ledger_row(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory) / "ledger.jsonl"
+            ledger.write_text("")
+            with mock.patch.object(self.publisher, "LEDGER", ledger):
+                with self.assertRaisesRegex(ValueError, "ssh-ledger-not-unique"):
+                    self.publisher.ssh_receipt(SHA, "c" * 64, {})
+
     def test_context_requires_every_document_value(self):
         values = self.publisher.context(self.env())
         self.assertEqual((values["sha"], values["ci_run"], values["document_version"]),
@@ -1310,6 +2582,588 @@ class HostReceiptPublisherTests(unittest.TestCase):
             self.publisher.build(context, self.facts(proxy_status=502))
         with self.assertRaises(ValueError):
             self.publisher.build(context, self.facts(restore_receipt_sha256="0" * 64))
+
+
+class StorageDenyContractTests(unittest.TestCase):
+    """C2: the dispatch/history/latch/closeout/ledger Deny set never weakens."""
+
+    ARN = "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3"
+    DISPATCHER = "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher"
+    CLOSEOUT_ROLE = "arn:aws:iam::765761474007:role/BakataControlProductionCloseout"
+
+    def deny(self, sid, action, resource, condition=None):
+        row = {"Sid": sid, "Effect": "Deny", "Principal": "*",
+               "Action": action, "Resource": resource}
+        if condition is not None:
+            row["Condition"] = condition
+        return row
+
+    def expected(self):
+        arn = self.ARN
+        requests = arn + "/observability/releases/production/requests/*"
+        latch = arn + "/observability/releases/production/dispatch-latch.json"
+        history = arn + "/observability/releases/production/dispatch-history/*"
+        closeout = arn + "/observability/releases/production/dispatch-closeout/*"
+        receipts = arn + "/observability/releases/production/receipts/*"
+        ledger = arn + "/observability/releases/ledger.jsonl"
+        host = arn + "/observability/host-agent/bakata-prod-4gb"
+        claims = host + "/claims/*"
+        host_receipts = host + "/receipts/*"
+        slot = host + "/slot.json"
+        artifacts = host + "/artifacts/*"
+        approvals = host + "/approvals/*"
+        intake = "arn:aws:iam::765761474007:role/BakataControlReleaseRequestIntake"
+        executor = "arn:aws:iam::765761474007:role/BakataHostAgentExecutor"
+        approval = "arn:aws:iam::765761474007:role/BakataControlHostPullApproval"
+        publisher = "arn:aws:iam::765761474007:role/bakata-control-receipt-publisher"
+        return {row["Sid"]: row for row in (
+            # Release-request intake.
+            self.deny("DenyForeignReleaseRequestWriter", "s3:PutObject", requests,
+                      {"ArnNotEquals": {"aws:PrincipalArn": intake}}),
+            self.deny("DenyNonConditionalReleaseRequestWrite", "s3:PutObject",
+                      requests,
+                      {"StringNotEqualsIfExists": {"s3:if-none-match": "*"}}),
+            self.deny("DenyReleaseRequestDeletion",
+                      ["s3:DeleteObject", "s3:DeleteObjectVersion"], requests),
+            # Dispatch history and latch.
+            self.deny("DenyForeignDispatchWriter", "s3:PutObject", history,
+                      {"ArnNotEquals": {"aws:PrincipalArn": self.DISPATCHER}}),
+            self.deny("DenyForeignDispatchLatchWriter", "s3:PutObject", latch,
+                      {"ArnNotEquals": {"aws:PrincipalArn": [
+                          self.DISPATCHER, executor]}}),
+            self.deny("DenyExecutorLatchWithoutInstallPurpose", "s3:PutObject",
+                      latch,
+                      {"ArnEquals": {"aws:PrincipalArn": executor},
+                       "StringNotEqualsIfExists": {
+                           "aws:PrincipalTag/bakata:purpose": "release-install-latch"}}),
+            self.deny("DenyExecutorLatchWithoutStageService", "s3:PutObject",
+                      latch,
+                      {"ArnEquals": {"aws:PrincipalArn": executor},
+                       "StringNotEqualsIfExists": {
+                           "aws:PrincipalTag/bakata:service": "stage"}}),
+            self.deny("DenyExecutorLatchWithoutPinnedHost", "s3:PutObject",
+                      latch,
+                      {"ArnEquals": {"aws:PrincipalArn": executor},
+                       "StringNotEqualsIfExists": {
+                           "aws:PrincipalTag/bakata:host": "bakata-prod-4gb"}}),
+            self.deny("DenyExecutorLatchWithoutMatch", "s3:PutObject", latch,
+                      {"ArnEquals": {"aws:PrincipalArn": executor},
+                       "Null": {"s3:if-match": "true"}}),
+            self.deny("DenyPullSlotWriterLatchWrite", "s3:PutObject", latch,
+                      {"StringEquals": {
+                          "aws:PrincipalTag/bakata:purpose": "release-pull-slot-writer"}}),
+            self.deny("DenyNonConditionalDispatchHistoryWrite", "s3:PutObject", history,
+                      {"StringNotEqualsIfExists": {"s3:if-none-match": "*"}}),
+            self.deny("DenyUnconditionalDispatchLatchWrite", "s3:PutObject", latch,
+                      {"Null": {"s3:if-match": "true", "s3:if-none-match": "true"}}),
+            self.deny("DenyInvalidDispatchLatchCreate", "s3:PutObject", latch,
+                      {"Null": {"s3:if-none-match": "false"},
+                       "StringNotEquals": {"s3:if-none-match": "*"}}),
+            self.deny("DenyWildcardDispatchLatchMatch", "s3:PutObject", latch,
+                      {"StringEquals": {"s3:if-match": "*"}}),
+            self.deny("DenyDualDispatchLatchConditions", "s3:PutObject", latch,
+                      {"Null": {"s3:if-match": "false", "s3:if-none-match": "false"}}),
+            self.deny("DenyUnencryptedDispatchWrite", "s3:PutObject", [history, latch],
+                      {"StringNotEqualsIfExists": {
+                          "s3:x-amz-server-side-encryption": "AES256"}}),
+            self.deny("DenyDispatchDeletion",
+                      ["s3:DeleteObject", "s3:DeleteObjectVersion"], [history, latch]),
+            # Closeout dossiers.
+            self.deny("DenyForeignCloseoutWriter", "s3:PutObject", closeout,
+                      {"ArnNotEquals": {"aws:PrincipalArn": self.CLOSEOUT_ROLE}}),
+            self.deny("DenyNonConditionalCloseoutWrite", "s3:PutObject", closeout,
+                      {"StringNotEqualsIfExists": {"s3:if-none-match": "*"}}),
+            self.deny("DenyUnencryptedCloseoutWrite", "s3:PutObject", closeout,
+                      {"StringNotEqualsIfExists": {
+                          "s3:x-amz-server-side-encryption": "AES256"}}),
+            self.deny("DenyCloseoutDeletion",
+                      ["s3:DeleteObject", "s3:DeleteObjectVersion"], closeout),
+            # Receipts.
+            self.deny("DenyForeignReceiptWriter", "s3:PutObject", receipts,
+                      {"ArnNotEquals": {"aws:PrincipalArn": publisher}}),
+            self.deny("DenyNonConditionalReceiptWrite", "s3:PutObject", receipts,
+                      {"StringNotEqualsIfExists": {"s3:if-none-match": "*"}}),
+            self.deny("DenyUnencryptedReceiptWrite", "s3:PutObject", receipts,
+                      {"StringNotEqualsIfExists": {
+                          "s3:x-amz-server-side-encryption": "AES256"}}),
+            self.deny("DenyReceiptDeletion",
+                      ["s3:DeleteObject", "s3:DeleteObjectVersion"], receipts),
+            # Ledger writers.
+            self.deny("DenyForeignLedgerWriter", "s3:PutObject", ledger,
+                      {"ArnNotEquals": {"aws:PrincipalArn": self.CLOSEOUT_ROLE}}),
+            self.deny("DenyUnencryptedLedgerWrite", "s3:PutObject", ledger,
+                      {"StringNotEqualsIfExists": {
+                          "s3:x-amz-server-side-encryption": "AES256"}}),
+            # Host agent claims and receipts.
+            self.deny("DenyForeignHostAgentWriter", "s3:PutObject",
+                      [claims, host_receipts],
+                      {"ArnNotEquals": {"aws:PrincipalArn": executor}}),
+            self.deny("DenyNonConditionalHostAgentWrite", "s3:PutObject",
+                      [claims, host_receipts],
+                      {"StringNotEqualsIfExists": {"s3:if-none-match": "*"}}),
+            self.deny("DenyUnencryptedHostAgentWrite", "s3:PutObject",
+                      [claims, host_receipts],
+                      {"StringNotEqualsIfExists": {
+                          "s3:x-amz-server-side-encryption": "AES256"}}),
+            self.deny("DenyHostAgentDeletion",
+                      ["s3:DeleteObject", "s3:DeleteObjectVersion"], host + "/*"),
+            # Host-pull slot and artifact projections.
+            self.deny("DenyHostAgentSlotOverwrite", "s3:PutObject", slot,
+                      {"ArnNotEquals": {"aws:PrincipalArn": self.DISPATCHER}}),
+            self.deny("DenyForeignHostAgentArtifactWriter", "s3:PutObject",
+                      artifacts,
+                      {"ArnNotEquals": {"aws:PrincipalArn": self.DISPATCHER}}),
+            self.deny("DenyHostPullProjectionWithoutWriterPurpose", "s3:PutObject",
+                      [slot, artifacts],
+                      {"StringNotEqualsIfExists": {
+                          "aws:PrincipalTag/bakata:purpose": "release-pull-slot-writer"}}),
+            self.deny("DenyUnconditionalHostPullSlotWrite", "s3:PutObject", slot,
+                      {"Null": {"s3:if-match": "true", "s3:if-none-match": "true"}}),
+            self.deny("DenyWildcardHostPullSlotMatch", "s3:PutObject", slot,
+                      {"StringEquals": {"s3:if-match": "*"}}),
+            self.deny("DenyInvalidHostPullSlotCreate", "s3:PutObject", slot,
+                      {"Null": {"s3:if-none-match": "false"},
+                       "StringNotEquals": {"s3:if-none-match": "*"}}),
+            self.deny("DenyDualHostPullSlotConditions", "s3:PutObject", slot,
+                      {"Null": {"s3:if-match": "false", "s3:if-none-match": "false"}}),
+            self.deny("DenyForeignHostPullApprovalWriter", "s3:PutObject",
+                      approvals,
+                      {"ArnNotEquals": {"aws:PrincipalArn": approval}}),
+            self.deny("DenyNonConditionalHostPullInputWrite", "s3:PutObject",
+                      [approvals, artifacts],
+                      {"StringNotEqualsIfExists": {"s3:if-none-match": "*"}}),
+            self.deny("DenyUnencryptedHostPullProjectionWrite", "s3:PutObject",
+                      [approvals, artifacts, slot],
+                      {"StringNotEqualsIfExists": {
+                          "s3:x-amz-server-side-encryption": "AES256"}}),
+            # Ledger conditional and deletion guards.
+            self.deny("DenyUnconditionalLedgerWrite", "s3:PutObject", ledger,
+                      {"Null": {"s3:if-match": "true", "s3:if-none-match": "true"}}),
+            self.deny("DenyWildcardLedgerMatch", "s3:PutObject", ledger,
+                      {"StringEquals": {"s3:if-match": "*"}}),
+            self.deny("DenyDualLedgerConditions", "s3:PutObject", ledger,
+                      {"Null": {"s3:if-match": "false", "s3:if-none-match": "false"}}),
+            self.deny("DenyInvalidLedgerCreate", "s3:PutObject", ledger,
+                      {"Null": {"s3:if-none-match": "false"},
+                       "StringNotEquals": {"s3:if-none-match": "*"}}),
+            self.deny("DenyLedgerDeletion",
+                      ["s3:DeleteObject", "s3:DeleteObjectVersion"], ledger),
+        )}
+
+    def test_dispatch_closeout_ledger_denies_are_exact(self):
+        document = json.loads((ROOT / "infra/ops-control/storage-template.json").read_text())
+        statements = document["Resources"]["PackagePolicy"]["Properties"][
+            "PolicyDocument"]["Statement"]
+        self.assertTrue(all(row.get("Sid") for row in statements))
+        # DenyInsecureTransport is the only statement not pinned here; it is
+        # checked separately below so nothing in the policy goes unasserted.
+        by_sid = {row["Sid"]: row for row in statements
+                  if row["Sid"] != "DenyInsecureTransport"}
+        self.assertEqual(by_sid, self.expected())
+        tls = [row for row in statements if row["Sid"] == "DenyInsecureTransport"]
+        self.assertEqual(len(tls), 1)
+        self.assertEqual(tls[0]["Effect"], "Deny")
+        self.assertEqual(tls[0]["Principal"], "*")
+        self.assertEqual(tls[0]["Action"], "s3:*")
+        self.assertEqual(tls[0]["Condition"],
+                         {"Bool": {"aws:SecureTransport": "false"}})
+        # No unconditional writer can be added for these prefixes later.
+        for row in statements:
+            if any(prefix in str(row.get("Resource"))
+                   for prefix in ("dispatch-latch", "dispatch-history",
+                                  "dispatch-closeout", "ledger.jsonl",
+                                  "host-agent/")):
+                self.assertEqual(row["Effect"], "Deny")
+
+    # Every removal mechanism S3 lifecycle offers for versioned evidence.
+    LIFECYCLE_REMOVALS = ("Expiration", "ExpiredObjectDeleteMarker",
+                          "NoncurrentVersionExpiration",
+                          "AbortIncompleteMultipartUpload")
+
+    def _protected_control_keys(self):
+        latch = "observability/releases/production/dispatch-latch.json"
+        return (latch,
+                "observability/releases/production/dispatch-history/",
+                "observability/releases/production/dispatch-closeout/",
+                "observability/releases/ledger.jsonl")
+
+    def _assert_no_lifecycle_removal(self, rules):
+        protected = self._protected_control_keys()
+        for rule in rules:
+            prefix = rule.get("Prefix", rule.get("Filter", {}).get("Prefix", ""))
+            # A rule applies to every key that starts with its prefix; a broad
+            # parent prefix such as "observability/" covers the control keys.
+            if not any(key.startswith(prefix) for key in protected):
+                continue
+            for key in self.LIFECYCLE_REMOVALS:
+                self.assertNotIn(key, rule, (rule.get("Id"), prefix, key))
+
+    def test_no_lifecycle_removal_of_control_evidence(self):
+        document = json.loads((ROOT / "infra/ops-control/storage-template.json").read_text())
+        properties = document["Resources"]["PackageBucket"]["Properties"]
+        self.assertEqual(properties["VersioningConfiguration"], {"Status": "Enabled"})
+        rules = properties.get("LifecycleConfiguration", {}).get("Fn::If", [None, None])[1]
+        self.assertIs(type(rules), dict)
+        rule_list = rules.get("Rules", []) if type(rules) is dict else []
+        # No rule whose prefix covers a protected control key may remove it.
+        self._assert_no_lifecycle_removal(rule_list)
+        allowed_noncurrent = {
+            "observability/p0/current.json", "observability/p1/current.json",
+            "observability/p2/current.json", "observability/host/current.json",
+            "observability/billing/current.json"}
+        for rule in rule_list:
+            prefix = rule.get("Prefix", "")
+            with self.subTest(prefix=prefix or "<all>"):
+                self.assertFalse(prefix.startswith("observability/releases"))
+                self.assertNotIn("dispatch", prefix)
+                self.assertNotIn("ledger", prefix)
+                for key in ("Expiration", "ExpiredObjectDeleteMarker",
+                            "AbortIncompleteMultipartUpload"):
+                    self.assertNotIn(key, rule)
+                if "NoncurrentVersionExpiration" in rule:
+                    self.assertIn(prefix, allowed_noncurrent)
+        # The guard is not vacuous: any removal on a covering prefix fails it.
+        for key in self.LIFECYCLE_REMOVALS:
+            forged = list(rule_list) + [{"Id": "Forged", "Status": "Enabled",
+                                         "Prefix": "observability/releases/",
+                                         key: {"Days": 1} if key != "ExpiredObjectDeleteMarker" else True}]
+            with self.subTest(removal=key):
+                with self.assertRaises(AssertionError):
+                    self._assert_no_lifecycle_removal(forged)
+
+
+class RecoveryContractTests(unittest.TestCase):
+    """Pure decision and dossier contracts (M2-M6 recovery part, no AWS)."""
+
+    OLD_CID = "1" * 64
+    OLD_CMD = "660a307b-1111-4111-8111-111111111115"
+
+    def setUp(self):
+        import release_recovery as recovery
+        self.recovery = recovery
+
+    def clean(self):
+        return recovery_evidence(correlation_id=self.OLD_CID,
+                                 command_id=self.OLD_CMD, generation=15, sha=SHA)
+
+    def decide(self, mutate=None):
+        row = self.clean()
+        if mutate is not None:
+            mutate(row)
+        return self.recovery.evaluate(row)
+
+    def assertBlocked(self, decision, reason, detail):
+        self.assertEqual(decision["decision"], "block")
+        self.assertEqual(decision["reason"], reason)
+        self.assertEqual(decision["detail"], detail)
+        self.assertFalse(decision["execution_authorized"])
+
+    def test_clean_evidence_releases_only_without_authority(self):
+        decision = self.decide()
+        self.assertEqual(decision["decision"], "release-verified-no-effect")
+        self.assertEqual(decision["reason"], "no-effect-verified")
+        self.assertIsNone(decision["detail"])
+        self.assertFalse(decision["execution_authorized"])
+        self.assertEqual(len(decision["evidence_sha256"]), 64)
+        self.assertEqual(decision, self.decide())
+        self.recovery.validate_decision(decision)
+
+    def test_partial_effects_are_uncertain(self):
+        cases = {
+            "release-partial": (lambda r: r["host"].update(staging_count=1),
+                                "recovery-uncertain", "release-partial"),
+            "release-verified": (lambda r: r["host"].update(staging_count=1,
+                                                            staging_verified=True),
+                                 "recovery-uncertain", "release-present"),
+            "release-ambiguous": (lambda r: r["host"].update(staging_count=2),
+                                  "recovery-uncertain", "release-ambiguous"),
+            "policy-repinned": (lambda r: r["host"].update(policy_sha256="9" * 64),
+                                "recovery-uncertain", "policy-changed"),
+            "current-changed": (lambda r: r["host"].update(
+                current_target="/srv/bakata/releases/other"),
+                "recovery-uncertain", "current-changed"),
+            "journal-switching": (lambda r: r["host"].update(journal_state="switching"),
+                                  "recovery-uncertain", "journal-transaction"),
+            "journal-verifying": (lambda r: r["host"].update(journal_state="verifying"),
+                                  "recovery-uncertain", "journal-transaction"),
+            "journal-reconciliation": (lambda r: r["host"].update(
+                journal_state="reconciliation-required"),
+                "recovery-uncertain", "journal-transaction"),
+            "journal-succeeded-this-sha": (lambda r: r["host"].update(
+                journal_target="/srv/bakata/releases/candidate"),
+                "recovery-uncertain", "journal-transaction"),
+        }
+        for name, (mutate, reason, detail) in cases.items():
+            with self.subTest(name=name):
+                self.assertBlocked(self.decide(mutate), reason, detail)
+                # No closeout decision record is ever produced for a block.
+                self.assertNotEqual(self.decide(mutate)["decision"],
+                                    "release-verified-no-effect")
+
+    def test_active_command_blocks_without_ttl(self):
+        for status, detail in (("pending", "pending"), ("in-progress", "in-progress"),
+                               ("delayed", "delayed"), ("cancelling", "cancelling")):
+            with self.subTest(status=status):
+                decision = self.decide(lambda r: r["ssm"].update(status=status))
+                self.assertBlocked(decision, "recovery-active", detail)
+        # The decision has no clock input and the evidence schema has no
+        # expiry field: age can never open a held target.
+        self.assertBlocked(
+            self.recovery.evaluate(dict(self.clean(),
+                                        expires_at="2099-01-01T00:00:00+00:00")),
+            "recovery-invalid", "evidence-invalid")
+
+    def test_receipt_absence_alone_never_proves_no_effect(self):
+        for name, mutate, detail in (
+                ("no-host-observation",
+                 lambda r: r["host"].update(state="unobserved"), "host-unreadable"),
+                ("baseline-missing",
+                 lambda r: r["host"].update(baseline_candidates=[]), "baseline-missing"),
+                ("receipt-absence-unproven",
+                 lambda r: r.update(receipt_absence_proven=False), "receipt-read-failed"),
+                ("s3-only-evidence",
+                 lambda r: r["host"].update(state="unobserved"), "host-unreadable"),
+                ("host-unreadable",
+                 lambda r: r["host"].update(state="unreadable"), "host-unreadable")):
+            with self.subTest(name=name):
+                decision = self.decide(mutate)
+                self.assertEqual(decision["decision"], "block")
+                self.assertIn(decision["reason"],
+                              {"recovery-unavailable", "recovery-uncertain"})
+                self.assertEqual(decision["detail"], detail)
+
+    def test_contradictory_evidence_never_picks_a_side(self):
+        cases = {
+            "current-changed": (lambda r: r["host"].update(
+                current_target="/srv/bakata/releases/other"),
+                "recovery-uncertain", "current-changed"),
+            "journal-transaction": (lambda r: r["host"].update(
+                journal_state="succeeded",
+                journal_target="/srv/bakata/releases/candidate"),
+                "recovery-uncertain", "journal-transaction"),
+            "ssm-success": (lambda r: r["ssm"].update(status="success",
+                                                     response_code=0),
+                            "recovery-conflict", "ssm-success"),
+            "ssm-identity": (lambda r: r["ssm"].update(
+                command_id="7b2c4d5e-2222-4222-8222-222222222216"),
+                "recovery-conflict", "ssm-identity-mismatch"),
+            "receipt-present": (lambda r: r["host"].update(receipt_present=True),
+                                "recovery-uncertain", "receipt-present"),
+            "closeout-present": (lambda r: r["host"].update(closeout_present=True),
+                                 "recovery-conflict", "closeout-present"),
+            "ledger-success": (lambda r: r.update(ledger="success"),
+                               "recovery-conflict", "ledger-success"),
+            "two-baselines": (lambda r: r["host"].update(
+                baseline_candidates=["e" * 64, "d" * 64]),
+                "recovery-conflict", "two-baselines"),
+        }
+        for name, (mutate, reason, detail) in cases.items():
+            with self.subTest(name=name):
+                self.assertBlocked(self.decide(mutate), reason, detail)
+
+    def test_unreadable_sources_block(self):
+        for name, mutate in (
+                ("ssm-timeout", lambda r: r["ssm"].update(readable=False)),
+                ("ssm-throttle", lambda r: r["ssm"].update(readable=False)),
+                ("ssm-5xx", lambda r: r["ssm"].update(readable=False)),
+                ("ssm-empty", lambda r: r["ssm"].update(status="unknown")),
+                ("host-timeout", lambda r: r["host"].update(state="timeout")),
+                ("host-garbled", lambda r: r["host"].update(state="unreadable")),
+                ("ledger-unreadable", lambda r: r.update(ledger="unreadable"))):
+            with self.subTest(name=name):
+                decision = self.decide(mutate)
+                self.assertEqual(decision["decision"], "block")
+                self.assertIn(decision["reason"],
+                              {"recovery-unavailable", "recovery-invalid"})
+
+    def test_stale_latch_and_authorization(self):
+        for mutate, reason, detail in (
+                (lambda r: r["latch"].update(etag_pinned=False),
+                 "recovery-stale", "latch-etag-changed"),
+                (lambda r: r["latch"].update(generation_current=False),
+                 "recovery-stale", "generation-not-current"),
+                (lambda r: r["latch"].update(clock_regressed=True),
+                 "recovery-stale", "clock-regressed"),
+                (lambda r: r.update(authorization="missing"),
+                 "recovery-unauthorized", "authorization-missing"),
+                (lambda r: r.update(authorization="mismatch"),
+                 "recovery-unauthorized", "authorization-mismatch")):
+            with self.subTest(detail=detail):
+                self.assertBlocked(self.decide(mutate), reason, detail)
+
+    def test_invalid_evidence_blocks(self):
+        for mutate in (lambda r: r.pop("host"),
+                       lambda r: r.update(extra="x"),
+                       lambda r: r["host"].update(journal_target=7),
+                       lambda r: r["latch"].update(phase="unknown-phase"),
+                       lambda r: r["ssm"].update(instance_id="mi-other"),
+                       lambda r: r.update(schema="other")):
+            with self.subTest(mutate=mutate):
+                decision = self.decide(mutate)
+                self.assertBlocked(decision, "recovery-invalid", "evidence-invalid")
+
+    def test_decision_record_is_closed(self):
+        good = self.decide()
+        for change in ({"execution_authorized": True}, {"detail": "pending"},
+                       {"reason": "unknown"}, {"extra": "x"},
+                       {"decision": "block"}):
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError):
+                    self.recovery.validate_decision(dict(good, **change))
+
+    def test_manifest_and_events_are_closed_and_chained(self):
+        import datetime as dt
+        recovery = self.recovery
+        now = dt.datetime(2026, 12, 16, 12, 0, tzinfo=dt.timezone.utc)
+        entry = {"key": recovery.evidence_key(self.OLD_CID, "a" * 64),
+                 "version_id": "v1", "sha256": "a" * 64, "size": 10,
+                 "source": "ssm-invocation", "identity": self.OLD_CID,
+                 "captured_at": now.isoformat(), "challenge": "c" * 64,
+                 "evaluation": "pass"}
+        manifest = recovery.build_manifest(self.OLD_CID, epoch=1,
+                                           entries=[entry], now=now)
+        recovery.validate_manifest(manifest)
+        for change in ({"epoch": 0}, {"execution_authorized": True},
+                       {"entries": []}, {"created_at": "2026-12-16T12:00:00Z"}):
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError):
+                    recovery.validate_manifest(dict(manifest, **change))
+        bad = dict(entry, key=recovery.evidence_key(self.OLD_CID, "b" * 64))
+        with self.assertRaises(ValueError):
+            recovery.build_manifest(self.OLD_CID, epoch=1, entries=[bad], now=now)
+        blob = recovery.build_evidence(b"original bytes")
+        parsed = recovery.parse_evidence(blob["raw"])
+        self.assertEqual(parsed["content_b64"],
+                         __import__("base64").b64encode(b"original bytes").decode())
+        tampered = dict(blob["row"], content_b64=__import__("base64").b64encode(
+            b"tampered bytes").decode())
+        with self.assertRaises(ValueError):
+            recovery.parse_evidence(recovery._raw(tampered))
+        claim = recovery.build_claim(
+            {"row": {"schema": "bakata-control-prod-dispatch-latch-v1",
+                     "target": "production", "correlation_id": self.OLD_CID,
+                     "request_sha256": "b" * 64, "generation": 15,
+                     "nonce": "a" * 64, "run_id": 1, "run_attempt": 1,
+                     "phase": "command-recorded", "command_id": self.OLD_CMD,
+                     "updated_at": now.isoformat(), "execution_authorized": False},
+             "etag": '"' + "d" * 32 + '"', "version_id": "latch-v15"},
+            exclusion_epoch=1, reason="owner-requested", now=now)
+        first = {"ordinal": 0, "version_id": "claim-v1",
+                 "sha256": __import__("hashlib").sha256(
+                     recovery._raw(claim)).hexdigest(), "state": None}
+        event = recovery.build_event(claim=claim, previous=first,
+                                     state="recovery-claimed",
+                                     reason="owner-requested", detail=None,
+                                     evidence=[], now=now)
+        recovery.validate_event(event)
+        with self.assertRaisesRegex(ValueError, "invalid-state-transition"):
+            recovery.build_event(claim=claim,
+                                 previous={"ordinal": 1, "version_id": "e1",
+                                           "sha256": "e" * 64,
+                                           "state": "recovery-claimed"},
+                                 state="released-after-verified-no-effect",
+                                 reason="owner-approved", detail=None,
+                                 evidence=[], now=now)
+
+    # --- M8: one-fact-off evidence matrix (plan annex, adapted to evaluate) ---
+
+    def one_fact_off(self):
+        def ssm(**changes):
+            return lambda r: r["ssm"].update(**changes)
+        def host(**changes):
+            return lambda r: r["host"].update(**changes)
+        return (
+            (1, "ssm-success", ssm(status="success", response_code=0),
+             "recovery-conflict", "ssm-success"),
+            (2, "ssm-pending", ssm(status="pending"),
+             "recovery-active", "pending"),
+            (3, "ssm-in-progress", ssm(status="in-progress"),
+             "recovery-active", "in-progress"),
+            (4, "ssm-command-id",
+             ssm(command_id="7b2c4d5e-2222-4222-8222-222222222216"),
+             "recovery-conflict", "ssm-identity-mismatch"),
+             (5, "ssm-instance", ssm(instance_id="mi-00000000000000000"),
+              "recovery-conflict", "ssm-identity-mismatch"),
+             (6, "ssm-document", ssm(document="Other-Document"),
+              "recovery-conflict", "ssm-identity-mismatch"),
+            (7, "ssm-invocation-absent", ssm(status="unknown"),
+             "recovery-unavailable", "ssm-read-failed"),
+            (8, "ssm-timeout", ssm(readable=False),
+             "recovery-unavailable", "ssm-read-failed"),
+            (9, "host-timeout", host(state="timeout"),
+             "recovery-unavailable", "host-timeout"),
+            (10, "host-unreadable", host(state="unreadable"),
+             "recovery-unavailable", "host-unreadable"),
+            (11, "baseline-missing", host(baseline_candidates=[]),
+             "recovery-uncertain", "baseline-missing"),
+            (12, "current-changed",
+             host(current_target="/srv/bakata/releases/other"),
+             "recovery-uncertain", "current-changed"),
+            (13, "release-partial", host(staging_count=1),
+             "recovery-uncertain", "release-partial"),
+            (14, "release-present", host(staging_count=1, staging_verified=True),
+             "recovery-uncertain", "release-present"),
+            (15, "release-ambiguous", host(staging_count=2),
+             "recovery-uncertain", "release-ambiguous"),
+            (16, "policy-changed", host(policy_sha256="9" * 64),
+             "recovery-uncertain", "policy-changed"),
+            (17, "journal-switching", host(journal_state="switching"),
+             "recovery-uncertain", "journal-transaction"),
+            (18, "journal-verifying", host(journal_state="verifying"),
+             "recovery-uncertain", "journal-transaction"),
+            (19, "journal-reconciliation",
+             host(journal_state="reconciliation-required"),
+             "recovery-uncertain", "journal-transaction"),
+            (20, "journal-succeeded-this-sha",
+             host(journal_target="/srv/bakata/releases/candidate"),
+             "recovery-uncertain", "journal-transaction"),
+            (21, "receipt-present", host(receipt_present=True),
+             "recovery-uncertain", "receipt-present"),
+            (22, "closeout-present", host(closeout_present=True),
+             "recovery-conflict", "closeout-present"),
+            (23, "ledger-success", lambda r: r.update(ledger="success"),
+             "recovery-conflict", "ledger-success"),
+            (24, "latch-etag-changed",
+             lambda r: r["latch"].update(etag_pinned=False),
+             "recovery-stale", "latch-etag-changed"),
+            (25, "clock-regressed",
+             lambda r: r["latch"].update(clock_regressed=True),
+             "recovery-stale", "clock-regressed"),
+            (26, "authorization-missing",
+             lambda r: r.update(authorization="missing"),
+             "recovery-unauthorized", "authorization-missing"),
+            # PNE conditions beyond the plan's 26 rows: a missing absence proof
+            # or an unreadable ledger must also keep the target held.
+            (27, "receipt-absence-unproven",
+             lambda r: r.update(receipt_absence_proven=False),
+             "recovery-unavailable", "receipt-read-failed"),
+            (28, "closeout-absence-unproven",
+             lambda r: r.update(closeout_absence_proven=False),
+             "recovery-unavailable", "closeout-read-failed"),
+            (29, "ledger-unreadable", lambda r: r.update(ledger="unreadable"),
+             "recovery-unavailable", "ledger-read-failed"),
+        )
+
+    def test_one_fact_off_matrix_never_releases(self):
+        rows = self.one_fact_off()
+        self.assertEqual(len([row for row in rows if row[0] <= 26]), 26)
+        for number, name, mutate, reason, detail in rows:
+            with self.subTest(row=number, name=name):
+                self.assertBlocked(self.decide(mutate), reason, detail)
+
+    def test_clean_fixture_is_the_only_release(self):
+        # Every matrix row starts from this fixture, so it must release.
+        self.assertEqual(self.decide()["decision"], "release-verified-no-effect")
+
+    def test_ssm_document_version_identity_is_bound(self):
+        self.assertBlocked(
+            self.decide(lambda r: r["ssm"].update(document_version="9")),
+            "recovery-conflict", "ssm-identity-mismatch")
+
+    def test_ssm_plugin_identity_is_bound(self):
+        self.assertBlocked(
+            self.decide(lambda r: r["ssm"].update(plugin="otherPlugin")),
+            "recovery-conflict", "ssm-identity-mismatch")
 
 
 if __name__ == "__main__":

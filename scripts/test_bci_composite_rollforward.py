@@ -7,7 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from bakata_candidate_runtime_layer import AUX, MP_PATH, verify_runtime_release
+from bakata_candidate_runtime_layer import MP_PATH, verify_runtime_release
+from bakata_prod_upstream import AUXILIARY_MANIFEST_SHA256 as AUX
 from bakata_release_mounts import _unseal
 from bpr_qa_artifact import REQUIRED, build, canonical
 from build_technical_window_release import write_release

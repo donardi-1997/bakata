@@ -1,0 +1,55 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadHostPullApprovals",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion"
+      ],
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/approvals/*.json",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007"
+        }
+      }
+    },
+    {
+      "Sid": "ProveHostPullApprovalAbsence",
+      "Effect": "Allow",
+      "Action": "s3:ListBucketVersions",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007"
+        },
+        "StringLike": {
+          "s3:prefix": "observability/host-agent/bakata-sbx-c8-sandbox/approvals/????????????????????????????????????????????????????????????????.json"
+        },
+        "NumericEquals": {
+          "s3:max-keys": "1"
+        },
+        "Null": {
+          "s3:delimiter": "true"
+        }
+      }
+    },
+    {
+      "Sid": "CreateHostPullApproval",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/approvals/*.json",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007",
+          "s3:if-none-match": "*",
+          "s3:x-amz-server-side-encryption": "AES256"
+        },
+        "Null": {
+          "s3:if-match": "true"
+        }
+      }
+    }
+  ]
+}

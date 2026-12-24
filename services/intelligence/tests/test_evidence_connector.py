@@ -8,7 +8,7 @@ TODAY = "2026-12-16"
 def declaration(**overrides):
     data = {
         "schema": connectors.SCHEMA,
-        "source_kind": "mercado_libre_co",
+        "source_kind": "mercado_libre_api",
         "access_mode": "official_api",
         "authorization_state": "requires_approval",
         "authorization_ref": None,
@@ -26,7 +26,7 @@ def declaration(**overrides):
 class EvidenceConnectorTests(unittest.TestCase):
     def test_valid_declaration_normalizes(self):
         declared = connectors.declare(declaration(), today=TODAY)
-        self.assertEqual(declared["source_kind"], "mercado_libre_co")
+        self.assertEqual(declared["source_kind"], "mercado_libre_api")
         self.assertEqual(declared["dedupe_fields"], ["item_id", "seller_id"])
         self.assertEqual(declared["authorization_state"], "requires_approval")
         self.assertEqual(declared["last_verified_on"], TODAY)
@@ -70,6 +70,16 @@ class EvidenceConnectorTests(unittest.TestCase):
     def test_future_verification_date_is_rejected(self):
         with self.assertRaises(ValueError):
             connectors.declare(declaration(last_verified_on="2026-12-17"), today=TODAY)
+        for impossible in ("2026-02-31", "2026-13-01", "0000-01-01"):
+            with self.subTest(impossible=impossible), self.assertRaises(ValueError):
+                connectors.declare(declaration(last_verified_on=impossible), today=TODAY)
+
+    def test_authorized_connector_requires_its_authorization_reference(self):
+        with self.assertRaises(ValueError):
+            connectors.declare(declaration(authorization_state="authorized"), today=TODAY)
+        declared = connectors.declare(
+            declaration(authorization_state="authorized", authorization_ref="auth-1"), today=TODAY)
+        self.assertTrue(connectors.capture_allowed(declared))
 
     def test_opaque_reference_policy(self):
         for value in ("", "has space", "https://example.com/doc", "a" * 129):

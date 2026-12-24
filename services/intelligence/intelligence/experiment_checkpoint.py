@@ -10,7 +10,7 @@ success) and classifies the closing disposition from already validated
 facts. It never launches campaigns, never authorizes commerce and never
 extends a window after results were seen.
 """
-from .commercial_experiment import DECISION_SCHEMA, MAX_MINOR, REF
+from .commercial_experiment import DECISION_SCHEMA, METRICS, REF
 
 CHECKPOINT_KINDS = ("safety", "interim", "final")
 
@@ -30,6 +30,11 @@ REASONS = ("window-exceeded", "loss-cap-exceeded", "spend-cap-exceeded",
            "learning-loss-breach", "learning-advertising-overrun",
            "learning-net-error", "samples-below-minimum",
            "success-metric-reached", "no-stop-condition")
+
+# Exact metrics object emitted by decide().
+METRICS_FIELDS = ("margin_bps", "contribution_minor", "retention_bps",
+                  "cpa_minor", "success_metric", "success_threshold",
+                  "orders", "min_samples")
 
 _STOP_DISPOSITION = {
     "stop-loss": "stopped-loss",
@@ -71,7 +76,16 @@ def _decision(value):
             or any(not isinstance(reason, str) or reason not in REASONS for reason in reasons)
             or len(set(reasons)) != len(reasons)):
         raise ValueError("Invalid decision reasons")
-    if not isinstance(value["metrics"], dict):
+    metrics = value["metrics"]
+    if not isinstance(metrics, dict) or set(metrics) != set(METRICS_FIELDS):
+        raise ValueError("Invalid decision metrics")
+    for key in ("margin_bps", "retention_bps", "cpa_minor"):
+        if metrics[key] is not None and type(metrics[key]) is not int:
+            raise ValueError("Invalid decision metrics")
+    for key in ("contribution_minor", "success_threshold", "orders", "min_samples"):
+        if type(metrics[key]) is not int:
+            raise ValueError("Invalid decision metrics")
+    if metrics["success_metric"] not in METRICS or metrics["orders"] < 0 or metrics["min_samples"] < 1:
         raise ValueError("Invalid decision metrics")
     rollback = value["rollback_ref"]
     if value["decision"].startswith("stop"):
@@ -85,6 +99,23 @@ def _decision(value):
     if not any(reason in reasons for reason in required):
         raise ValueError("Decision and reasons are incoherent")
     if any(reason in reasons for reason in _FORBIDDEN_REASONS.get(value["decision"], ())):
+        raise ValueError("Decision and reasons are incoherent")
+    # Reason sets decide() can actually emit for each non-stop decision:
+    # anything else is a forged combination even if each reason exists.
+    exact = {
+        "continue": ["no-stop-condition"],
+        "success": ["success-metric-reached"],
+        "insufficient-data": ["samples-below-minimum"],
+    }
+    if value["decision"] in exact and reasons != exact[value["decision"]]:
+        raise ValueError("Decision and reasons are incoherent")
+    if value["decision"] == "review" and not all(reason.startswith("learning-") for reason in reasons):
+        raise ValueError("Decision and reasons are incoherent")
+    if value["decision"] == "stop-window" and any(
+            reason in reasons for reason in ("loss-cap-exceeded", "spend-cap-exceeded", "learning-loss-breach")):
+        raise ValueError("Decision and reasons are incoherent")
+    if value["decision"] == "stop-spend" and any(
+            reason in reasons for reason in ("loss-cap-exceeded", "learning-loss-breach")):
         raise ValueError("Decision and reasons are incoherent")
     return value
 

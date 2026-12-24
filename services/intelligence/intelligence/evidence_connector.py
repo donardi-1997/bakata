@@ -13,15 +13,21 @@ their consultation date; this module only validates declarations.
 import hashlib
 import json
 import re
+from datetime import datetime
 
 SCHEMA = "bakata-evidence-connector-v1"
 
+# Same vocabulary as the stage-3 manifest source catalog.
 SOURCE_KINDS = (
-    "google_trends",
-    "tiktok_creative_center",
+    "google_trends_ui",
+    "google_trends_rss",
     "meta_ads_library",
-    "mercado_libre_co",
-    "own_catalog",
+    "tiktok_creative_center",
+    "tiktok_discovery_api",
+    "mercado_libre_web",
+    "mercado_libre_api",
+    "stored_catalog",
+    "operator_review",
 )
 
 ACCESS_MODES = ("official_api", "official_public_feed", "manual_ui", "internal")
@@ -63,11 +69,13 @@ def _ref(value):
 
 
 def _date(value):
-    match = _DATE.fullmatch(value) if isinstance(value, str) else None
-    if match is None:
+    if not isinstance(value, str) or _DATE.fullmatch(value) is None:
         raise ValueError("Invalid date")
-    year, month, day = (int(part) for part in match.groups())
-    if month < 1 or month > 12 or day < 1 or day > 31:
+    try:
+        parsed = datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        raise ValueError("Invalid date") from None
+    if parsed.strftime("%Y-%m-%d") != value:
         raise ValueError("Invalid date")
     return value
 
@@ -100,6 +108,9 @@ def declare(entry, *, today):
     authorization_ref = entry["authorization_ref"]
     if authorization_ref is not None:
         _ref(authorization_ref)
+    if entry["authorization_state"] == "authorized" and authorization_ref is None:
+        # An authorized connector must name the authorization it relies on.
+        raise ValueError("Authorized connectors require an authorization reference")
     ttl = entry["ttl_seconds"]
     if type(ttl) is not int or not 0 <= ttl <= MAX_TTL_SECONDS:
         raise ValueError("Invalid TTL")

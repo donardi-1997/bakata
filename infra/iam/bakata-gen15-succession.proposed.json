@@ -1,0 +1,120 @@
+{
+  "schema": "bakata-gen15-succession-identity-v1",
+  "mode": "offline-candidate",
+  "activation": false,
+  "execution_authority": false,
+  "role_arn": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher",
+  "trust_policy": null,
+  "reuses": [
+    "BakataControlProductionDispatcher and its existing CompareAndSwapLatch, CreateDispatchHistory, ReadPinnedIntake and ReadDispatchCloseout statements",
+    "infra/iam/bakata-prod-dispatcher.proposed.json (unchanged; this file only narrows a session)",
+    "DispatchLatch.reserve() succession path (already implemented offline)"
+  ],
+  "identity_policy_additions": {
+    "Version": "2012-10-17",
+    "Statement": []
+  },
+  "session_contracts": {
+    "succession": {
+      "principal_arn": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher",
+      "action": "sts:AssumeRole",
+      "resource": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher",
+      "session_name_pattern": "bakata-gen15-succession-${successor_cid}",
+      "max_session_duration_seconds": 900,
+      "mfa_required": true,
+      "parameters": [
+        "predecessor_cid",
+        "successor_cid"
+      ],
+      "required_caller": "protected production run with separate owner deployment authorization; this session is never granted to the recovery adapter or the host",
+      "inline_policy_template": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "ReadPredecessorLatch",
+            "Effect": "Allow",
+            "Action": "s3:GetObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              }
+            }
+          },
+          {
+            "Sid": "ReadPredecessorCloseout",
+            "Effect": "Allow",
+            "Action": "s3:GetObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-closeout/${predecessor_cid}.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              }
+            }
+          },
+          {
+            "Sid": "ReadSuccessorIntake",
+            "Effect": "Allow",
+            "Action": "s3:GetObjectVersion",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/requests/${successor_cid}.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              }
+            }
+          },
+          {
+            "Sid": "CreateSuccessorHistory",
+            "Effect": "Allow",
+            "Action": "s3:PutObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-history/${successor_cid}.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007",
+                "s3:if-none-match": "*",
+                "s3:x-amz-server-side-encryption": "AES256"
+              }
+            }
+          },
+          {
+            "Sid": "CompareAndSwapPredecessorLatch",
+            "Effect": "Allow",
+            "Action": "s3:PutObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007",
+                "s3:x-amz-server-side-encryption": "AES256"
+              },
+              "Null": {
+                "s3:if-match": "false",
+                "s3:if-none-match": "true"
+              },
+              "StringNotEquals": {
+                "s3:if-match": "*"
+              }
+            }
+          }
+        ]
+      },
+      "trust_condition": {
+        "Bool": {
+          "aws:MultiFactorAuthPresent": "true"
+        }
+      },
+      "trust_condition_note": "MFA is required in the role trust itself; mfa_required metadata alone is not an IAM condition. A protected-job broker must additionally pin its workflow ref/environment."
+    }
+  },
+  "explicitly_absent": [
+    "s3:PutObject on observability/releases/ledger.jsonl",
+    "s3:GetObject on observability/releases/ledger.jsonl",
+    "s3:PutObject on observability/releases/production/receipts/*",
+    "s3:PutObject on any closeout key",
+    "s3:ListBucketVersions",
+    "s3:DeleteObject",
+    "s3:DeleteObjectVersion",
+    "ssm:*",
+    "the adapter or host identities in this session"
+  ],
+  "notes": "Offline proposal only; no policy is changed. The dispatcher identity already owns these statements. The session narrows them to one predecessor closeout and one successor request. The exact predecessor ETag is checked by the application and enforced by If-Match; a static policy cannot pin a dynamic ETag value, but it does require a non-wildcard If-Match and forbids If-None-Match on the latch write. The successor CAS consumes the request: a loser never retries with the old pins."
+}

@@ -285,7 +285,9 @@ def classify_ssm_invocation(observation, *, command_id):
 # owner_sub, credentials or raw logs.
 FOLLOW_SCHEMA = "bakata-control-follow-closeout-v1"
 FOLLOW_JOURNAL_SCHEMA = "bakata-control-operator-follow-journal-v1"
-DISPATCH_RECEIPT_SCHEMA = "bakata-control-dispatch-receipt-v1"
+DISPATCH_RECEIPT_SCHEMAS = ("bakata-control-dispatch-receipt-v1",
+                            "bakata-control-dispatch-receipt-v2")
+DISPATCH_RECEIPT_SCHEMA = DISPATCH_RECEIPT_SCHEMAS[-1]
 PROD_RECEIPT_SCHEMA = "bakata-control-prod-receipt-v1"
 FOLLOW_JOURNAL_FIELDS = frozenset((
     "schema", "phase", "resumable", "blocked_reason", "sha", "correlation_id",
@@ -753,7 +755,7 @@ def follow_and_closeout(*, pins, dispatch_receipt, journal_path,
                                  clean_pins["ci_run"], clean_pins["ci_attempt"],
                                  clean_pins["artifact_id"])
     if (type(dispatch_receipt) is not dict
-            or dispatch_receipt.get("schema") != DISPATCH_RECEIPT_SCHEMA
+            or dispatch_receipt.get("schema") not in DISPATCH_RECEIPT_SCHEMAS
             or dispatch_receipt.get("state") != "dispatched"
             or dispatch_receipt.get("deployment_verified") is not False
             or dispatch_receipt.get("sha") != clean_pins["sha"]

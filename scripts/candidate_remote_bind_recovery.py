@@ -12,6 +12,7 @@ import stat
 import tempfile
 
 import bakata_candidate_runtime_layer as runtime
+import bakata_prod_upstream as pins
 from bakata_release_mounts import _verify_tree
 from bpr_qa_artifact import canonical, read_verified
 
@@ -30,11 +31,12 @@ def recover(root, artifact, assets):
     artifact = Path(artifact).absolute()
     if artifact.is_symlink() or artifact.resolve(strict=True) != artifact:
         raise ValueError("unsafe artifact path")
-    _, files = read_verified(artifact, runtime.BPR, runtime.COMMIT)
+    _, files = read_verified(artifact, pins.RECOVERY_CANDIDATE[1],
+                             pins.RECOVERY_CANDIDATE[0])
     manifest_path = assets / "auxiliary-manifest.json"
     if manifest_path.is_symlink() or not manifest_path.is_file() or manifest_path.stat().st_size > 262144:
         raise ValueError("unsafe auxiliary manifest")
-    if hashlib.sha256(manifest_path.read_bytes()).hexdigest() != runtime.AUX:
+    if hashlib.sha256(manifest_path.read_bytes()).hexdigest() != pins.AUXILIARY_MANIFEST_SHA256:
         raise ValueError("auxiliary manifest mismatch")
     files = dict(files)
     for name, expected in runtime.FONTS.items():
@@ -48,7 +50,10 @@ def recover(root, artifact, assets):
         if target in files:
             raise ValueError("duplicate font")
         files[target] = raw
-    raw_manifest = canonical(runtime.manifest_for(files))
+    raw_manifest = canonical(runtime.manifest_for(
+        files, source_commit=pins.RECOVERY_CANDIDATE[0],
+        bpr_sha256=pins.RECOVERY_CANDIDATE[1],
+        auxiliary_sha256=pins.AUXILIARY_MANIFEST_SHA256))
     if hashlib.sha256(raw_manifest).hexdigest() != EXPECTED_RUNTIME:
         raise ValueError("runtime digest mismatch")
     payload = dict(files, **{"runtime-manifest.json": raw_manifest})

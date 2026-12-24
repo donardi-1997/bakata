@@ -51,6 +51,16 @@ final class VisibleCatalogQuality
             $seen[$row['identity']]=true;
             $v=json_decode($row['payload'],true,12,JSON_THROW_ON_ERROR);
             if (!is_array($v)) throw new \RuntimeException('Invalid payload');
+            // Rule A: media never enters the observation payload. Classify by the
+            // exact v1/v2 key set and reject anything else (a v3/images payload is
+            // never counted as v2).
+            $keys=array_keys($v);sort($keys);
+            $v1=['external_id','sku','title','display_price','suggested_price','display_stock','category','warehouse','store'];sort($v1);
+            $v2=array_merge($v1,['supplier_store_id']);sort($v2);
+            if ($keys!==$v1&&$keys!==$v2) throw new \RuntimeException('Invalid payload schema');
+            if ($keys===$v2&&(!is_string($v['supplier_store_id'])
+                ||preg_match('/\A[1-9][0-9]{0,9}\z/D',$v['supplier_store_id'])!==1))
+                throw new \RuntimeException('Invalid supplier store');
             foreach (['external_id','title','store','sku','category','warehouse'] as $k) {
                 if (!is_string($v[$k]??null)||strlen($v[$k])>2048) throw new \RuntimeException('Invalid field');
             }

@@ -68,6 +68,15 @@ class BprQaArtifactTests(unittest.TestCase):
                 self.assertEqual(archive.read(member), expected)
             bootstrap = archive.read("wp-content/plugins/bakata-core/bakata-core.php")
             self.assertIn(b"SessionCatalogRelease::register()", bootstrap)
+            for name in ("src/Commerce/bakata-private-dropi-media.php",
+                         "src/Commerce/bakata-private-dropi-media-admin.php",
+                         "assets/js/private-dropi-media.js"):
+                member = "wp-content/plugins/bakata-core/" + name
+                expected = subprocess.run(["git", "-C", str(root), "show", commit + ":" + member],
+                                          check=True, capture_output=True).stdout
+                self.assertEqual(archive.read(member), expected)
+                if name.endswith(".php"):
+                    self.assertIn(name.encode(), bootstrap)
             self.assertFalse(any("catalog-authorization" in name or "catalog-split-recovery" in name
                                  or "catalog-legacy-recovery" in name or "catalog-deferred-completion" in name
                                  for name in archive.namelist()))
