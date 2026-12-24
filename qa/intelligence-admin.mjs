@@ -655,18 +655,29 @@ try {
   await flowTool('toggle').click();
   await flowStatus('Activa');
   // Someone else changes it meanwhile: this screen can always stop it, but never turn on a drawing it does not show.
-  const other=await admin.newPage();
-  await other.goto(page.url());
-  await other.locator('.bk-wf-node__card',{hasText:'Responder'}).click();
-  await other.getByRole('textbox',{name:'Mensaje',exact:true}).fill('Texto de otra persona');
-  await other.locator('[data-wf-do="save"]').click();
-  await other.getByText('Todo guardado',{exact:true}).waitFor();
-  await other.close();
+  const changeElsewhere=async text=>{
+    const other=await admin.newPage();
+    await other.goto(page.url());
+    await other.locator('.bk-wf-node__card',{hasText:'Responder'}).click();
+    await other.getByRole('textbox',{name:'Mensaje',exact:true}).fill(text);
+    await other.locator('[data-wf-do="save"]').click();
+    await other.getByText('Todo guardado',{exact:true}).waitFor();
+    await other.close();
+  };
+  await changeElsewhere('Texto de otra persona');
   await flowTool('toggle').click();
   await flowStatus('En pausa');
   await flowTool('toggle').click();
   await page.getByRole('alert').filter({hasText:'Otra persona guardó cambios'}).waitFor();
   await flowStatus('En pausa');
+  // The same from a list that was open before the change: it opens the current drawing instead of turning it on.
+  const oldList=await admin.newPage();
+  await oldList.goto(flowsUrl);
+  await changeElsewhere('Otro cambio más');
+  await oldList.locator('.bk-wf-list > li').first().getByRole('button',{name:'Activar'}).click();
+  await oldList.getByRole('alert').filter({hasText:'otra persona cambió esta automatización'}).waitFor();
+  await oldList.locator('[data-wf-status]').getByText('En pausa',{exact:true}).waitFor();
+  await oldList.close();
   await page.screenshot({path:new URL('intelligence-automations-desktop.png',reports).pathname,fullPage:true});
   await page.setViewportSize({width:390,height:844});
   assert(await page.locator('.bk-wf').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'automation editor fits mobile');

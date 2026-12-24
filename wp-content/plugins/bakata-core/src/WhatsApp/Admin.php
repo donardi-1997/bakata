@@ -38,6 +38,7 @@ final class Admin
         'workflow_paused'=>['success','Automatización en pausa. Se cancelaron sus ejecuciones pendientes.'],
         'workflow_duplicated'=>['success','Copia creada. Está en pausa hasta que la actives.'],
         'workflow_incomplete'=>['error','Todavía no se puede activar: falta información.'],
+        'workflow_conflict'=>['error','No se activó: otra persona cambió esta automatización. Revísala y actívala desde aquí.'],
         'workflow_gone'=>['error','Esa automatización ya no existe.'],
     ];
 

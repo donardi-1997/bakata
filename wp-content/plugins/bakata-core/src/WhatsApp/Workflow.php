@@ -327,36 +327,70 @@ final class WorkflowStore
     { $row=$this->store->db->one('SELECT * FROM '.$this->t('workflows').' WHERE id=?',[$id]);return $row===null?null:self::decode($row); }
 
     /**
-     * Drafts may be incomplete. An active automation saved with problems is turned off instead of running broken.
-     * With $expected, the write itself requires that revision, so of two simultaneous saves only one is kept.
-     * @throws \DomainException conflict
+     * Runs $fn with the row held until it ends, so what was read is exactly what gets changed.
+     * @throws \DomainException gone, or conflict when the stored revision is not the $expected one
+     */
+    private function holding(int $id,?int $expected,callable $fn): array
+    {
+        return $this->store->db->transaction(function() use($id,$expected,$fn):array{
+            $row=$this->store->db->one('SELECT * FROM '.$this->t('workflows').' WHERE id=?'.($this->store->db->driver()==='mysql'?' FOR UPDATE':''),[$id]);
+            if($row===null)throw new \DomainException('gone');
+            if($expected!==null&&(int)$row['revision']!==$expected)throw new \DomainException('conflict');
+            return $fn(self::decode($row));
+        });
+    }
+
+    /** Name, trigger and drawing as they are stored. */
+    private function row(string $name,array $graph): array
+    {
+        $name=mb_substr(trim((string)preg_replace('/\s+/u',' ',strip_tags($name))),0,120)?:'Automatización sin nombre';
+        return ['name'=>$name,'trigger_type'=>WorkflowGraph::trigger($graph)['type']??'','graph'=>Store::json($graph),'updated_at'=>$this->store->clock->now()];
+    }
+
+    /**
+     * Creates one (null id) or writes over an existing one; see write().
+     * @throws \DomainException gone or conflict
      */
     public function save(?int $id,string $name,array $graph,string $actor,int $userId=0,?int $expected=null): int
     {
-        $graph=WorkflowGraph::sanitize($graph);$now=$this->store->clock->now();
-        $name=mb_substr(trim((string)preg_replace('/\s+/u',' ',strip_tags($name))),0,120)?:'Automatización sin nombre';
-        $row=['name'=>$name,'trigger_type'=>WorkflowGraph::trigger($graph)['type']??'','graph'=>Store::json($graph),'updated_at'=>$now];
-        $current=$id===null?null:$this->find($id);
-        if($current===null)$id=$this->store->db->insert('workflows',$row+['status'=>'inactive','revision'=>1,'created_by'=>$userId?:null,'created_at'=>$now]);
-        else{
-            if($current['status']==='active'&&WorkflowGraph::problems($graph)!==[])$row['status']='inactive';
-            $base=$expected??$current['revision'];
-            if($this->store->db->update('workflows',$row+['revision'=>$base+1],['id'=>$id,'revision'=>$base])!==1&&$expected!==null)throw new \DomainException('conflict');
-        }
+        if($id!==null)return $this->write($id,$name,$graph,$actor,$expected)['id'];
+        $graph=WorkflowGraph::sanitize($graph);$row=$this->row($name,$graph);
+        $id=$this->store->db->insert('workflows',$row+['status'=>'inactive','revision'=>1,'created_by'=>$userId?:null,'created_at'=>$row['updated_at']]);
         $this->store->audit($actor,'workflow.save','workflow',(string)$id,['steps'=>count($graph['nodes'])]);
-        return (int)$id;
+        return $id;
     }
 
-    /** @return list<array> problems that prevent it; empty when done */
-    public function setActive(int $id,bool $active,string $actor): array
+    /**
+     * Drafts may be incomplete. An active automation saved with problems is turned off instead of running broken.
+     * @return array the automation as this call left it, never a later write of someone else
+     * @throws \DomainException gone, or conflict when the stored revision is not the $expected one
+     */
+    public function write(int $id,string $name,array $graph,string $actor,?int $expected=null): array
     {
-        $workflow=$this->find($id);
-        if($workflow===null)return [['node'=>null,'field'=>null,'message'=>'La automatización ya no existe.']];
-        if($active&&($problems=WorkflowGraph::problems($workflow['graph']))!==[])return $problems;
-        $this->store->db->update('workflows',['status'=>$active?'active':'inactive','updated_at'=>$this->store->clock->now()],['id'=>$id]);
-        if(!$active)$this->cancelPending($id,'paused');
-        $this->store->audit($actor,$active?'workflow.activate':'workflow.pause','workflow',(string)$id);
-        return [];
+        $graph=WorkflowGraph::sanitize($graph);
+        return $this->holding($id,$expected,function(array $current) use($id,$name,$graph,$actor):array{
+            $row=$this->row($name,$graph)+['revision'=>$current['revision']+1];
+            if($current['status']==='active'&&WorkflowGraph::problems($graph)!==[])$row['status']='inactive';
+            $this->store->db->update('workflows',$row,['id'=>$id]);
+            $this->store->audit($actor,'workflow.save','workflow',(string)$id,['steps'=>count($graph['nodes'])]);
+            return ['graph'=>$graph]+$row+$current;
+        });
+    }
+
+    /**
+     * Turning on takes the revision that was reviewed; turning off never needs one.
+     * @return list<array> problems that prevent it; empty when done
+     * @throws \DomainException gone, or conflict when the stored revision is not the $expected one
+     */
+    public function setActive(int $id,bool $active,string $actor,?int $expected=null): array
+    {
+        return $this->holding($id,$expected,function(array $workflow) use($id,$active,$actor):array{
+            if($active&&($problems=WorkflowGraph::problems($workflow['graph']))!==[])return $problems;
+            $this->store->db->update('workflows',['status'=>$active?'active':'inactive','updated_at'=>$this->store->clock->now()],['id'=>$id]);
+            if(!$active)$this->cancelPending($id,'paused');
+            $this->store->audit($actor,$active?'workflow.activate':'workflow.pause','workflow',(string)$id);
+            return [];
+        });
     }
 
     public function delete(int $id,string $actor): bool

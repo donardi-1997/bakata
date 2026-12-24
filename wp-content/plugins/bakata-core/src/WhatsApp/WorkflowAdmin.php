@@ -38,9 +38,9 @@ final class WorkflowAdmin
 
     // ---------------------------------------------------------------- List and recipes
 
-    private static function button(string $operation,int $id,string $label,string $icon,string $confirm='',string $class='button'): string
+    private static function button(string $operation,int $id,string $label,string $icon,string $confirm='',string $class='button',array $extra=[]): string
     {
-        return AdminViews::form('workflow',['operation'=>$operation,'workflow_id'=>$id],'',$confirm!==''?' data-wa-confirm="'.esc_attr($confirm).'"':'').'<button type="submit" class="'.esc_attr($class).'">'.AdminViews::icon($icon).'<span>'.esc_html($label).'</span></button></form>';
+        return AdminViews::form('workflow',['operation'=>$operation,'workflow_id'=>$id]+$extra,'',$confirm!==''?' data-wa-confirm="'.esc_attr($confirm).'"':'').'<button type="submit" class="'.esc_attr($class).'">'.AdminViews::icon($icon).'<span>'.esc_html($label).'</span></button></form>';
     }
 
     /** @param list<array> $all */
@@ -61,7 +61,7 @@ final class WorkflowAdmin
                 .'<p>'.esc_html($trigger===null?'Sin disparador todavía':WorkflowGraph::describe($trigger)).'</p><p class="bk-wa-note">'.esc_html($last.($week!==''?' · '.$week:'')).'</p></div>'
                 .AdminCharts::badge($active?'Activa':($missing!==[]?'Incompleta':'En pausa'),$active?'success':($missing!==[]?'warning':'muted'))
                 .'<div class="bk-wa-actions"><a class="button" href="'.esc_url(self::url($id)).'">'.AdminViews::icon('split').'<span>Abrir</span></a>'
-                .($active?self::button('pause',$id,'Pausar','pause'):self::button('activate',$id,'Activar','play'))
+                .($active?self::button('pause',$id,'Pausar','pause'):self::button('activate',$id,'Activar','play','','button',['revision'=>$row['revision']]))
                 .self::button('duplicate',$id,'Duplicar','copy').self::button('delete',$id,'Eliminar','trash','¿Eliminar «'.$row['name'].'»? También se cancelan sus ejecuciones pendientes.','button bk-wa-delete').'</div></li>';
         }
         return $out.'</ul></section>';
@@ -87,7 +87,7 @@ final class WorkflowAdmin
     private static function editor(Store $store,array $workflow): string
     {
         $id=(int)$workflow['id'];$users=[];foreach(AdminViews::operators() as $user=>$name)$users[]=['id'=>$user,'name'=>$name];
-        $notice=trim(strip_tags(Admin::notice(['workflow_duplicated','workflow_incomplete'])));
+        $notice=trim(strip_tags(Admin::notice(['workflow_duplicated','workflow_incomplete','workflow_conflict'])));
         $data=['id'=>$id,'notice'=>$notice,'insist'=>($_GET['bcc_notice']??'')==='workflow_incomplete','revision'=>$workflow['revision'],'status'=>$workflow['status'],'graph'=>$workflow['graph'],'problems'=>WorkflowGraph::problems($workflow['graph']),'types'=>WorkflowCatalog::types(),'variables'=>WorkflowCatalog::variables(),
             'modes'=>WorkflowCatalog::MODES,'plainChecks'=>WorkflowCatalog::PLAIN_CHECKS,'users'=>$users,'templates'=>self::templates($store),'tags'=>self::tags($store),'maxNodes'=>WorkflowGraph::MAX_NODES,'maxText'=>Operator::MAX_TEXT,
             'ajax'=>admin_url('admin-ajax.php'),'nonce'=>wp_create_nonce('bcc_workflow'),'list'=>self::url()];
@@ -148,9 +148,13 @@ final class WorkflowAdmin
         if($operation==='duplicate')Admin::back('workflow_duplicated',$list+['automatizacion'=>$workflows->save(null,mb_substr($current['name'],0,112).' (copia)',$current['graph'],Admin::actor(),$user)]);
         if($operation==='delete'){$workflows->delete($id,Admin::actor());Admin::back('workflow_deleted',$list);}
         // An incomplete automation is not turned on: its editor opens and says what is missing.
-        if($operation==='activate'){if($workflows->setActive($id,true,Admin::actor())===[])Admin::back('workflow_activated',$list);Admin::back('workflow_incomplete',$list+['automatizacion'=>$id]);}
-        if($operation==='pause'){$workflows->setActive($id,false,Admin::actor());Admin::back('workflow_paused',$list);}
-        Admin::back('',$list);
+        // One that changed since the list was printed is not turned on either: it opens as it is now.
+        try{
+            if($operation==='activate')$code=$workflows->setActive($id,true,Admin::actor(),absint(self::post('revision')))===[]?'workflow_activated':'workflow_incomplete';
+            elseif($operation==='pause'){$workflows->setActive($id,false,Admin::actor());$code='workflow_paused';}
+            else $code='';
+        }catch(\DomainException $e){$code='workflow_'.$e->getMessage();}
+        Admin::back($code,in_array($code,['workflow_incomplete','workflow_conflict'],true)?$list+['automatizacion'=>$id]:$list);
     }
 
     private static function state(array $workflow): array
@@ -178,21 +182,23 @@ final class WorkflowAdmin
             $sample=json_decode($input['sample'],true,4);
             return [200,['steps'=>Runtime::workflows($store,$store->config,new Policy($store,$store->config,$store->clock))->simulate($graph,is_array($sample)?$sample:[])]];
         }
-        $current=$workflows->find($id);
-        if($current===null)return [410,['message'=>'Esta automatización ya no existe.']];
+        $current=$workflows->find($id);$gone=[410,['message'=>'Esta automatización ya no existe.']];
+        if($current===null)return $gone;
         if($operation==='runs')return [200,['runs'=>self::runs($store,$workflows->runs($id),$current)]];
         // Saving and turning on act on the drawing the operator sees. Pausing is always allowed: it only stops.
-        $conflict=[409,['message'=>'Otra persona guardó cambios en esta automatización. Recarga la página para verlos antes de seguir.']];
-        if(in_array($operation,['save','activate'],true)&&(int)$input['revision']!==$current['revision'])return $conflict;
-        if($operation==='save'){
-            try{$workflows->save($id,$input['name'],$graph,$actor,0,$current['revision']);}catch(\DomainException){return $conflict;}
-            $after=$workflows->find($id);
-            return [200,self::state($after)+['turnedOff'=>$current['status']==='active'&&$after['status']!=='active']];
+        $seen=(int)$input['revision'];
+        try{
+            if($operation==='save'){
+                $after=$workflows->write($id,$input['name'],$graph,$actor,$seen);
+                return [200,self::state($after)+['turnedOff'=>$current['status']==='active'&&$after['status']!=='active']];
+            }
+            if($operation!=='activate'&&$operation!=='pause')return [400,['message'=>'Acción desconocida.']];
+            $workflows->setActive($id,$operation==='activate',$actor,$operation==='activate'?$seen:null);
+        }catch(\DomainException $e){
+            return $e->getMessage()==='gone'?$gone:[409,['message'=>'Otra persona guardó cambios en esta automatización. Recarga la página para verlos antes de seguir.']];
         }
-        if($operation==='activate'||$operation==='pause'){
-            $workflows->setActive($id,$operation==='activate',$actor);return [200,self::state($workflows->find($id))];
-        }
-        return [400,['message'=>'Acción desconocida.']];
+        $after=$workflows->find($id);
+        return $after===null?$gone:[200,['revision'=>$seen]+self::state($after)];
     }
 
     /** @param list<array> $runs @return list<array> readable runs; ids and codes stay on the server */

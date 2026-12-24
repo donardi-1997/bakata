@@ -51,6 +51,20 @@ $version=$workflows->find($shared)['revision'];$workflows->save($shared,'Primera
 try{$workflows->save($shared,'Segunda',$recipes['reclamo']['graph'],'t',0,$version);}catch(\DomainException $e){$lost=$e->getMessage();}
 wa($lost==='conflict'&&$workflows->find($shared)['name']==='Primera'&&$workflows->find($shared)['revision']===$version+1,'a simultaneous save is refused, not lost in silence');
 
+// The version is required by the write itself, not only by an earlier look: turning on a changed drawing fails too.
+$stale=$workflows->find($shared)['revision']-1;$lost='';try{$workflows->setActive($shared,true,'t',$stale);}catch(\DomainException $e){$lost=$e->getMessage();}
+wa($lost==='conflict'&&$workflows->find($shared)['status']==='inactive','turning on requires the revision when it is written');
+wa($workflows->setActive($shared,true,'t',$stale+1)===[]&&$workflows->setActive($shared,false,'t')===[],'with the current one it works, and stopping needs none');
+$mine=$workflows->write($shared,'Primera',$recipes['horario']['graph'],'t',$stale+1);wa($mine['revision']===$stale+2&&$mine['graph']===$recipes['horario']['graph'],'a save answers with what it wrote');
+
+// Saving what someone else has just deleted says so; it never comes back as a new one.
+$gone=$workflows->save(null,'Efímera',$recipes['horario']['graph'],'t');$workflows->delete($gone,'t');$total=count($workflows->all());$lost='';
+try{$workflows->save($gone,'Efímera',$recipes['horario']['graph'],'t',0,1);}catch(\DomainException $e){$lost=$e->getMessage();}
+wa($lost==='gone'&&count($workflows->all())===$total&&$ask('save',$gone,1,$recipes['horario']['graph'])[0]===410&&$ask('activate',$gone,1)[0]===410,'a deleted automation stays deleted');
+
+// The list sends the version it shows, so its button cannot turn on something else either.
+wa(preg_match('/name="operation" value="activate"\/><input type="hidden" name="workflow_id" value="'.$shared.'"\/><input type="hidden" name="revision" value="'.$mine['revision'].'"/',$view())===1,'the list button carries the revision on screen');
+
 // A past run is read with the drawing of today, so it says when that drawing has changed since.
 $client=$store->contact('CO.run',null,'Laura');$chat=$store->conversation((int)$client['id']);$workflows->start($workflows->find($shared),'e1',(int)$client['id'],(int)$chat['id']);
 $run=static fn():array=>$ask('runs',$shared,0)[1]['runs'][0];wa($run()['who']==='Laura'&&$run()['edited']===false,'a run of the current drawing');

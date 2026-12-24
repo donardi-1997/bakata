@@ -136,6 +136,8 @@
   }
 
   function changed(refreshPanel = false) {
+    // The picker closes when the line or the step it was going to use is no longer there.
+    if (mode === 'pick' && pick && ((pick.edge && !graph.edges.some((edge) => edgeKey(edge) === pick.edge)) || (pick.from && !step(pick.from)))) { pick = null; mode = ''; refreshPanel = true; }
     clearMarks();
     draw();
     if (refreshPanel || mode === 'test') drawPanel(true); // a result about the previous drawing goes away
