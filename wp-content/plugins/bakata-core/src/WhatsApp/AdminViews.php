@@ -59,11 +59,11 @@ final class AdminViews
 
     // ---------------------------------------------------------------- Chats
 
-    /** @param array{segment:string,status:string,mode:string,tag:string,q:string,n:int} $filters */
+    /** @param array{segment:string,status:string,mode:string,tag:string,q:string,n:int,desde:string} $filters */
     public static function inbox(Store $store,Config $config,array $filters,int $chatId,int $userId,?int $before): string
     {
         $inbox=new Inbox($store);$p=Presenter::fromConfig($config,$store->clock->now());$operators=self::operators();
-        $counts=$inbox->counts($userId);$list=$inbox->rows($filters,$userId,$filters['n']?:Inbox::PAGE);
+        $counts=$inbox->counts($userId);$list=$inbox->rows($filters,$userId,$filters['n']?:Inbox::PAGE,$filters['desde']?:null);
         $rows=self::rows($list,$filters,$chatId,$p,$operators,$counts['all']>0);
         $chat=$chatId>0?self::chat($store,$config,$chatId,$filters,$before):self::welcome($counts,$inbox->mostUrgent(),$filters);
         return '<div class="bk-wa-inbox bk-bcc-workspace'.($chatId>0?' has-detail':'').'" data-wa-inbox data-ajax="'.esc_url(admin_url('admin-ajax.php')).'" data-nonce="'.esc_attr(function_exists('wp_create_nonce')?wp_create_nonce('bcc_live'):'').'" data-chat="'.$chatId.'"'
@@ -109,8 +109,10 @@ final class AdminViews
             return $filtered!==[]&&$any?self::blank('search','Ningún chat coincide','Prueba con otra palabra o quita los filtros.','<a class="button" href="'.esc_url(self::url()).'">Ver todos los chats</a>')
                 :self::blank('inbox','Todavía no hay chats','Cuando un cliente escriba a tu WhatsApp, aparecerá aquí.','<a class="button" href="'.esc_url(self::url(['view'=>'estado'])).'">Revisar la conexión</a>');
         }
-        $out='';foreach($list['rows'] as $row)$out.=self::row($row,$filters,$chatId,$p,$operators);
-        return $out.($list['more']?'<a class="bk-wa-more button" href="'.esc_url(self::url(['n'=>($filters['n']?:Inbox::PAGE)+Inbox::PAGE,'conversation_id'=>$chatId]+$filters)).'">Ver más chats</a>':'');
+        $go=static fn(array $to,string $label):string=>'<a class="bk-wa-more button" href="'.esc_url(self::url($to+['conversation_id'=>$chatId]+$filters)).'">'.esc_html($label).'</a>';$shown=$filters['n']?:Inbox::PAGE;
+        $out=$filters['desde']!==''?$go(['desde'=>'','n'=>0],'Volver a los más recientes'):'';
+        foreach($list['rows'] as $row)$out.=self::row($row,$filters,$chatId,$p,$operators);
+        return $out.($list['more']?($shown<Inbox::LONGEST?$go(['n'=>$shown+Inbox::PAGE],'Ver más chats'):$go(['desde'=>(string)$list['next'],'n'=>0],'Ver chats anteriores')):'');
     }
 
     private static function row(array $row,array $filters,int $chatId,Presenter $p,array $operators): string

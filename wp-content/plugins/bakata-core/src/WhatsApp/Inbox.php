@@ -6,6 +6,8 @@ namespace Bakata\Core\WhatsApp;
 final class Inbox
 {
     public const PAGE=50;
+    /** The list on screen grows up to here; from there on it goes page by page. */
+    public const LONGEST=200;
     public const SEGMENTS=['waiting','unread','mine','ai'];
 
     public function __construct(private Store $store) {}
@@ -21,9 +23,16 @@ final class Inbox
             // A draft is not an answer, and neither is a message that was blocked or failed.
             ." AND NOT EXISTS(SELECT 1 FROM $messages r LEFT JOIN $outbox o ON o.id=r.outbox_id WHERE r.conversation_id=c.id AND r.direction='out' AND r.id>i.id"
             ." AND r.status<>'suggested' AND COALESCE(o.status,r.status) NOT IN $dead)"
-            // Auto-replies keep their message as a draft: the outbox row says whether it was really queued.
-            ." AND NOT EXISTS(SELECT 1 FROM $outbox a WHERE a.contact_id=c.contact_id AND a.conversation_id=c.id AND a.source='agent' AND a.created_at>=i.created_at AND a.status NOT IN $dead))";
+            // Auto-replies keep their message as a draft: the queue row with the same receipt says whether it really left.
+            ." AND NOT EXISTS(SELECT 1 FROM $messages r JOIN $outbox a ON a.intent_key=".self::receiptSql($db,'r')." WHERE r.conversation_id=c.id AND r.direction='out' AND r.id>i.id AND r.status='suggested' AND a.status NOT IN $dead))";
     }
+
+    /** Key in the queue of the automatic answer kept as this draft. */
+    private static function receiptSql(Db $db,string $message): string
+    { return $db->driver()==='mysql'?"CONCAT('reply:',SUBSTR($message.wamid,11))":"'reply:'||SUBSTR($message.wamid,11)"; }
+
+    /** Text as it is, for LIKE with ESCAPE '!'. */
+    private static function literal(string $text): string { return strtr($text,['!'=>'!!','%'=>'!%','_'=>'!_']); }
 
     /** Quick filters of the open chats. @return array{all:int,waiting:int,unread:int,mine:int,ai:int} */
     public function counts(int $userId): array
@@ -49,10 +58,10 @@ final class Inbox
         if($f['segment']==='unread')$where[]='c.unread>0';
         if($f['segment']==='ai')$where[]="c.mode='ai'";
         if($f['segment']==='mine'){$where[]='c.assigned_to=?';$params[]=$userId;}
-        if($f['tag']!==''){$where[]='(ct.tags=? OR ct.tags LIKE ? OR ct.tags LIKE ? OR ct.tags LIKE ?)';array_push($params,$f['tag'],$f['tag'].',%','%,'.$f['tag'],'%,'.$f['tag'].',%');}
+        if($f['tag']!==''){$tag=self::literal($f['tag']);$where[]="(ct.tags=? OR ct.tags LIKE ? ESCAPE '!' OR ct.tags LIKE ? ESCAPE '!' OR ct.tags LIKE ? ESCAPE '!')";array_push($params,$f['tag'],$tag.',%','%,'.$tag,'%,'.$tag.',%');}
         if($f['q']!==''){
-            $like='%'.$f['q'].'%';array_push($params,$like,$like,$like,$like,$like);
-            $clause='c.last_preview LIKE ? OR ct.name LIKE ? OR ct.username LIKE ? OR ct.tags LIKE ? OR ct.phone_last4 LIKE ?';
+            $like='%'.self::literal($f['q']).'%';array_push($params,$like,$like,$like,$like,$like);
+            $clause=implode(' OR ',array_map(static fn(string $c):string=>"$c LIKE ? ESCAPE '!'",['c.last_preview','ct.name','ct.username','ct.tags','ct.phone_last4']));
             if(ctype_digit($f['q'])){$clause.=' OR c.id=?';$params[]=(int)$f['q'];}
             $where[]="($clause)";
         }
@@ -62,22 +71,23 @@ final class Inbox
         $more=count($rows)>$limit;$rows=array_slice($rows,0,$limit);$last=end($rows);
         $latest=$this->latest(array_map(static fn(array $r):int=>(int)$r['id'],$rows));
         return ['rows'=>array_map(static function(array $row) use($latest):array{
-            $message=$latest[(int)$row['id']]['sent']??null;$draft=$latest[(int)$row['id']]['draft']??null;
             // A draft that auto-reply really queued counts as a message; a plain draft is only announced.
-            if($draft!==null&&$draft['delivery']['state']!=='draft'&&(int)$draft['id']>(int)($message['id']??0))[$message,$draft]=[$draft,null];
+            ['sent'=>$message,'auto'=>$auto,'draft'=>$draft]=($latest[(int)$row['id']]??[])+['sent'=>null,'auto'=>null,'draft'=>null];
+            if($auto!==null&&(int)$auto['id']>(int)($message['id']??0))$message=$auto;
             $row['waiting']=(int)$row['waiting']===1;$row['preview']=$message;
-            $row['draft']=$draft!==null&&$draft['delivery']['state']==='draft'&&(int)$draft['id']>(int)($message['id']??0);
+            $row['draft']=$draft!==null&&(int)$draft['id']>(int)($message['id']??0);
             return $row;
         },$rows),'more'=>$more,'next'=>$more?(int)$last['last_message_at'].'-'.(int)$last['id']:null];
     }
 
-    /** Last message and last draft of each chat. @param list<int> $ids */
+    /** Last message, last automatic answer that was queued and last plain draft of each chat. @param list<int> $ids */
     private function latest(array $ids): array
     {
         if($ids===[])return [];
         $out=[];$marks=implode(',',array_fill(0,count($ids),'?'));
-        foreach(['sent'=>'<>','draft'=>'='] as $key=>$operator){
-            $rows=$this->store->db->all($this->messageSql().' WHERE m.id IN (SELECT MAX(x.id) FROM '.$this->t('messages')." x WHERE x.conversation_id IN ($marks) AND x.status$operator'suggested' GROUP BY x.conversation_id)",$ids);
+        $queued='EXISTS(SELECT 1 FROM '.$this->t('outbox').' a WHERE a.intent_key='.self::receiptSql($this->store->db,'x').')';
+        foreach(['sent'=>"x.status<>'suggested'",'auto'=>"x.status='suggested' AND $queued",'draft'=>"x.status='suggested' AND NOT $queued"] as $key=>$kind){
+            $rows=$this->store->db->all($this->messageSql().' WHERE m.id IN (SELECT MAX(x.id) FROM '.$this->t('messages')." x WHERE x.conversation_id IN ($marks) AND $kind GROUP BY x.conversation_id)",$ids);
             foreach($this->resolve($rows) as $row)$out[(int)$row['conversation_id']][$key]=$row;
         }
         return $out;
@@ -116,10 +126,11 @@ final class Inbox
         return ['messages'=>$this->resolve(array_reverse(array_slice($rows,0,$limit))),'older'=>$older];
     }
 
-    /** Messages up to the last one the operator saw are read; what arrived meanwhile stays unread. */
+    /** Messages up to the last one the operator saw are read; what arrived meanwhile stays unread, and a late notice takes nothing back. */
     public function markRead(int $conversationId,int $lastSeenId): void
     {
-        $this->store->db->exec('UPDATE '.$this->t('conversations').' SET unread=(SELECT COUNT(*) FROM '.$this->t('messages').' m WHERE m.conversation_id=? AND m.direction=? AND m.id>?) WHERE id=?',[$conversationId,'in',$lastSeenId,$conversationId]);
+        $left='(SELECT COUNT(*) FROM '.$this->t('messages').' m WHERE m.conversation_id=? AND m.direction=? AND m.id>?)';$at=[$conversationId,'in',$lastSeenId];
+        $this->store->db->exec('UPDATE '.$this->t('conversations').' SET unread='.$left.' WHERE id=? AND unread>'.$left,[...$at,$conversationId,...$at]);
     }
 
     /** The waiting chat whose 24 h window closes first; otherwise the latest waiting one. */

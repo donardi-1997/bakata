@@ -95,12 +95,13 @@ final class Admin
         return '<div class="notice notice-'.esc_attr($tone).' inline" role="'.($tone==='success'?'status':'alert').'" data-wa-notice="'.esc_attr($code).'"><p>'.esc_html($text).'</p></div>';
     }
 
-    /** @return array{segment:string,status:string,mode:string,tag:string,q:string,n:int} */
+    /** @return array{segment:string,status:string,mode:string,tag:string,q:string,n:int,desde:string} */
     public static function filters(array $source): array
     {
         $text=static fn(string $key):string=>isset($source[$key])&&is_string($source[$key])?$source[$key]:'';$one=static fn(string $key,array $allowed):string=>in_array($text($key),$allowed,true)?$text($key):'';
         return ['segment'=>$one('segment',Inbox::SEGMENTS),'status'=>$one('status',['open','closed']),'mode'=>$one('mode',['ai','human','paused']),
-            'tag'=>Tags::normalize($text('tag'))[0]??'','q'=>mb_substr(trim(sanitize_text_field(wp_unslash($text('q')))),0,80),'n'=>max(0,min(1000,(int)$text('n')))];
+            'tag'=>Tags::normalize($text('tag'))[0]??'','q'=>mb_substr(trim(sanitize_text_field(wp_unslash($text('q')))),0,80),'n'=>max(0,min(Inbox::LONGEST,(int)$text('n'))),
+            'desde'=>preg_match('/\A\d{1,12}-\d{1,12}\z/',$text('desde'))===1?$text('desde'):''];
     }
 
     private static function view(): string
@@ -231,7 +232,7 @@ final class Admin
     {
         self::beginAjax();$store=self::store();$config=$store->config;parse_str(self::post('query'),$query);$filters=self::filters($query);$chatId=absint(self::post('chat'));$user=get_current_user_id();
         $inbox=new Inbox($store);$p=Presenter::fromConfig($config,$store->clock->now());$counts=$inbox->counts($user);$data=['counts'=>$counts];
-        $rows=AdminViews::rows($inbox->rows($filters,$user,$filters['n']?:Inbox::PAGE),$filters,$chatId,$p,AdminViews::operators(),$counts['all']>0);
+        $rows=AdminViews::rows($inbox->rows($filters,$user,$filters['n']?:Inbox::PAGE,$filters['desde']?:null),$filters,$chatId,$p,AdminViews::operators(),$counts['all']>0);
         if(md5($rows)!==self::post('rows_sig'))$data+=['rows'=>$rows,'rowsSig'=>md5($rows)];
         if($chatId>0){
             $conversation=$store->conversationById($chatId);$contact=$conversation===null?null:$store->contactById((int)$conversation['contact_id']);

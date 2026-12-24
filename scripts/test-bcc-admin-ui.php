@@ -63,7 +63,14 @@ ok(str_contains($inbox,'aria-current="page"')&&str_contains($inbox,'Por responde
 ok(str_contains(AdminViews::inbox($store,$cfg,Admin::filters(['q'=>'nadie']),0,7,null),'Ningún chat coincide'),'an empty search explains itself');
 $narrow=AdminViews::inbox($store,$cfg,Admin::filters(['mode'=>'human','q'=>'laura']),0,7,null);
 ok(str_contains($narrow,'Mostrando: «laura», los atiende una persona')&&str_contains($narrow,'mode=human&amp;q=laura')||str_contains($narrow,'mode=human&q=laura'),'active filters are named and kept in every row link');
-ok(Admin::filters(['segment'=>'x','status'=>'drop','mode'=>'root','tag'=>'Garantía <b>','q'=>['a'],'n'=>'99999'])===['segment'=>'','status'=>'','mode'=>'','tag'=>'garantia-b','q'=>'','n'=>1000],'filters accept only known values');
+ok(Admin::filters(['segment'=>'x','status'=>'drop','mode'=>'root','tag'=>'Garantía <b>','q'=>['a'],'n'=>'99999'])===['segment'=>'','status'=>'','mode'=>'','tag'=>'garantia-b','q'=>'','n'=>200,'desde'=>''],'filters accept only known values');
+ok(Admin::filters(['desde'=>'1700000000-15'])['desde']==='1700000000-15'&&Admin::filters(['desde'=>'15 OR 1=1'])['desde']==='','so does the place where a page begins');
+
+// Every chat can be reached: the list grows up to 200 and then goes on page by page, with a way back.
+$long=['rows'=>[],'more'=>true,'next'=>'1700000000-15'];$one=(new Bakata\Core\WhatsApp\Inbox($store))->rows($none,7);$long['rows']=$one['rows'];$page=static fn(array $f,array $list):string=>AdminViews::rows($list,Admin::filters($f),0,Bakata\Core\WhatsApp\Presenter::fromConfig($cfg,$now),[],true);
+ok(str_contains($page([],$long),'n=100')&&!str_contains($page([],$long),'desde='),'it grows first');
+ok(str_contains($page(['n'=>'200','q'=>'ana'],$long),'desde=1700000000-15')&&str_contains($page(['n'=>'200','q'=>'ana'],$long),'q=ana')&&str_contains($page(['n'=>'200'],$long),'Ver chats anteriores'),'then it goes on from the last one, with the same filters');
+ok(str_contains($page(['desde'=>'1700000000-15'],['more'=>false,'next'=>null]+$long),'Volver a los más recientes')&&!str_contains($page([],['more'=>false,'next'=>null]+$long),'bk-wa-more'),'and there is a way back');
 
 // A closed chat takes no reply, not even from a tab that was left open.
 $queued=static fn():int=>(int)$db->one('SELECT COUNT(*) n FROM '.$db->table('outbox'))['n'];

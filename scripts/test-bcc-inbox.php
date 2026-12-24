@@ -55,6 +55,17 @@ $last=$in($a,'segunda');$new=$in($a,'tercera');ib((int)$store->conversationById(
 $inbox->markRead((int)$a['id'],$last);ib((int)$store->conversationById((int)$a['id'])['unread']===1,'the message that arrived meanwhile stays unread');
 $inbox->markRead((int)$a['id'],$new);ib((int)$store->conversationById((int)$a['id'])['unread']===0,'all read');
 
+$inbox->markRead((int)$a['id'],$last);ib((int)$store->conversationById((int)$a['id'])['unread']===0,'a late notice from another tab does not make it unread again');
+
+// An automatic answer belongs to the message it answered, however close the next one is; a newer draft does not hide it in the list.
+$f=$chat('fast','Fabio');$in($f,'¿Precio?');$draft($f,'Cuesta 90 mil','delivered');ib(!in_array('Fabio',$names(['segment'=>'waiting']),true),'answered by the AI');
+$in($f,'¿Y el envío?');ib(in_array('Fabio',$names(['segment'=>'waiting']),true),'a new message in the same second waits for its answer');
+$draft($f,'El envío es gratis');$row=array_values(array_filter($inbox->rows([],7)['rows'],static fn(array $r):bool=>$r['name']==='Fabio'))[0];ib($row['preview']['body']==='¿Y el envío?'&&$row['draft']===true,'preview and draft');
+$in($f,'Listo');$draft($f,'¡Gracias!','read');$draft($f,'¿Algo más?');$row=array_values(array_filter($inbox->rows([],7)['rows'],static fn(array $r):bool=>$r['name']==='Fabio'))[0];ib($row['preview']['body']==='¡Gracias!'&&$row['draft']===true,'the last answer that really left is the preview: '.$row['preview']['body']);
+// Signs that mean something in SQL mean themselves in a search.
+foreach(['Uno'=>'a_b','Dos'=>'axb,vip'] as $name=>$tags){$t=$chat('t'.$name,$name);$db->update('contacts',['tags'=>$tags],['id'=>(int)$t['contact_id']]);}
+ib($names(['tag'=>'a_b'])===['Uno']&&$names(['q'=>'a_b'])===['Uno']&&$names(['q'=>'%'])===[],'a tag matches only itself');
+
 // The thread resolves every state and can load older messages.
 $thread=$inbox->thread((int)$a['id']);ib(array_map(static fn(array $m):?string=>$m['delivery']['state']??null,$thread['messages'])===[null,'draft',null,null]&&$thread['older']===false,'thread states');
 $short=$inbox->thread((int)$a['id'],2);ib(count($short['messages'])===2&&$short['older']===true&&$short['messages'][1]['body']==='tercera','latest messages first loaded');
