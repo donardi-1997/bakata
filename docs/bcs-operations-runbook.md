@@ -6,8 +6,9 @@ al plano asíncrono AWS opcional (`infra/bcs/`). No sustituye el plan GO/NO-GO
 
 ## 1. Estado y salud
 
-- Bandeja y estado: WordPress Admin → Intelligence → **BCC WhatsApp**
-  (`bakata-bcc-inbox`, capability `manage_woocommerce`).
+- Panel: WordPress Admin → Bakatá Intelligence → **Conversaciones**
+  (`bakata-bcc-inbox`, capability `manage_woocommerce`). Secciones: Chats,
+  Automatizaciones, Respuestas frecuentes, Plantillas, Estado y conexión y Ajustes.
 - Salud agregada: `Runtime::health()` reporta inbox muerto, outbox
   fallido/ambiguo y breaker. Una alarma se dispara con
   `bakata_bcc_alert` cuando `ok=false`.
@@ -26,9 +27,11 @@ SELECT k, n, expires_at FROM wp_bakata_bcc_counters;
 
 | Acción | Mecanismo |
 |---|---|
-| Pausar una conversación | Admin → conversación → Modo `paused` |
-| Tomar control humano | Modo `human` o «Tomar chat»; asigna operador |
-| Devolver a IA | Modo `ai` (sujeto a políticas) |
+| Pausar una conversación | Chats → abrir el chat → «Pausar» (modo `paused`) |
+| Tomar control humano | «Tomar chat» (modo `human`); asigna a quien lo toma. «A cargo de» lo asigna a otra persona |
+| Devolver a IA | «Devolver a la IA» (modo `ai`, sujeto a políticas) |
+| Cerrar un chat | «Cerrar chat»; si el cliente vuelve a escribir se abre uno nuevo |
+| Pausar una automatización | Automatizaciones → «Pausar»; cancela sus ejecuciones pendientes |
 | Apagado de emergencia | `BAKATA_BCC_KILL_SWITCH=true` en `wp-config` u opción `bakata_bcc_kill_switch=1` |
 | Desactivar envío | `live_send=false` |
 | Desactivar campañas | `campaigns=false` |
@@ -41,6 +44,20 @@ un operador puede revisarlas antes de que exista cualquier envío.
 
 El kill switch gana sobre todas las banderas. Verificar el estado en la
 pantalla de configuración después de cambiarlo.
+
+## 2b. Automatizaciones
+
+- Se dibujan en Automatizaciones: un disparador (llega un mensaje, chat nuevo, cliente
+  esperando, etiqueta, pedido) y pasos conectados (condición, esperar, responder, enviar
+  plantilla, etiquetar, cambiar quién atiende, cerrar, avisar al equipo).
+- «Probar» simula con un ejemplo: no envía ni cambia nada. «Ejecuciones» muestra las 30
+  más recientes, su recorrido y por qué se detuvieron.
+- Las ejecuta el mismo worker de colas. Sus mensajes entran a la cola normal y pasan todos
+  los controles: interruptor de emergencia, envío real, 24 h, consentimiento, bajas,
+  horario y plantillas permitidas.
+- Una automatización incompleta no se puede activar. Lo que hace una no dispara otra.
+- Freno de bucles: 15 respuestas automáticas al mismo chat en 10 minutos lo pasan a una
+  persona (la ejecución queda «Se detuvo»).
 
 ## 3. Incidentes frecuentes
 
@@ -60,10 +77,10 @@ pantalla de configuración después de cambiarlo.
 ### Envío `ambiguous`
 - Timeout o corte durante el envío: el mensaje pudo entregarse.
 - **No reintentar a ciegas.** El worker nunca reenvía un ambiguo.
-- Admin BCC → «Envíos con resultado desconocido» lista los casos (sin payload ni contacto).
-  Verificá en WhatsApp Business y elegí: **Llegó** (queda `sent`), **No llegó**
-  (queda `failed`, sin reenvío) o **Reenviar** (vuelve a la cola; puede duplicar el
-  mensaje). Cada decisión queda en auditoría (`outbox.resolved`) con el operador y, en **Reenviar**, cambia el token de intento de la fila: un worker viejo no puede enviarla y los acuses del intento anterior no se atribuyen al reenvío. **Llegó** conserva el token, así el acuse real sigue registrándose.
+- Estado y conexión → «Envíos sin confirmar» lista los casos (sin payload ni contacto).
+  Verifica en WhatsApp Business y elige: **Sí llegó** (queda `sent`), **No llegó**
+  (queda `failed`, sin reenvío) o **Enviar de nuevo** (vuelve a la cola; puede duplicar el
+  mensaje). Cada decisión queda en auditoría (`outbox.resolved`) con el operador y, en **Enviar de nuevo**, cambia el token de intento de la fila: un worker viejo no puede enviarla y los acuses del intento anterior no se atribuyen al reenvío. **Sí llegó** conserva el token, así el acuse real sigue registrándose.
 
 ### Worker de colas (inbox/outbox)
 - El webhook solo guarda eventos firmados. Quien los procesa es el hook
