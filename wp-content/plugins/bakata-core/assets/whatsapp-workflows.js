@@ -138,7 +138,7 @@
   function changed(refreshPanel = false) {
     clearMarks();
     draw();
-    if (refreshPanel) drawPanel(true);
+    if (refreshPanel || mode === 'test') drawPanel(true); // a result about the previous drawing goes away
     showState();
     check();
   }
@@ -426,11 +426,10 @@
     fit();
   }
 
-  function setField(item, name, value, rerender = false) {
+  function setField(item, name, value) {
     remember(item.id + ':' + name);
     item.config[name] = value;
     changed();
-    if (rerender) drawPanel(true);
   }
 
   function select(id, focus = false) {
@@ -536,8 +535,10 @@
     }
     if (type === 'select') {
       return field(name, definition.label, el('select', { onchange: (event) => {
+        remember();
         if (item.type === 'logic.if' && name === 'check') item.config.value = event.target.value === 'mode_is' ? 'ai' : '';
-        setField(item, name, event.target.value, true);
+        item.config[name] = event.target.value;
+        changed(true);
       } }, Object.entries(definition.options).map(([key, label]) => option(key, label, value))), definition.help);
     }
     if (type === 'user') return field(name, definition.label, el('select', { onchange: (event) => setField(item, name, Number(event.target.value)) }, option(0, definition.required ? 'Elige una persona' : 'Sin asignar', value), data.users.map((user) => option(user.id, user.name, value))), definition.help);
@@ -623,7 +624,10 @@
   function mark(entries) {
     marks = new Map();
     travelled = new Set();
-    entries.forEach((entry, index) => { if (!marks.has(entry.node)) marks.set(entry.node, index + 1); if (entry.out) travelled.add(entry.node + ':' + entry.out); });
+    entries.forEach((entry, index) => {
+      if (!marks.has(entry.node)) marks.set(entry.node, index + 1);
+      if (entry.out && edgeOf(entry.node, entry.out)?.to === entries[index + 1]?.node) travelled.add(entry.node + ':' + entry.out);
+    });
     draw();
   }
 
@@ -641,8 +645,10 @@
     const result = el('div', { 'aria-live': 'polite' });
     const run = el('button', { type: 'button', class: 'button button-primary', onclick: async () => {
       run.disabled = true;
+      const asked = JSON.stringify(graph);
       try {
-        const { steps } = await call('test', { graph: JSON.stringify(graph), sample: JSON.stringify(sample) });
+        const { steps } = await call('test', { graph: asked, sample: JSON.stringify(sample) });
+        if (asked !== JSON.stringify(graph) || !result.isConnected) return; // it arrived late: the drawing is another one
         mark(steps.filter((entry) => entry.status === 'ok'));
         result.replaceChildren(steps.length ? el('ol', { class: 'bk-wf-path' }, steps.map((entry) => el('li', { class: entry.status === 'ok' ? '' : 'is-stop', text: entry.detail }))) : el('p', { text: 'Agrega un disparador para poder probarla.' }));
       } catch (error) { result.replaceChildren(el('p', { class: 'is-problem', text: error.message })); }
@@ -659,6 +665,7 @@
         for (const other of list.children) if (other !== event.target) other.open = false;
         mark(run.steps);
       } }, el('summary', {}, el('strong', { text: run.who }), el('span', { class: 'bk-badge bk-tone-' + run.tone, text: run.status }), el('small', { text: run.when + (run.next ? ' · ' + run.next : '') })),
+        run.edited ? el('p', { class: 'bk-wa-note', text: 'Se guardaron cambios después de esta ejecución: los pasos se muestran como están hoy.' }) : null,
         el('ol', { class: 'bk-wf-path' }, run.steps.map((entry) => el('li', {}, entry.text, el('small', { text: entry.result + ' · ' + entry.time })))),
         run.chat ? el('p', {}, el('a', { href: run.chat, text: 'Abrir el chat' })) : null)) : [el('p', { text: active ? 'Todavía no se ha ejecutado. Aparecerá aquí cuando ocurra lo que la inicia.' : 'Todavía no se ha ejecutado. Actívala para que empiece a trabajar.' })]));
     }).catch((error) => list.replaceChildren(el('p', { class: 'is-problem', text: error.message })));
@@ -696,11 +703,14 @@
     }, 450);
   }
 
-  function adopt(state) {
-    revision = state.revision;
+  function adoptStatus(state) {
     active = state.status === 'active';
-    problems = state.problems;
     part('status').innerHTML = state.badge; // rendered and escaped by the server
+  }
+  function adopt(state) {
+    adoptStatus(state);
+    revision = state.revision;
+    problems = state.problems;
     part('outline').innerHTML = state.outline;
   }
 
@@ -722,10 +732,13 @@
   }
 
   async function toggle() {
-    if (dirty() && !(await save())) return;
     const wanted = !active;
+    // Turning on saves first, as many times as it takes: what starts working is what is on screen.
+    while (wanted && dirty()) if (!(await save())) return;
     try {
-      adopt(await call(wanted ? 'activate' : 'pause', { revision })); // the server refuses to turn on a drawing this screen does not show
+      const state = await call(wanted ? 'activate' : 'pause', { revision }); // the server refuses to turn on a drawing this screen does not show
+      if (wanted) adopt(state);
+      else adoptStatus(state); // pausing says nothing about the drawing, which someone else may have changed
       if (wanted && !active) { insist = true; selected = ''; mode = 'problems'; toast('Todavía no se puede activar: falta información.'); } else toast(active ? 'Automatización activa. Empieza a trabajar desde ahora.' : 'Automatización en pausa. Se cancelaron sus ejecuciones pendientes.');
       draw();
       if (mode === 'problems') drawPanel();
@@ -748,7 +761,7 @@
     if (event.button > 1 || event.target.closest('.bk-wf__zoom, .bk-wf__problems, .bk-wf__toast, .bk-wf-mid, .bk-wf-start .button')) return;
     pointers.set(event.pointerId, event);
     if (pointers.size === 2) { gesture = { kind: 'pinch', ...spread() }; return; }
-    const base = { sx: event.clientX, sy: event.clientY, moved: false };
+    const base = { sx: event.clientX, sy: event.clientY, moved: false, target: event.target };
     const box = event.target.closest('.bk-wf-node');
     const port = event.target.closest('[data-out], [data-add]');
     if (event.button === 0 && box && port) gesture = { ...base, kind: 'connect', from: box.dataset.node, out: port.dataset.out ?? port.dataset.add };
@@ -801,6 +814,7 @@
     gesture = null;
     canvas.classList.remove('is-panning');
     swallow = done.moved;
+    if (!done.moved && event.type === 'pointerup' && event.pointerType === 'touch') { tapped = true; press(done.target); return; }
     if (!done.moved || event.type === 'pointercancel') { if (done.moved) draw(); return; }
     if (done.kind === 'node') changed();
     if (done.kind !== 'connect') return;
@@ -809,6 +823,10 @@
     if (target && target !== done.from) connect(done.from, done.out, target);
     else if (!target) { const [x, y] = inWorld(event); openPicker({ from: done.from, out: done.out, x, y }); }
   }
+  // After a quick drag the browser may keep the next tap to itself and never send its click, so taps are attended on
+  // release. Cancelling "touchend" then avoids a late click on whatever the panel put under the finger.
+  let tapped = false;
+  canvas.addEventListener('touchend', (event) => { if (tapped) { event.preventDefault(); tapped = false; } }, { passive: false });
   canvas.addEventListener('pointerup', release);
   canvas.addEventListener('pointercancel', release);
 
@@ -830,21 +848,22 @@
     focusPanel();
   }
 
-  canvas.addEventListener('click', (event) => {
-    if (swallow) { swallow = false; return; }
-    const find = (selector) => event.target.closest(selector);
+  function press(target) {
+    const find = (selector) => target.closest(selector);
     const box = find('.bk-wf-node');
     if (find('[data-first]')) openPicker({ first: true });
     else if (find('[data-add]')) openPicker({ from: box.dataset.node, out: find('[data-add]').dataset.add });
     else if (find('[data-insert]')) openPicker({ edge: find('[data-insert]').dataset.insert });
     else if (find('[data-cut]')) disconnect(find('[data-cut]').dataset.cut);
-    else if (event.target.dataset?.edge) for (const tools of midsLayer.children) tools.classList.toggle('is-on', tools.dataset.mid === event.target.dataset.edge);
+    else if (target.dataset?.edge) for (const tools of midsLayer.children) tools.classList.toggle('is-on', tools.dataset.mid === target.dataset.edge);
     else if (box) select(box.dataset.node);
     else if (!find('.bk-wf__zoom, .bk-wf__problems, .bk-wf__toast') && mode !== 'test' && mode !== 'runs') select('');
-  });
-  // Focusing a step outside the visible area must move the view, not scroll the clipped box.
+  }
+  canvas.addEventListener('click', (event) => { if (swallow) swallow = false; else press(event.target); });
+  // Focusing a step outside the visible area must move the view, not scroll the clipped box. Only for the keyboard:
+  // moving the canvas while a finger or the mouse is on it would make the tap land somewhere else.
   canvas.addEventListener('scroll', () => canvas.scrollTo(0, 0));
-  nodesLayer.addEventListener('focusin', (event) => { const item = step(event.target.closest('.bk-wf-node')?.dataset.node); if (item && !gesture) reveal(item); });
+  nodesLayer.addEventListener('focusin', (event) => { const item = step(event.target.closest('.bk-wf-node')?.dataset.node); if (item && !gesture && event.target.matches(':focus-visible')) reveal(item); });
 
   // ---------------------------------------------------------------- Buttons and keyboard
 

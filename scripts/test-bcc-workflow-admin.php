@@ -46,6 +46,16 @@ $shared=$workflows->save(null,'Reclamos',$recipes['reclamo']['graph'],'t');$seen
 [$code,$body]=$ask('pause',$shared,$seen);wa($code===200&&$body['status']==='inactive','stopping never waits for a reload');
 wa($ask('save',$shared,$seen+1)[0]===200&&$ask('runs',99999,1)[0]===410&&$ask('otra',$shared,1)[0]===400,'other answers keep their codes');
 
+// Two saves that read the same version at the same time: only the first one is written, whatever each had checked before.
+$version=$workflows->find($shared)['revision'];$workflows->save($shared,'Primera',$recipes['horario']['graph'],'t',0,$version);$lost='';
+try{$workflows->save($shared,'Segunda',$recipes['reclamo']['graph'],'t',0,$version);}catch(\DomainException $e){$lost=$e->getMessage();}
+wa($lost==='conflict'&&$workflows->find($shared)['name']==='Primera'&&$workflows->find($shared)['revision']===$version+1,'a simultaneous save is refused, not lost in silence');
+
+// A past run is read with the drawing of today, so it says when that drawing has changed since.
+$client=$store->contact('CO.run',null,'Laura');$chat=$store->conversation((int)$client['id']);$workflows->start($workflows->find($shared),'e1',(int)$client['id'],(int)$chat['id']);
+$run=static fn():array=>$ask('runs',$shared,0)[1]['runs'][0];wa($run()['who']==='Laura'&&$run()['edited']===false,'a run of the current drawing');
+$workflows->save($shared,'Primera',$recipes['reclamo']['graph'],'t');wa($run()['edited']===true,'a run older than the last change says so');
+
 // Branches are indented under their condition, in reading order.
 $outline=WorkflowAdmin::outline($recipes['seguimiento']['graph']);
 wa(substr_count($outline,'<li')===5&&str_contains($outline,'<strong>Sí:</strong> Responde')&&str_contains($outline,'<strong>No:</strong> Agrega la etiqueta')&&substr_count($outline,'is-depth-1')===2,'the outline names both branches');

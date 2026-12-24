@@ -180,11 +180,13 @@ final class WorkflowAdmin
         }
         $current=$workflows->find($id);
         if($current===null)return [410,['message'=>'Esta automatización ya no existe.']];
-        if($operation==='runs')return [200,['runs'=>self::runs($store,$workflows->runs($id),$current['graph'])]];
+        if($operation==='runs')return [200,['runs'=>self::runs($store,$workflows->runs($id),$current)]];
         // Saving and turning on act on the drawing the operator sees. Pausing is always allowed: it only stops.
-        if(in_array($operation,['save','activate'],true)&&(int)$input['revision']!==$current['revision'])return [409,['message'=>'Otra persona guardó cambios en esta automatización. Recarga la página para verlos antes de seguir.']];
+        $conflict=[409,['message'=>'Otra persona guardó cambios en esta automatización. Recarga la página para verlos antes de seguir.']];
+        if(in_array($operation,['save','activate'],true)&&(int)$input['revision']!==$current['revision'])return $conflict;
         if($operation==='save'){
-            $workflows->save($id,$input['name'],$graph,$actor);$after=$workflows->find($id);
+            try{$workflows->save($id,$input['name'],$graph,$actor,0,$current['revision']);}catch(\DomainException){return $conflict;}
+            $after=$workflows->find($id);
             return [200,self::state($after)+['turnedOff'=>$current['status']==='active'&&$after['status']!=='active']];
         }
         if($operation==='activate'||$operation==='pause'){
@@ -194,17 +196,18 @@ final class WorkflowAdmin
     }
 
     /** @param list<array> $runs @return list<array> readable runs; ids and codes stay on the server */
-    private static function runs(Store $store,array $runs,array $graph): array
+    private static function runs(Store $store,array $runs,array $workflow): array
     {
-        $p=Presenter::fromConfig($store->config,$store->clock->now());
-        return array_map(static function(array $run) use($p,$graph,$store):array{
+        $p=Presenter::fromConfig($store->config,$store->clock->now());$graph=$workflow['graph'];
+        return array_map(static function(array $run) use($p,$graph,$store,$workflow):array{
             $status=Presenter::runStatus((string)$run['status']);$name=(string)($run['contact_name']??'');
             if($name===''){$contact=$store->contactById((int)$run['contact_id']);$name=$contact===null?'Cliente borrado':'Cliente '.Presenter::identity($contact);}
             $steps=array_map(static function(array $entry) use($p,$graph):array{
                 $node=WorkflowGraph::node($graph,(string)($entry['node']??''));
                 return ['node'=>(string)($entry['node']??''),'out'=>(string)($entry['out']??''),'text'=>$node===null?'Un paso que ya no existe':WorkflowGraph::describe($node),'result'=>Presenter::runResult((string)($entry['result']??'')),'time'=>$p->time((int)($entry['at']??0))];
             },array_filter($run['log'],'is_array'));
-            return ['who'=>$name,'when'=>ucfirst($p->moment((int)$run['created_at'])),'status'=>$status['label'],'tone'=>$status['tone'],'chat'=>(int)$run['conversation_id']>0?AdminViews::url(['conversation_id'=>(int)$run['conversation_id']]):'',
+            // Runs keep ids, never message text, so an old one can only be read with the drawing of today.
+            return ['edited'=>(int)$run['revision']!==$workflow['revision'],'who'=>$name,'when'=>ucfirst($p->moment((int)$run['created_at'])),'status'=>$status['label'],'tone'=>$status['tone'],'chat'=>(int)$run['conversation_id']>0?AdminViews::url(['conversation_id'=>(int)$run['conversation_id']]):'',
                 'next'=>$run['status']==='waiting'?'Continúa '.$p->moment((int)$run['resume_at']):'','steps'=>array_values($steps)];
         },$runs);
     }

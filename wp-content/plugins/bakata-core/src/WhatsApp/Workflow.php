@@ -326,8 +326,12 @@ final class WorkflowStore
     public function find(int $id): ?array
     { $row=$this->store->db->one('SELECT * FROM '.$this->t('workflows').' WHERE id=?',[$id]);return $row===null?null:self::decode($row); }
 
-    /** Drafts may be incomplete. An active automation saved with problems is turned off instead of running broken. */
-    public function save(?int $id,string $name,array $graph,string $actor,int $userId=0): int
+    /**
+     * Drafts may be incomplete. An active automation saved with problems is turned off instead of running broken.
+     * With $expected, the write itself requires that revision, so of two simultaneous saves only one is kept.
+     * @throws \DomainException conflict
+     */
+    public function save(?int $id,string $name,array $graph,string $actor,int $userId=0,?int $expected=null): int
     {
         $graph=WorkflowGraph::sanitize($graph);$now=$this->store->clock->now();
         $name=mb_substr(trim((string)preg_replace('/\s+/u',' ',strip_tags($name))),0,120)?:'Automatización sin nombre';
@@ -336,7 +340,8 @@ final class WorkflowStore
         if($current===null)$id=$this->store->db->insert('workflows',$row+['status'=>'inactive','revision'=>1,'created_by'=>$userId?:null,'created_at'=>$now]);
         else{
             if($current['status']==='active'&&WorkflowGraph::problems($graph)!==[])$row['status']='inactive';
-            $this->store->db->update('workflows',$row+['revision'=>$current['revision']+1],['id'=>$id]);
+            $base=$expected??$current['revision'];
+            if($this->store->db->update('workflows',$row+['revision'=>$base+1],['id'=>$id,'revision'=>$base])!==1&&$expected!==null)throw new \DomainException('conflict');
         }
         $this->store->audit($actor,'workflow.save','workflow',(string)$id,['steps'=>count($graph['nodes'])]);
         return (int)$id;
