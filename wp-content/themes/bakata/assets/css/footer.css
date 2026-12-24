@@ -7,7 +7,7 @@
 .bk-trust-item:hover { background: var(--bk-background); }
 .bk-trust-item strong, .bk-trust-item small { display: block; }
 .bk-trust-item small { color: var(--bk-text-muted); font-size: var(--bk-size-small); line-height: 1.5; }
-.bk-trust-item .bk-icon { width: 28px; height: 28px; }
+.bk-trust-item .bk-icon { box-sizing: content-box; width: 24px; height: 24px; padding: .6rem; border-radius: .875rem; background: var(--bk-primary); color: var(--bk-on-primary); }
 .bk-trust-item:focus-visible { outline: 2px solid var(--bk-focus); outline-offset: -2px; }
 .bk-store-footer { background: var(--bk-primary); color: var(--bk-on-primary); font-family: var(--bk-body); }
 .bk-footer-inner, .bk-footer-bottom { box-sizing: border-box; width: min(100%, var(--bk-wide)); margin-inline: auto; padding-inline: var(--bk-gutter); }

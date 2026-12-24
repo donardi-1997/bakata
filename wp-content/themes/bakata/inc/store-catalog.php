@@ -53,7 +53,8 @@ function bakata_render_categories(): string {
       <?php if (!$items) : ?>
         <p class="bk-catalog-empty"><?php esc_html_e('Todavía no hay categorías disponibles.', 'bakata'); ?></p>
       <?php else : ?>
-        <ul class="bk-category-grid">
+        <div class="bk-carousel" data-bk-carousel>
+        <ul class="bk-category-grid bk-carousel__track" tabindex="0" aria-label="<?php esc_attr_e('Categorías, desplazable', 'bakata'); ?>">
           <?php foreach ($items as [$term, $url]) :
               $image_id = (int) get_term_meta($term->term_id, 'thumbnail_id', true);
               $image = $image_id ? wp_get_attachment_image($image_id, 'woocommerce_thumbnail', false, ['alt' => '', 'loading' => 'lazy', 'decoding' => 'async']) : '';
@@ -64,10 +65,13 @@ function bakata_render_categories(): string {
                   <svg class="bk-icon" aria-hidden="true" focusable="false"><use href="<?php echo esc_url(get_theme_file_uri('assets/icons/sprite.svg') . '#box'); ?>"></use></svg>
                 <?php endif; ?>
               </span>
-              <span><?php echo esc_html($term->name); ?></span>
+              <span class="bk-category-name"><?php echo esc_html($term->name); ?></span>
+              <?php $description = trim(wp_strip_all_tags((string) $term->description)); ?>
+              <?php if ($description !== '') : ?><span class="bk-category-desc"><?php echo esc_html(wp_html_excerpt($description, 60, '…')); ?></span><?php endif; ?>
             </a></li>
           <?php endforeach; ?>
         </ul>
+        </div>
       <?php endif; ?>
     </section>
     <?php
@@ -150,7 +154,7 @@ function bakata_home_products(bool $featured = true, array $exclude = []): array
             && !post_password_required($product->get_id())
             && $product->is_visible();
     });
-    return array_slice(array_values($products), 0, 4);
+    return array_slice(array_values($products), 0, 8);
 }
 
 function bakata_render_featured_products(bool $recent = false): string {
@@ -174,7 +178,8 @@ function bakata_render_featured_products(bool $recent = false): string {
       <?php if (!$products) : ?>
         <p class="bk-catalog-empty"><?php esc_html_e('Estamos preparando nuestra selección destacada.', 'bakata'); ?></p>
       <?php else : ?>
-        <ul class="bk-grid bk-product-grid">
+        <div class="bk-carousel" data-bk-carousel>
+        <ul class="bk-grid bk-product-grid bk-carousel__track" tabindex="0" aria-label="<?php esc_attr_e('Productos, desplazable', 'bakata'); ?>">
           <?php foreach ($products as $product) :
               $url = $product->get_permalink();
               $price = $product->get_price_html();
@@ -208,6 +213,7 @@ function bakata_render_featured_products(bool $recent = false): string {
             </li>
           <?php endforeach; ?>
         </ul>
+        </div>
       <?php endif; ?>
     </section>
     <?php
