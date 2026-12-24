@@ -104,10 +104,21 @@ wp_set_current_user((int)$admin[0]->ID);
 $_GET=['page'=>Admin::SLUG,'conversation_id'=>(string)$conversation['id']];
 ob_start();Admin::render();$html=(string)ob_get_clean();
 e2e(str_contains($html,'bakata_bcc_reply')&&str_contains($html,'name="submission_id"')&&str_contains($html,'name="_wpnonce"'),'the human-mode detail renders the reply form with a nonce and a submission token');
-foreach(['estado'=>'Envíos sin confirmar','plantillas'=>'Traer de Meta','respuestas'=>'faq_rows[0][keywords]','ajustes'=>'monthly_budget_cop','automatizaciones'=>'bk-wa-tabs'] as $view=>$expected){
+foreach(['estado'=>'Envíos sin confirmar','plantillas'=>'Traer de Meta','respuestas'=>'faq_rows[0][keywords]','ajustes'=>'monthly_budget_cop','automatizaciones'=>'<h2>Automatizaciones</h2>'] as $view=>$expected){
     $_GET=['page'=>Admin::SLUG,'view'=>$view];ob_start();Admin::render();$section=(string)ob_get_clean();$html.=$section;
     e2e(str_contains($section,$expected)&&!str_contains($section,'No se pudieron cargar los chats'),'the section renders: '.$view);
 }
+// Handlers with a real session: each one says what really happened.
+$go=static fn(string $url)=>throw new RuntimeException($url);add_filter('wp_redirect',$go);$chat=(int)$conversation['id'];
+$submit=static function(string $action,array $fields)use($chat):string{$_POST=$_REQUEST=$fields+['conversation_id'=>(string)$chat,'_wpnonce'=>wp_create_nonce('bcc_'.$action)];try{Admin::$action();}catch(RuntimeException $e){parse_str((string)parse_url($e->getMessage(),PHP_URL_QUERY),$q);return (string)($q['bcc_notice']??'');}finally{$_POST=$_REQUEST=[];}return 'no redirect';};
+$reader=wp_insert_user(['user_login'=>'e2er'.$suffix,'user_email'=>'e2er'.$suffix.'@example.test','user_pass'=>wp_generate_password(24),'role'=>'subscriber']);$me=(int)$admin[0]->ID;
+e2e($submit('assign',['assigned_to'=>(string)$me])==='assigned'&&(int)$store()->conversationById($chat)['assigned_to']===$me,'a chat is assigned to someone who can attend it');
+e2e($submit('assign',['assigned_to'=>(string)$reader])==='assign_invalid'&&(int)$store()->conversationById($chat)['assigned_to']===$me,'assigning it to someone who cannot is reported as not done');wp_delete_user($reader);
+$kept=get_option(Config::OPTION);foreach([true=>'released',false=>'released_drafts'] as $answers=>$said){update_option(Config::OPTION,['auto_reply'=>(bool)$answers]+(array)$kept,false);e2e($submit('mode',['mode'=>'ai'])===$said,'giving a chat back says '.($answers?'that the AI attends it':'that the AI only prepares drafts'));}
+update_option(Config::OPTION,$kept,false);e2e($submit('mode',['mode'=>'human'])==='taken','taking it');
+$db->update('contacts',['last_inbound_at'=>time()],['id'=>(int)$contact['id']]);$seen=$store()->addMessage($store()->conversationById($chat),'in','text','lo que veo','customer','e2e.a'.$suffix,null,null,'received');$store()->addMessage($store()->conversationById($chat),'in','text','lo que no vi','customer','e2e.b'.$suffix,null,null,'received');
+e2e($submit('reply',['body'=>'Respondo a lo primero','submission_id'=>md5($suffix),'last_seen'=>(string)$seen])==='reply_sent'&&(int)$store()->conversationById($chat)['unread']===1,'a message that arrived while writing stays unread after replying');
+remove_filter('wp_redirect',$go);
 e2e(!str_contains($html,'<b>Warning</b>')&&!str_contains($html,'<b>Notice</b>')&&!str_contains($html,'Fatal error'),'no PHP warnings or notices in the rendered screen');
 wp_set_current_user(0);
 

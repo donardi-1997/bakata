@@ -16,9 +16,11 @@ final class Admin
         'reply_outside_service_window'=>['error','No se envió: pasaron más de 24 h desde el último mensaje del cliente. Meta solo permite una plantilla aprobada.'],
         'taken'=>['success','El chat quedó a tu cargo. La IA ya no responde aquí.'],
         'released'=>['success','La IA vuelve a atender este chat.'],
+        'released_drafts'=>['success','El chat pasó a la IA, que solo prepara borradores: nadie le responde al cliente hasta que alguien lo tome.'],
         'paused'=>['success','Chat pausado. Ni la IA ni las respuestas automáticas intervienen.'],
         'closed'=>['success','Chat cerrado. Si el cliente vuelve a escribir, se abre uno nuevo.'],
         'assigned'=>['success','Responsable actualizado.'],
+        'assign_invalid'=>['error','No se asignó: esa persona ya no puede atender chats. Todo sigue como estaba.'],
         'tagged'=>['success','Etiquetas actualizadas.'],
         'tag_invalid'=>['error','Escribe una etiqueta con letras o números.'],
         'resolved'=>['success','Listo, el envío quedó resuelto.'],
@@ -115,15 +117,19 @@ final class Admin
         if($conversation===null||!in_array($mode,['ai','human','paused'],true))self::back('');
         // Taking a chat assigns it to who takes it; the AI has no owner; a pause keeps the current one.
         $store->setMode($id,$mode,match($mode){'human'=>get_current_user_id(),'ai'=>null,'paused'=>$conversation['assigned_to']===null?null:(int)$conversation['assigned_to']},self::actor());
-        self::back(['human'=>'taken','ai'=>'released','paused'=>'paused'][$mode],['conversation_id'=>$id]);
+        self::back(['human'=>'taken','ai'=>self::aiAnswers($store->config)?'released':'released_drafts','paused'=>'paused'][$mode],['conversation_id'=>$id]);
     }
+
+    /** Whether the AI really answers customers. Otherwise it only prepares drafts, and the panel must say so. */
+    public static function aiAnswers(Config $config): bool { return $config->get('auto_reply')===true&&$config->liveSendAllowed(); }
 
     public static function assign(): void
     {
         self::begin('assign');$id=absint(self::post('conversation_id'));$assignee=absint(self::post('assigned_to'));$store=self::store();
         $valid=$assignee===0||(($operator=get_user_by('id',$assignee)) instanceof \WP_User&&user_can($operator,self::CAP));
-        if($id>0&&$valid&&$store->conversationById($id)!==null)$store->setMode($id,'human',$assignee?:null,self::actor());
-        self::back('assigned',['conversation_id'=>$id]);
+        $done=$valid&&$store->conversationById($id)!==null;
+        if($done)$store->setMode($id,'human',$assignee?:null,self::actor());
+        self::back($done?'assigned':'assign_invalid',['conversation_id'=>$id]);
     }
 
     public static function close(): void
@@ -137,8 +143,9 @@ final class Admin
     {
         self::begin('reply');$id=absint(self::post('conversation_id'));$store=self::store();$code='reply_sent';
         try{
-            $row=Operator::reply($store,$id,self::post('body'),self::actor(),sanitize_key(self::post('submission_id')));
-            (new Inbox($store))->markRead($id,(int)($store->db->one('SELECT id FROM '.$store->db->table('messages').' WHERE outbox_id=?',[(int)$row['id']])['id']??0));
+            Operator::reply($store,$id,self::post('body'),self::actor(),sanitize_key(self::post('submission_id')));
+            // Only up to what was on screen: a message that arrived while writing has not been read.
+            if(($seen=absint(self::post('last_seen')))>0)(new Inbox($store))->markRead($id,$seen);
         }
         catch(\DomainException $e){$code='reply_'.$e->getMessage();}
         catch(\InvalidArgumentException){$code='reply_invalid';}
@@ -192,7 +199,8 @@ final class Admin
         self::begin('settings');$input=[];
         foreach(['marketing_per_contact_days','retention_days','phone_number_id','waba_id','faq_auto_handoff_after'] as $key)if(isset($_POST[$key]))$input[$key]=in_array($key,['phone_number_id','waba_id'],true)?preg_replace('/\D/','',self::post($key)):absint(self::post($key));
         foreach(['tone','attention_window','attention_start','attention_end','attention_saturday_start','attention_saturday_end'] as $key)if(isset($_POST[$key]))$input[$key]=sanitize_text_field(self::post($key));
-        if(isset($_POST['monthly_budget_cop']))$input['monthly_budget_minor']=absint(self::post('monthly_budget_cop'))*100;
+        // The amount is shown in whole pesos: if it was not changed, what was stored stays exactly as it was.
+        if(isset($_POST['monthly_budget_cop'])&&absint(self::post('monthly_budget_cop'))!==intdiv((int)Config::fromWordPress()->get('monthly_budget_minor'),100))$input['monthly_budget_minor']=absint(self::post('monthly_budget_cop'))*100;
         update_option(Config::OPTION,Config::sanitize(['settings_version'=>Config::SETTINGS_VERSION]+$input+Config::fromWordPress()->all()),false);
         self::back('settings_saved',['view'=>'ajustes']);
     }

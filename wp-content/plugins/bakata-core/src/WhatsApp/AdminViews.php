@@ -32,7 +32,7 @@ final class AdminViews
 
     /** @param array<string,scalar|null> $args empty values are left out */
     public static function url(array $args=[]): string
-    { return admin_url('admin.php?'.http_build_query(['page'=>Admin::SLUG]+array_filter($args,static fn($v):bool=>$v!==''&&$v!==null&&$v!==0&&$v!=='bandeja'))); }
+    { return admin_url('admin.php?'.http_build_query(['page'=>Admin::SLUG]+array_filter($args,static fn($v,$k):bool=>$v!==''&&$v!==null&&$v!==0&&!($k==='view'&&$v==='bandeja'),ARRAY_FILTER_USE_BOTH))); }
 
     /** Opens a POST form for one admin action, with its nonce. The caller closes it. */
     public static function form(string $action,array $hidden=[],string $class='',string $extra=''): string
@@ -142,7 +142,7 @@ final class AdminViews
     /** Initials plus a small mark for who attends the chat: the AI, a person or nobody. */
     private static function avatar(string $name,string $mode): string
     {
-        $keeper=['ai'=>['spark','Lo atiende la IA'],'human'=>['person','Lo atiende una persona'],'paused'=>['pause','En pausa']][$mode]??['alert','Estado desconocido'];
+        $keeper=['ai'=>['spark','Con la IA'],'human'=>['person','Lo atiende una persona'],'paused'=>['pause','En pausa']][$mode]??['alert','Estado desconocido'];
         return '<span class="bk-wa-avatar"><span aria-hidden="true">'.($name!==''?esc_html(Presenter::initials($name)):self::icon('person')).'</span><span class="bk-wa-avatar__mode is-'.esc_attr($mode).'" title="'.esc_attr($keeper[1]).'">'.self::icon($keeper[0]).'<span class="screen-reader-text">'.esc_html($keeper[1]).'</span></span></span>';
     }
 
@@ -163,7 +163,7 @@ final class AdminViews
         if($conversation===null||$contact===null)return '<section class="bk-wa-chat is-empty" aria-label="Chat no encontrado">'.self::blank('alert','Este chat ya no existe','Es posible que se hayan borrado los datos del cliente.','<a class="button" href="'.esc_url(self::url()).'">Volver a los chats</a>').'</section>';
         $p=Presenter::fromConfig($config,$store->clock->now());$operators=self::operators();$name=(string)$contact['name']!==''?(string)$contact['name']:'Cliente '.Presenter::identity($contact);
         $mode=(string)$conversation['mode'];$state=Admin::modePresentation($mode);$open=$conversation['status']==='open';$back=['wa_filters'=>http_build_query($filters)];
-        $keeper=match($mode){'human'=>'Lo atiende: '.($operators[(int)$conversation['assigned_to']]??'sin asignar'),'ai'=>'Lo atiende la IA','paused'=>'Chat pausado: nadie responde',default=>$state['description']};
+        $keeper=match($mode){'human'=>'Lo atiende: '.($operators[(int)$conversation['assigned_to']]??'sin asignar'),'ai'=>Admin::aiAnswers($config)?'Lo atiende la IA':'Nadie lo atiende: la IA solo prepara borradores','paused'=>'Chat pausado: nadie responde',default=>$state['description']};
         $act=static fn(string $target,string $label,string $class,string $icon):string=>self::form('mode',['conversation_id'=>$id,'mode'=>$target]+$back).self::button($label,$class,$icon).'</form>';
         $actions='';
         if($open){
@@ -178,10 +178,10 @@ final class AdminViews
         return '<section class="bk-wa-chat bk-bcc-detail" id="wa-chat" tabindex="-1" aria-label="Chat con '.esc_attr($name).'" data-wa-chat data-mode="'.esc_attr($mode).'" data-window="'.($open&&$window['open']?'open':'closed').'" data-unread="'.(int)$conversation['unread'].'" data-last="'.(int)($ids===[]?0:max($ids)).'" data-thread-sig="'.md5($messages).'"'.($before!==null?' data-history':'').'>'
             .'<header class="bk-wa-chat__head"><a class="bk-wa-back" href="'.esc_url(self::url($filters)).'">'.self::icon('back').'<span>Chats</span></a>'.self::avatar((string)$contact['name'],$mode)
             .'<div class="bk-wa-chat__who"><h2>'.esc_html($name).'</h2><p>'.esc_html(((string)$contact['name']!==''?Presenter::identity($contact).' · ':'').$keeper).'</p></div><div class="bk-wa-actions">'.$actions.'<a class="button bk-wa-info" href="#wa-contact">'.self::icon('person').'<span>Datos del cliente</span></a></div></header>'
-            .Admin::notice(['reply_sent','reply_invalid','reply_not_in_human_mode','reply_closed','reply_outside_service_window','taken','released','paused','closed','tagged','tag_invalid','assigned'])
+            .Admin::notice(['reply_sent','reply_invalid','reply_not_in_human_mode','reply_closed','reply_outside_service_window','taken','released','paused','closed','tagged','tag_invalid','assigned','assign_invalid','released_drafts'])
             .'<div class="bk-bcc-history" role="log" aria-label="Historial de mensajes" tabindex="0" data-wa-thread>'.$messages.($before!==null?'<p class="bk-wa-older" data-wa-recent><a class="button" href="'.esc_url(self::url(['conversation_id'=>$id]+$filters)).'">Volver a los mensajes recientes</a></p>':'').'</div><button type="button" class="bk-wa-jump button" data-wa-jump hidden>'.self::icon('back').'<span>Mensajes nuevos</span></button>'
             .'<div class="bk-wa-foot"><p class="bk-wa-window is-'.esc_attr($open?$window['tone']:'muted').'" data-wa-window>'.self::icon($window['open']&&$open?'clock':'alert').'<span>'.esc_html($open?$window['text']:'Este chat está cerrado. Si el cliente vuelve a escribir, se abre uno nuevo.').'</span></p>'
-            .($open&&$window['open']&&$mode==='human'?self::replyForm($conversation,$id,$config->liveSendAllowed(),$filters):($open&&$mode!=='human'?'<p class="bk-wa-hint">'.esc_html($window['open']?'Toma el chat para responder.':'Toma el chat si quieres hacerte cargo.').'</p>':'')).'</div></section>'
+            .($open&&$window['open']&&$mode==='human'?self::replyForm($conversation,$id,$config->liveSendAllowed(),$filters,(int)($ids===[]?0:max($ids))):($open&&$mode!=='human'?'<p class="bk-wa-hint">'.esc_html($window['open']?'Toma el chat para responder.':'Toma el chat si quieres hacerte cargo.').'</p>':'')).'</div></section>'
             .self::contact($store,$config,$conversation,$contact,$p,$operators,$name,$back);
     }
 
@@ -209,12 +209,12 @@ final class AdminViews
     }
 
     /** Only in human mode. The one-time token makes a double click the same message. */
-    public static function replyForm(array $conversation,int $id,bool $live=true,array $filters=[]): string
+    public static function replyForm(array $conversation,int $id,bool $live=true,array $filters=[],int $lastSeen=0): string
     {
         if(($conversation['mode']??'')!=='human')return '';
         $quick='';
         foreach(FaqCatalog::fromWordPress()->entries() as $entry)$quick.='<li><button type="button" data-wa-insert="'.esc_attr($entry['answer']).'"><strong>'.esc_html($entry['keywords'][0]).'</strong><span>'.esc_html(mb_substr($entry['answer'],0,90)).'</span></button></li>';
-        return self::form('reply',['conversation_id'=>$id,'submission_id'=>bin2hex(random_bytes(16)),'wa_filters'=>http_build_query($filters)],'bk-wa-composer bk-reply-form',' data-wa-composer')
+        return self::form('reply',['conversation_id'=>$id,'submission_id'=>bin2hex(random_bytes(16)),'last_seen'=>$lastSeen,'wa_filters'=>http_build_query($filters)],'bk-wa-composer bk-reply-form',' data-wa-composer')
             .($live?'':'<p class="bk-wa-window is-warning">'.self::icon('alert').'<span>El envío real está apagado: lo que escribas queda en cola y el cliente no lo recibe. <a href="'.esc_url(self::url(['view'=>'estado'])).'">Ver el estado</a></span></p>')
             .'<label class="screen-reader-text" for="wa-body">Tu respuesta</label><textarea id="wa-body" name="body" rows="2" maxlength="'.Operator::MAX_TEXT.'" required placeholder="Escribe tu respuesta"></textarea>'
             .'<div class="bk-wa-composer__bar">'.($quick!==''?'<details class="bk-wa-quick bk-wa-js" data-wa-quick><summary>'.self::icon('book').'<span>Respuestas frecuentes</span></summary><ul>'.$quick.'</ul></details>':'')
@@ -345,7 +345,7 @@ final class AdminViews
             .'<div class="bk-wa-hours">'.$field('Lunes a viernes, desde',$input('time','attention_start',$config->get('attention_start'))).$field('hasta',$input('time','attention_end',$config->get('attention_end'))).$field('Sábado, desde',$input('time','attention_saturday_start',$config->get('attention_saturday_start'))).$field('hasta',$input('time','attention_saturday_end',$config->get('attention_saturday_end'))).'</div></fieldset>'
             .'<fieldset><legend>IA</legend>'.$field('Tono de las respuestas',self::select('tone',['neutral'=>'Neutral','friendly'=>'Cercano','formal'=>'Formal'],(string)$config->get('tone')))
             .$field('Pasar a una persona tras',$input('number','faq_auto_handoff_after',$config->get('faq_auto_handoff_after'),' min="1" max="10"'),'Mensajes seguidos que la IA no entiende.').'</fieldset>'
-            .'<fieldset><legend>Gasto y publicidad</legend>'.$field('Monto mensual máximo, en pesos (opcional)',$input('number','monthly_budget_cop',$budget>0?$budget:'',' min="0" step="1000" placeholder="Sin máximo"'),'Los mensajes no tienen límite. Si escribes un monto, los envíos se detienen al alcanzarlo.')
+            .'<fieldset><legend>Gasto y publicidad</legend>'.$field('Monto mensual máximo, en pesos (opcional)',$input('number','monthly_budget_cop',$budget>0?$budget:'',' min="0" step="1" placeholder="Sin máximo"'),'Los mensajes no tienen límite. Si escribes un monto, los envíos se detienen al alcanzarlo.')
             .$field('Días entre mensajes publicitarios al mismo cliente',$input('number','marketing_per_contact_days',$config->get('marketing_per_contact_days'),' min="1" max="90"'),'La Ley 2300 de 2023 permite uno por día como máximo.').'</fieldset>'
             .'<fieldset><legend>Datos de Meta</legend>'.$field('Identificador del número (Phone number ID)',$input('text','phone_number_id',$config->get('phone_number_id'),' inputmode="numeric" pattern="[0-9]*"')).$field('Identificador de la cuenta (WABA ID)',$input('text','waba_id',$config->get('waba_id'),' inputmode="numeric" pattern="[0-9]*"')).'</fieldset>'
             .'<fieldset><legend>Privacidad</legend>'.$field('Guardar los mensajes durante, en días',$input('number','retention_days',$config->get('retention_days'),' min="30" max="1825"'),'Después se borran solos.').'</fieldset>'

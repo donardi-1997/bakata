@@ -54,6 +54,12 @@ ok(!str_contains($html,'bakata_bcc_reply')&&str_contains($html,'24'),'after 24 h
 $db->update('contacts',['last_inbound_at'=>$now-600],['id'=>(int)$contact['id']]);
 ok(str_contains(AdminViews::chat($store,$cfg,99999,$none),'Este chat ya no existe'),'a missing chat explains itself');
 
+// The header never says that the AI attends when all it does is prepare drafts.
+$store->setMode($id,'ai',null,'t');ok(str_contains(AdminViews::chat($store,$cfg,$id,$none),'la IA solo prepara borradores')&&!str_contains(AdminViews::chat($store,$cfg,$id,$none),'Lo atiende la IA'),'with automatic replies off the header says so');
+$store->setMode($id,'human',7,'t');$last=(int)$db->one('SELECT MAX(id) n FROM '.$db->table('messages').' WHERE conversation_id=?',[$id])['n'];ok(str_contains(AdminViews::chat($store,$cfg,$id,$none),'name="last_seen" value="'.$last.'"'),'the reply says which message was the last one on screen');
+// A word that is also the name of a section survives in the links.
+ok(str_contains(AdminViews::url(['q'=>'bandeja','conversation_id'=>3]),'q=bandeja')&&!str_contains(AdminViews::url(['view'=>'bandeja']),'view='),'searching for «bandeja» is kept');
+
 // The page: list, chat and customer panel, with unique ids (a repeated id breaks labels and links).
 [,$waiting]=$chat('CO.two',null,'<b>x</b>','¿Tienen fuente?');$inbox=AdminViews::sprite().AdminViews::inbox($store,$cfg,$none,$id,7,null);
 preg_match_all('/\sid="([^"]+)"/',$inbox,$ids);$repeated=array_keys(array_filter(array_count_values($ids[1]),static fn(int $n):bool=>$n>1));
@@ -109,6 +115,10 @@ ok($after->get('monthly_budget_minor')===5000000&&$after->get('marketing_per_con
 ok($after->get('tone')==='formal'&&$after->get('retention_days')===365&&$after->get('waba_id')==='987654321','fields that were not submitted keep their value');
 ok(!$after->get('live_send')&&!$after->get('auto_reply'),'real sending and automatic replies cannot be switched on from the form');
 ok(str_contains(AdminViews::settings($after),'name="monthly_budget_cop" value="50000"'),'the amount is shown in pesos');
+// Any amount already stored fits in the form, and saving something else leaves it exactly as it was.
+$GLOBALS['options'][Config::OPTION]['monthly_budget_minor']=5050099;$form=AdminViews::settings(Config::fromWordPress());
+ok(str_contains($form,'name="monthly_budget_cop" value="50500"')&&preg_match('/name="monthly_budget_cop"[^>]*step="1"/',$form)===1,'an amount that is not in thousands does not block the form');
+ok($run('settings',['monthly_budget_cop'=>'50500','retention_days'=>'90'])==='ajustes:settings_saved'&&Config::fromWordPress()->get('monthly_budget_minor')===5050099&&Config::fromWordPress()->get('retention_days')===90,'and is not rounded by saving another setting');
 ok($run('settings',['monthly_budget_cop'=>''])==='ajustes:settings_saved'&&Config::fromWordPress()->get('monthly_budget_minor')===0,'an empty amount means no maximum');
 
 // Erasing needs the confirmation on the server too (the handler stops before it touches the database).
