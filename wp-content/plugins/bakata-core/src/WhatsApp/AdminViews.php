@@ -10,9 +10,9 @@ use Bakata\Core\Intelligence\AdminCharts;
 final class AdminViews
 {
     /** view => [label, icon] */
-    public const TABS=['bandeja'=>['Chats','inbox'],'automatizaciones'=>['Automatizaciones','bolt'],'respuestas'=>['Respuestas frecuentes','book'],
+    public const TABS=['bandeja'=>['Chats','inbox'],'automatizaciones'=>['Automatizaciones','bolt'],'campanas'=>['Campañas','megaphone'],'respuestas'=>['Respuestas frecuentes','book'],
         'plantillas'=>['Plantillas','template'],'estado'=>['Estado y conexión','plug'],'ajustes'=>['Ajustes','gear']];
-    private const ICONS=['inbox'=>'M3 13l2.5-8h9L17 13v3H3zM3 13h4l1 2h4l1-2h4','bolt'=>'M11 2L4 11h5l-1 7 7-9h-5z','book'=>'M4 4h5a2 2 0 012 2v11a2 2 0 00-2-2H4zM18 4h-5a2 2 0 00-2 2',
+    private const ICONS=['inbox'=>'M3 13l2.5-8h9L17 13v3H3zM3 13h4l1 2h4l1-2h4','bolt'=>'M11 2L4 11h5l-1 7 7-9h-5z','megaphone'=>'M3 8v4h3l7 4V4L6 8zM16 7.5a4 4 0 010 5M6 12l1 5h2','book'=>'M4 4h5a2 2 0 012 2v11a2 2 0 00-2-2H4zM18 4h-5a2 2 0 00-2 2',
         'template'=>'M4 3h12v14H4zM7 7h6M7 10h6M7 13h3','plug'=>'M7 3v4M13 3v4M5 7h10v3a5 5 0 01-10 0zM10 15v3','gear'=>'M10 7a3 3 0 100 6 3 3 0 000-6zM10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M4.3 15.7l1.4-1.4M14.3 5.7l1.4-1.4',
         'message'=>'M3 4h14v9H9l-4 4v-4H3z','spark'=>'M10 2l1.8 5.2L17 9l-5.2 1.8L10 16l-1.8-5.2L3 9l5.2-1.8z','clock'=>'M10 3a7 7 0 100 14 7 7 0 000-14zM10 6v4l3 2','tag'=>'M3 3h6l8 8-6 6-8-8zM6.5 6.5h.01',
         'order'=>'M3 6l7-3 7 3v8l-7 3-7-3zM3 6l7 3 7-3M10 9v8','split'=>'M10 3v5M10 8l-5 5v4M10 8l5 5v4','pause'=>'M7 4v12M13 4v12','reply'=>'M8 5L3 10l5 5M3 10h9a5 5 0 015 5v1','person'=>'M10 4a3 3 0 100 6 3 3 0 000-6zM4 17a6 6 0 0112 0',
@@ -195,7 +195,7 @@ final class AdminViews
             $at=(int)$message['created_at'];$label=$p->day($at);
             if($label!==$day){$out.='<h3 class="bk-wa-day"><span>'.esc_html($label).'</span></h3>';$day=$label;$previous='';}
             $in=$message['direction']==='in';$author=Presenter::author($message);$delivery=$in?null:Presenter::delivery($message['delivery'],$live);$draft=($message['delivery']['state']??'')==='draft';
-            $kind=$in?'in':match((string)$message['author']){'agent'=>'ai','workflow'=>'auto',default=>'team'};
+            $kind=$in?'in':match((string)$message['author']){'agent'=>'ai','workflow','campaign'=>'auto',default=>'team'};
             $body=(string)$message['body']!==''?'<p class="bk-wa-message__body">'.esc_html((string)$message['body']).'</p>':'';
             if($message['type']!=='text'&&$message['type']!=='template'&&$message['type']!=='button'&&$message['type']!=='interactive')$body='<p class="bk-wa-message__media">'.esc_html(Presenter::media((string)$message['type'])).'<span> · el panel todavía no muestra archivos</span></p>'.$body;
             $out.='<article class="bk-bcc-message bk-bcc-message--'.($in?'in':'out').' is-'.$kind.($draft?' is-draft':'').($previous===$kind.($draft?'d':'')?' is-next':'').'" data-id="'.(int)$message['id'].'">'

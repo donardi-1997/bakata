@@ -40,6 +40,7 @@ function outbox(array $e): array { return $e['db']->all('SELECT * FROM '.$e['db'
 // ---------------------------------------------------------------- What each person reads
 $t=new CampaignTemplate(['components'=>Store::json(PROMO)]);
 ca(array_column($t->fields(),'key')===['header:image','body:1','body:2','body:3','button:0','button:1'],'what has to be filled, in the order it is read');
+ca(array_slice(array_column($t->fields(),'label'),1,3)===['Hola …, hasta','hasta el … tienes','tienes … en todo'],'each value is named by the words around it');
 ca($t->read(FILLED,'Laura Méndez')===['title'=>'','image'=>'https://tienda.test/navidad.jpg','body'=>'Hola Laura, hasta el 24 de diciembre tienes 20 % en todo para tu mascota.','footer'=>'Responde BAJA si no quieres más ofertas','buttons'=>['Ver ofertas','Copiar código','Detener promociones']],'the message as the customer reads it');
 ca(str_contains($t->read([],'Laura')['body'],'{{1}}'),'what is not filled yet stays visible');
 $c=$t->components(FILLED,'Laura Méndez');
@@ -64,7 +65,8 @@ $off=shop(['campaigns'=>false]);people($off,2);$id=$off['marketing']->createCamp
 ca($off['marketing']->find($id)['name']==='Navidad'&&$off['marketing']->find($id)['segment']['params']['body:2']==='24 de diciembre'&&!$off['marketing']->approve($id,7)&&$off['marketing']->find($id)['status']==='draft','a draft can be prepared while campaigns are off, not sent');
 $e=shop();$id=$e['marketing']->createCampaign('Navidad','navidad','es_CO',FILLED,7);
 ca($e['marketing']->update($id,'Reyes',['tags_any'=>['VIP','Garantía extendida'],'other'=>1]+FILLED,null)&&$e['marketing']->find($id)['name']==='Reyes'&&$e['marketing']->find($id)['segment']['tags_any']===['vip','garantia-extendida']&&!isset($e['marketing']->find($id)['segment']['other']),'a draft changes, and labels are written as in the chats');
-ca($e['marketing']->approve($id,7)&&!$e['marketing']->approve($id,7)&&!$e['marketing']->update($id,'Otra',FILLED,null)&&$e['marketing']->find($id)['name']==='Reyes','once confirmed it is sent as it was confirmed');
+$seen=Marketing::revision($e['marketing']->find($id));$e['marketing']->update($id,'Reyes',['tags_any'=>['vip']]+FILLED,null);ca(!$e['marketing']->approve($id,7,$seen)&&$e['marketing']->find($id)['status']==='draft','what another person changed meanwhile is not confirmed blindly');
+ca($e['marketing']->approve($id,7,Marketing::revision($e['marketing']->find($id)))&&!$e['marketing']->approve($id,7)&&!$e['marketing']->update($id,'Otra',FILLED,null)&&$e['marketing']->find($id)['name']==='Reyes','once confirmed it is sent as it was confirmed');
 ca(!$e['marketing']->delete($id)&&$e['marketing']->delete($e['marketing']->createCampaign('x','navidad','es_CO',[],7)),'only drafts are deleted');
 
 // ---------------------------------------------------------------- Who receives it
@@ -81,7 +83,7 @@ ca($e['marketing']->permissions()===['yes'=>7,'no'=>1,'unknown'=>1,'sources'=>['
 $e=shop();$all=people($e,45);$id=launch($e);$first=$e['marketing']->expand($id,20);
 ca($first['created']===20&&$e['marketing']->find($id)['status']==='approved'&&array_map(intval(...),array_column(outbox($e),'contact_id'))===array_slice($all,0,20),'only the places given');
 $other=new Marketing($e['store'],$e['policy'],$e['config'],$e['clock']);ca($other->expand($id,20)['created']===20&&$other->expand($id,20)['created']===5&&$other->find($id)['status']==='planned'&&$other->expand($id,20)['created']===0&&count(outbox($e))===45&&count(array_unique(array_column(outbox($e),'contact_id')))===45,'another process goes on where it was, until the end, without repeating anybody');
-ca($other->find($id)['stats']['queued']===45,'and counts them');
+ca($other->find($id)['stats']['queued']===45,'and counts them');$half=shop();$ids=people($half,5);ca($half['marketing']->audience(FILLED,null,$ids[1])['in']===3,'how many are left from a place');
 $e['db']->update('campaigns',['status'=>'approved','stats'=>'{}'],['id'=>$id]);ca($e['marketing']->expand($id)['created']===0&&count(outbox($e))===45,'not even if the place reached is lost');
 $payload=Store::decode((string)outbox($e)[0]['payload']);ca($payload['template']['name']==='navidad'&&$payload['template']['components'][1]['parameters'][0]['text']==='Persona'&&!isset($payload['biz_opaque_callback_data']),'each one with their own data, and delivery notices find the message');
 
@@ -112,16 +114,16 @@ ca($e['marketing']->stop($id,7)&&!$e['marketing']->stop($id,7)&&$e['marketing']-
 $e=shop();people($e,30);$id=launch($e,['until'=>$e['clock']->now()+600]);$e['marketing']->feed(20);$e['clock']->advance(601);$e['worker']->run();
 ca($e['sender']->jobs===[]&&$e['marketing']->find($id)['status']==='expired'&&$e['marketing']->results($id)['cancelled']===20,'after its last day a promotion does not leave');
 $e=shop();$ids=people($e,6);$id=launch($e);$e['marketing']->feed(6);$set=static fn(int $i,array $v)=>$e['db']->update('outbox',$v,['id'=>(int)outbox($e)[$i]['id']]);
-$set(0,['status'=>'sent']);$set(1,['status'=>'delivered']);$set(2,['status'=>'read']);$set(3,['status'=>'failed','error_code'=>131049,'error'=>'x']);$set(4,['status'=>'blocked','error'=>'no_consent']);
-ca($e['marketing']->results($id)==['waiting'=>1,'sent'=>1,'delivered'=>1,'read'=>1,'unknown'=>0,'cancelled'=>0,'problems'=>['131049'=>1,'no_consent'=>1]],'results, with what went wrong');
+$set(0,['status'=>'sent','conversation_id'=>5]);$set(1,['status'=>'delivered']);$set(2,['status'=>'read']);$set(3,['status'=>'failed','error_code'=>131049,'error'=>'x']);$set(4,['status'=>'blocked','error'=>'no_consent']);
+ca($e['marketing']->results($id)==['waiting'=>1,'sent'=>1,'delivered'=>1,'read'=>1,'unknown'=>0,'cancelled'=>0,'answered'=>1,'problems'=>['131049'=>1,'no_consent'=>1]],'results, with what went wrong');
 
 // ---------------------------------------------------------------- When somebody answers
-$e=shop();[$a,$b]=people($e,2);launch($e);$e['worker']->run();$phone=static fn(int $i):string=>'5730'.sprintf('%08d',$i);
+$e=shop();[$a,$b]=people($e,2);launch($e);$e['worker']->run();$left=$e['clock']->now();$e['clock']->advance(3*3600);$phone=static fn(int $i):string=>'5730'.sprintf('%08d',$i);
 $in=static function(string $kind,array $more) use($e):void{static $n=0;$e['store']->receive(['key'=>'evt.'.++$n,'kind'=>$kind]+$more);$e['worker']->run();};
 $in('message',['phone_enc'=>$e['store']->sealPhone($phone(1)),'type'=>'text','text'=>'¿todavía hay?','wamid'=>'wamid.in.1','timestamp'=>$e['clock']->now()]);
 $chat=$e['store']->conversation($a);$thread=$e['db']->all('SELECT * FROM '.$e['db']->table('messages').' WHERE conversation_id=? ORDER BY id',[(int)$chat['id']]);
-ca(count($thread)>=2&&$thread[0]['direction']==='out'&&str_starts_with((string)$thread[0]['author'],'campaign:')&&str_contains((string)$thread[0]['body'],'Hola Persona, hasta el 24 de diciembre')&&$thread[1]['body']==='¿todavía hay?','the chat shows the promotion before the answer');
-$in('message',['phone_enc'=>$e['store']->sealPhone($phone(1)),'type'=>'text','text'=>'gracias','wamid'=>'wamid.in.2','timestamp'=>$e['clock']->now()]);ca(count($e['db']->all('SELECT id FROM '.$e['db']->table('messages').' WHERE author LIKE ?',['campaign:%']))===1,'only once');
+ca(count($thread)>=2&&$thread[0]['direction']==='out'&&$thread[0]['author']==='campaign'&&(int)$thread[0]['created_at']===$left&&str_contains((string)$thread[0]['body'],'Hola Persona, hasta el 24 de diciembre')&&$thread[1]['body']==='¿todavía hay?','the chat shows the promotion before the answer');
+$in('message',['phone_enc'=>$e['store']->sealPhone($phone(1)),'type'=>'text','text'=>'gracias','wamid'=>'wamid.in.2','timestamp'=>$e['clock']->now()]);ca(count($e['db']->all('SELECT id FROM '.$e['db']->table('messages').' WHERE author=?',['campaign']))===1,'only once');
 $e['db']->exec('ALTER TABLE '.$e['db']->table('campaigns').' RENAME TO aside');$e['db']->update('outbox',['conversation_id'=>null],['source'=>'campaign']);
 $in('message',['phone_enc'=>$e['store']->sealPhone($phone(1)),'type'=>'text','text'=>'sigo aquí','wamid'=>'wamid.in.3','timestamp'=>$e['clock']->now()]);ca($e['db']->one('SELECT id FROM '.$e['db']->table('messages').' WHERE body=?',['sigo aquí'])!==null,'a fault in campaigns never loses a message');$e['db']->exec('ALTER TABLE aside RENAME TO '.$e['db']->table('campaigns'));
 $in('status',['wamid'=>'wamid.ca.2','status'=>'failed','errors'=>[['code'=>131050,'title'=>'stopped']]]);ca(!$e['policy']->hasConsent($b,'marketing')&&$e['policy']->isSuppressed($e['store']->contactById($b),'marketing'),'who stopped the offers inside WhatsApp is not written again');

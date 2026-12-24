@@ -48,6 +48,7 @@ require_once __DIR__ . '/src/WhatsApp/Control.php';
 require_once __DIR__ . '/src/WhatsApp/Assist.php';
 require_once __DIR__ . '/src/WhatsApp/Catalog.php';
 require_once __DIR__ . '/src/WhatsApp/OptIn.php';
+require_once __DIR__ . '/src/WhatsApp/CampaignAdmin.php';
 add_action('plugins_loaded', static function (): void { if (class_exists(\Bakata\Core\WhatsApp\Admin::class)) \Bakata\Core\WhatsApp\Admin::register(); }, 30);
 add_action('plugins_loaded', [\Bakata\Core\WhatsApp\Runtime::class, 'register'], 30);
 add_action('plugins_loaded', [\Bakata\Core\WhatsApp\OptIn::class, 'register'], 30);

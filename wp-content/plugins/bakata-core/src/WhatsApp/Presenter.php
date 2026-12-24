@@ -40,6 +40,13 @@ final class Presenter
         return self::DAYS[(int)$d->format('w')].', '.$d->format('j').' de '.self::MONTHS[(int)$d->format('n')-1].($year===$this->local($this->now)->format('Y')?'':' de '.$year);
     }
 
+    /** lunes 29 de diciembre, 8:30 a. m.: for dates to come. */
+    public function date(int $at): string
+    {
+        $d=$this->local($at);
+        return mb_strtolower(self::DAYS[(int)$d->format('w')]).' '.$d->format('j').' de '.self::MONTHS[(int)$d->format('n')-1].', '.$this->time($at);
+    }
+
     /** hoy, 6:41 p. m. · ayer, 9:00 a. m. · 12/11/26, 3:05 p. m. */
     public function moment(int $at): string
     {
@@ -98,7 +105,7 @@ final class Presenter
     public static function author(array $message,?string $operator=null): string
     {
         if($message['direction']==='in')return 'Cliente';
-        return match((string)$message['author']){'agent'=>'IA','workflow'=>'Automatización','human'=>$operator??'Equipo',default=>'Bakatá'};
+        return match((string)$message['author']){'agent'=>'IA','workflow'=>'Automatización','campaign'=>'Campaña','human'=>$operator??'Equipo',default=>'Bakatá'};
     }
 
     /** Files are not stored, so the panel can only say what arrived. */

@@ -245,7 +245,25 @@ body:has(.bk-bcc-app.is-bandeja) #wpfooter { display: none; }
 .bk-wa-hours .bk-wa-field { grid-template-columns: 1fr; }
 .bk-bcc-app input[type="time"] { min-height: 38px; border: 1px solid #87968e; border-radius: 6px; padding: 0 .6rem; }
 
+/* ---------- Lists of automations and campaigns ---------- */
+.bk-wf-icon { display: grid; place-items: center; flex: none; width: 2.25rem; height: 2.25rem; border-radius: 9px; background: var(--bk-primary-soft); color: var(--bk-primary); font-size: 1.05rem; }
+.bk-wf-icon.is-trigger { background: var(--bk-accent-soft); color: var(--bk-accent-text); }
+.bk-wf-icon.is-logic { background: var(--bk-warning-soft); color: var(--wa-warning); }
+.bk-wf-back { display: inline-flex; align-items: center; gap: .25rem; min-height: 32px; color: var(--bk-primary); font-weight: 600; text-decoration: none; white-space: nowrap; }
+.bk-wf-back:hover { text-decoration: underline; }
+.bk-wf-list { display: grid; grid-template-columns: minmax(0, 1fr); margin: .9rem 0 0; padding: 0; list-style: none; }
+.bk-wf-list > li { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem .9rem; margin: 0; padding: .9rem 0; border-top: 1px solid var(--bk-border); }
+.bk-wf-list__main { flex: 1 1 18rem; min-width: 0; }
+.bk-bcc-app .bk-wf-list h3 { margin: 0; font-size: .9375rem; }
+.bk-wf-list h3 a { color: var(--bk-primary); }
+.bk-bcc-app .bk-wf-list p { margin: .1rem 0 0; }
+
 /* ---------- Narrower containers and touch ---------- */
+@media (max-width: 782px) {
+  .bk-wf-list > li { gap: .5rem .8rem; }
+  .bk-wf-list__main { flex-basis: calc(100% - 3.1rem); }
+  .bk-wf-list > li > .bk-wa-actions { flex: 1 1 100%; min-width: 0; max-width: 100%; overflow-x: auto; }
+}
 @container wa (max-width: 46rem) {
   .bk-wa-faq { grid-template-columns: 1fr; }
   .bk-wa-faq .bk-wa-remove { margin-top: 0; justify-self: start; }

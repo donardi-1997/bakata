@@ -27,6 +27,16 @@ final class CampaignTemplate
     private static function tokens(string $text): array
     { preg_match_all('/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/',$text,$m);return array_values(array_unique($m[1])); }
 
+    /** A value is named by the words around it: "Hasta el … tienes". */
+    private static function around(string $text,string $token): string
+    {
+        $pieces=preg_split('/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/',$text,-1,PREG_SPLIT_DELIM_CAPTURE);$at=1;while($pieces[$at]!==$token)$at+=2;
+        $clean=static fn(string $piece):string=>(string)preg_replace('/[*~]|(?<!\w)_|_(?!\w)/u','',$piece);
+        $lines=preg_split('/\R/u',$clean($pieces[$at-1]));$before=ltrim((string)preg_replace('/\A.*?((?:\S+\s*){0,3})\z/us','$1',end($lines)),' ,.;:');
+        $after=preg_match('/\A(?:\s*\S+){1,2}/u',preg_split('/\R/u',$clean($pieces[$at+1]))[0],$m)===1?$m[0]:'';
+        return trim($before.$after)===''?'Texto {{'.$token.'}}':trim($before.'…'.$after);
+    }
+
     /** What this module cannot fill, in the words of the panel, or ''. */
     public function unsupported(): string
     {
@@ -41,8 +51,8 @@ final class CampaignTemplate
     {
         $out=[];$add=static function(string $key,string $label,string $kind,mixed $example) use(&$out):void{$out[]=['key'=>$key,'label'=>$label,'kind'=>$kind,'example'=>is_scalar($example)?(string)$example:''];};
         if($this->format()==='IMAGE')$add('header:image','Imagen','image','');
-        foreach(self::tokens($this->text('HEADER')) as $i=>$token)$add('header:'.$token,'Título: {{'.$token.'}}','text',$this->parts['HEADER']['example']['header_text'][$i]??'');
-        foreach(self::tokens($this->text('BODY')) as $i=>$token)$add('body:'.$token,'Texto: {{'.$token.'}}','text',$this->parts['BODY']['example']['body_text'][0][$i]??'');
+        foreach(self::tokens($this->text('HEADER')) as $i=>$token)$add('header:'.$token,'Título: '.self::around($this->text('HEADER'),$token),'text',$this->parts['HEADER']['example']['header_text'][$i]??'');
+        foreach(self::tokens($this->text('BODY')) as $i=>$token)$add('body:'.$token,self::around($this->text('BODY'),$token),'text',$this->parts['BODY']['example']['body_text'][0][$i]??'');
         foreach($this->buttons as $i=>$button){
             if(self::kind($button)==='URL'&&self::tokens((string)($button['url']??''))!==[])$add('button:'.$i,'Final del enlace de «'.($button['text']??'').'»','link',$button['url']);
             if(self::kind($button)==='COPY_CODE')$add('button:'.$i,'Código de descuento','code',is_array($button['example']??null)?($button['example'][0]??''):($button['example']??''));
@@ -51,7 +61,7 @@ final class CampaignTemplate
     }
 
     /** One value for one person. Meta refuses line breaks and long runs of spaces. */
-    private static function value(array $segment,string $key,?string $name): string
+    public static function value(array $segment,string $key,?string $name): string
     {
         $name=trim((string)preg_replace('/\s+/u',' ',(string)$name));
         $text=preg_replace_callback('/\{\{\s*(primer_nombre|nombre)\s*\}\}/u',static fn(array $m):string=>$name===''?(string)($segment['no_name']??''):($m[1]==='nombre'?$name:explode(' ',$name)[0]),(string)($segment['params'][$key]??''));
@@ -95,6 +105,13 @@ final class AccountLimit
 {
     public const OPTION='bakata_bcc_account_limit';
 
+    /** Part that campaigns leave free every day for order notices. */
+    private const RESERVE=0.1;
+
+    /** What campaigns may use of it, as get(). */
+    public static function forCampaigns(): ?int
+    { $limit=self::get();return $limit===null||$limit===0?$limit:(int)floor($limit*(1-self::RESERVE)); }
+
     /** @return ?int null when it was never read, 0 when there is no limit */
     public static function get(): ?int
     { $value=function_exists('get_option')?get_option(self::OPTION,null):null;return is_numeric($value)?(int)$value:null; }
@@ -116,8 +133,6 @@ final class Marketing
 {
     private const SEGMENT_KEYS=['contact_ids','tags_any','tags_all','tags_none','has_wp_user','last_inbound_after','last_inbound_before','until','params','no_name'];
     private const CHUNK=500;
-    /** Part of what Meta allows per day that is left free for order notices. */
-    private const RESERVE=0.1;
     public function __construct(private Store $store,private Policy $policy,private Config $config,private ?Clock $clock=null,private ?TemplateAllowlist $allowlist=null){}
     private function now():int{return $this->clock?->now()??time();}
     private function t(string $name):string{return $this->store->db->table($name);}
@@ -152,13 +167,19 @@ final class Marketing
     public function template(array $campaign): ?array
     { return $this->store->db->one('SELECT * FROM '.$this->t('templates').' WHERE name=? AND language=?',[$campaign['template'],$campaign['language']]); }
 
+    /** Names exactly what is on screen, so that what is confirmed is what was read. */
+    public static function revision(array $campaign): string
+    { return substr(hash('sha256',Store::json([$campaign['name'],$campaign['template'],$campaign['language'],$campaign['segment'],$campaign['scheduled_at']===null?null:(int)$campaign['scheduled_at']])),0,16); }
+
     /** From here the worker sends it when its time comes. Only once: a second click finds it is no longer a draft. */
-    public function approve(int $campaignId,int $actor): bool
+    public function approve(int $campaignId,int $actor,?string $revision=null): bool
     {
         if(!$this->config->get('campaigns'))return false;
-        $done=$this->store->db->update('campaigns',['status'=>'approved','approved_by'=>$actor,'approved_at'=>$this->now(),'updated_at'=>$this->now()],['id'=>$campaignId,'status'=>'draft'])===1;
-        if($done)$this->store->audit('operator:'.$actor,'campaign.approve','campaign',(string)$campaignId);
-        return $done;
+        return $this->store->db->transaction(function() use($campaignId,$actor,$revision):bool{
+            $c=$this->locked($campaignId);if($c===null||$c['status']!=='draft'||($revision!==null&&!hash_equals(self::revision($c),$revision)))return false;
+            $this->store->db->update('campaigns',['status'=>'approved','approved_by'=>$actor,'approved_at'=>$this->now(),'updated_at'=>$this->now()],['id'=>$campaignId]);
+            $this->store->audit('operator:'.$actor,'campaign.approve','campaign',(string)$campaignId);return true;
+        });
     }
 
     /** What has not left does not leave. */
@@ -200,11 +221,11 @@ final class Marketing
         return $rows;
     }
 
-    /** How many would receive it at that moment, and how many of the known people would not, and why. @return array{in:int,no_permission:int,tags:int,recent:int,silenced:int} */
-    public function audience(array $segment,?int $at=null): array
+    /** How many would receive it at that moment, and how many of the known people would not, and why; $from tells the place reached. @return array{in:int,no_permission:int,tags:int,recent:int,silenced:int} */
+    public function audience(array $segment,?int $at=null,int $from=0): array
     {
         $at=max($this->now(),(int)$at);$segment=$this->sanitizeSegment($segment);$out=['in'=>0,'no_permission'=>0,'tags'=>0,'recent'=>0,'silenced'=>0];
-        for($after=0;($people=$this->people($segment,$after,$at))!==[];$after=(int)end($people)['id'])foreach($people as $person)$out[$person['left_out']?:'in']++;
+        for($after=$from;($people=$this->people($segment,$after,$at))!==[];$after=(int)end($people)['id'])foreach($people as $person)$out[$person['left_out']?:'in']++;
         return $out;
     }
 
@@ -245,9 +266,9 @@ final class Marketing
     /** People Meta still lets the account write to in these 24 hours. Without that data nobody is held back. */
     private function accountRoom(): int
     {
-        $limit=AccountLimit::get();if($limit===null||$limit===0)return PHP_INT_MAX;
+        $limit=AccountLimit::forCampaigns();if($limit===null||$limit===0)return PHP_INT_MAX;
         $reached=(int)$this->store->db->one('SELECT COUNT(DISTINCT contact_id) n FROM '.$this->t('outbox').' WHERE kind=? AND created_at>? AND status NOT IN (?,?,?)',['template',$this->now()-86400,'blocked','cancelled','failed'])['n'];
-        return (int)floor($limit*(1-self::RESERVE))-$reached;
+        return $limit-$reached;
     }
 
     /** Called before each round of sending. Only takes the places that the messages already waiting leave free. @return int messages queued */
@@ -296,13 +317,13 @@ final class Marketing
         });
     }
 
-    /** @return array{waiting:int,sent:int,delivered:int,read:int,unknown:int,cancelled:int,problems:array<string,int>} */
+    /** `answered` are the people who wrote afterwards. @return array{waiting:int,sent:int,delivered:int,read:int,unknown:int,cancelled:int,answered:int,problems:array<string,int>} */
     public function results(int $campaignId): array
     {
-        $out=['waiting'=>0,'sent'=>0,'delivered'=>0,'read'=>0,'unknown'=>0,'cancelled'=>0,'problems'=>[]];
-        foreach($this->store->db->all('SELECT status,error,error_code,COUNT(*) n FROM '.$this->t('outbox').' WHERE intent_key LIKE ? GROUP BY status,error,error_code',[self::key($campaignId).'%']) as $row){
-            $bucket=['queued'=>'waiting','retry'=>'waiting','sending'=>'waiting','ambiguous'=>'unknown','played'=>'read'][$row['status']]??$row['status'];$n=(int)$row['n'];
-            if(isset($out[$bucket])&&$bucket!=='problems')$out[$bucket]+=$n;
+        $out=['waiting'=>0,'sent'=>0,'delivered'=>0,'read'=>0,'unknown'=>0,'cancelled'=>0,'answered'=>0,'problems'=>[]];
+        foreach($this->store->db->all('SELECT status,error,error_code,COUNT(*) n,COUNT(conversation_id) answered FROM '.$this->t('outbox').' WHERE intent_key LIKE ? GROUP BY status,error,error_code',[self::key($campaignId).'%']) as $row){
+            $bucket=['queued'=>'waiting','retry'=>'waiting','sending'=>'waiting','ambiguous'=>'unknown','played'=>'read'][$row['status']]??$row['status'];$n=(int)$row['n'];$out['answered']+=(int)$row['answered'];
+            if(isset($out[$bucket]))$out[$bucket]+=$n;
             else{$why=(int)$row['error_code']>0?(string)(int)$row['error_code']:(string)$row['error'];$out['problems'][$why]=($out['problems'][$why]??0)+$n;}
         }
         arsort($out['problems']);return $out;
@@ -311,11 +332,12 @@ final class Marketing
     /** When somebody answers, the chat shows what they received: whoever attends them, person or AI, needs to know. */
     public function showInChat(array $conversation): void
     {
-        foreach($this->store->db->all('SELECT id,intent_key,wamid,status FROM '.$this->t('outbox').' WHERE contact_id=? AND purpose=? AND source=? AND conversation_id IS NULL AND created_at>? AND status IN (?,?,?) ORDER BY id DESC LIMIT 3',
+        foreach($this->store->db->all('SELECT id,intent_key,wamid,status,created_at FROM '.$this->t('outbox').' WHERE contact_id=? AND purpose=? AND source=? AND conversation_id IS NULL AND created_at>? AND status IN (?,?,?) ORDER BY id DESC LIMIT 3',
             [(int)$conversation['contact_id'],'marketing','campaign',$this->now()-30*86400,'sent','delivered','read']) as $row){
             $c=$this->find((int)explode(':',(string)$row['intent_key'])[1]);if($c===null)continue;
             $read=(new CampaignTemplate($this->template($c)))->read($c['segment'],$this->store->contactById((int)$conversation['contact_id'])['name']??null);
-            $this->store->addMessage($conversation,'out','template',trim($read['title']."\n".$read['body'])?:'Campaña «'.$c['name'].'»','campaign:'.$c['id'],(string)$row['wamid'],null,(int)$row['id'],(string)$row['status']);
+            $message=$this->store->addMessage($conversation,'out','template',trim($read['title']."\n".$read['body'])?:'Campaña «'.$c['name'].'»','campaign',(string)$row['wamid'],null,(int)$row['id'],(string)$row['status']);
+            $this->store->db->update('messages',['created_at'=>(int)$row['created_at']],['id'=>$message]);
             $this->store->db->update('outbox',['conversation_id'=>(int)$conversation['id']],['id'=>(int)$row['id']]);
         }
     }
