@@ -206,7 +206,7 @@ final class Marketing
         $this->store->db->update('campaigns',['status'=>$status,'updated_at'=>$this->now()],['id'=>$campaignId]);
         $this->store->db->exec('UPDATE '.$this->t('outbox').' SET status=?,error=?,updated_at=? WHERE intent_key LIKE ? AND status IN (?,?)',['cancelled','campaign_'.$status,$this->now(),self::key($campaignId).'%','queued','retry']);
     }
-    /** Asked for each message after taking it from the queue: 'closed' when its campaign ended, 'held' when its text is not the confirmed one, or ''. */
+    /** Asked for each message after taking it from the queue: 'closed' when its campaign ended, 'held' when Meta no longer lets it be used or its text is not the confirmed one, or ''. */
     public static function gate(Store $store,string $key): string
     {
         $c=preg_match('/\Acampaign:(\d+):contact:\d+\z/',$key,$m)===1?$store->db->one('SELECT * FROM '.$store->db->table('campaigns').' WHERE id=?',[(int)$m[1]]):null;

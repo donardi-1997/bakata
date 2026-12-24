@@ -78,7 +78,7 @@ final class CampaignAdmin
 
     private static function sent(array $r): int { return $r['sent']+$r['delivered']+$r['read']; }
 
-    /** What a campaign is doing: a key of STATES. @param string $hold why this campaign cannot leave now */
+    /** What a campaign is doing: a key of STATES. @param ?array $r its results, only optional for a draft @param string $hold why this campaign cannot leave now */
     private static function state(array $c,?array $r,string $hold,int $now): string
     {
         if(in_array($c['status'],['draft','stopped','expired'],true))return $c['status'];
@@ -195,6 +195,7 @@ final class CampaignAdmin
     private static function detail(Marketing $m,array $c,Presenter $p,int $now): string
     {
         $id=(int)$c['id'];$r=$m->results($id);$hold=$m->hold($c);$state=self::state($c,$r,$hold,$now);$open=in_array($state,['scheduled','sending','held'],true);
+        // In the queue, plus who is left after the last person reached, without passing the number confirmed.
         $pending=$r['waiting']+($c['status']==='approved'?min($m->audience($c['segment'],(int)$c['scheduled_at'],(int)($c['stats']['reached']??0))['in'],(int)($c['stats']['most']??PHP_INT_MAX)-(int)($c['stats']['queued']??0)):0);
         $user=(int)$c['approved_by']>0?get_userdata((int)$c['approved_by']):false;$failed=array_sum($r['problems']);
         $figures=[['Enviados',self::sent($r)],['Entregados',$r['delivered']+$r['read']],['Leídos',$r['read']],['Respondieron',$r['answered']]];if($open)$figures[]=['Faltan',$pending];if($failed+$r['unknown']>0)$figures[]=['No llegaron',$failed+$r['unknown']];if($r['cancelled']>0)$figures[]=['Cancelados',$r['cancelled']];
