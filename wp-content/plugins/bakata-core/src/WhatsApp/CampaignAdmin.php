@@ -74,7 +74,7 @@ final class CampaignAdmin
         return $out.'</ul></section>';
     }
 
-    private const STATES=['draft'=>['Borrador','muted'],'scheduled'=>['Programada','primary'],'sending'=>['Enviando','primary'],'held'=>['En espera','warning'],'sent'=>['Enviada','success'],'failed'=>['No llegó','error'],'stopped'=>['Detenida','muted'],'expired'=>['Terminó su plazo','muted']];
+    private const STATES=['draft'=>['Borrador','muted'],'scheduled'=>['Programada','primary'],'sending'=>['Enviando','primary'],'held'=>['En espera','warning'],'sent'=>['Enviada','success'],'unsure'=>['Sin confirmar','warning'],'none'=>['Nadie la recibió','error'],'stopped'=>['Detenida','muted'],'expired'=>['Terminó su plazo','muted']];
 
     private static function sent(array $r): int { return $r['sent']+$r['delivered']+$r['read']; }
 
@@ -84,7 +84,7 @@ final class CampaignAdmin
         if(in_array($c['status'],['draft','stopped','expired'],true))return $c['status'];
         if($c['status']==='approved'&&(int)$c['scheduled_at']>$now)return 'scheduled';
         if($c['status']==='approved'||$r['waiting']>0)return $hold===''?'sending':'held';
-        return self::sent($r)===0&&$r['problems']!==[]?'failed':'sent';
+        return self::sent($r)>0?'sent':($r['unknown']>0?'unsure':'none');
     }
     private static function badge(string $state): string { return AdminCharts::badge(...self::STATES[$state]); }
 
