@@ -22,7 +22,10 @@ final class CatalogProxy
     private const MAX_HEADER_VALUE = 8192;
     private const MAX_CA_BYTES = 1048576;
     private const DROPI_HEADERS = ['accept', 'content-type', 'dropi-integration-key'];
-    private const MERCADO_PAGO_HEADERS = ['accept', 'authorization'];
+    // The plugin's request context adds its platform, product and integrator ids
+    // and a JSON content type for the preference creation.
+    private const MERCADO_PAGO_HEADERS = ['accept', 'authorization', 'content-type',
+        'x-platform-id', 'x-product-id', 'x-integrator-id'];
 
     public static function register(): void
     {
@@ -68,17 +71,43 @@ final class CatalogProxy
             ], true);
         }
         if ($host === 'api.mercadopago.com') {
-            // Read-only probe. The credentials wrapper is an admin read with a
-            // single validated parameter; payments are not enabled here.
-            // TEST- is the public-key prefix, not the TEST environment, and a
-            // public key is not a secret.
+            // Checkout Pro. Creation is one operation under its two documented
+            // routes; the reads are the ones the gateway and the reconciliation
+            // use. Refunds and account mutations stay denied. TEST- is the
+            // public-key prefix, not the TEST environment, and a public key is
+            // not a secret.
             if ($method === 'GET' && $query === null && $path === '/users/me') {
                 return true;
             }
-            return $method === 'GET'
-                && $path === '/plugins-credentials-wrapper/credentials'
+            // The gateway lists payment methods per site (for example MCO) and
+            // the method thumbnails; the settings page reads the seller app.
+            if ($method === 'GET' && $query === null
+                && (preg_match('~\A/sites/[A-Z]{3}/payment_methods\z~D', $path) === 1
+                    || $path === '/v1/asgard/payment-methods'
+                    || preg_match('~\A/applications/[1-9][0-9]{0,17}\z~D', $path) === 1)) {
+                return true;
+            }
+            if ($method === 'POST' && $query === null
+                && in_array($path, ['/checkout/preferences', '/v1/asgard/preferences'], true)) {
+                return true;
+            }
+            if ($method === 'GET' && $query === null
+                && (preg_match('~\A/v1/payments/[1-9][0-9]{0,17}\z~D', $path) === 1
+                    || preg_match('~\A/merchant_orders/[1-9][0-9]{0,17}\z~D', $path) === 1)) {
+                return true;
+            }
+            if ($method === 'GET' && $path === '/merchant_orders/search'
                 && is_string($query)
-                && preg_match('/\Apublic_key=(?:APP_USR|TEST)-[A-Za-z0-9_-]{8,256}\z/D', $query) === 1;
+                && preg_match('/\Apreference_id=[A-Za-z0-9-]{1,64}\z/D', $query) === 1) {
+                return true;
+            }
+            // Credential validation: the bearer token travels in the header (no
+            // query), or one validated public key in the query.
+            if ($method === 'GET' && $path === '/plugins-credentials-wrapper/credentials') {
+                return $query === null
+                    || preg_match('/\Apublic_key=(?:APP_USR|TEST)-[A-Za-z0-9_-]{8,256}\z/D', $query) === 1;
+            }
+            return false;
         }
         return false;
     }

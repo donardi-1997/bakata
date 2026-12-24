@@ -1,0 +1,23 @@
+# PROPOSED template for the root host-local Host Agent STS broker socket.
+# NOT installed and NOT enabled by this change (interim design D-1..D-18
+# pending Sol MAX confirmation; live accreditation A-2/A-5/A-12 pending).
+#
+# BROKER-D11 (pendiente Sol MAX): 0666 socket only permits connect();
+# authorization is exclusively SO_PEERCRED exact (uid,gid) in broker code.
+# Clean unit environment is explicit in the service template.
+[Unit]
+Description=Bakata Host Agent STS broker socket (PROPOSAL, not installed)
+Documentation=file:/opt/bakata-host-agent/infra/host-agent/README.md
+
+[Socket]
+ListenStream=/run/bakata-host-agent-sts-broker/sts.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0666
+DirectoryMode=0755
+Accept=no
+Backlog=8
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

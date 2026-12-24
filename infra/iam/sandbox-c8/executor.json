@@ -1,0 +1,78 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadExactSlot",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/slot.json",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007"
+        }
+      }
+    },
+    {
+      "Sid": "ReadPinnedApproval",
+      "Effect": "Allow",
+      "Action": "s3:GetObjectVersion",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/approvals/*",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007"
+        }
+      }
+    },
+    {
+      "Sid": "ReadPinnedArtifact",
+      "Effect": "Allow",
+      "Action": "s3:GetObjectVersion",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/artifacts/*",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007"
+        }
+      }
+    },
+    {
+      "Sid": "ReadOwnClaim",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": [
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/claims/*",
+        "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/receipts/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007"
+        }
+      }
+    },
+    {
+      "Sid": "CreateClaim",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/claims/*",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007",
+          "s3:if-none-match": "*",
+          "s3:x-amz-server-side-encryption": "AES256"
+        }
+      }
+    },
+    {
+      "Sid": "CreateReceipt",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/host-agent/bakata-sbx-c8-sandbox/receipts/*",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007",
+          "s3:if-none-match": "*",
+          "s3:x-amz-server-side-encryption": "AES256"
+        }
+      }
+    }
+  ]
+}

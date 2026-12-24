@@ -1,0 +1,41 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadPullLatch",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/releases/production/dispatch-latch.json",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007",
+          "aws:PrincipalTag/bakata:host": "bakata-sbx-c8-sandbox",
+          "aws:PrincipalTag/bakata:service": "stage",
+          "aws:PrincipalTag/bakata:purpose": "release-install-latch"
+        }
+      }
+    },
+    {
+      "Sid": "CasPullLatch",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::bakata-sbx-c8-storage/observability/releases/production/dispatch-latch.json",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "765761474007",
+          "aws:PrincipalTag/bakata:host": "bakata-sbx-c8-sandbox",
+          "aws:PrincipalTag/bakata:service": "stage",
+          "aws:PrincipalTag/bakata:purpose": "release-install-latch",
+          "s3:x-amz-server-side-encryption": "AES256"
+        },
+        "Null": {
+          "s3:if-match": "false",
+          "s3:if-none-match": "true"
+        },
+        "StringNotEquals": {
+          "s3:if-match": "*"
+        }
+      }
+    }
+  ]
+}

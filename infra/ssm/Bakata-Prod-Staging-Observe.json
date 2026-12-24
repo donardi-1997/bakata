@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "2.2",
+  "description": "Read-only PROD staging observation for one exact SHA. Executes only the fixed installed observer; no caller-supplied command, path or environment. Never installs or mutates the host.",
+  "parameters": {
+    "Sha": {
+      "type": "String",
+      "description": "40-character lowercase Git commit SHA whose staged release must be observed",
+      "allowedPattern": "^[0-9a-f]{40}$",
+      "interpolationType": "ENV_VAR"
+    }
+  },
+  "mainSteps": [
+    {
+      "action": "aws:runShellScript",
+      "name": "observeStaging",
+      "inputs": {
+        "timeoutSeconds": "300",
+        "runCommand": [
+          "set -eu",
+          "test \"$(id -u)\" = 0",
+          "test -n \"$SSM_Sha\"",
+          "exec /usr/bin/python3 /usr/local/lib/bakata/scripts/prod_staging_observe.py \"$SSM_Sha\""
+        ]
+      }
+    }
+  ]
+}

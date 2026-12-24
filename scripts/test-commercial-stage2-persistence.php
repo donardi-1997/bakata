@@ -977,6 +977,21 @@ ck(Store::saveCostDeclaration($declaredValues, [], [], ['acquisition' => ['class
 ck($GLOBALS['__stage2_options'][Store::CONFIG_OPTION] === $configBefore && $GLOBALS['__stage2_options'][Store::COST_PROVENANCE_OPTION] === $provenanceBefore, 'failed declaration leaves both options untouched');
 $GLOBALS['__stage2_options'][Store::COST_PROVENANCE_OPTION] = json_encode(['schema' => 'bakata-stage2-cost-declaration-v1', 'profitability_config_sha256' => str_repeat('0', 64), 'groups' => ['acquisition' => ['class' => 'estimate']]]);
 ck(Store::loadCostProvenance() === [], 'provenance for a different config hash is discarded');
+ck(Store::costProvenanceStatus() === 'stale', 'mismatched provenance is reported as stale, not deleted');
+
+// A structured save keeps the version the operator had declared.
+$GLOBALS['__stage2_options'] = [];
+$versioned = declaredStage2Config([$idA => 40000], 10, 90);
+$versioned['profitability']['config_version'] = 'profitability-9.9.9';
+ck($plain->saveConfig($versioned) === true, 'versioned config saves');
+ck(Store::saveCostDeclaration($declaredValues, [], [], []) === true, 'cost declaration saves over a versioned config');
+ck(Store::loadConfig()['profitability']['config_version'] === 'profitability-9.9.9', 'structured save preserves the declared config version');
+ck(Store::costProvenanceStatus() === 'current', 'fresh declaration provenance is current');
+// An advanced JSON edit keeps the provenance as stale history, never applies it.
+$edited = Store::loadConfig();
+$edited['profitability']['handling']['packaging_cop'] = 2500;
+ck($plain->saveConfig($edited) === true, 'advanced JSON edit saves');
+ck(Store::costProvenanceStatus() === 'stale' && Store::loadCostProvenance() === [], 'JSON edit keeps provenance as stale history');
 
 // Choosing "No declarada" clears the group even with prefilled fields.
 ck(Store::saveCostDeclaration($declaredValues, [], [], ['handling' => ['class' => '', 'source_ref' => 'stale', 'captured_on' => '2026-01-01', 'note' => 'old']]) === true, 'empty class clears the group instead of invalidating the save');

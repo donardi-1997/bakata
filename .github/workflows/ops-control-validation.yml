@@ -12,7 +12,11 @@ on:
       - 'scripts/test_bakata_ops_dashboard.py'
       - 'infra/ops-control/release_center.py'
       - 'infra/ops-control/release_ledger.py'
+      - 'infra/ops-control/release_recovery.py'
+      - 'infra/ops-control/release_recovery_coordinator.py'
+      - 'scripts/bakata_ops_recovery.py'
       - 'scripts/test_bakata_ops_release_ledger.py'
+      - 'scripts/test_bakata_ops_recovery_coordinator.py'
       - 'infra/ops-control/backup_receipts.py'
       - 'scripts/test_bakata_ops_backup_receipts.py'
       - 'scripts/test_bakata_ops_release_center.py'
@@ -21,6 +25,24 @@ on:
       - 'infra/ssm/Bakata-Prod-Deploy.json'
       - 'infra/ops-control/prod-deploy-adapter-binding.json'
       - 'scripts/test_bci_prod_deploy_document.py'
+      - 'scripts/bakata_ops_preflight.py'
+      - 'scripts/test_bakata_ops_preflight.py'
+      - 'infra/ops-control/prod_staging_observe.py'
+      - 'infra/ops-control/prod-staging-observe-binding.json'
+      - 'infra/ssm/Bakata-Prod-Staging-Observe.json'
+      - 'infra/ops-control/release_host_pull.py'
+      - 'infra/ops-control/release_pull_closeout.py'
+      - 'scripts/bakata_ops_closeout.py'
+      - 'infra/ops-control/release_receipt.py'
+      - 'infra/ops-control/release_receipt_transport.py'
+      - 'infra/ops-control/release_receipt_admission.py'
+      - 'scripts/test_bakata_ops_host_pull.py'
+      - 'scripts/test_bakata_ops_pull_entry.py'
+      - 'scripts/test_bakata_ops_closeout_pull.py'
+      - 'scripts/test_bakata_ops_receipt_admission.py'
+      - 'scripts/test_bci_host_pull_e2e.py'
+      - 'scripts/test_bci_host_pull_e2e_integral.py'
+      - 'scripts/test_bci_host_pull_e2e_rollback.py'
       - '.github/workflows/ops-control-validation.yml'
   push:
     branches: [main]
@@ -32,7 +54,11 @@ on:
       - 'scripts/test_bakata_ops_dashboard.py'
       - 'infra/ops-control/release_center.py'
       - 'infra/ops-control/release_ledger.py'
+      - 'infra/ops-control/release_recovery.py'
+      - 'infra/ops-control/release_recovery_coordinator.py'
+      - 'scripts/bakata_ops_recovery.py'
       - 'scripts/test_bakata_ops_release_ledger.py'
+      - 'scripts/test_bakata_ops_recovery_coordinator.py'
       - 'infra/ops-control/backup_receipts.py'
       - 'scripts/test_bakata_ops_backup_receipts.py'
       - 'scripts/test_bakata_ops_release_center.py'
@@ -41,20 +67,53 @@ on:
       - 'infra/ssm/Bakata-Prod-Deploy.json'
       - 'infra/ops-control/prod-deploy-adapter-binding.json'
       - 'scripts/test_bci_prod_deploy_document.py'
+      - 'scripts/bakata_ops_preflight.py'
+      - 'scripts/test_bakata_ops_preflight.py'
+      - 'infra/ops-control/prod_staging_observe.py'
+      - 'infra/ops-control/prod-staging-observe-binding.json'
+      - 'infra/ssm/Bakata-Prod-Staging-Observe.json'
+      - 'infra/ops-control/release_host_pull.py'
+      - 'infra/ops-control/release_pull_closeout.py'
+      - 'scripts/bakata_ops_closeout.py'
+      - 'infra/ops-control/release_receipt.py'
+      - 'infra/ops-control/release_receipt_transport.py'
+      - 'infra/ops-control/release_receipt_admission.py'
+      - 'scripts/test_bakata_ops_host_pull.py'
+      - 'scripts/test_bakata_ops_pull_entry.py'
+      - 'scripts/test_bakata_ops_closeout_pull.py'
+      - 'scripts/test_bakata_ops_receipt_admission.py'
+      - 'scripts/test_bci_host_pull_e2e.py'
+      - 'scripts/test_bci_host_pull_e2e_integral.py'
+      - 'scripts/test_bci_host_pull_e2e_rollback.py'
       - '.github/workflows/ops-control-validation.yml'
 permissions:
   contents: read
 jobs:
   offline:
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Provision pinned CI test cryptography
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/bci-test-venv"
+          "$RUNNER_TEMP/bci-test-venv/bin/python" -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r services/intelligence/ci-test-requirements.lock
+          "$RUNNER_TEMP/bci-test-venv/bin/python" -c 'import cryptography; print("cryptography", cryptography.__version__)'
       - run: python3 scripts/test_bakata_ops_dashboard.py
       - run: python3 scripts/test_bakata_ops_release_center.py
       - run: python3 scripts/test_bakata_ops_release_ledger.py
+      - run: python3 scripts/test_bakata_ops_preflight.py
+      - run: python3 scripts/test_bakata_ops_recovery_coordinator.py
       - run: python3 scripts/test_bakata_ops_backup_receipts.py
       - run: python3 scripts/test_bakata_prod_release_executor.py
       - run: python3 scripts/test_bci_prod_deploy_document.py
+      - run: '"$RUNNER_TEMP/bci-test-venv/bin/python" scripts/test_bakata_ops_host_pull.py'
+      - run: '"$RUNNER_TEMP/bci-test-venv/bin/python" scripts/test_bakata_ops_pull_entry.py'
+      - run: '"$RUNNER_TEMP/bci-test-venv/bin/python" scripts/test_bakata_ops_closeout_pull.py'
+      - run: '"$RUNNER_TEMP/bci-test-venv/bin/python" scripts/test_bakata_ops_receipt_admission.py'
+      - run: '"$RUNNER_TEMP/bci-test-venv/bin/python" scripts/test_bci_host_pull_e2e.py'
+      - run: '"$RUNNER_TEMP/bci-test-venv/bin/python" scripts/test_bci_host_pull_e2e_integral.py'
+      - run: '"$RUNNER_TEMP/bci-test-venv/bin/python" scripts/test_bci_host_pull_e2e_rollback.py'

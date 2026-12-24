@@ -223,6 +223,15 @@ final class VisibleCatalogPanel
         if (!is_string($payload)||!is_string($digest)||!hash_equals(hash('sha256',$payload),$digest)) throw new \RuntimeException('Archive digest');
         try {$data=json_decode($payload,true,12,JSON_THROW_ON_ERROR);}catch (\JsonException) {throw new \RuntimeException('Archive payload');}
         if (!is_array($data)||(string)($data['external_id']??'')!==$externalId) throw new \RuntimeException('Archive identity');
+        // Rule A: an exact v1/v2 key set only. A media/v3 payload is rejected
+        // instead of being silently projected through the nine-field path.
+        $keys=array_keys($data);sort($keys);
+        $v1=self::FIELDS;sort($v1);
+        $v2=self::V2_FIELDS;sort($v2);
+        if ($keys!==$v1&&$keys!==$v2) throw new \RuntimeException('Archive schema');
+        if ($keys===$v2&&(!is_string($data['supplier_store_id'])
+            ||preg_match('/\A[1-9][0-9]{0,9}\z/D',$data['supplier_store_id'])!==1))
+            throw new \RuntimeException('Archive supplier');
         $amounts=['display_price'=>true,'suggested_price'=>true,'display_stock'=>true];
         $out=[];
         foreach (self::FIELDS as $field) {
@@ -283,8 +292,14 @@ final class VisibleCatalogPanel
         if ($total<0) throw new \RuntimeException('Count');
         $pages=max(1,(int)ceil($total/$size));
         $page=max(1,min($pages,$page));
-        return ['total'=>$total,'page'=>$page,'pages'=>$pages,
+        $result=['total'=>$total,'page'=>$page,'pages'=>$pages,
             'rows'=>array_slice(self::query($filters,$page,$size,null,false),0,$size)];
+        // Double read (Rule A): one additional batched media query per page,
+        // only when the local media mirror is explicitly enabled. The catalog
+        // query and its payload are unchanged.
+        require_once __DIR__.'/VisibleCatalogMedia.php';
+        if (VisibleCatalogMedia::enabled()) $result['media']=VisibleCatalogMedia::readPage(array_column($result['rows'],'identity'),time());
+        return $result;
     }
     private const OBSERVED_ELIGIBLE='(observed_at >= %s AND observed_at <= %s AND stock IS NOT NULL AND stock > 0 AND price IS NOT NULL)';
     private static function observationBounds(int $now): array
@@ -593,7 +608,7 @@ final class VisibleCatalogPanel
         return (new \DateTimeImmutable($utc))->setTimezone(new \DateTimeZone('America/Bogota'))->format('d/m/Y H:i:s');
     }
     /** Cards and table share the same bounded query and pagination. No remote image requests. */
-    private static function renderCards(array $rows,array $context): void
+    private static function renderCards(array $rows,array $context,array $media=[]): void
     {
         echo '<div class="bk-product-grid">';
         foreach ($rows as $r) {
@@ -611,6 +626,23 @@ final class VisibleCatalogPanel
                 .'<div><dt>Diferencia de precios</dt><dd>'.esc_html(self::number($spread)).'</dd></div>'
                 .'<div><dt>Variación precio / stock</dt><dd>'.esc_html(self::number($r['price_delta']??null,true).' / '.self::number($r['stock_delta']??null,true)).'</dd></div></dl>';
             echo '<p class="bk-muted">Captura Colombia: '.esc_html(self::localTime($r['observed_at'])).' · Moneda no certificada</p>';
+            $m=$media[$r['identity']]??null;
+            if (is_array($m)&&($m['supplier_mismatch']??false)) {
+                echo '<p class="bk-muted">Media oculta: el proveedor no coincide con la observación.</p>';
+            } elseif (is_array($m)) {
+                $mediaStates=['pendiente'=>'Pendiente','reservado'=>'Pendiente (intento en curso)','disponible'=>'Disponible','no_disponible'=>'Sin imagen','obsoleto'=>'Disponible, referencia obsoleta','error_transitorio'=>'Error temporal'];
+                echo '<p class="bk-muted">Media: '.esc_html($mediaStates[$m['state']]??'Estado no disponible');
+                if ($m['stale']) echo ' · Aviso: referencia con más de 30 días';
+                if ($m['truncated']) echo ' · Galería parcial: '.esc_html((string)($m['truncation_reason']??'tope'));
+                echo '</p>';
+                if ($m['refs']) {
+                    echo '<ul class="bk-media-refs">';
+                    foreach ($m['refs'] as $ref) {
+                        echo '<li>'.esc_html('#'.(int)$ref['position'].' '.$ref['host'].' · '.$ref['role']).': <a href="'.esc_url($ref['url']).'" target="_blank" rel="noopener noreferrer">'.esc_html($ref['url']).'</a></li>';
+                    }
+                    echo '</ul>';
+                }
+            }
             echo '<div class="bk-product__actions"><a class="button button-primary" href="'.esc_url(add_query_arg(self::sharedFilters($context),ObservedMarketEvidence::url($r['identity']))).'">Abrir expediente</a>'
                 .'<a class="button" href="'.esc_url(add_query_arg(array_merge($context,['page'=>self::SLUG,'bk_history'=>$r['identity']]),admin_url('admin.php'))).'">Ver historial</a></div></article>';
         }
@@ -1190,7 +1222,8 @@ final class VisibleCatalogPanel
                 echo '</section>';
             }
             if (!$history && $f['bk_view']==='cards') {
-                self::renderCards($rows,array_merge($context,['bk_return_page'=>$page,'bk_page'=>1]));
+                self::renderCards($rows,array_merge($context,['bk_return_page'=>$page,'bk_page'=>1]),
+                    is_array($catalog['media']['products']??null)?$catalog['media']['products']:[]);
             } else {
             echo '<div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">'.esc_html($history?'Historial del producto':'Últimas observaciones por producto').'</caption><thead><tr><th scope="col">Producto / ID / SKU</th><th scope="col">Tienda / categoría / bodega</th><th scope="col">Precio mostrado</th><th scope="col">Precio sugerido</th><th scope="col">Stock mostrado</th><th scope="col">Diferencia sugerido − mostrado</th><th scope="col">Variación precio / stock</th><th scope="col">Captura Colombia (UTC−5)</th><th scope="col">Historial</th></tr></thead><tbody>';
             foreach ($rows as $r) {

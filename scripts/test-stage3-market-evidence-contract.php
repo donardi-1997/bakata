@@ -75,7 +75,7 @@ ck($projection['identity'] === $manifest['stage2_binding']['identity'] && $proje
 ck($projection['priority_band'] === 'pareto_1_first' && $projection['commercial_authorization'] === 'no', 'projection is prioritized and unauthorized');
 ck($projection['manifest_sha256'] === Evidence::digest($valid), 'projection exposes the manifest hash as provenance');
 ck(count($projection['dimensions']) === 7, 'projection keeps all seven dimensions');
-ck($projection['dimensions']['demand']['state'] === 'con_evidencia' && $projection['dimensions']['demand']['source_labels'] === ['Google Trends web UI'], 'reviewed demand shows its source');
+ck($projection['dimensions']['demand']['state'] === 'pendiente' && $projection['dimensions']['demand']['source_labels'] === ['Google Trends web UI'], 'unreviewed relevance degrades reviewed demand but keeps its source');
 ck($projection['dimensions']['demand']['cta'] === ['mecanismo' => 'humano', 'url' => 'https://trends.google.com/'], 'external manual source offers a human CTA');
 ck($projection['dimensions']['trends']['state'] === 'pendiente' && $projection['dimensions']['trends']['cta'] === ['mecanismo' => 'ninguno', 'url' => null], 'not-started dimension stays pending without CTA');
 ck(Evidence::projectBatch([$valid]) === [$manifest['stage2_binding']['identity'] => $projection], 'batch projection is keyed by identity');
@@ -196,17 +196,56 @@ $readWorksheet = Evidence::worksheet([$queueRow('1', 1), $queueRow('2', 2), $que
 $readWorksheet['entries'][0] = $completed; // complete entry
 $readWorksheet['entries'][2]['sources'] = [$manifest['sources'][0]];
 $readWorksheet['entries'][2]['dimensions']['demand'] = ['status' => 'reviewed', 'finding' => 'rising', 'evidence_refs' => ['unknown-ref'], 'notes' => ''];
-$read = Evidence::manifestsFromWorksheet($readWorksheet);
+$read = Evidence::manifestsFromWorksheet($readWorksheet, '2026-12-16');
 ck(array_keys($read['manifests']) === [$readWorksheet['entries'][0]['stage2_binding']['identity']], 'read contract returns the completed manifest');
 ck($read['pending'] === [$readWorksheet['entries'][1]['stage2_binding']['identity']], 'blank entry is pending, not fabricated');
 ck($read['rejected'] === [$readWorksheet['entries'][2]['stage2_binding']['identity']], 'entry claiming evidence but invalid is rejected visibly');
 $threw = false;
 try {
-    Evidence::manifestsFromWorksheet(['schema' => 'wrong', 'entries' => []]);
+    Evidence::manifestsFromWorksheet(['schema' => 'wrong', 'entries' => []], '2026-12-16');
 } catch (\InvalidArgumentException) {
     $threw = true;
 }
 ck($threw, 'invalid worksheet schema is rejected');
+$threw = false;
+try {
+    Evidence::manifestsFromWorksheet($readWorksheet, '2026-12-15');
+} catch (\InvalidArgumentException) {
+    $threw = true;
+}
+ck($threw, 'a worksheet dated after the reference day is rejected');
+
+// --- hardening from the independent review ---------------------------------------
+// Numeric references must survive a validate -> digest round trip as strings.
+$numeric = $manifest;
+$numeric['sources'][0]['source_ref'] = '123';
+$numeric['dimensions']['demand']['evidence_refs'] = ['123'];
+$numericValid = Evidence::validate($numeric, '2026-12-16');
+ck(is_array($numericValid) && $numericValid['dimensions']['demand']['evidence_refs'] === ['123'], 'numeric evidence references stay strings');
+ck(strlen(Evidence::digest($numericValid)) === 64, 'a numeric-reference manifest stays digestible');
+// Invalid UTF-8 in free notes would make the digest unencodable.
+$badUtf8 = $manifest;
+$badUtf8['dimensions']['demand']['notes'] = "bad\xFFnote";
+ck(Evidence::validate($badUtf8, '2026-12-16') === null, 'invalid UTF-8 notes are rejected');
+// A filter that its rows do not honour cannot be recorded.
+$threw = false;
+try {
+    Evidence::worksheet([$queueRow('1', 3)], '2026-12-16', 'operator-a4', 1);
+} catch (\InvalidArgumentException) {
+    $threw = true;
+}
+ck($threw, 'worksheet filter must match every exported row');
+// Reviewed external demand cannot rest only on internal sources.
+$internalOnly = $manifest;
+$internalOnly['sources'][0]['kind'] = 'stored_catalog';
+$internalOnly['sources'][0]['query_ref'] = null;
+ck(Evidence::validate($internalOnly, '2026-12-16') === null, 'reviewed demand needs an external source');
+// Relevance gates the displayed state of a reviewed dimension.
+$projectionUnreviewed = Evidence::project($valid);
+ck($projectionUnreviewed['dimensions']['demand']['state'] === 'pendiente', 'unreviewed relevance degrades a reviewed dimension');
+$relevant = $manifest;
+$relevant['relevance'] = ['match' => 'exact', 'reviewed_by' => 'operator-a4', 'reviewed_on' => '2026-12-16'];
+ck(Evidence::project(Evidence::validate($relevant, '2026-12-16'))['dimensions']['demand']['state'] === 'con_evidencia', 'confirmed relevance keeps the evidence state');
 foreach ([0, -1] as $badLayer) {
     $threw = false;
     try {

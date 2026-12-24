@@ -1,0 +1,222 @@
+{
+  "schema": "bakata-host-agent-minimal-identity-v1",
+  "mode": "offline-candidate",
+  "activation": false,
+  "execution_authority": false,
+  "role_arn": "arn:aws:iam::765761474007:role/bakata-control-host-evidence",
+  "trust_policy": null,
+  "reuses": [
+    "bakata-control-host-evidence (existing host role in collectors-template.json)",
+    "observability/host-agent/bakata-prod-4gb/ prefix defined by the consolidated host-agent design",
+    "VersionId/SHA-256 pinned reads and If-None-Match create-only writes already used by Control"
+  ],
+  "blocked_by": [
+    "The existing host role trust is conditioned on the amazon-ssm-agent session (aws:userid AROA3ESXQZXLTSJCD7ULG:mi-00a0a0f9c8820db5c); a pull agent must not depend on SSM credentials.",
+    "No Roles Anywhere profile, trust anchor, certificate or PKI identity for the Host Agent is created or authorized.",
+    "The bucket policy has no foreign-writer, non-conditional, encryption or deletion Deny for observability/host-agent/*; the closeout Denys do not cover this prefix."
+  ],
+  "identity_policy_additions": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "ReadHostAgentSlot",
+        "Effect": "Allow",
+        "Action": "s3:GetObject",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007"
+          }
+        }
+      },
+      {
+        "Sid": "ReadHostAgentApprovals",
+        "Effect": "Allow",
+        "Action": "s3:GetObjectVersion",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/approvals/*",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007"
+          }
+        }
+      },
+      {
+        "Sid": "ReadHostAgentArtifacts",
+        "Effect": "Allow",
+        "Action": "s3:GetObjectVersion",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/artifacts/*",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007"
+          }
+        }
+      },
+      {
+        "Sid": "ReadHostAgentClaim",
+        "Effect": "Allow",
+        "Action": "s3:GetObject",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/claims/*",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007"
+          }
+        }
+      },
+      {
+        "Sid": "CreateHostAgentClaim",
+        "Effect": "Allow",
+        "Action": "s3:PutObject",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/claims/*",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007",
+            "s3:if-none-match": "*",
+            "s3:x-amz-server-side-encryption": "AES256"
+          }
+        }
+      },
+      {
+        "Sid": "CreateHostAgentReceipt",
+        "Effect": "Allow",
+        "Action": "s3:PutObject",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/receipts/*",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007",
+            "s3:if-none-match": "*",
+            "s3:x-amz-server-side-encryption": "AES256"
+          }
+        }
+      }
+    ]
+  },
+  "session_contracts": {
+    "poller": {
+      "principal_arn": "arn:aws:iam::765761474007:role/bakata-control-host-evidence",
+      "action": "sts:AssumeRole",
+      "resource": "arn:aws:iam::765761474007:role/bakata-control-host-evidence",
+      "session_name_pattern": "bakata-host-poller-bakata-prod-4gb",
+      "max_session_duration_seconds": 900,
+      "mfa_required": false,
+      "parameter": null,
+      "inline_policy_template": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "ReadExactSlot",
+            "Effect": "Allow",
+            "Action": "s3:GetObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "execution": {
+      "principal_arn": "arn:aws:iam::765761474007:role/bakata-control-host-evidence",
+      "action": "sts:AssumeRole",
+      "resource": "arn:aws:iam::765761474007:role/bakata-control-host-evidence",
+      "session_name_pattern": "bakata-host-exec-${operation_id}",
+      "max_session_duration_seconds": 900,
+      "mfa_required": false,
+      "parameter": "operation_id",
+      "inline_policy_template": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "ReadExactSlot",
+            "Effect": "Allow",
+            "Action": "s3:GetObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/slot.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              }
+            }
+          },
+          {
+            "Sid": "ReadPinnedApproval",
+            "Effect": "Allow",
+            "Action": "s3:GetObjectVersion",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/approvals/*",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              }
+            }
+          },
+          {
+            "Sid": "ReadPinnedArtifact",
+            "Effect": "Allow",
+            "Action": "s3:GetObjectVersion",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/artifacts/*",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              }
+            }
+          },
+          {
+            "Sid": "ReadOwnClaim",
+            "Effect": "Allow",
+            "Action": "s3:GetObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/claims/${operation_id}.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007"
+              }
+            }
+          },
+          {
+            "Sid": "CreateClaim",
+            "Effect": "Allow",
+            "Action": "s3:PutObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/claims/${operation_id}.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007",
+                "s3:if-none-match": "*",
+                "s3:x-amz-server-side-encryption": "AES256"
+              }
+            }
+          },
+          {
+            "Sid": "CreateReceipt",
+            "Effect": "Allow",
+            "Action": "s3:PutObject",
+            "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/host-agent/bakata-prod-4gb/receipts/${operation_id}.json",
+            "Condition": {
+              "StringEquals": {
+                "s3:ResourceAccount": "765761474007",
+                "s3:if-none-match": "*",
+                "s3:x-amz-server-side-encryption": "AES256"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "pending_bucket_guards_not_applied": [
+    "DenyForeignHostAgentWriter: s3:PutObject on observability/host-agent/bakata-prod-4gb/* except the exact host-agent role",
+    "DenyNonConditionalHostAgentWrite: s3:PutObject on that prefix without s3:if-none-match=*",
+    "DenyUnencryptedHostAgentWrite: s3:PutObject on that prefix without AES256",
+    "DenyHostAgentDeletion: s3:DeleteObject and s3:DeleteObjectVersion on that prefix",
+    "DenyHostAgentSlotOverwrite: s3:PutObject on slot.json except the dispatcher identity"
+  ],
+  "explicitly_absent": [
+    "ssm:*",
+    "s3:ListBucket or s3:ListBucketVersions",
+    "s3:DeleteObject",
+    "s3:DeleteObjectVersion",
+    "s3:PutObject on slot.json",
+    "s3:PutObject on another host prefix",
+    "s3:GetObject or s3:GetObjectVersion outside observability/host-agent/bakata-prod-4gb/",
+    "latch, closeout, ledger or backup-bucket access"
+  ],
+  "notes": "Offline proposal only. It adds no role, trust, certificate, profile, unit, bucket policy or host change. The poller and execution sessions are separate so a poller session cannot execute. The existing SSM-bound trust makes any live use merely apparent until an owner-authorized host identity migration exists; the pending bucket guards also require a separate owner authorization."
+}

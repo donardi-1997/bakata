@@ -1,12 +1,14 @@
 <?php
 define('ABSPATH','/synthetic/');
 function add_action(...$args){}
-require __DIR__.'/../infra/nginx/prelaunch/bakata-private-dropi-media.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Commerce/bakata-private-dropi-media.php';
 $h=str_repeat('a',24);
 $cases=[
  ['dropi-21-'.$h.'.jpg',21],
  ['dropi-21-'.$h.'-100x100.jpg',21],
  ['dropi-21-'.$h.'-600x598.jpg',21],
+ ['dropi-21-'.$h.'-scaled.jpg',21],
+ ['dropi-21-'.$h.'-scaled-100x100.jpg',0],
  ['dropi-21-'.$h.'.php',0],
  ['../dropi-21-'.$h.'.jpg',0],
  ['dropi-21-'.$h.'.jpg/extra',0],

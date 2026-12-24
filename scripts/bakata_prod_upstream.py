@@ -17,6 +17,13 @@ import tempfile
 
 HOST = "ip-172-26-7-217"
 # Observed runtime identity on the 4GB production host (2026-12-15).
+# Reviewed pin of the historical auxiliary-fonts manifest. The release
+# builder takes it as an explicit input; host tools verify against it.
+AUXILIARY_MANIFEST_SHA256 = "5e626be625991b35e6092e53788282e06eebc9420e23dacdabba13ebbd03c48b"
+# The historical recovery candidate these host tools were reviewed against.
+RECOVERY_CANDIDATE = ("ee6bccce3425ece18f3a9e4f3415e0e05377e47c",
+                      "e7361c65693ba9567e7e0c6c729d8b52b81f3fa0d5c584c540369be74067b5af")
+
 WP = "bakata-cutover-wp"
 DB = "bakata-cutover-db"
 # Fixed primary-network address kept for the entry proxy across recreations.

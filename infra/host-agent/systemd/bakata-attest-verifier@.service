@@ -1,0 +1,47 @@
+# PROPOSED template for the verifier attestation one-shot. NOT installed.
+#
+# One OS user (bakata-verifier) and one Ed25519 key of its own, read only
+# from /etc/bakata-attest/verifier/custody (0700, owned by that user). No
+# daemon, no socket, no port and no network: the owner starts
+# `bakata-attest-verifier@<correlation-id>` on the attestor host during an
+# authorized act. %i only selects the inbox/outbox files; it is never
+# authority.
+#
+# Inputs are placed by the owner (scp) in
+# /var/lib/bakata/attest-inbox/verifier/%i/{receipt,evidence,request}.json.
+# The closed entry validates %i and the fixed layout, runs the existing
+# host_agent_verifier program and writes exactly one signed result per act
+# to /var/lib/bakata/attest-outbox/verifier/%i.json (create-only, fsynced).
+# A rejection is not written there and can be retried with fixed inputs.
+#
+# %i is the correlation id (token), never a host identity and never a path.
+[Unit]
+Description=Bakata attestor verifier one-shot (%i)
+Documentation=file:/opt/bakata-host-agent/README.md
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=bakata-verifier
+Group=bakata-verifier
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /opt/bakata-host-agent/infra/host-agent/host_agent_attest_entry.py verifier %i
+TimeoutStartSec=120s
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+SystemCallArchitectures=native
+MemoryMax=256M
+CPUQuota=50%
+ReadWritePaths=/etc/bakata-attest/verifier/custody /var/lib/bakata/attest-outbox/verifier
+ReadOnlyPaths=/opt/bakata-host-agent /etc/bakata-attest/verifier /var/lib/bakata/attest-inbox
+UMask=0077

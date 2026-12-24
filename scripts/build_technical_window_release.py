@@ -99,8 +99,8 @@ def main():
             raise SystemExit("BPR/auxiliary path conflict")
         expanded[relative] = data
 
-    layer.COMMIT, layer.BPR, layer.AUX = source, args.bpr_sha, AUX
-    manifest = layer.manifest_for(expanded)
+    manifest = layer.manifest_for(expanded, source_commit=source,
+                                  bpr_sha256=args.bpr_sha, auxiliary_sha256=AUX)
     raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
     identity = digest(raw)
     base = stage / (source + "-" + identity)

@@ -1,0 +1,24 @@
+{
+  "schema": "bakata-host-agent-broker-base-signer-v1",
+  "role": "broker",
+  "signer_command": ["/usr/local/lib/bakata-host-agent/aws_signing_helper"],
+  "signer_args": [
+    "credential-process",
+    "--certificate", "{certificate}",
+    "--private-key", "{key}",
+    "--region", "us-east-1",
+    "--trust-anchor-arn", "${HostAgentBrokerTrustAnchorArn}",
+    "--profile-arn", "${HostAgentBrokerProfileArn}",
+    "--role-arn", "arn:aws:iam::765761474007:role/BakataHostAgentBroker",
+    "--session-duration", "{ttl_seconds}"
+  ],
+  "certificate": "/etc/bakata/host-agent-broker/pki/broker-client.pem",
+  "key": "/etc/bakata/host-agent-broker/pki/broker-client.key",
+  "trust_anchor": "/etc/bakata/host-agent-broker/pki/broker-ca.pem",
+  "trust_anchor_arn": "${HostAgentBrokerTrustAnchorArn}",
+  "profile_arn": "${HostAgentBrokerProfileArn}",
+  "emitter_role_arn": "arn:aws:iam::765761474007:role/BakataHostAgentBroker",
+  "ttl_seconds": 900,
+  "refresh_margin_seconds": 120,
+  "region": "us-east-1"
+}
