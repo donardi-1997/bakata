@@ -9,8 +9,8 @@ const labels = ['Image', 'Name', 'SKU', 'Stock', 'Price', 'Categories', 'Tags', 
 const values = ['', 'Mini Licuadora Portatil Batidora Recarga', 'HM-03', 'Out of stock (0)', '$ 1.000', 'Uncategorized', '—', '—', '★', '99', 'No sync', 'Last Modified 2026/12/11'];
 const headers = columns.map((c, i) => '<th class="column-' + c + '" style="width:' + (c.startsWith('dropi_') ? 0 : 8) + '%">' + labels[i] + '</th>').join('');
 const cells = columns.map((c, i) => '<td class="column-' + c + '">' + values[i] + '</td>').join('');
-const html = '<style>table{table-layout:fixed;width:100%;border-collapse:collapse}th,td{padding:6px;overflow-wrap:anywhere;text-align:left}.check-column{width:25px}.hidden{display:none}</style>' +
-  '<body class="edit-php post-type-product"><form id="posts-filter"><table class="wp-list-table posts"><thead><tr><th class="check-column"><input type="checkbox"></th>' + headers +
+const html = '<style>table{table-layout:fixed;width:100%;border-collapse:collapse}th,td{padding:6px;overflow-wrap:anywhere;text-align:left}.check-column{width:25px}.hidden{display:none}.subsubsub{float:left;margin:8px 0 0;padding:0;list-style:none}</style>' +
+  '<body class="edit-php post-type-product"><ul class="subsubsub"><li>Todo (3) | Borradores (3) | Papelera (5)</li></ul><form id="posts-filter"><table class="wp-list-table posts"><thead><tr><th class="check-column"><input type="checkbox"></th>' + headers +
   '</tr></thead><tbody><tr><th class="check-column"><input type="checkbox"></th>' + cells + '</tr></tbody></table></form></body>';
 
 const browser = await chromium.launch({ headless: true });
@@ -29,6 +29,14 @@ try {
       assert.ok(box.width >= 76, column + ' must retain readable width');
       assert.ok(box.height < before.height, 'header must not collapse vertically');
     }
+  }
+  for (const width of [1440, 1024, 783]) {
+    await page.setViewportSize({ width, height: 900 });
+    const form = await page.locator('#posts-filter').boundingBox();
+    const filter = await page.locator('.subsubsub').boundingBox();
+    assert.ok(form.x <= filter.x + 1 && form.y >= filter.y + filter.height - 1, 'the list must sit below the status filter, not beside it');
+    assert.ok((await page.locator('thead .column-name').boundingBox()).width >= 220, 'product names need their own width');
+    assert.ok((await page.locator('thead .column-date').boundingBox()).width >= 132, 'dates need their own width');
   }
   assert.ok(await page.locator('#posts-filter').evaluate(el => el.scrollWidth > el.clientWidth), 'narrow desktop should scroll');
   await page.setViewportSize({ width: 1440, height: 900 });

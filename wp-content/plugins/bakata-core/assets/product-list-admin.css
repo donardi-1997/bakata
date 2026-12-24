@@ -2,6 +2,8 @@
  * Below the WordPress breakpoint, keep its native expandable list behavior. */
 @media screen and (min-width: 783px) {
   body.edit-php.post-type-product #posts-filter {
+    /* overflow starts a new formatting context: without clear it sits beside the status filter. */
+    clear: both;
     overflow-x: auto;
   }
 
@@ -20,12 +22,12 @@
   }
 
   body.edit-php.post-type-product #posts-filter > table.wp-list-table.posts
-    > :is(thead, tbody, tfoot) > tr > :is(th, td).column-name {
+    > :is(thead, tbody, tfoot) > tr > :is(th, td)[class*="column-"].column-name {
     min-width: 220px;
   }
 
   body.edit-php.post-type-product #posts-filter > table.wp-list-table.posts
-    > :is(thead, tbody, tfoot) > tr > :is(th, td).column-date {
+    > :is(thead, tbody, tfoot) > tr > :is(th, td)[class*="column-"].column-date {
     min-width: 132px;
   }
 
