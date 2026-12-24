@@ -101,14 +101,16 @@ El tope diario de Meta (250 personas en cuentas nuevas) se lee al sincronizar Pl
 campañas usan hasta el 90 % y dejan el resto para avisos de pedidos.
 
 **Detener.** «Detener» en la campaña cancela lo que no ha salido. «No enviar después del» hace
-lo mismo al terminar ese día. El interruptor de emergencia detiene todo.
+lo mismo al terminar ese día. `campaigns=false` retiene también lo que ya estaba en la cola. El
+interruptor de emergencia detiene todo.
 
 **Bajas.** Sirven BAJA, STOP, «Detener promociones» y otras frases completas, con o sin tildes
 y signos, y la opción de WhatsApp para no recibir ofertas (error 131050). Quien se dio de baja
 por WhatsApp solo vuelve si escribe SUSCRIBIR: un formulario no lo vuelve a inscribir, porque
 cualquiera puede escribir un número ajeno. Un «sí quiero» en un chat no es un permiso.
 
-**Cuando alguien responde**, el chat muestra la promoción que recibió, con su fecha.
+**Cuando alguien responde**, el chat muestra la promoción que recibió, con su fecha. Las cifras
+de cada campaña se conservan aunque la limpieza automática borre los mensajes viejos.
 
 ## 3. Incidentes frecuentes
 

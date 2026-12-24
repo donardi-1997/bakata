@@ -108,6 +108,8 @@ final class Dispatcher
             [$allowed,$reason]=$this->policy->canSend($contact,(string)$job['purpose'],$inService,(int)$job['id']);
             if(!$allowed&&$reason==='outside_attention_window') { $this->defer($job,$reason,self::DEFER_ATTENTION_SECONDS); $result['deferred']++; continue; }
             if(!$allowed) { $this->store->settle($job,['status'=>'blocked','error'=>$reason]); $result['blocked']++; continue; }
+            // Turning campaigns off also holds what they already had in the queue.
+            if($job['source']==='campaign'&&!$this->config->campaignsAllowed()) { $this->defer($job,'campaigns_off',self::DEFER_ATTENTION_SECONDS); $result['deferred']++; continue; }
             $estimate=(int)$this->config->get('price_'.(string)$job['purpose'].'_minor');
             if(!$this->budget->allowed((string)$job['purpose'],$estimate)) { $this->store->settle($job,['status'=>'blocked','error'=>'budget']); $result['blocked']++; continue; }
             // Last gate before the network: we must still own this exact claim.

@@ -252,9 +252,10 @@ final class Marketing
 
     // ------------------------------------------------------------ How it leaves
 
-    /** Why no campaign can leave right now, or '' when it can. The worker obeys it and the panel tells it. */
-    public function hold(): string
+    /** Why no campaign can leave right now, or why this one cannot; '' when it can. The worker obeys it and the panel tells it. */
+    public function hold(?array $campaign=null): string
     {
+        if($campaign!==null&&(!$this->sendable($campaign)||($this->allowlist!==null&&!$this->allowlist->allowed($campaign['template'],$campaign['language']))))return 'template';
         if($this->config->killSwitch()||!$this->config->liveSendAllowed())return 'sending_off';
         if(!$this->config->campaignsAllowed())return 'campaigns_off';
         if(!$this->policy->withinAttentionWindow())return 'hours';
@@ -312,7 +313,7 @@ final class Marketing
                 $payload=['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'template','template'=>['name'=>$c['template'],'language'=>['code'=>$c['language']]]+($components===[]?[]:['components'=>$components])];
                 if($this->store->enqueue(self::key($campaignId).$after,$after,'marketing','template',$payload,'campaign')['created'])$created++;
             }
-            $this->store->db->update('campaigns',['status'=>$this->people($c['segment'],$after,$this->now())===[]?'planned':'approved','stats'=>Store::json(['reached'=>$after,'queued'=>(int)($c['stats']['queued']??0)+$created]),'updated_at'=>$this->now()],['id'=>$campaignId]);
+            $this->store->db->update('campaigns',['status'=>$this->people($c['segment'],$after,$this->now())===[]?'planned':'approved','stats'=>Store::json(['reached'=>$after,'queued'=>(int)($c['stats']['queued']??0)+$created]+$c['stats']),'updated_at'=>$this->now()],['id'=>$campaignId]);
             return ['planned'=>$planned,'created'=>$created];
         });
     }
@@ -320,13 +321,35 @@ final class Marketing
     /** `answered` are the people who wrote afterwards. @return array{waiting:int,sent:int,delivered:int,read:int,unknown:int,cancelled:int,answered:int,problems:array<string,int>} */
     public function results(int $campaignId): array
     {
+        $kept=$this->find($campaignId)['stats']['kept']??['until'=>0,'results'=>[]];$out=$this->tally($campaignId,(int)$kept['until'],PHP_INT_MAX);
+        return self::add($out,$kept['results']);
+    }
+    private static function add(array $a,array $b): array
+    {
+        foreach($b as $key=>$n)if($key!=='problems')$a[$key]+=$n;else foreach($n as $why=>$m)$a['problems'][$why]=($a['problems'][$why]??0)+$m;
+        arsort($a['problems']);return $a;
+    }
+
+    /** Before the automatic clean-up deletes the messages older than $before, their figures stay with the campaign. Repeating it adds nothing. */
+    public function keep(int $before): void
+    {
+        foreach($this->store->db->all('SELECT id FROM '.$this->t('campaigns').' WHERE status<>? AND approved_at<?',['draft',$before]) as $row)$this->store->db->transaction(function() use($row,$before):void{
+            $c=$this->locked((int)$row['id']);$kept=$c['stats']['kept']??['until'=>0,'results'=>[]];
+            $old=$this->tally((int)$c['id'],(int)$kept['until'],$before);if(array_sum(array_diff_key($old,['problems'=>1]))+array_sum($old['problems'])===0)return;
+            $this->store->db->update('campaigns',['stats'=>Store::json(['kept'=>['until'=>$before,'results'=>self::add($old,$kept['results'])]]+$c['stats'])],['id'=>(int)$c['id']]);
+        });
+    }
+
+    /** Figures of the messages created from $from until just before $to. */
+    private function tally(int $campaignId,int $from,int $to): array
+    {
         $out=['waiting'=>0,'sent'=>0,'delivered'=>0,'read'=>0,'unknown'=>0,'cancelled'=>0,'answered'=>0,'problems'=>[]];
-        foreach($this->store->db->all('SELECT status,error,error_code,COUNT(*) n,COUNT(conversation_id) answered FROM '.$this->t('outbox').' WHERE intent_key LIKE ? GROUP BY status,error,error_code',[self::key($campaignId).'%']) as $row){
+        foreach($this->store->db->all('SELECT status,error,error_code,COUNT(*) n,COUNT(conversation_id) answered FROM '.$this->t('outbox').' WHERE intent_key LIKE ? AND created_at>=? AND created_at<? GROUP BY status,error,error_code',[self::key($campaignId).'%',$from,$to]) as $row){
             $bucket=['queued'=>'waiting','retry'=>'waiting','sending'=>'waiting','ambiguous'=>'unknown','played'=>'read'][$row['status']]??$row['status'];$n=(int)$row['n'];$out['answered']+=(int)$row['answered'];
             if(isset($out[$bucket]))$out[$bucket]+=$n;
             else{$why=(int)$row['error_code']>0?(string)(int)$row['error_code']:(string)$row['error'];$out['problems'][$why]=($out['problems'][$why]??0)+$n;}
         }
-        arsort($out['problems']);return $out;
+        return $out;
     }
 
     /** When somebody answers, the chat shows what they received: whoever attends them, person or AI, needs to know. */

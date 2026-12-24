@@ -4,7 +4,7 @@ declare(strict_types=1);
 $d=__DIR__.'/../wp-content/plugins/bakata-core/';$GLOBALS['options']=[];
 function get_option($k,$v=false){return $GLOBALS['options'][$k]??$v;} function update_option($k,$v,$a=null){$GLOBALS['options'][$k]=$v;return true;}
 preg_match_all('#src/WhatsApp/([A-Za-z]+)\.php#',(string)file_get_contents($d.'bakata-core.php'),$ff);foreach($ff[1] as $x)require_once $d."src/WhatsApp/$x.php";
-use Bakata\Core\WhatsApp\{AccountLimit,BudgetGuard,CampaignTemplate,CircuitBreaker,Config,Dispatcher,FixedClock,Marketing,Migrator,PdoDb,Policy,Runtime,Sender,SendResult,Store,Worker};
+use Bakata\Core\WhatsApp\{AccountLimit,BudgetGuard,CampaignTemplate,CircuitBreaker,Config,Dispatcher,FixedClock,Marketing,Migrator,PdoDb,Policy,Privacy,Runtime,Sender,SendResult,Store,Worker};
 function ca(bool $c,string $l):void{if(!$c){fwrite(STDERR,"BCC campaigns: $l\n");exit(1);}}
 final class SpySender implements Sender
 {
@@ -106,7 +106,7 @@ ca(count($poor['sender']->jobs)===3&&count(outbox($poor))===3&&$poor['marketing'
 $new=shop();people($new,300);$id=launch($new);AccountLimit::save('TIER_250');ca(AccountLimit::get()===250,'what Meta allows the account');$new['worker']->run();
 ca(count($new['sender']->jobs)===225&&$new['marketing']->hold()==='account_limit','it leaves a tenth free for order notices');$new['clock']->advance(2*86400);$new['worker']->run();ca(count($new['sender']->jobs)===300&&$new['marketing']->find($id)['status']==='planned','and goes on when Meta allows more');
 foreach(['TIER_2K'=>2000,'TIER_100K'=>100000,'TIER_UNLIMITED'=>0] as $tier=>$n){AccountLimit::save($tier);ca(AccountLimit::get()===$n,"limit $tier");}AccountLimit::save('');ca(AccountLimit::get()===0,'an empty answer changes nothing');
-$e=shop();people($e,2);$id=launch($e);$e['db']->update('templates',['status'=>'PAUSED'],['name'=>'navidad']);$held($e,'','a template paused by Meta');ca($e['marketing']->expand($id)['blocked']==='template_not_approved','is told');
+$e=shop();people($e,2);$id=launch($e);$e['db']->update('templates',['status'=>'PAUSED'],['name'=>'navidad']);$held($e,'','a template paused by Meta');ca($e['marketing']->expand($id)['blocked']==='template_not_approved'&&$e['marketing']->hold($e['marketing']->find($id))==='template','is told');
 
 // ---------------------------------------------------------------- Dates, stopping and results
 $e=shop();people($e,30);$id=launch($e,[],$e['clock']->now()+3600);ca($e['marketing']->feed(20)===0,'not before its time');$e['clock']->advance(3601);ca($e['marketing']->feed(20)===20,'at its time');ca($e['marketing']->feed(20)===0&&$e['marketing']->feed(25)===5,'and never more than the places left by what is already waiting');
@@ -116,6 +116,14 @@ ca($e['sender']->jobs===[]&&$e['marketing']->find($id)['status']==='expired'&&$e
 $e=shop();$ids=people($e,6);$id=launch($e);$e['marketing']->feed(6);$set=static fn(int $i,array $v)=>$e['db']->update('outbox',$v,['id'=>(int)outbox($e)[$i]['id']]);
 $set(0,['status'=>'sent','conversation_id'=>5]);$set(1,['status'=>'delivered']);$set(2,['status'=>'read']);$set(3,['status'=>'failed','error_code'=>131049,'error'=>'x']);$set(4,['status'=>'blocked','error'=>'no_consent']);
 ca($e['marketing']->results($id)==['waiting'=>1,'sent'=>1,'delivered'=>1,'read'=>1,'unknown'=>0,'cancelled'=>0,'answered'=>1,'problems'=>['131049'=>1,'no_consent'=>1]],'results, with what went wrong');
+
+// The automatic clean-up deletes old messages, never what a campaign achieved; repeating it changes nothing.
+$before=$e['marketing']->results($id);$set(5,['created_at'=>$e['clock']->now()+86400]);$cut=$e['clock']->now()+3600;foreach([1,2] as $time){$e['marketing']->keep($cut);ca($e['marketing']->results($id)==$before,"kept, time $time");}
+(new Privacy($e['store'],$e['config']))->purge($cut);ca(count(outbox($e))===1&&$e['marketing']->results($id)==$before,'figures outlive their messages');$e['marketing']->keep($cut+3*86400);ca($e['marketing']->results($id)==$before,'also when the rest goes');
+// Turning campaigns off holds what was already in the queue, and only that.
+$e=shop();$ids=people($e,3);launch($e);$e['marketing']->feed(3);$chat=$e['store']->conversation($ids[0]);$e['db']->update('contacts',['last_inbound_at'=>$e['clock']->now()],['id'=>$ids[0]]);$e['store']->enqueue('reply:x',$ids[0],'service','text',['type'=>'text'],'operator',null,(int)$chat['id']);
+$closed=new Config(['campaigns'=>false]+$e['config']->all(),static fn(string $n):?string=>['HASH_KEY'=>'k','ACCESS_TOKEN'=>'t'][$n]??null);$send=static fn(Config $c):array=>(new Dispatcher($e['store'],$e['policy'],$c,$e['clock'],$e['sender'],new CircuitBreaker($e['store'],$c,$e['clock']),new BudgetGuard($e['store'],$c)))->run();
+$send($closed);ca($e['sender']->sources()===['operator']&&$e['marketing']->results(1)['waiting']===3,'campaigns off: only the answer leaves');$e['clock']->advance(3600);$send($e['config']);ca(count($e['sender']->jobs)===4,'on again: they go on');
 
 // ---------------------------------------------------------------- When somebody answers
 $e=shop();[$a,$b]=people($e,2);launch($e);$e['worker']->run();$left=$e['clock']->now();$e['clock']->advance(3*3600);$phone=static fn(int $i):string=>'5730'.sprintf('%08d',$i);

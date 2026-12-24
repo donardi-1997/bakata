@@ -13,6 +13,7 @@ final class CampaignAdmin
     private const HOLDS=[
         'sending_off'=>'El envío real está apagado: puedes dejar campañas listas, pero ninguna sale.',
         'campaigns_off'=>'El envío de campañas está apagado en la configuración del servidor: puedes dejarlas listas, pero ninguna sale.',
+        'template'=>'Meta no permite usar esta plantilla ahora, o dejó de estar permitida en Plantillas. Sigue sola cuando se pueda usar.',
         'hours'=>'Ahora es fuera del horario para escribir a clientes. Sigue sola cuando abra.',
         'budget'=>'Se alcanzó el monto mensual. Súbelo en Ajustes y sigue sola.',
         'account_limit'=>'Meta no permite escribir a más personas por hoy. Sigue sola cuando lo permita.'];
@@ -65,7 +66,7 @@ final class CampaignAdmin
         if($all===[])return $out.'<div class="bk-wa-blank"><span>'.AdminViews::icon('megaphone').'</span><strong>Todavía no tienes campañas</strong><p>Elige un mensaje aprobado por Meta, di quién lo recibe y míralo como lo verá el cliente antes de enviarlo.</p></div></section>';
         $out.='<ul class="bk-wf-list">';
         foreach($all as $c){
-            $id=(int)$c['id'];$draft=$c['status']==='draft';$r=$draft?null:$m->results($id);[$label,$tone]=self::state($c,$r,$hold,$now);
+            $id=(int)$c['id'];$draft=$c['status']==='draft';$r=$draft?null:$m->results($id);[$label,$tone]=self::state($c,$r,$c['status']==='approved'?$m->hold($c):$hold,$now);
             $facts=$draft?'Editada '.$p->moment((int)$c['updated_at']):($label==='Programada'?'Sale el '.$p->date((int)$c['scheduled_at']):self::n(self::left($r)).' enviados · '.self::n($r['read']).' leídos · '.self::n($r['answered']).' respondieron');
             $out.='<li><span class="bk-wf-icon is-trigger">'.AdminViews::icon('megaphone').'</span><div class="bk-wf-list__main"><h3><a href="'.esc_url(self::url($id)).'">'.esc_html((string)$c['name']).'</a></h3><p>'.esc_html(self::audience($c['segment'])).'</p><p class="bk-wa-note">'.esc_html($facts).'</p></div>'
                 .AdminCharts::badge($label,$tone).'<div class="bk-wa-actions"><a class="button" href="'.esc_url(self::url($id)).'">'.AdminViews::icon('split').'<span>Abrir</span></a>'.self::again($id).($draft?self::remove($c):'').'</div></li>';
@@ -191,7 +192,7 @@ final class CampaignAdmin
 
     private static function detail(Marketing $m,array $c,Presenter $p,int $now): string
     {
-        $id=(int)$c['id'];$r=$m->results($id);$hold=$m->hold();[$label,$tone]=self::state($c,$r,$hold,$now);$open=in_array($label,['Programada','Enviando','En espera'],true);
+        $id=(int)$c['id'];$r=$m->results($id);$hold=$m->hold($c['status']==='approved'?$c:null);[$label,$tone]=self::state($c,$r,$hold,$now);$open=in_array($label,['Programada','Enviando','En espera'],true);
         $left=$r['waiting']+($c['status']==='approved'?$m->audience($c['segment'],(int)$c['scheduled_at'],(int)($c['stats']['reached']??0))['in']:0);
         $user=(int)$c['approved_by']>0?get_userdata((int)$c['approved_by']):false;$failed=array_sum($r['problems']);
         $figures=[['Enviados',self::left($r)],['Entregados',$r['delivered']+$r['read']],['Leídos',$r['read']],['Respondieron',$r['answered']]];if($open)$figures[]=['Faltan',$left];if($failed+$r['unknown']>0)$figures[]=['No llegaron',$failed+$r['unknown']];if($r['cancelled']>0)$figures[]=['Cancelados',$r['cancelled']];
