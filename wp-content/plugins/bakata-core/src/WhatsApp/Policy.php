@@ -127,8 +127,9 @@ final class LoopGuard
 
     public static function tripped(Store $store,array $conversation): bool
     {
-        $row=$store->db->one('SELECT COUNT(*) n FROM '.$store->db->table('outbox').' WHERE contact_id=? AND conversation_id=? AND source IN (?,?) AND created_at>?',
-            [(int)$conversation['contact_id'],(int)$conversation['id'],'agent','workflow',$store->clock->now()-self::WINDOW]);
+        // Per customer: an automation that closes the chat after each answer would otherwise start the count again.
+        $row=$store->db->one('SELECT COUNT(*) n FROM '.$store->db->table('outbox').' WHERE contact_id=? AND source IN (?,?) AND created_at>?',
+            [(int)$conversation['contact_id'],'agent','workflow',$store->clock->now()-self::WINDOW]);
         return (int)($row['n']??0)>=self::MAX;
     }
 

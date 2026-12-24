@@ -42,7 +42,7 @@ final class WorkflowCatalog
     {
         static $types=null;
         return $types??=[
-            'trigger.message'=>self::type('trigger','Llega un mensaje','Empieza cuando un cliente escribe.','message',[
+            'trigger.message'=>self::type('trigger','Llega un mensaje','Empieza cuando un cliente escribe y ninguna persona está atendiendo el chat.','message',[
                 self::field('words','text','Palabras que lo activan',['help'=>'Sepáralas con comas. Si lo dejas vacío, empieza con cualquier mensaje.']),
                 self::field('first_only','toggle','Solo con el primer mensaje del chat')]),
             'trigger.conversation'=>self::type('trigger','Empieza un chat nuevo','Empieza con el primer mensaje de cada chat.','spark'),
@@ -358,7 +358,7 @@ final class WorkflowStore
     {
         if($id!==null)return $this->write($id,$name,$graph,$actor,$expected)['id'];
         $graph=WorkflowGraph::sanitize($graph);$row=$this->row($name,$graph);
-        $id=$this->store->db->insert('workflows',$row+['status'=>'inactive','revision'=>1,'created_by'=>$userId?:null,'created_at'=>$row['updated_at']]);
+        $id=$this->store->db->insert('workflows',$row+['status'=>'inactive','active_since'=>0,'revision'=>1,'created_by'=>$userId?:null,'created_at'=>$row['updated_at']]);
         $this->store->audit($actor,'workflow.save','workflow',(string)$id,['steps'=>count($graph['nodes'])]);
         return $id;
     }
@@ -390,7 +390,8 @@ final class WorkflowStore
     {
         return $this->holding($id,$expected,function(array $workflow) use($id,$active,$actor):array{
             if($active&&($problems=WorkflowGraph::problems($workflow['graph']))!==[])return $problems;
-            $this->store->db->update('workflows',['status'=>$active?'active':'inactive','updated_at'=>$this->store->clock->now()],['id'=>$id]);
+            $since=$active&&$workflow['status']!=='active'?['active_since'=>$this->store->clock->now()]:[];
+            $this->store->db->update('workflows',$since+['status'=>$active?'active':'inactive','updated_at'=>$this->store->clock->now()],['id'=>$id]);
             if(!$active)$this->cancelPending($id,'paused');
             $this->store->audit($actor,$active?'workflow.activate':'workflow.pause','workflow',(string)$id);
             return [];
@@ -461,17 +462,18 @@ final class WorkflowEngine
 
     /**
      * Runs inside the worker pass, right after the message is stored. True when an automation queued an answer to it.
-     * Every message ends the waits it was meant to end; only an ordinary one ($starts) starts automations.
+     * Every message ends the waits it was meant to end, but not the one it started itself when it is retried.
+     * Only an ordinary one ($starts) starts automations, and only while no person attends and the chat is not paused.
      */
     public function onMessage(array $conversation,array $contact,int $messageId,string $text,bool $starts=true): bool
     {
         if($this->config->killSwitch())return false;
         $conversationId=(int)$conversation['id'];$contactId=(int)$contact['id'];$event='message:'.$messageId;
         foreach($this->store->db->all('SELECT * FROM '.$this->t('workflow_runs').' WHERE contact_id=? AND conversation_id=? AND status=?',[$contactId,$conversationId,'waiting']) as $run)
-            if((Store::decode((string)$run['context'])['stop_on_reply']??false)===true)$this->flows->finish($run,'cancelled','customer_replied');
-        if(!$starts)return false;
+            if(($held=Store::decode((string)$run['context']))&&($held['stop_on_reply']??false)===true&&(int)($held['message_id']??0)!==$messageId)$this->flows->finish($run,'cancelled','customer_replied');
+        $starts=$starts&&($conversation['mode']??'ai')==='ai';
         $first=(int)($this->store->db->one('SELECT COUNT(*) n FROM '.$this->t('messages').' WHERE conversation_id=? AND direction=?',[$conversationId,'in'])['n']??0)===1;
-        foreach([...$this->flows->active('trigger.message'),...($first?$this->flows->active('trigger.conversation'):[])] as $workflow){
+        foreach($starts?[...$this->flows->active('trigger.message'),...($first?$this->flows->active('trigger.conversation'):[])]:[] as $workflow){
             $config=WorkflowGraph::trigger($workflow['graph'])['config'];
             if(($config['first_only']??false)&&!$first)continue;
             if(($config['words']??'')!==''&&!WorkflowGraph::contains($text,$config['words']))continue;
@@ -544,7 +546,7 @@ final class WorkflowEngine
                 .' WHERE m.created_at<=? AND m.created_at>=? AND NOT EXISTS(SELECT 1 FROM '.$this->t('messages').' z WHERE z.conversation_id=c.id AND z.direction=? AND z.id>m.id)'
                 // Messages already attended (by their own key, never by time) leave their place, so every pass goes on with the next 200.
                 .' AND NOT EXISTS(SELECT 1 FROM '.$this->t('workflow_runs').' r WHERE r.event_key='.$key.') AND '
-                .Inbox::waitingSql($this->store->db).' ORDER BY c.id LIMIT 200',['in',$now-$seconds,max($now-86400,(int)$workflow['updated_at']-$seconds),'in','wf:'.$workflow['id'].':waiting:']) as $row){
+                .Inbox::waitingSql($this->store->db).' ORDER BY c.id LIMIT 200',['in',$now-$seconds,max($now-86400,(int)$workflow['active_since']-$seconds),'in','wf:'.$workflow['id'].':waiting:']) as $row){
                 if($this->policy->isSuppressed($this->store->contactById((int)$row['contact_id'])??[],'all'))continue;
                 if($this->flows->start($workflow,'waiting:'.(int)$row['message_id'],(int)$row['contact_id'],(int)$row['id'],['message_id'=>(int)$row['message_id']])!==null)$started++;
             }
@@ -578,7 +580,7 @@ final class WorkflowEngine
         $now=$this->store->db->one('SELECT status,step FROM '.$this->t('workflow_runs').' WHERE id=?',[(int)$run['id']]);
         if($now===null||(int)$now['step']!==(int)$run['step']||!in_array($now['status'],['queued','running','waiting'],true))return ['lost',$run];
         $node=$workflow===null?null:WorkflowGraph::node($workflow['graph'],(string)$run['node']);
-        $stop=$workflow===null?'deleted':($workflow['status']!=='active'?'paused':($node===null?'step_removed':null));
+        $stop=$workflow===null?'deleted':($workflow['status']!=='active'?'paused':($node===null?'step_removed':($this->answeredMeanwhile($run)?'already_answered':null)));
         if($stop!==null){$this->flows->finish($run,'cancelled',$stop);return ['cancelled',$run];}
         $context=Store::decode((string)$run['context']);unset($context['stop_on_reply']);
         $outcome=$this->execute($node,$run,$context,(int)$workflow['id']);
@@ -592,6 +594,14 @@ final class WorkflowEngine
         $status=$next===null?'done':($wait>0?'waiting':'running');
         if($wait>0&&$node['config']['stop_on_reply'])$context['stop_on_reply']=true;
         return [$this->flows->advance($run,['status'=>$status,'node'=>$next??$node['id'],'log'=>$log,'context'=>$context,'resume_at'=>$this->clock->now()+$wait])?$status:'lost',$run];
+    }
+
+    /** A run for a waiting customer looks again when its turn comes: a person may have answered or closed the chat since it was queued. */
+    private function answeredMeanwhile(array $run): bool
+    {
+        if((int)$run['step']!==0||!str_contains((string)$run['event_key'],':waiting:'))return false;
+        return ($this->store->conversationById((int)$run['conversation_id'])['status']??'')!=='open'||$this->store->db->one('SELECT r.id FROM '.$this->t('messages').' r LEFT JOIN '.$this->t('outbox').' o ON o.id=r.outbox_id WHERE r.conversation_id=? AND r.id>? AND r.author=? AND COALESCE(o.status,r.status) NOT IN (?,?,?)',
+            [(int)$run['conversation_id'],(int)(Store::decode((string)$run['context'])['message_id']??0),'human','failed','blocked','cancelled'])!==null;
     }
 
     /** @return array{out?:string,result?:string,wait?:int,answered?:bool,fail?:string,stop?:string} */
@@ -643,6 +653,7 @@ final class WorkflowEngine
         if($conversation===null||$conversation['status']!=='open')$conversation=$this->store->conversation((int)$contact['id']);
         $key='wf:'.(int)$run['id'].':'.$node['id'];
         if($this->store->db->one('SELECT id FROM '.$this->t('outbox').' WHERE intent_key=?',[$key])!==null)return ['result'=>'queued','answered'=>true];
+        if($conversation['mode']==='paused')return ['stop'=>'chat_paused'];
         if(LoopGuard::tripped($this->store,$conversation)){LoopGuard::handOff($this->store,(int)$conversation['id']);return ['stop'=>'loop_stopped'];}
         $open=$this->windowOpen($contact);
         if($kind==='text'&&!$open)return ['fail'=>'outside_service_window'];
@@ -703,6 +714,8 @@ final class WorkflowEngine
         $values=self::values(['name'=>(string)($sample['name']??'')],$order);
         if($node['type']==='trigger.message'&&$node['config']['words']!==''&&!WorkflowGraph::contains($facts['text'],$node['config']['words']))
             return [['node'=>$node['id'],'out'=>null,'status'=>'stop','detail'=>'Con ese mensaje no empieza: no contiene ninguna de las palabras.']];
+        if($node['type']==='trigger.order'&&($sample['order_status']??$node['config']['status'])!==$node['config']['status'])
+            return [['node'=>$node['id'],'out'=>null,'status'=>'stop','detail'=>'Con ese estado del pedido no empieza.']];
         for($i=0;$node!==null&&$i<=WorkflowGraph::MAX_NODES;$i++){
             $out='main';$config=$node['config'];$text=WorkflowGraph::describe($node);
             if($node['type']==='logic.if'){$out=self::evaluate($config,$facts)?'yes':'no';$text.=$out==='yes'?' Sí.':' No.';}

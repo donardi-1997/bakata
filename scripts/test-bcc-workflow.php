@@ -194,6 +194,16 @@ wf(end(runs($e,$id)[0]['log'])['result']==='loop_stopped'||end(runs($e,$id)[1]['
 $e=env(['auto_reply'=>true]);for($i=0;$i<LoopGuard::MAX+3;$i++){$e['clock']->advance(5);says($e,"robot $i");}
 wf(count(rows($e,'outbox','source=?',['agent']))===15&&rows($e,'conversations')[0]['mode']==='human','auto-reply stops at 15 too');
 
+// The hand-off lasts until a person gives the chat back, not until the ten minutes pass; closing the chat each time is no way around it.
+$e=env();$id=flow($e,g(['a'=>$any,'b'=>$reply('Respuesta automática')],['a>b']));for($i=0;$i<LoopGuard::MAX+1;$i++)says($e,"robot $i");
+$e['clock']->advance(3600);says($e,'robot otra vez');$chat=(int)rows($e,'conversations')[0]['id'];wf(count(sentTexts($e))===15,'an hour later the chat still belongs to a person');
+$e['store']->setMode($chat,'ai',null,'wp:1');says($e,'hola');wf(count(sentTexts($e))===16,'and automations return with the AI');
+foreach(['human','paused'] as $mode){$e['store']->setMode($chat,$mode,1,'wp:1');says($e,'sigo aquí');}wf(count(sentTexts($e))===16,'a message starts nothing while a person attends or the chat is paused');
+$e=env();flow($e,g(['a'=>$any,'b'=>$reply('Respuesta automática'),'c'=>['action.close',[]]],['a>b','b>c']));for($i=0;$i<LoopGuard::MAX+3;$i++)says($e,"robot $i");
+wf(count(sentTexts($e))===15,'the limit is per customer, also when every answer closes the chat: '.count(sentTexts($e)));
+$e=env();flow($e,g(['a'=>['trigger.tag',['tag'=>'vip']],'b'=>$reply('Seguimiento')],['a>b']));says($e,'hola');$e['store']->setMode((int)rows($e,'conversations')[0]['id'],'paused',null,'wp:1');
+$e['engine']->onTag((int)rows($e,'contacts')[0]['id'],'vip');$e['worker']->run();wf(sentTexts($e)===[],'nothing automatic leaves from a paused chat');
+
 // 12. Edits, deletion, pause.
 $e=env();$id=flow($e,$follow);says($e,'hola');$e['flows']->save($id,'Editada',g(['a'=>$any,'w'=>['logic.wait',['amount'=>2,'unit'=>'hours']],'z'=>$reply('Otro texto')],['a>w','w>z']),'wp:1');
 $e['clock']->advance(7300);$e['worker']->run();$last=runs($e,$id)[0];wf($last['status']==='cancelled'&&end($last['log'])['result']==='step_removed','a step removed by an edit ends the run');
@@ -217,6 +227,9 @@ foreach(['after answering','before answering','after answering, turned off since
     wf(count(rows($e,'outbox'))===1&&sentTexts($e)===['Una sola vez']&&$e['ai']->calls===0,"a retry $moment gives one answer");
 }
 
+$e=env();$id=flow($e,g(['a'=>$any,'w'=>['logic.wait',['amount'=>10,'unit'=>'minutes','stop_on_reply'=>true]],'b'=>$reply('Seguimiento')],['a>w','w>b']));says($e,'hola');
+$e['db']->exec('UPDATE '.$e['db']->table('inbox').' SET status=?',['pending']);$e['worker']->run();$e['clock']->advance(700);$e['worker']->run();wf(sentTexts($e)===['Seguimiento'],'a retried message does not cancel the wait it started');
+
 // 12d. STOP also ends a wait that the customer's reply was meant to end.
 $e=env();$id=flow($e,g(['a'=>$any,'w'=>['logic.wait',['amount'=>10,'unit'=>'minutes','stop_on_reply'=>true]],'c'=>['action.close',[]]],['a>w','w>c']));says($e,'hola');says($e,'STOP');$e['clock']->advance(700);$e['engine']->tick();
 wf(runs($e,$id)[0]['status']==='cancelled'&&count(runs($e,$id))===1&&rows($e,'conversations')[0]['status']==='open','after STOP the waiting run neither closes the chat nor starts again');
@@ -225,6 +238,15 @@ wf(runs($e,$id)[0]['status']==='cancelled'&&count(runs($e,$id))===1&&rows($e,'co
 $e=env();$id=flow($e,g(['a'=>['trigger.waiting',['minutes'=>5]],'n'=>['action.notify',['user'=>1,'text'=>'Espera']]],['a>n']));
 for($i=1;$i<=205;$i++){$c=$e['store']->contact("CO.w$i",null,"Cliente $i");$e['store']->addMessage($e['store']->conversation((int)$c['id']),'in','text','hola','customer',"w$i",null,null,'received');}
 $e['clock']->advance(600);$e['engine']->tick(500);$e['engine']->tick(500);wf(count($e['notifier']->sent)===205,'205 waiting customers get their notice, once: '.count($e['notifier']->sent));
+
+// It looks again before acting, and renaming it does not leave out whoever was already waiting.
+$e=env();$wait=g(['a'=>['trigger.waiting',['minutes'=>30]],'n'=>['action.notify',['user'=>1,'text'=>'Espera']]],['a>n']);$id=flow($e,$wait);
+foreach(['Ana','Luis'] as $i=>$name){$c=$e['store']->contact("CO.r$i",null,$name);$chats[$i]=$e['store']->conversation((int)$c['id']);$e['store']->addMessage($chats[$i],'in','text','hola','customer',"r$i",null,null,'received');}
+$e['clock']->advance(1860);$e['flows']->save($id,'Otro nombre',$wait,'wp:1');$e['engine']->tick(1);$e['store']->addMessage($chats[1],'out','text','Hola Luis','human',null,null,null,'sent');$e['engine']->tick();
+wf(count($e['notifier']->sent)===1&&runs($e,$id)[0]['status']==='cancelled','one notice, and none for who was answered in between: '.count($e['notifier']->sent));
+
+$e=env();flow($e,g(['a'=>['trigger.waiting',['minutes'=>5]],'r'=>$reply('Ya te atendemos')],['a>r']));flow($e,g(['a'=>['trigger.waiting',['minutes'=>5]],'n'=>['action.notify',['user'=>1,'text'=>'Espera']]],['a>n']));
+says($e,'hola');$e['clock']->advance(400);$e['engine']->tick();wf(sentTexts($e)===['Ya te atendemos']&&count($e['notifier']->sent)===1,'the answer of one automation does not silence the notice of another');
 
 // Attended means this very message, not "around that second": one that arrives together with the notice gets its own.
 $e=env();$id=flow($e,g(['a'=>['trigger.waiting',['minutes'=>5]],'n'=>['action.notify',['user'=>1,'text'=>'Espera']]],['a>n']));
@@ -250,6 +272,9 @@ $no=$e['engine']->simulate(g(['a'=>['trigger.message',['words'=>'precio']],'b'=>
 wf(count($no)===1&&$no[0]['status']==='stop','a message that does not match stops at the trigger');
 wf($e['engine']->simulate(g(['a'=>$any,'b'=>$reply('Hola {{primer_nombre}}, bienvenido. {{primer_nombre}}')],['a>b']),['text'=>'x','name'=>''])[1]['detail']==='Respondería: «Hola, bienvenido.»','an unknown name leaves clean text');
 wf(snapshot($e)===$before,'the simulation changes nothing');
+
+$order=g(['a'=>['trigger.order',['status'=>'completed']],'x'=>['action.close',[]]],['a>x']);
+wf($e['engine']->simulate($order,['order_status'=>'processing'])[0]['status']==='stop'&&count($e['engine']->simulate($order,['order_status'=>'completed']))===2&&count($e['engine']->simulate($order,[]))===2,'a sample order in another state does not start');
 
 // What an earlier step changes counts for the next one, as in a real run.
 $branch=g(['a'=>$any,'t'=>['action.tag',['operation'=>'add','tag'=>'vip']],'m'=>['action.mode',['mode'=>'human']],'c'=>['logic.if',['check'=>'has_tag','value'=>'vip']],'d'=>['logic.if',['check'=>'mode_is','value'=>'human']],'y'=>$reply('Camino real')],['a>t','t>m','m>c','c:yes>d','d:yes>y']);

@@ -271,7 +271,7 @@ final class Schema
     {
         return [
             'workflows' => ['cols' => ['id' => 'pk', 'name' => 's:120', 'status' => 's:12', 'trigger_type' => 's:32', 'graph' => 'text',
-                'revision' => 'n', 'created_by' => 'int', 'created_at' => 'n', 'updated_at' => 'n'],
+                'revision' => 'n', 'created_by' => 'int', 'created_at' => 'n', 'updated_at' => 'n', 'active_since' => 'n'],
                 'index' => [['status', 'trigger_type']]],
             'workflow_runs' => ['cols' => ['id' => 'pk', 'workflow_id' => 'n', 'revision' => 'n', 'event_key' => 's:191', 'contact_id' => 'int',
                 'conversation_id' => 'int', 'status' => 's:12', 'node' => 's:24', 'step' => 'n', 'resume_at' => 'n', 'context' => 'text',
