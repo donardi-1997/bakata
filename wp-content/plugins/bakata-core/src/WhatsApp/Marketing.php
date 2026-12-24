@@ -188,7 +188,7 @@ final class Marketing
         if(!$this->config->get('campaigns'))return false;
         return $this->store->db->transaction(function() use($campaignId,$actor,$revision):bool{
             $c=$this->locked($campaignId);if($c===null||$c['status']!=='draft'||($revision!==null&&!hash_equals(self::revision($c),$revision)))return false;
-            $this->store->db->update('campaigns',['status'=>'approved','approved_by'=>$actor,'approved_at'=>$this->now(),'updated_at'=>$this->now()],['id'=>$campaignId]);
+            $this->store->db->update('campaigns',['status'=>'approved','stats'=>Store::json(['text'=>self::fingerprint($this->template($c))]+$c['stats']),'approved_by'=>$actor,'approved_at'=>$this->now(),'updated_at'=>$this->now()],['id'=>$campaignId]);
             $this->store->audit('operator:'.$actor,'campaign.approve','campaign',(string)$campaignId);return true;
         });
     }
@@ -211,12 +211,11 @@ final class Marketing
         $this->store->db->update('campaigns',['status'=>$status,'updated_at'=>$this->now()],['id'=>$campaignId]);
         $this->store->db->exec('UPDATE '.$this->t('outbox').' SET status=?,error=?,updated_at=? WHERE intent_key LIKE ? AND status IN (?,?)',['cancelled','campaign_'.$status,$this->now(),self::key($campaignId).'%','queued','retry']);
     }
-    /** Whether the campaign of this message may still send it: asked after taking it from the queue. Its last minute is not used, so none leaves late. */
+    /** Whether the campaign of this message may still send it: asked after taking it from the queue. */
     public static function open(Store $store,string $key): bool
     {
         $row=preg_match('/\Acampaign:(\d+):contact:\d+\z/',$key,$m)===1?$store->db->one('SELECT status,segment FROM '.$store->db->table('campaigns').' WHERE id=?',[(int)$m[1]]):null;
-        $until=(int)(Store::decode($row['segment']??null)['until']??0);
-        return in_array($row['status']??'',['approved','planned'],true)&&($until===0||$until>=$store->clock->now()+60);
+        return in_array($row['status']??'',['approved','planned'],true)&&self::inTime(Store::decode($row['segment']),$store->clock->now());
     }
     /** Stopping and feeding take turns on the same row. */
     private function locked(int $campaignId): ?array
@@ -270,8 +269,18 @@ final class Marketing
         $out=[];for($after=0;($people=$this->people($c['segment'],$after,$this->now()))!==[];$after=(int)end($people)['id'])foreach($people as $person)if($person['left_out']===''&&count($out)<$limit)$out[]=['contact_id'=>(int)$person['id'],'template'=>$c['template'],'language'=>$c['language']];
         return $out;
     }
-    private function due(array $c): bool { return $c['status']==='approved'&&($c['scheduled_at']===null||(int)$c['scheduled_at']<=$this->now()); }
-    private function sendable(array $c): bool { $t=$this->template($c);return $t!==null&&$t['status']==='APPROVED'&&$t['purpose']==='marketing'; }
+    private function due(array $c): bool { return $c['status']==='approved'&&($c['scheduled_at']===null||(int)$c['scheduled_at']<=$this->now())&&self::inTime($c['segment'],$this->now()); }
+    /** The last minute before its deadline is not used, so that none leaves late. */
+    private static function inTime(array $segment,int $now): bool { $until=(int)($segment['until']??0);return $until===0||$until>=$now+60; }
+    /** Approved by Meta, and still with the text that the operator read when confirming. */
+    private function sendable(array $c): bool
+    { $t=$this->template($c);return $t!==null&&$t['status']==='APPROVED'&&$t['purpose']==='marketing'&&($c['stats']['text']??self::fingerprint($t))===self::fingerprint($t); }
+    /** Without the examples: Meta gives another link to the example picture in every sync. */
+    private static function fingerprint(?array $template): string
+    {
+        $text=static function(mixed $part) use(&$text):mixed{if(!is_array($part))return $part;unset($part['example']);return array_map($text,$part);};
+        return substr(hash('sha256',Store::json($text(Store::decode($template['components']??null)))),0,16);
+    }
 
     // ------------------------------------------------------------ How it leaves
 
@@ -287,7 +296,10 @@ final class Marketing
         return $this->accountRoom()<=0?'account_limit':'';
     }
 
-    /** People Meta still lets the account write to in these 24 hours, counted by when each message left. Without that data nobody is held back. */
+    /**
+     * People Meta still lets the account write to in these 24 hours, counted by when each message left. Those still waiting
+     * keep their place: an order notice goes before a promotion. Without the limit of the account nobody is held back.
+     */
     private function accountRoom(): int
     {
         $limit=AccountLimit::forCampaigns();if($limit===null||$limit===0)return PHP_INT_MAX;
@@ -300,7 +312,7 @@ final class Marketing
     public function feed(int $places): int
     {
         $this->expire();if($this->hold()!=='')return 0;
-        $waiting=(int)$this->store->db->one('SELECT COUNT(*) n FROM '.$this->t('outbox').' WHERE status IN (?,?) AND next_attempt_at<=?',['queued','retry',$this->now()])['n'];
+        $waiting=(int)$this->store->db->one('SELECT COUNT(*) n FROM '.$this->t('outbox').' WHERE status IN (?,?) AND (next_attempt_at<=? OR source=?)',['queued','retry',$this->now(),'campaign'])['n'];
         $places=min($places-$waiting,$this->accountRoom(),(new BudgetGuard($this->store,$this->config))->room((int)$this->config->get('price_marketing_minor'))-$waiting);$fed=0;
         foreach($this->store->db->all('SELECT id FROM '.$this->t('campaigns').' WHERE status=? AND (scheduled_at IS NULL OR scheduled_at<=?) ORDER BY id',['approved',$this->now()]) as $row)if($places>$fed)$fed+=$this->expand((int)$row['id'],$places-$fed)['created'];
         return $fed;
@@ -309,7 +321,7 @@ final class Marketing
     private function expire(): void
     {
         $open=array_column($this->store->db->all('SELECT id FROM '.$this->t('campaigns').' WHERE status=?',['approved']),'id');
-        foreach($this->store->db->all('SELECT intent_key FROM '.$this->t('outbox').' WHERE source=? AND status IN (?,?)',['campaign','queued','retry']) as $row)$open[]=explode(':',(string)$row['intent_key'])[1];
+        foreach($this->store->db->all('SELECT intent_key FROM '.$this->t('outbox').' WHERE source=? AND status IN (?,?)',['campaign','queued','retry']) as $row)$open[]=explode(':',(string)$row['intent_key'])[1]??0;
         foreach(array_unique(array_map('intval',$open)) as $id)$this->store->db->transaction(function() use($id):void{
             $c=$this->locked($id);$until=(int)($c['segment']['until']??0);
             if($until>0&&$until<$this->now()&&in_array($c['status'],['approved','planned'],true))$this->finish($id,'expired');

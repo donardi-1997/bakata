@@ -13,7 +13,7 @@ final class CampaignAdmin
     private const HOLDS=[
         'sending_off'=>'El envío real está apagado: puedes dejar campañas listas, pero ninguna sale.',
         'campaigns_off'=>'El envío de campañas está apagado en la configuración del servidor: puedes dejarlas listas, pero ninguna sale.',
-        'template'=>'Meta no permite usar esta plantilla ahora, o dejó de estar permitida en Plantillas. Sigue sola cuando se pueda usar.',
+        'template'=>'La plantilla cambió después de confirmarla, Meta la pausó o dejó de estar permitida en Plantillas. Si cambió, detén la campaña y usa una copia para revisar el texto nuevo.',
         'hours'=>'Ahora es fuera del horario para escribir a clientes. Sigue sola cuando abra.',
         'budget'=>'Se alcanzó el monto mensual. Súbelo en Ajustes y sigue sola.',
         'account_limit'=>'Meta no permite escribir a más personas por hoy. Sigue sola cuando lo permita.'];
@@ -183,7 +183,7 @@ final class CampaignAdmin
             .'<section class="bk-card"><h3>Quién la recibe</h3><p class="bk-ca-people__total"><strong data-ca-count>'.self::n($who['in']).'</strong> '.($who['in']===1?'persona':'personas').((int)$c['scheduled_at']>$now?', con los datos de hoy':'').'</p>'.($out!==[]?'<ul class="bk-ca-out">'.implode('',$out).'</ul>':'').($pace!==''?'<p class="bk-wa-note">'.esc_html($pace).'</p>':'').'</section>'
             .'<section class="bk-card"><h3>Enviar</h3>'.($problems!==[]?'<ul class="bk-ca-problems">'.implode('',array_map(static fn(string $x):string=>'<li>'.esc_html($x).'</li>',$problems)).'</ul>':'')
             .($off?self::warn(self::HOLDS[$store->config->liveSendAllowed()?'campaigns_off':'sending_off'].' Este borrador queda guardado.'):'')
-            .AdminViews::form('campaign',['operation'=>'confirm','campaign_id'=>$id,'revision'=>Marketing::revision($c),'expected'=>$who['in']],'bk-ca-confirm',' data-ca-confirm').'<label class="bk-wa-check"><input type="checkbox" name="understood" value="1" required/> <span>Revisé el mensaje. Entiendo que Meta cobra cada mensaje publicitario que entrega.</span></label>'
+            .AdminViews::form('campaign',['operation'=>'confirm','campaign_id'=>$id,'revision'=>Marketing::revision($c),'expected'=>$who['in']],'bk-ca-confirm',' data-ca-confirm').'<label class="bk-wa-check"><input type="checkbox" name="understood" value="1" required/> <span>'.esc_html('Revisé el mensaje. Entiendo que Meta cobra cada mensaje publicitario que entrega'.((int)$c['scheduled_at']>$now?', y que también la recibe quien acepte ofertas antes de esa fecha.':'.')).'</span></label>'
             .'<button type="submit" class="button button-primary"'.($problems!==[]||$off?' disabled':'').' data-ca-send>'.esc_html(((int)$c['scheduled_at']>$now?'Programar para ':'Enviar a ').self::people($who['in'])).'</button><p class="bk-wa-note" data-ca-dirty role="status" hidden>Guarda los cambios antes de enviar.</p></form></section>';
         return self::head((string)$c['name'],'Borrador · '.$c['template'],self::remove($c)).Admin::notice(['campaign_created','campaign_saved','campaign_duplicated','campaign_unconfirmed','campaign_changed','campaign_audience','campaign_incomplete','campaign_off','campaign_gone']).'<div class="bk-ca-editor">'.$form.'<div class="bk-ca-side">'.$side.'</div></div>';
     }

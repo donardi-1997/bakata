@@ -121,8 +121,15 @@ ca(count($new['sender']->jobs)===225&&$new['marketing']->hold()==='account_limit
 $old=shop();people($old,300);AccountLimit::save('TIER_250');for($i=1;$i<=50;$i++)$old['store']->enqueue('order:'.$i,(int)$old['store']->contact(null,'57312'.sprintf('%07d',$i))['id'],'utility','template',['x'=>1],'logistics');
 $old['clock']->advance(2*86400);foreach([1,2,3] as $pass)$old['worker']->run();ca(count($old['sender']->jobs)===50,'notices queued two days ago leave today');$id=launch($old);$old['worker']->run();ca(count($old['sender']->jobs)===225&&$old['marketing']->hold()==='account_limit','and take places of today');
 $old['clock']->advance(4*86400);$old['db']->exec('UPDATE '.$old['db']->table('outbox').' SET status=?,updated_at=?',['read',$old['clock']->now()]);$old['worker']->run();ca(count($old['sender']->jobs)===350&&$old['marketing']->find($id)['status']==='planned','days later all the places are free again');
+// Order notices still waiting keep their place: they go before a promotion.
+$busy=shop();people($busy,20);AccountLimit::save('TIER_250');for($i=1;$i<=225;$i++)$busy['store']->enqueue('order:'.$i,(int)$busy['store']->contact(null,'57312'.sprintf('%07d',$i))['id'],'utility','template',['x'=>1],'logistics',null,null,'retry',$busy['clock']->now()+1800);launch($busy);
+ca($busy['marketing']->hold()==='account_limit'&&$busy['marketing']->feed(20)===0,'a promotion does not take the place of an order notice');
+// A daily cap chosen by the operator holds the round; it does not fill the queue with what cannot leave.
+$capped=shop(['daily_message_cap'=>5]);people($capped,60);launch($capped);$capped['worker']->run();ca(count($capped['sender']->jobs)===5&&count(outbox($capped))===25,'five leave and one round waits, not the whole campaign');
 foreach(['TIER_2K'=>2000,'TIER_100K'=>100000,'TIER_UNLIMITED'=>0] as $tier=>$n){AccountLimit::save($tier);ca(AccountLimit::get()===$n,"limit $tier");}AccountLimit::save('');ca(AccountLimit::get()===0,'an empty answer changes nothing');
 $e=shop();people($e,2);$id=launch($e);$e['db']->update('templates',['status'=>'PAUSED'],['name'=>'navidad']);$held($e,'','a template paused by Meta');ca($e['marketing']->expand($id)['blocked']==='template_not_approved'&&$e['marketing']->hold($e['marketing']->find($id))==='template','is told');
+$e['db']->update('templates',['status'=>'APPROVED','components'=>Store::json([['type'=>'BODY','text'=>'Otro texto']])],['name'=>'navidad']);ca($e['marketing']->hold($e['marketing']->find($id))==='template'&&$e['marketing']->feed(20)===0,'and one whose text changed after it was confirmed does not leave');
+$same=PROMO;$same[0]['example']=['header_handle'=>['https://cdn.test/otra?oe='.time()]];$e['db']->update('templates',['components'=>Store::json($same)],['name'=>'navidad']);ca($e['marketing']->hold($e['marketing']->find($id))==='','with the confirmed text it goes on: Meta gives another example link in every sync');
 
 // ---------------------------------------------------------------- Dates, stopping and results
 $e=shop();people($e,30);$id=launch($e,[],$e['clock']->now()+3600);ca($e['marketing']->feed(20)===0,'not before its time');$e['clock']->advance(3601);ca($e['marketing']->feed(20)===20,'at its time');ca($e['marketing']->feed(20)===0&&$e['marketing']->feed(25)===5,'and never more than the places left by what is already waiting');
@@ -149,6 +156,9 @@ $before=$e['marketing']->results($id);$set(5,['created_at'=>$e['clock']->now()+8
 $e=shop();$ids=people($e,3);launch($e);$e['marketing']->feed(3);$chat=$e['store']->conversation($ids[0]);$e['db']->update('contacts',['last_inbound_at'=>$e['clock']->now()],['id'=>$ids[0]]);$e['store']->enqueue('reply:x',$ids[0],'service','text',['type'=>'text'],'operator',null,(int)$chat['id']);
 $closed=new Config(['campaigns'=>false]+$e['config']->all(),static fn(string $n):?string=>['HASH_KEY'=>'k','ACCESS_TOKEN'=>'t'][$n]??null);$send=static fn(Config $c):array=>(new Dispatcher($e['store'],$e['policy'],$c,$e['clock'],$e['sender'],new CircuitBreaker($e['store'],$c,$e['clock']),new BudgetGuard($e['store'],$c)))->run();
 $send($closed);ca($e['sender']->sources()===['operator']&&$e['marketing']->results(1)['waiting']===3,'campaigns off: only the answer leaves');$e['clock']->advance(3600);$send($e['config']);ca(count($e['sender']->jobs)===4,'on again: they go on');
+
+$e=shop();people($e,60);$id=launch($e,['until'=>$e['clock']->now()+30]);$e['worker']->run();ca(outbox($e)===[],'in its last minute nothing is queued just to be cancelled');
+$e['store']->enqueue('otra-clave',1,'marketing','template',['x'=>1],'campaign');ca($e['marketing']->feed(1)===0,'a message of another origin does not confuse it');
 
 // ---------------------------------------------------------------- When somebody answers
 $e=shop();[$a,$b]=people($e,2);launch($e);$e['worker']->run();$left=$e['clock']->now();$e['clock']->advance(3*3600);$phone=static fn(int $i):string=>'5730'.sprintf('%08d',$i);
