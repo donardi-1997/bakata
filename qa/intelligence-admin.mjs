@@ -654,7 +654,18 @@ try {
   assert.equal(await page.locator('.bk-wf-node.is-done').count(),4,'the test is drawn on the canvas');
   await flowTool('toggle').click();
   await flowStatus('Activa');
+  // Someone else changes it meanwhile: this screen can always stop it, but never turn on a drawing it does not show.
+  const other=await admin.newPage();
+  await other.goto(page.url());
+  await other.locator('.bk-wf-node__card',{hasText:'Responder'}).click();
+  await other.getByRole('textbox',{name:'Mensaje',exact:true}).fill('Texto de otra persona');
+  await other.locator('[data-wf-do="save"]').click();
+  await other.getByText('Todo guardado',{exact:true}).waitFor();
+  await other.close();
   await flowTool('toggle').click();
+  await flowStatus('En pausa');
+  await flowTool('toggle').click();
+  await page.getByRole('alert').filter({hasText:'Otra persona guardó cambios'}).waitFor();
   await flowStatus('En pausa');
   await page.screenshot({path:new URL('intelligence-automations-desktop.png',reports).pathname,fullPage:true});
   await page.setViewportSize({width:390,height:844});
