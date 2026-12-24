@@ -1,16 +1,5 @@
 /* WhatsApp automations: list, recipes and canvas editor. Loaded only in that section, after whatsapp-admin.css. */
-.bk-wf-icon { display: grid; place-items: center; flex: none; width: 2.25rem; height: 2.25rem; border-radius: 9px; background: var(--bk-primary-soft); color: var(--bk-primary); font-size: 1.05rem; }
-.bk-wf-icon.is-trigger { background: var(--bk-accent-soft); color: var(--bk-accent-text); }
-.bk-wf-icon.is-logic { background: var(--bk-warning-soft); color: var(--wa-warning); }
-.bk-wf-back { display: inline-flex; align-items: center; gap: .25rem; min-height: 32px; color: var(--bk-primary); font-weight: 600; text-decoration: none; white-space: nowrap; }
-.bk-wf-back:hover { text-decoration: underline; }
 
-.bk-wf-list { display: grid; grid-template-columns: minmax(0, 1fr); margin: .9rem 0 0; padding: 0; list-style: none; }
-.bk-wf-list > li { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem .9rem; margin: 0; padding: .9rem 0; border-top: 1px solid var(--bk-border); }
-.bk-wf-list__main { flex: 1 1 18rem; min-width: 0; }
-.bk-bcc-app .bk-wf-list h3 { margin: 0; font-size: .9375rem; }
-.bk-wf-list h3 a { color: var(--bk-primary); }
-.bk-bcc-app .bk-wf-list p { margin: .1rem 0 0; }
 .bk-wf-recipes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: .9rem; margin: 1rem 0; padding: 0; list-style: none; }
 .bk-wf-recipes > li { display: flex; flex-direction: column; align-items: flex-start; gap: .4rem; margin: 0; padding: 1rem; border: 1px solid var(--bk-border); border-radius: var(--bk-radius); background: var(--bk-surface); }
 .bk-bcc-app .bk-wf-recipes h3 { margin: .3rem 0 0; font-size: 1rem; }
@@ -148,9 +137,6 @@ body:has(.bk-bcc-app.has-editor) #wpfooter { display: none; }
   .bk-wf__panel { position: absolute; inset: auto 0 0; z-index: 3; width: auto; max-height: 68%; border-top: 1px solid var(--bk-border); border-left: 0; border-radius: 16px 16px 0 0; box-shadow: 0 -8px 26px rgb(31 58 55 / 22%); }
   .bk-wf-vars button { min-height: 40px; }
   .bk-wf-close { width: 44px; height: 44px; }
-  .bk-wf-list > li { gap: .5rem .8rem; }
-  .bk-wf-list__main { flex-basis: calc(100% - 3.1rem); }
-  .bk-wf-list > li > .bk-wa-actions { flex: 1 1 100%; min-width: 0; max-width: 100%; overflow-x: auto; }
   .bk-wf__outline > summary { min-height: 44px; }
 }
 @media (forced-colors: active) {

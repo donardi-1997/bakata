@@ -784,6 +784,35 @@ try {
   await page.locator('.bk-wf-list > li').first().getByRole('button',{name:'Eliminar'}).click();
   await page.getByText('Automatización eliminada.',{exact:true}).waitFor();
   assert.equal((await admin.request.post(base+'/wp-admin/admin-ajax.php',{form:{action:'bakata_bcc_workflow',operation:'runs',workflow_id:'1'}})).status(),403,'the editor answers need a nonce');
+  // Campaigns: a draft starts from an approved message, is read as it is typed and does not leave while sending is off.
+  const campaignsUrl=inboxUrl+'&view=campanas';
+  await page.goto(campaignsUrl);
+  await page.getByText('3 al comprar',{exact:true}).waitFor();
+  await page.getByText('El envío real está apagado: puedes dejar campañas listas, pero ninguna sale.',{exact:true}).waitFor();
+  await page.getByRole('link',{name:'Crear campaña',exact:true}).click();
+  await page.locator('.bk-ca-messages > li',{hasText:'ux_fixture_promo'}).getByRole('button',{name:'Usar este mensaje'}).click();
+  await page.getByText('Borrador creado. Complétalo y mira cómo queda.',{exact:true}).waitFor();
+  const campaignSend=page.locator('[data-ca-send]');
+  assert.equal(await page.locator('.bk-ca-problems li').count(),2,'the draft tells what is missing');
+  await page.getByLabel('Hola …, hay',{exact:true}).focus();
+  await page.getByRole('button',{name:'Poner el nombre del cliente'}).click();
+  await page.getByLabel('hay … en hogar.').fill('<b>20 %</b>');
+  assert.equal(await page.locator('.bk-ca-body').innerText(),'Hola Laura, hay <b>20 %</b> en hogar.','the message is read as it is typed, never as markup');
+  await page.getByText('Guarda los cambios antes de enviar.',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Guardar y actualizar'}).click();
+  await page.getByText('Borrador guardado.',{exact:true}).waitFor();
+  assert.equal(await page.locator('.bk-ca-body').innerText(),'Hola Laura, hay 20 % en hogar.');
+  assert.equal(await page.locator('[data-ca-count]').innerText(),'3');
+  assert.equal(await page.locator('.bk-ca-problems li').count(),0);
+  assert(await campaignSend.isDisabled(),'a complete campaign does not leave while sending is off');
+  await page.screenshot({path:new URL('intelligence-campaigns-desktop.png',reports).pathname,fullPage:true});
+  await page.setViewportSize({width:390,height:844});
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+2),'campaign draft fits mobile');
+  await page.setViewportSize({width:1440,height:900});
+  page.once('dialog',dialog=>dialog.accept());
+  await page.getByRole('button',{name:'Eliminar'}).click();
+  await page.getByText('Borrador eliminado.',{exact:true}).waitFor();
+  assert.equal((await admin.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_bcc_campaign',operation:'delete',campaign_id:'1'}})).status(),403,'campaign actions need a nonce');
   // Private publications from synthetic local fixtures; no provider access.
   await page.setViewportSize({width:1440,height:900});
   const marketingUrl=base+'/wp-admin/admin.php?page=bakata-marketing-center';

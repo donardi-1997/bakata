@@ -12,7 +12,7 @@ Estado: implementación offline, segura por defecto, sin credenciales Meta/Dropi
 | BCC-06 | Implementado | Bandeja bajo Intelligence, historial, búsqueda/filtros, transferencia IA/humano, asignación, estado/configuración y capability | Sin pendientes de código conocidos |
 | BCC-07 | Implementado seguro por defecto | Reglas, herramientas controladas, contexto, guard de prompt injection, adaptadores OpenAI-compatible/Anthropic y audio/imagen mock-testados | Proveedores externos permanecen apagados hasta autorización |
 | BCC-08 | Implementado en planificación | Estados autorizados dispatched/incident/delivered/assistance generan intents utility aprobados, deduplicados y listos para Meta | Dropi directo no autorizado; usa hechos Woo/Dropify |
-| BCC-09 | Implementado en planificación | Segmentos allowlist deterministas, campañas aprobadas/programadas, carrito, cross-sell, loyalty y reviews con consentimiento | Dispatcher/campañas reales siguen bloqueados |
+| BCC-09 | Implementado; envío apagado | Permiso en compra, registro y cuenta; sección Campañas; envío por tandas detrás de las respuestas a clientes; carrito, cross-sell, loyalty y reviews con consentimiento | `live_send` y `campaigns` siguen apagados; falta la validación legal de textos |
 | BCC-10 | Implementado | Mensajes/costo, agente/handoff, atribución, recuperación, contribución, desconocidos de rentabilidad, panel y proyección Intelligence minimizada | Rentabilidad final espera COGS/reembolsos/fees/ad spend reales |
 | BCC-11 | Implementado | kill switch, Vault/auditoría/budget/breaker, exporter/eraser WP, retención cron, health alerts, runtime y pruebas E2E | Activación externa requiere revisión operativa |
 

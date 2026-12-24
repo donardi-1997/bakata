@@ -126,7 +126,7 @@ final class WorkflowAdmin
     }
 
     /** @return list<string> tags already in use, to pick instead of typing */
-    private static function tags(Store $store): array
+    public static function tags(Store $store): array
     {
         $tags=[];foreach($store->db->all('SELECT DISTINCT tags FROM '.$store->db->table('contacts').' WHERE tags IS NOT NULL AND tags<>? LIMIT 500',['']) as $row)foreach(Tags::normalize((string)$row['tags']) as $tag)$tags[$tag]=true;
         ksort($tags);return array_slice(array_map('strval',array_keys($tags)),0,60);

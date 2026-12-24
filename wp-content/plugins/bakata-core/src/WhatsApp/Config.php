@@ -50,6 +50,7 @@ final class Config
         'campaigns' => false,
         'order_writes' => false,
         'auto_reply' => false,
+        'ask_permission' => true,
         'ai_external' => false,
         'media_ai' => false,
         'ai_provider' => 'rules',

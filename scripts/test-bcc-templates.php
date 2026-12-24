@@ -6,7 +6,7 @@ require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Store.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Policy.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Outbox.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Commerce.php';
-require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Marketing.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Marketing.php';require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Assist.php';
 use Bakata\Core\WhatsApp\{Config,FixedClock,LogisticsGateway,LogisticsNotifications,Marketing,Migrator,PdoDb,Policy,Store,TemplateAllowlist};
 
 function co(bool $ok,string $label):void{if(!$ok)throw new RuntimeException('BCC templates: '.$label);}

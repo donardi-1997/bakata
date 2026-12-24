@@ -1,0 +1,68 @@
+/* WhatsApp campaigns: people, messages, draft and results. Loaded only in that section, after whatsapp-admin.css. */
+.is-campanas .bk-wa-page { max-width: 76rem; }
+.bk-bcc-app .bk-ca-people { margin: .8rem 0 1rem; padding: .9rem 1rem; border-radius: 10px; background: var(--bk-primary-soft); }
+.bk-bcc-app .bk-ca-people__total { margin: 0; color: var(--bk-primary); font-size: 1rem; font-weight: 600; }
+.bk-ca-people__total strong { font-size: 1.75rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.bk-ca-people ul { display: flex; flex-wrap: wrap; gap: .1rem 1.4rem; margin: .4rem 0; padding: 0; list-style: none; }
+.bk-ca-people li { margin: 0; }
+.bk-bcc-app .bk-ca-people a { color: var(--bk-primary); font-weight: 600; }
+.bk-bcc-app .bk-ca-people .bk-wa-note { margin: .3rem 0 0; }
+
+/* The message as it is read in a phone. */
+.bk-ca-phone { display: grid; gap: .25rem; max-width: 21rem; padding: .8rem; border-radius: 10px; background: var(--bk-background); }
+.bk-ca-bubble { display: grid; gap: .35rem; padding: .5rem .6rem .6rem; border: 1px solid var(--bk-border); border-radius: 4px 10px 10px; background: var(--bk-surface); overflow-wrap: anywhere; }
+.bk-bcc-app .bk-ca-bubble p { margin: 0; line-height: 1.45; white-space: pre-wrap; }
+.bk-bcc-app .bk-ca-title { font-weight: 700; }
+.bk-bcc-app .bk-ca-body { font-size: .9375rem; }
+.bk-bcc-app .bk-ca-footer { color: var(--bk-muted); font-size: .8125rem; }
+.bk-ca-image { display: grid; place-items: center; overflow: hidden; aspect-ratio: 1.91; border-radius: 6px; background: var(--bk-muted-soft); color: var(--bk-muted); }
+.bk-ca-image img { width: 100%; height: 100%; object-fit: cover; }
+.bk-ca-button { padding: .5rem; border: 1px solid var(--bk-border); border-radius: 8px; background: var(--bk-surface); color: var(--bk-primary); font-weight: 600; text-align: center; }
+.bk-ca-value { border-radius: 3px; background: var(--bk-accent-soft); }
+
+.bk-ca-messages { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr)); align-items: start; gap: 1rem; margin: 1rem 0 0; padding: 0; list-style: none; }
+.bk-ca-messages > li { display: flex; flex-direction: column; align-items: flex-start; gap: .6rem; margin: 0; padding: .9rem; border: 1px solid var(--bk-border); border-radius: var(--bk-radius); }
+.bk-ca-messages .bk-ca-phone { width: 100%; max-width: none; box-sizing: border-box; }
+.bk-bcc-app .bk-ca-messages h3 { margin: 0; font-size: .9375rem; overflow-wrap: anywhere; }
+.bk-ca-steps { max-width: 34rem; margin: 0 auto 1rem; padding-left: 1.4rem; }
+.bk-ca-steps li { margin: 0 0 .5rem; }
+
+/* Draft: what is typed on one side, what results on the other. */
+.bk-ca-editor { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 24rem); align-items: start; gap: 1rem; }
+.bk-ca-side { display: grid; gap: 1rem; }
+.bk-bcc-app .bk-ca-editor .bk-card { margin: 0; }
+.bk-bcc-app .bk-ca-side h3, .bk-bcc-app.is-campanas .bk-card > h3 { margin: 0 0 .6rem; color: var(--bk-primary); font-size: .9375rem; }
+.bk-ca-form .bk-wa-field, .bk-ca-form .bk-wa-field small { grid-template-columns: minmax(0, 1fr); grid-column: 1; }
+.bk-bcc-app .bk-ca-form .bk-wa-field > input { max-width: 30rem !important; }
+.bk-bcc-app .bk-ca-form :is(input[type="datetime-local"], input[type="date"]) { max-width: 15rem !important; min-height: 38px; }
+.bk-bcc-app .bk-ca-form .bk-wa-note { margin: 0; }
+.bk-ca-tags { display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; }
+.bk-ca-form > fieldset > p { margin: 0; }
+.bk-ca-group > summary { display: flex; align-items: center; gap: .4rem; min-height: 32px; color: var(--bk-primary); font-weight: 600; cursor: pointer; }
+.bk-ca-group > summary::before { content: ""; flex: none; width: .45rem; height: .45rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.bk-ca-group[open] > summary::before { transform: translateY(-.1rem) rotate(45deg); }
+.bk-ca-group > .bk-ca-tags { padding: .4rem 0 .2rem 1rem; }
+/* Always at hand: the message and the people on the other side only change after saving. */
+.bk-ca-form .bk-wa-savebar { position: sticky; bottom: 0; z-index: 1; padding: .8rem 0; border-top: 1px solid var(--bk-border); background: var(--bk-surface); }
+.bk-ca-tools { display: flex; flex-wrap: wrap; gap: .5rem; }
+.bk-ca-out, .bk-ca-problems { display: grid; gap: .25rem; margin: .5rem 0 0; padding: 0; list-style: none; }
+.bk-ca-out li { margin: 0; color: var(--bk-muted); }
+.bk-ca-problems { margin: 0 0 .8rem; }
+.bk-ca-problems li { margin: 0; padding: .45rem .6rem; border-left: 3px solid var(--wa-warning); border-radius: 0 6px 6px 0; background: var(--bk-warning-soft); color: var(--bk-text); }
+.bk-ca-confirm { display: grid; justify-items: start; gap: .8rem; margin-top: .6rem; }
+.bk-bcc-app .bk-ca-side .bk-wa-window { margin-top: .6rem; }
+
+.bk-bcc-app .bk-ca-editor .bk-card > .bk-wa-note { margin: 1rem 0; }
+.bk-ca-figures { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: .7rem; margin: 1rem 0; }
+.bk-ca-figures > div { padding: .7rem .9rem; border: 1px solid var(--bk-border); border-radius: 10px; }
+.bk-ca-figures dt { color: var(--bk-muted); font-weight: 400; }
+.bk-ca-figures dd { margin: 0; color: var(--bk-primary); font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+@container wa (max-width: 58rem) {
+  .bk-ca-editor { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 782px) {
+  .bk-ca-tags .bk-wa-check { align-items: center; min-height: 44px; }
+  .bk-ca-group > summary { min-height: 44px; }
+  .bk-bcc-app .bk-ca-tools .button { min-height: 44px; }
+}

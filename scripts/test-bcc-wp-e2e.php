@@ -5,7 +5,7 @@
 // (no network, no credentials). Complements test-bcc-runtime.php (REST handshake/HMAC) and scripts/bcc-wp-e2e.sh (HTTP layer).
 if (!defined('ABSPATH')) { echo "BCC WordPress E2E requires WordPress; skipped outside wp eval.\n"; exit(0); }
 
-use Bakata\Core\WhatsApp\{Admin,Config,Dispatcher,Operator,Runtime,Store,SystemClock,WpdbDb};
+use Bakata\Core\WhatsApp\{AccountLimit,Admin,CloudApi,Config,Dispatcher,Marketing,Operator,OptIn,Policy,Privacy,Runtime,Store,SystemClock,WpdbDb,WpHttpTransport};
 
 function e2e(bool $ok,string $label):void { if(!$ok) throw new RuntimeException('wp-e2e: '.$label); echo "ok: $label\n"; }
 
@@ -134,7 +134,42 @@ e2e($count('inbox','payload LIKE ?',['%'.$bsuid.'%'])===0,'inbox rows about the 
 e2e($db->one('SELECT bsuid,phone_hash FROM '.$db->table('contacts').' WHERE id=?',[(int)$contact['id']])['bsuid']===null,'the contact row is anonymised');
 wp_delete_user($uid);
 
-// 9. The unit that WordPress actually runs on cron survives a database error without throwing.
+// 9. A campaign: permission given in a real order, confirmed, sent by the same worker, and never ahead of a customer.
+$say=static function(string $id,string $phone,string $text) use($post):void{$post(json_encode(['object'=>'whatsapp_business_account','entry'=>[['changes'=>[['field'=>'messages','value'=>['metadata'=>['phone_number_id'=>'123456789'],'contacts'=>[['wa_id'=>$phone,'profile'=>['name'=>'Luz']]],'messages'=>[['from'=>$phone,'id'=>$id,'timestamp'=>(string)time(),'type'=>'text','text'=>['body'=>$text]]]]]]]]]));};
+$options=(array)get_option(Config::OPTION);update_option(Config::OPTION,['campaigns'=>true,'daily_message_cap'=>0,'auto_reply'=>false]+$options,false);
+$policyOf=static fn(Store $s):Policy=>new Policy($s,$s->config,$s->clock);$campaignsOf=static fn(Store $s):Marketing=>Runtime::campaigns($s,$s->config,$policyOf($s));
+$phones=[];$orders=[];$base=random_int(10000000,99999990);
+if(class_exists('WC_Order')){
+    foreach([1,2,3] as $i){
+        $order=new WC_Order();$order->set_billing_first_name('Luz');$order->set_billing_last_name('E2E '.$i);$order->set_billing_phone('31'.($base+$i));if($i<3)$order->update_meta_data(OptIn::META,'1');$order->save();$orders[]=$order;$phones[$i]='5731'.($base+$i);
+        do_action('woocommerce_store_api_checkout_order_processed',$order);
+    }
+    e2e($policyOf($store())->hasConsent((int)$store()->contactByPhone($phones[1])['id'],'marketing')&&$store()->contactByPhone($phones[3])===null,'a real order stores the permission only when the box is marked');
+}else{foreach([1,2] as $i){$phones[$i]='5731'.($base+$i);$policyOf($store())->consent((int)$store()->contact(null,$phones[$i],'Luz E2E '.$i)['id'],'marketing',true,'checkout');}}
+$db->insert('templates',['name'=>'e2e_promo_'.$suffix,'language'=>'es_CO','category'=>'MARKETING','status'=>'APPROVED','purpose'=>'marketing','components'=>Store::json([['type'=>'BODY','text'=>'Hola {{1}}, 20 % hoy.'],['type'=>'FOOTER','text'=>'Responde BAJA']]),'synced_at'=>time()]);
+$limit=static function($pre,array $args,string $url){return str_contains($url,'whatsapp_business_manager_messaging_limit')?['headers'=>[],'cookies'=>[],'filename'=>null,'response'=>['code'=>200,'message'=>'OK'],'body'=>'{"whatsapp_business_manager_messaging_limit":"TIER_250"}']:$pre;};
+add_filter('pre_http_request',$limit,20,3);AccountLimit::save((new CloudApi(Config::fromWordPress(),new WpHttpTransport()))->messagingLimit());remove_filter('pre_http_request',$limit,20);e2e(AccountLimit::get()===250,'what Meta allows the account is read');
+$mine=[(int)$store()->contactByPhone($phones[1])['id'],(int)$store()->contactByPhone($phones[2])['id']];
+$campaign=$campaignsOf($store())->createCampaign('E2E '.$suffix,'e2e_promo_'.$suffix,'es_CO',['params'=>['body:1'=>'{{primer_nombre}}'],'no_name'=>'cliente','contact_ids'=>$mine],1);
+e2e($campaignsOf($store())->audience($campaignsOf($store())->find($campaign)['segment'])['in']===2&&$campaignsOf($store())->approve($campaign,1),'two people, and confirmed');
+$metaCalls=[];$run=Runtime::runWorker();$sent=array_values(array_filter($metaCalls,static fn(array $c):bool=>str_contains($c['body'],'e2e_promo_'.$suffix)));
+e2e(($run['errors']??[])===[]&&count($sent)===2&&str_contains($sent[0]['body'],'"text":"Luz"')&&preg_match('/"biz_opaque_callback_data":"outbox:\d+:[a-f0-9]{12}"/',$sent[0]['body'])===1,'each person gets it once, with their name');
+$metaCalls=[];Runtime::runWorker();e2e($metaCalls===[]&&$campaignsOf($store())->find($campaign)['status']==='planned','and never again');
+$say('wamid.e2e.promo.'.$suffix,$phones[1],'¿todavía hay?');$say('wamid.e2e.baja.'.$suffix,$phones[2],'BAJA.');Runtime::runWorker();
+$chat=$db->all('SELECT direction,author,body FROM '.$db->table('messages').' WHERE contact_id=? ORDER BY id',[$mine[0]]);
+e2e(count($chat)>=2&&$chat[0]['author']==='campaign'&&$chat[0]['body']==='Hola Luz, 20 % hoy.'&&$chat[1]['direction']==='in','the chat shows the promotion before the answer');
+e2e($campaignsOf($store())->results($campaign)['answered']===2&&!$policyOf($store())->hasConsent($mine[1],'marketing')&&$campaignsOf($store())->audience(['contact_ids'=>$mine])['in']===0,'who writes BAJA leaves the list, and nobody gets two on the same day');
+// The account page, through the hooks as WordPress really calls them.
+$member=wp_create_user('e2e_'.$suffix,wp_generate_password(),'e2e_'.$suffix.'@example.invalid');$policyPage=(int)get_option('wp_page_for_privacy_policy');$page=wp_insert_post(['post_type'=>'page','post_status'=>'publish','post_title'=>'E2E']);update_option('wp_page_for_privacy_policy',$page);
+$_POST=['bakata_phone'=>'32'.$base,'bakata_whatsapp_offers'=>'1'];do_action('woocommerce_created_customer',$member,[],'');$_POST=[];$was=get_current_user_id();wp_set_current_user($member);
+$form=static function():string{ob_start();do_action('woocommerce_edit_account_form_fields');return (string)ob_get_clean();};$html=$form();$signed=(int)$store()->contactByPhone('5732'.$base)['id'];
+e2e(str_contains($html,'terminado en '.substr((string)$base,-4))&&str_contains($html,'name="bakata_whatsapp_stop[]"')&&!str_contains($html,' checked'),'the account tells which number receives offers and how to stop, with nothing marked');
+$_POST=['bakata_phone'=>'32'.$base,'bakata_whatsapp_stop'=>[(string)$signed]];do_action('woocommerce_save_account_details',$member);$_POST=[];e2e(!$policyOf($store())->hasConsent($signed,'marketing')&&str_contains($form(),'name="bakata_whatsapp_offers"'),'and stopping there works');
+wp_set_current_user($was);wp_delete_user($member);wp_delete_post($page,true);update_option('wp_page_for_privacy_policy',$policyPage);$mine[]=$signed;
+foreach($orders as $order)$order->delete(true);foreach($mine as $id)(new Privacy($store(),Config::fromWordPress()))->eraseContact($id,'e2e');
+$db->exec('DELETE FROM '.$db->table('campaigns').' WHERE id=?',[$campaign]);$db->exec('DELETE FROM '.$db->table('templates').' WHERE name=?',['e2e_promo_'.$suffix]);delete_option(AccountLimit::OPTION);update_option(Config::OPTION,$options,false);
+
+// 10. The unit that WordPress actually runs on cron survives a database error without throwing.
 $GLOBALS['wpdb']->suppress_errors(true);
 $mid=$GLOBALS['wpdb']->query('SELECT 1');
 e2e($mid!==false,'database is reachable for the final check');

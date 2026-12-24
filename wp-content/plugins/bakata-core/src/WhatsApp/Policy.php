@@ -6,8 +6,11 @@ namespace Bakata\Core\WhatsApp;
 /** Colombian contact policy: consent, suppression, customer-service window and frequency limits. */
 final class Policy
 {
-    public const STOP_WORDS=['stop','baja','cancelar','cancel','no quiero','no más','no mas','desuscribir'];
-    public const RESUME_WORDS=['resume','reanudar','suscribir','si quiero'];
+    /** Whole messages, compared without accents or punctuation. The buttons of the templates send their own text. */
+    public const STOP_WORDS=['stop','baja','dar de baja','darme de baja','dame de baja','quiero darme de baja','cancelar','cancel','cancelar suscripcion','no quiero','no mas','no mas ofertas','no quiero ofertas','no quiero mas ofertas',
+        'no quiero recibir ofertas','dejar de recibir ofertas','desuscribir','desuscribirme','unsubscribe','detener','detener promociones','stop promotions'];
+    /** Never words of an ordinary chat: "sí quiero" answers "¿te lo envío?" and is not a permission for offers. */
+    public const RESUME_WORDS=['resume','reanudar','suscribir','suscribirme'];
 
     public function __construct(private Store $store, private Config $config, private Clock $clock) {}
 
@@ -48,12 +51,20 @@ final class Policy
         return false;
     }
 
+    private static function plain(string $text): string
+    {
+        $text=strtr(mb_strtolower(strip_tags($text),'UTF-8'),['á'=>'a','é'=>'e','í'=>'i','ó'=>'o','ú'=>'u','ü'=>'u']);
+        return trim((string)preg_replace(['/[^\p{L}\p{N}\s]+/u','/\s+/u'],['',' '],$text));
+    }
+
+    public static function asksToStop(string $text): bool { return in_array(self::plain($text),self::STOP_WORDS,true); }
+
     /** STOP/BAJA is applied before any AI processing. */
     public function handleInbound(int $contactId,string $text): ?string
     {
-        $normalized=mb_strtolower(trim(preg_replace('/\s+/u',' ',strip_tags($text))??''),'UTF-8');
-        if(in_array($normalized,self::STOP_WORDS,true)) { $this->suppress($contactId,'marketing','keyword:'.$normalized); return 'suppressed'; }
-        if(in_array($normalized,self::RESUME_WORDS,true)) {
+        $normalized=self::plain($text);
+        if(self::asksToStop($text)) { $this->suppress($contactId,'marketing','keyword:'.$normalized); return 'suppressed'; }
+        if(in_array($normalized,self::RESUME_WORDS,true)&&preg_match('/[?¿]/u',$text)!==1) { // a question is not an answer
             $contact=$this->store->contactById($contactId);
             foreach(array_filter([$contact['phone_hash']??null,$contact['bsuid']??null]) as $subject)
                 $this->store->db->exec('DELETE FROM '.$this->store->db->table('suppression').' WHERE subject=? AND scope=?',[$subject,'marketing']);

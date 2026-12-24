@@ -577,7 +577,7 @@ final class Store
         }
         $now = $this->now();
         $status = $queue === 'inbox' ? ['pending', 'processing'] : ['queued', 'retry'];
-        $rows = $this->db->all('SELECT id FROM ' . $this->t($queue) . ' WHERE status IN (?,?) AND next_attempt_at<=? AND locked_until<=? ORDER BY id LIMIT '
+        $rows = $this->db->all('SELECT id FROM ' . $this->t($queue) . ' WHERE status IN (?,?) AND next_attempt_at<=? AND locked_until<=? ORDER BY ' . ($queue === 'outbox' ? "CASE WHEN source='campaign' THEN 1 ELSE 0 END," : '') . 'id LIMIT '
             . max(1, min(100, $limit)), [$status[0], $status[1], $now, $now]);
         $claimed = [];
         foreach ($rows as $row) {

@@ -9,6 +9,19 @@ final class Admin
     public const SLUG='bakata-bcc-inbox'; public const CAP='manage_woocommerce';
     private const ACTIONS=['mode','assign','close','erase','settings','faq','tag','templates','reply','resolve','sync'];
     private const NOTICES=[
+        'campaign_created'=>['success','Borrador creado. Complétalo y mira cómo queda.'],
+        'campaign_saved'=>['success','Borrador guardado.'],
+        'campaign_duplicated'=>['success','Copia creada como borrador, sin fechas.'],
+        'campaign_deleted'=>['success','Borrador eliminado.'],
+        'campaign_confirmed'=>['success','Campaña confirmada. Sale sola y nunca hace esperar a un cliente que te escribe.'],
+        'campaign_stopped'=>['success','Campaña detenida. Lo que no había salido ya no sale.'],
+        'campaign_template'=>['error','Ese mensaje no se puede usar ahora.'],
+        'campaign_gone'=>['error','No se hizo nada: la campaña no existe o ya no permite ese cambio.'],
+        'campaign_unconfirmed'=>['error','No se envió: marca la casilla para confirmar.'],
+        'campaign_changed'=>['error','No se envió: la campaña cambió mientras la leías. Revísala de nuevo.'],
+        'campaign_audience'=>['warning','No se envió: el número de personas cambió mientras la leías. Revísalo y confirma de nuevo.'],
+        'campaign_incomplete'=>['error','No se envió: todavía falta algo. Mira la lista en Enviar.'],
+        'campaign_off'=>['warning','No se envió: el envío está apagado. La campaña queda como borrador.'],
         'reply_sent'=>['success','Respuesta en cola. Sale en cuanto pase los controles de envío.'],
         'reply_invalid'=>['error','No se envió: el mensaje está vacío, supera los 4.096 caracteres o el chat ya no existe.'],
         'reply_not_in_human_mode'=>['error','No se envió: primero toma el chat.'],
@@ -51,7 +64,7 @@ final class Admin
         foreach(self::ACTIONS as $action)add_action('admin_post_bakata_bcc_'.$action,[self::class,$action]);
         add_action('wp_ajax_bakata_bcc_live',[self::class,'live']);
         add_action('wp_ajax_bakata_bcc_read',[self::class,'read']);
-        WorkflowAdmin::register();
+        WorkflowAdmin::register();CampaignAdmin::register();
     }
 
     public static function menu(): void { add_submenu_page('bakata-intelligence','WhatsApp','WhatsApp',self::CAP,self::SLUG,[self::class,'render']); }
@@ -63,6 +76,7 @@ final class Admin
         if($page!==self::SLUG||!current_user_can(self::CAP))return;
         $root=dirname(__DIR__,2);$files=['whatsapp-admin'];
         if(self::view()==='automatizaciones')$files[]='whatsapp-workflows';
+        if(self::view()==='campanas'){$files[]='whatsapp-campaigns';wp_enqueue_media();}
         foreach($files as $file){
             foreach(['css','js'] as $type){
                 $path=$root.'/assets/'.$file.'.'.$type;if(!is_file($path))continue;
@@ -187,7 +201,10 @@ final class Admin
     public static function sync(): void
     {
         self::begin('sync');
-        try{$config=Config::fromWordPress();$store=self::store();(new TemplateCatalog($store,$config))->sync(new CloudApi($config,new WpHttpTransport()));$code='templates_synced';}
+        try{
+            $config=Config::fromWordPress();$api=new CloudApi($config,new WpHttpTransport());(new TemplateCatalog(self::store(),$config))->sync($api);$code='templates_synced';
+            try{AccountLimit::save($api->messagingLimit());}catch(\Throwable){} // campaigns go on with the last known limit
+        }
         catch(\DomainException){$code='sync_kill_switch';}
         catch(\Throwable){$code='sync_failed';}
         self::back($code,['view'=>'plantillas']);
@@ -199,6 +216,7 @@ final class Admin
         self::begin('settings');$input=[];
         foreach(['marketing_per_contact_days','retention_days','phone_number_id','waba_id','faq_auto_handoff_after'] as $key)if(isset($_POST[$key]))$input[$key]=in_array($key,['phone_number_id','waba_id'],true)?preg_replace('/\D/','',self::post($key)):absint(self::post($key));
         foreach(['tone','attention_window','attention_start','attention_end','attention_saturday_start','attention_saturday_end'] as $key)if(isset($_POST[$key]))$input[$key]=sanitize_text_field(self::post($key));
+        if(isset($_POST['ask_permission']))$input['ask_permission']=self::post('ask_permission')==='1';
         // The amount is shown in whole pesos: if it was not changed, what was stored stays exactly as it was. Empty always means none.
         $pesos=absint(self::post('monthly_budget_cop'));
         if(isset($_POST['monthly_budget_cop'])&&($pesos===0||$pesos!==intdiv((int)Config::fromWordPress()->get('monthly_budget_minor'),100)))$input['monthly_budget_minor']=$pesos*100;
@@ -283,7 +301,7 @@ final class Admin
             $issues=count($store->ambiguousOutbox(200))+(int)$health['dead_inbox']+($health['breaker_open']?1:0);
             $live=$config->liveSendAllowed();$filters=self::filters($_GET);$before=isset($_GET['before'])&&is_string($_GET['before'])?absint($_GET['before']):0;
             $body=match($view){
-                'automatizaciones'=>WorkflowAdmin::view($store,$config),'respuestas'=>AdminViews::faq(),'plantillas'=>AdminViews::templates($store,$config),
+                'automatizaciones'=>WorkflowAdmin::view($store,$config),'campanas'=>CampaignAdmin::view($store,$config),'respuestas'=>AdminViews::faq(),'plantillas'=>AdminViews::templates($store,$config),
                 'estado'=>AdminViews::status($store,$config,$health),'ajustes'=>AdminViews::settings($config),
                 default=>AdminViews::inbox($store,$config,$filters,$chatId,get_current_user_id(),$before>0?$before:null),
             };

@@ -51,6 +51,13 @@ final class BudgetGuard
         if($budget<=0) return true; // no amount chosen: spending is counted, never blocked
         return $this->store->counter('budget:month')+$estimatedMinor <= $budget;
     }
+    /** How many more messages at this price fit in the monthly amount. */
+    public function room(int $estimatedMinor): int
+    {
+        $budget=(int)$this->config->get('monthly_budget_minor');if($budget<=0) return PHP_INT_MAX;
+        $left=$budget-$this->store->counter('budget:month');
+        return $left<0?0:($estimatedMinor>0?intdiv($left,$estimatedMinor):PHP_INT_MAX);
+    }
     public function reserve(int $minor): int { return $this->store->bump('budget:month',31*86400,$minor); }
 }
 
@@ -101,21 +108,33 @@ final class Dispatcher
             [$allowed,$reason]=$this->policy->canSend($contact,(string)$job['purpose'],$inService,(int)$job['id']);
             if(!$allowed&&$reason==='outside_attention_window') { $this->defer($job,$reason,self::DEFER_ATTENTION_SECONDS); $result['deferred']++; continue; }
             if(!$allowed) { $this->store->settle($job,['status'=>'blocked','error'=>$reason]); $result['blocked']++; continue; }
+            // Turning campaigns off also holds what they already had in the queue.
+            if($job['source']==='campaign'&&!$this->config->campaignsAllowed()) { $this->defer($job,'campaigns_off',self::DEFER_ATTENTION_SECONDS); $result['deferred']++; continue; }
             $estimate=(int)$this->config->get('price_'.(string)$job['purpose'].'_minor');
-            if(!$this->budget->allowed((string)$job['purpose'],$estimate)) { $this->store->settle($job,['status'=>'blocked','error'=>'budget']); $result['blocked']++; continue; }
+            if(!$this->budget->allowed((string)$job['purpose'],$estimate)) {
+                // A campaign waits for the amount to be raised; anything else has lost its moment.
+                if($job['source']==='campaign') { $this->defer($job,'budget',self::DEFER_CAP_SECONDS); $result['deferred']++; }
+                else { $this->store->settle($job,['status'=>'blocked','error'=>'budget']); $result['blocked']++; }
+                continue;
+            }
             // Last gate before the network: we must still own this exact claim.
             if(!$this->store->renewClaim($job)) { $result['lost']++; continue; }
             // The store has no daily cap of its own; a slot is reserved only when the operator configured one.
             $cap=(int)$this->config->get('daily_message_cap');
             $slot=$cap>0?$this->store->reserveSlot(self::SENT_DAY_KEY,86400,$cap):0;
             if($slot===null) { $this->defer($job,'daily_cap',self::DEFER_CAP_SECONDS); $result['deferred']++; continue; }
+            // Stopped, past its last day or with another text in Meta, after this message was taken from the queue.
+            $gate=$job['source']==='campaign'?Marketing::gate($this->store,(string)$job['intent_key']):'';
+            if($gate==='closed') { $this->releaseSlot($slot); $this->store->settle($job,['status'=>'cancelled','error'=>'campaign_closed']); $result['blocked']++; continue; }
+            if($gate==='held') { $this->releaseSlot($slot); $this->defer($job,'template_changed',self::DEFER_ATTENTION_SECONDS); $result['deferred']++; continue; }
+            unset($payload['_read']); // the text for the chat, never for Meta
             // Hard boundary: never start a network call without owning the pass lease for the whole call.
             if($keepLease!==null&&!$keepLease()) { $this->releaseSlot($slot); $this->defer($job,'lease_lost',30); $result['deferred']++; $result['stopped']='lease_lost'; break; }
             try {
                 $sent=$this->sender->send(array_merge($job,['payload'=>$payload]),$contact);
             } catch(TransportException $e) {
                 // The slot stays reserved: the message may have reached Meta.
-                $this->breaker->failure(); $this->store->settle($job,['status'=>'ambiguous','error'=>'transport outcome unknown']); $result['ambiguous']++; continue;
+                $this->breaker->failure(); $this->store->settle($job,['status'=>'ambiguous','error'=>'transport outcome unknown','next_attempt_at'=>$this->clock->now()]); $result['ambiguous']++; continue;
             } catch(MetaApiException $e) {
                 $this->releaseSlot($slot);
                 if($e->retryable && (int)$job['attempts']<Store::MAX_ATTEMPTS) { $this->store->settle($job,['status'=>'retry','next_attempt_at'=>$this->clock->now()+Store::backoff((int)$job['attempts']),'error'=>'retryable_meta_error']); $result['retry']++; }
@@ -129,7 +148,8 @@ final class Dispatcher
             $result['sent']++;
             try {
                 $this->budget->reserve($estimate); $this->breaker->success();
-                $this->store->settle($job,['status'=>'sent','wamid'=>$sent->wamid,'error'=>null]);
+                // The time of the attempt that worked stays in the row: Meta counts its daily limit by it.
+                $this->store->settle($job,['status'=>'sent','wamid'=>$sent->wamid,'error'=>null,'next_attempt_at'=>$this->clock->now()]);
             } catch(\Throwable $e) {
                 try { $this->store->audit('system','outbox.post_send_error','outbox',(string)$job['id'],['class'=>get_class($e)]); } catch(\Throwable) {}
             }

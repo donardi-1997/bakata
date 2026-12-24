@@ -115,6 +115,9 @@ ok($after->get('monthly_budget_minor')===5000000&&$after->get('marketing_per_con
 ok($after->get('tone')==='formal'&&$after->get('retention_days')===365&&$after->get('waba_id')==='987654321','fields that were not submitted keep their value');
 ok(!$after->get('live_send')&&!$after->get('auto_reply'),'real sending and automatic replies cannot be switched on from the form');
 ok(str_contains(AdminViews::settings($after),'name="monthly_budget_cop" value="50000"'),'the amount is shown in pesos');
+ok($after->get('ask_permission')===true&&preg_match('/type="checkbox" name="ask_permission" value="1" checked/',AdminViews::settings($after))===1,'asking for permission stays on when the form does not mention it');
+$run('settings',['ask_permission'=>'0']);$off=Config::fromWordPress();ok($off->get('ask_permission')===false&&!preg_match('/name="ask_permission" value="1" checked/',AdminViews::settings($off))&&str_contains(AdminViews::settings($off),'no se les pregunta'),'and can be turned off');
+$run('settings',['ask_permission'=>'1']);ok(Config::fromWordPress()->get('ask_permission')===true&&str_contains(AdminViews::settings(Config::fromWordPress()),'Todavía no aparece'),'and on again, telling what is missing to show it');
 // Any amount already stored fits in the form, and saving something else leaves it exactly as it was.
 $GLOBALS['options'][Config::OPTION]['monthly_budget_minor']=5050099;$form=AdminViews::settings(Config::fromWordPress());
 ok(str_contains($form,'name="monthly_budget_cop" value="50500"')&&preg_match('/name="monthly_budget_cop"[^>]*step="1"/',$form)===1,'an amount that is not in thousands does not block the form');
