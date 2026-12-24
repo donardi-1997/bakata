@@ -452,6 +452,10 @@ def compare(observation, *, plan, binding, auxiliary_manifest_sha256, now,
     journal = row["journal"]
     if journal["present"] and journal["state"] in JOURNAL_BLOCKING:
         raise Blocked("journal-blocking")
+    if journal["present"] and journal["state"] == "rolled-back":
+        # The observation carries the restored pointer but not the recovery scope: a
+        # pointer-only recovery may still serve the failed release. Reconcile first.
+        raise Blocked("journal-rollback-unverified")
     if journal["present"] and journal["state"] in JOURNAL_TERMINAL \
             and journal["target"] != current["target"]:
         raise Blocked("journal-current-divergence")
