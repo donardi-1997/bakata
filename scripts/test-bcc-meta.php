@@ -23,7 +23,7 @@ foreach (Config::FLAGS as $f) { check(Config::DEFAULTS[$f]===false,"flag $f off 
 $s=Config::sanitize(['graph_version'=>'v99','phone_number_id'=>'abc','ai_provider'=>'evil','ai_endpoint'=>'http://x',
     'retention_days'=>1,'daily_message_cap'=>-5,'live_send'=>'yes','policy_payment'=>'<b>COD</b>','unknown'=>1]);
 check($s['graph_version']==='v24.0' && $s['phone_number_id']==='' && $s['ai_provider']==='rules' && $s['ai_endpoint']===''
-    && $s['retention_days']===30 && $s['daily_message_cap']===1 && $s['live_send']===false && $s['policy_payment']==='COD'
+    && $s['retention_days']===30 && $s['daily_message_cap']===0 && $s['live_send']===false && $s['policy_payment']==='COD'
     && !isset($s['unknown']),'sanitize rejects invalid values');
 $live=new Config(['live_send'=>true,'phone_number_id'=>'123456789','campaigns'=>true],$lookup);
 check($live->liveSendAllowed() && $live->campaignsAllowed(),'live gates open only with flag, id and token');
@@ -131,6 +131,11 @@ $media=$api->media('99887766');
 $http->push(new HttpResponse(200,'OGG'));
 check($api->download($media)==='OGG','media download integrity ok');
 throws(fn()=>$api->download(['url'=>'https://evil.example/x','sha256'=>'','file_size'=>1,'mime_type'=>'']),InvalidArgumentException::class,'media host allowlist');
+foreach(['http://lookaside.fbsbx.com/x','ftp://lookaside.fbsbx.com/x','//lookaside.fbsbx.com/x','https://lookaside.fbsbx.com@evil.example/x','https://evil.example/?h=lookaside.fbsbx.com'] as $badUrl){
+    $before=count($http->requests);
+    throws(fn()=>$api->download(['url'=>$badUrl,'sha256'=>'','file_size'=>1,'mime_type'=>'']),InvalidArgumentException::class,'media url refused: '.$badUrl);
+    check(count($http->requests)===$before,'refused media url sends no request (token never leaves): '.$badUrl);
+}
 $http->push(new HttpResponse(200,'TAMPERED'));
 throws(fn()=>$api->download($media),MetaApiException::class,'media sha mismatch');
 throws(fn()=>$api->media('../me'),InvalidArgumentException::class,'media id format');

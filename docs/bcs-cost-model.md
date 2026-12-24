@@ -81,7 +81,9 @@ escalas; deja de serlo en volúmenes mucho mayores.
 
 ## Controles de gasto
 
-- `monthly_budget_minor` y `daily_message_cap` limitan el outbox.
+- Desde 2026-12-23 no hay topes propios de mensajes: `monthly_budget_minor` y `daily_message_cap` valen 0 por
+  defecto y 0 significa «sin tope». El gasto se sigue contando (`budget:month`). Si el operador elige un monto en
+  Ajustes, el outbox se detiene al alcanzarlo.
 - `AiBudget` reserva el peor caso en micro-USD antes de llamar a Bedrock y
   concilia con el uso medido; presupuesto 0 bloquea la IA.
 - Circuit breaker por fallos y kill switch global.

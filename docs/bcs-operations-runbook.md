@@ -6,8 +6,9 @@ al plano asíncrono AWS opcional (`infra/bcs/`). No sustituye el plan GO/NO-GO
 
 ## 1. Estado y salud
 
-- Bandeja y estado: WordPress Admin → Intelligence → **BCC WhatsApp**
-  (`bakata-bcc-inbox`, capability `manage_woocommerce`).
+- Panel: WordPress Admin → Bakatá Intelligence → **Conversaciones**
+  (`bakata-bcc-inbox`, capability `manage_woocommerce`). Secciones: Chats,
+  Automatizaciones, Respuestas frecuentes, Plantillas, Estado y conexión y Ajustes.
 - Salud agregada: `Runtime::health()` reporta inbox muerto, outbox
   fallido/ambiguo y breaker. Una alarma se dispara con
   `bakata_bcc_alert` cuando `ok=false`.
@@ -26,9 +27,11 @@ SELECT k, n, expires_at FROM wp_bakata_bcc_counters;
 
 | Acción | Mecanismo |
 |---|---|
-| Pausar una conversación | Admin → conversación → Modo `paused` |
-| Tomar control humano | Modo `human` o «Tomar chat»; asigna operador |
-| Devolver a IA | Modo `ai` (sujeto a políticas) |
+| Pausar una conversación | Chats → abrir el chat → «Pausar» (modo `paused`) |
+| Tomar control humano | «Tomar chat» (modo `human`); asigna a quien lo toma. «A cargo de» lo asigna a otra persona |
+| Devolver a IA | «Devolver a la IA» (modo `ai`, sujeto a políticas) |
+| Cerrar un chat | «Cerrar chat»; si el cliente vuelve a escribir se abre uno nuevo |
+| Pausar una automatización | Automatizaciones → «Pausar»; cancela sus ejecuciones pendientes |
 | Apagado de emergencia | `BAKATA_BCC_KILL_SWITCH=true` en `wp-config` u opción `bakata_bcc_kill_switch=1` |
 | Desactivar envío | `live_send=false` |
 | Desactivar campañas | `campaigns=false` |
@@ -42,7 +45,32 @@ un operador puede revisarlas antes de que exista cualquier envío.
 El kill switch gana sobre todas las banderas. Verificar el estado en la
 pantalla de configuración después de cambiarlo.
 
+## 2b. Automatizaciones
+
+- Se dibujan en Automatizaciones: un disparador (llega un mensaje, chat nuevo, cliente
+  esperando, etiqueta, pedido) y pasos conectados (condición, esperar, responder, enviar
+  plantilla, etiquetar, cambiar quién atiende, cerrar, avisar al equipo).
+- «Probar» simula con un ejemplo: no envía ni cambia nada. «Ejecuciones» muestra las 30
+  más recientes, su recorrido y por qué se detuvieron.
+- Las ejecuta el mismo worker de colas. Sus mensajes entran a la cola normal y pasan todos
+  los controles: interruptor de emergencia, envío real, 24 h, consentimiento, bajas,
+  horario y plantillas permitidas.
+- Una automatización incompleta no se puede activar. Lo que hace una no dispara otra.
+- Si una persona atiende el chat, las automatizaciones que inicia un mensaje no le
+  responden al cliente, pero sí hacen lo interno (etiquetar, avisar). En un chat en pausa
+  no sale ninguna respuesta automática.
+- Freno de bucles: 15 respuestas automáticas al mismo cliente en 10 minutos pasan el chat a
+  una persona, y nada automático vuelve a responder ahí hasta que alguien cambie quién lo
+  atiende. Los avisos de pedidos no cuentan y siguen saliendo.
+- «Un cliente lleva esperando» vuelve a mirar antes de cada paso: si alguien ya respondió,
+  no hace nada más. Un pedido avisa una sola vez por estado.
+- Un fallo pasajero se reintenta dos veces, con un minuto entre intentos; después la
+  ejecución queda «Se detuvo». Un aviso por correo que no salga no detiene el resto.
+
 ## 3. Incidentes frecuentes
+
+### Meta no valida la URL del webhook
+- El GET de verificación debe responder el `hub.challenge` **tal cual, como `text/plain`**. WordPress REST lo serializaba como JSON (`"123"` con comillas) y Meta lo rechazaba siempre; `Rest::servePlain` lo corrige. Comprobación: `curl -i "<URL>?hub_mode=subscribe&hub_verify_token=<token>&hub_challenge=123"` debe devolver `123` sin comillas.
 
 ### Webhook 403
 - Firma `X-Hub-Signature-256` inválida o `APP_SECRET` distinto.
@@ -56,8 +84,50 @@ pantalla de configuración después de cambiarlo.
 
 ### Envío `ambiguous`
 - Timeout o corte durante el envío: el mensaje pudo entregarse.
-- **No reintentar a ciegas.** Conciliar con el `wamid`/estado de Meta o
-  contactar al cliente con el historial. El outbox queda bloqueado para revisión.
+- **No reintentar a ciegas.** El worker nunca reenvía un ambiguo.
+- Estado y conexión → «Envíos sin confirmar» lista los casos (sin payload ni contacto).
+  Verifica en WhatsApp Business y elige: **Sí llegó** (queda `sent`), **No llegó**
+  (queda `failed`, sin reenvío) o **Enviar de nuevo** (vuelve a la cola; puede duplicar el
+  mensaje). Cada decisión queda en auditoría (`outbox.resolved`) con el operador y, en **Enviar de nuevo**, cambia el token de intento de la fila: un worker viejo no puede enviarla y los acuses del intento anterior no se atribuyen al reenvío. **Sí llegó** conserva el token, así el acuse real sigue registrándose.
+
+### Worker de colas (inbox/outbox)
+- El webhook solo guarda eventos firmados. Quien los procesa es el hook
+  `bakata_bcc_worker` (cada minuto): recupera locks vencidos, procesa el inbox
+  (mensajes, estados de entrega, estados de plantilla) y, solo si todos los gates
+  de envío en vivo están abiertos, despacha el outbox.
+- WP-Cron solo corre con tráfico: en producción desactivá `wp-cron` por visita y
+  programá un cron del sistema (`wp cron event run bakata_bcc_worker`, cada minuto).
+- Un pase en curso mantiene un lease con dueño de 150 s (`worker:lease`, mayor que el lock de 120 s por fila); si otro pase llega
+  antes, se omite, y solo su dueño puede liberarlo. Cada pase renueva su lease antes de cada fila y justo antes de cada envío (si lo pierde, se detiene), reclama una fila a la vez, revalida el lock justo antes de llamar a Meta y reparte 60 s entre colas: el inbox deja de iniciar trabajo a los 30 s y el outbox hasta los 60 s, procesando siempre al menos un envío, así ninguna cola deja sin servicio a la otra. El kill switch omite el pase completo.
+- Un evento que falla se reprograma con backoff y pasa a `dead` tras 5 intentos
+  (`Runtime::health()` lo cuenta). Solo se guarda la clase de la excepción, nunca el texto.
+- `bakata_bcc_worker_attention` se dispara con fallos de inbox o envíos ambiguos nuevos.
+
+### Reglas de envío que explican un `blocked` o un envío demorado
+- Texto libre y botones solo salen dentro de las 24 h desde el último mensaje del
+  cliente; si no, el intento queda `blocked` con `outside_service_window` (usar plantilla).
+- Marketing y autenticación solo se encolan como plantilla.
+- Fuera del horario de atención, o con `daily_message_cap` agotado si alguien lo configuró (por defecto no hay
+  tope; ventana móvil de 24 h), el envío se **difiere** (`queued`, sin gastar intentos) y sale cuando se abre.
+- El breaker solo cuenta throttling, 5xx y fallas de transporte; los errores de
+  política por mensaje (p. ej. 131048) no lo abren.
+
+### Prueba de concurrencia contra MariaDB real
+Las suites unitarias corren en SQLite; el locking, los conteos de filas y el modo estricto de MariaDB/MySQL
+solo se ejercitan con un servidor real. `scripts/bcc-mariadb-stress.php` (opt-in, no corre en CI) levanta
+8 procesos worker concurrentes más un alimentador y un eraser sobre un esquema descartable y verifica:
+cada fila del outbox se envía como máximo una vez, el tope diario es exacto (nunca se excede y se usa completo),
+las llamadas de envío de procesos distintos nunca se solapan (exclusión del lease) y un borrado concurrente no deja
+mensajes huérfanos (efectos persistidos cuyo evento de inbox ya fue borrado).
+
+```
+docker run -d --name bcc-mariadb-test -p 127.0.0.1:33306:3306 -e MARIADB_ROOT_PASSWORD=<descartable> \
+  -e MARIADB_DATABASE=bcc_boot <imagen mariadb fijada en compose.yaml>
+BCC_STRESS_PASS=<descartable> php scripts/bcc-mariadb-stress.php      # env: BCC_STRESS_HOST/PORT/USER/PHP_ARGS
+```
+Necesita `pdo_mysql`. Resultado de referencia: 120 enviados con cap=120, 80 diferidos, 0 duplicados, 0 huérfanos
+con 550–750 eventos y 5–18 borrados concurrentes. Con el código previo al lock de fila del inbox el mismo
+script produce 19–28 huérfanos, así que detecta la regresión.
 
 ### Envío `failed`
 - Error definitivo de Meta (plantilla, ventana, número inválido, política).

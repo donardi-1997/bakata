@@ -66,7 +66,7 @@ final class MetaApiException extends \RuntimeException
         if (in_array($code, [130429, 131000, 131016, 131056, 133004, 2, 4, 80007], true)) {
             return true;
         }
-        if (in_array($code, [100, 190, 131026, 131047, 131049, 131050, 131051, 131052, 131053, 131062, 132000,
+        if (in_array($code, [100, 190, 131026, 131047, 131042, 131045, 131048, 131049, 131050, 131051, 131052, 131053, 131062, 132000,
                              132001, 132005, 132007, 132012, 132015, 132016, 133010, 368], true)) {
             return false;
         }
@@ -158,8 +158,12 @@ final class CloudApi implements MediaSource
     /** Download media bytes from Meta's CDN with the bearer token, bounded and integrity-checked. */
     public function download(array $media, int $maxBytes = 16 * 1024 * 1024): string
     {
-        $host = parse_url($media['url'], PHP_URL_HOST);
-        if (!is_string($host) || !preg_match('/(^|\.)(fbcdn\.net|fbsbx\.com|facebook\.com|whatsapp\.net)\z/', $host)
+        // The bearer token must only travel over TLS, to a bare Meta CDN host (no userinfo tricks).
+        $parts = parse_url($media['url']);
+        $host = is_array($parts) ? ($parts['host'] ?? null) : null;
+        if (!is_array($parts) || strtolower((string) ($parts['scheme'] ?? '')) !== 'https'
+            || isset($parts['user']) || isset($parts['pass'])
+            || !is_string($host) || !preg_match('/(^|\.)(fbcdn\.net|fbsbx\.com|facebook\.com|whatsapp\.net)\z/i', $host)
             || $media['file_size'] > $maxBytes) {
             throw new \InvalidArgumentException('Refusing media URL or size.');
         }
@@ -258,9 +262,9 @@ final class MetaOnboarding
             ['id'=>'credentials','title'=>'Guardar token, app secret y verify token','done'=>$configured===count(MetaSandboxReadiness::REQUIRED_SECRETS),'manual'=>false,
                 'detail'=>$configured.' de '.count(MetaSandboxReadiness::REQUIRED_SECRETS).' secretos configurados; los valores nunca se muestran.'],
             ['id'=>'phone_number_id','title'=>'Registrar Phone number ID','done'=>$readiness['items']['setting:phone_number_id']??false,'manual'=>false,
-                'detail'=>'Se guarda en Configuración segura (solo dígitos).'],
+                'detail'=>'Se guarda en Ajustes, sección Datos de Meta (solo dígitos).'],
             ['id'=>'waba_id','title'=>'Registrar WABA ID','done'=>$readiness['items']['setting:waba_id']??false,'manual'=>false,
-                'detail'=>'Se guarda en Configuración segura (solo dígitos).'],
+                'detail'=>'Se guarda en Ajustes, sección Datos de Meta (solo dígitos).'],
             ['id'=>'webhook_url','title'=>'Publicar el webhook en HTTPS','done'=>$https,'manual'=>false,
                 'detail'=>$this->webhookUrl!==''?$this->webhookUrl:'Configura el dominio público'],
             ['id'=>'webhook_subscription','title'=>'Suscribir el campo messages en Meta','done'=>false,'manual'=>true,

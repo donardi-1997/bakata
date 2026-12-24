@@ -22,6 +22,12 @@ Use site-prefixed tables and versioned, explicitly tested migrations. Keep phone
 
 Durable receipts need atomic insert-if-absent and conflict detection. Ambiguous external send outcomes must not cause blind retries. All live operations must remain disabled until explicit activation, credentials, consent, approved templates, authorization, budget and integration tests are verified.
 
+## Runtime pipeline
+1. `POST /bakata-bcc/v1/webhook` verifies `X-Hub-Signature-256` over the raw body and only stores normalized events in the inbox (idempotent by event key). It never processes them.
+2. The `bakata_bcc_worker` cron hook (every minute, leased) recovers expired locks, processes inbox events (messages, delivery statuses, template statuses, preferences) and, only when every live-send gate is open, dispatches the outbox.
+3. Free-form text needs a customer message in the last 24 h; marketing and authentication go out as templates only. Closed attention hours and the daily cap defer a job instead of dropping it. Ambiguous sends are never resent automatically; an operator resolves them.
+4. Human handoff replies are queued intents and pass the same gates as automatic ones.
+
 ## Roadmap
 | ID | Scope |
 |---|---|

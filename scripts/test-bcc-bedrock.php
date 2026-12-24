@@ -171,6 +171,7 @@ foreach($rows as $row){
 $stored=json_encode($rows);
 foreach(['ana@example.com','¿precio?'] as $sensitive)co(!str_contains((string)$stored,$sensitive),'cache stores no prompt or PII: '.$sensitive);
 co(!AiCache::safe('mi correo es a@b.co')&&AiCache::safe('Hola, ¿en qué ayudo?'),'PII detection');
+co(strlen((new AiCache($cacheStore,$cacheCfg))->key('model-x',['prompt'=>str_repeat('long ',200)]))<=64,'AI cache keys fit wp_bcc_meta.k varchar(64) (MySQL strict mode rejects longer keys)');
 
 $offDb=PdoDb::memory();(new Migrator($offDb))->migrate();
 $offStore=new Store($offDb,$cacheClock,$open);

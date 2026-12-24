@@ -113,9 +113,16 @@ final class PdoDb extends SqlDb
         return (int) $this->pdo->lastInsertId();
     }
 
+    private int $depth = 0;
+
     public function transaction(callable $fn): mixed
     {
+        if ($this->depth > 0) { // nested: join the outer transaction; an exception unwinds to the outermost one
+            $this->depth++;
+            try { return $fn($this); } finally { $this->depth--; }
+        }
         $this->pdo->beginTransaction();
+        $this->depth = 1;
         try {
             $result = $fn($this);
             $this->pdo->commit();
@@ -123,6 +130,8 @@ final class PdoDb extends SqlDb
         } catch (\Throwable $e) {
             $this->pdo->rollBack();
             throw $e;
+        } finally {
+            $this->depth = 0;
         }
     }
 }
@@ -201,7 +210,7 @@ final class WpdbDb extends SqlDb
  */
 final class Schema
 {
-    public const VERSION = 1;
+    public const VERSION = 2;
 
     /** @return array<string,array{cols:array<string,string>,unique?:list<list<string>>,index?:list<list<string>>}> */
     public static function v1(): array
@@ -254,6 +263,20 @@ final class Schema
                 'stats' => 'text', 'created_at' => 'n', 'updated_at' => 'n'],
                 'index' => [['status']]],
             'counters' => ['cols' => ['id' => 'pk', 'k' => 's:100', 'n' => 'n', 'expires_at' => 'n'], 'unique' => [['k']]],
+        ];
+    }
+
+    /** Operator automations and their runs. @return array<string,array{cols:array<string,string>,unique?:list<list<string>>,index?:list<list<string>>}> */
+    public static function v2(): array
+    {
+        return [
+            'workflows' => ['cols' => ['id' => 'pk', 'name' => 's:120', 'status' => 's:12', 'trigger_type' => 's:32', 'graph' => 'text',
+                'revision' => 'n', 'created_by' => 'int', 'created_at' => 'n', 'updated_at' => 'n', 'active_since' => 'n'],
+                'index' => [['status', 'trigger_type']]],
+            'workflow_runs' => ['cols' => ['id' => 'pk', 'workflow_id' => 'n', 'revision' => 'n', 'event_key' => 's:191', 'contact_id' => 'int',
+                'conversation_id' => 'int', 'status' => 's:12', 'node' => 's:24', 'step' => 'n', 'resume_at' => 'n', 'context' => 'text',
+                'log' => 'text', 'created_at' => 'n', 'updated_at' => 'n'],
+                'unique' => [['event_key']], 'index' => [['status', 'resume_at'], ['workflow_id', 'id'], ['contact_id']]],
         ];
     }
 
@@ -312,7 +335,7 @@ final class Migrator
             $this->db->exec('CREATE TABLE IF NOT EXISTS ' . $meta . ' (k VARCHAR(64) NOT NULL PRIMARY KEY, v TEXT NULL)'
                 . ($mysql ? ' ENGINE=InnoDB ' . $this->collate : ''));
             $current = $this->version();
-            $migrations = [1 => fn() => $this->create(Schema::v1())];
+            $migrations = [1 => fn() => $this->create(Schema::v1()), 2 => fn() => $this->create(Schema::v2())];
             foreach ($migrations as $version => $apply) {
                 if ($version <= $current) { continue; }
                 $apply();
@@ -381,7 +404,7 @@ final class Store
 
     private Vault $vault;
 
-    public function __construct(public readonly Db $db, public readonly Clock $clock, private Config $config)
+    public function __construct(public readonly Db $db, public readonly Clock $clock, public readonly Config $config)
     {
         $this->vault = new Vault($config);
     }
@@ -457,6 +480,18 @@ final class Store
         return $this->db->one('SELECT * FROM ' . $this->t('contacts') . ' WHERE phone_hash=?', [$this->config->phoneHash($phone)]);
     }
 
+    /** Seals a phone for short-lived internal queues (inbox) so no plaintext number is persisted there. */
+    public function sealPhone(string $phone): string
+    {
+        return $this->vault->seal($phone);
+    }
+
+    /** Opens a value produced by sealPhone(); null when absent or unreadable. */
+    public function openSealedPhone(?string $sealed): ?string
+    {
+        return $this->vault->open($sealed);
+    }
+
     /** Decrypted phone for sending only; never render or log it. */
     public function phoneOf(array $contact): ?string
     {
@@ -489,13 +524,14 @@ final class Store
         if (!in_array($mode, ['ai', 'human', 'paused'], true)) {
             throw new \InvalidArgumentException('Invalid conversation mode.');
         }
+        $this->resetCounter('loop:' . $conversationId); // whoever changes it takes over from the loop guard
         $this->db->update('conversations', ['mode' => $mode, 'assigned_to' => $assignee, 'updated_at' => $this->now()], ['id' => $conversationId]);
         $this->audit($actor, 'conversation.mode', 'conversation', (string) $conversationId, ['mode' => $mode, 'assigned_to' => $assignee]);
     }
 
     /** Store a message; returns 0 when the wamid was already recorded (duplicate delivery). */
     public function addMessage(array $conversation, string $direction, string $type, ?string $body, string $author,
-                               ?string $wamid = null, ?array $media = null, ?int $outboxId = null, string $status = 'received'): int
+                               ?string $wamid = null, ?array $media = null, ?int $outboxId = null, string $status = 'received', ?int $receivedAt = null): int
     {
         $now = $this->now();
         $id = $this->db->insert('messages', ['conversation_id' => (int) $conversation['id'], 'contact_id' => (int) $conversation['contact_id'],
@@ -506,7 +542,10 @@ final class Store
             $this->db->exec('UPDATE ' . $this->t('conversations') . ' SET last_message_at=?, last_preview=?, updated_at=?'
                 . ($direction === 'in' ? ', unread=unread+1' : '') . ' WHERE id=?', [$now, $preview, $now, (int) $conversation['id']]);
             if ($direction === 'in') {
-                $this->db->update('contacts', ['last_inbound_at' => $now, 'updated_at' => $now], ['id' => (int) $conversation['contact_id']]);
+                // The 24h service window starts when the customer wrote, not when we processed it, and never moves back.
+                $at = $receivedAt !== null && $receivedAt > 0 ? min($receivedAt, $now) : $now;
+                $this->db->exec('UPDATE ' . $this->t('contacts') . ' SET last_inbound_at=?, updated_at=? WHERE id=? AND (last_inbound_at IS NULL OR last_inbound_at<?)',
+                    [$at, $now, (int) $conversation['contact_id'], $at]);
             }
         }
         return $id;
@@ -591,6 +630,10 @@ final class Store
             || !in_array($kind, ['text', 'template', 'buttons'], true)) {
             throw new \InvalidArgumentException('Invalid outbound intent.');
         }
+        // Meta only delivers business-initiated marketing/authentication messages as approved templates.
+        if (in_array($purpose, ['marketing', 'authentication'], true) && $kind !== 'template') {
+            throw new \InvalidArgumentException('Marketing and authentication messages must be templates.');
+        }
         $now = $this->now();
         $id = $this->db->insert('outbox', ['intent_key' => $intentKey, 'contact_id' => $contactId, 'conversation_id' => $conversationId,
             'purpose' => $purpose, 'kind' => $kind, 'payload' => self::json($payload), 'source' => $source, 'order_id' => $orderId,
@@ -609,18 +652,139 @@ final class Store
     {
         $set['updated_at'] = $this->now();
         $set['locked_until'] = 0;
-        $cols = array_keys($set);
-        return $this->db->exec('UPDATE ' . $this->t('outbox') . ' SET ' . implode(',', array_map(static fn($c) => $c . '=?', $cols))
-            . ' WHERE id=? AND lock_token=?', [...array_values($set), (int) $job['id'], $job['lock_token']]) === 1;
+        // One statement, fenced by the exact lock token: a delivery webhook or an operator resolution may land
+        // meanwhile, so a worker outcome only becomes the status while the row is still in flight; every
+        // column (status included) is untouched once another owner holds the row.
+        $newStatus = $set['status'] ?? null;
+        unset($set['status']);
+        $assign = implode(',', array_map(static fn($c) => $c . '=?', array_keys($set)));
+        $params = array_values($set);
+        if ($newStatus !== null) {
+            $assign .= ',status=CASE WHEN status IN (?,?) THEN ? ELSE status END';
+            array_push($params, 'sending', 'ambiguous', $newStatus);
+        }
+        return $this->db->exec('UPDATE ' . $this->t('outbox') . ' SET ' . $assign . ' WHERE id=? AND lock_token=?',
+            [...$params, (int) $job['id'], $job['lock_token']]) === 1;
+    }
+
+    /**
+     * Runs $fn in one transaction that holds the claimed inbox row (FOR UPDATE on MySQL). Returns false, without
+     * running $fn, when the row is gone (erased) or no longer ours. An erasure and the effects of $fn are serialized.
+     */
+    public function withInboxLock(array $job, callable $fn): bool
+    {
+        return (bool) $this->db->transaction(function () use ($job, $fn): bool {
+            $sql = 'SELECT id FROM ' . $this->t('inbox') . ' WHERE id=? AND lock_token=?' . ($this->db->driver() === 'sqlite' ? '' : ' FOR UPDATE');
+            if ($this->db->one($sql, [(int) $job['id'], $job['lock_token']]) === null) { return false; }
+            $fn();
+            return true;
+        });
+    }
+
+    /** Owner-fenced extension of a lease this token still holds; false once it was lost to another owner. */
+    public function renewLease(string $key, int $token, int $ttl): bool
+    {
+        $now = $this->now();
+        $this->db->exec('UPDATE ' . $this->t('counters') . ' SET expires_at=? WHERE k=? AND n=? AND expires_at>?', [$now + $ttl, $key, $token, $now]);
+        $row = $this->db->one('SELECT n,expires_at FROM ' . $this->t('counters') . ' WHERE k=?', [$key]);
+        // Judged against the clock after both round trips: a slow database must not make an expired lease look held.
+        return $row !== null && (int) $row['n'] === $token && (int) $row['expires_at'] > $this->now();
+    }
+
+    /** True while the claimed inbox row still exists (an erasure deletes it) with the same lock token. */
+    public function inboxHolds(array $job): bool
+    {
+        return $this->db->one('SELECT id FROM ' . $this->t('inbox') . ' WHERE id=? AND lock_token=?', [(int) $job['id'], $job['lock_token']]) !== null;
+    }
+
+    /**
+     * Atomically takes one slot of a windowed cap. Returns the window generation (to hand back to releaseSlot)
+     * or null when the cap is full. Never produces a negative or over-cap count.
+     */
+    public function reserveSlot(string $key, int $window, int $cap): ?int
+    {
+        $now = $this->now();
+        return $this->db->transaction(function () use ($key, $window, $cap, $now): ?int {
+            $t = $this->t('counters');
+            $this->db->exec('UPDATE ' . $t . ' SET n=0, expires_at=? WHERE k=? AND expires_at<=?', [$now + $window, $key, $now]);
+            $this->db->insert('counters', ['k' => $key, 'n' => 0, 'expires_at' => $now + $window], true);
+            if ($this->db->exec('UPDATE ' . $t . ' SET n=n+1 WHERE k=? AND n<?', [$key, $cap]) !== 1) {
+                return null;
+            }
+            return (int) ($this->db->one('SELECT expires_at FROM ' . $t . ' WHERE k=?', [$key])['expires_at'] ?? 0);
+        });
+    }
+
+    /** Gives a slot back only inside the window it was taken from; a rolled-over window is left alone. */
+    public function releaseSlot(string $key, int $generation): void
+    {
+        $this->db->exec('UPDATE ' . $this->t('counters') . ' SET n=n-1 WHERE k=? AND expires_at=? AND n>0', [$key, $generation]);
+    }
+
+    /**
+     * Extends and re-checks ownership of a claimed outbox row right before the network call. False means the
+     * claim was lost (recovered as ambiguous, resolved or re-claimed under a new token): the caller must not send.
+     * A claim whose lock merely lapsed but was not yet recovered is still ours (nobody else can claim a 'sending' row).
+     */
+    public function renewClaim(array $job): bool
+    {
+        $this->db->exec('UPDATE ' . $this->t('outbox') . ' SET locked_until=? WHERE id=? AND lock_token=? AND status=?',
+            [$this->now() + self::LOCK_SECONDS, (int) $job['id'], $job['lock_token'], 'sending']);
+        $row = $this->db->one('SELECT lock_token,status,locked_until FROM ' . $this->t('outbox') . ' WHERE id=?', [(int) $job['id']]);
+        return $row !== null && $row['status'] === 'sending' && hash_equals((string) $job['lock_token'], (string) $row['lock_token'])
+            && (int) $row['locked_until'] > $this->now();
+    }
+
+    /** Owner-fenced lease on the counters table. Returns the owner token, or null while another owner holds it. */
+    public function acquireLease(string $key, int $ttl): ?int
+    {
+        $now = $this->now();
+        $token = random_int(1, 2147483647);
+        $won = $this->db->exec('UPDATE ' . $this->t('counters') . ' SET n=?, expires_at=? WHERE k=? AND expires_at<=?', [$token, $now + $ttl, $key, $now]) === 1
+            || $this->db->insert('counters', ['k' => $key, 'n' => $token, 'expires_at' => $now + $ttl], true) > 0;
+        return $won ? $token : null;
+    }
+
+    /** Releases only the lease this token still owns; a stale owner cannot free its successor's lease. */
+    public function releaseLease(string $key, int $token): void
+    {
+        $this->db->exec('DELETE FROM ' . $this->t('counters') . ' WHERE k=? AND n=?', [$key, $token]);
+    }
+
+    /** Inserts a template or refreshes every non-key column of an existing (name, language) row. */
+    public function upsertTemplate(array $row): void
+    {
+        $this->db->update('templates', array_diff_key($row, ['name' => 1, 'language' => 1]), ['name' => $row['name'], 'language' => $row['language']]);
+        $this->db->insert('templates', $row, true);
+    }
+
+    /** Outbox rows whose send outcome is unknown, oldest first; payloads are never exposed. @return list<array<string,mixed>> */
+    public function ambiguousOutbox(int $limit = 50): array
+    {
+        return $this->db->all('SELECT id,contact_id,conversation_id,purpose,kind,error,created_at,updated_at FROM ' . $this->t('outbox')
+            . ' WHERE status=? ORDER BY id LIMIT ' . max(1, min(200, $limit)), ['ambiguous']);
+    }
+
+    /** Apply a template_status webhook to an already synced template; unknown templates are ignored. */
+    public function applyTemplateStatus(array $event): bool
+    {
+        $status = strtoupper(mb_substr((string) ($event['status'] ?? ''), 0, 20));
+        if ($status === '' || !isset($event['name'], $event['language'])) { return false; }
+        $reason = ($event['reason'] ?? null) === null ? '' : mb_substr((string) $event['reason'], 0, 200);
+        return $this->db->exec('UPDATE ' . $this->t('templates') . ' SET status=?, reason=?, synced_at=? WHERE name=? AND language=?',
+            [$status, $reason, $this->now(), mb_substr((string) $event['name'], 0, 128), mb_substr((string) $event['language'], 0, 10)]) > 0;
     }
 
     /** Apply a delivery status webhook; states only move forward (sent < delivered < read; failed is terminal). */
     public function applyStatus(array $event): ?array
     {
         $row = null;
-        if (is_string($event['opaque'] ?? null) && preg_match('/\Aoutbox:(\d+)\z/', $event['opaque'], $m) === 1) {
+        // The id names the row, the suffix names the attempt: only a receipt carrying the current attempt token is
+        // attributed by row id. Anything else (older attempts, bare ids) falls back to the exact wamid.
+        if (is_string($event['opaque'] ?? null) && preg_match('/\Aoutbox:(\d+):([a-f0-9]{12})\z/', $event['opaque'], $m) === 1) {
             $row = $this->outbox((int) $m[1]);
             if ($row !== null && $row['wamid'] !== null && $row['wamid'] !== $event['wamid']) { $row = null; }
+            if ($row !== null && !hash_equals(substr((string) $row['lock_token'], 0, 12), $m[2])) { $row = null; }
         }
         $row ??= $this->db->one('SELECT * FROM ' . $this->t('outbox') . ' WHERE wamid=?', [$event['wamid']]);
         if ($row === null) { return null; }
@@ -635,7 +799,16 @@ final class Store
             $set['pricing_category'] = $event['pricing_category'];
             $set['cost_minor'] = (int) ($this->config->get('price_' . $event['pricing_category'] . '_minor') ?? 0);
         }
-        $this->db->update('outbox', $set, ['id' => (int) $row['id']]);
+        // Atomic with the read above: if the row changed owner meanwhile (resend claimed by a successor) nothing is written.
+        $sql = 'UPDATE ' . $this->t('outbox') . ' SET ' . implode(',', array_map(static fn($c) => $c . '=?', array_keys($set))) . ' WHERE id=?';
+        $params = [...array_values($set), (int) $row['id']];
+        if ((string) ($row['lock_token'] ?? '') !== '') { $sql .= ' AND lock_token=?'; $params[] = $row['lock_token']; }
+        if ($this->db->exec($sql, $params) === 0) {
+            // MySQL counts changed rows, so 0 can also mean "already identical": only a lost attempt token ends the receipt here.
+            $stillOurs = (string) ($row['lock_token'] ?? '') === ''
+                || $this->db->one('SELECT id FROM ' . $this->t('outbox') . ' WHERE id=? AND lock_token=?', [(int) $row['id'], $row['lock_token']]) !== null;
+            if (!$stillOurs) { return null; }
+        }
         $this->db->exec('UPDATE ' . $this->t('messages') . ' SET status=?, updated_at=? WHERE outbox_id=?', [$set['status'] ?? $row['status'], $this->now(), (int) $row['id']]);
         return array_merge($row, $set);
     }

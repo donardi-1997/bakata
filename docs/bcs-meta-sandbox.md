@@ -20,8 +20,8 @@ booleanos:
 | `webhook:public_https` | endpoint | URL HTTPS pública del webhook |
 | `webhook:subscribed`, `sandbox:test_number`, `sandbox:authorization` | manual | No verificable sin Meta/autorización |
 
-La bandeja BCC muestra «Sandbox Meta: Prerrequisitos completos / Configuración
-incompleta» con el resumen de nombres faltantes. **Nunca** muestra valores.
+El panel (Conversaciones → **Estado y conexión**) muestra la lista «Conexión con
+WhatsApp» con cada paso en *Listo*, *Pendiente* o *Se hace en Meta*. **Nunca** muestra valores.
 `ready` significa configuración presente, no credenciales válidas: validarlas
 requiere una llamada a Meta, que no se hace sin autorización.
 
@@ -51,8 +51,7 @@ ni capturas. A5 no recibe secretos y no los necesita para operar.
    # JSON con items booleanos; exit 0 solo si los prerrequisitos están completos
    ```
 
-   La bandeja muestra el mismo resumen («Sandbox Meta: Prerrequisitos
-   completos / Configuración incompleta») sin valores.
+   El panel muestra el mismo resumen en **Estado y conexión**, sin valores.
 4. Al terminar el sandbox: revoca el token en Meta, rota `APP_SECRET` si aplica y
    vuelve a verificar que el diagnóstico refleje la ausencia.
 5. Si un valor se filtró: revócalo en Meta de inmediato; no se intenta “limpiar”
@@ -115,14 +114,14 @@ define('BAKATA_BCC_APP_SECRET', '<app-secret>');
 define('BAKATA_BCC_VERIFY_TOKEN', '<verify-token>');
 ```
 
-Verificar en la bandeja: «Secretos configurados: 3 de 8» (los demás son de IA y
-hash) y que ningún valor se muestre.
+Verificar en **Estado y conexión**: «3 de 3 secretos configurados» y que ningún
+valor se muestre.
 
 ### C. Configuración no secreta
 
-Admin → **BCC WhatsApp** → Configuración segura: guardar `Phone number ID` y
-`WABA ID` (solo dígitos). El diagnóstico «Sandbox Meta» debe pasar a
-**Prerrequisitos completos** cuando el webhook HTTPS esté definido.
+Admin → **Conversaciones** → Ajustes → Datos de Meta: guardar `Phone number ID` y
+`WABA ID` (solo dígitos). Sus pasos en **Estado y conexión** deben pasar a **Listo**,
+y también el del webhook cuando su URL sea HTTPS.
 
 ### D. Webhook HTTPS
 
@@ -159,6 +158,24 @@ responder 403.
 - [ ] Bandeja sin teléfono completo ni cuerpos en auditoría.
 - [ ] Todas las banderas comerciales en `false` antes de pedir autorización.
 
+## 5c. Verificación previa en WordPress real, sin Meta
+
+Antes de usar credenciales de sandbox conviene probar el plugin sobre una pila WordPress + WooCommerce + MariaDB
+descartable (nunca sobre una tienda real). Meta no interviene: el HTTP saliente se intercepta con `pre_http_request`
+y el envío en vivo queda apagado en la prueba HTTP.
+
+| Qué | Cómo | Cubre |
+|---|---|---|
+| Receta del CI | `docker compose run --rm -T -e BAKATA_BCC_VERIFY_TOKEN=runtime-verify -e BAKATA_BCC_APP_SECRET=runtime-secret cli wp eval "$(tail -n +2 scripts/test-bcc-runtime.php)"` | Esquema, REST, privacidad, retención, cron |
+| Worker sobre `$wpdb` | `docker compose run --rm -T cli wp eval "$(tail -n +2 scripts/test-bcc-wp-e2e.php)"` | Webhook firmado → inbox → conversación → respuesta del agente → envío (Graph interceptado) → acuse; tope diario, kill switch, pantallas de admin, eraser de WordPress |
+| Capa HTTP | `BCC_COMPOSE="docker compose …" BCC_WP_URL=… BCC_ADMIN_USER=… BCC_ADMIN_PASS=… bash scripts/bcc-wp-e2e.sh` | Apache + `wp-json`, HMAC por HTTP, `wp cron event run`, handlers `admin_post` con sesión real, nonce falso/ausente, usuario anónimo y suscriptor, UTF-8 inválido |
+| Concurrencia en MariaDB | `scripts/bcc-mariadb-stress.php` (ver runbook) | Exactly-once, tope exacto, lease, borrado concurrente |
+
+Resultado de referencia (WordPress 7.1.5, WooCommerce 11.3.1, MariaDB 11.4): receta del CI y E2E pasan; la capa HTTP
+da 36 de 36. Lo que **sigue siendo manual y necesita credenciales** es exactamente la sección 5b (F): suscripción
+del webhook en Meta, mensaje de prueba entrante/saliente con el número de test, aprobación de plantillas y la
+autorización de la etapa 3 de la activación gradual. Ningún script de este repositorio llama a Meta con un token.
+
 ## 6. Activación gradual
 
 | Etapa | Banderas | Requisito |
@@ -187,3 +204,21 @@ Ver `docs/bcs-go-no-go.md` y `docs/bcs-operations-runbook.md`.
 - La disponibilidad de modelos o tarifas de Meta cambia: el rate card se
   versiona (`infra/bcs/rate-card.json`).
 - La aprobación legal de textos y plantillas es previa a cualquier campaña.
+
+## 9. Resultado de la prueba real con Meta (sandbox, 2026-12-23)
+Probado con una app de desarrollo, el número de prueba de Meta y un número personal como destinatario.
+
+| Qué | Resultado |
+|---|---|
+| Verificación del webhook por túnel HTTPS | OK (tras corregir que el desafío debe salir como `text/plain`, sin comillas) |
+| Firma `X-Hub-Signature-256` con el app secret real | OK |
+| `TemplateCatalog::sync` contra la API real | OK (5 plantillas) |
+| Registro del número de prueba (`POST /{id}/register`) | Necesario: sin él, `133010 Account not registered` (el plugin lo trata como error final, sin reintento) |
+| Envío desde el plugin | Aceptado por Meta (`sent`). La entrega exige que la cuenta tenga el negocio verificado; si no, Meta responde después con `131031` |
+| Aviso `failed` real aplicado a la fila del outbox por su `biz_opaque_callback_data` (`outbox:<id>:<token>`) | OK: `status=failed`, `error_code=131031` |
+| Mensaje entrante real (con `from` y `from_user_id`) | OK tras unificar contactos por teléfono y BSUID |
+
+Lecciones:
+- Con la app **sin publicar** Meta no entrega eventos reales al webhook; solo aparecen en la tabla *Revisa los webhooks de prueba* del panel de la app. Para recibir estados reales hay que publicar la app.
+- `health_status` del número (`GET /{phone-number-id}?fields=health_status`) explica los bloqueos (141006 pago, 141010 verificación, 131000 perfil incompleto) y no se ve desde el plugin; conviene mostrarlo en el panel de administración.
+- Una cuenta no verificada queda restringida aunque el número de prueba esté conectado: la verificación del negocio es previa a cualquier envío.

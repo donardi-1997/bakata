@@ -2,6 +2,18 @@
 declare(strict_types=1);
 namespace Bakata\Core\WhatsApp;
 
+/** E-mails a team member. Only people who can already open the chats may receive a notice about one. */
+final class WpWorkflowNotifier implements WorkflowNotifier
+{
+    public function notify(int $userId,string $subject,string $body,int $conversationId=0): bool
+    {
+        $user=get_userdata($userId);
+        if(!$user||!user_can($user,Admin::CAP)||!is_email($user->user_email))return false;
+        $link=admin_url('admin.php?page='.Admin::SLUG.($conversationId>0?'&conversation_id='.$conversationId:''));
+        return (bool)wp_mail($user->user_email,$subject,$body."\n\nAbrir el chat: ".$link);
+    }
+}
+
 /** WordPress runtime hooks for privacy, retention and operational health. */
 final class Runtime
 {
@@ -9,13 +21,18 @@ final class Runtime
     public const HEALTH_HOOK='bakata_bcc_health';
     public const INTELLIGENCE_HOOK='bakata_bcc_intelligence_projection';
     public const CONTROL_EXPORT_HOOK='bakata_bcs_control_export';
+    public const WORKER_HOOK='bakata_bcc_worker';
+    public const WORKER_INTERVAL='bakata_bcc_minute';
 
     public static function register(): void
     {
         add_filter('wp_privacy_personal_data_exporters',[self::class,'exporters']);
         add_filter('wp_privacy_personal_data_erasers',[self::class,'erasers']);
+        add_filter('cron_schedules',[self::class,'cronSchedules']);
+        add_action(self::WORKER_HOOK,[self::class,'runWorker']);
         add_action('init',[self::class,'schedule']);
         add_action(self::RETENTION_HOOK,[self::class,'retention']);
+        add_action('woocommerce_order_status_changed',[self::class,'orderStatusChanged'],20,4);
         add_action(self::HEALTH_HOOK,[self::class,'checkHealth']);
         add_action(self::INTELLIGENCE_HOOK,[self::class,'publishIntelligence']);
         add_action(self::CONTROL_EXPORT_HOOK,[self::class,'exportControlProjection']);
@@ -26,6 +43,82 @@ final class Runtime
         $db=new WpdbDb($GLOBALS['wpdb']);$config=Config::fromWordPress();$store=new Store($db,new SystemClock(),$config);
         return [$store,$config];
     }
+
+    /** Wires the inbound pipeline once; shared by the REST webhook and the queue worker. */
+    public static function inboundProcessor(Store $store,Config $config,Policy $policy,?WorkflowEngine $workflows=null): InboundProcessor
+    {
+    $commerceAgent = new \Bakata\Core\WhatsApp\Agent(
+        new \Bakata\Core\WhatsApp\CommerceAgent(
+            new \Bakata\Core\WhatsApp\IntentEngine(),
+            new \Bakata\Core\WhatsApp\CatalogResponder(
+                new \Bakata\Core\WhatsApp\CompositeCatalogGateway(
+                    new \Bakata\Core\WhatsApp\WooCatalogGateway($config),
+                    new \Bakata\Core\WhatsApp\IntelligenceCatalogSource()
+                ),
+                new \Bakata\Core\WhatsApp\GroundedRecommender($config)
+            ),
+            \Bakata\Core\WhatsApp\FaqCatalog::fromWordPress()->responder(),
+            new \Bakata\Core\WhatsApp\RuleBasedAgent(),
+            new \Bakata\Core\WhatsApp\SecureOrderLookup(
+                new \Bakata\Core\WhatsApp\OrderActions(new \Bakata\Core\WhatsApp\WooOrderGateway(), $store, $config)
+            )
+        ),
+        $config,
+        $store,
+        new \Bakata\Core\WhatsApp\RuleBasedAgent()
+    );
+    $mediaIngestor = new \Bakata\Core\WhatsApp\CloudMediaIngestor(
+        new \Bakata\Core\WhatsApp\CloudApi($config, new \Bakata\Core\WhatsApp\WpHttpTransport()),
+        new \Bakata\Core\WhatsApp\MediaProcessor($config, new \Bakata\Core\WhatsApp\DisabledMediaInterpreter())
+    );
+        return new InboundProcessor($store,$config,$policy,$commerceAgent,$mediaIngestor,new Satisfaction($store),$workflows??self::workflows($store,$config,$policy));
+    }
+
+    /** The worker and what a customer's message starts share one engine, so both keep to the same turn and lease. */
+    public static function worker(Store $store,Config $config,Policy $policy,Clock $clock,?Dispatcher $dispatcher=null,?WorkflowEngine $workflows=null): Worker
+    {
+        $workflows??=self::workflows($store,$config,$policy);
+        return new Worker($store,self::inboundProcessor($store,$config,$policy,$workflows),$dispatcher,$clock,$workflows);
+    }
+
+    public static function workflows(Store $store,Config $config,Policy $policy): WorkflowEngine
+    { return new WorkflowEngine($store,$policy,$config,$store->clock,new WpWorkflowNotifier()); }
+
+    /** Starts order automations for customers who already have a chat. An order change must never fail because of this. */
+    public static function orderStatusChanged(mixed $orderId,mixed $from,mixed $to,mixed $order=null): void
+    {
+        try{
+            [$store,$config]=self::services();
+            if((new WorkflowStore($store))->active('trigger.order')===[])return;
+            $order=is_object($order)?$order:wc_get_order((int)$orderId);
+            $phone=$order?Phone::normalize((string)$order->get_billing_phone()):null;
+            $contact=$phone===null?null:$store->contactByPhone($phone);
+            if($contact===null)return;
+            self::workflows($store,$config,new Policy($store,$config,$store->clock))->onOrder((int)$contact['id'],(int)$orderId,sanitize_key((string)$to),(int)round((float)$order->get_total()*100));
+        }catch(\Throwable){
+            // Automations are optional: the store keeps working without them.
+        }
+    }
+
+    /** Cron entry point: one bounded worker pass. Live sending is only wired when every gate is open. */
+    public static function runWorker(): array
+    {
+        if(!isset($GLOBALS['wpdb']))return ['skipped'=>'no_database'];
+        $db=new WpdbDb($GLOBALS['wpdb']);$config=Config::fromWordPress();$clock=new SystemClock();
+        (new Migrator($db))->migrate();
+        $store=new Store($db,$clock,$config);$policy=new Policy($store,$config,$clock);
+        $dispatcher=null;
+        if($config->liveSendAllowed()){
+            $dispatcher=new Dispatcher($store,$policy,$config,$clock,new CloudSender(new CloudApi($config,new WpHttpTransport()),$config),
+                new CircuitBreaker($store,$config,$clock),new BudgetGuard($store,$config));
+        }
+        $result=self::worker($store,$config,$policy,$clock,$dispatcher)->run();
+        if(($result['inbox_failed']??0)>0||($result['errors']??[])!==[]||(($result['recovered']['ambiguous']??0)>0))do_action('bakata_bcc_worker_attention',$result);
+        return $result;
+    }
+
+    public static function cronSchedules(array $schedules): array
+    { $schedules[self::WORKER_INTERVAL]=['interval'=>60,'display'=>'Cada minuto (Bakatá BCC)'];return $schedules; }
 
     public static function exporters(array $exporters): array
     { $exporters['bakata-bcc']=['exporter_friendly_name'=>'Bakatá Conversational Commerce','callback'=>[self::class,'exportPersonalData']];return $exporters; }
@@ -49,6 +142,7 @@ final class Runtime
 
     public static function schedule(): void
     {
+        if(!wp_next_scheduled(self::WORKER_HOOK))wp_schedule_event(time()+60,self::WORKER_INTERVAL,self::WORKER_HOOK);
         if(!wp_next_scheduled(self::RETENTION_HOOK))wp_schedule_event(time()+300,'daily',self::RETENTION_HOOK);
         if(!wp_next_scheduled(self::HEALTH_HOOK))wp_schedule_event(time()+600,'hourly',self::HEALTH_HOOK);
         if(!wp_next_scheduled(self::INTELLIGENCE_HOOK))wp_schedule_event(time()+900,'hourly',self::INTELLIGENCE_HOOK);

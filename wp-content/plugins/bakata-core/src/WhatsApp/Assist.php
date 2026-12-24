@@ -358,12 +358,13 @@ final class Tags
     public const MAX=10;
     public const MAX_LENGTH=40;
 
-    /** @return list<string> */
+    /** Lowercase, without accents and with hyphens instead of spaces ("Garantía extendida" is "garantia-extendida"). @return list<string> */
     public static function normalize(string $raw): array
     {
         $out=[];
         foreach(explode(',',$raw) as $tag){
-            $tag=preg_replace('/[^a-z0-9_-]/','',mb_strtolower(trim($tag)))??'';
+            $tag=strtr(mb_strtolower(trim($tag)),['á'=>'a','é'=>'e','í'=>'i','ó'=>'o','ú'=>'u','ü'=>'u','ñ'=>'n']);
+            $tag=preg_replace(['/\s+/u','/[^a-z0-9_-]/'],['-',''],$tag)??'';
             $tag=mb_substr($tag,0,self::MAX_LENGTH);
             if($tag!==''&&!in_array($tag,$out,true))$out[]=$tag;
             if(count($out)>=self::MAX)break;

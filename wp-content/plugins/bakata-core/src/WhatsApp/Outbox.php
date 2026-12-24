@@ -22,6 +22,8 @@ final class CloudSender implements Sender
     {
         if(!$this->config->liveSendAllowed()) throw new \LogicException('Live sending is disabled.');
         $payload=$job['payload'];
+        // Lets an early delivery webhook find this row (and this attempt) before its wamid is recorded.
+        $payload['biz_opaque_callback_data']??='outbox:'.(int)$job['id'].(isset($job['lock_token'])&&$job['lock_token']!==''?':'.substr((string)$job['lock_token'],0,12):'');
         if(!isset($payload['to'],$payload['recipient']) && (($contact['phone']??null)!==null || ($contact['bsuid']??null)!==null)) {
             $payload=MessageBuilder::recipient($contact['phone']??null,$contact['bsuid']??null)+$payload;
         }
@@ -46,39 +48,91 @@ final class BudgetGuard
     public function allowed(string $purpose,int $estimatedMinor): bool
     {
         $budget=(int)$this->config->get('monthly_budget_minor');
-        if($budget<=0) return false;
+        if($budget<=0) return true; // no amount chosen: spending is counted, never blocked
         return $this->store->counter('budget:month')+$estimatedMinor <= $budget;
     }
     public function reserve(int $minor): int { return $this->store->bump('budget:month',31*86400,$minor); }
 }
 
-/** Bounded outbox worker. Timeouts remain ambiguous; only definite failures are retried. */
+/**
+ * Bounded outbox worker. Timeouts remain ambiguous; only definite failures are retried.
+ *
+ * Jobs are claimed one at a time right before they are processed, and the claim is re-validated
+ * (and its lock extended) immediately before the network call, so a slow batch, a recovery pass or an
+ * operator resolution can never leave a stale owner sending a row someone else now owns.
+ */
 final class Dispatcher
 {
+    public const SENT_DAY_KEY='sent:day';
+    public const SERVICE_WINDOW_SECONDS=86400;
+    private const DEFER_ATTENTION_SECONDS=900;
+    private const DEFER_CAP_SECONDS=3600;
+
     public function __construct(private Store $store,private Policy $policy,private Config $config,private Clock $clock,private Sender $sender,private CircuitBreaker $breaker,private BudgetGuard $budget) {}
-    public function run(int $limit=20): array
+
+    /** Puts a job back in the queue without spending one of its attempts (the claim already counted it). */
+    private function defer(array $job,string $reason,int $seconds): void
     {
-        $result=['sent'=>0,'blocked'=>0,'retry'=>0,'ambiguous'=>0,'failed'=>0];
-        if($this->config->killSwitch() || $this->breaker->open()) return ['sent'=>0,'blocked'=>0,'retry'=>0,'ambiguous'=>0,'failed'=>0,'stopped'=>'circuit_or_kill'];
-        foreach($this->store->claim('outbox',$limit) as $job) {
+        $this->store->settle($job,['status'=>'queued','next_attempt_at'=>$this->clock->now()+$seconds,'attempts'=>max(0,(int)$job['attempts']-1),'error'=>$reason]);
+    }
+
+    /** Daily cap slots are reserved atomically before sending and given back (same window only) when nothing was sent. */
+    private function releaseSlot(int $slot): void { if($slot>0)$this->store->releaseSlot(self::SENT_DAY_KEY,$slot); }
+
+    /** @param ?\Closure():bool $keepLease extends the caller's lease; false means it was lost and no further send may start */
+    public function run(int $limit=20,?int $deadline=null,?\Closure $keepLease=null): array
+    {
+        $result=['sent'=>0,'blocked'=>0,'retry'=>0,'ambiguous'=>0,'failed'=>0,'deferred'=>0,'lost'=>0];
+        if($this->config->killSwitch() || $this->breaker->open()) return $result+['stopped'=>'circuit_or_kill'];
+        for($i=0;$i<$limit;$i++) {
+            // The first job of a pass always runs, so a spent budget can never starve this queue entirely.
+            if($i>0&&$deadline!==null&&$this->clock->now()>=$deadline) { $result['stopped']='time_budget'; break; }
+            if($i>0&&$this->breaker->open()) { $result['stopped']='circuit_or_kill'; break; }
+            if($keepLease!==null&&!$keepLease()) { $result['stopped']='lease_lost'; break; }
+            $claimed=$this->store->claim('outbox',1);
+            if($claimed===[]) break;
+            $job=$claimed[0];
             $contact=$this->store->contactById((int)$job['contact_id']);
             if($contact===null) { $this->store->settle($job,['status'=>'blocked','error'=>'contact_not_found']); $result['blocked']++; continue; }
             $payload=Store::decode($job['payload']); $contact['phone']=$this->store->phoneOf($contact);
-            [$allowed,$reason]=$this->policy->canSend($contact,(string)$job['purpose'],false);
+            // Meta delivers free-form text/buttons only within 24h of the customer's last message.
+            $inService=(int)($contact['last_inbound_at']??0)>0&&$this->clock->now()-(int)$contact['last_inbound_at']<self::SERVICE_WINDOW_SECONDS;
+            if(in_array((string)$job['kind'],['text','buttons'],true)&&!$inService) { $this->store->settle($job,['status'=>'blocked','error'=>'outside_service_window']); $result['blocked']++; continue; }
+            [$allowed,$reason]=$this->policy->canSend($contact,(string)$job['purpose'],$inService,(int)$job['id']);
+            if(!$allowed&&$reason==='outside_attention_window') { $this->defer($job,$reason,self::DEFER_ATTENTION_SECONDS); $result['deferred']++; continue; }
             if(!$allowed) { $this->store->settle($job,['status'=>'blocked','error'=>$reason]); $result['blocked']++; continue; }
             $estimate=(int)$this->config->get('price_'.(string)$job['purpose'].'_minor');
             if(!$this->budget->allowed((string)$job['purpose'],$estimate)) { $this->store->settle($job,['status'=>'blocked','error'=>'budget']); $result['blocked']++; continue; }
+            // Last gate before the network: we must still own this exact claim.
+            if(!$this->store->renewClaim($job)) { $result['lost']++; continue; }
+            // The store has no daily cap of its own; a slot is reserved only when the operator configured one.
+            $cap=(int)$this->config->get('daily_message_cap');
+            $slot=$cap>0?$this->store->reserveSlot(self::SENT_DAY_KEY,86400,$cap):0;
+            if($slot===null) { $this->defer($job,'daily_cap',self::DEFER_CAP_SECONDS); $result['deferred']++; continue; }
+            // Hard boundary: never start a network call without owning the pass lease for the whole call.
+            if($keepLease!==null&&!$keepLease()) { $this->releaseSlot($slot); $this->defer($job,'lease_lost',30); $result['deferred']++; $result['stopped']='lease_lost'; break; }
             try {
                 $sent=$this->sender->send(array_merge($job,['payload'=>$payload]),$contact);
-                $this->budget->reserve($estimate); $this->breaker->success();
-                $this->store->settle($job,['status'=>'sent','wamid'=>$sent->wamid,'error'=>null]); $result['sent']++;
             } catch(TransportException $e) {
-                $this->breaker->failure(); $this->store->settle($job,['status'=>'ambiguous','error'=>'transport outcome unknown']); $result['ambiguous']++;
+                // The slot stays reserved: the message may have reached Meta.
+                $this->breaker->failure(); $this->store->settle($job,['status'=>'ambiguous','error'=>'transport outcome unknown']); $result['ambiguous']++; continue;
             } catch(MetaApiException $e) {
+                $this->releaseSlot($slot);
                 if($e->retryable && (int)$job['attempts']<Store::MAX_ATTEMPTS) { $this->store->settle($job,['status'=>'retry','next_attempt_at'=>$this->clock->now()+Store::backoff((int)$job['attempts']),'error'=>'retryable_meta_error']); $result['retry']++; }
                 else { $this->store->settle($job,['status'=>'failed','error_code'=>$e->metaCode,'error'=>$e->getMessage()]); $result['failed']++; }
-                $this->breaker->failure();
-            } catch(\Throwable $e) { $this->store->settle($job,['status'=>'failed','error'=>'sender_failure']); $result['failed']++; $this->breaker->failure(); }
+                // Only infrastructure trouble (throttling, 5xx) trips the breaker; a bad message must not stop all sending.
+                if($e->retryable) $this->breaker->failure();
+                continue;
+            } catch(\Throwable $e) { $this->releaseSlot($slot); $this->store->settle($job,['status'=>'failed','error'=>'sender_failure']); $result['failed']++; continue; }
+            // Meta accepted the message: from here on nothing may refund its slot or record it as a failure.
+            // If bookkeeping breaks, the row stays 'sending' and recovery marks it ambiguous (never resent).
+            $result['sent']++;
+            try {
+                $this->budget->reserve($estimate); $this->breaker->success();
+                $this->store->settle($job,['status'=>'sent','wamid'=>$sent->wamid,'error'=>null]);
+            } catch(\Throwable $e) {
+                try { $this->store->audit('system','outbox.post_send_error','outbox',(string)$job['id'],['class'=>get_class($e)]); } catch(\Throwable) {}
+            }
         }
         return $result;
     }

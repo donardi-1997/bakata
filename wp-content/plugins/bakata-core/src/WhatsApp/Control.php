@@ -176,16 +176,22 @@ final class ControlProjection
         ];
     }
 
-    /** Validate against the versioned schema when available. */
+    /**
+     * The PII scan always runs. Schema validation runs when the versioned schema
+     * is available (it lives in services/contracts, outside the plugin directory).
+     * PII findings name paths only, never the offending values.
+     */
+    public static function assertContract(array $projection,?array $schema): void
+    {
+        $errors=$schema!==null?ContractValidator::validate($projection,$schema):[];
+        $findings=ContractValidator::piiFindings($projection);
+        if($errors!==[]||$findings!==[])throw new \DomainException('Control projection violates its contract: '.implode('; ',array_merge($errors,$findings)));
+    }
+
     private function validated(int $since,int $until): array
     {
         $projection=$this->build($since,$until);
-        $schema=$this->schema();
-        if($schema!==null){
-            $errors=ContractValidator::validate($projection,$schema);
-            $findings=ContractValidator::piiFindings($projection);
-            if($errors!==[]||$findings!==[])throw new \DomainException('Control projection violates its contract: '.implode('; ',array_merge($errors,$findings)));
-        }
+        self::assertContract($projection,$this->schema());
         return $projection;
     }
 

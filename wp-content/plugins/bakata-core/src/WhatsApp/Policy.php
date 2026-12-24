@@ -99,7 +99,8 @@ final class Policy
         return in_array($key,$fixed,true);
     }
 
-    public function canSend(array $contact,string $purpose,bool $insideServiceWindow=false): array
+    /** @param int $exceptOutboxId the intent being evaluated, which must not count against its own frequency cap */
+    public function canSend(array $contact,string $purpose,bool $insideServiceWindow=false,int $exceptOutboxId=0): array
     {
         if($this->config->killSwitch()) return [false,'kill_switch'];
         if($this->isSuppressed($contact,$purpose)) return [false,'suppressed'];
@@ -108,10 +109,39 @@ final class Policy
         if($purpose!=='marketing' && !$insideServiceWindow && !$this->withinAttentionWindow()) return [false,'outside_attention_window'];
         if($purpose==='marketing') {
             $since=$this->clock->now()-((int)$this->config->get('marketing_per_contact_days')*86400);
-            $r=$this->store->db->one('SELECT id FROM '.$this->store->db->table('outbox').' WHERE contact_id=? AND purpose=? AND created_at>=? AND status NOT IN (?,?,?) LIMIT 1',[(int)$contact['id'],'marketing',$since,'blocked','cancelled','failed']);
+            $r=$this->store->db->one('SELECT id FROM '.$this->store->db->table('outbox').' WHERE contact_id=? AND purpose=? AND created_at>=? AND status NOT IN (?,?,?) AND id<>? LIMIT 1',[(int)$contact['id'],'marketing',$since,'blocked','cancelled','failed',$exceptOutboxId]);
             if($r!==null) return [false,'frequency_cap'];
         }
         return [true,'allowed'];
+    }
+}
+
+/**
+ * Stops two bots from answering each other forever. It is not a message cap: it only looks at automatic answers to
+ * one chat, and when it trips a person takes over that chat.
+ */
+final class LoopGuard
+{
+    public const MAX=15;
+    public const WINDOW=600;
+
+    public static function tripped(Store $store,array $conversation): bool
+    {
+        // Per customer: an automation that closes the chat after each answer would otherwise start the count again. What never left does not count.
+        $row=$store->db->one('SELECT COUNT(*) n FROM '.$store->db->table('outbox').' WHERE contact_id=? AND source IN (?,?) AND created_at>? AND status NOT IN (?,?,?)',
+            [(int)$conversation['contact_id'],'agent','workflow',$store->clock->now()-self::WINDOW,'failed','blocked','cancelled']);
+        return (int)($row['n']??0)>=self::MAX;
+    }
+
+    /** From the hand-off until someone changes who attends the chat, nothing automatic answers in it. */
+    public static function held(Store $store,array $conversation): bool
+    { return $store->counter('loop:'.(int)$conversation['id'])>0; }
+
+    public static function handOff(Store $store,int $conversationId): void
+    {
+        $store->setMode($conversationId,'human',null,'system:loop_guard');
+        $store->bump('loop:'.$conversationId,90*86400);
+        $store->audit('system:loop_guard','automation.loop_stopped','conversation',(string)$conversationId);
     }
 }
 
@@ -163,10 +193,10 @@ final class TemplateCatalog
     public function __construct(private Store $store,private Config $config) {}
     public function sync(CloudApi $api): int
     {
-        if($this->config->killSwitch()) return 0; $n=0;
+        if($this->config->killSwitch()) throw new \DomainException('kill_switch'); $n=0;
         foreach($api->templates() as $t) {
             if(!isset($t['name'],$t['language'])) continue;
-            $this->store->db->insert('templates',['name'=>mb_substr((string)$t['name'],0,128),'language'=>mb_substr((string)$t['language'],0,10),'category'=>mb_substr((string)($t['category']??''),0,20),'status'=>mb_substr((string)($t['status']??''),0,20),'purpose'=>$this->purpose((string)($t['category']??'')),'components'=>Store::json($t['components']??[]),'quality'=>mb_substr((string)($t['quality_score']['score']??''),0,20),'meta_id'=>mb_substr((string)($t['id']??''),0,40),'reason'=>mb_substr((string)($t['rejected_reason']??''),0,200),'synced_at'=>time()],true); $n++;
+            $this->store->upsertTemplate(['name'=>mb_substr((string)$t['name'],0,128),'language'=>mb_substr((string)$t['language'],0,10),'category'=>mb_substr((string)($t['category']??''),0,20),'status'=>mb_substr((string)($t['status']??''),0,20),'purpose'=>$this->purpose((string)($t['category']??'')),'components'=>Store::json($t['components']??[]),'quality'=>mb_substr((string)($t['quality_score']['score']??''),0,20),'meta_id'=>mb_substr((string)($t['id']??''),0,40),'reason'=>mb_substr((string)($t['rejected_reason']??''),0,200),'synced_at'=>time()]); $n++;
         } return $n;
     }
     private function purpose(string $category): string { return strtoupper($category)==='MARKETING'?'marketing':(strtoupper($category)==='AUTHENTICATION'?'authentication':'utility'); }

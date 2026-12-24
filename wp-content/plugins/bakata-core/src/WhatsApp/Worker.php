@@ -1,0 +1,74 @@
+<?php
+declare(strict_types=1);
+namespace Bakata\Core\WhatsApp;
+
+/**
+ * Drives the persistent queues: the webhook only stores verified events, this worker turns them
+ * into conversations/status updates and sends due outbox intents.
+ *
+ * - Overlapping passes are prevented by an owner-fenced lease that outlives any single job
+ *   (LEASE_SECONDS > Store::LOCK_SECONDS) and is released only by the pass that took it.
+ * - Jobs are claimed one at a time; each queue has its own share of BUDGET_SECONDS (the inbox stops at half, the
+ *   automations at three quarters, the outbox at the full budget and always processes at least one job), so none can starve another and
+ *   a pass finishes well inside its lease without ever pre-claiming rows it cannot reach.
+ * - The kill switch skips the whole pass.
+ * - Without a Dispatcher the outbox is left untouched (the WordPress factory only provides one
+ *   when every live-send gate is open), so queued intents are never consumed by a non-live sender.
+ * - run() never throws: a transient database error (deadlock, lock wait, lost connection) ends the pass early, is
+ *   reported in `errors` and leaves unprocessed rows for the next pass. An exception escaping a WP-Cron callback
+ *   would abort every other hook of that request.
+ */
+final class Worker
+{
+    public const LEASE_KEY='worker:lease';
+    public const LEASE_SECONDS=150;
+    public const BUDGET_SECONDS=60;
+
+    public function __construct(
+        private Store $store,
+        private InboundProcessor $inbound,
+        private ?Dispatcher $dispatcher,
+        private Clock $clock,
+        private ?WorkflowEngine $workflows=null,
+    ) {}
+
+    /** @return array<string,mixed> */
+    public function run(int $limit=20): array
+    {
+        try{
+            if($this->store->config->killSwitch())return ['skipped'=>'kill_switch'];
+            $lease=$this->store->acquireLease(self::LEASE_KEY,self::LEASE_SECONDS);
+        }catch(\Throwable $e){
+            return ['skipped'=>'error','errors'=>[get_class($e)]];
+        }
+        if($lease===null)return ['skipped'=>'lease'];
+        $result=['recovered'=>null,'inbox'=>0,'inbox_failed'=>0,'workflows'=>null,'outbox'=>null,'errors'=>[]];
+        try{
+            $start=$this->clock->now();
+            $inboxDeadline=$start+intdiv(self::BUDGET_SECONDS,2);
+            // Hard guard: the lease is extended before each job and right before each send, and the pass stops the
+            // moment it is no longer the owner, however slow the database or Meta turn out to be.
+            $keepLease=fn():bool=>$this->store->renewLease(self::LEASE_KEY,$lease,self::LEASE_SECONDS);
+            // What a customer's message starts keeps to the same turn as the rest of the pass.
+            $this->workflows?->pace(fn():bool=>$this->clock->now()<$start+intdiv(self::BUDGET_SECONDS*3,4)&&$keepLease());
+            $result['recovered']=$this->store->recover();
+            for($i=0;$i<$limit&&$this->clock->now()<$inboxDeadline;$i++){
+                if(!$keepLease()){$result['skipped_after']='lease_lost';return $result;}
+                $jobs=$this->store->claim('inbox',1);
+                if($jobs===[])break;
+                $this->inbound->processOne($jobs[0])?$result['inbox']++:$result['inbox_failed']++;
+            }
+            // Before the outbox, so an answer queued by an automation leaves in this same pass. A fault here never stops the outbox.
+            try{if($this->workflows!==null)$result['workflows']=$this->workflows->tick($limit,$start+intdiv(self::BUDGET_SECONDS*3,4),$keepLease);}
+            catch(\Throwable $e){$result['errors'][]='workflows:'.get_class($e);}
+            if($this->dispatcher!==null)$result['outbox']=$this->dispatcher->run($limit,$start+self::BUDGET_SECONDS,$keepLease);
+        }catch(\Throwable $e){
+            $result['errors'][]=get_class($e);
+        }finally{
+            $this->workflows?->pace(null);
+            try{$this->store->releaseLease(self::LEASE_KEY,$lease);}
+            catch(\Throwable $e){$result['errors'][]='release:'.get_class($e);} // the lease simply expires on its own
+        }
+        return $result;
+    }
+}

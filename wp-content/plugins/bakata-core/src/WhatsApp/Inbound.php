@@ -4,29 +4,91 @@ namespace Bakata\Core\WhatsApp;
 
 final class InboundProcessor
 {
-    public function __construct(private Store $store,private Config $config,private Policy $policy,private ?Agent $agent=null,private ?MediaIngestor $media=null,private ?Satisfaction $satisfaction=null){}
+    private const STATUS_MATCH_ATTEMPTS=3;
+    /** Event time when it is plausible, else the moment the webhook stored the event; never the processing time. */
+    private function receivedAt(array $event,array $job): int
+    {
+        $received=(int)($job['created_at']??0);
+        $ts=(int)($event['timestamp']??0);
+        return $ts>0&&$ts<=$received+300?$ts:$received;
+    }
+    public function __construct(private Store $store,private Config $config,private Policy $policy,private ?Agent $agent=null,private ?MediaIngestor $media=null,private ?Satisfaction $satisfaction=null,private ?WorkflowEngine $workflows=null){}
     /** Verify/normalize is performed before this method. It only receives typed events. */
     public function accept(array $event): bool
     {
         if(!isset($event['key'],$event['kind']))return false;
         $redacted=$event;
         // Keep only bounded, operational fields in the durable receipt.
-        if(isset($redacted['phone']))$redacted['phone']=null;
+        if(isset($redacted['phone'])){
+            $phone=(string)$redacted['phone'];$redacted['phone']=null;
+            // A keyed hash lets an erasure find every row about the person. Events that must resolve a contact also keep
+            // the number itself, sealed (never plaintext), even when a BSUID is present: real Meta messages carry both,
+            // and the phone is what links them to a contact first known by phone (otherwise the same person is split in two).
+            if(preg_match('/\A\d{8,15}\z/',$phone)===1){
+                $redacted['phone_hash']=$this->config->phoneHash($phone);
+                if(in_array($event['kind'],['message','preference'],true))$redacted['phone_enc']=$this->store->sealPhone($phone);
+            }
+        }
         if(isset($redacted['text']))$redacted['text']=mb_substr((string)$redacted['text'],0,4096);
         return $this->store->receive($redacted);
     }
-    public function processOne(array $job): void
+    /**
+     * Processes one claimed inbox job. A failure never escapes: the job is rescheduled with backoff
+     * (dead after MAX_ATTEMPTS) and only the exception class is stored, never message content.
+     */
+    public function processOne(array $job): bool
     {
+        try{return $this->handle($job);}
+        catch(\Throwable $e){$this->store->inboxFail($job,get_class($e));return false;}
+    }
+    /** @return bool false only when the job failed; a receipt kept for a retry still counts as handled */
+    private function handle(array $job): bool
+    {
+        // An erasure deletes the claimed row: never create contacts or messages for a job that no longer exists.
+        if(!$this->store->inboxHolds($job))return true;
         $event=Store::decode($job['payload']);
-        if(($event['kind']??'')==='preference') { $contact=$this->store->contact($event['bsuid']??null,$event['phone']??null); if(($event['value']??'')==='stop')$this->policy->suppress((int)$contact['id'],'marketing','webhook_preference'); $this->store->inboxDone($job);return; }
-        if(($event['kind']??'')!=='message'){$this->store->inboxDone($job);return;}
-        $contact=$this->store->contact($event['bsuid']??null,$event['phone']??null,$event['name']??null,$event['username']??null);$conversation=$this->store->conversation((int)$contact['id']);
-        $text=(string)($event['text']??''); $preference=$text!==''?$this->policy->handleInbound((int)$contact['id'],$text):null;
-        $this->store->addMessage($conversation,'in',(string)($event['type']??'unsupported'),$text===''?null:$text,'customer',$event['wamid']??null,$event['media']??null,null,'received');
-        // A pending CSAT survey consumes the whole-message rating; no AI reply is needed.
-        if($this->satisfaction!==null&&$this->satisfaction->record((int)$conversation['id'],$text)!==null){
+        if(($event['kind']??'')==='status') {
+            // A receipt can beat the send settlement that records its wamid: retry a few times before giving up.
+            if($this->store->applyStatus($event)===null&&(int)$job['attempts']<self::STATUS_MATCH_ATTEMPTS) { $this->store->inboxFail($job,'status_unmatched');return true; }
+            $this->store->inboxDone($job);return true;
+        }
+        if(($event['kind']??'')==='template_status') { $this->store->applyTemplateStatus($event); $this->store->inboxDone($job);return true; }
+        $phone=$this->store->openSealedPhone(isset($event['phone_enc'])?(string)$event['phone_enc']:null);
+        if(($event['kind']??'')==='preference') {
+            $this->store->withInboxLock($job,function() use($event,$phone):void{
+                $contact=$this->store->contact($event['bsuid']??null,$phone);
+                if(($event['value']??'')==='stop')$this->policy->suppress((int)$contact['id'],'marketing','webhook_preference');
+            });
+            $this->store->inboxDone($job);return true;
+        }
+        if(($event['kind']??'')!=='message'){$this->store->inboxDone($job);return true;}
+        // Identity and message are written in one transaction that holds the inbox row: an erasure either ran first
+        // (the lock finds no row and nothing is written) or waits for the commit and then removes what was written.
+        $state=null;
+        $held=$this->store->withInboxLock($job,function() use($event,$phone,$job,&$state):void{
+            $contact=$this->store->contact($event['bsuid']??null,$phone,$event['name']??null,$event['username']??null);$conversation=$this->store->conversation((int)$contact['id']);
+            $text=(string)($event['text']??''); $preference=$text!==''?$this->policy->handleInbound((int)$contact['id'],$text):null;
+            $messageId=$this->store->addMessage($conversation,'in',(string)($event['type']??'unsupported'),$text===''?null:$text,'customer',$event['wamid']??null,$event['media']??null,null,'received',$this->receivedAt($event,$job));
+            // A pending CSAT survey consumes the whole-message rating; no AI reply is needed.
+            $rated=$this->satisfaction!==null&&$this->satisfaction->record((int)$conversation['id'],$text)!==null;
+            $state=compact('contact','conversation','text','preference','rated','messageId');
+        });
+        if(!$held||$state===null)return true;
+        ['contact'=>$contact,'conversation'=>$conversation,'text'=>$text,'preference'=>$preference]=$state;
+        // A rating, STOP or a suppressed contact start nothing, but they still end the waits that a reply ends.
+        $starts=!$state['rated']&&$preference===null&&!$this->policy->isSuppressed($contact,'all');
+        $answered=$this->automate($conversation,$contact,(int)$state['messageId'],(string)($event['wamid']??''),$text,$starts);
+        if($state['rated']){
             $this->store->inboxDone($job);
-            return;
+            return true;
+        }
+        if($this->workflows!==null&&$starts){
+            // An automation may have answered, handed the chat to a person or closed it: then the AI stays quiet.
+            $conversation=$this->store->conversationById((int)$conversation['id'])??$conversation;
+            if($answered||$conversation['status']!=='open'){
+                $this->store->inboxDone($job);
+                return true;
+            }
         }
         $replyInput=$text;
         if($replyInput===''&&$this->media!==null&&is_array($event['media']??null)){
@@ -38,6 +100,21 @@ final class InboundProcessor
         }
         $this->maybeReply($conversation,$contact,$event,$job,$replyInput,$preference);
         $this->store->inboxDone($job);
+        return true;
+    }
+
+    /** Runs the operator's automations for a stored message. A failure is audited and never breaks the inbound job. */
+    private function automate(array $conversation,array $contact,int $messageId,string $wamid,string $text,bool $starts): bool
+    {
+        if($this->workflows===null)return false;
+        try{
+            // A retried job finds its message already stored; the run key keeps the automation from firing twice.
+            if($messageId===0&&$wamid!=='')$messageId=(int)($this->store->db->one('SELECT id FROM '.$this->store->db->table('messages').' WHERE wamid=?',[$wamid])['id']??0);
+            return $messageId>0&&$this->workflows->onMessage($conversation,$this->store->contactById((int)$contact['id'])??$contact,$messageId,$text,$starts);
+        }catch(\Throwable $e){
+            $this->store->audit('system','workflow.error','conversation',(string)$conversation['id'],['class'=>get_class($e)]);
+            return false;
+        }
     }
 
     /**
@@ -56,12 +133,19 @@ final class InboundProcessor
             if($body==='')return;
             // Synthetic receipt: reprocessing the same inbound event cannot duplicate the draft.
             $receipt=hash('sha256','reply:'.(string)($event['wamid']??$job['event_key']));
-            $this->store->addMessage($conversation,'out','text',$body,'agent','suggested.'.$receipt,null,null,'suggested');
-            if($this->config->get('auto_reply')===true){
-                $this->store->enqueue('reply:'.$receipt,(int)$contact['id'],'service','text',
-                    ['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'text',
-                        'text'=>['preview_url'=>false,'body'=>$body]],'agent',null,(int)$conversation['id']);
-            }
+            // Persisted under the same row lock: nothing is written for a job whose data was erased meanwhile.
+            $this->store->withInboxLock($job,function() use($conversation,$contact,$body,$receipt):void{
+                $this->store->addMessage($conversation,'out','text',$body,'agent','suggested.'.$receipt,null,null,'suggested');
+                if($this->config->get('auto_reply')===true){
+                    if(LoopGuard::tripped($this->store,$conversation)){
+                        LoopGuard::handOff($this->store,(int)$conversation['id']);
+                        return;
+                    }
+                    $this->store->enqueue('reply:'.$receipt,(int)$contact['id'],'service','text',
+                        ['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'text',
+                            'text'=>['preview_url'=>false,'body'=>$body]],'agent',null,(int)$conversation['id']);
+                }
+            });
         }catch(\Throwable $e){
             $this->store->audit('system','agent.error','conversation',(string)$conversation['id'],
                 ['reason'=>$e instanceof \LogicException?'provider_disabled_or_unconfigured':'provider_error']);
@@ -76,6 +160,23 @@ final class Rest
     {
         if(!function_exists('register_rest_route'))return;
         register_rest_route('bakata-bcc/v1','/webhook',['methods'=>['GET','POST'],'permission_callback'=>'__return_true','callback'=>[$this,'webhook']]);
+        if(function_exists('add_filter'))add_filter('rest_pre_serve_request',[self::class,'servePlain'],10,4);
+    }
+
+    /**
+     * Meta verifies the webhook by expecting its challenge echoed back as the bare response body. WordPress REST would
+     * JSON-encode the string ("123" with quotes) and the verification would always fail, so a successful GET handshake
+     * is written out as text/plain. Only a token-shaped challenge on this route is ever echoed.
+     */
+    public static function servePlain(mixed $served,mixed $result,mixed $request,mixed $server=null): mixed
+    {
+        if($served===true||!is_object($result)||!is_object($request)||!method_exists($result,'get_data')||!method_exists($request,'get_route'))return $served;
+        if($request->get_route()!=='/bakata-bcc/v1/webhook'||strtoupper((string)$request->get_method())!=='GET'||(int)$result->get_status()!==200)return $served;
+        $challenge=$result->get_data();
+        if(!is_string($challenge)||preg_match('/\A[A-Za-z0-9_-]{1,128}\z/',$challenge)!==1)return $served;
+        if(!headers_sent()){header('Content-Type: text/plain; charset=utf-8');header('X-Content-Type-Options: nosniff');}
+        echo $challenge;
+        return true;
     }
     public function webhook(object $request): object
     {
