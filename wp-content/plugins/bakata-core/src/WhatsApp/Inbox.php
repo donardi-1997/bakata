@@ -5,6 +5,13 @@ namespace Bakata\Core\WhatsApp;
 /** Read model of the operator inbox: who is waiting, what was really sent and what is only a draft. */
 final class Inbox
 {
+    public const PAGE=50;
+    public const SEGMENTS=['waiting','unread','mine','ai'];
+
+    public function __construct(private Store $store) {}
+
+    private function t(string $name): string { return $this->store->db->table($name); }
+
     /** SQL condition for conversation alias `c`: open, and the customer's last message has no effective answer yet. */
     public static function waitingSql(Db $db): string
     {
@@ -16,5 +23,109 @@ final class Inbox
             ." AND r.status<>'suggested' AND COALESCE(o.status,r.status) NOT IN $dead)"
             // Auto-replies keep their message as a draft: the outbox row says whether it was really queued.
             ." AND NOT EXISTS(SELECT 1 FROM $outbox a WHERE a.contact_id=c.contact_id AND a.conversation_id=c.id AND a.source='agent' AND a.created_at>=i.created_at AND a.status NOT IN $dead))";
+    }
+
+    /** Quick filters of the open chats. @return array{all:int,waiting:int,unread:int,mine:int,ai:int} */
+    public function counts(int $userId): array
+    {
+        $sum=static fn(string $condition):string=>"SUM(CASE WHEN $condition THEN 1 ELSE 0 END)";
+        $row=$this->store->db->one('SELECT COUNT(*) total,'.$sum(self::waitingSql($this->store->db)).' waiting,'.$sum('c.unread>0').' unread,'.$sum('c.assigned_to=?').' mine,'.$sum("c.mode='ai'").' ai FROM '
+            .$this->t('conversations').' c WHERE c.status=?',[$userId,'open'])??[];
+        return ['all'=>(int)($row['total']??0),'waiting'=>(int)($row['waiting']??0),'unread'=>(int)($row['unread']??0),'mine'=>(int)($row['mine']??0),'ai'=>(int)($row['ai']??0)];
+    }
+
+    /**
+     * @param array{segment?:string,status?:string,mode?:string,tag?:string,q?:string} $filters
+     * @return array{rows:list<array>,more:bool} open chats, or also closed ones when searching
+     */
+    public function rows(array $filters,int $userId,int $limit=self::PAGE): array
+    {
+        $f=$filters+['segment'=>'','status'=>'','mode'=>'','tag'=>'','q'=>''];$where=[];$params=[];$limit=max(1,min(1000,$limit));
+        if(in_array($f['status'],['open','closed'],true)){$where[]='c.status=?';$params[]=$f['status'];}
+        elseif($f['q']===''&&$f['tag']===''){$where[]='c.status=?';$params[]='open';}
+        if(in_array($f['mode'],['ai','human','paused'],true)){$where[]='c.mode=?';$params[]=$f['mode'];}
+        if($f['segment']==='waiting')$where[]=self::waitingSql($this->store->db);
+        if($f['segment']==='unread')$where[]='c.unread>0';
+        if($f['segment']==='ai')$where[]="c.mode='ai'";
+        if($f['segment']==='mine'){$where[]='c.assigned_to=?';$params[]=$userId;}
+        if($f['tag']!==''){$where[]='(ct.tags=? OR ct.tags LIKE ? OR ct.tags LIKE ? OR ct.tags LIKE ?)';array_push($params,$f['tag'],$f['tag'].',%','%,'.$f['tag'],'%,'.$f['tag'].',%');}
+        if($f['q']!==''){
+            $like='%'.$f['q'].'%';array_push($params,$like,$like,$like,$like,$like);
+            $clause='c.last_preview LIKE ? OR ct.name LIKE ? OR ct.username LIKE ? OR ct.tags LIKE ? OR ct.phone_last4 LIKE ?';
+            if(ctype_digit($f['q'])){$clause.=' OR c.id=?';$params[]=(int)$f['q'];}
+            $where[]="($clause)";
+        }
+        $rows=$this->store->db->all('SELECT c.*,ct.name,ct.username,ct.bsuid,ct.phone_last4,ct.tags,ct.last_inbound_at,CASE WHEN '.self::waitingSql($this->store->db).' THEN 1 ELSE 0 END waiting FROM '
+            .$this->t('conversations').' c JOIN '.$this->t('contacts').' ct ON ct.id=c.contact_id'.($where===[]?'':' WHERE '.implode(' AND ',$where)).' ORDER BY c.last_message_at DESC,c.id DESC LIMIT '.($limit+1),$params);
+        $more=count($rows)>$limit;$rows=array_slice($rows,0,$limit);
+        $latest=$this->latest(array_map(static fn(array $r):int=>(int)$r['id'],$rows));
+        return ['rows'=>array_map(static function(array $row) use($latest):array{
+            $message=$latest[(int)$row['id']]['sent']??null;$draft=$latest[(int)$row['id']]['draft']??null;
+            // A draft that auto-reply really queued counts as a message; a plain draft is only announced.
+            if($draft!==null&&$draft['delivery']['state']!=='draft'&&(int)$draft['id']>(int)($message['id']??0))[$message,$draft]=[$draft,null];
+            $row['waiting']=(int)$row['waiting']===1;$row['preview']=$message;
+            $row['draft']=$draft!==null&&$draft['delivery']['state']==='draft'&&(int)$draft['id']>(int)($message['id']??0);
+            return $row;
+        },$rows),'more'=>$more];
+    }
+
+    /** Last message and last draft of each chat. @param list<int> $ids */
+    private function latest(array $ids): array
+    {
+        if($ids===[])return [];
+        $out=[];$marks=implode(',',array_fill(0,count($ids),'?'));
+        foreach(['sent'=>'<>','draft'=>'='] as $key=>$operator){
+            $rows=$this->store->db->all($this->messageSql().' WHERE m.id IN (SELECT MAX(x.id) FROM '.$this->t('messages')." x WHERE x.conversation_id IN ($marks) AND x.status$operator'suggested' GROUP BY x.conversation_id)",$ids);
+            foreach($this->resolve($rows) as $row)$out[(int)$row['conversation_id']][$key]=$row;
+        }
+        return $out;
+    }
+
+    private function messageSql(): string
+    {
+        return 'SELECT m.id,m.conversation_id,m.direction,m.type,m.body,m.author,m.status,m.wamid,m.outbox_id,m.created_at,o.status outbox_status,o.error outbox_error,o.next_attempt_at FROM '
+            .$this->t('messages').' m LEFT JOIN '.$this->t('outbox').' o ON o.id=m.outbox_id';
+    }
+
+    /** Adds the real delivery state of outgoing messages: the queue row knows it, the message row does not always. */
+    private function resolve(array $rows): array
+    {
+        $keys=[];
+        foreach($rows as $row)if($row['status']==='suggested')$keys[]='reply:'.substr((string)$row['wamid'],10);
+        $queued=[];
+        if($keys!==[])foreach($this->store->db->all('SELECT intent_key,status,error,next_attempt_at FROM '.$this->t('outbox').' WHERE intent_key IN ('.implode(',',array_fill(0,count($keys),'?')).')',$keys) as $row)$queued[$row['intent_key']]=$row;
+        return array_map(static function(array $row) use($queued):array{
+            $row['delivery']=null;
+            if($row['direction']!=='out')return $row;
+            $auto=$row['status']==='suggested'?($queued['reply:'.substr((string)$row['wamid'],10)]??null):null;
+            $row['delivery']=$row['status']==='suggested'
+                ?['state'=>$auto['status']??'draft','error'=>$auto['error']??null,'next_attempt_at'=>(int)($auto['next_attempt_at']??0)]
+                :['state'=>$row['outbox_status']??$row['status'],'error'=>$row['outbox_error'],'next_attempt_at'=>(int)($row['next_attempt_at']??0)];
+            return $row;
+        },$rows);
+    }
+
+    /** Latest messages in reading order. @return array{messages:list<array>,older:bool} */
+    public function thread(int $conversationId,int $limit=self::PAGE,?int $before=null): array
+    {
+        $limit=max(1,min(500,$limit));
+        $rows=$this->store->db->all($this->messageSql().' WHERE m.conversation_id=? AND m.id<? ORDER BY m.id DESC LIMIT '.($limit+1),[$conversationId,$before??PHP_INT_MAX]);
+        $older=count($rows)>$limit;
+        return ['messages'=>$this->resolve(array_reverse(array_slice($rows,0,$limit))),'older'=>$older];
+    }
+
+    /** Messages up to the last one the operator saw are read; what arrived meanwhile stays unread. */
+    public function markRead(int $conversationId,int $lastSeenId): void
+    {
+        $this->store->db->exec('UPDATE '.$this->t('conversations').' SET unread=(SELECT COUNT(*) FROM '.$this->t('messages').' m WHERE m.conversation_id=? AND m.direction=? AND m.id>?) WHERE id=?',[$conversationId,'in',$lastSeenId,$conversationId]);
+    }
+
+    /** The waiting chat whose 24 h window closes first; otherwise the latest waiting one. */
+    public function mostUrgent(): ?int
+    {
+        $sql='SELECT c.id FROM '.$this->t('conversations').' c JOIN '.$this->t('contacts').' ct ON ct.id=c.contact_id WHERE '.self::waitingSql($this->store->db);
+        $row=$this->store->db->one($sql.' AND ct.last_inbound_at>? ORDER BY ct.last_inbound_at LIMIT 1',[$this->store->clock->now()-Dispatcher::SERVICE_WINDOW_SECONDS])
+            ??$this->store->db->one($sql.' ORDER BY c.last_message_at DESC LIMIT 1');
+        return $row===null?null:(int)$row['id'];
     }
 }
