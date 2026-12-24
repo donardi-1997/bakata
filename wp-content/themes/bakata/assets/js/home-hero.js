@@ -7,9 +7,10 @@
   var slides = Array.prototype.slice.call(root.querySelectorAll('.bk-hero__slide'));
   if (!track || slides.length < 2) { return; }
 
-  var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  var reduce = motion.matches;
   var INTERVAL = 6000;
-  var index = 0, timer = null, userPaused = reduce, hovering = false, focused = false;
+  var index = 0, timer = null, userPaused = false, hovering = false, focused = false;
 
   function el(tag, cls, attrs) {
     var n = document.createElement(tag);
@@ -33,7 +34,8 @@
   next.textContent = '\u203A';
   controls.appendChild(dotsBox);
   controls.appendChild(el('span', 'bk-hero__spacer', { 'aria-hidden': 'true' }));
-  if (!reduce) { controls.appendChild(pause); }
+  controls.appendChild(pause);
+  pause.hidden = reduce;
   controls.appendChild(prev);
   controls.appendChild(next);
   root.appendChild(controls);
@@ -99,6 +101,8 @@
   root.addEventListener('focusin', function () { focused = true; schedule(); });
   root.addEventListener('focusout', function () { focused = false; schedule(); });
   document.addEventListener('visibilitychange', schedule);
+  // The visitor can change the system preference with the page open.
+  if (motion.addEventListener) { motion.addEventListener('change', function () { reduce = motion.matches; pause.hidden = reduce; schedule(); }); }
 
   root.classList.add('is-enhanced');
   render();

@@ -124,6 +124,15 @@ function bakata_render_home_collections(): string {
 add_shortcode('bakata_home_collections', 'bakata_render_home_collections');
 
 
+/** The home links only to products a visitor can find in the catalog and open without a password. */
+function bakata_is_home_product($product): bool {
+    return $product instanceof WC_Product
+        && 'publish' === $product->get_status()
+        && in_array($product->get_catalog_visibility(), ['visible', 'catalog'], true)
+        && !post_password_required($product->get_id())
+        && $product->is_visible();
+}
+
 /** Bounded queries through WooCommerce, respecting publication and catalog visibility. */
 function bakata_home_products(bool $featured = true, array $exclude = []): array {
     if (!function_exists('wc_get_products')) {
@@ -147,13 +156,7 @@ function bakata_home_products(bool $featured = true, array $exclude = []): array
     if ('yes' === get_option('woocommerce_hide_out_of_stock_items')) {
         $args['stock_status'] = ['instock', 'onbackorder'];
     }
-    $products = array_filter(wc_get_products($args), static function ($product): bool {
-        return $product instanceof WC_Product
-            && 'publish' === $product->get_status()
-            && in_array($product->get_catalog_visibility(), ['visible', 'catalog'], true)
-            && !post_password_required($product->get_id())
-            && $product->is_visible();
-    });
+    $products = array_filter(wc_get_products($args), 'bakata_is_home_product');
     return array_slice(array_values($products), 0, 8);
 }
 

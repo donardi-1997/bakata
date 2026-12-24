@@ -31,6 +31,7 @@
 @keyframes bk-hero-fill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 .bk-hero__spacer { flex: 1; }
 .bk-hero__ctrl { box-sizing: border-box; display: inline-grid; place-items: center; min-width: var(--bk-target); min-height: var(--bk-target); padding: 0 var(--bk-space-4); border: 1px solid color-mix(in srgb, var(--bk-on-primary) 55%, transparent); border-radius: var(--bk-radius-pill); background: color-mix(in srgb, var(--bk-primary) 72%, transparent); color: var(--bk-on-primary); font: 600 .9rem/1 var(--bk-body); cursor: pointer; }
+.bk-hero__ctrl[hidden] { display: none; }
 .bk-hero__ctrl--round { width: var(--bk-target); padding: 0; border-radius: 50%; font-size: 1.5rem; }
 .bk-hero__ctrl:hover { background: color-mix(in srgb, var(--bk-on-primary) 14%, transparent); }
 @media (max-width: 56.25rem) {
