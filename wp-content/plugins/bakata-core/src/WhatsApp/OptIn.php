@@ -169,11 +169,12 @@ final class OptIn
             .($hint!==''?'<br><span>'.esc_html($hint).'</span>':'').($name===self::BOX?' <a href="'.esc_url(get_privacy_policy_url()).'">'.esc_html('Política de privacidad').'</a>':'').'</p>';
     }
 
-    /** For both forms: a marked box needs a number, and a typed number has to work. */
+    /** For both forms: a marked box needs a mobile, and so does a new number. One already saved never gets in the way of other changes. */
     public static function phoneErrors(mixed $errors): mixed
     {
         if(!isset($_POST[self::PHONE])||!$errors instanceof \WP_Error)return $errors;
         $typed=self::post(self::PHONE);
+        if(self::post(self::BOX)!=='1'&&$typed===sanitize_text_field((string)get_user_meta(get_current_user_id(),'billing_phone',true)))return $errors;
         if($typed===''&&self::post(self::BOX)==='1')$errors->add(self::PHONE,'Para recibir ofertas por WhatsApp, escribe tu celular.');
         elseif($typed!==''&&self::mobile($typed)===null)$errors->add(self::PHONE,'Revisa tu celular: son 10 dígitos y empieza por 3. Si es de otro país, escríbelo con + y el indicativo.');
         return $errors;

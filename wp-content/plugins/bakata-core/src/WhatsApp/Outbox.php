@@ -126,7 +126,7 @@ final class Dispatcher
                 $sent=$this->sender->send(array_merge($job,['payload'=>$payload]),$contact);
             } catch(TransportException $e) {
                 // The slot stays reserved: the message may have reached Meta.
-                $this->breaker->failure(); $this->store->settle($job,['status'=>'ambiguous','error'=>'transport outcome unknown']); $result['ambiguous']++; continue;
+                $this->breaker->failure(); $this->store->settle($job,['status'=>'ambiguous','error'=>'transport outcome unknown','next_attempt_at'=>$this->clock->now()]); $result['ambiguous']++; continue;
             } catch(MetaApiException $e) {
                 $this->releaseSlot($slot);
                 if($e->retryable && (int)$job['attempts']<Store::MAX_ATTEMPTS) { $this->store->settle($job,['status'=>'retry','next_attempt_at'=>$this->clock->now()+Store::backoff((int)$job['attempts']),'error'=>'retryable_meta_error']); $result['retry']++; }
@@ -140,7 +140,8 @@ final class Dispatcher
             $result['sent']++;
             try {
                 $this->budget->reserve($estimate); $this->breaker->success();
-                $this->store->settle($job,['status'=>'sent','wamid'=>$sent->wamid,'error'=>null]);
+                // The time of the attempt that worked stays in the row: Meta counts its daily limit by it.
+                $this->store->settle($job,['status'=>'sent','wamid'=>$sent->wamid,'error'=>null,'next_attempt_at'=>$this->clock->now()]);
             } catch(\Throwable $e) {
                 try { $this->store->audit('system','outbox.post_send_error','outbox',(string)$job['id'],['class'=>get_class($e)]); } catch(\Throwable) {}
             }

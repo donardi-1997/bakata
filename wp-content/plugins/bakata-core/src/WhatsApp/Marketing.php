@@ -287,11 +287,12 @@ final class Marketing
         return $this->accountRoom()<=0?'account_limit':'';
     }
 
-    /** People Meta still lets the account write to in these 24 hours. Without that data nobody is held back. */
+    /** People Meta still lets the account write to in these 24 hours, counted by when each message left. Without that data nobody is held back. */
     private function accountRoom(): int
     {
         $limit=AccountLimit::forCampaigns();if($limit===null||$limit===0)return PHP_INT_MAX;
-        $reached=(int)$this->store->db->one('SELECT COUNT(DISTINCT contact_id) n FROM '.$this->t('outbox').' WHERE kind=? AND created_at>? AND status NOT IN (?,?,?)',['template',$this->now()-86400,'blocked','cancelled','failed'])['n'];
+        $reached=(int)$this->store->db->one('SELECT COUNT(DISTINCT contact_id) n FROM '.$this->t('outbox').' WHERE kind=? AND ((status IN (?,?,?,?,?) AND next_attempt_at>?) OR status IN (?,?,?))',
+            ['template','sent','delivered','read','played','ambiguous',$this->now()-86400,'queued','retry','sending'])['n'];
         return $limit-$reached;
     }
 

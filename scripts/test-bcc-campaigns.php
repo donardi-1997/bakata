@@ -3,6 +3,8 @@ declare(strict_types=1);
 // Campaigns: who receives them, what each person reads, and how they leave without making any customer wait.
 $d=__DIR__.'/../wp-content/plugins/bakata-core/';$GLOBALS['options']=[];
 function get_option($k,$v=false){return $GLOBALS['options'][$k]??$v;} function update_option($k,$v,$a=null){$GLOBALS['options'][$k]=$v;return true;}
+// The shop does not open if the plugin asks for a file that is not there.
+preg_match_all("#__DIR__ \. '(/[^']+\.php)'#",(string)file_get_contents($d.'bakata-core.php'),$all);foreach($all[1] as $x)if(!is_file($d.$x)){fwrite(STDERR,"BCC campaigns: the plugin loads a missing file: $x\n");exit(1);}
 preg_match_all('#src/WhatsApp/([A-Za-z]+)\.php#',(string)file_get_contents($d.'bakata-core.php'),$ff);foreach($ff[1] as $x)require_once $d."src/WhatsApp/$x.php";
 use Bakata\Core\WhatsApp\{AccountLimit,BudgetGuard,CampaignTemplate,CircuitBreaker,Config,Db,Dispatcher,FixedClock,Marketing,Migrator,PdoDb,Policy,Privacy,Runtime,Sender,SendResult,Store,Worker};
 function ca(bool $c,string $l):void{if(!$c){fwrite(STDERR,"BCC campaigns: $l\n");exit(1);}}
@@ -115,6 +117,10 @@ $poor=shop(['monthly_budget_minor'=>1000,'price_marketing_minor'=>300]);people($
 ca(count($poor['sender']->jobs)===3&&count(outbox($poor))===3&&$poor['marketing']->hold()==='budget'&&$poor['marketing']->find($id)['status']==='approved','the monthly amount stops it without losing anybody');
 $new=shop();people($new,300);$id=launch($new);AccountLimit::save('TIER_250');ca(AccountLimit::get()===250,'what Meta allows the account');$new['worker']->run();
 ca(count($new['sender']->jobs)===225&&$new['marketing']->hold()==='account_limit','it leaves a tenth free for order notices');$new['clock']->advance(2*86400);$new['worker']->run();ca(count($new['sender']->jobs)===300&&$new['marketing']->find($id)['status']==='planned','and goes on when Meta allows more');
+// It counts when each one left, not when it was queued; a late receipt does not count the same person again.
+$old=shop();people($old,300);AccountLimit::save('TIER_250');for($i=1;$i<=50;$i++)$old['store']->enqueue('order:'.$i,(int)$old['store']->contact(null,'57312'.sprintf('%07d',$i))['id'],'utility','template',['x'=>1],'logistics');
+$old['clock']->advance(2*86400);foreach([1,2,3] as $pass)$old['worker']->run();ca(count($old['sender']->jobs)===50,'notices queued two days ago leave today');$id=launch($old);$old['worker']->run();ca(count($old['sender']->jobs)===225&&$old['marketing']->hold()==='account_limit','and take places of today');
+$old['clock']->advance(4*86400);$old['db']->exec('UPDATE '.$old['db']->table('outbox').' SET status=?,updated_at=?',['read',$old['clock']->now()]);$old['worker']->run();ca(count($old['sender']->jobs)===350&&$old['marketing']->find($id)['status']==='planned','days later all the places are free again');
 foreach(['TIER_2K'=>2000,'TIER_100K'=>100000,'TIER_UNLIMITED'=>0] as $tier=>$n){AccountLimit::save($tier);ca(AccountLimit::get()===$n,"limit $tier");}AccountLimit::save('');ca(AccountLimit::get()===0,'an empty answer changes nothing');
 $e=shop();people($e,2);$id=launch($e);$e['db']->update('templates',['status'=>'PAUSED'],['name'=>'navidad']);$held($e,'','a template paused by Meta');ca($e['marketing']->expand($id)['blocked']==='template_not_approved'&&$e['marketing']->hold($e['marketing']->find($id))==='template','is told');
 
