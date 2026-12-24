@@ -201,6 +201,13 @@ $tagged=flow($e,g(['a'=>['trigger.tag',['tag'=>'vip']],'b'=>$reply('Por etiqueta
 wf(count(sentTexts($e))===15,'and nothing else automatic answers in it either');
 $e['store']->setMode($chat,'human',1,'wp:1');$e['clock']->advance(5);$e['engine']->onTag($who,'vip');$e['worker']->run();wf(count(sentTexts($e))===16,'until a person takes it: then what they start themselves works again');
 $e['store']->setMode($chat,'ai',null,'wp:1');says($e,'hola');wf(count(sentTexts($e))===17,'and automations return with the AI');
+// An automation cannot give itself the chat back, whichever way it changes who attends.
+foreach(['ai','human'] as $to){
+    $e=env(['auto_reply'=>true]);flow($e,g(['a'=>$any,'m'=>['action.mode',['mode'=>$to]],'b'=>$reply('Respuesta automática')],['a>m','m>b']));for($i=0;$i<LoopGuard::MAX+1;$i++)says($e,"robot $i");
+    $e['clock']->advance(3600);says($e,'robot otra vez');says($e,'y otra');wf(count(rows($e,'outbox'))===15&&rows($e,'conversations')[0]['mode']==='human',"handed over even if the automation changes the chat to $to: ".count(rows($e,'outbox')));
+}
+$who=(int)rows($e,'contacts')[0]['id'];$id=flow($e,g(['a'=>['trigger.tag',['tag'=>'vip']],'m'=>['action.mode',['mode'=>'ai']],'n'=>['action.notify',['user'=>1,'text'=>'x']]],['a>m','m>n']));$e['engine']->onTag($who,'vip');$e['worker']->run();
+wf(count($e['notifier']->sent)===1&&rows($e,'conversations')[0]['mode']==='human','its internal steps go on, without giving the chat back');
 // A run that was already waiting when the chat was handed over stays quiet too.
 $e=env();flow($e,g(['a'=>['trigger.message',['words'=>'cotizar']],'w'=>['logic.wait',['amount'=>30,'unit'=>'minutes','stop_on_reply'=>false]],'b'=>$reply('Seguimiento')],['a>w','w>b']));says($e,'quiero cotizar');
 flow($e,g(['a'=>['trigger.message',['words'=>'robot']],'b'=>$reply('Respuesta automática')],['a>b']));for($i=0;$i<LoopGuard::MAX+1;$i++)says($e,"robot $i");
@@ -285,6 +292,8 @@ wf($pass['outbox']!==$again['outbox']&&count($pass['errors'])===1&&str_starts_wi
 // 12h. A passing fault gets another chance, a lasting one ends the run, and neither leaves half a message behind.
 $one=g(['a'=>$any,'b'=>$reply('Una')],['a>b']);$e=env();$id=flow($e,$one);$left=1;$e['db']->beforeQueue=static function()use(&$left):void{if($left-->0)throw new RuntimeException('deadlock');};
 says($e,'hola');wf(sentTexts($e)===[]&&rows($e,'outbox')===[]&&runs($e,$id)[0]['status']==='waiting','a fault undoes the step and waits');$e['clock']->advance(61);$e['worker']->run();wf(sentTexts($e)===['Una']&&runs($e,$id)[0]['status']==='done','and the next try answers once');
+$e=env(['auto_reply'=>true]);flow($e,$one);$left=1;$e['db']->beforeQueue=static function()use(&$left):void{if($left-->0)throw new RuntimeException('deadlock');};says($e,'hola');$e['clock']->advance(61);$e['worker']->run();
+wf(count(rows($e,'outbox'))===1&&$e['ai']->calls===0,'the AI does not answer while the automation is about to try again');
 $e=env();$id=flow($e,$one);$e['db']->beforeQueue=static function():void{throw new RuntimeException('broken');};says($e,'hola');for($i=0;$i<4;$i++){$e['clock']->advance(61);$e['worker']->run();}
 wf(runs($e,$id)[0]['status']==='failed'&&rows($e,'outbox')===[]&&count(rows($e,'audit','action=?',['workflow.error']))===3,'three faults end it');
 // The erasure belongs to another connection: undoing the step does not bring the run back.

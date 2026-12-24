@@ -485,8 +485,9 @@ final class WorkflowEngine
             if($run!==null)$this->run($run);
         }
         // Read from what is stored, so a retry also sees an answer of the first attempt, even if its automation was turned off since.
-        foreach($this->store->db->all('SELECT id FROM '.$this->t('workflow_runs').' WHERE contact_id=? AND event_key LIKE ?',[$contactId,'wf:%:'.$event]) as $run)
-            if($this->store->db->one('SELECT id FROM '.$this->t('outbox').' WHERE intent_key LIKE ?',['wf:'.$run['id'].':%'])!==null)return true;
+        // One that is about to try again after a fault also counts: the AI must not answer in the meantime.
+        foreach($this->store->db->all('SELECT id,status,context FROM '.$this->t('workflow_runs').' WHERE contact_id=? AND event_key LIKE ?',[$contactId,'wf:%:'.$event]) as $run)
+            if(($run['status']==='waiting'&&isset(Store::decode((string)$run['context'])['tries']))||$this->store->db->one('SELECT id FROM '.$this->t('outbox').' WHERE intent_key LIKE ?',['wf:'.$run['id'].':%'])!==null)return true;
         return false;
     }
 
@@ -650,6 +651,7 @@ final class WorkflowEngine
                 return ['result'=>$config['operation']==='remove'?'tag_removed':'tag_added'];
             case 'action.mode':
                 if($conversation===null)return ['fail'=>'no_conversation'];
+                if(LoopGuard::held($this->store,$conversation))return ['result'=>'mode_human']; // it already belongs to a person, and only a person gives it back
                 $this->store->setMode((int)$conversation['id'],$config['mode'],$config['mode']==='human'&&$config['assignee']>0?$config['assignee']:null,$actor);
                 return ['result'=>'mode_'.$config['mode'],'own_mode'=>true];
             case 'action.close':
