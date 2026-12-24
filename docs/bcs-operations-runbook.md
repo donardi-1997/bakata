@@ -56,8 +56,16 @@ pantalla de configuración después de cambiarlo.
   los controles: interruptor de emergencia, envío real, 24 h, consentimiento, bajas,
   horario y plantillas permitidas.
 - Una automatización incompleta no se puede activar. Lo que hace una no dispara otra.
-- Freno de bucles: 15 respuestas automáticas al mismo chat en 10 minutos lo pasan a una
-  persona (la ejecución queda «Se detuvo»).
+- Si una persona atiende el chat, las automatizaciones que inicia un mensaje no le
+  responden al cliente, pero sí hacen lo interno (etiquetar, avisar). En un chat en pausa
+  no sale ninguna respuesta automática.
+- Freno de bucles: 15 respuestas automáticas al mismo cliente en 10 minutos pasan el chat a
+  una persona, y nada automático vuelve a responder ahí hasta que alguien cambie quién lo
+  atiende. Los avisos de pedidos no cuentan y siguen saliendo.
+- «Un cliente lleva esperando» vuelve a mirar antes de cada paso: si alguien ya respondió,
+  no hace nada más. Un pedido avisa una sola vez por estado.
+- Un fallo pasajero se reintenta dos veces, con un minuto entre intentos; después la
+  ejecución queda «Se detuvo». Un aviso por correo que no salga no detiene el resto.
 
 ## 3. Incidentes frecuentes
 
