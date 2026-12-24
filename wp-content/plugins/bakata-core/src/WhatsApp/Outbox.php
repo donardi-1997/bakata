@@ -111,8 +111,12 @@ final class Dispatcher
             // Turning campaigns off also holds what they already had in the queue.
             if($job['source']==='campaign'&&!$this->config->campaignsAllowed()) { $this->defer($job,'campaigns_off',self::DEFER_ATTENTION_SECONDS); $result['deferred']++; continue; }
             $estimate=(int)$this->config->get('price_'.(string)$job['purpose'].'_minor');
-            if($job['source']==='campaign'&&!$this->budget->allowed((string)$job['purpose'],$estimate)) { $this->defer($job,'budget',self::DEFER_CAP_SECONDS); $result['deferred']++; continue; }
-            if(!$this->budget->allowed((string)$job['purpose'],$estimate)) { $this->store->settle($job,['status'=>'blocked','error'=>'budget']); $result['blocked']++; continue; }
+            if(!$this->budget->allowed((string)$job['purpose'],$estimate)) {
+                // A campaign waits for the amount to be raised; anything else has lost its moment.
+                if($job['source']==='campaign') { $this->defer($job,'budget',self::DEFER_CAP_SECONDS); $result['deferred']++; }
+                else { $this->store->settle($job,['status'=>'blocked','error'=>'budget']); $result['blocked']++; }
+                continue;
+            }
             // Last gate before the network: we must still own this exact claim.
             if(!$this->store->renewClaim($job)) { $result['lost']++; continue; }
             // The store has no daily cap of its own; a slot is reserved only when the operator configured one.

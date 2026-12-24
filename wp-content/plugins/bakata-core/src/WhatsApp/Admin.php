@@ -19,7 +19,7 @@ final class Admin
         'campaign_gone'=>['error','No se hizo nada: la campaña no existe o ya no permite ese cambio.'],
         'campaign_unconfirmed'=>['error','No se envió: marca la casilla para confirmar.'],
         'campaign_changed'=>['error','No se envió: la campaña cambió mientras la leías. Revísala de nuevo.'],
-        'campaign_audience'=>['warning','No se envió: ahora la recibirían más personas que las que confirmaste. Revisa el número.'],
+        'campaign_audience'=>['warning','No se envió: el número de personas cambió mientras la leías. Revísalo y confirma de nuevo.'],
         'campaign_incomplete'=>['error','No se envió: todavía falta algo. Mira la lista en Enviar.'],
         'campaign_off'=>['warning','No se envió: el envío está apagado. La campaña queda como borrador.'],
         'reply_sent'=>['success','Respuesta en cola. Sale en cuanto pase los controles de envío.'],

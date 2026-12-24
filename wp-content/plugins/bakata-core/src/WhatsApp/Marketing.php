@@ -171,19 +171,19 @@ final class Marketing
     { return $this->store->db->one('SELECT * FROM '.$this->t('templates').' WHERE name=? AND language=?',[$campaign['template'],$campaign['language']]); }
 
     /** Names exactly what is on screen, the text of the message included, so that what is confirmed is what was read. */
-    public function revision(array $campaign): string
-    { return substr(hash('sha256',Store::json([$campaign['name'],$campaign['template'],$campaign['language'],$campaign['segment'],$campaign['scheduled_at']===null?null:(int)$campaign['scheduled_at'],self::fingerprint($this->template($campaign))])),0,16); }
+    public static function revision(array $campaign,?array $template): string
+    { return substr(hash('sha256',Store::json([$campaign['name'],$campaign['template'],$campaign['language'],$campaign['segment'],$campaign['scheduled_at']===null?null:(int)$campaign['scheduled_at'],self::message($template)])),0,16); }
 
     /**
      * From here the worker sends it when its time comes. Only once: a second click finds it is no longer a draft. Sent right
-     * away it reaches at most the $people confirmed; a scheduled one also reaches whoever accepts before its date, and says so.
+     * away it reaches at most the $people confirmed; a later one also reaches whoever accepts before its date, and says so.
      */
     public function approve(int $campaignId,int $actor,?string $revision=null,?int $people=null): bool
     {
         if(!$this->config->get('campaigns'))return false;
         return $this->store->db->transaction(function() use($campaignId,$actor,$revision,$people):bool{
-            $c=$this->locked($campaignId);if($c===null||$c['status']!=='draft'||($revision!==null&&!hash_equals($this->revision($c),$revision)))return false;
-            $this->store->db->update('campaigns',['status'=>'approved','stats'=>Store::json(['text'=>self::fingerprint($this->template($c))]+($people!==null&&$c['scheduled_at']===null?['most'=>$people]:[])+$c['stats']),'approved_by'=>$actor,'approved_at'=>$this->now(),'updated_at'=>$this->now()],['id'=>$campaignId]);
+            $c=$this->locked($campaignId);$template=$c===null?null:$this->template($c);if($c===null||$c['status']!=='draft'||($revision!==null&&!hash_equals(self::revision($c,$template),$revision)))return false;
+            $this->store->db->update('campaigns',['status'=>'approved','stats'=>Store::json(['message'=>self::message($template)]+($people!==null&&(int)$c['scheduled_at']<=$this->now()?['most'=>$people]:[])+$c['stats']),'approved_by'=>$actor,'approved_at'=>$this->now(),'updated_at'=>$this->now()],['id'=>$campaignId]);
             $this->store->audit('operator:'.$actor,'campaign.approve','campaign',(string)$campaignId);return true;
         });
     }
@@ -212,7 +212,7 @@ final class Marketing
         $c=preg_match('/\Acampaign:(\d+):contact:\d+\z/',$key,$m)===1?$store->db->one('SELECT * FROM '.$store->db->table('campaigns').' WHERE id=?',[(int)$m[1]]):null;
         if($c===null||!in_array($c['status'],['approved','planned'],true)||!self::inTime(Store::decode($c['segment']),$store->clock->now()))return 'closed';
         $template=$store->db->one('SELECT * FROM '.$store->db->table('templates').' WHERE name=? AND language=?',[$c['template'],$c['language']]);
-        return $template!==null&&$template['status']==='APPROVED'&&(Store::decode($c['stats'])['text']??self::fingerprint($template))===self::fingerprint($template)?'':'held';
+        return self::confirmed(self::decode($c),$template)?'':'held';
     }
     /** Stopping and feeding take turns on the same row. */
     private function locked(int $campaignId): ?array
@@ -271,12 +271,14 @@ final class Marketing
     private static function inTime(array $segment,int $now): bool { $until=(int)($segment['until']??0);return $until===0||$until>=$now+60; }
     /** Approved by Meta, and still with the text that the operator read when confirming. */
     private function sendable(array $c): bool
-    { $t=$this->template($c);return $t!==null&&$t['status']==='APPROVED'&&$t['purpose']==='marketing'&&($c['stats']['text']??self::fingerprint($t))===self::fingerprint($t); }
-    /** Without the examples: Meta gives another link to the example picture in every sync. */
-    private static function fingerprint(?array $template): string
+    { return self::confirmed($c,$this->template($c)); }
+    private static function confirmed(array $c,?array $t): bool
+    { return $t!==null&&$t['status']==='APPROVED'&&$t['purpose']==='marketing'&&Store::json($c['stats']['message']??self::message($t))===Store::json(self::message($t)); }
+    /** The parts of a message, without the examples: Meta gives another link to the example picture in every sync. */
+    private static function message(?array $template): array
     {
         $text=static function(mixed $part) use(&$text):mixed{if(!is_array($part))return $part;unset($part['example']);return array_map($text,$part);};
-        return substr(hash('sha256',Store::json($text(Store::decode($template['components']??null)))),0,16);
+        return $text(Store::decode($template['components']??null));
     }
 
     // ------------------------------------------------------------ How it leaves
