@@ -119,7 +119,8 @@ ok(str_contains(AdminViews::settings($after),'name="monthly_budget_cop" value="5
 $GLOBALS['options'][Config::OPTION]['monthly_budget_minor']=5050099;$form=AdminViews::settings(Config::fromWordPress());
 ok(str_contains($form,'name="monthly_budget_cop" value="50500"')&&preg_match('/name="monthly_budget_cop"[^>]*step="1"/',$form)===1,'an amount that is not in thousands does not block the form');
 ok($run('settings',['monthly_budget_cop'=>'50500','retention_days'=>'90'])==='ajustes:settings_saved'&&Config::fromWordPress()->get('monthly_budget_minor')===5050099&&Config::fromWordPress()->get('retention_days')===90,'and is not rounded by saving another setting');
-ok($run('settings',['monthly_budget_cop'=>''])==='ajustes:settings_saved'&&Config::fromWordPress()->get('monthly_budget_minor')===0,'an empty amount means no maximum');
+$GLOBALS['options'][Config::OPTION]['monthly_budget_minor']=99;ok($run('settings',['monthly_budget_cop'=>''])==='ajustes:settings_saved'&&Config::fromWordPress()->get('monthly_budget_minor')===0,'an amount under one peso can be removed too');
+$GLOBALS['options'][Config::OPTION]['monthly_budget_minor']=5000000;ok($run('settings',['monthly_budget_cop'=>''])==='ajustes:settings_saved'&&Config::fromWordPress()->get('monthly_budget_minor')===0,'an empty amount means no maximum');
 
 // Erasing needs the confirmation on the server too (the handler stops before it touches the database).
 ok($run('erase',['contact_id'=>'1'])==='ajustes:erase_unconfirmed','erase without confirmation does nothing');
