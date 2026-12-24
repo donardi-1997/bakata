@@ -52,19 +52,25 @@ oi($send(12,'registration',['bakata_phone'=>'300 111 2233','bakata_whatsapp_offe
 oi($send(13,'registration',['bakata_phone'=>'300 222 3344'])==='unchanged'&&get_user_meta(13,'billing_phone',true)==='3002223344'&&count($rows($db,'contacts'))===1,'without the box the number only serves the account');
 oi($send(14,'registration',[])==='unchanged'&&$send(14,'registration',['bakata_phone'=>''])==='no_phone'&&get_user_meta(14,'billing_phone',true)==='','an account created elsewhere, or without a number, changes nothing');
 
-// The account shows and changes only what it gave itself, for the number on screen.
-$id=(int)$store->contactByPhone('573001112233')['id'];oi(OptIn::accepted(12,'3001112233',$store,$policy)&&!OptIn::accepted(13,'3001112233',$store,$policy)&&!OptIn::accepted(12,'3002223344',$store,$policy)&&!OptIn::accepted(12,'',$store,$policy),'it does not tell a stranger whether a number receives offers');
-oi($send(13,'account',['bakata_phone'=>'3001112233'])==='unchanged'&&$policy->hasConsent($id,'marketing'),'nor lets a stranger take it away');
-oi($send(12,'account',['bakata_phone'=>'3001112233','bakata_whatsapp_offers'=>'1'])==='granted'&&count($rows($db,'consents'))===1,'saving again repeats nothing');
-oi($send(12,'account',['bakata_phone'=>'3001112233'])==='withdrawn'&&!$policy->hasConsent($id,'marketing')&&!OptIn::accepted(12,'3001112233',$store,$policy)&&$rows($db,'consents')[1]['source']==='account','the one who gave it can take it back');
-oi($send(12,'account',['bakata_phone'=>'3001112233','bakata_whatsapp_offers'=>'1'])==='granted'&&$policy->hasConsent($id,'marketing'),'and give it again');
-oi($send(13,'account',['bakata_phone'=>'3001112233','bakata_whatsapp_offers'=>'1'])==='granted'&&OptIn::accepted(13,'3001112233',$store,$policy)&&$send(13,'account',['bakata_phone'=>'3001112233'])==='withdrawn'&&!$policy->hasConsent($id,'marketing'),'two accounts with one number: either can stop it');
-$send(12,'account',['bakata_phone'=>'3001112233','bakata_whatsapp_offers'=>'1']);$policy->handleInbound($id,'baja');oi(!OptIn::accepted(12,'3001112233',$store,$policy),'BAJA by WhatsApp shows in the account');
+// The account lists and stops only what it gave itself. Its box is never marked beforehand either: a new number is a new question.
+$last=static fn(int $user):array=>array_column(OptIn::given($user,$store,$policy),'phone_last4');$id=(int)$store->contactByPhone('573001112233')['id'];
+oi($last(12)===['2233']&&$last(13)===[],'it does not tell a stranger whether a number receives offers');
+oi($send(12,'account',['bakata_phone'=>'300 999 8877'])==='unchanged'&&$store->contactByPhone('573009998877')===null&&$last(12)===['2233'],'changing the number does not give permission for the new one, and the old one can still be stopped');
+oi($send(12,'account',['bakata_phone'=>'3009998877','bakata_whatsapp_offers'=>'1'])==='granted'&&$last(12)===['2233','8877'],'only marking the box does');
+oi($send(13,'account',['bakata_phone'=>'3001112233','bakata_whatsapp_stop'=>'1'])==='unchanged'&&$policy->hasConsent($id,'marketing'),'a stranger cannot stop it');
+oi($send(12,'account',['bakata_phone'=>'','bakata_whatsapp_stop'=>'1'])==='withdrawn'&&$last(12)===[]&&!$policy->hasConsent($id,'marketing')&&end($rows($db,'consents'))['source']==='account','the one who gave it stops all of it, even without a number');
+oi($send(12,'account',['bakata_phone'=>'3001112233','bakata_whatsapp_offers'=>'1'])==='granted'&&$send(12,'account',['bakata_phone'=>'3001112233','bakata_whatsapp_offers'=>'1','bakata_whatsapp_stop'=>'1'])==='withdrawn'&&!$policy->hasConsent($id,'marketing'),'given again, and stopping wins over a contradiction');
+oi($send(13,'account',['bakata_phone'=>'3001112233','bakata_whatsapp_offers'=>'1'])==='granted'&&$send(12,'account',['bakata_phone'=>'3001112233','bakata_whatsapp_offers'=>'1'])==='granted'&&$send(13,'account',['bakata_phone'=>'','bakata_whatsapp_stop'=>'1'])==='withdrawn'&&$last(12)===[],'two accounts with one number: either can stop it');
+$send(12,'account',['bakata_phone'=>'3001112233','bakata_whatsapp_offers'=>'1']);$GLOBALS['wp']['user']=12;$account=static function() use($store,$policy):string{ob_start();OptIn::accountForm($store,$policy);return (string)ob_get_clean();};
+$html=$account();oi(!$marked($html)&&str_contains($html,'terminado en 2233')&&str_contains($html,'name="bakata_whatsapp_stop"')&&!str_contains($html,'name="bakata_whatsapp_offers"'),'the account says what it receives and offers to stop it, unmarked');
+update_user_meta(12,'billing_phone','3009998877');$html=$account();oi(!$marked($html)&&str_contains($html,'name="bakata_whatsapp_offers"')&&str_contains($html,'name="bakata_whatsapp_stop"'),'with another number on screen it asks for that one, unmarked');
+$GLOBALS['wp']['options'][Config::OPTION]=['ask_permission'=>false];$html=$account();oi(!str_contains($html,'name="bakata_whatsapp_offers"')&&str_contains($html,'name="bakata_whatsapp_stop"')&&$send(12,'account',['bakata_phone'=>'','bakata_whatsapp_stop'=>'1'])==='withdrawn'&&$account()==='','not asking any more never takes away the way out');unset($GLOBALS['wp']['options'][Config::OPTION]);
+$send(12,'account',['bakata_phone'=>'3001112233','bakata_whatsapp_offers'=>'1']);$policy->handleInbound($id,'baja');oi($last(12)===[],'BAJA by WhatsApp shows in the account');$GLOBALS['wp']['user']=0;
 oi($store->contactById($id)['wp_user_id']===null,'and a typed number never links the person with an account: the export of personal data trusts that link');
 
 // The question appears only with a published privacy policy and while the store wants to ask.
 OptIn::checkoutField();$field=$GLOBALS['wp']['fields'][0]??[];oi(($field['id']??'')===OptIn::FIELD&&$field['type']==='checkbox'&&$field['location']==='order'&&empty($field['required'])&&$field['label']===OptIn::text(),'the checkout block gets the box');
-$quiet=static function() use($form):bool{$n=count($GLOBALS['wp']['fields']);OptIn::checkoutField();return $form('registerForm')===''&&$form('accountForm')===''&&count($GLOBALS['wp']['fields'])===$n;};
+$quiet=static function() use($form,$account):bool{$n=count($GLOBALS['wp']['fields']);OptIn::checkoutField();return $form('registerForm')===''&&$account()===''&&count($GLOBALS['wp']['fields'])===$n;};
 oi(OptIn::missing()===''&&!$quiet(),'asking');$GLOBALS['wp']['policy']='';oi(OptIn::missing()==='policy'&&$quiet(),'no published policy, no question');$GLOBALS['wp']['policy']='https://tienda.test/privacidad';
 $GLOBALS['wp']['options'][Config::OPTION]=['ask_permission'=>false];oi(OptIn::missing()==='off'&&$quiet(),'nor when the store turned it off');
 oi(shell_exec(escapeshellarg(PHP_BINARY).' '.escapeshellarg(__FILE__).' no-key')==='key','nor without a key of its own to seal the numbers');

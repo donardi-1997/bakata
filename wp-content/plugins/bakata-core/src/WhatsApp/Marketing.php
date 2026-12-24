@@ -152,8 +152,11 @@ final class Marketing
     /** Only a draft changes: what was confirmed is sent as it was confirmed. */
     public function update(int $campaignId,string $name,array $segment,?int $scheduledAt): bool
     {
-        if(($this->find($campaignId)['status']??'')!=='draft')return false;
-        $this->store->db->update('campaigns',['name'=>self::name($name),'segment'=>Store::json($this->sanitizeSegment($segment)),'scheduled_at'=>$scheduledAt,'updated_at'=>$this->now()],['id'=>$campaignId,'status'=>'draft']);return true;
+        return $this->store->db->transaction(function() use($campaignId,$name,$segment,$scheduledAt):bool{
+            if(($this->locked($campaignId)['status']??'')!=='draft')return false;
+            $this->store->db->update('campaigns',['name'=>self::name($name),'segment'=>Store::json($this->sanitizeSegment($segment)),'scheduled_at'=>$scheduledAt,'updated_at'=>$this->now()],['id'=>$campaignId,'status'=>'draft']);
+            return ($this->find($campaignId)['status']??'')==='draft'; // not when somebody confirmed it meanwhile
+        });
     }
     public function delete(int $campaignId): bool
     { return $this->store->db->exec('DELETE FROM '.$this->t('campaigns').' WHERE id=? AND status=?',[$campaignId,'draft'])===1; }
@@ -194,6 +197,13 @@ final class Marketing
     {
         $this->store->db->update('campaigns',['status'=>$status,'updated_at'=>$this->now()],['id'=>$campaignId]);
         $this->store->db->exec('UPDATE '.$this->t('outbox').' SET status=?,error=?,updated_at=? WHERE intent_key LIKE ? AND status IN (?,?)',['cancelled','campaign_'.$status,$this->now(),self::key($campaignId).'%','queued','retry']);
+    }
+    /** Whether the campaign of this message may still send it. The dispatcher asks right before each one leaves. */
+    public static function open(Store $store,string $key): bool
+    {
+        $row=preg_match('/\Acampaign:(\d+):contact:\d+\z/',$key,$m)===1?$store->db->one('SELECT status,segment FROM '.$store->db->table('campaigns').' WHERE id=?',[(int)$m[1]]):null;
+        $until=(int)(Store::decode($row['segment']??null)['until']??0);
+        return in_array($row['status']??'',['approved','planned'],true)&&($until===0||$until>=$store->clock->now());
     }
     /** Stopping and feeding take turns on the same row. */
     private function locked(int $campaignId): ?array

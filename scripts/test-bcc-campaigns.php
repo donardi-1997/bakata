@@ -4,7 +4,7 @@ declare(strict_types=1);
 $d=__DIR__.'/../wp-content/plugins/bakata-core/';$GLOBALS['options']=[];
 function get_option($k,$v=false){return $GLOBALS['options'][$k]??$v;} function update_option($k,$v,$a=null){$GLOBALS['options'][$k]=$v;return true;}
 preg_match_all('#src/WhatsApp/([A-Za-z]+)\.php#',(string)file_get_contents($d.'bakata-core.php'),$ff);foreach($ff[1] as $x)require_once $d."src/WhatsApp/$x.php";
-use Bakata\Core\WhatsApp\{AccountLimit,BudgetGuard,CampaignTemplate,CircuitBreaker,Config,Dispatcher,FixedClock,Marketing,Migrator,PdoDb,Policy,Privacy,Runtime,Sender,SendResult,Store,Worker};
+use Bakata\Core\WhatsApp\{AccountLimit,BudgetGuard,CampaignTemplate,CircuitBreaker,Config,Db,Dispatcher,FixedClock,Marketing,Migrator,PdoDb,Policy,Privacy,Runtime,Sender,SendResult,Store,Worker};
 function ca(bool $c,string $l):void{if(!$c){fwrite(STDERR,"BCC campaigns: $l\n");exit(1);}}
 final class SpySender implements Sender
 {
@@ -61,12 +61,22 @@ $e['policy']->consent($id,'marketing',false,'test');foreach(['si quiero','Sí, q
 $e['policy']->consent($id,'marketing',true,'checkout');ca($e['policy']->handleInbound($id,'no quiero la azul')===null&&$yes(),'nor a goodbye');
 
 // ---------------------------------------------------------------- Drafts reach nobody
+/** The real database, with something that happens right before one write. */
+final class Interrupted implements Db
+{
+    public ?\Closure $before=null;public function __construct(private Db $db){}
+    public function driver():string{return $this->db->driver();} public function table(string $n):string{return $this->db->table($n);} public function exec(string $q,array $p=[]):int{return $this->db->exec($q,$p);}
+    public function one(string $q,array $p=[]):?array{return $this->db->one($q,$p);} public function all(string $q,array $p=[]):array{return $this->db->all($q,$p);} public function insert(string $t,array $r,bool $i=false):int{return $this->db->insert($t,$r,$i);}
+    public function update(string $t,array $s,array $w):int{$run=$this->before;$this->before=null;if($run!==null)$run();return $this->db->update($t,$s,$w);} public function transaction(callable $f):mixed{return $this->db->transaction($f);}
+}
 $off=shop(['campaigns'=>false]);people($off,2);$id=$off['marketing']->createCampaign('  <b>Navidad</b> ','navidad','es_CO',FILLED,7);
 ca($off['marketing']->find($id)['name']==='Navidad'&&$off['marketing']->find($id)['segment']['params']['body:2']==='24 de diciembre'&&!$off['marketing']->approve($id,7)&&$off['marketing']->find($id)['status']==='draft','a draft can be prepared while campaigns are off, not sent');
 $e=shop();$id=$e['marketing']->createCampaign('Navidad','navidad','es_CO',FILLED,7);
 ca($e['marketing']->update($id,'Reyes',['tags_any'=>['VIP','Garantía extendida'],'other'=>1]+FILLED,null)&&$e['marketing']->find($id)['name']==='Reyes'&&$e['marketing']->find($id)['segment']['tags_any']===['vip','garantia-extendida']&&!isset($e['marketing']->find($id)['segment']['other']),'a draft changes, and labels are written as in the chats');
 $seen=Marketing::revision($e['marketing']->find($id));$e['marketing']->update($id,'Reyes',['tags_any'=>['vip']]+FILLED,null);ca(!$e['marketing']->approve($id,7,$seen)&&$e['marketing']->find($id)['status']==='draft','what another person changed meanwhile is not confirmed blindly');
 ca($e['marketing']->approve($id,7,Marketing::revision($e['marketing']->find($id)))&&!$e['marketing']->approve($id,7)&&!$e['marketing']->update($id,'Otra',FILLED,null)&&$e['marketing']->find($id)['name']==='Reyes','once confirmed it is sent as it was confirmed');
+$slow=new Interrupted($e['db']);$late=new Marketing(new Store($slow,$e['clock'],$e['config']),$e['policy'],$e['config'],$e['clock']);$race=$e['marketing']->createCampaign('Leída','navidad','es_CO',FILLED,7);$slow->before=fn()=>$e['marketing']->approve($race,7);
+ca(!$late->update($race,'Tarde',FILLED,null)&&$e['marketing']->find($race)['name']==='Leída','a save that loses against a confirmation says so');
 ca(!$e['marketing']->delete($id)&&$e['marketing']->delete($e['marketing']->createCampaign('x','navidad','es_CO',[],7)),'only drafts are deleted');
 
 // ---------------------------------------------------------------- Who receives it
@@ -111,6 +121,12 @@ $e=shop();people($e,2);$id=launch($e);$e['db']->update('templates',['status'=>'P
 // ---------------------------------------------------------------- Dates, stopping and results
 $e=shop();people($e,30);$id=launch($e,[],$e['clock']->now()+3600);ca($e['marketing']->feed(20)===0,'not before its time');$e['clock']->advance(3601);ca($e['marketing']->feed(20)===20,'at its time');ca($e['marketing']->feed(20)===0&&$e['marketing']->feed(25)===5,'and never more than the places left by what is already waiting');
 ca($e['marketing']->stop($id,7)&&!$e['marketing']->stop($id,7)&&$e['marketing']->feed(20)===0&&$e['marketing']->results($id)['cancelled']===25,'stopped: what was waiting does not leave');$e['worker']->run();ca($e['sender']->jobs===[],'nothing left');
+// Even the message that was already taken from the queue, until the moment it leaves.
+foreach(['stopped'=>fn(array $e,int $id)=>$e['marketing']->stop($id,7),'expired'=>fn(array $e)=>$e['clock']->advance(601)] as $how=>$happens){
+    $e=shop();people($e,5);$id=launch($e,['until'=>$e['clock']->now()+600]);$e['marketing']->feed(5);$asked=0;
+    (new Dispatcher($e['store'],$e['policy'],$e['config'],$e['clock'],$e['sender'],new CircuitBreaker($e['store'],$e['config'],$e['clock']),new BudgetGuard($e['store'],$e['config'])))->run(20,null,function() use(&$asked,$happens,$e,$id):bool{if(++$asked===4)$happens($e,$id);return true;});
+    ca(count($e['sender']->jobs)===1&&$e['marketing']->results($id)['cancelled']>=1&&$e['marketing']->results($id)['waiting']+$e['marketing']->results($id)['cancelled']===4,"$how with one in hand: it does not leave");
+}
 $e=shop();people($e,30);$id=launch($e,['until'=>$e['clock']->now()+600]);$e['marketing']->feed(20);$e['clock']->advance(601);$e['worker']->run();
 ca($e['sender']->jobs===[]&&$e['marketing']->find($id)['status']==='expired'&&$e['marketing']->results($id)['cancelled']===20,'after its last day a promotion does not leave');
 $e=shop();$ids=people($e,6);$id=launch($e);$e['marketing']->feed(6);$set=static fn(int $i,array $v)=>$e['db']->update('outbox',$v,['id'=>(int)outbox($e)[$i]['id']]);
