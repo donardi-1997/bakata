@@ -170,17 +170,20 @@ final class Marketing
     public function template(array $campaign): ?array
     { return $this->store->db->one('SELECT * FROM '.$this->t('templates').' WHERE name=? AND language=?',[$campaign['template'],$campaign['language']]); }
 
-    /** Names exactly what is on screen, so that what is confirmed is what was read. */
-    public static function revision(array $campaign): string
-    { return substr(hash('sha256',Store::json([$campaign['name'],$campaign['template'],$campaign['language'],$campaign['segment'],$campaign['scheduled_at']===null?null:(int)$campaign['scheduled_at']])),0,16); }
+    /** Names exactly what is on screen, the text of the message included, so that what is confirmed is what was read. */
+    public function revision(array $campaign): string
+    { return substr(hash('sha256',Store::json([$campaign['name'],$campaign['template'],$campaign['language'],$campaign['segment'],$campaign['scheduled_at']===null?null:(int)$campaign['scheduled_at'],self::fingerprint($this->template($campaign))])),0,16); }
 
-    /** From here the worker sends it when its time comes. Only once: a second click finds it is no longer a draft. */
-    public function approve(int $campaignId,int $actor,?string $revision=null): bool
+    /**
+     * From here the worker sends it when its time comes. Only once: a second click finds it is no longer a draft. Sent right
+     * away it reaches at most the $people confirmed; a scheduled one also reaches whoever accepts before its date, and says so.
+     */
+    public function approve(int $campaignId,int $actor,?string $revision=null,?int $people=null): bool
     {
         if(!$this->config->get('campaigns'))return false;
-        return $this->store->db->transaction(function() use($campaignId,$actor,$revision):bool{
-            $c=$this->locked($campaignId);if($c===null||$c['status']!=='draft'||($revision!==null&&!hash_equals(self::revision($c),$revision)))return false;
-            $this->store->db->update('campaigns',['status'=>'approved','stats'=>Store::json(['text'=>self::fingerprint($this->template($c))]+$c['stats']),'approved_by'=>$actor,'approved_at'=>$this->now(),'updated_at'=>$this->now()],['id'=>$campaignId]);
+        return $this->store->db->transaction(function() use($campaignId,$actor,$revision,$people):bool{
+            $c=$this->locked($campaignId);if($c===null||$c['status']!=='draft'||($revision!==null&&!hash_equals($this->revision($c),$revision)))return false;
+            $this->store->db->update('campaigns',['status'=>'approved','stats'=>Store::json(['text'=>self::fingerprint($this->template($c))]+($people!==null&&$c['scheduled_at']===null?['most'=>$people]:[])+$c['stats']),'approved_by'=>$actor,'approved_at'=>$this->now(),'updated_at'=>$this->now()],['id'=>$campaignId]);
             $this->store->audit('operator:'.$actor,'campaign.approve','campaign',(string)$campaignId);return true;
         });
     }
@@ -336,6 +339,7 @@ final class Marketing
             if($this->allowlist!==null&&!$this->allowlist->allowed($c['template'],$c['language']))return $none+['blocked'=>'template_not_allowed'];
             if(!$this->policy->withinAttentionWindow())return $none+['blocked'=>'hours'];
             $template=new CampaignTemplate($this->template($c));$planned=0;$created=0;$after=(int)($c['stats']['reached']??0);
+            $queued=(int)($c['stats']['queued']??0);$most=(int)($c['stats']['most']??PHP_INT_MAX);$places=min($places,$most-$queued);
             while($planned<$places&&($people=$this->people($c['segment'],$after,$this->now()))!==[])foreach($people as $person){
                 if($planned>=$places)break;
                 $after=(int)$person['id'];if($person['left_out']!=='')continue;
@@ -343,7 +347,7 @@ final class Marketing
                 $payload=['_read'=>trim($read['title']."\n".$read['body']),'messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'template','template'=>['name'=>$c['template'],'language'=>['code'=>$c['language']]]+($components===[]?[]:['components'=>$components])];
                 if($this->store->enqueue(self::key($campaignId).$after,$after,'marketing','template',$payload,'campaign')['created'])$created++;
             }
-            $this->store->db->update('campaigns',['status'=>$this->people($c['segment'],$after,$this->now())===[]?'planned':'approved','stats'=>Store::json(['reached'=>$after,'queued'=>(int)($c['stats']['queued']??0)+$created]+$c['stats']),'updated_at'=>$this->now()],['id'=>$campaignId]);
+            $this->store->db->update('campaigns',['status'=>$queued+$created>=$most||$this->people($c['segment'],$after,$this->now())===[]?'planned':'approved','stats'=>Store::json(['reached'=>$after,'queued'=>$queued+$created]+$c['stats']),'updated_at'=>$this->now()],['id'=>$campaignId]);
             return ['planned'=>$planned,'created'=>$created];
         });
     }

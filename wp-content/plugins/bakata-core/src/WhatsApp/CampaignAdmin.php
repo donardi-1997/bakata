@@ -183,7 +183,7 @@ final class CampaignAdmin
             .'<section class="bk-card"><h3>Quién la recibe</h3><p class="bk-ca-people__total"><strong data-ca-count>'.self::n($who['in']).'</strong> '.($who['in']===1?'persona':'personas').((int)$c['scheduled_at']>$now?', con los datos de hoy':'').'</p>'.($out!==[]?'<ul class="bk-ca-out">'.implode('',$out).'</ul>':'').($pace!==''?'<p class="bk-wa-note">'.esc_html($pace).'</p>':'').'</section>'
             .'<section class="bk-card"><h3>Enviar</h3>'.($problems!==[]?'<ul class="bk-ca-problems">'.implode('',array_map(static fn(string $x):string=>'<li>'.esc_html($x).'</li>',$problems)).'</ul>':'')
             .($off?self::warn(self::HOLDS[$store->config->liveSendAllowed()?'campaigns_off':'sending_off'].' Este borrador queda guardado.'):'')
-            .AdminViews::form('campaign',['operation'=>'confirm','campaign_id'=>$id,'revision'=>Marketing::revision($c),'expected'=>$who['in']],'bk-ca-confirm',' data-ca-confirm').'<label class="bk-wa-check"><input type="checkbox" name="understood" value="1" required/> <span>'.esc_html('Revisé el mensaje. Entiendo que Meta cobra cada mensaje publicitario que entrega'.((int)$c['scheduled_at']>$now?', y que también la recibe quien acepte ofertas antes de esa fecha.':'.')).'</span></label>'
+            .AdminViews::form('campaign',['operation'=>'confirm','campaign_id'=>$id,'revision'=>$m->revision($c),'expected'=>$who['in']],'bk-ca-confirm',' data-ca-confirm').'<label class="bk-wa-check"><input type="checkbox" name="understood" value="1" required/> <span>'.esc_html('Revisé el mensaje. Entiendo que Meta cobra cada mensaje publicitario que entrega'.((int)$c['scheduled_at']>$now?', y que también la recibe quien acepte ofertas antes de esa fecha.':'.')).'</span></label>'
             .'<button type="submit" class="button button-primary"'.($problems!==[]||$off?' disabled':'').' data-ca-send>'.esc_html(((int)$c['scheduled_at']>$now?'Programar para ':'Enviar a ').self::people($who['in'])).'</button><p class="bk-wa-note" data-ca-dirty role="status" hidden>Guarda los cambios antes de enviar.</p></form></section>';
         return self::head((string)$c['name'],'Borrador · '.$c['template'],self::remove($c)).Admin::notice(['campaign_created','campaign_saved','campaign_duplicated','campaign_unconfirmed','campaign_changed','campaign_audience','campaign_incomplete','campaign_off','campaign_gone']).'<div class="bk-ca-editor">'.$form.'<div class="bk-ca-side">'.$side.'</div></div>';
     }
@@ -193,7 +193,7 @@ final class CampaignAdmin
     private static function detail(Marketing $m,array $c,Presenter $p,int $now): string
     {
         $id=(int)$c['id'];$r=$m->results($id);$hold=$m->hold($c['status']==='approved'?$c:null);[$label,$tone]=self::state($c,$r,$hold,$now);$open=in_array($label,['Programada','Enviando','En espera'],true);
-        $left=$r['waiting']+($c['status']==='approved'?$m->audience($c['segment'],(int)$c['scheduled_at'],(int)($c['stats']['reached']??0))['in']:0);
+        $left=$r['waiting']+($c['status']==='approved'?min($m->audience($c['segment'],(int)$c['scheduled_at'],(int)($c['stats']['reached']??0))['in'],(int)($c['stats']['most']??PHP_INT_MAX)-(int)($c['stats']['queued']??0)):0);
         $user=(int)$c['approved_by']>0?get_userdata((int)$c['approved_by']):false;$failed=array_sum($r['problems']);
         $figures=[['Enviados',self::left($r)],['Entregados',$r['delivered']+$r['read']],['Leídos',$r['read']],['Respondieron',$r['answered']]];if($open)$figures[]=['Faltan',$left];if($failed+$r['unknown']>0)$figures[]=['No llegaron',$failed+$r['unknown']];if($r['cancelled']>0)$figures[]=['Cancelados',$r['cancelled']];
         $out='<div class="bk-ca-editor"><section class="bk-card">'.self::head((string)$c['name'],self::audience($c['segment']).' · Mensaje: '.$c['template'],AdminCharts::badge($label,$tone)).Admin::notice(['campaign_confirmed','campaign_stopped','campaign_gone'])
@@ -240,11 +240,11 @@ final class CampaignAdmin
                 if($c['status']!=='draft')return $gone;
                 if(!$store->config->campaignsAllowed())return ['campaign_off',$id];
                 if($text('understood')!=='1')return ['campaign_unconfirmed',$id];
-                if(!hash_equals(Marketing::revision($c),$text('revision')))return ['campaign_changed',$id];
+                if(!hash_equals($m->revision($c),$text('revision')))return ['campaign_changed',$id];
                 $people=$m->audience($c['segment'],(int)$c['scheduled_at'])['in'];
                 if(self::problems($m,$c,$store->clock->now(),$people)!==[])return ['campaign_incomplete',$id];
                 if($people>absint($text('expected')))return ['campaign_audience',$id];
-                return $m->approve($id,$user,$text('revision'))?['campaign_confirmed',$id]:['campaign_changed',$id];
+                return $m->approve($id,$user,$text('revision'),absint($text('expected')))?['campaign_confirmed',$id]:['campaign_changed',$id];
             case 'stop':return $m->stop($id,$user)?['campaign_stopped',$id]:$gone;
             case 'duplicate':return ['campaign_duplicated',$m->createCampaign(mb_substr((string)$c['name'],0,110).' (copia)',(string)$c['template'],(string)$c['language'],array_diff_key($c['segment'],['until'=>1]),$user)];
             case 'delete':return $m->delete($id)?['campaign_deleted',0]:$gone;
