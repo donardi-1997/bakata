@@ -45,3 +45,40 @@
 @media (forced-colors: active) { .bk-hero__frame { border: 1px solid CanvasText; } .bk-hero__dot::before, .bk-hero__dot[aria-current="true"]::after { background: CanvasText; } .bk-hero__ctrl { border-color: ButtonText; } }
 /* wpautop injects empty <p>/<br> inside shortcode markup; they must not add height. */
 .bk-hero p:empty, .bk-hero br { display: none; }
+/* Scene slides. Each breakpoint has its own picture and frame ratio (see docs/homepage-hero.md). */
+/* Ratios are minimums: longer copy or larger text makes the frame grow instead of overflowing. */
+.bk-hero__frame { container-type: inline-size; }
+.bk-hero__slide { min-height: calc(100cqw * 622 / 1104); }
+.bk-hero__slide--scene { position: relative; isolation: isolate; }
+.bk-hero__slide--scene .bk-hero__media { position: absolute; inset: 0; z-index: -1; display: block; }
+.bk-hero__slide--scene .bk-hero__media::before { content: none; }
+.bk-hero__slide--scene .bk-hero__media::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, var(--bk-primary) 0%, color-mix(in srgb, var(--bk-primary) 90%, transparent) 34%, color-mix(in srgb, var(--bk-primary) 72%, transparent) 46%, color-mix(in srgb, var(--bk-primary) 30%, transparent) 58%, transparent 72%); }
+.bk-hero__slide--scene .bk-hero__media img { display: block; width: 100%; max-width: none; height: 100%; object-fit: cover; filter: none; }
+.bk-hero__slide--scene .bk-hero__lead { max-width: min(100%, 27rem); }
+@media (min-width: 56.26rem) {
+  /* When larger text makes the frame taller, crop the empty side and keep the product. */
+  .bk-hero__slide--scene .bk-hero__media img { object-position: 95% 50%; }
+  .bk-hero__slide--right .bk-hero__media { left: 42%; }
+  .bk-hero__slide--right .bk-hero__media::after { background: linear-gradient(90deg, var(--bk-primary) 0%, color-mix(in srgb, var(--bk-primary) 55%, transparent) 14%, transparent 34%); }
+  .bk-hero__slide--right .bk-hero__media img { object-position: 50% 78%; }
+}
+@media (min-width: 56.26rem) and (max-width: 74.99rem) { .bk-hero__slide { min-height: calc(100cqw * 586 / 860); } }
+@media (max-width: 56.25rem) {
+  .bk-hero__slide { min-height: calc(100cqw * 757 / 645); }
+  .bk-hero__slide--scene { align-items: start; }
+  .bk-hero__slide--scene .bk-hero__lead { max-width: min(100%, 34rem); }
+  .bk-hero__slide--scene .bk-hero__media { z-index: -2; }
+  .bk-hero__slide--scene .bk-hero__media::after { background: linear-gradient(180deg, transparent 80%, color-mix(in srgb, var(--bk-primary) 80%, transparent) 100%); }
+  /* The scrim follows the copy, so longer text or narrow phones keep AA contrast. */
+  .bk-hero__slide--scene .bk-hero__content { position: relative; }
+  .bk-hero__slide--scene .bk-hero__content::before { content: ""; position: absolute; z-index: -1; inset: -2rem max(-1.5rem, -24px) -4.5rem; background: linear-gradient(180deg, color-mix(in srgb, var(--bk-primary) 92%, transparent) 0 calc(100% - 7.5rem), transparent); }
+}
+@media (max-width: 37.5rem) {
+  .bk-hero__slide { min-height: clamp(880px, calc(100cqw * 902 / 326), 992px); }
+  .bk-hero__slide--scene:not(.bk-hero__slide--stacked) .bk-hero__more { display: none; }
+  /* No phone picture yet: portrait on top, copy below, height set by the content. */
+  .bk-hero__slide--stacked { min-height: 0; padding-top: 0; }
+  .bk-hero__slide--stacked .bk-hero__media { position: static; margin-inline: max(-1.5rem, -24px); }
+  .bk-hero__slide--stacked .bk-hero__media::after, .bk-hero__slide--stacked .bk-hero__content::before { content: none; }
+  .bk-hero__slide--stacked .bk-hero__media img { height: auto; aspect-ratio: 1; }
+}

@@ -16,6 +16,23 @@ function bakata_hero_product_url(string $slug, string $fallback): string {
 }
 
 /**
+ * Scene files on disk for a slide, as variant => [url, width, height]. Dropping a new file in is enough.
+ * "full" fills the frame at every size; "right" puts the portrait beside the copy on wide screens.
+ * Files are hero-{name}-{variant}.webp, made by scripts/prepare-home-hero-image.py.
+ */
+function bakata_hero_scene(string $image, string $layout): array {
+    $sizes = ['desktop' => [1600, 901], 'laptop' => [1290, 879], 'tablet' => [968, 1136], 'mobile' => [652, 1804], 'portrait' => [900, 1125]];
+    $scene = [];
+    foreach ($layout === 'right' ? ['portrait', 'tablet', 'mobile'] : ['desktop', 'laptop', 'tablet', 'mobile'] as $variant) {
+        $file = 'assets/images/home/' . basename($image, '.svg') . '-' . $variant . '.webp';
+        if (is_file(get_theme_file_path($file))) {
+            $scene[$variant] = [get_theme_file_uri($file), $sizes[$variant][0], $sizes[$variant][1]];
+        }
+    }
+    return $scene;
+}
+
+/**
  * Homepage hero: a three-slide curated carousel. Without JavaScript the track is a native
  * scroll-snap container; assets/js/home-hero.js only adds controls and autoplay.
  */
@@ -40,6 +57,7 @@ function bakata_render_store_hero(): string {
             'slug' => 'fuente-de-agua-para-mascotas',
             'image' => 'hero-fuente.svg',
             'alt' => __('Fuente de agua transparente sobre una mesa de madera junto a una ventana', 'bakata'),
+            'layout' => 'full',
         ],
         [
             'eyebrow' => __('Exteriores · Camping', 'bakata'),
@@ -50,6 +68,7 @@ function bakata_render_store_hero(): string {
             'slug' => 'regadera-portatil-recargable',
             'image' => 'hero-regadera.svg',
             'alt' => __('Regadera portátil con bomba y manguera sobre una mesa, junto a un carro en una finca', 'bakata'),
+            'layout' => 'full',
         ],
         [
             'eyebrow' => __('Hogar · Carro', 'bakata'),
@@ -60,6 +79,7 @@ function bakata_render_store_hero(): string {
             'slug' => 'cojin-para-asiento-con-calefaccion',
             'image' => 'hero-cojin.svg',
             'alt' => __('Cojín térmico USB para el asiento de un carro, con su cable (sin espaldar)', 'bakata'),
+            'layout' => 'right',
         ],
     ]);
     $total = count($slides);
@@ -72,9 +92,17 @@ function bakata_render_store_hero(): string {
         <div class="bk-hero__track" tabindex="0" aria-label="<?php esc_attr_e('Diapositivas, desplazable', 'bakata'); ?>">
           <?php foreach ($slides as $index => $slide) :
               $first = $index === 0;
+              $scene = bakata_hero_scene($slide['image'], $slide['layout'] ?? 'full');
+              $base = $scene ? reset($scene) : null;
+              $classes = 'bk-hero__slide';
+              if ($base) {
+                  $classes .= ' bk-hero__slide--scene';
+                  $classes .= ($slide['layout'] ?? '') === 'right' ? ' bk-hero__slide--right' : '';
+                  $classes .= isset($scene['mobile']) ? '' : ' bk-hero__slide--stacked';
+              }
               $product_url = bakata_hero_product_url($slide['slug'], $shop_url);
               ?>
-            <article class="bk-hero__slide" role="group" aria-roledescription="<?php esc_attr_e('diapositiva', 'bakata'); ?>" aria-label="<?php echo esc_attr(sprintf(__('%1$d de %2$d', 'bakata'), $index + 1, $total)); ?>">
+            <article class="<?php echo esc_attr($classes); ?>" role="group" aria-roledescription="<?php esc_attr_e('diapositiva', 'bakata'); ?>" aria-label="<?php echo esc_attr(sprintf(__('%1$d de %2$d', 'bakata'), $index + 1, $total)); ?>">
               <div class="bk-hero__content">
                 <p class="bk-hero__eyebrow"><?php echo esc_html($slide['eyebrow']); ?></p>
                 <h2 class="bk-heading bk-hero__slide-title"><?php echo esc_html($slide['title']); ?></h2>
@@ -89,7 +117,17 @@ function bakata_render_store_hero(): string {
                 <?php endif; ?>
               </div>
               <div class="bk-hero__media">
-                <img src="<?php echo esc_url(get_theme_file_uri('assets/images/home/' . $slide['image'])); ?>" width="380" height="380" alt="<?php echo esc_attr($slide['alt']); ?>"<?php echo $first ? ' loading="eager" fetchpriority="high"' : ' loading="lazy"'; ?> decoding="async">
+                <?php if ($base) : ?>
+                  <picture>
+                    <?php foreach (['mobile' => '(max-width: 37.5em)', 'tablet' => '(min-width: 37.51em) and (max-width: 56.25em)', 'laptop' => '(min-width: 56.26em) and (max-width: 74.99em)'] as $variant => $media) :
+                        if (!isset($scene[$variant])) { continue; } ?>
+                      <source media="<?php echo esc_attr($media); ?>" srcset="<?php echo esc_url($scene[$variant][0]); ?>" width="<?php echo (int) $scene[$variant][1]; ?>" height="<?php echo (int) $scene[$variant][2]; ?>">
+                    <?php endforeach; ?>
+                    <img src="<?php echo esc_url($base[0]); ?>" width="<?php echo (int) $base[1]; ?>" height="<?php echo (int) $base[2]; ?>" alt="<?php echo esc_attr($slide['alt']); ?>"<?php echo $first ? ' loading="eager" fetchpriority="high"' : ' loading="lazy"'; ?> decoding="async">
+                  </picture>
+                <?php else : ?>
+                  <img src="<?php echo esc_url(get_theme_file_uri('assets/images/home/' . $slide['image'])); ?>" width="380" height="380" alt="<?php echo esc_attr($slide['alt']); ?>"<?php echo $first ? ' loading="eager" fetchpriority="high"' : ' loading="lazy"'; ?> decoding="async">
+                <?php endif; ?>
               </div>
             </article>
           <?php endforeach; ?>
