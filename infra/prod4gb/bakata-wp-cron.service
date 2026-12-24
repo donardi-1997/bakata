@@ -1,0 +1,15 @@
+[Unit]
+Description=Bakata due WP-Cron events (PROD, DISABLE_WP_CRON=true)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+# wp-cron.php runs only events that are due and holds WordPress' own cron lock.
+# Two hooks are removed: the Action Scheduler queue, which has its own timer, and automatic
+# updates, because WordPress changes only through a reviewed release.
+ExecStart=/usr/bin/flock -n /run/lock/bakata-wp-cron.lock /usr/bin/docker exec -u www-data bakata-cutover-wp php -d display_errors=0 -r 'define("AUTOMATIC_UPDATER_DISABLED", true); require "/var/www/html/wp-load.php"; remove_all_actions("action_scheduler_run_queue"); remove_all_actions("wp_maybe_auto_update"); require "/var/www/html/wp-cron.php";'
+TimeoutStartSec=300
+Nice=10
