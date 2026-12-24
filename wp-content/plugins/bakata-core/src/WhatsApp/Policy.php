@@ -116,6 +116,29 @@ final class Policy
     }
 }
 
+/**
+ * Stops two bots from answering each other forever. It is not a message cap: it only looks at automatic answers to
+ * one chat, and when it trips a person takes over that chat.
+ */
+final class LoopGuard
+{
+    public const MAX=15;
+    public const WINDOW=600;
+
+    public static function tripped(Store $store,array $conversation): bool
+    {
+        $row=$store->db->one('SELECT COUNT(*) n FROM '.$store->db->table('outbox').' WHERE contact_id=? AND conversation_id=? AND source IN (?,?) AND created_at>?',
+            [(int)$conversation['contact_id'],(int)$conversation['id'],'agent','workflow',$store->clock->now()-self::WINDOW]);
+        return (int)($row['n']??0)>=self::MAX;
+    }
+
+    public static function handOff(Store $store,int $conversationId): void
+    {
+        $store->setMode($conversationId,'human',null,'system:loop_guard');
+        $store->audit('system:loop_guard','automation.loop_stopped','conversation',(string)$conversationId);
+    }
+}
+
 /** Optional operator allowlist for outbound templates. Empty means no extra restriction. */
 final class TemplateAllowlist
 {

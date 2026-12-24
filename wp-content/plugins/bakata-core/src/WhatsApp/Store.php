@@ -210,7 +210,7 @@ final class WpdbDb extends SqlDb
  */
 final class Schema
 {
-    public const VERSION = 1;
+    public const VERSION = 2;
 
     /** @return array<string,array{cols:array<string,string>,unique?:list<list<string>>,index?:list<list<string>>}> */
     public static function v1(): array
@@ -263,6 +263,20 @@ final class Schema
                 'stats' => 'text', 'created_at' => 'n', 'updated_at' => 'n'],
                 'index' => [['status']]],
             'counters' => ['cols' => ['id' => 'pk', 'k' => 's:100', 'n' => 'n', 'expires_at' => 'n'], 'unique' => [['k']]],
+        ];
+    }
+
+    /** Operator automations and their runs. @return array<string,array{cols:array<string,string>,unique?:list<list<string>>,index?:list<list<string>>}> */
+    public static function v2(): array
+    {
+        return [
+            'workflows' => ['cols' => ['id' => 'pk', 'name' => 's:120', 'status' => 's:12', 'trigger_type' => 's:32', 'graph' => 'text',
+                'revision' => 'n', 'created_by' => 'int', 'created_at' => 'n', 'updated_at' => 'n'],
+                'index' => [['status', 'trigger_type']]],
+            'workflow_runs' => ['cols' => ['id' => 'pk', 'workflow_id' => 'n', 'revision' => 'n', 'event_key' => 's:191', 'contact_id' => 'int',
+                'conversation_id' => 'int', 'status' => 's:12', 'node' => 's:24', 'step' => 'n', 'resume_at' => 'n', 'context' => 'text',
+                'log' => 'text', 'created_at' => 'n', 'updated_at' => 'n'],
+                'unique' => [['event_key']], 'index' => [['status', 'resume_at'], ['workflow_id', 'id'], ['contact_id']]],
         ];
     }
 
@@ -321,7 +335,7 @@ final class Migrator
             $this->db->exec('CREATE TABLE IF NOT EXISTS ' . $meta . ' (k VARCHAR(64) NOT NULL PRIMARY KEY, v TEXT NULL)'
                 . ($mysql ? ' ENGINE=InnoDB ' . $this->collate : ''));
             $current = $this->version();
-            $migrations = [1 => fn() => $this->create(Schema::v1())];
+            $migrations = [1 => fn() => $this->create(Schema::v1()), 2 => fn() => $this->create(Schema::v2())];
             foreach ($migrations as $version => $apply) {
                 if ($version <= $current) { continue; }
                 $apply();

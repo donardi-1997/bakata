@@ -12,7 +12,7 @@ final class InboundProcessor
         $ts=(int)($event['timestamp']??0);
         return $ts>0&&$ts<=$received+300?$ts:$received;
     }
-    public function __construct(private Store $store,private Config $config,private Policy $policy,private ?Agent $agent=null,private ?MediaIngestor $media=null,private ?Satisfaction $satisfaction=null){}
+    public function __construct(private Store $store,private Config $config,private Policy $policy,private ?Agent $agent=null,private ?MediaIngestor $media=null,private ?Satisfaction $satisfaction=null,private ?WorkflowEngine $workflows=null){}
     /** Verify/normalize is performed before this method. It only receives typed events. */
     public function accept(array $event): bool
     {
@@ -68,16 +68,25 @@ final class InboundProcessor
         $held=$this->store->withInboxLock($job,function() use($event,$phone,$job,&$state):void{
             $contact=$this->store->contact($event['bsuid']??null,$phone,$event['name']??null,$event['username']??null);$conversation=$this->store->conversation((int)$contact['id']);
             $text=(string)($event['text']??''); $preference=$text!==''?$this->policy->handleInbound((int)$contact['id'],$text):null;
-            $this->store->addMessage($conversation,'in',(string)($event['type']??'unsupported'),$text===''?null:$text,'customer',$event['wamid']??null,$event['media']??null,null,'received',$this->receivedAt($event,$job));
+            $messageId=$this->store->addMessage($conversation,'in',(string)($event['type']??'unsupported'),$text===''?null:$text,'customer',$event['wamid']??null,$event['media']??null,null,'received',$this->receivedAt($event,$job));
             // A pending CSAT survey consumes the whole-message rating; no AI reply is needed.
             $rated=$this->satisfaction!==null&&$this->satisfaction->record((int)$conversation['id'],$text)!==null;
-            $state=compact('contact','conversation','text','preference','rated');
+            $state=compact('contact','conversation','text','preference','rated','messageId');
         });
         if(!$held||$state===null)return true;
         ['contact'=>$contact,'conversation'=>$conversation,'text'=>$text,'preference'=>$preference]=$state;
         if($state['rated']){
             $this->store->inboxDone($job);
             return true;
+        }
+        if($this->workflows!==null&&$preference===null&&!$this->policy->isSuppressed($contact,'all')){
+            $answered=$this->automate($conversation,$contact,(int)$state['messageId'],(string)($event['wamid']??''),$text);
+            // An automation may have answered, handed the chat to a person or closed it: then the AI stays quiet.
+            $conversation=$this->store->conversationById((int)$conversation['id'])??$conversation;
+            if($answered||$conversation['status']!=='open'){
+                $this->store->inboxDone($job);
+                return true;
+            }
         }
         $replyInput=$text;
         if($replyInput===''&&$this->media!==null&&is_array($event['media']??null)){
@@ -90,6 +99,19 @@ final class InboundProcessor
         $this->maybeReply($conversation,$contact,$event,$job,$replyInput,$preference);
         $this->store->inboxDone($job);
         return true;
+    }
+
+    /** Runs the operator's automations for a stored message. A failure is audited and never breaks the inbound job. */
+    private function automate(array $conversation,array $contact,int $messageId,string $wamid,string $text): bool
+    {
+        try{
+            // A retried job finds its message already stored; the run key keeps the automation from firing twice.
+            if($messageId===0&&$wamid!=='')$messageId=(int)($this->store->db->one('SELECT id FROM '.$this->store->db->table('messages').' WHERE wamid=?',[$wamid])['id']??0);
+            return $messageId>0&&$this->workflows!==null&&$this->workflows->onMessage($conversation,$this->store->contactById((int)$contact['id'])??$contact,$messageId,$text);
+        }catch(\Throwable $e){
+            $this->store->audit('system','workflow.error','conversation',(string)$conversation['id'],['class'=>get_class($e)]);
+            return false;
+        }
     }
 
     /**
@@ -112,6 +134,10 @@ final class InboundProcessor
             $this->store->withInboxLock($job,function() use($conversation,$contact,$body,$receipt):void{
                 $this->store->addMessage($conversation,'out','text',$body,'agent','suggested.'.$receipt,null,null,'suggested');
                 if($this->config->get('auto_reply')===true){
+                    if(LoopGuard::tripped($this->store,$conversation)){
+                        LoopGuard::handOff($this->store,(int)$conversation['id']);
+                        return;
+                    }
                     $this->store->enqueue('reply:'.$receipt,(int)$contact['id'],'service','text',
                         ['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'text',
                             'text'=>['preview_url'=>false,'body'=>$body]],'agent',null,(int)$conversation['id']);

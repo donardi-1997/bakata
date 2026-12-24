@@ -1,0 +1,215 @@
+<?php
+declare(strict_types=1);
+// WhatsApp automations: graph rules, storage, triggers, steps, waits and safety, on an in-memory database.
+$d=__DIR__.'/../wp-content/plugins/bakata-core/';
+preg_match_all('#src/WhatsApp/([A-Za-z]+)\.php#',(string)file_get_contents($d.'bakata-core.php'),$files);
+foreach($files[1] as $file)require_once $d."src/WhatsApp/$file.php";
+use Bakata\Core\WhatsApp\{Agent,AgentProvider,Config,FixedClock,InboundProcessor,LoopGuard,Migrator,PdoDb,Policy,Privacy,Schema,Store,Tags,Worker,WorkflowCatalog,WorkflowEngine,WorkflowGraph,WorkflowNotifier,WorkflowStore};
+
+function wf(bool $ok,string $label):void{if(!$ok){fwrite(STDERR,"BCC workflow: $label\n");exit(1);}}
+final class FakeNotifier implements WorkflowNotifier
+{
+    public array $sent=[];
+    public function notify(int $userId,string $subject,string $body,int $conversationId=0): bool { $this->sent[]=compact('userId','subject','body','conversationId');return true; }
+}
+final class EchoAgent implements AgentProvider
+{
+    public int $calls=0;
+    public function answer(array $context,string $input,array $facts): array { $this->calls++;return ['text'=>'IA: '.$input]; }
+}
+/** Shorthand: steps as id=>[type,config], edges as 'from>to' or 'from:out>to'. */
+function g(array $steps,array $edges): array
+{
+    $nodes=[];$i=0;
+    foreach($steps as $id=>[$type,$config])$nodes[]=['id'=>$id,'type'=>$type,'x'=>80+220*$i++,'y'=>100,'config'=>$config];
+    return ['version'=>1,'nodes'=>$nodes,'edges'=>array_map(static function(string $edge):array{
+        [$from,$to]=explode('>',$edge);[$node,$out]=explode(':',$from.':main');
+        return ['from'=>$node,'out'=>$out,'to'=>$to];
+    },$edges)];
+}
+function env(array $settings=[],bool $kill=false): array
+{
+    $db=PdoDb::memory();$clock=new FixedClock(strtotime('2026-12-01 15:00:00 UTC')); // Tuesday 10:00 in Bogotá
+    $config=new Config($settings,static fn(string $n):?string=>$n==='HASH_KEY'?'wf-key':null,$kill);
+    (new Migrator($db))->migrate();
+    $store=new Store($db,$clock,$config);$policy=new Policy($store,$config,$clock);$notifier=new FakeNotifier();
+    $flows=new WorkflowStore($store);$engine=new WorkflowEngine($store,$policy,$config,$clock,$notifier);$ai=new EchoAgent();
+    $inbound=new InboundProcessor($store,$config,$policy,new Agent($ai,$config,$store),null,null,$engine);
+    $worker=new Worker($store,$inbound,null,$clock,$engine);
+    return compact('db','clock','config','store','policy','notifier','flows','engine','ai','inbound','worker');
+}
+function flow(array $e,array $graph,bool $active=true,string $name='Prueba'): int
+{
+    $id=$e['flows']->save(null,$name,$graph,'wp:1',1);
+    if($active){$problems=$e['flows']->setActive($id,true,'wp:1');wf($problems===[],'activates: '.json_encode($problems,JSON_UNESCAPED_UNICODE));}
+    return $id;
+}
+/** A customer writes: through the webhook inbox and one worker pass, like production. */
+function says(array $e,string $text,string $who='CO.ana',string $name='Ana María Rojas'): void
+{
+    static $n=0;$n++;
+    wf($e['inbound']->accept(['kind'=>'message','key'=>"msg:$n",'wamid'=>"wamid.$n",'bsuid'=>$who,'phone'=>null,'name'=>$name,'type'=>'text','text'=>$text,'timestamp'=>$e['clock']->now()]),'accepted');
+    $run=$e['worker']->run();wf(($run['errors']??[])===[]&&$run['inbox_failed']===0,'worker pass is clean: '.json_encode($run));
+}
+function rows(array $e,string $table,string $where='1=1',array $args=[]): array { return $e['db']->all('SELECT * FROM '.$e['db']->table($table)." WHERE $where ORDER BY id",$args); }
+function runs(array $e,int $flow): array { return $e['flows']->runs($flow); }
+function sentTexts(array $e): array { return array_column(rows($e,'messages','direction=? AND author=?',['out','workflow']),'body'); }
+function snapshot(array $e): array { $o=[];foreach(['contacts','conversations','messages','outbox','audit','workflows','workflow_runs','counters'] as $t)$o[$t]=$e['db']->all('SELECT * FROM '.$e['db']->table($t));return $o; }
+$reply=static fn(string $text='Hola {{primer_nombre}}, ya te ayudamos.'):array=>['action.reply',['text'=>$text]];
+$any=['trigger.message',[]];
+
+// 1. The new tables arrive as an append-only migration that keeps existing data.
+$db=PdoDb::memory();$migrator=new Migrator($db);$migrator->migrate();
+wf(Schema::VERSION===2&&$migrator->version()===2,'schema version 2');
+$db->exec('DROP TABLE '.$db->table('workflows'));$db->exec('DROP TABLE '.$db->table('workflow_runs'));
+$db->insert('contacts',['bsuid'=>'CO.old','created_at'=>1,'updated_at'=>1]);
+$db->exec('UPDATE '.$db->table('meta').' SET v=? WHERE k=?',['1','schema_version']);
+wf($migrator->migrate()===2&&$db->one('SELECT bsuid FROM '.$db->table('contacts'))['bsuid']==='CO.old'&&$db->all('SELECT * FROM '.$db->table('workflow_runs'))===[],'version 1 upgrades and keeps its data');
+
+// 2. Graph rules.
+$clean=WorkflowGraph::sanitize(['nodes'=>[['id'=>'a','type'=>'trigger.message','x'=>'12','y'=>-5,'config'=>['words'=>'  envío , demora ','evil'=>1]],['id'=>'b','type'=>'action.reply','config'=>['text'=>"Hola\x07"]],['id'=>'c','type'=>'no.such'],['id'=>'../x','type'=>'action.close'],'junk'],
+    'edges'=>[['from'=>'a','out'=>'main','to'=>'b'],['from'=>'a','out'=>'main','to'=>'c'],['from'=>'b','out'=>'nope','to'=>'a'],['from'=>'b','out'=>'main','to'=>'a']]]);
+wf(array_column($clean['nodes'],'id')===['a','b']&&count($clean['edges'])===1&&!isset($clean['nodes'][0]['config']['evil'])&&$clean['nodes'][0]['config']['words']==='envío, demora'&&$clean['nodes'][1]['config']['text']==='Hola','sanitize keeps only known steps, ports and settings');
+$two=WorkflowGraph::sanitize(g(['a'=>$any,'b'=>$reply(),'c'=>$reply()],['a>b','a>c']));
+wf(count($two['edges'])===1&&$two['edges'][0]['to']==='b','one connection per output');
+$messages=static fn(array $graph):string=>implode(' | ',array_column(WorkflowGraph::problems($graph),'message'));
+wf(str_contains($messages(['nodes'=>[],'edges'=>[]]),'disparador'),'a trigger is required');
+wf(str_contains($messages(g(['a'=>$any,'b'=>$reply('')],['a>b'])),'Escribe el mensaje'),'missing text');
+wf(str_contains($messages(g(['a'=>$any,'b'=>$reply('Hola {{apellido}}')],['a>b'])),'{{apellido}}'),'unknown variable');
+wf(str_contains($messages(g(['a'=>$any,'b'=>$reply('Pedido {{pedido}}')],['a>b'])),'pedido'),'order variables need an order trigger');
+wf(str_contains($messages(g(['a'=>['trigger.tag',['tag'=>'!!']],'b'=>$reply()],['a>b'])),'etiqueta'),'bad tag');
+wf(str_contains($messages(g(['a'=>$any,'b'=>$reply(),'c'=>['action.close',[]]],['a>b'])),'conectado'),'an unconnected step blocks activation');
+wf(str_contains($messages(g(['a'=>$any,'b'=>$reply(),'c'=>['action.tag',['operation'=>'add','tag'=>'x']]],['a>b','b>c','c>b'])),'ciclo'),'cycles are rejected');
+wf(str_contains($messages(g(['a'=>$any,'b'=>['logic.wait',['amount'=>60,'unit'=>'days']],'c'=>$reply()],['a>b','b>c'])),'30 días'),'waits last 30 days at most');
+wf(str_contains($messages(g(['a'=>$any,'b'=>$reply(str_repeat('a',4097))],['a>b'])),'4.096'),'texts respect Meta\'s maximum');
+wf(WorkflowGraph::problems(g(['a'=>$any,'b'=>$reply()],['a>b']))===[],'a complete graph has no problems');
+
+// 3. Saving and activating.
+$e=env();$draft=$e['flows']->save(null,'  ',g(['a'=>$any],[]),'wp:1',1);
+wf($e['flows']->find($draft)['name']==='Automatización sin nombre'&&$e['flows']->find($draft)['status']==='inactive','drafts are saved incomplete and inactive');
+wf($e['flows']->setActive($draft,true,'wp:1')!==[]&&$e['flows']->find($draft)['status']==='inactive','an incomplete one cannot be activated');
+$id=flow($e,g(['a'=>$any,'b'=>$reply()],['a>b']));
+$e['flows']->save($id,'Rota',g(['a'=>$any],[]),'wp:1',1);
+wf($e['flows']->find($id)['status']==='inactive'&&$e['flows']->find($id)['revision']===2,'saving a broken version turns it off');
+
+// 4. Message trigger: words, accents, whole-word start, one run per message, and the AI stays quiet.
+$e=env();$id=flow($e,g(['a'=>['trigger.message',['words'=>'envío, IVA']],'b'=>$reply()],['a>b']));
+says($e,'¿Cuánto demoran los ENVIOS a Tunja?');
+wf(sentTexts($e)===['Hola Ana, ya te ayudamos.'],'accent-insensitive match and first name: '.json_encode(sentTexts($e),JSON_UNESCAPED_UNICODE));
+wf($e['ai']->calls===0&&rows($e,'messages','status=?',['suggested'])===[],'the AI does not answer what an automation answered');
+$out=rows($e,'outbox')[0];wf($out['source']==='workflow'&&$out['purpose']==='service'&&$out['status']==='queued'&&str_starts_with($out['intent_key'],'wf:'),'the reply waits in the normal outbox');
+says($e,'La cuenta está activa');
+wf(count(sentTexts($e))===1&&$e['ai']->calls===1&&count(rows($e,'messages','status=?',['suggested']))===1,'"activa" does not match "IVA", and the AI answers as before');
+wf(count(runs($e,$id))===1&&runs($e,$id)[0]['status']==='done','one finished run');
+$conversation=rows($e,'conversations')[0];$contact=rows($e,'contacts')[0];$first=rows($e,'messages')[0];
+$e['engine']->onMessage($conversation,$contact,(int)$first['id'],'envío');
+wf(count(runs($e,$id))===1&&count(sentTexts($e))===1,'the same message never runs twice');
+
+// 5. New conversation and "only the first message".
+$e=env();$new=flow($e,g(['a'=>['trigger.conversation',[]],'b'=>['action.tag',['operation'=>'add','tag'=>'Nuevo Cliente']]],['a>b']));$once=flow($e,g(['a'=>['trigger.message',['first_only'=>true]],'b'=>['action.tag',['operation'=>'add','tag'=>'primero']]],['a>b']));
+says($e,'hola');says($e,'sigo aquí');
+wf(count(runs($e,$new))===1&&count(runs($e,$once))===1,'both fire once per conversation');
+$tags=Tags::normalize((string)rows($e,'contacts')[0]['tags']);sort($tags);wf($tags===['nuevocliente','primero'],'tags are normalized and added');
+
+// 6. Conditions.
+$branch=static function(array $settings,array $condition,string $text='hola',?callable $prepare=null):string{
+    $e=env($settings);$id=flow($e,g(['a'=>['trigger.message',[]],'c'=>['logic.if',$condition],'y'=>['action.tag',['operation'=>'add','tag'=>'si']],'n'=>['action.tag',['operation'=>'add','tag'=>'no']]],['a>c','c:yes>y','c:no>n']));
+    if($prepare)$prepare($e);says($e,$text);
+    return (string)(Tags::normalize((string)rows($e,'contacts')[0]['tags'])[0]??'');
+};
+wf($branch([],['check'=>'text_contains','value'=>'garantía'],'Tengo una GARANTIA')==='si'&&$branch([],['check'=>'text_contains','value'=>'garantía'],'hola')==='no','text condition');
+wf($branch([],['check'=>'within_hours'])==='si'&&$branch(['attention_start'=>'12:00'],['check'=>'within_hours'])==='no','attention hours condition');
+wf($branch([],['check'=>'window_open'])==='si','24 h window condition');
+wf($branch([],['check'=>'mode_is','value'=>'ai'])==='si'&&$branch([],['check'=>'mode_is','value'=>'human'])==='no','who attends condition');
+wf($branch([],['check'=>'is_new'])==='si','new customer condition');
+wf($branch([],['check'=>'has_tag','value'=>'vip'],'hola',static function(array $e):void{$c=$e['store']->contact('CO.ana',null);$e['db']->update('contacts',['tags'=>'vip'],['id'=>(int)$c['id']]);})==='vip','tag condition reads the contact');
+
+// 7. Waits: resume on time, cancel when the customer writes, survive a crash without repeating the message.
+$follow=g(['a'=>$any,'w'=>['logic.wait',['amount'=>2,'unit'=>'hours','stop_on_reply'=>true]],'b'=>$reply('¿Pudiste revisar la información?')],['a>w','w>b']);
+$e=env();$id=flow($e,$follow);says($e,'cotización');
+wf(runs($e,$id)[0]['status']==='waiting'&&sentTexts($e)===[]&&$e['ai']->calls===1,'waiting does not count as an answer');
+$e['clock']->advance(3600);$e['worker']->run();wf(sentTexts($e)===[],'not before its time');
+$e['clock']->advance(3601);$e['worker']->run();wf(count(sentTexts($e))===1&&runs($e,$id)[0]['status']==='done','resumes after the wait');
+$run=rows($e,'workflow_runs')[0];$e['db']->update('workflow_runs',['status'=>'running','node'=>'b'],['id'=>(int)$run['id']]);
+$e['worker']->run();wf(count(sentTexts($e))===1&&count(rows($e,'outbox','source=?',['workflow']))===1&&runs($e,$id)[0]['status']==='done','replaying a step after a crash sends nothing twice');
+$e=env();$id=flow($e,$follow);says($e,'cotización');$e['clock']->advance(600);says($e,'ya la vi, gracias');
+$list=runs($e,$id);wf(count($list)===2&&$list[1]['status']==='cancelled'&&end($list[1]['log'])['result']==='customer_replied'&&$list[0]['status']==='waiting','a new message cancels the pending wait');
+
+// 8. Waiting customers: once per unanswered message, never for old chats, and not when someone answered.
+$e=env();says($e,'mensaje viejo','CO.viejo','Viejo');$e['clock']->advance(7200);
+$id=flow($e,g(['a'=>['trigger.waiting',['minutes'=>30]],'n'=>['action.notify',['user'=>7,'text'=>'{{nombre}} lleva media hora esperando.']],'m'=>['action.mode',['mode'=>'human','assignee'=>7]]],['a>n','n>m']));
+says($e,'¿hola?');$e['clock']->advance(1700);$e['worker']->run();wf(runs($e,$id)===[],'not yet');
+$e['clock']->advance(200);$e['worker']->run();$e['worker']->run();
+wf(count(runs($e,$id))===1&&count($e['notifier']->sent)===1&&$e['notifier']->sent[0]['userId']===7&&str_contains($e['notifier']->sent[0]['body'],'Ana María Rojas'),'one notice for the chat that crossed the limit after activation');
+$conversation=$e['db']->one('SELECT * FROM '.$e['db']->table('conversations').' WHERE id=2');wf($conversation['mode']==='human'&&(int)$conversation['assigned_to']===7,'and the chat is handed over');
+$e=env();$id=flow($e,g(['a'=>['trigger.waiting',['minutes'=>30]],'c'=>['action.tag',['operation'=>'add','tag'=>'espera']]],['a>c']));
+says($e,'hola');$c=rows($e,'conversations')[0];$o=$e['store']->enqueue('human:x',(int)$c['contact_id'],'service','text',['type'=>'text'],'human',null,(int)$c['id']);$e['store']->addMessage($c,'out','text','Hola','human',null,null,(int)$o['id'],'queued');
+$e['clock']->advance(3600);$e['worker']->run();wf(runs($e,$id)===[],'an answered chat is not waiting');
+$e['db']->update('outbox',['status'=>'failed'],['id'=>(int)$o['id']]);$e['worker']->run();wf(count(runs($e,$id))===1,'an answer that failed leaves the customer waiting');
+
+// 9. Tags and orders. What an automation does never starts another one.
+$e=env();$onTag=flow($e,g(['a'=>['trigger.tag',['tag'=>'vip']],'b'=>['action.mode',['mode'=>'human','assignee'=>0]]],['a>b']));$adds=flow($e,g(['a'=>$any,'b'=>['action.tag',['operation'=>'add','tag'=>'vip']]],['a>b']));
+says($e,'hola');$e['worker']->run();wf(count(runs($e,$adds))===1&&runs($e,$onTag)===[],'a tag set by an automation starts nothing');
+wf($e['engine']->onTag((int)rows($e,'contacts')[0]['id'],'vip')===1&&$e['engine']->onTag((int)rows($e,'contacts')[0]['id'],'otra')===0,'a tag set by a person does');
+wf(runs($e,$onTag)[0]['status']==='queued','it waits for the worker');$e['worker']->run();wf(runs($e,$onTag)[0]['status']==='done'&&rows($e,'conversations')[0]['mode']==='human','the worker runs it');
+$e=env();says($e,'hola');$contactId=(int)rows($e,'contacts')[0]['id'];
+$e['store']->upsertTemplate(['name'=>'bcc_order_dispatched','language'=>'es_CO','category'=>'UTILITY','status'=>'APPROVED','purpose'=>'utility','components'=>'[]','synced_at'=>1]);
+$graph=g(['a'=>['trigger.order',['status'=>'completed']],'c'=>['logic.if',['check'=>'order_total_over','value'=>'90000']],'t'=>['action.template',['template'=>'bcc_order_dispatched:es_CO','params'=>"{{pedido}}\n{{total_pedido}}"]],'x'=>['action.close',[]]],['a>c','c:yes>t','c:no>x']);$id=flow($e,$graph);
+wf($e['engine']->onOrder($contactId,1042,'processing',9390000)===0&&$e['engine']->onOrder($contactId,1042,'completed',9390000)===1&&$e['engine']->onOrder($contactId,1042,'completed',9390000)===0,'one run per order and status');
+$e['worker']->run();$o=rows($e,'outbox','source=?',['workflow'])[0];$payload=Store::decode($o['payload']);
+wf($o['kind']==='template'&&$o['purpose']==='utility'&&(int)$o['order_id']===1042&&$payload['template']['name']==='bcc_order_dispatched'&&$payload['template']['language']['code']==='es_CO'&&array_column($payload['template']['components'][0]['parameters'],'text')===['1042','$93.900'],'the template leaves with its values: '.$o['payload']);
+$e['engine']->onOrder($contactId,1043,'completed',500000);$e['worker']->run();wf(rows($e,'conversations')[0]['status']==='closed','the other branch closes the chat');
+$e['db']->update('templates',['status'=>'PAUSED'],['name'=>'bcc_order_dispatched']);$e['engine']->onOrder($contactId,1044,'completed',9390000);$e['worker']->run();
+$last=runs($e,$id)[0];wf($last['status']==='failed'&&end($last['log'])['result']==='template_not_approved','a template that is no longer approved stops the run');
+
+// 10. Existing gates: opt-out, closed window, emergency switch.
+$e=env();$id=flow($e,g(['a'=>$any,'b'=>$reply()],['a>b']));says($e,'hola');says($e,'STOP');
+wf(count(runs($e,$id))===1,'a STOP keyword starts nothing');
+$e['policy']->suppress((int)rows($e,'contacts')[0]['id'],'all');says($e,'hola otra vez');wf(count(runs($e,$id))===1,'a suppressed contact starts nothing');
+$e=env();says($e,'hola');$id=flow($e,g(['a'=>['trigger.tag',['tag'=>'vip']],'b'=>$reply()],['a>b']));
+$e['clock']->advance(90000);$e['engine']->onTag((int)rows($e,'contacts')[0]['id'],'vip');$e['worker']->run();
+$last=runs($e,$id)[0];wf($last['status']==='failed'&&end($last['log'])['result']==='outside_service_window'&&sentTexts($e)===[],'no free text outside the 24 h window');
+$e=env([],true);$e['flows']->save(null,'x',g(['a'=>$any,'b'=>$reply()],['a>b']),'wp:1');$e['flows']->setActive(1,true,'wp:1');
+wf($e['engine']->onMessage(['id'=>1,'contact_id'=>1],['id'=>1],1,'hola')===false&&rows($e,'workflow_runs')===[]&&array_sum($e['engine']->tick())===0,'the emergency switch stops everything');
+
+// 11. Two bots talking to each other: automations and the AI hand the chat to a person.
+$e=env();$id=flow($e,g(['a'=>$any,'b'=>$reply('Respuesta automática')],['a>b']));
+for($i=0;$i<LoopGuard::MAX+2;$i++){$e['clock']->advance(5);says($e,"robot $i");}
+wf(LoopGuard::MAX===15&&count(sentTexts($e))===15&&rows($e,'conversations')[0]['mode']==='human','stops at 15 answers in ten minutes: '.count(sentTexts($e)));
+wf(end(runs($e,$id)[0]['log'])['result']==='loop_stopped'||end(runs($e,$id)[1]['log'])['result']==='loop_stopped','the run says why');
+$e=env(['auto_reply'=>true]);for($i=0;$i<LoopGuard::MAX+3;$i++){$e['clock']->advance(5);says($e,"robot $i");}
+wf(count(rows($e,'outbox','source=?',['agent']))===15&&rows($e,'conversations')[0]['mode']==='human','auto-reply stops at 15 too');
+
+// 12. Edits, deletion, pause.
+$e=env();$id=flow($e,$follow);says($e,'hola');$e['flows']->save($id,'Editada',g(['a'=>$any,'w'=>['logic.wait',['amount'=>2,'unit'=>'hours']],'z'=>$reply('Otro texto')],['a>w','w>z']),'wp:1');
+$e['clock']->advance(7300);$e['worker']->run();$last=runs($e,$id)[0];wf($last['status']==='cancelled'&&end($last['log'])['result']==='step_removed','a step removed by an edit ends the run');
+$e=env();$id=flow($e,$follow);says($e,'hola');$e['flows']->setActive($id,false,'wp:1');wf(runs($e,$id)[0]['status']==='cancelled','pausing cancels what was waiting');
+$e=env();$id=flow($e,$follow);says($e,'hola');wf($e['flows']->delete($id,'wp:1')&&$e['flows']->find($id)===null&&rows($e,'workflow_runs')[0]['status']==='cancelled'&&!$e['flows']->delete($id,'wp:1'),'deleting cancels what was waiting');
+
+// 13. The simulation explains every step and touches nothing.
+$e=env();says($e,'hola');$before=snapshot($e);
+$steps=$e['engine']->simulate(g(['a'=>['trigger.message',['words'=>'precio']],'c'=>['logic.if',['check'=>'has_tag','value'=>'vip']],'w'=>['logic.wait',['amount'=>1,'unit'=>'days']],'b'=>$reply('Hola {{primer_nombre}}, te cuento.'),'x'=>['action.close',[]]],['a>c','c:yes>w','w>b','c:no>x']),['text'=>'¿Qué precio tiene?','name'=>'Laura Méndez','tags'=>'vip']);
+wf(array_column($steps,'node')===['a','c','w','b']&&$steps[1]['out']==='yes'&&str_contains($steps[2]['detail'],'1 día')&&str_contains($steps[3]['detail'],'Hola Laura, te cuento.'),'simulated path: '.json_encode($steps,JSON_UNESCAPED_UNICODE));
+$no=$e['engine']->simulate(g(['a'=>['trigger.message',['words'=>'precio']],'b'=>$reply()],['a>b']),['text'=>'buenas']);
+wf(count($no)===1&&$no[0]['status']==='stop','a message that does not match stops at the trigger');
+wf($e['engine']->simulate(g(['a'=>$any,'b'=>$reply('Hola {{primer_nombre}}, bienvenido. {{primer_nombre}}')],['a>b']),['text'=>'x','name'=>''])[1]['detail']==='Respondería: «Hola, bienvenido.»','an unknown name leaves clean text');
+wf(snapshot($e)===$before,'the simulation changes nothing');
+
+// 14. Privacy: runs and audit hold no message text, erasure and retention remove them.
+$e=env();$id=flow($e,g(['a'=>$any,'b'=>$reply()],['a>b']));says($e,'texto-secreto-del-cliente');
+$stored=json_encode([rows($e,'workflow_runs'),rows($e,'audit')],JSON_UNESCAPED_UNICODE);
+wf(!str_contains($stored,'texto-secreto')&&!str_contains($stored,'Ana')&&!str_contains($stored,'ya te ayudamos'),'no text or name in runs or audit');
+$privacy=new Privacy($e['store'],$e['config']);$privacy->eraseContact((int)rows($e,'contacts')[0]['id'],'wp:1');wf(rows($e,'workflow_runs')===[],'erasing a contact deletes its runs');
+says($e,'hola','CO.otro','Otro');$e['clock']->advance(100);$privacy->purge($e['clock']->now());wf(rows($e,'workflow_runs')===[],'retention removes old runs');
+
+// 15. Recipes are ready to use once their pending choices are filled, and read as plain text.
+$recipes=WorkflowCatalog::recipes();wf(count($recipes)>=4&&count(array_unique(array_column($recipes,'id')))===count($recipes),'recipes');
+foreach($recipes as $recipe){
+    $graph=$recipe['graph'];foreach($graph['nodes'] as &$node){if($node['type']==='action.notify')$node['config']['user']=7;if($node['type']==='action.template')$node['config']['template']='bcc_order_dispatched:es_CO';}unset($node);
+    wf(WorkflowGraph::problems($graph)===[],'recipe '.$recipe['id'].': '.$messages($graph));wf(WorkflowGraph::sanitize($graph)===$graph||WorkflowGraph::sanitize($graph)['edges']===$graph['edges'],'recipe is already clean');
+}
+$outline=WorkflowGraph::outline(g(['a'=>['trigger.message',['words'=>'precio']],'c'=>['logic.if',['check'=>'within_hours']],'b'=>$reply('Hola'),'x'=>['action.close',[]]],['a>c','c:yes>b','c:no>x']));
+wf(array_column($outline,'node')===['a','c','b','x']&&array_column($outline,'branch')===[null,null,'Sí','No']&&str_contains($outline[0]['text'],'precio')&&str_contains($outline[2]['text'],'Hola'),'outline: '.json_encode($outline,JSON_UNESCAPED_UNICODE));
+foreach(WorkflowCatalog::types() as $type=>$definition){wf(isset($definition['group'],$definition['label'],$definition['icon'],$definition['outputs'],$definition['fields']),"catalog entry $type");}
+wf(count(WorkflowCatalog::types())===13,'13 step types');
+echo "BCC workflow checks passed.\n";

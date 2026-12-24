@@ -324,7 +324,8 @@ final class Privacy
 {
     public function __construct(private Store $store,private Config $config){}
     public function purge(int $before): int
-    { $n=0;foreach(['messages'=>'created_at','inbox'=>'created_at','outbox'=>'created_at','carts'=>'updated_at','order_events'=>'created_at','attributions'=>'created_at','audit'=>'at'] as $t=>$column) $n += $this->store->db->exec('DELETE FROM '.$this->store->db->table($t).' WHERE '.$column.'<?',[$before]);return $n+$this->purgeMeta($before); }
+    { $n=0;foreach(['messages'=>'created_at','inbox'=>'created_at','outbox'=>'created_at','carts'=>'updated_at','order_events'=>'created_at','attributions'=>'created_at','audit'=>'at'] as $t=>$column) $n += $this->store->db->exec('DELETE FROM '.$this->store->db->table($t).' WHERE '.$column.'<?',[$before]);
+      $n+=$this->store->db->exec('DELETE FROM '.$this->store->db->table('workflow_runs').' WHERE updated_at<? AND status IN (?,?,?)',[$before,'done','failed','cancelled']);return $n+$this->purgeMeta($before); }
     /**
      * The meta table has no timestamp column: expiry lives inside each value. Satisfaction scores and
      * pending surveys older than the cutoff and expired AI cache entries are removed; other keys are kept.
@@ -363,7 +364,7 @@ final class Privacy
             foreach($conversationIds as $conversationId)foreach(['csat_score:','csat_request:'] as $prefix)$this->store->db->exec('DELETE FROM '.$this->store->db->table('meta').' WHERE k=?',[$prefix.(int)$conversationId]);
             $subjects=array_values(array_filter([(string)($c['phone_hash']??''),(string)($c['bsuid']??'')]));$n=$this->store->db->exec('DELETE FROM '.$this->store->db->table('messages').' WHERE contact_id=?',[$id]);
             foreach($subjects as $subject)$this->store->db->exec('DELETE FROM '.$this->store->db->table('suppression').' WHERE subject=?',[$subject]);
-            foreach(['conversations','consents','outbox','attributions','order_events'] as $table)$this->store->db->exec('DELETE FROM '.$this->store->db->table($table).' WHERE contact_id=?',[$id]);
+            foreach(['conversations','consents','outbox','attributions','order_events','workflow_runs'] as $table)$this->store->db->exec('DELETE FROM '.$this->store->db->table($table).' WHERE contact_id=?',[$id]);
             $this->store->db->exec('UPDATE '.$this->store->db->table('carts').' SET contact_id=NULL,wp_user_id=NULL,updated_at=? WHERE contact_id=?',[time(),$id]);
             $this->store->db->update('contacts',['bsuid'=>null,'phone_hash'=>null,'phone_enc'=>null,'phone_last4'=>null,'name'=>null,'username'=>null,'wp_user_id'=>null,'updated_at'=>time()],['id'=>$id]);
             $this->store->audit($actor,'contact.erase','contact',(string)$id,['records_redacted'=>true]);return $n;

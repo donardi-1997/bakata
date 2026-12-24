@@ -2,6 +2,18 @@
 declare(strict_types=1);
 namespace Bakata\Core\WhatsApp;
 
+/** E-mails a team member. Only people who can already open the chats may receive a notice about one. */
+final class WpWorkflowNotifier implements WorkflowNotifier
+{
+    public function notify(int $userId,string $subject,string $body,int $conversationId=0): bool
+    {
+        $user=get_userdata($userId);
+        if(!$user||!user_can($user,Admin::CAP)||!is_email($user->user_email))return false;
+        $link=admin_url('admin.php?page='.Admin::SLUG.($conversationId>0?'&conversation_id='.$conversationId:''));
+        return (bool)wp_mail($user->user_email,$subject,$body."\n\nAbrir el chat: ".$link);
+    }
+}
+
 /** WordPress runtime hooks for privacy, retention and operational health. */
 final class Runtime
 {
@@ -20,6 +32,7 @@ final class Runtime
         add_action(self::WORKER_HOOK,[self::class,'runWorker']);
         add_action('init',[self::class,'schedule']);
         add_action(self::RETENTION_HOOK,[self::class,'retention']);
+        add_action('woocommerce_order_status_changed',[self::class,'orderStatusChanged'],20,4);
         add_action(self::HEALTH_HOOK,[self::class,'checkHealth']);
         add_action(self::INTELLIGENCE_HOOK,[self::class,'publishIntelligence']);
         add_action(self::CONTROL_EXPORT_HOOK,[self::class,'exportControlProjection']);
@@ -58,7 +71,26 @@ final class Runtime
         new \Bakata\Core\WhatsApp\CloudApi($config, new \Bakata\Core\WhatsApp\WpHttpTransport()),
         new \Bakata\Core\WhatsApp\MediaProcessor($config, new \Bakata\Core\WhatsApp\DisabledMediaInterpreter())
     );
-        return new InboundProcessor($store,$config,$policy,$commerceAgent,$mediaIngestor,new Satisfaction($store));
+        return new InboundProcessor($store,$config,$policy,$commerceAgent,$mediaIngestor,new Satisfaction($store),self::workflows($store,$config,$policy));
+    }
+
+    public static function workflows(Store $store,Config $config,Policy $policy): WorkflowEngine
+    { return new WorkflowEngine($store,$policy,$config,$store->clock,new WpWorkflowNotifier()); }
+
+    /** Starts order automations for customers who already have a chat. An order change must never fail because of this. */
+    public static function orderStatusChanged(mixed $orderId,mixed $from,mixed $to,mixed $order=null): void
+    {
+        try{
+            [$store,$config]=self::services();
+            if((new WorkflowStore($store))->active('trigger.order')===[])return;
+            $order=is_object($order)?$order:wc_get_order((int)$orderId);
+            $phone=$order?Phone::normalize((string)$order->get_billing_phone()):null;
+            $contact=$phone===null?null:$store->contactByPhone($phone);
+            if($contact===null)return;
+            self::workflows($store,$config,new Policy($store,$config,$store->clock))->onOrder((int)$contact['id'],(int)$orderId,sanitize_key((string)$to),(int)round((float)$order->get_total()*100));
+        }catch(\Throwable){
+            // Automations are optional: the store keeps working without them.
+        }
     }
 
     /** Cron entry point: one bounded worker pass. Live sending is only wired when every gate is open. */
@@ -73,7 +105,7 @@ final class Runtime
             $dispatcher=new Dispatcher($store,$policy,$config,$clock,new CloudSender(new CloudApi($config,new WpHttpTransport()),$config),
                 new CircuitBreaker($store,$config,$clock),new BudgetGuard($store,$config));
         }
-        $result=(new Worker($store,self::inboundProcessor($store,$config,$policy),$dispatcher,$clock))->run();
+        $result=(new Worker($store,self::inboundProcessor($store,$config,$policy),$dispatcher,$clock,self::workflows($store,$config,$policy)))->run();
         if(($result['inbox_failed']??0)>0||($result['errors']??[])!==[]||(($result['recovered']['ambiguous']??0)>0))do_action('bakata_bcc_worker_attention',$result);
         return $result;
     }

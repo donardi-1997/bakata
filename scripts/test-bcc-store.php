@@ -16,8 +16,8 @@ $clock=new FixedClock(1_700_000_000);
 $config=new Config([],static fn(string $name): ?string => $name==='HASH_KEY'?'unit-test-key':null);
 $migrator=new Migrator($db);
 check_store($migrator->version()===0,'fresh schema version');
-check_store($migrator->migrate()===1,'migration applies');
-check_store($migrator->migrate()===1,'migration idempotent');
+check_store($migrator->migrate()===\Bakata\Core\WhatsApp\Schema::VERSION,'migration applies');
+check_store($migrator->migrate()===\Bakata\Core\WhatsApp\Schema::VERSION,'migration idempotent');
 foreach (['contacts','conversations','messages','inbox','outbox','consents','suppression','templates','audit','order_events','attributions','carts','campaigns','counters','meta'] as $table) {
     check_store($db->one("SELECT name FROM sqlite_master WHERE type='table' AND name=?",['wp_bcc_'.$table])!==null,'table '.$table);
 }
