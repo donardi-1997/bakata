@@ -162,26 +162,35 @@ final class WorkflowAdmin
     public static function ajax(): void
     {
         Admin::beginAjax('bcc_workflow');
-        $store=Admin::store();$workflows=new WorkflowStore($store);$operation=self::post('operation');$id=absint(self::post('workflow_id'));$raw=self::post('graph');
+        $input=[];foreach(['operation','workflow_id','revision','graph','name','sample'] as $key)$input[$key]=self::post($key);
+        [$code,$data]=self::answer(Admin::store(),$input,Admin::actor());
+        $code===200?wp_send_json_success($data):wp_send_json_error($data,$code);
+    }
+
+    /** @param array<string,string> $input what the editor sent @return array{0:int,1:array} status code and body */
+    public static function answer(Store $store,array $input,string $actor): array
+    {
+        $workflows=new WorkflowStore($store);$operation=$input['operation'];$id=(int)$input['workflow_id'];$raw=$input['graph'];
         $graph=$raw!==''&&strlen($raw)<=self::MAX_GRAPH_BYTES?json_decode($raw,true,16):null;
-        if(in_array($operation,['check','test','save'],true)&&!is_array($graph))wp_send_json_error(['message'=>'No se pudo leer el dibujo. Recarga la página.'],400);
-        if($operation==='check')wp_send_json_success(['problems'=>WorkflowGraph::problems($graph),'outline'=>self::outline($graph)]);
+        if(in_array($operation,['check','test','save'],true)&&!is_array($graph))return [400,['message'=>'No se pudo leer el dibujo. Recarga la página.']];
+        if($operation==='check')return [200,['problems'=>WorkflowGraph::problems($graph),'outline'=>self::outline($graph)]];
         if($operation==='test'){
-            $sample=json_decode(self::post('sample'),true,4);
-            wp_send_json_success(['steps'=>Runtime::workflows($store,$store->config,new Policy($store,$store->config,$store->clock))->simulate($graph,is_array($sample)?$sample:[])]);
+            $sample=json_decode($input['sample'],true,4);
+            return [200,['steps'=>Runtime::workflows($store,$store->config,new Policy($store,$store->config,$store->clock))->simulate($graph,is_array($sample)?$sample:[])]];
         }
         $current=$workflows->find($id);
-        if($current===null)wp_send_json_error(['message'=>'Esta automatización ya no existe.'],410);
-        if($operation==='runs')wp_send_json_success(['runs'=>self::runs($store,$workflows->runs($id),$current['graph'])]);
+        if($current===null)return [410,['message'=>'Esta automatización ya no existe.']];
+        if($operation==='runs')return [200,['runs'=>self::runs($store,$workflows->runs($id),$current['graph'])]];
+        // Saving and turning on act on the drawing the operator sees. Pausing is always allowed: it only stops.
+        if(in_array($operation,['save','activate'],true)&&(int)$input['revision']!==$current['revision'])return [409,['message'=>'Otra persona guardó cambios en esta automatización. Recarga la página para verlos antes de seguir.']];
         if($operation==='save'){
-            if((int)self::post('revision')!==$current['revision'])wp_send_json_error(['message'=>'Otra persona guardó cambios en esta automatización. Recarga la página para verlos antes de seguir.'],409);
-            $workflows->save($id,self::post('name'),$graph,Admin::actor());$after=$workflows->find($id);
-            wp_send_json_success(self::state($after)+['turnedOff'=>$current['status']==='active'&&$after['status']!=='active']);
+            $workflows->save($id,$input['name'],$graph,$actor);$after=$workflows->find($id);
+            return [200,self::state($after)+['turnedOff'=>$current['status']==='active'&&$after['status']!=='active']];
         }
         if($operation==='activate'||$operation==='pause'){
-            $workflows->setActive($id,$operation==='activate',Admin::actor());wp_send_json_success(self::state($workflows->find($id)));
+            $workflows->setActive($id,$operation==='activate',$actor);return [200,self::state($workflows->find($id))];
         }
-        wp_send_json_error(['message'=>'Acción desconocida.'],400);
+        return [400,['message'=>'Acción desconocida.']];
     }
 
     /** @param list<array> $runs @return list<array> readable runs; ids and codes stay on the server */

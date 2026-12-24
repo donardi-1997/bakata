@@ -725,7 +725,7 @@
     if (dirty() && !(await save())) return;
     const wanted = !active;
     try {
-      adopt(await call(wanted ? 'activate' : 'pause', {}));
+      adopt(await call(wanted ? 'activate' : 'pause', { revision })); // the server refuses to turn on a drawing this screen does not show
       if (wanted && !active) { insist = true; selected = ''; mode = 'problems'; toast('Todavía no se puede activar: falta información.'); } else toast(active ? 'Automatización activa. Empieza a trabajar desde ahora.' : 'Automatización en pausa. Se cancelaron sus ejecuciones pendientes.');
       draw();
       if (mode === 'problems') drawPanel();

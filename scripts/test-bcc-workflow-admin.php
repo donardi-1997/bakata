@@ -36,6 +36,16 @@ wa(str_contains($html,'<ol class="bk-wf-text">')&&str_contains($html,'Responde: 
 wa(!WorkflowAdmin::editing()===false,'the page knows the editor is open');$view('nueva');wa(!WorkflowAdmin::editing(),'and that the recipe list is not the editor');
 wa(str_contains($view('999'),'bk-wf-list'),'an unknown automation falls back to the list');
 
+// Turning on or saving needs the version the operator is looking at: nobody activates a drawing that someone else just changed.
+$ask=static fn(string $operation,int $id,int $revision,array $graph=[]):array=>WorkflowAdmin::answer($store,['operation'=>$operation,'workflow_id'=>(string)$id,'revision'=>(string)$revision,'graph'=>(string)json_encode($graph),'name'=>'Reclamos','sample'=>''],'t');
+$shared=$workflows->save(null,'Reclamos',$recipes['reclamo']['graph'],'t');$seen=$workflows->find($shared)['revision'];
+[$code,$body]=$ask('save',$shared,$seen,$recipes['horario']['graph']);wa($code===200&&$body['revision']===$seen+1&&$body['status']==='inactive','the first person saves another reply');
+[$code,$body]=$ask('activate',$shared,$seen);wa($code===409&&str_contains($body['message'],'Otra persona')&&$workflows->find($shared)['status']==='inactive','the second person, still on the old drawing, cannot turn it on');
+[$code]=$ask('save',$shared,$seen,$recipes['reclamo']['graph']);wa($code===409&&$workflows->find($shared)['graph']===$recipes['horario']['graph'],'nor overwrite what was saved');
+[$code,$body]=$ask('activate',$shared,$seen+1);wa($code===200&&$body['status']==='active','with the current drawing it is turned on');
+[$code,$body]=$ask('pause',$shared,$seen);wa($code===200&&$body['status']==='inactive','stopping never waits for a reload');
+wa($ask('save',$shared,$seen+1)[0]===200&&$ask('runs',99999,1)[0]===410&&$ask('otra',$shared,1)[0]===400,'other answers keep their codes');
+
 // Branches are indented under their condition, in reading order.
 $outline=WorkflowAdmin::outline($recipes['seguimiento']['graph']);
 wa(substr_count($outline,'<li')===5&&str_contains($outline,'<strong>Sí:</strong> Responde')&&str_contains($outline,'<strong>No:</strong> Agrega la etiqueta')&&substr_count($outline,'is-depth-1')===2,'the outline names both branches');
