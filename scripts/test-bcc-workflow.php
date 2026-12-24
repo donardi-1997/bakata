@@ -9,27 +9,27 @@ use Bakata\Core\WhatsApp\{Agent,AgentProvider,BudgetGuard,CircuitBreaker,Config,
 function wf(bool $ok,string $label):void{if(!$ok){fwrite(STDERR,"BCC workflow: $label\n");exit(1);}}
 final class FakeNotifier implements WorkflowNotifier
 {
-    public array $sent=[];
-    public function notify(int $userId,string $subject,string $body,int $conversationId=0): bool { $this->sent[]=compact('userId','subject','body','conversationId');return true; }
+    public array $sent=[];public bool $works=true;
+    public function notify(int $userId,string $subject,string $body,int $conversationId=0): bool { if($this->works)$this->sent[]=compact('userId','subject','body','conversationId');return $this->works; }
 }
 final class EchoAgent implements AgentProvider
 {
     public int $calls=0;
     public function answer(array $context,string $input,array $facts): array { $this->calls++;return ['text'=>'IA: '.$input]; }
 }
-/** Lets someone else act right after the worker has picked a run, to reproduce a race for real. */
+/** Lets something happen right after the worker has picked a run, or right before it queues a message, to reproduce races and faults for real. */
 final class RacingDb implements Db
 {
-    public ?Closure $meanwhile=null;
+    public ?Closure $meanwhile=null;public ?Closure $beforeQueue=null;public ?Closure $afterUndo=null;
     public function __construct(private Db $db) {}
     public function table(string $name): string { return $this->db->table($name); }
     public function driver(): string { return $this->db->driver(); }
     public function exec(string $sql,array $params=[]): int { return $this->db->exec($sql,$params); }
     public function all(string $sql,array $params=[]): array { return $this->db->all($sql,$params); }
     public function one(string $sql,array $params=[]): ?array { $row=$this->db->one($sql,$params);if($this->meanwhile!==null&&str_contains($sql,'ORDER BY resume_at')){[$act,$this->meanwhile]=[$this->meanwhile,null];$act();}return $row; }
-    public function insert(string $table,array $row,bool $ignore=false): int { return $this->db->insert($table,$row,$ignore); }
+    public function insert(string $table,array $row,bool $ignore=false): int { if($table==='outbox'&&$this->beforeQueue!==null)($this->beforeQueue)();return $this->db->insert($table,$row,$ignore); }
     public function update(string $table,array $set,array $where): int { return $this->db->update($table,$set,$where); }
-    public function transaction(callable $fn): mixed { return $this->db->transaction($fn); }
+    public function transaction(callable $fn): mixed { try{return $this->db->transaction($fn);}catch(Throwable $e){if($this->afterUndo!==null){[$act,$this->afterUndo]=[$this->afterUndo,null];$act();}throw $e;} }
 }
 /** Shorthand: steps as id=>[type,config], edges as 'from>to' or 'from:out>to'. */
 function g(array $steps,array $edges): array
@@ -197,8 +197,22 @@ wf(count(rows($e,'outbox','source=?',['agent']))===15&&rows($e,'conversations')[
 // The hand-off lasts until a person gives the chat back, not until the ten minutes pass; closing the chat each time is no way around it.
 $e=env();$id=flow($e,g(['a'=>$any,'b'=>$reply('Respuesta automática')],['a>b']));for($i=0;$i<LoopGuard::MAX+1;$i++)says($e,"robot $i");
 $e['clock']->advance(3600);says($e,'robot otra vez');$chat=(int)rows($e,'conversations')[0]['id'];wf(count(sentTexts($e))===15,'an hour later the chat still belongs to a person');
-$e['store']->setMode($chat,'ai',null,'wp:1');says($e,'hola');wf(count(sentTexts($e))===16,'and automations return with the AI');
-foreach(['human','paused'] as $mode){$e['store']->setMode($chat,$mode,1,'wp:1');says($e,'sigo aquí');}wf(count(sentTexts($e))===16,'a message starts nothing while a person attends or the chat is paused');
+$tagged=flow($e,g(['a'=>['trigger.tag',['tag'=>'vip']],'b'=>$reply('Por etiqueta')],['a>b']));$who=(int)rows($e,'contacts')[0]['id'];$e['engine']->onTag($who,'vip');$e['worker']->run();
+wf(count(sentTexts($e))===15,'and nothing else automatic answers in it either');
+$e['store']->setMode($chat,'human',1,'wp:1');$e['clock']->advance(5);$e['engine']->onTag($who,'vip');$e['worker']->run();wf(count(sentTexts($e))===16,'until a person takes it: then what they start themselves works again');
+$e['store']->setMode($chat,'ai',null,'wp:1');says($e,'hola');wf(count(sentTexts($e))===17,'and automations return with the AI');
+// A run that was already waiting when the chat was handed over stays quiet too.
+$e=env();flow($e,g(['a'=>['trigger.message',['words'=>'cotizar']],'w'=>['logic.wait',['amount'=>30,'unit'=>'minutes','stop_on_reply'=>false]],'b'=>$reply('Seguimiento')],['a>w','w>b']));says($e,'quiero cotizar');
+flow($e,g(['a'=>['trigger.message',['words'=>'robot']],'b'=>$reply('Respuesta automática')],['a>b']));for($i=0;$i<LoopGuard::MAX+1;$i++)says($e,"robot $i");
+$e['clock']->advance(3600);$e['worker']->run();wf(count(sentTexts($e))===15&&!in_array('Seguimiento',sentTexts($e),true),'an old wait does not answer in a chat that was handed over');
+
+// While a person attends, what is held back is the answer to the customer, not the internal work.
+$talk=g(['a'=>$any,'b'=>$reply('Hola, soy automática'),'t'=>['action.tag',['operation'=>'add','tag'=>'escribio']]],['a>b','b>t']);
+foreach(['human'=>['done','person_attending',true],'paused'=>['cancelled','chat_paused',false]] as $mode=>[$status,$why,$works]){
+    $e=env();says($e,'hola');$e['store']->setMode((int)rows($e,'conversations')[0]['id'],$mode,1,'wp:1');$id=flow($e,$talk);says($e,'sigo aquí');$last=runs($e,$id)[0];
+    wf(sentTexts($e)===[]&&$last['status']===$status&&in_array($why,array_column($last['log'],'result'),true)&&str_contains((string)rows($e,'contacts')[0]['tags'],'escribio')===$works,"with a chat in $mode mode: ".json_encode($last['log']));
+}
+$e=env();flow($e,g(['a'=>$any,'m'=>['action.mode',['mode'=>'human']],'b'=>$reply('Ya te atiende una persona')],['a>m','m>b']));says($e,'hola');wf(sentTexts($e)===['Ya te atiende una persona'],'an automation may still say that it handed the chat over');
 $e=env();flow($e,g(['a'=>$any,'b'=>$reply('Respuesta automática'),'c'=>['action.close',[]]],['a>b','b>c']));for($i=0;$i<LoopGuard::MAX+3;$i++)says($e,"robot $i");
 wf(count(sentTexts($e))===15,'the limit is per customer, also when every answer closes the chat: '.count(sentTexts($e)));
 $e=env();flow($e,g(['a'=>['trigger.tag',['tag'=>'vip']],'b'=>$reply('Seguimiento')],['a>b']));says($e,'hola');$e['store']->setMode((int)rows($e,'conversations')[0]['id'],'paused',null,'wp:1');
@@ -248,6 +262,10 @@ wf(count($e['notifier']->sent)===1&&runs($e,$id)[0]['status']==='cancelled','one
 $e=env();flow($e,g(['a'=>['trigger.waiting',['minutes'=>5]],'r'=>$reply('Ya te atendemos')],['a>r']));flow($e,g(['a'=>['trigger.waiting',['minutes'=>5]],'n'=>['action.notify',['user'=>1,'text'=>'Espera']]],['a>n']));
 says($e,'hola');$e['clock']->advance(400);$e['engine']->tick();wf(sentTexts($e)===['Ya te atendemos']&&count($e['notifier']->sent)===1,'the answer of one automation does not silence the notice of another');
 
+$e=env();$id=flow($e,g(['a'=>['trigger.waiting',['minutes'=>5]],'t'=>['action.tag',['operation'=>'add','tag'=>'espera']],'w'=>['logic.wait',['amount'=>10,'unit'=>'minutes','stop_on_reply'=>false]],'n'=>['action.notify',['user'=>1,'text'=>'Sigue esperando']]],['a>t','t>w','w>n']));
+says($e,'hola');$e['clock']->advance(400);$e['engine']->tick();$e['store']->addMessage(rows($e,'conversations')[0],'out','text','Ya te ayudo','human',null,null,null,'sent');$e['clock']->advance(700);$e['engine']->tick();
+wf($e['notifier']->sent===[]&&runs($e,$id)[0]['status']==='cancelled','it also looks again after its own waits');
+
 // Attended means this very message, not "around that second": one that arrives together with the notice gets its own.
 $e=env();$id=flow($e,g(['a'=>['trigger.waiting',['minutes'=>5]],'n'=>['action.notify',['user'=>1,'text'=>'Espera']]],['a>n']));
 $c=$e['store']->contact('CO.same',null,'Ana');$chat=$e['store']->conversation((int)$c['id']);$e['store']->addMessage($chat,'in','text','primero','customer','s1',null,null,'received');
@@ -264,10 +282,26 @@ $worker=new Worker($e['store'],$e['inbound'],new Dispatcher($e['store'],$e['poli
 $e['db']->exec('DROP TABLE '.$e['db']->table('workflow_runs'));$pass=$worker->run();$again=(new Worker($e['store'],$e['inbound'],null,$e['clock'],$e['engine']))->run();
 wf($pass['outbox']!==$again['outbox']&&count($pass['errors'])===1&&str_starts_with($pass['errors'][0],'workflows:'),'the queue is attended even if the automations fail: '.json_encode($pass));
 
+// 12h. A passing fault gets another chance, a lasting one ends the run, and neither leaves half a message behind.
+$one=g(['a'=>$any,'b'=>$reply('Una')],['a>b']);$e=env();$id=flow($e,$one);$left=1;$e['db']->beforeQueue=static function()use(&$left):void{if($left-->0)throw new RuntimeException('deadlock');};
+says($e,'hola');wf(sentTexts($e)===[]&&rows($e,'outbox')===[]&&runs($e,$id)[0]['status']==='waiting','a fault undoes the step and waits');$e['clock']->advance(61);$e['worker']->run();wf(sentTexts($e)===['Una']&&runs($e,$id)[0]['status']==='done','and the next try answers once');
+$e=env();$id=flow($e,$one);$e['db']->beforeQueue=static function():void{throw new RuntimeException('broken');};says($e,'hola');for($i=0;$i<4;$i++){$e['clock']->advance(61);$e['worker']->run();}
+wf(runs($e,$id)[0]['status']==='failed'&&rows($e,'outbox')===[]&&count(rows($e,'audit','action=?',['workflow.error']))===3,'three faults end it');
+// The erasure belongs to another connection: undoing the step does not bring the run back.
+$e=env();$id=flow($e,$one);$erase=static function()use($e):void{$e['db']->beforeQueue=null;$e['db']->exec('DELETE FROM '.$e['db']->table('workflow_runs'));};$e['db']->beforeQueue=$erase;$e['db']->afterUndo=$erase;
+says($e,'hola');wf(rows($e,'outbox')===[]&&sentTexts($e)===[],'a customer erased while the step was running leaves no message behind');
+
+// 12i. Losing the turn stops between steps, a notice that could not leave does not stop the rest, and a text that grew too long is not queued.
+$e=env();says($e,'hola');flow($e,g(['a'=>['trigger.tag',['tag'=>'ya']]]+array_combine(['x','y'],[['action.tag',['operation'=>'add','tag'=>'uno']],['action.tag',['operation'=>'add','tag'=>'dos']]]),['a>x','x>y']));$e['engine']->onTag((int)rows($e,'contacts')[0]['id'],'ya');
+$turns=0;$e['engine']->tick(5,null,static function()use(&$turns):bool{return ++$turns<=1;});wf(rows($e,'contacts')[0]['tags']==='uno','without the lease the next step waits: '.rows($e,'contacts')[0]['tags']);$e['engine']->tick();wf(rows($e,'contacts')[0]['tags']==='uno,dos','and the next pass goes on');
+$e=env();$e['notifier']->works=false;$id=flow($e,g(['a'=>$any,'n'=>['action.notify',['user'=>1,'text'=>'x']],'t'=>['action.tag',['operation'=>'add','tag'=>'sigue']]],['a>n','n>t']));says($e,'hola');
+wf(rows($e,'contacts')[0]['tags']==='sigue'&&in_array('notice_not_sent',array_column(runs($e,$id)[0]['log'],'result'),true),'a notice that fails is recorded and the run goes on');
+$e=env();$id=flow($e,g(['a'=>$any,'b'=>$reply(str_repeat('a',4085).' {{nombre}}')],['a>b']));says($e,'hola');wf(sentTexts($e)===[]&&end(runs($e,$id)[0]['log'])['result']==='text_too_long','a text that grows past the limit is not queued');
+
 // 13. The simulation explains every step and touches nothing.
 $e=env();says($e,'hola');$before=snapshot($e);
-$steps=$e['engine']->simulate(g(['a'=>['trigger.message',['words'=>'precio']],'c'=>['logic.if',['check'=>'has_tag','value'=>'vip']],'w'=>['logic.wait',['amount'=>1,'unit'=>'days']],'b'=>$reply('Hola {{primer_nombre}}, te cuento.'),'x'=>['action.close',[]]],['a>c','c:yes>w','w>b','c:no>x']),['text'=>'¿Qué precio tiene?','name'=>'Laura Méndez','tags'=>'vip']);
-wf(array_column($steps,'node')===['a','c','w','b']&&$steps[1]['out']==='yes'&&str_contains($steps[2]['detail'],'1 día')&&str_contains($steps[3]['detail'],'Hola Laura, te cuento.'),'simulated path: '.json_encode($steps,JSON_UNESCAPED_UNICODE));
+$steps=$e['engine']->simulate(g(['a'=>['trigger.message',['words'=>'precio']],'c'=>['logic.if',['check'=>'has_tag','value'=>'vip']],'w'=>['logic.wait',['amount'=>1,'unit'=>'hours']],'b'=>$reply('Hola {{primer_nombre}}, te cuento.'),'x'=>['action.close',[]]],['a>c','c:yes>w','w>b','c:no>x']),['text'=>'¿Qué precio tiene?','name'=>'Laura Méndez','tags'=>'vip']);
+wf(array_column($steps,'node')===['a','c','w','b']&&$steps[1]['out']==='yes'&&str_contains($steps[2]['detail'],'1 hora')&&str_contains($steps[3]['detail'],'Hola Laura, te cuento.'),'simulated path: '.json_encode($steps,JSON_UNESCAPED_UNICODE));
 $no=$e['engine']->simulate(g(['a'=>['trigger.message',['words'=>'precio']],'b'=>$reply()],['a>b']),['text'=>'buenas']);
 wf(count($no)===1&&$no[0]['status']==='stop','a message that does not match stops at the trigger');
 wf($e['engine']->simulate(g(['a'=>$any,'b'=>$reply('Hola {{primer_nombre}}, bienvenido. {{primer_nombre}}')],['a>b']),['text'=>'x','name'=>''])[1]['detail']==='Respondería: «Hola, bienvenido.»','an unknown name leaves clean text');
@@ -275,6 +309,12 @@ wf(snapshot($e)===$before,'the simulation changes nothing');
 
 $order=g(['a'=>['trigger.order',['status'=>'completed']],'x'=>['action.close',[]]],['a>x']);
 wf($e['engine']->simulate($order,['order_status'=>'processing'])[0]['status']==='stop'&&count($e['engine']->simulate($order,['order_status'=>'completed']))===2&&count($e['engine']->simulate($order,[]))===2,'a sample order in another state does not start');
+
+// It also says when the answer would not leave.
+$late=g(['a'=>$any,'w'=>['logic.wait',['amount'=>25,'unit'=>'hours']],'b'=>$reply('Tarde'),'t'=>['action.tag',['operation'=>'add','tag'=>'x']]],['a>w','w>b','b>t']);$steps=$e['engine']->simulate($late,['text'=>'hola']);
+wf(count($steps)===3&&end($steps)['status']==='stop'&&str_contains(end($steps)['detail'],'24 horas'),'an answer after the 24 hours stops the path, as in a real run');
+$steps=$e['engine']->simulate($talk,['text'=>'hola','mode'=>'human']);wf(count($steps)===3&&str_contains($steps[1]['detail'],'una persona atiende'),'with a person attending it does not answer and goes on');
+$steps=$e['engine']->simulate($talk,['text'=>'hola','mode'=>'paused']);wf(end($steps)['status']==='stop','a paused chat stops it');
 
 // What an earlier step changes counts for the next one, as in a real run.
 $branch=g(['a'=>$any,'t'=>['action.tag',['operation'=>'add','tag'=>'vip']],'m'=>['action.mode',['mode'=>'human']],'c'=>['logic.if',['check'=>'has_tag','value'=>'vip']],'d'=>['logic.if',['check'=>'mode_is','value'=>'human']],'y'=>$reply('Camino real')],['a>t','t>m','m>c','c:yes>d','d:yes>y']);

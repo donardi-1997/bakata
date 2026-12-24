@@ -143,7 +143,7 @@ final class Presenter
     public static function runResult(string $code): string
     {
         return ['started'=>'Empezó','yes'=>'Siguió por «Sí»','no'=>'Siguió por «No»','waited'=>'Empezó la espera','queued'=>'Mensaje en cola','tag_added'=>'Etiqueta agregada','tag_removed'=>'Etiqueta quitada','mode_human'=>'Pasó a una persona',
-            'mode_ai'=>'Pasó a la IA','mode_paused'=>'Chat pausado','closed'=>'Chat cerrado','notified'=>'Aviso enviado','customer_replied'=>'El cliente escribió y se canceló la espera','paused'=>'Se pausó la automatización','deleted'=>'Se eliminó la automatización',
+            'mode_ai'=>'Pasó a la IA','mode_paused'=>'Chat pausado','closed'=>'Chat cerrado','notified'=>'Aviso enviado','already_answered'=>'Se canceló: una persona ya lo atendió','person_attending'=>'No respondió: una persona atiende el chat','chat_paused'=>'Se detuvo: el chat está en pausa','text_too_long'=>'El mensaje superó los 4.096 caracteres que acepta WhatsApp','customer_replied'=>'El cliente escribió y se canceló la espera','paused'=>'Se pausó la automatización','deleted'=>'Se eliminó la automatización',
             'step_removed'=>'El paso ya no existe porque se editó la automatización','loop_stopped'=>'Se detuvo: demasiadas respuestas automáticas seguidas, el chat pasó a una persona','template_not_approved'=>'Meta no tiene aprobada la plantilla','template_not_allowed'=>'La plantilla no está permitida en Plantillas',
             'no_conversation'=>'El cliente no tiene un chat abierto','notice_not_sent'=>'No se pudo enviar el correo','empty_text'=>'El mensaje quedó vacío'][$code]??(self::reason($code)!==''?'No se envió: '.self::reason($code):'Error interno');
     }

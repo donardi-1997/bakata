@@ -524,6 +524,7 @@ final class Store
         if (!in_array($mode, ['ai', 'human', 'paused'], true)) {
             throw new \InvalidArgumentException('Invalid conversation mode.');
         }
+        $this->resetCounter('loop:' . $conversationId); // whoever changes it takes over from the loop guard
         $this->db->update('conversations', ['mode' => $mode, 'assigned_to' => $assignee, 'updated_at' => $this->now()], ['id' => $conversationId]);
         $this->audit($actor, 'conversation.mode', 'conversation', (string) $conversationId, ['mode' => $mode, 'assigned_to' => $assignee]);
     }

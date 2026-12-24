@@ -133,9 +133,14 @@ final class LoopGuard
         return (int)($row['n']??0)>=self::MAX;
     }
 
+    /** From the hand-off until someone changes who attends the chat, nothing automatic answers in it. */
+    public static function held(Store $store,array $conversation): bool
+    { return $store->counter('loop:'.(int)$conversation['id'])>0; }
+
     public static function handOff(Store $store,int $conversationId): void
     {
         $store->setMode($conversationId,'human',null,'system:loop_guard');
+        $store->bump('loop:'.$conversationId,90*86400);
         $store->audit('system:loop_guard','automation.loop_stopped','conversation',(string)$conversationId);
     }
 }
