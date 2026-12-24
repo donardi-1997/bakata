@@ -481,15 +481,16 @@ final class WorkflowEngine
 
     /**
      * Runs inside the worker pass, right after the message is stored. True when an automation queued an answer to it.
-     * Every message ends the waits it was meant to end, but not the one it started itself when it is retried.
+     * Every message ends the waits that were there when it arrived; gone over again, it does not touch what began after it.
      * Only an ordinary one ($starts) starts automations.
      */
     public function onMessage(array $conversation,array $contact,int $messageId,string $text,bool $starts=true): bool
     {
         if($this->config->killSwitch())return false;
         $conversationId=(int)$conversation['id'];$contactId=(int)$contact['id'];$event='message:'.$messageId;
+        $arrived=(int)($this->store->db->one('SELECT created_at FROM '.$this->t('messages').' WHERE id=?',[$messageId])['created_at']??$this->clock->now());
         foreach($this->store->db->all('SELECT * FROM '.$this->t('workflow_runs').' WHERE contact_id=? AND conversation_id=? AND status=?',[$contactId,$conversationId,'waiting']) as $run)
-            if(($held=Store::decode((string)$run['context']))&&($held['stop_on_reply']??false)===true&&(int)($held['message_id']??0)!==$messageId)$this->flows->finish($run,'cancelled','customer_replied');
+            if(($held=Store::decode((string)$run['context']))&&($held['stop_on_reply']??false)===true&&(isset($held['message_id'])?(int)$held['message_id']<$messageId:(int)$run['created_at']<=$arrived))$this->flows->finish($run,'cancelled','customer_replied');
         $first=(int)($this->store->db->one('SELECT COUNT(*) n FROM '.$this->t('messages').' WHERE conversation_id=? AND direction=?',[$conversationId,'in'])['n']??0)===1;
         foreach($starts?[...$this->flows->active('trigger.message'),...($first?$this->flows->active('trigger.conversation'):[])]:[] as $workflow){
             $config=WorkflowGraph::trigger($workflow['graph'])['config'];
@@ -581,7 +582,8 @@ final class WorkflowEngine
     private function run(array $run,?\Closure $goOn=null): string
     {
         for($i=0;$i<=WorkflowGraph::MAX_NODES;$i++){
-            if($i>0&&($turn=$goOn??$this->goOn)!==null&&!$turn())return 'running'; // the next pass goes on from here
+            // The first step of a run taken by tick() was already checked there; one that starts with a message is checked here.
+            if(($i>0||$goOn===null)&&($turn=$goOn??$this->goOn)!==null&&!$turn())return 'running'; // the next pass goes on from here
             try{[$status,$run,$notice]=$this->store->db->transaction(fn():array=>$this->step($run));}
             catch(RunLost){return 'lost';}
             catch(\Throwable $e){

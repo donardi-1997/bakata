@@ -45,7 +45,7 @@ final class Runtime
     }
 
     /** Wires the inbound pipeline once; shared by the REST webhook and the queue worker. */
-    public static function inboundProcessor(Store $store,Config $config,Policy $policy): InboundProcessor
+    public static function inboundProcessor(Store $store,Config $config,Policy $policy,?WorkflowEngine $workflows=null): InboundProcessor
     {
     $commerceAgent = new \Bakata\Core\WhatsApp\Agent(
         new \Bakata\Core\WhatsApp\CommerceAgent(
@@ -71,7 +71,14 @@ final class Runtime
         new \Bakata\Core\WhatsApp\CloudApi($config, new \Bakata\Core\WhatsApp\WpHttpTransport()),
         new \Bakata\Core\WhatsApp\MediaProcessor($config, new \Bakata\Core\WhatsApp\DisabledMediaInterpreter())
     );
-        return new InboundProcessor($store,$config,$policy,$commerceAgent,$mediaIngestor,new Satisfaction($store),self::workflows($store,$config,$policy));
+        return new InboundProcessor($store,$config,$policy,$commerceAgent,$mediaIngestor,new Satisfaction($store),$workflows??self::workflows($store,$config,$policy));
+    }
+
+    /** The worker and what a customer's message starts share one engine, so both keep to the same turn and lease. */
+    public static function worker(Store $store,Config $config,Policy $policy,Clock $clock,?Dispatcher $dispatcher=null,?WorkflowEngine $workflows=null): Worker
+    {
+        $workflows??=self::workflows($store,$config,$policy);
+        return new Worker($store,self::inboundProcessor($store,$config,$policy,$workflows),$dispatcher,$clock,$workflows);
     }
 
     public static function workflows(Store $store,Config $config,Policy $policy): WorkflowEngine
@@ -105,7 +112,7 @@ final class Runtime
             $dispatcher=new Dispatcher($store,$policy,$config,$clock,new CloudSender(new CloudApi($config,new WpHttpTransport()),$config),
                 new CircuitBreaker($store,$config,$clock),new BudgetGuard($store,$config));
         }
-        $result=(new Worker($store,self::inboundProcessor($store,$config,$policy),$dispatcher,$clock,self::workflows($store,$config,$policy)))->run();
+        $result=self::worker($store,$config,$policy,$clock,$dispatcher)->run();
         if(($result['inbox_failed']??0)>0||($result['errors']??[])!==[]||(($result['recovered']['ambiguous']??0)>0))do_action('bakata_bcc_worker_attention',$result);
         return $result;
     }

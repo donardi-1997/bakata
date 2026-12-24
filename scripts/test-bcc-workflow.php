@@ -4,7 +4,7 @@ declare(strict_types=1);
 $d=__DIR__.'/../wp-content/plugins/bakata-core/';
 preg_match_all('#src/WhatsApp/([A-Za-z]+)\.php#',(string)file_get_contents($d.'bakata-core.php'),$files);
 foreach($files[1] as $file)require_once $d."src/WhatsApp/$file.php";
-use Bakata\Core\WhatsApp\{Agent,AgentProvider,BudgetGuard,CircuitBreaker,Config,Db,Dispatcher,FixedClock,InboundProcessor,LoopGuard,Migrator,PdoDb,Policy,Privacy,Schema,Sender,SendResult,Store,Tags,Worker,WorkflowCatalog,WorkflowEngine,WorkflowGraph,WorkflowNotifier,WorkflowStore};
+use Bakata\Core\WhatsApp\{Agent,AgentProvider,BudgetGuard,CircuitBreaker,Config,Db,Dispatcher,FixedClock,InboundProcessor,LoopGuard,Migrator,PdoDb,Policy,Privacy,Runtime,Schema,Sender,SendResult,Store,Tags,Worker,WorkflowCatalog,WorkflowEngine,WorkflowGraph,WorkflowNotifier,WorkflowStore};
 
 function wf(bool $ok,string $label):void{if(!$ok){fwrite(STDERR,"BCC workflow: $label\n");exit(1);}}
 final class FakeNotifier implements WorkflowNotifier
@@ -258,6 +258,13 @@ foreach(['after answering','before answering','after answering, turned off since
 $e=env();$id=flow($e,g(['a'=>$any,'w'=>['logic.wait',['amount'=>10,'unit'=>'minutes','stop_on_reply'=>true]],'b'=>$reply('Seguimiento')],['a>w','w>b']));says($e,'hola');
 $e['db']->exec('UPDATE '.$e['db']->table('inbox').' SET status=?',['pending']);$e['worker']->run();$e['clock']->advance(700);$e['worker']->run();wf(sentTexts($e)===['Seguimiento'],'a retried message does not cancel the wait it started');
 
+// Going over an older message again cancels nothing that began after it; a later one still does.
+$again=static function(array $e):void{$e['db']->exec('UPDATE '.$e['db']->table('inbox').' SET status=? WHERE id=(SELECT id FROM (SELECT MIN(id) id FROM '.$e['db']->table('inbox').') f)',['pending']);$e['worker']->run();};
+$hold=['logic.wait',['amount'=>10,'unit'=>'minutes','stop_on_reply'=>true]];$e=env();$id=flow($e,g(['a'=>['trigger.message',['words'=>'cotizar']],'w'=>$hold,'b'=>$reply('Seguimiento')],['a>w','w>b']));says($e,'hola');$e['clock']->advance(5);says($e,'quiero cotizar');$again($e);
+wf(runs($e,$id)[0]['status']==='waiting','an older message gone over again leaves the later wait alone');says($e,'¿siguen ahí?');wf(runs($e,$id)[0]['status']==='cancelled','a later one ends it');
+$e=env();says($e,'hola');$e['clock']->advance(5);$id=flow($e,g(['a'=>['trigger.tag',['tag'=>'vip']],'w'=>$hold,'b'=>$reply('Seguimiento')],['a>w','w>b']));$e['engine']->onTag((int)rows($e,'contacts')[0]['id'],'vip');$e['engine']->tick();$again($e);
+wf(runs($e,$id)[0]['status']==='waiting','also when the wait began with a tag');$e['clock']->advance(5);says($e,'sigo aquí');wf(runs($e,$id)[0]['status']==='cancelled','and a later message ends that one too');
+
 // 12d. STOP also ends a wait that the customer's reply was meant to end.
 $e=env();$id=flow($e,g(['a'=>$any,'w'=>['logic.wait',['amount'=>10,'unit'=>'minutes','stop_on_reply'=>true]],'c'=>['action.close',[]]],['a>w','w>c']));says($e,'hola');says($e,'STOP');$e['clock']->advance(700);$e['engine']->tick();
 wf(runs($e,$id)[0]['status']==='cancelled'&&count(runs($e,$id))===1&&rows($e,'conversations')[0]['status']==='open','after STOP the waiting run neither closes the chat nor starts again');
@@ -321,7 +328,10 @@ says($e,'hola');wf(rows($e,'outbox')===[]&&sentTexts($e)===[],'a customer erased
 // 12i. Losing the turn stops between steps, a notice that could not leave does not stop the rest, and a text that grew too long is not queued.
 $e=env();says($e,'hola');flow($e,g(['a'=>['trigger.tag',['tag'=>'ya']]]+array_combine(['x','y'],[['action.tag',['operation'=>'add','tag'=>'uno']],['action.tag',['operation'=>'add','tag'=>'dos']]]),['a>x','x>y']));$e['engine']->onTag((int)rows($e,'contacts')[0]['id'],'ya');
 $turns=0;$e['engine']->tick(5,null,static function()use(&$turns):bool{return ++$turns<=1;});wf(rows($e,'contacts')[0]['tags']==='uno','without the lease the next step waits: '.rows($e,'contacts')[0]['tags']);$e['engine']->tick();wf(rows($e,'contacts')[0]['tags']==='uno,dos','and the next pass goes on');
-// The same turn applies to what a message starts: the rest waits for the next pass and the AI does not answer for it.
+// The same turn applies to what a message starts, with the worker put together as in production: the rest waits for the next pass.
+$e=env();$e['notifier']->slow=static fn()=>$e['clock']->advance(3600);flow($e,g(['a'=>$any,'n'=>['action.notify',['user'=>1,'text'=>'x']],'b'=>$reply('Hola')],['a>n','n>b']));
+$e['worker']=Runtime::worker($e['store'],$e['config'],$e['policy'],$e['clock'],null,$e['engine']);says($e,'hola');wf(count($e['notifier']->sent)===1&&sentTexts($e)===[],'the production worker and its messages share one engine');
+// And the AI does not answer for it.
 $e=env(['auto_reply'=>true]);$e['notifier']->slow=static fn()=>$e['clock']->advance(3600);$id=flow($e,g(['a'=>$any,'n'=>['action.notify',['user'=>1,'text'=>'x']],'b'=>$reply('Hola')],['a>n','n>b']));says($e,'hola');
 wf(sentTexts($e)===[]&&runs($e,$id)[0]['status']==='running'&&$e['ai']->calls===0,'a slow notice does not take the whole pass');$e['notifier']->slow=null;$e['worker']->run();wf(sentTexts($e)===['Hola'],'and the answer leaves in the next one');
 $e=env();$e['notifier']->works=false;$id=flow($e,g(['a'=>$any,'n'=>['action.notify',['user'=>1,'text'=>'x']],'t'=>['action.tag',['operation'=>'add','tag'=>'sigue']]],['a>n','n>t']));says($e,'hola');
