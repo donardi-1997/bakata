@@ -60,9 +60,11 @@ final class Config
         'ai_cache_ttl' => 0,
         'ai_input_price_micros_per_mtok' => 60000,
         'ai_output_price_micros_per_mtok' => 240000,
+        // 0 = no cap: messages are not limited by the store, only an amount the operator chooses stops them.
         'monthly_budget_minor' => 0,
-        'daily_message_cap' => 200,
-        'marketing_per_contact_days' => 7,
+        'daily_message_cap' => 0,
+        // Ley 2300 de 2023 (arts. 3 and 5): at most one advertising contact per customer and day.
+        'marketing_per_contact_days' => 1,
         'retention_days' => 180,
         // Estimated per-message prices in COP minor units; replace with Meta's rate card for Colombia.
         'price_marketing_minor' => 0,
@@ -105,7 +107,21 @@ final class Config
         $stored = function_exists('get_option') ? get_option(self::OPTION, []) : [];
         $kill = (defined('BAKATA_BCC_KILL_SWITCH') && constant('BAKATA_BCC_KILL_SWITCH') === true)
             || (function_exists('get_option') && get_option(self::KILL_OPTION, '0') === '1');
-        return new self(is_array($stored) ? $stored : [], [self::class, 'environmentSecret'], $kill);
+        return new self(is_array($stored) ? self::withoutFormerCaps($stored) : [], [self::class, 'environmentSecret'], $kill);
+    }
+
+    /**
+     * Older settings forms stored every field, so the former default caps ended up saved without anyone choosing them.
+     * Exactly those values are ignored; any other value is the operator's decision and is kept.
+     */
+    private static function withoutFormerCaps(array $stored): array
+    {
+        foreach (['daily_message_cap' => 200, 'marketing_per_contact_days' => 7] as $key => $former) {
+            if (isset($stored[$key]) && (int) $stored[$key] === $former) {
+                unset($stored[$key]);
+            }
+        }
+        return $stored;
     }
 
     public static function environmentSecret(string $name): ?string
@@ -168,7 +184,7 @@ final class Config
             $out[$text] = mb_substr((string) $out[$text], 0, 1000);
         }
         $out['retention_days'] = max(30, min(1825, (int) $out['retention_days']));
-        $out['daily_message_cap'] = max(1, min(100000, (int) $out['daily_message_cap']));
+        $out['daily_message_cap'] = max(0, min(100000, (int) $out['daily_message_cap']));
         $out['marketing_per_contact_days'] = max(1, min(90, (int) $out['marketing_per_contact_days']));
         $out['breaker_threshold'] = max(1, min(100, (int) $out['breaker_threshold']));
         $out['breaker_cooldown'] = max(60, min(86400, (int) $out['breaker_cooldown']));

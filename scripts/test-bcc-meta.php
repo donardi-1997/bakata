@@ -23,7 +23,7 @@ foreach (Config::FLAGS as $f) { check(Config::DEFAULTS[$f]===false,"flag $f off 
 $s=Config::sanitize(['graph_version'=>'v99','phone_number_id'=>'abc','ai_provider'=>'evil','ai_endpoint'=>'http://x',
     'retention_days'=>1,'daily_message_cap'=>-5,'live_send'=>'yes','policy_payment'=>'<b>COD</b>','unknown'=>1]);
 check($s['graph_version']==='v24.0' && $s['phone_number_id']==='' && $s['ai_provider']==='rules' && $s['ai_endpoint']===''
-    && $s['retention_days']===30 && $s['daily_message_cap']===1 && $s['live_send']===false && $s['policy_payment']==='COD'
+    && $s['retention_days']===30 && $s['daily_message_cap']===0 && $s['live_send']===false && $s['policy_payment']==='COD'
     && !isset($s['unknown']),'sanitize rejects invalid values');
 $live=new Config(['live_send'=>true,'phone_number_id'=>'123456789','campaigns'=>true],$lookup);
 check($live->liveSendAllowed() && $live->campaignsAllowed(),'live gates open only with flag, id and token');

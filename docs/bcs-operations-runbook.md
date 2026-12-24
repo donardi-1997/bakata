@@ -82,8 +82,8 @@ pantalla de configuración después de cambiarlo.
 - Texto libre y botones solo salen dentro de las 24 h desde el último mensaje del
   cliente; si no, el intento queda `blocked` con `outside_service_window` (usar plantilla).
 - Marketing y autenticación solo se encolan como plantilla.
-- Fuera del horario de atención, o con `daily_message_cap` agotado (ventana móvil de
-  24 h), el envío se **difiere** (`queued`, sin gastar intentos) y sale cuando se abre.
+- Fuera del horario de atención, o con `daily_message_cap` agotado si alguien lo configuró (por defecto no hay
+  tope; ventana móvil de 24 h), el envío se **difiere** (`queued`, sin gastar intentos) y sale cuando se abre.
 - El breaker solo cuenta throttling, 5xx y fallas de transporte; los errores de
   política por mensaje (p. ej. 131048) no lo abren.
 

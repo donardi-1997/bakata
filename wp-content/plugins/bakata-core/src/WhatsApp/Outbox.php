@@ -48,7 +48,7 @@ final class BudgetGuard
     public function allowed(string $purpose,int $estimatedMinor): bool
     {
         $budget=(int)$this->config->get('monthly_budget_minor');
-        if($budget<=0) return false;
+        if($budget<=0) return true; // no amount chosen: spending is counted, never blocked
         return $this->store->counter('budget:month')+$estimatedMinor <= $budget;
     }
     public function reserve(int $minor): int { return $this->store->bump('budget:month',31*86400,$minor); }
@@ -77,7 +77,7 @@ final class Dispatcher
     }
 
     /** Daily cap slots are reserved atomically before sending and given back (same window only) when nothing was sent. */
-    private function releaseSlot(int $slot): void { $this->store->releaseSlot(self::SENT_DAY_KEY,$slot); }
+    private function releaseSlot(int $slot): void { if($slot>0)$this->store->releaseSlot(self::SENT_DAY_KEY,$slot); }
 
     /** @param ?\Closure():bool $keepLease extends the caller's lease; false means it was lost and no further send may start */
     public function run(int $limit=20,?int $deadline=null,?\Closure $keepLease=null): array
@@ -105,7 +105,9 @@ final class Dispatcher
             if(!$this->budget->allowed((string)$job['purpose'],$estimate)) { $this->store->settle($job,['status'=>'blocked','error'=>'budget']); $result['blocked']++; continue; }
             // Last gate before the network: we must still own this exact claim.
             if(!$this->store->renewClaim($job)) { $result['lost']++; continue; }
-            $slot=$this->store->reserveSlot(self::SENT_DAY_KEY,86400,(int)$this->config->get('daily_message_cap'));
+            // The store has no daily cap of its own; a slot is reserved only when the operator configured one.
+            $cap=(int)$this->config->get('daily_message_cap');
+            $slot=$cap>0?$this->store->reserveSlot(self::SENT_DAY_KEY,86400,$cap):0;
             if($slot===null) { $this->defer($job,'daily_cap',self::DEFER_CAP_SECONDS); $result['deferred']++; continue; }
             // Hard boundary: never start a network call without owning the pass lease for the whole call.
             if($keepLease!==null&&!$keepLease()) { $this->releaseSlot($slot); $this->defer($job,'lease_lost',30); $result['deferred']++; $result['stopped']='lease_lost'; break; }

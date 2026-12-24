@@ -19,7 +19,7 @@ $call=function(string $name,...$args){$r=new ReflectionMethod(Admin::class,$name
 // reply form only in human mode, with nonce and action
 ok($call('replyForm',['mode'=>'ai'],1)==='','no reply form outside human mode');
 $form=$call('replyForm',['mode'=>'human'],7);
-ok(str_contains($form,'NONCE-bcc_reply')&&str_contains($form,'bakata_bcc_reply')&&str_contains($form,'name="conversation_id" value="7"')&&str_contains($form,'maxlength="1000"'),'reply form fields');
+ok(str_contains($form,'NONCE-bcc_reply')&&str_contains($form,'bakata_bcc_reply')&&str_contains($form,'name="conversation_id" value="7"')&&str_contains($form,'maxlength="4096"'),'reply form fields');
 // full detail renders in both modes without notices/warnings
 $store->addMessage($conv,'in','text','<script>alert(1)</script>','customer','w1',null,null,'received');
 foreach(['ai','human'] as $mode){$store->setMode((int)$conv['id'],$mode,null,'t');ob_start();$call('renderDetail',$store,(int)$conv['id']);$html=ob_get_clean();

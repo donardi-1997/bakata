@@ -9,7 +9,8 @@ namespace Bakata\Core\WhatsApp;
  */
 final class Operator
 {
-    public const MAX_TEXT=1000;
+    /** Meta's own maximum for a text message. */
+    public const MAX_TEXT=4096;
     private const RESOLUTIONS=['confirmed_sent','not_sent','resend'];
 
     /**
