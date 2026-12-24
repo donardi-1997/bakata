@@ -20,22 +20,22 @@ final class OptIn
     public static function register(): void
     {
         add_action('woocommerce_init',[self::class,'checkoutField']);
-        add_action('woocommerce_store_api_checkout_order_processed',static fn($order)=>self::safely(static fn()=>self::fromOrder($order)));
+        add_action('woocommerce_store_api_checkout_order_processed',static fn($order)=>self::safely(static fn()=>self::fromOrder($order),'order '.$order->get_id()));
         add_action('woocommerce_register_form',[self::class,'registerForm']);
         add_filter('woocommerce_process_registration_errors',[self::class,'phoneErrors']);
-        add_action('woocommerce_created_customer',static fn($user)=>self::safely(static fn()=>self::fromForm((int)$user,'registration')));
+        add_action('woocommerce_created_customer',static fn($user)=>self::safely(static fn()=>self::fromForm((int)$user,'registration'),'user '.(int)$user));
         add_action('woocommerce_edit_account_form_fields',static fn()=>self::safely(static fn()=>self::accountForm())); // WordPress passes '' to a hook without arguments
         add_action('woocommerce_save_account_details_errors',[self::class,'phoneErrors']);
-        add_action('woocommerce_save_account_details',static fn($user)=>self::safely(static fn()=>self::fromForm((int)$user,'account')));
+        add_action('woocommerce_save_account_details',static fn($user)=>self::safely(static fn()=>self::fromForm((int)$user,'account'),'user '.(int)$user));
         add_action('admin_init',static function():void{if(function_exists('wp_add_privacy_policy_content'))wp_add_privacy_policy_content('Bakatá · WhatsApp','<p>'.esc_html(self::POLICY).'</p>');});
     }
 
     /** Suggested paragraph for the privacy policy, shown by WordPress in its own guide. */
     private const POLICY='Si marcas la casilla de ofertas al comprar, al registrarte o en tu cuenta, guardamos tu nombre y tu número de celular para enviarte promociones por WhatsApp. Es opcional y no afecta tu compra. Puedes dejar de recibirlas cuando quieras respondiendo BAJA, y pedirnos que borremos tus datos.';
 
-    /** A purchase or a registration never fails because of this. */
-    private static function safely(callable $do): void
-    { try{$do();}catch(\Throwable $e){error_log('Bakata WhatsApp opt-in: '.get_class($e));} }
+    /** A purchase or a registration never fails because of this; the log names it, so that a lost answer can be found. */
+    private static function safely(callable $do,string $where='form'): void
+    { try{$do();}catch(\Throwable $e){error_log('Bakata WhatsApp opt-in: '.get_class($e).', '.$where);} }
 
     /** Why customers are not being asked, or '' when they are: turned off, no own key to seal the number (a later one would leave the numbers and the opt-outs unreadable), no published privacy policy. */
     public static function missing(): string
@@ -68,7 +68,7 @@ final class OptIn
 
     public static function fromOrder(object $order,?Store $store=null,?Policy $policy=null): string
     {
-        if((string)$order->get_meta(self::META)!=='1')return 'unchanged';
+        if((string)$order->get_meta(self::META)!=='1'||self::missing()!=='')return 'unchanged';
         $phone=(string)$order->get_billing_phone();
         return self::grant($phone!==''?$phone:(string)$order->get_shipping_phone(),trim($order->get_billing_first_name().' '.$order->get_billing_last_name()),'checkout',['order_id'=>(int)$order->get_id()],(int)$order->get_customer_id(),...self::services($store,$policy));
     }

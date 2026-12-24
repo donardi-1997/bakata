@@ -76,7 +76,7 @@ oi($store->contactById($id)['wp_user_id']===null,'and a typed number never links
 OptIn::checkoutField();$field=$GLOBALS['wp']['fields'][0]??[];oi(($field['id']??'')===OptIn::FIELD&&$field['type']==='checkbox'&&$field['location']==='order'&&empty($field['required'])&&$field['label']===OptIn::text(),'the checkout block gets the box');
 $quiet=static function() use($form,$account):bool{$n=count($GLOBALS['wp']['fields']);OptIn::checkoutField();return $form('registerForm')===''&&$account()===''&&count($GLOBALS['wp']['fields'])===$n;};
 oi(OptIn::missing()===''&&!$quiet(),'asking');$GLOBALS['wp']['policy']='';oi(OptIn::missing()==='policy'&&$quiet(),'no published policy, no question');$GLOBALS['wp']['policy']='https://tienda.test/privacidad';
-$GLOBALS['wp']['options'][Config::OPTION]=['ask_permission'=>false];oi(OptIn::missing()==='off'&&$quiet(),'nor when the store turned it off');
+$GLOBALS['wp']['options'][Config::OPTION]=['ask_permission'=>false];oi(OptIn::missing()==='off'&&$quiet(),'nor when the store turned it off');$n=count($rows($db,'consents'));oi(OptIn::fromOrder(new FakeOrder([OptIn::META=>'1'],'3005556677'),$store,$policy)==='unchanged'&&count($rows($db,'consents'))===$n,'and an order that was in progress adds nothing');
 oi(shell_exec(escapeshellarg(PHP_BINARY).' '.escapeshellarg(__FILE__).' no-key')==='key','nor without a key of its own to seal the numbers');
 oi((new Config())->get('ask_permission')===true&&Config::sanitize(['ask_permission'=>'']+Config::DEFAULTS)['ask_permission']===false,'on by default, and it can be turned off');
 echo "BCC opt-in checks passed.\n";

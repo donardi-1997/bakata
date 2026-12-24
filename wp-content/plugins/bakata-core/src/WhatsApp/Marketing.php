@@ -92,14 +92,6 @@ final class CampaignTemplate
         return $out;
     }
 
-    /** The values of a message that already left, to read it again as that person did. */
-    public function sent(array $components): array
-    {
-        $params=[];
-        foreach($components as $part)foreach($part['parameters']??[] as $i=>$p)if(isset($p['text'])&&in_array($part['type'],['header','body'],true))$params[$part['type'].':'.($p['parameter_name']??self::tokens($this->text(strtoupper($part['type'])))[$i]??$i)]=$p['text'];
-        return ['params'=>$params];
-    }
-
     /** Whether the message says how to stop receiving offers, in a way that works in this chat. */
     public function tellsHowToStop(): bool
     {
@@ -211,11 +203,13 @@ final class Marketing
         $this->store->db->update('campaigns',['status'=>$status,'updated_at'=>$this->now()],['id'=>$campaignId]);
         $this->store->db->exec('UPDATE '.$this->t('outbox').' SET status=?,error=?,updated_at=? WHERE intent_key LIKE ? AND status IN (?,?)',['cancelled','campaign_'.$status,$this->now(),self::key($campaignId).'%','queued','retry']);
     }
-    /** Whether the campaign of this message may still send it: asked after taking it from the queue. */
-    public static function open(Store $store,string $key): bool
+    /** Asked for each message after taking it from the queue: 'closed' when its campaign ended, 'held' when its text is not the confirmed one, or ''. */
+    public static function gate(Store $store,string $key): string
     {
-        $row=preg_match('/\Acampaign:(\d+):contact:\d+\z/',$key,$m)===1?$store->db->one('SELECT status,segment FROM '.$store->db->table('campaigns').' WHERE id=?',[(int)$m[1]]):null;
-        return in_array($row['status']??'',['approved','planned'],true)&&self::inTime(Store::decode($row['segment']),$store->clock->now());
+        $c=preg_match('/\Acampaign:(\d+):contact:\d+\z/',$key,$m)===1?$store->db->one('SELECT * FROM '.$store->db->table('campaigns').' WHERE id=?',[(int)$m[1]]):null;
+        if($c===null||!in_array($c['status'],['approved','planned'],true)||!self::inTime(Store::decode($c['segment']),$store->clock->now()))return 'closed';
+        $template=$store->db->one('SELECT * FROM '.$store->db->table('templates').' WHERE name=? AND language=?',[$c['template'],$c['language']]);
+        return $template!==null&&$template['status']==='APPROVED'&&(Store::decode($c['stats'])['text']??self::fingerprint($template))===self::fingerprint($template)?'':'held';
     }
     /** Stopping and feeding take turns on the same row. */
     private function locked(int $campaignId): ?array
@@ -345,8 +339,8 @@ final class Marketing
             while($planned<$places&&($people=$this->people($c['segment'],$after,$this->now()))!==[])foreach($people as $person){
                 if($planned>=$places)break;
                 $after=(int)$person['id'];if($person['left_out']!=='')continue;
-                $planned++;$components=$template->components($c['segment'],$person['name']);
-                $payload=['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'template','template'=>['name'=>$c['template'],'language'=>['code'=>$c['language']]]+($components===[]?[]:['components'=>$components])];
+                $planned++;$components=$template->components($c['segment'],$person['name']);$read=$template->read($c['segment'],$person['name']);
+                $payload=['_read'=>trim($read['title']."\n".$read['body']),'messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'template','template'=>['name'=>$c['template'],'language'=>['code'=>$c['language']]]+($components===[]?[]:['components'=>$components])];
                 if($this->store->enqueue(self::key($campaignId).$after,$after,'marketing','template',$payload,'campaign')['created'])$created++;
             }
             $this->store->db->update('campaigns',['status'=>$this->people($c['segment'],$after,$this->now())===[]?'planned':'approved','stats'=>Store::json(['reached'=>$after,'queued'=>(int)($c['stats']['queued']??0)+$created]+$c['stats']),'updated_at'=>$this->now()],['id'=>$campaignId]);
@@ -394,8 +388,7 @@ final class Marketing
         foreach($this->store->db->all('SELECT id,intent_key,payload,wamid,status,created_at FROM '.$this->t('outbox').' WHERE contact_id=? AND purpose=? AND source=? AND conversation_id IS NULL AND created_at>? AND status IN (?,?,?) ORDER BY id DESC LIMIT 3',
             [(int)$conversation['contact_id'],'marketing','campaign',$this->now()-30*86400,'sent','delivered','read']) as $row){
             $c=$this->find((int)explode(':',(string)$row['intent_key'])[1]);if($c===null)continue;
-            $template=new CampaignTemplate($this->template($c));$read=$template->read($template->sent(Store::decode((string)$row['payload'])['template']['components']??[]),null);
-            $message=$this->store->addMessage($conversation,'out','template',trim($read['title']."\n".$read['body'])?:'Campaña «'.$c['name'].'»','campaign',(string)$row['wamid'],null,(int)$row['id'],(string)$row['status']);
+            $message=$this->store->addMessage($conversation,'out','template',(string)(Store::decode((string)$row['payload'])['_read']??'')?:'Campaña «'.$c['name'].'»','campaign',(string)$row['wamid'],null,(int)$row['id'],(string)$row['status']);
             $this->store->db->update('messages',['created_at'=>(int)$row['created_at']],['id'=>$message]);
             $this->store->db->update('outbox',['conversation_id'=>(int)$conversation['id']],['id'=>(int)$row['id']]);
         }

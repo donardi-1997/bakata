@@ -59,7 +59,7 @@ ca($t->tellsHowToStop()&&!$say([['type'=>'BODY','text'=>'Rebajas en todo']])->te
 // ---------------------------------------------------------------- Words that stop and words that do not sign anybody up
 $e=shop();[$id]=people($e,1);$yes=fn():bool=>$e['policy']->hasConsent($id,'marketing');
 foreach(['BAJA.','¡Baja!','Detener promociones','quiero darme de baja','No quiero más ofertas','STOP'] as $word){$e['policy']->consent($id,'marketing',true,'checkout');ca($e['policy']->handleInbound($id,$word)==='suppressed'&&!$yes(),"stops: $word");$e['policy']->handleInbound($id,'Suscribir.');ca($yes(),'and only the person comes back');}
-$e['policy']->consent($id,'marketing',false,'test');foreach(['si quiero','Sí, quiero','sí quiero la fuente'] as $word)ca($e['policy']->handleInbound($id,$word)===null&&!$yes(),"an ordinary answer is not a permission: $word");
+$e['policy']->consent($id,'marketing',false,'test');foreach(['si quiero','Sí, quiero','sí quiero la fuente','¿Suscribir?','suscribir?'] as $word)ca($e['policy']->handleInbound($id,$word)===null&&!$yes(),"an ordinary answer is not a permission: $word");
 $e['policy']->consent($id,'marketing',true,'checkout');ca($e['policy']->handleInbound($id,'no quiero la azul')===null&&$yes(),'nor a goodbye');
 
 // ---------------------------------------------------------------- Drafts reach nobody
@@ -103,7 +103,7 @@ $payload=Store::decode((string)outbox($e)[0]['payload']);ca($payload['template']
 $e=shop();people($e,60);$client=$e['store']->contact(null,'573120000000','Cliente');$chat=$e['store']->conversation((int)$client['id']);$e['db']->update('contacts',['last_inbound_at'=>$e['clock']->now()],['id'=>(int)$client['id']]);
 $answer=fn(string $k)=>$e['store']->enqueue('reply:'.$k,(int)$client['id'],'service','text',['type'=>'text','text'=>['body'=>'hola']],'operator',null,(int)$chat['id']);
 $id=launch($e);$answer('1');$e['sender']->before=function(array $job) use($e,$answer):void{if(count($e['sender']->jobs)===10)$answer('2');};
-$pass=$e['worker']->run();$order=$e['sender']->sources();
+$pass=$e['worker']->run();$order=$e['sender']->sources();ca(!isset($e['sender']->jobs[1]['payload']['_read']),'the copy of the text for the chat is never sent');
 ca($order[0]==='operator'&&$order[11]==='operator','an answer goes first, and one written while a promotion leaves goes right after it');
 ca(count($order)===62&&$pass['outbox']['sent']===62&&$pass['errors']===[]&&$e['marketing']->find($id)['status']==='planned','with time left, the pass goes on until the end');
 
@@ -152,6 +152,10 @@ ca($e['marketing']->results($id)==['waiting'=>1,'sent'=>1,'delivered'=>1,'read'=
 // The automatic clean-up deletes old messages, never what a campaign achieved; repeating it changes nothing.
 $before=$e['marketing']->results($id);$set(5,['created_at'=>$e['clock']->now()+86400]);$cut=$e['clock']->now()+3600;foreach([1,2] as $time){$e['marketing']->keep($cut);ca($e['marketing']->results($id)==$before,"kept, time $time");}
 (new Privacy($e['store'],$e['config']))->purge($cut);ca(count(outbox($e))===1&&$e['marketing']->results($id)==$before,'figures outlive their messages');$e['marketing']->keep($cut+3*86400);ca($e['marketing']->results($id)==$before,'also when the rest goes');
+// What is already in the queue also waits, without losing anybody, when the text changes in Meta or the amount runs out.
+$e=shop(['monthly_budget_minor'=>1000,'price_marketing_minor'=>300]);people($e,3);$id=launch($e);$e['marketing']->feed(3);$run=fn():array=>(new Dispatcher($e['store'],$e['policy'],$e['config'],$e['clock'],$e['sender'],new CircuitBreaker($e['store'],$e['config'],$e['clock']),new BudgetGuard($e['store'],$e['config'])))->run();
+$e['db']->update('templates',['components'=>Store::json([['type'=>'BODY','text'=>'Otro texto']])],['name'=>'navidad']);$run();ca($e['sender']->jobs===[]&&$e['marketing']->results($id)['waiting']===3,'a text that nobody confirmed does not leave from the queue either');
+$e['db']->update('templates',['components'=>Store::json(PROMO)],['name'=>'navidad']);$e['store']->bump('budget:month',31*86400,500);$e['clock']->advance(3600);$run();ca(count($e['sender']->jobs)===1&&$e['marketing']->results($id)['waiting']===2&&$e['marketing']->results($id)['problems']===[],'the amount that ran out holds, it does not discard');
 // Turning campaigns off holds what was already in the queue, and only that.
 $e=shop();$ids=people($e,3);launch($e);$e['marketing']->feed(3);$chat=$e['store']->conversation($ids[0]);$e['db']->update('contacts',['last_inbound_at'=>$e['clock']->now()],['id'=>$ids[0]]);$e['store']->enqueue('reply:x',$ids[0],'service','text',['type'=>'text'],'operator',null,(int)$chat['id']);
 $closed=new Config(['campaigns'=>false]+$e['config']->all(),static fn(string $n):?string=>['HASH_KEY'=>'k','ACCESS_TOKEN'=>'t'][$n]??null);$send=static fn(Config $c):array=>(new Dispatcher($e['store'],$e['policy'],$c,$e['clock'],$e['sender'],new CircuitBreaker($e['store'],$c,$e['clock']),new BudgetGuard($e['store'],$c)))->run();
@@ -163,7 +167,7 @@ $e['store']->enqueue('otra-clave',1,'marketing','template',['x'=>1],'campaign');
 // ---------------------------------------------------------------- When somebody answers
 $e=shop();[$a,$b]=people($e,2);launch($e);$e['worker']->run();$left=$e['clock']->now();$e['clock']->advance(3*3600);$phone=static fn(int $i):string=>'5730'.sprintf('%08d',$i);
 $in=static function(string $kind,array $more) use($e):void{static $n=0;$e['store']->receive(['key'=>'evt.'.++$n,'kind'=>$kind]+$more);$e['worker']->run();};
-$e['db']->update('contacts',['name'=>'Otro nombre'],['id'=>$a]);
+$e['db']->update('contacts',['name'=>'Otro nombre'],['id'=>$a]);$e['db']->update('templates',['components'=>Store::json([['type'=>'BODY','text'=>'Texto nuevo']])],['name'=>'navidad']);
 $in('message',['phone_enc'=>$e['store']->sealPhone($phone(1)),'type'=>'text','text'=>'¿todavía hay?','wamid'=>'wamid.in.1','timestamp'=>$e['clock']->now()]);
 $chat=$e['store']->conversation($a);$thread=$e['db']->all('SELECT * FROM '.$e['db']->table('messages').' WHERE conversation_id=? ORDER BY id',[(int)$chat['id']]);
 ca(count($thread)>=2&&$thread[0]['direction']==='out'&&$thread[0]['author']==='campaign'&&(int)$thread[0]['created_at']===$left&&str_contains((string)$thread[0]['body'],'Hola Persona, hasta el 24 de diciembre')&&$thread[1]['body']==='¿todavía hay?','the chat shows the promotion before the answer, as it was sent');

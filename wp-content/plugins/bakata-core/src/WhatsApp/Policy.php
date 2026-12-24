@@ -64,7 +64,7 @@ final class Policy
     {
         $normalized=self::plain($text);
         if(self::asksToStop($text)) { $this->suppress($contactId,'marketing','keyword:'.$normalized); return 'suppressed'; }
-        if(in_array($normalized,self::RESUME_WORDS,true)) {
+        if(in_array($normalized,self::RESUME_WORDS,true)&&preg_match('/[?¿]/u',$text)!==1) { // a question is not an answer
             $contact=$this->store->contactById($contactId);
             foreach(array_filter([$contact['phone_hash']??null,$contact['bsuid']??null]) as $subject)
                 $this->store->db->exec('DELETE FROM '.$this->store->db->table('suppression').' WHERE subject=? AND scope=?',[$subject,'marketing']);

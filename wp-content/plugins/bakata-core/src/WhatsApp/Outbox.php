@@ -111,6 +111,7 @@ final class Dispatcher
             // Turning campaigns off also holds what they already had in the queue.
             if($job['source']==='campaign'&&!$this->config->campaignsAllowed()) { $this->defer($job,'campaigns_off',self::DEFER_ATTENTION_SECONDS); $result['deferred']++; continue; }
             $estimate=(int)$this->config->get('price_'.(string)$job['purpose'].'_minor');
+            if($job['source']==='campaign'&&!$this->budget->allowed((string)$job['purpose'],$estimate)) { $this->defer($job,'budget',self::DEFER_CAP_SECONDS); $result['deferred']++; continue; }
             if(!$this->budget->allowed((string)$job['purpose'],$estimate)) { $this->store->settle($job,['status'=>'blocked','error'=>'budget']); $result['blocked']++; continue; }
             // Last gate before the network: we must still own this exact claim.
             if(!$this->store->renewClaim($job)) { $result['lost']++; continue; }
@@ -118,8 +119,11 @@ final class Dispatcher
             $cap=(int)$this->config->get('daily_message_cap');
             $slot=$cap>0?$this->store->reserveSlot(self::SENT_DAY_KEY,86400,$cap):0;
             if($slot===null) { $this->defer($job,'daily_cap',self::DEFER_CAP_SECONDS); $result['deferred']++; continue; }
-            // Stopped, or past its last day, after this message was taken from the queue.
-            if($job['source']==='campaign'&&!Marketing::open($this->store,(string)$job['intent_key'])) { $this->releaseSlot($slot); $this->store->settle($job,['status'=>'cancelled','error'=>'campaign_closed']); $result['blocked']++; continue; }
+            // Stopped, past its last day or with another text in Meta, after this message was taken from the queue.
+            $gate=$job['source']==='campaign'?Marketing::gate($this->store,(string)$job['intent_key']):'';
+            if($gate==='closed') { $this->releaseSlot($slot); $this->store->settle($job,['status'=>'cancelled','error'=>'campaign_closed']); $result['blocked']++; continue; }
+            if($gate==='held') { $this->releaseSlot($slot); $this->defer($job,'template_changed',self::DEFER_ATTENTION_SECONDS); $result['deferred']++; continue; }
+            unset($payload['_read']); // the text for the chat, never for Meta
             // Hard boundary: never start a network call without owning the pass lease for the whole call.
             if($keepLease!==null&&!$keepLease()) { $this->releaseSlot($slot); $this->defer($job,'lease_lost',30); $result['deferred']++; $result['stopped']='lease_lost'; break; }
             try {
