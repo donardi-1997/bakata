@@ -36,9 +36,10 @@ final class Inbox
 
     /**
      * @param array{segment?:string,status?:string,mode?:string,tag?:string,q?:string} $filters
-     * @return array{rows:list<array>,more:bool} open chats, or also closed ones when searching
+     * @param ?string $after the "next" of a previous page, to go on from its last chat
+     * @return array{rows:list<array>,more:bool,next:?string} open chats, or also closed ones when searching
      */
-    public function rows(array $filters,int $userId,int $limit=self::PAGE): array
+    public function rows(array $filters,int $userId,int $limit=self::PAGE,?string $after=null): array
     {
         $f=$filters+['segment'=>'','status'=>'','mode'=>'','tag'=>'','q'=>''];$where=[];$params=[];$limit=max(1,min(1000,$limit));
         if(in_array($f['status'],['open','closed'],true)){$where[]='c.status=?';$params[]=$f['status'];}
@@ -55,9 +56,10 @@ final class Inbox
             if(ctype_digit($f['q'])){$clause.=' OR c.id=?';$params[]=(int)$f['q'];}
             $where[]="($clause)";
         }
+        if($after!==null&&preg_match('/\A(\d{1,12})-(\d{1,12})\z/',$after,$at)===1){$where[]='(c.last_message_at<? OR (c.last_message_at=? AND c.id<?))';array_push($params,(int)$at[1],(int)$at[1],(int)$at[2]);}
         $rows=$this->store->db->all('SELECT c.*,ct.name,ct.username,ct.bsuid,ct.phone_last4,ct.tags,ct.last_inbound_at,CASE WHEN '.self::waitingSql($this->store->db).' THEN 1 ELSE 0 END waiting FROM '
             .$this->t('conversations').' c JOIN '.$this->t('contacts').' ct ON ct.id=c.contact_id'.($where===[]?'':' WHERE '.implode(' AND ',$where)).' ORDER BY c.last_message_at DESC,c.id DESC LIMIT '.($limit+1),$params);
-        $more=count($rows)>$limit;$rows=array_slice($rows,0,$limit);
+        $more=count($rows)>$limit;$rows=array_slice($rows,0,$limit);$last=end($rows);
         $latest=$this->latest(array_map(static fn(array $r):int=>(int)$r['id'],$rows));
         return ['rows'=>array_map(static function(array $row) use($latest):array{
             $message=$latest[(int)$row['id']]['sent']??null;$draft=$latest[(int)$row['id']]['draft']??null;
@@ -66,7 +68,7 @@ final class Inbox
             $row['waiting']=(int)$row['waiting']===1;$row['preview']=$message;
             $row['draft']=$draft!==null&&$draft['delivery']['state']==='draft'&&(int)$draft['id']>(int)($message['id']??0);
             return $row;
-        },$rows),'more'=>$more];
+        },$rows),'more'=>$more,'next'=>$more?(int)$last['last_message_at'].'-'.(int)$last['id']:null];
     }
 
     /** Last message and last draft of each chat. @param list<int> $ids */

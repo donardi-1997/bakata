@@ -37,6 +37,15 @@ ib($names(['q'=>'adiós'])===['Zoe']&&$names(['status'=>'closed'])===['Zoe']&&$n
 ib($names(['mode'=>'human'])===['Dora','Caro']&&$names(['tag'=>'vip'])===[],'mode and tag filters');
 $page=$inbox->rows([],7,2);ib(count($page['rows'])===2&&$page['more']===true&&$inbox->rows([],7,50)['more']===false,'more results are announced');
 
+ib($page['next']!==null&&$inbox->rows([],7,50)['next']===null,'and how to ask for them');
+
+// No limit on how many chats can be reached: page after page, each one appears once, also among chats of the same second.
+$many=PdoDb::memory();(new Migrator($many))->migrate();$big=new Store($many,$clock,$config);
+for($i=1;$i<=1005;$i++){$cc=$big->contact("CO.p$i",null,"Cliente $i");$vv=$big->conversation((int)$cc['id']);$many->update('conversations',['last_message_at'=>$clock->now()-intdiv($i,3)],['id'=>(int)$vv['id']]);}
+$box=new Inbox($big);$seen=[];$next=null;$pages=0;do{$part=$box->rows([],7,1000,$next);array_push($seen,...array_column($part['rows'],'id'));$next=$part['next'];}while($next!==null&&++$pages<9);
+ib(count($seen)===1005&&count(array_unique($seen))===1005&&$pages===1,'all 1005 chats are reached once in two pages: '.count(array_unique($seen)).' in '.($pages+1));
+ib(count($box->rows([],7,50,'x-1;DROP')['rows'])===50,'a cursor that makes no sense starts from the beginning');
+
 // The most urgent chat is the one whose 24 h window closes first.
 $db->update('contacts',['last_inbound_at'=>$clock->now()-80000],['id'=>(int)$c['contact_id']]);$db->update('contacts',['last_inbound_at'=>$clock->now()-90000],['id'=>(int)$a['contact_id']]);
 ib($inbox->mostUrgent()===(int)$c['id'],'most urgent chat');
