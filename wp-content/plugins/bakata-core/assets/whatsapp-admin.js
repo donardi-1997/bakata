@@ -32,7 +32,8 @@
 
   // ---------------------------------------------------------------- Typing
 
-  const draftKey = () => 'bkwa:draft:' + (inbox()?.dataset.chat || '0');
+  const draftOf = (chatId) => 'bkwa:draft:' + (chatId || '0');
+  const draftKey = () => draftOf(inbox()?.dataset.chat);
 
   function grow(area) {
     area.style.height = 'auto';
@@ -71,7 +72,7 @@
   }
 
   /** After any render: restore an unsent text, clean the address bar and show the newest message. */
-  function settle({ focus = '' } = {}) {
+  function settle({ focus = '', kept = false } = {}) {
     const box = inbox();
     const notice = $('[data-wa-notice]');
     const url = new URL(location.href);
@@ -81,8 +82,15 @@
     }
     shown = address();
     if (!box) return;
-    if (notice?.dataset.waNotice === 'reply_sent') store.set(draftKey(), '');
+    // A plain page load after sending: with this script the text was already cleared, keeping what was typed meanwhile.
+    if (notice?.dataset.waNotice === 'reply_sent' && !kept) store.set(draftKey(), '');
     const area = composer() && $('textarea', composer());
+    if (!area && store.get(draftKey()) && chat()) {
+      const note = document.createElement('p');
+      note.className = 'bk-wa-hint';
+      note.textContent = 'Tienes un texto sin enviar en este chat. Aparecerá aquí cuando lo tomes.';
+      $('.bk-wa-foot')?.append(note);
+    }
     if (area) {
       if (!area.value) area.value = store.get(draftKey());
       grow(area);
@@ -144,19 +152,34 @@
     const buttons = $$('button[type="submit"]', form);
     buttons.forEach((button) => { button.disabled = true; });
     const reply = form.matches('[data-wa-composer]');
+    const from = inbox().dataset.chat;
+    const sent = reply ? form.elements.body.value : '';
     const id = ++visit;
     try {
       const response = await fetch(endpoint(form), { method: 'POST', body: new FormData(form), credentials: 'same-origin' });
       const html = await response.text();
+      const done = new URL(response.url).searchParams.get('bcc_notice') === 'reply_sent';
+      if (reply && done) {
+        // What was typed while it was being sent stays: it is the beginning of the next message.
+        const now = id === visit ? form.elements.body.value : store.get(draftOf(from));
+        store.set(draftOf(from), now.startsWith(sent) ? now.slice(sent.length).trimStart() : now);
+      }
+      if (id !== visit) { // the operator is already in another chat: never take them back, nor touch what they type there
+        const lost = reply && !done;
+        if (lost) offline('No se envió tu respuesta en el chat anterior. El texto quedó guardado allí.');
+        schedule(lost ? 8000 : 400); // the next pass clears the bar
+        return;
+      }
       if (response.status === 403) { offline('Tu sesión venció. Tu texto sigue aquí: recarga la página para continuar.', true); return; }
       if (!response.ok || !swap(html)) throw new Error('unexpected page');
       history.replaceState({ wa: true }, '', response.url);
       const took = form.elements.mode?.value === 'human';
-      settle({ focus: reply || took ? 'composer' : 'chat' });
+      settle({ focus: reply || took ? 'composer' : 'chat', kept: true });
       say($('[data-wa-notice]')?.textContent || 'Listo.');
       if (id === visit) schedule(2000);
     } catch {
-      offline('No se pudo completar la acción. Revisa tu conexión e inténtalo de nuevo.');
+      offline(id === visit ? 'No se pudo completar la acción. Revisa tu conexión e inténtalo de nuevo.' : 'No se pudo completar la acción en el chat anterior. Vuelve a él para intentarlo de nuevo.');
+      schedule(4000);
     } finally {
       delete form.dataset.busy;
       buttons.forEach((button) => { button.disabled = false; });
@@ -284,7 +307,7 @@
     try {
       const data = await post('bakata_bcc_live', { chat: box.dataset.chat, query: box.dataset.query, rows_sig: box.dataset.rowsSig, thread_sig: chat()?.dataset.threadSig || '' });
       if (id !== visit) return; // the operator moved on while this was in flight
-      if (failures > 0) offline('');
+      offline(''); // whatever it said, the store answers again
       failures = 0;
       apply(data);
     } catch (error) {

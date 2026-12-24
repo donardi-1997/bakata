@@ -618,6 +618,16 @@ try {
   assert.equal(await detail.getAttribute('data-mode'),'human');
   assert.equal(await page.evaluate(()=>window.__bkSamePage),true,'taking a chat does not reload wp-admin');
   assert.equal(new URL(page.url()).searchParams.get('bcc_notice'),null);
+  // What is typed while the previous reply travels is the beginning of the next one, not something to lose.
+  await page.route('**/admin-post.php',async route=>{await new Promise(done=>setTimeout(done,900));await route.continue();});
+  await reply.fill('Primera respuesta');
+  await reply.press('Control+Enter');
+  await reply.press('End');
+  await page.keyboard.type(' y la segunda');
+  await detail.locator('.bk-bcc-message',{hasText:'Primera respuesta'}).waitFor();
+  await page.waitForFunction(()=>document.querySelector('#wa-body')?.value==='y la segunda');
+  await page.unroute('**/admin-post.php');
+  await reply.fill('');
   await detail.getByRole('button',{name:'Pausar'}).click();
   await page.locator('.bk-bcc-detail[data-mode="paused"]').waitFor();
   await page.screenshot({path:new URL('intelligence-conversations-desktop.png',reports).pathname,fullPage:true});
