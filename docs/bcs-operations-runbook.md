@@ -72,7 +72,8 @@ pantalla de configuración después de cambiarlo.
 **De dónde salen los clientes.** La compra (página por bloques), el registro y la cuenta
 preguntan si la persona quiere ofertas por WhatsApp. La casilla nunca viene marcada. Si la
 marca y el número sirve, se guarda el número cifrado con el origen, la fecha, quién lo dio y
-el texto exacto que aceptó. Sin marcarla no se guarda nada.
+el texto exacto que aceptó. Sin marcarla no se guarda nada. En su cuenta la persona ve qué
+números reciben ofertas y puede dejar cada uno, también si la tienda ya no pregunta.
 
 La casilla aparece solo si se cumple todo esto; Ajustes y Campañas dicen qué falta:
 
@@ -87,7 +88,7 @@ la configuración, no en el panel), una plantilla de marketing aprobada por Meta
 validación legal de los textos. Con algo de eso apagado se pueden dejar borradores.
 
 **Cómo sale.** Al confirmar, el worker alimenta la cola solo con los lugares que dejan libres
-las respuestas a clientes, en tandas de 20. Cada persona la recibe una sola vez aunque el
+las respuestas a clientes, en tandas de 20, y en la cola esas respuestas salen primero. Cada persona la recibe una sola vez aunque el
 proceso se reinicie. Queda «En espera», y sigue sola, cuando:
 
 | Motivo | Qué hacer |
@@ -100,7 +101,8 @@ proceso se reinicie. Queda «En espera», y sigue sola, cuando:
 El tope diario de Meta (250 personas en cuentas nuevas) se lee al sincronizar Plantillas. Las
 campañas usan hasta el 90 % y dejan el resto para avisos de pedidos.
 
-**Detener.** «Detener» en la campaña cancela lo que no ha salido. «No enviar después del» hace
+**Detener.** «Detener» en la campaña cancela lo que no ha salido y espera al mensaje que ya
+iba en camino (hasta 20 s): después de decir «detenida» no sale ninguno. «No enviar después del» hace
 lo mismo al terminar ese día. `campaigns=false` retiene también lo que ya estaba en la cola. El
 interruptor de emergencia detiene todo.
 

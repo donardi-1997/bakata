@@ -92,6 +92,14 @@ final class CampaignTemplate
         return $out;
     }
 
+    /** The values of a message that already left, to read it again as that person did. */
+    public function sent(array $components): array
+    {
+        $params=[];
+        foreach($components as $part)foreach($part['parameters']??[] as $i=>$p)if(isset($p['text'])&&in_array($part['type'],['header','body'],true))$params[$part['type'].':'.($p['parameter_name']??self::tokens($this->text(strtoupper($part['type'])))[$i]??$i)]=$p['text'];
+        return ['params'=>$params];
+    }
+
     /** Whether the message says how to stop receiving offers, in a way that works in this chat. */
     public function tellsHowToStop(): bool
     {
@@ -185,25 +193,30 @@ final class Marketing
         });
     }
 
-    /** What has not left does not leave. */
-    public function stop(int $campaignId,int $actor): bool
+    /**
+     * What has not left does not leave. A message in the hands of the worker either finds the campaign stopped or is
+     * already on its way: the answer waits for it (up to 20 s), so nothing leaves after saying that it stopped.
+     */
+    public function stop(int $campaignId,int $actor,?\Closure $wait=null): bool
     {
-        return $this->store->db->transaction(function() use($campaignId,$actor):bool{
+        $done=$this->store->db->transaction(function() use($campaignId,$actor):bool{
             if(!in_array($this->locked($campaignId)['status']??'',['approved','planned'],true))return false;
             $this->finish($campaignId,'stopped');$this->store->audit('operator:'.$actor,'campaign.stop','campaign',(string)$campaignId);return true;
         });
+        for($i=0;$done&&$i<80&&$this->store->db->one('SELECT id FROM '.$this->t('outbox').' WHERE intent_key LIKE ? AND status=? LIMIT 1',[self::key($campaignId).'%','sending'])!==null;$i++)$wait!==null?$wait():usleep(250000);
+        return $done;
     }
     private function finish(int $campaignId,string $status): void
     {
         $this->store->db->update('campaigns',['status'=>$status,'updated_at'=>$this->now()],['id'=>$campaignId]);
         $this->store->db->exec('UPDATE '.$this->t('outbox').' SET status=?,error=?,updated_at=? WHERE intent_key LIKE ? AND status IN (?,?)',['cancelled','campaign_'.$status,$this->now(),self::key($campaignId).'%','queued','retry']);
     }
-    /** Whether the campaign of this message may still send it. The dispatcher asks right before each one leaves. */
+    /** Whether the campaign of this message may still send it: asked after taking it from the queue. Its last minute is not used, so none leaves late. */
     public static function open(Store $store,string $key): bool
     {
         $row=preg_match('/\Acampaign:(\d+):contact:\d+\z/',$key,$m)===1?$store->db->one('SELECT status,segment FROM '.$store->db->table('campaigns').' WHERE id=?',[(int)$m[1]]):null;
         $until=(int)(Store::decode($row['segment']??null)['until']??0);
-        return in_array($row['status']??'',['approved','planned'],true)&&($until===0||$until>=$store->clock->now());
+        return in_array($row['status']??'',['approved','planned'],true)&&($until===0||$until>=$store->clock->now()+60);
     }
     /** Stopping and feeding take turns on the same row. */
     private function locked(int $campaignId): ?array
@@ -365,10 +378,10 @@ final class Marketing
     /** When somebody answers, the chat shows what they received: whoever attends them, person or AI, needs to know. */
     public function showInChat(array $conversation): void
     {
-        foreach($this->store->db->all('SELECT id,intent_key,wamid,status,created_at FROM '.$this->t('outbox').' WHERE contact_id=? AND purpose=? AND source=? AND conversation_id IS NULL AND created_at>? AND status IN (?,?,?) ORDER BY id DESC LIMIT 3',
+        foreach($this->store->db->all('SELECT id,intent_key,payload,wamid,status,created_at FROM '.$this->t('outbox').' WHERE contact_id=? AND purpose=? AND source=? AND conversation_id IS NULL AND created_at>? AND status IN (?,?,?) ORDER BY id DESC LIMIT 3',
             [(int)$conversation['contact_id'],'marketing','campaign',$this->now()-30*86400,'sent','delivered','read']) as $row){
             $c=$this->find((int)explode(':',(string)$row['intent_key'])[1]);if($c===null)continue;
-            $read=(new CampaignTemplate($this->template($c)))->read($c['segment'],$this->store->contactById((int)$conversation['contact_id'])['name']??null);
+            $template=new CampaignTemplate($this->template($c));$read=$template->read($template->sent(Store::decode((string)$row['payload'])['template']['components']??[]),null);
             $message=$this->store->addMessage($conversation,'out','template',trim($read['title']."\n".$read['body'])?:'Campaña «'.$c['name'].'»','campaign',(string)$row['wamid'],null,(int)$row['id'],(string)$row['status']);
             $this->store->db->update('messages',['created_at'=>(int)$row['created_at']],['id'=>$message]);
             $this->store->db->update('outbox',['conversation_id'=>(int)$conversation['id']],['id'=>(int)$row['id']]);

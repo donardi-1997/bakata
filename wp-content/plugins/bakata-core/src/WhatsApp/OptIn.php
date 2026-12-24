@@ -79,13 +79,17 @@ final class OptIn
         if(!isset($_POST[self::PHONE]))return 'unchanged';
         $typed=self::post(self::PHONE);$phone=self::mobile($typed);[$store,$policy]=self::services($store,$policy);
         if($phone!==null)update_user_meta($user,'billing_phone',str_starts_with($phone,'57')?substr($phone,2):'+'.$phone);
-        if(self::post(self::STOP)==='1'&&($given=self::given($user,$store,$policy))!==[]){
-            foreach($given as $contact)$policy->consent((int)$contact['id'],'marketing',false,$source,['user_id'=>$user],self::actor($user));
-            return 'withdrawn';
+        $stopped=[];foreach(self::given($user,$store,$policy) as $contact)if(in_array((string)$contact['id'],self::stops(),true)){
+            $policy->consent((int)$contact['id'],'marketing',false,$source,['user_id'=>$user],self::actor($user));$stopped[]=(int)$contact['id'];
         }
-        if($phone===null)return 'no_phone';
-        return self::post(self::BOX)==='1'?self::grant($typed,'',$source,['user_id'=>$user],$user,$store,$policy):'unchanged';
+        if($phone===null)return $stopped===[]?'no_phone':'withdrawn';
+        // Nothing new is accepted while the shop is not asking, and stopping a number wins over accepting it in the same page.
+        if(self::post(self::BOX)!=='1'||self::missing()!==''||in_array((int)($store->contactByPhone($phone)['id']??0),$stopped,true))return $stopped===[]?'unchanged':'withdrawn';
+        return self::grant($typed,'',$source,['user_id'=>$user],$user,$store,$policy);
     }
+    /** @return list<string> the numbers to stop, as the account form names them */
+    private static function stops(): array
+    { return is_array($_POST[self::STOP]??null)?array_values(array_filter($_POST[self::STOP],static fn(mixed $v):bool=>is_string($v)&&ctype_digit($v))):[]; }
 
     /** People this account signed up who still receive offers. It says nothing about permissions given by others. @return list<array<string,mixed>> */
     public static function given(int $user,?Store $store=null,?Policy $policy=null): array
@@ -148,7 +152,7 @@ final class OptIn
         $ask=self::missing()===''&&!in_array($known['id']??null,array_column($given,'id'),true);if(!$ask&&$given===[])return;
         echo self::phone(isset($_POST[self::PHONE])?self::post(self::PHONE):$saved);
         if($ask)echo self::box(self::BOX,self::text(),'Si antes respondiste BAJA, escríbenos SUSCRIBIR por WhatsApp para volver a recibirlas.');
-        if($given!==[])echo '<p class="woocommerce-form-row form-row form-row-wide">'.esc_html('Hoy recibes ofertas por WhatsApp en el número terminado en '.implode(' y en el terminado en ',array_column($given,'phone_last4')).'.').'</p>'.self::box(self::STOP,'No quiero recibirlas más.','');
+        foreach($given as $contact)echo self::box(self::STOP,'No quiero recibir más ofertas en el número terminado en '.$contact['phone_last4'].'.','',(string)$contact['id']);
     }
 
     private static function phone(string $phone): string
@@ -157,10 +161,11 @@ final class OptIn
             .'<input type="tel" class="woocommerce-Input woocommerce-Input--text input-text" name="'.self::PHONE.'" id="'.self::PHONE.'" autocomplete="tel" value="'.esc_attr($phone).'"></p>';
     }
     /** After an error it comes back as it was left. */
-    private static function box(string $name,string $text,string $hint): string
+    private static function box(string $name,string $text,string $hint,string $number=''): string
     {
-        return '<p class="woocommerce-form-row form-row form-row-wide"><label class="woocommerce-form__label woocommerce-form__label-for-checkbox" for="'.$name.'">'
-            .'<input type="checkbox" class="woocommerce-form__input woocommerce-form__input-checkbox" name="'.$name.'" id="'.$name.'" value="1"'.(self::post($name)==='1'?' checked':'').'> <span>'.esc_html($text).'</span></label>'
+        $id=$name.($number!==''?'_'.$number:'');$checked=$number!==''?in_array($number,self::stops(),true):self::post($name)==='1';
+        return '<p class="woocommerce-form-row form-row form-row-wide"><label class="woocommerce-form__label woocommerce-form__label-for-checkbox" for="'.$id.'">'
+            .'<input type="checkbox" class="woocommerce-form__input woocommerce-form__input-checkbox" name="'.$name.($number!==''?'[]':'').'" id="'.$id.'" value="'.($number!==''?$number:'1').'"'.($checked?' checked':'').'> <span>'.esc_html($text).'</span></label>'
             .($hint!==''?'<br><span>'.esc_html($hint).'</span>':'').($name===self::BOX?' <a href="'.esc_url(get_privacy_policy_url()).'">'.esc_html('Política de privacidad').'</a>':'').'</p>';
     }
 

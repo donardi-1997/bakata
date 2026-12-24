@@ -118,10 +118,10 @@ final class Dispatcher
             $cap=(int)$this->config->get('daily_message_cap');
             $slot=$cap>0?$this->store->reserveSlot(self::SENT_DAY_KEY,86400,$cap):0;
             if($slot===null) { $this->defer($job,'daily_cap',self::DEFER_CAP_SECONDS); $result['deferred']++; continue; }
-            // Hard boundary: never start a network call without owning the pass lease for the whole call.
-            if($keepLease!==null&&!$keepLease()) { $this->releaseSlot($slot); $this->defer($job,'lease_lost',30); $result['deferred']++; $result['stopped']='lease_lost'; break; }
             // Stopped, or past its last day, after this message was taken from the queue.
             if($job['source']==='campaign'&&!Marketing::open($this->store,(string)$job['intent_key'])) { $this->releaseSlot($slot); $this->store->settle($job,['status'=>'cancelled','error'=>'campaign_closed']); $result['blocked']++; continue; }
+            // Hard boundary: never start a network call without owning the pass lease for the whole call.
+            if($keepLease!==null&&!$keepLease()) { $this->releaseSlot($slot); $this->defer($job,'lease_lost',30); $result['deferred']++; $result['stopped']='lease_lost'; break; }
             try {
                 $sent=$this->sender->send(array_merge($job,['payload'=>$payload]),$contact);
             } catch(TransportException $e) {

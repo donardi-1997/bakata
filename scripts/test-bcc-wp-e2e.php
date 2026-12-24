@@ -159,6 +159,13 @@ $say('wamid.e2e.promo.'.$suffix,$phones[1],'¿todavía hay?');$say('wamid.e2e.ba
 $chat=$db->all('SELECT direction,author,body FROM '.$db->table('messages').' WHERE contact_id=? ORDER BY id',[$mine[0]]);
 e2e(count($chat)>=2&&$chat[0]['author']==='campaign'&&$chat[0]['body']==='Hola Luz, 20 % hoy.'&&$chat[1]['direction']==='in','the chat shows the promotion before the answer');
 e2e($campaignsOf($store())->results($campaign)['answered']===2&&!$policyOf($store())->hasConsent($mine[1],'marketing')&&$campaignsOf($store())->audience(['contact_ids'=>$mine])['in']===0,'who writes BAJA leaves the list, and nobody gets two on the same day');
+// The account page, through the hooks as WordPress really calls them.
+$member=wp_create_user('e2e_'.$suffix,wp_generate_password(),'e2e_'.$suffix.'@example.invalid');$policyPage=(int)get_option('wp_page_for_privacy_policy');$page=wp_insert_post(['post_type'=>'page','post_status'=>'publish','post_title'=>'E2E']);update_option('wp_page_for_privacy_policy',$page);
+$_POST=['bakata_phone'=>'32'.$base,'bakata_whatsapp_offers'=>'1'];do_action('woocommerce_created_customer',$member,[],'');$_POST=[];$was=get_current_user_id();wp_set_current_user($member);
+$form=static function():string{ob_start();do_action('woocommerce_edit_account_form_fields');return (string)ob_get_clean();};$html=$form();$signed=(int)$store()->contactByPhone('5732'.$base)['id'];
+e2e(str_contains($html,'terminado en '.substr((string)$base,-4))&&str_contains($html,'name="bakata_whatsapp_stop[]"')&&!str_contains($html,' checked'),'the account tells which number receives offers and how to stop, with nothing marked');
+$_POST=['bakata_phone'=>'32'.$base,'bakata_whatsapp_stop'=>[(string)$signed]];do_action('woocommerce_save_account_details',$member);$_POST=[];e2e(!$policyOf($store())->hasConsent($signed,'marketing')&&str_contains($form(),'name="bakata_whatsapp_offers"'),'and stopping there works');
+wp_set_current_user($was);wp_delete_user($member);wp_delete_post($page,true);update_option('wp_page_for_privacy_policy',$policyPage);$mine[]=$signed;
 foreach($orders as $order)$order->delete(true);foreach($mine as $id)(new Privacy($store(),Config::fromWordPress()))->eraseContact($id,'e2e');
 $db->exec('DELETE FROM '.$db->table('campaigns').' WHERE id=?',[$campaign]);$db->exec('DELETE FROM '.$db->table('templates').' WHERE name=?',['e2e_promo_'.$suffix]);delete_option(AccountLimit::OPTION);update_option(Config::OPTION,$options,false);
 

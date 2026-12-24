@@ -52,7 +52,7 @@ final class InboundProcessor
             $sent=$this->store->applyStatus($event);
             if($sent===null&&(int)$job['attempts']<self::STATUS_MATCH_ATTEMPTS) { $this->store->inboxFail($job,'status_unmatched');return true; }
             // The person stopped the offers of this shop inside WhatsApp: Meta asks not to write them again.
-            if($sent!==null&&$sent['status']==='failed'&&(int)$sent['error_code']===131050&&$this->policy->hasConsent((int)$sent['contact_id'],'marketing'))$this->policy->suppress((int)$sent['contact_id'],'marketing','meta_131050');
+            if($sent!==null&&$sent['status']==='failed'&&(int)$sent['error_code']===131050&&($person=$this->store->contactById((int)$sent['contact_id']))!==null&&!$this->policy->isSuppressed($person,'marketing'))$this->policy->suppress((int)$sent['contact_id'],'marketing','meta_131050');
             $this->store->inboxDone($job);return true;
         }
         if(($event['kind']??'')==='template_status') { $this->store->applyTemplateStatus($event); $this->store->inboxDone($job);return true; }

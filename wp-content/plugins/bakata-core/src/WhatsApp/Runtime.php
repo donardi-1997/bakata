@@ -153,7 +153,7 @@ final class Runtime
     }
 
     public static function retention(): void
-    { [$store,$config]=self::services();$before=time()-((int)$config->get('retention_days')*DAY_IN_SECONDS);self::campaigns($store,$config,new Policy($store,$config,$store->clock))->keep($before);$n=(new Privacy($store,$config))->purge($before);$store->audit('system','retention.purge','runtime','daily',['removed'=>$n]); }
+    { [$store,$config]=self::services();$before=time()-((int)$config->get('retention_days')*DAY_IN_SECONDS);try{self::campaigns($store,$config,new Policy($store,$config,$store->clock))->keep($before);}catch(\Throwable $e){error_log('Bakata WhatsApp campaigns: '.get_class($e));} /* old personal data is deleted anyway */ $n=(new Privacy($store,$config))->purge($before);$store->audit('system','retention.purge','runtime','daily',['removed'=>$n]); }
 
     public static function health(): array
     {

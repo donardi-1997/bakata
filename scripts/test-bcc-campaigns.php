@@ -102,7 +102,7 @@ $e=shop();people($e,60);$client=$e['store']->contact(null,'573120000000','Client
 $answer=fn(string $k)=>$e['store']->enqueue('reply:'.$k,(int)$client['id'],'service','text',['type'=>'text','text'=>['body'=>'hola']],'operator',null,(int)$chat['id']);
 $id=launch($e);$answer('1');$e['sender']->before=function(array $job) use($e,$answer):void{if(count($e['sender']->jobs)===10)$answer('2');};
 $pass=$e['worker']->run();$order=$e['sender']->sources();
-ca($order[0]==='operator'&&array_search('operator',array_slice($order,1),true)<=20,'an answer goes first, and one written during the round waits for less than one round');
+ca($order[0]==='operator'&&$order[11]==='operator','an answer goes first, and one written while a promotion leaves goes right after it');
 ca(count($order)===62&&$pass['outbox']['sent']===62&&$pass['errors']===[]&&$e['marketing']->find($id)['status']==='planned','with time left, the pass goes on until the end');
 
 // ---------------------------------------------------------------- What holds it, and nothing piles up meanwhile
@@ -122,11 +122,14 @@ $e=shop();people($e,2);$id=launch($e);$e['db']->update('templates',['status'=>'P
 $e=shop();people($e,30);$id=launch($e,[],$e['clock']->now()+3600);ca($e['marketing']->feed(20)===0,'not before its time');$e['clock']->advance(3601);ca($e['marketing']->feed(20)===20,'at its time');ca($e['marketing']->feed(20)===0&&$e['marketing']->feed(25)===5,'and never more than the places left by what is already waiting');
 ca($e['marketing']->stop($id,7)&&!$e['marketing']->stop($id,7)&&$e['marketing']->feed(20)===0&&$e['marketing']->results($id)['cancelled']===25,'stopped: what was waiting does not leave');$e['worker']->run();ca($e['sender']->jobs===[],'nothing left');
 // Even the message that was already taken from the queue, until the moment it leaves.
-foreach(['stopped'=>fn(array $e,int $id)=>$e['marketing']->stop($id,7),'expired'=>fn(array $e)=>$e['clock']->advance(601)] as $how=>$happens){
+foreach(['stopped'=>fn(array $e,int $id)=>$e['marketing']->stop($id,7,static fn()=>null),'expired'=>fn(array $e)=>$e['clock']->advance(545)] as $how=>$happens){
     $e=shop();people($e,5);$id=launch($e,['until'=>$e['clock']->now()+600]);$e['marketing']->feed(5);$asked=0;
-    (new Dispatcher($e['store'],$e['policy'],$e['config'],$e['clock'],$e['sender'],new CircuitBreaker($e['store'],$e['config'],$e['clock']),new BudgetGuard($e['store'],$e['config'])))->run(20,null,function() use(&$asked,$happens,$e,$id):bool{if(++$asked===4)$happens($e,$id);return true;});
+    (new Dispatcher($e['store'],$e['policy'],$e['config'],$e['clock'],$e['sender'],new CircuitBreaker($e['store'],$e['config'],$e['clock']),new BudgetGuard($e['store'],$e['config'])))->run(20,null,function() use(&$asked,$happens,$e,$id):bool{if(++$asked===3)$happens($e,$id);return true;});
     ca(count($e['sender']->jobs)===1&&$e['marketing']->results($id)['cancelled']>=1&&$e['marketing']->results($id)['waiting']+$e['marketing']->results($id)['cancelled']===4,"$how with one in hand: it does not leave");
 }
+// One that is already on its way cannot come back: the answer to "stop" waits until it has left, so nothing leaves afterwards.
+$e=shop();people($e,3);$id=launch($e);$e['marketing']->feed(3);$job=$e['store']->claim('outbox',1)[0];$waits=0;
+ca($e['marketing']->stop($id,7,function() use(&$waits,$e,$job):void{if(++$waits===2)$e['store']->settle($job,['status'=>'sent','wamid'=>'w']);})&&$waits===2&&$e['marketing']->results($id)['sent']===1&&$e['marketing']->results($id)['cancelled']===2,'stopping waits for the one that is leaving');
 $e=shop();people($e,30);$id=launch($e,['until'=>$e['clock']->now()+600]);$e['marketing']->feed(20);$e['clock']->advance(601);$e['worker']->run();
 ca($e['sender']->jobs===[]&&$e['marketing']->find($id)['status']==='expired'&&$e['marketing']->results($id)['cancelled']===20,'after its last day a promotion does not leave');
 $e=shop();$ids=people($e,6);$id=launch($e);$e['marketing']->feed(6);$set=static fn(int $i,array $v)=>$e['db']->update('outbox',$v,['id'=>(int)outbox($e)[$i]['id']]);
@@ -144,11 +147,13 @@ $send($closed);ca($e['sender']->sources()===['operator']&&$e['marketing']->resul
 // ---------------------------------------------------------------- When somebody answers
 $e=shop();[$a,$b]=people($e,2);launch($e);$e['worker']->run();$left=$e['clock']->now();$e['clock']->advance(3*3600);$phone=static fn(int $i):string=>'5730'.sprintf('%08d',$i);
 $in=static function(string $kind,array $more) use($e):void{static $n=0;$e['store']->receive(['key'=>'evt.'.++$n,'kind'=>$kind]+$more);$e['worker']->run();};
+$e['db']->update('contacts',['name'=>'Otro nombre'],['id'=>$a]);
 $in('message',['phone_enc'=>$e['store']->sealPhone($phone(1)),'type'=>'text','text'=>'¿todavía hay?','wamid'=>'wamid.in.1','timestamp'=>$e['clock']->now()]);
 $chat=$e['store']->conversation($a);$thread=$e['db']->all('SELECT * FROM '.$e['db']->table('messages').' WHERE conversation_id=? ORDER BY id',[(int)$chat['id']]);
-ca(count($thread)>=2&&$thread[0]['direction']==='out'&&$thread[0]['author']==='campaign'&&(int)$thread[0]['created_at']===$left&&str_contains((string)$thread[0]['body'],'Hola Persona, hasta el 24 de diciembre')&&$thread[1]['body']==='¿todavía hay?','the chat shows the promotion before the answer');
+ca(count($thread)>=2&&$thread[0]['direction']==='out'&&$thread[0]['author']==='campaign'&&(int)$thread[0]['created_at']===$left&&str_contains((string)$thread[0]['body'],'Hola Persona, hasta el 24 de diciembre')&&$thread[1]['body']==='¿todavía hay?','the chat shows the promotion before the answer, as it was sent');
 $in('message',['phone_enc'=>$e['store']->sealPhone($phone(1)),'type'=>'text','text'=>'gracias','wamid'=>'wamid.in.2','timestamp'=>$e['clock']->now()]);ca(count($e['db']->all('SELECT id FROM '.$e['db']->table('messages').' WHERE author=?',['campaign']))===1,'only once');
 $e['db']->exec('ALTER TABLE '.$e['db']->table('campaigns').' RENAME TO aside');$e['db']->update('outbox',['conversation_id'=>null],['source'=>'campaign']);
 $in('message',['phone_enc'=>$e['store']->sealPhone($phone(1)),'type'=>'text','text'=>'sigo aquí','wamid'=>'wamid.in.3','timestamp'=>$e['clock']->now()]);ca($e['db']->one('SELECT id FROM '.$e['db']->table('messages').' WHERE body=?',['sigo aquí'])!==null,'a fault in campaigns never loses a message');$e['db']->exec('ALTER TABLE aside RENAME TO '.$e['db']->table('campaigns'));
 $in('status',['wamid'=>'wamid.ca.2','status'=>'failed','errors'=>[['code'=>131050,'title'=>'stopped']]]);ca(!$e['policy']->hasConsent($b,'marketing')&&$e['policy']->isSuppressed($e['store']->contactById($b),'marketing'),'who stopped the offers inside WhatsApp is not written again');
+$e['policy']->consent($b,'marketing',true,'checkout');$e['db']->exec('DELETE FROM '.$e['db']->table('suppression'));$e['policy']->consent($b,'marketing',false,'account');$in('status',['wamid'=>'wamid.ca.2','status'=>'failed','errors'=>[['code'=>131050,'title'=>'stopped']]]);ca($e['policy']->isSuppressed($e['store']->contactById($b),'marketing'),'also if the account had already stopped them: no form signs that number up again');
 echo "BCC campaigns checks passed.\n";
