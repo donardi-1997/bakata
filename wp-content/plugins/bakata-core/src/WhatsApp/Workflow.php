@@ -50,7 +50,7 @@ final class WorkflowCatalog
                 self::field('minutes','number','Minutos sin respuesta',['default'=>30,'min'=>5,'max'=>1380,'required'=>true])]),
             'trigger.tag'=>self::type('trigger','Se agrega una etiqueta','Empieza cuando una persona del equipo pone la etiqueta.','tag',[
                 self::field('tag','tag','Etiqueta',['required'=>true])]),
-            'trigger.order'=>self::type('trigger','Un pedido cambia de estado','Empieza cuando el pedido de un cliente con chat llega a ese estado.','order',[
+            'trigger.order'=>self::type('trigger','Un pedido cambia de estado','Empieza cuando el pedido de un cliente con chat llega a ese estado. Una sola vez por pedido y estado.','order',[
                 self::field('status','select','Nuevo estado del pedido',['options'=>self::ORDER_STATUSES,'default'=>'processing','required'=>true])]),
             'logic.if'=>self::type('logic','Condición','Sigue por «Sí» o por «No».','split',[
                 self::field('check','select','Revisar si',['options'=>self::CHECKS,'default'=>'text_contains','required'=>true]),
@@ -490,7 +490,7 @@ final class WorkflowEngine
     public function onTag(int $contactId,string $tag): int
     {
         $tag=Tags::normalize($tag)[0]??'';$started=0;
-        if($tag===''||$this->config->killSwitch())return 0;
+        if($tag===''||$this->config->killSwitch()||$this->silenced($contactId))return 0;
         $conversation=$this->store->db->one('SELECT id FROM '.$this->t('conversations').' WHERE open_key=?',[$contactId]);
         foreach($this->flows->active('trigger.tag') as $workflow){
             if(WorkflowGraph::trigger($workflow['graph'])['config']['tag']!==$tag)continue;
@@ -502,7 +502,7 @@ final class WorkflowEngine
     public function onOrder(int $contactId,int $orderId,string $status,int $totalMinor): int
     {
         $started=0;
-        if($this->config->killSwitch())return 0;
+        if($this->config->killSwitch()||$this->silenced($contactId))return 0;
         $conversation=$this->store->db->one('SELECT id FROM '.$this->t('conversations').' WHERE open_key=?',[$contactId]);
         foreach($this->flows->active('trigger.order') as $workflow){
             if(WorkflowGraph::trigger($workflow['graph'])['config']['status']!==$status)continue;
@@ -511,6 +511,10 @@ final class WorkflowEngine
         }
         return $started;
     }
+
+    /** Whoever asked not to be contacted starts no automation, not even one that would only notify the team. */
+    private function silenced(int $contactId): bool
+    { $contact=$this->store->contactById($contactId);return $contact===null||$this->policy->isSuppressed($contact,'all'); }
 
     /** @return array{started:int,done:int,waiting:int,failed:int,cancelled:int} */
     public function tick(int $limit=20,?int $deadline=null,?\Closure $keepLease=null): array
@@ -532,15 +536,15 @@ final class WorkflowEngine
     /** One run per automation and unanswered message. Chats that were already late when it was activated are left alone. */
     private function startWaiting(): int
     {
-        $now=$this->clock->now();$started=0;
+        $now=$this->clock->now();$started=0;$key=$this->store->db->driver()==='mysql'?'CONCAT(?,m.id)':'?||m.id';
         foreach($this->flows->active('trigger.waiting') as $workflow){
             $seconds=60*(int)WorkflowGraph::trigger($workflow['graph'])['config']['minutes'];
             // m is the customer's last message: old enough to be late, but not already late when the automation was activated.
             foreach($this->store->db->all('SELECT c.id,c.contact_id,m.id message_id FROM '.$this->t('conversations').' c JOIN '.$this->t('messages').' m ON m.conversation_id=c.id AND m.direction=?'
                 .' WHERE m.created_at<=? AND m.created_at>=? AND NOT EXISTS(SELECT 1 FROM '.$this->t('messages').' z WHERE z.conversation_id=c.id AND z.direction=? AND z.id>m.id)'
-                // The ones already attended leave their place, so every pass goes on with the next 200.
-                .' AND NOT EXISTS(SELECT 1 FROM '.$this->t('workflow_runs').' r WHERE r.workflow_id=? AND r.conversation_id=c.id AND r.created_at>=m.created_at) AND '
-                .Inbox::waitingSql($this->store->db).' ORDER BY c.id LIMIT 200',['in',$now-$seconds,max($now-86400,(int)$workflow['updated_at']-$seconds),'in',$workflow['id']]) as $row){
+                // Messages already attended (by their own key, never by time) leave their place, so every pass goes on with the next 200.
+                .' AND NOT EXISTS(SELECT 1 FROM '.$this->t('workflow_runs').' r WHERE r.event_key='.$key.') AND '
+                .Inbox::waitingSql($this->store->db).' ORDER BY c.id LIMIT 200',['in',$now-$seconds,max($now-86400,(int)$workflow['updated_at']-$seconds),'in','wf:'.$workflow['id'].':waiting:']) as $row){
                 if($this->policy->isSuppressed($this->store->contactById((int)$row['contact_id'])??[],'all'))continue;
                 if($this->flows->start($workflow,'waiting:'.(int)$row['message_id'],(int)$row['contact_id'],(int)$row['id'],['message_id'=>(int)$row['message_id']])!==null)$started++;
             }

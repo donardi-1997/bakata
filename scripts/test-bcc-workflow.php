@@ -4,7 +4,7 @@ declare(strict_types=1);
 $d=__DIR__.'/../wp-content/plugins/bakata-core/';
 preg_match_all('#src/WhatsApp/([A-Za-z]+)\.php#',(string)file_get_contents($d.'bakata-core.php'),$files);
 foreach($files[1] as $file)require_once $d."src/WhatsApp/$file.php";
-use Bakata\Core\WhatsApp\{Agent,AgentProvider,Config,Db,FixedClock,InboundProcessor,LoopGuard,Migrator,PdoDb,Policy,Privacy,Schema,Store,Tags,Worker,WorkflowCatalog,WorkflowEngine,WorkflowGraph,WorkflowNotifier,WorkflowStore};
+use Bakata\Core\WhatsApp\{Agent,AgentProvider,BudgetGuard,CircuitBreaker,Config,Db,Dispatcher,FixedClock,InboundProcessor,LoopGuard,Migrator,PdoDb,Policy,Privacy,Schema,Sender,SendResult,Store,Tags,Worker,WorkflowCatalog,WorkflowEngine,WorkflowGraph,WorkflowNotifier,WorkflowStore};
 
 function wf(bool $ok,string $label):void{if(!$ok){fwrite(STDERR,"BCC workflow: $label\n");exit(1);}}
 final class FakeNotifier implements WorkflowNotifier
@@ -225,6 +225,22 @@ wf(runs($e,$id)[0]['status']==='cancelled'&&count(runs($e,$id))===1&&rows($e,'co
 $e=env();$id=flow($e,g(['a'=>['trigger.waiting',['minutes'=>5]],'n'=>['action.notify',['user'=>1,'text'=>'Espera']]],['a>n']));
 for($i=1;$i<=205;$i++){$c=$e['store']->contact("CO.w$i",null,"Cliente $i");$e['store']->addMessage($e['store']->conversation((int)$c['id']),'in','text','hola','customer',"w$i",null,null,'received');}
 $e['clock']->advance(600);$e['engine']->tick(500);$e['engine']->tick(500);wf(count($e['notifier']->sent)===205,'205 waiting customers get their notice, once: '.count($e['notifier']->sent));
+
+// Attended means this very message, not "around that second": one that arrives together with the notice gets its own.
+$e=env();$id=flow($e,g(['a'=>['trigger.waiting',['minutes'=>5]],'n'=>['action.notify',['user'=>1,'text'=>'Espera']]],['a>n']));
+$c=$e['store']->contact('CO.same',null,'Ana');$chat=$e['store']->conversation((int)$c['id']);$e['store']->addMessage($chat,'in','text','primero','customer','s1',null,null,'received');
+$e['clock']->advance(600);$e['engine']->tick();$e['store']->addMessage($chat,'in','text','segundo','customer','s2',null,null,'received');$e['clock']->advance(600);$e['engine']->tick();$e['engine']->tick();
+wf(count($e['notifier']->sent)===2,'a message in the same second as the previous notice also gets one: '.count($e['notifier']->sent));
+
+// 12f. Whoever asked not to be contacted starts nothing, whatever the event.
+$e=env();says($e,'hola');$who=(int)rows($e,'contacts')[0]['id'];flow($e,g(['a'=>['trigger.tag',['tag'=>'vip']],'n'=>['action.notify',['user'=>1,'text'=>'x']]],['a>n']));flow($e,g(['a'=>['trigger.order',['status'=>'completed']],'n'=>['action.notify',['user'=>1,'text'=>'x']]],['a>n']));
+$e['policy']->suppress($who,'all');wf($e['engine']->onTag($who,'vip')===0&&$e['engine']->onOrder($who,7,'completed',100)===0,'a suppressed contact starts nothing from a tag or an order');
+
+// 12g. A fault in the automations never keeps the other messages from leaving.
+$e=env();$sender=new class implements Sender{public function send(array $job,array $contact): SendResult{throw new LogicException('unused');}};
+$worker=new Worker($e['store'],$e['inbound'],new Dispatcher($e['store'],$e['policy'],$e['config'],$e['clock'],$sender,new CircuitBreaker($e['store'],$e['config'],$e['clock']),new BudgetGuard($e['store'],$e['config'])),$e['clock'],$e['engine']);
+$e['db']->exec('DROP TABLE '.$e['db']->table('workflow_runs'));$pass=$worker->run();$again=(new Worker($e['store'],$e['inbound'],null,$e['clock'],$e['engine']))->run();
+wf($pass['outbox']!==$again['outbox']&&count($pass['errors'])===1&&str_starts_with($pass['errors'][0],'workflows:'),'the queue is attended even if the automations fail: '.json_encode($pass));
 
 // 13. The simulation explains every step and touches nothing.
 $e=env();says($e,'hola');$before=snapshot($e);

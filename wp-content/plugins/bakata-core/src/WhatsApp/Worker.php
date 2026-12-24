@@ -56,8 +56,9 @@ final class Worker
                 if($jobs===[])break;
                 $this->inbound->processOne($jobs[0])?$result['inbox']++:$result['inbox_failed']++;
             }
-            // Before the outbox, so an answer queued by an automation leaves in this same pass.
-            if($this->workflows!==null)$result['workflows']=$this->workflows->tick($limit,$start+intdiv(self::BUDGET_SECONDS*3,4),$keepLease);
+            // Before the outbox, so an answer queued by an automation leaves in this same pass. A fault here never stops the outbox.
+            try{if($this->workflows!==null)$result['workflows']=$this->workflows->tick($limit,$start+intdiv(self::BUDGET_SECONDS*3,4),$keepLease);}
+            catch(\Throwable $e){$result['errors'][]='workflows:'.get_class($e);}
             if($this->dispatcher!==null)$result['outbox']=$this->dispatcher->run($limit,$start+self::BUDGET_SECONDS,$keepLease);
         }catch(\Throwable $e){
             $result['errors'][]=get_class($e);
