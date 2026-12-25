@@ -216,6 +216,7 @@ final class Admin
         self::begin('settings');$input=[];
         foreach(['marketing_per_contact_days','retention_days','phone_number_id','waba_id','faq_auto_handoff_after'] as $key)if(isset($_POST[$key]))$input[$key]=in_array($key,['phone_number_id','waba_id'],true)?preg_replace('/\D/','',self::post($key)):absint(self::post($key));
         foreach(['tone','attention_window','attention_start','attention_end','attention_saturday_start','attention_saturday_end'] as $key)if(isset($_POST[$key]))$input[$key]=sanitize_text_field(self::post($key));
+        foreach(['policy_shipping','policy_payment','policy_returns'] as $key)if(isset($_POST[$key]))$input[$key]=sanitize_textarea_field(self::post($key));
         if(isset($_POST['ask_permission']))$input['ask_permission']=self::post('ask_permission')==='1';
         // The amount is shown in whole pesos: if it was not changed, what was stored stays exactly as it was. Empty always means none.
         $pesos=absint(self::post('monthly_budget_cop'));

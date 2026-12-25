@@ -88,11 +88,11 @@ $history=$store->history(1);
 co(count($history)===2&&$history[0]['body']===null&&$history[1]['body']==='eco:hola desde audio','inbound body stays empty and the draft is derived');
 co(str_contains(json_encode($history[0]['media']),'123456'),'media metadata is retained without bytes');
 
-// No ingestor: unsupported media gets no agent draft.
+// No ingestor: the agent only learns what kind of message arrived, so the customer is not left without an answer.
 $echo=new EchoAgent();
 [$db,$store,$inbound,$job]=harness(null,$echo);
 $inbound->processOne($job);
-co($echo->inputs===[]&&count($store->history(1))===1,'no ingestor, no media reply');
+co($echo->inputs===['[audio]']&&count($store->history(1))===2,'no ingestor: the agent is told that an audio arrived, never what it says');
 
 // Caption text does not trigger a media download.
 $echo=new EchoAgent();$fake=new FakeIngestor('no usada');
@@ -104,7 +104,7 @@ co($fake->calls===0&&$echo->inputs===['hola'],'caption text is used directly');
 $echo=new EchoAgent();$fake=new FakeIngestor(null,new InvalidArgumentException('bad media'));
 [$db,$store,$inbound,$job]=harness($fake,$echo);
 $inbound->processOne($job);
-co(count($store->history(1))===1,'failed media leaves no draft');
+co($echo->inputs===['[audio]']&&count($store->history(1))===2,'media that cannot be read is answered as such');
 co($db->one('SELECT status FROM '.$db->table('inbox').' WHERE id=?',[(int)$job['id']])['status']==='done','inbox completes after media failure');
 $audit=json_encode($db->all('SELECT detail FROM '.$db->table('audit').' WHERE action=?',['media.error']));
 co(str_contains((string)$audit,'media_rejected')&&!str_contains((string)$audit,'bad media'),'audit has a reason code only');

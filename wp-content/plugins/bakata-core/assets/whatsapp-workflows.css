@@ -4,9 +4,11 @@
 .bk-wf-recipes > li { display: flex; flex-direction: column; align-items: flex-start; gap: .4rem; margin: 0; padding: 1rem; border: 1px solid var(--bk-border); border-radius: var(--bk-radius); background: var(--bk-surface); }
 .bk-bcc-app .bk-wf-recipes h3 { margin: .3rem 0 0; font-size: 1rem; }
 .bk-bcc-app .bk-wf-recipes p { flex: 1; margin: 0 0 .5rem; color: var(--bk-muted); }
-.bk-wf-flow { display: flex; flex-wrap: wrap; gap: .9rem; }
+.bk-wf-flow { display: flex; align-self: stretch; gap: .9rem; }
+.bk-wf-flow:has(> :nth-child(6)) { gap: .35rem; }
 .bk-wf-flow .bk-wf-icon { position: relative; }
 .bk-wf-flow .bk-wf-icon + .bk-wf-icon::before { content: ""; position: absolute; right: 100%; width: .9rem; border-top: 2px solid var(--bk-border); }
+.bk-wf-flow:has(> :nth-child(6)) .bk-wf-icon + .bk-wf-icon::before { width: .35rem; }
 
 /* ---------- Editor: as tall as the window ---------- */
 .bk-bcc-app.has-editor { --wa-below: calc(var(--wa-top, calc(var(--wp-admin--admin-bar--height, 32px) + 10px)) + 12px); display: flex; flex-direction: column; height: calc(100vh - var(--wa-below)); height: calc(100dvh - var(--wa-below)); min-height: 36rem; margin-bottom: 0; }

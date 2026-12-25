@@ -37,7 +37,7 @@ final class Config
     public const FLAGS = ['live_send', 'campaigns', 'order_writes', 'ai_external', 'media_ai'];
 
     /** Set by the current settings form: from here on every stored value is a deliberate choice. */
-    public const SETTINGS_VERSION = 2;
+    public const SETTINGS_VERSION = 3;
 
     public const DEFAULTS = [
         'settings_version' => 0,
@@ -87,7 +87,7 @@ final class Config
         'attention_saturday_end' => '15:00',
         'policy_shipping' => '',
         'policy_returns' => '',
-        'policy_payment' => 'Pago contra entrega en efectivo al recibir el pedido.',
+        'policy_payment' => '',
         'breaker_threshold' => 5,
         'breaker_cooldown' => 900,
     ];
@@ -112,20 +112,23 @@ final class Config
         $stored = function_exists('get_option') ? get_option(self::OPTION, []) : [];
         $kill = (defined('BAKATA_BCC_KILL_SWITCH') && constant('BAKATA_BCC_KILL_SWITCH') === true)
             || (function_exists('get_option') && get_option(self::KILL_OPTION, '0') === '1');
-        return new self(is_array($stored) ? self::withoutFormerCaps($stored) : [], [self::class, 'environmentSecret'], $kill);
+        return new self(is_array($stored) ? self::withoutFormerDefaults($stored) : [], [self::class, 'environmentSecret'], $kill);
     }
 
     /**
-     * Older settings forms stored every field, so the former default caps ended up saved without anyone choosing them.
-     * Exactly those values are ignored; any other value is the operator's decision and is kept.
+     * Older settings forms stored every field, so former defaults ended up saved without anyone choosing them: the caps,
+     * and a text about payments that the form did not even show. Exactly those values are ignored; any other value, and
+     * whatever is saved by the current form, is the operator's decision and is kept.
      */
-    private static function withoutFormerCaps(array $stored): array
+    private static function withoutFormerDefaults(array $stored): array
     {
-        if ((int) ($stored['settings_version'] ?? 0) >= self::SETTINGS_VERSION) {
-            return $stored;
+        $version = (int) ($stored['settings_version'] ?? 0);
+        $formers = $version < 2 ? ['daily_message_cap' => 200, 'marketing_per_contact_days' => 7] : [];
+        if ($version < 3) {
+            $formers['policy_payment'] = 'Pago contra entrega en efectivo al recibir el pedido.';
         }
-        foreach (['daily_message_cap' => 200, 'marketing_per_contact_days' => 7] as $key => $former) {
-            if (isset($stored[$key]) && (int) $stored[$key] === $former) {
+        foreach ($formers as $key => $former) {
+            if (isset($stored[$key]) && is_scalar($stored[$key]) && (string) $stored[$key] === (string) $former) {
                 unset($stored[$key]);
             }
         }
@@ -189,7 +192,7 @@ final class Config
         $out['ai_input_price_micros_per_mtok'] = max(0, min(1_000_000_000, (int) $out['ai_input_price_micros_per_mtok']));
         $out['ai_output_price_micros_per_mtok'] = max(0, min(1_000_000_000, (int) $out['ai_output_price_micros_per_mtok']));
         foreach (['policy_shipping', 'policy_returns', 'policy_payment'] as $text) {
-            $out[$text] = mb_substr((string) $out[$text], 0, 1000);
+            $out[$text] = trim(mb_substr((string) $out[$text], 0, 1000));
         }
         $out['retention_days'] = max(30, min(1825, (int) $out['retention_days']));
         $out['daily_message_cap'] = max(0, min(100000, (int) $out['daily_message_cap']));

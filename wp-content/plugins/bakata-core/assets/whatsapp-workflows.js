@@ -102,6 +102,7 @@
     'trigger.waiting': (c) => c.minutes + ' minutos sin respuesta',
     'trigger.tag': (c) => (c.tag ? '«' + c.tag + '»' : 'Falta la etiqueta'),
     'trigger.order': (c, item) => 'Pasa a «' + optionLabel(item, 'status') + '»',
+    'trigger.shipping': (c, item) => optionLabel(item, 'stage'),
     'logic.if': (c, item) => optionLabel(item, 'check') + (data.plainChecks.includes(c.check) ? '' : ': ' + (c.check === 'mode_is' ? data.modes[c.value] || '…' : c.value || '…')),
     'logic.wait': (c) => c.amount + ' ' + UNITS[c.unit][Number(c.amount) === 1 ? 0 : 1] + (c.stop_on_reply ? ' · se cancela si escribe' : ''),
     'action.reply': (c) => c.text || 'Falta el mensaje',
@@ -513,8 +514,8 @@
     area.value = item.config[definition.name] || '';
     const box = field(definition.name, definition.label, area, definition.help);
     if (!definition.variables) return box;
-    const order = trigger()?.type === 'trigger.order';
-    box.append(el('div', { class: 'bk-wf-vars', role: 'group', 'aria-label': 'Insertar un dato del cliente' }, Object.entries(data.variables).filter(([token]) => order || !token.includes('pedido')).map(([token, label]) => el('button', { type: 'button', text: '+ ' + label, onclick: () => {
+    const order = data.orderTriggers.includes(trigger()?.type);
+    box.append(el('div', { class: 'bk-wf-vars', role: 'group', 'aria-label': 'Insertar un dato del cliente' }, Object.entries(data.variables).filter(([token]) => order || !data.orderVariables.includes(token)).map(([token, label]) => el('button', { type: 'button', text: '+ ' + label, onclick: () => {
       area.setRangeText('{{' + token + '}}', area.selectionStart, area.selectionEnd, 'end');
       area.focus();
       setField(item, definition.name, area.value);
@@ -640,7 +641,7 @@
     const fields = el('div', { class: 'bk-wf-fields' });
     if (kind === 'trigger.message' || kind === 'trigger.conversation' || checks.has('text_contains')) fields.append(input('text', 'El cliente escribe'));
     fields.append(input('name', 'Nombre del cliente'));
-    if (kind === 'trigger.order') fields.append(input('order_total', 'Total del pedido, en pesos', 'number'));
+    if (data.orderTriggers.includes(kind)) fields.append(input('order_total', 'Total del pedido, en pesos', 'number'));
     if (checks.has('has_tag')) fields.append(input('tags', 'Etiquetas que ya tiene, separadas con comas'));
     if (checks.has('mode_is')) fields.append(field('mode', 'Quién atiende el chat', el('select', { onchange: (event) => { sample.mode = event.target.value; } }, Object.entries(data.modes).map(([key, label]) => option(key, label, sample.mode)))));
     for (const [name, label] of [['within_hours', 'Estamos en horario de atención'], ['window_open', 'Escribió en las últimas 24 h'], ['is_new', 'Es un cliente nuevo']]) if (checks.has(name)) fields.append(checkbox(name, label, sample[name], (checked) => { sample[name] = checked; }));

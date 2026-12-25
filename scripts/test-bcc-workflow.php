@@ -379,5 +379,5 @@ foreach($recipes as $recipe){
 $outline=WorkflowGraph::outline(g(['a'=>['trigger.message',['words'=>'precio']],'c'=>['logic.if',['check'=>'within_hours']],'b'=>$reply('Hola'),'x'=>['action.close',[]]],['a>c','c:yes>b','c:no>x']));
 wf(array_column($outline,'node')===['a','c','b','x']&&array_column($outline,'branch')===[null,null,'Sí','No']&&str_contains($outline[0]['text'],'precio')&&str_contains($outline[2]['text'],'Hola'),'outline: '.json_encode($outline,JSON_UNESCAPED_UNICODE));
 foreach(WorkflowCatalog::types() as $type=>$definition){wf(isset($definition['group'],$definition['label'],$definition['icon'],$definition['outputs'],$definition['fields']),"catalog entry $type");}
-wf(count(WorkflowCatalog::types())===13,'13 step types');
+wf(count(WorkflowCatalog::types())===14,'14 step types');
 echo "BCC workflow checks passed.\n";
