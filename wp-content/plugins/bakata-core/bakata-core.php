@@ -56,6 +56,8 @@ require_once __DIR__ . '/src/WhatsApp/Catalog.php';
 require_once __DIR__ . '/src/WhatsApp/Shipping.php';
 require_once __DIR__ . '/src/WhatsApp/Words.php';
 require_once __DIR__ . '/src/WhatsApp/Shop.php';
+require_once __DIR__ . '/src/WhatsApp/Meaning.php';
+require_once __DIR__ . '/src/WhatsApp/Sales.php';
 require_once __DIR__ . '/src/WhatsApp/OptIn.php';
 require_once __DIR__ . '/src/WhatsApp/CampaignAdmin.php';
 add_action('plugins_loaded', static function (): void { if (class_exists(\Bakata\Core\WhatsApp\Admin::class)) \Bakata\Core\WhatsApp\Admin::register(); }, 30);
