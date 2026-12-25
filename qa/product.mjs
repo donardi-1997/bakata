@@ -157,11 +157,239 @@ async function soldOut() {
   } catch(error) { failures.push({soldOut:String(error),url:page.url()}); }
   finally { await context.close(); }
 }
+const GALLERY='.bk-product-detail .woocommerce-product-gallery';
+const SLIDE=GALLERY+' .woocommerce-product-gallery__image';
+const visibleSlides=page=>page.locator(SLIDE+':visible');
+const counter=page=>page.locator(GALLERY+' .bk-gallery__count');
+async function currentThumb(page) {
+  return page.locator(GALLERY+' .bk-gallery__thumbs button').evaluateAll(b=>b.findIndex(x=>x.getAttribute('aria-current')==='true'));
+}
+async function check(name,fn) {
+  try { await fn(); results.push({viewer:name,status:'passed'}); }
+  catch(error) { failures.push({viewer:name,error:String(error)}); }
+}
+// Image viewer: every behavior goes through the public page, as a visitor would.
+async function viewer() {
+  const context=await contextFor(390);
+  const page=await context.newPage();
+  try {
+    await open(page,'ci-pdp-simple','CI PDP Simple');
+    await page.locator(GALLERY+'[data-bk-ready]').waitFor({state:'attached',timeout:10000});
+    await check('markup',async()=>{
+      assert.equal(await page.locator(SLIDE).count(),2,'Two pictures keep the native class');
+      assert.equal(await visibleSlides(page).count(),1,'One picture on the stage');
+      const imgs=page.locator(SLIDE+' img');
+      assert.equal(await imgs.nth(0).getAttribute('loading'),'eager');
+      assert.equal(await imgs.nth(0).getAttribute('fetchpriority'),'high');
+      assert.equal(await imgs.nth(1).getAttribute('loading'),'lazy');
+      for(let i=0;i<2;i++) assert((await imgs.nth(i).getAttribute('srcset')||'').includes(' '),'Responsive srcset '+i);
+      const box=await page.locator(GALLERY+' .bk-gallery__stage').boundingBox();
+      assert(Math.abs(box.width-box.height)<=2,'Square stage '+JSON.stringify(box));
+    });
+    await check('controls',async()=>{
+      assert.equal(await counter(page).innerText(),'1 de 2');
+      assert.equal(await currentThumb(page),0);
+      assert.equal(await page.locator(GALLERY+' .flex-viewport, '+GALLERY+' .woocommerce-product-gallery__trigger, .pswp').count(),0,'Native slider, zoom and lightbox are gone');
+      const controls=page.locator(GALLERY+' .bk-gallery__stage button, '+GALLERY+' .bk-gallery__thumbs button');
+      for(const box of await controls.evaluateAll(b=>b.map(x=>{const r=x.getBoundingClientRect();return {w:r.width,h:r.height,n:x.getAttribute('aria-label')||x.textContent};})))
+        assert(box.w>=44&&box.h>=44,'Target under 44 px: '+JSON.stringify(box));
+      await page.getByRole('button',{name:'Foto siguiente'}).first().click();
+      assert.equal(await counter(page).innerText(),'2 de 2');
+      assert.equal(await currentThumb(page),1);
+      assert.equal(await visibleSlides(page).count(),1);
+      assert(await page.locator(SLIDE).nth(1).isVisible(),'Second picture shown');
+      await page.locator(GALLERY+' .bk-gallery__thumbs button').first().click();
+      assert.equal(await counter(page).innerText(),'1 de 2');
+      assert.equal(await currentThumb(page),0);
+    });
+    await check('keyboard',async()=>{
+      await page.getByRole('button',{name:'Foto siguiente'}).first().focus();
+      await page.keyboard.press('ArrowRight');
+      assert.equal(await counter(page).innerText(),'2 de 2');
+      await page.keyboard.press('ArrowLeft');
+      assert.equal(await counter(page).innerText(),'1 de 2');
+    });
+    await check('swipe',async()=>{
+      const box=await page.locator(GALLERY+' .bk-gallery__stage').boundingBox();
+      const y=box.y+box.height/2;
+      await page.mouse.move(box.x+box.width*0.8,y);
+      await page.mouse.down();
+      await page.mouse.move(box.x+box.width*0.2,y,{steps:6});
+      await page.mouse.up();
+      assert.equal(await counter(page).innerText(),'2 de 2','Swipe left shows the next picture');
+      assert.equal(await page.locator('dialog[open]').count(),0,'A swipe does not open the dialog');
+      await page.mouse.move(box.x+box.width*0.2,y);
+      await page.mouse.down();
+      await page.mouse.move(box.x+box.width*0.8,y,{steps:6});
+      await page.mouse.up();
+      assert.equal(await counter(page).innerText(),'1 de 2','Swipe right goes back');
+    });
+    await check('dialog',async()=>{
+      const dialog=page.locator('dialog.bk-viewer');
+      assert.equal(await dialog.count(),1);
+      await page.locator(SLIDE+':visible a').first().click();
+      assert(await dialog.evaluate(d=>d.open),'Dialog opens');
+      assert.equal(await dialog.getAttribute('aria-label'),'Fotos ampliadas');
+      const zoom=dialog.getByRole('button',{name:'Acercar'});
+      assert.equal(await zoom.getAttribute('aria-pressed'),'false');
+      await zoom.click();
+      assert.equal(await zoom.getAttribute('aria-pressed'),'true');
+      assert(await dialog.locator('.bk-viewer__view').evaluate(v=>v.scrollWidth>v.clientWidth),'Zoomed picture scrolls');
+      assert.match(await dialog.locator(".bk-viewer__view").evaluate(v=>getComputedStyle(v).touchAction),/pinch-zoom|manipulation/);
+      await zoom.click();
+      assert.equal(await zoom.getAttribute('aria-pressed'),'false');
+      await dialog.getByRole('button',{name:'Foto siguiente'}).click();
+      assert.equal(await dialog.locator('.bk-viewer__count').innerText(),'2 de 2');
+      await page.addScriptTag({path:require.resolve('axe-core/axe.min.js')});
+      const axe=await page.evaluate(tags=>window.axe.run(document,{runOnly:{type:'tag',values:tags}}),tags);
+      assert.equal(axe.violations.length,0,'Dialog axe '+JSON.stringify(axe.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>n.target)}))));
+      await page.screenshot({path:out('product-viewer-dialog-390.png')});
+      await page.keyboard.press('Escape');
+      assert.equal(await dialog.evaluate(d=>d.open),false,'Escape closes the dialog');
+      assert.equal(await counter(page).innerText(),'2 de 2','Stage follows the dialog');
+      await page.waitForFunction(()=>!!document.activeElement?.closest('.woocommerce-product-gallery__image'),undefined,{timeout:3000}).catch(()=>{}); assert(await page.evaluate(()=>!!document.activeElement?.closest('.woocommerce-product-gallery__image')),'Focus returns to the picture');
+      assert(await page.locator(SLIDE).nth(1).isVisible());
+    });
+    await check('focus-visible',async()=>{
+      await page.getByRole('button',{name:'Foto anterior'}).first().focus();
+      await page.keyboard.press('Tab');
+      const outline=await page.evaluate(()=>{const s=getComputedStyle(document.activeElement);return parseFloat(s.outlineWidth)>0&&s.outlineStyle!=='none';});
+      assert(outline,'Visible focus ring');
+    });
+  } finally { await context.close(); }
+}
+async function singlePicture() {
+  const context=await contextFor(390);
+  const page=await context.newPage();
+  try {
+    await open(page,'ci-pdp-single-photo','CI PDP Single Photo');
+    await page.locator(GALLERY+'[data-bk-ready]').waitFor({state:'attached',timeout:10000});
+    await check('single-picture',async()=>{
+      assert.equal(await page.locator(SLIDE).count(),1);
+      assert.equal(await page.locator(GALLERY+' .bk-gallery__stage button, '+GALLERY+' .bk-gallery__thumbs').count(),0,'No arrows or thumbnails');
+      assert.equal(await page.locator(GALLERY+' .bk-gallery__count').count(),0);
+      await page.locator(SLIDE+' a').click();
+      const dialog=page.locator('dialog.bk-viewer');
+      assert(await dialog.evaluate(d=>d.open));
+      assert.equal(await dialog.getByRole('button',{name:/Foto (siguiente|anterior)/}).count(),0,'No arrows in the dialog');
+      assert.equal(await dialog.locator('.bk-viewer__count').count(),0,'No counter in the dialog');
+      assert.equal(await dialog.getByRole('button',{name:'Acercar'}).count(),1,'Zoom still applies');
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(()=>!!document.activeElement?.closest('.woocommerce-product-gallery__image'),undefined,{timeout:3000}).catch(()=>{}); assert(await page.evaluate(()=>!!document.activeElement?.closest('.woocommerce-product-gallery__image')),'Focus returns to the picture');
+    });
+  } finally { await context.close(); }
+}
+async function noScript() {
+  const context=await browser.newContext({viewport:{width:390,height:900},javaScriptEnabled:false});
+  await context.route('**/*',route => new URL(route.request().url()).origin === base.origin ? route.continue() : route.abort());
+  const page=await context.newPage();
+  try {
+    await page.goto(new URL('product/ci-pdp-simple/',base).href,{waitUntil:'load'});
+    await check('no-javascript',async()=>{
+      const imgs=page.locator(SLIDE+' img');
+      assert.equal(await imgs.count(),2);
+      for(let i=0;i<2;i++) {
+        assert(await imgs.nth(i).isVisible(),'Picture '+i+' visible without JavaScript');
+        assert(await imgs.nth(i).getAttribute('src'),'Picture '+i+' has a source');
+      }
+      assert.equal(await page.locator(GALLERY+' button, dialog').count(),0,'No inert controls');
+      assert.equal(await page.evaluate(()=>getComputedStyle(document.querySelector('.woocommerce-product-gallery')).opacity),'1');
+    });
+  } finally { await context.close(); }
+}
+async function variationPicture() {
+  const context=await contextFor(390);
+  const page=await context.newPage();
+  try {
+    await open(page,'ci-pdp-variable','CI PDP Variable');
+    await page.locator(GALLERY+'[data-bk-ready]').waitFor({state:'attached',timeout:10000});
+    await check('variation-image',async()=>{
+      const shown=()=>page.locator(SLIDE+':visible img').first().evaluate(i=>i.currentSrc||i.src);
+      const before=await shown();
+      assert.match(before,/ci-gallery-front/);
+      await page.getByRole('button',{name:'Foto siguiente'}).first().click();
+      await page.locator('.summary select[name=attribute_color]').selectOption({label:'Verde'});
+      await page.waitForFunction(()=>/ci-gallery-detail/.test(document.querySelector('.woocommerce-product-gallery__image img')?.getAttribute('src')||''),undefined,{timeout:10000});
+      assert.match(await shown(),/ci-gallery-detail/,'Selected variation changes the picture on the stage');
+      assert.equal(await counter(page).innerText(),'1 de 2','Stage returns to the variation picture');
+      assert.match(await page.locator(GALLERY+' .bk-gallery__thumbs img').first().getAttribute('src'),/ci-gallery-detail/,'Thumbnail follows');
+    });
+  } finally { await context.close(); }
+}
+async function nativeLabels() {
+  const context=await contextFor(390);
+  const page=await context.newPage();
+  try {
+    await open(page,'ci-pdp-simple','CI PDP Simple');
+    await check('spanish-labels',async()=>{
+      const tabs=await page.locator('.woocommerce-tabs ul.tabs').innerText();
+      assert.match(tabs,/Descripción/);
+      assert.doesNotMatch(await page.locator('.summary').innerText(),/add to cart|in stock/i,'Purchase area must be in Spanish');
+      assert.doesNotMatch(tabs,/Description|Reviews/);
+      assert.match(await page.locator('.woocommerce-breadcrumb').innerText(),/Inicio/);
+      assert.doesNotMatch(await page.locator('.woocommerce-breadcrumb').innerText(),/Home/);
+      const meta=await page.locator('.product_meta').innerText();
+      assert.match(meta,/Categoría/);
+      assert.doesNotMatch(meta,/Category|Categories/);
+    });
+  } finally { await context.close(); }
+}
+// Facts the owner has not confirmed must never reach the page.
+const PENDING=/manantial|litros?\b|1,5|17\s*×|16,5|Plástico|PC y PP|WF050|En la caja|Envío incluido|días hábiles\s+de|2 a 6|Capacidad|Medidas|Material/i;
+async function story(width) {
+  const context=await contextFor(width);
+  const page=await context.newPage();
+  try {
+    await open(page,'fuente-de-agua-para-mascotas','Fuente de agua para mascotas');
+    await check('story-'+width,async()=>{
+      const s=page.locator('.bk-story');
+      assert.equal(await s.count(),1);
+      assert.equal(await page.locator('.woocommerce-tabs').count(),0,'Story replaces the native tabs');
+      assert.equal(await page.locator('.summary form.cart, .summary .stock').count()>=1,true,'Native purchase area stays');
+      assert.equal(await page.locator('input[name=bakata_product_redirect]').count(),1,'Redirect field stays');
+      const text=await s.innerText();
+      assert.doesNotMatch(text,PENDING,'Pending facts are not printed');
+      assert.match(text,/Un chorro suave/);
+      assert.match(text,/grifo/);
+      assert.match(text,/Agua en movimiento, siempre a la vista\./,'Closing text stays without its picture');
+      assert.equal(await s.locator('.bk-story__row').count(),3);
+      assert.equal(await s.locator('.bk-story__row img').count(),3,'Rows with a matching file keep the picture');
+      assert.equal(await s.locator('.bk-story__closing img').count(),0,'Missing picture is dropped');
+      assert.equal(await s.locator('.bk-story__closing a, .bk-story__closing button').count(),0,'Closing has no button');
+      assert.equal(await s.locator('.bk-story__parts li').count(),5);
+      assert(await s.locator('.bk-story__facts tr').count()>=1,'Facts table keeps confirmed rows');
+      const faq=s.locator('details');
+      assert.equal(await faq.count(),6);
+      const opened=()=>faq.evaluateAll(d=>d.filter(x=>x.open).length);
+      const before=await opened();
+      await faq.nth(3).locator('summary').click();
+      assert.equal(await opened(),before+1,'A question opens');
+      const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
+      assert(overflow<=1,'Horizontal overflow: '+overflow);
+      await page.screenshot({path:out('product-story-'+width+'.png'),fullPage:true});
+      await page.addScriptTag({path:require.resolve('axe-core/axe.min.js')});
+      const axe=await page.evaluate(tags=>window.axe.run(document,{runOnly:{type:'tag',values:tags}}),tags);
+      await writeFile(out('axe-product-story-'+width+'.json'),JSON.stringify(axe,null,2));
+      assert.equal(axe.violations.length,0,JSON.stringify(axe.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>n.target)}))));
+    });
+    if(width===390||width===1440) {
+      await page.evaluate(()=>scrollTo(0,0));
+      await page.screenshot({path:out('product-story-top-'+width+'.png')});
+    }
+  } finally { await context.close(); }
+}
 try {
   for(const width of [320,768,1440]) {
     await layout(width,'ci-pdp-simple','CI PDP Simple');
     await layout(width,'ci-pdp-variable','CI PDP Variable');
   }
+  const guarded=async(name,fn)=>{ try { await fn(); } catch(error) { failures.push({suite:name,error:String(error).split('\n')[0]}); } };
+  await guarded('viewer',viewer);
+  await guarded('single-picture',singlePicture);
+  await guarded('no-javascript',noScript);
+  await guarded('variation-image',variationPicture);
+  await guarded('spanish-labels',nativeLabels);
+  for(const width of [320,390,768,1440]) await guarded('story-'+width,()=>story(width));
   await buy('ci-pdp-simple','CI PDP Simple');
   await buy('ci-pdp-variable','CI PDP Variable',true);
   await soldOut();
