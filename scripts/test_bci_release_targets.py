@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import shlex
+import subprocess
 import tempfile
 import unittest
 
@@ -385,6 +387,29 @@ class PrivateUpstreamTests(unittest.TestCase):
         self.assertIn("RuntimeDirectory=bakata-wordpress-upstream", prep)
         self.assertIn("BindsTo=bakata-wordpress-upstream-prepare.service", sock)
         self.assertIn("BindsTo=bakata-wordpress-upstream-prepare.service", proxy)
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX sh")
+    def test_entry_proxy_reads_only_the_primary_network_address(self):
+        # WordPress also joins the commerce network; ranging over every network glues both addresses.
+        unit = (Path(__file__).resolve().parents[1]
+                / "infra/prod4gb/bakata-wp-proxy.service").read_text(encoding="utf-8")
+        line = next(row for row in unit.splitlines() if row.startswith("ExecStartPre="))
+        shell, flag, command, *args = shlex.split(line.split("=", 1)[1])
+        command = command.replace("/usr/bin/docker", "docker").replace("/run/bakata-wp-ip", "ip")
+        template = '{{with index .NetworkSettings.Networks "%s"}}{{.IPAddress}}{{end}}' % upstream.NETWORK
+
+        def start(primary):
+            stub = ("sleep() { :; }; docker() { [ \"$1 $2 $4\" = 'inspect -f %s' ] || return 1; "
+                    "if [ \"$3\" = %s ]; then echo '%s'; else echo 172.30.246.3172.19.0.3; fi; }; "
+                    % (upstream.WP, shlex.quote(template), primary))
+            code = subprocess.run([shell, flag, stub + command, *args], cwd=folder).returncode
+            return code, (Path(folder) / "ip").read_text()
+
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "ip").write_text("prior\n")
+            for missing in ("", "invalid IP"):
+                self.assertEqual(start(missing), (1, "prior\n"))
+            self.assertEqual(start(upstream.WP_ADDRESS), (0, upstream.WP_ADDRESS + "\n"))
 
 
 class OrderedBootTests(unittest.TestCase):
