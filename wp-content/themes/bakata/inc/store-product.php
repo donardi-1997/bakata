@@ -158,6 +158,11 @@ function bakata_product_page_labels(): array
         'SKU:' => 'Código:',
         'Add to cart' => 'Agregar al carrito',
         'Select options' => 'Elegir opciones',
+        'Read more' => 'Ver más',
+        // Screen readers hear these; they must start with the text of the button.
+        'Add to cart: &ldquo;%s&rdquo;' => 'Agregar al carrito: &ldquo;%s&rdquo;',
+        'Select options for &ldquo;%s&rdquo;' => 'Elegir opciones para &ldquo;%s&rdquo;',
+        'Read more about &ldquo;%s&rdquo;' => 'Ver más sobre &ldquo;%s&rdquo;',
         'In stock' => 'Disponible',
         '%s in stock' => '%s disponibles',
         'Out of stock' => 'Agotado',
