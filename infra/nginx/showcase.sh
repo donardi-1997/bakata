@@ -23,8 +23,14 @@ SHARED="/wp-login.php=200 /wp-json/=403 /wp-admin/admin-ajax.php?action=importar
 
 [ "$(id -u)" = 0 ] || stop "hace falta root"
 case "${1:-}" in abrir) TO=$OPEN; FROM=$CLOSED ;; cerrar) TO=$CLOSED; FROM=$OPEN ;; *) stop "usar abrir o cerrar" ;; esac
-mapfile -t FOUND < <(grep -rlE 'zone=bakata_mvp_login:' /etc/nginx/conf.d /etc/nginx/sites-enabled 2>/dev/null | xargs -r -n1 readlink -f | sort -u)
-[ "${#FOUND[@]}" = 1 ] || stop "esperaba un solo sitio configurado y hay ${#FOUND[@]}"
+# Ask nginx which files it really loads: the site is usually a symlink, and its folder is not ours to guess.
+LOADED=$(nginx -T 2>/dev/null) || stop "nginx no acepta su configuracion actual"
+mapfile -t FOUND < <(awk '/^# configuration file /{f=$4; sub(/:$/, "", f)} !/^[ \t]*#/ && /(^|[ \t{;])server_name[ \t]+([^;]*[ \t])?bakata\.store[ \t;]/{print f}' <<< "$LOADED" \
+  | xargs -r -n1 readlink -f | sort -u)
+if [ "${#FOUND[@]}" != 1 ]; then
+  echo "Archivos que carga nginx:"; grep -E '^# configuration file ' <<< "$LOADED"
+  stop "esperaba bakata.store en un solo archivo y esta en ${#FOUND[@]}: ${FOUND[*]}"
+fi
 SITE=${FOUND[0]}
 if cmp -s "$SITE" "$TO"; then echo "La configuracion ya estaba puesta."
 elif cmp -s "$SITE" "$FROM"; then :
