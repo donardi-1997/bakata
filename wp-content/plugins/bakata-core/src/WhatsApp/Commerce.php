@@ -62,9 +62,9 @@ final class IdentityVerifier
         $email=self::email((string)($order['billing_email']??''));
         $claimEmail=self::email((string)($claims['email']??''));
         if($email!==null&&$claimEmail!==null&&hash_equals($email,$claimEmail))$factors++;
-        $lastName=self::name((string)($order['shipping']['last_name']??''));
-        $claimLastName=self::name((string)($claims['last_name']??''));
-        if($lastName!==''&&$claimLastName!==''&&hash_equals($lastName,$claimLastName))$factors++;
+        $claimLastName=self::name((string)($claims['last_name']??''));$named=false;
+        foreach(self::surnames((string)($order['shipping']['first_name']??''),(string)($order['shipping']['last_name']??'')) as $known)$named=hash_equals($known,$claimLastName)||$named;
+        if($claimLastName!==''&&$named)$factors++;
         $postcode=self::digits((string)($order['shipping']['postcode']??''));
         $claimPostcode=self::digits((string)($claims['postcode']??''));
         if(strlen($postcode)>=4&&$claimPostcode!==''&&hash_equals($postcode,$claimPostcode))$factors++;
@@ -87,6 +87,22 @@ final class IdentityVerifier
             'Á'=>'a','É'=>'e','Í'=>'i','Ó'=>'o','Ú'=>'u','Ü'=>'u','Ñ'=>'n']);
         $name=mb_strtolower(trim(preg_replace('/\s+/u',' ',strip_tags($name))??''),'UTF-8');
         return mb_substr($name,0,100);
+    }
+
+    /**
+     * How a person may write the surname of their order: complete, only the first of two, or either of them after their
+     * name. Never the name alone, the second surname alone or a piece of one: "de la", or "Santa" of "Santa María".
+     * @return list<string>
+     */
+    private static function surnames(string $first,string $last): array
+    {
+        $last=self::name($last);if($last==='')return [];$first=self::name($first);$words=explode(' ',$last);
+        $i=0;while(isset($words[$i+1])&&in_array($words[$i],['de','del','dela','la','las','los','san','santa','santo','da','di','dos','van','von','mc','mac'],true))$i++;
+        $long=static fn(array $some):array=>array_filter($some,static fn(string $x):bool=>strlen($x)>=3);
+        $known=[$last,...$long([implode(' ',array_slice($words,0,$i+1))])]; // the complete one counts however short: "Li"
+        $second=$long([implode(' ',array_slice($words,$i+1))]);
+        foreach($first===''?[]:array_unique([$first,explode(' ',$first)[0]]) as $name)foreach([...$known,...$second] as $surname)$written[]=$name.' '.$surname;
+        return [...$known,...($written??[])];
     }
 
     private static function digits(string $value): string

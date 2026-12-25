@@ -487,7 +487,9 @@ final class EventNormalizer
             'phone' => $phone, 'name' => $profile['name'] ?? null, 'username' => $profile['username'] ?? null,
             'timestamp' => (int) ($m['timestamp'] ?? 0), 'type' => $type, 'phone_number_id' => $phoneId,
             'text' => null, 'reply_id' => null, 'reply_title' => null, 'media' => null,
-            'context_wamid' => self::text($m['context']['id'] ?? null, 191), 'key' => 'msg:' . $m['id']];
+            'context_wamid' => self::text($m['context']['id'] ?? null, 191), 'key' => 'msg:' . $m['id'],
+            // The ad or post that opened the chat: what the customer means by "I want more information".
+            'ad' => self::text(trim(($m['referral']['headline'] ?? '') . '. ' . ($m['referral']['body'] ?? ''), '. '), 500)];
         switch ($type) {
             case 'text':
                 $event['text'] = self::text($m['text']['body'] ?? null, 4096);

@@ -114,7 +114,48 @@ cualquiera puede escribir un número ajeno. Un «sí quiero» en un chat no es u
 **Cuando alguien responde**, el chat muestra la promoción que recibió, con su fecha. Las cifras
 de cada campaña se conservan aunque la limpieza automática borre los mensajes viejos.
 
-## 2d. Envíos con Dropi
+## 2d. Asistente: qué responde
+
+Responde con reglas y con lo que está publicado en la tienda; no usa IA externa ni envía datos a
+nadie. Con `auto_reply=false` (de fábrica) solo deja borradores.
+
+| Preguntan por | De dónde sale la respuesta |
+| --- | --- |
+| Productos, precio, ofertas, colores, tallas, existencias | WooCommerce, al momento |
+| Detalles («¿cuánto pesa?», «¿se lava?») | El texto de la ficha. Si no lo dice, ofrece una persona |
+| Comprar | Un enlace que deja en el carrito exactamente lo pedido, aunque se abra dos veces |
+| Pedidos | El pedido, solo con dos pruebas: teléfono, correo, apellido o código postal |
+| Envíos, pagos, cambios y garantía | Los textos de Ajustes. Vacíos, dice que una persona lo confirma |
+| Otras | Respuestas frecuentes, tal como están escritas. Si el mensaje trae además otra pregunta («¿cuánto demora y cómo pago?»), responde las dos |
+
+**Qué escribir antes de encenderlo:** los tres textos de Ajustes → «Lo que la IA responde». Son lo
+que más preguntan y nadie más los sabe. Los plazos deben ser los mismos que publica la tienda.
+
+**Fichas.** Lo que falta en la ficha no lo puede responder. Conviene que diga medidas, peso,
+material, qué incluye y con qué es compatible. El título de un anuncio debe llevar el nombre del
+producto: así reconoce de qué habla quien escribe «quiero más información».
+
+**Cuándo pasa a una persona:** si la piden; reclamos y cobros; algo dañado, equivocado o
+incompleto; entregas; cambios, devoluciones y cancelaciones; corregir un pedido; compras al por
+mayor; pedidos por el chat; problemas con la página; otro idioma; o tras varios mensajes sin
+entender. El chat queda «Espera a una persona» con el motivo, sale un correo a quien
+administra el sitio y el asistente calla hasta que alguien lo devuelva a la IA o cierre el chat.
+También funciona cuando solo prepara borradores. Si el correo no pudo salir, la auditoría guarda
+`handoff.notice_failed` con el número del chat: revisar el correo del sitio.
+
+**Lo que nunca hace:** decir un precio, descuento o plazo que no esté publicado; mostrar borradores
+u ocultos; dar datos de otra persona; decir «sí» a una pregunta que no entendió completa; decir que
+un pedido se entregó porque la tienda lo tiene en «Completado» (eso solo lo dice la casilla Envío);
+escribir en un chat que alguien del equipo acaba de tomar.
+
+**Límites.** No escucha audios ni ve fotos: lo dice y pide que lo escriban. Lee los primeros 1.000
+caracteres. Los productos nuevos se encuentran al guardarlos; precio y existencias se leen siempre
+al responder. En tres exámenes con 158 preguntas reales de compradores (de fichas públicas de otra
+tienda) que nunca había visto, calificados a mano a la primera, respondió bien 93, a medias 26 y mal 39.
+Esas causas se corrigieron después, sin medir otra vez con preguntas nuevas: la cifra de hoy puede ser
+mejor, pero no está medida.
+
+## 2e. Envíos con Dropi
 
 **El plugin de Dropi no avisa a la tienda.** Las versiones 4.7.3 y 5.54 crean el pedido en Dropi y
 guardan su número, pero no traen la guía ni el estado. Mientras no haya otra conexión, hay que
@@ -213,6 +254,8 @@ script produce 19–28 huérfanos, así que detecta la regresión.
 - Un contacto acumuló 5 fallos en 15 minutos (`identity:fail:<id>`).
 - Verificar con el cliente por un canal previo, revisar intentos anómalos.
   No borrar el contador sin dejar evidencia; expira solo a los 15 minutos.
+- Del apellido sirve el completo, el primero de dos o cualquiera de los dos después del nombre. No
+  prueban nada el nombre solo, el segundo apellido solo ni un pedazo («Santa» de Santa María).
 
 ### Presupuesto de IA
 - `ai_budget_micros_usd=0` o agotado: el sistema responde con reglas.
