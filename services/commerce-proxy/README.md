@@ -1,6 +1,6 @@
-# Bakatá commerce proxy — C1 candidate (not deployment-ready)
+# Bakatá commerce proxy (C1)
 
-> Running in production as `bakata-commerce-proxy-gateway-1`; see `docs/production.md`. The design below still applies.
+> Running in production as `bakata-commerce-proxy-gateway-1`; see `docs/production.md`. The text below was written when it was a candidate: its design applies, its "not deployed" statements do not.
 
 This independent namespace contains Squid, Unbound and nftables. It does not
 import Intelligence code, credentials, networks or rules. Only

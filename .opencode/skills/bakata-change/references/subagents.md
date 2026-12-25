@@ -18,7 +18,7 @@ May edit: exact paths. Everything else is read-only.
 Known: facts already verified, and how.
 Do: numbered steps. Done when: a check that can fail.
 Never: servers, secrets, environment files, push, merge.
-Return: verdict per point with path:line, commands with their result, and what is unsure. Under N words.
+Return: verdict per point with path:line, commands with their result, and what is unsure. Under 600 words, unless you state another limit.
 ```
 
 ## Receiving

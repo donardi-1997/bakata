@@ -5,7 +5,7 @@ Tienda WordPress y WooCommerce para Colombia, con servicios de análisis en Pyth
 ## Antes de empezar
 
 1. Encontrar el área en [docs/README.md](docs/README.md) y leer solo los documentos que nombra. Los demás son historia: verificar antes de usarlos.
-2. Si toca producción, leer [docs/production.md](docs/production.md). Si otro documento lo contradice, vale ese.
+2. Si toca producción, leer [docs/production.md](docs/production.md). Si otro documento dice algo distinto, vale `docs/production.md`.
 3. Elegir la skill de la tabla y seguirla. Están en `.opencode/skills/<nombre>/SKILL.md`; si tu herramienta no las carga sola, abrir el archivo.
 
 | Vas a | Skill |

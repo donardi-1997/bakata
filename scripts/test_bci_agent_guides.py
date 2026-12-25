@@ -11,7 +11,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = sorted((ROOT / ".opencode/skills").glob("*/SKILL.md"))
 SECTIONS = ["Activation Contract", "Hard Rules", "Decision Gates", "Execution Steps", "Output Contract", "References"]
-REPO_PATH = re.compile(r"`((?:docs|scripts|infra|qa|services|wp-content|\.github|\.opencode)/[\w./-]*\w)")
+REPO_PATH = re.compile(r"`(?:[^`\n]* )?((?:docs|scripts|infra|qa|services|wp-content|\.github|\.opencode)/[\w./-]*\w)")
 
 
 def missing_paths(text, base):
@@ -39,6 +39,11 @@ class GuideTests(unittest.TestCase):
                 own = [path.parent / name for name in re.findall(r"`((?:references|assets)/[\w.-]+)`", text)]
                 self.assertEqual([str(p) for p in own if not p.exists()] + missing_paths(text, path.parent), [])
                 self.assertEqual(set(re.findall(r"`(bakata-[\w-]+)` skill", text)) - names, set())
+
+    def test_a_missing_path_is_noticed_also_inside_a_command(self):
+        for text in ("`scripts/none.py`", "run `python scripts/none.py --help`", "[x](none.md)"):
+            self.assertEqual(len(missing_paths(text, ROOT)), 1, text)
+        self.assertEqual(missing_paths("`python scripts/bci.py fast` and [x](README.md)", ROOT), [])
 
     def test_entry_points_name_every_skill_and_only_real_paths(self):
         for name in ("AGENTS.md", "docs/README.md", "docs/production.md", "README.md"):

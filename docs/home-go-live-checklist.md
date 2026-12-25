@@ -36,5 +36,5 @@ El estado vigente está en [production.md](production.md).
 
 1. Reemplazar el guard por uno que permita la Store API y el checkout, y siga cerrando las acciones AJAX anónimas de Dropify y la administración.
 2. Ampliar `infra/nginx/bakata-prod-showcase.conf`: carrito, pago, cuentas y las fotos con licencia.
-3. Instalar el temporizador de WP-Cron. Quitar `noindex`.
+3. Instalar y activar antes de vender los temporizadores del punto «Cron del servidor» de la sección 4: WP-Cron y Action Scheduler. Después, quitar `noindex`.
 4. Una compra de prueba autorizada, de punta a punta, y su devolución.
