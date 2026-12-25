@@ -1,5 +1,7 @@
 # BPR — Production Readiness
 
+> **Producción cambió.** Los datos vigentes del servidor están en [production.md](production.md): es `bakata-prod-4gb`. `bakata-dev-2gb` fue eliminado; donde este documento lo llame producción, es historia.
+
 **Estado: NO-GO para despliegue real y promoción comercial.** El release gate y
 la política de conciliación son offline. Existe una rehearsal acotada del
 pointer en scratch y una restauración completa sintética en Compose aislado; no

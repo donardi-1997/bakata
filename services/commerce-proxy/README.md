@@ -1,5 +1,7 @@
 # Bakatá commerce proxy — C1 candidate (not deployment-ready)
 
+> Running in production as `bakata-commerce-proxy-gateway-1`; see `docs/production.md`. The design below still applies.
+
 This independent namespace contains Squid, Unbound and nftables. It does not
 import Intelligence code, credentials, networks or rules. Only
 `CONNECT api.dropi.co:443` and `CONNECT api.mercadopago.com:443` with the

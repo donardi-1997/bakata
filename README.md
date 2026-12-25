@@ -1,6 +1,6 @@
 # Bakatá Store
 
-E-commerce y dropshipping basado en WordPress y WooCommerce. Dominio previsto: **bakata.store**.
+E-commerce y dropshipping basado en WordPress y WooCommerce. Sitio: **[bakata.store](https://bakata.store)**.
 
 ## Desarrollo local
 
@@ -44,11 +44,12 @@ Los informes quedan en `qa/reports/webkit-layout/`. Chromium y la suite completa
 
 - `wp-content/themes/bakata`: tema de bloques.
 - `wp-content/plugins/bakata-core`: extensiones comerciales.
-- `docs/architecture.md`: arquitectura y decisiones.
-- `docs/roadmap.md`: alcance y criterios de aceptación.
+- `docs/README.md`: índice de los documentos vigentes, por área.
+- `docs/production.md`: estado comprobado de producción.
+- `AGENTS.md`: reglas y flujo para agentes.
 
 Las imágenes Docker usan etiquetas de desarrollo y WooCommerce se instala desde WordPress.org; antes de staging se deberán fijar versiones/digests y comprobar compatibilidad. No se incluyen plugins de proveedores, pagos reales, productos ni credenciales. Este entorno no está endurecido para producción.
 
-## Entorno remoto de desarrollo
+## Producción
 
-Ver [infraestructura, seguridad y despliegue](docs/infrastructure.md). No usar las configuraciones de desarrollo como producción.
+Estado, límites y cómo se cambia: [docs/production.md](docs/production.md). No usar las configuraciones de desarrollo como producción.

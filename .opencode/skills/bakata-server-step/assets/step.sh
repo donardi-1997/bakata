@@ -1,0 +1,31 @@
+#!/bin/bash
+# Template of a host step. Replace every @NAME@. Spanish output: the owner runs it and pastes it back.
+#
+# Line for the owner (PowerShell); $k is the path of her SSH key, @SHA@ the sha256 of the package:
+# scp -i $k "$HOME\Documents\bakata-deploy\@STEP@.tgz" ubuntu@@IP@:/tmp/; if ($?) { ssh -t -i $k ubuntu@@IP@ 'sudo install -d -m 700 /root/@STEP@ && sudo install -m 600 /tmp/@STEP@.tgz /root/@STEP@/@STEP@.tgz && sudo sha256sum /root/@STEP@/@STEP@.tgz | grep -q ^@SHA@ && sudo tar -xzf /root/@STEP@/@STEP@.tgz -C /root/@STEP@ && sudo bash /root/@STEP@/step.sh || echo NO-COMPLETADO' }
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+TARGET=@REAL_PATH_READ_FROM_THE_SERVER@
+NEW=$HERE/@NEW_FILE@
+KNOWN=$HERE/@COPY_OF_THE_INSTALLED_FILE@
+stop() { echo "DETENIDO: $1. No cambie nada."; exit 2; }
+works() { @COMMAND_THAT_PROVES_THE_SERVICE_ANSWERS@; }
+valid() { @VALIDATE_THE_CONFIGURATION@; }
+reload() { @RELOAD_THE_SERVICE@; }
+
+[ "$(id -u)" = 0 ] || stop "hace falta root"
+exec 9>/run/@STEP@.lock; flock -n 9 || stop "ya hay otra ejecucion en curso"
+if cmp -s "$TARGET" "$NEW"; then echo "Ya estaba puesto."
+elif ! cmp -s "$TARGET" "$KNOWN"; then diff "$KNOWN" "$TARGET" | head -60; stop "el archivo instalado no es el esperado"; fi
+
+restore() {
+  trap '' HUP INT TERM
+  install -m 644 -o root -g root "$KNOWN" "$TARGET"; reload
+  echo "NO ALCANZO: $1. Restaurado; responde: $(works && echo si || echo NO, AVISAR YA)"; exit 1
+}
+trap 'restore "se corto la ejecucion"' HUP INT TERM
+install -m 644 -o root -g root "$NEW" "$TARGET"
+valid || restore "configuracion invalida"
+reload || restore "no recargo"
+works || restore "el servicio no responde"
+echo "LISTO"

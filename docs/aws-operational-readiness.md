@@ -1,5 +1,7 @@
 # Bakatá AWS operational readiness
 
+> **Producción cambió.** Los datos vigentes del servidor están en [production.md](production.md): es `bakata-prod-4gb`. `bakata-dev-2gb` fue eliminado; donde este documento lo llame producción, es historia.
+
 Updated 2026-11-30. Scope: `us-east-1`, isolated research environment only.
 This document is the persistent checklist and evidence ledger for AWS-01–AWS-11.
 It does not authorize production changes, provider traffic, or new spending.

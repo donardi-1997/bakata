@@ -11,7 +11,6 @@ The local runner is off by default and only on during a launch.
 ## What the owner can ask
 
 - «despliega el último commit validado a producción»
-- «despliega <sha> a qa»
 - «revierte producción a <sha>» (the SHA must have a previous verified record)
 
 ## What the agent does
@@ -30,8 +29,8 @@ The local runner is off by default and only on during a launch.
    `correlation_id`, `state`, `verified`, and the release basename
    `<sha>-<digest>`. A blocked row is a result, not a failure to retry.
 6. Verify the final state: the host receipt, the ledger tail, the `current`
-   pointer and the health check (with host access), or report exactly what
-   remains manual.
+   pointer and the health check. Agents have no host access: the owner reads
+   those, or report exactly what remains unchecked.
 7. On failure: report the exact reason and stop. Never retry blindly, never
    reuse an approval, never send the same order through a second channel.
 
@@ -46,16 +45,10 @@ The local runner is off by default and only on during a launch.
 - A recent backup for the executor and the runtime activation contract.
 
 
-## Recovered environment data (documented, not revalidated here)
+## Environment data
 
-| Item | Value | Source |
-|---|---|---|
-| Production host (Lightspeed/Lightsail, historical name) | `bakata-dev-2gb`, us-east-1, IP `98.86.5.107`, SSM node `mi-03c850e1e5e8f0cc5` | `docs/bpr-production-readiness.md:24`, `docs/prod-candidate-cutover-plan-2026-12-08.md:9`, `docs/aws-operational-readiness.md:43` |
-| QA host | `bakata-qa-2gb`, IP `34.197.184.42` | `docs/bpr-production-readiness.md:24` |
-| Sandbox host | `bakata-sbx-c8-sandbox`, `ubuntu@3.89.147.155` | `docs/c8-ga11-acta.md:5` |
-| Production classification | `bakata-dev-2gb` is production by the owner-approved association with the public domains (its name is historical) | `docs/infrastructure.md:3` |
-
-These are documented values, not live reads: ports, keys, installed wrappers, release store and backup timer on production are UNVERIFIED.
+Production: [production.md](production.md), the only current source. There is no hosted QA: the workflow still offers
+`qa`, but nothing answers there. The sandbox `bakata-sbx-c8-sandbox` belongs to the C8 rehearsal (`docs/c8-ga11-acta.md`).
 
 ## Wrapper contract (from the repo)
 
