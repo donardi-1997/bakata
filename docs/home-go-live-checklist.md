@@ -6,7 +6,7 @@ Este documento no abre la tienda. Reúne lo que falta para que la dueña decida 
 
 El estado vigente está en [production.md](production.md).
 
-**Vitrina (autorizada por la dueña el 2026-12-25).** `infra/nginx/showcase.sh abrir` muestra home, tienda y páginas sin permitir comprar: carrito, pago y cuentas llevan a la tienda, las subidas siguen privadas y el sitio no se indexa. El guard de administración sigue puesto porque Dropify registra acciones AJAX anónimas, incluida la importación. `showcase.sh cerrar` vuelve al «Próximamente». No usar `bakata-prod.conf` tal como está: no limita el login ni protege esas acciones. Vender exige otro paso: Store API, páginas legales, pagos, envíos y fotos con licencia.
+**Vitrina (autorizada por la dueña el 2026-12-25).** `infra/nginx/showcase.sh abrir` muestra home, tienda y páginas sin permitir comprar: carrito, pago y cuentas llevan a la tienda, las fotos importadas del proveedor siguen privadas y el sitio no se indexa. El guard de administración sigue puesto porque Dropify registra acciones AJAX anónimas, incluida la importación. `showcase.sh cerrar` vuelve al «Próximamente». No usar `bakata-prod.conf` tal como está: no limita el login ni protege esas acciones. Vender exige otro paso: Store API, páginas legales, pagos, envíos y fotos con licencia.
 
 ## 2. Contenido que el home necesita antes de abrir
 
@@ -35,6 +35,6 @@ El estado vigente está en [production.md](production.md).
 ## 5. Pasar de vitrina a venta (con autorización de la dueña)
 
 1. Reemplazar el guard por uno que permita la Store API y el checkout, y siga cerrando las acciones AJAX anónimas de Dropify y la administración.
-2. Ampliar `infra/nginx/bakata-prod-showcase.conf`: carrito, pago, cuentas y las fotos con licencia.
+2. Ampliar `infra/nginx/bakata-prod-showcase.conf`: carrito, pago y cuentas.
 3. Instalar y activar antes de vender los temporizadores del punto «Cron del servidor» de la sección 4: WP-Cron y Action Scheduler. Después, quitar `noindex`.
 4. Una compra de prueba autorizada, de punta a punta, y su devolución.

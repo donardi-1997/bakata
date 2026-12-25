@@ -12,7 +12,7 @@ Use for anything in `wp-content/themes/bakata`. Prices, stock, orders and permis
 ## Hard Rules
 
 - Do not claim what is not verified: popularity, stock, delivery times, health benefits or battery life.
-- No supplier photos and no other company's brand. AI pictures are atmosphere, not proof of the product.
+- No supplier photos and no other company's brand. A published product must not use a picture of `uploads/bakata-dropi/`: visitors cannot see it. AI pictures are atmosphere, not proof of the product.
 - Exactly one `h1` on the home. Text contrast 4.5:1, controls 44 × 44 px, everything reachable by keyboard.
 - A control that does not apply is removed from the page, not hidden.
 - Link only to products a visitor can open (`bakata_is_home_product`).

@@ -29,7 +29,9 @@ La tienda está en **vitrina** desde el 2026-12-25: se ve, no se compra.
 | Home, tienda, buscador, páginas | públicos, solo lectura, `noindex` |
 | Carrito, pago y cuentas | redirigen a la tienda |
 | REST, AJAX, admin | solo administradores, por el guard `bakata-mvp-admin-guard.php`. Dropify registra acciones AJAX anónimas, incluida la importación: **no quitar el guard sin reemplazarlo** |
-| Archivos subidos | cerrados: son fotos del proveedor sin licencia |
+| Fotos subidas en WordPress | públicas siempre, sin tocar nada más: jpg, png, gif, webp y avif. Vale también para productos en borrador |
+| Fotos importadas de Dropi (`uploads/bakata-dropi/`) | cerradas al público, sin licencia; el admin las muestra por `bakata-private-dropi-media.php` |
+| Otros archivos subidos (PDF, SVG, CSV) | cerrados |
 | Productos | 3 borradores sin precio, stock 0 |
 | WhatsApp | instalado, envío real apagado |
 
