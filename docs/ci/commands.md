@@ -2,6 +2,8 @@
 
 Desde la raíz del repositorio (PowerShell: `python`; Linux/macOS: `python3`). El flujo de un cambio está en la skill `bakata-change`.
 
+**Regla para integrar (decisión de la dueña, 2026-12-25):** Full CI verde del SHA exacto. Vale el `ci.yml` que el PR corre solo; no hace falta además una corrida manual con `full`, porque son los mismos ocho lanes y `checks`. Si existe una corrida manual de ese SHA, también tiene que estar verde. Después de integrar, `main` lo corre otra vez.
+
 | Comando | Uso |
 |---|---|
 | `python scripts/bci.py fast` | Iteración local: contratos BCI, seguridad, lockfiles, diseño y configuración Compose. No requiere levantar servicios. |
