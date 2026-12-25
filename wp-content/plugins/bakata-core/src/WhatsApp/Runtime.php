@@ -33,6 +33,7 @@ final class Runtime
         add_action('init',[self::class,'schedule']);
         add_action(self::RETENTION_HOOK,[self::class,'retention']);
         add_action('woocommerce_order_status_changed',[self::class,'orderStatusChanged'],20,4);
+        add_action('woocommerce_new_order',[self::class,'shippingChanged'],20,1);add_action('woocommerce_update_order',[self::class,'shippingChanged'],20,1);Shipping::register();
         foreach(['save_post_product','woocommerce_update_product','woocommerce_new_product','woocommerce_trash_product','woocommerce_delete_product'] as $hook)add_action($hook,[WooShop::class,'forget'],10,0);
         add_action(self::HEALTH_HOOK,[self::class,'checkHealth']);
         add_action(self::INTELLIGENCE_HOOK,[self::class,'publishIntelligence']);
@@ -98,10 +99,25 @@ final class Runtime
             $phone=$order?Phone::normalize((string)$order->get_billing_phone()):null;
             $contact=$phone===null?null:$store->contactByPhone($phone);
             if($contact===null)return;
-            self::workflows($store,$config,new Policy($store,$config,$store->clock))->onOrder((int)$contact['id'],(int)$orderId,sanitize_key((string)$to),(int)round((float)$order->get_total()*100));
+            self::workflows($store,$config,new Policy($store,$config,$store->clock))->onOrder((int)$contact['id'],(int)$orderId,sanitize_key((string)$to),(int)round((float)$order->get_total()*100),Shipping::of($order));
         }catch(\Throwable){
             // Automations are optional: the store keeps working without them.
         }
+    }
+
+    /** An order was saved, by a person, by the shop or through its API: tells whoever is waiting for it if its shipment moved. */
+    public static function shippingChanged(mixed $orderId): void
+    {
+        try{
+            $order=wc_get_order((int)$orderId);if(!is_object($order)||$order->get_type()!=='shop_order')return;
+            $news=Shipping::news($order);if($news===null)return;
+            if($news['tell']){
+                [$store,$config]=self::services();if($config->killSwitch())return; // still news when everything runs again
+                $phone=Phone::normalize((string)$order->get_billing_phone());$contact=$phone===null?null:$store->contactByPhone($phone);
+                if($contact!==null)self::workflows($store,$config,new Policy($store,$config,$store->clock))->onShipping((int)$contact['id'],(int)$orderId,$news,(int)round((float)$order->get_total()*100),(string)$order->get_status());
+            }
+            Shipping::told($order,$news);
+        }catch(\Throwable $e){error_log('Bakata WhatsApp shipping: order '.(int)$orderId.' '.get_class($e));} // an order is always saved, with or without its notice
     }
 
     /** Cron entry point: one bounded worker pass. Live sending is only wired when every gate is open. */

@@ -14,12 +14,12 @@ final class WooOrderGateway implements OrderGateway
 {
     public function get(int $orderId): ?array
     {
-        if(!function_exists('wc_get_order')) return null; $o=wc_get_order($orderId); if(!$o) return null;
+        if(!function_exists('wc_get_order')) return null; $o=wc_get_order($orderId); if(!$o) return null; $ship=Shipping::of($o);
         return ['id'=>$o->get_id(),'status'=>$o->get_status(),'paid'=>$o->is_paid(),'total_minor'=>(int)round((float)$o->get_total()*100),
             'currency'=>$o->get_currency(),'payment_method'=>$o->get_payment_method(),
             'billing_phone'=>Phone::normalize((string)$o->get_billing_phone()),'billing_email'=>$o->get_billing_email(),
             'shipping'=>['first_name'=>$o->get_shipping_first_name(),'last_name'=>$o->get_shipping_last_name(),'address_1'=>$o->get_shipping_address_1(),'city'=>$o->get_shipping_city(),'state'=>$o->get_shipping_state(),'postcode'=>$o->get_shipping_postcode()],
-            'tracking'=>$o->get_meta('_tracking_number',true)];
+            'status_name'=>function_exists('wc_get_order_status_name')?(string)wc_get_order_status_name($o->get_status()):'','tracking'=>$ship['guide'],'carrier'=>$ship['carrier'],'stage'=>$ship['stage'],'dispatched'=>$ship['dispatched']];
     }
     public function addNote(int $orderId,string $note): bool { if(!function_exists('wc_get_order'))return false;$o=wc_get_order($orderId);if(!$o)return false;$o->add_order_note(mb_substr($note,0,500));return true; }
     public function requestStatus(int $orderId,string $status): bool
@@ -114,6 +114,10 @@ final class OrderActions
         return ['ok'=>true,'reason'=>'verified','factors'=>$check['factors'],'order'=>[
             'id'=>(int)($order['id']??$orderId),
             'status'=>mb_substr((string)($order['status']??''),0,32),
+            'status_name'=>mb_substr((string)($order['status_name']??''),0,60),
+            'dispatched'=>(bool)($order['dispatched']??($order['tracking']??'')!==''),
+            'stage'=>mb_substr((string)($order['stage']??''),0,16),
+            'carrier'=>mb_substr((string)($order['carrier']??''),0,60),
             'paid'=>(bool)($order['paid']??false),
             'total_minor'=>(int)($order['total_minor']??0),
             'currency'=>mb_substr((string)($order['currency']??''),0,8),
@@ -287,6 +291,7 @@ final class Agent
         if(!is_array($answer)||!isset($answer['text']))return ['text'=>'No pude verificar esa información.','tool'=>null,'fallback'=>$fallback];
         return ['text'=>mb_substr((string)$answer['text'],0,2000),
             'tool'=>in_array($answer['tool']??null,['catalog','price','stock','order','policy','shipping','checkout'],true)?$answer['tool']:null,
+            'handoff'=>preg_match('/\A[a-z_]{1,32}\z/',(string)($answer['handoff']??''))===1?(string)$answer['handoff']:'',
             'fallback'=>$fallback];
     }
 }

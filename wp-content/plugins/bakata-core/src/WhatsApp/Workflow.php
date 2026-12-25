@@ -28,8 +28,11 @@ final class WorkflowCatalog
     /** @return array<string,string> token => label */
     public static function variables(): array
     {
-        return ['primer_nombre'=>'Primer nombre','nombre'=>'Nombre completo','pedido'=>'Número del pedido','estado_pedido'=>'Estado del pedido','total_pedido'=>'Total del pedido'];
+        return ['primer_nombre'=>'Primer nombre','nombre'=>'Nombre completo','pedido'=>'Número del pedido','estado_pedido'=>'Estado del pedido','total_pedido'=>'Total del pedido','guia'=>'Número de guía','transportadora'=>'Transportadora'];
     }
+    /** What only has a value when an order started the automation. */
+    public const ORDER_VARIABLES=['pedido','estado_pedido','total_pedido','guia','transportadora'];
+    public const ORDER_TRIGGERS=['trigger.order','trigger.shipping'];
 
     private static function field(string $name,string $type,string $label,array $extra=[]): array
     { return ['name'=>$name,'type'=>$type,'label'=>$label]+$extra+['help'=>'','default'=>$type==='toggle'?false:'','required'=>false]; }
@@ -52,6 +55,8 @@ final class WorkflowCatalog
                 self::field('tag','tag','Etiqueta',['required'=>true])]),
             'trigger.order'=>self::type('trigger','Un pedido cambia de estado','Empieza cuando el pedido de un cliente con chat llega a ese estado. Una sola vez por pedido y estado.','order',[
                 self::field('status','select','Nuevo estado del pedido',['options'=>self::ORDER_STATUSES,'default'=>'processing','required'=>true])]),
+            'trigger.shipping'=>self::type('trigger','El envío avanza','Empieza cuando el envío de un cliente con chat llega a esa etapa. Se marca en el pedido, en la casilla «Envío».','truck',[
+                self::field('stage','select','El envío',['options'=>Shipping::STAGES,'default'=>'guide','required'=>true])]),
             'logic.if'=>self::type('logic','Condición','Sigue por «Sí» o por «No».','split',[
                 self::field('check','select','Revisar si',['options'=>self::CHECKS,'default'=>'text_contains','required'=>true]),
                 self::field('value','text','Valor',['hide_if'=>['check'=>self::PLAIN_CHECKS]])],['yes'=>'Sí','no'=>'No']),
@@ -115,6 +120,23 @@ final class WorkflowCatalog
                 'n1'=>['trigger.order',60,140,['status'=>'completed']],
                 'n2'=>['action.template',340,140,['template'=>'','params'=>'{{pedido}}']]],
                 [['n1','main','n2']]),
+            ...array_map(static fn(array $r):array=>$make($r[0],$r[1],$r[2],[
+                'n1'=>['trigger.shipping',60,140,['stage'=>$r[3]]],'n2'=>['logic.if',340,140,['check'=>'window_open']],
+                'n3'=>['action.reply',640,60,['text'=>$r[4]]],'n4'=>['action.template',640,240,['template'=>'','params'=>$r[5]]]]
+                +($r[6]?['n5'=>['action.mode',920,60,['mode'=>'human']],'n6'=>['action.notify',1200,60,['text'=>$r[6]]]]:[]),
+                [['n1','main','n2'],['n2','yes','n3'],['n2','no','n4'],...($r[6]?[['n3','main','n5'],['n5','main','n6'],['n4','main','n5']]:[])]),[
+                ['envio-guia','Envío: ya tiene guía','Le manda el número de guía al cliente apenas lo escribes en el pedido.','guide','Hola {{primer_nombre}}, tu pedido {{pedido}} ya tiene guía: {{guia}} {{transportadora}}. Te avisamos cuando vaya en camino.',"{{pedido}}\n{{guia}}",''],
+                ['envio-camino','Envío: va en camino','Le recuerda que esté pendiente y tenga listo el pago. Ayuda a que no se devuelva.','transit','Hola {{primer_nombre}}, tu pedido {{pedido}} va en camino. Guía: {{guia}} {{transportadora}}. Si pagas contra entrega, ten listos {{total_pedido}}.',"{{pedido}}\n{{guia}}",''],
+                ['envio-oficina','Envío: en una oficina','Le avisa que debe recogerlo antes de que lo devuelvan.','office','Hola {{primer_nombre}}, tu pedido {{pedido}} está en una oficina de la transportadora para que lo recojas. Guía: {{guia}} {{transportadora}}. Si no puedes ir, escríbenos por aquí.',"{{pedido}}\n{{guia}}",''],
+                ['envio-novedad','Envío: resolver una novedad','Le pregunta al cliente cómo entregarlo, deja el chat para una persona y le avisa al equipo.','problem','Hola {{primer_nombre}}, la transportadora no pudo entregar tu pedido {{pedido}}. ¿Nos confirmas la dirección y a qué hora te lo podemos llevar?',"{{pedido}}\n{{guia}}",'{{nombre}} tiene una novedad con el pedido {{pedido}}. Guía: {{guia}} {{transportadora}}.'],
+            ]),
+            $make('envio-entregado','Envío: preguntar si llegó bien','Un día después de la entrega, pregunta si todo está bien.',[
+                'n1'=>['trigger.shipping',60,140,['stage'=>'delivered']],'n2'=>['logic.wait',340,140,['amount'=>1,'unit'=>'days','stop_on_reply'=>true]],'n3'=>['logic.if',620,140,['check'=>'window_open']],
+                'n4'=>['action.reply',920,60,['text'=>'Hola {{primer_nombre}}, ¿todo bien con tu pedido {{pedido}}? Si algo no llegó como esperabas, escríbenos por aquí.']],'n5'=>['action.template',920,240,['template'=>'','params'=>'{{pedido}}']]],
+                [['n1','main','n2'],['n2','main','n3'],['n3','yes','n4'],['n3','no','n5']]),
+            $make('envio-devuelto','Envío: se devolvió','Etiqueta al cliente y le avisa al equipo, para no despacharle otra vez sin confirmar.',[
+                'n1'=>['trigger.shipping',60,140,['stage'=>'returned']],'n2'=>['action.tag',340,140,['operation'=>'add','tag'=>'devuelto']],'n3'=>['action.notify',620,140,['text'=>'El pedido {{pedido}} de {{nombre}} se devolvió. Guía: {{guia}} {{transportadora}}.']]],
+                [['n1','main','n2'],['n2','main','n3']]),
         ];
     }
 }
@@ -248,7 +270,7 @@ final class WorkflowGraph
             preg_match_all('/\{\{\s*([^{}]*?)\s*\}\}/u',(string)$value,$found);
             foreach(array_unique($found[1]) as $token){
                 if(!isset(WorkflowCatalog::variables()[$token]))$add($id,$name,'La variable {{'.$token.'}} no existe.');
-                elseif(str_contains($token,'pedido')&&$trigger!=='trigger.order')$add($id,$name,'La variable {{'.$token.'}} solo tiene valor cuando el disparador es un pedido.');
+                elseif(in_array($token,WorkflowCatalog::ORDER_VARIABLES,true)&&!in_array($trigger,WorkflowCatalog::ORDER_TRIGGERS,true))$add($id,$name,'La variable {{'.$token.'}} solo tiene valor cuando el disparador es un pedido.');
             }
         }
         if($node['type']==='action.template'&&$config['template']!==''&&preg_match('/\A[a-z0-9_]{1,128}:[a-z]{2,3}(?:_[A-Z]{2})?\z/',$config['template'])!==1)$add($id,'template','Elige una plantilla de la lista.');
@@ -259,7 +281,7 @@ final class WorkflowGraph
         if($config['check']==='has_tag'&&(Tags::normalize($value)[0]??'')==='')$add($id,'value','Escribe la etiqueta que quieres revisar.');
         if($config['check']==='mode_is'&&!isset(WorkflowCatalog::MODES[$value]))$add($id,'value','Elige quién atiende el chat.');
         if($config['check']==='order_total_over'&&!ctype_digit(str_replace('.','',$value)))$add($id,'value','Escribe un valor en pesos, por ejemplo 90000.');
-        elseif($config['check']==='order_total_over'&&$trigger!=='trigger.order')$add($id,'check','Esta condición solo funciona cuando el disparador es un pedido.');
+        elseif($config['check']==='order_total_over'&&!in_array($trigger,WorkflowCatalog::ORDER_TRIGGERS,true))$add($id,'check','Esta condición solo funciona cuando el disparador es un pedido.');
     }
 
     /** One plain sentence for a step, used by the outline and by the simulation. */
@@ -273,6 +295,7 @@ final class WorkflowGraph
             'trigger.waiting'=>'Un cliente lleva '.$c['minutes'].' minutos sin respuesta',
             'trigger.tag'=>'Una persona agrega la etiqueta «'.$c['tag'].'»',
             'trigger.order'=>'Un pedido pasa a «'.WorkflowCatalog::ORDER_STATUSES[$c['status']].'»',
+            'trigger.shipping'=>'El envío: '.mb_strtolower(Shipping::STAGES[$c['stage']]),
             'logic.if'=>'¿'.WorkflowCatalog::CHECKS[$c['check']].(in_array($c['check'],WorkflowCatalog::PLAIN_CHECKS,true)?'':' «'.($c['check']==='mode_is'?(WorkflowCatalog::MODES[$c['value']]??$c['value']):$c['value']).'»').'?',
             'logic.wait'=>'Espera '.$unit($c['amount'],$c['unit']).($c['stop_on_reply']?'; se cancela si el cliente escribe':''),
             'action.reply'=>'Responde: «'.$short($c['text']).'»',
@@ -524,16 +547,21 @@ final class WorkflowEngine
         return $started;
     }
 
-    public function onOrder(int $contactId,int $orderId,string $status,int $totalMinor): int
+    /** @param array{guide?:string,carrier?:string} $ship what is known of its shipping */
+    public function onOrder(int $contactId,int $orderId,string $status,int $totalMinor,array $ship=[]): int
+    { return $this->byOrder('trigger.order','status',$status,'order:'.$orderId.':'.$status,$contactId,['order_id'=>$orderId,'order_status'=>$status,'order_total_minor'=>$totalMinor,'guide'=>(string)($ship['guide']??''),'carrier'=>(string)($ship['carrier']??'')]); }
+
+    /** Each time that a shipment enters a stage, also when it comes back to it; the turn tells one from another. @param array{guide:string,carrier:string,stage:string,turn:int} $ship */
+    public function onShipping(int $contactId,int $orderId,array $ship,int $totalMinor,string $status=''): int
+    { return $this->byOrder('trigger.shipping','stage',$ship['stage'],'shipping:'.$orderId.':'.$ship['turn'],$contactId,['order_id'=>$orderId,'order_status'=>$status,'order_total_minor'=>$totalMinor,'guide'=>$ship['guide'],'carrier'=>$ship['carrier']]); }
+
+    private function byOrder(string $trigger,string $field,string $value,string $key,int $contactId,array $context): int
     {
         $started=0;
         if($this->config->killSwitch()||$this->silenced($contactId))return 0;
         $conversation=$this->store->db->one('SELECT id FROM '.$this->t('conversations').' WHERE open_key=?',[$contactId]);
-        foreach($this->flows->active('trigger.order') as $workflow){
-            if(WorkflowGraph::trigger($workflow['graph'])['config']['status']!==$status)continue;
-            if($this->flows->start($workflow,'order:'.$orderId.':'.$status,$contactId,$conversation===null?null:(int)$conversation['id'],
-                ['order_id'=>$orderId,'order_status'=>$status,'order_total_minor'=>$totalMinor])!==null)$started++;
-        }
+        foreach($this->flows->active($trigger) as $workflow)
+            if(WorkflowGraph::trigger($workflow['graph'])['config'][$field]===$value&&$this->flows->start($workflow,$key,$contactId,$conversation===null?null:(int)$conversation['id'],$context)!==null)$started++;
         return $started;
     }
 
@@ -745,8 +773,8 @@ final class WorkflowEngine
     {
         $name=trim((string)($contact['name']??''));
         return ['nombre'=>$name,'primer_nombre'=>explode(' ',$name)[0],'pedido'=>(string)($context['order_id']??''),
-            'estado_pedido'=>isset($context['order_status'])?mb_strtolower(WorkflowCatalog::ORDER_STATUSES[$context['order_status']]??$context['order_status']):'',
-            'total_pedido'=>isset($context['order_total_minor'])?'$'.number_format($context['order_total_minor']/100,0,',','.'):''];
+            'estado_pedido'=>isset($context['order_status'])?mb_strtolower(WorkflowCatalog::ORDER_STATUSES[$context['order_status']]??''):'',
+            'total_pedido'=>isset($context['order_total_minor'])?'$'.number_format($context['order_total_minor']/100,0,',','.'):'','guia'=>(string)($context['guide']??''),'transportadora'=>(string)($context['carrier']??'')];
     }
 
     /**
@@ -761,7 +789,7 @@ final class WorkflowEngine
         $total=100*(int)($sample['order_total']??0);
         $facts=['text'=>(string)($sample['text']??''),'tags'=>(string)($sample['tags']??''),'within_hours'=>(bool)($sample['within_hours']??true),'window_open'=>(bool)($sample['window_open']??true),
             'mode'=>(string)($sample['mode']??'ai'),'is_new'=>(bool)($sample['is_new']??true),'order_total_minor'=>$total];
-        $order=$node['type']==='trigger.order'?['order_id'=>(int)($sample['order_id']??1042),'order_status'=>$node['config']['status'],'order_total_minor'=>$total]:[];
+        $order=in_array($node['type'],WorkflowCatalog::ORDER_TRIGGERS,true)?['order_id'=>(int)($sample['order_id']??1042),'order_status'=>$node['config']['status']??'processing','order_total_minor'=>$total,'guide'=>'240000000000','carrier'=>'Interrapidísimo']:[];
         $values=self::values(['name'=>(string)($sample['name']??'')],$order);$byMessage=in_array($node['type'],['trigger.message','trigger.conversation'],true);$elapsed=$node['type']==='trigger.waiting'?60*$node['config']['minutes']:0;
         if($node['type']==='trigger.message'&&$node['config']['words']!==''&&!WorkflowGraph::contains($facts['text'],$node['config']['words']))
             return [['node'=>$node['id'],'out'=>null,'status'=>'stop','detail'=>'Con ese mensaje no empieza: no contiene ninguna de las palabras.']];

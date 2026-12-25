@@ -3,7 +3,7 @@
 if (!defined('ABSPATH')) { echo "BCC runtime test requires WordPress; skipped outside wp eval.\n"; exit(0); }
 
 use Bakata\Core\WhatsApp\{Automations,BudgetGuard,Catalogue,CircuitBreaker,Config,Dispatcher,FixedClock,
-    InboundProcessor,IntelligenceProjection,LogisticsGateway,LogisticsNotifications,Marketing,Metrics,Policy,Privacy,Runtime,SimulatedSender,Store,WooOrderGateway,WooShop,OrderActions,Words,WpdbDb};
+    InboundProcessor,IntelligenceProjection,LogisticsGateway,LogisticsNotifications,Marketing,Metrics,Policy,Privacy,Runtime,Shipping,SimulatedSender,Store,WooOrderGateway,WooShop,OrderActions,Words,WorkflowStore,WpdbDb};
 
 function rt(bool $ok,string $label):void { if(!$ok) throw new RuntimeException('runtime: '.$label); echo "ok: $label\n"; }
 
@@ -188,5 +188,41 @@ try{
     $both=$item('Juntas',['attributes'=>[$colour],'manage_stock'=>true,'stock_quantity'=>3],new WC_Product_Variable());$two=[];foreach(['Azul Rey','Rojo'] as $c)$two[]=$item('Juntas',['parent_id'=>$both,'attributes'=>['color'=>$c],'regular_price'=>'5000'],new WC_Product_Variation());WC_Product_Variable::sync($both);
     rt($shop->buyLink([$two[0]=>1,$two[1]=>2])!==''&&$shop->buyLink([$two[0]=>2,$two[1]=>2])==='','shop: two options that share the same units');
     $changed=wc_get_product($plain);$changed->set_status('draft');$changed->save();$after=new WooShop();rt($after->product($plain)===null&&!in_array($plain,array_column($after->index(),'id'),true),'shop: a product that is withdrawn is forgotten at once');
+    // The guide that Dropi leaves in the order, and the ways of writing the same phone number.
+    foreach([['300 123 4567','shipping_guide','240012345678','240012345678',true],['+57 3001234567','_tracking_number','TRK-9','TRK-9',true],['3001234567','shipping_guide','https://x.test/guia.pdf',null,true],['3001234567','','',null,false]] as [$phone,$key,$value,$told,$sent]){
+        $o=wc_create_order(['status'=>'processing']);$made[]=$o->get_id();$o->set_billing_phone($phone);$o->set_billing_email('guia@example.test');$o->set_shipping_last_name('Ríos');if($key!=='')$o->update_meta_data($key,$value);$o->save();
+        $person=$store->contact('CO.guide'.$o->get_id(),null,'Guía');$view=(new OrderActions(new WooOrderGateway(),$store,$safeConfig))->summaryAuthorized($o->get_id(),$person,['email'=>'guia@example.test','last_name'=>'Rios']);
+        rt($view['ok']&&$view['order']['tracking']===$told&&$view['order']['dispatched']===$sent,'order: guide '.json_encode([$key,$value]));
+    }
+    $last=array_slice($made,-4);$old=wc_get_order($last[3]);$old->set_date_created(time()-90*86400);$old->save();$found=array_values(array_intersect($shop->ordersOf('573001234567'),$last));
+    rt(end($found)===$last[3]&&count($found)===4&&$shop->ordersOf('573009999999')===[],'order: found by the phone, however it was written');
 }finally{foreach(array_reverse($made) as $id){$o=wc_get_order($id);if($o)$o->delete(true);else wp_delete_post($id,true);}foreach(['home_url','post_type_link'] as $hook)remove_filter($hook,$https,99);WooShop::forget();}
+
+// The box "Envío" of an order, and what it tells the customer. Dropify 4.7.3 never writes the guide back.
+$live=new Store($db,new \Bakata\Core\WhatsApp\SystemClock(),Config::fromWordPress());$flows=new WorkflowStore($live);$phone='57300'.random_int(1000000,9999999);$buyer=$live->contact(null,$phone,'Laura Méndez');
+$flow=$flows->save(null,'Envío '.$suffix,['version'=>1,'nodes'=>[['id'=>'a','type'=>'trigger.shipping','x'=>0,'y'=>0,'config'=>['stage'=>'guide']],['id'=>'b','type'=>'action.tag','x'=>200,'y'=>0,'config'=>['operation'=>'add','tag'=>'con-guia']]],'edges'=>[['from'=>'a','out'=>'main','to'=>'b']]],'t',1);
+rt($flows->setActive($flow,true,'t')===[],'shipping automation on');$runs=static fn():array=>array_map(static fn(array $r):array=>Store::decode((string)$r['context']),$db->all('SELECT context FROM '.$db->table('workflow_runs').' WHERE workflow_id=? ORDER BY id',[$flow]));
+$o=wc_create_order(['status'=>'processing']);$o->set_billing_phone($phone);$o->set_total('94900');$o->save();$box=static function(array $fields,?string $nonce=null) use($o):void{$_POST=['bakata_shipping_nonce'=>$nonce??wp_create_nonce('bakata_shipping')]+array_combine(array_map(static fn(string $k):string=>'bakata_shipping_'.$k,array_keys($fields)),$fields);do_action('woocommerce_process_shop_order_meta',$o->get_id(),$o);$_POST=[];};
+$now=static fn():array=>Shipping::of(wc_get_order($o->get_id()));remove_all_actions('woocommerce_process_shop_order_meta');Shipping::register();
+try{
+    $box(['guide'=>'240012345678','carrier'=>'Envía','stage'=>''],'otro');rt($now()['guide']==='','shipping box: an expired form writes nothing');
+    wp_set_current_user((int)$reader->ID);$box(['guide'=>'240012345678','carrier'=>'Envía','stage'=>'']);rt($now()['guide']===''&&$runs()===[],'shipping box: nor who cannot manage the shop');wp_set_current_user(1);
+    $box(['guide'=>' 240012345678 ','carrier'=>'<b>Envía</b>','stage'=>'']);rt($now()===['guide'=>'240012345678','carrier'=>'Envía','stage'=>'guide','dispatched'=>true],'shipping box: the guide is the first stage');
+    rt(count($runs())===1&&$runs()[0]['guide']==='240012345678'&&$runs()[0]['carrier']==='Envía'&&$runs()[0]['order_id']===$o->get_id()&&$runs()[0]['order_total_minor']===9490000,'shipping: the automation starts with the data of the order: '.json_encode($runs()));
+    $box(['guide'=>'240012345678','carrier'=>'Envía','stage'=>'guide']);$again=wc_get_order($o->get_id());$again->set_customer_note('x');$again->save();rt(count($runs())===1,'shipping: saving the order again tells nobody');
+    $box(['guide'=>'240012345678','carrier'=>'Envía','stage'=>'']);rt($now()['stage']===''&&$now()['guide']==='240012345678'&&count($runs())===1,'shipping box: back to not sent stays not sent, and nobody is told');
+    $box(['guide'=>'240012345678','carrier'=>'Envía','stage'=>'guide']);rt($now()['stage']==='guide'&&count($runs())===2,'shipping box: and it can leave again');
+    ob_start();Shipping::fields(wc_get_order($o->get_id()));$html=(string)ob_get_clean();rt(str_contains($html,'value="240012345678"')&&str_contains($html,'<option value="guide" selected')&&substr_count($html,'<label for=')===3,'shipping box: shows what is written');
+    $request=new WP_REST_Request('PUT','/wc/v3/orders/'.$o->get_id());$request->set_body_params(['meta_data'=>[['key'=>Shipping::STAGE,'value'=>'transit']]]);rt(rest_get_server()->dispatch($request)->get_status()===200&&$now()['stage']==='transit'&&count($runs())===2,'shipping: the shop API moves it, and another stage starts nothing here');
+    $request->set_body_params(['meta_data'=>[['key'=>Shipping::STAGE,'value'=>'guide']]]);rest_get_server()->dispatch($request);rt(count($runs())===3,'shipping: any tool that writes in the order starts the automation');
+    $request->set_body_params(['meta_data'=>[['key'=>Shipping::STAGE,'value'=>'transit']]]);rest_get_server()->dispatch($request);update_option(Config::KILL_OPTION,'1');$request->set_body_params(['meta_data'=>[['key'=>Shipping::STAGE,'value'=>'guide']]]);rest_get_server()->dispatch($request);$stopped=count($runs());delete_option(Config::KILL_OPTION);wc_get_order($o->get_id())->save();
+    rt($stopped===3&&count($runs())===4,'shipping: what happens while everything is stopped is told afterwards: '.$stopped.' '.count($runs()));
+    $old=wc_get_order($o->get_id());foreach([Shipping::GUIDE,Shipping::STAGE] as $k)$old->delete_meta_data($k);$old->update_meta_data('_tracking_number','TRK-9');$old->save();$legacy=$now()['guide'];$box(['guide'=>'','carrier'=>'','stage'=>'']);
+    rt($legacy==='TRK-9'&&$now()===['guide'=>'','carrier'=>'','stage'=>'','dispatched'=>false]&&(new WooOrderGateway())->get($o->get_id())['tracking']==='','shipping box: a guide of another tool can be removed too');
+    $meta=static fn(string $k):string=>(string)wc_get_order($o->get_id())->get_meta($k);$write=static function(array $all) use($o):void{$x=wc_get_order($o->get_id());foreach($all as $k=>$v)$v===null?$x->delete_meta_data($k):$x->update_meta_data($k,$v);$x->save();};
+    $write([Shipping::GUIDE=>'240012345678','_tracking_number'=>'TRK-9',Shipping::STAGE=>null]);$box(['guide'=>'240099999999','carrier'=>'','stage'=>'guide']);rt($meta(Shipping::GUIDE)==='240099999999'&&$meta('_tracking_number')==='TRK-9'&&$meta(Shipping::STAGE)==='','shipping box: writes only what was changed in it, and where it was read from');
+    $write([Shipping::GUIDE=>'https://x.test/guia.pdf','_tracking_number'=>'TRK-9']);$box(['guide'=>'','carrier'=>'','stage'=>'']);rt($meta(Shipping::GUIDE)==='https://x.test/guia.pdf'&&$meta('_tracking_number')==='','shipping box: a document that it does not show stays');
+    $write([Shipping::GUIDE=>'240011111111','_tracking_number'=>null,Shipping::STAGE=>'transit']);$_POST=['bakata_shipping_nonce'=>wp_create_nonce('bakata_shipping'),'bakata_shipping_guide'=>'240011111111','bakata_shipping_carrier'=>'','bakata_shipping_stage'=>'transit','bakata_shipping_shown_guide'=>'240011111111','bakata_shipping_shown_carrier'=>'','bakata_shipping_shown_stage'=>'transit'];$write([Shipping::GUIDE=>'240022222222']);do_action('woocommerce_process_shop_order_meta',$o->get_id(),$o);$_POST=[];rt($meta(Shipping::GUIDE)==='240022222222','shipping box: a form opened before another tool wrote does not put the old guide back');
+    $write([Shipping::STAGE=>null]);$before=count($runs());$write([Shipping::GUIDE=>'240055555555']);rt(count($runs())===$before+1&&$runs()[$before]['guide']==='240055555555','shipping: a link becomes a number, and then it is told');
+}finally{$_POST=[];$o->delete(true);$flows->setActive($flow,false,'t');$db->exec('DELETE FROM '.$db->table('workflow_runs').' WHERE workflow_id=?',[$flow]);$db->exec('DELETE FROM '.$db->table('workflows').' WHERE id=?',[$flow]);(new Privacy($live,Config::fromWordPress()))->eraseContact((int)$buyer['id'],'runtime');}
 echo "BCC extended runtime checks passed.\n";

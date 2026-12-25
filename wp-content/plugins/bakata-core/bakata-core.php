@@ -53,6 +53,7 @@ require_once __DIR__ . '/src/WhatsApp/Bedrock.php';
 require_once __DIR__ . '/src/WhatsApp/Control.php';
 require_once __DIR__ . '/src/WhatsApp/Assist.php';
 require_once __DIR__ . '/src/WhatsApp/Catalog.php';
+require_once __DIR__ . '/src/WhatsApp/Shipping.php';
 require_once __DIR__ . '/src/WhatsApp/Words.php';
 require_once __DIR__ . '/src/WhatsApp/Shop.php';
 require_once __DIR__ . '/src/WhatsApp/OptIn.php';

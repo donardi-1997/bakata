@@ -48,7 +48,7 @@ pantalla de configuración después de cambiarlo.
 ## 2b. Automatizaciones
 
 - Se dibujan en Automatizaciones: un disparador (llega un mensaje, chat nuevo, cliente
-  esperando, etiqueta, pedido) y pasos conectados (condición, esperar, responder, enviar
+  esperando, etiqueta, pedido, envío) y pasos conectados (condición, esperar, responder, enviar
   plantilla, etiquetar, cambiar quién atiende, cerrar, avisar al equipo).
 - «Probar» simula con un ejemplo: no envía ni cambia nada. «Ejecuciones» muestra las 30
   más recientes, su recorrido y por qué se detuvieron.
@@ -113,6 +113,26 @@ cualquiera puede escribir un número ajeno. Un «sí quiero» en un chat no es u
 
 **Cuando alguien responde**, el chat muestra la promoción que recibió, con su fecha. Las cifras
 de cada campaña se conservan aunque la limpieza automática borre los mensajes viejos.
+
+## 2d. Envíos con Dropi
+
+**El plugin de Dropi no avisa a la tienda.** Las versiones 4.7.3 y 5.54 crean el pedido en Dropi y
+guardan su número, pero no traen la guía ni el estado. Mientras no haya otra conexión, hay que
+copiarlos en el pedido.
+
+1. En WooCommerce → Pedidos → el pedido, casilla **Envío**: número de guía, transportadora y cómo va.
+2. Al guardar salen los avisos que estén activos en Automatizaciones, y el asistente ya responde con
+   ese dato. Guardar otra vez no repite el aviso; una segunda novedad u otro número de guía sí avisan.
+   Con todo detenido no sale nada: el aviso queda pendiente hasta que el pedido se vuelva a guardar.
+
+Automatizaciones trae una idea por etapa: ya tiene guía, va en camino, en una oficina, resolver una
+novedad, preguntar si llegó bien y se devolvió. Si el cliente escribió en las últimas 24 h recibe un
+texto; si no, hace falta una plantilla de servicio aprobada por Meta. Solo llegan a clientes que ya
+tienen un chat.
+
+**Para conectar otra herramienta:** la API de WooCommerce sirve igual. Campos del pedido:
+`shipping_guide`, `_bakata_carrier` y `_bakata_shipping_stage` (`guide`, `transit`, `office`,
+`problem`, `delivered` o `returned`; `none` si aún no sale).
 
 ## 3. Incidentes frecuentes
 
