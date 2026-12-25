@@ -90,3 +90,94 @@ add_action('woocommerce_single_product_summary', static function (): void {
         }
     }
 }, 4);
+
+/**
+ * Image viewer markup hints. WooCommerce keeps rendering the gallery (so variation
+ * swaps still work); the theme adds a class, responsive sources and loading hints,
+ * and assets/js/product-gallery.js builds the controls.
+ */
+add_filter('woocommerce_single_product_image_gallery_classes', static function ($classes) {
+    $classes = is_array($classes) ? $classes : [];
+    $classes[] = 'bk-gallery';
+    return $classes;
+});
+
+// Every picture uses the large product size; the thumbnail size is only for the strip.
+add_filter('woocommerce_gallery_image_size', static fn() => 'woocommerce_single');
+
+add_filter('woocommerce_gallery_image_html_attachment_image_params', static function ($params, $attachment_id = 0, $size = '', $main_image = false) {
+    if (!is_array($params) || !function_exists('is_product') || !is_product()) {
+        return $params;
+    }
+    $params['sizes'] = '(min-width: 1264px) 580px, (min-width: 768px) calc(50vw - 3rem), 100vw';
+    $params['loading'] = $main_image ? 'eager' : 'lazy';
+    if ($main_image) {
+        $params['fetchpriority'] = 'high';
+    }
+    return $params;
+}, 10, 4);
+
+// WooCommerce re-enables its slider, zoom and lightbox for block themes that use the
+// legacy template. Turn them off before its scripts read the support flags.
+add_action('wp_enqueue_scripts', static function (): void {
+    if (!function_exists('is_product') || !is_product()) {
+        return;
+    }
+    foreach (['wc-product-gallery-zoom', 'wc-product-gallery-slider', 'wc-product-gallery-lightbox'] as $feature) {
+        remove_theme_support($feature);
+    }
+}, 1);
+
+add_action('wp_enqueue_scripts', static function (): void {
+    if (!function_exists('is_product') || !is_product()) {
+        return;
+    }
+    $relative = 'assets/js/product-gallery.js';
+    $path = get_theme_file_path($relative);
+    if (is_file($path)) {
+        wp_enqueue_script('bakata-product-gallery', get_theme_file_uri($relative), [], (string) filemtime($path), ['in_footer' => true, 'strategy' => 'defer']);
+    }
+});
+
+/**
+ * Spanish labels for the native tabs, breadcrumb and category line of the product
+ * page. Scoped to this theme and to single products; a real translation wins.
+ */
+function bakata_product_page_labels(): array
+{
+    return [
+        'Description' => 'Descripción',
+        'Additional information' => 'Información adicional',
+        'Reviews' => 'Reseñas',
+        'Reviews (%d)' => 'Reseñas (%d)',
+        'Home' => 'Inicio',
+        'Category:' => 'Categoría:',
+        'Categories:' => 'Categorías:',
+        'Tag:' => 'Etiqueta:',
+        'Tags:' => 'Etiquetas:',
+        'SKU:' => 'Código:',
+    ];
+}
+
+add_filter('gettext', static function ($translated, $text, $domain) {
+    if ('woocommerce' !== $domain || $translated !== $text || !function_exists('is_product') || !is_product()) {
+        return $translated;
+    }
+    return bakata_product_page_labels()[$text] ?? $translated;
+}, 10, 3);
+
+add_filter('gettext_with_context', static function ($translated, $text, $context, $domain) {
+    if ('woocommerce' !== $domain || 'breadcrumb' !== $context || $translated !== $text || !function_exists('is_product') || !is_product()) {
+        return $translated;
+    }
+    return bakata_product_page_labels()[$text] ?? $translated;
+}, 10, 4);
+
+add_filter('ngettext', static function ($translated, $single, $plural, $number, $domain) {
+    if ('woocommerce' !== $domain || !function_exists('is_product') || !is_product()) {
+        return $translated;
+    }
+    $labels = bakata_product_page_labels();
+    $original = 1 === (int) $number ? $single : $plural;
+    return $translated === $original ? ($labels[$original] ?? $translated) : $translated;
+}, 10, 5);

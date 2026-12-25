@@ -60,6 +60,7 @@ foreach ([['Verde', '95000', 5], ['Arena', '105000', 0]] as [$color, $price, $qt
     $variation->set_status('publish');
     $variation->set_attributes(['color'=>$color]);
     $variation->set_regular_price($price);
+    if ($color === 'Verde') { $variation->set_image_id($images[1]); }
     $variation->set_manage_stock(true);
     $variation->set_stock_quantity($qty);
     $variation->set_stock_status($qty > 0 ? 'instock' : 'outofstock');
@@ -77,4 +78,42 @@ $empty->set_stock_status('outofstock');
 $empty->set_category_ids([$category]);
 $empty->set_reviews_allowed(false);
 $empty->save();
+// One-picture product: the viewer must show no arrows, counter or thumbnails.
+$single = new WC_Product_Simple();
+$single->set_name('CI PDP Single Photo');
+$single->set_slug('ci-pdp-single-photo');
+$single->set_status('publish');
+$single->set_regular_price('60000');
+$single->set_manage_stock(true);
+$single->set_stock_quantity(3);
+$single->set_image_id($images[0]);
+$single->set_category_ids([$category]);
+$single->set_reviews_allowed(false);
+$single->save();
+// Product with a story: pictures are found by file name among its own attachments.
+// Fuente-de-Agua-Transparente-para-Gatos is left out on purpose: the closing block must keep its text without a picture.
+$story = new WC_Product_Simple();
+$story->set_name('Fuente de agua para mascotas');
+$story->set_slug('fuente-de-agua-para-mascotas');
+$story->set_status('publish');
+$story->set_regular_price('80900');
+$story->set_manage_stock(true);
+$story->set_stock_quantity(4);
+$story->set_description('CI story product: the story replaces the native tabs.');
+$story->set_category_ids([$category]);
+$story->set_reviews_allowed(false);
+$story->save();
+$story_images = [];
+foreach (['fuente-01', 'Fuente-de-Agua-Transparente-en-Primer-Plano', 'Perro-bebiendo-de-fuente-transparente', 'Fuente-de-agua-para-mascotas-desmontada-2'] as $stem) {
+    $upload = wp_upload_bits($stem . '.webp', null, $bytes);
+    if ($upload['error']) { throw new RuntimeException($upload['error']); }
+    $id = wp_insert_attachment(['post_title'=>$stem, 'post_mime_type'=>'image/webp', 'post_status'=>'inherit'], $upload['file'], $story->get_id(), true);
+    if (is_wp_error($id) || !$id) { throw new RuntimeException('Attachment creation failed.'); }
+    wp_update_attachment_metadata($id, wp_generate_attachment_metadata($id, $upload['file']));
+    update_post_meta($id, '_wp_attachment_image_alt', $stem);
+    $story_images[] = $id;
+}
+$story->set_image_id($story_images[0]);
+$story->set_gallery_image_ids(array_slice($story_images, 1));
+$story->save();
 echo "Disposable product fixtures created.\n";

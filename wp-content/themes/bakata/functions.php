@@ -5,9 +5,7 @@ defined('ABSPATH') || exit;
 
 add_action('after_setup_theme', static function (): void {
     add_theme_support('woocommerce');
-    add_theme_support('wc-product-gallery-zoom');
-    add_theme_support('wc-product-gallery-slider');
-    add_theme_support('wc-product-gallery-lightbox');
+    // No native slider, zoom or lightbox: assets/js/product-gallery.js is the image viewer.
     add_theme_support('wp-block-styles');
 });
 
@@ -75,6 +73,8 @@ require_once get_theme_file_path('inc/store-footer.php');
 require_once get_theme_file_path('inc/store-shop.php');
 
 require_once get_theme_file_path('inc/store-product.php');
+
+require_once get_theme_file_path('inc/store-product-story.php');
 
 require_once get_theme_file_path('inc/store-cart.php');
 
