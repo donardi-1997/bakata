@@ -65,6 +65,8 @@ def main():
     p.add_argument("--check-cod", type=float, help="what a given cash-on-delivery price leaves")
     p.add_argument("--check-prepaid", type=float, help="what a given prepaid price leaves")
     a = p.parse_args()
+    if any(price is not None and price <= 0 for price in (a.check_cod, a.check_prepaid)):
+        p.error("el precio a revisar tiene que ser mayor que cero")
     data = dict(cost=a.cost, shipping=a.shipping, return_cost=a.return_cost, ads=a.ads, profit=a.profit, platform=a.platform)
     try:
         m = Model(returns=a.returns, **data)
@@ -80,7 +82,7 @@ def main():
     for returns in (20, 25, 30, 35):
         print(f"  {returns} %: {cop(Model(returns=returns, **data).cod_price())}")
     for label, price, is_cod in (("contra entrega", a.check_cod, True), ("anticipado", a.check_prepaid, False)):
-        if price:
+        if price is not None:
             left, percent = m.gain(price, is_cod)
             print(f"\nVender a {cop(price)} {label}: quedan {cop(left)} por pedido entregado ({percent:.1f} %)")
 

@@ -37,7 +37,8 @@ class PricingTests(unittest.TestCase):
         done = subprocess.run([sys.executable, str(SOURCE), "29499"], capture_output=True)
         self.assertEqual(done.returncode, 0)
         self.assertIn(b"$108.900", done.stdout)
-        for wrong in (["0"], ["-5"], ["29499", "--returns", "100"], ["29499", "--profit", "97"], ["29499", "--ads", "-1"]):
+        for wrong in (["0"], ["-5"], ["29499", "--returns", "100"], ["29499", "--profit", "97"], ["29499", "--ads", "-1"],
+                      ["29499", "--check-cod", "0"], ["29499", "--check-prepaid", "0"]):
             self.assertEqual(subprocess.run([sys.executable, str(SOURCE), *wrong], capture_output=True).returncode, 2, wrong)
 
 
