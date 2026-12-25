@@ -183,6 +183,8 @@ def package(args):
         print("artifact  %s, %d files identical to git" % (digest, len(blobs)))
         text = lambda path: run("git", "show", sha + ":" + path).replace(b"\r\n", b"\n")
         files = {"tools/%s.py" % t: text("scripts/%s.py" % t) for t in TOOLS}
+        for name in ("__init__", "composite_runtime"):  # The verifier of a release imports this package.
+            files["tools/intelligence/%s.py" % name] = text("services/intelligence/intelligence/%s.py" % name)
         files["host_prepare.py"] = (HERE / "host_prepare.py").read_bytes().replace(b"\r\n", b"\n")
         files["bakata-release.zip"] = data
         files["release.json"] = json.dumps({"commit": sha, "bpr_sha256": digest, "previous": previous,
@@ -190,14 +192,14 @@ def package(args):
         for name, body in files.items():
             (folder / "pkg" / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / "pkg" / name).write_bytes(body)
-        # The rehearsal verifies with the code of this commit, not with whatever is checked out.
-        verifier = io.BytesIO(run("git", "archive", sha, "services/intelligence", "infra/ops-control/release_executor.py"))
+        # The rehearsal verifies with the code of this commit, and has only what the bundle carries: the host has no more.
+        verifier = io.BytesIO(run("git", "archive", sha, "infra/ops-control/release_executor.py"))
         with tarfile.open(fileobj=verifier) as archive:
             archive.extractall(folder / "src")
-        mounts = {folder / "pkg": "/pkg", HERE / "rehearse.py": "/rehearse.py", folder / "src/services/intelligence": "/i",
+        mounts = {folder / "pkg": "/pkg", HERE / "rehearse.py": "/rehearse.py",
                   folder / "src/infra/ops-control/release_executor.py": "/release_executor.py"}
         lab = subprocess.run(
-            ["docker", "run", "--rm", "--network", "none", "--hostname", "ip-172-26-7-217", "-e", "PYTHONPATH=/i",
+            ["docker", "run", "--rm", "--network", "none", "--hostname", "ip-172-26-7-217",
              "-e", "PYTHONDONTWRITEBYTECODE=1", *[x for a, b in mounts.items() for x in ("-v", "%s:%s:ro" % (a, b))],
              IMAGE, "python", "/rehearse.py"], capture_output=True, text=True, encoding="utf-8", errors="replace")
         passed = len(re.findall(r"^ok  ", lab.stdout, re.M))
