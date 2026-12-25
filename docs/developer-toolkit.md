@@ -469,6 +469,7 @@ Skills disponibles en `.opencode/skills/`:
 
 - `bakata-dev-toolkit`: diagnóstico, cachés y cupos.
 - `bakata-sandbox`: sandboxes Control/Intelligence/PROD.
+- `bakata-prod-deploy`: despliegue y vuelta atrás de producción, con aprobación de la dueña.
 
 Ejemplos de instrucciones para un agente:
 
