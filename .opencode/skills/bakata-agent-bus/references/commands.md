@@ -1,6 +1,6 @@
 # Agent Bus commands
 
-Run `python scripts/bab.py <command> --help` for every option.
+Run `python scripts/bab.py <command> --help` for its options; `workspace` has one more level: `workspace claim --help`.
 
 ## Messages
 

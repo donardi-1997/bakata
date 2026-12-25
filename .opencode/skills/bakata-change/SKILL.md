@@ -16,6 +16,7 @@ Use for any change to files of this repository. Not for reading or answering. Pr
 - See the test fail before the fix. A test must fail again without the fix.
 - Never weaken a check to pass it. Never retry a failure you have not explained.
 - Merge only with the owner's authorization, and only the exact commit that CI approved.
+- PHP lint, valid JSON, Compose configuration and, when it applies, a start-up test pass before merging. CI runs them all; locally, `python scripts/bci.py domain php`, `docs` or `compose`.
 - "Merged" is not "deployed", and neither means "visible to customers". Say which one is true.
 
 ## Decision Gates
@@ -23,7 +24,7 @@ Use for any change to files of this repository. Not for reading or answering. Pr
 | Situation | Action |
 | --- | --- |
 | Data, permissions, public contracts, concurrency, delivery, or no test would notice | High risk: independent check before the PR |
-| Checks failed before any test ran (`error: 503`, `curl: (22)`) | Outside failure: rerun that job once |
+| It looks like an outside failure (`error: 503`, `curl: (22)`) | `python scripts/bci.py rerun <run>` classifies it; with `--apply` it reruns the failed jobs once |
 | A test failed | Reproduce it locally, then fix |
 | The local result differs from CI | Compare the data first: samples are not CI fixtures |
 | Another agent has the file | Coordinate with the `bakata-agent-bus` skill |

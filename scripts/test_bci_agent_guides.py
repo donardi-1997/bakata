@@ -58,24 +58,30 @@ HEAD, MERGED = "a" * 40, "b" * 40
 
 
 class ShipTests(unittest.TestCase):
-    def ship(self, *, state="OPEN", draft=False, base="main", ci="success", full="success"):
-        self.commands = []
+    def ship(self, *, state="OPEN", draft=False, base="main", ci="success", full="success", mergeable="MERGEABLE",
+             event="pull_request", moved=False, accepted=True):
+        self.commands, views = [], []
 
         def gh(*argv, **_):
             if argv[:2] == ("pr", "view"):
-                merged = any(c[:3] == ["gh", "pr", "merge"] for c in self.commands)
-                return {"state": "MERGED" if merged else state, "isDraft": draft, "headRefOid": HEAD,
+                merged = accepted and any(c[:3] == ["gh", "pr", "merge"] for c in self.commands)
+                views.append(argv)
+                return {"state": "MERGED" if merged else state, "isDraft": draft, "mergeable": mergeable,
+                        "headRefOid": "c" * 40 if moved and len(views) > 1 else HEAD,
                         "baseRefName": base, "mergeCommit": {"oid": MERGED}}
             if argv[:2] == ("run", "list"):
                 sha = argv[3]
-                return [{"databaseId": 7, "headSha": sha, "status": "completed", "conclusion": ci if sha == HEAD else full}]
+                return [{"databaseId": 7, "headSha": sha, "event": event if sha == HEAD else "push",
+                         "status": "completed", "conclusion": ci if sha == HEAD else full}]
             return {"jobs": [{"name": "store_runtime", "url": "https://job", "conclusion": "failure"}]}
 
         def run(argv, **_):
             self.commands.append(argv)
-            return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+            return types.SimpleNamespace(returncode=0 if accepted else 1, stdout=b"", stderr=b"blocked by rule")
 
-        with mock.patch.object(ship, "gh", gh), mock.patch.object(ship.subprocess, "run", run), \
+        clock = iter(range(0, 10 ** 6, 600))
+        with mock.patch.object(ship.time, "sleep", lambda _: None), \
+                mock.patch.object(ship.time, "monotonic", lambda: next(clock)), mock.patch.object(ship, "gh", gh), mock.patch.object(ship.subprocess, "run", run), \
                 mock.patch.object(ship.sys, "argv", ["ship.py", "12"]), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             try:
@@ -92,12 +98,18 @@ class ShipTests(unittest.TestCase):
         self.assertIn("Full CI 7: green on " + MERGED, output)
 
     def test_it_never_merges_without_green_ci_or_an_open_pr_to_main(self):
-        for case in ({"ci": "failure"}, {"ci": "cancelled"}, {"draft": True}, {"state": "CLOSED"}, {"base": "other"}):
+        for case in ({"ci": "failure"}, {"ci": "cancelled"}, {"draft": True}, {"state": "CLOSED"}, {"base": "other"},
+                     {"mergeable": "CONFLICTING"}, {"mergeable": "UNKNOWN"}, {"event": "workflow_dispatch"}, {"moved": True}):
             with self.subTest(case):
                 code, output = self.ship(**case)
                 self.assertEqual((code, self.commands), (2, []))
                 self.assertIn("STOP", output)
         self.assertIn("store_runtime", self.ship(ci="failure")[1])
+
+    def test_a_refused_merge_says_why_and_is_not_repeated(self):
+        code, output = self.ship(accepted=False)
+        self.assertEqual((code, len(self.commands)), (2, 1))
+        self.assertIn("blocked by rule", output)
 
     def test_a_broken_main_is_not_a_success(self):
         code, output = self.ship(full="failure")

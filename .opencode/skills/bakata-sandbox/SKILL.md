@@ -15,6 +15,7 @@ Use to try a change in a real WordPress and WooCommerce, or to run an E2E suite.
 - `prod` is a local imitation: no customer data, supplier orders or real payments.
 - Never use sandbox credentials outside localhost.
 - Sample products stay local; never copy them to production.
+- Keep images pinned by digest or version.
 
 ## Decision Gates
 

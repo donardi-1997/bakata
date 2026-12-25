@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Take one open PR to main: CI green on its exact commit, merge that commit, Full CI green on the result.
 
-Usage: python ship.py <PR> [--rerun-failed]      Merging needs the owner's authorization.
-Stops at the first problem with exit 2 and names the failed jobs. It never retries by itself.
+Usage: python ship.py <PR>      Merging needs the owner's authorization; this script cannot check that.
+Stops at the first problem with exit 2 and names the failed jobs. It never reruns CI: see `bci.py rerun`.
+The merge result is tested after merging: if Full CI fails there, main needs a fix or a revert.
 """
 import argparse
 import json
@@ -26,12 +27,13 @@ def gh(*argv, tries=4):
     stop("gh does not answer: " + answer.stderr.decode("utf-8", "replace")[-300:])
 
 
-def ci_run(sha, minutes=60):
-    """Wait for the ci.yml run of exactly this commit; return its id once green."""
+def ci_run(sha, event, minutes=60):
+    """Wait for the ci.yml run of exactly this commit and event; return its id once green."""
     deadline = time.monotonic() + minutes * 60
     while time.monotonic() < deadline:
         rows = [r for r in gh("run", "list", "--commit", sha, "--workflow", "ci.yml", "--json",
-                              "databaseId,headSha,status,conclusion") if r["headSha"] == sha]
+                              "databaseId,headSha,event,status,conclusion")
+                if r["headSha"] == sha and r["event"] == event]
         if rows and rows[0]["status"] == "completed":
             run = str(rows[0]["databaseId"])
             if rows[0]["conclusion"] == "success":
@@ -42,38 +44,38 @@ def ci_run(sha, minutes=60):
                     print("  %s %s" % (job["name"], job["url"]))
             stop("CI %s is %s on %s; read why before anything else" % (run, rows[0]["conclusion"], sha[:8]))
         time.sleep(20)
-    stop("no finished ci.yml run for %s after %d minutes" % (sha[:8], minutes))
+    stop("no finished %s ci.yml run for %s after %d minutes" % (event, sha[:8], minutes))
+
+
+def ready(pr):
+    """Commit of a PR that is open, not a draft and against main. GitHub needs a moment to know if it can merge."""
+    for _ in range(12):
+        row = gh("pr", "view", pr, "--json", "state,isDraft,headRefOid,baseRefName,mergeable")
+        if row["state"] != "OPEN" or row["isDraft"] or row["baseRefName"] != "main":
+            stop("PR %s is %s, draft=%s, against %s" % (pr, row["state"], row["isDraft"], row["baseRefName"]))
+        if row["mergeable"] == "MERGEABLE":
+            return row["headRefOid"]
+        if row["mergeable"] == "CONFLICTING":
+            stop("PR %s conflicts with main" % pr)
+        time.sleep(5)
+    stop("GitHub does not say whether PR %s can be merged" % pr)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("pr")
-    parser.add_argument("--rerun-failed", action="store_true",
-                        help="first rerun the failed jobs, only after you know the cause was outside the change")
     args = parser.parse_args()
-    row = gh("pr", "view", args.pr, "--json", "state,isDraft,headRefOid,baseRefName")
-    if row["state"] != "OPEN" or row["isDraft"] or row["baseRefName"] != "main":
-        stop("PR %s is %s, draft=%s, against %s" % (args.pr, row["state"], row["isDraft"], row["baseRefName"]))
-    head = row["headRefOid"]
-    if args.rerun_failed:
-        failed = gh("run", "list", "--commit", head, "--workflow", "ci.yml", "--json", "databaseId,conclusion")
-        if not failed or failed[0]["conclusion"] not in ("failure", "timed_out", "cancelled"):
-            stop("nothing failed on " + head[:8])
-        if subprocess.run(["gh", "run", "rerun", str(failed[0]["databaseId"]), "--failed"]).returncode:
-            stop("GitHub did not accept the rerun")
-        time.sleep(30)
-    print("CI of the PR %s: green on %s" % (ci_run(head), head), flush=True)
-    for _ in range(5):
-        subprocess.run(["gh", "pr", "merge", args.pr, "--merge", "--match-head-commit", head], capture_output=True)
-        row = gh("pr", "view", args.pr, "--json", "state,mergeCommit")
-        if row["state"] == "MERGED":
-            break
-        time.sleep(10)
-    else:
-        stop("not merged; look at the PR")
+    head = ready(args.pr)
+    print("CI of the PR %s: green on %s" % (ci_run(head, "pull_request"), head), flush=True)
+    if ready(args.pr) != head:
+        stop("the PR changed while CI ran; look at it again")
+    merge = subprocess.run(["gh", "pr", "merge", args.pr, "--merge", "--match-head-commit", head], capture_output=True)
+    row = gh("pr", "view", args.pr, "--json", "state,mergeCommit")
+    if row["state"] != "MERGED":
+        stop("not merged: " + merge.stderr.decode("utf-8", "replace").strip()[-300:])
     merged = row["mergeCommit"]["oid"]
     print("merged as %s" % merged, flush=True)
-    print("Full CI %s: green on %s" % (ci_run(merged), merged))
+    print("Full CI %s: green on %s" % (ci_run(merged, "push"), merged))
 
 
 if __name__ == "__main__":

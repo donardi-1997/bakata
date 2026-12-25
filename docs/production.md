@@ -14,8 +14,8 @@ Cómo se supo: **servidor** = salida de un comando que corrió la dueña; **púb
 | Contenedores | `bakata-cutover-wp`, `bakata-cutover-db`, `bakata-commerce-proxy-gateway-1` | servidor |
 | Redes de WordPress | principal `bakata-cutover-net-v1` (172.19.0.3) e interna `bakata-commerce-app` (172.30.246.3). Son dos a propósito | servidor |
 | Entrada local | `bakata-wp-proxy.service`: `127.0.0.1:8080` → WordPress por la red principal | servidor |
-| nginx | dos archivos en `/etc/nginx/sites-enabled/`: `bakata-prod-mvp-admin.conf` (puerto 80, acceso directo) y `bakata-prod-mvp-admin-https.conf` (HTTPS, archivo común) | servidor |
-| Release activo | `/srv/bakata/current` → `/srv/bakata/releases/<sha>-<digest>`. Consultar con `deploy.py check` | GitHub |
+| nginx | dos archivos en `/etc/nginx/sites-enabled/`: `bakata-prod-mvp-admin.conf` (puerto 80, acceso directo) y `bakata-prod-mvp-admin-https.conf` (HTTPS, archivo común). El `bakata-prod-mvp-admin.conf` del repositorio junta los dos y **no** es el instalado | servidor |
+| Release activo | `/srv/bakata/current` → `/srv/bakata/releases/<sha>-<digest>`. `deploy.py check` dice cuál fue el último despliegue verificado; el enlace real solo se ve en el servidor | GitHub |
 | Tareas programadas | `DISABLE_WP_CRON=true` y sin temporizador instalado: **no corre WP-Cron**. Unidad lista, sin instalar: `infra/prod4gb/bakata-wp-cron.timer` | servidor (2026-12-23) |
 
 Los agentes **no entran al servidor**. La dueña corre cada paso desde PowerShell y pega la salida.

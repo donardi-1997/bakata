@@ -217,7 +217,7 @@ python scripts\dev_sandbox.py down control            # conserva datos
 python scripts\dev_sandbox.py down control --volumes  # destruye solo este sandbox
 ```
 
-`up` espera healthchecks (`--wait`), `bootstrap` instala WordPress, WooCommerce,
+`up` espera healthchecks (evitarlo: `--no-wait`), `bootstrap` instala WordPress, WooCommerce,
 Bakatá Core y el tema con versiones fijadas. `reset` recrea volúmenes y puede
 volver a provisionar con `--bootstrap`.
 

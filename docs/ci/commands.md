@@ -8,6 +8,7 @@ Desde la raíz del repositorio (PowerShell: `python`; Linux/macOS: `python3`). E
 | `python scripts/bci.py affected` | Clasifica cambios y sus suites conocidas; es asesoría, no aprobación ni sustituto de Full CI. Si hay rutas compartidas, ambiguas o sin clasificar, despacha Full CI. |
 | `python scripts/bci.py affected --plan-only` | Imprime el plan conservador sin despachar. |
 | `python scripts/bci.py full` | Despacha y espera el workflow autoritativo `ci.yml`; requiere `gh auth login`. Obligatorio antes de integrar o desplegar. |
+| `python scripts/bci.py rerun <ejecución> [--apply]` | Clasifica una falla de CI. Solo si fue externa, con `--apply` repite una vez los trabajos fallidos. |
 | `python scripts/bci.py control` | Medición manual: corre Full CI y luego repite en serie los ocho lanes; no sustituye el gate. |
 | `python scripts/bci.py nightly` | Despacha validaciones extendidas y diagnóstico Lighthouse contra `main`. |
 | `python scripts/bci.py preflight` | Preflight local: diagnóstico de entorno, caché y cupos antes de una suite pesada. |

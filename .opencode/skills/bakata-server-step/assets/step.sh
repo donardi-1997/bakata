@@ -21,10 +21,10 @@ elif ! cmp -s "$TARGET" "$KNOWN"; then diff "$KNOWN" "$TARGET" | head -60; stop 
 restore() {
   trap '' HUP INT TERM
   install -m 644 -o root -g root "$KNOWN" "$TARGET"; reload
-  echo "NO ALCANZO: $1. Restaurado; responde: $(works && echo si || echo NO, AVISAR YA)"; exit 1
+  echo "NO ALCANZO: $1. Archivo anterior: $(cmp -s "$KNOWN" "$TARGET" && echo restaurado || echo "NO RESTAURADO, AVISAR YA"). Responde: $(works && echo si || echo "NO, AVISAR YA")"; exit 1
 }
 trap 'restore "se corto la ejecucion"' HUP INT TERM
-install -m 644 -o root -g root "$NEW" "$TARGET"
+install -m 644 -o root -g root "$NEW" "$TARGET" && cmp -s "$NEW" "$TARGET" || restore "no se pudo escribir"
 valid || restore "configuracion invalida"
 reload || restore "no recargo"
 works || restore "el servicio no responde"

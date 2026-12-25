@@ -31,12 +31,13 @@ Los agentes no entran al servidor y no leen ni piden secretos.
 - Pedidos por las API CRUD de WooCommerce, compatibles con HPOS; evitar SQL directo.
 - Validar y sanear entradas; escapar salidas según el contexto. Capabilities, nonces cuando apliquen y permisos REST explícitos.
 - Integraciones: un adaptador por proveedor, idempotencia, reintentos limitados, firma de webhooks y trazas sin datos sensibles. Probar antes en sandbox.
+- Publicar productos o enviar pedidos a proveedores exige, además de la autorización, haberlo probado en sandbox.
 - Nada de secretos, datos de clientes ni dumps reales en Git. No registrar información personal innecesaria.
 
 ## Verificación
 
 - Durante el trabajo: `python scripts/bci.py fast`. Antes de integrar o desplegar: Full CI verde del SHA exacto (`ci.yml`). `affected`, `nightly` y el toolkit orientan; no aprueban.
-- No repetir una suite fallida sin saber la causa. Conservar la evidencia.
+- No repetir una suite fallida sin saber la causa. Si parece externa: `python scripts/bci.py rerun <ejecución>`. Conservar la evidencia.
 - Si no se pudo comprobar algo, decirlo. «Integrado», «desplegado» y «visible para el público» son tres cosas distintas.
 - Comandos completos: [docs/ci/commands.md](docs/ci/commands.md).
 
@@ -46,7 +47,7 @@ Un subagente no conoce la conversación: darle objetivo, ruta absoluta, qué pue
 
 ## Documentos
 
-- Actualizar en el mismo PR el documento que el cambio vuelve falso.
+- Actualizar en el mismo PR el documento que el cambio vuelve falso, y dejar escrita la decisión de arquitectura si la hubo.
 - Un documento nuevo va al índice, o lleva fecha y es evidencia. La evidencia no se reescribe.
 - Un hecho en un solo lugar; los demás enlazan.
 - Documentos y textos para clientes en español; código, comentarios y skills en inglés.
