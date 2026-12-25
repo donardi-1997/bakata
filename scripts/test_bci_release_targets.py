@@ -386,6 +386,15 @@ class PrivateUpstreamTests(unittest.TestCase):
         self.assertIn("BindsTo=bakata-wordpress-upstream-prepare.service", sock)
         self.assertIn("BindsTo=bakata-wordpress-upstream-prepare.service", proxy)
 
+    def test_entry_proxy_reads_only_the_primary_network_address(self):
+        # WordPress also joins the commerce network; ranging over every network glues both addresses.
+        unit = (Path(__file__).resolve().parents[1]
+                / "infra/prod4gb/bakata-wp-proxy.service").read_text(encoding="utf-8")
+        self.assertIn('{{with index .NetworkSettings.Networks "' + upstream.NETWORK
+                      + '"}}{{.IPAddress}}{{end}}', unit)
+        self.assertNotIn("range .NetworkSettings.Networks", unit)
+        self.assertIn(upstream.WP, unit)
+
 
 class OrderedBootTests(unittest.TestCase):
     def fixture(self):
