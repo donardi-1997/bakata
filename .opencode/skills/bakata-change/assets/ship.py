@@ -20,17 +20,20 @@ def stop(text):
 def gh(*argv, tries=4):
     """JSON answer of gh. A failed query says nothing about the PR, so ask again a few times."""
     for attempt in range(tries):
-        answer = subprocess.run(["gh", *argv], capture_output=True)
+        try:
+            answer = subprocess.run(["gh", *argv], capture_output=True, timeout=90)
+        except subprocess.TimeoutExpired:
+            continue
         if answer.returncode == 0:
             return json.loads(answer.stdout or b"null")
         time.sleep(5 * (attempt + 1))
-    stop("gh does not answer: " + answer.stderr.decode("utf-8", "replace")[-300:])
+    stop("gh does not answer: gh " + " ".join(argv[:3]))
 
 
 def ci_run(sha, *events, minutes=60):
     """Wait for Full CI (ci.yml) of exactly this commit; return its run ids once all are green.
 
-    The same eight lanes run for a pull request and for `bci.py full`. Either is enough; none may have failed.
+    The same eight lanes run for a pull request and for `bci.py full`. One is enough; if both ran, the latest of each must be green.
     """
     deadline = time.monotonic() + minutes * 60
     while time.monotonic() < deadline:
@@ -75,8 +78,8 @@ def main():
     if ready(args.pr) != head:
         stop("the PR changed while CI ran; look at it again")
     merge = subprocess.run(["gh", "pr", "merge", args.pr, "--merge", "--match-head-commit", head], capture_output=True)
-    row = gh("pr", "view", args.pr, "--json", "state,mergeCommit")
-    if row["state"] != "MERGED":
+    row = gh("pr", "view", args.pr, "--json", "state,mergeCommit,headRefOid")
+    if row["state"] != "MERGED" or row["headRefOid"] != head:
         stop("not merged: " + merge.stderr.decode("utf-8", "replace").strip()[-300:])
     merged = row["mergeCommit"]["oid"]
     print("merged as %s" % merged, flush=True)

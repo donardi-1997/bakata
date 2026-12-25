@@ -31,7 +31,7 @@ Use when something must change or be read on `bakata-prod-4gb` outside a release
 ## Execution Steps
 
 1. Read `docs/production.md`. Request what is missing with one read-only line that saves to `Documents\bakata-deploy`.
-2. Write the script from `assets/step.sh`: check, change, verify, restore.
+2. Write the script on the model of `infra/nginx/showcase.sh`: check, change, verify, restore.
 3. Rehearse in a container with the same Ubuntu and program versions: success, repeat, each failed check, an interruption and two at once.
 4. Pack it, and pin its sha256 in the line for the owner.
 5. After she pastes the output, verify from outside with public requests.
@@ -43,5 +43,5 @@ Give the line, what it changes, what success looks like, what happens if it fail
 
 ## References
 
-- `assets/step.sh`: template. `infra/nginx/showcase.sh`: a complete example.
+- `references/owner-line.md`: the line to give her, and what the script must guarantee.
 - `docs/production.md`: verified facts and past traps.
