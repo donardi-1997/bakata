@@ -4,6 +4,10 @@ Status 2026-12-21. How the owner asks for a deploy or a revert and what the
 agent does. The workflow is `.github/workflows/deploy-release-ssh.yml`
 (PR #817, manual dispatch).
 
+The steps for production, with their scripts and known failures, are in the skill
+`.opencode/skills/bakata-prod-deploy` (first used by hand on 2026-12-24 and 2026-12-25).
+The local runner is off by default and only on during a launch.
+
 ## What the owner can ask
 
 - «despliega el último commit validado a producción»
@@ -17,8 +21,8 @@ agent does. The workflow is `.github/workflows/deploy-release-ssh.yml`
 2. Confirm the SHA is a 40-hex commit, an ancestor of `main`, and has a green
    `ci.yml` run for that exact SHA.
 3. Confirm the release is staged on the target host
-   (`/srv/bakata/releases/<sha>-<digest>`). If it is not, stop: staging is a
-   root action nobody can do from the workflow yet.
+   (`/srv/bakata/releases/<sha>-<digest>`). If it is not, prepare it
+   with the owner: staging is a root action the workflow cannot do.
 4. Dispatch the workflow with the exact inputs
    (`environment`, `sha`, `release_digest`, `confirm=<environment>`; for a
    revert `base_sha` instead of a new digest) and read the run URL back.
