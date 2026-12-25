@@ -1,5 +1,7 @@
 # Runbook de release QA → producción
 
+> **Histórico.** Producción vigente: [production.md](production.md). El QA alojado ya no existe y se despliega según [ssh-deploy-procedure.md](ssh-deploy-procedure.md).
+
 **Estado: preparación, no autorización de despliegue.** El flujo actual BPR
 puede construir/verificar código y producir un plan bloqueado; no existe un
 adapter activo para instalar en Lightsail. No ejecutar en producción. No

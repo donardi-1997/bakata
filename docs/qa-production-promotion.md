@@ -1,5 +1,7 @@
 # Bakatá — QA y producción, una rama principal
 
+> **Histórico.** Producción vigente: [production.md](production.md). El QA alojado y `bakata-dev-2gb` ya no existen.
+
 **Política operativa vigente (auditoría de solo lectura, 2026-12-05):** solo
 existen dos destinos operativos previstos: QA y producción. No hay ambiente Dev
 ni rama permanente por ambiente. El nombre histórico `bakata-dev-2gb` no es una

@@ -48,4 +48,5 @@ the runner is off, and what remains for the owner. Never call it deployed withou
 ## References
 
 - `references/recovery.md`: failures seen, and how to revert.
+- `docs/production.md`: verified facts of the host. Other changes on it: the `bakata-server-step` skill.
 - `docs/ssh-deploy-procedure.md`: workflow and host contract.

@@ -1,5 +1,7 @@
 # Commerce C1 implementation — 2026-12-10
 
+> **Histórico.** El proxy está instalado y en uso: [production.md](production.md) y [commerce-c1-prod-http-parity-2026-12-11.md](commerce-c1-prod-http-parity-2026-12-11.md).
+
 Status: candidate, not deployed. Operator explicitly approved PROD installation;
 technical gates (Full CI of exact SHA, A1 review and topology/persistence tests)
 remain mandatory. The MP payment gateway, Intelligence, scheduler and TEST stay

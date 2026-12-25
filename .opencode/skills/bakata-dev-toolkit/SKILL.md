@@ -1,51 +1,43 @@
 ---
 name: bakata-dev-toolkit
-description: Diagnose the Bakatá local environment, refresh PATH and shared caches, and coordinate heavy test suites with cross-worktree slots.
+description: "Trigger: tool not found, PATH, CRLF, cache, slow machine, heavy tests, slots, inventory, dev doctor. Diagnose the Bakatá local environment and share the machine between agents."
 ---
 
 # Bakatá Developer Toolkit
 
-Use this skill before a long local session or when a tool "is installed but not
-found".
+## Activation Contract
 
-## Diagnose
+Use before a long local session, when a tool "is installed but not found", or before a memory-heavy suite. Not for the content of a failing test.
 
-```powershell
-. .\scripts\dev_env.ps1                 # Windows: refresh PATH + caches
-python scripts\dev_doctor.py            # human table
-python scripts\dev_doctor.py --json     # machine-readable evidence
-python scripts\dev_doctor.py --fix-path # append only existing dirs, with backup
-python scripts\dev_doctor.py --fix-eol  # normalize CRLF working-tree copies
-```
+## Hard Rules
 
-Exit codes: `0` healthy, `1` required failure, `2` warning under `--strict`.
-Never change global `core.autocrlf`; `.gitattributes` already pins LF.
+- Never stop containers or sessions of another agent. Never restart Docker or WSL.
+- Never change global `core.autocrlf`: `.gitattributes` already pins LF.
+- Never delete a slot lease owned by a live process.
+- Cleanup is a dry run until the owner approves the list.
 
-## Shared caches
+## Decision Gates
 
-```powershell
-python scripts\dev_cache.py --stats
-python scripts\dev_cache.py --shell powershell
-```
+| Situation | Command |
+| --- | --- |
+| Tool missing or wrong version | `python scripts/dev_doctor.py` |
+| Fix PATH, with a backup | `python scripts/dev_doctor.py --fix-path` |
+| Files show as modified by line endings | `python scripts/dev_doctor.py --fix-eol` |
+| Heavy suite | `python scripts/dev_slot.py run --timeout 900 -- <command>` |
+| Little disk, or many worktrees | `python scripts/dev_inventory.py` (read-only) |
+| Shared caches | `python scripts/dev_cache.py --stats` |
 
-## Heavy-suite slots
+## Execution Steps
 
-Run RAM-heavy suites inside a slot so parallel agents do not exhaust memory:
+1. Load the environment: `. .\scripts\dev_env.ps1` in PowerShell, or `source scripts/dev_env.sh`.
+2. Run the doctor. Exit `0` is healthy, `1` a required failure, `2` a warning under `--strict`.
+3. Fix only what it marks as required.
+4. Run heavy suites inside a slot. Slots are shared by every worktree of the machine.
 
-```powershell
-python scripts\dev_slot.py status
-python scripts\dev_slot.py run --timeout 900 -- python scripts\bci.py fast
-python scripts\dev_inventory.py            # read-only; cleanup is dry-run
-```
+## Output Contract
 
-Slots are machine-wide (`%LOCALAPPDATA%\Bakata\slots` on Windows). Leases are
-released on signals, reclaimed when the owner PID is gone, and expire after
-`BAKATA_SLOT_TTL`. Override the count with `BAKATA_TEST_SLOTS`; never delete a
-lease owned by a live process.
+Report what failed, what you changed, and what still needs the owner.
 
-## Guardrails
+## References
 
-- Do not stop containers or sessions owned by another agent.
-- Do not restart Docker or WSL.
-- Full CI (`python scripts/bci.py full`) remains required before merge/deploy.
-- See `docs/developer-toolkit.md` for the full command reference.
+- `docs/developer-toolkit.md`: every command, variables and limits.
