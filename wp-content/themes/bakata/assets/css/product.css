@@ -147,6 +147,6 @@ body:has(dialog.bk-viewer[open]) { overflow: hidden; }
   .bk-story__row, .bk-story__split, .bk-story__closing { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .bk-story__row:not(.bk-story__row--text):nth-child(even) .bk-story__media { order: 2; }
   .bk-story__closing--text, .bk-story__row--text { grid-template-columns: minmax(0,1fr); }
-  .bk-story__closing .bk-story__media img { height: 100%; aspect-ratio: auto; min-height: 22rem; }
+  .bk-story__closing .bk-story__media img { height: clamp(22rem,36vw,30rem); aspect-ratio: auto; }
 }
 @media(prefers-reduced-motion:reduce) { .bk-product-detail .bk-gallery *, .bk-product-detail dialog.bk-viewer * { scroll-behavior: auto !important; transition: none !important; animation: none !important; } }

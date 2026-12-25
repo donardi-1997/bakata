@@ -156,6 +156,12 @@ function bakata_product_page_labels(): array
         'Tag:' => 'Etiqueta:',
         'Tags:' => 'Etiquetas:',
         'SKU:' => 'Código:',
+        'Add to cart' => 'Agregar al carrito',
+        'Select options' => 'Elegir opciones',
+        'In stock' => 'Disponible',
+        '%s in stock' => '%s disponibles',
+        'Out of stock' => 'Agotado',
+        'Related products' => 'También te puede interesar',
     ];
 }
 

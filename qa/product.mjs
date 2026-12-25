@@ -324,6 +324,7 @@ async function nativeLabels() {
     await check('spanish-labels',async()=>{
       const tabs=await page.locator('.woocommerce-tabs ul.tabs').innerText();
       assert.match(tabs,/Descripción/);
+      assert.doesNotMatch(await page.locator('.summary').innerText(),/add to cart|in stock/i,'Purchase area must be in Spanish');
       assert.doesNotMatch(tabs,/Description|Reviews/);
       assert.match(await page.locator('.woocommerce-breadcrumb').innerText(),/Inicio/);
       assert.doesNotMatch(await page.locator('.woocommerce-breadcrumb').innerText(),/Home/);
