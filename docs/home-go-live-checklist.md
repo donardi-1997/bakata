@@ -13,6 +13,8 @@ No se consultó producción desde este trabajo. Hay dos mecanismos posibles; el 
 
 `docs/mvp-admin-access.md` indica que producción conserva el prelaunch estático para visitantes y WordPress en loopback; la captura recibida (título «Bakata Store» + «Próximamente.») se parece más al segundo mecanismo. Es una hipótesis, no un hecho.
 
+**Vitrina (autorizada por la dueña el 2026-12-25).** `infra/nginx/showcase.sh abrir` muestra home, tienda y páginas sin permitir comprar: carrito, pago y cuentas llevan a la tienda, las subidas siguen privadas y el sitio no se indexa. El guard de administración sigue puesto porque Dropify registra acciones AJAX anónimas, incluida la importación. `showcase.sh cerrar` vuelve al «Próximamente». No usar `bakata-prod.conf` tal como está: no limita el login ni protege esas acciones. Vender exige otro paso: Store API, páginas legales, pagos, envíos y fotos con licencia.
+
 ## 2. Contenido que el home necesita antes de abrir
 
 - [ ] Comparar las escenas de los tres slides con el producto real y, si no coinciden, reemplazar los `hero-*.webp` con `scripts/prepare-home-hero-image.py` (ver `docs/homepage-hero.md`).
