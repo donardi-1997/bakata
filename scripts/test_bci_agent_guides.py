@@ -2,8 +2,11 @@
 import contextlib
 import importlib.util
 import io
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -54,6 +57,39 @@ class GuideTests(unittest.TestCase):
             self.assertIn("`%s`" % path.parent.name, guide)
         self.assertIn("docs/README.md", guide)
         self.assertIn("docs/production.md", guide)
+
+
+@unittest.skipUnless(os.name == "posix", "the template is for Linux")
+class HostStepTests(unittest.TestCase):
+    def step(self, closes, new, live="abierta", healthy=True):
+        """Run the filled template on a fake service whose live state is what the last reload read."""
+        with tempfile.TemporaryDirectory() as folder:
+            box = Path(folder)
+            text = (ROOT / ".opencode/skills/bakata-server-step/assets/step.sh").read_text(encoding="utf-8")
+            for name, value in {"REAL_PATH_READ_FROM_THE_SERVER": box / "target", "NEW_FILE": "new",
+                                "COPY_OF_THE_INSTALLED_FILE": "known", "YES_IF_THE_STEP_CLOSES_ACCESS_ELSE_NO": closes,
+                                "COMMAND_THAT_PROVES_THE_SERVICE_ANSWERS": "true" if healthy else "false",
+                                "VALIDATE_THE_CONFIGURATION": '! grep -q roto "$TARGET"',
+                                "RELOAD_THE_SERVICE": 'cp "$TARGET" "$HERE/live"', "STEP": box.name}.items():
+                text = text.replace("@%s@" % name, str(value))
+            for name, value in {'[ "$(id -u)" = 0 ]': "true", " -o root -g root": "", "/run/": folder + "/"}.items():
+                self.assertIn(name, text)  # CI is not root; only that is taken out.
+                text = text.replace(name, value)
+            for name, value in {"target": live, "known": "abierta", "new": new, "live": live, "step.sh": text}.items():
+                (box / name).write_text(value, encoding="utf-8")
+            code = subprocess.run(["bash", str(box / "step.sh")], capture_output=True).returncode
+            return code, (box / "live").read_text(), (box / "target").read_text()
+
+    def test_a_closure_stays_closed_when_the_last_check_fails(self):
+        self.assertEqual(self.step("yes", "cerrada"), (0, "cerrada", "cerrada"))
+        self.assertEqual(self.step("yes", "cerrada", healthy=False), (1, "cerrada", "cerrada"))
+        self.assertEqual(self.step("yes", "cerrada", live="cerrada", healthy=False), (1, "cerrada", "cerrada"))
+
+    def test_any_other_step_goes_back_and_an_invalid_file_never_goes_live(self):
+        self.assertEqual(self.step("no", "nueva", healthy=False), (1, "abierta", "abierta"))
+        for closes in ("yes", "no"):
+            self.assertEqual(self.step(closes, "roto"), (1, "abierta", "abierta"))
+        self.assertEqual(self.step("maybe", "nueva")[0], 2)
 
 
 SPEC = importlib.util.spec_from_file_location("ship", ROOT / ".opencode/skills/bakata-change/assets/ship.py")
