@@ -2,8 +2,8 @@
 // Run inside WordPress: wp eval-file /tmp/test-bcc-runtime.php
 if (!defined('ABSPATH')) { echo "BCC runtime test requires WordPress; skipped outside wp eval.\n"; exit(0); }
 
-use Bakata\Core\WhatsApp\{Automations,BudgetGuard,CircuitBreaker,Config,Dispatcher,FixedClock,
-    InboundProcessor,IntelligenceProjection,LogisticsGateway,LogisticsNotifications,Marketing,Metrics,Policy,Privacy,Runtime,SimulatedSender,Store,WooOrderGateway,OrderActions,WpdbDb};
+use Bakata\Core\WhatsApp\{Automations,BudgetGuard,Catalogue,CircuitBreaker,Config,Dispatcher,FixedClock,
+    InboundProcessor,IntelligenceProjection,LogisticsGateway,LogisticsNotifications,Marketing,Metrics,Policy,Privacy,Runtime,SimulatedSender,Store,WooOrderGateway,WooShop,OrderActions,Words,WpdbDb};
 
 function rt(bool $ok,string $label):void { if(!$ok) throw new RuntimeException('runtime: '.$label); echo "ok: $label\n"; }
 
@@ -154,4 +154,39 @@ rt($adminClass::modePresentation('paused')['label']==='Pausada','paused mode not
 rt($adminClass::modePresentation('human')['tone']==='accent','human mode distinct');
 rt($adminClass::modePresentation('ai')['label']==='IA','AI configured mode distinct');
 rt($adminClass::modePresentation('invalid')['label']==='Desconocido','unknown mode not AI');
+
+// What the assistant may tell of the real shop: only what is published, visible and with a price, and exactly what its page says.
+$made=[];$https=static fn(mixed $url):mixed=>is_string($url)?preg_replace('#^http://#','https://',$url):$url;foreach(['home_url','post_type_link'] as $hook)add_filter($hook,$https,99);
+$item=static function(string $name,array $set,object $p) use(&$made,$suffix):int{$p->set_name($name.' '.$suffix);foreach($set as $k=>$v)$p->{'set_'.$k}($v);$id=$p->save();$made[]=$id;return $id;};
+try{
+    $plain=$item('Lampara',['regular_price'=>'80000','sale_price'=>'60000','manage_stock'=>true,'stock_quantity'=>7,'short_description'=>'<p>Luz&nbsp;cálida.</p>','description'=>'<b>Batería</b> de 8 horas.'],new WC_Product_Simple());
+    $list=$item('Ficha',['regular_price'=>'10000','weight'=>'2','length'=>'20','width'=>'30','height'=>'5','description'=>'<h3>Características</h3><ul><li>Material: acero</li><li>Peso: 2 kg</li></ul><p>Ideal para la cocina</p><p>No incluye pilas.<br>Garantía de 3 meses</p>'],new WC_Product_Simple());
+    $brand=new WC_Product_Attribute();$brand->set_name('Marca');$brand->set_options(['Nova']);$brand->set_visible(true);$x=wc_get_product($list);$x->set_attributes([$brand]);$x->save();add_filter('pre_option_woocommerce_weight_unit',$kg=static fn():string=>'kg');add_filter('pre_option_woocommerce_dimension_unit',$cm=static fn():string=>'cm');
+    $read=(new WooShop())->product($list)['text'];remove_filter('pre_option_woocommerce_weight_unit',$kg);remove_filter('pre_option_woocommerce_dimension_unit',$cm);wp_delete_post($list,true);
+    rt($read==='Características. Material: acero. Peso: 2 kg. Ideal para la cocina. No incluye pilas. Garantía de 3 meses. Dimensiones: 20 × 30 × 5 cm. Marca: Nova.','shop: a page with lists is read sentence by sentence, with its attributes: '.$read);
+    $hidden=[$item('Borrador',['regular_price'=>'1','status'=>'draft'],new WC_Product_Simple()),$item('Oculto',['regular_price'=>'1','catalog_visibility'=>'hidden'],new WC_Product_Simple()),$item('Privado',['regular_price'=>'1','status'=>'private'],new WC_Product_Simple()),$item('Sin precio',[],new WC_Product_Simple()),$item('Con clave',['regular_price'=>'1','post_password'=>'x','description'=>'Secreto'],new WC_Product_Simple())];
+    $colour=new WC_Product_Attribute();$colour->set_name('Color');$colour->set_options(['Azul Rey','Rojo']);$colour->set_variation(true);$size=new WC_Product_Attribute();$size->set_name('Talla');$size->set_options(['S','M']);$size->set_variation(true);
+    $bed=$item('Cama',['attributes'=>[$colour,$size]],new WC_Product_Variable());$var=[];
+    foreach([[['color'=>'Azul Rey','talla'=>'S'],['regular_price'=>'90000','sale_price'=>'70000','manage_stock'=>true,'stock_quantity'=>3]],[['color'=>'Rojo','talla'=>'S'],['regular_price'=>'75000','stock_status'=>'outofstock']],[['color'=>'','talla'=>'M'],['regular_price'=>'99000']],[['color'=>'','talla'=>'S'],['regular_price'=>'10000']]] as [$options,$set])$var[]=$item('Cama',['parent_id'=>$bed,'attributes'=>$options]+$set,new WC_Product_Variation());
+    WC_Product_Variable::sync($bed);WooShop::forget();$shop=new WooShop();$mine=array_values(array_filter($shop->index(),static fn(array $p):bool=>str_contains($p['name'],$suffix)));
+    rt(array_column($mine,'id')===[$bed,$plain]||array_column($mine,'id')===[$plain,$bed],'shop: drafts, hidden, private, locked and priceless products are not known');
+    WooShop::forget();add_filter('woocommerce_product_object_query_args',$small=static fn(array $a):array=>['limit'=>1]+$a);$paged=(new WooShop())->index();remove_filter('woocommerce_product_object_query_args',$small);WooShop::forget();$oldest=$paged[count($paged)-1];$found=new Catalogue($paged);$at=array_keys(array_reduce(Words::content(Words::plain($oldest['name'])),static fn(?array $both,string $w):array=>$both===null?$found->hits($w,false):array_intersect_key($both,$found->hits($w,false))));
+    rt(array_column($paged,'id')===array_column($shop->index(),'id')&&array_intersect([$plain,$bed],array_column($paged,'id'))!==[]&&count(array_intersect([$plain,$bed],array_column($paged,'id')))===2&&in_array(count($paged)-1,$at,true),'shop: a big one is read page by page and its oldest product is found by its name: '.$oldest['name']);
+    add_filter('woocommerce_product_object_query',$none=static fn():array=>[]);$empty=(new WooShop())->index();remove_filter('woocommerce_product_object_query',$none);rt($empty===[]&&(new WooShop())->index()!==[],'shop: a query that failed is not remembered');
+    foreach($hidden as $id)rt($shop->product($id)===null&&$shop->buyLink([$id=>1])==='','shop: nor asked by their number');
+    $x=$shop->product($plain);rt($x['min']===6000000&&$x['before']===8000000&&$x['stock']===7&&$x['in_stock']&&$x['text']==='Luz cálida. Batería de 8 horas.'&&str_starts_with($x['url'],'https://'),'shop: price on sale, stock and plain text');
+    $b=$shop->product($bed);$rows=array_map(static fn(array $v):array=>[$v['options']['Color'],$v['options']['Talla'],$v['price'],$v['in_stock'],$v['stock']],$b['variants']);
+    rt($rows===[['Azul Rey','S',7000000,true,3],['Rojo','S',7500000,false,null],['Azul Rey','M',9900000,true,null],['Rojo','M',9900000,true,null]],'shop: each option with its price and stock, and "any" colour is every colour: '.json_encode($rows));
+    rt($b['min']===7000000&&$b['max']===9900000&&$b['before']===9000000&&$b['in_stock'],'shop: the previous price is the one of the cheapest option');
+    rt(str_ends_with($shop->buyLink([$plain=>2,$var[0]=>1]),'/checkout-link/?products='.$plain.':2,'.$var[0].':1')&&$shop->buyLink([$var[1]=>1])===''&&$shop->buyLink([$var[2]=>1])===''&&$shop->buyLink([$bed=>1])===''&&$shop->buyLink([$plain=>7])!==''&&$shop->buyLink([$plain=>8])==='','shop: a link to pay, never for what is sold out, has a colour to choose or is more than there is');
+    // 420 choices behind one variation of any colour and any size: the next one never wins, not even for the last choice, and one without a price hides nothing.
+    $axes=[];foreach(['Color'=>21,'Talla'=>20] as $axis=>$many){$a=new WC_Product_Attribute();$a->set_name($axis);$a->set_options(array_map(static fn(int $i):string=>$axis.' '.$i,range(1,$many)));$a->set_variation(true);$axes[]=$a;}
+    $wide=$item('Muchas',['attributes'=>$axes],new WC_Product_Variable());foreach([[['color'=>'','talla'=>''],''],[['color'=>'','talla'=>''],'50000'],[['color'=>'Color 21','talla'=>'Talla 20'],'10000']] as $i=>[$options,$price])$item('Muchas',['parent_id'=>$wide,'attributes'=>$options,'regular_price'=>$price,'manage_stock'=>true,'stock_quantity'=>4+$i],new WC_Product_Variation());
+    WC_Product_Variable::sync($wide);$w=$shop->product($wide);rt(count($w['variants'])===420&&$w['min']===5000000&&$w['max']===5000000&&array_unique(array_column($w['variants'],'stock'))===[5]&&$w['variants'][419]['in_stock'],'shop: every choice of a wide product, at the price and with the stock the shop would sell');
+    $gift=$item('Regalo',['attributes'=>$axes],new WC_Product_Variable());foreach([[['color'=>'Color 1','talla'=>''],'0'],[['color'=>'','talla'=>''],'50000']] as [$options,$price])$item('Regalo',['parent_id'=>$gift,'attributes'=>$options,'regular_price'=>$price],new WC_Product_Variation());
+    WC_Product_Variable::sync($gift);$g=$shop->product($gift);rt($g===null||array_filter($g['variants'],static fn(array $v):bool=>$v['options']['Color']==='Color 1')===[],'shop: a choice that the shop gives away is not told at the price of another one');
+    $both=$item('Juntas',['attributes'=>[$colour],'manage_stock'=>true,'stock_quantity'=>3],new WC_Product_Variable());$two=[];foreach(['Azul Rey','Rojo'] as $c)$two[]=$item('Juntas',['parent_id'=>$both,'attributes'=>['color'=>$c],'regular_price'=>'5000'],new WC_Product_Variation());WC_Product_Variable::sync($both);
+    rt($shop->buyLink([$two[0]=>1,$two[1]=>2])!==''&&$shop->buyLink([$two[0]=>2,$two[1]=>2])==='','shop: two options that share the same units');
+    $changed=wc_get_product($plain);$changed->set_status('draft');$changed->save();$after=new WooShop();rt($after->product($plain)===null&&!in_array($plain,array_column($after->index(),'id'),true),'shop: a product that is withdrawn is forgotten at once');
+}finally{foreach(array_reverse($made) as $id){$o=wc_get_order($id);if($o)$o->delete(true);else wp_delete_post($id,true);}foreach(['home_url','post_type_link'] as $hook)remove_filter($hook,$https,99);WooShop::forget();}
 echo "BCC extended runtime checks passed.\n";

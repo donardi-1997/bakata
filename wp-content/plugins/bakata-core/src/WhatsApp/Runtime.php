@@ -33,6 +33,7 @@ final class Runtime
         add_action('init',[self::class,'schedule']);
         add_action(self::RETENTION_HOOK,[self::class,'retention']);
         add_action('woocommerce_order_status_changed',[self::class,'orderStatusChanged'],20,4);
+        foreach(['save_post_product','woocommerce_update_product','woocommerce_new_product','woocommerce_trash_product','woocommerce_delete_product'] as $hook)add_action($hook,[WooShop::class,'forget'],10,0);
         add_action(self::HEALTH_HOOK,[self::class,'checkHealth']);
         add_action(self::INTELLIGENCE_HOOK,[self::class,'publishIntelligence']);
         add_action(self::CONTROL_EXPORT_HOOK,[self::class,'exportControlProjection']);
