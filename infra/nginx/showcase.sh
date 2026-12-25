@@ -41,8 +41,12 @@ if [ "$1" = abrir ]; then
 fi
 restore() {
   trap '' HUP INT TERM
-  install -m 644 -o root -g root "$BEFORE" "$SITE"; nginx -t 2>/dev/null && systemctl reload nginx; sleep 4
-  echo "NO ALCANZO: $1. Quedo como estaba antes: $(cmp -s "$BEFORE" "$SITE" && echo si || echo "NO, AVISAR YA"). El publico ve: $(showing_home && echo el home || echo Proximamente)."; exit 1
+  local want="el home" seen=Proximamente warn=", AVISAR YA"
+  [ "$BEFORE" = "$CLOSED" ] && want=Proximamente
+  install -m 644 -o root -g root "$BEFORE" "$SITE" && nginx -t 2>/dev/null && systemctl reload nginx && warn=""; sleep 4
+  showing_home && seen="el home"
+  [ "$seen" = "$want" ] || warn=", AVISAR YA"
+  echo "NO ALCANZO: $1. El publico tiene que ver $want y ve $seen$warn."; exit 1
 }
 showing_home() { public https://bakata.store/ | grep -q 'bk-hero'; }
 # A lost connection or Ctrl+C goes back, never half changed. Closing never opens again.
@@ -62,6 +66,8 @@ fi
 showing_home || restore "la portada no muestra el home"
 BAD=$(problems $SHARED /shop/=200 /cart/=302 /checkout/=302 /my-account/=302 /xmlrpc.php=404 /wp-cron.php=404 \
   /wp-content/uploads/=404 /wp-content/uploads/bakata-dropi/dropi-1-x.jpg=404 \
-  /wp-content/uploads/woocommerce-placeholder.webp=200 '/?rest_route=/wp/v2/users=404' '/?wc-ajax=checkout=404' '/?author=1=404')
+  '/?rest_route=/wp/v2/users=404' '/?wc-ajax=checkout=404' '/?author=1=404')
+# A picture that does not exist gets the page of the store, not the refusal of nginx.
+public https://bakata.store/wp-content/uploads/no-existe.png | grep -q bk- || BAD="$BAD fotos"
 [ -z "$BAD" ] || restore "no responden como deben:$BAD"
 echo "TIENDA A LA VISTA: https://bakata.store"
