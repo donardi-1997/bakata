@@ -607,7 +607,7 @@ class MvpAdminBoundaryTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1] / "infra/nginx"
         closed, shown = ((root / name).read_text(encoding="utf-8") for name in (
             "bakata-prod-mvp-admin-https.conf", "bakata-prod-showcase.conf"))
-        cut = shown.index("    # Uploads stay private")
+        cut = shown.index("    # Every picture uploaded")
         same, public = shown[shown.index("server {"):cut], shown[cut:]
         start = same.index("        # Visitors keep them")
         added = same[start:same.index("    }", start)]
@@ -616,10 +616,10 @@ class MvpAdminBoundaryTests(unittest.TestCase):
         # Defined by the port 80 file; nginx refuses a second definition.
         self.assertNotIn("zone=bakata_mvp_login:", shown)
         self.assertIn("limit_except GET { deny all; }", public)
-        self.assertEqual(public.count("proxy_pass"), 1)
+        self.assertEqual(public.count("proxy_pass"), 2)  # Pages and uploaded pictures.
         for name in ("wc-ajax", "wc-api", "rest_route", "add-to-cart", "author", "preview"):
             self.assertIn(name, public)
-        for path in ("/wp-content/uploads/", "/wp-content/", "/wp-includes/", "/wp-admin/"):
+        for path in ("/wp-content/uploads/bakata-dropi/", "/wp-content/uploads/woocommerce_uploads/", "/wp-content/", "/wp-includes/", "/wp-admin/"):
             self.assertRegex(public, r"location (?:\^~ )?" + path + r" \{ return 404; \}")
 
     def test_public_routes_and_native_auth_contract(self):
