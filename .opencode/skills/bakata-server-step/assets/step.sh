@@ -15,8 +15,11 @@ reload() { @RELOAD_THE_SERVICE@; }
 
 [ "$(id -u)" = 0 ] || stop "hace falta root"
 exec 9>/run/@STEP@.lock; flock -n 9 || stop "ya hay otra ejecucion en curso"
-if cmp -s "$TARGET" "$NEW"; then echo "Ya estaba puesto."
-elif ! cmp -s "$TARGET" "$KNOWN"; then diff "$KNOWN" "$TARGET" | head -60; stop "el archivo instalado no es el esperado"; fi
+if cmp -s "$TARGET" "$NEW"; then  # Nothing to do, so nothing to undo: a failed check must not reopen a closure.
+  works && { echo "Ya estaba puesto y responde. LISTO"; exit 0; }
+  echo "Ya estaba puesto, pero no responde. No cambie nada; avisar."; exit 1
+fi
+if ! cmp -s "$TARGET" "$KNOWN"; then diff "$KNOWN" "$TARGET" | head -60; stop "el archivo instalado no es el esperado"; fi
 
 restore() {
   trap '' HUP INT TERM

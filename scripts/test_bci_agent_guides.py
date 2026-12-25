@@ -59,7 +59,7 @@ HEAD, MERGED = "a" * 40, "b" * 40
 
 class ShipTests(unittest.TestCase):
     def ship(self, *, state="OPEN", draft=False, base="main", ci="success", full="success", mergeable="MERGEABLE",
-             event="pull_request", moved=False, accepted=True):
+             event="pull_request", moved=False, accepted=True, manual=None):
         self.commands, views = [], []
 
         def gh(*argv, **_):
@@ -71,8 +71,11 @@ class ShipTests(unittest.TestCase):
                         "baseRefName": base, "mergeCommit": {"oid": MERGED}}
             if argv[:2] == ("run", "list"):
                 sha = argv[3]
-                return [{"databaseId": 7, "headSha": sha, "event": event if sha == HEAD else "push",
+                rows = [{"databaseId": 7, "headSha": sha, "event": event if sha == HEAD else "push",
                          "status": "completed", "conclusion": ci if sha == HEAD else full}]
+                if manual and sha == HEAD:
+                    rows.insert(0, {**rows[0], "databaseId": 8, "event": "workflow_dispatch", "conclusion": manual})
+                return rows
             return {"jobs": [{"name": "store_runtime", "url": "https://job", "conclusion": "failure"}]}
 
         def run(argv, **_):
@@ -95,11 +98,13 @@ class ShipTests(unittest.TestCase):
         code, output = self.ship()
         self.assertEqual(code, 0)
         self.assertEqual(self.commands, [["gh", "pr", "merge", "12", "--merge", "--match-head-commit", HEAD]])
-        self.assertIn("Full CI 7: green on " + MERGED, output)
+        self.assertIn("Full CI after merging 7: green on " + MERGED, output)
+        for case in ({"event": "workflow_dispatch"}, {"manual": "success"}):
+            self.assertEqual(self.ship(**case)[0], 0)
 
     def test_it_never_merges_without_green_ci_or_an_open_pr_to_main(self):
         for case in ({"ci": "failure"}, {"ci": "cancelled"}, {"draft": True}, {"state": "CLOSED"}, {"base": "other"},
-                     {"mergeable": "CONFLICTING"}, {"mergeable": "UNKNOWN"}, {"event": "workflow_dispatch"}, {"moved": True}):
+                     {"mergeable": "CONFLICTING"}, {"mergeable": "UNKNOWN"}, {"event": "schedule"}, {"moved": True}, {"manual": "failure"}):
             with self.subTest(case):
                 code, output = self.ship(**case)
                 self.assertEqual((code, self.commands), (2, []))

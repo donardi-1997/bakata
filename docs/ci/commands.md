@@ -7,7 +7,7 @@ Desde la raíz del repositorio (PowerShell: `python`; Linux/macOS: `python3`). E
 | `python scripts/bci.py fast` | Iteración local: contratos BCI, seguridad, lockfiles, diseño y configuración Compose. No requiere levantar servicios. |
 | `python scripts/bci.py affected` | Clasifica cambios y sus suites conocidas; es asesoría, no aprobación ni sustituto de Full CI. Si hay rutas compartidas, ambiguas o sin clasificar, despacha Full CI. |
 | `python scripts/bci.py affected --plan-only` | Imprime el plan conservador sin despachar. |
-| `python scripts/bci.py full` | Despacha y espera el workflow autoritativo `ci.yml`; requiere `gh auth login`. Obligatorio antes de integrar o desplegar. |
+| `python scripts/bci.py full` | Despacha y espera el workflow autoritativo `ci.yml`; requiere `gh auth login`. Full CI verde es obligatorio antes de integrar o desplegar. Un PR contra `main` ya lo corre solo: son los mismos ocho lanes y `checks`. |
 | `python scripts/bci.py rerun <ejecución> [--apply]` | Clasifica una falla de CI. Solo si fue externa, con `--apply` repite una vez los trabajos fallidos. |
 | `python scripts/bci.py control` | Medición manual: corre Full CI y luego repite en serie los ocho lanes; no sustituye el gate. |
 | `python scripts/bci.py nightly` | Despacha validaciones extendidas y diagnóstico Lighthouse contra `main`. |
@@ -22,7 +22,7 @@ Desde la raíz del repositorio (PowerShell: `python`; Linux/macOS: `python3`). E
 OpenCode y Codex que trabajen en este checkout, y BBA cuando opere con un
 checkout de desarrollo, deben ejecutar `fast` durante iteraciones; pueden usar
 `affected` para orientar la revisión, pero nunca reportar una aprobación ni
-integrar/desplegar sin `full` exitoso para el SHA exacto. El runtime Lambda de
+integrar/desplegar sin Full CI exitoso para el SHA exacto, sea el del PR o el de `full`. El runtime Lambda de
 BBA no tiene checkout ni shell: sus releases requieren que el operador aporte
 la evidencia Full CI del SHA revisado, además de su suite y paquete propios.
 No reintentar suites fallidas indiscriminadamente; conservar logs/evidencia y
