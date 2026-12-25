@@ -8,6 +8,8 @@
 | Admin answers 502, `/` still 200 | `bakata-wp-proxy.service` points at a wrong address (`/run/bakata-wp-ip`) | Compare it with the WordPress address on `bakata-cutover-net-v1`; restart the proxy |
 | `migration-policy-unverified` | `/etc/bakata/migration-policy.json` pins another digest | Prepare again, or restore the policy (below) |
 | `no-backup` or `backup-too-old` | The backup of the preparation is older than 24 h. The daily timer writes elsewhere and does not count | Run the owner's line again |
+| `ATENCION: fallo el respaldo` | The backup stopped WordPress and it did not come back. `/` hides it | The owner runs `sudo docker start bakata-cutover-wp`; confirm `/wp-login.php` is 200, then find why the backup failed |
+| `LEFT ON` after a launch | The run may still be deploying | Open it in GitHub. Turn the runner off (`taskkill /PID <PID> /T /F`) only when it is finished |
 | `DETENIDO: ... release esperado` | Production runs something else | `check` again; package with the right `--previous` |
 | `rolled-back` | The executor restored the previous release | Read the receipt; do not launch until the cause is known |
 

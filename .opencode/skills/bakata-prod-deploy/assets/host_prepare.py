@@ -39,7 +39,7 @@ def sha(path):
 def wordpress_answers(wait=0):
     """Through the local entry proxy, the same path the public site uses."""
     if "BK_TEST_ROOT" in os.environ:
-        return os.environ.get("BK_TEST_WORDPRESS", "up") == "up"
+        return not (R / "wordpress-down").exists()
     deadline = time.monotonic() + wait
     while True:
         try:
@@ -89,6 +89,7 @@ def main():
 
     print("2. Construir el release (no afecta la tienda)")
     import bakata_candidate_runtime_layer as layer
+    import bakata_prod_release_executor as executor
     import bakata_release_mounts as mounts
     work = SRV / ("bakata-release-stage-" + COMMIT[:8])
     work.mkdir(mode=0o700, exist_ok=True)
@@ -112,6 +113,12 @@ def main():
     need(len(json.loads((final / "runtime-manifest.json").read_text())["files"]) == result["file_count"],
          "manifiesto completo: " + str(result["file_count"]) + " archivos")
 
+    try:
+        whole = executor.verify_release(final) is not None
+    except (OSError, ValueError):
+        whole = False
+    need(whole, "cada archivo del release coincide con su manifiesto")
+
     print("3. Guardar la politica para volver atras")
     KEEP.mkdir(mode=0o700, parents=True, exist_ok=True)
     saved = KEEP / "migration-policy.json"
@@ -121,13 +128,18 @@ def main():
          "politica del release actual guardada en " + str(saved))
 
     print("4. Respaldo verificado (WordPress se detiene unos segundos)")
+    root = R / "var/backups/bakata-prod-candidate"
+    earlier = {p.name for p in root.glob("backup-*")}
     if os.environ.get("BK_TEST_BACKUP"):
         run = subprocess.run(os.environ["BK_TEST_BACKUP"], shell=True)
     else:
         run = subprocess.run([sys.executable, str(HERE / "tools/bakata_prod_backup.py")])
+    if run.returncode and not wordpress_answers(wait=90):
+        sys.exit("\nATENCION: fallo el respaldo y WordPress NO responde. Avisar ya: hay que levantarlo.")
     need(run.returncode == 0, "respaldo terminado")
-    root = R / "var/backups/bakata-prod-candidate"
-    latest = sorted(p.name for p in root.glob("backup-*") if p.is_dir())[-1]
+    fresh = sorted(p.name for p in root.glob("backup-*") if p.is_dir() and p.name not in earlier)
+    need(len(fresh) == 1, "este paso creo un respaldo")
+    latest = fresh[0]
     age = dt.datetime.now(dt.timezone.utc) - dt.datetime.strptime(latest, "backup-%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
     need(dt.timedelta(minutes=-1) < age < dt.timedelta(minutes=30), "respaldo nuevo: " + latest)
 

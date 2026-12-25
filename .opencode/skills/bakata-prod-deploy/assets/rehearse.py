@@ -48,7 +48,12 @@ stops('otro release en produccion',lambda s,e,v:((s/'current').unlink(),os.symli
 stops('ultimo despliegue sin terminar',lambda s,e,v:(v/'release-journal.json').write_text(json.dumps({'state':'reconciliation-required','target':'x'})),'termino bien')
 stops('instalacion en curso',lambda s,e,v:(v/'installation-in-progress').write_text(''),'en curso')
 stops('fuentes alteradas',lambda s,e,v:((s/'auxiliary/x/inter.woff2').chmod(0o644),(s/'auxiliary/x/inter.woff2').write_bytes(b'z'),(s/'auxiliary/x/inter.woff2').chmod(0o444)),'verificado')
+stops('respaldo que no crea nada',lambda s,e,v:(s.parents[1]/('var/backups/bakata-prod-candidate/backup-'+dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ'))).mkdir(),'creo un respaldo','true')
+def damaged(s,e,v):
+    go(s.parents[1]); f=next(s.glob('releases/'+C8+'*'))/'wp-content/themes/bakata/style.css'; os.chmod(f.parent,0o755); f.unlink(); f.write_bytes(b'x')
+stops('repetir con un archivo del release alterado',damaged,'coincide con su manifiesto')
 stops('falla el respaldo',lambda s,e,v:None,'respaldo terminado','exit 2')
-os.environ['BK_TEST_WORDPRESS']='down'; stops('WordPress caido',lambda s,e,v:None,'WordPress responde'); del os.environ['BK_TEST_WORDPRESS']
+stops('WordPress caido',lambda s,e,v:(s.parents[1]/'wordpress-down').write_text(''),'WordPress responde')
+stops('falla el respaldo y WordPress no vuelve',lambda s,e,v:None,'WordPress NO responde','touch "$BK_TEST_ROOT/wordpress-down"; exit 2')
 shutil.copytree(PKG,'/tmp/p2'); (Path('/tmp/p2')/'bakata-release.zip').write_bytes(b'otro'); stops('paquete alterado',lambda s,e,v:None,'paquete',pkg=Path('/tmp/p2'))
 print('fallos:',bad); sys.exit(bool(bad))

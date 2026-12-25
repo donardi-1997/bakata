@@ -99,12 +99,27 @@ def deployed():
     stop("no verified production deploy record; ask the owner for `readlink /srv/bakata/current`")
 
 
-def dispatched(workflow, *fields):
+def dispatched(workflow, title, *fields):
     """Dispatch a workflow and return the id of exactly that run, never a guess from its time."""
+    def titled():
+        rows = subprocess.run(["gh", "run", "list", "--workflow", workflow, "--limit", "50", "--json",
+                               "databaseId,displayTitle,event"], cwd=ROOT, capture_output=True)
+        return None if rows.returncode else {str(r["databaseId"]) for r in json.loads(rows.stdout)
+                                             if r["displayTitle"] == title and r["event"] == "workflow_dispatch"}
+    earlier = titled()
     answer = run("gh", "workflow", "run", workflow, "--ref", "main", *[x for f in fields for x in ("-f", f)])
     found = re.search(rb"/actions/runs/([0-9]+)", answer)
-    return found.group(1).decode() if found else stop(
-        workflow + " was dispatched but gh did not say which run it is; find it before dispatching again")
+    if found:
+        return found.group(1).decode()
+    # Older gh prints no address. Accept a run only if it is the single new one with this exact title.
+    for _ in range(20 if earlier is not None else 0):
+        fresh = (titled() or set()) - earlier
+        if len(fresh) == 1:
+            return fresh.pop()
+        if fresh:
+            break
+        time.sleep(3)
+    stop(workflow + " was dispatched but its run is not certain; find it before dispatching again")
 
 
 def finished(run_id, minutes):
@@ -148,7 +163,7 @@ def package(args):
     sha, previous = commit(args.sha), args.previous or deployed()
     if previous[:40] == sha:
         stop("that commit is already running")
-    build = dispatched("bpr-release-artifact.yml", "source_commit=" + sha)
+    build = dispatched("bpr-release-artifact.yml", "BPR release artifact " + sha, "source_commit=" + sha)
     if finished(build, 15) != "success":
         stop("artifact run %s failed" % build)
     with tempfile.TemporaryDirectory() as folder:
@@ -175,8 +190,12 @@ def package(args):
         for name, body in files.items():
             (folder / "pkg" / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / "pkg" / name).write_bytes(body)
-        mounts = {folder / "pkg": "/pkg", HERE / "rehearse.py": "/rehearse.py", ROOT / "services/intelligence": "/i",
-                  ROOT / "infra/ops-control/release_executor.py": "/release_executor.py"}
+        # The rehearsal verifies with the code of this commit, not with whatever is checked out.
+        verifier = io.BytesIO(run("git", "archive", sha, "services/intelligence", "infra/ops-control/release_executor.py"))
+        with tarfile.open(fileobj=verifier) as archive:
+            archive.extractall(folder / "src")
+        mounts = {folder / "pkg": "/pkg", HERE / "rehearse.py": "/rehearse.py", folder / "src/services/intelligence": "/i",
+                  folder / "src/infra/ops-control/release_executor.py": "/release_executor.py"}
         lab = subprocess.run(
             ["docker", "run", "--rm", "--network", "none", "--hostname", "ip-172-26-7-217", "-e", "PYTHONPATH=/i",
              "-e", "PYTHONDONTWRITEBYTECODE=1", *[x for a, b in mounts.items() for x in ("-v", "%s:%s:ro" % (a, b))],
@@ -195,8 +214,9 @@ def package(args):
                 archive.addfile(info, io.BytesIO(body))
     pin = hashlib.sha256(bundle.read_bytes()).hexdigest()
     # No double quotes in the remote part: Windows PowerShell 5.1 drops them.
-    remote = ("sha256sum /tmp/{0}.tgz | grep -q ^{1} && sudo install -d -m 700 /root/{0} && sudo tar -xzf /tmp/{0}.tgz "
-              "-C /root/{0} && sudo python3 /root/{0}/host_prepare.py || echo NO-COMPLETADO").format(name, pin)
+    # The checked copy is the extracted one, already out of reach of other users.
+    remote = ("sudo install -d -m 700 /root/{0} && sudo install -m 600 /tmp/{0}.tgz /root/{0}/{0}.tgz && "
+              "sudo sha256sum /root/{0}/{0}.tgz | grep -q ^{1} && sudo tar -xzf /root/{0}/{0}.tgz -C /root/{0} && sudo python3 /root/{0}/host_prepare.py || echo NO-COMPLETADO").format(name, pin)
     print("\nLine for the owner (PowerShell):\n\nscp %s \"%s\" %s:/tmp/; if ($?) { ssh -t %s %s '%s' }"
           % (SSH, bundle, TARGET, SSH, TARGET, remote))
 
@@ -234,7 +254,7 @@ def launch(args):
         if args.dry_run:
             return print("dry run   nothing dispatched")
         asked = True
-        build = dispatched("deploy-release-ssh.yml", "operation=" + args.operation, "environment=production",
+        build = dispatched("deploy-release-ssh.yml", "SSH %s production %s" % (args.operation, sha), "operation=" + args.operation, "environment=production",
                            "sha=" + sha, "confirm=production", *fields)
         print("run       https://github.com/donardi-1997/bakata/actions/runs/%s" % build, flush=True)
         result = finished(build, 50)
@@ -263,8 +283,10 @@ def launch(args):
               if "/assets/" in n and n.endswith((".css", ".js"))]
     wrong = [n for n in assets if fetch("/" + n)[1] != run("git", "show", target + ":" + n)]
     print("served    %d css/js files, %d different from git %s" % (len(assets), len(wrong), wrong[:3]))
-    if broken(after) or wrong or (after != before and not broken(before)):
-        stop("deployed, but the site does not look right: %s" % (", ".join(broken(after)) or "see site and served above"))
+    opened = [path for path in PATHS if before[path] == 503 and after[path] < 400]
+    if broken(after) or wrong or opened:
+        stop("deployed, but the site does not look right: %s" % ", ".join(
+            broken(after) + ["now open to the public: " + path for path in opened] + wrong[:3]))
 
 
 def main():
