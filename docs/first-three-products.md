@@ -23,7 +23,7 @@ Fuentes [V]: precios y costos en `D:\Bakata-Evidence\gpd\contenido-meta-3-produc
 
 ## Precios y márgenes: conciliación con el modelo del operador
 
-> **Regla nueva de la dueña (2026-12-25):** 30 % de devoluciones, $20.000 de pauta por pedido y 20 % de ganancia sobre el precio. Con flete de $20.000 (estimado) y sin comisión de Dropi, la skill `bakata-pricing` da: fuente $108.900 contra entrega y $92.900 anticipado; regadera $109.900 y $93.900; cojín $131.900 y $117.900. Los cálculos de abajo usaban $10.000 de pauta y quedan como historia.
+> **Regla nueva de la dueña (2026-12-25):** 30 % de devoluciones, $20.000 de pauta por pedido y 20 % de ganancia sobre el precio. Con flete de $20.000 (estimado) y sin comisión de Dropi, la skill `bakata-pricing` da: fuente $108.900 contra entrega y $92.900 anticipado; regadera $109.900 y $93.900; cojín $131.900 y $117.900. **Decidido para la fuente:** $99.900 contra entrega y $89.900 anticipado, envío incluido; deja 20 % solo si las devoluciones no pasan del 20 %. Los cálculos de abajo usaban $10.000 de pauta y quedan como historia.
 
 Modelo [S]: 70 % de entregas, devolución $15.000, pauta $10.000 por pedido, margen objetivo 20 %. Precio mínimo = (0,7 × (costo + flete) + 0,3 × devolución + pauta) / (0,7 × 0,8), redondeado hacia arriba a un valor que termina en 900. El flete tiene tres valores en los registros del trabajo y se muestran los tres: $20.000 (decisión del 22 de diciembre, solo en la memoria del proyecto), $17.500 (cálculo posterior) y $12.500 (muestra, en el documento de contenido):
 
