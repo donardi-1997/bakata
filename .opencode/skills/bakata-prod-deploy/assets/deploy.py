@@ -65,6 +65,12 @@ def site():
     return {path: fetch(path)[0] for path in PATHS}
 
 
+def broken(codes):
+    """Routes WordPress or nginx cannot serve. 503 is how nginx keeps the store closed, not a failure."""
+    return ["%s=%s" % (path, code) for path, code in codes.items()
+            if code in (0, 500, 502, 504) or (path == "/wp-login.php" and code != 200)]
+
+
 def commit(name):
     run("git", "fetch", "-q", "origin", "main")
     sha = run("git", "rev-parse", "--verify", (name or "origin/main") + "^{commit}").decode().strip()
@@ -93,30 +99,25 @@ def deployed():
     stop("no verified production deploy record; ask the owner for `readlink /srv/bakata/current`")
 
 
-def dispatched(workflow, since, *fields):
-    """Dispatch a workflow and return the id of the run it created."""
-    run("gh", "workflow", "run", workflow, "--ref", "main", *[x for f in fields for x in ("-f", f)])
-    for _ in range(40):
-        rows = gh("run", "list", "--workflow", workflow, "--limit", "5", "--json", "databaseId,createdAt")
-        fresh = [r["databaseId"] for r in rows if r["createdAt"] >= since]
-        if fresh:
-            return fresh[0]
-        time.sleep(3)
-    stop(workflow + " was dispatched but its run did not appear; look for it before dispatching again")
+def dispatched(workflow, *fields):
+    """Dispatch a workflow and return the id of exactly that run, never a guess from its time."""
+    answer = run("gh", "workflow", "run", workflow, "--ref", "main", *[x for f in fields for x in ("-f", f)])
+    found = re.search(rb"/actions/runs/([0-9]+)", answer)
+    return found.group(1).decode() if found else stop(
+        workflow + " was dispatched but gh did not say which run it is; find it before dispatching again")
 
 
 def finished(run_id, minutes):
+    """Conclusion of the run, or "unfinished". A failed query is not an answer: ask again."""
     deadline = time.monotonic() + minutes * 60
     while time.monotonic() < deadline:
-        row = gh("run", "view", str(run_id), "--json", "status,conclusion")
-        if row["status"] == "completed":
+        answer = subprocess.run(["gh", "run", "view", str(run_id), "--json", "status,conclusion"],
+                                cwd=ROOT, capture_output=True)
+        row = json.loads(answer.stdout) if answer.returncode == 0 else {}
+        if row.get("status") == "completed":
             return row["conclusion"]
         time.sleep(8)
     return "unfinished"
-
-
-def now():
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
 
 
 def listeners():
@@ -139,15 +140,15 @@ def check(args):
     print("runner    %s" % (listeners() or "off"))
     print("changes since the running release:")
     print(run("git", "diff", "--stat=100", current[:40], sha, "--", *CODE).decode("utf-8")[-1500:] or "  none")
-    if codes["/wp-login.php"] != 200:
-        stop("WordPress does not answer; fix that first")
+    if broken(codes):
+        stop("fix this first: " + ", ".join(broken(codes)))
 
 
 def package(args):
     sha, previous = commit(args.sha), args.previous or deployed()
     if previous[:40] == sha:
         stop("that commit is already running")
-    build = dispatched("bpr-release-artifact.yml", now(), "source_commit=" + sha)
+    build = dispatched("bpr-release-artifact.yml", "source_commit=" + sha)
     if finished(build, 15) != "success":
         stop("artifact run %s failed" % build)
     with tempfile.TemporaryDirectory() as folder:
@@ -203,8 +204,11 @@ def package(args):
 def launch(args):
     sha = commit(args.sha)
     before = site()
-    if before["/wp-login.php"] != 200 and args.operation == "deploy":
-        stop("WordPress does not answer; fix that first: %s" % before)
+    if broken(before) and args.operation == "deploy":
+        stop("fix this first: " + ", ".join(broken(before)))
+    rows = gh("run", "list", "--workflow", "deploy-release-ssh.yml", "--limit", "20", "--json", "databaseId,status")
+    if any(r["status"] != "completed" for r in rows):
+        stop("another deploy run is waiting or running; our runner would take it")
     if listeners():
         stop("a runner is already on and it is not ours; find out who started it")
     if args.operation == "deploy":
@@ -218,7 +222,7 @@ def launch(args):
     with open(log, "wb") as output:
         runner = subprocess.Popen(["cmd.exe", "/c", str(RUNNER / "run.cmd")], cwd=RUNNER, env=env, stdout=output,
                                   stderr=output, stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
-    result = "not dispatched"
+    asked, result = False, None
     try:
         for _ in range(100):
             if b"Listening for Jobs" in log.read_bytes():
@@ -229,30 +233,38 @@ def launch(args):
         print("runner    on, with Git's bash")
         if args.dry_run:
             return print("dry run   nothing dispatched")
-        build = dispatched("deploy-release-ssh.yml", now(), "operation=" + args.operation, "environment=production",
+        asked = True
+        build = dispatched("deploy-release-ssh.yml", "operation=" + args.operation, "environment=production",
                            "sha=" + sha, "confirm=production", *fields)
         print("run       https://github.com/donardi-1997/bakata/actions/runs/%s" % build, flush=True)
         result = finished(build, 50)
     finally:
-        if build and result not in ("success", "failure", "cancelled", "timed_out"):
-            print("runner    LEFT ON: run %s has not finished; never kill it mid-deploy" % build)
+        if asked and result in (None, "unfinished"):
+            print("runner    LEFT ON (PID %s): run %s may still be deploying. Turn it off only after seeing it finished"
+                  % (runner.pid, build or "UNKNOWN, look for it in GitHub Actions"), flush=True)
         else:
             subprocess.run(["taskkill", "/PID", str(runner.pid), "/T", "/F"], capture_output=True)
             time.sleep(2)
             print("runner    %s" % (listeners() or "off"))
     data = record(build)
     row, after = data.get("executor") or {}, site()
+    for _ in range(5):
+        if after == before and not broken(after):
+            break
+        time.sleep(10)
+        after = site()
     print("result    %s, state %s, verified %s, release %s" % (
         result, row.get("state"), row.get("verified"), str(row.get("release")).rsplit("/", 1)[-1]))
     print("site      %s" % ("same as before" if after == before else "%s -> %s" % (before, after)))
-    if result != "success" or data.get("outcome") != "succeeded" or row.get("sha") != target:
+    if (result != "success" or data.get("outcome") != "succeeded" or row.get("sha") != target
+            or row.get("verified") is not True):
         stop("not deployed; read the run before anything else, never repeat it blindly")
     assets = [n for n in run("git", "ls-tree", "-r", "--name-only", target, "--", *CODE[:2]).decode().splitlines()
               if "/assets/" in n and n.endswith((".css", ".js"))]
     wrong = [n for n in assets if fetch("/" + n)[1] != run("git", "show", target + ":" + n)]
     print("served    %d css/js files, %d different from git %s" % (len(assets), len(wrong), wrong[:3]))
-    if after["/wp-login.php"] != 200 or wrong:
-        stop("deployed, but the site does not look right")
+    if broken(after) or wrong or (after != before and not broken(before)):
+        stop("deployed, but the site does not look right: %s" % (", ".join(broken(after)) or "see site and served above"))
 
 
 def main():
