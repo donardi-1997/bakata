@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | `bash.EXE` under `system32` in the run; `No such file or directory` for a `.sh` | The runner found WSL's bash. The server was not touched | Start it only through `deploy.py launch` |
 | Admin answers 502, `/` still 200 | `bakata-wp-proxy.service` points at a wrong address (`/run/bakata-wp-ip`) | Compare it with the WordPress address on `bakata-cutover-net-v1`; restart the proxy |
+| `ModuleNotFoundError` while preparing (2026-12-25) | The bundle lacked a module that the rehearsal had by other means | The rehearsal has only the bundle now. Nothing changed on the host: give a new line |
 | `migration-policy-unverified` | `/etc/bakata/migration-policy.json` pins another digest | Prepare again, or restore the policy (below) |
 | `no-backup` or `backup-too-old` | The backup of the preparation is older than 24 h. The daily timer writes elsewhere and does not count | Run the owner's line again |
 | `ATENCION: fallo el respaldo` | The backup stopped WordPress and it did not come back. `/` hides it | The owner runs `sudo docker start bakata-cutover-wp`; confirm `/wp-login.php` is 200, then find why the backup failed |
