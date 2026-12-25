@@ -603,6 +603,22 @@ class PrelaunchBoundaryTests(unittest.TestCase):
 
 
 class MvpAdminBoundaryTests(unittest.TestCase):
+    def test_showcase_only_adds_public_reading_to_the_admin_vhost(self):
+        root = Path(__file__).resolve().parents[1] / "infra/nginx"
+        closed, shown = ((root / name).read_text(encoding="utf-8") for name in (
+            "bakata-prod-mvp-admin.conf", "bakata-prod-showcase.conf"))
+        start, end = "    location = / {\n        add_header", "\n# Private preview:"
+        middle = shown[shown.index("    # Uploads stay private"):shown.index(end)]
+        self.assertEqual(shown[shown.index("server {"):shown.index("    # Uploads stay private")],
+                         closed[closed.index("server {"):closed.index(start)])
+        self.assertEqual(shown[shown.index(end):], closed[closed.index(end):])
+        self.assertIn("limit_except GET { deny all; }", middle)
+        self.assertEqual(middle.count("proxy_pass"), 1)
+        for name in ("wc-ajax", "wc-api", "rest_route", "add-to-cart", "author", "preview"):
+            self.assertIn(name, middle)
+        for path in ("/wp-content/uploads/", "/wp-content/", "/wp-includes/", "/wp-admin/"):
+            self.assertRegex(middle, r"location (?:\^~ )?" + path + r" \{ return 404; \}")
+
     def test_public_routes_and_native_auth_contract(self):
         root = Path(__file__).resolve().parents[1] / "infra/nginx"
         config = (root / "bakata-prod-mvp-admin.conf").read_text()
