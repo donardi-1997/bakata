@@ -10,7 +10,7 @@ La unidad coincide con la NPET **WF050 / WF050TP**: redonda, PC + PP, 1,5 L, 17 
 | --- | --- | --- |
 | Redonda y transparente, nivel de agua a la vista | 1,5 L, medidas, peso y materiales: cuando el proveedor confirme WF050 | Que aumenta el consumo de agua o previene enfermedades |
 | Filtro de 3 capas: esponja, resina de intercambio iónico y carbón activado | Marca: «marca impresa NPET»; original, solo con factura | «Silenciosa», «ultrasilenciosa» o decibeles |
-| Modo grifo y modo manantial | Ruido: «la bomba suena más si baja el agua» | «Agua para una semana», «libre de BPA» |
+| Chorro suave por el grifo (se ve en las fotos) | Modo manantial y grifo de tres partes con altura ajustable: lo publica NPET para la WF050 ([B0895P6XBV](https://www.amazon.com/dp/B0895P6XBV), [Walmart 385492080](https://www.walmart.com/ip/NPET-Cat-Drinking-Fountain-WF050-Brushless-Ultra-Quiet-Pump-1-5L-Pet-Fountain-with-Faucet-Outlet-1-Sensor-Switch-2-Filters/385492080)); falta confirmar que la unidad de Dropi es esa. Ruido: «la bomba suena más si baja el agua» | «Agua para una semana», «libre de BPA» |
 | Bomba USB de 5 V; adaptador no incluido | Filtro: cada 2 a 8 semanas según el uso (las fuentes NPET no coinciden) | Garantía NPET de 24 meses |
 | Mantener el agua sobre el mínimo: en seco se puede dañar | Garantía y entrega: solo las de la tienda y Dropi | Reseñas, cantidades de clientes o escasez inventadas |
 | Lavar tanque y filtro cada semana, y la bomba cada dos | | Capacidades de 2 L o más |
