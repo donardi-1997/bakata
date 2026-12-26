@@ -171,6 +171,18 @@ $check('payments',[
 $e=shop();$e['shop']->payments=['Tarjeta de crédito o débito','PSE'];$e['shop']->cod=false;
 at(str_contains($e['say']('manejan contra entrega?'),'Por ahora no manejamos pago contra entrega. Medios de pago: Tarjeta de crédito o débito y PSE.')&&str_contains($e['say']('y con pse?'),'Sí, puedes pagar con PSE.')&&str_contains($e['say']('reciben nequi?'),'Si al pagar no ves Nequi, escribe *asesor*.'),'payments: only the ways that are on');
 
+// ---------------------------------------------------------------- Who sells: only what the operator wrote in Ajustes, never made up
+$who=['seller_name'=>'Vendedora de Prueba','seller_nit'=>'900.123.456-7','seller_contact'=>'pqr@example.test'];
+foreach(['cual es el nit de la tienda?','me dan el rut?','a nombre de quien esta la razon social'] as $q){
+    $e=shop($who);at(str_contains($t=$e['say']($q),'Vende Vendedora de Prueba, NIT 900.123.456-7.')&&str_contains($t,'pqr@example.test'),"seller: «{$q}» says who sells: ".$t);
+    $e=shop();at(!str_contains($t=$e['say']($q),'NIT 9')&&!str_contains($t,'Vende ')&&str_contains($t,'una persona'),"seller: nothing is made up when it is not written: «{$q}»: ".$t);
+}
+$e=shop($who);at(str_contains($t=$e['say']('esto es una estafa? es confiable?'),'Vende Vendedora de Prueba, NIT 900.123.456-7.'),'seller: a doubt about trust is answered with who sells: '.$t);
+$e=shop($who);at(!str_contains($t=$e['say']('tienen factura?'),'NIT'),'seller: a plain invoice question does not recite the NIT: '.$t);
+$e=shop(['seller_name'=>'Solo Nombre']);at(!str_contains($t=$e['say']('cual es el nit?'),'Vende '),'seller: without NIT it says nothing about who sells: '.$t);
+foreach([['seller_nit','abc'],['seller_nit','900.123.456-7'],['seller_nit','1049'],['seller_name','<b>Ana</b> Pérez'],['seller_contact',str_repeat('x',400)]] as [$k,$v]){$got=(new Config([$k=>$v]))->get($k);at(match($k.'|'.$v){'seller_nit|abc','seller_nit|1049'=>$got==='','seller_nit|900.123.456-7'=>$got==='900.123.456-7','seller_name|<b>Ana</b> Pérez'=>$got==='Ana Pérez',default=>mb_strlen($got)===160},"seller: setting {$k} is cleaned: ".json_encode($got));}
+at((new Config([]))->get('seller_name')===''&&(new Config([]))->get('seller_nit')==='','seller: empty of fábrica');
+
 // ---------------------------------------------------------------- What the operator wrote is always said, as it is written
 $faq=[['id'=>'h','keywords'=>['horario','abierto'],'answer'=>'Abrimos todos los días.'],['id'=>'g','keywords'=>['garantía'],'answer'=>'La garantía es de un año.'],['id'=>'p','keywords'=>['pedido'],'answer'=>'Los pedidos salen los martes.']];
 $e=shop([],$faq);at($e['say']('cual es el horario')==='Abrimos todos los días.','own answer, alone');

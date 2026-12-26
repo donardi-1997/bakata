@@ -88,6 +88,10 @@ final class Config
         'policy_shipping' => '',
         'policy_returns' => '',
         'policy_payment' => '',
+        // Who sells: only name and tax number are told to customers. Never an address or a personal phone.
+        'seller_name' => '',
+        'seller_nit' => '',
+        'seller_contact' => '',
         'breaker_threshold' => 5,
         'breaker_cooldown' => 900,
     ];
@@ -194,6 +198,9 @@ final class Config
         foreach (['policy_shipping', 'policy_returns', 'policy_payment'] as $text) {
             $out[$text] = trim(mb_substr((string) $out[$text], 0, 1000));
         }
+        $out['seller_name'] = mb_substr((string) $out['seller_name'], 0, 120);
+        $out['seller_contact'] = mb_substr((string) $out['seller_contact'], 0, 160);
+        $out['seller_nit'] = preg_match('/\A[0-9.]{6,15}(?:-[0-9])?\z/', $out['seller_nit'] = str_replace(' ', '', (string) $out['seller_nit'])) === 1 ? $out['seller_nit'] : '';
         $out['retention_days'] = max(30, min(1825, (int) $out['retention_days']));
         $out['daily_message_cap'] = max(0, min(100000, (int) $out['daily_message_cap']));
         $out['marketing_per_contact_days'] = max(1, min(90, (int) $out['marketing_per_contact_days']));

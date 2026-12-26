@@ -34,7 +34,7 @@ final class Meaning
         'hours'=>'\bhorario|\ba que hora (?:abren|cierran|atienden|trabajan|puedo (?:ir|pasar|llamar|escribir))|\babren\b|\bcierran\b|\batienden\b|\btrabajan\b|\bdomingos?\b|\bfestivos?\b|\babiertos?\b',
         'place'=>'\bubicad|\bubicacion|\bdonde (?:estan|quedan?|es la tienda|es el local)\b|\bdireccion de (?:la tienda|ustedes|el local|su)|\b(?:tienda|punto|local|sede) (?:fisic|de venta)|\btienen local|\brecog(?:er|erl[ao]|emos|o)\b|\brecoj|\bpasar por|\bde (?:donde|que ciudad) son',
         'trust'=>'\b(?:es|sera|seran|son|sea) (?:esto |una? |de )?(?:estafa|fraude|falso|mentira|confianza|confiables?|verdad|reales?|legales?)\b|\bconfiab|\bconfiar\b|\bcomo se (?:que|si)\b|\bdesconfi|\b(?:me da|tengo) miedo|\bno me (?:vayan|vaya) a\b|\bes segur[oa] (?:comprar|pagar|la|esta)',
-        'invoice'=>'\bfactura|\bcomprobante|\brecibo\b|\bsoporte de pago|\brut\b|\bnit\b|\bcamara de comercio'];
+        'invoice'=>'\bfactura|\bcomprobante|\brecibo\b|\bsoporte de pago|\brut\b|\bnit\b|\bcamara de comercio|\brazon social'];
     public const SIZE='\d ?(?:x|cms?|por|metros?|mts?|litros?|lt)\b|\bcm\b';
     /** What a question looks for in the page of a product: "¿cuánto mide?" is answered by "70 x 100 cm". */
     public const FEATURES=['\bmiden?\b|\bmedidas?\b|\bdimension|\btamano|\b(?:larg|anch|alt)[oa]\b|\blitros?\b|\bcapacidad'=>self::SIZE,'\bpesan?\b|\bpeso\b|\bkilos?\b|\bkg\b|\baguanta|\bsoporta|\bcarga'=>'\bkilos?\b|\bkg\b|\bpeso\b|\bsoporta|\baguanta|\bgramos',
