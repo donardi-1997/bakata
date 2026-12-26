@@ -1,5 +1,7 @@
 # Integration status and MVP blockers
 
+> **Histórico.** Foto de esa fecha. Producción vigente: [production.md](production.md).
+
 > Historical inventory captured on 2026-12-05. It is superseded by the
 > 2026-12-06 GitHub state and `docs/autonomous-mvp-progress-2026-12-06.md`;
 > do not use the PR counts or `main` SHA below as current state.

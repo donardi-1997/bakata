@@ -1,5 +1,7 @@
 # Recuperación de Bakatá con dos entornos
 
+> **Histórico.** Producción vigente: [production.md](production.md). Este plan es para servidores que ya no existen. Respaldo actual: `infra/prod4gb/README.md`.
+
 **Estado: NO-GO para comercio y despliegue automático.** La instancia
 original fue eliminada por el propietario; este procedimiento sustituye
 el plan anterior de corte y retorno a Dev. No hay sincronización en vivo

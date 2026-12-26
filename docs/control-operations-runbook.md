@@ -12,8 +12,8 @@ autorizaciones descritas en la sección «Gates».
 | Release preparation / BCO | `docs/bakata-control-release-pipeline.md` |
 | Registro de destinos | `docs/bakata-release-target-registry.md` |
 | Activación del runtime y rollback | `docs/control-runtime-activation-contract.md` |
-| Recuperación PROD/TEST | `docs/prod-recovery-two-environments.md` |
-| Promoción y runbook QA/PROD | `docs/qa-production-promotion.md`, `docs/qa-production-release-runbook.md` |
+| Producción: hechos, respaldo y recuperación | `docs/production.md`, `infra/prod4gb/README.md` |
+| Despliegue y vuelta atrás PROD | `docs/ssh-deploy-procedure.md` (no hay QA alojado) |
 | Insumos reproducibles del adaptador | `docs/runtime-adapter-inputs-2026-12-09.md` |
 | Dossier de ventana | `docs/control-runtime-activation-window-2026-12-09.md` |
 | Contrato BCS de proyección | `docs/bcs-control-contract.md` |
@@ -38,7 +38,7 @@ autorizaciones descritas en la sección «Gates».
 | --- | --- | --- |
 | `deploy_enabled` | `false` | Aprobación específica del operador |
 | Activación del runtime (`/etc/bakata/runtime-consumes-current`) | ausente | Contrato validado A1/A3 + ventana |
-| Ejecución de despliegues | bloqueada por defecto | Job `dispatch-production` de `.github/workflows/ops-deploy.yml`: environment `production` + rol OIDC `BakataReleaseProductionDeploy` + doble opt-in (`dispatch=true` y variable `BCO_DISPATCH_ENABLED=true`); sin ambos opt-ins no hay llamada AWS |
+| Despliegues desde Control (los reales van por SSH: `docs/ssh-deploy-procedure.md`) | bloqueados por defecto | Job `dispatch-production` de `.github/workflows/ops-deploy.yml`: environment `production` + rol OIDC `BakataReleaseProductionDeploy` + doble opt-in (`dispatch=true` y variable `BCO_DISPATCH_ENABLED=true`); sin ambos opt-ins no hay llamada AWS |
 | Trust del colector de host | apunta al nodo retirado | Actualización IAM autorizada del stack `bakata-control-collectors` |
 | IAM de respaldos (#461) | en main, sin aplicar | Autorización del operador |
 | Intelligence (`activation`) | `false` | A2 |

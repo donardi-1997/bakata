@@ -1,5 +1,7 @@
 # BCI — Bakatá Continuous Integration
 
+> **Histórico.** Registro de cómo se construyó. Comandos: [commands.md](commands.md). Lo que CI ejecuta hoy es `.github/workflows/ci.yml`.
+
 La implementación BCI principal se integró mediante PR #160 el 2026-12-05 a
 las 18:03:46Z (merge commit `1e784e39`), acción realizada por `donardi-1997`,
 no por este trabajo. Esta rama de seguimiento añade el control serial opcional,

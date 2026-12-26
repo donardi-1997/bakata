@@ -9,8 +9,10 @@ Type=simple
 Restart=on-failure
 RestartSec=5
 # Wait until Docker has restored the WordPress container, then persist its IP
-# for ExecStart. Container re-creation requires a proxy restart.
-ExecStartPre=/bin/sh -c 'for i in $(seq 1 90); do ip=$(/usr/bin/docker inspect -f "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}" bakata-cutover-wp 2>/dev/null); if [ -n "$ip" ]; then echo "$ip" > /run/bakata-wp-ip; exit 0; fi; sleep 2; done; exit 1'
+# for ExecStart. WordPress also joins the internal commerce network, so the
+# address is read from its primary network only: listing every network would
+# glue two addresses together. Re-creation with another IP needs a restart.
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 90); do ip=$(/usr/bin/docker inspect -f "$0" bakata-cutover-wp 2>/dev/null); if echo "$ip" | grep -Eqx "([0-9]{1,3}[.]){3}[0-9]{1,3}"; then echo "$ip" > /run/bakata-wp-ip; exit 0; fi; sleep 2; done; exit 1' '{{with index .NetworkSettings.Networks "bakata-cutover-net-v1"}}{{.IPAddress}}{{end}}'
 ExecStart=/bin/sh -c 'exec /usr/bin/systemd-socket-activate -l 127.0.0.1:8080 /lib/systemd/systemd-socket-proxyd "$(cat /run/bakata-wp-ip):80"'
 
 [Install]

@@ -1,5 +1,7 @@
 # Ventana de mantenimiento PROD 4 GB
 
+> **Histórico.** Se ejecutó el 2026-12-15: `docs/a3-prod-4gb-consolidation-2026-12-15.md`, sección 5. Sirve de modelo para la próxima ventana.
+
 Pendiente de autorización del operador. No ejecutar sin ventana coordinada con
 A1/A2 (capturas y despliegues) y confirmación de Ardi.
 

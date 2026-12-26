@@ -1,44 +1,42 @@
 ---
 name: bakata-sandbox
-description: Start, inspect, provision and reset isolated Control, Intelligence or local PROD-rehearsal WordPress sandboxes with independent ports, volumes, databases and browser profiles.
+description: "Trigger: local store, sandbox, preview, try in WordPress, E2E, browser test, disposable database. Start, fill, test and remove an isolated Bakatá WordPress on this machine."
 ---
 
 # Bakatá Sandbox
 
-Each sandbox is a separate Compose project scoped to this worktree:
-`bakata-sbx-<worktree-hash>-<environment>`. Ports, network, volumes, database,
-credentials and browser profile are independent.
+## Activation Contract
 
-## Lifecycle
+Use to try a change in a real WordPress and WooCommerce, or to run an E2E suite. Each sandbox is its own Compose project, `bakata-sbx-<worktree-hash>-<environment>`, with its own ports, database and browser profile.
 
-```powershell
-python scripts\dev_sandbox.py list
-python scripts\dev_sandbox.py init control
-python scripts\dev_sandbox.py up control --mail
-python scripts\dev_sandbox.py bootstrap control
-python scripts\dev_sandbox.py status control
-python scripts\dev_sandbox.py env control --shell powershell | Invoke-Expression
-python scripts\dev_sandbox.py logs control --tail 50
-python scripts\bci.py e2e list
-python scripts\bci.py e2e run catalog --sandbox control
-python scripts\dev_sandbox.py down control --volumes   # only this project
-```
+## Hard Rules
 
-Environments: `control`, `intelligence`, `prod` (local rehearsal, never real
-production). `up` waits for healthchecks; `bootstrap` installs WordPress,
-WooCommerce, Bakatá Core and the theme with pinned versions.
+- Touch only projects you created. Never run a global `docker prune`.
+- `prod` is a local imitation: no customer data, supplier orders or real payments.
+- Never use sandbox credentials outside localhost.
+- Sample products stay local; never copy them to production.
+- Keep images pinned by digest or version.
 
-## Inspect isolation
+## Decision Gates
 
-```powershell
-docker compose ls --format json
-docker ps --filter "label=com.docker.compose.project=bakata-sbx-a40d48-control"
-```
+| Need | Environment |
+| --- | --- |
+| Store, theme, Core, WhatsApp | `control` |
+| Market research services | `intelligence` |
+| Rehearse a production change | `prod`; for the host itself use the `bakata-server-step` skill |
 
-## Guardrails
+## Execution Steps
 
-- Never touch a Compose project you did not create; never run global `docker prune`.
-- Never restart Docker or WSL, and never reuse sandbox credentials outside localhost.
-- `prod` is a local imitation: no commercial data, no supplier orders, no real payments.
-- Resource caps live in `compose.sandbox.yaml`; keep images pinned by digest/version.
-- See `docs/developer-toolkit.md` for ports, Mailpit and reset semantics.
+1. `python scripts/dev_sandbox.py init control`
+2. `python scripts/dev_sandbox.py up control --mail`, which waits until it is healthy.
+3. `python scripts/dev_sandbox.py bootstrap control` installs pinned WordPress, WooCommerce, Core and theme.
+4. `python scripts/dev_e2e.py list`, then `run <scenario> --sandbox control`. `catalog` repeats the CI job `browser_catalog`.
+5. `python scripts/dev_sandbox.py down control --volumes` removes only this project.
+
+## Output Contract
+
+Report the project name, URL, what you ran with its result, and whether it is still up.
+
+## References
+
+- `docs/developer-toolkit.md`: ports, Mailpit, reset and limits.

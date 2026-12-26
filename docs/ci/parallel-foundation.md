@@ -1,5 +1,7 @@
 # BCI-01/05/06 — Full CI topology and fail-closed aggregate
 
+> **Histórico.** Describe seis lanes; hoy son ocho. Vigente: `.github/workflows/ci.yml` y [foundation-topology-contract.md](foundation-topology-contract.md).
+
 The prior separate parity/shadow workflow is retired. The six validation
 lanes now run as jobs in the authoritative `.github/workflows/ci.yml`, so a
 single required aggregate waits for actual job results rather than correlating
