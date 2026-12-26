@@ -16,6 +16,7 @@ Tienda WordPress y WooCommerce para Colombia, con servicios de análisis en Pyth
 | Desplegar o volver atrás producción | `bakata-prod-deploy` |
 | Cambiar o leer algo en el servidor | `bakata-server-step` |
 | Calcular a cuánto vender un producto | `bakata-pricing` |
+| Buscar productos, precios de otros o datos para una ficha (Scrapling) | `bakata-product-research` |
 | Trabajar a la vez que otros agentes | `bakata-agent-bus` |
 | Arreglar el entorno local o correr algo pesado | `bakata-dev-toolkit` |
 
