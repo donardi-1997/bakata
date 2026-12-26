@@ -74,6 +74,8 @@ require_once get_theme_file_path('inc/store-shop.php');
 
 require_once get_theme_file_path('inc/store-product.php');
 
+require_once get_theme_file_path('inc/store-payment-options.php');
+
 require_once get_theme_file_path('inc/store-product-story.php');
 
 require_once get_theme_file_path('inc/store-cart.php');

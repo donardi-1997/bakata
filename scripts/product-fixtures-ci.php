@@ -116,4 +116,27 @@ foreach (['fuente-01', 'Fuente-de-Agua-Transparente-en-Primer-Plano', 'Perro-beb
 $story->set_image_id($story_images[0]);
 $story->set_gallery_image_ids(array_slice($story_images, 1));
 $story->save();
+// Two prices by payment method (qa/prepaid-price.mjs). Cash on delivery is the WooCommerce price.
+$payTerm = wp_insert_term('CI QA Payments', 'product_cat', ['slug'=>'ci-qa-payments']);
+if (is_wp_error($payTerm)) { throw new RuntimeException($payTerm->get_error_message()); }
+foreach ([
+    ['CI Pay Regular', 'ci-pay-regular', '99900', '', '89900'],
+    ['CI Pay Sale Above', 'ci-pay-sale-above', '120000', '95000', '89900'],
+    ['CI Pay Sale Below', 'ci-pay-sale-below', '120000', '85000', '89900'],
+    ['CI Pay No Prepaid', 'ci-pay-none', '99900', '', ''],
+] as [$name, $slug, $regular, $sale, $prepaid]) {
+    $pay = new WC_Product_Simple();
+    $pay->set_name($name);
+    $pay->set_slug($slug);
+    $pay->set_status('publish');
+    $pay->set_regular_price($regular);
+    if ($sale !== '') { $pay->set_sale_price($sale); }
+    $pay->set_manage_stock(true);
+    $pay->set_stock_quantity(50);
+    $pay->set_image_id($images[0]);
+    $pay->set_category_ids([(int) $payTerm['term_id']]);
+    $pay->set_reviews_allowed(false);
+    if ($prepaid !== '') { $pay->update_meta_data('_bakata_prepaid_price', $prepaid); }
+    $pay->save();
+}
 echo "Disposable product fixtures created.\n";
