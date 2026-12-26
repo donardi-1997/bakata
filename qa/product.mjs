@@ -198,6 +198,8 @@ async function viewer() {
       assert.equal(await currentThumb(page),1);
       assert.equal(await visibleSlides(page).count(),1);
       assert(await page.locator(SLIDE).nth(1).isVisible(),'Second picture shown');
+      const [slide,stage]=[await page.locator(SLIDE).nth(1).boundingBox(),await page.locator(GALLERY+' .bk-gallery__stage').boundingBox()];
+      assert(Math.abs(slide.width-stage.width)<=2,'Second picture fills the stage: '+slide.width+' of '+stage.width);
       await page.locator(GALLERY+' .bk-gallery__thumbs button').first().click();
       assert.equal(await counter(page).innerText(),'1 de 2');
       assert.equal(await currentThumb(page),0);
