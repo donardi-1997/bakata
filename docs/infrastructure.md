@@ -1,5 +1,7 @@
 # Infraestructura legacy de Dev — archivo, no runbook activo
 
+> **Producción cambió.** Los datos vigentes del servidor están en [production.md](production.md): es `bakata-prod-4gb`. `bakata-dev-2gb` fue eliminado; donde este documento lo llame producción, es historia.
+
 > **Transición a QA + producción (2026-12-05).** `bakata-dev-2gb` conserva un nombre histórico y debe tratarse como producción por la asociación owner-approved con los dominios públicos. El único QA documentado es `bakata-qa-2gb`. No ejecutar reconstrucción/hardening Dev ni `Bakata-DeployDev`; el job `deploy_dev` se retiró de `ci.yml`, pero el rol OIDC y documento SSM siguen existiendo. No se ha verificado el estado real del host, wrappers instalados ni backup timer. Las instrucciones inferiores se conservan solo para auditoría histórica; no autorizan operaciones. Política y runbook vigentes: [`qa-production-promotion.md`](qa-production-promotion.md) y [`qa-production-release-runbook.md`](qa-production-release-runbook.md).
 
 La topología descrita a continuación pertenece al Lightsail legacy de nombre `bakata-dev-2gb` (us-east-1a, Ubuntu 24.04, 2 GB RAM, IP observada `98.86.5.107`). No tomar estas versiones, URL o settings como un inventario actual; sólo lectura autorizada puede verificar runtime y seguridad.

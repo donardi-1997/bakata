@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import shlex
+import subprocess
 import tempfile
 import unittest
 
@@ -386,6 +388,29 @@ class PrivateUpstreamTests(unittest.TestCase):
         self.assertIn("BindsTo=bakata-wordpress-upstream-prepare.service", sock)
         self.assertIn("BindsTo=bakata-wordpress-upstream-prepare.service", proxy)
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX sh")
+    def test_entry_proxy_reads_only_the_primary_network_address(self):
+        # WordPress also joins the commerce network; ranging over every network glues both addresses.
+        unit = (Path(__file__).resolve().parents[1]
+                / "infra/prod4gb/bakata-wp-proxy.service").read_text(encoding="utf-8")
+        line = next(row for row in unit.splitlines() if row.startswith("ExecStartPre="))
+        shell, flag, command, *args = shlex.split(line.split("=", 1)[1])
+        command = command.replace("/usr/bin/docker", "docker").replace("/run/bakata-wp-ip", "ip")
+        template = '{{with index .NetworkSettings.Networks "%s"}}{{.IPAddress}}{{end}}' % upstream.NETWORK
+
+        def start(primary):
+            stub = ("sleep() { :; }; docker() { [ \"$1 $2 $4\" = 'inspect -f %s' ] || return 1; "
+                    "if [ \"$3\" = %s ]; then echo '%s'; else echo 172.30.246.3172.19.0.3; fi; }; "
+                    % (upstream.WP, shlex.quote(template), primary))
+            code = subprocess.run([shell, flag, stub + command, *args], cwd=folder).returncode
+            return code, (Path(folder) / "ip").read_text()
+
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "ip").write_text("prior\n")
+            for missing in ("", "invalid IP"):
+                self.assertEqual(start(missing), (1, "prior\n"))
+            self.assertEqual(start(upstream.WP_ADDRESS), (0, upstream.WP_ADDRESS + "\n"))
+
 
 class OrderedBootTests(unittest.TestCase):
     def fixture(self):
@@ -578,6 +603,25 @@ class PrelaunchBoundaryTests(unittest.TestCase):
 
 
 class MvpAdminBoundaryTests(unittest.TestCase):
+    def test_showcase_only_adds_public_reading_to_the_installed_vhost(self):
+        root = Path(__file__).resolve().parents[1] / "infra/nginx"
+        closed, shown = ((root / name).read_text(encoding="utf-8") for name in (
+            "bakata-prod-mvp-admin-https.conf", "bakata-prod-showcase.conf"))
+        cut = shown.index("    # Every picture uploaded")
+        same, public = shown[shown.index("server {"):cut], shown[cut:]
+        start = same.index("        # Visitors keep them")
+        added = same[start:same.index("    }", start)]
+        self.assertEqual(set(row.split()[0] for row in added.splitlines()), {"#", "add_header"})
+        self.assertEqual(same.replace(added, "", 1), closed[:closed.index("    location = / {")])
+        # Defined by the port 80 file; nginx refuses a second definition.
+        self.assertNotIn("zone=bakata_mvp_login:", shown)
+        self.assertIn("limit_except GET { deny all; }", public)
+        self.assertEqual(public.count("proxy_pass"), 2)  # Pages and uploaded pictures.
+        for name in ("wc-ajax", "wc-api", "rest_route", "add-to-cart", "author", "preview"):
+            self.assertIn(name, public)
+        for path in ("/wp-content/uploads/bakata-dropi/", "/wp-content/uploads/woocommerce_uploads/", "/wp-content/", "/wp-includes/", "/wp-admin/"):
+            self.assertRegex(public, r"location (?:\^~ )?" + path + r" \{ return 404; \}")
+
     def test_public_routes_and_native_auth_contract(self):
         root = Path(__file__).resolve().parents[1] / "infra/nginx"
         config = (root / "bakata-prod-mvp-admin.conf").read_text()

@@ -1,5 +1,7 @@
 # MVP — acceso administrativo convencional, antes del lanzamiento
 
+> **Histórico.** Se instaló y luego se amplió con la vitrina: [production.md](production.md). El guard que describe sigue vigente.
+
 PROD conserva prelaunch estático para visitantes y WordPress en loopback.
 El dueño eligió priorizar primera venta y aplazar túneles obligatorios,
 SSO y portal de identidad. Se conserva el administrador restaurado;

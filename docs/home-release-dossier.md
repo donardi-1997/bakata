@@ -1,5 +1,7 @@
 # Expediente: llevar el home a producción
 
+> **Histórico.** El home se desplegó el 2026-12-25 y la tienda está en vitrina: [production.md](production.md). El procedimiento quedó en la skill `bakata-prod-deploy`.
+
 Actualizado el 2026-12-24. Usa el procedimiento de `docs/ssh-deploy-procedure.md`, que desplegó en producción el 21 de diciembre (`50911537517`, `50919379332`, `50925542188`) y el 24 (`51581463764`, imágenes privadas, PR #830). No crea un mecanismo nuevo.
 
 **Estado:** producción corre `08e8b7de`. El home, la lista de productos corregida (PR #832) y el temporizador **todavía no** están desplegados.

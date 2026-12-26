@@ -1,5 +1,7 @@
 # Roadmap
 
+> **Histórico.** Alcance inicial del proyecto. Lo que falta para vender está en [home-go-live-checklist.md](home-go-live-checklist.md).
+
 > **Estado de integración (2026-12-05):** los registros por fecha que siguen
 > son snapshots históricos; sus estados de PR, ramas y CI no describen el
 > estado actual. Para `main`, PR abiertos, Actions y bloqueos vigentes, consulte

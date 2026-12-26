@@ -1,5 +1,7 @@
 # PROD: respaldo y restore remoto — NO-GO operativo
 
+> **Histórico.** Producción vigente: [production.md](production.md). Este plan es para un servidor que ya no existe. Respaldo actual: `infra/prod4gb/README.md`.
+
 Este es el runbook único para el intento
 `rehearsals/backup-20261209T130701Z/attempt-01/`. **No ejecutar publicación,
 lectura remota, cambios IAM ni restore en PROD** mientras el control de
