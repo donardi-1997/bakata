@@ -9,13 +9,18 @@ namespace Bakata\Core\Payments;
  * Plugin 8.11.0 marks an order paid when a payment notification says "approved": it re-reads the payment
  * with the seller token, but never compares the approved amount with the order total (the merchant-order
  * IPN path does, the payment webhook path does not). Its approved flow calls payment_complete() and then
- * update_status('processing'), so this class works at two points:
+ * update_status('processing'). WooCommerce 11.3.1 payment_complete() sets the paid date before it saves and
+ * fires woocommerce_payment_complete after the save, and set_status() reads the status filter too (to decide
+ * the paid date), also in an administrator's manual update. So this class works at three points:
  *
- * 1. woocommerce_payment_complete_order_status answers "on-hold" when the approved amount is lower than the
- *    total, or cannot be read. Both the plugin and WooCommerce read that filter.
- * 2. woocommerce_before_order_object_save puts the order back on hold when, later in the same request, the
- *    plugin asks for processing/completed anyway. Only orders this class already judged are touched, so an
- *    administrator who marks an order paid by hand in another request is never reverted.
+ * 1. woocommerce_valid_order_statuses_for_payment_complete answers nothing when the approved amount is lower
+ *    than the total, or cannot be read: payment_complete() then sets no date, saves nothing and does not fire
+ *    its completion action. Only this point marks the order as judged in this request.
+ * 2. woocommerce_payment_complete_order_status answers "on-hold" in the same case. It only answers: it holds
+ *    no state, so a manual Processing by an administrator is never reverted. It stops the paid date and the
+ *    plugin's own release of a hold from marking the order paid.
+ * 3. woocommerce_before_order_object_save puts the order back on hold when, later in the same request, the
+ *    plugin asks for processing/completed anyway. Only orders judged at point 1 are touched.
  *
  * The approved amount per payment is what the plugin stored in "Mercado Pago - Payment <id>":
  * min(Amount, Paid + Coupon) - Refund. Interest paid on top of the price does not count; a lower paid
@@ -35,8 +40,26 @@ final class PaidAmountCheck
 
     public static function register(): void
     {
+        add_filter('woocommerce_valid_order_statuses_for_payment_complete', [self::class, 'filterValid'], PHP_INT_MAX, 2);
         add_filter('woocommerce_payment_complete_order_status', [self::class, 'filterStatus'], PHP_INT_MAX, 3);
         add_action('woocommerce_before_order_object_save', [self::class, 'beforeSave'], PHP_INT_MAX, 1);
+    }
+
+    /** @param mixed $order */
+    public static function filterValid($statuses, $order = null)
+    {
+        if (!self::isMercadoPagoOrder($order)) {
+            return $statuses;
+        }
+        $id = (int) $order->get_id();
+        $verdict = self::verdict($order);
+        if ($verdict['ok']) {
+            unset(self::$held[$id]);
+            return $statuses;
+        }
+        self::$held[$id] = true;
+        self::note($order, $verdict);
+        return [];
     }
 
     /** @param mixed $order */
@@ -45,15 +68,7 @@ final class PaidAmountCheck
         if (!self::isMercadoPagoOrder($order) || !in_array($status, wc_get_is_paid_statuses(), true)) {
             return $status;
         }
-        $id = (int) $order->get_id();
-        $verdict = self::verdict($order);
-        if ($verdict['ok']) {
-            unset(self::$held[$id]);
-            return $status;
-        }
-        self::$held[$id] = true;
-        self::note($order, $verdict);
-        return 'on-hold';
+        return self::verdict($order)['ok'] ? $status : 'on-hold';
     }
 
     /** @param mixed $order */

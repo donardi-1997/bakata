@@ -52,7 +52,7 @@ LOADED=$(nginx -T 2>/dev/null) || stop "nginx no acepta su configuracion actual"
 grep -qxF "# configuration file $SITE:" <<< "$LOADED" || stop "nginx no usa $SITE"
 HAVE=$(mode_of "$SITE")
 BEFORE=$CLOSED
-if [ "$HAVE" = "$WANT" ]; then echo "La configuracion ya estaba puesta."
+if [ "$HAVE" = "$WANT" ]; then echo "La configuracion ya estaba puesta."; BEFORE=$TO
 elif [ -n "$HAVE" ]; then BEFORE=$(file_of $HAVE)
 elif grep -qwF "$(sha256sum < "$SITE" | cut -d" " -f1)" <<< "$EARLIER"; then
   echo "Hay una version anterior de la vitrina: la actualizo."

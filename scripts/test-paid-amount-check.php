@@ -12,6 +12,12 @@ function add_action(string $hook, callable $cb, int $priority = 10, int $args = 
 {
     add_filter($hook, $cb, $priority, $args);
 }
+function apply_filters(string $hook, $value, ...$args)
+{
+    foreach ($GLOBALS['hooks'][$hook] ?? [] as [$cb]) { $value = $cb($value, ...$args); }
+    return $value;
+}
+function do_action(string $hook, ...$args): void { foreach ($GLOBALS['hooks'][$hook] ?? [] as [$cb]) { $cb(...$args); } }
 function wc_get_is_paid_statuses(): array { return ['processing', 'completed']; }
 function wc_price($amount): string { return (string) $amount; }
 
@@ -20,6 +26,9 @@ final class FakeOrder
     public array $meta = [];
     public array $notes = [];
     public ?int $paid_date = 1;
+    public ?int $saved_paid_date = null;
+    public array $saved = [];
+    public int $completions = 0;
     public function __construct(
         private int $id,
         private string $method,
@@ -32,7 +41,32 @@ final class FakeOrder
     public function get_total(): string { return (string) $this->total; }
     public function get_currency(): string { return $this->currency; }
     public function get_status(): string { return $this->status; }
-    public function set_status(string $s): void { $this->status = $s; }
+    /** Like WC_Order::set_status() 11.3.1: a changed status runs maybe_set_date_paid(), which reads the status filter. */
+    public function set_status(string $s): void
+    {
+        $from = $this->status;
+        $this->status = $s;
+        if ($from !== $s && !$this->paid_date) {
+            $paidStatus = apply_filters('woocommerce_payment_complete_order_status', 'processing', $this->id, $this);
+            if ($this->status === $paidStatus || ($paidStatus === 'processing' && $this->status === 'completed')) { $this->paid_date = 2; }
+        }
+    }
+    public function update_status(string $s): void { $this->set_status($s); $this->save(); }
+    public function save(): void
+    {
+        do_action('woocommerce_before_order_object_save', $this);
+        $this->saved_paid_date = $this->paid_date;
+        $this->saved[] = $this->status;
+    }
+    /** Like WC_Order::payment_complete() 11.3.1: date paid first, status filter, save, then the completion action. */
+    public function payment_complete(): void
+    {
+        if (!in_array($this->status, apply_filters('woocommerce_valid_order_statuses_for_payment_complete', ['pending', 'on-hold', 'failed'], $this), true)) { return; }
+        $this->paid_date ??= 3;
+        $this->set_status(apply_filters('woocommerce_payment_complete_order_status', 'processing', $this->id, $this));
+        $this->save();
+        $this->completions++;
+    }
     public function set_date_paid($d): void { $this->paid_date = $d; }
     public function get_meta(string $k, bool $single = true) { return $this->meta[$k] ?? ''; }
     public function update_meta_data(string $k, $v): void { $this->meta[$k] = $v; }
@@ -66,6 +100,7 @@ function mp_order(float $total, string $amount, string $paid, array $more = []):
 {
     global $ids;
     $o = (new FakeOrder(++$ids, MP, $total))->payment((string) (900000 + $ids), line($amount, $paid, ...$more));
+    $o->paid_date = null;
     return $o;
 }
 function run(FakeOrder $o, string $wanted = 'processing'): string
@@ -84,15 +119,20 @@ check(run($o) === 'processing' && $o->notes === [], 'equal amount keeps processi
 $o = mp_order(100000, '120000', '120000');
 check(run($o, 'completed') === 'completed' && $o->notes === [], 'higher amount keeps the wanted status');
 
-// Lower goes on hold with a private note in Spanish, and the paid date is not kept.
+// Lower goes on hold with a private note in Spanish, through the real completion path of WooCommerce.
 $o = mp_order(100000, '90000', '90000');
-check(run($o) === 'on-hold', 'lower amount goes on hold');
+check(run($o) === 'on-hold' && $o->notes === [], 'lower amount: the status filter answers on-hold and only answers');
+$o->payment_complete();
+check($o->paid_date === null && $o->saved_paid_date === null && $o->saved === [] && $o->completions === 0, 'underpayment: no paid date, no save, no completion signal');
 check(count($o->notes) === 1 && $o->notes[0][1] === 0, 'one private note');
 check(str_contains($o->notes[0][0], 'menos que el total') && str_contains($o->notes[0][0], '$90.000') && str_contains($o->notes[0][0], '$100.000'), 'note is in Spanish and names both amounts');
-check(run($o) === 'on-hold' && count($o->notes) === 1, 'asking again adds no second note');
-$o->set_status('processing');
-PaidAmountCheck::beforeSave($o);
-check($o->get_status() === 'on-hold' && $o->paid_date === null, 'a later processing in the same request is put back on hold, without paid date');
+$o->payment_complete();
+check(count($o->notes) === 1, 'asking again adds no second note');
+$o->update_status('processing');  // the plugin's own update right after payment_complete()
+check($o->get_status() === 'on-hold' && $o->paid_date === null && $o->saved_paid_date === null, 'the plugin\'s later processing update is put back on hold, never with a paid date');
+$o = mp_order(100000, '100000', '100000');
+$o->payment_complete();
+check($o->get_status() === 'processing' && $o->saved_paid_date !== null && $o->completions === 1, 'full payment completes as WooCommerce does');
 
 // The buyer paying interest does not hide a low item amount; a lower paid amount is lower even if the item amount is full.
 $o = mp_order(100000, '100000', '105000');
@@ -114,6 +154,8 @@ foreach ([
     'another currency' => (new FakeOrder(206, MP, 100000, 'USD'))->payment('11', line('100000', '100000')),
 ] as $label => $o) {
     check(run($o) === 'on-hold', "unknown ($label) goes on hold");
+    $o->payment_complete();
+    check($o->completions === 0 && $o->saved === [], "unknown ($label) does not complete");
     check(count($o->notes) === 1 && str_contains($o->notes[0][0], 'no se pudo leer'), "unknown ($label) says so in Spanish");
 }
 
@@ -143,8 +185,9 @@ check(run($o, 'failed') === 'failed', 'failed passes through');
 
 // A manual change in another request (nothing held there) is not reverted.
 $o = mp_order(100000, '1', '1');
-$o->set_status('processing');
-PaidAmountCheck::beforeSave($o);
-check($o->get_status() === 'processing', 'manual processing by an admin is not reverted');
+$o->set_status('on-hold');
+$o->set_status('processing');  // the status setter reads the filter, as WooCommerce's does
+$o->save();
+check($o->get_status() === 'processing' && $o->saved === ['processing'], 'manual processing by an admin, even on an unreadable or low amount, is not reverted');
 
 echo "PAID_AMOUNT_CHECK_PASS\n";

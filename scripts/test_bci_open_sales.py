@@ -219,6 +219,18 @@ class ShowcaseScriptTests(unittest.TestCase):
         # Going back never lands on a mode more open than the one asked for.
         self.assertIn('[ "$(rank $HAVE)" -gt "$(rank $WANT)" ]; then BEFORE=$CLOSED', self.script)
 
+    def test_failed_postcheck_goes_back_to_the_mode_it_found(self):
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("bash unavailable")
+        helpers = "".join(l + "\n" for l in self.script.splitlines() if l.startswith(("rank()", "file_of()")))
+        start, end = self.script.index("BEFORE=$CLOSED\n"), self.script.index("# Before changing anything")
+        for have, want, back in (("sales", "sales", "sales"), ("showcase", "showcase", "showcase"), ("closed", "closed", "closed"),
+                                 ("sales", "showcase", "closed"), ("showcase", "sales", "showcase"), ("closed", "sales", "closed"), ("sales", "closed", "closed")):
+            code = f"OPEN=o SALES=s CLOSED=c HAVE={have} WANT={want}\n{helpers}TO=$(file_of $WANT)\n{self.script[start:end]}echo $BEFORE_MODE"
+            out = subprocess.run([bash, "-c", code], capture_output=True, text=True, check=True).stdout.split()[-1]
+            self.assertEqual(out, back, f"{have} -> {want}: a failed check must leave {back}")
+
     def test_runs_under_bash(self):
         bash = shutil.which("bash")
         if not bash:
