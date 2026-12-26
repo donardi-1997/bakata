@@ -112,6 +112,36 @@ final class CatalogProxy
         return false;
     }
 
+    /**
+     * The only routes an anonymous visitor (a buyer paying with Checkout Pro,
+     * or Mercado Pago's payment notification) may use without the shop-manager
+     * capability: create the preference, look up the payment and its order, and
+     * the read-only payment-method lists shown on page loads. Everything else,
+     * including credentials, account reads and every Dropi route, still needs
+     * the capability. Exact path, method and no query, like allowed().
+     */
+    public static function buyerFlowAllowed(string $url, string $method): bool
+    {
+        if (!self::allowed($url, $method)) {
+            return false;
+        }
+        $parts = parse_url($url);
+        if (!is_array($parts) || ($parts['host'] ?? '') !== 'api.mercadopago.com'
+            || isset($parts['query'])) {
+            return false;
+        }
+        $method = strtoupper($method);
+        $path = $parts['path'] ?? '';
+        if ($method === 'POST') {
+            return $path === '/v1/asgard/preferences';
+        }
+        return $method === 'GET'
+            && (preg_match('~\A/v1/payments/[1-9][0-9]{0,17}\z~D', $path) === 1
+                || preg_match('~\A/merchant_orders/[1-9][0-9]{0,17}\z~D', $path) === 1
+                || $path === '/v1/asgard/payment-methods'
+                || preg_match('~\A/sites/[A-Z]{3}/payment_methods\z~D', $path) === 1);
+    }
+
     public static function request($preempt, array $args, string $url)
     {
         $denied = static fn () => new \WP_Error('commerce_proxy_denied', 'Commercial request denied.');
@@ -139,7 +169,7 @@ final class CatalogProxy
         }
         $method = strtoupper((string) ($args['method'] ?? 'GET'));
         if (!self::allowed($url, $method)
-            || !current_user_can('manage_woocommerce')
+            || (!current_user_can('manage_woocommerce') && !self::buyerFlowAllowed($url, $method))
             || (!function_exists('curl_init') && !function_exists(__NAMESPACE__ . '\\curl_init'))
             || !defined('CURLPROXY_HTTPS')) {
             return $denied();

@@ -84,3 +84,29 @@ claim full observability from the current healthcheck.
   Coming soon, TEST and Intelligence remain unchanged. Mercado Pago is an exact
   CONNECT destination for reviewed reads only; its payment gateway stays
   inactive, as does Action Scheduler.
+
+## Anonymous buyer routes (Mercado Pago Checkout Pro)
+
+`CatalogProxy::request()` requires `manage_woocommerce`, except for the routes in
+`CatalogProxy::buyerFlowAllowed()`, which an anonymous visitor (the buyer paying,
+or Mercado Pago's payment notification) may use on `api.mercadopago.com`:
+
+* `POST /v1/asgard/preferences` (create the preference);
+* `GET /v1/payments/{id}` and `GET /merchant_orders/{id}` (notification lookup);
+* `GET /v1/asgard/payment-methods` and `GET /sites/{SITE}/payment_methods`
+  (read-only lists loaded with pages).
+
+Everything else keeps the capability: `/checkout/preferences`, credentials,
+`/users/me`, `/applications/{id}`, `merchant_orders/search`, every Dropi route.
+`/ppcore/...` (payment-method list, telemetry) and `/v1/asgard/notification/...`
+are not in `allowed()` and stay denied for everyone. Exact path and method, no
+query, TLS verification, header allowlist, 64 KiB request / 512 KiB response caps
+and the 5 s connect / 20 s total timeouts apply to buyers unchanged. A transport
+failure or timeout returns a `WP_Error`; the gateway turns it into a declined
+payment (HTTP 400, order stays `pending`), not a fatal. Contract:
+`python scripts/test_bci_commerce_buyer.py`.
+
+Activation is unchanged: the filter registers only when `wp-config.php` defines
+`BAKATA_COMMERCE_PROXY_CONFIG` (`/run/bakata-commerce-client/config.json`; applied
+by `infra/prod4gb/enable-catalog-proxy.sh`). Without it, WordPress goes direct
+and the buyer exemption does not exist.

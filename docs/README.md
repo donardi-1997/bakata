@@ -29,7 +29,7 @@ Una fila por área: leer solo lo que nombra. **Todo documento que no está aquí
 | Dropify: importar borradores | [dropify-local-draft-c1.md](dropify-local-draft-c1.md) |
 | Dropify: qué se auditó del plugin | [dropify-source-hardening.md](dropify-source-hardening.md), [dropify-4.7.3-audit.md](dropify-4.7.3-audit.md) |
 | Imágenes privadas de Dropi en el admin | [mvp-private-dropi-media.md](mvp-private-dropi-media.md) |
-| Proxy comercial | `services/commerce-proxy/README.md`, [commerce-c1-prod-http-parity-2026-12-11.md](commerce-c1-prod-http-parity-2026-12-11.md) |
+| Proxy comercial | `services/commerce-proxy/README.md`, [commerce-c1-prod-http-parity-2026-12-11.md](commerce-c1-prod-http-parity-2026-12-11.md), [shop-egress-analysis.md](shop-egress-analysis.md) (Mercado Pago, 2026-12-26) |
 | WhatsApp: qué falta para enviar | [bcs-go-no-go.md](bcs-go-no-go.md), [bcs-meta-sandbox.md](bcs-meta-sandbox.md) |
 | WhatsApp: operación e incidentes | [bcs-operations-runbook.md](bcs-operations-runbook.md) |
 
