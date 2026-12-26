@@ -81,13 +81,36 @@ final class PaidAmountCheck
     /** @param mixed $order */
     public static function beforeSave($order): void
     {
-        if (!self::isMercadoPagoOrder($order) || !isset(self::$held[(int) $order->get_id()])) {
+        if (!self::isMercadoPagoOrder($order)) {
+            return;
+        }
+        self::dropUnearnedPaidDate($order);
+        if (!isset(self::$held[(int) $order->get_id()])) {
             return;
         }
         if (in_array($order->get_status(), wc_get_is_paid_statuses(), true)) {
             $order->set_status('on-hold');
             $order->set_date_paid(null);
         }
+    }
+
+    /**
+     * The status filter answers "on-hold" for an underpaid order, and WC_Order::maybe_set_date_paid() sets the
+     * paid date whenever the new status equals that answer: an ordinary move to on-hold would save a paid date.
+     * Drop a date that is new in this save, never one that was already saved, and only for a non-paid status.
+     *
+     * @param mixed $order
+     */
+    private static function dropUnearnedPaidDate($order): void
+    {
+        if (in_array($order->get_status(), wc_get_is_paid_statuses(), true) || !$order->get_date_paid('edit')) {
+            return;
+        }
+        $base = $order->get_base_data();
+        if (!empty($base['date_paid']) || self::verdict($order)['ok']) {
+            return;
+        }
+        $order->set_date_paid(null);
     }
 
     /**

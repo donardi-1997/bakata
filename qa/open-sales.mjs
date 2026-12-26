@@ -61,6 +61,18 @@ await context.route(/mercadopago\.test/, (route) => route.fulfill({ status: 200,
 // Nothing leaves the replica: any other origin (fonts, analytics, a real payment page) is refused and recorded.
 await context.route((url) => url.origin !== base.origin && !/mercadopago\.test$/.test(url.hostname) && !['data:', 'blob:'].includes(url.protocol), (route) => { trace.push({ step, method: route.request().method(), type: route.request().resourceType(), url: new URL(route.request().url()).origin, status: 'blocked: outside the replica' }); return route.abort(); });
 
+// judge:start
+// null when the run reached what its mode expects, otherwise the reason it did not.
+const judge = (mode, landed, status, text) => {
+  if (String(landed).startsWith('stayed at')) return 'the browser never left the checkout (' + landed + ')';
+  if (mode === 'mp') return /^https:\/\/(?:[a-z0-9-]+\.)*mercadopago\.test\//.test(landed) ? null : 'mp: expected the Mercado Pago page, landed at ' + landed;
+  if (!/^\/checkout\/order-received\/\d+\//.test(landed)) return 'cod: expected the order-received page, landed at ' + landed;
+  if (status !== 200) return 'cod: the order-received page answered ' + status;
+  if (/error crítico|critical error|no se pudo|página no encontrada|page not found|not found|fatal error/i.test(text)) return 'cod: the order-received page shows an error';
+  return /pedido (?:ha sido )?recibido|order received|gracias/i.test(text) ? null : 'cod: the order-received page does not say the order was received';
+};
+// judge:end
+
 const go = async (path) => { const r = await page.goto(new URL(path, base).href, { waitUntil: 'load' }); return r?.status(); };
 // What the cart page shows; the browser itself never reads the cart through the Store API.
 const cartCount = async () => page.locator('.wc-block-cart-items__row .wc-block-components-product-name').allInnerTexts();
@@ -123,17 +135,20 @@ mark('checkout: place order');
 assert.ok(replica, 'refusing to place an order: the target is not a replica');
 await page.locator('.wc-block-components-checkout-place-order-button').click();
 let landed;
+let landedStatus;
+page.on('response', (res) => { if (res.request().resourceType() === 'document' && res.request().isNavigationRequest() && res.request().frame() === page.mainFrame()) landedStatus = res.status(); });
 try {
   await page.waitForURL(/order-received|mercadopago\.test/, { timeout: 30000 });
   landed = shorten(page.url());
 } catch { landed = 'stayed at ' + shorten(page.url()); await page.screenshot({ path: join(out, `checkout-${mode}-error.png`) }); }
 console.log('landed: ' + landed);
 await page.screenshot({ path: join(out, `after-${mode}.png`) });
-const text = (await page.locator('body').innerText()).slice(0, 400).replace(/\s+/g, ' ');
-console.log(text);
-if (mode === 'cod') assert.match(landed, /order-received/);
+const fullText = (await page.locator('body').innerText()).replace(/\s+/g, ' ');
+console.log(fullText.slice(0, 400));
+const failure = judge(mode, landed, landedStatus, fullText);
 await context.storageState({ path: join(out, 'state.json') }).catch(() => {});
 await writeFile(join(out, `trace-${mode}.json`), JSON.stringify({ landed, trace }, null, 1));
 await browser.close();
 const only = trace.filter((t) => t.url.startsWith('/') && !/\.(?:js|css|png|jpe?g|webp|svg|woff2?|ico)(?:\?|$)/.test(t.url));
 for (const t of only) console.log(`${t.status}\t${t.method}\t${t.url}\t[${t.step}]${t.carries ? ' carries ' + JSON.stringify(t.carries) : ''}${t.query ? ' query ' + t.query : ''}${t.refused ? ' REFUSED ' + t.refused : ''}`);
+if (failure) { console.error('FAILED: ' + failure); process.exit(1); }

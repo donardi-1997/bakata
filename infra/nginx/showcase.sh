@@ -104,8 +104,9 @@ if [ $WANT = closed ]; then  # Never opens the store again, whatever the checks 
   showing_home && { echo "ATENCION: la portada todavia muestra el home. Avisar ya."; exit 1; }
   BAD=$(problems $SHARED /=200 /shop/=503 /cart/=503 /checkout/=503)
   [ "$(code /)" = 200 ] || { echo "Puse la configuracion cerrada, pero la portada no responde. Avisar."; exit 1; }
+  # The closed file stays installed whatever the checks say; a failed check only makes the command fail.
+  if [ -n "$BAD" ]; then echo "TIENDA CERRADA, pero no responde como debe. Revisar:$BAD"; exit 1; fi
   echo "TIENDA CERRADA: vuelve a decir Proximamente"
-  [ -z "$BAD" ] || echo "Ademas, revisar:$BAD"
   exit 0
 fi
 showing_home || restore "la portada no muestra el home"

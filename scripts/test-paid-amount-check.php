@@ -68,6 +68,9 @@ final class FakeOrder
         $this->completions++;
     }
     public function set_date_paid($d): void { $this->paid_date = $d; }
+    public function get_date_paid($context = 'view') { return $this->paid_date; }
+    /** Like WC_Data::get_base_data(): what is saved, without pending changes. */
+    public function get_base_data(): array { return ['date_paid' => $this->saved_paid_date]; }
     public function get_meta(string $k, bool $single = true) { return $this->meta[$k] ?? ''; }
     public function update_meta_data(string $k, $v): void { $this->meta[$k] = $v; }
     public function add_order_note(string $n, int $customer = 0): int { $this->notes[] = [$n, $customer]; return count($this->notes); }
@@ -217,5 +220,27 @@ $o->set_status('failed');
 $o->payment_complete();
 $o->update_status('processing');
 check($o->get_status() === 'on-hold' && $o->saved_paid_date === null, 'failed underpayment first completion stays blocked');
+
+// An ordinary move of an underpaid order to on-hold must not save a paid date (the status filter answers
+// on-hold, so WooCommerce's maybe_set_date_paid() would take on-hold as the paid status).
+$o = mp_order(100000, '99999', '99999');
+$o->update_status('on-hold');
+check($o->get_status() === 'on-hold' && $o->saved_paid_date === null && $o->paid_date === null && $o->completions === 0, 'underpaid order moved to on-hold: no saved paid date, no completion');
+$o = mp_order(100000, '1', '1');
+$o->update_status('on-hold');
+check($o->saved_paid_date === null, 'unreadable/low order moved to on-hold: no saved paid date');
+$o = mp_order(100000, '100000', '100000');
+$o->update_status('on-hold');
+check($o->saved_paid_date === null, 'fully paid order moved to on-hold: WooCommerce behaviour unchanged (no date)');
+// A paid date saved before is never cleared by a later on-hold save of an underpaid order.
+$o = mp_order(100000, '99999', '99999');
+$o->set_status('processing');
+$o->paid_date = 7;
+$o->save();
+$o->update_status('on-hold');
+check($o->get_status() === 'on-hold' && $o->saved_paid_date === 7, 'previously saved paid date is kept');
+// Mercado Pago's mediation path reads the filter and still gets on-hold.
+$o = mp_order(100000, '99999', '99999');
+check(apply_filters('woocommerce_payment_complete_order_status', 'processing', $o->get_id(), $o) === 'on-hold', 'status filter still answers on-hold');
 
 echo "PAID_AMOUNT_CHECK_PASS\n";

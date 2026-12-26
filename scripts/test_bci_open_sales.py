@@ -1,5 +1,6 @@
 """Open sales: nginx sales vhost, guard, showcase.sh and the amount check stay what docs/open-sales.md says."""
 import difflib
+import json
 import os
 import re
 import shutil
@@ -215,10 +216,25 @@ class ShowcaseScriptTests(unittest.TestCase):
     def test_closing_never_restores_and_never_opens(self):
         branch = self.script[self.script.index("if [ $WANT = closed ]; then  # Never opens"):self.script.index("showing_home || restore")]
         self.assertNotIn("restore", branch)
-        self.assertIn("exit 0", branch)
         self.assertIn("[ $WANT = closed ] && trap '' HUP INT TERM", self.script)
         # Going back never lands on a mode more open than the one asked for.
         self.assertIn('[ "$(rank $HAVE)" -gt "$(rank $WANT)" ]; then BEFORE=$CLOSED', self.script)
+
+    def test_closing_exits_non_zero_when_a_postcheck_fails_and_keeps_the_closed_file(self):
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("bash unavailable")
+        branch = self.script[self.script.index("if [ $WANT = closed ]; then  # Never opens"):self.script.index("showing_home || restore")]
+        self.assertNotIn("install ", branch)
+        for home, bad, front, want in ((1, "", "200", 0), (1, " /cart/", "200", 1), (0, "", "200", 1), (1, "", "500", 1)):
+            code = (f"WANT=closed\nshowing_home() {{ return {home}; }}\nproblems() {{ echo '{bad}'; }}\n"
+                    f"code() {{ echo {front}; }}\nSHARED=\n{branch}\necho FELL_THROUGH")
+            run = subprocess.run([bash, "-c", code], capture_output=True, text=True)
+            self.assertEqual(run.returncode, want, f"{home!r} {bad!r} {front}: {run.stdout}")
+            self.assertNotIn("FELL_THROUGH", run.stdout)
+            if bad:
+                self.assertIn("Revisar:" + bad, run.stdout)
+                self.assertNotIn("vuelve a decir Proximamente", run.stdout)
 
     def test_failed_postcheck_goes_back_to_the_mode_it_found(self):
         bash = shutil.which("bash")
@@ -279,6 +295,35 @@ class QaScriptTests(unittest.TestCase):
         source = read(ROOT / "qa/open-sales.mjs")
         self.assertLess(source.index("assert.ok(replica"), source.index("place-order-button').click()"))
         self.assertIn("blocked: outside the replica", source)
+
+    def judge(self, mode, landed, status, text):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node unavailable")
+        source = read(ROOT / "qa/open-sales.mjs")
+        start, end = source.index("// judge:start"), source.index("// judge:end")
+        code = source[start:end] + f"\nprocess.stdout.write(JSON.stringify(judge(...{json.dumps([mode, landed, status, text])})));"
+        out = subprocess.run([node, "--input-type=commonjs", "-e", code], capture_output=True, text=True, check=True).stdout
+        return json.loads(out)
+
+    def test_the_run_fails_unless_the_expected_landing_was_reached(self):
+        order = "/checkout/order-received/12/?key"
+        page = "Pedido recibido Gracias. Tu pedido ha sido recibido."
+        self.assertIsNone(self.judge("cod", order, 200, page))
+        self.assertIsNone(self.judge("mp", "https://mercadopago.test/checkout", 200, "mercadopago"))
+        self.assertIsNone(self.judge("mp", "https://sandbox.mercadopago.test/checkout/v1/redirect", 200, ""))
+        self.assertIsInstance(self.judge("mp", "https://evilmercadopago.test/x", 200, ""), str)
+        for args in (("cod", "stayed at /checkout/", 200, page), ("mp", "stayed at /checkout/", 200, ""),
+                     ("mp", order, 200, page), ("cod", "https://mercadopago.test/x", 200, ""),
+                     ("cod", order, 500, page), ("cod", order, 404, page),
+                     ("cod", order, 200, "Hubo un error crítico en este sitio web."),
+                     ("cod", order, 200, "Página no encontrada"), ("cod", order, 200, "")):
+            self.assertIsInstance(self.judge(*args), str, args)
+
+    def test_a_failed_judgement_sets_a_non_zero_exit(self):
+        source = read(ROOT / "qa/open-sales.mjs")
+        self.assertRegex(source, r"process\.exit\(1\)")
+        self.assertLess(source.index("judge(mode"), source.index("process.exit(1)"))
 
 
 class PhpFixtureTests(unittest.TestCase):
