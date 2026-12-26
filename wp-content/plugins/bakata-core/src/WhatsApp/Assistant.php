@@ -183,14 +183,23 @@ final class Assistant implements AgentProvider
     {
         $out=[];$unsure=false;$asks=static fn(string $t):bool=>in_array($t,$topics,true);$own=fn(string $key):string=>trim((string)$this->config->get($key));
         $rule=static function(string $mine,string $else) use(&$out,&$unsure):void{$out[]=$mine!==''?$mine:$else;$unsure=$unsure||$mine==='';};
-        if($asks('trust'))$out[]='Entiendo la duda. Compras directamente en '.$this->shop->about()['url'].($this->shop->about()['on_delivery']?' y puedes pagar contra entrega: pagas cuando recibes el pedido.':'.').' Si quieres hablar con una persona, escribe *asesor*.';
+        $seller=$this->seller();
+        if($asks('trust'))$out[]='Entiendo la duda. '.($seller!==''?$seller.' ':'').'Compras directamente en '.$this->shop->about()['url'].($this->shop->about()['on_delivery']?' y puedes pagar contra entrega: pagas cuando recibes el pedido.':'.').' Si quieres hablar con una persona, escribe *asesor*.';
         if($asks('payment'))$out[]=$own('policy_payment')!==''?$own('policy_payment'):$this->sales->payments($text);
         if($asks('shipping'))$rule($own('policy_shipping'),'El costo y el tiempo de envío dependen de la ciudad; una persona del equipo te los confirma.');
         if($asks('returns'))$rule($own('policy_returns'),'Las condiciones de cambios, devoluciones y garantía te las confirma una persona del equipo.');
         if($asks('hours'))$out[]=$this->config->get('attention_window')==='colombia'?'Atendemos '.$this->hours().'. En la tienda puedes comprar a cualquier hora.':'Puedes escribirnos y comprar en la tienda a cualquier hora.';
         if($asks('place'))$rule('','Vendemos por internet en '.$this->shop->about()['url'].'. Si necesitas una dirección o recoger un pedido, una persona del equipo te lo confirma.');
-        if($asks('invoice'))$rule('','La factura y los comprobantes te los da una persona del equipo.');
+        if($asks('invoice')&&$seller!==''&&Meaning::has($text,'\bnit\b|\brut\b|razon social'))$out[]=$seller;
+        elseif($asks('invoice'))$rule('','La factura y los comprobantes te los da una persona del equipo.');
         return [$out,$unsure];
+    }
+
+    /** Who sells, as the operator wrote it in Ajustes; '' unless both name and tax number are there. */
+    private function seller(): string
+    {
+        $name=trim((string)$this->config->get('seller_name'));$nit=trim((string)$this->config->get('seller_nit'));$contact=trim((string)$this->config->get('seller_contact'));
+        return $name===''||$nit===''?'':'Vende '.$name.', NIT '.$nit.'.'.($contact!==''?' Para consultas y reclamos: '.$contact.'.':'');
     }
 
     /** The frequent answer of the operator whose words appear in the message, or '', and the subjects of its words. @return array{0:string,1:list<string>} */

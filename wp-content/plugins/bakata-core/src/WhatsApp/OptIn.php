@@ -27,11 +27,18 @@ final class OptIn
         add_action('woocommerce_edit_account_form_fields',static fn()=>self::safely(static fn()=>self::accountForm())); // WordPress passes '' to a hook without arguments
         add_action('woocommerce_save_account_details_errors',[self::class,'phoneErrors']);
         add_action('woocommerce_save_account_details',static fn($user)=>self::safely(static fn()=>self::fromForm((int)$user,'account'),'user '.(int)$user));
-        add_action('admin_init',static function():void{if(function_exists('wp_add_privacy_policy_content'))wp_add_privacy_policy_content('Bakatá · WhatsApp','<p>'.esc_html(self::POLICY).'</p>');});
+        add_action('admin_init',static function():void{if(function_exists('wp_add_privacy_policy_content'))wp_add_privacy_policy_content('Bakatá · WhatsApp','<p>'.esc_html(self::policy()).'</p>');});
     }
 
     /** Suggested paragraph for the privacy policy, shown by WordPress in its own guide. */
     private const POLICY='Si marcas la casilla de ofertas al comprar, al registrarte o en tu cuenta, guardamos tu nombre y tu número de celular para enviarte promociones por WhatsApp. Es opcional y no afecta tu compra. Puedes dejar de recibirlas cuando quieras respondiendo BAJA, y pedirnos que borremos tus datos.';
+
+    /** The paragraph, with who is responsible for the data when the operator wrote it in Ajustes (only name, tax number and a contact). */
+    public static function policy(?Config $config=null): string
+    {
+        $config??=Config::fromWordPress();$name=trim((string)$config->get('seller_name'));$nit=trim((string)$config->get('seller_nit'));$contact=trim((string)$config->get('seller_contact'));
+        return self::POLICY.($name!==''&&$nit!==''?' Responsable del tratamiento de tus datos: '.$name.', NIT '.$nit.'.'.($contact!==''?' Para ejercer tus derechos escribe a: '.$contact.'.':''):'');
+    }
 
     /** A purchase or a registration never fails because of this; the log names it, so that a lost answer can be found. */
     private static function safely(callable $do,string $where='form'): void
