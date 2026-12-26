@@ -29,7 +29,19 @@ final class AnalyticsStore
             'event_source' => $event->source->value, 'occurred_at' => $event->occurredAt,
             'attributes' => json_encode($event->attributes, JSON_THROW_ON_ERROR), 'created_at' => gmdate('Y-m-d H:i:s')];
         if (!method_exists($this->db, 'insert')) return false;
-        return $this->db->insert($table, $data, ['%s','%s','%s','%s','%d','%s','%s']) === 1;
+        // Retries can collide with the unique event ID. Keep the insert atomic but do not
+        // let wpdb print a duplicate-key error into the checkout response.
+        $canSuppress = method_exists($this->db, 'suppress_errors');
+        $previous = $canSuppress ? $this->db->suppress_errors(true) : false;
+        try {
+            $stored = $this->db->insert($table, $data, ['%s','%s','%s','%s','%d','%s','%s']) === 1;
+            $error = (string) ($this->db->last_error ?? '');
+            // Only a retried event is expected; keep every other failure in the log.
+            if (!$stored && $canSuppress && !$previous && $error !== '' && !str_contains($error, 'Duplicate entry')) error_log('Bakata analytics event not stored: ' . $error);
+            return $stored;
+        } finally {
+            if ($canSuppress) $this->db->suppress_errors($previous);
+        }
     }
 
     /** Aggregate only the local event ledger; distinguish read failure from zero rows.
