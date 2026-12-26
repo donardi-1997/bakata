@@ -104,6 +104,20 @@ prepaidCheck(!PrepaidPrice::orderHasSaving([]), 'no fees');
 prepaidCheck(!PrepaidPrice::orderHasSaving([['name' => 'Otro cargo', 'total' => -10000.0]]), 'other fee is not the saving line');
 prepaidCheck(!PrepaidPrice::orderHasSaving([['name' => PrepaidPrice::LABEL, 'total' => 0]]), 'a zero line is no saving');
 
+// An existing order is paid again only with the kind of method it was priced for.
+$kind = static fn(bool $line, ?string $marker): array => PrepaidPrice::gatewaysForOrder($line, $all, null, $marker);
+prepaidSame(['woo-mercado-pago-fake'], $kind(false, 'prepaid'), 'priced for prepaid: only prepaid gateways');
+prepaidSame(['bacs', 'cod'], $kind(false, 'other'), 'priced for other: no prepaid gateway');
+prepaidSame(['bacs', 'cod'], $kind(true, 'other'), 'the marker wins over a saving line');
+prepaidSame($all, $kind(false, null), 'no marker, no line: untouched');
+prepaidSame(['woo-mercado-pago-fake'], $kind(true, null), 'no marker: the saving line decides');
+prepaidSame($all, $kind(false, 'bogus'), 'unknown marker is ignored');
+prepaidSame([], PrepaidPrice::gatewaysForOrder(false, ['woo-mercado-pago-fake'], null, 'other'), 'priced for other with only a prepaid gateway: none');
+prepaidCheck(PrepaidPrice::hasOffer([$line(99900, 89900, 1)]), 'an offer exists');
+prepaidCheck(PrepaidPrice::hasOffer([$line(50000, null, 1), $line(99900, 89900, 2)]), 'one offer is enough');
+prepaidCheck(!PrepaidPrice::hasOffer([$line(99900, null, 1), $line(80000, 89900, 1)]), 'no offer: no prepaid price or sale below it');
+prepaidCheck(!PrepaidPrice::hasOffer([]), 'no offer in an empty cart');
+
 // Method really used when the preferred one is missing at checkout: the first available one, never a hidden gateway.
 prepaidSame('cod', PrepaidPrice::methodUsed('cod', ['bacs', 'cod'], 'bacs'), 'session choice available');
 prepaidSame('woo-mercado-pago-fake', PrepaidPrice::methodUsed('cod', ['woo-mercado-pago-fake'], ''), 'session choice missing: first available');

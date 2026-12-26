@@ -26,7 +26,7 @@ Interfaz nativa del Checkout block; no hace falta `extensionCartUpdate`:
 
 ## Pagar un pedido que ya existe
 
-Un pedido pendiente o fallido que lleva la línea «Ahorro por pago anticipado» solo se puede pagar con una pasarela prepago: nunca con contra entrega al precio menor. `PrepaidPriceCart::gatewaysForExistingOrder` filtra `woocommerce_available_payment_gateways` (la regla pura es `PrepaidPrice::gatewaysForOrder`). El pedido sale de la ruta `/wc/store/v1/checkout/<id>` ya vista en `captureRequest`, o de la variable `order-pay` de la página clásica `/checkout/order-pay/<id>`. Las dos rutas nativas rechazan una pasarela que no está en esa lista (`WC_Form_Handler::pay_action` y `CheckoutOrder`). Sin línea de ahorro nada cambia; si no hay pasarela prepago disponible, no se ofrece ninguna. `reconcileOrder` compara con el carrito solo en el pago desde el carrito (`/checkout`), nunca al pagar un pedido existente.
+Un pedido con dos precios posibles guarda el tipo de pago que determinó el total. Si se reintenta, solo se ofrecen métodos de ese tipo, en el formulario clásico y en la Store API. Para los pedidos anteriores sin ese dato, la línea «Ahorro por pago anticipado» indica que solo se puede pagar por anticipado; sin la línea se conserva el comportamiento anterior. El pago de un pedido existente nunca se recalcula con el carrito de la sesión.
 
 ## Ficha de producto
 

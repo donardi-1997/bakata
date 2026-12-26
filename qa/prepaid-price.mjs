@@ -120,11 +120,11 @@ async function fillCheckout(page) {
 }
 async function totals(page) {
   await page.waitForFunction(() => !Array.from(document.querySelectorAll('.wc-block-components-skeleton')).some(el => el.getClientRects().length > 0), undefined, { timeout: 15000 });
-  const read = async selector => (await page.locator(selector).first().innerText());
-  const footer = money(await read('.wc-block-components-totals-footer-item .wc-block-components-totals-item__value'));
-  const fee = page.locator('.wc-block-components-totals-fees');
-  const feeText = await fee.count() ? (await fee.first().innerText()) : '';
-  return { total: footer, fee: feeText.replace(/\s+/g, ' ').trim() };
+  const [footer, fee] = await page.evaluate(() => [
+    document.querySelector('.wc-block-components-totals-footer-item .wc-block-components-totals-item__value')?.innerText || '',
+    document.querySelector('.wc-block-components-totals-fees')?.innerText || '',
+  ]);
+  return { total: money(footer), fee: fee.replace(/\s+/g, ' ').trim() };
 }
 async function expectTotal(page, expected, saving, label) {
   const deadline = Date.now() + 15000;
@@ -176,7 +176,7 @@ async function purchase({ slug = 'ci-pay-regular', qty = 1, preference, pay, sen
   const record = { step: 'purchase', label };
   try {
     await openProduct(page, slug);
-    await page.locator(`.bk-pay input[value="${preference}"]`).check();
+    if (preference) await page.locator(`.bk-pay input[value="${preference}"]`).check();
     if (qty > 1) await page.locator('input.qty').fill(String(qty));
     await Promise.all([page.waitForLoadState('load'), page.locator('.single_add_to_cart_button').click()]);
     await page.goto(new URL('cart/', base).href, { waitUntil: 'load' });
@@ -189,7 +189,7 @@ async function purchase({ slug = 'ci-pay-regular', qty = 1, preference, pay, sen
     // Let the address updates finish: a late answer to one of them would draw an old cart over the new choice.
     await settle(page);
     const cod = unit * qty, prepaid = prepaidUnit * qty, saving = cod - prepaid;
-    assert.equal(await page.locator(`input[name="radio-control-wc-payment-method-options"][value="${prefGateway}"]`).isChecked(), true, 'Preference preselects ' + prefGateway);
+    if (preference) assert.equal(await page.locator(`input[name="radio-control-wc-payment-method-options"][value="${prefGateway}"]`).isChecked(), true, 'Preference preselects ' + prefGateway);
     await expectTotal(page, preference === 'prepaid' ? prepaid : cod, preference === 'prepaid' ? saving : 0, label + ' preselected');
     await chooseMethod(page, 'cod');
     await expectTotal(page, cod, 0, label + ' cod');
@@ -304,13 +304,14 @@ async function storeApiNonce(page) {
 async function emptyCart(page) {
   assert.equal((await (await page.request.get(new URL('wp-json/wc/store/v1/cart', base).href)).json()).items.length, 0, 'Buyer cart is empty');
 }
-async function payExisting({ via, tag, pendingPreference, tryMethod, retryMethod }) {
+async function payExisting({ via, tag, pendingPreference, tryMethod, retryMethod, apiPath = 'wp-json/wc/store/v1/checkout/{id}', slug = 'ci-pay-regular' }) {
   // An unfinished order: placed with the gateway of the preference and left pending.
-  const made = await purchase({ preference: pendingPreference, pay: pendingPreference === 'prepaid' ? 'prepaid' : 'cod', cookies: [pending], tag: tag + ' (pending order)' });
+  const offer = slug !== 'ci-pay-none'; // a product without prepaid price is priced the same for every method
+  const made = await purchase({ slug, preference: offer ? pendingPreference : undefined, pay: pendingPreference === 'prepaid' ? 'prepaid' : 'cod', prepaidUnit: offer ? 89900 : 99900, cookies: [pending], tag: tag + ' (pending order)' });
   if (!made.orderId) return;
   const prepaidOrder = pendingPreference === 'prepaid';
-  const total = prepaidOrder ? 89900 : 99900;
-  const saving = prepaidOrder ? 10000 : 0;
+  const total = offer && prepaidOrder ? 89900 : 99900;
+  const saving = offer && prepaidOrder ? 10000 : 0;
   const original = prepaidOrder ? PREPAID : 'cod';
   const ctx = await context(390);
   const page = await ctx.newPage();
@@ -319,6 +320,7 @@ async function payExisting({ via, tag, pendingPreference, tryMethod, retryMethod
     await emptyCart(page);
     const url = orderPayUrl(made.orderId, made.key);
     const before = await attempts(page);
+    const apiUrl = new URL(apiPath.replace('{id}', made.orderId) + '?key=' + encodeURIComponent(made.key) + '&billing_email=' + encodeURIComponent(BILLING.email), base).href;
     if (tryMethod) {
       if (via === 'classic') {
         await page.goto(url, { waitUntil: 'load' });
@@ -327,22 +329,21 @@ async function payExisting({ via, tag, pendingPreference, tryMethod, retryMethod
         const nonce = await page.locator('input[name="woocommerce-pay-nonce"]').first().getAttribute('value');
         const reply = await page.request.post(url, { form: { woocommerce_pay: '1', 'woocommerce-pay-nonce': nonce, payment_method: tryMethod }, maxRedirects: 0 });
         record.tryStatus = reply.status();
-        if (prepaidOrder) assert.notEqual(reply.status(), 302, tag + ' the cash-on-delivery attempt is not redirected to a payment');
+        if (offer) assert.notEqual(reply.status(), 302, tag + ' the other kind of method is not sent to a payment');
       } else {
-        const reply = await page.request.post(new URL('wp-json/wc/store/v1/checkout/' + made.orderId + '?key=' + encodeURIComponent(made.key) + '&billing_email=' + encodeURIComponent(BILLING.email), base).href,
-          { headers: { Nonce: await storeApiNonce(page) }, data: { billing_address: BILLING, payment_method: tryMethod } });
+        const reply = await page.request.post(apiUrl, { headers: { Nonce: await storeApiNonce(page) }, data: { billing_address: BILLING, payment_method: tryMethod } });
         record.tryStatus = reply.status();
         const body = await reply.json().catch(() => ({ code: 'not-json', text: 'unexpected reply' }));
-        if (prepaidOrder) {
+        if (offer) {
           assert.equal(reply.status(), 400, tag + ' refused');
           assert.equal(body.code, 'woocommerce_rest_checkout_payment_method_disabled', tag + ' refusal code');
         }
       }
       const order = await stored(page, made.orderId, made.key);
-      if (prepaidOrder) {
+      if (offer) {
         expectStored(order, { method: original, total, saving, status: /^pending$/ }, tag + ' after the refused attempt');
         assert.equal(await attempts(page), before, tag + ' no payment attempted');
-        if (via === 'classic') assert.deepEqual(record.offered, [PREPAID], tag + ' only the prepaid gateway is offered: ' + JSON.stringify(record.offered));
+        if (via === 'classic') assert(record.offered.length && record.offered.every(id => isPrepaid(id) === prepaidOrder), tag + ' only gateways of the priced kind are offered: ' + JSON.stringify(record.offered));
       }
     }
     // Pay it: prepaid orders with the prepaid gateway (empty cart), cod-priced orders with cash on delivery.
@@ -353,8 +354,7 @@ async function payExisting({ via, tag, pendingPreference, tryMethod, retryMethod
       if (await terms.count()) await terms.check();
       await Promise.all([page.waitForURL(/order-received/, { timeout: 30000 }), page.locator('#place_order').click()]);
     } else {
-      const reply = await page.request.post(new URL('wp-json/wc/store/v1/checkout/' + made.orderId + '?key=' + encodeURIComponent(made.key) + '&billing_email=' + encodeURIComponent(BILLING.email), base).href,
-        { headers: { Nonce: await storeApiNonce(page) }, data: { billing_address: BILLING, payment_method: retryMethod } });
+      const reply = await page.request.post(apiUrl, { headers: { Nonce: await storeApiNonce(page) }, data: { billing_address: BILLING, payment_method: retryMethod } });
       assert.equal(reply.status(), 200, tag + ' retry status ' + await reply.text().then(t => t.slice(0, 200)));
     }
     const order = await stored(page, made.orderId, made.key);
@@ -370,6 +370,38 @@ async function payExisting({ via, tag, pendingPreference, tryMethod, retryMethod
 // BAKATA_QA_ONLY=<group> runs one group while debugging: pages, purchases, missing, existing.
 const only = process.env.BAKATA_QA_ONLY;
 const want = group => !only || only === group;
+async function resumeCart() {
+  const tag = 'cart checkout resumed with the other method';
+  const ctx = await context(390);
+  await ctx.addCookies([{ name: 'bakata_qa_pending', value: 'fail', url: base.origin }]);
+  const page = await ctx.newPage();
+  try {
+    await openProduct(page, 'ci-pay-regular');
+    await Promise.all([page.waitForLoadState('load'), page.locator('.single_add_to_cart_button').click()]);
+    await page.goto(new URL('checkout/', base).href, { waitUntil: 'load' });
+    await page.locator('main.bk-checkout .wc-block-checkout__form').waitFor({ state: 'visible' });
+    await fillCheckout(page);
+    const place = async method => {
+      await chooseMethod(page, method);
+      await settle(page);
+      await expectTotal(page, method === PREPAID ? 89900 : 99900, method === PREPAID ? 10000 : 0, tag + ' ' + method);
+      const response = page.waitForResponse(r => /wc\/store\/v1\/checkout/.test(r.url()) && r.request().method() === 'POST' && !/__experimental/.test(r.url()));
+      await page.locator('main.bk-checkout .wc-block-components-checkout-place-order-button').click();
+      return (await response).json();
+    };
+    const first = await place(PREPAID); // the payment fails: the order stays pending
+    const one = await stored(page, first.order_id, first.order_key);
+    expectStored(one, { method: PREPAID, total: 89900, saving: 10000, status: /^pending$/ }, tag + ' first');
+    assert.equal(one.priced_for, 'prepaid', tag + ' first marker');
+    const second = await place('cod');
+    assert.equal(second.order_id, first.order_id, tag + ' same order');
+    const two = await stored(page, first.order_id, first.order_key);
+    expectStored(two, { method: 'cod', total: 99900, saving: 0, status: /^pending$/ }, tag + ' second');
+    assert.equal(two.priced_for, 'other', tag + ' second marker');
+    results.push({ step: 'resume-cart', label: tag, orderId: first.order_id });
+  } catch (error) { failures.push({ step: 'resume-cart', label: tag, error: String(error) }); } finally { await ctx.close(); }
+}
+
 try {
   if (want('pages')) {
     for (const width of [320, 390, 768, 1440]) await productPage(width);
@@ -401,6 +433,18 @@ try {
   await payExisting({ via: 'store-api', tag: 'store api: pending prepaid order, try cod, retry prepaid', pendingPreference: 'prepaid', tryMethod: 'cod', retryMethod: PREPAID });
   await payExisting({ via: 'classic', tag: 'classic: pending cod order paid with cod', pendingPreference: 'cod', retryMethod: 'cod' });
   await payExisting({ via: 'store-api', tag: 'store api: pending cod order paid with cod', pendingPreference: 'cod', retryMethod: 'cod' });
+    // The kind of method an order was priced for: cod-priced orders are not retried with prepaid, upper-case route or not.
+    const priced = { pendingPreference: 'cod', tryMethod: PREPAID, retryMethod: 'cod' };
+    await payExisting({ via: 'classic', tag: 'classic: pending cod order, try prepaid, retry cod', ...priced });
+    await payExisting({ via: 'store-api', tag: 'store api: pending cod order, try prepaid, retry cod', ...priced });
+    await payExisting({ via: 'store-api', tag: 'store api upper-case route: pending cod order, try prepaid, retry cod', apiPath: 'wp-json/wc/store/v1/CHECKOUT/{id}', ...priced });
+    const prepaidOrder = { pendingPreference: 'prepaid', tryMethod: 'cod', retryMethod: PREPAID };
+    await payExisting({ via: 'store-api', tag: 'store api upper-case route: pending prepaid order, try cod', apiPath: 'wp-json/wc/store/v1/CHECKOUT/{id}', ...prepaidOrder });
+    await payExisting({ via: 'store-api', tag: 'store api trailing slash: pending prepaid order, try cod', apiPath: 'wp-json/wc/store/v1/checkout/{id}/', ...prepaidOrder });
+    // No prepaid price: priced the same for any method, so either method pays it as before.
+    await payExisting({ via: 'store-api', tag: 'no offer: pending cod order paid with prepaid', pendingPreference: 'cod', retryMethod: PREPAID, slug: 'ci-pay-none' });
+    await payExisting({ via: 'classic', tag: 'no offer: pending prepaid order paid with cod', pendingPreference: 'prepaid', retryMethod: 'cod', slug: 'ci-pay-none' });
+    await resumeCart();
   }
 } finally {
   await browser.close();

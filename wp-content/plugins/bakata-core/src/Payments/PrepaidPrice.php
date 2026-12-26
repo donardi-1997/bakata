@@ -12,6 +12,7 @@ namespace Bakata\Core\Payments;
 final class PrepaidPrice
 {
     public const META = '_bakata_prepaid_price';
+    public const ORDER_PRICED_FOR = '_bakata_priced_for';
     public const LABEL = 'Ahorro por pago anticipado';
     public const FILTER = 'bakata_prepaid_gateway_prefixes';
     private const DEFAULT_PREFIXES = ['woo-mercado-pago-'];
@@ -65,6 +66,17 @@ final class PrepaidPrice
         return $total;
     }
 
+    /** @param list<array{active:int,prepaid:?int,qty:int}> $lines */
+    public static function hasOffer(array $lines): bool
+    {
+        foreach ($lines as $line) {
+            if (self::lineSaving($line['active'], $line['prepaid'], $line['qty']) > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Whole pesos from text such as "89900", "89.900" or "$ 89.900"; null when it is not a whole number. */
     public static function parse(string $raw): ?int
     {
@@ -98,18 +110,20 @@ final class PrepaidPrice
     }
 
     /**
-     * Gateways that may pay an existing order. An order that carries the saving line can only be paid
-     * with a prepaid gateway, never with cash on delivery at the lower price; without the line nothing changes.
+     * Gateways that match the price stored on an existing order. Older orders fall back to their saving line.
      *
      * @param list<string> $gatewayIds
      * @return list<string>
      */
-    public static function gatewaysForOrder(bool $orderHasSaving, array $gatewayIds, ?array $prefixes = null): array
+    public static function gatewaysForOrder(bool $orderHasSaving, array $gatewayIds, ?array $prefixes = null, ?string $pricedFor = null): array
     {
-        if (!$orderHasSaving) {
-            return $gatewayIds;
+        if ($pricedFor === 'prepaid' || ($pricedFor !== 'other' && $orderHasSaving)) {
+            return array_values(array_filter($gatewayIds, static fn($id): bool => self::isPrepaidGateway((string) $id, $prefixes)));
         }
-        return array_values(array_filter($gatewayIds, static fn($id): bool => self::isPrepaidGateway((string) $id, $prefixes)));
+        if ($pricedFor === 'other') {
+            return array_values(array_filter($gatewayIds, static fn($id): bool => !self::isPrepaidGateway((string) $id, $prefixes)));
+        }
+        return $gatewayIds;
     }
 
     /** @param list<array{name:string,total:mixed}> $fees Fee lines of an order. */
@@ -184,10 +198,7 @@ final class PrepaidPriceCart
         add_filter('woocommerce_available_payment_gateways', [self::class, 'gatewaysForExistingOrder'], 100);
     }
 
-    /**
-     * Paying an existing order (classic order-pay page or Store API POST /checkout/<id>): an order that carries
-     * the saving line is offered only prepaid gateways. Both native flows refuse a gateway missing from this list.
-     */
+    /** Both native pay-for-order flows reject gateways outside this list. */
     public static function gatewaysForExistingOrder($gateways)
     {
         if (!\is_array($gateways) || !$gateways) {
@@ -202,15 +213,18 @@ final class PrepaidPriceCart
         if (!$order instanceof \WC_Order) {
             return $gateways;
         }
+        $allowed = self::gatewaysMatchingOrder($order, array_map('strval', array_keys($gateways)));
+        return array_intersect_key($gateways, array_flip($allowed));
+    }
+
+    private static function gatewaysMatchingOrder(\WC_Order $order, array $ids): array
+    {
         $fees = [];
         foreach ($order->get_items('fee') as $item) {
             $fees[] = ['name' => $item->get_name(), 'total' => $item->get_total()];
         }
-        if (!PrepaidPrice::orderHasSaving($fees)) {
-            return $gateways;
-        }
-        $allowed = PrepaidPrice::gatewaysForOrder(true, array_map('strval', array_keys($gateways)));
-        return array_intersect_key($gateways, array_flip($allowed));
+        return PrepaidPrice::gatewaysForOrder(PrepaidPrice::orderHasSaving($fees), $ids, null,
+            (string) $order->get_meta(PrepaidPrice::ORDER_PRICED_FOR, true));
     }
 
     /** The checkout request names the method really used; it wins over whatever the session remembers. */
@@ -219,15 +233,13 @@ final class PrepaidPriceCart
         if (!$request instanceof \WP_REST_Request) {
             return $response;
         }
-        $route = $request->get_route();
-        if (!str_starts_with($route, '/wc/store/')) {
-            return $response;
-        }
+        $route = strtolower($request->get_route());
         self::$requestMethod = null;
         self::$payOrderId = 0;
         self::$cartCheckout = false;
-        if (preg_match('#^/wc/store/v\d+/checkout/(\d+)/?$#', $route, $matches) === 1) {
-            self::$payOrderId = (int) $matches[1];
+        if (preg_match('#^/wc/store/v\d+/checkout/\d+/?$#', $route) === 1) {
+            // Use the ID captured by the native route, not a query/body parameter.
+            self::$payOrderId = absint($request->get_url_params()['id'] ?? 0);
             return $response;
         }
         self::$cartCheckout = preg_match('#^/wc/store/v\d+/checkout/?$#', $route) === 1;
@@ -299,11 +311,30 @@ final class PrepaidPriceCart
     /** Last check before payment: the stored line must match the method the order really uses. */
     public static function reconcileOrder(\WC_Order $order): void
     {
-        // Only the cart checkout compares with the cart; paying an existing order never does.
-        if (!self::$cartCheckout || !\function_exists('WC') || !WC()->cart) {
+        $method = $order->get_payment_method();
+        // Never reprice an existing order from a different cart. Check the native handler's order before payment.
+        if (!self::$cartCheckout) {
+            if ($method !== '' && self::gatewaysMatchingOrder($order, [$method]) === []) {
+                throw new \Automattic\WooCommerce\StoreApi\Exceptions\RouteException(
+                    'bakata_payment_method_price_mismatch', __('Ese medio de pago no corresponde al precio del pedido.', 'bakata-core'), 409
+                );
+            }
             return;
         }
-        $expected = PrepaidPrice::saving(self::lines(WC()->cart), $order->get_payment_method());
+        if (!\function_exists('WC') || !WC()->cart) {
+            return;
+        }
+        $lines = self::lines(WC()->cart);
+        $expected = PrepaidPrice::saving($lines, $method);
+        $pricedFor = PrepaidPrice::hasOffer($lines) ? (PrepaidPrice::isPrepaidGateway($method) ? 'prepaid' : 'other') : '';
+        $markerChanged = (string) $order->get_meta(PrepaidPrice::ORDER_PRICED_FOR, true) !== $pricedFor;
+        if ($markerChanged) {
+            if ($pricedFor === '') {
+                $order->delete_meta_data(PrepaidPrice::ORDER_PRICED_FOR);
+            } else {
+                $order->update_meta_data(PrepaidPrice::ORDER_PRICED_FOR, $pricedFor);
+            }
+        }
         $current = 0;
         $stale = [];
         foreach ($order->get_items('fee') as $id => $item) {
@@ -313,6 +344,9 @@ final class PrepaidPriceCart
             }
         }
         if ($current === $expected) {
+            if ($markerChanged) {
+                $order->save();
+            }
             return;
         }
         foreach ($stale as $id) {
