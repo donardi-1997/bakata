@@ -43,4 +43,10 @@ $settings['enabled'] = 'yes';
 $settings['title'] = 'CI QA Offline payment';
 $settings['description'] = 'Disposable CI only. No payment will be submitted.';
 update_option('woocommerce_bacs_settings', $settings);
+// Cash on delivery is the second payment option checked by qa/prepaid-price.mjs.
+$cod = get_option('woocommerce_cod_settings', []);
+$cod['enabled'] = 'yes';
+$cod['title'] = 'Pago contra entrega';
+$cod['description'] = 'Disposable CI only. No payment will be submitted.';
+update_option('woocommerce_cod_settings', $cod);
 echo "Disposable checkout configuration created.\n";
