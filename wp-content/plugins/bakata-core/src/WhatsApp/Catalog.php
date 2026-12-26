@@ -141,7 +141,7 @@ final class SecureOrderLookup
     {
         $claims=[];
         if(preg_match('/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/u',$text,$m)===1)$claims['email']=mb_strtolower($m[0]);
-        if(preg_match('/apellido\s*:?\s*([\p{L}\' -]{2,60})/iu',$text,$m)===1){
+        if(preg_match('/apellido\s*(?::|es\b)?\s*([\p{L}\' -]{2,60})/iu',$text,$m)===1){
             // Stop at the next explicit claim keyword instead of swallowing the rest.
             $value=preg_replace('/\s+(?:c[oó]digo|zip|correo|email)\b.*$/iu','',$m[1])??$m[1];
             $value=trim(strip_tags($value)," \t\n\r\0\x0B.,;");

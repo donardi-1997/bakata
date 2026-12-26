@@ -129,17 +129,23 @@ final class InboundProcessor
      */
     private function maybeReply(array $conversation,array $contact,array $event,array $job,string $text,?string $preference): void
     {
-        if($this->agent===null||($conversation['mode']??'ai')!=='ai'||$text===''||$preference!==null
+        $type=(string)($event['type']??'text');$mute=$text===''&&!in_array($type,['audio','image','video','document','location','contacts'],true);
+        if($this->agent===null||($conversation['mode']??'ai')!=='ai'||$mute||$preference!==null
             ||$this->policy->isSuppressed($contact,'all'))return;
         try{
             // Contact stays in-process for identity checks; it is never persisted by the agent.
-            $reply=$this->agent->respond(['conversation_id'=>(int)$conversation['id'],'contact'=>$contact],$text,[]);
+            // A transcribed audio is read as text; what cannot be read is named by its type.
+            $type=$text!==''&&(string)($event['text']??'')===''?'text':$type;$reply=$this->agent->respond(['conversation_id'=>(int)$conversation['id'],'contact'=>$contact,'type'=>$type,'ad'=>(string)($event['ad']??'')],$text!==''?$text:'['.$type.']',[]);$handoff=(string)($reply['handoff']??'');
             $body=mb_substr(trim((string)($reply['text']??'')),0,2000);
             if($body==='')return;
             // Synthetic receipt: reprocessing the same inbound event cannot duplicate the draft.
             $receipt=hash('sha256','reply:'.(string)($event['wamid']??$job['event_key']));
             // Persisted under the same row lock: nothing is written for a job whose data was erased meanwhile.
-            $this->store->withInboxLock($job,function() use($conversation,$contact,$body,$receipt):void{
+            $answered=false;$this->store->withInboxLock($job,function() use($conversation,$contact,$body,$receipt,$handoff,&$answered):void{
+                // Who took the chat meanwhile keeps it, and nothing else is written in it.
+                $db=$this->store->db;$now=$db->one('SELECT mode FROM '.$db->table('conversations').' WHERE id=?'.($db->driver()==='sqlite'?'':' FOR UPDATE'),[(int)$conversation['id']]);
+                if(($now['mode']??'')!=='ai')return;$answered=true;
+                if($handoff!==''){$this->store->setMode((int)$conversation['id'],'human',null,'system:assistant');$this->store->audit('system:assistant','handoff','conversation',(string)$conversation['id'],['reason'=>$handoff]);}
                 $this->store->addMessage($conversation,'out','text',$body,'agent','suggested.'.$receipt,null,null,'suggested');
                 if($this->config->get('auto_reply')===true){
                     if(LoopGuard::tripped($this->store,$conversation)){
@@ -151,6 +157,7 @@ final class InboundProcessor
                             'text'=>['preview_url'=>false,'body'=>$body]],'agent',null,(int)$conversation['id']);
                 }
             });
+            if($answered&&$handoff!==''&&function_exists('do_action'))do_action('bakata_bcc_handoff',(int)$conversation['id'],$handoff);
         }catch(\Throwable $e){
             $this->store->audit('system','agent.error','conversation',(string)$conversation['id'],
                 ['reason'=>$e instanceof \LogicException?'provider_disabled_or_unconfigured':'provider_error']);

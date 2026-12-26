@@ -117,6 +117,13 @@ final class Inbox
         },$rows);
     }
 
+    /** Why a chat waits for a person: only while nobody has changed who attends it since. */
+    public function waitsFor(int $conversationId): string
+    {
+        $row=$this->store->db->one('SELECT action,detail FROM '.$this->store->db->table('audit').' WHERE object_type=? AND object_id=? AND action IN (?,?,?) ORDER BY id DESC LIMIT 1',['conversation',(string)$conversationId,'conversation.mode','handoff','automation.loop_stopped']);
+        return match($row['action']??''){'handoff'=>Assistant::REASONS[(string)(Store::decode((string)$row['detail'])['reason']??'')]??'','automation.loop_stopped'=>'hubo muchas respuestas automáticas seguidas',default=>''};
+    }
+
     /** Latest messages in reading order. @return array{messages:list<array>,older:bool} */
     public function thread(int $conversationId,int $limit=self::PAGE,?int $before=null): array
     {
