@@ -306,4 +306,14 @@ check($o->saved_paid_date === null, 'anonymous: Processing on an unreadable amou
 $o = mp_order(100000, '99999', '99999');
 check(apply_filters('woocommerce_payment_complete_order_status', 'processing', $o->get_id(), $o) === 'on-hold', 'status filter still answers on-hold');
 
+// A direct filter call inside the gateway's notification stays strict even with a manager's session.
+$GLOBALS['manager'] = true;
+foreach ([['_GET', 'wc-api', 'WC_WooMercadoPago_Basic_Gateway'], ['_SERVER', 'REQUEST_URI', '/wc-api/WC_WooMercadoPago_Basic_Gateway/']] as [$bag, $key, $value]) {
+    $GLOBALS[$bag][$key] = $value;
+    $o = mp_order(100000, '99999', '99999');
+    check(apply_filters('woocommerce_payment_complete_order_status', 'processing', $o->get_id(), $o) === 'on-hold', "manager session inside the notification ($bag): still on-hold");
+    unset($GLOBALS[$bag][$key]);
+}
+$GLOBALS['manager'] = false;
+
 echo "PAID_AMOUNT_CHECK_PASS\n";
