@@ -1,5 +1,6 @@
 """Open sales: nginx sales vhost, guard, showcase.sh and the amount check stay what docs/open-sales.md says."""
 import difflib
+import os
 import re
 import shutil
 import subprocess
@@ -236,6 +237,48 @@ class ShowcaseScriptTests(unittest.TestCase):
         if not bash:
             self.skipTest("bash unavailable")
         subprocess.run([bash, "-n", str(NGINX / "showcase.sh")], check=True)
+
+
+class QaScriptTests(unittest.TestCase):
+    """qa/open-sales.mjs submits real orders: it must refuse anything that is not explicitly a local replica."""
+
+    def run_qa(self, script=None, **env):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node unavailable")
+        base = {k: v for k, v in os.environ.items() if not k.startswith(("OPEN_SALES_", "PLAYWRIGHT_"))}
+        # A module that cannot be found stops the run right after the target check, so nothing ever opens a browser.
+        base["PLAYWRIGHT_MODULE"] = "/nonexistent/playwright"
+        return subprocess.run([node, str(script or ROOT / "qa/open-sales.mjs"), "cod"], env={**base, **env}, capture_output=True, text=True, timeout=60)
+
+    def assert_refused(self, result):
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("REFUSED:", result.stderr)
+        self.assertIn("No browser was opened and no order was submitted.", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_no_default_target(self):
+        self.assert_refused(self.run_qa(OPEN_SALES_OUT="x"))
+        self.assertNotIn("|| 'https://bakata.store", read(ROOT / "qa/open-sales.mjs"))
+
+    def test_production_host_is_refused_without_a_loopback_map(self):
+        self.assert_refused(self.run_qa(OPEN_SALES_URL="https://bakata.store/", OPEN_SALES_OUT="x"))
+        self.assert_refused(self.run_qa(OPEN_SALES_URL="https://bakata.store/", OPEN_SALES_MAP="MAP bakata.store 203.0.113.9:443", OPEN_SALES_OUT="x"))
+        self.assert_refused(self.run_qa(OPEN_SALES_URL="https://bakata.store/", OPEN_SALES_MAP="MAP other.test 127.0.0.1:443", OPEN_SALES_OUT="x"))
+        self.assert_refused(self.run_qa(OPEN_SALES_URL="https://bakata.store/", OPEN_SALES_MAP="MAP bakata.store 127.0.0.1:443, MAP bakata.store 203.0.113.9:443", OPEN_SALES_OUT="x"))
+        self.assert_refused(self.run_qa(OPEN_SALES_URL="not a url", OPEN_SALES_OUT="x"))
+
+    def test_a_replica_target_gets_past_the_check(self):
+        for env in ({"OPEN_SALES_URL": "http://localhost:19866/"},
+                    {"OPEN_SALES_URL": "https://bakata.store/", "OPEN_SALES_MAP": "MAP bakata.store 127.0.0.1:18443"}):
+            result = self.run_qa(OPEN_SALES_OUT="x", **env)
+            self.assertNotIn("REFUSED", result.stderr)
+            self.assertIn("/nonexistent/playwright", result.stderr)  # it went on to load the browser library
+
+    def test_the_order_is_guarded_again_and_nothing_leaves_the_replica(self):
+        source = read(ROOT / "qa/open-sales.mjs")
+        self.assertLess(source.index("assert.ok(replica"), source.index("place-order-button').click()"))
+        self.assertIn("blocked: outside the replica", source)
 
 
 class PhpFixtureTests(unittest.TestCase):

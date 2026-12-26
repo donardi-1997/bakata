@@ -15,7 +15,8 @@ namespace Bakata\Core\Payments;
  *
  * 1. woocommerce_valid_order_statuses_for_payment_complete answers nothing when the approved amount is lower
  *    than the total, or cannot be read: payment_complete() then sets no date, saves nothing and does not fire
- *    its completion action. Only this point marks the order as judged in this request.
+ *    its completion action. Only this point marks the order as judged in this request, and only when the
+ *    order's current status is in the incoming eligible list (an already Processing order is never judged).
  * 2. woocommerce_payment_complete_order_status answers "on-hold" in the same case. It only answers: it holds
  *    no state, so a manual Processing by an administrator is never reverted. It stops the paid date and the
  *    plugin's own release of a hold from marking the order paid.
@@ -55,6 +56,12 @@ final class PaidAmountCheck
         $verdict = self::verdict($order);
         if ($verdict['ok']) {
             unset(self::$held[$id]);
+            return $statuses;
+        }
+        // Only an order that WooCommerce would actually complete is judged: a repeat attempt on one already
+        // Processing (or Completed) is refused by payment_complete() anyway, and arming the hold there would
+        // put a paid order on hold at the gateway's next save and clear its paid date.
+        if (!is_array($statuses) || !in_array($order->get_status(), $statuses, true)) {
             return $statuses;
         }
         self::$held[$id] = true;

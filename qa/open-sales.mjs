@@ -1,14 +1,29 @@
 // Guest purchase in a real browser against the open-sales replica (docs/open-sales.md), recording every request.
 // Not part of CI: it needs the replica (real nginx files in front of a disposable WordPress) and a Playwright install.
+// It submits real orders, so it refuses to run unless the target is explicitly a replica on this machine:
 //   OPEN_SALES_URL=https://bakata.store OPEN_SALES_MAP="MAP bakata.store 127.0.0.1:18443" \
 //   PLAYWRIGHT_MODULE=<path of the playwright package> OPEN_SALES_OUT=<folder outside the repository> node qa/open-sales.mjs [cod|mp]
+// OPEN_SALES_URL has no default. The host must be loopback, or OPEN_SALES_MAP must send that host to a loopback address.
+// Without that the script exits before opening a browser: once sales are live on bakata.store a run would place real orders.
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
+const isLoopback = (host) => /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i.test(host);
+// The browser sends this host to `ip` when a `MAP host ip[:port]` rule says so; true only if every rule for it is loopback.
+const mapsToLoopbackOnly = (host, map) => {
+  const rules = String(map || '').split(',').map((r) => r.trim().split(/\s+/)).filter((r) => r[0] === 'MAP' && r[1]?.toLowerCase() === host.toLowerCase());
+  return rules.length > 0 && rules.every((r) => isLoopback((r[2] || '').replace(/:\d+$/, '')));
+};
+const refuse = (why) => { console.error('REFUSED: ' + why + ' No browser was opened and no order was submitted.'); process.exit(2); };
+if (!process.env.OPEN_SALES_URL) refuse('OPEN_SALES_URL is not set; there is no default target (the production storefront is never a default).');
+let base;
+try { base = new URL(process.env.OPEN_SALES_URL); } catch { refuse('OPEN_SALES_URL is not a valid URL.'); }
+const replica = isLoopback(base.hostname) || mapsToLoopbackOnly(base.hostname, process.env.OPEN_SALES_MAP);
+if (!replica) refuse(`${base.origin} is not a replica: its host is not loopback and OPEN_SALES_MAP does not send it to a loopback address.`);
+
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const base = new URL(process.env.OPEN_SALES_URL || 'https://bakata.store/');
 const out = process.env.OPEN_SALES_OUT;
 assert.ok(out, 'OPEN_SALES_OUT must name a folder outside the repository');
 await mkdir(out, { recursive: true });
@@ -43,6 +58,8 @@ page.on('response', async (res) => {
 page.on('requestfailed', (req) => trace.push({ step, method: req.method(), type: req.resourceType(), url: shorten(req.url()), status: 'failed: ' + (req.failure()?.errorText || '') }));
 // Mercado Pago itself is out of reach: record where the browser is sent and stop there.
 await context.route(/mercadopago\.test/, (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<title>mercadopago</title>' }));
+// Nothing leaves the replica: any other origin (fonts, analytics, a real payment page) is refused and recorded.
+await context.route((url) => url.origin !== base.origin && !/mercadopago\.test$/.test(url.hostname) && !['data:', 'blob:'].includes(url.protocol), (route) => { trace.push({ step, method: route.request().method(), type: route.request().resourceType(), url: new URL(route.request().url()).origin, status: 'blocked: outside the replica' }); return route.abort(); });
 
 const go = async (path) => { const r = await page.goto(new URL(path, base).href, { waitUntil: 'load' }); return r?.status(); };
 // What the cart page shows; the browser itself never reads the cart through the Store API.
@@ -103,6 +120,7 @@ await page.locator(mode === 'cod' ? 'label[for="radio-control-wc-payment-method-
 await page.waitForTimeout(800);
 await page.screenshot({ path: join(out, `checkout-${mode}.png`) });
 mark('checkout: place order');
+assert.ok(replica, 'refusing to place an order: the target is not a replica');
 await page.locator('.wc-block-components-checkout-place-order-button').click();
 let landed;
 try {

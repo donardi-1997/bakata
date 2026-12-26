@@ -190,4 +190,32 @@ $o->set_status('processing');  // the status setter reads the filter, as WooComm
 $o->save();
 check($o->get_status() === 'processing' && $o->saved === ['processing'], 'manual processing by an admin, even on an unreadable or low amount, is not reverted');
 
+// REG-001: a repeat completion attempt on an order that is already Processing must not arm the hold,
+// or the gateway's following save would put a paid order on hold and clear its paid date.
+$o = mp_order(100000, '90000', '90000');
+$o->set_status('processing');
+$o->paid_date = 5;
+$o->save();
+$o->saved = [];
+$o->payment_complete();   // repeated notification: WooCommerce refuses (Processing is not eligible)
+$o->update_status('processing');  // the plugin's approved flow still saves
+check($o->get_status() === 'processing' && $o->paid_date === 5 && $o->saved_paid_date === 5, 'already processing + low amount: repeat attempt keeps processing and its paid date');
+check($o->notes === [], 'already processing: no hold note for an order that is not eligible');
+$o = mp_order(100000, '1', '1');
+$o->set_status('processing');
+$o->paid_date = 5;
+$o->payment_complete();
+$o->update_status('processing');
+check($o->get_status() === 'processing' && $o->saved_paid_date === 5, 'already processing + unreadable/low amount: stays processing');
+$o = mp_order(100000, '90000', '90000');
+$o->set_status('on-hold');
+$o->payment_complete();
+$o->update_status('processing');
+check($o->get_status() === 'on-hold' && $o->saved_paid_date === null && $o->completions === 0, 'on-hold underpayment first completion stays blocked, also after update_status(processing)');
+$o = mp_order(100000, '90000', '90000');
+$o->set_status('failed');
+$o->payment_complete();
+$o->update_status('processing');
+check($o->get_status() === 'on-hold' && $o->saved_paid_date === null, 'failed underpayment first completion stays blocked');
+
 echo "PAID_AMOUNT_CHECK_PASS\n";
