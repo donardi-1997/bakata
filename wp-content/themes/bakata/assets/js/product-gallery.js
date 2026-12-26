@@ -58,7 +58,12 @@
       var anchor = link(i);
       return img.getAttribute('data-large_image') || (anchor && anchor.getAttribute('href')) || img.currentSrc || img.src;
     }
-    function thumbOf(i) { return slides[i].getAttribute('data-thumb') || image(i).currentSrc || image(i).src; }
+    // WooCommerce crops its thumbnails to a square: a tall or wide picture uses the whole one.
+    function thumbOf(i) {
+      var img = image(i);
+      var square = img.getAttribute('data-large_image_width') === img.getAttribute('data-large_image_height');
+      return (square && slides[i].getAttribute('data-thumb')) || img.getAttribute('src');
+    }
 
     // Stage: the native track moves inside a square, positioned frame.
     var stage = create('div', 'bk-gallery__stage');
