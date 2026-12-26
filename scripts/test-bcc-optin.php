@@ -79,4 +79,6 @@ oi(OptIn::missing()===''&&!$quiet(),'asking');$GLOBALS['wp']['policy']='';oi(Opt
 $GLOBALS['wp']['options'][Config::OPTION]=['ask_permission'=>false];oi(OptIn::missing()==='off'&&$quiet(),'nor when the store turned it off');$n=count($rows($db,'consents'));oi(OptIn::fromOrder(new FakeOrder([OptIn::META=>'1'],'3005556677'),$store,$policy)==='unchanged'&&count($rows($db,'consents'))===$n,'and an order that was in progress adds nothing');
 oi(shell_exec(escapeshellarg(PHP_BINARY).' '.escapeshellarg(__FILE__).' no-key')==='key','nor without a key of its own to seal the numbers');
 oi((new Config())->get('ask_permission')===true&&Config::sanitize(['ask_permission'=>'']+Config::DEFAULTS)['ask_permission']===false,'on by default, and it can be turned off');
+$who=new Config(['seller_name'=>'Vendedora de Prueba','seller_nit'=>'900.123.456-7','seller_contact'=>'pqr@example.test']);
+if(!str_contains(OptIn::policy($who),'Responsable del tratamiento de tus datos: Vendedora de Prueba, NIT 900.123.456-7. Para ejercer tus derechos escribe a: pqr@example.test.')||str_contains(OptIn::policy(new Config([])),'Responsable')||!str_starts_with(OptIn::policy($who),'Si marcas la casilla'))fwrite(STDERR,"BCC optin: the privacy paragraph names who is responsible only when it is written\n")&&exit(1);
 echo "BCC opt-in checks passed.\n";

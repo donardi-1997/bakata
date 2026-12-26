@@ -76,7 +76,7 @@ final class WorkflowAdmin
     {
         $types=WorkflowCatalog::types();$out='<ul class="bk-wf-recipes"><li><span class="bk-wf-icon">'.AdminViews::icon('plus').'</span><h3>En blanco</h3><p>Arma el flujo paso a paso.</p>'.AdminViews::form('workflow',['operation'=>'create','recipe'=>'']).'<button type="submit" class="button button-primary">Empezar</button></form></li>';
         foreach(WorkflowCatalog::recipes() as $recipe){
-            $flow='';foreach(WorkflowGraph::outline($recipe['graph']) as $step){$type=WorkflowGraph::node($recipe['graph'],$step['node'])['type'];$flow.='<span class="bk-wf-icon is-'.esc_attr($types[$type]['group']).'" title="'.esc_attr($types[$type]['label']).'">'.AdminViews::icon($types[$type]['icon']).'</span>';}
+            $flow='';foreach(array_column(WorkflowGraph::outline($recipe['graph']),null,'node') as $step){$type=WorkflowGraph::node($recipe['graph'],$step['node'])['type'];$flow.='<span class="bk-wf-icon is-'.esc_attr($types[$type]['group']).'" title="'.esc_attr($types[$type]['label']).'">'.AdminViews::icon($types[$type]['icon']).'</span>';}
             $out.='<li><div class="bk-wf-flow" aria-hidden="true">'.$flow.'</div><h3>'.esc_html($recipe['name']).'</h3><p>'.esc_html($recipe['description']).'</p>'.AdminViews::form('workflow',['operation'=>'create','recipe'=>$recipe['id']]).'<button type="submit" class="button">Usar esta</button></form></li>';
         }
         return $out.'</ul>';
@@ -88,7 +88,7 @@ final class WorkflowAdmin
     {
         $id=(int)$workflow['id'];$users=[];foreach(AdminViews::operators() as $user=>$name)$users[]=['id'=>$user,'name'=>$name];
         $notice=trim(strip_tags(Admin::notice(['workflow_duplicated','workflow_incomplete','workflow_conflict'])));
-        $data=['id'=>$id,'notice'=>$notice,'insist'=>($_GET['bcc_notice']??'')==='workflow_incomplete','revision'=>$workflow['revision'],'status'=>$workflow['status'],'graph'=>$workflow['graph'],'problems'=>WorkflowGraph::problems($workflow['graph']),'types'=>WorkflowCatalog::types(),'variables'=>WorkflowCatalog::variables(),
+        $data=['id'=>$id,'notice'=>$notice,'insist'=>($_GET['bcc_notice']??'')==='workflow_incomplete','revision'=>$workflow['revision'],'status'=>$workflow['status'],'graph'=>$workflow['graph'],'problems'=>WorkflowGraph::problems($workflow['graph']),'types'=>WorkflowCatalog::types(),'variables'=>WorkflowCatalog::variables(),'orderVariables'=>WorkflowCatalog::ORDER_VARIABLES,'orderTriggers'=>WorkflowCatalog::ORDER_TRIGGERS,
             'modes'=>WorkflowCatalog::MODES,'plainChecks'=>WorkflowCatalog::PLAIN_CHECKS,'users'=>$users,'templates'=>self::templates($store),'tags'=>self::tags($store),'maxNodes'=>WorkflowGraph::MAX_NODES,'maxText'=>Operator::MAX_TEXT,
             'ajax'=>admin_url('admin-ajax.php'),'nonce'=>wp_create_nonce('bcc_workflow'),'list'=>self::url()];
         $tool=static fn(string $action,string $label,string $icon,string $class='button',bool $icon_only=false):string=>'<button type="button" class="'.$class.'" data-wf-do="'.$action.'"'.($icon_only?' title="'.esc_attr($label).'"':'').'>'.AdminViews::icon($icon).'<span'.($icon_only?' class="screen-reader-text"':'').'>'.esc_html($label).'</span></button>';

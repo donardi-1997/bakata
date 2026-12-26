@@ -33,6 +33,9 @@ final class Runtime
         add_action('init',[self::class,'schedule']);
         add_action(self::RETENTION_HOOK,[self::class,'retention']);
         add_action('woocommerce_order_status_changed',[self::class,'orderStatusChanged'],20,4);
+        add_action('woocommerce_new_order',[self::class,'shippingChanged'],20,1);add_action('woocommerce_update_order',[self::class,'shippingChanged'],20,1);Shipping::register();
+        add_action('bakata_bcc_handoff',[self::class,'handoffNotice'],10,2);
+        foreach(['save_post_product','woocommerce_update_product','woocommerce_new_product','woocommerce_trash_product','woocommerce_delete_product'] as $hook)add_action($hook,[WooShop::class,'forget'],10,0);
         add_action(self::HEALTH_HOOK,[self::class,'checkHealth']);
         add_action(self::INTELLIGENCE_HOOK,[self::class,'publishIntelligence']);
         add_action(self::CONTROL_EXPORT_HOOK,[self::class,'exportControlProjection']);
@@ -47,31 +50,21 @@ final class Runtime
     /** Wires the inbound pipeline once; shared by the REST webhook and the queue worker. */
     public static function inboundProcessor(Store $store,Config $config,Policy $policy,?WorkflowEngine $workflows=null): InboundProcessor
     {
-    $commerceAgent = new \Bakata\Core\WhatsApp\Agent(
-        new \Bakata\Core\WhatsApp\CommerceAgent(
-            new \Bakata\Core\WhatsApp\IntentEngine(),
-            new \Bakata\Core\WhatsApp\CatalogResponder(
-                new \Bakata\Core\WhatsApp\CompositeCatalogGateway(
-                    new \Bakata\Core\WhatsApp\WooCatalogGateway($config),
-                    new \Bakata\Core\WhatsApp\IntelligenceCatalogSource()
-                ),
-                new \Bakata\Core\WhatsApp\GroundedRecommender($config)
-            ),
-            \Bakata\Core\WhatsApp\FaqCatalog::fromWordPress()->responder(),
-            new \Bakata\Core\WhatsApp\RuleBasedAgent(),
-            new \Bakata\Core\WhatsApp\SecureOrderLookup(
-                new \Bakata\Core\WhatsApp\OrderActions(new \Bakata\Core\WhatsApp\WooOrderGateway(), $store, $config)
-            )
-        ),
-        $config,
-        $store,
-        new \Bakata\Core\WhatsApp\RuleBasedAgent()
-    );
+        $agent=new Agent(new Assistant(new WooShop(),new OrderActions(new WooOrderGateway(),$store,$config),$store,$config,FaqCatalog::fromWordPress()->entries()),$config,$store,new RuleBasedAgent());
     $mediaIngestor = new \Bakata\Core\WhatsApp\CloudMediaIngestor(
         new \Bakata\Core\WhatsApp\CloudApi($config, new \Bakata\Core\WhatsApp\WpHttpTransport()),
         new \Bakata\Core\WhatsApp\MediaProcessor($config, new \Bakata\Core\WhatsApp\DisabledMediaInterpreter())
     );
-        return new InboundProcessor($store,$config,$policy,$commerceAgent,$mediaIngestor,new Satisfaction($store),$workflows??self::workflows($store,$config,$policy),self::campaigns($store,$config,$policy));
+        return new InboundProcessor($store,$config,$policy,$agent,$mediaIngestor,new Satisfaction($store),$workflows??self::workflows($store,$config,$policy),self::campaigns($store,$config,$policy));
+    }
+
+    /** One e-mail when a chat starts waiting for a person. It says why, never who or what was written. The chat itself shows that it waits. */
+    public static function handoffNotice(int $conversationId,string $why): void
+    {
+        $sent=false;
+        try{$user=get_user_by('email',(string)get_option('admin_email'));$to=$user&&user_can($user,Admin::CAP)?(int)$user->ID:(int)array_key_first(AdminViews::operators());$sent=$to>0&&(new WpWorkflowNotifier())->notify($to,'Un cliente espera a una persona en WhatsApp','Motivo: '.(Assistant::REASONS[$why]??'necesita ayuda').'. El asistente ya no responde en ese chat.',$conversationId);}
+        catch(\Throwable $e){error_log('Bakata WhatsApp handoff: '.get_class($e));}
+        if(!$sent)try{self::services()[0]->audit('system','handoff.notice_failed','conversation',(string)$conversationId);}catch(\Throwable){}
     }
 
     /** The worker and what a customer's message starts share one engine, so both keep to the same turn and lease. */
@@ -97,10 +90,25 @@ final class Runtime
             $phone=$order?Phone::normalize((string)$order->get_billing_phone()):null;
             $contact=$phone===null?null:$store->contactByPhone($phone);
             if($contact===null)return;
-            self::workflows($store,$config,new Policy($store,$config,$store->clock))->onOrder((int)$contact['id'],(int)$orderId,sanitize_key((string)$to),(int)round((float)$order->get_total()*100));
+            self::workflows($store,$config,new Policy($store,$config,$store->clock))->onOrder((int)$contact['id'],(int)$orderId,sanitize_key((string)$to),(int)round((float)$order->get_total()*100),Shipping::of($order));
         }catch(\Throwable){
             // Automations are optional: the store keeps working without them.
         }
+    }
+
+    /** An order was saved, by a person, by the shop or through its API: tells whoever is waiting for it if its shipment moved. */
+    public static function shippingChanged(mixed $orderId): void
+    {
+        try{
+            $order=wc_get_order((int)$orderId);if(!is_object($order)||$order->get_type()!=='shop_order')return;
+            $news=Shipping::news($order);if($news===null)return;
+            if($news['tell']){
+                [$store,$config]=self::services();if($config->killSwitch())return; // still news when everything runs again
+                $phone=Phone::normalize((string)$order->get_billing_phone());$contact=$phone===null?null:$store->contactByPhone($phone);
+                if($contact!==null)self::workflows($store,$config,new Policy($store,$config,$store->clock))->onShipping((int)$contact['id'],(int)$orderId,$news,(int)round((float)$order->get_total()*100),(string)$order->get_status());
+            }
+            Shipping::told($order,$news);
+        }catch(\Throwable $e){error_log('Bakata WhatsApp shipping: order '.(int)$orderId.' '.get_class($e));} // an order is always saved, with or without its notice
     }
 
     /** Cron entry point: one bounded worker pass. Live sending is only wired when every gate is open. */

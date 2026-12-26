@@ -30,7 +30,7 @@ Use when the owner gives a product cost and wants its sale price, or asks what a
 ## Execution Steps
 
 1. `python .opencode/skills/bakata-pricing/assets/precio.py <cost>`, without dots in the number.
-2. Compare with at least three current prices of the same product in Colombia.
+2. Compare with at least three current prices of the same product in Colombia (`bakata-product-research` skill).
 3. Give her both prices, what is left per delivered order, and the price if returns go from 20 % to 35 %.
 4. After the first 30 orders, repeat it with the real returns, shipping and advertising.
 
