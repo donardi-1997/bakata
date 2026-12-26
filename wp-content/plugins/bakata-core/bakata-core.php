@@ -108,6 +108,7 @@ require_once __DIR__ . '/src/Payments/MercadoPagoWebhookWorker.php';
 require_once __DIR__ . '/src/Payments/MercadoPagoWebhookReceiver.php';
 require_once __DIR__ . '/src/Payments/MercadoPagoWebhookRuntime.php';
 require_once __DIR__ . '/src/Payments/MercadoPagoAdminGuard.php';
+require_once __DIR__ . '/src/Payments/PaidAmountCheck.php';
 require_once __DIR__ . '/src/Intelligence/PreviewSnapshot.php';
 require_once __DIR__ . '/src/Intelligence/AdminCharts.php';
 require_once __DIR__ . '/src/Intelligence/AdminPanel.php';
@@ -280,5 +281,6 @@ add_action('plugins_loaded', static function (): void {
     // Contratos de proveedores disponibles; ningún adaptador comercial registrado.
     \Bakata\Core\Payments\MercadoPagoWebhookRuntime::register();
     \Bakata\Core\Payments\MercadoPagoAdminGuard::register();
+    \Bakata\Core\Payments\PaidAmountCheck::register();
     do_action('bakata_core_ready');
 });

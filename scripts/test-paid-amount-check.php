@@ -1,0 +1,150 @@
+<?php
+declare(strict_types=1);
+
+// Offline fixtures for PaidAmountCheck: a Mercado Pago order never becomes paid by itself for less than its total.
+// The browser/HTTP proof with real stored orders is in docs/open-sales.md (replica run).
+
+function add_filter(string $hook, callable $cb, int $priority = 10, int $args = 1): void
+{
+    $GLOBALS['hooks'][$hook][] = [$cb, $priority];
+}
+function add_action(string $hook, callable $cb, int $priority = 10, int $args = 1): void
+{
+    add_filter($hook, $cb, $priority, $args);
+}
+function wc_get_is_paid_statuses(): array { return ['processing', 'completed']; }
+function wc_price($amount): string { return (string) $amount; }
+
+final class FakeOrder
+{
+    public array $meta = [];
+    public array $notes = [];
+    public ?int $paid_date = 1;
+    public function __construct(
+        private int $id,
+        private string $method,
+        private float $total,
+        private string $currency = 'COP',
+        private string $status = 'pending'
+    ) {}
+    public function get_id(): int { return $this->id; }
+    public function get_payment_method(): string { return $this->method; }
+    public function get_total(): string { return (string) $this->total; }
+    public function get_currency(): string { return $this->currency; }
+    public function get_status(): string { return $this->status; }
+    public function set_status(string $s): void { $this->status = $s; }
+    public function set_date_paid($d): void { $this->paid_date = $d; }
+    public function get_meta(string $k, bool $single = true) { return $this->meta[$k] ?? ''; }
+    public function update_meta_data(string $k, $v): void { $this->meta[$k] = $v; }
+    public function add_order_note(string $n, int $customer = 0): int { $this->notes[] = [$n, $customer]; return count($this->notes); }
+    /** What the plugin stores for a payment its notification handled. */
+    public function payment(string $id, string $line): self
+    {
+        $this->meta['Mercado Pago - Payment ' . $id] = $line;
+        $this->meta['_Mercado_Pago_Payment_IDs'] = $id;
+        return $this;
+    }
+}
+
+function line(string $amount, string $paid, string $coupon = '0', string $refund = '0'): string
+{
+    return "[Date 2026-12-26 10:00:00]/[Amount $amount]/[Paid $paid]/[Coupon $coupon]/[Refund $refund]";
+}
+function check(bool $ok, string $label): void
+{
+    if (!$ok) { throw new RuntimeException('PaidAmountCheck: ' . $label); }
+    echo "ok: $label\n";
+}
+
+require __DIR__ . '/../wp-content/plugins/bakata-core/src/Payments/PaidAmountCheck.php';
+
+use Bakata\Core\Payments\PaidAmountCheck;
+
+const MP = 'woo-mercado-pago-basic';
+$ids = 100;
+function mp_order(float $total, string $amount, string $paid, array $more = []): FakeOrder
+{
+    global $ids;
+    $o = (new FakeOrder(++$ids, MP, $total))->payment((string) (900000 + $ids), line($amount, $paid, ...$more));
+    return $o;
+}
+function run(FakeOrder $o, string $wanted = 'processing'): string
+{
+    $status = PaidAmountCheck::filterStatus($wanted, $o->get_id(), $o);
+    return $status;
+}
+
+PaidAmountCheck::register();
+check(isset($GLOBALS['hooks']['woocommerce_payment_complete_order_status']), 'hooks the payment-complete status filter');
+check(isset($GLOBALS['hooks']['woocommerce_before_order_object_save']), 'hooks the order save');
+
+// Equal and higher pass, and leave no note.
+$o = mp_order(100000, '100000', '100000');
+check(run($o) === 'processing' && $o->notes === [], 'equal amount keeps processing, no note');
+$o = mp_order(100000, '120000', '120000');
+check(run($o, 'completed') === 'completed' && $o->notes === [], 'higher amount keeps the wanted status');
+
+// Lower goes on hold with a private note in Spanish, and the paid date is not kept.
+$o = mp_order(100000, '90000', '90000');
+check(run($o) === 'on-hold', 'lower amount goes on hold');
+check(count($o->notes) === 1 && $o->notes[0][1] === 0, 'one private note');
+check(str_contains($o->notes[0][0], 'menos que el total') && str_contains($o->notes[0][0], '$90.000') && str_contains($o->notes[0][0], '$100.000'), 'note is in Spanish and names both amounts');
+check(run($o) === 'on-hold' && count($o->notes) === 1, 'asking again adds no second note');
+$o->set_status('processing');
+PaidAmountCheck::beforeSave($o);
+check($o->get_status() === 'on-hold' && $o->paid_date === null, 'a later processing in the same request is put back on hold, without paid date');
+
+// The buyer paying interest does not hide a low item amount; a lower paid amount is lower even if the item amount is full.
+$o = mp_order(100000, '100000', '105000');
+check(run($o) === 'processing', 'interest paid on top: amount counts, passes');
+$o = mp_order(100000, '100000', '90000');
+check(run($o) === 'on-hold', 'item amount full but less paid: on hold');
+$o = mp_order(100000, '100000', '90000', ['10000']);
+check(run($o) === 'processing', 'coupon covers the difference: passes');
+$o = mp_order(100000, '100000', '100000', ['0', '5000']);
+check(run($o) === 'on-hold', 'refunded part is not approved money');
+
+// Unknown goes on hold too.
+foreach ([
+    'no payment id' => new FakeOrder(201, MP, 100000),
+    'id without stored line' => (function () { $o = new FakeOrder(202, MP, 100000); $o->meta['_Mercado_Pago_Payment_IDs'] = '7'; return $o; })(),
+    'line without amounts' => (new FakeOrder(203, MP, 100000))->payment('8', '[Date 2026-12-26 10:00:00]'),
+    'garbage amounts' => (new FakeOrder(204, MP, 100000))->payment('9', line('abc', 'x')),
+    'negative amounts' => (new FakeOrder(205, MP, 100000))->payment('10', line('-5', '-5')),
+    'another currency' => (new FakeOrder(206, MP, 100000, 'USD'))->payment('11', line('100000', '100000')),
+] as $label => $o) {
+    check(run($o) === 'on-hold', "unknown ($label) goes on hold");
+    check(count($o->notes) === 1 && str_contains($o->notes[0][0], 'no se pudo leer'), "unknown ($label) says so in Spanish");
+}
+
+// Two approved payments add up; the same payment twice counts once.
+$o = new FakeOrder(300, MP, 100000);
+$o->payment('1', line('30000', '30000'));
+check(run($o) === 'on-hold', 'first partial payment holds');
+check(run($o) === 'on-hold', 'the same partial payment again still holds');
+$o->payment('2', line('70000', '70000'));
+check(run($o) === 'processing', 'the second payment completes the total');
+
+// Other gateways are not touched, whatever the amounts.
+foreach (['cod', 'stub_prepaid', 'woo-mercado-pagoX-not', 'bacs'] as $i => $method) {
+    $o = (new FakeOrder(400 + $i, $method, 100000))->payment('5', line('1', '1'));
+    check(run($o) === 'processing' && $o->notes === [] && $o->paid_date === 1, "gateway $method untouched");
+    PaidAmountCheck::beforeSave($o);
+}
+$o = (new FakeOrder(410, 'cod', 100000));
+$o->set_status('processing');
+PaidAmountCheck::beforeSave($o);
+check($o->get_status() === 'processing', 'save of an order never checked changes nothing');
+
+// A status that is not a paid one is not ours to change.
+$o = mp_order(100000, '1', '1');
+check(run($o, 'on-hold') === 'on-hold' && $o->notes === [], 'non-paid wanted status passes through without a note');
+check(run($o, 'failed') === 'failed', 'failed passes through');
+
+// A manual change in another request (nothing held there) is not reverted.
+$o = mp_order(100000, '1', '1');
+$o->set_status('processing');
+PaidAmountCheck::beforeSave($o);
+check($o->get_status() === 'processing', 'manual processing by an admin is not reverted');
+
+echo "PAID_AMOUNT_CHECK_PASS\n";
