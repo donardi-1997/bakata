@@ -5,10 +5,15 @@
 """Read public product pages with Scrapling: name, price, stock and data, each with its source.
 
   uv run products.py read URL [URL...]
-  uv run products.py search amazon|aliexpress|STORE-DOMAIN "words"
+  uv run products.py search amazon|aliexpress|mercadolibre|STORE-DOMAIN "words"
 
 It says who it is, obeys robots.txt, waits between requests and stops at the first refusal.
 It never signs in, solves a challenge or uses a proxy.
+Only public Mercado Libre Colombia pages (mercadolibre.com.co) are read with Scrapling's stealth
+browser, because they do not answer a plain request. Its own automatic check, which clears by
+itself in seconds, is waited out; a captcha is a refusal. It can stop working at any time. Its
+terms restrict automated reading: keep it small and occasional. Install the browser once:
+  uv run --with "scrapling[fetchers]==0.5.4" scrapling install
 """
 import argparse
 import csv
@@ -28,8 +33,20 @@ FIELDS = ["name", "price", "price_high", "currency", "stock", "brand", "seller",
 WALL = re.compile(r"account-verification|/captcha|/challenge|/punish|validateCaptcha|cf-chl-|/_____tmd_____/", re.I)
 
 
+ML_PAUSE = 15  # seconds between Mercado Libre pages: quick successions get walled
+ML_WAIT = 40_000  # ms the browser waits for the page to show its results
+ML_RESULTS = "li.ui-search-layout__item"
+ML_PRODUCT = 'h1.ui-pdp-title, script[type="application/ld+json"]'
+ML_INSTALL = 'uv run --with "scrapling[fetchers]==0.5.4" scrapling install'
+
+
 class Refused(Exception):
     """The site does not want this request. Never retried another way."""
+
+
+def is_mercadolibre(host):
+    host = host.lower().split(":")[0]
+    return host == "mercadolibre.com.co" or host.endswith(".mercadolibre.com.co")
 
 
 def amount(value):
@@ -185,6 +202,37 @@ def from_amazon_product(page):
             "description": plain(" ".join(page.css("#feature-bullets li ::text").getall())), "source": "amazon"}
 
 
+def ml_link(href):
+    """(clean product address, is an ad). Ads go through click1 and carry the item in pdp_filters."""
+    parts = urlsplit(href or "")
+    if parts.netloc.startswith("click1."):
+        item = re.search(r"item_id(?:%3A|:)(MCO\d+)", parts.query, re.I)
+        return ("https://articulo.mercadolibre.com.co/MCO-" + item.group(1)[3:] if item else None), True
+    return (parts._replace(query="", fragment="").geturl() or None), False
+
+
+def from_mercadolibre(page):
+    """Result cards of a Mercado Libre Colombia search. Installments are never the price."""
+    found = []
+    for card in page.css(ML_RESULTS):
+        link = card.css("a.poly-component__title")
+        url, ad = ml_link(link[0].attrib.get("href")) if link else (None, False)
+        if not url:
+            continue
+        fraction = lambda sel: amount(card.css(sel + " .andes-money-amount__fraction::text").get())
+        price = fraction(".poly-price__current")
+        before = fraction("s")
+        shipping = plain(" ".join(card.css(".poly-component__shipping ::text, .poly-component__shipping-v2 ::text").getall()), 100)
+        data = {k: v for k, v in (("Precio anterior", before and "%.0f" % before), ("Envío", shipping)) if v}
+        row = {"name": plain(" ".join(link[0].css("::text").getall()), 200), "price": price, "price_high": price,
+               "currency": "COP", "stock": None, "brand": None, "url": url, "source": "mercadolibre", "data": data,
+               "seller": plain(" ".join(card.css(".poly-component__seller ::text").getall()), 80) or None}
+        if ad:
+            row["ad"] = True
+        found.append(row)
+    return found
+
+
 class Web:
     def __init__(self, pause):
         os.environ.setdefault("SCRAPLING_INTERNAL_REQUESTS", "0")
@@ -193,6 +241,23 @@ class Web:
         from scrapling.fetchers import Fetcher
         logging.getLogger("scrapling").setLevel(logging.ERROR)
         self.fetcher, self.parse, self.pause, self.robots, self.last, self.closed = Fetcher, Protego.parse, pause, {}, {}, set()
+        self.browser = None  # Scrapling's stealth browser, loaded only for Mercado Libre
+
+    def browse(self, url, wait, selector):
+        """One Mercado Libre page in the stealth browser, waiting out its automatic check."""
+        host = "browser:" + urlsplit(url).netloc
+        time.sleep(max(0, self.last.get(host, 0) + wait - time.monotonic()))
+        try:
+            if self.browser is None:
+                from scrapling.fetchers import StealthyFetcher
+                self.browser = StealthyFetcher
+            return self.browser.fetch(url, headless=True, wait_selector=selector, timeout=ML_WAIT, locale="es-CO")
+        except Exception as error:
+            if "Executable doesn't exist" in str(error) or "playwright install" in str(error):
+                raise Refused("the browser is not installed; run once: " + ML_INSTALL) from None
+            raise
+        finally:
+            self.last[host] = time.monotonic()
 
     def raw(self, url, wait):
         host = urlsplit(url).netloc
@@ -203,7 +268,7 @@ class Web:
         finally:
             self.last[host] = time.monotonic()
 
-    def get(self, url):
+    def get(self, url, selector=None):
         parts = urlsplit(url)
         if parts.scheme != "https" or not parts.netloc:
             raise Refused("only https addresses")
@@ -220,6 +285,13 @@ class Web:
         if not rules.can_fetch(url, AGENT):
             raise Refused("robots.txt does not allow it")
         wait = max(self.pause, float(rules.crawl_delay(AGENT) or 0))
+        if is_mercadolibre(host):
+            page = self.browse(url, max(wait, ML_PAUSE), selector)
+            if page.status in (401, 403, 429, 503) or WALL.search(str(page.url)) or (
+                    page.status == 200 and selector and not page.css(selector)):
+                self.closed.add(host)
+                raise Refused("the site asked for a check that did not clear by itself (%d); open it in your browser" % page.status)
+            return page
         page = self.raw(url, wait)
         if page.status == 429:  # "Slower": wait what it asks, once.
             asked = str(page.headers.get("retry-after", ""))
@@ -231,7 +303,7 @@ class Web:
 
 
 def read(web, url):
-    page = web.get(url)
+    page = web.get(url, ML_PRODUCT)
     if page.status != 200:
         raise Refused("answered %d" % page.status)
     meta = {tag.attrib.get("property") or tag.attrib.get("name"): tag.attrib.get("content", "") for tag in page.css("meta[content]")}
@@ -242,6 +314,9 @@ def read(web, url):
 def search(web, site, words):
     if site == "amazon":
         return from_amazon(web.get("https://www.amazon.com/s?k=" + quote_plus(words)))
+    if site == "mercadolibre":
+        page = web.get("https://listado.mercadolibre.com.co/" + quote("-".join(words.split())), ML_RESULTS)
+        return from_mercadolibre(page)
     if site == "aliexpress":
         page = web.get("https://es.aliexpress.com/w/wholesale-%s.html" % quote("-".join(words.split())))
         return from_aliexpress(page.body.decode("utf-8", "replace"))
@@ -260,7 +335,8 @@ def search(web, site, words):
 def show(rows):
     for row in rows:
         price = "-" if row["price"] is None else f"{row['price']:,.0f}".replace(",", ".")
-        print("%12s %-3s %-3s %s\n%s%s" % (price, row["currency"] or "?", row["stock"] or "?", row["name"][:80], " " * 21, row["url"]))
+        print("%12s %-3s %-3s %s%s\n%s%s" % (price, row["currency"] or "?", row["stock"] or "?", "[ad] " if row.get("ad") else "",
+                                              row["name"][:80], " " * 21, row["url"]))
         for name, value in list(row.get("data", {}).items())[:12]:
             print("%s%s: %s" % (" " * 21, name, value[:90]))
     for currency in sorted({r["currency"] or "?" for r in rows if r["price"]}):
@@ -275,7 +351,7 @@ def main(argv=None):
     one = commands.add_parser("read", help="product pages, one row each")
     one.add_argument("urls", nargs="+")
     two = commands.add_parser("search", help="products of a site by words")
-    two.add_argument("site", help="amazon, aliexpress or the domain of a store")
+    two.add_argument("site", help="amazon, aliexpress, mercadolibre or the domain of a store")
     two.add_argument("words")
     for each in (one, two):
         each.add_argument("--limit", type=int, default=20, help="most products (at most 40)")
@@ -300,7 +376,7 @@ def main(argv=None):
             failed += 1
             print("SKIPPED %s: %s" % (target, type(error).__name__), file=sys.stderr)
     now = dt.datetime.now().astimezone().isoformat(timespec="minutes")
-    rows = [dict(row, seller=urlsplit(row["url"]).netloc, seen_at=now) for row in rows[:limit]]
+    rows = [dict(row, seller=row.get("seller") or urlsplit(row["url"]).netloc, seen_at=now) for row in rows[:limit]]
     show(rows)
     if args.out:
         with open(args.out, "w", encoding="utf-8", newline="") as output:
