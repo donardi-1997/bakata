@@ -165,6 +165,28 @@ check(denied('POST', '/wc/store/v1/batch', batch([item('/wp/v2/users')])), 'a re
 check(bakata_mvp_sales_pre_dispatch(null, null, new FixtureRequest('POST', '/wc/store/v1/cart/remove-item')) instanceof WP_Error, 'a refused batch opens nothing for its items');
 fresh();
 
+// 3b. WordPress takes its routing variables from the POST body too, where nginx does not look: a guest in sales mode
+// never posts one (rest_route would reach any allowed Store API pair through the page limit; wc-api picks a callback).
+const WP_VARS = ['m', 'p', 's', 'page', 'name', 'post_type', 'rest_route', 'wc-api', 'order-pay', 'product_cat'];
+function posted(array $body, bool $on = true): bool {
+    sales($on); $_POST = $body;
+    try { bakata_mvp_sales_query_vars(WP_VARS); return true; } catch (FixtureDenied $e) { return false; } finally { $_POST = []; }
+}
+foreach (['rest_route', 'wc-api', 'wc-ajax', 'p', 'post_type', 'order-pay', 'product_cat'] as $name) {
+    check(!posted([$name => '/wc/store/v1/checkout']), "guest POST carrying $name is refused");
+}
+check(!posted(['rest_route' => ['/x'], 'quantity' => '1']), 'rest_route as an array is refused');
+check(!posted(['add-to-cart' => '5', 'wc-api' => 'WC_Gateway_Paypal']), 'a routing name among legitimate fields is refused');
+check(posted(['add-to-cart' => '5', 'quantity' => '1', 'product_id' => '5', 'variation_id' => '0', 'attribute_pa_color' => 'rojo']), 'add-to-cart form passes');
+check(posted(['cart' => ['abc' => ['qty' => '2']], 'update_cart' => 'Update', 'woocommerce-cart-nonce' => 'x', '_wp_http_referer' => '/cart/']), 'cart form passes');
+check(posted(['data' => ['id' => '7'], 'type' => 'payment', 'id' => '9']), 'payment notice body passes');
+check(posted(['rest_route' => '/x'], false), 'showcase and closed mode: nothing changes');
+$GLOBALS['fixture_logged_in'] = true; $GLOBALS['fixture_cap'] = true;
+check(posted(['rest_route' => '/wp/v2/users']), 'administrator is not restricted');
+$GLOBALS['fixture_logged_in'] = false; $GLOBALS['fixture_cap'] = false;
+check(bakata_mvp_sales_query_vars(['a']) === ['a'], 'the variable list is returned untouched');
+check(in_array(PHP_INT_MAX, array_column($GLOBALS['fixture_hooks']['query_vars'] ?? [], 2), true), 'checked after every plugin has added its variables');
+
 // 4. Administrators keep everything, in both modes.
 $GLOBALS['fixture_logged_in'] = true; $GLOBALS['fixture_cap'] = true;
 foreach ([false, true] as $on) {

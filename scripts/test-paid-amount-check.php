@@ -4,6 +4,7 @@ declare(strict_types=1);
 // Offline fixtures for PaidAmountCheck: a Mercado Pago order never becomes paid by itself for less than its total.
 // The browser/HTTP proof with real stored orders is in docs/open-sales.md (replica run).
 
+if (!getenv('BAKATA_REAL_WP')) {   // the fakes below stand in for WordPress; with the real one they would clash
 function add_filter(string $hook, callable $cb, int $priority = 10, int $args = 1): void
 {
     $GLOBALS['hooks'][$hook][] = [$cb, $priority];
@@ -20,6 +21,9 @@ function apply_filters(string $hook, $value, ...$args)
 function do_action(string $hook, ...$args): void { foreach ($GLOBALS['hooks'][$hook] ?? [] as [$cb]) { $cb(...$args); } }
 function wc_get_is_paid_statuses(): array { return ['processing', 'completed']; }
 function wc_price($amount): string { return (string) $amount; }
+function is_user_logged_in(): bool { return $GLOBALS['manager'] ?? false; }
+function current_user_can(string $cap): bool { return ($GLOBALS['manager'] ?? false) && $cap === 'manage_woocommerce'; }
+}
 
 final class FakeOrder
 {
@@ -93,6 +97,42 @@ function check(bool $ok, string $label): void
     echo "ok: $label\n";
 }
 
+if ($replicaRoot = getenv('BAKATA_REAL_WP')) {   // the same rules on real WooCommerce orders and a real database (replica)
+    $_SERVER['HTTP_HOST'] = getenv('BAKATA_REAL_HOST') ?: 'localhost';
+    require $replicaRoot . '/wp-load.php';
+    $admin = get_users(['role' => 'administrator', 'number' => 1])[0]->ID;
+    $mk = static function (string $total, ?string $pay = null): int {
+        $p = new WC_Product_Simple(); $p->set_name('t'); $p->set_regular_price($total); $p->save();
+        $o = wc_create_order(['status' => 'pending']);
+        $o->add_product($p, 1); $o->set_currency('COP'); $o->set_payment_method('woo-mercado-pago-basic'); $o->calculate_totals();
+        if ($pay !== null) { $o->update_meta_data('Mercado Pago - Payment 9', line($pay, $pay)); $o->update_meta_data('_Mercado_Pago_Payment_IDs', '9'); }
+        $o->save();
+        return $o->get_id();
+    };
+    $db = static function (int $id): array {   // what is stored, not what the object remembers
+        wp_cache_flush(); $o = wc_get_order($id); $d = $o->get_date_paid('edit');
+        return [$o->get_status(), $d ? $d->getTimestamp() : null];
+    };
+    $gateway = static function (int $id): void { $o = wc_get_order($id); $o->payment_complete(); $o->update_status('processing'); };
+    $as = static fn (int $user, callable $f) => (function () use ($user, $f) { wp_set_current_user($user); $f(); wp_set_current_user(0); })();
+    $o = $mk('100000', '100000'); $gateway($o);
+    check($db($o)[0] === 'processing' && $db($o)[1] !== null, 'real: full payment completes with its paid date');
+    $o = $mk('100000', '90000'); $gateway($o);
+    check($db($o) === ['on-hold', null], 'real: underpayment stays on hold, no paid date');
+    $o = $mk('100000'); $gateway($o);
+    check($db($o) === ['on-hold', null], 'real: unreadable amount stays on hold, no paid date');
+    $o = $mk('100000', '90000'); $as($admin, fn () => $gateway($o));
+    check($db($o) === ['on-hold', null], 'real: the notification opened in a manager\'s browser is still held');
+    $o = $mk('100000'); $as($admin, fn () => wc_get_order($o)->update_status('processing'));
+    check($db($o)[0] === 'processing' && $db($o)[1] !== null, 'real: manager reconciles by hand: Processing and the paid date saved');
+    $o = $mk('100000', '100000'); $gateway($o); $before = $db($o)[1];
+    $as($admin, fn () => wc_get_order($o)->update_status('on-hold'));
+    $x = wc_get_order($o); $x->set_total('120000'); $x->save();
+    $gateway($o); $gateway($o);
+    check($db($o) === ['on-hold', $before] && $before !== null, 'real: paid, back on hold, total raised, repeat notice: on hold and the saved paid date kept');
+    echo "PAID_AMOUNT_CHECK_REAL_PASS\n";
+    return;
+}
 require __DIR__ . '/../wp-content/plugins/bakata-core/src/Payments/PaidAmountCheck.php';
 
 use Bakata\Core\Payments\PaidAmountCheck;
@@ -239,6 +279,29 @@ $o->paid_date = 7;
 $o->save();
 $o->update_status('on-hold');
 check($o->get_status() === 'on-hold' && $o->saved_paid_date === 7, 'previously saved paid date is kept');
+// A repeat notice on an order that was paid, put back on hold and then raised: the saved date stays (R1).
+$o = mp_order(100000, '99999', '99999');
+$o->set_status('processing');
+$o->paid_date = 7;
+$o->save();
+$o->update_status('on-hold');
+$o->payment_complete();
+$o->update_status('processing');
+check($o->get_status() === 'on-hold' && $o->paid_date === 7 && $o->saved_paid_date === 7, 'repeat notice after on-hold: still held, saved paid date not erased');
+// A shop manager's own change is stock WooCommerce (R3); the anonymous notification is not.
+$GLOBALS['manager'] = true;
+$o = mp_order(100000, '1', '1');
+$o->update_status('processing');
+check($o->get_status() === 'processing' && $o->saved_paid_date !== null, 'manager: Processing on an unreadable amount saves the paid date');
+$o = mp_order(100000, '90000', '90000');
+$o->set_status('on-hold');
+$o->payment_complete();
+$o->update_status('processing');
+check($o->get_status() === 'on-hold' && $o->saved_paid_date === null, 'manager opening the notification: judged order stays held');
+$GLOBALS['manager'] = false;
+$o = mp_order(100000, '1', '1');
+$o->update_status('processing');
+check($o->saved_paid_date === null, 'anonymous: Processing on an unreadable amount saves no paid date');
 // Mercado Pago's mediation path reads the filter and still gets on-hold.
 $o = mp_order(100000, '99999', '99999');
 check(apply_filters('woocommerce_payment_complete_order_status', 'processing', $o->get_id(), $o) === 'on-hold', 'status filter still answers on-hold');

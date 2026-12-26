@@ -75,6 +75,11 @@ final class PaidAmountCheck
         if (!self::isMercadoPagoOrder($order) || !in_array($status, wc_get_is_paid_statuses(), true)) {
             return $status;
         }
+        // A shop manager's own status change is stock WooCommerce (paid date included), unless this request
+        // already judged the order at point 1: a manager's browser opening the notification stays held.
+        if (!isset(self::$held[(int) $order->get_id()]) && is_user_logged_in() && current_user_can('manage_woocommerce')) {
+            return $status;
+        }
         return self::verdict($order)['ok'] ? $status : 'on-hold';
     }
 
@@ -90,7 +95,9 @@ final class PaidAmountCheck
         }
         if (in_array($order->get_status(), wc_get_is_paid_statuses(), true)) {
             $order->set_status('on-hold');
-            $order->set_date_paid(null);
+            // Never erase a paid date already saved: only the one this request set is dropped.
+            $saved = $order->get_base_data()['date_paid'] ?? null;
+            $order->set_date_paid(empty($saved) ? null : $saved);
         }
     }
 

@@ -107,6 +107,21 @@ function bakata_mvp_sales_pre_dispatch($result, $server, $request) {
 }
 add_filter('rest_pre_dispatch', 'bakata_mvp_sales_pre_dispatch', PHP_INT_MIN, 3);
 
+/**
+ * WordPress reads its routing variables (rest_route, wc-api, p, s, post_type, ...) from the form body as well as the URL,
+ * and nginx only checks the URL. In sales mode a guest's form carries none of them, in any spelling PHP turns into
+ * such a name (this reads the keys PHP already normalized, urlencoded or multipart): without this, rest_route in a
+ * cart form would reach the checkout route through the page rate limit, and wc-api would pick any callback.
+ */
+function bakata_mvp_sales_query_vars($vars) {
+    if (bakata_mvp_sales_open() && $_POST && !(is_user_logged_in() && current_user_can('manage_options'))
+        && array_intersect_key($_POST, array_flip(array_merge((array) $vars, ['rest_route', 'wc-api', 'wc-ajax'])))) {
+        wp_die('Acceso no autorizado.', '', ['response' => 403]);
+    }
+    return $vars;
+}
+add_filter('query_vars', 'bakata_mvp_sales_query_vars', PHP_INT_MAX);
+
 function bakata_mvp_rest_guard($result) {
     if (is_wp_error($result)) {
         return $result;
