@@ -14,6 +14,7 @@ Una fila por área: leer solo lo que nombra. **Todo documento que no está aquí
 | Catálogo y ficha de producto | [shop-catalog.md](shop-catalog.md), [product-detail.md](product-detail.md) |
 | Los tres primeros productos: datos, precios, fotos | [first-three-products.md](first-three-products.md) |
 | Carrito y pago | [cart-experience.md](cart-experience.md), [checkout-colombia.md](checkout-colombia.md) |
+| Dos precios según el medio de pago | [payment-prices.md](payment-prices.md) |
 | Mercado Pago en pruebas | [mercado-pago-checkout-pro-sandbox-2026-12-10.md](mercado-pago-checkout-pro-sandbox-2026-12-10.md), `infra/mp-sandbox/README.md` |
 | Envíos (sin confirmar) | [bakata-shipping-first-sale.md](bakata-shipping-first-sale.md) |
 | Cuenta del cliente | [customer-account.md](customer-account.md) |
