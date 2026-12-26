@@ -95,7 +95,8 @@ add_action('woocommerce_add_to_cart', static function (): void {
     if (!in_array($kind, ['prepaid', 'cod'], true)) {
         return;
     }
-    $gateway = \Bakata\Core\Payments\PrepaidPriceCart::gatewayForKind($kind);
+    // Only a method checkout really offers is preselected; otherwise checkout keeps its own default.
+    $gateway = \Bakata\Core\Payments\PrepaidPriceCart::availableGatewayForKind($kind);
     if ($gateway !== null) {
         WC()->session->set('chosen_payment_method', $gateway);
     }

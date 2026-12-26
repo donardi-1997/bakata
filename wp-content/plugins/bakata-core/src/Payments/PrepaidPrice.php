@@ -97,6 +97,48 @@ final class PrepaidPrice
         return ['status' => 'ok', 'price' => $price, 'message' => ''];
     }
 
+    /**
+     * Gateways that may pay an existing order. An order that carries the saving line can only be paid
+     * with a prepaid gateway, never with cash on delivery at the lower price; without the line nothing changes.
+     *
+     * @param list<string> $gatewayIds
+     * @return list<string>
+     */
+    public static function gatewaysForOrder(bool $orderHasSaving, array $gatewayIds, ?array $prefixes = null): array
+    {
+        if (!$orderHasSaving) {
+            return $gatewayIds;
+        }
+        return array_values(array_filter($gatewayIds, static fn($id): bool => self::isPrepaidGateway((string) $id, $prefixes)));
+    }
+
+    /** @param list<array{name:string,total:mixed}> $fees Fee lines of an order. */
+    public static function orderHasSaving(array $fees): bool
+    {
+        foreach ($fees as $fee) {
+            if (($fee['name'] ?? '') === self::LABEL && is_numeric($fee['total'] ?? null) && (float) $fee['total'] < 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The method the checkout really uses: the session choice while it is available, otherwise the default
+     * WooCommerce preselects when available, otherwise the first available one. Empty when none is.
+     *
+     * @param list<string> $availableIds
+     */
+    public static function methodUsed(string $session, array $availableIds, string $default): string
+    {
+        foreach ([$session, $default] as $candidate) {
+            if ($candidate !== '' && \in_array($candidate, $availableIds, true)) {
+                return $candidate;
+            }
+        }
+        return (string) ($availableIds[0] ?? '');
+    }
+
     /** @return array{prepaid:int,cod:int,saving:int}|null */
     public static function offer(int $active, ?int $prepaid): ?array
     {
@@ -131,12 +173,44 @@ final class PrepaidPrice
 final class PrepaidPriceCart
 {
     private static ?string $requestMethod = null;
+    private static int $payOrderId = 0;
+    private static bool $cartCheckout = false;
 
     public static function register(): void
     {
         add_filter('rest_request_before_callbacks', [self::class, 'captureRequest'], 10, 3);
         add_action('woocommerce_cart_calculate_fees', [self::class, 'addFee'], 20);
         add_action('woocommerce_store_api_checkout_order_processed', [self::class, 'reconcileOrder'], 5);
+        add_filter('woocommerce_available_payment_gateways', [self::class, 'gatewaysForExistingOrder'], 100);
+    }
+
+    /**
+     * Paying an existing order (classic order-pay page or Store API POST /checkout/<id>): an order that carries
+     * the saving line is offered only prepaid gateways. Both native flows refuse a gateway missing from this list.
+     */
+    public static function gatewaysForExistingOrder($gateways)
+    {
+        if (!\is_array($gateways) || !$gateways) {
+            return $gateways;
+        }
+        $orderId = self::$payOrderId;
+        if ($orderId <= 0) {
+            global $wp;
+            $orderId = isset($wp->query_vars['order-pay']) ? absint($wp->query_vars['order-pay']) : (\function_exists('get_query_var') ? absint(get_query_var('order-pay')) : 0);
+        }
+        $order = $orderId > 0 ? wc_get_order($orderId) : null;
+        if (!$order instanceof \WC_Order) {
+            return $gateways;
+        }
+        $fees = [];
+        foreach ($order->get_items('fee') as $item) {
+            $fees[] = ['name' => $item->get_name(), 'total' => $item->get_total()];
+        }
+        if (!PrepaidPrice::orderHasSaving($fees)) {
+            return $gateways;
+        }
+        $allowed = PrepaidPrice::gatewaysForOrder(true, array_map('strval', array_keys($gateways)));
+        return array_intersect_key($gateways, array_flip($allowed));
     }
 
     /** The checkout request names the method really used; it wins over whatever the session remembers. */
@@ -150,7 +224,14 @@ final class PrepaidPriceCart
             return $response;
         }
         self::$requestMethod = null;
-        if (preg_match('#^/wc/store/v\d+/checkout/?$#', $route) === 1
+        self::$payOrderId = 0;
+        self::$cartCheckout = false;
+        if (preg_match('#^/wc/store/v\d+/checkout/(\d+)/?$#', $route, $matches) === 1) {
+            self::$payOrderId = (int) $matches[1];
+            return $response;
+        }
+        self::$cartCheckout = preg_match('#^/wc/store/v\d+/checkout/?$#', $route) === 1;
+        if (self::$cartCheckout
             && \in_array($request->get_method(), ['POST', 'PUT', 'PATCH'], true)) {
             $method = $request->get_param('payment_method');
             self::$requestMethod = \is_string($method) ? sanitize_text_field(wp_unslash($method)) : null;
@@ -172,14 +253,15 @@ final class PrepaidPriceCart
         }
         $session = \function_exists('WC') && WC()->session ? WC()->session->get('chosen_payment_method') : '';
         $session = \is_string($session) ? $session : '';
-        $utils = '\\Automattic\\WooCommerce\\StoreApi\\Utilities\\PaymentUtils';
-        if (!class_exists($utils) || !\function_exists('WC') || !WC()->payment_gateways()) {
+        if (!\function_exists('WC') || !WC()->payment_gateways()) {
             return $session;
         }
-        // Same rule as the Checkout block: the session choice while its gateway is enabled,
-        // otherwise the default method WooCommerce preselects, so the first total is already right.
-        $enabled = $utils::get_enabled_payment_gateways();
-        return $session !== '' && isset($enabled[$session]) ? $session : (string) $utils::get_default_payment_method();
+        // Same rule as the Checkout block: the session choice while its gateway is available (a gateway that is
+        // enabled but not offered, for example cash on delivery for some shipping methods, does not count),
+        // otherwise the default WooCommerce preselects, otherwise the first one offered. The first total is then right.
+        $utils = '\\Automattic\\WooCommerce\\StoreApi\\Utilities\\PaymentUtils';
+        $default = class_exists($utils) ? (string) $utils::get_default_payment_method() : '';
+        return PrepaidPrice::methodUsed($session, array_map('strval', array_keys(WC()->payment_gateways()->get_available_payment_gateways())), $default);
     }
 
     /** @return list<array{active:int,prepaid:?int,qty:int}> */
@@ -217,7 +299,8 @@ final class PrepaidPriceCart
     /** Last check before payment: the stored line must match the method the order really uses. */
     public static function reconcileOrder(\WC_Order $order): void
     {
-        if (!\function_exists('WC') || !WC()->cart) {
+        // Only the cart checkout compares with the cart; paying an existing order never does.
+        if (!self::$cartCheckout || !\function_exists('WC') || !WC()->cart) {
             return;
         }
         $expected = PrepaidPrice::saving(self::lines(WC()->cart), $order->get_payment_method());
@@ -244,6 +327,17 @@ final class PrepaidPriceCart
         }
         $order->calculate_totals(false);
         $order->save();
+    }
+
+    /** First gateway of a kind that checkout really offers now, or null (an enabled gateway can still be unavailable). */
+    public static function availableGatewayForKind(string $kind): ?string
+    {
+        foreach (array_keys(WC()->payment_gateways()->get_available_payment_gateways()) as $id) {
+            if (($kind === 'cod' && $id === 'cod') || ($kind === 'prepaid' && PrepaidPrice::isPrepaidGateway((string) $id))) {
+                return (string) $id;
+            }
+        }
+        return null;
     }
 
     /** First enabled gateway id of a kind ("prepaid" or "cod"), or null. */

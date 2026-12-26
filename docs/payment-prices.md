@@ -8,6 +8,7 @@ Un producto simple puede tener dos precios: el de WooCommerce, que es el de **pa
 - Si el medio de pago es prepago, el carrito agrega una sola línea negativa, «Ahorro por pago anticipado»: (precio activo − precio de pago anticipado) × cantidad, por cada producto que lo tenga. Nunca es negativa ni se aplica dos veces. Con oferta cuyo precio no supera el de pago anticipado, no hay ahorro.
 - Productos sin precio de pago anticipado se comportan como siempre.
 - Los ids prepago están en un solo lugar: `PrepaidPrice::prefixes()`, filtrable con `bakata_prepaid_gateway_prefixes`.
+- En el editor, la ayuda en vivo (`prepaid-price.js`) solo cuenta la oferta si sus fechas la hacen vigente hoy; si no puede saberlo (fechas a menos de un día de hoy, por la zona horaria) calla. Vale lo que valida el servidor.
 - Todo el dinero se calcula en enteros de COP (`src/Payments/PrepaidPrice.php`, sin WordPress; prueba: `scripts/test-prepaid-price.php`).
 - La línea se guarda en el pedido, así que reembolsos y correos la muestran. Antes de cobrar, `PrepaidPriceCart::reconcileOrder` (`woocommerce_store_api_checkout_order_processed`) la ajusta si no coincidiera con el medio del pedido.
 
@@ -18,7 +19,14 @@ Interfaz nativa del Checkout block; no hace falta `extensionCartUpdate`:
 - Al cambiar de medio, el bloque envía `POST /wc/store/v1/checkout?__experimental_calc_totals=true` con `{"payment_method": "<id>"}` (observado en el navegador). `src/StoreApi/Routes/V1/Checkout.php:417` (`get_route_update_response`) guarda `chosen_payment_method` en la sesión (`:504-509`) y recalcula totales (`:447`); el bloque redibuja con el carrito nuevo.
 - Al confirmar, `process_order` (`Checkout.php:576`) calcula totales en `:608` **antes** de fijar el medio en el pedido (`Utilities/CheckoutTrait.php:373-377`). Por eso Core toma el medio de la propia petición (`rest_request_before_callbacks`) y, sin él, el de la sesión.
 - Sin ninguna elección todavía (por ejemplo, Mercado Pago es el único medio activo), se usa el que WooCommerce preselecciona: `Utilities/PaymentUtils.php:92` (`get_default_payment_method`), así el primer total ya es correcto.
-- Si el navegador mostraba un total más alto que el real, `validate_order_totals` (`Checkout.php:1207`, parámetro `expected_total`) rechaza con 409; si es menor, se cobra lo que calcula el servidor.
+- Se cambia solo `payment_method` en la petición de confirmar y el navegador mostraba el otro total. Comportamiento real, probado en `qa/prepaid-price.mjs`:
+  - Mostraba pago anticipado (89.900) y se envía contra entrega: `validate_order_totals` (`Checkout.php:1207`, parámetro `expected_total`) responde 409 con `woocommerce_rest_checkout_total_mismatch`, antes de crear pedido y sin intentar ningún pago.
+  - Mostraba contra entrega (99.900) y se envía pago anticipado: WooCommerce solo rechaza cuando el total del servidor es **mayor**; aquí es menor, así que el pedido se crea y se cobra 89.900 con la línea de ahorro. Es el precio correcto del medio realmente usado.
+- Medio preferido que no está disponible en el pago (por ejemplo, contra entrega no disponible para el envío elegido; el producto lo ofrece porque la pasarela está habilitada): la preferencia solo se guarda si el pago ofrece ese medio ahora (`availableGatewayForKind`). El servidor usa el medio de la sesión solo si está disponible; si no, el que WooCommerce preselecciona, y si tampoco, el primero ofrecido (`PrepaidPrice::methodUsed`). El bloque hace lo mismo, así que medio, total y pedido guardado coinciden (probado ocultando contra entrega, y contra entrega más transferencia).
+
+## Pagar un pedido que ya existe
+
+Un pedido pendiente o fallido que lleva la línea «Ahorro por pago anticipado» solo se puede pagar con una pasarela prepago: nunca con contra entrega al precio menor. `PrepaidPriceCart::gatewaysForExistingOrder` filtra `woocommerce_available_payment_gateways` (la regla pura es `PrepaidPrice::gatewaysForOrder`). El pedido sale de la ruta `/wc/store/v1/checkout/<id>` ya vista en `captureRequest`, o de la variable `order-pay` de la página clásica `/checkout/order-pay/<id>`. Las dos rutas nativas rechazan una pasarela que no está en esa lista (`WC_Form_Handler::pay_action` y `CheckoutOrder`). Sin línea de ahorro nada cambia; si no hay pasarela prepago disponible, no se ofrece ninguna. `reconcileOrder` compara con el carrito solo en el pago desde el carrito (`/checkout`), nunca al pagar un pedido existente.
 
 ## Ficha de producto
 
@@ -32,7 +40,11 @@ Tema: `inc/store-payment-options.php`, `assets/js/payment-options.js`, `assets/c
 
 ```php
 <?php
-// Disposable sandbox-only: fake prepaid gateway and shipping included (T3 will configure the real thing).
+// Disposable sandbox-only (never deploy): fake prepaid gateway, shipping included, and switches driven by cookies.
+//   bakata_qa_hide=cod,bacs  removes those gateways from the available list (as a shipping restriction would)
+//   bakata_qa_pending=1      leaves the order pending after "paying" (an unfinished payment)
+// GET /wp-json/bakata-qa/v1/attempts counts the payments really attempted.
+function bakata_qa_attempt() { update_option('bakata_qa_attempts', (int) get_option('bakata_qa_attempts', 0) + 1); }
 add_filter('woocommerce_payment_gateways', function ($g) {
     $g[] = 'Bakata_QA_Fake_Prepaid';
     return $g;
@@ -51,20 +63,44 @@ add_action('plugins_loaded', function () {
         }
         public function is_available() { return true; }
         public function process_payment($order_id) {
+            bakata_qa_attempt();
             $order = wc_get_order($order_id);
-            $order->update_status('on-hold', 'QA fake prepaid');
-            wc_reduce_stock_levels($order_id);
-            WC()->cart->empty_cart();
+            $order->update_status(!empty($_COOKIE['bakata_qa_pending']) ? 'pending' : 'on-hold', 'QA fake prepaid');
+            if (WC()->cart) WC()->cart->empty_cart();
             return ['result' => 'success', 'redirect' => $this->get_return_url($order)];
         }
     }
 }, 20);
+add_filter('woocommerce_cod_process_payment_order_status', function ($status) {
+    bakata_qa_attempt();
+    return !empty($_COOKIE['bakata_qa_pending']) ? 'pending' : $status;
+});
+add_filter('woocommerce_available_payment_gateways', function ($gateways) {
+    foreach (array_filter(explode(',', (string) ($_COOKIE['bakata_qa_hide'] ?? ''))) as $id) {
+        unset($gateways[sanitize_key($id)]);
+    }
+    return $gateways;
+}, 5);
 add_filter('woocommerce_package_rates', function ($rates) {
     if (!get_option('bakata_qa_free_shipping')) return $rates;
     foreach ($rates as $r) { $r->set_cost(0); $r->set_taxes([]); }
     return $rates;
 });
-
+add_action('rest_api_init', function () {
+    register_rest_route('bakata-qa/v1', '/attempts', ['methods' => 'GET', 'permission_callback' => '__return_true',
+        'callback' => fn() => ['attempts' => (int) get_option('bakata_qa_attempts', 0)]]);
+});
+add_action('rest_api_init', function () {
+    // Stored order as the database holds it, for the QA suite only.
+    register_rest_route('bakata-qa/v1', '/order/(?P<id>\\d+)', ['methods' => 'GET', 'permission_callback' => '__return_true',
+        'callback' => function ($request) {
+            $order = wc_get_order((int) $request['id']);
+            if (!$order || !hash_equals($order->get_order_key(), (string) $request['key'])) return new WP_Error('qa_no_order', 'No order', ['status' => 404]);
+            $fees = [];
+            foreach ($order->get_items('fee') as $item) $fees[] = ['name' => $item->get_name(), 'total' => (int) round((float) $item->get_total())];
+            return ['status' => $order->get_status(), 'payment_method' => $order->get_payment_method(), 'total' => (int) round((float) $order->get_total()), 'fees' => $fees];
+        }]);
+});
 add_action('woocommerce_blocks_payment_method_type_registration', function ($registry) {
     if (!class_exists('Automattic\\WooCommerce\\Blocks\\Payments\\Integrations\\AbstractPaymentMethodType')) return;
     $registry->register(new class extends Automattic\WooCommerce\Blocks\Payments\Integrations\AbstractPaymentMethodType {
@@ -81,7 +117,8 @@ add_action('woocommerce_blocks_payment_method_type_registration', function ($reg
 });
 ```
 
-4. `BAKATA_CI_FIXTURES=1 BAKATA_QA_BASE_URL=http://localhost:<puerto>/ node qa/prepaid-price.mjs` (con `bakata_qa_free_shipping` en 1). Antes de correr `qa/checkout.mjs`, borrar esa opción: espera 12.000 de envío.
+   El mismo plugin lee cookies solo en el sandbox: `bakata_qa_hide=cod,bacs` oculta pasarelas del listado disponible, `bakata_qa_pending=1` deja el pedido pendiente tras «pagar», y expone `/wp-json/bakata-qa/v1/order/<id>?key=` (pedido guardado: medio, total, líneas) y `/attempts` (pagos realmente intentados).
+4. `BAKATA_CI_FIXTURES=1 BAKATA_QA_BASE_URL=http://localhost:<puerto>/ node qa/prepaid-price.mjs` (con `bakata_qa_free_shipping` en 1; `BAKATA_QA_ONLY=pages|purchases|missing|existing` corre un grupo). Cada compra comprueba también el pedido guardado. Antes de correr `qa/checkout.mjs`, borrar esa opción: espera 12.000 de envío.
 5. `python scripts/dev_sandbox.py down control --volumes`.
 
 ## Para CI (no editado aquí)
@@ -90,4 +127,4 @@ add_action('woocommerce_blocks_payment_method_type_registration', function ($reg
 
 ## Límites
 
-No probado: checkout clásico (shortcode), pasarela real de Mercado Pago, variaciones (el precio de pago anticipado es solo de productos simples), correos reales.
+No probado: checkout clásico (shortcode; sí la página clásica de pagar un pedido existente), pasarela real de Mercado Pago, variaciones (el precio de pago anticipado es solo de productos simples), correos reales.

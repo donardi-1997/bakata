@@ -138,14 +138,39 @@ async function expectTotal(page, expected, saving, label) {
   if (saving) assert(seen.fee.includes('Ahorro por pago anticipado') && money(seen.fee) === saving, label + ' fee line ' + seen.fee);
   else assert(!seen.fee.includes('Ahorro por pago anticipado'), label + ' no saving line ' + seen.fee);
 }
+// A field still being edited syncs the address when it loses focus; wait for that before the next step.
+async function settle(page) {
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.waitForTimeout(1500);
+  await page.waitForLoadState('networkidle');
+}
 async function chooseMethod(page, id) {
   await page.locator(`input[name="radio-control-wc-payment-method-options"][value="${id}"]`).check();
 }
 
+// Sandbox-only helpers of the disposable mu-plugin (docs/payment-prices.md): stored order and payment counter.
+async function stored(page, id, key) {
+  const response = await page.request.get(new URL('wp-json/bakata-qa/v1/order/' + id + '?key=' + encodeURIComponent(key), base).href);
+  assert.equal(response.status(), 200, 'Stored order readable');
+  return response.json();
+}
+async function attempts(page) {
+  return (await (await page.request.get(new URL('wp-json/bakata-qa/v1/attempts', base).href)).json()).attempts;
+}
+function expectStored(order, { method, total, saving, status }, label) {
+  assert.equal(order.payment_method, method, label + ' stored payment method');
+  assert.equal(order.total, total, label + ' stored total');
+  if (status) assert.match(order.status, status, label + ' status ' + order.status);
+  assert.deepEqual(order.fees.filter(fee => fee.name === 'Ahorro por pago anticipado').map(fee => fee.total), saving ? [-saving] : [], label + ' saving line');
+}
+const isPrepaid = id => id.startsWith('woo-mercado-pago-');
+const pending = { name: 'bakata_qa_pending', value: '1', url: base.origin };
+
 // 3. A purchase: product page choice (preference), cart, checkout, switching both ways, placing.
-// tamper(route) can change the place-order request to try to cheat.
-async function purchase({ slug = 'ci-pay-regular', qty = 1, preference, pay, unit = 99900, prepaidUnit = 89900, tamper, expectBlocked = false, width = 390, shots = false, tag }) {
+// "sent" is the method the place-order request really carries when it is not the one shown (only payment_method is changed).
+async function purchase({ slug = 'ci-pay-regular', qty = 1, preference, pay, sent, unit = 99900, prepaidUnit = 89900, expectMismatch = false, width = 390, shots = false, tag, cookies = [] }) {
   const ctx = await context(width);
+  if (cookies.length) await ctx.addCookies(cookies);
   const page = await ctx.newPage();
   const label = tag || `${slug} x${qty} pref=${preference} pay=${pay}`;
   const record = { step: 'purchase', label };
@@ -154,7 +179,6 @@ async function purchase({ slug = 'ci-pay-regular', qty = 1, preference, pay, uni
     await page.locator(`.bk-pay input[value="${preference}"]`).check();
     if (qty > 1) await page.locator('input.qty').fill(String(qty));
     await Promise.all([page.waitForLoadState('load'), page.locator('.single_add_to_cart_button').click()]);
-    // The cart shows the price of the product, never a payment preference; the preference only preselects a method.
     await page.goto(new URL('cart/', base).href, { waitUntil: 'load' });
     await page.locator('.wc-block-cart-items__row').first().waitFor({ state: 'visible' });
     const prefGateway = preference === 'prepaid' ? PREPAID : 'cod';
@@ -163,12 +187,10 @@ async function purchase({ slug = 'ci-pay-regular', qty = 1, preference, pay, uni
     await fillCheckout(page);
     await page.waitForFunction(() => document.querySelector('.wc-block-components-shipping-rates-control'), undefined, { timeout: 15000 });
     // Let the address updates finish: a late answer to one of them would draw an old cart over the new choice.
-    await page.waitForLoadState('networkidle');
+    await settle(page);
     const cod = unit * qty, prepaid = prepaidUnit * qty, saving = cod - prepaid;
-    // The preference preselects the method at checkout and the total already matches it.
     assert.equal(await page.locator(`input[name="radio-control-wc-payment-method-options"][value="${prefGateway}"]`).isChecked(), true, 'Preference preselects ' + prefGateway);
     await expectTotal(page, preference === 'prepaid' ? prepaid : cod, preference === 'prepaid' ? saving : 0, label + ' preselected');
-    // Change the method both ways: the total is right after every change, before confirming.
     await chooseMethod(page, 'cod');
     await expectTotal(page, cod, 0, label + ' cod');
     await chooseMethod(page, PREPAID);
@@ -184,14 +206,15 @@ async function purchase({ slug = 'ci-pay-regular', qty = 1, preference, pay, uni
     }
     await chooseMethod(page, pay === 'cod' ? 'cod' : PREPAID);
     await expectTotal(page, pay === 'cod' ? cod : prepaid, pay === 'cod' ? 0 : saving, label + ' before confirming');
-    const placed = [];
-    if (tamper) {
-      await page.route(/wc\/store\/v1\/checkout(?!.*__experimental)/, async route => {
+    const sentMethod = sent || (pay === 'cod' ? 'cod' : PREPAID);
+    const beforeAttempts = await attempts(page);
+    if (sent) {
+      // Only payment_method changes; every other field stays as the browser built it.
+      await page.route(/wc\/store\/v1\/checkout(\?(?!.*__experimental).*)?$/, async route => {
         const request = route.request();
         if (request.method() !== 'POST') return route.continue();
         const body = JSON.parse(request.postData() || '{}');
-        placed.push({ before: body.payment_method });
-        await tamper(body);
+        body.payment_method = sent;
         return route.continue({ postData: JSON.stringify(body) });
       });
     }
@@ -199,16 +222,28 @@ async function purchase({ slug = 'ci-pay-regular', qty = 1, preference, pay, uni
     await page.locator('main.bk-checkout .wc-block-components-checkout-place-order-button').click();
     const reply = await response;
     record.status = reply.status();
-    if (expectBlocked) {
-      assert(reply.status() >= 400, label + ' mismatching request must not place an order, got ' + reply.status());
-      record.blocked = true;
+    if (expectMismatch) {
+      // The shown total was lower than what the server computes for the method really sent: refused, nothing charged.
+      const body = await reply.json();
+      assert.equal(reply.status(), 409, label + ' status');
+      assert.equal(body.code, 'woocommerce_rest_checkout_total_mismatch', label + ' error code');
+      assert.equal(body.data.expected_total, prepaid, label + ' expected total is the one shown');
+      assert.equal(body.data.actual_total, cod, label + ' actual total is the server one');
+      assert.equal(await attempts(page), beforeAttempts, label + ' no payment attempted');
+      const draft = await (await page.request.get(new URL('wp-json/wc/store/v1/checkout', base).href)).json();
+      assert(!draft.order_id, label + ' no order created');
+      record.code = body.code;
     } else {
       assert.equal(reply.status(), 200, label + ' place order status');
       await page.waitForURL(/order-received/, { timeout: 30000 });
-      const orderId = Number(new URL(page.url()).pathname.match(/order-received\/(\d+)/)?.[1]);
-      const text = await page.locator('main').innerText();
-      record.orderId = orderId;
-      record.confirmationText = text.replace(/\s+/g, ' ').slice(0, 400);
+      const url = new URL(page.url());
+      record.orderId = Number(url.pathname.match(/order-received\/(\d+)/)?.[1]);
+      record.key = url.searchParams.get('key');
+      // The saved order, not the screen: method, total and saving line follow the method really sent.
+      const order = await stored(page, record.orderId, record.key);
+      expectStored(order, { method: sentMethod, total: isPrepaid(sentMethod) ? prepaid : cod, saving: isPrepaid(sentMethod) ? saving : 0, status: cookies.length ? /^pending$/ : undefined }, label);
+      assert.equal(await attempts(page), beforeAttempts + 1, label + ' one payment attempted');
+      record.stored = order;
     }
     results.push(record);
     return record;
@@ -219,9 +254,128 @@ async function purchase({ slug = 'ci-pay-regular', qty = 1, preference, pay, uni
   } finally { await ctx.close(); }
 }
 
+// 4. The preferred method is missing at checkout (for example cash on delivery is not available for the chosen shipping):
+// the method and the total really used must agree, on screen and in the saved order.
+async function missingPreference(hide, tag) {
+  const ctx = await context(390);
+  await ctx.addCookies([{ name: 'bakata_qa_hide', value: hide.join(','), url: base.origin }]);
+  const page = await ctx.newPage();
+  const record = { step: 'missing-preference', label: tag };
+  try {
+    await openProduct(page, 'ci-pay-regular');
+    await page.locator('.bk-pay input[value="cod"]').check(); // the product page still offers it: the gateway is enabled
+    await Promise.all([page.waitForLoadState('load'), page.locator('.single_add_to_cart_button').click()]);
+    await page.goto(new URL('checkout/', base).href, { waitUntil: 'load' });
+    await page.locator('main.bk-checkout .wc-block-checkout__form').waitFor({ state: 'visible' });
+    await fillCheckout(page);
+    await page.waitForFunction(() => document.querySelector('.wc-block-components-shipping-rates-control'), undefined, { timeout: 15000 });
+    await settle(page);
+    const options = await page.locator('input[name="radio-control-wc-payment-method-options"]').evaluateAll(els => els.map(el => ({ value: el.value, checked: el.checked })));
+    for (const id of hide) assert(!options.some(o => o.value === id), id + ' is really missing at checkout');
+    const checked = options.filter(o => o.checked).map(o => o.value);
+    assert.equal(checked.length, 1, 'One method is selected: ' + JSON.stringify(options));
+    const method = checked[0];
+    await expectTotal(page, isPrepaid(method) ? 89900 : 99900, isPrepaid(method) ? 10000 : 0, tag + ' total of the method shown (' + method + ')');
+    await settle(page);
+    const response = page.waitForResponse(r => /wc\/store\/v1\/checkout/.test(r.url()) && r.request().method() === 'POST' && !/__experimental/.test(r.url()));
+    await page.locator('main.bk-checkout .wc-block-components-checkout-place-order-button').click();
+    assert.equal((await response).status(), 200, tag + ' place order');
+    await page.waitForURL(/order-received/, { timeout: 30000 });
+    const url = new URL(page.url());
+    const order = await stored(page, Number(url.pathname.match(/order-received\/(\d+)/)?.[1]), url.searchParams.get('key'));
+    expectStored(order, { method, total: isPrepaid(method) ? 89900 : 99900, saving: isPrepaid(method) ? 10000 : 0 }, tag);
+    record.method = method; record.stored = order;
+    results.push(record);
+  } catch (error) {
+    failures.push({ ...record, error: String(error) });
+    await page.screenshot({ path: out('failure-prepaid-' + tag.replace(/\W+/g, '-') + '.png'), fullPage: true }).catch(() => {});
+  } finally { await ctx.close(); }
+}
+
+// 5. Paying an existing order (pay-for-order). An order that carries the saving line can only be paid with a prepaid gateway.
+const orderPayUrl = (id, key) => new URL('checkout/order-pay/' + id + '/?pay_for_order=true&key=' + encodeURIComponent(key), base).href;
+const BILLING = { first_name: 'CI', last_name: 'Fixture', address_1: 'Calle de prueba 123', address_2: '', city: 'Bogotá', state: 'CO-DC', postcode: '110111', country: 'CO', email: 'prepaid-test@example.invalid', phone: '3000000000' };
+async function storeApiNonce(page) {
+  const response = await page.request.get(new URL('wp-json/wc/store/v1/cart', base).href);
+  const nonce = response.headers()['nonce'];
+  assert(nonce, 'Store API nonce');
+  return nonce;
+}
+async function emptyCart(page) {
+  assert.equal((await (await page.request.get(new URL('wp-json/wc/store/v1/cart', base).href)).json()).items.length, 0, 'Buyer cart is empty');
+}
+async function payExisting({ via, tag, pendingPreference, tryMethod, retryMethod }) {
+  // An unfinished order: placed with the gateway of the preference and left pending.
+  const made = await purchase({ preference: pendingPreference, pay: pendingPreference === 'prepaid' ? 'prepaid' : 'cod', cookies: [pending], tag: tag + ' (pending order)' });
+  if (!made.orderId) return;
+  const prepaidOrder = pendingPreference === 'prepaid';
+  const total = prepaidOrder ? 89900 : 99900;
+  const saving = prepaidOrder ? 10000 : 0;
+  const original = prepaidOrder ? PREPAID : 'cod';
+  const ctx = await context(390);
+  const page = await ctx.newPage();
+  const record = { step: 'pay-existing', label: tag, orderId: made.orderId };
+  try {
+    await emptyCart(page);
+    const url = orderPayUrl(made.orderId, made.key);
+    const before = await attempts(page);
+    if (tryMethod) {
+      if (via === 'classic') {
+        await page.goto(url, { waitUntil: 'load' });
+        const offered = await page.locator('input[name="payment_method"]').evaluateAll(els => els.map(el => el.value));
+        record.offered = offered;
+        const nonce = await page.locator('input[name="woocommerce-pay-nonce"]').first().getAttribute('value');
+        const reply = await page.request.post(url, { form: { woocommerce_pay: '1', 'woocommerce-pay-nonce': nonce, payment_method: tryMethod }, maxRedirects: 0 });
+        record.tryStatus = reply.status();
+        if (prepaidOrder) assert.notEqual(reply.status(), 302, tag + ' the cash-on-delivery attempt is not redirected to a payment');
+      } else {
+        const reply = await page.request.post(new URL('wp-json/wc/store/v1/checkout/' + made.orderId + '?key=' + encodeURIComponent(made.key) + '&billing_email=' + encodeURIComponent(BILLING.email), base).href,
+          { headers: { Nonce: await storeApiNonce(page) }, data: { billing_address: BILLING, payment_method: tryMethod } });
+        record.tryStatus = reply.status();
+        const body = await reply.json().catch(() => ({ code: 'not-json', text: 'unexpected reply' }));
+        if (prepaidOrder) {
+          assert.equal(reply.status(), 400, tag + ' refused');
+          assert.equal(body.code, 'woocommerce_rest_checkout_payment_method_disabled', tag + ' refusal code');
+        }
+      }
+      const order = await stored(page, made.orderId, made.key);
+      if (prepaidOrder) {
+        expectStored(order, { method: original, total, saving, status: /^pending$/ }, tag + ' after the refused attempt');
+        assert.equal(await attempts(page), before, tag + ' no payment attempted');
+        if (via === 'classic') assert.deepEqual(record.offered, [PREPAID], tag + ' only the prepaid gateway is offered: ' + JSON.stringify(record.offered));
+      }
+    }
+    // Pay it: prepaid orders with the prepaid gateway (empty cart), cod-priced orders with cash on delivery.
+    if (via === 'classic') {
+      await page.goto(url, { waitUntil: 'load' });
+      await page.locator(`input[name="payment_method"][value="${retryMethod}"]`).check();
+      const terms = page.locator('input[name="terms"]');
+      if (await terms.count()) await terms.check();
+      await Promise.all([page.waitForURL(/order-received/, { timeout: 30000 }), page.locator('#place_order').click()]);
+    } else {
+      const reply = await page.request.post(new URL('wp-json/wc/store/v1/checkout/' + made.orderId + '?key=' + encodeURIComponent(made.key) + '&billing_email=' + encodeURIComponent(BILLING.email), base).href,
+        { headers: { Nonce: await storeApiNonce(page) }, data: { billing_address: BILLING, payment_method: retryMethod } });
+      assert.equal(reply.status(), 200, tag + ' retry status ' + await reply.text().then(t => t.slice(0, 200)));
+    }
+    const order = await stored(page, made.orderId, made.key);
+    expectStored(order, { method: retryMethod, total, saving, status: /^(on-hold|processing)$/ }, tag + ' after paying');
+    assert.equal(await attempts(page), before + 1, tag + ' one payment attempted');
+    record.stored = order;
+    results.push(record);
+  } catch (error) {
+    failures.push({ ...record, error: String(error) });
+  } finally { await ctx.close(); }
+}
+
+// BAKATA_QA_ONLY=<group> runs one group while debugging: pages, purchases, missing, existing.
+const only = process.env.BAKATA_QA_ONLY;
+const want = group => !only || only === group;
 try {
-  for (const width of [320, 390, 768, 1440]) await productPage(width);
-  await plainProducts();
+  if (want('pages')) {
+    for (const width of [320, 390, 768, 1440]) await productPage(width);
+    await plainProducts();
+  }
+  if (want('purchases')) {
   await purchase({ preference: 'prepaid', pay: 'prepaid', shots: true, width: 390, tag: 'prepaid one unit' });
   await purchase({ preference: 'cod', pay: 'cod', tag: 'cod one unit' });
   await purchase({ preference: 'prepaid', pay: 'prepaid', qty: 2, tag: 'prepaid two units' });
@@ -230,15 +384,27 @@ try {
   // Cheating: the preference says one thing, the method used says another; the server follows the method used.
   await purchase({ preference: 'prepaid', pay: 'cod', tag: 'cheat prepaid preference, pay cod' });
   await purchase({ preference: 'cod', pay: 'prepaid', tag: 'cod preference, pay prepaid' });
-  // The browser shows the prepaid total, then the place-order request is changed to cash on delivery.
-  await purchase({ preference: 'prepaid', pay: 'prepaid', expectBlocked: true, tag: 'shown prepaid, sent cod',
-    tamper: body => { body.payment_method = 'cod'; body.extensions = { 'bakata-prepaid': { payment_method: PREPAID } }; body.price = 1; body.total = 1; body.payment_data = []; } });
-  // The browser shows cash on delivery, the request is changed to prepaid: charged what the method used costs.
-  await purchase({ preference: 'cod', pay: 'cod', tag: 'shown cod, sent prepaid',
-    tamper: body => { body.payment_method = PREPAID; } });
+  // Only payment_method changes in the place-order request.
+  // Shown prepaid, sent cod: the server total is higher than the confirmed one, so WooCommerce refuses (409) before any order or payment.
+  await purchase({ preference: 'prepaid', pay: 'prepaid', sent: 'cod', expectMismatch: true, tag: 'shown prepaid, sent cod' });
+  // Shown cod, sent prepaid: the server total is lower, which WooCommerce accepts; the order is charged what the method really sent costs.
+  await purchase({ preference: 'cod', pay: 'cod', sent: PREPAID, tag: 'shown cod, sent prepaid' });
+  }
+  if (want('missing')) {
+  // The preferred method is not available at checkout: method and total agree.
+  await missingPreference(['cod'], 'cod missing, others available');
+  await missingPreference(['cod', 'bacs'], 'cod and offline missing, only prepaid left');
+  }
+  if (want('existing')) {
+  // Existing orders.
+  await payExisting({ via: 'classic', tag: 'classic: pending prepaid order, try cod, retry prepaid', pendingPreference: 'prepaid', tryMethod: 'cod', retryMethod: PREPAID });
+  await payExisting({ via: 'store-api', tag: 'store api: pending prepaid order, try cod, retry prepaid', pendingPreference: 'prepaid', tryMethod: 'cod', retryMethod: PREPAID });
+  await payExisting({ via: 'classic', tag: 'classic: pending cod order paid with cod', pendingPreference: 'cod', retryMethod: 'cod' });
+  await payExisting({ via: 'store-api', tag: 'store api: pending cod order paid with cod', pendingPreference: 'cod', retryMethod: 'cod' });
+  }
 } finally {
   await browser.close();
   await writeFile(out('prepaid-price-summary.json'), JSON.stringify({ results, failures }, null, 2));
 }
-console.log(JSON.stringify({ results, failures }, null, 1));
+console.log(JSON.stringify({ results: results.map(({ step, label, width, orderId, status, code, tryStatus }) => ({ step, label, width, orderId, status, code, tryStatus })), failures }, null, 1));
 if (failures.length) process.exitCode = 1;
