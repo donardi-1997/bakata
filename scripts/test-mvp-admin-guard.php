@@ -42,4 +42,55 @@ check(bakata_mvp_rest_guard(null) instanceof WP_Error);
 $GLOBALS['fixture_logged_in']=false;
 check(bakata_mvp_rest_guard(true) instanceof WP_Error);
 $GLOBALS['fixture_admin']=false;bakata_mvp_admin_guard();
+
+// The WhatsApp webhook is the one route Meta calls. It is open for GET and POST, exact route, in every mode;
+// it checks the verify token and the signature by itself. Nothing else opens.
+class FixtureRequest {
+    public function __construct(public $method, public $route, public $params = []) {}
+    public function get_method() { return $this->method; }
+    public function get_route() { return $this->route; }
+    public function get_param($key) { return $this->params[$key] ?? null; }
+}
+function as_request($method, $route) {
+    $_SERVER['REQUEST_METHOD'] = $method;
+    $GLOBALS['wp'] = (object) ['query_vars' => ['rest_route' => $route]];
+    unset($GLOBALS['bakata_mvp_webhook_open']);
+}
+$GLOBALS['fixture_cap'] = false; $GLOBALS['fixture_logged_in'] = false;
+$webhook = '/bakata-bcc/v1/webhook';
+$closed = [['PUT', $webhook], ['DELETE', $webhook], ['PATCH', $webhook], ['GET', $webhook . '/'], ['GET', '/Bakata-BCC/v1/webhook'],
+    ['GET', $webhook . '/x'], ['GET', $webhook . '2'], ['POST', '/bakata-bcc/v1/other'], ['GET', '/wp/v2/users'], ['POST', '/wc/store/v1/checkout']];
+// Showcase mode: no sales signal.
+unset($_SERVER['HTTP_FORWARDED']);
+foreach (['GET', 'POST'] as $method) {
+    as_request($method, $webhook);
+    check(bakata_mvp_rest_guard(null) === null);
+    check(bakata_mvp_webhook_pre_dispatch(null, null, new FixtureRequest($method, $webhook)) === null);
+}
+foreach ($closed as [$method, $route]) {
+    as_request($method, $route);
+    check(bakata_mvp_rest_guard(null) instanceof WP_Error);
+}
+// What got in as the webhook is dispatched only as the webhook, whatever the final method or route turn out to be.
+as_request('POST', $webhook);
+check(bakata_mvp_rest_guard(null) === null);
+foreach ([['DELETE', $webhook], ['POST', '/wp/v2/users'], ['GET', '/wc/store/v1/cart']] as [$method, $route]) {
+    check(bakata_mvp_webhook_pre_dispatch(null, null, new FixtureRequest($method, $route)) instanceof WP_Error);
+}
+// Sales mode: the webhook passes the route filter of the shop; the rest stays as it was.
+$_SERVER['HTTP_FORWARDED'] = BAKATA_MVP_SALES_SIGNAL;
+foreach (['GET', 'POST'] as $method) {
+    check(bakata_mvp_sales_pre_dispatch(null, null, new FixtureRequest($method, $webhook)) === null);
+}
+foreach ($closed as [$method, $route]) {
+    if ($method . ' ' . $route === 'POST /wc/store/v1/checkout') { continue; } // a route that guests need to buy
+    check(bakata_mvp_sales_pre_dispatch(null, null, new FixtureRequest($method, $route)) instanceof WP_Error);
+}
+check(bakata_mvp_sales_pre_dispatch(null, null, new FixtureRequest('GET', '/wc/store/v1/products')) instanceof WP_Error);
+check(bakata_mvp_sales_pre_dispatch(null, null, new FixtureRequest('POST', '/wc/store/v1/checkout')) === null);
+unset($_SERVER['HTTP_FORWARDED'], $GLOBALS['bakata_mvp_webhook_open']);
+// An administrator is never narrowed down to the webhook.
+$GLOBALS['fixture_logged_in'] = true; $GLOBALS['fixture_cap'] = true;
+as_request('GET', '/wp/v2/users');
+check(bakata_mvp_rest_guard(null) === null);
 echo "MVP_ADMIN_GUARD_FIXTURES_PASS\n";

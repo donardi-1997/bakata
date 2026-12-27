@@ -37,6 +37,38 @@ function bakata_mvp_sales_open(): bool {
 }
 
 /**
+ * The WhatsApp webhook is the one route Meta calls, in every mode: GET for its verification and POST for the
+ * messages. The route checks the verify token and the signature of each request by itself. Exact method and exact
+ * route, never a prefix: any other spelling, method or route stays closed.
+ */
+const BAKATA_MVP_WEBHOOK_ROUTE = '/bakata-bcc/v1/webhook';
+
+function bakata_mvp_webhook_pair_allowed($method, $route): bool {
+    return is_string($method) && is_string($route)
+        && in_array($method, ['GET', 'POST'], true) && $route === BAKATA_MVP_WEBHOOK_ROUTE;
+}
+
+/** Whether the request being authenticated is the webhook, read before WordPress dispatches it. */
+function bakata_mvp_webhook_request(): bool {
+    $wp = $GLOBALS['wp'] ?? null;
+    $route = is_object($wp) && is_array($wp->query_vars ?? null) ? ($wp->query_vars['rest_route'] ?? null) : null;
+    return bakata_mvp_webhook_pair_allowed($_SERVER['REQUEST_METHOD'] ?? null, $route);
+}
+
+/**
+ * Second check, on the final method and route: a request that came in as the webhook is dispatched only as the
+ * webhook, even if a method override or a rewritten route turns it into something else.
+ */
+function bakata_mvp_webhook_pre_dispatch($result, $server, $request) {
+    if (($GLOBALS['bakata_mvp_webhook_open'] ?? false) === true
+        && !bakata_mvp_webhook_pair_allowed($request->get_method(), $request->get_route())) {
+        return new WP_Error('bakata_webhook_only', 'Acceso no autorizado.', ['status' => 403]);
+    }
+    return $result;
+}
+add_filter('rest_pre_dispatch', 'bakata_mvp_webhook_pre_dispatch', PHP_INT_MIN, 3);
+
+/**
  * Exact pairs of method and Store API route that a guest needs to buy, each proven by a browser trace
  * (docs/open-sales.md). The block checkout sends PUT as a POST with X-HTTP-Method-Override; WordPress hands this
  * filter the final method.
@@ -89,6 +121,9 @@ function bakata_mvp_sales_batch_allowed($items): bool {
  * requests are allowed only after the batch that carries them passed the item-by-item check in this same request.
  */
 function bakata_mvp_sales_pre_dispatch($result, $server, $request) {
+    if (bakata_mvp_webhook_pair_allowed($request->get_method(), $request->get_route())) {
+        return $result;
+    }
     if (!bakata_mvp_sales_open() || (is_user_logged_in() && current_user_can('manage_options'))) {
         return $result;
     }
@@ -127,6 +162,11 @@ function bakata_mvp_rest_guard($result) {
         return $result;
     }
     if (!is_user_logged_in() || !current_user_can('manage_options')) {
+        // The webhook is open in every mode; the pre-dispatch filter above checks the final method and route.
+        if (bakata_mvp_webhook_request()) {
+            $GLOBALS['bakata_mvp_webhook_open'] = true;
+            return $result;
+        }
         // In sales mode the route filter above decides; otherwise REST stays closed.
         if (bakata_mvp_sales_open()) {
             return $result;
