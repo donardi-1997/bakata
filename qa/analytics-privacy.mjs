@@ -19,11 +19,11 @@ const submitAndReload = async button => { await Promise.all([page.waitForNavigat
 try {
   const home = await page.goto(base.href, { waitUntil: 'load' });
   assert(home?.ok(), 'Homepage request failed');
-  await page.getByRole('dialog', { name: 'Privacidad' }).waitFor({ state: 'visible' });
+  await page.getByRole('region', { name: '¿Nos ayudas a mejorar Bakatá?' }).waitFor({ state: 'visible' });
   await pauseForProviderRequests();
   assert.deepEqual(providers, [], 'No external provider before consent');
 
-  await page.getByRole('button', { name: 'Configurar preferencias' }).click();
+  await page.getByRole('button', { name: 'Elegir qué compartir' }).click();
   await page.locator('[data-bakata-choice="analytics"]').check();
   await submitAndReload(page.getByRole('button', { name: 'Guardar preferencias' }));
   await pauseForProviderRequests();
