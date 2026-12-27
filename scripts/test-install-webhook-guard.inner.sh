@@ -14,13 +14,16 @@ DEST=$VOL/wp-content/mu-plugins/bakata-mvp-admin-guard.php
 case "$1" in
   php) shift
     if [ "$1" = "-l" ] && [ -n "${2:-}" ]; then
+      if [ "${FAIL:-}" = down ]; then echo "container is down" >&2; exit 255; fi
       if [ "${FAIL:-}" = postlint ] && [ ! -e /rehearsal/.did-postlint ]; then touch /rehearsal/.did-postlint; echo "PHP Parse error" >&2; exit 255; fi
       exec php -l "$DEST"
     fi
-    c=$(cat); if [ "${FAIL:-}" = candlint ] && grep -q BAKATA_MVP_WEBHOOK_ROUTE <<<"$c"; then echo "PHP Parse error" >&2; exit 255; fi
+    c=$(cat); if [ "${FAIL:-}" = down ] && ! grep -q BAKATA_MVP_WEBHOOK_ROUTE <<<"$c"; then echo "container is down" >&2; exit 255; fi
+    if [ "${FAIL:-}" = candlint ] && grep -q BAKATA_MVP_WEBHOOK_ROUTE <<<"$c"; then echo "PHP Parse error" >&2; exit 255; fi
     exec php -l <<<"$c" ;;
   apache2ctl|apache2)
     if [ "${FAIL:-}" = slow ]; then sleep 4; exit 0; fi
+    if [ "${FAIL:-}" = down ]; then exit 1; fi
     if [ "${FAIL:-}" = graceful ]; then k=$(cat /rehearsal/.g 2>/dev/null || echo 0); echo $((k+1)) > /rehearsal/.g; [ "$k" -ge 2 ] || exit 1; fi
     exit 0 ;;
 esac
@@ -62,6 +65,10 @@ fresh; echo "<?php // somebody edited it" > $VOL/wp-content/mu-plugins/bakata-mv
 t '[ $RC = 2 ] && [ "$(sha)" = "$b" ] && grep -q "not the expected version" $OUT' "an unexpected installed guard stops the run, untouched"
 fresh; echo "// tampered" >> $R/pkg/bakata-mvp-admin-guard.php; run --apply
 t '[ $RC = 2 ] && [ "$(sha)" = "$OLD_SHA" ]' "a package that is not the expected guard is refused"
+fresh; run --apply; echo "<?php // newer" > $VOL/wp-content/mu-plugins/bakata-mvp-admin-guard.php; b=$(sha); run --rollback
+t '[ $RC = 2 ] && [ "$(sha)" = "$b" ]' "rollback refuses to overwrite a guard it did not install"
+fresh; export FAIL=down; run --apply; unset FAIL
+t '[ "$(sha)" = "$OLD_SHA" ]' "the old guard is put back even if the container is down"
 fresh; run --apply; run --rollback; t '[ $RC = 0 ] && [ "$(sha)" = "$OLD_SHA" ]' "rollback puts the old guard back"
 fresh; HOST=other run --check; t '[ $RC = 2 ] && grep -q "wrong host" $OUT' "wrong host is refused"
 fresh; run --bogus; t '[ $RC = 2 ]' "unknown mode is a usage error"
@@ -69,4 +76,6 @@ fresh; export FAIL=slow; bash $R/pkg/install-webhook-guard.sh --apply >$R/first.
 t '[ $RC = 6 ]' "a second run at the same time stops with exit 6"
 kill -TERM $first; wait $first 2>/dev/null; unset FAIL
 t 'php -l $VOL/wp-content/mu-plugins/bakata-mvp-admin-guard.php >/dev/null && [ ! -e $VOL/wp-content/mu-plugins/.bakata-guard.candidate ]' "an interrupted run leaves a valid file and no staging file"
+sleep 5 # the killed run's reload is an orphan that still holds the lock for a moment
+run --apply; t '[ $RC = 0 ] && grep -q "verifying now" $OUT && [ -s $STATE/guard.verified ]' "after an interrupted apply a retry verifies instead of trusting the hash"
 echo "rehearsal: $((n-fails))/$n checks passed"; [ "$fails" = 0 ]

@@ -121,7 +121,9 @@ function bakata_mvp_sales_batch_allowed($items): bool {
  * requests are allowed only after the batch that carries them passed the item-by-item check in this same request.
  */
 function bakata_mvp_sales_pre_dispatch($result, $server, $request) {
-    if (bakata_mvp_webhook_pair_allowed($request->get_method(), $request->get_route())) {
+    // Only what came in as the exact webhook (flag set by the authentication filter) and is still the webhook.
+    if (($GLOBALS['bakata_mvp_webhook_open'] ?? false) === true
+        && bakata_mvp_webhook_pair_allowed($request->get_method(), $request->get_route())) {
         return $result;
     }
     if (!bakata_mvp_sales_open() || (is_user_logged_in() && current_user_can('manage_options'))) {

@@ -79,9 +79,16 @@ foreach ([['DELETE', $webhook], ['POST', '/wp/v2/users'], ['GET', '/wc/store/v1/
 }
 // Sales mode: the webhook passes the route filter of the shop; the rest stays as it was.
 $_SERVER['HTTP_FORWARDED'] = BAKATA_MVP_SALES_SIGNAL;
+// WordPress strips a trailing slash before dispatch: what came in as ".../webhook/" reaches the filter as the webhook
+// without the flag that only the exact incoming spelling sets, so the shop filter must not open it.
+unset($GLOBALS['bakata_mvp_webhook_open']);
+check(bakata_mvp_sales_pre_dispatch(null, null, new FixtureRequest('GET', $webhook)) instanceof WP_Error);
 foreach (['GET', 'POST'] as $method) {
+    as_request($method, $webhook); $_SERVER['HTTP_FORWARDED'] = BAKATA_MVP_SALES_SIGNAL;
+    check(bakata_mvp_rest_guard(null) === null);
     check(bakata_mvp_sales_pre_dispatch(null, null, new FixtureRequest($method, $webhook)) === null);
 }
+unset($GLOBALS['bakata_mvp_webhook_open']);
 foreach ($closed as [$method, $route]) {
     if ($method . ' ' . $route === 'POST /wc/store/v1/checkout') { continue; } // a route that guests need to buy
     check(bakata_mvp_sales_pre_dispatch(null, null, new FixtureRequest($method, $route)) instanceof WP_Error);
