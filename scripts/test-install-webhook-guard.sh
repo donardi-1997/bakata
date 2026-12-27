@@ -10,7 +10,13 @@ RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq 
 DOCKERFILE
 SRC="$(pwd)"
 TMP="$SRC/.rehearsal-guard-$$"; mkdir -p "$TMP"; trap 'rm -rf "$TMP"' EXIT
-git show "${OLD_GUARD_REF:-origin/main}:infra/nginx/prelaunch/bakata-mvp-admin-guard.php" > "$TMP/old.php"
+# The guard that runs in production today is a fixture; main no longer holds it. Both pins must match the files.
+OLD=scripts/fixtures/bakata-mvp-admin-guard.pre-webhook.php
+NEW=infra/nginx/prelaunch/bakata-mvp-admin-guard.php
+pinned() { grep -m1 "^  $1=" infra/prod4gb/install-webhook-guard.sh | cut -d= -f2; }
+[ "$(pinned OLD_SHA)" = "$(sha256sum $OLD | cut -d' ' -f1)" ] || { echo "FAIL: OLD_SHA does not match $OLD" >&2; exit 1; }
+[ "$(pinned NEW_SHA)" = "$(sha256sum $NEW | cut -d' ' -f1)" ] || { echo "FAIL: NEW_SHA does not match $NEW" >&2; exit 1; }
+cp $OLD "$TMP/old.php"
 cp infra/nginx/prelaunch/bakata-mvp-admin-guard.php "$TMP/new.php"
 docker run --rm --hostname ip-test -v "$SRC/infra/prod4gb/install-webhook-guard.sh:/work/install-webhook-guard.sh:ro" \
   -v "$TMP/old.php:/work/old.php:ro" -v "$TMP/new.php:/work/new.php:ro" -v "$SRC/scripts/test-install-webhook-guard.inner.sh:/work/inner.sh:ro" "$IMG" bash /work/inner.sh
