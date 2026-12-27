@@ -45,7 +45,13 @@ get() { curl -sS --max-time 30 -w '\n%{http_code}' --resolve bakata.store:443:12
 timer_on() { [ "$(systemctl is-enabled "$TMR" 2>/dev/null || true)" = enabled ] && [ "$(systemctl is-active "$TMR" 2>/dev/null || true)" = active ]; }
 lint() { systemd-analyze verify "$HERE/$SVC" "$HERE/$TMR" >/dev/null 2>&1; }
 
-timer_gone() { [ "$(systemctl is-enabled "$TMR" 2>/dev/null || true)" != enabled ] && [ "$(systemctl is-active "$TMR" 2>/dev/null || true)" != active ]; }
+# Stopped only when systemd POSITIVELY says so: a silent or failing systemctl proves nothing.
+timer_gone() {
+  local e a v
+  e=$(systemctl is-enabled "$TMR" 2>/dev/null || true); a=$(systemctl is-active "$TMR" 2>/dev/null || true)
+  v=$(systemctl is-active "$SVC" 2>/dev/null || true)
+  [ "$e" = disabled ] && { [ "$a" = inactive ] || [ "$a" = failed ]; } && { [ "$v" = inactive ] || [ "$v" = failed ]; }
+}
 # Removes what this run installed. Returns 1, leaving the units in place so it can be retried, if systemd would not
 # stop the timer: deleting the files of a timer that is still loaded would only hide it.
 undo() {
@@ -53,11 +59,12 @@ undo() {
   if [ "$DISABLE_TMR" = 1 ]; then
     systemctl disable --now "$TMR" >/dev/null 2>&1 || true
     systemctl stop "$SVC" >/dev/null 2>&1 || true
-    timer_gone || { echo "the timer is still enabled or active; the units were left in place, run --rollback again" >&2; return 1; }
+    timer_gone || { echo "the timer or the service is still enabled or active (or systemd did not answer); the units were left in place, run --rollback again" >&2; return 1; }
   fi
-  if [ "$RM_SVC" = 1 ]; then rm -f -- "$UNITS/$SVC"; fi
-  if [ "$RM_TMR" = 1 ]; then rm -f -- "$UNITS/$TMR"; fi
-  systemctl daemon-reload >/dev/null 2>&1 || true
+  # Called inside `||` lists, where errexit is off: every step is checked by hand.
+  if [ "$RM_SVC" = 1 ]; then rm -f -- "$UNITS/$SVC" || { echo "could not remove $SVC" >&2; return 1; }; fi
+  if [ "$RM_TMR" = 1 ]; then rm -f -- "$UNITS/$TMR" || { echo "could not remove $TMR" >&2; return 1; }; fi
+  systemctl daemon-reload >/dev/null 2>&1 || { echo "daemon-reload failed after removing the units" >&2; return 1; }
 }
 fail() { undo || true; echo "$1" >&2; exit 1; }
 on_signal() { if [ "$APPLYING" = 1 ]; then undo || true; fi; exit 130; }
@@ -101,8 +108,9 @@ lint || { echo "the units failed systemd-analyze verify; nothing changed" >&2; e
 
 RM_SVC=0; RM_TMR=0; DISABLE_TMR=0
 APPLYING=1
-if [ "$S1" = missing ]; then publish "$SVC" || fail "could not install the service unit"; RM_SVC=1; fi
-if [ "$S2" = missing ]; then publish "$TMR" || fail "could not install the timer unit"; RM_TMR=1; fi
+# The flag goes up BEFORE publishing: a signal between the rename and a later assignment would leave the unit behind.
+if [ "$S1" = missing ]; then RM_SVC=1; publish "$SVC" || fail "could not install the service unit"; fi
+if [ "$S2" = missing ]; then RM_TMR=1; publish "$TMR" || fail "could not install the timer unit"; fi
 DISABLE_TMR=1
 systemctl daemon-reload || fail "daemon-reload failed"
 systemctl enable --now "$TMR" || fail "enabling the timer failed"

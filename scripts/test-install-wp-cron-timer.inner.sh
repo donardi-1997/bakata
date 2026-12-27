@@ -22,8 +22,11 @@ case "$1" in
          if [ "${FAIL:-}" = result ]; then echo failed > $SD/result; exit 0; fi # start returned 0 but the run did not end in success
          echo success > $SD/result; exit 0 ;;
   show) cat $SD/result 2>/dev/null || echo none; exit 0 ;;
-  is-active) [ -e $SD/active ] && { echo active; exit 0; }; echo inactive; exit 3 ;;
-  is-enabled) [ -e $SD/enabled ] && { echo enabled; exit 0; }; echo disabled; exit 1 ;;
+  is-active) [ -e /rehearsal/.blind ] && exit 1   # systemd does not answer: no output at all
+             [ "$2" = bakata-wp-cron.service ] && { [ "${FAIL:-}" = svcactive ] && { echo active; exit 0; }; echo inactive; exit 3; }
+             [ -e $SD/active ] && { echo active; exit 0; }; echo inactive; exit 3 ;;
+  is-enabled) [ -e /rehearsal/.blind ] && exit 1
+              [ -e $SD/enabled ] && { echo enabled; exit 0; }; echo disabled; exit 1 ;;
 esac
 exit 0
 SH
@@ -38,6 +41,12 @@ SH
 cat > /shims/curl <<'SH'
 #!/bin/bash
 if [ "${FAIL:-}" = login ] && [ ! -e /rehearsal/.did-login ]; then touch /rehearsal/.did-login; printf 'x\n500'; else printf 'x\n200'; fi
+SH
+cat > /shims/rm <<'SH'
+#!/bin/bash
+# FAIL=rmtimer: removing the timer unit fails (read-only filesystem)
+[ "${FAIL:-}" = rmtimer ] && [[ "$*" == */bakata-wp-cron.timer* ]] && { echo "rm: cannot remove" >&2; exit 1; }
+exec /bin/rm "$@"
 SH
 cat > /shims/mv <<'SH'
 #!/bin/bash
@@ -67,6 +76,12 @@ fresh; cp /work/bakata-wp-cron.service $U/; export FAIL=login; run --apply; unse
 t '[ $RC = 1 ] && cmp -s $U/bakata-wp-cron.service /work/bakata-wp-cron.service && [ ! -e $U/bakata-wp-cron.timer ] && [ ! -e $SD/active ] && ! staged' "a failed retry keeps the unit that was already there and removes only what it installed"
 fresh; run --apply; export FAIL=disable; run --rollback; unset FAIL
 t '[ $RC = 1 ] && grep -q "still" $OUT' "rollback does not claim success when systemd could not stop the timer"
+fresh; run --apply; touch $R/.blind; run --rollback; rm -f $R/.blind
+t '[ $RC = 1 ] && [ -e $U/bakata-wp-cron.timer ]' "rollback does not trust a systemd that gives no answer: it exits 1 and keeps the units"
+fresh; run --apply; export FAIL=svcactive; run --rollback; unset FAIL
+t '[ $RC = 1 ] && grep -q "still" $OUT' "rollback does not claim success while the service is still running"
+fresh; run --apply; export FAIL=rmtimer; run --rollback; unset FAIL
+t '[ $RC != 0 ] && ! grep -q "^removed" $OUT' "rollback does not print success when a unit file could not be removed"
 fresh; run --apply; rm -f $SD/active; run --check
 t 'grep -q "installed, but the timer is not active" $OUT' "check tells apart installed-but-inactive from not installed"
 fresh; echo "# edited by hand" > $U/bakata-wp-cron.service; b=$(sha256sum $U/bakata-wp-cron.service | cut -d' ' -f1); run --apply
