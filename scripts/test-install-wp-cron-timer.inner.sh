@@ -15,7 +15,7 @@ SD=/rehearsal/sysd; mkdir -p $SD
 case "$1" in
   daemon-reload) [ "${FAIL:-}" = reload ] && exit 1; exit 0 ;;
   enable) [ "${FAIL:-}" = enable ] && exit 1; touch $SD/enabled $SD/active; exit 0 ;;
-  disable) rm -f $SD/enabled $SD/active; exit 0 ;;
+  disable) [ "${FAIL:-}" = disable ] && exit 1; rm -f $SD/enabled $SD/active; exit 0 ;;
   stop) exit 0 ;;
   start) [ "${FAIL:-}" = slow ] && sleep 4
          if [ "${FAIL:-}" = run ]; then echo failed > $SD/result; exit 1; fi
@@ -39,23 +39,36 @@ cat > /shims/curl <<'SH'
 #!/bin/bash
 if [ "${FAIL:-}" = login ] && [ ! -e /rehearsal/.did-login ]; then touch /rehearsal/.did-login; printf 'x\n500'; else printf 'x\n200'; fi
 SH
+cat > /shims/mv <<'SH'
+#!/bin/bash
+# FAIL=mvtimer: publishing the timer unit fails (full disk, read-only /etc/systemd/system)
+[ "${FAIL:-}" = mvtimer ] && [[ "${@: -1}" == */bakata-wp-cron.timer ]] && { echo "mv: cannot move" >&2; exit 1; }
+exec /bin/mv "$@"
+SH
 chmod +x /shims/*
 fresh() { rm -rf $R; mkdir -p $U $SD $R/pkg; cp /work/install-wp-cron-timer.sh /work/bakata-wp-cron.service /work/bakata-wp-cron.timer $R/pkg/; unset FAIL; }
 run() { OUT=$R/out.txt; bash $R/pkg/install-wp-cron-timer.sh "$@" >"$OUT" 2>&1; RC=$?; }
-pristine() { [ ! -e $U/bakata-wp-cron.service ] && [ ! -e $U/bakata-wp-cron.timer ] && [ ! -e $SD/enabled ] && [ ! -e $SD/active ]; }
+staged() { ls -A $U | grep -q '\.tmp'; }
+pristine() { ! staged && [ ! -e $U/bakata-wp-cron.service ] && [ ! -e $U/bakata-wp-cron.timer ] && [ ! -e $SD/enabled ] && [ ! -e $SD/active ]; }
 
 fresh; run --check; t '[ $RC = 0 ] && grep -q "not installed" $OUT && pristine' "check reports not installed and changes nothing"
 fresh; run --apply
 t '[ $RC = 0 ] && cmp -s $U/bakata-wp-cron.service /work/bakata-wp-cron.service && cmp -s $U/bakata-wp-cron.timer /work/bakata-wp-cron.timer' "apply installs both units (rc=$RC)"
 t '[ "$(stat -c %a:%u $U/bakata-wp-cron.service)" = 644:0 ] && [ -e $SD/enabled ] && [ -e $SD/active ] && [ "$(cat $SD/result)" = success ]' "units are 644 root, timer enabled and active, the service ran once and succeeded"
-t 'ls $U | grep -q "\.tmp" && false || true' "no staging file left in the units directory"
+t '! staged' "no staging file left in the units directory"
 run --apply; t '[ $RC = 0 ] && grep -q "already applied" $OUT' "second apply changes nothing"
 run --check; t 'grep -q "already applied" $OUT' "check says already applied"
-for f in lint reload enable run result login; do
+for f in lint reload enable run result login mvtimer; do
   fresh; export FAIL=$f; run --apply; rc=$RC; unset FAIL
   case $f in lint) want=5; t 'pristine' "failure at $f touches nothing";; *) want=1; t 'pristine' "failure at $f leaves no units and no timer";; esac
   t "[ $rc = $want ]" "failure at $f exits $want (rc=$rc)"
 done
+fresh; cp /work/bakata-wp-cron.service $U/; export FAIL=login; run --apply; unset FAIL
+t '[ $RC = 1 ] && cmp -s $U/bakata-wp-cron.service /work/bakata-wp-cron.service && [ ! -e $U/bakata-wp-cron.timer ] && [ ! -e $SD/active ] && ! staged' "a failed retry keeps the unit that was already there and removes only what it installed"
+fresh; run --apply; export FAIL=disable; run --rollback; unset FAIL
+t '[ $RC = 1 ] && grep -q "still" $OUT' "rollback does not claim success when systemd could not stop the timer"
+fresh; run --apply; rm -f $SD/active; run --check
+t 'grep -q "installed, but the timer is not active" $OUT' "check tells apart installed-but-inactive from not installed"
 fresh; echo "# edited by hand" > $U/bakata-wp-cron.service; b=$(sha256sum $U/bakata-wp-cron.service | cut -d' ' -f1); run --apply
 t '[ $RC = 2 ] && [ "$(sha256sum $U/bakata-wp-cron.service | cut -d" " -f1)" = "$b" ] && [ ! -e $U/bakata-wp-cron.timer ] && grep -q "different" $OUT' "a different installed unit stops the run, untouched"
 fresh; echo "# tampered" >> $R/pkg/bakata-wp-cron.timer; run --apply; t '[ $RC = 2 ] && pristine' "a package that does not match the pins is refused"

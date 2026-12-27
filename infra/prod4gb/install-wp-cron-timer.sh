@@ -37,21 +37,31 @@ unit_state() { # $1 name  $2 pin
   if [ ! -e "$UNITS/$1" ]; then echo missing; elif [ "$(sha "$UNITS/$1")" = "$2" ]; then echo same; else echo different; fi
 }
 APPLYING=0
+# What THIS run put in place, so a failed run removes only that (rollback removes both).
+RM_SVC=1; RM_TMR=1; DISABLE_TMR=1
 cleanup() { rm -f -- "$UNITS/.$SVC.tmp" "$UNITS/.$TMR.tmp"; }
 acquire_lock() { exec 9>>"$LOCK" || { echo "cannot open lock" >&2; exit 6; }; flock -n -x 9 || { echo "another operation holds the lock; aborting" >&2; exit 6; }; }
 get() { curl -sS --max-time 30 -w '\n%{http_code}' --resolve bakata.store:443:127.0.0.1 "https://bakata.store$1" 2>/dev/null || printf '\n000'; }
 timer_on() { [ "$(systemctl is-enabled "$TMR" 2>/dev/null || true)" = enabled ] && [ "$(systemctl is-active "$TMR" 2>/dev/null || true)" = active ]; }
 lint() { systemd-analyze verify "$HERE/$SVC" "$HERE/$TMR" >/dev/null 2>&1; }
 
-# Removes what this tool installs. Safe to repeat: every step tolerates a missing piece.
+timer_gone() { [ "$(systemctl is-enabled "$TMR" 2>/dev/null || true)" != enabled ] && [ "$(systemctl is-active "$TMR" 2>/dev/null || true)" != active ]; }
+# Removes what this run installed. Returns 1, leaving the units in place so it can be retried, if systemd would not
+# stop the timer: deleting the files of a timer that is still loaded would only hide it.
 undo() {
-  echo "removing the timer and the units" >&2
-  systemctl disable --now "$TMR" >/dev/null 2>&1 || true
-  systemctl stop "$SVC" >/dev/null 2>&1 || true
-  rm -f -- "$UNITS/$SVC" "$UNITS/$TMR"
+  echo "undoing what this run installed" >&2
+  if [ "$DISABLE_TMR" = 1 ]; then
+    systemctl disable --now "$TMR" >/dev/null 2>&1 || true
+    systemctl stop "$SVC" >/dev/null 2>&1 || true
+    timer_gone || { echo "the timer is still enabled or active; the units were left in place, run --rollback again" >&2; return 1; }
+  fi
+  if [ "$RM_SVC" = 1 ]; then rm -f -- "$UNITS/$SVC"; fi
+  if [ "$RM_TMR" = 1 ]; then rm -f -- "$UNITS/$TMR"; fi
   systemctl daemon-reload >/dev/null 2>&1 || true
 }
-on_signal() { [ "$APPLYING" = 1 ] && undo; exit 130; }
+fail() { undo || true; echo "$1" >&2; exit 1; }
+on_signal() { if [ "$APPLYING" = 1 ]; then undo || true; fi; exit 130; }
+publish() { install -m 644 -o root -g root -- "$HERE/$1" "$UNITS/.$1.tmp" && mv -f -- "$UNITS/.$1.tmp" "$UNITS/$1"; }
 
 if [ "$MODE" = "--check" ]; then
   echo "service unit: $(unit_state "$SVC" "$SERVICE_SHA")"
@@ -60,6 +70,8 @@ if [ "$MODE" = "--check" ]; then
     echo "state: already applied"
   elif [ "$(unit_state "$SVC" "$SERVICE_SHA")" = different ] || [ "$(unit_state "$TMR" "$TIMER_SHA")" = different ]; then
     echo "state: a unit is DIFFERENT from the pinned one; --apply would stop"
+  elif [ "$(unit_state "$SVC" "$SERVICE_SHA")$(unit_state "$TMR" "$TIMER_SHA")" = samesame ]; then
+    echo "state: installed, but the timer is not active; --apply would enable it"
   else
     echo "state: not installed; --apply would install them"
   fi
@@ -76,7 +88,8 @@ S1=$(unit_state "$SVC" "$SERVICE_SHA"); S2=$(unit_state "$TMR" "$TIMER_SHA")
 
 if [ "$MODE" = "--rollback" ]; then
   [ "$S1" != different ] && [ "$S2" != different ] || { echo "an installed unit is not the pinned version; not removing it" >&2; exit 2; }
-  undo; echo "removed: the due WP-Cron events no longer run"; exit 0
+  undo || exit 1
+  echo "removed: the due WP-Cron events no longer run"; exit 0
 fi
 
 [ -f "$HERE/$SVC" ] && [ -f "$HERE/$TMR" ] || { echo "the units are not next to this script" >&2; exit 2; }
@@ -86,19 +99,17 @@ fi
 if [ "$S1$S2" = samesame ] && timer_on; then echo "already applied; nothing to do"; exit 0; fi
 lint || { echo "the units failed systemd-analyze verify; nothing changed" >&2; exit 5; }
 
+RM_SVC=0; RM_TMR=0; DISABLE_TMR=0
 APPLYING=1
-for u in "$SVC:$SERVICE_SHA" "$TMR:$TIMER_SHA"; do
-  name=${u%%:*}
-  if [ "$(unit_state "$name" "${u##*:}")" = missing ]; then
-    install -m 644 -o root -g root -- "$HERE/$name" "$UNITS/.$name.tmp" && mv -f -- "$UNITS/.$name.tmp" "$UNITS/$name"
-  fi
-done
-systemctl daemon-reload || { undo; echo "daemon-reload failed" >&2; exit 1; }
-systemctl enable --now "$TMR" || { undo; echo "enabling the timer failed" >&2; exit 1; }
+if [ "$S1" = missing ]; then publish "$SVC" || fail "could not install the service unit"; RM_SVC=1; fi
+if [ "$S2" = missing ]; then publish "$TMR" || fail "could not install the timer unit"; RM_TMR=1; fi
+DISABLE_TMR=1
+systemctl daemon-reload || fail "daemon-reload failed"
+systemctl enable --now "$TMR" || fail "enabling the timer failed"
 # One run now: it executes the due events (including the WhatsApp worker) and must succeed.
-systemctl start "$SVC" || { undo; echo "the first run of the service failed" >&2; exit 1; }
-[ "$(systemctl show -p Result --value "$SVC")" = success ] || { undo; echo "the service did not end in success" >&2; exit 1; }
-timer_on || { undo; echo "the timer is not enabled and active" >&2; exit 1; }
-out=$(get /wp-login.php); [ "${out##*$'\n'}" = 200 ] || { undo; echo "login answered ${out##*$'\n'}" >&2; exit 1; }
+systemctl start "$SVC" || fail "the first run of the service failed"
+[ "$(systemctl show -p Result --value "$SVC")" = success ] || fail "the service did not end in success"
+timer_on || fail "the timer is not enabled and active"
+out=$(get /wp-login.php); [ "${out##*$'\n'}" = 200 ] || fail "login answered ${out##*$'\n'}"
 APPLYING=0
 echo "applied: the timer runs the due WP-Cron events every minute; the first run succeeded"
