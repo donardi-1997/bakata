@@ -47,6 +47,9 @@ mp(MetaPixel::kind(['path'=>'/cart/'] + $base) === 'sensitive', 'cart is sensiti
 mp(MetaPixel::kind(['path'=>'/cart/', 'query'=>['cancel_order'=>'true','order_id'=>'7731']] + $base) === 'sensitive', 'failed payment return is sensitive');
 mp(MetaPixel::kind(['path'=>'/shop/', 'query'=>['key'=>KEY]] + $base) === 'sensitive', 'order key in the query makes any page sensitive');
 mp(MetaPixel::kind(['path'=>'/shop/', 'query'=>['utm_source'=>'facebook','fbclid'=>'abc']] + $base) === 'open', 'campaign parameters stay open');
+foreach ([['orderby'=>'price','order'=>'desc'], ['paged'=>'2','product_cat'=>'drones','min_price'=>'1','max_price'=>'9','filter_color'=>'rojo','gclid'=>'x','ref'=>'fb','utm_campaign'=>'a']] as $q) mp(MetaPixel::kind(['path'=>'/shop/', 'query'=>$q] + $base) === 'open', 'allow-listed query: ' . json_encode($q));
+foreach ([['s'=>'privacy-sentinel@example.invalid'], ['s'=>'x','post_type'=>'product'], ['status'=>'available'], ['order'=>'wc_order_x'], ['email'=>'a@b.co'], ['phone'=>'3105550142'], ['ref'=>'a@b.co'], ['unknown'=>'1']] as $q) mp(MetaPixel::kind(['path'=>'/', 'query'=>$q] + $base) === 'sensitive', 'not on the allow-list: ' . json_encode($q));
+mp(!str_contains(MetaPixel::footer('123456789012345', ['query' => ['s' => 'privacy-sentinel@example.invalid']] + $base), 'connect.facebook.net'), 'search text never reaches the pixel');
 mp(MetaPixel::kind(['path'=>'/my-account/orders/'] + $base) === 'sensitive', 'account is sensitive');
 mp(MetaPixel::kind(['path'=>'/checkout/', 'checkout'=>true] + $base) === 'checkout', 'plain checkout');
 mp(MetaPixel::kind(['path'=>'/checkout/', 'checkout'=>true, 'query'=>['x'=>'1']] + $base) === 'sensitive', 'checkout with a query is sensitive');
@@ -56,21 +59,26 @@ mp(MetaPixel::kind(['path'=>'/checkout/order-received/7731/', 'checkout'=>true, 
 // Open pages: base code, autoConfig off before init, PageView; ViewContent on the product.
 $pid = '123456789012345';
 $home = MetaPixel::footer($pid, $base);
-mp(str_contains($home, 'connect.facebook.net/en_US/fbevents.js'), 'open page loads the pixel');
-mp(strpos($home, 'fbq("set","autoConfig",false,"123456789012345")') < strpos($home, 'fbq("init","123456789012345")'), 'autoConfig off precedes init');
-mp(str_contains($home, 'fbq("track","PageView")'), 'PageView');
-mp(!str_contains($home, 'ViewContent') && !str_contains($home, 'Purchase') && !str_contains($home, 'iframe'), 'home sends nothing else');
-mp(!str_contains($home, 'fbq("init","123456789012345",'), 'init carries no advanced matching data');
+mp(!str_contains($home, 'connect.facebook.net') && !str_contains($home, 'fbq(') && !str_contains($home, 'fbevents'), 'open page never loads fbevents in the storefront document');
+mp(str_contains($home, 'sandbox="allow-scripts"') && !str_contains($home, 'allow-same-origin') && str_contains($home, 'src="/?bakata_meta_frame=1"'), 'open page uses the clean sandboxed frame');
+$hev = events($home);
+mp($hev['pixel'] === $pid && $hev['events'] === [['name'=>'PageView']], 'home hands only a PageView to the frame');
 $product = MetaPixel::footer($pid, ['product'=>['id'=>41,'price'=>99900], 'path'=>'/product/dron/'] + $base);
-mp(str_contains($product, '"name":"ViewContent"'), 'ViewContent on the product page');
-mp(str_contains($product, '"content_ids":["41"]') && str_contains($product, '"content_type":"product"') && str_contains($product, '"value":99900') && str_contains($product, '"currency":"COP"'), 'ViewContent parameters');
-mp(!str_contains($product, 'num_items'), 'ViewContent has no num_items');
-mp(str_contains($product, 'assets/js/meta-pixel.js'), 'AddToCart listener loads on open pages');
+$pev = events($product);
+mp(array_column($pev['events'], 'name') === ['PageView', 'ViewContent'], 'PageView and ViewContent on the product page');
+mp($pev['events'][1]['params'] === ['content_ids'=>['41'],'content_type'=>'product','value'=>99900,'currency'=>'COP'], 'ViewContent parameters, no num_items');
+mp(!str_contains($product, 'connect.facebook.net') && str_contains($product, 'assets/js/meta-pixel.js') && str_contains($product, 'assets/js/meta-pixel-bridge.js'), 'bridge and AddToCart listener load, not the pixel');
 mp(str_contains($product, '"41":99900'), 'price map for AddToCart');
+// The only data that reaches the page's events block is the explicit shape: never the address, referrer or query.
+$_SERVER['REQUEST_URI'] = '/shop/?utm_source=ana%40example.invalid#frag'; $_SERVER['HTTP_REFERER'] = 'https://x.invalid/?e=3105550142';
+$noisy = MetaPixel::footer($pid, ['path'=>'/shop/', 'query'=>['utm_source'=>'3105550142-Calle-123','ref'=>'ana.perez'], 'product'=>['id'=>41,'price'=>99900]] + $base);
+foreach (['3105550142', 'Calle-123', 'ana.perez', 'frag', 'x.invalid', 'utm_source'] as $needle) mp(!str_contains($noisy, $needle), "no raw address value in the page markup: $needle");
+unset($_SERVER['HTTP_REFERER']);
 
 // Checkout: no pixel in the page; InitiateCheckout goes through the clean sandboxed frame.
 $co = MetaPixel::footer($pid, ['path'=>'/checkout/', 'checkout'=>true, 'cart'=>$cart] + $base);
 mp(!str_contains($co, 'connect.facebook.net') && !str_contains($co, 'fbq('), 'checkout page does not load the pixel');
+mp(!str_contains($co, 'PageView'), 'checkout sends no PageView');
 mp(str_contains($co, 'sandbox="allow-scripts"') && !str_contains($co, 'allow-same-origin'), 'frame is sandboxed with an opaque origin');
 mp(str_contains($co, 'referrerpolicy="no-referrer"') && str_contains($co, 'src="/?bakata_meta_frame=1"'), 'frame has a clean address and no referrer');
 $ev = events($co);
@@ -88,11 +96,8 @@ $ev = events($html);
 mp(count($ev['events']) === 1 && $ev['events'][0]['name'] === 'Purchase', 'one Purchase');
 mp($ev['events'][0]['params'] === ['content_ids'=>['41'],'content_type'=>'product','value'=>109900,'currency'=>'COP','num_items'=>1], 'Purchase parameters');
 mp(preg_match('/\A[a-f0-9]{32}\z/', $ev['events'][0]['eventID']) === 1, 'Purchase eventID');
-foreach ([KEY, 'order-received', '7731', '998877', 'payment_id', 'key='] as $secret) mp(!str_contains($html, $secret), "order page HTML never contains $secret");
-mp(MetaPixel::purchaseEventId(7731, 'test-salt') === $ev['events'][0]['eventID'], 'deterministic eventID per order');
-mp(MetaPixel::purchaseEventId(7732, 'test-salt') !== $ev['events'][0]['eventID'], 'distinct per order');
-mp(!str_contains($ev['events'][0]['eventID'], '7731'), 'eventID does not expose the order number');
-mp(MetaPixel::footer($pid, ['order'=>['sent'=>true] + $order] + $orderPage + $base) === '', 'already sent: nothing on reload');
+foreach ([KEY, 'order-received', '7731', '998877', 'payment_id', 'key=', 'ack'] as $secret) mp(!str_contains($html, $secret), "order page HTML never contains $secret");
+mp(!method_exists(MetaPixel::class, 'ackOrder') && !method_exists(MetaPixel::class, 'serveAck'), 'no acknowledgement endpoint or token');
 foreach (['pending','failed','cancelled','refunded'] as $status) mp(MetaPixel::footer($pid, ['order'=>['status'=>$status, 'method'=>'woo-mercado-pago-basic'] + $order] + $orderPage + $base) === '', "no Purchase while $status");
 mp(MetaPixel::footer($pid, ['order'=>['status'=>'processing', 'method'=>'woo-mercado-pago-basic'] + $order] + $orderPage + $base) !== '', 'paid Mercado Pago order sends');
 mp(MetaPixel::footer($pid, ['order'=>['status'=>'on-hold', 'method'=>'cod'] + $order] + $orderPage + $base) !== '', 'COD on hold sends');
@@ -108,6 +113,7 @@ mp(str_contains($frame, 'assets/js/meta-pixel-frame.js') && !str_contains($frame
 mp(!str_contains($frame, $pid), 'frame page carries no pixel id');
 $resp = MetaPixel::frameResponse(['bakata_meta_frame'=>'1'], '/', true);
 mp($resp['status'] === 200 && $resp['headers']['Cache-Control'] === 'no-store' && $resp['body'] === $frame, 'frame served when configured');
+mp(str_contains($resp['headers']['Content-Security-Policy'] ?? '', "frame-ancestors 'self'") && ($resp['headers']['X-Frame-Options'] ?? '') === 'SAMEORIGIN', 'frame cannot be embedded by foreign pages');
 mp(MetaPixel::frameResponse(['bakata_meta_frame'=>'1'], '/', false)['status'] === 404, 'frame closed with no pixel id');
 mp(MetaPixel::frameResponse(['bakata_meta_frame'=>'1', 'key'=>'x'], '/', true) === null, 'frame ignores other queries');
 mp(MetaPixel::frameResponse(['other'=>'1'], '/', true) === null, 'frame needs its own query');
@@ -121,26 +127,26 @@ mp(MetaPixel::head('', ['path'=>'/cart/'] + $base) === '', 'no pixel id: no head
 // Wiring through Runtime::render(): consent, admin, config.
 settings(); visit('/shop/', ADS);
 ob_start(); Runtime::render(); $shop = (string)ob_get_clean();
-mp(str_contains($shop, 'fbq("track","PageView")'), 'Runtime sends PageView with advertising consent');
+mp(str_contains($shop, '"name":"PageView"') && !str_contains($shop, 'connect.facebook.net'), 'Runtime hands PageView to the frame with advertising consent');
 visit('/shop/', null);
 ob_start(); Runtime::render(); $none = (string)ob_get_clean();
-mp(!str_contains($none, 'fbevents') && !str_contains($none, 'fbq(') && !str_contains($none, 'meta-pixel'), 'no consent: no pixel code');
+mp(!str_contains($none, 'fbevents') && !str_contains($none, 'bakata-meta') && !str_contains($none, 'meta-pixel'), 'no consent: no pixel code');
 visit('/shop/', ['analytics'=>true,'advertising'=>false,'clarity'=>true]);
 ob_start(); Runtime::render(); $other = (string)ob_get_clean();
-mp(!str_contains($other, 'fbevents') && !str_contains($other, 'fbq('), 'other purposes do not enable Meta');
+mp(!str_contains($other, 'fbevents') && !str_contains($other, 'bakata-meta'), 'other purposes do not enable Meta');
 visit('/shop/', ADS, true);
 ob_start(); Runtime::render(); $admin = (string)ob_get_clean();
-mp(!str_contains($admin, 'fbevents') && !str_contains($admin, 'fbq('), 'administrators excluded');
+mp(!str_contains($admin, 'fbevents') && !str_contains($admin, 'bakata-meta'), 'administrators excluded');
 settings(''); visit('/shop/', ADS);
 ob_start(); Runtime::render(); $empty = (string)ob_get_clean();
-mp(!str_contains($empty, 'fbevents') && !str_contains($empty, 'fbq(') && !str_contains($empty, 'iframe') && !str_contains($empty, 'meta-pixel'), 'empty pixel id: nothing loaded');
+mp(!str_contains($empty, 'fbevents') && !str_contains($empty, 'bakata-meta') && !str_contains($empty, 'iframe') && !str_contains($empty, 'meta-pixel'), 'empty pixel id: nothing loaded');
 mp(MetaPixel::head('', ['path'=>'/cart/'] + $base) === '' && Runtime::metaPixelId() === '', 'empty pixel id: no id for head or frame');
 settings('123456789012345', false); visit('/shop/', ADS);
 ob_start(); Runtime::render(); $off = (string)ob_get_clean();
-mp(!str_contains($off, 'fbq('), 'analytics disabled: nothing loaded');
+mp(!str_contains($off, 'bakata-meta'), 'analytics disabled: nothing loaded');
 settings(); visit('/shop/?key=' . KEY, ADS);
 ob_start(); Runtime::render(); $keyed = (string)ob_get_clean();
-mp(!str_contains($keyed, 'fbq(') && !str_contains($keyed, KEY), 'order key in the address of an open page: nothing');
+mp(!str_contains($keyed, 'bakata-meta') && !str_contains($keyed, KEY), 'order key in the address of an open page: nothing');
 // GA4, GTM and Clarity keep the path-only gate: a search with ?order=asc or ?status=available still renders them.
 $all = ['analytics'=>true,'advertising'=>true,'clarity'=>true];
 $thirdParties = static function (string $metaId): void { settings($metaId); $GLOBALS['mp_settings']['ga4_measurement_id'] = 'G-TEST'; $GLOBALS['mp_settings']['gtm_container_id'] = 'GTM-TEST'; $GLOBALS['mp_settings']['clarity_project_id'] = 'clarity-test'; };
@@ -149,12 +155,12 @@ foreach (['123456789012345', ''] as $metaId) foreach (['/shop/?order=asc', '/sho
     visit($uri, $all);
     ob_start(); Runtime::render(); $third = (string)ob_get_clean();
     mp(str_contains($third, 'googletagmanager.com/gtag/js') && str_contains($third, 'gtm.js') && str_contains($third, 'clarity.ms/tag/'), "GA4, GTM and Clarity render on $uri (meta '$metaId')");
-    mp(!str_contains($third, 'fbq('), "Meta stays off on $uri");
+    mp(str_contains($third, 'bakata-meta-events') === ($metaId !== '' && $uri === '/shop/?order=asc'), "Meta only where the address is on its allow-list: $uri");
 }
 $thirdParties('123456789012345'); visit('/shop/', $all);
 ob_start(); Runtime::render(); $plain = (string)ob_get_clean();
-mp(str_contains($plain, 'googletagmanager.com/gtag/js') && str_contains($plain, 'fbq("track","PageView")'), 'open address: all providers');
+mp(str_contains($plain, 'googletagmanager.com/gtag/js') && str_contains($plain, '"name":"PageView"'), 'open address: all providers');
 visit('/cart/?order=asc', $all);
 ob_start(); Runtime::render(); $cart = (string)ob_get_clean();
-mp(!str_contains($cart, 'googletagmanager.com') && !str_contains($cart, 'clarity.ms') && !str_contains($cart, 'fbq('), 'cart path: no provider');
+mp(!str_contains($cart, 'googletagmanager.com') && !str_contains($cart, 'clarity.ms') && !str_contains($cart, 'bakata-meta'), 'cart path: no provider');
 echo "Meta pixel: OK\n";

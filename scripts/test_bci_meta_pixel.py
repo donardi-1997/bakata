@@ -45,6 +45,8 @@ class MetaPixelContracts(unittest.TestCase):
     def test_frame_reads_no_address_and_trusts_only_its_parent(self):
         frame = (JS / "meta-pixel-frame.js").read_text(encoding="utf-8")
         code = re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", frame, flags=re.DOTALL))
+        # Its own origin and ancestor origins are read for the embedding check; never the address of the page around it.
+        code = re.sub(r"window\.location\.(?:ancestorOrigins|origin)", "", code)
         self.assertNotRegex(code, r"location|referrer|document\.cookie|localStorage")
         self.assertIn("e.source !== parent", frame)
         self.assertIn("autoConfig", frame)
@@ -52,7 +54,10 @@ class MetaPixelContracts(unittest.TestCase):
 
     def test_only_the_two_conversion_events_cross_the_frame(self):
         frame = (JS / "meta-pixel-frame.js").read_text(encoding="utf-8")
-        self.assertIn("ev.name === 'InitiateCheckout' || ev.name === 'Purchase'", frame)
+        # One explicit shape per event name; fbevents never runs in the storefront document.
+        self.assertIn("var SHAPE = { PageView: 0, ViewContent: 1, AddToCart: 1, InitiateCheckout: 2, Purchase: 2 }", frame)
+        self.assertNotIn("fbq(", (JS / "meta-pixel.js").read_text(encoding="utf-8"))
+        self.assertNotIn("connect.facebook.net", (JS / "meta-pixel.js").read_text(encoding="utf-8") + (JS / "meta-pixel-bridge.js").read_text(encoding="utf-8"))
 
     def test_meta_identifiers_cross_only_validated_and_only_into_a_memory_jar(self):
         bridge = (JS / "meta-pixel-bridge.js").read_text(encoding="utf-8")
@@ -64,9 +69,19 @@ class MetaPixelContracts(unittest.TestCase):
             self.assertRegex(code, r"FBC = /\^fb")
         # The jar is defined before fbevents is loaded, and nothing from the frame touches the real cookie store.
         self.assertIn("Object.defineProperty(document, 'cookie'", frame)
-        self.assertLess(frame.index("Object.defineProperty(document, 'cookie'"), frame.index("load();"))
+        self.assertLess(frame.index("Object.defineProperty(document, 'cookie'"), frame.index("load(function"))
         # The bridge reads the two Meta cookies by name only: never the whole cookie string into the message.
         self.assertNotRegex(bridge, r"ids\s*[:=]\s*document\.cookie")
+
+    def test_frame_refuses_foreign_ancestors_and_delivery_is_confirmed(self):
+        frame = (JS / "meta-pixel-frame.js").read_text(encoding="utf-8")
+        bridge = (JS / "meta-pixel-bridge.js").read_text(encoding="utf-8")
+        self.assertIn("ancestorOrigins", frame)
+        self.assertIn("bakata: 'meta-sent'", frame)
+        self.assertNotIn("ack", bridge.replace("backend", ""))  # no acknowledgement endpoint or token
+        self.assertNotRegex(bridge, r"fetch\(|XMLHttpRequest|sendBeacon")  # the page makes no request for Meta
+        self.assertNotRegex(bridge, r"events: data\.events")
+        self.assertNotRegex(bridge, r"location\.|document\.referrer")  # no address or referrer in what it sends
 
     def test_syntax(self):
         node = shutil.which("node")

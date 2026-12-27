@@ -4,9 +4,9 @@
 //
 //   BAKATA_QA_BASE_URL=http://localhost:<port>/ BAKATA_META_SCENARIO=<name> node qa/meta-pixel.mjs
 //
-// Scenarios: variation, variation-ajax, variation-unknown (classic variable product, variation price differs from the parent), badfbc (malformed Meta cookies), blocks (Store API add-to-cart answered locally), nocons (no choice made), reject, buy (consent, product, cart, checkout, COD order, reload, back/forward),
+// Scenarios: leak (PII-like values under recognized parameters and a fragment), foreignframe (frame cannot be embedded by another origin), openquery (search/unknown parameters keep the pixel off), variation, variation-ajax, variation-unknown (classic variable product, variation price differs from the parent), badfbc (malformed Meta cookies), blocks (Store API add-to-cart answered locally), nocons (no choice made), reject, buy (consent, product, cart, checkout, COD order, reload, back/forward),
 // failed (failed-payment return to the cart, then a pending Mercado Pago order page), paid (the same order once paid),
-// paid-again (the paid order page opened once more: nothing), admin (administrator session), empty (no pixel ID configured).
+// paid-again (the paid order page in another browser: same stable eventID again), admin (administrator session), empty (no pixel ID configured).
 // Env: BAKATA_META_PIXEL (expected id), BAKATA_META_PRODUCT (path), BAKATA_META_PRODUCT_ID, BAKATA_META_PRICE,
 // BAKATA_META_ORDER_ID and BAKATA_META_ORDER_KEY (failed, paid), BAKATA_META_ADMIN_USER and BAKATA_META_ADMIN_PASSWORD.
 import assert from 'node:assert/strict';
@@ -70,21 +70,26 @@ const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA
 const requests = [];
 const spied = new Map();
 const leaks = [];
+const expectLater = [];
+const messages = []; // every postMessage any frame receives (parent to frame and frame to parent)
+const acks = []; // same-site delivery confirmations (GET /?bakata_meta_ack=...)
 let step = 'start';
 const browser = await chromium.launch({ args: ['--host-resolver-rules=MAP shop.test 127.0.0.1'] });
 const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'es-CO' });
 // Every read of the referrer, parent, cookies or storage inside any frame is counted (what the real script tries).
 await context.addInitScript(() => {
+  window.addEventListener('message', (e) => { try { console.debug('__msg ' + JSON.stringify(e.data)); } catch (x) {} }, true);
   const note = (what) => console.debug('__spy ' + what + ' @ ' + location.href);
   try { const d = Object.getOwnPropertyDescriptor(Document.prototype, 'referrer'); Object.defineProperty(Document.prototype, 'referrer', { configurable: true, get() { note('document.referrer'); return d.get.call(this); } }); } catch (e) {}
   try { const d = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie'); Object.defineProperty(Document.prototype, 'cookie', { configurable: true, get() { note('document.cookie get'); return d.get.call(this); }, set(v) { note('document.cookie set'); return d.set.call(this, v); } }); } catch (e) {}
   try { const d = Object.getOwnPropertyDescriptor(Window.prototype, 'localStorage') || Object.getOwnPropertyDescriptor(window, 'localStorage'); if (d && d.get) Object.defineProperty(window, 'localStorage', { configurable: true, get() { note('localStorage'); return d.get.call(this); } }); } catch (e) {}
   try { const d = Object.getOwnPropertyDescriptor(window, 'parent'); let own = d; if (!own || own.configurable) Object.defineProperty(window, 'parent', { configurable: true, get() { note('window.parent'); return d && d.get ? d.get.call(this) : window.top === window ? window : (d ? d.value : undefined); } }); } catch (e) {}
 });
-context.on('console', (m) => { if (m.text().startsWith('__spy ')) spied.set(m.text(), (spied.get(m.text()) || 0) + 1); });
+context.on('console', (m) => { if (m.text().startsWith('__msg ')) messages.push({ step, text: m.text().slice(6), frame: m.location().url });
+  if (m.text().startsWith('__spy ')) spied.set(m.text(), (spied.get(m.text()) || 0) + 1); });
 await context.route('**/*', (route) => {
   const url = new URL(route.request().url());
-  if (LOCAL.includes(url.hostname)) return route.continue();
+  if (LOCAL.includes(url.hostname)) { if (url.search.includes('bakata_meta_ack')) acks.push({ step, url: url.href }); return route.continue(); }
   leaks.push({ step, url: url.href });
   return route.abort();
 });
@@ -157,6 +162,7 @@ switch (scenario) {
     step = 'reload order page'; await page.reload(); await settle();
     break;
   case 'buy':
+    if (landing && !REAL) await context.addCookies([{ name: '_fbp', value: 'fb.1.1798380000000.1234567890', url: base.href }, { name: '_fbc', value: 'fb.1.1798380000000.IwAR0testclickid123', url: base.href }]);
     await visit('home', '/' + landing);
     await accept();
     await shopping();
@@ -248,7 +254,38 @@ switch (scenario) {
     await shopping();
     await fillAndPlace(); orderUrl = page.url();
     await page.unroute(/bakata_meta_frame/);
-    step = 'reload order page with the frame reachable again'; await page.reload(); await settle(2000);
+    step = 'reload order page with the frame reachable again'; await page.reload(); await settle(2500);
+    step = 'second reload'; await page.reload(); await settle(1500);
+    break;
+  }
+  case 'foreignframe': {
+    // A page of another origin must not be able to embed the frame; a page of this site (every other scenario) can.
+    await visit('home', '/');
+    const other = base.hostname === 'shop.test' ? 'http://localhost:' + base.port + '/' : 'http://shop.test:' + base.port + '/';
+    const head = await context.request.get(other + '?bakata_meta_frame=1');
+    console.log(`frame response headers: CSP=${head.headers()['content-security-policy']} XFO=${head.headers()['x-frame-options']}`);
+    step = 'foreign page embeds the frame';
+    await page.evaluate((src) => { const f = document.createElement('iframe'); f.name = 'foreign'; f.src = src; document.body.appendChild(f); }, other + '?bakata_meta_frame=1');
+    await settle(2500);
+    const foreign = page.frames().find((f) => f.name() === 'foreign');
+    console.log('foreign embedding ends at: ' + (foreign ? foreign.url() : '(no frame)'));
+    expectLater.push([foreign && /^chrome-error:/.test(foreign.url()) && /frame-ancestors 'self'/.test(head.headers()['content-security-policy'] || '') && head.headers()['x-frame-options'] === 'SAMEORIGIN', 'foreign page cannot embed the frame (CSP frame-ancestors and X-Frame-Options)']);
+    break;
+  }
+  case 'leak': {
+    // Fake PII-like values under recognized parameter names and in the fragment, then a same-site click (referrer).
+    await context.addCookies([consentCookie({ analytics: true, advertising: true, clarity: true })]);
+    await visit('campaign page with PII-like values', '/shop/?utm_source=ana.perez3105550142&ref=Calle-123-Apto-801&utm_campaign=3105550142&orderby=price#fragment-privacy-sentinel');
+    step = 'same-site click from that page'; await Promise.all([page.waitForNavigation(), page.evaluate(() => [...document.querySelectorAll('a[href]')].find((a) => new URL(a.href).origin === location.origin && new URL(a.href).pathname !== location.pathname).click())]); await settle();
+    break;
+  }
+  case 'openquery': {
+    // Raw address of open pages: search text and unknown parameters keep the pixel off; campaign ones stay.
+    await context.addCookies([consentCookie({ analytics: true, advertising: true, clarity: true })]);
+    await visit('search with text', '/?s=privacy-sentinel%40example.invalid');
+    await visit('product search', '/shop/?s=x&post_type=product');
+    await visit('unknown parameter', '/shop/?status=available');
+    await visit('campaign and sorting parameters', '/shop/?utm_source=facebook&fbclid=IwAR0testclickid123&orderby=price&order=desc');
     break;
   }
   case 'admin': {
@@ -295,6 +332,7 @@ for (const b of beacons) {
   const cd = [...u.searchParams].filter(([k]) => k.startsWith('cd[')).map(([k, v]) => `${k.slice(3, -1)}=${v}`).join(' ');
   if (cd) console.log('    ' + cd);
 }
+console.log('delivery confirmations to the shop: ' + acks.length);
 console.log('first-party Meta cookies in the browser at the end: ' + (fbCookies.join(' ; ') || '(none)'));
 console.log('reads attempted inside frames (referrer, parent, cookies, storage):');
 for (const [k, n] of spied) console.log(`    ${n}x ${k.slice(6)}`);
@@ -304,6 +342,7 @@ for (const l of leaks) console.log(`[${l.step}] ABORTED non-local ${l.url}`);
 
 const events = beacons.filter((b) => /^\/tr\/?$/.test(P(b).pathname)).map((b) => P(b).searchParams.get('ev'));
 const failures = [];
+for (const [ok, label] of expectLater) if (!ok) failures.push(label);
 const expect = (ok, label) => { if (!ok) failures.push(label); };
 expect(leaks.every((l) => !/facebook|fbcdn|instagram|meta\.com/.test(l.url)), 'no request to any Meta host other than the two answered locally');
 // Nothing identifying in any Meta request, in any parameter.
@@ -324,8 +363,21 @@ const withParams = (ev) => beacons.filter((b) => P(b).searchParams.get('ev') ===
 const unq = (v) => (typeof v === 'string' ? v.replace(/^"|"$/g, '') : v);
 const cdOf = (p) => ({ ids: p['cd[content_ids]'], type: unq(p['cd[content_type]']), value: p['cd[value]'], cur: unq(p['cd[currency]']), n: p['cd[num_items]'] });
 const wantContent = (p, n) => { const c = cdOf(p); return c.ids === JSON.stringify([productId]) && c.type === 'product' && c.value === String(price * (n === 0 ? 1 : 1)) && c.cur === 'COP'; };
+// Whatever the scenario: every Meta event comes from the clean frame, and no sentinel is anywhere Meta or a frame can see it.
+const SENTINELS = ['ana.perez', '3105550142', 'Calle-123', 'privacy-sentinel', 'fragment', 'comprador.prueba', 'Rosalba', 'wc_order_', 'order-received'];
+const frameAddress = at('/?bakata_meta_frame=1');
+for (const b of beacons) {
+  const u = P(b);
+  expect(u.searchParams.get('dl') === frameAddress && u.searchParams.get('rl') === '' && u.searchParams.get('if') === 'true' && b.frame === frameAddress, `every Meta event comes from the clean frame (${u.searchParams.get('ev')} dl=${u.searchParams.get('dl')} rl=${u.searchParams.get('rl')})`);
+  const everything = decodeURIComponent(b.url.replace(/\+/g, ' ')) + (b.postData || '') + JSON.stringify(b.referer);
+  for (const needle of SENTINELS) expect(!everything.includes(needle), `no "${needle}" in a Meta request, header or payload`);
+}
+for (const m of messages) for (const needle of SENTINELS.slice(0, 5)) expect(!m.text.includes(needle), `no "${needle}" in a frame message`);
+for (const m of messages) expect(!/https?:|\/\?|#/.test(m.text.replace(/"pixel":"[^"]*"/, '')), 'frame messages carry no address: ' + m.text.slice(0, 80));
+expect(acks.length === 0, 'no acknowledgement request to the shop');
+console.log(`frame messages seen: ${messages.length}`);
 switch (scenario) {
-  case 'nocons': case 'reject': case 'admin': case 'empty': case 'paid-again':
+  case 'nocons': case 'reject': case 'admin': case 'empty':
     expect(requests.length === 0, 'nothing reaches or is requested from Meta'); break;
   case 'buy': {
     expect(events.join(',') === 'PageView,PageView,ViewContent,PageView,ViewContent,AddToCart,InitiateCheckout,Purchase,PageView', 'exact event sequence: ' + events.join(','));
@@ -335,12 +387,8 @@ switch (scenario) {
     expect(ic && wantContent(ic) && ic['cd[num_items]'] === '1' && /^[a-f0-9]{32}$/.test(ic.eid || ''), 'InitiateCheckout parameters and event id');
     expect(purchases.length === 1 && wantContent(purchases[0]) && purchases[0]['cd[num_items]'] === '1' && /^[a-f0-9]{32}$/.test(purchases[0].eid || ''), 'exactly one Purchase with event id');
     if (landing && !REAL) {
-      const fbc = fbCookies.find((c) => c.startsWith('_fbc=')), fbp = fbCookies.find((c) => c.startsWith('_fbp='));
-      expect(Boolean(fbc) && Boolean(fbp), 'the pixel wrote _fbp and _fbc on the landing page');
-      for (const ev of ['InitiateCheckout', 'Purchase']) for (const p of withParams(ev)) {
-        expect(fbc && p.fbc === decodeURIComponent(fbc.slice(5)), `${ev} carries the page's _fbc (${p.fbc})`);
-        expect(fbp && p.fbp === decodeURIComponent(fbp.slice(5)), `${ev} carries the page's _fbp (${p.fbp})`);
-      }
+      // Meta cookies that already existed (from a Meta pixel elsewhere) are the only attribution: validated, then into the frame jar.
+      for (const p of beacons.map((x) => Object.fromEntries([...P(x).searchParams]))) expect(p.fbc === 'fb.1.1798380000000.IwAR0testclickid123' && p.fbp === 'fb.1.1798380000000.1234567890', `event carries the validated Meta cookies (${p.ev})`);
     }
     for (const ev of ['InitiateCheckout', 'Purchase']) for (const p of withParams(ev)) {
       expect(p.dl === at('/?bakata_meta_frame=1') && p.rl === '' && (REAL || (p.tl === 'unreadable' && p.pl === 'unreadable')) && p.if === 'true', `${ev} comes from the clean frame address with no referrer and no view of the page around it`);
@@ -374,7 +422,19 @@ switch (scenario) {
   }
   case 'blockedframe':
     console.log('blocked frame requests: ' + requests.filter((r) => r.kind === 'blocked-frame').length);
-    expect(!events.includes('InitiateCheckout') && !events.includes('Purchase'), 'documented loss: with the frame blocked at render the server mark is spent and no conversion is sent later: ' + events.join(','));
+    expect(withParams('Purchase').length === 1, 'Purchase is sent once after the frame becomes reachable');
+    expect(withParams('Purchase').every((p) => /^[a-f0-9]{32}$/.test(p.eid || '')), 'stable opaque eventID');
+    break;
+  case 'leak':
+    expect(events.join(',') === 'PageView,PageView', 'public events still sent: ' + events.join(','));
+    break;
+  case 'openquery':
+    expect(events.join(',') === 'PageView', 'only the campaign address sends: ' + events.join(','));
+    expect(beacons.every((b) => !/privacy-sentinel|status=|post_type/.test(decodeURIComponent(b.url))), 'search text and unknown parameters never reach Meta');
+    expect(beacons.every((b) => !/IwAR0testclickid123/.test(decodeURIComponent(b.url))), 'fbclid is not forwarded raw: click attribution needs the validated Meta cookies');
+    break;
+  case 'foreignframe':
+    expect(requests.length === 0, 'nothing sent to Meta: ' + requests.length);
     break;
   case 'failed':
     expect(!events.includes('Purchase') && !events.includes('InitiateCheckout'), 'failed return and pending order: no conversion events');
@@ -382,7 +442,10 @@ switch (scenario) {
     break;
   case 'paid':
   case 'paid-again': {
+    // paid-again is another browser: no local marker, so the same stable eventID is sent again (Meta may or may not dedupe it).
     const purchases = withParams('Purchase');
+    if (process.env.BAKATA_META_PREV_EID) expect(purchases[0] && purchases[0].eid === process.env.BAKATA_META_PREV_EID, 'same stable eventID as the first browser');
+    console.log('Purchase eventID: ' + (purchases[0] && purchases[0].eid));
     expect(events.join(',') === 'Purchase' && purchases.length === 1 && wantContent(purchases[0]) && /^[a-f0-9]{32}$/.test(purchases[0].eid || ''), 'exactly one Purchase for the paid Mercado Pago order: ' + events.join(','));
     break;
   }

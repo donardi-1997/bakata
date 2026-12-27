@@ -1,7 +1,7 @@
 /*
  * AddToCart for the Meta Pixel on open pages (shop, product). Reads the Store API answer (blocks), the classic
  * added_to_cart event, or the product form that posts and comes back to the same page with the success notice; sends
- * only product id, value and currency. Never runs on cart, checkout or order pages.
+ * only product id, value and currency, through the bridge to the isolated frame. Never runs on cart, checkout or order pages.
  */
 (function () {
   'use strict';
@@ -12,11 +12,11 @@
 
   function track(id, value) {
     id = String(id);
-    if (!/^[0-9]{1,12}$/.test(id) || typeof window.fbq !== 'function' || !(value >= 0)) return;
+    if (!/^[0-9]{1,12}$/.test(id) || !window.bakataMetaBridge || !(value >= 0)) return;
     var now = Date.now();
     if (last.id === id && now - last.at < 1500) return;
     last = { id: id, at: now };
-    window.fbq('track', 'AddToCart', { content_ids: [id], content_type: 'product', value: Math.round(value), currency: 'COP' });
+    window.bakataMetaBridge.send({ name: 'AddToCart', params: { content_ids: [id], content_type: 'product', value: Math.round(value), currency: 'COP' } });
   }
 
   function fromCart(cart, id, qty) {

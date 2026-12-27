@@ -6,20 +6,20 @@ namespace Bakata\Core\Analytics;
 /**
  * Meta Pixel, browser side only.
  *
- * fbevents sends document.location (and document.referrer) by itself, and the order page address carries the order
- * key. So the pixel never runs in the cart, checkout or order pages. InitiateCheckout and Purchase are handed, as plain
- * data, to a hidden sandboxed iframe whose address is the clean "/?bakata_meta_frame=1": its origin is opaque, so it
- * cannot read the page around it, it has no referrer, and it is the only place fbevents runs for those two events.
+ * fbevents sends document.location (and document.referrer) by itself, and storefront addresses carry order keys, search
+ * text and whatever a campaign link or a visitor put in them. So fbevents never runs in a storefront document. Every Meta
+ * event (PageView, ViewContent, AddToCart, InitiateCheckout, Purchase) is handed, as an explicitly shaped payload, to a
+ * hidden sandboxed iframe whose address is the clean "/?bakata_meta_frame=1": its origin is opaque, so it cannot read the
+ * page around it, it has no referrer, and it is the only place fbevents runs. Meta therefore never receives a storefront
+ * address, referrer or fragment.
  */
 final class MetaPixel
 {
     public const FRAME_QUERY = 'bakata_meta_frame';
     private const FRESH_SECONDS = 86400;
-    private const SENT_META = '_bakata_meta_purchase_sent';
     private const SENSITIVE_PATHS = ['/checkout', '/cart', '/my-account', '/account', 'order-received', 'payment'];
-    private const SENSITIVE_QUERY = ['key', 'order', 'order_id', 'order-pay', 'order-received', 'pay_for_order', 'cancel_order',
-        '_wpnonce', 'payment_id', 'collection_id', 'collection_status', 'status', 'external_reference', 'payment_type',
-        'merchant_order_id', 'preference_id', 'site_id', 'processing_mode', 'merchant_account_id', 'email', 'billing_email'];
+    /** An open page may carry only these query names: the pixel sends the raw address, and search text or ids are not for Meta. */
+    private const ALLOWED_QUERY = '/\A(?:utm_[a-z0-9_]{1,40}|fbclid|gclid|ref|page|paged|orderby|product_cat|min_price|max_price|filter_[a-z0-9_-]{1,40}|add-to-cart)\z/';
     private const JSON_FLAGS = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES;
 
     public static function register(): void
@@ -38,12 +38,21 @@ final class MetaPixel
         if (!empty($ctx['order_received']) || str_contains($path, 'order-received')) return 'order';
         if (!empty($ctx['checkout']) && empty($ctx['endpoint']) && $query === []) return 'checkout';
         foreach (self::SENSITIVE_PATHS as $needle) if (str_contains($path, $needle)) return 'sensitive';
-        return array_intersect($query, self::SENSITIVE_QUERY) !== [] ? 'sensitive' : 'open';
+        return self::allowedQuery((array)($ctx['query'] ?? [])) ? 'open' : 'sensitive';
+    }
+
+    private static function allowedQuery(array $query): bool
+    {
+        foreach ($query as $name => $value) {
+            $name = strtolower((string)$name); $text = is_array($value) ? (string)json_encode($value) : (string)$value;
+            $ok = preg_match(self::ALLOWED_QUERY, $name) === 1 || ($name === 'order' && in_array(strtolower($text), ['asc', 'desc'], true));
+            if (!$ok || str_contains($text, '@') || strlen($text) > 300) return false;
+        }
+        return true;
     }
 
     public static function purchaseEligible(array $order, int $now): bool
     {
-        if (!empty($order['sent'])) return false;
         $status = (string)($order['status'] ?? ''); $method = (string)($order['method'] ?? '');
         $paid = in_array($status, ['processing', 'completed'], true) || ($status === 'on-hold' && $method === 'cod');
         $created = (int)($order['created'] ?? 0);
@@ -95,35 +104,33 @@ final class MetaPixel
         return $url . '?ver=' . (is_file($path) ? (string)filemtime($path) : '1');
     }
 
-    /** What goes in the footer once consent, configuration and exclusions have allowed the pixel. */
+    /** What goes in the footer once consent, configuration and exclusions have allowed the pixel. Never fbevents itself. */
     public static function footer(string $pixel, array $ctx): string
     {
         $pixel = self::id($pixel);
         if ($pixel === '') return '';
         $kind = self::kind($ctx);
-        if ($kind === 'checkout' || $kind === 'order') {
-            $events = self::frameEvents($kind, $ctx);
-            if ($events === []) return '';
-            $json = (string)json_encode(['pixel' => $pixel, 'events' => $events], self::JSON_FLAGS);
-            return '<script type="application/json" id="bakata-meta-events">' . $json . '</script>'
-                . '<script src="' . esc_attr(self::asset('meta-pixel-bridge.js')) . '"></script>'
-                . '<iframe id="bakata-meta-frame" src="/?' . self::FRAME_QUERY . '=1" sandbox="allow-scripts" referrerpolicy="no-referrer" title="" tabindex="-1" aria-hidden="true" hidden style="display:none"></iframe>';
-        }
-        if ($kind !== 'open') return '';
         $events = [];
-        if (is_array($ctx['product'] ?? null)) {
-            $events[] = ['name' => 'ViewContent', 'params' => self::content([(int)$ctx['product']['id']], (int)$ctx['product']['price'], null)];
-        }
         $prices = [];
-        foreach ((array)($ctx['prices'] ?? []) as $id => $price) $prices[(string)(int)$id] = (int)$price;
-        if (is_array($ctx['product'] ?? null)) $prices[(string)(int)$ctx['product']['id']] = (int)$ctx['product']['price'];
-        $esc = esc_js($pixel);
-        $js = 'try{var r=document.referrer;if(r){var u=new URL(r);if(u.origin===location.origin&&(u.pathname+u.search)!=="/"){Object.defineProperty(document,"referrer",{configurable:true,get:function(){return u.origin+"/"}})}}}catch(e){}'
-            . '!function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?n.callMethod.apply(n,arguments):n.queue.push(arguments)};if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version="2.0";n.queue=[];t=b.createElement(e);t.async=!0;t.src=v;t.dataset.bakataProvider="meta";s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}(window,document,"script","https://connect.facebook.net/en_US/fbevents.js");'
-            . 'fbq("set","autoConfig",false,"' . $esc . '");fbq("init","' . $esc . '");fbq("track","PageView");';
-        if ($events !== []) $js .= '(' . json_encode($events, self::JSON_FLAGS) . ').forEach(function(e){fbq("track",e.name,e.params)});';
-        return '<script>' . $js . 'window.bakataMetaPixel={prices:' . ($prices === [] ? '{}' : json_encode($prices, self::JSON_FLAGS)) . '};</script>'
-            . '<script async src="' . esc_attr(self::asset('meta-pixel.js')) . '"></script>';
+        if ($kind === 'open') {
+            $events[] = ['name' => 'PageView'];
+            if (is_array($ctx['product'] ?? null)) {
+                $events[] = ['name' => 'ViewContent', 'params' => self::content([(int)$ctx['product']['id']], (int)$ctx['product']['price'], null)];
+                $prices[(string)(int)$ctx['product']['id']] = (int)$ctx['product']['price'];
+            }
+            foreach ((array)($ctx['prices'] ?? []) as $id => $price) $prices[(string)(int)$id] = (int)$price;
+        } elseif ($kind === 'checkout' || $kind === 'order') {
+            $events = self::frameEvents($kind, $ctx);
+        }
+        if ($events === []) return '';
+        $json = (string)json_encode(['pixel' => $pixel, 'events' => $events], self::JSON_FLAGS);
+        $out = '<script type="application/json" id="bakata-meta-events">' . $json . '</script>';
+        if ($kind === 'open') {
+            $out .= '<script>window.bakataMetaPixel={prices:' . ($prices === [] ? '{}' : json_encode($prices, self::JSON_FLAGS)) . '};</script>';
+        }
+        $out .= '<script src="' . esc_attr(self::asset('meta-pixel-bridge.js')) . '"></script>'
+            . '<iframe id="bakata-meta-frame" src="/?' . self::FRAME_QUERY . '=1" sandbox="allow-scripts" referrerpolicy="no-referrer" title="" tabindex="-1" aria-hidden="true" hidden style="display:none"></iframe>';
+        return $kind === 'open' ? $out . '<script async src="' . esc_attr(self::asset('meta-pixel.js')) . '"></script>' : $out;
     }
 
     /** Sensitive pages never hand their address to the next page, whether or not the visitor has accepted yet. */
@@ -145,7 +152,8 @@ final class MetaPixel
         if ($query !== [self::FRAME_QUERY => '1'] || $path !== '/') return null;
         if (!$configured) return ['status' => 404, 'headers' => ['Cache-Control' => 'no-store'], 'body' => ''];
         return ['status' => 200, 'headers' => ['Content-Type' => 'text/html; charset=utf-8', 'Cache-Control' => 'no-store',
-            'Referrer-Policy' => 'no-referrer', 'X-Robots-Tag' => 'noindex, nofollow'], 'body' => self::frameHtml()];
+            'Referrer-Policy' => 'no-referrer', 'X-Robots-Tag' => 'noindex, nofollow',
+            'Content-Security-Policy' => "frame-ancestors 'self'", 'X-Frame-Options' => 'SAMEORIGIN'], 'body' => self::frameHtml()];
     }
 
     // ---- WordPress glue -----------------------------------------------------------------------------------------
@@ -171,17 +179,7 @@ final class MetaPixel
     {
         $ctx = self::context(true);
         $html = self::footer($pixel, $ctx);
-        if ($html === '') return;
-        if (self::kind($ctx) === 'order' && is_array($ctx['order'] ?? null)) self::markPurchaseSent((int)$ctx['order']['id']);
-        echo $html;
-    }
-
-    private static function markPurchaseSent(int $orderId): void
-    {
-        $order = function_exists('wc_get_order') ? wc_get_order($orderId) : null;
-        if (!$order) return;
-        $order->update_meta_data(self::SENT_META, (string)time());
-        $order->save_meta_data();
+        if ($html !== '') echo $html;
     }
 
     private static function price(mixed $product): int
@@ -229,7 +227,7 @@ final class MetaPixel
                 $created = $order->get_date_created();
                 $ctx['order'] = ['id' => (int)$order->get_id(), 'ids' => array_map('strval', array_keys($ids)), 'value' => (int)round((float)$order->get_total()),
                     'count' => $count, 'status' => (string)$order->get_status(), 'method' => (string)$order->get_payment_method(),
-                    'created' => $created ? (int)$created->getTimestamp() : 0, 'sent' => (string)$order->get_meta(self::SENT_META) !== ''];
+                    'created' => $created ? (int)$created->getTimestamp() : 0];
             }
         }
         return $ctx;
