@@ -251,7 +251,20 @@ def merge_json(co: dict, es: dict, overrides: dict) -> dict:
     return out
 
 
-def build(co_zip: Path, es_zip: Path, destination: Path, woocommerce_dir: Path | None = None) -> dict:
+def checked_version(version: str, woocommerce_dir: Path | None) -> str:
+    """The loader only uses a bundle stamped with the exact running version, so a wrong stamp turns it off."""
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise ValueError(f"WooCommerce version must look like 11.3.1, not {version!r}")
+    if woocommerce_dir is not None:
+        main_file = woocommerce_dir / "woocommerce.php"
+        header = re.search(r"^[ \t/*#@]*Version:\s*(\S+)", main_file.read_text("utf-8"), re.M) if main_file.is_file() else None
+        if header is None or header.group(1) != version:
+            raise ValueError(f"{woocommerce_dir} is not WooCommerce {version}")
+    return version
+
+
+def build(co_zip: Path, es_zip: Path, destination: Path, version: str, woocommerce_dir: Path | None = None) -> dict:
+    checked_version(version, woocommerce_dir)
     co_archive, es_archive = zipfile.ZipFile(co_zip), zipfile.ZipFile(es_zip)
     overrides_path = destination / OVERRIDES
     overrides_doc = json.loads(overrides_path.read_text("utf-8"))
@@ -262,7 +275,7 @@ def build(co_zip: Path, es_zip: Path, destination: Path, woocommerce_dir: Path |
     co_head = co_archive.read(f"woocommerce-{LOCALE}.po").decode("utf-8")[:2000]
     revision = re.search(r"PO-Revision-Date: ([^\\]+)", co_head).group(1)
     meta = {"x-generator": "bakata-core/woocommerce-l10n", "translation-revision-date": revision,
-            "plural-forms": "nplurals=2; plural=n != 1;", "project-id-version": "Plugins - WooCommerce 11.3.1 (Bakata bundle)",
+            "plural-forms": "nplurals=2; plural=n != 1;", "project-id-version": f"Plugins - WooCommerce {version} (Bakata bundle)",
             "language": LOCALE}
     headers = {"Project-Id-Version": meta["project-id-version"], "PO-Revision-Date": revision,
                "MIME-Version": "1.0", "Content-Type": "text/plain; charset=UTF-8",
@@ -295,8 +308,8 @@ def build(co_zip: Path, es_zip: Path, destination: Path, woocommerce_dir: Path |
         (destination / f"woocommerce-{LOCALE}-{digest}.json").write_bytes(
             (json.dumps(document, ensure_ascii=False, separators=(",", ":")) + "\n").encode())
         json_count += 1
-    manifest = {"schema": SCHEMA, "locale": LOCALE, "woocommerce_version": "11.3.1",
-                "source": "WordPress.org translate: WooCommerce 11.3.1 es_CO (revision %s), gaps from es_ES, then bakata-overrides.json" % revision,
+    manifest = {"schema": SCHEMA, "locale": LOCALE, "woocommerce_version": version,
+                "source": "WordPress.org translate: WooCommerce %s es_CO (revision %s), gaps from es_ES, then bakata-overrides.json" % (version, revision),
                 "messages": len(messages), "stats": stats, "block_files": json_count,
                 "scripts": {d: paths[d] for d in sorted(chosen)}}
     manifest_path.write_text(json.dumps(manifest, indent=1, sort_keys=True, ensure_ascii=False) + "\n", "utf-8", newline="\n")
@@ -424,9 +437,45 @@ class StoreLanguageBundleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             target = Path(scratch) / "woocommerce"
             shutil.copytree(BUNDLE, target, ignore=shutil.ignore_patterns(f"woocommerce-{LOCALE}*"))
-            build(Path(packs) / "woo-es_CO.zip", Path(packs) / "woo-es_ES.zip", target)
+            build(Path(packs) / "woo-es_CO.zip", Path(packs) / "woo-es_ES.zip", target, "11.3.1")
             for path in bundle_files():
                 self.assertEqual((target / path.name).read_bytes(), path.read_bytes(), path.name)
+
+    def test_a_rebuild_is_stamped_with_the_version_it_was_asked_for(self):
+        head = 'msgid ""\nmsgstr ""\n"PO-Revision-Date: 2027-01-01 00:00:00+0000\\n"\n\n'
+        po = head + '#: templates/cart/cart.php:1\nmsgid "Cart totals"\nmsgstr "Total del carrito"\n'
+        with tempfile.TemporaryDirectory() as scratch:
+            target = Path(scratch) / "woocommerce"
+            shutil.copytree(BUNDLE, target, ignore=shutil.ignore_patterns(f"woocommerce-{LOCALE}*"))
+            for locale in (LOCALE, "es_ES"):
+                with zipfile.ZipFile(Path(scratch) / f"{locale}.zip", "w") as pack:
+                    pack.writestr(f"woocommerce-{locale}.po", po)
+            packs = (Path(scratch) / f"{LOCALE}.zip", Path(scratch) / "es_ES.zip")
+            before = (target / "manifest.json").read_bytes()
+            plugin = Path(scratch) / "plugin"
+            plugin.mkdir()
+            (plugin / "woocommerce.php").write_text("<?php\n/**\n * Version: 11.4.1\n */\n", "utf-8")
+            for version, folder in (("11.4", None), ("", None), ("11.5.0", plugin), ("11.4.1", Path(scratch) / "missing")):
+                with self.assertRaises(ValueError):
+                    build(*packs, target, version, folder)
+                self.assertEqual((target / "manifest.json").read_bytes(), before)
+            manifest = build(*packs, target, "11.4.1", plugin)
+            self.assertEqual(manifest["woocommerce_version"], "11.4.1")
+            self.assertEqual(json.loads((target / "manifest.json").read_text("utf-8"))["woocommerce_version"], "11.4.1")
+            self.assertIn(b"WooCommerce 11.4.1", (target / f"woocommerce-{LOCALE}.l10n.php").read_bytes())
+            self.assertNotIn("11.3.1", manifest["source"])
+
+    def test_every_catalog_the_loader_reads_is_committed_and_belongs_to_the_manifest(self):
+        tracked = set(subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", (PLUGIN / "languages").relative_to(ROOT).as_posix()],
+                                     capture_output=True, check=True, timeout=30).stdout.decode().split("\0"))
+        manifest = json.loads((BUNDLE / "manifest.json").read_text("utf-8"))
+        blocks = [BUNDLE / f"woocommerce-{LOCALE}-{digest}.json" for digest in manifest["scripts"]]
+        self.assertEqual(len(blocks), manifest["block_files"])
+        for path in [BUNDLE / f"woocommerce-{LOCALE}.mo", BUNDLE / f"woocommerce-{LOCALE}.l10n.php",
+                     CORE / f"{LOCALE}.mo", CORE / f"{LOCALE}.l10n.php", *blocks]:
+            self.assertIn(path.relative_to(ROOT).as_posix(), tracked)
+            self.assertGreater(path.stat().st_size, 0, path.name)
+        self.assertIn(f"WooCommerce {manifest['woocommerce_version']} ".encode(), (BUNDLE / f"woocommerce-{LOCALE}.l10n.php").read_bytes())
 
     def test_php_filters_and_bundled_strings(self):
         php = shutil.which("php") or os.environ.get("BAKATA_PHP")
@@ -443,9 +492,10 @@ def main(argv=None) -> int:
     b = sub.add_parser("build")
     b.add_argument("co_zip", type=Path)
     b.add_argument("es_zip", type=Path)
-    b.add_argument("woocommerce_dir", type=Path, nargs="?")
+    b.add_argument("version", help="exact WooCommerce version the store runs, such as 11.3.1")
+    b.add_argument("woocommerce_dir", type=Path, nargs="?", help="its plugin folder; needed to map block files of a new version")
     args = parser.parse_args(argv)
-    manifest = build(args.co_zip, args.es_zip, BUNDLE, args.woocommerce_dir)
+    manifest = build(args.co_zip, args.es_zip, BUNDLE, args.version, args.woocommerce_dir)
     print(json.dumps({k: v for k, v in manifest.items() if k != "scripts"}, indent=1))
     print("core:", build_core(CORE))
     return 0
