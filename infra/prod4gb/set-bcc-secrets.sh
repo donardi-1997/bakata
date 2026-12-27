@@ -151,20 +151,25 @@ anchor = "/* That'"'"'s all, stop editing!"
 if text.count(anchor) != 1:
     raise SystemExit("anchor not found exactly once")
 add = ""
+lines = text.split("\n")
+live = [i for i, l in enumerate(lines) if not re.match(r"^\s*(//|#|/\*|\*)", l)]
 for name, value in pairs:
-    pat = re.compile(r"define\(\s*['"'"'\"]" + re.escape(name) + r"['"'"'\"]\s*,\s*'"'"'[A-Za-z0-9._~+/=-]*'"'"'\s*\);")
-    if len(re.findall(r"define\(\s*['"'"'\"]" + re.escape(name) + r"['"'"'\"]", text)) != len(pat.findall(text)):
+    head = re.compile(r"define\(\s*['"'"'\"]" + re.escape(name) + r"['"'"'\"]")
+    pat = re.compile(head.pattern + r"\s*,\s*'"'"'[A-Za-z0-9._~+/=-]*'"'"'\s*\);")
+    hits = [i for i in live if head.search(lines[i])]
+    total = sum(len(head.findall(lines[i])) for i in hits)
+    if total != sum(len(pat.findall(lines[i])) for i in hits):
         raise SystemExit("the existing definition of " + name + " has a form this script does not edit")
-    found = pat.findall(text)
-    if len(found) > 1:
+    if total > 1:
         raise SystemExit("duplicate definitions of " + name)
     line = "define('"'"'%s'"'"', '"'"'%s'"'"');" % (name, value)
-    if found:
+    if total:
         if not replace:
             raise SystemExit("already defined: " + name)
-        text = pat.sub(lambda m: line, text, count=1)
+        lines[hits[0]] = pat.sub(lambda m: line, lines[hits[0]], count=1)
     else:
         add += line + "\n"
+text = "\n".join(lines)
 if add:
     text = text.replace(anchor, add + anchor, 1)
 open(path, "w", encoding="utf-8").write(text)
@@ -181,7 +186,7 @@ docker exec "$WP" php -l /var/www/html/wp-config.php >/dev/null || { restore_fro
 graceful || { restore_from "$BK" "graceful failed"; exit 1; }
 login_smoke || { restore_from "$BK" "login smoke failed"; exit 1; }
 for n in "${NEWN[@]}"; do
-  [ "$(grep -cE "define\([[:space:]]*['\"]$n['\"]" "$CONF")" = 1 ] || { restore_from "$BK" "$n is not defined exactly once"; exit 1; }
+  [ "$(grep -vE '^[[:space:]]*(//|#|/\*|\*)' "$CONF" | grep -cE "define\([[:space:]]*['\"]$n['\"]")" = 1 ] || { restore_from "$BK" "$n is not defined exactly once"; exit 1; }
 done
 drop_backup
 

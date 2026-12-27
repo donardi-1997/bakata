@@ -107,6 +107,9 @@ H=$(printf 'a%.0s' $(seq 64)); old_hash="define('BAKATA_BCC_HASH_KEY', '$H');"
 fresh; sed -i "s#^\$table_prefix#define(\"BAKATA_BCC_ACCESS_TOKEN\", 'oldtoken1234'); $old_hash\n\$table_prefix#" $VOL/wp-config.php
 printf '%s\n%s\n' "$NEW" "$NEW" > $R/in.txt; run --replace-token < $R/in.txt
 t '[ $RC = 0 ] && [ "$(grep -c BAKATA_BCC_ACCESS_TOKEN $VOL/wp-config.php)" = 1 ] && grep -qF "$NEW" $VOL/wp-config.php && grep -qF "$old_hash" $VOL/wp-config.php' "a double-quoted token on the same line as the key is replaced, and the key stays"
+fresh; sed -i "s#^\$table_prefix#// define('BAKATA_BCC_ACCESS_TOKEN', 'oldcomment123');\ndefine('BAKATA_BCC_ACCESS_TOKEN', 'oldtoken1234');\n\$table_prefix#" $VOL/wp-config.php
+printf '%s\n%s\n' "$NEW" "$NEW" > $R/in.txt; run --replace-token < $R/in.txt
+t '[ $RC = 0 ] && grep -qF "$NEW" $VOL/wp-config.php && grep -qF "// define(" $VOL/wp-config.php && [ "$(grep -vE "^[[:space:]]*//" $VOL/wp-config.php | grep -c BAKATA_BCC_ACCESS_TOKEN)" = 1 ]' "a commented-out definition is neither counted nor touched when the token is rotated"
 fresh; sed -i "s#^\$table_prefix#define('BAKATA_BCC_ACCESS_TOKEN', getenv('X'));\n\$table_prefix#" $VOL/wp-config.php; before=$(sha)
 printf '%s\n%s\n' "$NEW" "$NEW" > $R/in.txt; run --replace-token < $R/in.txt
 t '[ $RC = 5 ] && [ "$(sha)" = "$before" ] && [ -z "$(ls -A $STATE)" ]' "an existing definition in a form that is not simple is refused, unchanged, no backup left"
