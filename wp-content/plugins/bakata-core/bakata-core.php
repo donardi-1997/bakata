@@ -95,6 +95,7 @@ require_once __DIR__ . '/src/Analytics/Providers.php';
 require_once __DIR__ . '/src/Analytics/Adapters.php';
 require_once __DIR__ . '/src/Analytics/Recommendations.php';
 require_once __DIR__ . '/src/Analytics/WooTracker.php';
+require_once __DIR__ . '/src/Analytics/MetaPixel.php';
 require_once __DIR__ . '/src/Analytics/Runtime.php';
 require_once __DIR__ . '/src/Analytics/AdminPanel.php';
 
