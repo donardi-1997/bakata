@@ -52,7 +52,7 @@ PHP
 }
 sha() { sha256sum $VOL/wp-config.php | cut -d' ' -f1; }
 three() { printf '%s\n' "$ACC" "$ACC" "$APP" "$APP" "$VER" "$VER"; }
-run() { local mode=$1; shift; OUT=$R/out.txt; "$S" "$mode" "$@" >"$OUT" 2>&1; RC=$?; }
+run() { local mode=$1; shift; OUT=$R/out.txt; bash "$S" "$mode" "$@" >"$OUT" 2>&1; RC=$?; }
 leak() { ! grep -rqF -e "$ACC" -e "$APP" -e "$VER" "$R/out.txt" "$STATE" 2>/dev/null; }
 
 # 1. check: read-only, names only
@@ -69,7 +69,7 @@ t 'grep -qE "^define\(.BAKATA_BCC_HASH_KEY., .[0-9a-f]{64}.\);" $VOL/wp-config.p
 t 'grep -qF "define('"'"'BAKATA_BCC_ACCESS_TOKEN'"'"', '"'"'$ACC'"'"');" $VOL/wp-config.php && grep -qF "$APP" $VOL/wp-config.php && grep -qF "$VER" $VOL/wp-config.php' "the three secrets are in wp-config.php"
 t 'php -l $VOL/wp-config.php >/dev/null && [ "$(stat -c %a:%u:%g $VOL/wp-config.php)" = "644:33:33" ]' "file lints; mode and owner kept"
 t 'leak && ! grep -qE "[0-9a-f]{64}" $OUT' "no secret value and no key in the output or in the backups"
-t 'ls $STATE/wp-config.pre-bcc-*.php.sha256 >/dev/null && ! grep -q BAKATA_BCC $STATE/wp-config.pre-bcc-*.php' "pinned backup taken before the change"
+t '[ -z "$(ls -A $STATE)" ]' "the backup is deleted once every check passed: no copy of any credential stays"
 t '[ ! -e $VOL/../.wp-config.bcc-candidate.php ]' "no staging file left behind"
 
 # 3. repeat: idempotent, never overwrites, asks nothing
@@ -89,7 +89,7 @@ for f in candlint postlint graceful login; do
   fresh; before=$(sha); export FAIL=$f; three > $R/in.txt; run --apply < $R/in.txt; rc=$RC; unset FAIL
   case $f in candlint) want=5;; *) want=1;; esac
   t '[ $rc = $want ] && [ "$(sha)" = "$before" ] && leak' "failure at $f: exit $want, wp-config.php restored, nothing leaked (rc=$rc)"
-  t 'php -l $VOL/wp-config.php >/dev/null && [ ! -e $VOL/../.wp-config.bcc-candidate.php ] && [ ! -e $VOL/../.wp-config.bcc-rollback.php ]' "failure at $f leaves a valid file and no staging files"
+  t 'php -l $VOL/wp-config.php >/dev/null && [ ! -e $VOL/../.wp-config.bcc-candidate.php ] && [ ! -e $VOL/../.wp-config.bcc-rollback.php ] && [ -z "$(ls -A $STATE)" ]' "failure at $f leaves a valid file, no staging files and no backup copy"
 done
 fresh; sed -i "s#/\* That's all, stop editing!#/* other#" $VOL/wp-config.php; before=$(sha); three > $R/in.txt; run --apply < $R/in.txt
 t '[ $RC = 5 ] && [ "$(sha)" = "$before" ] && leak' "no anchor in wp-config.php: refused, unchanged"
@@ -100,11 +100,16 @@ NEW='tok_NEW-ACCESS-0987654321'; printf '%s\n%s\n' "$NEW" "$NEW" > $R/in.txt; ru
 t '[ $RC = 0 ] && grep -qF "$NEW" $VOL/wp-config.php && ! grep -qF "$ACC" $VOL/wp-config.php && grep -qF "$APP" $VOL/wp-config.php && [ "$(grep -o "define('"'"'BAKATA_BCC_HASH_KEY'"'"'[^;]*" $VOL/wp-config.php)" = "$key" ]' "replace-token swaps only the token; the key and the rest stay"
 t '[ "$(grep -c "BAKATA_BCC_ACCESS_TOKEN" $VOL/wp-config.php)" = 1 ]' "still one token line"
 
-# 7. rollback
-fresh; before=$(sha); three > $R/in.txt; run --apply < $R/in.txt; run --rollback
-t '[ $RC = 2 ]' "rollback without --confirm is refused"
-run --rollback --confirm
-t '[ $RC = 0 ] && [ "$(sha)" = "$before" ]' "rollback --confirm restores the pinned backup"
+# 7. rotation leaves no copy of the old credentials; there is no manual rollback; odd forms are not guessed
+t '[ -z "$(ls -A $STATE)" ] && leak' "after a rotation no backup holds the old credentials"
+run --rollback --confirm; t '[ $RC = 2 ]' "there is no manual rollback mode"
+H=$(printf 'a%.0s' $(seq 64)); old_hash="define('BAKATA_BCC_HASH_KEY', '$H');"
+fresh; sed -i "s#^\$table_prefix#define(\"BAKATA_BCC_ACCESS_TOKEN\", 'oldtoken1234'); $old_hash\n\$table_prefix#" $VOL/wp-config.php
+printf '%s\n%s\n' "$NEW" "$NEW" > $R/in.txt; run --replace-token < $R/in.txt
+t '[ $RC = 0 ] && [ "$(grep -c BAKATA_BCC_ACCESS_TOKEN $VOL/wp-config.php)" = 1 ] && grep -qF "$NEW" $VOL/wp-config.php && grep -qF "$old_hash" $VOL/wp-config.php' "a double-quoted token on the same line as the key is replaced, and the key stays"
+fresh; sed -i "s#^\$table_prefix#define('BAKATA_BCC_ACCESS_TOKEN', getenv('X'));\n\$table_prefix#" $VOL/wp-config.php; before=$(sha)
+printf '%s\n%s\n' "$NEW" "$NEW" > $R/in.txt; run --replace-token < $R/in.txt
+t '[ $RC = 5 ] && [ "$(sha)" = "$before" ] && [ -z "$(ls -A $STATE)" ]' "an existing definition in a form that is not simple is refused, unchanged, no backup left"
 
 # 8. guards
 fresh; HOST=other run --check; t '[ $RC = 2 ] && grep -q "wrong host" $OUT' "wrong host is refused"
@@ -113,7 +118,7 @@ fresh; run --bogus; t '[ $RC = 2 ]' "unknown mode is a usage error"
 
 # 9. two at once and an interruption
 fresh; export FAIL=slow; three > $R/in.txt
-"$S" --apply < $R/in.txt > $R/first.txt 2>&1 & first=$!; sleep 1
+bash "$S" --apply < $R/in.txt > $R/first.txt 2>&1 & first=$!; sleep 1
 three > $R/in2.txt; run --apply < $R/in2.txt
 t '[ $RC = 6 ]' "a second run at the same time stops with exit 6"
 kill -TERM $first; wait $first 2>/dev/null; unset FAIL

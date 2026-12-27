@@ -1,7 +1,7 @@
 #!/bin/bash
 # Add the WhatsApp (BCC) secrets to the PROD WordPress wp-config.php. PROD host only.
 # Idempotent, backed up, linted and atomically replaced; restores itself if a check fails.
-# Usage: set-bcc-secrets.sh [--check|--apply|--replace-token|--rollback --confirm]
+# Usage: set-bcc-secrets.sh [--check|--apply|--replace-token]
 #
 #   --check          read-only: for each name says where it is defined (names only, never values)
 #   --apply          asks (hidden, twice) for the secrets that are missing; Enter skips one.
@@ -9,8 +9,11 @@
 #                    Never overwrites a constant that already exists.
 #   --replace-token  asks only for a new BAKATA_BCC_ACCESS_TOKEN and replaces the old line (a
 #                    temporary token expires). It never touches BAKATA_BCC_HASH_KEY.
-#   --rollback --confirm  restores the newest pinned backup. It also removes the HASH_KEY: never do it
-#                    after the first customer chat, the sealed phone numbers would become unreadable.
+#
+# The backup exists only while the change is verified: it holds the live file, which may already contain
+# credentials, so it is deleted as soon as every check passes (or after a successful automatic restore).
+# It stays only if the run was interrupted or the restore itself failed, and then the message says where.
+# There is no manual rollback: it would remove the hash key that seals customers' phone numbers.
 #
 # Secrets are read with `read -s`, kept only in shell variables, passed to python through a pipe
 # (never in argv or in the environment) and written only to wp-config.php. They are never echoed,
@@ -40,7 +43,7 @@ CONFIRM=${2:-}
 
 usage() {
   {
-    echo "usage: $0 [--check|--apply|--replace-token|--rollback --confirm]"
+    echo "usage: $0 [--check|--apply|--replace-token]"
     echo "exit codes: 0 ok; 1 operational failure (restore attempted); 2 usage or precondition; 6 another operation holds the lock"
   } >&2
   exit 2
@@ -48,7 +51,6 @@ usage() {
 [ $# -le 2 ] || usage
 case "$MODE" in
   --check|--apply|--replace-token) [ -z "$CONFIRM" ] || usage ;;
-  --rollback) [ "$CONFIRM" = "--confirm" ] || usage ;;
   *) usage ;;
 esac
 
@@ -61,6 +63,7 @@ CONF_MODE=$(stat -L -c '%a' "$CONF")
 if (( (8#$CONF_MODE & ~8#644) != 0 )); then echo "wp-config.php mode $CONF_MODE is more permissive than 0644" >&2; exit 2; fi
 
 cleanup() { rm -f -- "$CAND" "$ROLLBACK_TMP"; }
+drop_backup() { rm -f -- "$BK" "$BK.sha256"; }
 acquire_lock() {
   exec 9>>"$LOCK" || { echo "cannot open lock $LOCK" >&2; exit 6; }
   flock -n -x 9 || { echo "another operation holds $LOCK; aborting" >&2; exit 6; }
@@ -71,7 +74,7 @@ login_smoke() {
   if ! code=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' --resolve bakata.store:443:127.0.0.1 https://bakata.store/wp-login.php); then code=000; fi
   [ "$code" = "200" ] || { echo "login smoke returned HTTP $code" >&2; return 1; }
 }
-in_file() { grep -qE "^[[:space:]]*define\([[:space:]]*'$1'[[:space:]]*," "$CONF"; }
+in_file() { grep -qE "^[[:space:]]*define\([[:space:]]*['\"]$1['\"][[:space:]]*," "$CONF"; }
 in_env() { docker exec "$WP" printenv "$1" >/dev/null 2>&1; }
 where() { if in_file "$1"; then echo in-wp-config; elif in_env "$1"; then echo in-container-env; else echo missing; fi; }
 report() { local n; for n in "$KEY" "${SECRETS[@]}"; do printf '%-28s %s\n' "$n" "$(where "$n")"; done; }
@@ -88,7 +91,8 @@ restore_from() {
   docker exec "$WP" php -l /var/www/html/wp-config.php >/dev/null || { echo "restored file failed lint; kept at $bk" >&2; exit 1; }
   graceful || { echo "graceful failed after restore" >&2; exit 1; }
   login_smoke || { echo "login failed after restore" >&2; exit 1; }
-  echo "restored from $bk" >&2
+  rm -f -- "$bk" "$bk.sha256"
+  echo "restored; the backup was removed" >&2
 }
 
 # One secret, hidden, twice. Empty answer skips it (VAL stays empty).
@@ -107,13 +111,6 @@ ask() {
 
 if [ "$MODE" = "--check" ]; then report; echo "check-ok: nothing was changed"; exit 0; fi
 
-if [ "$MODE" = "--rollback" ]; then
-  acquire_lock; trap cleanup EXIT
-  BK=$(ls -1t "$STATE"/wp-config.pre-bcc-*.php 2>/dev/null | head -n 1 || true)
-  [ -n "$BK" ] && [ -f "$BK.sha256" ] || { echo "no pinned backup" >&2; exit 2; }
-  restore_from "$BK" "rollback requested"; exit 0
-fi
-
 if [ "${BCC_REHEARSAL:-}" != 1 ] && [ ! -t 0 ]; then echo "run it from an interactive terminal (ssh -t)" >&2; exit 2; fi
 acquire_lock
 trap cleanup EXIT
@@ -124,7 +121,11 @@ if [ "$MODE" = "--replace-token" ]; then
   NEWN+=("$TOKEN"); NEWV+=("$VAL"); REPLACE=1
 else
   REPLACE=0
-  if [ "$(where "$KEY")" = missing ]; then NEWN+=("$KEY"); NEWV+=("$(openssl rand -hex 32)"); fi
+  if [ "$(where "$KEY")" = missing ]; then
+    NEWKEY=$(openssl rand -hex 32) || { echo "cannot generate the key" >&2; exit 1; }
+    [[ $NEWKEY =~ ^[0-9a-f]{64}$ ]] || { echo "generated key is not valid; nothing changed" >&2; exit 1; }
+    NEWN+=("$KEY"); NEWV+=("$NEWKEY"); NEWKEY=
+  fi
   for n in "${SECRETS[@]}"; do
     if [ "$(where "$n")" != missing ]; then echo "$n is already set; not asked"; continue; fi
     ask "$n"; [ -z "$VAL" ] || { NEWN+=("$n"); NEWV+=("$VAL"); }
@@ -151,7 +152,9 @@ if text.count(anchor) != 1:
     raise SystemExit("anchor not found exactly once")
 add = ""
 for name, value in pairs:
-    pat = re.compile(r"^[ \t]*define\(\s*'"'"'" + re.escape(name) + r"'"'"'\s*,.*$", re.M)
+    pat = re.compile(r"define\(\s*['"'"'\"]" + re.escape(name) + r"['"'"'\"]\s*,\s*'"'"'[A-Za-z0-9._~+/=-]*'"'"'\s*\);")
+    if len(re.findall(r"define\(\s*['"'"'\"]" + re.escape(name) + r"['"'"'\"]", text)) != len(pat.findall(text)):
+        raise SystemExit("the existing definition of " + name + " has a form this script does not edit")
     found = pat.findall(text)
     if len(found) > 1:
         raise SystemExit("duplicate definitions of " + name)
@@ -165,19 +168,22 @@ for name, value in pairs:
 if add:
     text = text.replace(anchor, add + anchor, 1)
 open(path, "w", encoding="utf-8").write(text)
-' "$CAND" "$REPLACE" || { echo "could not build the candidate; nothing changed (backup $BK)" >&2; exit 5; }
+' "$CAND" "$REPLACE" || { drop_backup; echo "could not build the candidate; nothing changed" >&2; exit 5; }
 NEWV=()
 chown --reference="$CONF" "$CAND"
 
-if ! docker exec -i "$WP" php -l < "$CAND" >/dev/null; then echo "candidate failed lint; nothing changed" >&2; exit 5; fi
+if ! docker exec -i "$WP" php -l < "$CAND" >/dev/null; then drop_backup; echo "candidate failed lint; nothing changed" >&2; exit 5; fi
 chmod "$CONF_MODE" "$CAND"
-[ "$(stat -c '%a' "$CAND")" = "$CONF_MODE" ] || { echo "candidate mode verification failed" >&2; exit 5; }
+[ "$(stat -c '%a' "$CAND")" = "$CONF_MODE" ] || { drop_backup; echo "candidate mode verification failed" >&2; exit 5; }
 mv -- "$CAND" "$CONF"
 
 docker exec "$WP" php -l /var/www/html/wp-config.php >/dev/null || { restore_from "$BK" "post-replace lint failed"; exit 1; }
 graceful || { restore_from "$BK" "graceful failed"; exit 1; }
 login_smoke || { restore_from "$BK" "login smoke failed"; exit 1; }
-for n in "${NEWN[@]}"; do in_file "$n" || { restore_from "$BK" "$n not found after the change"; exit 1; }; done
+for n in "${NEWN[@]}"; do
+  [ "$(grep -cE "define\([[:space:]]*['\"]$n['\"]" "$CONF")" = 1 ] || { restore_from "$BK" "$n is not defined exactly once"; exit 1; }
+done
+drop_backup
 
-echo "applied: ${NEWN[*]} (values not shown); backup=$BK"
+echo "applied: ${NEWN[*]} (values not shown); the backup was removed"
 report
