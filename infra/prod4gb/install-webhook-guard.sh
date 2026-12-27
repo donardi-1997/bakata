@@ -16,7 +16,7 @@ if [ "${BCC_REHEARSAL:-}" = 1 ]; then
   : "${HOST:?}" "${WP:?}" "${VOL:?}" "${STATE:?}" "${LOCK:?}" "${OLD_SHA:?}" "${NEW_SHA:?}"
 else
   OLD_SHA=61990a53544bb196d8ce8bf6d79d202b7c8465e018075a243ca8560ab3124bb8
-  NEW_SHA=0bcd11b380885275285c0c599151feb95b1141a72dbf330839261c5a8f8d9fc1
+  NEW_SHA=2cea20aa05a1cab051dc472b2f1b658a44b401fbe20c426416cdb2e2e7321169
   HOST=ip-172-26-7-217
   WP=bakata-cutover-wp
   VOL=/var/lib/docker/volumes/bakata-cutover-wp-data-v1/_data
