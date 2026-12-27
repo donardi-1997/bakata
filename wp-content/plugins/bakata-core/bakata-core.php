@@ -17,6 +17,8 @@ defined('ABSPATH') || exit;
 
 require_once __DIR__ . '/src/Commerce/CatalogProxy.php';
 add_action('plugins_loaded', [\Bakata\Core\Commerce\CatalogProxy::class, 'register'], 30);
+require_once __DIR__ . '/src/Commerce/MailRelay.php';
+add_action('plugins_loaded', [\Bakata\Core\Commerce\MailRelay::class, 'register'], 30);
 
 // Prelaunch only: the must-use admin guard loads first and disappears at launch.
 if (\function_exists('bakata_mvp_admin_guard')) {

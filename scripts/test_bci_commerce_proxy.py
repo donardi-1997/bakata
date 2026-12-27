@@ -137,7 +137,7 @@ class CommerceProxyTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 gateway.supervised_dns(Mock())
             self.assertEqual(clear.call_args_list,
-                             [call(host) for host in gateway.HOSTS])
+                             [call(host) for host in gateway.ALL_HOSTS])
             health.assert_called_once_with(False)
             terminate.assert_called_once_with(1)
 
@@ -654,7 +654,7 @@ class CommerceProxyTests(unittest.TestCase):
 
     def test_kernel_guard_separates_sets_and_denies_bypass(self):
         squid_uid, dns_uid = 1000, 1001
-        text = gateway.guard_script(squid_uid, dns_uid)
+        text = gateway.guard_script(squid_uid, dns_uid, 1002)
         for name in gateway.PROVIDERS.values():
             self.assertIn(f"set {name} {{ type ipv4_addr; flags timeout; }}", text)
             self.assertIn(

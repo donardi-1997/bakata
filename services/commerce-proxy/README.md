@@ -84,3 +84,23 @@ claim full observability from the current healthcheck.
   Coming soon, TEST and Intelligence remain unchanged. Mercado Pago is an exact
   CONNECT destination for reviewed reads only; its payment gateway stays
   inactive, as does Action Scheduler.
+
+## SMTPS relay (`mail.spacemail.com:465`)
+
+The gateway also runs a raw TCP relay (`gateway.py --mail-relay`, uid `nobody`)
+that listens on `172.30.246.2:465`, serves only `172.30.246.3` and forwards to
+`mail.spacemail.com:465`. It does not terminate TLS and cannot read mail: the
+client verifies the certificate. The name is a third expiring nft set
+(`spacemail`) fed by the same DNS controller, and only the relay uid may reach
+that set, only on 465. Output stays default-deny. The relay is not part of the
+health aggregate (like Mercado Pago, it must not block Dropi), but if the relay
+process dies the gateway stops, as it does for any child.
+
+Core (`src/Commerce/MailRelay.php`, `phpmailer_init` at `PHP_INT_MAX`) acts only
+when `BAKATA_COMMERCE_PROXY_CONFIG` is defined and the mailer is SMTP,
+`mail.spacemail.com`, port 465, `ssl`: it connects to `bakata-commerce-proxy`
+and forces `verify_peer`, `verify_peer_name` and `peer_name=mail.spacemail.com`.
+
+Proof: `BAKATA_MAIL_RELAY_DOCKER=1 BAKATA_MAIL_RELAY_IMAGE=<image>
+python scripts/test_bci_mail_relay.py` (disposable topology, local TLS stand-in,
+self-generated certificates, no real mail).
