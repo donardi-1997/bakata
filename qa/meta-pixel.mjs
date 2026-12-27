@@ -4,7 +4,7 @@
 //
 //   BAKATA_QA_BASE_URL=http://localhost:<port>/ BAKATA_META_SCENARIO=<name> node qa/meta-pixel.mjs
 //
-// Scenarios: blocks (Store API add-to-cart answered locally), nocons (no choice made), reject, buy (consent, product, cart, checkout, COD order, reload, back/forward),
+// Scenarios: variation (classic variable product, variation price differs from the parent), blocks (Store API add-to-cart answered locally), nocons (no choice made), reject, buy (consent, product, cart, checkout, COD order, reload, back/forward),
 // failed (failed-payment return to the cart, then a pending Mercado Pago order page), paid (the same order once paid),
 // paid-again (the paid order page opened once more: nothing), admin (administrator session), empty (no pixel ID configured).
 // Env: BAKATA_META_PIXEL (expected id), BAKATA_META_PRODUCT (path), BAKATA_META_PRODUCT_ID, BAKATA_META_PRICE,
@@ -184,6 +184,20 @@ switch (scenario) {
     step = 'reload order page'; await page.reload(); await settle(1500);
     break;
   }
+  case 'variation': {
+    // Classic variable product: the selected variation (80000) differs from the parent price (50000); quantity 2.
+    await context.addCookies([consentCookie({ analytics: true, advertising: true, clarity: true })]);
+    await visit('variable product page', process.env.BAKATA_META_VARIABLE || '/product/camiseta-variable/');
+    step = 'select the 80000 variation, quantity 2, add to cart';
+    await page.selectOption('select[name="attribute_color"]', 'Azul');
+    await page.waitForFunction(() => Number(document.querySelector('input[name="variation_id"]')?.value) > 0);
+    await settle(800);
+    await page.fill('input[name="quantity"]', '2');
+    await settle(300);
+    await Promise.all([page.waitForNavigation(), page.click('.single_add_to_cart_button')]);
+    await settle(2000);
+    break;
+  }
   case 'blocks': {
     // Store API add-to-cart (checkout blocks and block buttons): the Store API is answered here with a cart, the real
     // page code reads it. Covers the single route and the batch route.
@@ -314,6 +328,12 @@ switch (scenario) {
     for (const ev of ['InitiateCheckout', 'Purchase']) for (const p of withParams(ev)) {
       expect(p.dl === at('/?bakata_meta_frame=1') && p.rl === '' && (REAL || (p.tl === 'unreadable' && p.pl === 'unreadable')) && p.if === 'true', `${ev} comes from the clean frame address with no referrer and no view of the page around it`);
     }
+    break;
+  }
+  case 'variation': {
+    const [add] = withParams('AddToCart');
+    expect(events.filter((e) => e === 'AddToCart').length === 1 && add, 'one AddToCart: ' + events.join(','));
+    expect(add && cdOf(add).ids === JSON.stringify([productId]) && cdOf(add).value === '160000' && cdOf(add).cur === 'COP', 'AddToCart = selected variation price x quantity, parent id: ' + (add && JSON.stringify(cdOf(add))));
     break;
   }
   case 'blocks': {

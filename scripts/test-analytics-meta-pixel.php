@@ -141,4 +141,20 @@ mp(!str_contains($off, 'fbq('), 'analytics disabled: nothing loaded');
 settings(); visit('/shop/?key=' . KEY, ADS);
 ob_start(); Runtime::render(); $keyed = (string)ob_get_clean();
 mp(!str_contains($keyed, 'fbq(') && !str_contains($keyed, KEY), 'order key in the address of an open page: nothing');
+// GA4, GTM and Clarity keep the path-only gate: a search with ?order=asc or ?status=available still renders them.
+$all = ['analytics'=>true,'advertising'=>true,'clarity'=>true];
+$thirdParties = static function (string $metaId): void { settings($metaId); $GLOBALS['mp_settings']['ga4_measurement_id'] = 'G-TEST'; $GLOBALS['mp_settings']['gtm_container_id'] = 'GTM-TEST'; $GLOBALS['mp_settings']['clarity_project_id'] = 'clarity-test'; };
+foreach (['123456789012345', ''] as $metaId) foreach (['/shop/?order=asc', '/shop/?status=available'] as $uri) {
+    $thirdParties($metaId);
+    visit($uri, $all);
+    ob_start(); Runtime::render(); $third = (string)ob_get_clean();
+    mp(str_contains($third, 'googletagmanager.com/gtag/js') && str_contains($third, 'gtm.js') && str_contains($third, 'clarity.ms/tag/'), "GA4, GTM and Clarity render on $uri (meta '$metaId')");
+    mp(!str_contains($third, 'fbq('), "Meta stays off on $uri");
+}
+$thirdParties('123456789012345'); visit('/shop/', $all);
+ob_start(); Runtime::render(); $plain = (string)ob_get_clean();
+mp(str_contains($plain, 'googletagmanager.com/gtag/js') && str_contains($plain, 'fbq("track","PageView")'), 'open address: all providers');
+visit('/cart/?order=asc', $all);
+ob_start(); Runtime::render(); $cart = (string)ob_get_clean();
+mp(!str_contains($cart, 'googletagmanager.com') && !str_contains($cart, 'clarity.ms') && !str_contains($cart, 'fbq('), 'cart path: no provider');
 echo "Meta pixel: OK\n";

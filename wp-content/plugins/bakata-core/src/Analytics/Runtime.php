@@ -62,8 +62,9 @@ final class Runtime
 
     private static function sensitivePage(): bool
     {
-        $path = (string)parse_url((string)($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH);
-        return MetaPixel::kind(['path' => $path, 'query' => is_array($_GET) ? $_GET : []]) !== 'open';
+        $path = strtolower((string)parse_url((string)($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH));
+        return str_contains($path, '/checkout') || str_contains($path, '/cart') || str_contains($path, '/my-account')
+            || str_contains($path, '/account') || str_contains($path, 'order-received') || str_contains($path, 'payment');
     }
 
     private static function pixelIdOf(string $value): string

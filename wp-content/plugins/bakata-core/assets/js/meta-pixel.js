@@ -76,9 +76,19 @@
     sessionStorage.removeItem(PENDING);
     if (pending && Date.now() - pending.at < 60000 && prices[pending.id] !== undefined
         && document.querySelector('.woocommerce-notices-wrapper .woocommerce-message, .wc-block-components-notice-banner.is-success')) {
-      track(pending.id, prices[pending.id] * pending.qty);
+      // Content id stays the parent product (as ViewContent and Purchase); the value is the selected variation's price.
+      track(pending.id, (typeof pending.unit === 'number' ? pending.unit : prices[pending.id]) * pending.qty);
     }
   } catch (e) { /* ignore */ }
+  // Variable product: the price of the variation selected in the form, from the variations WooCommerce printed in it.
+  function variationPrice(form) {
+    var chosen = form.querySelector('input[name="variation_id"]');
+    var list = parse(form.getAttribute('data-product_variations') || 'null');
+    var vid = chosen ? Number(chosen.value) : 0;
+    if (!(vid > 0) || !Array.isArray(list)) return null;
+    for (var i = 0; i < list.length; i++) if (list[i] && Number(list[i].variation_id) === vid && Number(list[i].display_price) >= 0) return Number(list[i].display_price);
+    return null;
+  }
   document.addEventListener('submit', function (event) {
     try {
       var form = event.target;
@@ -86,7 +96,8 @@
       var field = event.submitter && event.submitter.name === 'add-to-cart' ? event.submitter : form.querySelector('[name="add-to-cart"]');
       var qty = form.querySelector('input[name="quantity"]');
       var id = field ? String(field.value) : '';
-      if (/^[0-9]{1,12}$/.test(id)) sessionStorage.setItem(PENDING, JSON.stringify({ id: id, qty: Math.max(1, Number(qty && qty.value) || 1), at: Date.now() }));
+      var unit = variationPrice(form);
+      if (/^[0-9]{1,12}$/.test(id)) sessionStorage.setItem(PENDING, JSON.stringify({ id: id, qty: Math.max(1, Number(qty && qty.value) || 1), unit: unit, at: Date.now() }));
     } catch (e) { /* ignore */ }
   }, true);
 
