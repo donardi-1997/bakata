@@ -41,6 +41,8 @@
 
     function hide() {
       card.hidden = true;
+      // Unsaved selections are dropped: the boxes go back to the stored choice the server rendered.
+      card.querySelectorAll('[data-bakata-choice]').forEach(function (box) { box.checked = box.defaultChecked; });
       root.classList.remove('bakata-consent-open');
       root.style.removeProperty('--bakata-consent-h');
       if (observer) { observer.disconnect(); observer = null; }

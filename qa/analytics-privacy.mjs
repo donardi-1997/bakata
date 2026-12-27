@@ -84,6 +84,43 @@ try {
     assert.deepEqual(requested, [], 'No provider loads with the rejected choice');
     await blocked.close();
   }
+  // Choices abandoned with Cerrar or Escape are not choices: reopening shows the stored ones and Save keeps only the intentional change.
+  const rejected = encodeURIComponent(JSON.stringify({ analytics: false, advertising: false, clarity: false }));
+  const observed = {};
+  for (const dismissal of ['Cerrar', 'Escape']) {
+    const isolated = await browser.newContext({ locale: 'es-CO' });
+    await isolated.route('**/*', route => new URL(route.request().url()).origin === base.origin ? route.continue() : route.abort());
+    await isolated.addCookies([{ name: 'bakata_consent', value: rejected, url: base.origin }]);
+    const visitor = await isolated.newPage();
+    const requested = [];
+    visitor.on('request', request => {
+      const url = new URL(request.url());
+      if (url.hostname.endsWith('googletagmanager.com')) requested.push(url.pathname.includes('gtag/js') ? 'ga4' : 'gtm');
+      if (url.hostname.endsWith('clarity.ms')) requested.push('clarity');
+      if (url.hostname === 'connect.facebook.net') requested.push('meta');
+    });
+    const stored = async () => (await isolated.cookies()).find(item => item.name === 'bakata_consent')?.value;
+    const box = purpose => visitor.locator(`[data-bakata-choice="${purpose}"]`);
+    const preferences = visitor.getByRole('button', { name: 'Preferencias de privacidad' });
+    await visitor.goto(base.href, { waitUntil: 'load' });
+    await preferences.click();
+    await box('advertising').check();
+    if (dismissal === 'Cerrar') await visitor.getByRole('button', { name: 'Cerrar' }).click();
+    else await visitor.keyboard.press('Escape');
+    await visitor.waitForTimeout(250);
+    const dismissed = { hidden: await visitor.locator('#bakata-consent').isHidden(), cookieKept: (await stored()) === rejected, requested: [...requested] };
+    await preferences.click();
+    const advertisingOnReopen = await box('advertising').isChecked();
+    await box('analytics').check();
+    await Promise.all([visitor.waitForNavigation({ waitUntil: 'load' }), visitor.getByRole('button', { name: 'Guardar preferencias' }).click()]);
+    await visitor.waitForTimeout(250);
+    observed[dismissal] = { dismissed, advertisingOnReopen, saved: JSON.parse(decodeURIComponent((await stored()) ?? 'null')),
+      providers: [...new Set(requested)].sort() };
+    await isolated.close();
+  }
+  const expected = { dismissed: { hidden: true, cookieKept: true, requested: [] }, advertisingOnReopen: false,
+    saved: { analytics: true, advertising: false, clarity: false }, providers: ['ga4', 'gtm'] };
+  assert.deepEqual(observed, { Cerrar: expected, Escape: expected }, 'Abandoned choices are never shown again nor saved');
   console.log('Analytics browser privacy E2E: OK');
 } finally {
   await context.close();

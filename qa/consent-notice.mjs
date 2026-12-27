@@ -256,6 +256,17 @@ async function keyboard() {
   await page.keyboard.press('Escape');
   ok(!(await page.isVisible('#bakata-consent')) && await page.evaluate(() => document.activeElement.id) === 'bakata-consent-open', 'Escape closes the reopened notice and returns focus to the footer link');
   ok(decodeURIComponent((await cookies(ctx))[0]?.value || '') === '{"analytics":false,"advertising":false,"clarity":false}', 'Escape kept the earlier choice');
+  // Unsaved selections are dropped on either dismissal; the stored cookie is not touched.
+  for (const dismissal of ['Cerrar', 'Escape']) {
+    const before = (await cookies(ctx))[0]?.value;
+    await page.click('#bakata-consent-open'); await page.check('[data-bakata-choice=advertising]');
+    if (dismissal === 'Cerrar') await page.click('[data-bakata-consent=close]');
+    else await page.keyboard.press('Escape');
+    ok(!(await page.isVisible('#bakata-consent')) && (await cookies(ctx))[0]?.value === before, `${dismissal} with an unsaved selection closes and keeps the cookie byte-identical`);
+    await page.click('#bakata-consent-open');
+    ok(!(await page.isChecked('[data-bakata-choice=advertising]')), `${dismissal}: the abandoned advertising box is unchecked on reopen`);
+    await page.keyboard.press('Escape');
+  }
   await ctx.close();
   // Reduced motion.
   const rm = await context([390, 844], { reducedMotion: 'reduce' }); const p2 = await newPage(rm);
