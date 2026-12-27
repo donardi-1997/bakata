@@ -80,13 +80,27 @@
       track(pending.id, (typeof pending.unit === 'number' ? pending.unit : prices[pending.id]) * pending.qty);
     }
   } catch (e) { /* ignore */ }
-  // Variable product: the price of the variation selected in the form, from the variations WooCommerce printed in it.
+  // Variable product: the price of the variation selected in the form. WooCommerce announces it with the jQuery
+  // found_variation event (embedded or AJAX variations alike) and clears it on reset; the variations printed in the
+  // form are only a fallback. Unknown price: null, and then no AddToCart rather than a wrong value.
+  function bindVariations() {
+    if (!window.jQuery || window.__bakataMetaVar) return;
+    window.__bakataMetaVar = true;
+    window.jQuery(document).on('found_variation', 'form.variations_form', function (event, variation) {
+      this.__bakataVariation = variation && Number(variation.display_price) >= 0 ? { id: Number(variation.variation_id), price: Number(variation.display_price) } : null;
+    }).on('reset_data hide_variation', 'form.variations_form', function () { this.__bakataVariation = null; });
+  }
+  bindVariations();
+  window.addEventListener('load', bindVariations);
   function variationPrice(form) {
     var chosen = form.querySelector('input[name="variation_id"]');
+    if (!chosen) return undefined; // not a variable product
+    var vid = Number(chosen.value);
+    if (!(vid > 0)) return null;
+    var seen = form.__bakataVariation;
+    if (seen && seen.id === vid) return seen.price;
     var list = parse(form.getAttribute('data-product_variations') || 'null');
-    var vid = chosen ? Number(chosen.value) : 0;
-    if (!(vid > 0) || !Array.isArray(list)) return null;
-    for (var i = 0; i < list.length; i++) if (list[i] && Number(list[i].variation_id) === vid && Number(list[i].display_price) >= 0) return Number(list[i].display_price);
+    for (var i = 0; Array.isArray(list) && i < list.length; i++) if (list[i] && Number(list[i].variation_id) === vid && Number(list[i].display_price) >= 0) return Number(list[i].display_price);
     return null;
   }
   document.addEventListener('submit', function (event) {
@@ -97,7 +111,8 @@
       var qty = form.querySelector('input[name="quantity"]');
       var id = field ? String(field.value) : '';
       var unit = variationPrice(form);
-      if (/^[0-9]{1,12}$/.test(id)) sessionStorage.setItem(PENDING, JSON.stringify({ id: id, qty: Math.max(1, Number(qty && qty.value) || 1), unit: unit, at: Date.now() }));
+      if (unit === null) return; // a variation is chosen but its price is unknown
+      if (/^[0-9]{1,12}$/.test(id)) sessionStorage.setItem(PENDING, JSON.stringify({ id: id, qty: Math.max(1, Number(qty && qty.value) || 1), unit: unit === undefined ? null : unit, at: Date.now() }));
     } catch (e) { /* ignore */ }
   }, true);
 

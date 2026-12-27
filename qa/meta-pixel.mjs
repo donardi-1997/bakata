@@ -4,7 +4,7 @@
 //
 //   BAKATA_QA_BASE_URL=http://localhost:<port>/ BAKATA_META_SCENARIO=<name> node qa/meta-pixel.mjs
 //
-// Scenarios: variation (classic variable product, variation price differs from the parent), blocks (Store API add-to-cart answered locally), nocons (no choice made), reject, buy (consent, product, cart, checkout, COD order, reload, back/forward),
+// Scenarios: variation, variation-ajax, variation-unknown (classic variable product, variation price differs from the parent), badfbc (malformed Meta cookies), blocks (Store API add-to-cart answered locally), nocons (no choice made), reject, buy (consent, product, cart, checkout, COD order, reload, back/forward),
 // failed (failed-payment return to the cart, then a pending Mercado Pago order page), paid (the same order once paid),
 // paid-again (the paid order page opened once more: nothing), admin (administrator session), empty (no pixel ID configured).
 // Env: BAKATA_META_PIXEL (expected id), BAKATA_META_PRODUCT (path), BAKATA_META_PRODUCT_ID, BAKATA_META_PRICE,
@@ -184,20 +184,37 @@ switch (scenario) {
     step = 'reload order page'; await page.reload(); await settle(1500);
     break;
   }
-  case 'variation': {
+  case 'variation':
+  case 'variation-ajax':
+  case 'variation-unknown': {
     // Classic variable product: the selected variation (80000) differs from the parent price (50000); quantity 2.
+    // variation-ajax needs the sandbox filter woocommerce_ajax_variation_threshold = 1 (variations load through AJAX);
+    // variation-unknown forgets the price the page learned, so there is nothing right to send.
     await context.addCookies([consentCookie({ analytics: true, advertising: true, clarity: true })]);
     await visit('variable product page', process.env.BAKATA_META_VARIABLE || '/product/camiseta-variable/');
+    const embedded = await page.evaluate(() => { const v = document.querySelector('form.variations_form')?.getAttribute('data-product_variations'); return v !== null && v !== 'false' && v !== ''; });
+    console.log(`variations embedded in the form: ${embedded}`);
+    assert.equal(embedded, scenario === 'variation' || scenario === 'variation-unknown', 'sandbox mode matches the scenario');
     step = 'select the 80000 variation, quantity 2, add to cart';
     await page.selectOption('select[name="attribute_color"]', 'Azul');
     await page.waitForFunction(() => Number(document.querySelector('input[name="variation_id"]')?.value) > 0);
     await settle(800);
     await page.fill('input[name="quantity"]', '2');
     await settle(300);
+    if (scenario === 'variation-unknown') await page.evaluate(() => { const f = document.querySelector('form.variations_form'); f.removeAttribute('data-product_variations'); f.__bakataVariation = null; });
     await Promise.all([page.waitForNavigation(), page.click('.single_add_to_cart_button')]);
     await settle(2000);
     break;
   }
+  case 'badfbc':
+    // A malformed percent escape in a Meta cookie is missing attribution, not a reason to lose the conversion.
+    await visit('home', '/');
+    await accept();
+    await context.addCookies([{ name: '_fbc', value: '%E0%A4%A', url: base.href }]);
+    await shopping();
+    await fillAndPlace(); orderUrl = page.url();
+    step = 'reload order page'; await page.reload(); await settle(1500);
+    break;
   case 'blocks': {
     // Store API add-to-cart (checkout blocks and block buttons): the Store API is answered here with a cart, the real
     // page code reads it. Covers the single route and the batch route.
@@ -330,10 +347,18 @@ switch (scenario) {
     }
     break;
   }
-  case 'variation': {
+  case 'variation': case 'variation-ajax': {
     const [add] = withParams('AddToCart');
     expect(events.filter((e) => e === 'AddToCart').length === 1 && add, 'one AddToCart: ' + events.join(','));
     expect(add && cdOf(add).ids === JSON.stringify([productId]) && cdOf(add).value === '160000' && cdOf(add).cur === 'COP', 'AddToCart = selected variation price x quantity, parent id: ' + (add && JSON.stringify(cdOf(add))));
+    break;
+  }
+  case 'variation-unknown':
+    expect(!events.includes('AddToCart'), 'unknown variation price: no AddToCart rather than a wrong value: ' + events.join(','));
+    break;
+  case 'badfbc': {
+    expect(events.filter((e) => e === 'Purchase').length === 1 && events.includes('InitiateCheckout'), 'one Purchase and the InitiateCheckout despite the malformed cookies: ' + events.join(','));
+    for (const p of [...withParams('Purchase'), ...withParams('InitiateCheckout')]) expect(p.fbc === undefined, 'no fbc sent from the malformed cookie');
     break;
   }
   case 'blocks': {

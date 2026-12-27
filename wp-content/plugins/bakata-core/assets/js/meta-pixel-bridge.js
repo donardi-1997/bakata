@@ -20,7 +20,8 @@
   }
   function cookie(name, pattern) {
     var m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
-    var value = m ? decodeURIComponent(m[1]) : '';
+    var value = '';
+    try { value = m ? decodeURIComponent(m[1]) : ''; } catch (e) { /* malformed escape: no attribution, the conversion still goes */ }
     return pattern.test(value) ? value : '';
   }
   function remember(ids) {
