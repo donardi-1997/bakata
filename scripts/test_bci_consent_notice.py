@@ -22,7 +22,7 @@ class ConsentNoticeContracts(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn("Consent notice: OK", run.stdout)
 
-    def test_assets_are_hooked_and_the_script_is_not_inline(self):
+    def test_assets_are_hooked_and_the_script_source_stays_in_its_file(self):
         self.assertRegex(RUNTIME, r"add_action\('wp_enqueue_scripts', \[self::class, 'assets'\]\)")
         self.assertNotIn("document.cookie", RUNTIME)
         self.assertNotIn("<style", RUNTIME)

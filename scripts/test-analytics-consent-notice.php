@@ -15,6 +15,8 @@ function plugins_url(string $path, string $plugin): string { return 'https://sho
 function get_privacy_policy_url(): string { return $GLOBALS['cn_privacy'] ?? ''; }
 function wp_enqueue_style(string $handle, string $src = '', array $deps = [], $ver = false, $media = 'all'): void { $GLOBALS['cn_enqueued'][] = ['style', $handle, $src]; }
 function wp_enqueue_script(string $handle, string $src = '', array $deps = [], $ver = false, $args = []): void { $GLOBALS['cn_enqueued'][] = ['script', $handle, $src, $args]; }
+function wp_register_script(string $handle, $src, array $deps = [], $ver = false, $args = []): void { $GLOBALS['cn_registered'][$handle] = [$src, $args]; }
+function wp_add_inline_script(string $handle, string $data): void { $GLOBALS['cn_inline'][$handle] = $data; }
 function get_option(string $key, mixed $default = false): mixed { return $key === 'bakata_analytics_settings' ? ($GLOBALS['cn_settings'] ?? $default) : $default; }
 foreach (['Consent', 'Providers', 'Store', 'Event', 'WooTracker', 'Runtime'] as $file) {
     require_once __DIR__ . '/../wp-content/plugins/bakata-core/src/Analytics/' . $file . '.php';
@@ -75,12 +77,13 @@ cn(preg_match('#<button type="button" id="bakata-consent-open" class="bakata-con
 cn(!str_contains($chosen, 'data-bakata-first'), 'not first visit');
 cn(str_contains($chosen, 'data-bakata-choice="analytics" checked') && !str_contains($chosen, 'data-bakata-choice="advertising" checked'), 'saved choice is shown');
 
-// Assets: a stylesheet and a script from the plugin, nothing for administrators.
+// Assets: a stylesheet and an inline script from the plugin (no second request), nothing for administrators.
 $GLOBALS['cn_enqueued'] = []; $GLOBALS['cn_admin'] = false; $_COOKIE = []; $_SERVER['REQUEST_URI'] = '/shop/';
 Runtime::assets();
 $styles = array_values(array_filter($GLOBALS['cn_enqueued'], fn($e) => $e[0] === 'style')); $scripts = array_values(array_filter($GLOBALS['cn_enqueued'], fn($e) => $e[0] === 'script'));
 cn(count($styles) === 1 && str_contains($styles[0][2], 'assets/css/consent-notice.css'), 'stylesheet enqueued');
-cn(count($scripts) === 1 && str_contains($scripts[0][2], 'assets/js/consent-notice.js') && $scripts[0][3] !== [], 'script enqueued in the footer');
+cn(count($scripts) === 1 && $GLOBALS['cn_registered'][$scripts[0][1]] === [false, ['in_footer' => true]], 'footer script without a source URL');
+cn($GLOBALS['cn_inline'][$scripts[0][1]] === file_get_contents(__DIR__ . '/../wp-content/plugins/bakata-core/assets/js/consent-notice.js'), 'inline payload is the plugin script');
 $GLOBALS['cn_enqueued'] = []; $GLOBALS['cn_admin'] = true; Runtime::assets();
 cn($GLOBALS['cn_enqueued'] === [], 'administrators get no notice assets');
 cn(page(null, true) === '', 'administrators get no notice');

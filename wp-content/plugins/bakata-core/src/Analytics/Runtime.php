@@ -81,12 +81,14 @@ final class Runtime
         return $url . '?ver=' . (is_file($path) ? (string)filemtime($path) : '1');
     }
 
-    /** The notice stylesheet goes in the head (no flash, no layout shift); its script loads in the footer. */
+    /** The notice stylesheet goes in the head (no flash, no layout shift); its script is inlined in the footer, so no second request can fail. */
     public static function assets(): void
     {
         if (self::excluded() || !function_exists('wp_enqueue_style') || !function_exists('wp_enqueue_script')) return;
         wp_enqueue_style('bakata-consent-notice', self::noticeAsset('css/consent-notice.css'), [], null);
-        wp_enqueue_script('bakata-consent-notice', self::noticeAsset('js/consent-notice.js'), [], null, ['in_footer' => true]);
+        wp_register_script('bakata-consent-notice', false, [], null, ['in_footer' => true]);
+        wp_add_inline_script('bakata-consent-notice', (string)file_get_contents(dirname(__DIR__, 2) . '/assets/js/consent-notice.js'));
+        wp_enqueue_script('bakata-consent-notice');
     }
 
     public static function render(): void

@@ -60,6 +60,30 @@ try {
   assert.deepEqual(providers, [], 'Rejecting/revoking consent stops every provider');
   const consent = await page.evaluate(() => JSON.parse(decodeURIComponent(document.cookie.match(/(?:^|; )bakata_consent=([^;]+)/)?.[1] ?? 'null')));
   assert.deepEqual(consent, { analytics: false, advertising: false, clarity: false });
+
+  // R4-001: a failed notice script request must not remove the first choice or the withdrawal control.
+  for (const saved of [null, { analytics: true, advertising: false, clarity: false }]) {
+    const blocked = await browser.newContext({ locale: 'es-CO' });
+    await blocked.route('**/*', route => {
+      const url = new URL(route.request().url());
+      return url.origin === base.origin && !url.pathname.endsWith('/consent-notice.js') ? route.continue() : route.abort();
+    });
+    if (saved) await blocked.addCookies([{ name: 'bakata_consent', value: encodeURIComponent(JSON.stringify(saved)), url: base.origin }]);
+    const visitor = await blocked.newPage();
+    await visitor.goto(base.href, { waitUntil: 'load' });
+    if (saved) await visitor.getByRole('button', { name: 'Preferencias de privacidad' }).click({ timeout: 5000 });
+    await visitor.getByRole('region', { name: '¿Nos ayudas a mejorar Bakatá?' }).waitFor({ state: 'visible', timeout: 5000 });
+    const requested = [];
+    visitor.on('request', request => {
+      if (/(^|\.)(googletagmanager\.com|clarity\.ms|connect\.facebook\.net)$/.test(new URL(request.url()).hostname)) requested.push(request.url());
+    });
+    await Promise.all([visitor.waitForNavigation({ waitUntil: 'load' }), visitor.getByRole('button', { name: 'No, gracias' }).click()]);
+    await visitor.waitForTimeout(250);
+    const cookie = (await blocked.cookies()).find(item => item.name === 'bakata_consent');
+    assert.deepEqual(JSON.parse(decodeURIComponent(cookie?.value ?? 'null')), { analytics: false, advertising: false, clarity: false });
+    assert.deepEqual(requested, [], 'No provider loads with the rejected choice');
+    await blocked.close();
+  }
   console.log('Analytics browser privacy E2E: OK');
 } finally {
   await context.close();
