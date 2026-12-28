@@ -40,6 +40,13 @@ async function run(width) {
     await page.locator('.bk-shop-filters').waitFor({state:'visible'});
     const cards = page.locator(cardSelector);
     await waitForCards(page,12,'Native first page size');
+    // A card fills its grid column (WooCommerce columns-N widths must not shrink it).
+    const fit = await page.evaluate(selector => {
+      const list = document.querySelector('.bk-shop ul.products');
+      const track = parseFloat(getComputedStyle(list).gridTemplateColumns.split(' ')[0]);
+      return {track, card: document.querySelector(selector).getBoundingClientRect().width};
+    }, cardSelector);
+    assert(Math.abs(fit.card - fit.track) <= 1, 'Product card must fill its column: ' + JSON.stringify(fit));
     assert.equal(await page.locator('.bk-shop main').count(),0,'No nested main');
     assert.equal(await page.getByRole('main').count(),1,'Exactly one main landmark');
     assert.equal(await page.locator('main.bk-shop .bk-shop-filters').count(),1,'Filters inside main');
