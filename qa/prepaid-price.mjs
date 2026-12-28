@@ -18,7 +18,7 @@ const tags = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 const PREPAID = 'woo-mercado-pago-fake';
 const results = [], failures = [];
 // Comprar names the chosen price; the secondary button only adds.
-const ADD = '.single_add_to_cart_button:not(.bk-buy-now)', BUY = '.single_add_to_cart_button.bk-buy-now';
+const ADD = '.single_add_to_cart_button:not(.bk-buy-now,[hidden])', BUY = '.single_add_to_cart_button.bk-buy-now';
 const money = text => Number(String(text).replace(/\D/g, ''));
 
 async function context(width, extra = {}) {

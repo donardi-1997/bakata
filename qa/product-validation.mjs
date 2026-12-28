@@ -41,7 +41,7 @@ for (const test of [
           element.append(field);
         }
         HTMLFormElement.prototype.submit.call(element);
-      }, { quantity: test.quantity, selector: test.buy ? '.bk-buy-now' : '.single_add_to_cart_button:not(.bk-buy-now)' })
+      }, { quantity: test.quantity, selector: test.buy ? '.bk-buy-now' : '.single_add_to_cart_button:not(.bk-buy-now,[hidden])' })
     ]);
     await page.waitForLoadState('load');
     assert.equal(post.status(), 200, 'Invalid submission must not trigger success redirect');
@@ -66,13 +66,18 @@ for (const test of [
   }
 }
 // Enter in quantity must meet WooCommerce's own click guard, like a click on "Agregar al carrito".
-for (const test of [
+const enterCases = [
   { name: 'guard-enter-missing-selection', colors: [], message: 'i18n_make_a_selection_text' },
   { name: 'guard-enter-out-of-stock', colors: ['Arena'], message: 'i18n_unavailable_text' },
   { name: 'guard-enter-reset-selection', colors: ['Verde', ''], message: 'i18n_make_a_selection_text' },
-]) {
-  const context = await browser.newContext();
-  await context.route('**/*', route => new URL(route.request().url()).origin === base.origin ? route.continue() : route.abort());
+];
+for (const test of [...enterCases, ...enterCases.map(test => ({ ...test, name: test.name + '-no-theme-script', noThemeScript: true }))]) {
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url());
+    return url.origin === base.origin && !(test.noThemeScript && /\/payment-options(?:\.min)?\.js$/.test(url.pathname))
+      ? route.continue() : route.abort();
+  });
   const page = await context.newPage();
   const posts = [], dialogs = [];
   page.on('dialog', dialog => { dialogs.push(dialog.message()); dialog.dismiss(); });
@@ -84,7 +89,7 @@ for (const test of [
       await form.locator('select[name=attribute_color]').selectOption(color ? { label: color } : '');
       // Arena is the fixture's sold-out variation. Wait for Woo's own button state, not just the ID.
       await page.waitForFunction(chosen => {
-        const add = document.querySelector('.summary .single_add_to_cart_button:not(.bk-buy-now)').classList;
+        const add = document.querySelector('.summary .single_add_to_cart_button:not(.bk-buy-now,[hidden])').classList;
         if (chosen === '') return add.contains('wc-variation-selection-needed');
         if (chosen === 'Arena') return add.contains('wc-variation-is-unavailable');
         return !add.contains('disabled');

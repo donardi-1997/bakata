@@ -6,13 +6,17 @@ import { chromium } from 'playwright';
 const require = createRequire(import.meta.url);
 assert.equal(process.env.BAKATA_CI_FIXTURES,'1');
 const base = new URL(process.env.BAKATA_QA_BASE_URL || process.env.BAKATA_QA_URL || 'http://localhost:8080/');
+assert(base.protocol === 'http:' && ['localhost','127.0.0.1'].includes(base.hostname), 'Only local HTTP fixtures are allowed');
+const expectCart = process.env.BAKATA_EXPECT_CART_REDIRECT === '1';
+const cartPath = process.env.BAKATA_EXPECT_CART_PATH || '/cart/';
+assert(cartPath.startsWith('/') && !cartPath.startsWith('//') && !cartPath.includes('?') && !cartPath.includes('#'), 'Cart path must be local');
 const reports = new URL('./reports/',import.meta.url);
 await mkdir(reports,{recursive:true});
 const out = name => fileURLToPath(new URL(name,reports));
 const browser = await chromium.launch();
 const results = [], failures = [];
 // Both actions keep WooCommerce's button class; these tell them apart.
-const ADD='.single_add_to_cart_button:not(.bk-buy-now)', BUY='.single_add_to_cart_button.bk-buy-now';
+const ADD='.single_add_to_cart_button:not(.bk-buy-now,[hidden])', BUY='.single_add_to_cart_button.bk-buy-now';
 const tags = ['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa'];
 async function contextFor(width) {
   const context = await browser.newContext({viewport:{width,height:900},reducedMotion:'reduce'});
@@ -67,7 +71,8 @@ async function layout(width, slug, name) {
 async function actions(page) {
   const form=page.locator('.summary form.cart');
   await form.locator(ADD).waitFor({state:'visible'});
-  assert.deepEqual((await form.locator('button.single_add_to_cart_button').allInnerTexts()).map(t=>t.trim()),['Comprar','Agregar al carrito'],'Comprar first, then add');
+  assert.equal(await form.locator('button[type=submit][hidden]').evaluate(el=>getComputedStyle(el).display),'none','Default Enter submitter stays out of the layout');
+  assert.deepEqual((await form.locator('button.single_add_to_cart_button:not([hidden])').allInnerTexts()).map(t=>t.trim()),['Comprar','Agregar al carrito'],'Comprar first, then add');
   const [quantity,buy,add]=await Promise.all(['.qty:not([type="hidden"])',BUY,ADD].map(selector=>form.locator(selector).boundingBox()));
   assert([quantity,buy,add].every(box=>box&&box.width>=44&&box.height>=44),'All purchase targets at least 44 px');
   assert(quantity.x+quantity.width<buy.x&&Math.min(quantity.y+quantity.height,buy.y+buy.height)>Math.max(quantity.y,buy.y),'Quantity and Buy share one row');
@@ -128,7 +133,7 @@ async function buy(slug,name,variable=false) {
       const waitUnselected = async () => {
         await page.waitForFunction(() => {
           const f=document.querySelector('.summary .variations_form');
-          const buttons=[...f?.querySelectorAll('.single_add_to_cart_button')||[]];
+          const buttons=[...f?.querySelectorAll('.single_add_to_cart_button:not([hidden])')||[]];
           const wrap=f?.querySelector('.woocommerce-variation-add-to-cart');
           return buttons.length===2 && buttons.every(b=>b.classList.contains('wc-variation-selection-needed')
             && b.classList.contains('disabled'))
@@ -142,7 +147,7 @@ async function buy(slug,name,variable=false) {
         await select.selectOption({label:'Verde'});
         await page.waitForFunction(() => {
           const f=document.querySelector('.summary .variations_form');
-          const buttons=[...f?.querySelectorAll('.single_add_to_cart_button')||[]];
+          const buttons=[...f?.querySelectorAll('.single_add_to_cart_button:not([hidden])')||[]];
           return buttons.length===2 && buttons.every(b=>!b.disabled && !b.classList.contains('disabled'))
             && f.querySelector('.woocommerce-variation-add-to-cart')?.classList.contains('woocommerce-variation-add-to-cart-enabled')
             && Number(f.querySelector('input[name=variation_id]')?.value)>0;
@@ -169,7 +174,8 @@ async function buy(slug,name,variable=false) {
     ]);
     assert(response.status()<400,'Native add-to-cart POST failed');
     await page.waitForLoadState('load');
-    assert.equal(new URL(page.url()).pathname,new URL('product/'+slug+'/',base).pathname,'Adding stays on the product');
+    const expected = expectCart ? cartPath : new URL('product/'+slug+'/',base).pathname;
+    assert.equal(new URL(page.url()).pathname.replace(/\/$/, ''), expected.replace(/\/$/, ''), 'Configured add-to-cart destination');
     const cart=await readCart(page);
     const item=cart.items.find(i=>i.id===expectedId);
     assert(item,'Expected product/variation missing from cart');
@@ -180,28 +186,49 @@ async function buy(slug,name,variable=false) {
     failures.push({slug,purchase:String(error),url:page.url(),variationState:await page.evaluate(()=>{
       const f=document.querySelector('.summary .variations_form');
       if(!f)return null;
-      const b=f.querySelector('.single_add_to_cart_button');
+      const b=f.querySelector('.single_add_to_cart_button:not([hidden])');
       return {value:f.querySelector('select[name=attribute_color]')?.value,id:f.querySelector('input[name=variation_id]')?.value,buttonClass:b?.className,disabled:b?.disabled,wrapperClass:f.querySelector('.woocommerce-variation-add-to-cart')?.className};
     }).catch(()=>null)});
     await page.screenshot({path:out('failure-buy-'+slug+'.png'),fullPage:true}).catch(()=>{});
   } finally { await context.close(); }
 }
-// Comprar adds through the same native form and lands on checkout. Checkout writes are
-// blocked, so no draft order is ever created by this proof.
+// Prove the real native redirect and cart contents without loading checkout. Even a
+// GET from the Checkout block can create an order draft.
 async function buyNow(slug,name,{variable=false,javaScriptEnabled=true}={}) {
   const label='buy-now '+slug+(javaScriptEnabled?'':' without JavaScript');
-  const context=await browser.newContext({viewport:{width:375,height:900},javaScriptEnabled});
-  await context.route('**/*',route => {
+  const context=await browser.newContext({viewport:{width:375,height:900},javaScriptEnabled,serviceWorkers:'block'});
+  const product = new URL('product/'+slug+'/',base);
+  const prior = new URL('product/ci-pdp-single-photo/',base);
+  const cartEndpoint = new URL('wp-json/wc/store/v1/cart',base);
+  let submission;
+  await context.route('**/*',async route => {
     const request=route.request(), url=new URL(request.url());
-    const write=request.method()!=='GET'&&/wc\/store\/v1\/(checkout|batch)/i.test(decodeURIComponent(url.href));
-    return url.origin===base.origin&&!write ? route.continue() : route.abort();
+    if (url.origin !== base.origin) return route.abort();
+    const routes = [decodeURIComponent(url.pathname), ...url.searchParams.getAll('rest_route')];
+    if (routes.some(path => /(?:^|\/)wc\/store\/v\d+\/(?:checkout|batch)(?:\/|$)/i.test(path))) return route.abort();
+    if (request.method() === 'GET') {
+      return request.isNavigationRequest() && ![product.href,prior.href,cartEndpoint.href].includes(url.href)
+        ? route.abort() : route.continue();
+    }
+    if (request.method() !== 'POST' || !request.isNavigationRequest() || url.search
+        || ![product.pathname,prior.pathname].includes(url.pathname)) return route.abort();
+    const upstream = await route.fetch({maxRedirects:0});
+    submission = {status:upstream.status(),location:upstream.headers().location};
+    // Replace the redirect with an inert local document, not a checkout navigation.
+    await route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><title>Cart submission observed</title>'});
   });
   const page=await context.newPage();
   try {
     // Something already in the cart must survive.
-    await page.goto(new URL('product/ci-pdp-single-photo/',base).href,{waitUntil:'load'});
-    await Promise.all([page.waitForLoadState('load'),page.waitForResponse(r=>r.request().method()==='POST'&&r.request().isNavigationRequest()),page.locator('.summary '+ADD).click()]);
-    await page.goto(new URL('product/'+slug+'/',base).href,{waitUntil:'load'});
+    await page.goto(prior.href,{waitUntil:'load'});
+    const submit = async button => {
+      submission = undefined;
+      await Promise.all([page.waitForResponse(r=>r.request().method()==='POST'&&r.request().isNavigationRequest()),button.click()]);
+      assert([302,303].includes(submission?.status) && submission.location,'Native cart POST redirects');
+      return new URL(submission.location, base);
+    };
+    await submit(page.locator('.summary '+ADD));
+    await page.goto(product.href,{waitUntil:'load'});
     const form=page.locator('.summary form.cart');
     if(variable) {
       await page.waitForFunction(()=>document.querySelector('.summary .bk-buy-now')?.classList.contains('wc-variation-selection-needed'));
@@ -217,8 +244,10 @@ async function buyNow(slug,name,{variable=false,javaScriptEnabled=true}={}) {
     const id=variable?Number(await form.locator('input[name=variation_id]').inputValue())
       :Number(await form.locator('[name=add-to-cart]').first().getAttribute('value'));
     await form.locator('input.qty').fill('2');
-    await Promise.all([page.waitForURL(url=>/\/checkout\/?$/.test(url.pathname)||url.searchParams.has('page_id'),{waitUntil:'load',timeout:15000}),form.locator(BUY).click()]);
-    const response=await page.goto(new URL('wp-json/wc/store/v1/cart',base).href);
+    const destination = await submit(form.locator(BUY));
+    assert(destination.origin===base.origin && (/\/checkout\/?$/.test(destination.pathname)||destination.searchParams.has('page_id')), 'Comprar redirects to checkout');
+    const response=await page.goto(cartEndpoint.href);
+    assert(response?.ok(),'Store API cart request succeeded');
     const items=(await response.json()).items;
     assert.equal(items.length,2,'Earlier cart line kept');
     assert.equal(items.find(i=>i.id===id)?.quantity,2,'Bought quantity');

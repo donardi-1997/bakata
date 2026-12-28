@@ -34,6 +34,7 @@
 .bk-product-detail div.product :is(form.cart,.woocommerce-variation-add-to-cart):has(> .bk-buy-now) > .single_add_to_cart_button:not(.bk-buy-now) { flex: 0 0 100%; margin: 0; }
 .bk-product-detail div.product form.cart:where(:has(> .bk-buy-now)) > .single_add_to_cart_button:not(.bk-buy-now),
 .bk-product-detail div.product form.cart :where(.woocommerce-variation-add-to-cart:has(> .bk-buy-now)) > .single_add_to_cart_button:not(.bk-buy-now) { background: var(--bk-surface); color: var(--bk-primary); border: 1px solid var(--bk-primary); }
+.bk-product-detail div.product form.cart .single_add_to_cart_button[hidden] { display: none; }
 .bk-product-detail div.product form.cart .single_add_to_cart_button:hover { background: var(--bk-primary-hover); color: var(--bk-on-primary); }
 .bk-product-detail div.product form.cart .single_add_to_cart_button.disabled, .bk-product-detail div.product form.cart .single_add_to_cart_button:disabled { background: var(--bk-surface-muted); color: var(--bk-text-muted); border: 1px solid var(--bk-border); opacity: 1; }
 .bk-product-detail .product_meta { color: var(--bk-text-muted); font-size: var(--bk-size-small); }
