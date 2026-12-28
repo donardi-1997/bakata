@@ -31,7 +31,7 @@ $_SERVER['REQUEST_URI'] = '/shop/';
 ob_start(); \Bakata\Core\Analytics\Runtime::render(); $shop = (string)ob_get_clean();
 privacy_check(str_contains($shop, 'googletagmanager.com/gtag/js'), 'GA4 loads after consent on nonsensitive page');
 privacy_check(str_contains($shop, 'clarity.ms/tag/'), 'Clarity loads after consent on nonsensitive page');
-privacy_check(str_contains($shop, 'connect.facebook.net'), 'Meta loads after advertising consent on nonsensitive page');
+privacy_check(str_contains($shop, 'bakata-meta-frame') && !str_contains($shop, 'connect.facebook.net'), 'Meta events go to the isolated frame after advertising consent on nonsensitive page, fbevents never in the storefront');
 
 $test_analytics_options = ['bakata_analytics_settings'=>['enabled'=>false,'ga4_measurement_id'=>'G-TEST','gtm_container_id'=>'GTM-TEST','clarity_project_id'=>'clarity-test','meta_pixel_id'=>'meta-test','capi_enabled'=>false,'sync_enabled'=>false]];
 ob_start(); \Bakata\Core\Analytics\Runtime::render(); $disabled = (string)ob_get_clean();
